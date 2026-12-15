@@ -85,6 +85,7 @@ function busy(): never {
 }
 
 type Owner = {
+  narrow(tools?: readonly string[]): void
   close(): void
   exclusive<T>(operation: () => T): T
   live(): number
@@ -115,8 +116,8 @@ function open(
   options: {
     finish?: () => void
     first: () => number
-    onLimit?: (limit: 'fuel' | 'memoryBytes') => void
     restored?: 'waiting' | 'paused'
+    shared?: Driver.Batch['shared'] | undefined
   },
 ): Cell {
   const { exclusive, wasm } = owner
@@ -138,14 +139,27 @@ function open(
   function step(operation: () => number): State {
     try {
       const code = operation()
-      if (code === 2 && options.onLimit) {
-        const limit = wasm.zcc_limit(handle)
-        if (limit) options.onLimit(limit === 1 ? 'fuel' : 'memoryBytes')
+      const limit = code === 2 ? wasm.zcc_limit(handle) : 0
+      const failed = report(owner, { code, pending, recover })
+      // The engine reports a fuel or heap stop as a failure with diagnostic text. Name the limit.
+      const stop: State = limit
+        ? {
+            events: failed.events,
+            limit: limit === 1 ? 'fuel' : 'memoryBytes',
+            pending: [],
+            status: 'limited',
+          }
+        : failed
+      if (stop.status === 'waiting') {
+        recover = false
+        if (options.shared && !options.shared.tree) {
+          options.shared.tree = wasm.zcc_share(handle)
+          if (!options.shared.tree)
+            throw new Errors.HostError('out-of-memory', 'Cannot share the cell budget.')
+        }
       }
-      const stop = report(owner, { code, pending, recover })
-      if (stop.status === 'waiting') recover = false
       // A terminal session turn no longer owns the handle, even before its caller closes it.
-      if (options.finish && (stop.status === 'done' || stop.status === 'failed')) {
+      if (options.finish && stop.status !== 'paused' && stop.status !== 'waiting') {
         handle = 0
         options.finish()
       }
@@ -189,8 +203,29 @@ function open(
   }
 }
 
+function validateInput(source: string, options: exec.Options, allowed: readonly string[]) {
+  if (typeof source !== 'string') throw new TypeError('Expected cell source.')
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    Array.isArray(options) ||
+    'source' in options ||
+    Object.keys(options).some((key) => !allowed.includes(key)) ||
+    (options.language !== undefined && options.language !== 'js' && options.language !== 'ts') ||
+    (options.signal !== undefined && !(options.signal instanceof AbortSignal)) ||
+    (options.onEvent !== undefined && typeof options.onEvent !== 'function') ||
+    (options.limits !== undefined &&
+      (!options.limits ||
+        typeof options.limits !== 'object' ||
+        Array.isArray(options.limits) ||
+        Object.keys(options.limits).some(
+          (key) => !['slice', 'maxChecks', 'memoryBytes'].includes(key),
+        )))
+  )
+    throw new Errors.HostError('invalid-policy', 'Invalid cell policy.')
+}
+
 function syntax(wasm: Wasm.Exports, options: spawn.Options) {
-  if (typeof options.source !== 'string') throw new TypeError('Expected cell source.')
   const start = options.language === 'ts' ? wasm.zcc_start_ts : wasm.zcc_start
   if (!start)
     throw new Errors.HostError('unsupported-language', 'TypeScript requires the TypeScript module.')
@@ -204,7 +239,15 @@ function resumed(phase: number) {
   }
 }
 
-function turn(owner: Owner, options: { input: spawn.Options; finish: () => void }) {
+function turn(
+  owner: Owner,
+  options: {
+    input: exec.Options
+    source: string
+    finish: () => void
+    shared?: Driver.Batch['shared'] | undefined
+  },
+) {
   const { input, finish } = options
   const handle = owner.live()
   syntax(owner.wasm, input)
@@ -213,10 +256,18 @@ function turn(owner: Owner, options: { input: spawn.Options; finish: () => void 
   const typed = Number(input.language === 'ts')
   return open(owner, {
     finish,
+    shared: options.shared,
     first: () =>
       argument(owner.wasm, {
-        bytes: encoder.encode(input.source),
-        use: (ptr, len) => owner.wasm.zcc_turn(handle, ptr, len, typed, checks, slice),
+        bytes: encoder.encode(options.source),
+        use: (ptr, len) => {
+          if (!input.tools) return owner.wasm.zcc_turn(handle, ptr, len, typed, checks, slice, 0, 0)
+          return argument(owner.wasm, {
+            bytes: encoder.encode(JSON.stringify(input.tools)),
+            use: (at, size) =>
+              owner.wasm.zcc_turn(handle, ptr, len, typed, checks, slice, at, size),
+          })
+        },
       }),
   })
 }
@@ -296,17 +347,22 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
     return owner.live()
   }
 
-  function prepare(input: exec.Options) {
+  function prepare(source: string, input: exec.Options, automatic: boolean) {
     manual()
     if (current) busy()
+    validateInput(
+      source,
+      input,
+      automatic ? ['language', 'limits', 'tools', 'signal', 'onEvent'] : ['language', 'limits'],
+    )
     const turn = { ...input, limits: { ...input.limits } }
     if ('memoryBytes' in turn.limits || 'sandbox' in turn)
       throw new Errors.HostError('invalid-policy', 'Session policy fixes memory and sandbox.')
     return Policy.resolve(defaults, turn)
   }
 
-  function spawn(input: spawn.Options) {
-    const cell = turn(owner, { finish, input })
+  function spawn(source: string, input: spawn.Options, shared?: Driver.Batch['shared']) {
+    const cell = turn(owner, { finish, input, source, shared })
     if (cell.state.status === 'paused' || cell.state.status === 'waiting') current = cell
     return cell
   }
@@ -323,8 +379,11 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
       manual()
       return current
     },
-    async exec(input) {
-      const turn = exclusive(() => prepare(input))
+    async exec(source, input = {}) {
+      const turn = exclusive(() => {
+        const options = prepare(source, input, true)
+        return { ...options, ...Policy.routes(defaults, options) }
+      })
       turn.signal = turn.signal ? AbortSignal.any([defaults.signal, turn.signal]) : defaults.signal
       const notify = turn.onEvent
       turn.onEvent = (event) => {
@@ -332,9 +391,14 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
         notify?.(event)
       }
       driving = true
+      owner.narrow(turn.tools)
       try {
-        return await Driver.run((input) => exclusive(() => spawn(input)), turn)
+        return await Driver.run((slice) => {
+          const input = { ...turn, limits: { ...turn.limits, slice } }
+          return exclusive(() => spawn(source, input, turn.shared))
+        }, turn)
       } finally {
+        owner.narrow()
         driving = false
       }
     },
@@ -342,7 +406,7 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
     on: addEventListener,
     removeEventListener,
     snapshot: () => exclusive(() => snapshot(wasm, manual())),
-    spawn: (input) => exclusive(() => spawn(prepare(input))),
+    spawn: (source, input = {}) => exclusive(() => spawn(source, prepare(source, input, false))),
   }
 }
 
@@ -375,6 +439,13 @@ async function reactor(defaults: Policy.Defaults) {
       wasm.zcc_bind?.(handle)
     }
     return {
+      narrow(tools) {
+        if (!sandbox || !policies.has(handle >>> 0)) return
+        policies.set(
+          handle >>> 0,
+          tools && !tools.includes('fs') ? { ...sandbox, fs: { provider: () => null } } : sandbox,
+        )
+      },
       close() {
         if (!handle) return
         if (!sandbox || policies.delete(handle >>> 0)) wasm.zcc_close(handle)
@@ -401,6 +472,13 @@ async function reactor(defaults: Policy.Defaults) {
 
 type Reactor = Awaited<ReturnType<typeof reactor>>
 
+// The current owner supplies private roots on both open and restore. Never revive a provider.
+function workspace(host: Reactor, sandbox: Sandbox) {
+  if (host.wasm.zcc_lib?.() !== 2 || sandbox.fs || host.defaults.sandbox?.fs) return sandbox
+  const { fs, cwd } = host.defaults.bindings()
+  return { ...sandbox, fs, cwd }
+}
+
 function restore(
   host: Reactor,
   options: Parameters<Cells['restore']>[0] & { persistent: boolean },
@@ -412,7 +490,6 @@ function restore(
   const { sandbox = {}, limits = {} } = Policy.resolve(defaults, {
     sandbox: options.sandbox ?? {},
     limits: options.limits ?? {},
-    source: '',
   })
   validate(sandbox)
   // The cell snapshot starts with the slice and then cellrun.Phase, not Cell.State.
@@ -439,7 +516,11 @@ function restore(
     },
   })
   if (!handle) throw new Errors.HostError('invalid-snapshot', 'Cannot restore the snapshot.')
-  return { owner: bind(handle, sandbox), phase, defaults: { ...defaults, limits, sandbox } }
+  return {
+    owner: bind(handle, workspace(host, sandbox)),
+    phase,
+    defaults: { ...defaults, limits, sandbox },
+  }
 }
 
 function allocate(host: Reactor, options: spawn.Options) {
@@ -447,6 +528,7 @@ function allocate(host: Reactor, options: spawn.Options) {
   const { limits = {}, sandbox = {}, storageBytes = 1 << 20, stored = {} } = options
   validate(sandbox)
   const context = JSON.stringify({
+    grants: defaults.bindings().names,
     all_tools: options.allTools,
     ordered: true,
     room: limit(storageBytes, 0xffffffff),
@@ -460,7 +542,11 @@ function allocate(host: Reactor, options: spawn.Options) {
     BigInt(limit(limits.maxChecks ?? maxChecks)),
     BigInt(limit(limits.slice ?? 0)),
   )
-  return { context, owner: bind(handle, sandbox), defaults: { ...defaults, limits, sandbox } }
+  return {
+    context,
+    owner: bind(handle, workspace(host, sandbox)),
+    defaults: { ...defaults, limits, sandbox },
+  }
 }
 
 function start(
@@ -469,11 +555,12 @@ function start(
     context: string
     source: string
     run: Wasm.Exports['zcc_start']
-    onLimit?: (limit: 'fuel' | 'memoryBytes') => void
+    shared?: Driver.Batch['shared']
   },
 ) {
   const { wasm } = owner
   return open(owner, {
+    shared: options.shared,
     first: () =>
       argument(wasm, {
         bytes: encoder.encode(options.context),
@@ -483,7 +570,6 @@ function start(
             use: (src, size) => options.run(owner.live(), ptr, len, src, size),
           }),
       }),
-    ...(options.onLimit && { onLimit: options.onLimit }),
   })
 }
 
@@ -491,29 +577,48 @@ function start(
 function isolated(host: Reactor) {
   const { bind, exclusive, wasm } = host
   return (options: {
+    bindings: ReturnType<Policy.Defaults['bindings']>
     fuel: number
     memoryBytes: number
-    onLimit: (limit: 'fuel' | 'memoryBytes') => void
+    parent: number
+    shared: Driver.Batch['shared']
     source: string
   }) =>
-    exclusive(() =>
-      start(bind(wasm.zcc_isolated(options.memoryBytes, BigInt(options.fuel))), {
-        context: '{"ordered":true,"room":0,"stored":[]}',
-        onLimit: options.onLimit,
-        run: wasm.zcc_start,
+    exclusive(() => {
+      const { memoryBytes, parent, shared } = options
+      const fuel = BigInt(options.fuel)
+      const handle = parent
+        ? wasm.zcc_child(parent, memoryBytes, fuel)
+        : wasm.zcc_isolated(memoryBytes, fuel)
+      // A child that cannot borrow its budget stops the run as a limit, never a host failure.
+      if (!handle || handle === -1) return handle === -1 ? 'fuel' : 'memoryBytes'
+      const { names, fs, cwd } = options.bindings
+      const policy = wasm.zcc_lib?.() === 2 ? { cwd, entropy: false as const, fs } : undefined
+      return start(bind(handle, policy), {
+        context: JSON.stringify({ ordered: true, room: 0, stored: [], grants: names }),
+        run: host.defaults.typescript ? wasm.zcc_start_ts! : wasm.zcc_start,
+        shared,
         source: options.source,
-      }),
-    )
+      })
+    })
 }
 
 /** Bind the reactor to the cell methods. No view survives a wasm allocation. */
-export async function create(
-  defaults: Policy.Defaults,
-): Promise<Cells & { isolated: ReturnType<typeof isolated> }> {
+export async function create(defaults: Policy.Defaults): Promise<
+  Cells & {
+    isolated: ReturnType<typeof isolated>
+    tree(limits: { memoryBytes: number; fuel: number }): { tree: number; release(): void }
+  }
+> {
   const host = await reactor(defaults)
   const { exclusive, wasm } = host
   return {
     isolated: isolated(host),
+    tree(limits) {
+      const tree = exclusive(() => wasm.zcc_tree(limits.memoryBytes, BigInt(limits.fuel)))
+      if (!tree) throw new Errors.HostError('out-of-memory', 'Cannot allocate a shared budget.')
+      return { tree, release: () => exclusive(() => wasm.zcc_release(tree)) }
+    },
     restore: (input) =>
       exclusive(() => {
         const { owner, phase } = restore(host, { ...input, persistent: false })
@@ -522,7 +627,7 @@ export async function create(
     session: {
       create: (input = {}) =>
         exclusive(() => {
-          const setup = allocate(host, Policy.resolve(defaults, { ...input, source: '' }))
+          const setup = allocate(host, Policy.resolve(defaults, input))
           const { owner, context } = setup
           try {
             const code = argument(wasm, {
@@ -543,12 +648,20 @@ export async function create(
           return session(setup.owner, setup)
         }),
     },
-    spawn: (input) =>
+    spawn: (source, input = {}) =>
       exclusive(() => {
+        validateInput(source, input, [
+          'allTools',
+          'language',
+          'limits',
+          'sandbox',
+          'storageBytes',
+          'stored',
+        ])
         const options = Policy.resolve(defaults, input)
         const run = syntax(wasm, options)
         const { context, owner } = allocate(host, options)
-        return start(owner, { context, run, source: options.source })
+        return start(owner, { context, run, source })
       }),
   }
 }

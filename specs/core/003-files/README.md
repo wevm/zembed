@@ -1,6 +1,6 @@
 # 003. File identity and storage
 
-**A proposed private volume separates names, inodes, open files and descriptor slots.**
+**The private volume stores file data in pages and checks file revisions before guarded writes.**
 
 ## Motivation
 
@@ -82,6 +82,8 @@ writes on 64 KiB and 8 MiB files through the Zig, Rust and TypeScript SDKs.
 
 ### Addressing and rights
 
+The remaining design proposes open files, inodes and descriptor slots. These are not SDK handles.
+
 ```text
 Private state, indexed by a tree root and a job:
 (parent inode, name bytes) -> inode ID -> metadata and directory entries or data blocks
@@ -89,10 +91,10 @@ Private state, indexed by a tree root and a job:
                                               -> pipe endpoint instead of a file
 ```
 
-The [filesystem program](../002-volume/README.md#file-surfaces) uses the names from
+The [filesystem tool](../002-volume/README.md#file-surfaces) uses the names from
 [Node’s `fs`](https://nodejs.org/api/fs.html#promises-api): `stat`, `readdir`, `readFile`,
 `writeFile`, `appendFile`, `mkdir`, `rm`, `rename`, `link`, `symlink` and `readlink`.
-Zembed adds `setMetadata` and takes options objects under `os.fs`.
+Zembed adds `setMetadata` and takes options objects under `sandbox.fs`.
 
 Paths accept bytes or UTF-8 strings.
 Reject NUL. A relative path starts at the view's directory. Never consult the host cwd.
@@ -185,7 +187,7 @@ Whole-file serialization charges a metadata lookup for every byte. Block indirec
 references but bounds copying for a short overwrite.
 
 [WASI][paths] confines paths to a directory descriptor and [separates positional I/O][position]
-from stream cursors. Use those rules at the adapter boundary. The kernel also accepts byte
+from stream cursors. Use those rules at the adapter boundary. The volume also accepts byte
 paths. Reject names a string-only adapter cannot represent rather than replace invalid bytes.
 
 [AgentOS][description] shares an open description with a cursor. Zembed uses an owner-local
@@ -224,7 +226,7 @@ in the deterministic simulation. Check reclaimable space against live references
 
 ## References
 
-- [Kernel](../001-kernel/README.md) and [handoff](../004-handoff/README.md)
+- [Execution](../001-execution/README.md) and [handoff](../004-handoff/README.md)
 - [Existing cell filesystem](../../../src/lib/fs.js) and [synchronous bridge](../../../src/builtins.zig)
 - [POSIX open](https://pubs.opengroup.org/onlinepubs/9799919799/functions/open.html) and [dup](https://pubs.opengroup.org/onlinepubs/9799919799/functions/dup.html)
 

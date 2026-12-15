@@ -1,14 +1,14 @@
 /**
- * Exchange real snapshots across all nine SDK pairs. Every worker checks the same
- * hand-computed transcript, including the absence of duplicate events on restore.
+ * Check automatic execution and exchange real snapshots across all nine SDK pairs.
+ * Each worker checks a hand-computed transcript and rejects duplicate events on restore.
  * @module
  */
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
-import { Os, type State } from '../../bindings/ts/dist/index.js'
-import { javascript } from '../../bindings/ts/dist/programs/index.js'
+import { Sandbox, type State } from '../../bindings/ts/dist/index.js'
+import { javascript } from '../../bindings/ts/dist/tools/index.js'
 
-await using os = await Os.create({ programs: [javascript({ typescript: true })] })
+await using os = await Sandbox.create({ tools: [javascript({ typescript: true })] })
 const cases = [
   {
     source: `
@@ -18,8 +18,8 @@ const cases = [
       text(bump())`,
     next: `await 0; text([alias.n, bump(), alias === box, globalThis.box === undefined])`,
     slice: 0,
-    start: 'done[]text:4|',
-    resume: 'done[]text:[4,6,true,true]|',
+    start: 'ok[]text:4|',
+    resume: 'ok[]text:[4,6,true,true]|',
   },
   {
     source: `
@@ -32,16 +32,16 @@ const cases = [
       text([n, await second, load('key')])`,
     slice: 0,
     start: 'waiting[1,2,]a:1:7|text:between|b:2:11|key=3|yield|',
-    resume: 'waiting[1,2,]waiting[1,]done[]text:[42,"denied",3]|',
+    resume: 'waiting[1,2,]waiting[1,]ok[]text:[42,"denied",3]|',
   },
   {
     source: `
       let total: number = 0
       for (let i = 1; i <= 5000; ++i) total += i
-      text(total + await tools.offset(1))`,
+      text([total + await sandbox.market.offset(1), tools === sandbox])`,
     slice: 500,
     start: 'paused[]',
-    resume: 'paused[]waiting[1,]offset:1:1|done[]text:12502542|',
+    resume: 'paused[]waiting[1,]market.offset:1:1|ok[]text:[12502542,true]|',
   },
   {
     source: `
@@ -50,7 +50,7 @@ const cases = [
       text(await tools.b(0).catch(() => 'caught'))`,
     slice: 0,
     start: 'waiting[2,]setTimeout:1:123|clear:1|b:2:0|',
-    resume: 'waiting[2,]done[]text:caught|',
+    resume: 'waiting[2,]ok[]text:caught|',
   },
 ] as const
 
@@ -95,16 +95,16 @@ const wasm: Worker = (scenario, snapshot) => {
   if ('next' in scenario) {
     const session = snapshot ? os.js.session.restore({ snapshot }) : os.js.session.create()
     try {
-      const turn = session.spawn(snapshot ? { source: scenario.next } : {
-        language: 'ts', source: scenario.source,
+      const turn = snapshot ? session.spawn(scenario.next) : session.spawn(scenario.source, {
+        language: 'ts',
       })
       return { bytes: snapshot ? new Uint8Array() : session.snapshot(), line: describe(turn.state) }
     } finally {
       session.close()
     }
   }
-  const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn({
-    language: 'ts', limits: { slice: scenario.slice }, source: scenario.source,
+  const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn(scenario.source, {
+    language: 'ts', limits: { slice: scenario.slice },
   })
   try {
     let line = describe(cell.state)
@@ -126,10 +126,12 @@ const wasm: Worker = (scenario, snapshot) => {
   }
 }
 
+const rust = 'target/debug/examples/parity'
+const zig = 'zig-out/bin/sdk-parity'
 const workers = {
-  rust: native('target/debug/examples/parity'),
+  rust: native(rust),
   wasm,
-  zig: native('zig-out/bin/sdk-parity'),
+  zig: native(zig),
 }
 for (const scenario of cases) {
   for (const [from, start] of Object.entries(workers)) {
@@ -143,3 +145,155 @@ for (const scenario of cases) {
   }
 }
 process.stdout.write(`Differential (3): ${cases.length} scenarios across all nine SDK pairs.\n`)
+
+// A refused turn must leave the session available to run the same source with js.
+const source = 'text(42)'
+const stop = "store('checkpoint', 42); throw new Error('oops')"
+const session = os.js.session.create()
+try {
+  await assert.rejects(session.exec(source, { tools: [] }), { code: 'denied' })
+  assert.deepEqual(await session.exec(source, { tools: ['js'] }), {
+    status: 'ok', output: [{ type: 'text', text: '42' }], stored: {},
+  })
+  // A failed turn still reports the writes the session keeps.
+  const failed = await session.exec(stop)
+  assert.equal(failed.status, 'failed')
+  assert.deepEqual(failed.stored, { checkpoint: 42 })
+  assert.deepEqual((await session.exec("text(load('checkpoint'))")).output, [
+    { type: 'text', text: '42' },
+  ])
+} finally {
+  session.close()
+}
+
+// One write plus n - 1 reads leaves either zero or one slot for the last batch.
+for (const n of [256, 255]) {
+  const script = `
+    await sandbox.fs.writeText({path:'seed${n}', text:'ok'})
+    for (let i = 1; i < ${n}; i++) await sandbox.fs.readText({path:'seed${n}'})
+    text('before')
+    const calls = Array.from({length:${257 - n}}, () =>
+      sandbox.fs.writeText({path:'partial', text:'bad'}))
+    text('after')
+    await Promise.all(calls)`
+  for (const path of [rust, zig])
+    child.execFileSync(path, ['--admission', source, script], { input: '', timeout: 10000 })
+  await using box = await Sandbox.create()
+  assert.deepEqual(await box.js.exec(script), {
+    status: 'limited', limit: 'operations', output: [{ type: 'text', text: 'before' }], stored: {},
+  })
+  assert.equal((await box.fs.writeText('partial', 'ok')).status, 'committed')
+}
+process.stdout.write('Differential (3): session grants and two action budget boundaries.\n')
+
+// Read the next hop from the private volume to keep the source size constant.
+const hop = `const body = (await sandbox.fs.readText({path:'hop'})).text
+  const child = await sandbox.js.exec(n === 15 ? "await sandbox.js.exec('text(42)')" :
+    'const n=' + (n+1) + ';' + body)
+  text(child.limit ? [n, child.limit] : child.output[0].text)`
+// Child output belongs to its caller. Only the private volume crosses the realm boundary.
+const nested = [
+  {
+    source: `import { js as run, fs as files } from 'zembed'
+      await sandbox.fs.mkdir('quotes')
+      await files.writeFile('quotes/price.txt', '21')
+      const child = await sandbox.js.exec(
+        'text(2 * Number(await sandbox.fs.readFile("quotes/price.txt", "utf8")))')
+      text([sandbox.js === run, sandbox.fs === files, child.output[0].text,
+        await sandbox.fs.glob('quotes/*.txt')])`,
+    expected: '[true,true,"42",["quotes/price.txt"]]',
+  },
+  {
+    // Granted tools stay under sandbox, so no tool name becomes a global.
+    source: `const child = await sandbox.js.exec('text([typeof js, typeof globalThis.fs])', {tools:['js']})
+      text(child.output[0].text)`,
+    expected: '["undefined","undefined"]',
+  },
+  {
+    source: `const body = ${JSON.stringify(hop)}
+      await sandbox.fs.writeText({path:'hop', text:body})
+      text((await sandbox.js.exec('const n=1;' + body)).output[0].text)`,
+    expected: '[15,"operations"]',
+  },
+  {
+    // Each loop spends roughly 40k. The second loan falls below that after the first.
+    source: `const child = await sandbox.js.exec(\`
+      const body = 'for(let i=0;i<20000;i++);'
+      const first = await sandbox.js.exec(body)
+      const second = await sandbox.js.exec(body)
+      text([first.status, second.limit])
+    \`, {limits:{fuel:100000}})
+    text(child.output[0].text)`,
+    expected: '["ok","fuel"]',
+  },
+  {
+    source: `const children = await Promise.all([
+      sandbox.js.exec('for(let i=0;i<10000;i++);text(1)'), sandbox.js.exec('text(2)')])
+      text(children.map(child => child.output[0].text))`,
+    expected: '["1","2"]',
+  },
+  {
+    source: `globalThis.secret = 99
+      const child = await sandbox.js.exec(\`
+        await sandbox.fs.writeText({ path: 'child', text: '21' })
+        text(typeof globalThis.secret)
+      \`)
+      const file = await sandbox.fs.readText({path:'child'})
+      text([child.status, child.output[0].text, Number(file.text) * 2, file.startLine, file.lineCount])`,
+    expected: '["ok","undefined",42,1,1]',
+  },
+  {
+    source: `const child = await sandbox.js.exec(\`
+      const blocked = await sandbox.js.exec(
+        "text('before'); await sandbox.js.exec('');" +
+        "text('after'); await sandbox.fs.readText({path:'denied'})")
+      text([blocked.status, blocked.tool, blocked.output.map(item => item.text)])
+    \`, { tools: ['js'] })
+    text(child.output[0].text)`,
+    expected: '["denied","fs.readText",["before","after"]]',
+  },
+  {
+    // Every host refuses an exclusive write, honors a read range and keeps a leading BOM.
+    source: `await sandbox.fs.writeFile('range', 'abcd')
+      const refused = await sandbox.fs.writeFile('range', 'lost', { flag: 'wx' })
+        .then(() => 'wrote', () => 'refused')
+      const part = await sandbox.fs.readFile({ path: 'range', range: { offset: 1, length: 2 }, encoding: 'utf8' })
+      await sandbox.fs.writeFile('bom', '\\uFEFFx')
+      const bom = await sandbox.fs.readFile('bom', 'utf8')
+      text([refused, part, await sandbox.fs.readFile('range', 'utf8'), bom.length])`,
+    expected: '["refused","bc","abcd",2]',
+  },
+  {
+    // A failed child returns the exception text and the output before the throw.
+    source: `const child = await sandbox.js.exec('text(1); throw new Error("boom")')
+      text([child.status, child.error.message, child.output.length, Object.keys(child.stored).length])`,
+    expected: '["failed","Error: boom",1,0]',
+  },
+  {
+    source: `const short = await sandbox.js.exec('for (;;) {}', { limits: { fuel: 21000 } })
+      const next = await sandbox.js.exec('text(42)')
+      text([short.status, short.limit, next.output[0].text])`,
+    expected: '["limited","fuel","42"]',
+  },
+  {
+    // A live 2 MiB cell leaves less than the minimum heap for its own child.
+    source: `const child = await sandbox.js.exec(\`
+      const grandchild = await sandbox.js.exec('text(42)')
+      text(grandchild.limit)
+    \`, { limits: { memoryBytes: 2 << 20 } })
+    text(child.output[0].text)`,
+    expected: 'memoryBytes',
+  },
+]
+for (const entry of nested) {
+  for (const path of [rust, zig]) {
+    const answer = child.execFileSync(path, ['--nested', entry.source], {
+      encoding: 'utf8', input: '', timeout: 10000,
+    })
+    assert.equal(answer.trimEnd(), entry.expected, `${path}: ${entry.source}`)
+  }
+  assert.deepEqual(await os.js.exec(entry.source), {
+    status: 'ok', output: [{ text: entry.expected, type: 'text' }], stored: {},
+  })
+}
+process.stdout.write(`Differential (3): ${nested.length} nested execution cases.\n`)

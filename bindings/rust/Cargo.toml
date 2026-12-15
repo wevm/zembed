@@ -21,7 +21,7 @@ serde_json.workspace = true
 workspace = true
 
 [[example]]
-name = "sandbox"
+name = "providers"
 required-features = ["web"]
 
 [[example]]

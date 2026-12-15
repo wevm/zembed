@@ -1,143 +1,83 @@
-# 000. Machine overview
+# 000. Sandbox overview
 
-**A Zembed machine lets an agent harness choose which programs can run, what they can access and when they must stop.**
+**A `Sandbox` lets a host share tools and private files while restricting each caller's access and execution limits.**
 
 ## Motivation
 
-An agent can call a tool from JavaScript, then ask another program to work on the result.
-Both calls must agree on access, file versions and the remaining budget.
-
-After a crash, the harness also needs to distinguish an unfinished calculation from a write
-that reached another system. Restarting the program can repeat the write.
+An agent may need to read a private file and call a price service without changing either.
+The host needs to stop that request without closing the workspace or interrupting another caller.
 
 ## Design
 
-### What the SDK implements
-
-`Os.create` installs [JavaScript](../../javascript/000-overview/README.md), [private files](../002-volume/README.md#file-surfaces) or both.
-Each `os.js.exec` starts a fresh cell. A scope or run can remove names and lower fuel or memory
-limits. Closing the owner cancels active runs and invalidates its views.
-
-The harness can seed `/work`, narrow read and write roots and edit observed lines across views.
-By default the tree lives for one owner. A [store](../005-store/README.md) keeps private files
-and edit receipts across owners. Installing `fs()` grants no JavaScript callbacks.
-
-Only the owner can create [sessions](../001-kernel/README.md#javascript-sessions) or drive
-manual cells through `os.js`. A cell snapshot records the JavaScript computation alone.
-It cannot establish whether a host tool committed a write.
-
-### What the proposed kernel adds
-
-The [kernel](../001-kernel/README.md) schedules a job and its descendants. It accepts one
-event and returns a plan. The host driver performs I/O and returns completions. Programs own
-their instruction state and report work against the job's remaining budget.
+`Sandbox.create()` returns an owner with JavaScript and private files. The host registers
+custom actions at creation. It keeps the owner and delegates a [view](../001-execution/README.md#scope)
+to each caller. Views share the files, not a copy of them.
 
 ```text
-One machine, with optional programs and storage:
-Harness         owner -> narrower views -> program methods
-Kernel          ready queue | limits | permissions | pipes | open files
-Programs        javascript() | sh() | python() | command() | fs()
-Host driver     callbacks | live volumes | machine store
+Host -> Sandbox.create({ tools, files, limits }) -> owner
+                                                       |
+                                     scope({ permissions, tools })
+                                                       |
+                                                       v
+                    fresh cell <- js.exec(source) <- view
+                      |                                |
+                      +--> granted actions <-----------+
+                      +--> private files   <-----------+
 ```
 
-Zembed will implement its [shell and utilities](../../shell/000-overview/README.md) and
-[Python interpreter](../../python/000-overview/README.md) from scratch in Zig. Each program will
-run natively and in Wasm. A build without a program must omit its code and library data.
+### Tools
 
-Registration grants names. Resource permissions govern operations on files, the environment,
-clocks, randomness and the network. A registered callback still runs with the host's authority.
-The harness must enforce its own policy inside the callback.
+- **[JavaScript](../../javascript/000-overview/README.md).** `sandbox.js.exec` runs one module in a fresh cell. Only the owner can drive manual cells or keep a realm across session turns.
+- **[Filesystem](../002-volume/README.md#file-surfaces).** `sandbox.fs` reads and changes private files without starting an interpreter. The host can seed `/work` at creation. No path names a host file.
+- **[Custom tools](../001-execution/README.md#tool-admission).** `tool()` registers named actions. Host code and guest JavaScript can call the same action. The handler runs with host authority and must enforce its own policy.
 
-The harness owns the agent loop, tool schemas, approvals and choice of local or remote execution.
-The machine reports what it can run and enforces the caller's limits. It never reroutes work.
+The host owns the agent loop, approvals and external effects. The SDK checks grants and
+[limits](../001-execution/README.md#limits), delivers calls and reports results. The standalone
+Zig engine and cell also work without `Sandbox`.
 
-### Workspace lifetimes
+### State and lifetime
 
-The [filesystem program](../002-volume/README.md#file-surfaces) exposes `os.fs` without an
-interpreter. It shares the kernel's workspace with every other program.
-The [filesystem](../003-files/README.md) keeps an open file distinct from its
-name, so renaming a file cannot redirect an existing reader.
+| State | Lifetime |
+| --- | --- |
+| Tool registrations and views | One owner. Closing it stops active runs and invalidates its views. |
+| JavaScript globals | One fresh run or the turns of one [session](../../javascript/018-cells/README.md#session-turns). |
+| Private files | One owner by default. A [store](../005-store/README.md) retains published files and edit receipts across claims. |
+| [Cell snapshot](../../javascript/015-snapshots/README.md) | The host retains the computation separately from files and external effects. |
 
-| State | Owner | What survives a driver loss |
-| --- | --- | --- |
-| Private `/work` | Machine | The published root if a [store](../005-store/README.md) survives. |
-| Job state | Machine | A checkpoint can retain staged changes, `/tmp`, pipes and program continuations until the job ends. |
-| Live mount | External provider | The provider's current files. Restore rebinds the same workspace without rolling it back. |
+`Sandbox.restore` claims a stored workspace. It neither resumes JavaScript nor determines
+whether a handler committed an external write. Restoring a cell does not roll back the workspace.
 
-A store saves the machine. A mount connects an existing filesystem. The harness can choose
-either, both or neither. New work starts in `/work` unless the harness chooses another directory.
+### Proposals
 
-### Recovery follows evidence
-
-For a stored job, commit the waiting tree and the exact operation before dispatch. Save replies
-in delivery order with the next position. Publish the private root and terminal receipt together.
-Only private computation since the last checkpoint may repeat.
-
-[Recovery](../004-handoff/README.md#recovery-order) returns an existing receipt first.
-An unresolved effect yields `uncertain`. Without such an effect, a lost continuation yields
-`interrupted`. Otherwise resume the saved work under the remaining limits.
+The [shell](../../shell/000-overview/README.md), [Python](../../python/000-overview/README.md),
+[live volumes](../002-volume/README.md#live-workspaces) and [execution handoff](../004-handoff/README.md)
+describe future behavior. Their models and experiments do not add SDK methods.
 
 ## Laws and invariants
 
-- **Authority.** A child or restored job cannot gain rights. A saved name alone cannot authorize a replacement handler.
-- **Accounting.** A wait, child or restore cannot replenish the job budget. Each program must enforce the allowance it accepts.
-- **Visibility.** A checkpoint preserves private work without publishing it. Cancellation cannot undo a live commit.
-- **Dispatch.** Recovery never resends an unresolved operation. This permits zero sends and does not promise exactly one external effect.
-- **Progress.** A fair driver can advance a ready program. A blocked program needs a producer, a recorded completion or an explicit stop.
+- **Authority.** A narrower view cannot add a tool, replace a handler or extend a file grant.
+- **Isolation.** A fresh run cannot read a preceding run's globals. It can read that run's private writes within its grants.
+- **Cancellation.** Stopping one run does not revoke its caller or undo a completed write.
+- **Progress.** A paused cell needs another slice. A waiting cell needs settlement or cancellation. Fuel alone cannot make a host callback return.
 
 ## Alternatives
 
-An independent workspace per interpreter requires copying and reconciling files. A single
-mandatory interpreter makes `fs()` pay its startup and memory costs. A shared kernel
-keeps file identity and policy independent of each program's execution format.
+An independent workspace per caller requires copies and reconciliation. A mandatory interpreter
+adds startup cost to file operations. A shared volume lets a files-only host omit JavaScript.
 
 ## Verification
 
-The [Zig](../../../examples/os.zig), [Rust](../../../bindings/rust/examples/os.rs) and
-[TypeScript](../../../bindings/ts/examples/os.ts) examples call the same host tool and emit `42`.
-The [scope tests](../../../bindings/ts/src/Os.test.ts) distinguish inheritance from an empty grant.
-
-The five OS chapters link bounded models, Lean proofs and recovery experiments. The
-[delivery experiment](../005-store/dst/order.ts) compares the next edit across native and
-Wasm hosts. These checks do not establish durability for `Os`.
+The [SDK examples](../../../README.md#usage) call `market.price` and emit `42`. The
+[scope tests](../../../bindings/ts/src/Sandbox.test.ts) distinguish inheritance from an empty grant.
+The [delivery experiment](../005-store/dst/order.ts) compares the next edit across native and
+Wasm hosts. It does not establish execution recovery.
 
 ```sh
-# Run the SDK examples and check the proposed machine contracts.
+# Run the examples and check the five core models separately.
 zig build examples
-zig build spec trace -Dpackets=kernel,volume,files,handoff,store -Dtla2tools="$TLA2TOOLS_JAR"
+zig build spec trace -Dpackets=execution,volume,files,handoff,store -Dtla2tools="$TLA2TOOLS_JAR"
 zig build proofs -Dlean="$LEAN"
 ```
-
-### Cross-program requirements
-
-| Boundary | Required behavior on native and Wasm |
-| --- | --- |
-| [JavaScript host calls](../../javascript/000-overview/README.md#host-calls-and-replay) | Preserve call identity, timer order, output and the next request across restore. |
-| [Live workspaces](../002-volume/README.md#live-workspaces) | Share one provider and journal. Preserve peer writes when a job waits, stops or recovers. |
-| [Shell and utilities](../../shell/000-overview/README.md#script-inspection) | Inspect the whole script before dispatch. Never run a prefix on a different executor. |
-| [HTTP transport](../001-kernel/README.md#http-transport) | Check each hop and preserve binary Git transfers. Never repeat an unresolved request. |
-| [Python](../../python/000-overview/README.md#compatibility-levels) | Resume imports and writes in the same workspace. Verify each optional package with a workload. |
-
-Run each workload in isolation on native and Wasm with identical inputs, initial files, grants,
-replies and seeds. Compare event order, errors, dispatch counts and reopened files against an
-uninterrupted run. Never send a live effect twice for comparison. Report differences and skipped
-cases separately.
-
-Verify each program independently. Upgrades and rollbacks may change the program image for
-new jobs only. Active jobs and their snapshots retain the original image.
-
-### Recovery across programs
-
-Start with `[31,11]` in `input.json` and no log. From JavaScript, request one shell script.
-Run `jq -r '.[]' input.json | sort -n > numbers`. Use Python to append the sum without a
-newline to `log`, then return `cat log`. Require `11\n31\n` in `numbers`.
-
-Cut delivery after the journal saves `42`. Let a peer append `B`. Restore on the other target
-and emit the saved answer and a fresh read. Require `42/42B` and one script dispatch.
-Repeating the script produces `42B42/42B42`.
-
-Repeat the cut after the append but before the journal saves the result. Without a matching
-receipt, require `uncertain` and leave `42B` intact.
 
 ### Performance
 
@@ -145,14 +85,14 @@ Alternate release builds on the same machine, one at a time. Measure cold start,
 and resume with 1, 10 and 50 concurrent sessions. Record p50 and p95 latency, CPU, peak memory,
 errors and timeouts per workload and target. Report 95% bootstrap intervals for paired differences.
 
-Measure native bytes, optimized Wasm bytes and separately loaded data for each program mix.
-Keep the [standalone budgets](../../../bench/budgets.zon). Block release on a missed budget,
-a repeatable regression or a missing comparison. A faster workload cannot offset a slower one.
+Measure native bytes, optimized Wasm bytes and separately loaded data for each tool mix.
+Keep the [standalone budgets](../../../bench/budgets.zon). Check the imports of a files-only build
+for interpreter dependencies. A faster workload cannot offset a slower one.
 
 ## References
 
-- SDKs: [Zig](../../../src/sdk/root.zig), [Rust](../../../bindings/rust/src/os.rs) and [TypeScript](../../../bindings/ts/src/Os.ts)
-- Program contracts: [JavaScript](../../javascript/000-overview/README.md), [shell](../../shell/000-overview/README.md), [Python](../../python/000-overview/README.md) and [direct commands](../001-kernel/README.md#direct-commands)
+- SDKs: [Zig](../../../src/sdk/root.zig), [Rust](../../../bindings/rust/src/sandbox.rs) and [TypeScript](../../../bindings/ts/src/Sandbox.ts)
+- [Execution](../001-execution/README.md) and [private storage](../003-files/README.md#current-private-storage)
 
 ### Prior art
 

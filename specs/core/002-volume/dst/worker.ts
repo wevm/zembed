@@ -9,8 +9,8 @@ import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { Os } from '../../../../bindings/ts/dist/index.js'
-import { javascript } from '../../../../bindings/ts/dist/programs/index.js'
+import { Sandbox } from '../../../../bindings/ts/dist/index.js'
+import { javascript } from '../../../../bindings/ts/dist/tools/index.js'
 
 // The edit replaces just the A. An earlier B survives. A later B invalidates the edit.
 const source = `
@@ -64,8 +64,8 @@ async function prepare(view: Observation, useNative: boolean) {
     }
   }
 
-  await using machine = await Os.create({ programs: [javascript()] })
-  const cell = machine.js.spawn({ source })
+  await using machine = await Sandbox.create({ tools: [javascript()] })
+  const cell = machine.js.spawn(source)
   try {
     assert.deepEqual(cell.state.pending, [
       { id: 1, input: '/w/log', name: 'readVersioned', type: 'tool' },
@@ -134,7 +134,7 @@ async function recover(db: DatabaseSync, plan: Schedule) {
     // The Wasm SDK requests ordered events. The native driver must preserve that choice.
     assert.deepEqual(done, { status: 1, report: { calls: [], order: 'o', output } })
   } else {
-    await using machine = await Os.create({ programs: [javascript()] })
+    await using machine = await Sandbox.create({ tools: [javascript()] })
     const cell = machine.js.restore({ snapshot: saved.snapshot })
     try {
       assert.deepEqual(cell.state.events, [])
@@ -142,7 +142,7 @@ async function recover(db: DatabaseSync, plan: Schedule) {
         { id: 2, input: JSON.parse(saved.input), name: 'commitIfVersion', type: 'tool' },
       ])
       const state = cell.resolve({ id: 2, value })
-      assert.equal(state.status, 'done')
+      assert.equal(state.status, 'ok')
       assert.deepEqual(state.events, output)
       assert.deepEqual(state.pending, [])
     } finally {

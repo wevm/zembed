@@ -95,6 +95,7 @@ pub const Image = struct {
     machine: [16]u8,
     epoch: [16]u8,
     binding: Digest,
+    cwd: Bytes,
     root: Digest = undefined,
     slots: [32]Slot = undefined,
     used: u32 = 0,
@@ -114,16 +115,19 @@ pub const Image = struct {
 
     pub fn init(gpa: Allocator, key: Digest, nonce: [16]u8, id: Bytes, access: fs.Access) Error!Image {
         if (!validId(id)) return error.Unsupported;
+        if (access.cwd.len > fs.max_path) return error.Limit;
         return .{
             .gpa = gpa,
             .key = key,
             .machine = nonce,
             .epoch = nonce,
             .binding = hashParts(&.{ id, access.cwd, access.read, access.write }),
+            .cwd = try gpa.dupe(u8, access.cwd),
         };
     }
 
     pub fn deinit(self: *Image) void {
+        self.gpa.free(self.cwd);
         for (self.indexes.items) |*index| index.deinit(self.gpa);
         self.indexes.deinit(self.gpa);
         self.catalog.deinit(self.gpa);
@@ -133,6 +137,8 @@ pub const Image = struct {
     }
 
     pub fn create(self: *Image, tree: *fs.Volume) Error!void {
+        for (self.indexes.items) |*index| index.deinit(self.gpa);
+        self.indexes.clearRetainingCapacity();
         try self.indexes.resize(self.gpa, tree.files.items.len);
         for (self.indexes.items) |*index| index.* = .{ .path = "" };
         var it = tree.names.iterator();
@@ -146,7 +152,7 @@ pub const Image = struct {
             assert(index.path.len > 0);
             try self.encode(index, file, .seed);
         }
-        try self.directory();
+        try self.directory(tree);
         self.seal(tree.revision);
     }
 
@@ -157,15 +163,25 @@ pub const Image = struct {
         return key;
     }
 
-    fn directory(self: *Image) Error!void {
+    fn directory(self: *Image, tree: *fs.Volume) Error!void {
         const buf = &self.catalog;
         buf.clearRetainingCapacity();
-        try buf.appendSlice(self.gpa, "DIR1");
-        for (self.indexes.items) |index| {
+        try buf.appendSlice(self.gpa, "DIR3");
+        for (self.indexes.items, tree.files.items) |index, file| {
             try buf.appendSlice(self.gpa, &le(@intCast(index.path.len)));
             try buf.appendSlice(self.gpa, index.path);
             try buf.appendSlice(self.gpa, &le(@intCast(index.leaves.items.len)));
             for (index.leaves.items) |leaf| try buf.appendSlice(self.gpa, &leaf.ref);
+            try buf.appendSlice(self.gpa, &le(file.revision));
+        }
+        // A directory has no page index. The reserved count distinguishes an empty file.
+        var it = tree.names.iterator();
+        while (it.next()) |entry| {
+            if (entry.value_ptr.* < self.indexes.items.len) continue;
+            const path = entry.key_ptr.*;
+            try buf.appendSlice(self.gpa, &le(@intCast(path.len)));
+            try buf.appendSlice(self.gpa, path);
+            try buf.appendSlice(self.gpa, &le(std.math.maxInt(u32)));
         }
         self.root = try self.add(buf.items);
     }
@@ -300,18 +316,31 @@ pub const Image = struct {
 
     fn readCatalog(self: *Image, tree: *fs.Volume, data: Bytes) Error!void {
         var r: Reader = .{ .rest = data };
-        if (!std.mem.eql(u8, &try r.read(4), "DIR1")) return error.Corrupt;
+        const tag = try r.read(4);
+        const legacy = std.mem.eql(u8, &tag, "DIR1");
+        if (!legacy and !std.mem.eql(u8, &tag, "DIR3")) return error.Corrupt;
+        if (self.target_revision == 0) return error.Corrupt;
         var total: u32 = 0;
         while (r.rest.len > 0) {
             const name = try r.take(try r.int());
+            const count = try r.int();
+            // One recursive change can introduce multiple names at one revision.
+            if (!legacy) tree.revision = 1;
+            if (!legacy and count == std.math.maxInt(u32)) {
+                if (!std.mem.startsWith(u8, name, "/work/")) return error.Corrupt;
+                _ = try tree.apply(.{}, .{ .op = .mkdir, .path = name, .whole = true });
+                continue;
+            }
             const reply = try tree.apply(.{}, .{ .op = .seed, .path = name });
             try self.indexes.append(self.gpa, .{ .path = reply.path });
             const index = &self.indexes.items[self.indexes.items.len - 1];
-            const count = try r.int();
             if (count > @import("blocks.zig").max_pages - total) return error.Corrupt;
             total += count;
             try index.leaves.resize(self.gpa, count);
             for (index.leaves.items) |*leaf| leaf.* = .{ .ref = try r.read(40), .end = 0 };
+            const revision = if (legacy) self.target_revision else try r.int();
+            if (revision < 2 or revision > self.target_revision) return error.Corrupt;
+            tree.files.items[self.indexes.items.len - 1].revision = revision;
         }
         if (tree.revision > self.target_revision) return error.Corrupt;
         tree.revision = self.target_revision;
@@ -386,31 +415,37 @@ pub const Image = struct {
 
     pub fn apply(self: *Image, tree: *fs.Volume, access: fs.Access, r: fs.Request, request: ?Request) Error!fs.Reply {
         if (self.pending != 0 or self.need != null) return error.OwnershipLost;
-        if (r.op == .scope or r.op == .read or r.op == .text) return tree.apply(access, r);
         if (r.a.len > fs.max_file or r.b.len > fs.max_file) return error.Limit;
         const edit = r.op == .edit or r.op == .all;
-        const name = if (edit) try tree.authorizeEdit(access, r.path) else "";
+        if (edit) try fs.Volume.authorizeEdit(access, r.path);
         var receipt: ?Slot = null;
         var pos: u32 = 0;
         if (request) |req| {
             if (!edit or !validId(req.stream) or req.sequence == 0) return error.Unsupported;
             if (r.revision == 0) return error.Mismatch;
             const stream = digest(req.stream);
-            const input = hashParts(&.{ &self.machine, name, &le(r.revision), &le(r.start), &le(r.end), &le(@intFromBool(r.whole)), &le(@backingInt(r.op)), r.a, r.b });
+            const input = hashParts(&.{ &self.machine, r.path, &le(r.revision), &le(r.start), &le(r.end), &le(@intFromBool(r.whole)), &le(@backingInt(r.op)), r.a, r.b });
             pos = self.find(stream);
             if (pos == self.slots.len) return error.Limit;
             const last = if (pos < self.used) self.slots[pos].sequence else 0;
             if (req.sequence == last) {
                 const slot = self.slots[pos];
                 if (!std.mem.eql(u8, &input, &slot.input)) return error.Mismatch;
-                return .{ .status = slot.status, .path = name, .revision = slot.revision };
+                return .{
+                    .status = slot.status,
+                    .path = try tree.receiptName(r.path),
+                    .revision = slot.revision,
+                };
             }
             if (req.sequence < last) return error.Retired;
             if (req.sequence - last != 1) return error.Gap;
             receipt = .{ .stream = stream, .input = input, .sequence = req.sequence, .status = undefined, .revision = undefined };
         }
-        const result = if (edit) try tree.editStored(name, r) else try tree.apply(access, r);
-        if (result.status != .ok and receipt == null) return result;
+        const before = tree.revision;
+        var view = access;
+        view.anchor = self.cwd;
+        const result = if (edit) try tree.editStored(r.path, r) else try tree.apply(view, r);
+        if (tree.revision == before and receipt == null) return result;
         // Beyond this point the cache is a private proposal. Even an encoding failure
         // fences the owner until a new claim rebuilds it from the committed root.
         self.pending = 1;
@@ -421,12 +456,18 @@ pub const Image = struct {
             self.used = @max(self.used, pos + 1);
         }
         if (result.status == .ok) {
-            const slot = tree.names.get(result.path).?;
-            if (slot == self.indexes.items.len) try self.indexes.append(self.gpa, .{ .path = result.path });
-            const file = tree.files.items[slot];
-            try self.leaves.ensureTotalCapacity(self.gpa, file.live().len * (4 + @sizeOf(Ref)));
-            try self.encode(&self.indexes.items[slot], file, r.op);
-            try self.directory();
+            if (r.op == .rename or r.op == .remove or r.op == .copy) {
+                try self.create(tree);
+                return result;
+            }
+            if (r.op != .mkdir and r.op != .mkdtemp) {
+                const slot = tree.names.get(result.path).?;
+                if (slot == self.indexes.items.len) try self.indexes.append(self.gpa, .{ .path = result.path });
+                const file = tree.files.items[slot];
+                try self.leaves.ensureTotalCapacity(self.gpa, file.live().len * (4 + @sizeOf(Ref)));
+                try self.encode(&self.indexes.items[slot], file, r.op);
+            }
+            try self.directory(tree);
         }
         self.seal(tree.revision);
         return result;

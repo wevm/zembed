@@ -2,7 +2,7 @@
 
 Follow the [Uphill rules](.agents/uphill/rules.md), which `uphill rules --write` rewrites from each metric's `description`: @.agents/uphill/rules.md
 
-Zembed is an embeddable OS for agent harnesses. `Os` runs JavaScript in a fresh cell with scoped tools and limits. The standalone engine does no I/O and takes every buffer from its host. The [machine overview](specs/core/000-overview/) separates the SDK from proposed contracts.
+Zembed is an embeddable sandbox for agent harnesses. `Sandbox` runs JavaScript in a fresh cell with scoped tools and limits. The standalone engine does no I/O and takes every buffer from its host. The [machine overview](specs/core/000-overview/) separates the SDK from proposed contracts.
 
 > **Keep lessons with their subject.** Update this file for workflow corrections and conventions in the same change. Put hard-won tool and environment facts in **Learned facts**. Keep design research with the [specs](#documents).
 
@@ -140,14 +140,14 @@ vendor/          test262, checked out by `zig build test262`, never committed
 - **`zig build tidy` enforces the layering.** A file directly under `src` imports only `std`, `builtin`, `root`, and its siblings, and uses no `std.Io` beyond an in-memory `Writer` or `Reader`, no clock, entropy, process, thread, or page allocator. `src/cell/cellrun.zig` imports only `std`.
 - **The host owns every effect.** The cell reads the clock and entropy, and the host settles nested calls. The engine never opens a file, a socket, or a process, so the same code runs natively and in wasm.
 - **Decisions live in a `step`.** `cellrun.step` takes a state and an event and returns a plan, and the cell carries it out. That is what lets a lab rebuild state from plans alone.
-- **Programs.** Write the shell, its utilities and the Python interpreter from scratch in Zig. Use other implementations only for comparison. Programs share kernel services and own their continuations. Never fall back to host executables.
-- **Public modules.** Use `Os` as the only SDK entry point for execution. Keep the standalone Zig `zembed` and `cell` modules independent of `Os`.
+- **Tools.** Write the shell, its utilities and the Python interpreter from scratch in Zig. Use other implementations only for comparison. Tools share sandbox grants and limits and own their continuations. Never fall back to host executables.
+- **Public modules.** Use `Sandbox` as the only SDK entry point for execution. Keep the standalone Zig `zembed` and `cell` modules independent of `Sandbox`.
 
 ## Proof packets
 
-Keep OS chapters in `specs/core/` without an `os-` prefix. Put interpreter chapters in `specs/javascript/`, `specs/shell/` or `specs/python/`. Number each series from `000` for its overview. Link each chapter from the [index](specs/README.md).
+Keep sandbox chapters in `specs/core/` without an `os-` prefix. Put interpreter chapters in `specs/javascript/`, `specs/shell/` or `specs/python/`. Number each series from `000` for its overview. Link each chapter from the [index](specs/README.md).
 
-Keep each packet with its chapter. Keep law IDs and `-Dpackets` names independent of chapter numbers. For example, `cellrun` selects `specs/javascript/018-cells/` and `kernel` selects `specs/core/001-kernel/`.
+Keep each packet with its chapter. Keep law IDs and `-Dpackets` names independent of chapter numbers. For example, `cellrun` selects `specs/javascript/018-cells/` and `execution` selects `specs/core/001-execution/`.
 
 Keep the chapter in `README.md`. Put models and lab mutations in `tla/`, proofs and their checks in `lean/`, and simulation cases in `dst/`. Link shared runners under `tests/`. In spec chapters, use ASCII for layouts and Mermaid for flows.
 
@@ -306,16 +306,17 @@ Citation keys:
 
 - **One release.** Each verified push to `main` releases all three SDKs. Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other pushes bump the patch. Only the tag carries the version commit.
 - **One contract.** Mirror the Zig, TypeScript and Rust APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
-- **Program names.** Use established Unix command names (`sh`, `grep`) and Node or Bun API names (`fs`, `readFile`, `readdir`). Match the name to the behavior. Reserve implementation names such as `bash` and `node` for compatible runtimes.
-- **Registration.** Register programs through `programs`, including `fs()` for `os.fs`. Reserve `tools` for callbacks that guest code can call.
+- **Tool names.** Use established Unix command names (`sh`, `grep`) and Node or Bun API names (`fs`, `readFile`, `readdir`). Match the name to the behavior. Reserve implementation names such as `bash` and `node` for compatible runtimes.
+- **Registration.** Register tools through `tools` and define custom actions with `tool()`. Guests call `sandbox.name.action()`. The guest `tools` proxy requests manual settlement.
 - **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Bindings translate the wire format and drive the host. Never dispatch an outstanding call again on restore.
 - **Reply order.** When a host checkpoints queued results, save their delivery order and cursor with the cell. Sorting by call ID can change the winner of `Promise.race` and the next tool call, even when every call receives the right value.
-- **One comparison.** Drive the public APIs with the same cell sources, limits and host replies. Compare each stop, output, pending call and stored value. Name any normalization and explain why it preserves the contract. Test snapshot transfer across hosts, not just round trips on one host.
-- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/` and `bindings/rust/examples/`. Show the call through `Os` in the README. Copy whole lines from the examples.
+- **Shared conformance.** Ship each new or changed sandbox primitive with shared success and failure cases in the same change. Extend [the SDK suite](tests/sdk/parity.ts) across TypeScript, Zig and Rust. Exercise each affected public path. Manual settlement does not test automatic dispatch.
+- **One comparison.** Use identical sources, limits and host replies. Compare each stop, output, pending call, stored value and host effect. At a limit, check both sides of the boundary and which effects never ran. Explain each normalization. Test snapshot transfer across hosts, not just round trips on one host.
+- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/` and `bindings/rust/examples/`. Show the call through `Sandbox` in the README. Copy whole lines from the examples.
 - **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.14` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
 
 ```sh
-# Build all three hosts from the root and check all nine snapshot paths.
+# Check shared execution cases and all nine snapshot paths from the repository root.
 zig build test:sdk:conformance
 ```
 
@@ -341,7 +342,7 @@ zig build test:sdk:conformance
 ## Abstractions
 
 - **Start concrete, extract later.** Wait for three concrete uses before a general helper unless a hard boundary already exists.
-- **Inline arguments.** In code and examples, inline single-use values and write options directly at every call site. Share the resource, not a `config` object. Write `Os.create({ store, programs: [javascript()] })` and `Os.restore({ store, programs: [javascript()] })`.
+- **Inline arguments.** In code and examples, inline single-use values and write options directly at every call site. Share the resource, not a `config` object. Write `Sandbox.create({ store, tools: [javascript()] })` and `Sandbox.restore({ store, tools: [javascript()] })`.
 - **Prefer duplication over the wrong abstraction.** An abstraction that needs a flag or a mode per call site is the wrong one. Inline it.
 - **One authoritative copy.** Limits, texts, schemas, and constants live in one place and everything else derives from them.
 - **No wrapper that only renames.** A new layer must narrow a capability or add a contract.
@@ -377,18 +378,18 @@ Apply its writing rules, not its dictionary.
 ### Documents
 
 - Headings use sentence case. Headings in `AGENTS.md` are short labels. No questions or gerunds.
-- **Specs.** Follow `specs/template.md`. Define observable behavior independently of test cases. Turn downstream requirements into machine or program contracts without naming or linking the consuming harness.
+- **Specs.** Follow `specs/template.md`. Define observable behavior independently of test cases. Turn downstream requirements into sandbox or tool contracts without naming or linking the consuming harness.
 - **Research.** Link the chapter's `research/README.md` under `### Research` in its references. Open the paper with the design problem, the alternatives and why one fits. Explain its tradeoffs and what would change the recommendation. Keep guarantees in the spec.
 - **Research diagrams.** Open each research paper and supporting study with a concrete ASCII diagram after the problem statement. In the paper, trace one example through the design before `## Evidence`. In a study, show the experiment and its control. Label the decision, what changes and the observable result. Distinguish proposals and rejected paths from current behavior.
 - **Diagram review.** Use a `text` fence, spaces and at most 76 columns. Read the diagram without the surrounding prose. Check arrow alignment, values and outcomes against the cited source.
 - **Evidence.** Put sources, experiments and measurements under `## Evidence` at the end of the paper. Link longer studies in `research/evidence/` from that section. Cite primary sources and revisions. Include the workload, controls, results, limits and reproduction steps. Distinguish prototypes from SDK behavior.
-- `README.md` opens with Overview, Quick Prompt, Usage, Installation, Programs and Comparison. Copy Usage from `bindings/ts/examples/os.ts` starting at the imports. Put one install command per SDK in Installation. Group comparisons by program.
-- **Programs.** Define each program in the README table. Mention Code Mode for JavaScript. List bare export names under Register. Reserve calls and use cases for examples. Mark implemented APIs with ✅ and proposed APIs with 🔜.
-- **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using os = await Os.create({ ... })` with inline options and the program or tool call. Copy each `zig` block verbatim from a program in `examples/`.
+- **README.** Show usage and installation. Link the manual for guides on scoped access and recovery.
+- **Tools.** Show each tool inline in the README. Mark future tools as planned in the table and in each placeholder snippet.
+- **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using sandbox = await Sandbox.create({ ... })` with inline options and the tool call. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
-- Check facts against the code. Update docs and doc comments in the same change as the behavior, and run each example.
-- Omit comments from the README Usage and Programs examples. Start other code blocks with a comment, except JSON and diagrams.
+- Check facts against the code. Update docs and doc comments in the same change as the behavior. Run each available example and check placeholders against their specs.
+- Comment the step each README example illustrates. Start other code blocks with a comment, except JSON and diagrams.
 
 ## Commits
 
@@ -435,7 +436,7 @@ Release example:
 ## Learned facts
 
 - **ReleaseSafe fills undefined stack buffers.** Zig 0.17.1 wrote 4 KiB of `0xaa` on every `Volume.apply`, even for absolute paths. Check the generated code before putting a large scratch array on a hot path.
-- **The realm occupies part of the guest heap.** Check the smallest `Os` heap with `cargo test --features node --test os machine`. The Node image alone exceeds 1 MiB, which suffices for the default image.
+- **The realm occupies part of the guest heap.** Check the smallest `Sandbox` heap with `cargo test --features node --test sandbox machine`. The Node image alone exceeds 1 MiB, which suffices for the default image.
 - **A closure can outlive its source slot.** Reusing `sources[2]` across turns leaves `Function.prototype.toString` with offsets into unrelated text. Keep the source on the heap with the script's code.
 - **`jsdiff` hashes comments too.** After a comment edit, recompute the first 16 SHA-256 digits over the source that `caseOf` joins. Keep the recorded replies intact.
 - **An array in the test262 host inherits the test's setters.** Two Promise cases install a throwing setter on `Array.prototype[0]`. The host keeps output in a string so `$DONE` can report success without a call to that setter.

@@ -26,7 +26,7 @@ impl Store {
     fn open(name: &str) -> Result<Self> {
         Ok(match name {
             "zembed" => Self::Zembed(Os::create_lite(
-                os::Create::default().programs(vec![os::fs()]),
+                os::Create::default().tools(vec![os::fs()]),
             )?),
             "vfs" => {
                 let fs = MemoryFS::new();

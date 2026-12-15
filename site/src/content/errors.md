@@ -1,17 +1,20 @@
-# Receipts and errors
+# Results and errors
 
-A fresh run returns an `Os.Result` receipt. Check `status` before using the output. A guest can emit text and then throw an exception.
+Every run returns one result: a fresh run, a session turn and a guest’s nested `js.exec`. Each result keeps the output emitted before the stop. A guest can emit text and then throw an exception.
 
 |Status|Meaning|
 |---|---|
-|`exited`|The module finished with code `0`.|
-|`failed`|Check `reason` for `guest` or `permission-denied`.|
+|`ok`|The guest finished.|
+|`failed`|Read `error.message` and, when present, `error.stack`.|
+|`denied`|The guest called `tool` without a grant.|
 |`limited`|Check `limit` for `fuel`, `memoryBytes`, `operations` or `outputBytes`.|
 |`cancelled`|The host aborted the request or closed the owner.|
 
-A request that cannot start throws `Os.HostError` instead. Check `code` for a closed owner (`closed`), a forbidden grant (`denied`), invalid ceilings (`limit`) or malformed options (`unsupported`).
+Rust returns `Ok(Run)` or `Err(RunError)`. Zig returns a `Run` or an error, with details in `Diagnostics`.
 
-Session turns return `done` or `failed`. A failed turn includes `error.message` and sometimes `error.stack`. Cell operations can also throw `Errors.HostError` with these codes.
+A session turn that stops early still reports the values it stored, since the next turn reads them. TypeScript returns them in `stored`, Rust in `RunError::stored()` and Zig in `Diagnostics.stored`.
+
+A request that cannot start throws `Sandbox.HostError` instead. Check `code` for a closed owner (`closed`), a forbidden grant (`denied`), invalid ceilings (`limit`) or malformed options (`unsupported`). Cell operations can also throw `Errors.HostError` with these codes.
 
 |Host error code|What to check|
 |---|---|
@@ -36,34 +39,33 @@ If a run reports `The cell waits without a pending call.`, the promise has no ex
 
 ```js
 // Inspect a guest exception without losing output.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const failure = await os.js.exec({
-  source: `text('before'); throw Error('bad input')`,
-})
+await using sandbox = await Sandbox.create()
+const failure = await sandbox.js.exec(`text('before'); throw Error('bad input')`)
 if (failure.status === 'failed')
-  console.log(failure.output, failure.reason)
+  console.log(failure.output, failure.error.message)
 ```
 
 ```zig
-// The receipt owns partial output until deinit.
-var failure = try os.js.exec(.{
-    .source = "text('before'); throw Error('bad input')",
-});
-defer failure.deinit();
-std.debug.assert(failure.status.failed == .guest);
-std.debug.assert(std.mem.eql(u8, failure.output[0].text, "before"));
+// The diagnostics own the message and partial output until deinit.
+var diag: sdk.Diagnostics = .init(init.gpa);
+defer diag.deinit();
+const source = "text('before'); throw Error('bad input')";
+try std.testing.expectError(error.Failed, sandbox.js.exec(source, .{ .diagnostics = &diag }));
+std.debug.assert(std.mem.eql(u8, diag.failure.?.message, "Error: bad input"));
+std.debug.assert(std.mem.eql(u8, diag.output[0].text, "before"));
 ```
 
 ```rust
-// A guest exception still produces a receipt.
-let failure = os.js.exec("text('before'); throw Error('bad input')").await?;
-assert_eq!(failure.status, os::Outcome::Failed(os::Reason::Guest));
-assert_eq!(failure.output, [zembed::Output::Text("before".into())]);
+// A guest exception returns its message and the output before it.
+let failure = sandbox.js.exec("text('before'); throw Error('bad input')").await.unwrap_err();
+let zembed::RunError::Failed { error, .. } = &failure else { panic!("{failure}") };
+assert_eq!(error.message, "Error: bad input");
+assert_eq!(failure.output(), [zembed::Output::Text("before".into())]);
 ```
 
-The output still contains `before`. The reason is `guest`.
+The output still contains `before`. The message is `Error: bad input`.
 
 > **Diagnostics**
 >

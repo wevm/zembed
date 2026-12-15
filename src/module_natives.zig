@@ -256,7 +256,8 @@ pub fn importCall(vm: *Vm, end: u32, next: u32, op: @import("bytecode.zig").Op) 
         vm.stack[end - 1],
     };
     const f = Value.object(vm.realm.modules);
-    const input = if (compiler.modules) &args else args[1..3];
+    // The cell uses a true referrer for a synchronous static binding, null for import().
+    const input = if (compiler.modules) &args else args[1..];
     try @import("run.zig").invoke(vm, f, .undefined, input, end - 3, next, 0);
     return true;
 }

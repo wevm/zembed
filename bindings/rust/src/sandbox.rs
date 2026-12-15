@@ -1,200 +1,1491 @@
-//! Restrict synchronous library requests to a cell's explicit host capabilities.
-use crate::{Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+//! Scoped JavaScript and private files. Dropping the owner closes its views.
+pub mod files;
+pub use crate::native::Store;
+use crate::{
+    ActionError, Call, Cell, Error, ExecOptions, Language, Output, Run, RunError, Value, native,
+};
+use serde_json::value::RawValue;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    future::{Future, poll_fn},
+    ops::Deref,
+    pin::{Pin, pin},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Poll, Waker},
+};
 
-/// A workspace callback accepts a virtual filesystem request and returns its JSON reply.
-/// The provider confines symlinks and directory entries to the virtual workspace.
-/// File payloads use base64. Reads return `kind` and optional `data`, lists return `entries`.
-pub type Workspace = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
+/// Register each tool once. A custom tool groups its actions under one grant.
+pub struct Tool(ToolKind);
 
-/// Clocks in milliseconds, independent of the host process's clock.
-#[derive(Clone)]
-pub struct Clock {
-    /// Milliseconds since the Unix epoch.
-    pub wall: Arc<dyn Fn() -> f64 + Send + Sync>,
-    /// Milliseconds since a stable origin.
-    pub monotonic: Arc<dyn Fn() -> f64 + Send + Sync>,
+type Handler = Box<dyn Fn(Invocation, Value) -> crate::run::ActionFuture + Send + Sync>;
+
+/// The caller's authority, without owner operations.
+pub struct Invocation {
+    /// Call identifier from the interpreter or native dispatcher.
+    pub id: u32,
+    /// A scoped view that expires when the handler returns or its future drops.
+    pub sandbox: Arc<View>,
 }
 
-/// Private runtime providers. No provider reads the process environment or filesystem by default.
-#[derive(Default, Clone)]
-pub struct Sandbox {
-    /// Virtual working directory. The guest defaults to `/work`.
+enum ToolKind {
+    Custom(String, Vec<(String, Handler)>),
+    Invalid,
+    JavaScript(Box<JavaScriptOptions>),
+    // Keep the volume constructor out of JavaScript-only binaries.
+    Filesystem(fn(Arc<Shared>, Create, bool) -> Result<files::Files, HostError>),
+}
+
+/// Register the private filesystem. Use [`Sandbox::create_lite`] to omit JavaScript.
+pub fn fs() -> Tool {
+    Tool(ToolKind::Filesystem(files::Files::install))
+}
+
+/// Interpreter settings. Manual cells and sessions select their own language.
+pub struct JavaScriptOptions {
+    /// Accept TypeScript syntax in fresh runs. Defaults to true.
+    pub typescript: bool,
+    /// Additional ceilings for manual cells and sessions.
+    pub limits: crate::Limits,
+    /// Maximum room for new writes.
+    pub storage_bytes: Option<u32>,
+    /// Library providers. Node uses the private volume unless an explicit workspace replaces it.
+    #[cfg(feature = "web")]
+    pub sandbox: crate::JavaScriptSandbox,
+}
+
+impl Default for JavaScriptOptions {
+    fn default() -> Self {
+        Self {
+            typescript: true,
+            limits: crate::Limits::default(),
+            storage_bytes: None,
+            #[cfg(feature = "web")]
+            sandbox: crate::JavaScriptSandbox::default(),
+        }
+    }
+}
+
+/// Create a named tool. Register at least one action before installation.
+pub fn tool(name: impl Into<String>) -> Tool {
+    Tool(ToolKind::Custom(name.into(), Vec::new()))
+}
+
+fn valid_name(name: &str) -> bool {
+    // Match the guest proxy and the TypeScript tool registry.
+    !matches!(
+        name,
+        "" | "then"
+            | "__proto__"
+            | "constructor"
+            | "toString"
+            | "valueOf"
+            | "hasOwnProperty"
+            | "propertyIsEnumerable"
+            | "isPrototypeOf"
+            | "toLocaleString"
+            | "__defineGetter__"
+            | "__defineSetter__"
+            | "__lookupGetter__"
+            | "__lookupSetter__"
+    ) && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+impl Tool {
+    /// Register a custom action for the invocation and JSON input. Installation rejects
+    /// duplicate names and attempts to extend a built-in tool.
+    /// Each call owns its future, so calls can overlap. Cancellation drops the future.
+    #[must_use]
+    pub fn action<F>(
+        mut self,
+        name: impl Into<String>,
+        handler: impl Fn(Invocation, Value) -> F + Send + Sync + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<Value, ActionError>> + Send + 'static,
+    {
+        let ToolKind::Custom(_, actions) = &mut self.0 else {
+            return Self(ToolKind::Invalid);
+        };
+        actions.push((
+            name.into(),
+            Box::new(move |context, input| Box::pin(handler(context, input))),
+        ));
+        self
+    }
+}
+
+impl From<JavaScriptOptions> for Tool {
+    fn from(options: JavaScriptOptions) -> Self {
+        Self(ToolKind::JavaScript(Box::new(options)))
+    }
+}
+
+/// Register the built-in interpreter with default settings.
+pub fn javascript() -> Tool {
+    JavaScriptOptions::default().into()
+}
+
+/// Per-run ceilings. An omitted field inherits its parent ceiling.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// Positive fuel units including setup. Defaults to ten billion. Manual cells and
+    /// sessions need at least 20,000 and round down to multiples of 10,000.
+    pub fuel: Option<u64>,
+    /// Guest heap bytes, between 2 and 64 MiB to fit all three built-in images.
+    pub memory_bytes: Option<u32>,
+}
+
+/// Configure shipped tools and freeze the machine's grants.
+#[derive(Default)]
+pub struct Create {
+    /// Host-owned storage for private files and edit receipts.
+    pub store: Option<Store>,
+    /// Machine name within the store. Defaults to `default` for stored owners.
+    pub id: Option<String>,
+    /// Explicit registrations replace matching defaults. Lite installs only these tools.
+    pub tools: Vec<Tool>,
+    /// Seed absolute paths under /work in order. Duplicate paths fail creation.
+    pub files: Vec<(String, Vec<u8>)>,
+    /// Directory for relative paths. Defaults to /work.
     pub cwd: Option<String>,
-    /// Explicit environment entries, never the process environment.
-    pub env: BTreeMap<String, String>,
-    /// Node workspace. Only the listed roots reach this callback.
-    pub fs: Option<Workspace>,
-    /// Absolute virtual roots for reads and directory listings.
-    pub read: Vec<String>,
-    /// Absolute virtual roots for changes, including both sides of a rename.
-    pub write: Vec<String>,
-    /// Optional wall and monotonic clock overrides.
-    pub clock: Option<Clock>,
-    /// Optional `Math.random` override. Values must fall in `[0, 1)`.
-    pub random: Option<Arc<dyn Fn() -> f64 + Send + Sync>>,
-    /// Fill a bounded buffer with random bytes. Return false on failure.
-    pub bytes: Option<ByteSource>,
-    /// Synchronous string requests from a custom image. Return None to deny a request.
-    pub exchange: Option<Exchange>,
+    /// Private reads and writes by default.
+    pub permissions: Option<files::Permissions>,
+    /// Initial ceilings.
+    pub limits: Limits,
 }
 
-/// A bounded request and reply on the synchronous image bridge.
-pub type Exchange = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
+impl Create {
+    /// Register the supplied tools.
+    #[must_use]
+    pub fn tools(mut self, tools: Vec<Tool>) -> Self {
+        self.tools = tools;
+        self
+    }
 
-/// A source of random bytes for web crypto and Node.
-pub type ByteSource = Arc<dyn Fn(&mut [u8]) -> bool + Send + Sync>;
+    /// Seed the private volume in order.
+    #[must_use]
+    pub fn files(mut self, files: Vec<(String, Vec<u8>)>) -> Self {
+        self.files = files;
+        self
+    }
 
-/// Restrictions on the runtime sandbox. An omitted field inherits the runtime grant.
-#[derive(Debug, Default, Clone)]
-pub struct Grants {
-    /// Keep only these environment keys.
-    pub env: Option<Vec<String>>,
-    /// Intersect the readable roots with these virtual paths.
-    pub read: Option<Vec<String>>,
-    /// Intersect the writable roots with these virtual paths.
-    pub write: Option<Vec<String>>,
-    /// False withholds the runtime clock provider.
-    pub clock: Option<bool>,
-    /// False withholds the runtime random number provider.
-    pub random: Option<bool>,
-    /// False withholds the runtime byte provider.
-    pub bytes: Option<bool>,
-    /// False withholds the custom image exchange.
-    pub exchange: Option<bool>,
+    /// Set the guest heap ceiling in bytes.
+    #[must_use]
+    pub const fn memory_bytes(mut self, bytes: u32) -> Self {
+        self.limits.memory_bytes = Some(bytes);
+        self
+    }
 }
 
-fn valid(path: &str) -> bool {
-    path == "/"
-        || (path.starts_with('/')
-            && !path.contains(['\0', '\\'])
-            && path
-                .split('/')
-                .skip(1)
-                .all(|part| !matches!(part, "" | "." | "..")))
+/// Each omitted list inherits its parent. An empty list removes every name in that list.
+#[derive(Default)]
+pub struct Scope {
+    /// Change the directory for relative paths.
+    pub cwd: Option<String>,
+    /// Restrict the private roots. Empty grants deny all file access.
+    pub permissions: Option<files::Permissions>,
+    /// Keep only these tools.
+    pub tools: Option<Vec<String>>,
+    /// Lower resource ceilings.
+    pub limits: Limits,
 }
 
-fn under(path: &str, root: &str) -> bool {
-    root == "/" || path == root || path.strip_prefix(root).is_some_and(|s| s.starts_with('/'))
+impl Scope {
+    /// Keep only the named tools. An empty list denies all tools.
+    #[must_use]
+    pub fn tools(mut self, tools: Vec<String>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    /// Lower the fuel ceiling for this view.
+    #[must_use]
+    pub const fn fuel(mut self, fuel: u64) -> Self {
+        self.limits.fuel = Some(fuel);
+        self
+    }
 }
 
-fn intersect(roots: Vec<String>, requested: Option<Vec<String>>) -> Vec<String> {
-    let mut roots = roots;
-    roots.retain(|root| valid(root));
-    let Some(mut paths) = requested else {
-        return roots;
+/// Inputs for a fresh JavaScript module.
+#[derive(Default)]
+pub struct Exec<'a> {
+    /// Keep only these tools for this invocation.
+    pub tools: Option<Vec<String>>,
+    /// Narrow resource ceilings for this invocation.
+    pub limits: Limits,
+    /// Completion interrupts slices and pending calls.
+    pub cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + 'a>>>,
+}
+
+impl<'a> Exec<'a> {
+    /// Lower the fuel ceiling for this run.
+    #[must_use]
+    pub const fn fuel(mut self, fuel: u64) -> Self {
+        self.limits.fuel = Some(fuel);
+        self
+    }
+
+    /// Keep only the named tools, including `js` for this run.
+    #[must_use]
+    pub fn tools(mut self, tools: Vec<String>) -> Self {
+        self.tools = Some(tools);
+        self
+    }
+
+    /// Interrupt this run when the signal resolves.
+    #[must_use]
+    pub fn cancel(mut self, signal: impl Future<Output = ()> + Send + 'a) -> Self {
+        self.cancel = Some(Box::pin(signal));
+        self
+    }
+}
+
+/// The resource that stopped the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    /// Instruction budget.
+    Fuel,
+    /// Guest heap.
+    MemoryBytes,
+    /// Concurrent pending calls or the shared action budget.
+    Operations,
+    /// Report or aggregate output size.
+    OutputBytes,
+}
+
+impl Limit {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Fuel => "fuel",
+            Self::MemoryBytes => "memoryBytes",
+            Self::Operations => "operations",
+            Self::OutputBytes => "outputBytes",
+        }
+    }
+}
+
+/// A stop the driver decides before the engine finishes.
+pub(crate) enum Stop {
+    Denied(String),
+    Invalid,
+    Limited(Limit),
+}
+
+/// The JSON a guest parent receives from `js.exec`, in the key order every SDK writes.
+#[derive(serde::Serialize)]
+struct Wire<'a> {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<WireFailure<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<&'static str>,
+    output: Vec<WireOutput<'a>>,
+    stored: &'a crate::Stored,
+}
+
+#[derive(serde::Serialize)]
+struct WireFailure<'a> {
+    message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stack: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum WireOutput<'a> {
+    Text {
+        text: &'a str,
+    },
+    Image {
+        #[serde(rename = "dataUrl")]
+        data_url: &'a str,
+        detail: &'a str,
+    },
+}
+
+/// Serialize a guest result. Host failures have no wire form and return `None`.
+fn wire(result: &Result<crate::Run, crate::RunError>) -> Option<Result<Box<RawValue>, HostError>> {
+    use crate::RunError;
+    let empty = crate::Stored::new();
+    let mut wire = Wire {
+        status: "ok",
+        error: None,
+        tool: None,
+        limit: None,
+        output: vec![],
+        stored: &empty,
     };
-    paths.retain(|path| valid(path));
-    let mut allowed: Vec<_> = roots
+    let output = match result {
+        Ok(run) => {
+            wire.stored = &run.stored;
+            &run.output
+        }
+        Err(RunError::Failed { error, output, .. }) => {
+            wire.status = "failed";
+            wire.error = Some(WireFailure {
+                message: &error.message,
+                stack: error.stack.as_deref(),
+            });
+            output
+        }
+        Err(RunError::Denied { tool, output, .. }) => {
+            wire.status = "denied";
+            wire.tool = Some(tool);
+            output
+        }
+        Err(RunError::Limited { limit, output, .. }) => {
+            wire.status = "limited";
+            wire.limit = Some(limit.name());
+            output
+        }
+        Err(RunError::Cancelled { output }) => {
+            wire.status = "cancelled";
+            output
+        }
+        Err(RunError::Host(_)) => return None,
+    };
+    wire.output = output
         .iter()
-        .filter(|root| paths.iter().any(|path| under(root, path)))
-        .cloned()
+        .map(|item| match item {
+            Output::Text(text) => WireOutput::Text { text },
+            Output::Image { data_url, detail } => WireOutput::Image { data_url, detail },
+        })
         .collect();
-    allowed.extend(
-        paths
-            .into_iter()
-            .filter(|path| roots.iter().any(|root| under(path, root))),
-    );
-    allowed
+    Some(serde_json::value::to_raw_value(&wire).map_err(|_| HostError::Limit))
+}
+
+/// Failure to admit or drive a run.
+#[derive(Debug, PartialEq, Eq)]
+pub enum HostError {
+    /// A custom tool rejected the invocation.
+    Action(ActionError),
+    /// Create found a stored machine under this name.
+    AlreadyExists,
+    /// A stored object failed authentication or validation.
+    Corrupt,
+    /// A request skipped a sequence number.
+    Gap,
+    /// The saved request names different inputs.
+    Mismatch,
+    /// The store no longer selects this owner.
+    OwnershipLost,
+    /// A subsequent request replaced this receipt.
+    Retired,
+    /// The store refused the operation.
+    Storage,
+    /// The driver cannot establish whether publication succeeded.
+    Uncertain,
+    /// Owner has closed.
+    Closed,
+    /// Missing or expanded permission.
+    Denied,
+    /// The name is not a canonical virtual path.
+    InvalidPath,
+    /// The window does not cover the required lines.
+    InvalidRange,
+    /// Invalid UTF-8 or an empty edit pattern.
+    InvalidText,
+    /// A file or parent directory does not exist.
+    NotFound,
+    /// A path component is not a directory.
+    NotDirectory,
+    /// The operation requires a regular file.
+    IsDirectory,
+    /// A directory still contains entries.
+    NotEmpty,
+    /// An exclusive operation found an existing entry.
+    Exists,
+    /// Zero, too small or expanded resource limit.
+    Limit,
+    /// Invalid registration.
+    Unsupported,
+    /// Underlying host failure.
+    Driver(Error),
+}
+
+impl fmt::Display for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
+impl std::error::Error for HostError {}
+
+/// The effective grants of one immutable view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Effective private directory, absent without the filesystem.
+    pub cwd: Option<String>,
+    /// Effective private roots, absent without the filesystem.
+    pub permissions: Option<files::Permissions>,
+    /// Effective ceilings, including inherited defaults.
+    pub limits: Limits,
+    /// Allowed interpreters.
+    pub languages: Vec<String>,
+    /// Granted custom tools.
+    pub tools: Vec<String>,
+}
+
+#[derive(Clone)]
+struct Grants {
+    #[cfg(feature = "node")]
+    workspace: Arc<crate::providers::Adapter>,
+    budget: Option<Arc<Budget>>,
+    depth: u8,
+    capabilities: Arc<Capabilities>,
+    files: bool,
+    fuel: u64,
+    memory: u32,
+}
+
+impl Grants {
+    fn names(&self) -> Vec<&str> {
+        self.capabilities
+            .languages
+            .iter()
+            .map(String::as_str)
+            .chain(self.files.then_some("fs"))
+            .chain(self.capabilities.tools.iter().map(String::as_str))
+            .collect()
+    }
+
+    fn narrow(&self, options: Scope) -> Result<Self, HostError> {
+        let mut child = self.clone();
+        if let Some(names) = options.tools {
+            let mut seen = BTreeSet::new();
+            if names
+                .iter()
+                .any(|name| name.is_empty() || !seen.insert(name.as_str()))
+            {
+                return Err(HostError::Unsupported);
+            }
+            let caps = Arc::make_mut(&mut child.capabilities);
+            if names.iter().any(|name| match name.as_str() {
+                "fs" => !self.files,
+                "js" => caps.languages.is_empty(),
+                _ => !caps.tools.contains(name),
+            }) {
+                return Err(HostError::Denied);
+            }
+            child.files = seen.contains("fs");
+            caps.languages.retain(|p| seen.contains(p.as_str()));
+            caps.tools.retain(|p| seen.contains(p.as_str()));
+        }
+        child.fuel = options.limits.fuel.unwrap_or(self.fuel);
+        child.memory = options.limits.memory_bytes.unwrap_or(self.memory);
+        if !(1..=self.fuel).contains(&child.fuel)
+            || !(2 << 20..=self.memory).contains(&child.memory)
+        {
+            return Err(HostError::Limit);
+        }
+        Ok(child)
+    }
+}
+
+// A flat lineage keeps drops iterative and needs no owner registry of idle views.
+#[derive(Clone, Default)]
+struct Branch(Arc<[Arc<AtomicBool>]>);
+
+impl Branch {
+    fn child(&self) -> Self {
+        let mut lineage = self.0.to_vec();
+        lineage.push(Arc::default());
+        Self(lineage.into())
+    }
+
+    fn revoked(&self) -> bool {
+        self.0.iter().any(|flag| flag.load(Ordering::Acquire))
+    }
+}
+
+#[derive(Default)]
+struct Active {
+    closed: bool,
+    handlers: u32,
+    volume: Option<native::Volume>,
+    next: u64,
+    waiting: BTreeMap<u64, (Branch, Waker)>,
+}
+
+pub(crate) struct Shared {
+    binding: std::hash::RandomState,
+    actions: BTreeMap<String, Handler>,
+    language: Language,
+    active: Mutex<Active>,
+}
+
+impl Shared {
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        if self.lock().closed {
+            return Err(Error::Closed);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn drive_session<T, E: From<Error>>(
+        &self,
+        work: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
+        let mut registration =
+            Registration::start(self, &Branch::default()).map_err(|error| match error {
+                HostError::Limit => Error::Limit,
+                _ => Error::Closed,
+            })?;
+        let mut future = pin!(work);
+        poll_fn(|cx| {
+            if registration.closed(cx.waker()) {
+                return Poll::Ready(Err(Error::Canceled.into()));
+            }
+            future.as_mut().poll(cx)
+        })
+        .await
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Active> {
+        self.active.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Sandbox owner. Views share its tools and lifetime.
+pub struct Sandbox {
+    /// The selected machine name, absent without a store.
+    pub id: Option<String>,
+    /// The owner can also drive cells and persistent sessions.
+    pub js: JavaScript,
+}
+
+/// The machine's JavaScript tool. Views only borrow its isolated execution API.
+pub struct JavaScript {
+    view: View,
+    pub(crate) limits: crate::Limits,
+    pub(crate) storage_bytes: Option<u32>,
+    #[cfg(feature = "web")]
+    pub(crate) sandbox: crate::JavaScriptSandbox,
+}
+
+impl Deref for JavaScript {
+    type Target = Scoped;
+    fn deref(&self) -> &Scoped {
+        &self.view.js
+    }
+}
+
+impl JavaScript {
+    pub(crate) fn names(&self) -> Vec<&str> {
+        self.grants.names()
+    }
+
+    #[cfg(feature = "web")]
+    pub(crate) fn providers(&self, grants: crate::Grants) -> crate::providers::Adapter {
+        let host = crate::providers::Adapter {
+            host: self.sandbox.clone(),
+            private: false,
+        };
+        #[cfg(feature = "node")]
+        let host = self.fs.workspace(host);
+        host.restrict(grants)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        self.shared.check()?;
+        if self.grants.capabilities.languages.is_empty() {
+            return Err(Error::Denied);
+        }
+        if self.limits.max_checks == 0 {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
 }
 
 impl Sandbox {
-    pub(crate) fn restrict(&self, grants: Grants) -> Self {
-        let mut host = self.clone();
-        if let Some(names) = grants.env {
-            host.env.retain(|name, _| names.contains(name));
-        }
-        host.read = intersect(host.read, grants.read);
-        host.write = intersect(host.write, grants.write);
-        if grants.clock == Some(false) {
-            host.clock = None;
-        }
-        if grants.random == Some(false) {
-            host.random = None;
-        }
-        if grants.bytes == Some(false) {
-            host.bytes = None;
-        }
-        if grants.exchange == Some(false) {
-            host.exchange = None;
-        }
-        host
+    /// Start JavaScript and private files with default ceilings.
+    ///
+    /// # Errors
+    /// Returns the admission error from [`Self::create`].
+    pub fn new() -> Result<Self, HostError> {
+        Self::create(Create::default())
     }
 
-    pub(crate) fn answer(&self, request: &[u8], capacity: u32) -> Option<Vec<u8>> {
-        let (op, input): (&str, Value) = serde_json::from_slice(request).ok()?;
-        let reply = match op {
-            "policy" if input.is_null() => json!({
-                "clock": self.clock.is_some(), "random": self.random.is_some()
-            }),
-            "info" if input.is_null() => {
-                let mut info = json!({"connected": self.fs.is_some(), "env": self.env});
-                if let Some(cwd) = self.cwd.as_ref().filter(|path| valid(path)) {
-                    info.as_object_mut()?.insert("cwd".into(), json!(cwd));
-                }
-                info
-            }
-            "fs" => self.workspace(&input)?,
-            "exchange" => Value::String(self.exchange.as_ref()?(input.as_str()?)?),
-            "bytes" => {
-                let fill = self.bytes.as_ref()?;
-                let n = u32::try_from(input.as_u64()?).ok()?;
-                if n > capacity / 2 {
-                    return None;
-                }
-                let mut bytes = vec![0; n as usize];
-                if !fill(&mut bytes) {
-                    return None;
-                }
-                // Serialize the byte slice directly instead of allocating one Value per byte.
-                return serde_json::to_vec(&bytes).ok();
-            }
-            "wall" | "monotonic" | "random" if input.is_null() => {
-                let number = match op {
-                    "wall" => (self.clock.as_ref()?.wall)(),
-                    "monotonic" => (self.clock.as_ref()?.monotonic)(),
-                    _ => (self.random.as_ref()?)(),
-                };
-                if op == "random" && !(0.0..1.0).contains(&number) {
-                    return None;
-                }
-                Value::Number(serde_json::Number::from_f64(number)?)
-            }
-            _ => return None,
-        };
-        serde_json::to_vec(&reply).ok()
+    /// Configure one tool and keep the other defaults.
+    ///
+    /// # Errors
+    /// Rejects invalid registrations and ceilings.
+    pub fn with_tool(tool: impl Into<Tool>) -> Result<Self, HostError> {
+        Self::create(Create::default().tools(vec![tool.into()]))
     }
 
-    fn workspace(&self, input: &Value) -> Option<Value> {
-        let fs = self.fs.as_ref()?;
-        let op = input.get("op")?.as_str()?;
-        let path = |key: &str| input.get(key)?.as_str();
-        let writable =
-            |p: &str| valid(p) && !under(p, "/tmp") && self.write.iter().any(|root| under(p, root));
-        let allowed = match op {
-            "read" | "list" => {
-                let p = path("path")?;
-                if !valid(p) || under(p, "/tmp") {
-                    return None;
-                }
-                if !self.read.iter().any(|root| under(p, root)) {
-                    if op == "read"
-                        && self
-                            .read
-                            .iter()
-                            .chain(&self.write)
-                            .any(|root| under(root, p))
+    /// Install `js` and `fs`. Explicit registrations replace matching defaults.
+    ///
+    /// # Errors
+    /// Rejects invalid registrations and ceilings.
+    pub fn create(options: Create) -> Result<Self, HostError> {
+        Self::install::<true>(options, false)
+    }
+
+    /// Claim private files and edit receipts. JavaScript starts fresh.
+    /// # Errors
+    /// Refuses missing, damaged or differently scoped machines.
+    pub fn restore(options: Create) -> Result<Self, HostError> {
+        Self::install::<true>(options, true)
+    }
+
+    /// Install only explicit tools. An empty list grants neither files nor JavaScript.
+    ///
+    /// # Errors
+    /// Rejects duplicate tools, invalid grants and file options without a filesystem.
+    pub fn create_lite(options: Create) -> Result<Self, HostError> {
+        Self::install::<false>(options, false)
+    }
+
+    /// Claim a stored volume with explicit tools only.
+    /// # Errors
+    /// Requires a store, a filesystem and the original grants.
+    pub fn restore_lite(options: Create) -> Result<Self, HostError> {
+        Self::install::<false>(options, true)
+    }
+
+    fn install<const DEFAULTS: bool>(
+        mut options: Create,
+        restore: bool,
+    ) -> Result<Self, HostError> {
+        if (restore && !options.files.is_empty())
+            || (options.store.is_none() && (restore || options.id.is_some()))
+        {
+            return Err(HostError::Unsupported);
+        }
+        let id = options
+            .store
+            .as_ref()
+            .map(|_| options.id.get_or_insert_with(|| "default".into()).clone());
+        let mut js = None;
+        let mut files = None;
+        let mut custom = Vec::new();
+        let mut actions = BTreeMap::new();
+        for Tool(tool) in std::mem::take(&mut options.tools) {
+            match tool {
+                ToolKind::Custom(name, handlers) => {
+                    if !valid_name(&name)
+                        || matches!(
+                            name.as_str(),
+                            "js" | "fs"
+                                | "scope"
+                                | "close"
+                                | "capabilities"
+                                | "id"
+                                | "invoke"
+                                | "revoke"
+                        )
+                        || handlers.is_empty()
+                        || custom.contains(&name)
                     {
-                        return Some(json!({"kind":"dir"}));
+                        return Err(HostError::Unsupported);
                     }
-                    return Some(json!({"kind": "none", "entries": []}));
+                    for (action, handler) in handlers {
+                        if !valid_name(&action)
+                            || actions
+                                .insert(format!("{name}.{action}"), handler)
+                                .is_some()
+                        {
+                            return Err(HostError::Unsupported);
+                        }
+                    }
+                    custom.push(name);
                 }
-                true
+                ToolKind::JavaScript(value) if js.is_none() => js = Some(value),
+                ToolKind::Filesystem(install) if files.is_none() => files = Some(install),
+                _ => return Err(HostError::Unsupported),
             }
-            "write" | "append" | "mkdir" | "remove" => writable(path("path")?),
-            "rename" => writable(path("from")?) && writable(path("to")?),
-            _ => false,
+        }
+        if DEFAULTS {
+            files.get_or_insert(files::Files::install);
+        }
+        if files.is_none()
+            && (id.is_some()
+                || !options.files.is_empty()
+                || options.cwd.is_some()
+                || options.permissions.is_some())
+        {
+            return Err(HostError::Unsupported);
+        }
+        let languages = if DEFAULTS || js.is_some() {
+            vec!["js".into()]
+        } else {
+            vec![]
         };
-        if allowed { fs(input) } else { None }
+        let tool = js.unwrap_or_default();
+        let grants = Grants {
+            #[cfg(feature = "node")]
+            workspace: Arc::new(crate::providers::Adapter {
+                host: tool.sandbox.clone(),
+                private: false,
+            }),
+            budget: None,
+            depth: 0,
+            capabilities: Arc::new(Capabilities {
+                cwd: None,
+                permissions: None,
+                limits: Limits::default(),
+                languages,
+                tools: custom,
+            }),
+            files: files.is_some(),
+            fuel: 10_000_000_000,
+            memory: 64 << 20,
+        }
+        .narrow(Scope {
+            limits: options.limits,
+            ..Scope::default()
+        })?;
+        let mut limits = tool.limits;
+        // Cell.budget adds an interval. A zero result cannot express a finite ceiling.
+        let checks = (grants.fuel / 10_000).saturating_sub(1);
+        limits.max_checks = if limits.max_checks == 0 {
+            checks
+        } else {
+            limits.max_checks.min(checks)
+        };
+        limits.memory_bytes = limits.memory_bytes.min(u64::from(grants.memory));
+        let shared = Arc::new(Shared {
+            binding: std::hash::RandomState::new(),
+            actions,
+            language: if tool.typescript {
+                Language::Ts
+            } else {
+                Language::Js
+            },
+            active: Mutex::default(),
+        });
+        let fs = match files {
+            Some(install) => install(Arc::clone(&shared), options, restore)?,
+            None => files::Files::disabled(Arc::clone(&shared)),
+        };
+        Ok(Self {
+            id,
+            js: JavaScript {
+                view: View::new(shared, fs, grants),
+                limits,
+                storage_bytes: tool.storage_bytes,
+                #[cfg(feature = "web")]
+                sandbox: tool.sandbox,
+            },
+        })
+    }
+
+    /// Invalidate every view and wake all pending runs. No executor runs under the lock.
+    pub fn close(&self) {
+        self.js.view.revoke();
+    }
+}
+
+impl Deref for Sandbox {
+    type Target = View;
+    fn deref(&self) -> &View {
+        &self.js.view
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
+/// A view can only narrow its own grants.
+pub struct View {
+    /// Private files. Unregistered and disabled tools deny calls.
+    pub fs: files::Files,
+    /// Scoped JavaScript interpreter.
+    pub js: Scoped,
+}
+
+impl View {
+    fn new(shared: Arc<Shared>, fs: files::Files, mut grants: Grants) -> Self {
+        let caps = Arc::make_mut(&mut grants.capabilities);
+        caps.limits = Limits {
+            fuel: Some(grants.fuel),
+            memory_bytes: Some(grants.memory),
+        };
+        caps.cwd = fs.access.as_ref().map(|a| a.cwd.clone());
+        caps.permissions = fs.access.as_ref().map(|a| files::Permissions {
+            read: a.read.split_terminator('\0').map(str::to_owned).collect(),
+            write: a.write.split_terminator('\0').map(str::to_owned).collect(),
+        });
+        // Guest file calls reserve their own budget, so only the handler's view is metered.
+        let mut inner = fs.clone();
+        inner.meter = None;
+        Self {
+            js: Scoped {
+                shared,
+                fs: inner,
+                grants,
+            },
+            fs,
+        }
+    }
+
+    /// Close this view and its descendants. Repeated calls have no effect.
+    /// Revoking the root closes the owner. Only affected operations receive a wakeup.
+    /// Active JavaScript runs return [`RunError::Cancelled`]. Pending native calls and new
+    /// operations return [`HostError::Closed`].
+    pub fn revoke(&self) {
+        let mut active = self.js.shared.lock();
+        let mut volume = None;
+        if let Some(flag) = self.js.fs.branch.0.last() {
+            if flag.swap(true, Ordering::AcqRel) {
+                return;
+            }
+        } else {
+            active.closed = true;
+            volume = active.volume.take();
+        }
+        let closed = active.closed;
+        let mut wake = Vec::new();
+        active.waiting.retain(|_, (branch, waker)| {
+            if closed || branch.revoked() {
+                wake.push(std::mem::replace(waker, Waker::noop().clone()));
+                return false;
+            }
+            true
+        });
+        drop(active);
+        drop(volume);
+        for waker in wake {
+            waker.wake();
+        }
+    }
+
+    /// Invoke a qualified action such as `market.price` with this view's grants.
+    /// Nested actions share 256 calls, 16 levels and 64 MiB of JSON inputs and replies.
+    /// The owner admits 256 simultaneous handlers until they settle or drop.
+    ///
+    /// # Errors
+    /// Rejects missing tools, closed owners, exhausted budgets and failed actions.
+    pub async fn invoke(&self, name: &str, input: Value) -> Result<Value, HostError> {
+        self.check()?;
+        let driver = self.js.driver(self.js.grants.clone(), false);
+        if !driver.allows(name) {
+            return Err(HostError::Denied);
+        }
+        let id = driver.reserve(&input)?;
+        match driver.action(name, id, input).await? {
+            Reply::Json(value) => Ok(value),
+            Reply::Wire(raw) => serde_json::from_str(raw.get()).map_err(|_| HostError::Limit),
+        }
+    }
+
+    fn check(&self) -> Result<(), HostError> {
+        if self.js.shared.lock().closed || self.js.fs.branch.revoked() {
+            return Err(HostError::Closed);
+        }
+        Ok(())
+    }
+
+    /// Inspect effective grants without borrowing any handlers.
+    pub fn capabilities(&self) -> &Capabilities {
+        &self.js.grants.capabilities
+    }
+
+    /// Derive a view without owner actions.
+    ///
+    /// # Errors
+    /// Rejects closed owners and any expansion of authority or limits.
+    pub fn scope(&self, options: Scope) -> Result<Self, HostError> {
+        self.check()?;
+        let Scope {
+            cwd, permissions, ..
+        } = options;
+        let grants = self.js.grants.narrow(Scope {
+            tools: options.tools,
+            limits: options.limits,
+            ..Scope::default()
+        })?;
+        let mut fs = self.js.fs.scope(cwd, permissions, grants.files)?;
+        fs.branch = self.js.fs.branch.child();
+        fs.meter.clone_from(&self.fs.meter);
+        Ok(Self::new(Arc::clone(&self.js.shared), fs, grants))
+    }
+}
+
+/// Fresh cells share no guest globals, clock samples or random state.
+pub struct Scoped {
+    pub(crate) shared: Arc<Shared>,
+    fs: files::Files,
+    grants: Grants,
+}
+
+impl Scoped {
+    /// Drive one module. Cancellation, revocation and close drop outstanding action futures
+    /// and return [`RunError::Cancelled`] without output once a run starts.
+    ///
+    /// # Errors
+    /// Returns [`RunError::Failed`], [`RunError::Denied`], [`RunError::Limited`] or
+    /// [`RunError::Cancelled`] when the guest stops early, and [`RunError::Host`] with
+    /// [`HostError::Closed`] if the view expires before admission or on other host failures.
+    pub async fn exec(&self, source: &str) -> Result<Run, RunError> {
+        self.exec_with(source, Exec::default()).await
+    }
+
+    /// Run a fresh module with narrower grants or a cancellation signal.
+    /// Handler calls share their caller's budgets and count as one action.
+    ///
+    /// # Errors
+    /// Returns the guest stops of [`Self::exec`], and [`RunError::Host`] for admission errors
+    /// before dispatch and driver errors on host failure.
+    pub async fn exec_with(&self, source: &str, options: Exec<'_>) -> Result<Run, RunError> {
+        if self.shared.lock().closed || self.fs.branch.revoked() {
+            return Err(HostError::Closed.into());
+        }
+        let mut grants = self.admit_js(options.tools.clone(), options.limits)?;
+        if let Some(budget) = &grants.budget {
+            grants.depth += 1;
+            if grants.depth > 16 {
+                return Err(HostError::Limit.into());
+            }
+            let mut input = serde_json::Map::new();
+            input.insert("source".into(), source.into());
+            if let Some(tools) = options.tools {
+                input.insert("tools".into(), tools.into());
+            }
+            let mut limits = serde_json::Map::new();
+            if let Some(fuel) = options.limits.fuel {
+                limits.insert("fuel".into(), fuel.into());
+            }
+            if let Some(memory) = options.limits.memory_bytes {
+                limits.insert("memoryBytes".into(), memory.into());
+            }
+            if !limits.is_empty() {
+                input.insert("limits".into(), limits.into());
+            }
+            budget.charge(Budget::length(&Value::Object(input))?, true)?;
+        }
+        let result = self.drive(source, grants, options.cancel).await;
+        if let (Some(budget), Some(reply)) = (&self.grants.budget, wire(&result)) {
+            budget.charge(Budget::size(reply?.get())?, false)?;
+        }
+        result
+    }
+
+    fn child_input<'a>(&self, input: &'a Value) -> Result<(&'a str, Grants), HostError> {
+        let invalid = HostError::Unsupported;
+        let mut source = None;
+        let mut tools = None;
+        let mut limits = Limits::default();
+        for (key, value) in input.as_object().ok_or(HostError::Unsupported)? {
+            match key.as_str() {
+                "source" => source = value.as_str(),
+                "tools" => {
+                    tools = Some(
+                        serde::Deserialize::deserialize(value)
+                            .map_err(|_| HostError::Unsupported)?,
+                    );
+                }
+                "limits" => {
+                    for (name, number) in value.as_object().ok_or(HostError::Unsupported)? {
+                        let n = number.as_u64().ok_or(HostError::Unsupported)?;
+                        match name.as_str() {
+                            "fuel" => limits.fuel = Some(n),
+                            "memoryBytes" => {
+                                limits.memory_bytes =
+                                    Some(u32::try_from(n).map_err(|_| HostError::Limit)?);
+                            }
+                            _ => return Err(invalid),
+                        }
+                    }
+                }
+                _ => return Err(invalid),
+            }
+        }
+        Ok((source.ok_or(invalid)?, self.admit_js(tools, limits)?))
+    }
+
+    fn admit_js(&self, tools: Option<Vec<String>>, limits: Limits) -> Result<Grants, HostError> {
+        let grants = self.grants.narrow(Scope {
+            tools,
+            limits,
+            ..Scope::default()
+        })?;
+        if grants.capabilities.languages.is_empty() {
+            return Err(HostError::Denied);
+        }
+        Ok(grants)
+    }
+
+    async fn drive(
+        &self,
+        source: &str,
+        grants: Grants,
+        mut cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>>,
+    ) -> Result<Run, RunError> {
+        let mut registration = Registration::start(&self.shared, &self.fs.branch)?;
+        let mut future = pin!(self.execute(grants, source));
+        poll_fn(|cx| {
+            let cancelled = || Poll::Ready(Err(RunError::Cancelled { output: vec![] }));
+            if registration.closed(cx.waker())
+                || cancel
+                    .as_mut()
+                    .is_some_and(|c| c.as_mut().poll(cx).is_ready())
+            {
+                return cancelled();
+            }
+            let result = future.as_mut().poll(cx);
+            if self.fs.branch.revoked() || self.shared.lock().closed {
+                return cancelled();
+            }
+            result
+        })
+        .await
+    }
+
+    pub(crate) fn session_driver(
+        &self,
+        tools: Option<Vec<String>>,
+        limits: crate::Limits,
+        #[cfg(feature = "node")] workspace: Arc<crate::providers::Adapter>,
+    ) -> Result<Driver, Error> {
+        let mut grants = self
+            .admit_js(tools, Limits::default())
+            .map_err(|_| Error::Denied)?;
+        #[cfg(feature = "node")]
+        {
+            grants.workspace = workspace;
+        }
+        grants.memory = u32::try_from(limits.memory_bytes).map_err(|_| Error::Open)?;
+        if limits.max_checks != 0 {
+            grants.fuel = grants.fuel.min((limits.max_checks + 1) * 10_000);
+        }
+        Ok(self.driver(grants, true))
+    }
+
+    fn driver(&self, mut grants: Grants, session: bool) -> Driver {
+        grants.depth += 1;
+        let budget = grants
+            .budget
+            .get_or_insert_with(|| {
+                Arc::new(Budget {
+                    memory: grants.memory,
+                    fuel: grants.fuel,
+                    usage: Arc::default(),
+                    tree: Mutex::default(),
+                })
+            })
+            .clone();
+        let mut fs = self.fs.clone();
+        if !grants.files {
+            fs.access = None;
+        }
+        Driver {
+            view: Arc::new(View::new(Arc::clone(&self.shared), fs, grants)),
+            session,
+            budget,
+            stop: None,
+        }
+    }
+
+    async fn execute(&self, mut grants: Grants, source: &str) -> Result<Run, RunError> {
+        let mut handle = if let Some(budget) = &grants.budget {
+            let child = budget.child(grants.memory, grants.fuel)?;
+            // Descendants borrow the child's remaining fuel, not the root's unspent share.
+            grants.budget = Some(Arc::new(Budget {
+                memory: grants.memory,
+                fuel: grants.fuel,
+                usage: Arc::clone(&budget.usage),
+                tree: Mutex::default(),
+            }));
+            match child {
+                Ok(handle) => handle,
+                Err(limit) => {
+                    return Err(RunError::Limited {
+                        limit,
+                        output: vec![],
+                        stored: crate::Stored::new(),
+                    });
+                }
+            }
+        } else {
+            native::Handle::isolated(grants.memory, grants.fuel)?
+        };
+        let context = crate::json!({"ordered":true,"room":0,"stored":[],"grants":grants.names()});
+        let mut driver = self.driver(grants, false);
+        #[cfg(feature = "node")]
+        handle.set_host(Arc::new(
+            driver
+                .view
+                .fs
+                .isolated_workspace(&driver.view.js.grants.workspace),
+        ));
+        let status = handle.spawn(source, self.shared.language, &context.to_string())?;
+        let mut cell = Cell::new(handle, None);
+        cell.update(status)?;
+        driver.drive(&mut cell, ExecOptions::default(), None).await
+    }
+}
+
+struct Budget {
+    memory: u32,
+    fuel: u64,
+    usage: Arc<Mutex<Usage>>,
+    tree: Mutex<Option<native::Tree>>,
+}
+
+#[derive(Default)]
+struct Usage {
+    calls: u32,
+    bytes: u32,
+    output: u64,
+}
+
+impl Budget {
+    fn lock(&self) -> MutexGuard<'_, Usage> {
+        self.usage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn child(&self, memory: u32, fuel: u64) -> Result<Result<native::Handle, Limit>, Error> {
+        let mut slot = self.tree.lock().unwrap_or_else(PoisonError::into_inner);
+        // Only a native root lacks a parent cell at the first dispatch.
+        let tree = match &*slot {
+            Some(tree) => tree,
+            None => slot.insert(native::Tree::new(self.memory, self.fuel)?),
+        };
+        tree.child(memory, fuel)
+    }
+
+    fn charge(&self, bytes: u32, request: bool) -> Result<u32, HostError> {
+        let mut used = self.lock();
+        if (request && used.calls == 256) || bytes > (64 << 20) - used.bytes {
+            return Err(HostError::Limit);
+        }
+        used.calls += u32::from(request);
+        used.bytes += bytes;
+        Ok(used.calls)
+    }
+
+    fn size(json: &str) -> Result<u32, HostError> {
+        u32::try_from(json.len()).map_err(|_| HostError::Limit)
+    }
+
+    fn length(value: &Value) -> Result<u32, HostError> {
+        // Measure the wire length without allocating a second copy of the JSON.
+        let mut bytes = Length(0);
+        serde_json::to_writer(&mut bytes, value).map_err(|_| HostError::Limit)?;
+        Ok(bytes.0)
+    }
+}
+
+struct Length(u32);
+
+impl std::io::Write for Length {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        let n = u32::try_from(data.len()).map_err(std::io::Error::other)?;
+        self.0 = self
+            .0
+            .checked_add(n)
+            .ok_or(std::io::ErrorKind::FileTooLarge)?;
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Dispatch and accounting for one automatic run and the actions it calls.
+pub(crate) struct Driver {
+    view: Arc<View>,
+    session: bool,
+    budget: Arc<Budget>,
+    pub(crate) stop: Option<Stop>,
+}
+
+/// An action's reply. A nested run keeps its wire key order, which a JSON map would sort.
+enum Reply {
+    Json(Value),
+    Wire(Box<RawValue>),
+}
+
+impl Driver {
+    pub(crate) fn stopped(&self, output: Vec<Output>, stored: crate::Stored) -> RunError {
+        match &self.stop {
+            Some(Stop::Denied(tool)) => RunError::Denied {
+                tool: tool.clone(),
+                output,
+                stored,
+            },
+            Some(Stop::Limited(limit)) => RunError::Limited {
+                limit: *limit,
+                output,
+                stored,
+            },
+            Some(Stop::Invalid) | None => RunError::Failed {
+                error: crate::Failure::from("Invalid js.exec request.".to_owned()),
+                output,
+                stored,
+            },
+        }
+    }
+
+    pub(crate) fn files_enabled(&self) -> bool {
+        self.view.js.grants.files
+    }
+
+    pub(crate) fn share(&self, handle: &mut native::Handle) -> Result<(), Error> {
+        let mut slot = self
+            .budget
+            .tree
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if slot.is_none() {
+            *slot = Some(handle.share()?);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn output(&self, bytes: u64) -> bool {
+        let mut usage = self.budget.lock();
+        usage.output = usage.output.saturating_add(bytes);
+        usage.output <= 16 << 20
+    }
+
+    fn allows(&self, name: &str) -> bool {
+        if name == "js.exec" {
+            return !self.view.capabilities().languages.is_empty();
+        }
+        if files::Files::allows(name) {
+            return self.view.js.grants.files;
+        }
+        name.split_once('.').is_some_and(|(tool, _)| {
+            self.view.capabilities().tools.iter().any(|p| p == tool)
+                && self.view.js.shared.actions.contains_key(name)
+        })
+    }
+
+    fn reserve(&self, input: &Value) -> Result<u32, HostError> {
+        if self.view.js.grants.depth > 16 {
+            return Err(HostError::Limit);
+        }
+        self.budget.charge(Budget::length(input)?, true)
+    }
+
+    pub(crate) fn admit(&mut self, call: &Call) -> bool {
+        if let Call::Tool { tool, input, .. } = call
+            && (self.session || self.allows(tool))
+        {
+            // Reject the batch before an earlier sibling can change the volume.
+            if tool == "js.exec"
+                && let Err(error) = self.view.js.child_input(input)
+            {
+                self.stop = Some(match error {
+                    HostError::Denied => Stop::Denied(tool.clone()),
+                    _ => Stop::Invalid,
+                });
+                return false;
+            }
+            if self.reserve(input).is_err() {
+                self.stop = Some(Stop::Limited(Limit::Operations));
+                return false;
+            }
+            return true;
+        }
+        if !self.session {
+            self.stop = Some(Stop::Denied(match call {
+                Call::Tool { tool, .. } => tool.clone(),
+                Call::Timer { .. } => "setTimeout".into(),
+            }));
+        }
+        self.session
+    }
+
+    pub(crate) fn dispatch(&self, name: &str, id: u32, input: &Value) -> crate::run::Dispatched {
+        if !self.allows(name) {
+            let message = format!("Unknown tool: {name}");
+            return Box::pin(std::future::ready(Err(message.into())));
+        }
+        let action = self.action(name, id, input.clone());
+        Box::pin(async move {
+            let reply = action.await.map_err(|error| match error {
+                HostError::Action(reason) => reason,
+                HostError::Limit => "limit".into(),
+                other => other.to_string().into(),
+            })?;
+            match reply {
+                Reply::Wire(raw) => Ok(raw),
+                Reply::Json(value) => {
+                    serde_json::value::to_raw_value(&value).map_err(|_| "limit".into())
+                }
+            }
+        })
+    }
+
+    fn action(
+        &self,
+        name: &str,
+        id: u32,
+        input: Value,
+    ) -> impl Future<Output = Result<Reply, HostError>> + Send + use<> {
+        let budget = Arc::clone(&self.budget);
+        let view = Arc::clone(&self.view);
+        let name = name.to_owned();
+        async move {
+            let value = if let Some(handler) = view.js.shared.actions.get(&name) {
+                match Pending::call(&view, handler, id, input).await? {
+                    Ok(value) => Reply::Json(value),
+                    Err(reason) => {
+                        budget.charge(
+                            u32::try_from(reason.0.len()).map_err(|_| HostError::Limit)?,
+                            false,
+                        )?;
+                        return Err(HostError::Action(reason));
+                    }
+                }
+            } else if name == "js.exec" {
+                let (source, grants) = view.js.child_input(&input)?;
+                match view.js.drive(source, grants, None).await {
+                    Err(RunError::Host(error)) => return Err(error),
+                    result => Reply::Wire(wire(&result).ok_or(HostError::Unsupported)??),
+                }
+            } else {
+                Reply::Json(view.fs.action(&name, &input)?)
+            };
+            budget.charge(
+                match &value {
+                    Reply::Json(json) => Budget::length(json)?,
+                    Reply::Wire(raw) => Budget::size(raw.get())?,
+                },
+                false,
+            )?;
+            Ok(value)
+        }
+    }
+}
+
+// Expire the invocation before dropping user code. Release its slot only after that drop.
+struct Pending<'a> {
+    view: Arc<View>,
+    future: Option<crate::run::ActionFuture>,
+    _slot: Slot<'a>,
+}
+
+struct Slot<'a>(&'a Shared);
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        self.0.lock().handlers -= 1;
+    }
+}
+
+impl Drop for Pending<'_> {
+    fn drop(&mut self) {
+        self.view.revoke();
+    }
+}
+
+impl Pending<'_> {
+    async fn call(
+        view: &View,
+        handler: &Handler,
+        id: u32,
+        input: Value,
+    ) -> Result<Result<Value, ActionError>, HostError> {
+        let mut child = view.scope(Scope::default())?;
+        // A handler's file operations share the run's 256 calls, as nested actions do.
+        if let Some(budget) = view.js.grants.budget.clone() {
+            let depth = view.js.grants.depth;
+            child.fs.meter = Some(Arc::new(move || {
+                if depth > 16 {
+                    return Err(HostError::Limit);
+                }
+                budget.charge(0, true).map(|_calls| ())
+            }));
+        }
+        let child = Arc::new(child);
+        let shared = &view.js.shared;
+        let slot = {
+            let mut active = shared.lock();
+            if active.closed || child.js.fs.branch.revoked() {
+                return Err(HostError::Closed);
+            }
+            if active.handlers == 256 {
+                return Err(HostError::Limit);
+            }
+            active.handlers += 1;
+            Slot(shared)
+        };
+        let mut pending = Pending {
+            view: child,
+            future: None,
+            _slot: slot,
+        };
+        let mut registration = Registration::start(shared, &pending.view.js.fs.branch)?;
+        pending.future = Some(handler(
+            Invocation {
+                id,
+                sandbox: Arc::clone(&pending.view),
+            },
+            input,
+        ));
+        let future = pending.future.as_mut().ok_or(HostError::Unsupported)?;
+        poll_fn(|cx| {
+            if registration.closed(cx.waker()) {
+                return Poll::Ready(Err(HostError::Closed));
+            }
+            let result = future.as_mut().poll(cx);
+            pending.view.check()?;
+            result.map(Ok)
+        })
+        .await
+    }
+}
+
+// A dropped future must not keep an executor task alive until owner close.
+struct Registration<'a> {
+    shared: &'a Shared,
+    branch: Branch,
+    id: u64,
+}
+
+impl<'a> Registration<'a> {
+    fn start(shared: &'a Shared, branch: &Branch) -> Result<Self, HostError> {
+        let mut active = shared.lock();
+        if active.closed || branch.revoked() {
+            return Err(HostError::Closed);
+        }
+        active.next = active.next.checked_add(1).ok_or(HostError::Limit)?;
+        Ok(Self {
+            shared,
+            branch: branch.clone(),
+            id: active.next,
+        })
+    }
+
+    fn closed(&mut self, waker: &Waker) -> bool {
+        let next = waker.clone();
+        let mut active = self.shared.lock();
+        if active.closed || self.branch.revoked() {
+            return true;
+        }
+        if !active
+            .waiting
+            .get(&self.id)
+            .is_some_and(|(_, old)| old.will_wake(waker))
+        {
+            let old = active.waiting.insert(self.id, (self.branch.clone(), next));
+            drop(active);
+            drop(old);
+        }
+        false
+    }
+}
+
+impl Drop for Registration<'_> {
+    fn drop(&mut self) {
+        let removed = self.shared.lock().waiting.remove(&self.id);
+        drop(removed);
     }
 }

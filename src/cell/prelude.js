@@ -1,45 +1,55 @@
-// The globals a cell sees, run once in each cell's context before the cell's module. A nested
-// tool call becomes a promise and a pending call that the host reads with report and settles
-// with resolve, so a cell suspends between host round trips with no thread and no callback.
-// `context` is JSON from the engine: the session's stored values, the bytes left for more, and
-// the deferred tools' `ALL_TOOLS` entries.
-globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
+globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   'use strict'
   let pending = []
   const waiters = new Map()
   slot[12] = waiters
   let output = []
-  // Each value as JSON text, so `load` returns a fresh copy, as a structured clone would.
   const values = new Map()
   let writes = []
   const slots = new Map()
   let left
-  // SDK reports preserve interleaving without duplicating payloads in the wire format.
   let order
-  // The host snapshots the pristine module before it supplies any session data.
-  // Initialization replaces itself with the first call id before user code runs.
+  // Sandbox cells fill these once. Manual cells leave them unset and import nothing.
+  let imports
+  let namespace
   slot[11] = (context) => {
     const data = JSON.parse(context)
-    if (data.ordered) order = []
+    if (data.ordered) {
+      order = []
+      let active
+      let selected
+      imports = () => {
+        if (slot[13] === undefined) return namespace
+        if (active !== slot[13]) {
+          active = slot[13]
+          const view = Object.create(null)
+          for (const name of JSON.parse(active)) if (namespace[name]) view[name] = namespace[name]
+          Object.defineProperty(view, Symbol.toStringTag, { value: 'Module' })
+          selected = Object.freeze(view)
+        }
+        return selected
+      }
+      namespace = Object.create(null)
+      for (const name of data.grants ?? []) namespace[name] = g.tools[name]
+      Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' })
+      Object.freeze(namespace)
+    }
     if (data.all_tools !== undefined) g.ALL_TOOLS = data.all_tools
     left = data.room
     for (const entry of data.stored) values.set(entry.key, entry.value)
     slot[11] = 1
   }
   let yielded = false
-  // `setTimeout` ids, each with the call id its timer travels as, and the cleared timers' call
-  // ids, which the host settles without running anything.
   const timeouts = new Map()
   const cleared = []
   const dropped = new Set()
   let nextTimeout = 1
 
-  // Slot: id, tool, serialized input, promise, reported, mixed batch, store key and value,
-  // tools proxy, last method name and closure, and next call id.
   const overlap = () => {
     slot[5] = true
     if (slot[0] !== undefined) {
-      const call = { id: slot[0], input: slot[2], tool: slot[1] }
+      const call = { id: slot[0], input: slot[2] ?? 'null', tool: slot[1] }
+      if (slot[2] === undefined) call.omitted = true
       if (!slot[4]) {
         pending.push(call)
         if (order) order.push('c')
@@ -56,8 +66,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     }
   }
 
-  // `serialize_output_text`: primitives print as String does, anything else as JSON when it
-  // has a JSON form.
   const stringify = (value) => {
     if (value === null || (typeof value !== 'object' && typeof value !== 'function')) return String(value)
     try {
@@ -75,8 +83,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     return value
   }
 
-  // `normalize_output_image`: a data URL, from a string, `{ image_url, detail }`, or an MCP
-  // image block, with its detail, `high` by default.
   const image = (value, ...rest) => {
     let detail = detailOf(rest[0])
     let url
@@ -138,7 +144,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
         const waiter = waiters.get(id)
         if (waiter === undefined) return false
         waiters.delete(id)
-        // A timer's callback runs now, and a throw from it fails the cell.
         if (waiter.timeout !== undefined) {
           timeouts.delete(waiter.timeout)
           waiter.callback()
@@ -147,8 +152,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
         else waiter.resolve(value)
         return true
       },
-      // Every call the cell still waits on and every value it stored, as reports list them,
-      // for a host that thawed the cell from a snapshot and lost the reports before it.
       waiting() {
         overlap()
         const stores = [...own].map(([key, value]) => ({ key, value }))
@@ -157,34 +160,73 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     }),
   })
 
-  g.tools = new Proxy(
-    {},
-    {
-      get(_, name) {
-        if (typeof name !== 'string' || (order && name === 'then')) return undefined
-        const invoke = (input) => {
-          const id = slot[11]++
-          try {
-            const promise = callHost(id, name, input)
-            if (promise) return promise
-          } catch (error) { return Promise.reject(error) }
-          return new Promise((resolve, reject) => {
-            const call = { id, input: JSON.stringify(input === undefined ? null : input), tool: name }
-            if (order && input === undefined) call.omitted = true
-            overlap()
-            pending.push(call)
-            if (order) order.push('c')
-            waiters.set(id, { call, promise: undefined, reject, resolve })
-          })
-        }
-        slot[9] = name
-        slot[10] = invoke
-        return invoke
-      },
+  // `tools` and `sandbox` name one object. A tool is callable for a flat name, as in
+  // `tools.exec_command(input)`, and its properties call actions, as in `sandbox.fs.readFile(path)`.
+  g.tools = g.sandbox = new Proxy({}, {
+    get(_, name) {
+      if (typeof name !== 'string' || (order && name === 'then')) return undefined
+      if (namespace?.[name]) return namespace[name]
+      const invoke = (input) => {
+        const id = slot[11]++
+        try {
+          const promise = callHost(id, name, input)
+          if (promise) return promise
+          if (order && input === undefined) {
+            const empty = callHost(id, name, null)
+            if (empty) {
+              slot[2] = undefined
+              return empty
+            }
+          }
+        } catch (error) { return Promise.reject(error) }
+        return new Promise((resolve, reject) => {
+          const call = { id, input: JSON.stringify(input === undefined ? null : input), tool: name }
+          if (order && input === undefined) call.omitted = true
+          overlap()
+          pending.push(call)
+          if (order) order.push('c')
+          waiters.set(id, { call, promise: undefined, reject, resolve })
+        })
+      }
+      const tool = name.includes('.') ? invoke : new Proxy(invoke, {
+        get(_, action) {
+          if (typeof action !== 'string' || action === 'then' || action.includes('.')) return
+          const call = slot[8][name + '.' + action]
+          if (name === 'js' && action === 'exec') return (source, options = {}) => {
+            if (typeof source !== 'string' || !options || typeof options !== 'object' ||
+                Array.isArray(options) || 'source' in options) throw new TypeError('Invalid js.exec')
+            return call({ ...options, source })
+          }
+          if (name !== 'fs') return call
+          return (path, value, options) => {
+            const object = path !== null && typeof path === 'object'
+            if (object && value === undefined) return call(path)
+            switch (action) {
+              case 'writeText': return call(object ? { file: path, text: value } : { path, text: value })
+              case 'edit': return call({ file: path, ...value })
+              case 'readFile':
+                return call({ path, encoding: value }).then(data =>
+                  Array.isArray(data) ? new Uint8Array(data) : data)
+              case 'writeFile':
+              case 'appendFile': {
+                const data = value instanceof Uint8Array ? Array.from(value) : value
+                return call({ path, data, ...options })
+              }
+              case 'copyFile':
+              case 'cp':
+              case 'rename': return call({ path, dest: value, ...options })
+              case 'truncate': return call({ path, length: value })
+              default: return call({ path, ...value })
+            }
+          }
+        },
+      })
+      slot[9] = name
+      slot[10] = tool
+      return tool
     },
-  )
+  })
   slot[8] = g.tools
-  // Reserve the global in enumeration order, even when the host supplies no tools.
   g.ALL_TOOLS = []
   g.text = (value) => {
     slot[5] = true
@@ -193,8 +235,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     output.push({ text, type: 'text' })
   }
   g.image = image
-  // Each value the cell stored, which a thaw reports again: the host applies a cell's writes
-  // when it ends, and the host that read the earlier reports is gone.
   const own = new Map()
   g.store = (key, value) => {
     if (typeof key === 'symbol') throw new TypeError('store key must be a string')
@@ -232,8 +272,6 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     const json = values.get(String(key))
     return json === undefined ? undefined : JSON.parse(json)
   }
-  // `setTimeout`: the delay is a whole number of milliseconds, 0 when it is not a positive
-  // finite number. A pending timer does not keep the cell alive.
   g.setTimeout = (callback, delay) => {
     if (typeof callback !== 'function') throw new TypeError('setTimeout expects a function callback')
     const ms = Number(delay)
@@ -265,4 +303,24 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     yielded = true
   }
   g.exit = exit
+  return (id, name, link) => {
+    const missing = () => {
+      const error = new ReferenceError(`could not load module '${id}'`)
+      error.stack = ''
+      throw error
+    }
+    if (!link) return (async () => {
+      id = String(id)
+      if (id === 'zembed') return imports?.() ?? missing()
+      if (imageImport) return imageImport(id, name)
+      return missing()
+    })()
+    const exports = id === 'zembed' ? imports?.() : imageImport?.link?.(id)
+    if (!exports) return missing()
+    if (name === null) return exports
+    if (name in exports) return exports[name]
+    const error = new SyntaxError(`module '${id}' has no export '${name}'`)
+    error.stack = ''
+    throw error
+  }
 }

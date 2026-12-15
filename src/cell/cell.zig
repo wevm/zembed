@@ -17,6 +17,18 @@ const cellrun = @import("cellrun");
 const Value = js.heap.Value;
 const Vm = js.vm.Vm;
 
+// The image ships the prelude source for stacks and Function.toString. Keep protocol notes here.
+// The host restores a pristine realm, then supplies the session values, remaining storage and
+// deferred tool names. The initializer replaces slot 11 with the next call id before guest code.
+// Each call suspends on a promise. The host checks grants at dispatch and settles it by id.
+// A timer id maps to a call id. Clearing it settles the call without invoking the callback.
+// A timer alone does not keep the cell alive. An exception in a callback fails the cell.
+// SDK reports preserve event order without repeating payloads. After thaw, the host needs every
+// pending call and all writes, even those in earlier reports. It commits writes at cell exit.
+// Slots 0 to 13 hold id, tool, input, promise, reported, mixed batch, store key and value,
+// tools proxy, last method name and closure, next call id, waiters and turn grants. An empty input slot
+// distinguishes omission from serialized null. The fast call in run.zig costs five fuel units.
+// Reserve ALL_TOOLS in enumeration order even with no tools. Each load returns a fresh copy.
 const source_size = @embedFile("prelude.js").len;
 const Prelude = struct {
     // The single-threaded wasm host expands this once alongside the realm.
@@ -303,6 +315,7 @@ const Prepared = struct {
     bytes: []u8,
     closure: Value,
     host: Value,
+    modules: u32,
     slot: Value,
     fuel: u64,
     origin: u32,
@@ -314,7 +327,7 @@ const Prepared = struct {
         const vm = cell.vm;
         const top = vm.heap.top;
         if (vm.collections != 0 or top - vm.pinned > 64 << 10) return null;
-        assert(closure.isObject());
+        assert(closure.isObject() or closure == .undefined);
         assert(vm.fp == 0);
         const perf = js.vm.props(vm, vm.realm.performance);
         const origin = for (perf) |*p| {
@@ -338,7 +351,7 @@ const Prepared = struct {
             @memcpy(bytes[i * 1024 ..][0..src.len], src);
         }
         @memcpy(bytes[count * 1024 .. len], cell.memory[vm.pinned..top]);
-        return .{ .bytes = bytes, .closure = closure, .host = vm.extra_roots[1], .slot = vm.extra_roots[3], .fuel = cell.fuel - vm.fuel, .origin = @intCast(origin), .top = top, .pages = offsets, .count = count };
+        return .{ .bytes = bytes, .closure = closure, .host = vm.extra_roots[1], .modules = vm.realm.modules, .slot = vm.extra_roots[3], .fuel = cell.fuel - vm.fuel, .origin = @intCast(origin), .top = top, .pages = offsets, .count = count };
     }
 
     fn load(image: *const Prepared, cell: *Cell) void {
@@ -355,6 +368,7 @@ const Prepared = struct {
         const origin: *Value = @ptrCast(@alignCast(cell.memory.ptr + image.origin));
         origin.* = Value.number(vm.time_origin);
         vm.extra_roots[1] = image.host;
+        vm.realm.modules = image.modules;
         vm.extra_roots[3] = image.slot;
         vm.fuel -= image.fuel;
     }
@@ -373,6 +387,8 @@ pub const Cell = struct {
     prepared: ?Prepared = null,
     session: bool = false,
     fuel: u64,
+    tree: ?*Tree = null,
+    held: u64 = 0,
     /// The run protocol: which stop the cell is at and what a paused cell continues.
     run: cellrun.State,
     /// The last resolve named no call the cell waits on.
@@ -385,6 +401,161 @@ pub const Cell = struct {
     mapped: bool,
 
     pub const Limit = enum(u8) { none, fuel, memory };
+
+    /// Each suspended caller lends fuel to its children. All live heaps count against
+    /// every enclosing ceiling. A worker owns a reference until its last cell closes.
+    pub const Tree = struct {
+        references: std.atomic.Value(u32) = .init(1),
+        parent: ?*Tree = null,
+        root: *Tree,
+        mutex: std.atomic.Mutex = .unlocked,
+        running: std.atomic.Mutex = .unlocked,
+        memory: u64,
+        fuel: u64,
+        depth: u32 = 0,
+
+        pub fn create(memory: u64, fuel: u64) Error!*Tree {
+            const tree = try scratch.create(Tree);
+            tree.* = .{ .root = tree, .memory = memory, .fuel = fuel };
+            return tree;
+        }
+
+        pub fn retain(tree: *Tree) void {
+            const old = tree.references.fetchAdd(1, .monotonic);
+            assert(old > 0);
+        }
+
+        pub fn release(tree: *Tree) void {
+            var next: ?*Tree = tree;
+            while (next) |node| {
+                if (node.references.fetchSub(1, .acq_rel) != 1) return;
+                next = node.parent;
+                if (next) |parent| {
+                    parent.lock();
+                    parent.fuel += node.fuel;
+                    parent.unlock();
+                }
+                scratch.destroy(node);
+            }
+        }
+
+        // Only arithmetic on at most 17 nodes runs under this lock. Never hold it
+        // across allocation, a VM step, a host call or a suspension.
+        fn lock(tree: *Tree) void {
+            if (!is_wasm) while (!tree.root.mutex.tryLock()) std.atomic.spinLoopHint();
+        }
+
+        fn unlock(tree: *Tree) void {
+            if (!is_wasm) tree.root.mutex.unlock();
+        }
+
+        // Lend the spare heap to one slice at a time, as on the Wasm reactor.
+        // A sibling that races the slice must not mistake its loan for live data.
+        fn acquireSlice(tree: *Tree) void {
+            if (!is_wasm) while (!tree.root.running.tryLock()) std.Thread.yield() catch {};
+        }
+
+        fn releaseSlice(tree: *Tree) void {
+            if (!is_wasm) tree.root.running.unlock();
+        }
+
+        fn resize(tree: *Tree, old: u64, wanted: u64) u64 {
+            var size = wanted;
+            var next: ?*Tree = tree;
+            while (next) |node| : (next = node.parent) size = @min(size, old + node.memory);
+            next = tree;
+            while (next) |node| : (next = node.parent) node.memory = node.memory + old - size;
+            return size;
+        }
+    };
+
+    /// Borrow until close or the next session turn. The first wait already spent
+    /// part of the root's budget, including compilation and prelude initialization.
+    pub fn share(cell: *Cell) Error!*Tree {
+        if (cell.tree) |tree| return tree;
+        if (cell.run.phase != .waiting) return error.UnknownCall;
+        const tree = try Tree.create(cell.memory.len, cell.left());
+        cell.tree = tree;
+        cell.held = tree.resize(0, cell.vm.heap.top +| js.heap.reserve);
+        return tree;
+    }
+
+    pub fn openChild(parent: *Tree, memory: u64, fuel: u64) (Error || error{NoFuel})!Cell {
+        if (parent.depth >= 16) return error.NoFuel;
+        const tree = try Tree.create(memory, 0);
+        errdefer tree.release();
+        parent.retain();
+        tree.parent = parent;
+        tree.root = parent.root;
+        tree.depth = parent.depth + 1;
+        parent.acquireSlice();
+        defer parent.releaseSlice();
+        // Leave fuel for settlement and other calls. Return unspent fuel on close.
+        parent.lock();
+        tree.fuel = @min(fuel, parent.fuel / 2);
+        parent.fuel -= tree.fuel;
+        const size = tree.resize(0, memory);
+        parent.unlock();
+        errdefer {
+            parent.lock();
+            _ = tree.resize(size, 0);
+            parent.unlock();
+        }
+        if (tree.fuel == 0) return error.NoFuel;
+        if (size < 2 << 20) return error.OutOfMemory;
+        var cell = try openIsolated(size, tree.fuel);
+        cell.tree = tree;
+        cell.held = size;
+        // Wasm starts the cell synchronously. Native workers can interleave here.
+        if (!is_wasm) {
+            parent.lock();
+            cell.held = tree.resize(size, cell.vm.heap.top +| js.heap.reserve);
+            parent.unlock();
+        }
+        return cell;
+    }
+
+    fn detach(cell: *Cell) void {
+        const tree = cell.tree orelse return;
+        tree.lock();
+        _ = tree.resize(cell.held, 0);
+        tree.unlock();
+        tree.release();
+        cell.tree = null;
+        cell.held = 0;
+    }
+
+    // A stopped cell keeps its occupied heap and the collector's emergency reserve.
+    // Restore the original slice outside the VM so disposal uses the original layout.
+    fn enter(cell: *Cell) u64 {
+        const tree = cell.tree orelse return 0;
+        tree.acquireSlice();
+        tree.lock();
+        cell.held = tree.resize(cell.held, cell.memory.len);
+        const fuel = tree.fuel;
+        tree.fuel = 0;
+        tree.unlock();
+        const heap = &cell.vm.heap;
+        heap.bytes = cell.memory[0..@intCast(cell.held)];
+        heap.limit = @intCast(cell.held - js.heap.reserve);
+        assert(heap.top <= heap.limit);
+        cell.vm.fuel = fuel;
+        cell.vm.fuel_overdraft = 0;
+        return fuel;
+    }
+
+    fn leave(cell: *Cell, lent: u64) void {
+        const tree = cell.tree orelse return;
+        const heap = &cell.vm.heap;
+        assert(heap.top <= heap.bytes.len);
+        heap.bytes = cell.memory;
+        heap.limit = @intCast(cell.memory.len - js.heap.reserve);
+        tree.lock();
+        cell.held = tree.resize(cell.held, heap.top +| js.heap.reserve);
+        tree.fuel += @min(lent, cell.left());
+        tree.unlock();
+        tree.releaseSlice();
+    }
 
     /// Bytes for the aligned core block, excluding source, reports and compiler scratch.
     pub fn memoryRequired(limits: Limits) Error!usize {
@@ -492,6 +663,7 @@ pub const Cell = struct {
 
     /// Keep 64 KiB past the realm warm, or 256 KiB when the module repeats.
     pub fn recycle(cell: *Cell) Error!void {
+        cell.detach();
         cell.report_bytes.clearRetainingCapacity();
         if (!reuse_modules or cell.source.len > 16384) {
             cell.gpa.free(cell.source);
@@ -558,6 +730,7 @@ pub const Cell = struct {
     }
 
     pub fn close(cell: *Cell) void {
+        cell.detach();
         cell.report_bytes.deinit(cell.gpa);
         if (cell.prepared) |image| cell.gpa.free(image.bytes);
         cell.gpa.free(cell.source);
@@ -585,16 +758,22 @@ pub const Cell = struct {
 
     /// Each turn owns a fresh cellrun. Only the realm and the host bridge persist.
     /// A suspended or exhausted run never accepts another source or a fuel refill.
-    pub fn turn(cell: *Cell, source: []const u8, language: Language, max_checks: u64, slice: u64) ?State {
+    pub fn turn(cell: *Cell, source: []const u8, language: Language, max_checks: u64, slice: u64, grants: []const u8) ?State {
         if (!cell.session or cell.run.phase != .done) return null;
+        cell.detach();
         const engine = cell.vm;
         assert(engine.paused.kind == .none);
         assert(engine.fp == 0);
         cell.run = .{ .slice = slice };
         cell.unknown = false;
+        // Each turn reports only its own stop. A caught heap failure must not taint the next.
+        cell.limit = .none;
         engine.extra_roots[0] = .undefined;
         const left_now = @min(cell.fuel, budget(max_checks));
         cell.setFuel(cellrun.step(&cell.run, .{ .start = left_now }));
+        // Rebind imports even after thaw. Prior references still require host dispatch.
+        const names = if (grants.len == 0) Value.undefined else Value.string(engine.heap.utf8(grants) catch return cell.fail(.memory));
+        engine.elements(engine.extra_roots[3])[13] = names;
         const kind: js.compiler.Kind = if (language == .ts) .typescript_async_script else .async_script;
         const result = js.evaluate(engine, scratch, source, kind, 2);
         if (result == .syntax) {
@@ -612,6 +791,8 @@ pub const Cell = struct {
         source: []const u8,
         language: Language,
     ) State {
+        const lent = cell.enter();
+        defer cell.leave(lent);
         const engine = cell.vm;
         const same = reuse_modules and cell.language == language and cell.owned != null and
             cell.source.len != 0 and std.mem.eql(u8, cell.source, source) and
@@ -626,23 +807,22 @@ pub const Cell = struct {
         }
         engine.sources[1] = .{ .name = "<prelude>", .text = prelude };
         engine.sources[2] = .{ .name = "<cell>", .text = cell.source };
-        if (reuse_modules) if (cell.prepared) |*image| {
-            if (engine.fuel >= image.fuel) {
-                image.load(cell);
-                return cell.launch(image.closure, context);
-            }
-            cell.gpa.free(image.bytes);
-            cell.prepared = null;
-        };
-        const args = cell.preludeArgs() catch return cell.fail(.memory);
-        assert(engine.realm.host != 0);
-        switch (js.call(engine, Value.object(engine.realm.host), .undefined, &args)) {
-            .value => {},
-            .threw => |e| return cell.failWith(e),
-            .out_of_fuel => return cell.fail(.fuel),
-            else => return cell.fail(.memory),
+        // Isolated Wasm cells have no clocks, entropy or session state. Share only the
+        // trusted setup, before compiling any guest source, within this Wasm instance.
+        const isolated = is_wasm and engine.clock == null and engine.sync_call == null;
+        if (isolated) {
+            if (cell.prepareIsolated(context)) |stop| return stop;
+        } else {
+            if (reuse_modules) if (cell.prepared) |*image| {
+                if (engine.fuel >= image.fuel) {
+                    image.load(cell);
+                    return cell.launch(image.closure, context);
+                }
+                cell.gpa.free(image.bytes);
+                cell.prepared = null;
+            };
+            if (cell.boot()) |stop| return stop;
         }
-        engine.extra_roots[1] = cell.global("__zc") catch return cell.fail(.memory);
         const kind: js.compiler.Kind = if (language == .ts) .typescript_module else .module;
         const probe = struct {
             extern "probe" fn tick(mark: u32) void;
@@ -653,12 +833,55 @@ pub const Cell = struct {
         const compiled = js.compile(engine, scratch, cell.source, kind, 2);
         if (timed) probe.tick(1);
         if (compiled == .value) {
+            if (isolated) return cell.execute(compiled.value);
             if (same) cell.prepared = Prepared.capture(cell, compiled.value);
             return cell.launch(compiled.value, context);
         }
         const plan = cellrun.step(&cell.run, .{ .start = cell.left() });
         cell.setFuel(plan);
         return cell.after(compiled);
+    }
+
+    fn boot(cell: *Cell) ?State {
+        const engine = cell.vm;
+        const args = cell.preludeArgs() catch return cell.fail(.memory);
+        assert(engine.realm.host != 0);
+        switch (js.call(engine, Value.object(engine.realm.host), .undefined, &args)) {
+            .value => |loader| engine.realm.modules = loader.payload(),
+            .threw => |e| return cell.failWith(e),
+            .out_of_fuel => return cell.fail(.fuel),
+            else => return cell.fail(.memory),
+        }
+        engine.extra_roots[1] = cell.global("__zc") catch return cell.fail(.memory);
+        return null;
+    }
+
+    fn prepareIsolated(cell: *Cell, context: []const u8) ?State {
+        const Cache = struct {
+            var image: ?Prepared = null;
+            var key: [4096]u8 = undefined;
+            var len: u32 = 0;
+        };
+        const vm = cell.vm;
+        assert(is_wasm);
+        assert(vm.sync_call == null);
+        if (Cache.image) |*image| {
+            if (vm.fuel >= image.fuel and vm.heap.limit >= image.top and
+                std.mem.eql(u8, context, Cache.key[0..Cache.len]))
+            {
+                image.load(cell);
+                return null;
+            }
+        }
+        if (cell.boot()) |stop| return stop;
+        if (cell.configure(context)) |stop| return stop;
+        if (context.len > Cache.key.len) return null;
+        const image = Prepared.capture(cell, .undefined) orelse return null;
+        if (Cache.image) |old| cell.gpa.free(old.bytes);
+        Cache.image = image;
+        Cache.len = @intCast(context.len);
+        @memcpy(Cache.key[0..Cache.len], context);
+        return null;
     }
 
     /// Bind a synchronous adapter for this run only. The host owns its context.
@@ -671,6 +894,14 @@ pub const Cell = struct {
         const engine = cell.vm;
         // Context initialization can collect and move the module before its first instruction.
         engine.extra_roots[2] = closure;
+        if (cell.configure(context)) |stop| return stop;
+        const module = engine.extra_roots[2];
+        engine.extra_roots[2] = .undefined;
+        return cell.execute(module);
+    }
+
+    fn configure(cell: *Cell, context: []const u8) ?State {
+        const engine = cell.vm;
         if (engine.sync_call != null) {
             const bind = cell.global("__zembedBind") catch return cell.fail(.image);
             const sync = js.builtins.newNative(engine, js.builtins.nativeId("%Sandbox%")) catch return cell.fail(.memory);
@@ -681,15 +912,18 @@ pub const Cell = struct {
             }
         }
         const input = engine.heap.utf8(context) catch return cell.fail(.memory);
-        const configure = engine.elements(engine.extra_roots[3])[11];
-        switch (js.call(engine, configure, .undefined, &.{Value.string(input)})) {
+        const setup = engine.elements(engine.extra_roots[3])[11];
+        switch (js.call(engine, setup, .undefined, &.{Value.string(input)})) {
             .value => {},
             .threw => |e| return cell.failWith(e),
             .out_of_fuel => return cell.fail(.fuel),
             else => return cell.fail(.memory),
         }
-        const module = engine.extra_roots[2];
-        engine.extra_roots[2] = .undefined;
+        return null;
+    }
+
+    fn execute(cell: *Cell, module: Value) State {
+        const engine = cell.vm;
         cell.setFuel(cellrun.step(&cell.run, .{ .start = cell.left() }));
         return cell.after(js.call(engine, module, .undefined, &.{}));
     }
@@ -751,7 +985,7 @@ pub const Cell = struct {
     fn hasCalls(cell: *Cell) bool {
         if (!cell.session) return false;
         const slot = cell.vm.elements(cell.vm.extra_roots[3]);
-        assert(slot.len == 13);
+        assert(slot.len == 14);
         assert(cell.vm.obj(slot[12]).class == .map);
         return slot[0] != .undefined or cell.vm.obj(slot[12]).c != 0;
     }
@@ -800,6 +1034,8 @@ pub const Cell = struct {
 
     /// Continues a paused cell with its next slice, until it finishes, waits, or pauses again.
     pub fn proceed(cell: *Cell) Error!State {
+        const lent = cell.enter();
+        defer cell.leave(lent);
         const plan = cellrun.step(&cell.run, .{ .proceed = cell.left() });
         if (plan == .refused) return error.NotPaused;
         cell.setFuel(plan);
@@ -817,6 +1053,8 @@ pub const Cell = struct {
     /// Writes a snapshot of the cell between two instructions: waiting on nested calls, or
     /// paused. `thaw` reads it in another process.
     pub fn snapshot(cell: *Cell, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        // A single image cannot represent another cell's outstanding calls or loans.
+        if (cell.tree != null and cell.run.phase != .done) return error.WriteFailed;
         if (cell.session and cell.run.phase == .failed) return error.WriteFailed;
         if (cellrun.step(&cell.run, .snapshot) != .write) return error.WriteFailed;
         // The heap goes out up to its top, so garbage would travel too: a cell holding 20,000
@@ -884,7 +1122,7 @@ pub const Cell = struct {
             if (cell.run.phase == .failed or !root.isObject() or vm.obj(root).class != .array)
                 return error.InvalidSnapshot;
             const slot = vm.elements(root);
-            if (slot.len != 13 or !slot[12].isObject() or vm.obj(slot[12]).class != .map)
+            if (slot.len != 14 or !slot[12].isObject() or vm.obj(slot[12]).class != .map)
                 return error.InvalidSnapshot;
             if (cell.run.phase == .done and (vm.fp != 0 or vm.job_head != vm.job_len or cell.hasCalls()))
                 return error.InvalidSnapshot;
@@ -906,6 +1144,8 @@ pub const Cell = struct {
     /// Settles nested call `id` with the JSON value `json` and runs the cell until it finishes
     /// or waits again.
     pub fn resolve(cell: *Cell, id: u32, json: []const u8, failed: bool) Error!State {
+        const lent = cell.enter();
+        defer cell.leave(lent);
         const engine = cell.vm;
         const plan = cellrun.step(&cell.run, .{ .resolve = cell.left() });
         if (plan == .refused) return error.UnknownCall;
@@ -1009,17 +1249,18 @@ pub const Cell = struct {
         return js.vm.getProp(engine, Value.object(engine.realm.global), try engine.key(name));
     }
 
-    fn preludeArgs(cell: *Cell) js.vm.Error![5]Value {
+    fn preludeArgs(cell: *Cell) js.vm.Error![6]Value {
         const engine = cell.vm;
         assert(engine.fp == 0);
         assert(engine.extra_roots[3] == .undefined);
-        engine.extra_roots[3] = try engine.newArray(13);
+        engine.extra_roots[3] = try engine.newArray(14);
         return .{
             Value.object(engine.realm.global),
             try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.exit")),
             engine.extra_roots[3],
             try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.cellCall")),
             try js.builtins.newNative(engine, js.builtins.nativeId("__intrinsics.cellSettle")),
+            if (engine.realm.modules == 0) .undefined else Value.object(engine.realm.modules),
         };
     }
 
@@ -1066,7 +1307,9 @@ pub const Cell = struct {
             const id: u64 = @intFromFloat(slot[0].asNumber());
             try out.appendSlice(gpa, digits[0..std.fmt.printInt(&digits, id, 10, .lower, .{})]);
             try out.appendSlice(gpa, ",\"input\":");
-            try escapeJson(gpa, heap, slot[2].payload(), out);
+            if (slot[2] == .undefined) {
+                try out.appendSlice(gpa, "\"null\",\"omitted\":true");
+            } else try escapeJson(gpa, heap, slot[2].payload(), out);
             try out.appendSlice(gpa, ",\"tool\":");
             try escapeJson(gpa, heap, slot[1].payload(), out);
             try out.append(gpa, '}');
@@ -1111,7 +1354,8 @@ pub const Cell = struct {
             if (slot[5] != .true and (slot[6] == .undefined or (slot[6].isString() and slot[7].isString()))) {
                 const call = slot[0] != .undefined and slot[4] != .true;
                 const store = slot[6] != .undefined;
-                if (tuple_reports and success and call != store) {
+                // The compact tuple cannot express an omitted argument.
+                if (tuple_reports and success and call != store and (!call or slot[2] != .undefined)) {
                     cell.tupleReport(slot, call) catch return false;
                 } else cell.simpleReport(slot) catch return false;
                 return true;
@@ -1137,7 +1381,9 @@ pub const Cell = struct {
         if (e == Value.object(engine.realm.oom) or
             (e.isObject() and engine.obj(e).class == .err and engine.obj(e).a == 1))
             cell.limit = .memory;
+        const saved = engine.fuel;
         engine.fuel = std.math.maxInt(u64);
+        defer engine.fuel = saved;
         engine.extra_roots[2] = e;
         defer engine.extra_roots[2] = .undefined;
         var attempt: u32 = 0;

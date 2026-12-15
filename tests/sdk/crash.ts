@@ -9,8 +9,8 @@ import * as child from 'node:child_process'
 import * as fs from 'node:fs'
 import * as os from 'node:os'
 import * as path from 'node:path'
-import { Os } from '../../bindings/ts/dist/index.js'
-import { javascript } from '../../bindings/ts/dist/programs/index.js'
+import { Sandbox } from '../../bindings/ts/dist/index.js'
+import { javascript } from '../../bindings/ts/dist/tools/index.js'
 
 const call = { id: 1, input: '42', name: 'append', type: 'tool' } as const
 const cuts = ['receipt', 'append', 'intent', 'delivered'] as const
@@ -34,8 +34,8 @@ function append(file: string, input: string) {
 
 async function crash(seed: number) {
   const { cut } = schedule(seed)
-  await using machine = await Os.create({ programs: [javascript()] })
-  const cell = machine.js.spawn({ source: `text(await tools.append('42'))` })
+  await using machine = await Sandbox.create({ tools: [javascript()] })
+  const cell = machine.js.spawn(`text(await tools.append('42'))`)
   assert.deepEqual(cell.state, { events: [call], pending: [call], status: 'waiting' })
   const event = cell.state.events[0]
   assert.ok(event?.type === 'tool')
@@ -50,7 +50,7 @@ async function crash(seed: number) {
 
   // The observer sees output before the host advances its checkpoint.
   const result = cell.resolve({ id: event.id, value })
-  assert.equal(result.status, 'done')
+  assert.equal(result.status, 'ok')
   fs.writeSync(1, JSON.stringify(result.events))
   process.kill(process.pid, 'SIGKILL')
 }
@@ -58,7 +58,7 @@ async function crash(seed: number) {
 async function resume(dir: string, seed: number) {
   const { peer, policy } = schedule(seed)
   const file = path.join(dir, 'log')
-  await using machine = await Os.create({ programs: [javascript()] })
+  await using machine = await Sandbox.create({ tools: [javascript()] })
   const cell = machine.js.restore({ snapshot: fs.readFileSync(path.join(dir, 'snapshot')) })
   try {
     assert.deepEqual(cell.state, { events: [], pending: [call], status: 'waiting' })
@@ -84,7 +84,7 @@ async function resume(dir: string, seed: number) {
       return fs.readFileSync(receipt, 'utf8')
     })()
     const result = cell.resolve({ id, value })
-    assert.equal(result.status, 'done')
+    assert.equal(result.status, 'ok')
     assert.deepEqual(result.pending, [])
     assert.throws(() => cell.resolve({ id, value }), { code: 'unknown-call' })
     return result.events

@@ -1,39 +1,58 @@
 //! Exchange checkpoints with the other SDKs through tests/sdk/parity.ts.
-use std::io::{self, Read, Write};
+use std::{
+    future::Future,
+    io::{self, Read, Write},
+    pin::pin,
+    task::{Context, Poll, Waker},
+};
 use zembed::{
-    Call, Event, Language, Os, Output, SpawnOptions, State, Status, TurnLimits, TurnOptions, json,
+    Call, Error, Event, ExecOptions, Language, Output, RunError, Sandbox, SpawnOptions, State,
+    Status, TurnLimits, TurnOptions, json, sandbox,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
+    let sandbox = Sandbox::new()?;
     let mut out = io::stdout().lock();
-    let mut input = Vec::new();
-    io::stdin().take(8 << 20).read_to_end(&mut input)?;
     let mut args = std::env::args().skip(1);
     let source = args.next();
     let slice = args.next();
-    if let Some(next) = args.next() {
-        let mut session = if input.is_empty() {
-            os.js.new_session()?
-        } else {
-            os.js.session().restore(&input)?
+    if source.as_deref() == Some("--nested") {
+        let run = drive(sandbox.js.exec(&slice.ok_or("missing source")?))??;
+        let Some(Output::Text(text)) = run.output.first() else {
+            return Err("expected a successful text result".into());
         };
-        let turn = session.spawn(TurnOptions {
-            source: if input.is_empty() {
+        write!(out, "{text}")?;
+        return Ok(());
+    }
+    let mut input = Vec::new();
+    io::stdin().take(8 << 20).read_to_end(&mut input)?;
+    if let Some(next) = args.next() {
+        if source.as_deref() == Some("--admission") {
+            return admission(&sandbox, &slice.ok_or("missing source")?, &next);
+        }
+        let mut session = if input.is_empty() {
+            sandbox.js.new_session()?
+        } else {
+            sandbox.js.session().restore(&input)?
+        };
+        let turn = session.spawn_with(
+            if input.is_empty() {
                 source.as_deref().ok_or("missing source")?
             } else {
                 &next
             },
-            language: if input.is_empty() {
-                Language::Ts
-            } else {
-                Language::Js
+            TurnOptions {
+                language: if input.is_empty() {
+                    Language::Ts
+                } else {
+                    Language::Js
+                },
+                limits: TurnLimits {
+                    slice: slice.ok_or("missing slice")?.parse()?,
+                    max_checks: 0,
+                },
             },
-            limits: TurnLimits {
-                slice: slice.ok_or("missing slice")?.parse()?,
-                max_checks: 0,
-            },
-        })?;
+        )?;
         describe(turn.state(), &mut out)?;
         drop(turn);
         writeln!(out)?;
@@ -43,8 +62,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if input.is_empty() {
-        let mut cell = os.js.spawn(
-            SpawnOptions::from(source.as_deref().ok_or("missing source")?)
+        let mut cell = sandbox.js.spawn_with(
+            source.as_deref().ok_or("missing source")?,
+            SpawnOptions::default()
                 .language(Language::Ts)
                 .slice(slice.ok_or("missing slice")?.parse()?),
         )?;
@@ -53,7 +73,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         out.write_all(&cell.snapshot()?)?;
         return Ok(());
     }
-    let mut cell = os.js.restore(&input)?;
+    let mut cell = sandbox.js.restore(&input)?;
     describe(cell.state(), &mut out)?;
     for _ in 0..1024 {
         let state = match cell.state().status {
@@ -72,6 +92,70 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Err("too many steps".into())
+}
+
+// The private file actions resolve immediately. The driver yields between replies.
+fn drive<F: Future>(future: F) -> io::Result<F::Output> {
+    let mut run = pin!(future);
+    for _ in 0..1024 {
+        if let Poll::Ready(result) = run.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            return Ok(result);
+        }
+    }
+    Err(io::Error::other("too many steps"))
+}
+
+fn admission(
+    sandbox: &Sandbox,
+    source: &str,
+    script: &str,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut session = sandbox.js.new_session()?;
+    let denied = drive(session.exec_with(
+        source,
+        ExecOptions {
+            tools: Some(vec![]),
+            ..ExecOptions::default()
+        },
+    ))?;
+    assert_eq!(
+        denied,
+        Err(RunError::Host(sandbox::HostError::Driver(Error::Denied)))
+    );
+    let allowed = drive(session.exec_with(
+        source,
+        ExecOptions {
+            tools: Some(vec!["js".into()]),
+            ..ExecOptions::default()
+        },
+    ))??;
+    assert_eq!(allowed.output, [Output::Text("42".into())]);
+    // A failed turn still reports the writes the session keeps.
+    let failed = drive(session.exec("store('checkpoint', 42); throw new Error('oops')"))?;
+    let Err(failed @ RunError::Failed { .. }) = failed else {
+        return Err(format!("expected a failed turn: {failed:?}").into());
+    };
+    assert_eq!(
+        failed.stored(),
+        &[("checkpoint".into(), zembed::json!(42))].into()
+    );
+    let after = drive(session.exec("text(load('checkpoint'))"))??;
+    assert_eq!(after.output, [Output::Text("42".into())]);
+
+    let result = drive(sandbox.js.exec(script))?;
+    assert_eq!(
+        result,
+        Err(RunError::Limited {
+            limit: sandbox::Limit::Operations,
+            output: vec![Output::Text("before".into())],
+            stored: zembed::Stored::new(),
+        })
+    );
+    let probe = sandbox
+        .fs
+        .write_file(b"partial", b"ok", sandbox::files::Mode::Create)?;
+    assert!(matches!(probe, sandbox::files::Commit::Committed { .. }));
+    Ok(())
 }
 
 fn describe(state: &State, out: &mut impl Write) -> io::Result<()> {

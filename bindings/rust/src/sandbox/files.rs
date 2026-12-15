@@ -1,9 +1,12 @@
 //! Private /work files. Versions identify one live machine, never a permission.
+mod actions;
+#[cfg(feature = "node")]
+mod workspace;
 use super::{Create, HostError, Shared, native};
 use std::sync::{Arc, Weak};
 
 /// An explicit permission set grants only the listed absolute roots.
-#[derive(Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Permissions {
     /// Readable paths and subtrees.
     pub read: Vec<String>,
@@ -103,13 +106,45 @@ pub enum Commit {
     NoMatch,
 }
 
-/// Byte writes require an explicit mode.
+/// Select create-only, replace-only or Node's default write behavior.
 #[derive(Clone, Copy)]
 pub enum Mode {
     /// Never overwrite an existing file.
     Create,
     /// Replace an existing file without a version check.
     Replace,
+    /// Create a missing file or overwrite its contents.
+    Upsert,
+}
+
+/// File types on the private volume.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileType {
+    /// A regular file.
+    File,
+    /// A directory.
+    Directory,
+}
+
+/// Metadata for one canonical byte path.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Stat {
+    /// Absolute path.
+    pub path: Vec<u8>,
+    /// File length in bytes.
+    pub size: u32,
+    /// Kind of entry.
+    pub kind: FileType,
+}
+
+/// A child name and type from a directory listing.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Dirent {
+    /// Basename without the parent path.
+    pub name: Vec<u8>,
+    /// Kind of entry.
+    pub kind: FileType,
 }
 
 /// Text replacement requires a whole-file observation.
@@ -142,11 +177,18 @@ pub(crate) struct Request<'a> {
 }
 
 /// Direct access to the owner's private volume. Dropping the owner closes this view.
+#[derive(Clone)]
 pub struct Files {
     shared: Arc<Shared>,
-    access: Option<Arc<Access>>,
+    pub(super) branch: super::Branch,
+    pub(super) access: Option<Arc<Access>>,
     incarnation: Option<[u8; 16]>,
+    /// Charges each operation of a handler's view to its run's shared call budget.
+    pub(super) meter: Option<Meter>,
 }
+
+/// Admits one file operation against a shared budget.
+pub(super) type Meter = Arc<dyn Fn() -> Result<(), HostError> + Send + Sync>;
 
 fn roots(paths: &[String]) -> Result<String, HostError> {
     let mut joined = String::new();
@@ -169,8 +211,10 @@ impl Files {
     pub(super) fn disabled(shared: Arc<Shared>) -> Self {
         Self {
             shared,
+            branch: super::Branch::default(),
             access: None,
             incarnation: None,
+            meter: None,
         }
     }
 
@@ -182,7 +226,9 @@ impl Files {
         shared.lock().volume = Some(native::Volume::open()?);
         let mut root = Self {
             shared,
+            branch: super::Branch::default(),
             incarnation: None,
+            meter: None,
             access: Some(Arc::new(Access {
                 cwd: "/work".into(),
                 read: "/work".into(),
@@ -253,22 +299,229 @@ impl Files {
         }
         Ok(Self {
             shared: Arc::clone(&self.shared),
+            branch: self.branch.clone(),
             incarnation: self.incarnation,
             access: if enabled { access } else { None },
+            meter: self.meter.clone(),
         })
     }
 
     fn call(&self, r: Request<'_>) -> Result<native::Reply, HostError> {
         let mut active = self.shared.lock();
-        if active.closed {
+        if active.closed || self.branch.revoked() {
             return Err(HostError::Closed);
         }
         let access = self.access.as_ref().ok_or(HostError::Denied)?;
+        // Registering a narrower view is not a file operation.
+        if r.op != 0
+            && let Some(meter) = &self.meter
+        {
+            meter()?;
+        }
         active
             .volume
             .as_mut()
             .ok_or(HostError::Denied)?
             .call(access, r)
+    }
+
+    /// Inspect a file or directory without reading its contents.
+    /// # Errors
+    /// Rejects closed views and missing, invalid or denied paths.
+    pub fn stat(&self, path: &[u8]) -> Result<Stat, HostError> {
+        let r = self.call(Request {
+            op: 12,
+            path,
+            ..Request::default()
+        })?;
+        Ok(Stat {
+            path: r.path,
+            size: r.count,
+            kind: if r.whole {
+                FileType::Directory
+            } else {
+                FileType::File
+            },
+        })
+    }
+
+    /// Check whether the view can inspect this path.
+    /// # Errors
+    /// Returns the same errors as [`Self::stat`].
+    pub fn access(&self, path: &[u8]) -> Result<(), HostError> {
+        self.stat(path).map(|_| ())
+    }
+
+    /// Resolve an existing name to an absolute path.
+    /// # Errors
+    /// Returns the same errors as [`Self::stat`].
+    pub fn realpath(&self, path: &[u8]) -> Result<Vec<u8>, HostError> {
+        Ok(self.stat(path)?.path)
+    }
+
+    fn names(&self, op: u32, path: &[u8]) -> Result<Vec<Vec<u8>>, HostError> {
+        let reply = self.call(Request {
+            op,
+            path,
+            ..Request::default()
+        })?;
+        Ok(reply
+            .data
+            .split(|&b| b == 0)
+            .filter(|s| !s.is_empty())
+            .map(<[u8]>::to_vec)
+            .collect())
+    }
+
+    /// List sorted child basenames as bytes, without a UTF-8 conversion.
+    /// # Errors
+    /// Rejects closed views and absent, non-directory or denied paths.
+    pub fn readdir(&self, path: &[u8]) -> Result<Vec<Vec<u8>>, HostError> {
+        self.names(13, path)
+    }
+
+    /// Inspect each child in directory order.
+    /// # Errors
+    /// Returns listing errors or a lookup error if a child disappears.
+    pub fn readdir_with_file_types(&self, path: &[u8]) -> Result<Vec<Dirent>, HostError> {
+        let mut parent = self.realpath(path)?;
+        parent.push(b'/');
+        let start = parent.len();
+        self.readdir(path)?
+            .into_iter()
+            .map(|name| {
+                parent.truncate(start);
+                parent.extend_from_slice(&name);
+                let kind = self.stat(&parent)?.kind;
+                Ok(Dirent { name, kind })
+            })
+            .collect()
+    }
+
+    /// List relative names that match the volume pattern.
+    /// # Errors
+    /// Rejects closed views and invalid or denied patterns.
+    pub fn glob(&self, pattern: &[u8]) -> Result<Vec<Vec<u8>>, HostError> {
+        self.names(19, pattern)
+    }
+
+    /// Create a directory and optionally its missing parents.
+    /// # Errors
+    /// Rejects denied writes, unavailable parents and name collisions.
+    pub fn mkdir(&self, path: &[u8], recursive: bool) -> Result<(), HostError> {
+        self.call(Request {
+            op: 14,
+            path,
+            whole: recursive,
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    /// Create a unique directory and return its absolute name.
+    /// # Errors
+    /// Rejects denied writes, invalid prefixes and exhausted capacity.
+    pub fn mkdtemp(&self, prefix: &[u8]) -> Result<Vec<u8>, HostError> {
+        Ok(self
+            .call(Request {
+                op: 20,
+                path: prefix,
+                ..Request::default()
+            })?
+            .path)
+    }
+
+    /// Move an entry within the volume.
+    /// # Errors
+    /// Rejects denied paths, unavailable parents and incompatible destinations.
+    pub fn rename(&self, path: &[u8], dest: &[u8]) -> Result<(), HostError> {
+        self.call(Request {
+            op: 15,
+            path,
+            a: dest,
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    fn remove(&self, path: &[u8], recursive: bool, flags: u32) -> Result<(), HostError> {
+        self.call(Request {
+            op: 16,
+            path,
+            whole: recursive,
+            start: flags,
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    /// Remove an entry. Force ignores a missing path.
+    /// # Errors
+    /// Rejects denied paths and directories without recursive removal.
+    pub fn rm(&self, path: &[u8], recursive: bool, force: bool) -> Result<(), HostError> {
+        self.remove(path, recursive, u32::from(force))
+    }
+
+    /// Remove a regular file.
+    /// # Errors
+    /// Rejects directories and missing or denied paths.
+    pub fn unlink(&self, path: &[u8]) -> Result<(), HostError> {
+        self.remove(path, false, 2)
+    }
+
+    /// Remove an empty directory or its whole subtree.
+    /// # Errors
+    /// Rejects files, denied paths and nonempty directories without recursion.
+    pub fn rmdir(&self, path: &[u8], recursive: bool) -> Result<(), HostError> {
+        self.remove(path, recursive, 4)
+    }
+
+    /// Copy a file, optionally refusing an existing destination.
+    /// # Errors
+    /// Rejects directories, denied paths, missing sources and exclusive collisions.
+    pub fn copy_file(&self, path: &[u8], dest: &[u8], exclusive: bool) -> Result<(), HostError> {
+        self.call(Request {
+            op: 17,
+            path,
+            a: dest,
+            start: u32::from(exclusive),
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    /// Copy a file or, with recursion, a directory. Force allows replacement.
+    /// # Errors
+    /// Rejects missing sources, denied paths and invalid destinations.
+    pub fn cp(
+        &self,
+        path: &[u8],
+        dest: &[u8],
+        recursive: bool,
+        force: bool,
+    ) -> Result<(), HostError> {
+        self.call(Request {
+            op: 17,
+            path,
+            a: dest,
+            start: 2 | u32::from(!force),
+            whole: recursive,
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    /// Resize a file, filling any extension with zero bytes.
+    /// # Errors
+    /// Rejects missing or denied files and exhausted capacity.
+    pub fn truncate(&self, path: &[u8], length: u32) -> Result<(), HostError> {
+        self.call(Request {
+            op: 18,
+            path,
+            start: length,
+            ..Request::default()
+        })?;
+        Ok(())
     }
 
     /// Copy up to `length` bytes at `offset`, or the whole file without a range.
@@ -285,6 +538,18 @@ impl Files {
                 ..Request::default()
             })?
             .data)
+    }
+
+    /// Decode the whole file as Node does, replacing invalid UTF-8 with U+FFFD.
+    /// # Errors
+    /// Rejects inaccessible files. Use [`Self::read_text`] for strict UTF-8.
+    pub fn read_file_utf8(&self, path: &[u8]) -> Result<String, HostError> {
+        Ok(Self::decode(self.read_file(path, None)?))
+    }
+
+    fn decode(bytes: Vec<u8>) -> String {
+        String::from_utf8(bytes)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
     }
 
     /// Read `(start_line, line_count)` or the entire file.
@@ -371,6 +636,7 @@ impl Files {
                 op: match mode {
                     Mode::Create => 9,
                     Mode::Replace => 10,
+                    Mode::Upsert => 11,
                 },
                 path,
                 a: data,

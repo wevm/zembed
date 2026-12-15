@@ -5,21 +5,21 @@ use std::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{Os, Output, Status};
+use zembed::{Output, Sandbox, Status};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let os = Os::new()?;
-    let mut session = os.js.new_session()?;
+    let sandbox = Sandbox::new()?;
+    let mut session = sandbox.js.new_session()?;
     let mut turn = session.spawn("const count = await tools.count()")?;
     let checkpoint = turn.snapshot()?;
     drop(turn);
     drop(session);
 
     // Restore the original call rather than dispatching it again.
-    let mut resumed = os.js.session().restore(&checkpoint)?;
+    let mut resumed = sandbox.js.session().restore(&checkpoint)?;
     let mut active = resumed.current().ok_or("missing turn")?;
     let id = active.state().pending.first().ok_or("missing call")?.id();
-    assert_eq!(active.resolve(id, 41)?.status, Status::Done);
+    assert_eq!(active.resolve(id, 41)?.status, Status::Ok);
     drop(active);
 
     // This turn needs no host calls or extra slices. Applications await it on their executor.
@@ -28,7 +28,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("unexpected pause".into());
     };
     let result = result?;
-    assert_eq!(result.status, Status::Done);
     assert_eq!(result.output, [Output::Text("42".into())]);
     writeln!(io::stdout(), "{:?}", result.output)?;
     Ok(())

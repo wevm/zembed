@@ -47,7 +47,7 @@ const Lab = struct {
 
 // A model precedes its core. Move its entry to packets when the lab can walk real code.
 const models = [_]struct { name: []const u8, dir: []const u8 }{
-    .{ .name = "kernel", .dir = "specs/core/001-kernel" },
+    .{ .name = "execution", .dir = "specs/core/001-execution" },
     .{ .name = "volume", .dir = "specs/core/002-volume" },
     .{ .name = "files", .dir = "specs/core/003-files" },
     .{ .name = "handoff", .dir = "specs/core/004-handoff" },
@@ -223,8 +223,11 @@ pub fn build(b: *std.Build) void {
         files.entry = .disabled;
         files.rdynamic = true;
         files.stack_size = 128 << 10;
+        // Binaryen can emit experimental exact heap types if it enables every proposal.
         const shrink = b.addSystemCommand(&.{
-            wasm_opt, "-Oz", "--converge", "--strip-debug", "--strip-producers", "--all-features",
+            wasm_opt,                            "-Oz",                             "--converge",              "--strip-debug",       "--strip-producers",
+            "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
+            "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--enable-simd",
         });
         shrink.addArtifactArg(files);
         shrink.addArg("-o");
@@ -623,7 +626,7 @@ pub fn build(b: *std.Build) void {
             .step = proofs,
             .exe = mutate_exe,
             .table = "specs/javascript/018-cells/lean/execution.mutations.json",
-            .name = "proofs-execution",
+            .name = "proofs-js-execution",
             .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, execution },
             .after = &.{},
             .shard = mutate_shard,
@@ -850,11 +853,11 @@ fn cellWasm(
     cell_wasm.entry = .disabled;
     cell_wasm.rdynamic = true;
     cell_wasm.wasi_exec_model = .reactor;
-    // Repeat size passes to a fixed point. The typed SDK saves another 1,496 bytes.
+    // Hoist repeated constants into locals before the final function ordering.
     const run = b.addSystemCommand(&.{
         wasm_opt,                            "-Oz",                             "--converge",              "--strip-debug",       "--strip-producers",
         "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
-        "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--reorder-functions",
+        "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--const-hoisting",        "--reorder-functions",
     });
     run.addArtifactArg(cell_wasm);
     run.addArg("-o");

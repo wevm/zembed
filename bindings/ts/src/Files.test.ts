@@ -1,79 +1,205 @@
 /** Exercise private files through the public Wasm SDK. @module */
-import { Os } from 'zembed/lite'
-import { fs, javascript } from 'zembed/programs'
+import { Sandbox } from 'zembed/lite'
+import { memory } from 'zembed/stores'
+import { fs, javascript } from 'zembed/tools'
 
-const denied = new Os.HostError('denied')
+const denied = new Sandbox.HostError('denied')
+
+describe('shared volume', () => {
+  test('shares files across nested modules, sync Node, manual cells and sessions', async () => {
+    await using box = await Sandbox.create({ tools: [fs(), javascript({ lib: ['node'] })] })
+    await box.fs.writeFile('price', '21')
+    const run = await box.js.exec(`
+      import {fs,js} from 'zembed'
+      const child=await js.exec('import {readFile} from "node:fs/promises"; text(await readFile("price","utf8"))')
+      if(child.status!=='ok')throw new Error(child.status)
+      await fs.writeFile('total',String(2*Number(child.output[0].text)))
+      globalThis.saved=1
+    `)
+    expect(run).toStrictEqual({ status: 'ok', output: [], stored: {} })
+    expect(await box.fs.readFile('total', 'utf8')).toBe('42')
+    // A fresh run has no byte provider, so Node's crypto cannot sample host entropy.
+    expect((await box.js.exec(`require('node:crypto').randomBytes(4)`)).status).toBe('failed')
+    expect((await box.js.exec(`require('fs').appendFileSync('total',typeof saved)`)).status).toBe(
+      'ok',
+    )
+    expect(await box.fs.readFile('total', 'utf8')).toBe('42undefined')
+    // UTF-8 text keeps a leading BOM, as Node, Rust and Zig keep it.
+    await box.fs.writeFile('bom', '\uFEFFx')
+    expect(await box.fs.readFile('bom', 'utf8')).toBe('\uFEFFx')
+    const session = box.js.session.create()
+    try {
+      const denied = await session.exec(`text('unexpected'); import {fs} from 'zembed'`, {
+        tools: ['js'],
+      })
+      expect(denied.output).toStrictEqual([])
+      expect(
+        (
+          await session.exec(
+            `text([typeof fs, ...Object.keys(await import('zembed'))].join(','))`,
+            {
+              tools: ['js'],
+            },
+          )
+        ).output,
+      ).toStrictEqual([{ type: 'text', text: 'undefined,js' }])
+      expect(
+        (await session.exec(`text(sandbox.fs === (await import('zembed')).fs)`)).output,
+      ).toStrictEqual([{ type: 'text', text: 'true' }])
+      await session.exec(`globalThis.node=require('node:fs'); node.writeFileSync('x','A')`)
+      await session.exec(`node.writeFileSync('x','B')`, { tools: ['js'] })
+      expect(await box.fs.readFile('x', 'utf8')).toBe('A')
+    } finally {
+      session.close()
+    }
+    const cell = box.js.spawn(`require('fs').appendFileSync('x','C')`)
+    cell.close()
+    expect(await box.fs.readFile('x', 'utf8')).toBe('AC')
+    const listing = await box.js.exec(`
+      const node = require('node:fs')
+      node.mkdirSync('a/b', { recursive: true })
+      text(node.readdirSync('a', { withFileTypes: true })[0].isDirectory())
+      node.rmSync('a', { recursive: true })
+    `)
+    expect(listing.output).toStrictEqual([{ type: 'text', text: 'true' }])
+    await expect(box.fs.access('a')).rejects.toMatchObject({ code: 'not-found' })
+    await using other = await Sandbox.create({ tools: [fs()] })
+    await expect(other.fs.access('total')).rejects.toMatchObject({ code: 'not-found' })
+  })
+
+  test('rebinds Node to the new private volume and refuses sync writes to async stores', async () => {
+    const tools = [fs(), javascript({ lib: ['node'] })] as const
+    await using first = await Sandbox.create({ tools, files: { '/work/n': 'old' } })
+    const session = first.js.session.create()
+    await session.exec(`globalThis.read=require('fs').readFileSync; text(read('n','utf8'))`)
+    const snapshot = session.snapshot()
+    session.close()
+    await using second = await Sandbox.create({ tools, files: { '/work/n': 'new' } })
+    const restored = second.js.session.restore({ snapshot })
+    try {
+      expect((await restored.exec(`text(read('n','utf8'))`)).output).toStrictEqual([
+        { type: 'text', text: 'new' },
+      ])
+    } finally {
+      restored.close()
+    }
+    await using stored = await Sandbox.create({ tools, store: memory() })
+    expect((await stored.js.exec(`require('fs').writeFileSync('n','lost')`)).status).toBe('failed')
+    await expect(stored.fs.access('n')).rejects.toMatchObject({ code: 'not-found' })
+    expect((await stored.js.exec(`await sandbox.fs.writeFile('n','saved')`)).status).toBe('ok')
+    expect(await stored.fs.readFile('n', 'utf8')).toBe('saved')
+  })
+
+  test('checks both paths before rename and never reuses observations', async () => {
+    await using box = await Sandbox.create({ tools: [fs()] })
+    await box.fs.mkdir('dir/sub', { recursive: true })
+    await box.fs.writeFile('dir/sub/x.txt', 'hello')
+    const { file } = await box.fs.readText('dir/sub/x.txt')
+    await box.fs.cp('dir', 'copy', { recursive: true })
+    expect(await box.fs.glob('**/*.txt')).toStrictEqual(['copy/sub/x.txt', 'dir/sub/x.txt'])
+    const view = box.scope({ permissions: { read: ['/work'], write: ['/work/dir'] } })
+    await expect(view.fs.rename('dir/sub/x.txt', 'copy/b')).rejects.toThrow(denied)
+    expect(await box.fs.readdir('copy')).toStrictEqual(['sub'])
+    await box.fs.rename('copy/sub/x.txt', 'dir/sub/x.txt')
+    expect(await box.fs.edit(file, { oldText: 'hello', newText: 'lost' })).toStrictEqual({
+      status: 'conflict',
+    })
+    const next = await box.fs.readText('dir/sub/x.txt')
+    await box.fs.unlink('dir/sub/x.txt')
+    await box.fs.writeFile('dir/sub/x.txt', 'hello')
+    expect(await box.fs.edit(next.file, { oldText: 'hello', newText: 'lost' })).toStrictEqual({
+      status: 'conflict',
+    })
+    const tmp = await box.fs.mkdtemp('run-')
+    await box.fs.copyFile('dir/sub/x.txt', `${tmp}/y`)
+    await box.fs.truncate(`${tmp}/y`, 2)
+    expect(await box.fs.readFile(`${tmp}/y`, 'utf8')).toBe('he')
+    expect(await box.fs.stat(`${tmp}/y`)).toStrictEqual({ size: 2, type: 'file' })
+    expect(await box.fs.realpath('dir')).toBe('/work/dir')
+    expect(await box.fs.readdir(tmp, { withFileTypes: true })).toStrictEqual([
+      { name: 'y', type: 'file' },
+    ])
+    await box.fs.rm(tmp, { recursive: true })
+    await expect(box.fs.access(tmp)).rejects.toMatchObject({ code: 'not-found' })
+  })
+})
 
 describe('scope', () => {
   test('checks each grant on a hot path and rereads mutable path bytes', async () => {
-    await using os = await Os.create({
+    await using os = await Sandbox.create({
       files: { '/work/a': 'A', '/work/b': 'B' },
-      programs: [fs()],
+      tools: [fs()],
     })
     const a = os.scope({ permissions: { read: ['/work/a'], write: ['/work/a'] } })
     const b = os.scope({ permissions: { read: ['/work/b'], write: ['/work/b'] } })
 
-    await a.fs.appendFile({ path: 'a', data: '1' })
-    await expect(b.fs.appendFile({ path: 'a', data: '2' })).rejects.toThrow(denied)
-    expect((await a.fs.readText({ path: 'a' })).text).toBe('A1')
-    await expect(b.fs.readFile({ path: 'a' })).rejects.toThrow(denied)
+    await a.fs.appendFile('a', '1')
+    await expect(b.fs.appendFile('a', '2')).rejects.toThrow(denied)
+    expect((await a.fs.readText('a')).text).toBe('A1')
+    await expect(b.fs.readFile('a')).rejects.toThrow(denied)
 
     const path = new Uint8Array([97])
-    expect(await os.fs.readFile({ path })).toStrictEqual(new Uint8Array([65, 49]))
+    expect(await os.fs.readFile(path)).toStrictEqual(new Uint8Array([65, 49]))
     path[0] = 98
-    expect(await os.fs.readFile({ path })).toStrictEqual(new Uint8Array([66]))
+    expect(await os.fs.readFile(path)).toStrictEqual(new Uint8Array([66]))
   })
 
-  test('captures policy and seed data before loading either program', async () => {
+  test('captures policy and seed data before loading either tool', async () => {
     const read = ['/work/src']
     const seed = new Uint8Array([65])
-    const opening = Os.create({
+    const opening = Sandbox.create({
       cwd: '/work/src',
       files: { '/work/src/x': seed, '/work/src2/x': 'B' },
       permissions: { read, write: ['/work/src'] },
-      programs: [fs(), javascript()],
+      tools: [fs(), javascript()],
     })
     read[0] = '/work'
     seed[0] = 66
     await using os = await opening
-    expect(os.capabilities).toStrictEqual({ hostTools: [], languages: ['js'] })
-    const view = os.scope({ permissions: { read: ['/work/src/x'] }, programs: ['fs'] })
-    const { file, text } = await view.fs.readText({ path: 'x' })
+    expect(os.capabilities).toStrictEqual({
+      cwd: '/work/src',
+      languages: ['js'],
+      tools: [],
+      limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
+      permissions: { read: ['/work/src'], write: ['/work/src'] },
+    })
+    const view = os.scope({ permissions: { read: ['/work/src/x'] }, tools: ['fs'] })
+    const { file, text } = await view.fs.readText('x')
     expect(text).toBe('A')
     expect(file.path).toBe('/work/src/x')
     for (const path of ['/work/src2/x', '../src/x', '/work/src/../../etc/hosts', '/workbench/x'])
-      await expect(os.fs.readFile({ path })).rejects.toThrow(denied)
-    await expect(view.fs.edit({ file, oldText: 'A', newText: 'Z' })).rejects.toThrow(denied)
-    await expect(view.js.exec({ source: 'text(1)' })).rejects.toThrow(denied)
+      await expect(os.fs.readFile(path)).rejects.toThrow(denied)
+    await expect(view.fs.edit(file, { oldText: 'A', newText: 'Z' })).rejects.toThrow(denied)
+    await expect(view.js.exec('text(1)')).rejects.toThrow(denied)
     expect(() => view.scope({ permissions: { read: ['/work/src'] } })).toThrow(denied)
-    const js = os.scope({ programs: ['js'] })
-    expect(() => js.scope({ programs: ['fs'] })).toThrow(denied)
-    await expect(js.fs.readFile({ path: 'x' })).rejects.toThrow(denied)
-    expect(await js.js.exec({ source: 'text(typeof globalThis.fs)' })).toStrictEqual({
-      code: 0,
+    const js = os.scope({ tools: ['js'] })
+    expect(() => js.scope({ tools: ['fs'] })).toThrow(denied)
+    await expect(js.fs.readFile('x')).rejects.toThrow(denied)
+    expect(await js.js.exec('text(typeof globalThis.fs)')).toStrictEqual({
       output: [{ text: 'undefined', type: 'text' }],
-      status: 'exited',
+      status: 'ok',
+      stored: {},
     })
   })
 
   test('rejects invalid seeds, missing parents and malformed paths', async () => {
-    await expect(Os.create({ files: { '/tmp/bad': 'x' }, programs: [fs()] })).rejects.toThrow(
+    await expect(Sandbox.create({ files: { '/tmp/bad': 'x' }, tools: [fs()] })).rejects.toThrow(
       denied,
     )
     await expect(
-      Os.create({ files: { '/work/a': 'a', '/work/a/b': 'b' }, programs: [fs()] }),
-    ).rejects.toThrow(new Os.HostError('invalid-path'))
-    await using os = await Os.create({ programs: [fs()] })
+      Sandbox.create({ files: { '/work/a': 'a', '/work/a/b': 'b' }, tools: [fs()] }),
+    ).rejects.toThrow(new Sandbox.HostError('invalid-path'))
+    await using os = await Sandbox.create({ tools: [fs()] })
     expect('js' in os).toBe(false)
     for (const path of ['', 'a\0b', 'x//y', 'x/./y', 'x\\y'])
-      await expect(os.fs.writeText({ path, text: 'x' })).rejects.toThrow(
-        new Os.HostError('invalid-path'),
+      await expect(os.fs.writeText(path, 'x')).rejects.toThrow(
+        new Sandbox.HostError('invalid-path'),
       )
-    await expect(os.fs.appendFile({ path: 'missing/log', data: 'x' })).rejects.toThrow(
-      new Os.HostError('not-found'),
+    await expect(os.fs.appendFile('missing/log', 'x')).rejects.toThrow(
+      new Sandbox.HostError('not-found'),
     )
     expect(() => os.scope({ permissions: { read: ['/work\0/tmp'] } })).toThrow(
-      new Os.HostError('invalid-path'),
+      new Sandbox.HostError('invalid-path'),
     )
   })
 })
@@ -84,38 +210,38 @@ describe('edit', () => {
     const first = 'a'.repeat(4095) + '\n'
     const second = 'b'.repeat(4095) + '\n'
     const tail = 'tail\n'.repeat(40000)
-    await using os = await Os.create({
+    await using os = await Sandbox.create({
       files: { '/work/doc': first + second + tail },
-      programs: [fs()],
+      tools: [fs()],
     })
 
-    const line = await os.fs.readText({ path, startLine: 2, lineCount: 1 })
-    const edit = { file: line.file, oldText: second, newText: '' }
-    expect((await os.fs.edit(edit)).status).toBe('committed')
-    expect(await os.fs.edit(edit)).toStrictEqual({ status: 'conflict' })
-    const next = await os.fs.readText({ path, startLine: 2, lineCount: 1 })
+    const line = await os.fs.readText(path, { startLine: 2, lineCount: 1 })
+    const edit = { newText: '', oldText: second }
+    expect((await os.fs.edit(line.file, edit)).status).toBe('committed')
+    expect(await os.fs.edit(line.file, edit)).toStrictEqual({ status: 'conflict' })
+    const next = await os.fs.readText(path, { startLine: 2, lineCount: 1 })
     expect(next.file.startByte).toBe(4096)
     expect(next.text).toBe('tail\n')
 
     const added = '猫\n'.repeat(1024)
-    const grow = { file: next.file, oldText: 'tail', newText: added + 'tail' }
-    expect((await os.fs.edit(grow)).status).toBe('committed')
-    await os.fs.appendFile({ path, data: 'end' })
-    const end = await os.fs.readText({ path, startLine: 41026 })
+    const grow = await os.fs.edit(next.file, { newText: added + 'tail', oldText: 'tail' })
+    expect(grow.status).toBe('committed')
+    await os.fs.appendFile(path, 'end')
+    const end = await os.fs.readText(path, { startLine: 41026 })
     expect(end.file.startByte).toBe(208192)
     expect(end.text).toBe('end')
-    expect((await os.fs.readText({ path })).text).toBe(first + added + tail + 'end')
+    expect((await os.fs.readText(path)).text).toBe(first + added + tail + 'end')
   })
 
   test('preserves cross-page UTF-8, CRLF, and untouched suffix pages through growth and shrink', async () => {
     const head = '\ufeff' + 'a'.repeat(4090) + '\r\n'
     const tail = 't\n'.repeat(6000) + 'end'
     const path = 'doc'
-    await using os = await Os.create({
+    await using os = await Sandbox.create({
       files: { '/work/doc': head + '猫\r\n' + tail },
-      programs: [fs()],
+      tools: [fs()],
     })
-    const line = await os.fs.readText({ path, startLine: 2, lineCount: 1 })
+    const line = await os.fs.readText(path, { startLine: 2, lineCount: 1 })
     expect(line).toStrictEqual({
       file: {
         startByte: 4095,
@@ -130,18 +256,16 @@ describe('edit', () => {
       truncated: false,
     })
     const grown = 'b'.repeat(8193) + '\nY'
-    expect((await os.fs.edit({ file: line.file, oldText: '猫', newText: grown })).status).toBe(
+    expect((await os.fs.edit(line.file, { oldText: '猫', newText: grown })).status).toBe(
       'committed',
     )
-    expect((await os.fs.readText({ path, startLine: 6004 })).text).toBe('end')
-    const next = await os.fs.readText({ path, startLine: 2, lineCount: 2 })
+    expect((await os.fs.readText(path, { startLine: 6004 })).text).toBe('end')
+    const next = await os.fs.readText(path, { startLine: 2, lineCount: 2 })
     expect(next.text).toBe(grown + '\r\n')
-    expect((await os.fs.edit({ file: next.file, oldText: grown, newText: '' })).status).toBe(
-      'committed',
-    )
-    expect((await os.fs.readText({ path })).text).toBe(head + '\r\n' + tail)
-    expect((await os.fs.readText({ path, startLine: 6003 })).text).toBe('end')
-    expect((await os.fs.readText({ path, startLine: 6004 })).lineCount).toBe(0)
+    expect((await os.fs.edit(next.file, { oldText: grown, newText: '' })).status).toBe('committed')
+    expect((await os.fs.readText(path)).text).toBe(head + '\r\n' + tail)
+    expect((await os.fs.readText(path, { startLine: 6003 })).text).toBe('end')
+    expect((await os.fs.readText(path, { startLine: 6004 })).lineCount).toBe(0)
   })
 
   test('replaces only exact matches after a long shared prefix', async () => {
@@ -149,92 +273,92 @@ describe('edit', () => {
     const prefix = 'a'.repeat(7333)
     const oldText = prefix + '1220lnd'
     const keep = 'a'.repeat(131072) + '12i6ueu'
-    await using os = await Os.create({
+    await using os = await Sandbox.create({
       files: { '/work/log': `${keep}:${oldText}:${oldText}` },
-      programs: [fs()],
+      tools: [fs()],
     })
-    const { file } = await os.fs.readText({ path: 'log' })
+    const { file } = await os.fs.readText('log')
     if (!file.whole) throw Error('Expected the whole file.')
-    const result = await os.fs.edit({ file, newText: '雪', oldText, replaceAll: true })
+    const result = await os.fs.edit(file, { newText: '雪', oldText, replaceAll: true })
     expect(result.status).toBe('committed')
-    expect((await os.fs.readText({ path: 'log' })).text).toBe(`${keep}:雪:雪`)
+    expect((await os.fs.readText('log')).text).toBe(`${keep}:雪:雪`)
   })
 
   test('checks machine identity, freshness, range and coverage before changing bytes', async () => {
     const path = 'a'
-    await using os = await Os.create({ files: { '/work/a': 'aaa\naaa' }, programs: [fs()] })
-    await using other = await Os.create({ files: { '/work/a': 'aaa\naaa' }, programs: [fs()] })
-    const { file } = await os.fs.readText({ path })
+    await using os = await Sandbox.create({ files: { '/work/a': 'aaa\naaa' }, tools: [fs()] })
+    await using other = await Sandbox.create({ files: { '/work/a': 'aaa\naaa' }, tools: [fs()] })
+    const { file } = await os.fs.readText(path)
     if (!file.whole) throw Error('Expected the whole file.')
-    const edit = { file, oldText: 'aa', newText: 'bb' }
-    expect(await other.fs.edit(edit)).toStrictEqual({ status: 'conflict' })
-    expect(await os.fs.edit(edit)).toStrictEqual({ status: 'ambiguous' })
-    expect(await os.fs.edit({ ...edit, oldText: 'z' })).toStrictEqual({ status: 'no-match' })
-    const partial = await os.fs.readText({ path, lineCount: 1 })
+    const edit = { newText: 'bb', oldText: 'aa' }
+    expect(await other.fs.edit(file, edit)).toStrictEqual({ status: 'conflict' })
+    expect(await os.fs.edit(file, edit)).toStrictEqual({ status: 'ambiguous' })
+    expect(await os.fs.edit(file, { ...edit, oldText: 'z' })).toStrictEqual({ status: 'no-match' })
+    const partial = await os.fs.readText(path, { lineCount: 1 })
     const forged = { ...partial.file, whole: true as const }
-    await expect(os.fs.writeText({ file: forged, text: 'lost' })).rejects.toThrow(
-      new Os.HostError('invalid-range'),
+    await expect(os.fs.writeText(forged, 'lost')).rejects.toThrow(
+      new Sandbox.HostError('invalid-range'),
     )
-    await expect(os.fs.edit({ ...edit, file: forged, replaceAll: true })).rejects.toThrow(
-      new Os.HostError('invalid-range'),
+    await expect(os.fs.edit(forged, { ...edit, replaceAll: true })).rejects.toThrow(
+      new Sandbox.HostError('invalid-range'),
     )
-    await expect(os.fs.edit({ ...edit, oldText: '' })).rejects.toThrow(
-      new Os.HostError('invalid-text'),
+    await expect(os.fs.edit(file, { ...edit, oldText: '' })).rejects.toThrow(
+      new Sandbox.HostError('invalid-text'),
     )
-    expect((await os.fs.edit({ ...edit, replaceAll: true })).status).toBe('committed')
-    const after = await os.fs.readText({ path })
+    expect((await os.fs.edit(file, { ...edit, replaceAll: true })).status).toBe('committed')
+    const after = await os.fs.readText(path)
     expect(after.text).toBe('bba\nbba')
-    await os.fs.writeText({ path: 'b', text: 'peer' })
-    expect(await os.fs.edit({ file: after.file, oldText: 'z', newText: 'y' })).toStrictEqual({
-      status: 'conflict',
-    })
-    expect(await os.fs.writeText({ path, text: 'x' })).toStrictEqual({ status: 'conflict' })
+    expect((await os.fs.writeText('b', 'peer')).status).toBe('committed')
+    const result = await os.fs.edit(after.file, { newText: 'y', oldText: 'bba\n' })
+    expect(result.status).toBe('committed')
+    expect(await os.fs.readFile(path, 'utf8')).toBe('ybba')
+    expect(await os.fs.writeText(path, 'x')).toStrictEqual({ status: 'conflict' })
   })
 
   test('an absolute observation survives a change of directory, but not a racing edit', async () => {
-    await using os = await Os.create({
+    await using os = await Sandbox.create({
       files: { '/work/a/log': 'A', '/work/b/log': 'B' },
-      programs: [fs()],
+      tools: [fs()],
     })
     const a = os.scope({ cwd: '/work/a' })
     const b = os.scope({ cwd: '/work/b' })
-    const { file } = await a.fs.readText({ path: 'log' })
+    const { file } = await a.fs.readText('log')
     const results = await Promise.all(
-      ['Y', 'Z'].map((newText) => b.fs.edit({ file, oldText: 'A', newText })),
+      ['Y', 'Z'].map((newText) => b.fs.edit(file, { oldText: 'A', newText })),
     )
     expect(results.map((r) => r.status)).toStrictEqual(['committed', 'conflict'])
-    expect((await a.fs.readText({ path: 'log' })).text).toBe('Y')
-    expect((await b.fs.readText({ path: 'log' })).text).toBe('B')
+    expect((await a.fs.readText('log')).text).toBe('Y')
+    expect((await b.fs.readText('log')).text).toBe('B')
     await os.close()
-    await expect(a.fs.readFile({ path: 'log' })).rejects.toThrow(new Os.HostError('closed'))
+    await expect(a.fs.readFile('log')).rejects.toThrow(new Sandbox.HostError('closed'))
   })
 })
 
 describe('readFile', () => {
   test('returns owned binary ranges, checks text separately and handles split code points', async () => {
-    await using os = await Os.create({ programs: [fs()] })
+    await using os = await Sandbox.create({ tools: [fs()] })
     const path = new Uint8Array([255])
     const data = new Uint8Array([0, 255, 254])
-    expect(await os.fs.writeFile({ path, data, mode: 'create' })).toStrictEqual({
+    expect(await os.fs.writeFile(path, data, { mode: 'create' })).toStrictEqual({
       paths: [new Uint8Array([47, 119, 111, 114, 107, 47, 255])],
       status: 'committed',
       version: expect.any(String),
     })
-    expect(await os.fs.writeFile({ path, data: '', mode: 'create' })).toStrictEqual({
+    expect(await os.fs.writeFile(path, '', { mode: 'create' })).toStrictEqual({
       status: 'conflict',
     })
-    const copy = await os.fs.readFile({ path, range: { offset: 1n, length: 9 } })
+    const copy = await os.fs.readFile(path, { range: { offset: 1n, length: 9 } })
     expect(copy).toStrictEqual(new Uint8Array([255, 254]))
-    expect(await os.fs.readFile({ path, range: { offset: 2n ** 54n, length: 1 } })).toStrictEqual(
+    expect(await os.fs.readFile(path, { range: { offset: 2n ** 54n, length: 1 } })).toStrictEqual(
       new Uint8Array(),
     )
-    await os.fs.writeFile({ path, data: '', mode: 'replace' })
+    await os.fs.writeFile(path, '', { mode: 'replace' })
     expect(copy).toStrictEqual(new Uint8Array([255, 254]))
-    expect(await os.fs.readFile({ path })).toStrictEqual(new Uint8Array())
-    await os.fs.appendFile({ path: 'x', data: new Uint8Array([0xc3]) })
-    await expect(os.fs.readText({ path: 'x' })).rejects.toThrow(new Os.HostError('invalid-text'))
-    const appended = await os.fs.appendFile({ path: 'x', data: new Uint8Array([0xa9]) })
-    const { file, text } = await os.fs.readText({ path: 'x' })
+    expect(await os.fs.readFile(path)).toStrictEqual(new Uint8Array())
+    await os.fs.appendFile('x', new Uint8Array([0xc3]))
+    await expect(os.fs.readText('x')).rejects.toThrow(new Sandbox.HostError('invalid-text'))
+    const appended = await os.fs.appendFile('x', new Uint8Array([0xa9]))
+    const { file, text } = await os.fs.readText('x')
     expect(text).toBe('é')
     expect(appended).toStrictEqual({
       paths: [new TextEncoder().encode('/work/x')],
@@ -245,32 +369,30 @@ describe('readFile', () => {
     const invalid = new Uint8Array(128).fill(65)
     invalid[1] = 10
     invalid[127] = 255
-    await os.fs.writeFile({ path: 'x', data: invalid, mode: 'replace' })
-    await expect(os.fs.readText({ path: 'x', lineCount: 1 })).rejects.toThrow(
-      new Os.HostError('invalid-text'),
+    await os.fs.writeFile('x', invalid, { mode: 'replace' })
+    await expect(os.fs.readText('x', { lineCount: 1 })).rejects.toThrow(
+      new Sandbox.HostError('invalid-text'),
     )
-    await expect(os.fs.readText({ path: 'x', startLine: 0 })).rejects.toThrow(
-      new Os.HostError('invalid-range'),
+    await expect(os.fs.readText('x', { startLine: 0 })).rejects.toThrow(
+      new Sandbox.HostError('invalid-range'),
     )
-    await expect(os.fs.readFile({ path, range: { offset: -1n, length: 2 } })).rejects.toThrow(
-      new Os.HostError('invalid-range'),
+    await expect(os.fs.readFile(path, { range: { offset: -1n, length: 2 } })).rejects.toThrow(
+      new Sandbox.HostError('invalid-range'),
     )
   })
 
   test('leaves the old observation valid when a write exceeds the file limit', async () => {
-    await using os = await Os.create({ programs: [fs()] })
+    await using os = await Sandbox.create({ tools: [fs()] })
     const path = 'limit'
-    await os.fs.appendFile({ path, data: 'a\n'.repeat(8 << 20) })
-    const last = await os.fs.readText({ path, startLine: 8 << 20, lineCount: 1 })
+    await os.fs.appendFile(path, 'a\n'.repeat(8 << 20))
+    const last = await os.fs.readText(path, { startLine: 8 << 20, lineCount: 1 })
     expect(last.text).toBe('a\n')
-    await expect(os.fs.appendFile({ path, data: 'b' })).rejects.toThrow(new Os.HostError('limit'))
-    await expect(os.fs.edit({ file: last.file, oldText: 'a', newText: 'bb' })).rejects.toThrow(
-      new Os.HostError('limit'),
+    await expect(os.fs.appendFile(path, 'b')).rejects.toThrow(new Sandbox.HostError('limit'))
+    await expect(os.fs.edit(last.file, { oldText: 'a', newText: 'bb' })).rejects.toThrow(
+      new Sandbox.HostError('limit'),
     )
-    expect((await os.fs.edit({ file: last.file, oldText: 'a', newText: 'c' })).status).toBe(
-      'committed',
-    )
-    expect(await os.fs.readFile({ path, range: { offset: 16777213n, length: 8 } })).toStrictEqual(
+    expect((await os.fs.edit(last.file, { oldText: 'a', newText: 'c' })).status).toBe('committed')
+    expect(await os.fs.readFile(path, { range: { offset: 16777213n, length: 8 } })).toStrictEqual(
       new Uint8Array([10, 99, 10]),
     )
   })
@@ -278,12 +400,12 @@ describe('readFile', () => {
 
 describe('writeFile', () => {
   test('copies a sliced input across disjoint pages without calling the owner', async () => {
-    await using os = await Os.create({
+    await using os = await Sandbox.create({
       files: { '/work/log': 'old', '/work/peer': 'keep' },
-      programs: [fs()],
+      tools: [fs()],
     })
     const path = 'log'
-    const { file } = await os.fs.readText({ path })
+    const { file } = await os.fs.readText(path)
     const expected = 'a'.repeat(4095) + '\nb\n' + 'c'.repeat(200000) + '\nend'
     const bytes = new TextEncoder().encode('xx' + expected + 'yy')
     const data = bytes.subarray(2, -2)
@@ -294,22 +416,22 @@ describe('writeFile', () => {
         },
       })
     const readOnly = os.scope({ permissions: { read: ['/work'] } })
-    await expect(readOnly.fs.writeFile({ data, mode: 'replace', path })).rejects.toThrow(denied)
-    expect((await os.fs.readText({ path })).file).toStrictEqual(file)
+    await expect(readOnly.fs.writeFile(path, data, { mode: 'replace' })).rejects.toThrow(denied)
+    expect((await os.fs.readText(path)).file).toStrictEqual(file)
 
-    const pending = os.fs.writeFile({ data, mode: 'replace', path })
+    const pending = os.fs.writeFile(path, data, { mode: 'replace' })
     bytes.fill(0)
     const result = await pending
     if (result.status !== 'committed') throw Error('Unexpected conflict.')
-    expect((await os.fs.readText({ path, startLine: 2, lineCount: 1 })).text).toBe('b\n')
-    expect((await os.fs.readText({ path })).text).toBe(expected)
-    expect((await os.fs.readText({ path: 'peer' })).text).toBe('keep')
-    expect(await os.fs.edit({ file, oldText: 'old', newText: 'lost' })).toStrictEqual({
+    expect((await os.fs.readText(path, { startLine: 2, lineCount: 1 })).text).toBe('b\n')
+    expect((await os.fs.readText(path)).text).toBe(expected)
+    expect((await os.fs.readText('peer')).text).toBe('keep')
+    expect(await os.fs.edit(file, { oldText: 'old', newText: 'lost' })).toStrictEqual({
       status: 'conflict',
     })
 
     result.paths[0]!.fill(0)
-    const next = await os.fs.appendFile({ path, data: '' })
+    const next = await os.fs.appendFile(path, '')
     expect(next.paths).toStrictEqual([new TextEncoder().encode('/work/log')])
   })
 })

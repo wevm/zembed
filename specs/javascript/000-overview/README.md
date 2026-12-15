@@ -14,10 +14,10 @@ cost of execution depend on the size of the whole live program.
 
 ## Design
 
-The [machine](../../core/000-overview/README.md) starts a fresh cell for each `os.js.exec` call.
+The [sandbox](../../core/000-overview/README.md) starts a fresh cell for each `sandbox.js.exec` call.
 The cell owns the JavaScript continuation and charges [fuel](../013-fuel/README.md).
 The host sets the limit and decides which tools the cell may call. The owner can drive a cell
-manually with `os.js.spawn` or keep a realm across turns with `os.js.session.create()`.
+manually with `sandbox.js.spawn` or keep a realm across turns with `sandbox.js.session.create()`.
 
 ### Separate the machine from its host
 
@@ -134,7 +134,7 @@ zig build spec lab -Dtla2tools="$JAR" -Djava="$(command -v java)"
 ### Host calls and replay
 
 The harness owns its prelude, tool definitions, approvals and journal. For each delivery order,
-the proposed machine must resume at the saved instruction and issue the same next request as
+the proposed [handoff](../../core/004-handoff/README.md) must preserve the next request of
 an uninterrupted run. Matching the final text alone can hide an extra tool call.
 
 | Schedule | Required observation |

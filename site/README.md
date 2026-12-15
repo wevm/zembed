@@ -14,7 +14,7 @@ pnpm dev
 
 Place adjacent `js`, `zig` and `rust` fences under one example to create host tabs. Keep shared output below the fences. Separate independent blocks with prose. The Markdown response includes all three languages.
 
-Explain the concept or API first. Keep scenarios inside examples that follow the explanation. Start each example with `**Example: short title.**` and keep its inputs, code and expected output together. The introduction describes the OS. Program details belong in the program guides.
+Explain the concept or API first. Keep scenarios inside examples that follow the explanation. Start each example with `**Example: short title.**` and keep its inputs, code and expected output together. The introduction describes the sandbox. Program details belong in the program guides.
 
 ## Check the Worker
 

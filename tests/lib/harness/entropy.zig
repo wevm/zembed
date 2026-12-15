@@ -6,15 +6,15 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(init.arena.allocator());
     std.debug.assert(args.len == 2);
     var io = init.io;
-    var os = try sdk.Os.create(init.gpa, io, .{
-        .programs = &.{sdk.javascript(.{ .sandbox = .{ .context = &io, .bytes = fill } })},
+    var sandbox = try sdk.Sandbox.create(init.gpa, io, .{
+        .tools = &.{sdk.javascript(.{ .sandbox = .{ .context = &io, .bytes = fill } })},
     });
-    defer os.deinit();
-    var session = try os.js.session.create(.{});
+    defer sandbox.deinit();
+    var session = try sandbox.js.session.create(.{});
     defer session.deinit();
-    var result = try session.exec(.{ .source = args[1] });
+    var result = try session.exec(args[1], .{});
     defer result.deinit();
-    if (result.status != .done or result.output.len != 1) return error.Unexpected;
+    if (result.output.len != 1) return error.Unexpected;
     try std.Io.File.stdout().writeStreamingAll(io, result.output[0].text);
 }
 

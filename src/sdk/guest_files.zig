@@ -1,0 +1,351 @@
+//! Translate prelude.js actions and the synchronous src/lib/fs.js workspace protocol.
+//! Both use the same scoped Files handle. Only the workspace exchanges base64 payloads.
+const std = @import("std");
+const volume = @import("files");
+const Bytes = []const u8;
+const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
+const json = std.json;
+const send = json.Stringify.value;
+const parse = json.parseFromSliceLeaky;
+
+pub fn Guest(comptime Files: type) type {
+    return struct {
+        const Self = @This();
+        files: Files,
+        scratch: Allocator,
+        size: u32,
+
+        pub const Action = enum {
+            access,
+            appendFile,
+            copyFile,
+            cp,
+            edit,
+            glob,
+            mkdir,
+            mkdtemp,
+            readdir,
+            readFile,
+            readText,
+            realpath,
+            rename,
+            rm,
+            rmdir,
+            stat,
+            truncate,
+            unlink,
+            writeFile,
+            writeText,
+        };
+
+        const Observation = struct {
+            path: Bytes,
+            version: Bytes,
+            startByte: u32,
+            endByte: u32,
+            whole: bool,
+
+            fn decode(self: Observation) Files.File {
+                var version: Files.Version = .{ .machine = @splat(0), .revision = 0 };
+                if (self.version.len > 33 and self.version[32] == ':') {
+                    if (std.fmt.hexToBytes(&version.machine, self.version[0..32])) |_| {
+                        const number = self.version[33..];
+                        version.revision = std.fmt.parseUnsigned(u32, number, 10) catch 0;
+                        var buf: [43]u8 = undefined;
+                        const token = std.fmt.bufPrint(&buf, "{x}:{d}", .{
+                            &version.machine, version.revision,
+                        }) catch unreachable;
+                        if (!std.mem.eql(u8, self.version, token)) version.revision = 0;
+                    } else |_| {}
+                }
+                return .{
+                    .path = self.path,
+                    .version = version,
+                    .start_byte = self.startByte,
+                    .end_byte = self.endByte,
+                    .whole = self.whole,
+                };
+            }
+        };
+
+        fn encode(self: Self, version: Files.Version) !Bytes {
+            return self.scratch.print("{x}:{d}", .{ &version.machine, version.revision });
+        }
+
+        fn commit(result: Files.Commit, out: *Writer) !void {
+            try send(.{
+                .status = if (result == .no_match) "no-match" else @tagName(result),
+            }, .{}, out);
+        }
+
+        fn text(self: Self, action: Action, input: Bytes, out: *Writer) !void {
+            const Read = struct {
+                path: Bytes,
+                startLine: u32 = 1,
+                lineCount: u32 = std.math.maxInt(u32),
+            };
+            const Write = struct { path: ?Bytes = null, file: ?Observation = null, text: Bytes };
+            const Edit = struct {
+                file: Observation,
+                newText: Bytes,
+                oldText: Bytes,
+                replaceAll: bool = false,
+                request: ?volume.storage.Request = null,
+            };
+            const gpa = self.scratch;
+            switch (action) {
+                .readText => {
+                    const r = try parse(Read, gpa, input, .{});
+                    const window = try self.files.readText(.{
+                        .path = r.path,
+                        .start_line = r.startLine,
+                        .line_count = r.lineCount,
+                        .buffer = try gpa.alloc(u8, self.size),
+                    });
+                    const file = window.file;
+                    return send(.{
+                        .file = Observation{
+                            .path = file.path,
+                            .version = try self.encode(file.version),
+                            .startByte = file.start_byte,
+                            .endByte = file.end_byte,
+                            .whole = file.whole,
+                        },
+                        .lineCount = window.line_count,
+                        .startLine = window.start_line,
+                        .text = window.text,
+                        .truncated = window.truncated,
+                    }, .{}, out);
+                },
+                .writeText => {
+                    const r = try parse(Write, gpa, input, .{});
+                    if ((r.path == null) == (r.file == null)) return error.InvalidJson;
+                    return commit(try self.files.writeText(.{
+                        .target = if (r.file) |f|
+                            .{ .file = f.decode() }
+                        else
+                            .{ .path = r.path.? },
+                        .text = r.text,
+                    }), out);
+                },
+                .edit => {
+                    const r = try parse(Edit, gpa, input, .{});
+                    return commit(try self.files.edit(.{
+                        .file = r.file.decode(),
+                        .old_text = r.oldText,
+                        .new_text = r.newText,
+                        .replace_all = r.replaceAll,
+                        .request = r.request,
+                    }), out);
+                },
+                else => unreachable,
+            }
+        }
+
+        pub fn dispatch(self: Self, action: Action, input: Bytes, out: *Writer) !void {
+            const gpa = self.scratch;
+            const files = self.files;
+            const List = struct { path: Bytes, withFileTypes: bool = false };
+            const Read = struct {
+                path: Bytes,
+                encoding: ?enum { utf8, @"utf-8", buffer } = null,
+                range: ?Range = null,
+            };
+            const Copy = struct {
+                path: Bytes,
+                dest: Bytes,
+                mode: u32 = 0,
+                exclusive: bool = false,
+            };
+            switch (action) {
+                .readText, .writeText, .edit => return self.text(action, input, out),
+                .access => try files.access(try parse(Files.Path, gpa, input, .{})),
+                .copyFile => {
+                    const r = try parse(Copy, gpa, input, .{});
+                    try files.copyFile(.{
+                        .path = r.path,
+                        .dest = r.dest,
+                        .exclusive = r.exclusive or r.mode & 1 != 0,
+                    });
+                },
+                .cp => try files.cp(try parse(Files.Copy, gpa, input, .{})),
+                .mkdir => try files.mkdir(try parse(Files.Directory, gpa, input, .{})),
+                .rename => try files.rename(try parse(Files.Rename, gpa, input, .{})),
+                .rm => try files.rm(try parse(Files.Remove, gpa, input, .{})),
+                .rmdir => try files.rmdir(try parse(Files.Directory, gpa, input, .{})),
+                .truncate => try files.truncate(try parse(Files.Truncate, gpa, input, .{})),
+                .unlink => try files.unlink(try parse(Files.Path, gpa, input, .{})),
+                .stat, .mkdtemp, .realpath => {
+                    const r = try parse(Files.Path, gpa, input, .{});
+                    if (action == .stat) return send(try files.stat(r), .{}, out);
+                    if (action == .mkdtemp) return send(try files.mkdtemp(r), .{}, out);
+                    return send(try files.realpath(r), .{}, out);
+                },
+                .glob, .readdir => {
+                    const r = try parse(List, gpa, input, .{});
+                    if (action == .glob) return self.list(r.path, .glob, out);
+                    return self.list(r.path, if (r.withFileTypes) .typed else .names, out);
+                },
+                .readFile => {
+                    const r = try parse(Read, gpa, input, .{});
+                    const data = try self.read(r.path, r.range);
+                    if (r.encoding == null or r.encoding == .buffer)
+                        return send(data, .{ .emit_strings_as_arrays = true }, out);
+                    return send(try self.utf8(data), .{}, out);
+                },
+                .writeFile, .appendFile => try self.write(action, input),
+            }
+            try out.writeAll("null");
+        }
+
+        fn write(self: Self, action: Action, input: Bytes) !void {
+            const Flag = enum { a, @"a+", ax, @"ax+", w, @"w+", wx, @"wx+" };
+            const Write = struct {
+                path: Bytes,
+                data: Bytes,
+                flag: ?Flag = null,
+                mode: @FieldType(Files.Write, "mode") = .upsert,
+            };
+            const r = try parse(Write, self.scratch, input, .{});
+            const flag: Flag = r.flag orelse if (action == .appendFile) .a else .w;
+            switch (flag) {
+                .a, .@"a+" => _ = try self.files.appendFile(.{ .path = r.path, .data = r.data }),
+                else => {
+                    const result = try self.files.writeFile(.{
+                        .path = r.path,
+                        .data = r.data,
+                        .mode = if (flag == .w or flag == .@"w+") r.mode else .create,
+                    });
+                    if (result == .conflict) return error.Exists;
+                },
+            }
+        }
+
+        // Decode maximal invalid subparts as replacement characters like Node's Buffer.
+        fn utf8(self: Self, data: Bytes) !Bytes {
+            if (std.unicode.utf8ValidateSlice(data)) return data;
+            var out = std.Io.Writer.Allocating.init(self.scratch);
+            var rest = data;
+            while (rest.len != 0) {
+                const b = rest[0];
+                const len: u32 = switch (b) {
+                    0...0x7f => 1,
+                    0xc2...0xdf => 2,
+                    0xe0...0xef => 3,
+                    0xf0...0xf4 => 4,
+                    else => 0,
+                };
+                var used: u32 = 1;
+                while (used < len and used < rest.len) : (used += 1) {
+                    const c = rest[used];
+                    if (c < 0x80 or c > 0xbf) break;
+                    if (used != 1) continue;
+                    if (b == 0xe0 and c < 0xa0 or b == 0xed and c >= 0xa0) break;
+                    if (b == 0xf0 and c < 0x90 or b == 0xf4 and c >= 0x90) break;
+                }
+                try out.writer.writeAll(if (used == len) rest[0..used] else "�");
+                rest = rest[used..];
+            }
+            return out.written();
+        }
+
+        const Range = struct { offset: u64, length: u32 };
+
+        // One extra byte distinguishes a complete read from a truncated prefix.
+        fn read(self: Self, path: Bytes, range: ?Range) !Bytes {
+            const len = if (range) |r| @min(r.length, volume.max_file) else volume.max_file;
+            const data = try self.files.readFile(.{
+                .path = path,
+                .offset = if (range) |r| r.offset else 0,
+                .buffer = try self.scratch.alloc(u8, @min(self.size + 1, len)),
+            });
+            if (data.len > self.size) return error.Limit;
+            return data;
+        }
+
+        const Format = enum { glob, names, typed, workspace };
+
+        fn list(self: Self, path: Bytes, format: Format, out: *Writer) !void {
+            const r: Files.List = .{
+                .path = path,
+                .buffer = try self.scratch.alloc(u8, self.size),
+            };
+            try out.writeByte('[');
+            var comma = false;
+            if (format == .names or format == .glob) {
+                var it = if (format == .glob) try self.files.glob(r) else try self.files.readdir(r);
+                while (it.next()) |name| {
+                    if (!std.unicode.utf8ValidateSlice(name)) return error.InvalidText;
+                    if (comma) try out.writeByte(',');
+                    comma = true;
+                    try send(name, .{}, out);
+                }
+            } else {
+                var it = try self.files.readdirWithFileTypes(r);
+                while (try it.next()) |entry| {
+                    if (!std.unicode.utf8ValidateSlice(entry.name)) return error.InvalidText;
+                    if (comma) try out.writeByte(',');
+                    comma = true;
+                    if (format == .workspace) {
+                        const label: Bytes = if (entry.type == .directory) "dir" else "file";
+                        try send(.{ entry.name, label }, .{}, out);
+                    } else try send(entry, .{}, out);
+                }
+            }
+            try out.writeByte(']');
+        }
+
+        pub fn workspace(files: Files, gpa: Allocator, input: json.Value, out: *Writer) !void {
+            const op = input.object.get("op").?.string;
+            if (std.mem.eql(u8, op, "rename")) {
+                try files.rename(.{
+                    .path = input.object.get("from").?.string,
+                    .dest = input.object.get("to").?.string,
+                });
+                return out.writeAll("null");
+            }
+            const path = input.object.get("path").?.string;
+            const self: Self = .{
+                .files = files,
+                .scratch = gpa,
+                .size = @intCast(out.buffer.len),
+            };
+            if (std.mem.eql(u8, op, "list")) {
+                try out.writeAll("{\"entries\":");
+                try self.list(path, .workspace, out);
+                return out.writeByte('}');
+            }
+            if (std.mem.eql(u8, op, "read")) {
+                const data = self.read(path, null) catch |err| switch (err) {
+                    error.NotFound, error.NotDirectory => return out.writeAll("{\"kind\":\"none\"}"),
+                    error.IsDirectory => return out.writeAll("{\"kind\":\"dir\"}"),
+                    else => return err,
+                };
+                try out.writeAll("{\"kind\":\"file\",\"data\":\"");
+                const encoder = std.base64.standard.Encoder;
+                if (encoder.calcSize(data.len) + 2 > out.unusedCapacityLen()) return error.Limit;
+                const dest = try out.writableSlice(encoder.calcSize(data.len));
+                _ = encoder.encode(dest, data);
+                return out.writeAll("\"}");
+            }
+            if (std.mem.eql(u8, op, "mkdir")) {
+                try files.mkdir(.{ .path = path, .recursive = true });
+            } else if (std.mem.eql(u8, op, "remove")) {
+                try files.rm(.{ .path = path, .recursive = true, .force = true });
+            } else {
+                const data = input.object.get("data") orelse return error.InvalidJson;
+                if (data != .string) return error.InvalidJson;
+                const decoder = std.base64.standard.Decoder;
+                const bytes = try gpa.alloc(u8, try decoder.calcSizeForSlice(data.string));
+                try decoder.decode(bytes, data.string);
+                if (std.mem.eql(u8, op, "append")) {
+                    _ = try files.appendFile(.{ .path = path, .data = bytes });
+                } else {
+                    _ = try files.writeFile(.{ .path = path, .data = bytes });
+                }
+            }
+            try out.writeAll("null");
+        }
+    };
+}

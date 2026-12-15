@@ -10,7 +10,7 @@ make progress when one stage fills a pipe while another waits for a file.
 ## Design
 
 `sh()` registers the [shell](https://pubs.opengroup.org/onlinepubs/9799919799/utilities/sh.html)
-and its utilities. `os.sh.exec` accepts source. Implement the shell and utilities in Zig from
+and its utilities. `sandbox.sh.exec` accepts source. Implement the shell and utilities in Zig from
 scratch. Use the same code on native and Wasm hosts.
 Document the supported syntax and options separately from Bash and GNU utility compatibility.
 
@@ -18,14 +18,24 @@ Document the supported syntax and options separately from Bash and GNU utility c
 State at a pipeline boundary:
 shell      parsed words and quoting | expansion cursor | variables | child IDs
 utility    input cursor | work in progress | unacknowledged output
-kernel     open files | bounded pipes | wait tickets | remaining budget
+pipeline   open files | bounded pipes | wait tickets | remaining budget
 ```
+
+### Direct commands
+
+The proposed `sandbox.command.exec({ name, args })` passes arguments literally. Only a shell
+parses shell syntax. Resolve each name against the owner's registry, never the host's `PATH`.
+Reject empty, missing or conflicting names before effects. Check aliases against the same grant.
+
+`command({ name, run })` would supply a trusted host handler with scoped files, arguments,
+streams and cancellation. As with custom tools, these arguments cannot confine host code.
+Report supported aliases, utilities and modes per target, not merely the contents of a build.
 
 ### Script inspection
 
-`os.sh.inspect({ source })` lets the harness choose one executor before dispatch. Use the
+`sandbox.sh.inspect({ source })` lets the harness choose one executor before dispatch. Use the
 execution parser and the current view's command registry. Bound source bytes, nesting and
-work. Never expand a word, open a file, invoke a callback or start a job during inspection.
+work. Never expand a word, open a file, invoke a callback or run a command during inspection.
 
 | Result field | Meaning |
 | --- | --- |
@@ -54,10 +64,48 @@ apply that command's redirections in source order. An append sends only the suff
 
 Use one utility implementation for direct and shell calls. `cat` retains a chunk and its
 write offset across waits. `sort` must bound its input and yield during comparison and merge.
-The [kernel](../../core/001-kernel/README.md#program-admission) schedules each runnable stage.
+Give each runnable stage a bounded slice. Charge native primitives and child commands against
+the same total. A deadline cannot replace a fuel meter.
 
 Check a utility at use, even when expansion supplies its name. A builtin must use the same
 resource checks as an external command. A missing command or denial never selects a host shell.
+
+### Pipes and output
+
+Bound each pipe in bytes. A full pipe parks writers. Closing the last reader wakes writers
+with `EPIPE`. Closing the last writer permits EOF only after buffered bytes drain. Cancellation
+stops descendants and wakes blocked calls.
+
+Register a wait and check readiness together. Match a reply to the request and generation,
+not the slot alone. Retire the ticket before waking the stage. A late or duplicate reply
+cannot wake another stage. A yield puts a stage at the tail of the ready queue once.
+
+A write can accept a prefix. Reserve the bytes and completion together. A reader can drain
+the pipe before the writer receives the count. Advance once by that count and offer only
+the remaining suffix. A wait consumes nothing. Reject zero or excessive counts for nonempty writes.
+
+Input defaults to EOF. Reject unsupported streams before dispatch. Drain stdout and stderr
+even without a listener. Preserve bytes and exit codes. Mark a capped capture as truncated
+and continue draining against the transfer budget. Output alone cannot establish publication.
+
+### HTTP transport
+
+The proposed `curl`, `wget` and Git utilities need a host transport. Require explicit hostname
+grants. Reject URL credentials, unlisted hosts and nonstandard ports. A transport alone grants
+no access. A scope can only remove hosts.
+
+Check each resolved destination, including relative redirects. Require single-hop requests
+without automatic redirects or retries. Only the host may select credentials for an approved
+destination. Never forward credentials across origins or save them in guest state or checkpoints.
+
+Advertise GET, HEAD, POST and PUT separately. Reject unsupported methods before dispatch.
+Preserve ordered header pairs, binary bodies, response protocol, status, reason, final URL and
+redirect count. Utility support does not expand [JavaScript policy](../../../bindings/ts/src/internal/Policy.ts).
+
+Bound bytes and redirects across the exchange. Apply the earlier request or execution deadline
+and propagate cancellation. Distinguish refusal, timeout, size, redirect and transport failures
+from HTTP responses. For [handoff](../../core/004-handoff/README.md#automatic-checkpoints), record
+each hop separately and never resend an unresolved request.
 
 ## Laws and invariants
 
@@ -67,13 +115,13 @@ resource checks as an external command. A missing command or denial never select
 
 ## Alternatives
 
-[Direct commands](../../core/001-kernel/README.md#direct-commands) accept literal arguments and need
+[Direct commands](#direct-commands) accept literal arguments and need
 no parser. Feeding source to a host shell instead would depend on the host's installed programs
 and filesystem.
 
 ## Verification
 
-The [kernel model](../../core/001-kernel/tla/Kernel.tla) covers a one-byte pipe, not a shell.
+The [execution model](../../core/001-execution/tla/Execution.tla) covers a one-byte pipe, not a shell.
 Compare supported syntax with a pinned reference shell on defined POSIX inputs. Check exit
 status, both output streams and final files on native and Wasm hosts.
 
@@ -81,13 +129,18 @@ status, both output streams and final files on native and Wasm hosts.
 - **Nested calls.** Find `cargo` inside `echo "$(cargo build)"` and `timeout 5 cargo build`. Distinguish `"$cmd"`, `./build`, a local function and invalid syntax.
 - **Mixed case.** Deny `sort` and omit `cargo`. Neither executor runs `sort; cargo build`. Revocation after inspection still prevents execution.
 - **Descriptor order.** Redirect the producer's stdout to a file. The file receives the output and the pipe reader observes EOF.
-- **Redirection.** Sort `Zoe\nAda\n` into a private file. After exit zero, `os.fs.readText` must return `Ada\nZoe\n` as text.
+- **Redirection.** Sort `Zoe\nAda\n` into a private file. After exit zero, `sandbox.fs.readText` must return `Ada\nZoe\n` as text.
 - **Partial write.** Drain `A` before the producer receives its count for `AB`. The next write must offer only `B`.
 - **Denial.** Permit `sh` without `sort`. Neither a computed command name nor direct execution may run `sort`.
+- **Binary output.** Send `ff 00 41`, emit `note` on stderr and exit 7. Preserve both streams and the code.
+- **Redirect.** Redirect an allowed GET to an unlisted host. Require one transport call.
+- **Git.** Fetch `info/refs?service=git-upload-pack`, then POST to `git-upload-pack`. Preserve content types and binary bytes.
+- **Interrupted response.** Cancel, time out or exceed the byte cap. Require no partial success or late wake.
+- **Recovery.** Stop after a server accepts a POST. Require the saved outcome or `uncertain`, never another POST.
 
 ### Utility coverage
 
-Start with [workspace pipelines](../../core/000-overview/README.md#recovery-across-programs).
+Start with [workspace pipelines](../../core/004-handoff/README.md#recovery-across-programs).
 For each name below, record supported flags, input formats and limits per target. These are
 test targets. Registration alone does not establish support for any option.
 
@@ -108,7 +161,7 @@ test targets. Registration alone does not establish support for any option.
 
 Check builtins, host commands and virtual host facts (`hostname`, `id`, `nproc`, `uname`,
 `whoami`) separately. Test with and without Git. For `curl`, `wget` and remote Git, require
-the [HTTP cases](../../core/001-kernel/README.md#http-transport) before advertising network support.
+the [HTTP cases](#http-transport) before advertising network support.
 
 Pin the corresponding upstream tool version for each advertised behavior. Record differences
 from Bash or the upstream utility instead of normalizing them away. Exercise empty matches,
@@ -116,7 +169,7 @@ binary input, error exits, cancellation and [deferred I/O](../../core/002-volume
 
 ## References
 
-[Pipes and output](../../core/001-kernel/README.md#pipes-and-output) and [volume commits](../../core/002-volume/README.md)
+[Execution model](../../core/001-execution/README.md#laws-and-invariants) and [volume commits](../../core/002-volume/README.md)
 
 ### Prior art
 

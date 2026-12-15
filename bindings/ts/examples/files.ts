@@ -1,12 +1,14 @@
 /** Edit one observed file without starting an interpreter. @module */
-import { Os } from 'zembed/lite'
-import { fs } from 'zembed/programs'
+import { Sandbox } from 'zembed/lite'
+import { fs } from 'zembed/tools'
 
-await using os = await Os.create({
+await using sandbox = await Sandbox.create({
   files: { '/work/price.txt': '19' },
-  programs: [fs()],
+  tools: [fs()],
 })
 
-const { file } = await os.fs.readText({ path: 'price.txt' })
-const result = await os.fs.edit({ file, oldText: '19', newText: '21' })
+const reader = sandbox.scope({ permissions: { read: ['/work/price.txt'] } })
+const { file } = await reader.fs.readText('price.txt')
+reader.revoke()
+const result = await sandbox.fs.edit(file, { oldText: '19', newText: '21' })
 console.log(result.status)

@@ -1,47 +1,63 @@
-//! Supply deterministic clock and entropy providers for a reproducible web cell.
+//! Run JavaScript with one granted price lookup.
 use std::{
+    error::Error,
+    future::Future,
     io::{self, Write},
+    pin::pin,
     sync::Arc,
+    task::{Context, Poll, Wake},
+    thread::{self, Thread},
 };
-use zembed::{Clock, Event, Os, Output, SpawnOptions, Status, os};
+use zembed::{Output, Sandbox, json, sandbox};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // These fixed values suit replay, not cryptographic use.
-    let mut program = os::JavaScriptOptions::default();
-    program.sandbox.clock = Some(Clock {
-        wall: Arc::new(|| 1_700_000_000_000.0),
-        monotonic: Arc::new(|| 42.0),
-    });
-    program.sandbox.bytes = Some(Arc::new(|bytes| {
-        bytes.fill(7);
-        true
-    }));
-    program.sandbox.exchange = Some(Arc::new(|request| (request == "read").then(|| "ok".into())));
-    let os = Os::with_program(program)?;
-    for bytes in [None, Some(false)] {
-        let mut options = SpawnOptions::from(
-            "text(performance.now());
-            try { text(__zembedHost('exchange', 'read')) } catch { text('denied') }
-            try { text(crypto.getRandomValues(new Uint8Array(1))[0]) }
-            catch { text('denied') }",
-        );
-        options.sandbox.bytes = bytes;
-        options.sandbox.exchange = bytes;
-        let cell = os.js.spawn(options)?;
-        let state = cell.state();
-        let draw = if bytes.is_none() { "7" } else { "denied" };
-        assert_eq!(state.status, Status::Done);
-        assert_eq!(
-            state.events,
-            [
-                Event::Output(Output::Text("42".into())),
-                Event::Output(Output::Text(
-                    if bytes.is_none() { "ok" } else { "denied" }.into()
-                )),
-                Event::Output(Output::Text(draw.into())),
-            ]
-        );
-        writeln!(io::stdout(), "{:?}", state.events)?;
-    }
+fn main() -> Result<(), Box<dyn Error>> {
+    block_on(price())
+}
+
+async fn price() -> Result<(), Box<dyn Error>> {
+    let sandbox = Sandbox::with_tool(
+        sandbox::tool("market").action("price", |_, _| async { Ok(json!(21)) }),
+    )?;
+    let view =
+        sandbox.scope(sandbox::Scope::default().tools(vec!["js".into(), "market".into()]))?;
+    assert_eq!(view.capabilities().permissions, None);
+
+    // The script answers through text(). A guest exception or denial returns a RunError.
+    let run = view
+        .js
+        .exec_with(
+            "const n: number = await sandbox.market.price();
+             const child = await sandbox.js.exec(`text(2 * ${n})`, {tools: ['js']});
+             text(child.output[0].text)",
+            sandbox::Exec::default().fuel(100_000),
+        )
+        .await?;
+    assert_eq!(run.output, [Output::Text("42".into())]);
+    writeln!(io::stdout(), "{:?}", run.output)?;
+
+    view.revoke();
+    assert_eq!(
+        view.fs.read_text("price", None),
+        Err(sandbox::HostError::Closed)
+    );
     Ok(())
+}
+
+// Applications await runs on their own executor. This one parks the thread between wakes.
+fn block_on<F: Future>(future: F) -> F::Output {
+    struct Unpark(Thread);
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let waker = Arc::new(Unpark(thread::current())).into();
+    let mut cx = Context::from_waker(&waker);
+    let mut future = pin!(future);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+            return output;
+        }
+        thread::park();
+    }
 }

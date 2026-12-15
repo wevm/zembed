@@ -1,6 +1,6 @@
 # Benchmarks
 
-These benchmarks compare the native JavaScript program with other engines. They measure the cost of running scripts, including process startup and exit. They do not measure the entire OS or an agent task.
+These benchmarks compare the native JavaScript tool with other engines. They measure the cost of running scripts, including process startup and exit. They do not measure the entire sandbox or an agent task.
 
 The `cell-start` case took 0.361 ms of CPU at the median. On `stream-pages`, Ibex used less than half the CPU of zembed.
 

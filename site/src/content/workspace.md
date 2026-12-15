@@ -1,6 +1,66 @@
 # Files and network
 
-Set `sandbox` on the JavaScript program for manual cells and sessions. A fresh `os.js.exec` does not inherit these grants. In the TypeScript SDK, pass `sandbox: {}` at creation to remove file and network access from one session.
+The host, guest `fs` and the Node library share the same private `/work` directory by default. Each fresh run starts with new globals. A write persists until the sandbox closes.
+
+```js
+import { Sandbox } from 'zembed'
+import { javascript } from 'zembed/tools'
+
+// Read a host seed through Node, then save the result through the guest tool.
+await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['node'] })] })
+await sandbox.fs.writeText('price', '21')
+await sandbox.js.exec(`
+  import { readFile } from 'node:fs/promises'
+  const price = await readFile('price', 'utf8')
+  await sandbox.fs.writeFile('total', String(2 * Number(price)))
+`)
+console.log(await sandbox.fs.readFile('total', 'utf8')) // 42
+```
+
+```zig
+// Build with -Dlib=node to read through Node.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .files = &.{.{ .path = "/work/price", .data = "21" }},
+});
+defer sandbox.deinit();
+var result = try sandbox.js.exec(
+    \\import { readFile } from 'node:fs/promises'
+    \\const price = await readFile('price', 'utf8')
+    \\await sandbox.fs.writeFile('total', String(2 * Number(price)))
+, .{});
+defer result.deinit();
+var buf: [2]u8 = undefined;
+const total = try sandbox.fs.readFile(.{ .path = "total", .buffer = &buf });
+try std.testing.expectEqualStrings("42", total);
+```
+
+```rust
+// Enable the node feature to read through Node.
+let sandbox = Sandbox::create(sandbox::Create::default()
+    .files(vec![("/work/price".into(), b"21".to_vec())]))?;
+sandbox.js.exec("import { readFile } from 'node:fs/promises'
+    const price = await readFile('price', 'utf8')
+    await sandbox.fs.writeFile('total', String(2 * Number(price)))").await?;
+assert_eq!(sandbox.fs.read_file(b"total", None)?, b"42");
+```
+
+**Node filesystem compatibility.**
+
+The table compares the Node image with [Node 26.13.1](https://nodejs.org/download/release/v26.13.1/docs/api/fs.html). The same adapter serves `require`, static imports and dynamic imports, with or without the `node:` prefix.
+
+|Promise methods|Private volume behavior|
+|---|---|
+|`access`, `appendFile`, `copyFile`, `cp`, `mkdir`, `mkdtemp`, `open`, `readFile`, `readdir`, `realpath`, `rename`, `rm`, `rmdir`, `stat`, `truncate`, `unlink`, `writeFile`|Files and directories share the volume. Handles belong to one realm. The synchronous bridge limits each JSON message to 1 MiB.|
+|`chmod`, `lchmod`, `utimes`, `lutimes`, `lstat`|Metadata belongs to the adapter. The volume does not persist permissions or timestamps.|
+|`chown`, `lchown`, `link`, `readlink`, `symlink`|No persistent ownership or link semantics. `symlink` reports `ENOSYS`.|
+|`glob`|Use `await sandbox.fs.glob('**/*.txt')` on the guest tool. It supports `*`, `?` and whole-component `**` within a bounded scan.|
+|`mkdtempDisposable`, `opendir`, `statfs`, `watch`|Unavailable.|
+
+With an asynchronous TypeScript store, use the guest `fs` tool. Even the Node promise methods use the synchronous bridge, which refuses private store access before a write.
+
+**External providers.**
+
+Set `sandbox` on the JavaScript tool for manual cells and sessions. These grants govern host resources, not the [private filesystem](#tools). A fresh `sandbox.js.exec` does not inherit these grants. In the TypeScript SDK, pass `sandbox: {}` at creation to remove host file and network access from one session.
 
 In a Node image, supply `sandbox.fs.provider` for synchronous file requests. Define `read` and `write` separately as lists of absolute guest paths. Keep the provider bound to the intended workspace.
 
@@ -12,19 +72,19 @@ In a Node image, supply `sandbox.fs.provider` for synchronous file requests. Def
 
 Check resolved targets, including symlinks and both ends of a rename. Finish a mutation before returning. The guest’s private files do not grant access to files on the host.
 
-In Zig and Rust, `Sandbox` supplies the workspace callback, `cwd`, environment values and path lists. Omitted fields in `Grants` inherit access. Use empty lists to remove names or paths, and false to disable individual data sources.
+In Zig and Rust, the JavaScript tool’s `sandbox` field supplies the workspace callback, `cwd`, environment values and path lists. Omitted fields in `Grants` inherit access. Use empty lists to remove names or paths, and false to disable individual data sources.
 
-For simple HTTPS GET requests, the TypeScript SDK accepts exact hostnames in `sandbox.net.allow` on Web and Node images. The driver checks each redirect and omits ambient credentials. Native SDKs use an explicit [tool](#tools) for network access.
+For simple HTTPS GET requests, the TypeScript SDK accepts exact hostnames in `sandbox.net.allow` on Web and Node images. The driver checks each redirect and omits ambient credentials. Native SDKs use an explicit [custom tool](#tools) for network access.
 
 **Example: expose one read-only file.** The provider returns the base64 encoding of `42` for `/work/count` and no other path.
 
 ```js
 // No host directory or write grant is necessary.
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
+import { Sandbox } from 'zembed'
+import { javascript } from 'zembed/tools'
 
-await using os = await Os.create({
-  programs: [javascript({ lib: ['node'], sandbox: { fs: {
+await using sandbox = await Sandbox.create({
+  tools: [javascript({ lib: ['node'], sandbox: { fs: {
     read: ['/work/count'],
     provider(request) {
       if (request.op === 'read' && request.path === '/work/count')
@@ -33,9 +93,7 @@ await using os = await Os.create({
     },
   } } })],
 })
-const cell = os.js.spawn({
-  source: `text(require('fs').readFileSync('/work/count', 'utf8'))`,
-})
+const cell = sandbox.js.spawn(`text(require('fs').readFileSync('/work/count', 'utf8'))`)
 try {
   console.log(cell.state.events)
 } finally {
@@ -57,31 +115,29 @@ const File = struct {
         return true;
     }
 };
-var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = &.{sdk.javascript(.{ .sandbox = .{
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.javascript(.{ .sandbox = .{
         .fs = File.read, .read = &.{"/work/count"},
     } })},
 });
-defer os.deinit();
-var cell = try os.js.spawn(.{
-    .source = "text(require('fs').readFileSync('/work/count', 'utf8'))",
-});
+defer sandbox.deinit();
+var cell = try sandbox.js.spawn("text(require('fs').readFileSync('/work/count', 'utf8'))", .{});
 defer cell.deinit();
 std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 ```
 
 ```rust
 // Enable the node feature for require('fs').
-let mut program = os::JavaScriptOptions::default();
-program.sandbox.read = vec!["/work/count".into()];
-program.sandbox.fs = Some(std::sync::Arc::new(|req| {
+let mut tool = sandbox::JavaScriptOptions::default();
+tool.sandbox.read = vec!["/work/count".into()];
+tool.sandbox.fs = Some(std::sync::Arc::new(|req| {
     if req.get("op")? != "read" || req.get("path")? != "/work/count" {
         return None;
     }
     Some(zembed::json!({"kind":"file", "data":"NDI="}))
 }));
-let os = Os::with_program(program)?;
-let cell = os.js.spawn("text(require('fs').readFileSync('/work/count', 'utf8'))")?;
+let sandbox = Sandbox::with_tool(tool)?;
+let cell = sandbox.js.spawn("text(require('fs').readFileSync('/work/count', 'utf8'))")?;
 assert_eq!(cell.state().events, [zembed::Event::Output(
     zembed::Output::Text("42".into())
 )]);

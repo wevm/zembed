@@ -2,10 +2,10 @@
 
 Follow the [host contract](../../AGENTS.md#host-apis) and the [Uphill rules](../../.agents/uphill/rules.md). These rules cover the package, scripts, tests and examples, not the guest programs the cell runs.
 
-## Machine
+## Sandbox
 
 - **Boundary.** Keep the wasm bridge under `src/internal/`. Copy inputs, call exports, check statuses and copy outputs before another call can invalidate them. Refresh views after memory growth. Never reenter wasm from an import.
-- **Ownership.** Create the machine with `Os.create`. Keep handles, listeners, caches and mutable state private to their owner. Release handles on success, error and cancellation. In Wasm imports, read exports through the owner. Capturing exports directly can keep linear memory alive after `close`. Test two cells on one machine.
+- **Ownership.** Create the sandbox with `Sandbox.create`. Keep handles, listeners, caches and mutable state private to their owner. Release handles on success, error and cancellation. In Wasm imports, read exports through the owner. Capturing exports directly can keep linear memory alive after `close`. Test two cells on one sandbox.
 - **Capabilities.** Use web platform types and narrow host contracts. Inject tools, modules and host policy through options. Keep application tools and UI text out of the library. Derive limits from the engine or host options.
 - **Portability.** Keep Node imports out of the portable entrypoint. Resolve bundled wasm relative to `import.meta.url`. Isolate filesystem access behind a runtime check and support a host-supplied module. Keep imports free of registration and I/O.
 - **Effects.** Await or return every promise. Explain any deliberate `void` at the call. Use `Promise.all` for independent work only. Preserve event order, call ids and cancellation reasons. Never expose secrets in errors or events.
@@ -16,7 +16,7 @@ Follow the [host contract](../../AGENTS.md#host-apis) and the [Uphill rules](../
 - **Actions.** Use functions and plain data. Bind actions to instances with closures, not `this`. Put shared behavior in one function with the instance first. Use `options` for the remaining inputs. Preserve positional signatures only where the external protocol requires them.
 - **Types.** Group overloads with a type-only `declare namespace` for `Options`, `ReturnType` and `ErrorType` as needed. Keep shared domain types with their owner. Use `const` generics to preserve literals and tuples through public callbacks.
 - **Narrowing.** Model lifecycle states as discriminated unions. Validate external values before narrowing. Check indexed reads. Add `| undefined` to optional fields only when explicit `undefined` is valid. Keep strict, erasable TypeScript.
-- **Errors.** Keep typed errors beside the code that throws them. Name each class for its module, for example `Os.HostError`. Distinguish a guest exception from a host failure. Preserve causes.
+- **Errors.** Keep typed errors beside the code that throws them. Name each class for its module, for example `Sandbox.HostError`. Distinguish a guest exception from a host failure. Preserve causes.
 - **Names.** Use camelCase for public fields and kebab-case for string variants. Preserve identifiers and protocol spellings on the wire. Translate at the boundary.
 - **Order.** Alphabetize imports, exports, type fields, unordered properties and independent declarations. Preserve execution, tuple and wire order. Separate setup, guards, derivation, effects and returns with one blank line.
 - **TSDoc.** Document inputs, outputs, effects, defaults with `@default`, and errors on the owning declaration. Give each exported function a runnable `ts` example through `zembed`. Keep documentation with declarations during sorting.

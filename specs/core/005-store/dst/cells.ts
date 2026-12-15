@@ -6,9 +6,9 @@ import * as os from 'node:os'
 import * as path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import * as util from 'node:util'
-import { Os } from '../../../../bindings/ts/dist/index.js'
-import { javascript } from '../../../../bindings/ts/dist/programs/index.js'
-import type { Store as Storage } from './Os.js'
+import { Sandbox } from '../../../../bindings/ts/dist/index.js'
+import { javascript } from '../../../../bindings/ts/dist/tools/index.js'
+import type { Store as Storage } from './Sandbox.js'
 import * as Store from './sqlite.ts'
 
 const source = `
@@ -41,8 +41,8 @@ async function capture(start: string) {
     assert.deepEqual(wait.report.calls, wire)
     return Buffer.from(wait.snapshot, 'base64')
   }
-  await using machine = await Os.create({ programs: [javascript()] })
-  const cell = machine.js.spawn({ source })
+  await using machine = await Sandbox.create({ tools: [javascript()] })
+  const cell = machine.js.spawn(source)
   try {
     assert.deepEqual(cell.state.pending, pending)
     return cell.snapshot()
@@ -71,7 +71,7 @@ async function resume(snapshot: Uint8Array, options: Delivery) {
     assert.deepEqual(done.report.output, output)
     return
   }
-  await using machine = await Os.create({ programs: [javascript()] })
+  await using machine = await Sandbox.create({ tools: [javascript()] })
   const cell = machine.js.restore({ snapshot })
   try {
     assert.deepEqual(cell.state.pending, pending)
@@ -79,7 +79,7 @@ async function resume(snapshot: Uint8Array, options: Delivery) {
     const read = cell.resolve({ id: 1, value })
     assert.deepEqual(read.pending, [{ id: 2, input: '/w/log', name: 'read', type: 'tool' }])
     const done = cell.resolve({ id: 2, value: current })
-    assert.equal(done.status, 'done')
+    assert.equal(done.status, 'ok')
     assert.deepEqual(done.pending, [])
     assert.deepEqual(done.events, output)
   } finally {

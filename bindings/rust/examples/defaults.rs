@@ -1,19 +1,18 @@
-//! Share an echo tool and a fuel budget. The node feature adds a scoped environment.
+//! Share an echo action and a fuel budget. The node feature adds a scoped environment.
 use std::{
     future::Future,
     io::{self, Write},
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{Os, Output, SessionOptions, Status, os};
+use zembed::{Output, Sandbox, SessionOptions, sandbox};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut program =
-        os::JavaScriptOptions::default().tool("echo", |_, value| async move { Ok(value) });
-    program.limits.max_checks = 10;
+    let mut js = sandbox::JavaScriptOptions::default();
+    js.limits.max_checks = 10;
     #[cfg(feature = "node")]
     let options = {
-        program.sandbox.env = [
+        js.sandbox.env = [
             ("LABEL".into(), "hello".into()),
             ("OTHER".into(), "private".into()),
         ]
@@ -24,18 +23,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     #[cfg(not(feature = "node"))]
     let options = SessionOptions::default();
-    let os = Os::with_program(program)?;
-    let mut session = os.js.session().create(options)?;
+    let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![
+        js.into(),
+        sandbox::tool("market").action("echo", |_, value| async move { Ok(value) }),
+    ]))?;
+    let mut session = sandbox.js.session().create(options)?;
     let mut run = pin!(session.exec(if cfg!(feature = "node") {
-        "text(await tools.echo(process.env.OTHER ?? process.env.LABEL))"
+        "text(await sandbox.market.echo(process.env.OTHER ?? process.env.LABEL))"
     } else {
-        "text(await tools.echo('hello'))"
+        "text(await sandbox.market.echo('hello'))"
     }));
-    // This tool resolves immediately. Applications await the future on their executor.
+    // This action resolves immediately. Applications await the future on their executor.
     for _ in 0..16 {
         if let Poll::Ready(result) = run.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
             let result = result?;
-            assert_eq!(result.status, Status::Done);
             assert_eq!(result.output, [Output::Text("hello".into())]);
             writeln!(io::stdout(), "{:?}", result.output)?;
             return Ok(());

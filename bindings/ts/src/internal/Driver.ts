@@ -2,21 +2,46 @@
  * Executes concurrent host work but delivers only one reply at each wait.
  * @module
  */
-import type { Call, Cells, exec as automatic, Json, Output, Result, State, Tool } from '../Cell.js'
+import * as Errors from '../Errors.js'
+import type {
+  Call,
+  Cell,
+  exec as automatic,
+  Json,
+  Output,
+  Result,
+  State,
+  ActionHandler,
+} from '../Cell.js'
 
 type Reply = { id: number; value: Json } | { id: number; message: string }
+type Stop = Result extends infer R
+  ? R extends unknown
+    ? Omit<R, 'output' | 'stored'>
+    : never
+  : never
+/** Dispatch and resource accounting for one automatic turn and its descendants. */
+export type Batch = {
+  /** Reserve the call before dispatching any member of its batch. */
+  admit(call: Call): 'denied' | 'invalid' | 'operations' | undefined
+  /** Admission adds handlers to this turn's table before dispatch. */
+  routes: Record<string, ActionHandler>
+  /** Shared output count and borrowed Wasm budget. */
+  shared: { charges: { output: number }; tree: number }
+}
+type Run = automatic.Options & Batch
 
 const encoder = new TextEncoder()
 const maxOutput = 16 << 20
 
 async function invoke(
   call: Extract<Call, { type: 'tool' }>,
-  options: { signal: AbortSignal; tools: Readonly<Record<string, Tool>> },
+  options: { signal: AbortSignal; routes: Readonly<Record<string, ActionHandler>> },
 ): Promise<Reply> {
   const { id, input, name } = call
-  const { signal, tools } = options
+  const { signal, routes } = options
   try {
-    const tool = Object.hasOwn(tools, name) && tools[name]
+    const tool = Object.hasOwn(routes, name) && routes[name]
     if (typeof tool !== 'function') return { id, message: `Unknown tool: ${name}` }
     return { id, value: await tool(input, { id, signal }) }
   } catch {
@@ -43,11 +68,12 @@ function timer(delay: number, fire: () => void) {
 }
 
 // One consumer waits on the queue, not on each promise again after every reply.
-function queue(options: automatic.Options) {
-  const { signal, tools = {} } = options
+function queue(options: Run) {
+  const { signal, routes } = options
   const controller = new AbortController()
   const timers = new Map<number, () => void>()
   const replies: Reply[] = []
+  let active = 0
   let wake: (() => void) | undefined
 
   function abort() {
@@ -62,12 +88,18 @@ function queue(options: automatic.Options) {
     wake?.()
   }
 
+  function finish(reply: Reply) {
+    active--
+    push(reply)
+  }
+
   function dispatch(state: State) {
     for (const call of state.events) {
       signal?.throwIfAborted()
       if (call.type === 'tool') {
         // Delivery runs independently of the other calls in this batch.
-        void invoke(call, { signal: controller.signal, tools }).then(push)
+        active++
+        void invoke(call, { signal: controller.signal, routes }).then(finish)
       } else if (call.type === 'timer') {
         const { id, delayMs } = call
         if (state.pending.some((item) => item.id === id))
@@ -86,7 +118,7 @@ function queue(options: automatic.Options) {
     close() {
       signal?.removeEventListener('abort', abort)
       for (const cancel of timers.values()) cancel()
-      controller.abort()
+      if (active) controller.abort()
     },
     async next(state: State) {
       dispatch(state)
@@ -111,55 +143,75 @@ function queue(options: automatic.Options) {
 
 /** Keep the event loop responsive between slices and cancel unfinished work on exit. */
 export async function run(
-  spawn: Cells['spawn'],
-  options: automatic.Options & {
-    onLimit?: (limit: 'operations' | 'outputBytes') => void
-  },
+  spawn: (slice: number) => Cell | 'fuel' | 'memoryBytes',
+  options: Run,
 ): Promise<Result> {
   const { limits, signal } = options
-  signal?.throwIfAborted()
+  const cancelled: Result = { status: 'cancelled', output: [], stored: {} }
+  if (signal?.aborted) return cancelled
   const stored = new Map<string, Json>()
   const output: Output[] = []
-  let bytes = 0
-  function fail(limit: 'operations' | 'outputBytes', message: string): Result {
-    options.onLimit?.(limit)
-    return { error: { message }, output, status: 'failed', stored: Object.fromEntries(stored) }
+  // Every stop keeps the output before it. Only a session turn has stored values.
+  // The wire order is status, its detail, output, then stored, as Rust and Zig write it.
+  function stop(end: Stop): Result {
+    return { ...end, output, stored: Object.fromEntries(stored) } as Result
   }
   const slice = limits?.slice ?? 0
-  const cell = spawn({ ...options, limits: { ...limits, slice: slice === 0 ? 10_000 : slice } })
-  const work = queue(options)
+  const cell = spawn(slice || 10_000)
+  if (typeof cell === 'string') return stop({ status: 'limited', limit: cell })
+  let work: ReturnType<typeof queue> | undefined
   let nextYield = performance.now() + 4
   try {
     for (;;) {
-      const { error, events, pending, status } = cell.state
+      const state = cell.state
+      const { events, pending, status } = state
       for (const event of events) {
+        // Reserve the entire batch before dispatch. The guest cannot catch a host limit.
+        if (pending.length <= 256 && (event.type === 'tool' || event.type === 'timer')) {
+          const refusal = options.admit(event)
+          const tool = event.type === 'tool' ? event.name : 'setTimeout'
+          if (refusal === 'operations') return stop({ status: 'limited', limit: refusal })
+          if (refusal === 'denied') return stop({ status: 'denied', tool })
+          if (refusal === 'invalid')
+            return stop({ status: 'failed', error: { message: `Invalid ${tool} request.` } })
+        }
         options.onEvent?.(event)
         if (event.type === 'text' || event.type === 'image') {
           const value = event.type === 'text' ? event.text : event.dataUrl
-          bytes += Math.max(1, encoder.encode(value).length)
-          if (bytes > maxOutput) return fail('outputBytes', 'Output exceeds 16 MiB.')
+          const bytes = Math.max(1, encoder.encode(value).length)
+          if (bytes > maxOutput - options.shared.charges.output)
+            return stop({ status: 'limited', limit: 'outputBytes' })
+          options.shared.charges.output += bytes
           output.push(event)
         }
         if (event.type === 'store') stored.set(event.key, event.value)
       }
-      if (status === 'done') return { output, status, stored: Object.fromEntries(stored) }
-      if (status === 'failed') return { error, output, status, stored: Object.fromEntries(stored) }
-      if (pending.length > 256) return fail('operations', 'More than 256 pending calls.')
+      if (state.status === 'ok') return stop({ status: 'ok' })
+      if (state.status === 'failed') return stop({ status: 'failed', error: state.error })
+      if (state.status === 'limited') return stop({ status: 'limited', limit: state.limit })
+      if (pending.length > 256) return stop({ status: 'limited', limit: 'operations' })
       if (performance.now() >= nextYield || events.some((event) => event.type === 'yield')) {
         await new Promise<void>((resolve) => setTimeout(resolve, 0))
         nextYield = performance.now() + 4
       }
-      signal?.throwIfAborted()
+      if (signal?.aborted) return cancelled
       if (status === 'paused') cell.proceed()
       else {
+        work ??= queue(options)
         const reply = await work.next(cell.state)
-        signal?.throwIfAborted()
+        if (signal?.aborted) return cancelled
         if ('message' in reply) cell.reject(reply)
         else cell.resolve(reply)
       }
     }
+  } catch (error) {
+    // Cancellation and an oversized report end the run. Other host failures still throw.
+    if (signal?.aborted) return cancelled
+    if (error instanceof Errors.HostError && error.code === 'report-limit')
+      return { status: 'limited', limit: 'outputBytes', output: [], stored: {} }
+    throw error
   } finally {
-    work.close()
+    work?.close()
     cell.close()
   }
 }

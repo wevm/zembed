@@ -1,6 +1,6 @@
 # Timers
 
-Use a session for timers. A fresh `os.js.exec` denies timer requests. A timer alone does not keep a cell alive. Await a promise that the callback resolves when later statements depend on it.
+Use a session for timers. A fresh `sandbox.js.exec` denies timer requests. A timer alone does not keep a cell alive. Await a promise that the callback resolves when later statements depend on it.
 
 The session driver schedules callbacks automatically. A manual host schedules each pending timer itself. At the deadline, resolve the pending call with `null`. Cancel the scheduled work if `timer-cleared` arrives first.
 
@@ -8,17 +8,15 @@ The session driver schedules callbacks automatically. A manual host schedules ea
 
 ```js
 // Keep the cell alive until the timer fires.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const session = os.js.session.create()
+await using sandbox = await Sandbox.create()
+const session = sandbox.js.session.create()
 try {
-  const timed = await session.exec({
-    source: `
+  const timed = await session.exec(`
       await new Promise(r => setTimeout(r, 1))
       text('ready')
-    `,
-  })
+    `)
   console.log(timed.output)
 } finally {
   session.close()
@@ -27,18 +25,16 @@ try {
 
 ```zig
 // The native driver schedules the callback.
-var session = try os.js.session.create(.{});
+var session = try sandbox.js.session.create(.{});
 defer session.deinit();
-var result = try session.exec(.{
-    .source = "await new Promise(r => setTimeout(r, 1)); text('ready')",
-});
+var result = try session.exec("await new Promise(r => setTimeout(r, 1)); text('ready')", .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
 // The native driver schedules the callback.
-let mut session = os.js.new_session()?;
+let mut session = sandbox.js.new_session()?;
 let result = session.exec("await new Promise(r => setTimeout(r, 1)); text('ready')").await?;
 assert_eq!(result.output, [zembed::Output::Text("ready".into())]);
 ```

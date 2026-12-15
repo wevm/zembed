@@ -4,8 +4,8 @@
     reason = "The private native bridge calls the Zig cell's C ABI."
 )]
 #[cfg(feature = "web")]
-use crate::Sandbox;
-use crate::os::{
+use crate::providers::Adapter;
+use crate::sandbox::{
     HostError,
     files::{Access, Request},
 };
@@ -96,6 +96,10 @@ fn check(status: u32) -> Result<(), HostError> {
         7 => HostError::InvalidRange,
         8 => HostError::InvalidText,
         10 => HostError::NotFound,
+        11 => HostError::NotDirectory,
+        12 => HostError::IsDirectory,
+        13 => HostError::NotEmpty,
+        14 => HostError::Exists,
         32 => HostError::AlreadyExists,
         33 => HostError::Corrupt,
         34 => HostError::Gap,
@@ -342,6 +346,10 @@ impl From<&[u8]> for Bytes {
 unsafe extern "C" {
     fn zembed_open(out: *mut *mut c_void, limits: Limits) -> i32;
     fn zembed_isolated(memory: u32, fuel: u64) -> *mut c_void;
+    fn zembed_share(cell: *mut c_void) -> *mut c_void;
+    fn zembed_tree(memory: u32, fuel: u64) -> *mut c_void;
+    fn zembed_release(tree: *mut c_void);
+    fn zembed_child(out: *mut *mut c_void, tree: *mut c_void, memory: u32, fuel: u64) -> i32;
     fn zembed_limit(cell: *const c_void) -> u32;
     #[cfg(feature = "web")]
     fn zcc_set_host(
@@ -364,6 +372,7 @@ unsafe extern "C" {
         source: Bytes,
         max_checks: u64,
         slice: u64,
+        grants: Bytes,
     ) -> i32;
     fn zembed_idle(cell: *const c_void) -> i32;
     fn zembed_restore(
@@ -384,7 +393,7 @@ unsafe extern "C" {
 fn status(code: i32) -> Result<Status, Error> {
     match code {
         0 => Ok(Status::Waiting),
-        1 => Ok(Status::Done),
+        1 => Ok(Status::Ok),
         2 => Ok(Status::Failed),
         3 => Ok(Status::Paused),
         _ => Err(Error::InvalidReport),
@@ -401,10 +410,10 @@ unsafe extern "C" fn answer(
 ) -> u32 {
     // Never unwind from a host provider into the native engine.
     std::panic::catch_unwind(|| {
-        // SAFETY: The handle owns the shared sandbox for the entire synchronous call.
+        // SAFETY: The handle owns the shared providers for the entire synchronous call.
         // Zig supplies exactly len initialized bytes. The borrow ends before writing output.
         let bytes = unsafe {
-            let host = &*ctx.cast::<Sandbox>();
+            let host = &*ctx.cast::<Adapter>();
             host.answer(slice::from_raw_parts(request, len as usize), capacity)?
         };
         let count = u32::try_from(bytes.len()).ok()?;
@@ -420,7 +429,51 @@ unsafe extern "C" fn answer(
     .unwrap_or(0)
 }
 
-pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<Sandbox>);
+pub(crate) struct Tree(*mut c_void);
+
+// SAFETY: The engine synchronizes shared limits and reference counts across cells.
+unsafe impl Send for Tree {}
+
+impl Drop for Tree {
+    fn drop(&mut self) {
+        // SAFETY: Each constructor transfers one reference. Children own separate references.
+        unsafe { zembed_release(self.0) };
+    }
+}
+
+impl Tree {
+    pub(crate) fn new(memory: u32, fuel: u64) -> Result<Self, Error> {
+        // SAFETY: The bridge returns null or a new owned reference, with no borrowed buffers.
+        let tree = unsafe { zembed_tree(memory, fuel) };
+        if tree.is_null() {
+            return Err(Error::Open);
+        }
+        Ok(Self(tree))
+    }
+
+    pub(crate) fn child(
+        &self,
+        memory: u32,
+        fuel: u64,
+    ) -> Result<Result<Handle, crate::sandbox::Limit>, Error> {
+        let mut ptr = ptr::null_mut();
+        // SAFETY: The tree stays live during allocation. Only success initializes the output
+        // with an exclusively owned cell, which retains its own reference to the tree.
+        match unsafe { zembed_child(&raw mut ptr, self.0, memory, fuel) } {
+            0 => Ok(Ok(Handle::bind(
+                ptr,
+                None,
+                #[cfg(feature = "web")]
+                Adapter::default(),
+            ))),
+            1 => Ok(Err(crate::sandbox::Limit::Fuel)),
+            2 => Ok(Err(crate::sandbox::Limit::MemoryBytes)),
+            _ => Err(Error::Open),
+        }
+    }
+}
+
+pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<Adapter>);
 
 // SAFETY: The engine owns its buffers and retains no thread-local references. Access stays exclusive.
 unsafe impl Send for Handle {}
@@ -433,7 +486,33 @@ impl Drop for Handle {
 }
 
 impl Handle {
-    fn bind(ptr: *mut c_void, spare: Option<Self>, #[cfg(feature = "web")] host: Sandbox) -> Self {
+    #[cfg(feature = "node")]
+    pub(crate) fn host(&self) -> Arc<Adapter> {
+        Arc::clone(&self.1)
+    }
+
+    #[cfg(feature = "node")]
+    pub(crate) fn set_host(&mut self, host: Arc<Adapter>) {
+        if Arc::ptr_eq(&host, &self.1) {
+            return;
+        }
+        // SAFETY: No callback runs while this handle has exclusive access between turns.
+        // The new Arc owns the stable context until the next rebind or close.
+        unsafe { zcc_set_host(self.0, Arc::as_ptr(&host).cast_mut().cast(), answer) };
+        self.1 = host;
+    }
+
+    pub(crate) fn share(&mut self) -> Result<Tree, Error> {
+        // SAFETY: Exclusive access keeps the cell live. The bridge retains the tree before
+        // returning, so neither closing this cell nor a later turn invalidates it.
+        let tree = unsafe { zembed_share(self.0) };
+        if tree.is_null() {
+            return Err(Error::Open);
+        }
+        Ok(Tree(tree))
+    }
+
+    fn bind(ptr: *mut c_void, spare: Option<Self>, #[cfg(feature = "web")] host: Adapter) -> Self {
         #[cfg(feature = "web")]
         let host = Arc::new(host);
         #[cfg(feature = "web")]
@@ -463,7 +542,7 @@ impl Handle {
     pub(crate) fn open(
         spare: Option<Self>,
         limits: Limits,
-        #[cfg(feature = "web")] host: Sandbox,
+        #[cfg(feature = "web")] host: Adapter,
     ) -> Result<Self, Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Open)?;
@@ -490,16 +569,16 @@ impl Handle {
             ptr,
             None,
             #[cfg(feature = "web")]
-            Sandbox::default(),
+            Adapter::default(),
         ))
     }
 
-    pub(crate) fn limit(&self) -> Result<Option<crate::os::Limit>, Error> {
+    pub(crate) fn limit(&self) -> Result<Option<crate::sandbox::Limit>, Error> {
         // SAFETY: The live handle remains borrowed throughout this read-only call.
         match unsafe { zembed_limit(self.0) } {
             0 => Ok(None),
-            1 => Ok(Some(crate::os::Limit::Fuel)),
-            2 => Ok(Some(crate::os::Limit::MemoryBytes)),
+            1 => Ok(Some(crate::sandbox::Limit::Fuel)),
+            2 => Ok(Some(crate::sandbox::Limit::MemoryBytes)),
             _ => Err(Error::InvalidReport),
         }
     }
@@ -522,6 +601,7 @@ impl Handle {
         source: &str,
         language: Language,
         limits: Limits,
+        grants: &str,
     ) -> Result<Status, Error> {
         let mut code = -1;
         // SAFETY: The exclusive cell compiles the borrowed source and writes one status on success.
@@ -533,6 +613,7 @@ impl Handle {
                 source.as_bytes().into(),
                 limits.max_checks,
                 limits.slice,
+                grants.as_bytes().into(),
             )
         };
         if rc != 0 {
@@ -568,7 +649,7 @@ impl Handle {
         snapshot: &[u8],
         limits: Limits,
         session: bool,
-        #[cfg(feature = "web")] host: Sandbox,
+        #[cfg(feature = "web")] host: Adapter,
     ) -> Result<(Self, Status), Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Restore)?;

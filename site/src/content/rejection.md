@@ -1,4 +1,4 @@
-# Rejection
+# Reject a pending call
 
 Use `reject` to send a deliberate error message to a waiting guest. The guest can catch the resulting exception just like a rejected JavaScript promise.
 
@@ -8,15 +8,13 @@ Pass only messages the script may read. An uncaught rejection can fail the cell.
 
 ```js
 // Let the guest recover from a refused call.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const request = os.js.spawn({
-  source: `
+await using sandbox = await Sandbox.create()
+const request = sandbox.js.spawn(`
     try { await tools.lookup('Ada') }
     catch (err) { text(err.message) }
-  `,
-})
+  `)
 try {
   const call = request.state.pending[0]
   if (call?.type !== 'tool') throw Error()
@@ -31,9 +29,7 @@ try {
 
 ```zig
 // Send a public message to the guest.
-var cell = try os.js.spawn(.{
-    .source = "try { await tools.lookup('Ada') } catch (e) { text(e.message) }",
-});
+var cell = try sandbox.js.spawn("try { await tools.lookup('Ada') } catch (e) { text(e.message) }", .{});
 defer cell.deinit();
 try cell.reject(.{ .id = cell.state().pending[0].id, .message = "Unavailable" });
 std.debug.print("{s}\n", .{cell.state().events[0].output.text});
@@ -41,9 +37,9 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 
 ```rust
 // Reject only the outstanding call.
-let mut cell = os.js.spawn("try { await tools.lookup('Ada') } catch (e) { text(e.message) }")?;
+let mut cell = sandbox.js.spawn("try { await tools.lookup('Ada') } catch (e) { text(e.message) }")?;
 let id = cell.state().pending.first().ok_or("Expected lookup")?.id();
-assert_eq!(cell.reject(id, "Unavailable")?.status, zembed::Status::Done);
+assert_eq!(cell.reject(id, "Unavailable")?.status, zembed::Status::Ok);
 ```
 
 The guest catches the error, emits `Unavailable` and completes.

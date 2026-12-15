@@ -5,18 +5,18 @@
     "faq",
     "benchmarks"
   ],
-  "OS": [
-    "os",
-    "stores",
+  "Sandbox": [
+    "sandbox",
+    "tools",
     "permissions",
     "fuel",
     "cancellation",
+    "stores",
     "errors"
   ],
-  "Programs": [
+  "JavaScript": [
     "cells",
     "typescript",
-    "tools",
     "libraries"
   ],
   "JavaScript sessions": [
@@ -47,7 +47,7 @@
   ],
   "Reference": [
     "api",
-    "machine",
+    "migration",
     "compression",
     "registers",
     "loops"

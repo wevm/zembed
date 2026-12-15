@@ -1,0 +1,12 @@
+# spec	config	expect
+Execution	execution	-
+Execution	execution-mutation-empty	Policy
+Execution	execution-mutation-late	Correlated
+Execution	execution-mutation-overwrite	Fifo
+Execution	execution-mutation-eof	Drained
+Execution	execution-mutation-orphan	Stopped
+Execution	execution-mutation-wake	Settles
+Execution	execution-mutation-short	Suffix
+Execution	execution-witness-drain	NoDrain
+Execution	execution-witness-broken	NoBroken
+Execution	execution-witness-early-read	NoEarlyRead

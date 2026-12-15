@@ -8,17 +8,14 @@ A positive `slice` returns control to the host after a fixed amount of interpret
 
 ```js
 // Sum the integers from 1 through 10,000.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const sum = os.js.spawn({
-  limits: { slice: 1001, maxChecks: 100 },
-  source: `
+await using sandbox = await Sandbox.create()
+const sum = sandbox.js.spawn(`
     let n = 0
     for (let i = 1; i <= 10000; i++) n += i
     text(n)
-  `,
-})
+  `, { limits: { slice: 1001, maxChecks: 100 } })
 try {
   let state = sum.state
   console.log(state.status)
@@ -32,10 +29,7 @@ try {
 
 ```zig
 // Each call advances the same loop.
-var sum = try os.js.spawn(.{
-    .limits = .{ .slice = 1001, .max_checks = 100 },
-    .source = "let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)",
-});
+var sum = try sandbox.js.spawn("let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)", .{ .limits = .{ .slice = 1001, .max_checks = 100 } });
 defer sum.deinit();
 while (sum.state().status == .paused) try sum.proceed();
 std.debug.print("{s}\n", .{sum.state().events[0].output.text});
@@ -43,8 +37,7 @@ std.debug.print("{s}\n", .{sum.state().events[0].output.text});
 
 ```rust
 // Drain the output once, after the last slice.
-let mut sum = os.js.spawn(
-    zembed::SpawnOptions::from("let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)")
+let mut sum = sandbox.js.spawn_with("let n=0; for(let i=1;i<=10000;i++) n+=i; text(n)", zembed::SpawnOptions::default()
         .slice(1001)
         .max_checks(100),
 )?;
@@ -56,7 +49,7 @@ assert_eq!(sum.drain_events().next(), Some(zembed::Event::Output(
 )));
 ```
 
-The first stop is `paused`. The final stop is `done` and the text is `50005000`, the sum of the integers from 1 through 10,000. An interactive scheduler can enqueue another worker between calls to `proceed`.
+The first stop is `paused`. The final stop is `ok` and the text is `50005000`, the sum of the integers from 1 through 10,000. An interactive scheduler can enqueue another worker between calls to `proceed`.
 
 > **Scheduling**
 >

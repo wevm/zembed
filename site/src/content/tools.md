@@ -1,76 +1,118 @@
-# Host tools
+# Register a tool
 
-Register a function under the name the guest will call. The function accepts one JSON value and returns a JSON value or a promise. Validate the argument before acting on it.
+Register a named tool with one or more actions. A host and its JavaScript guests can call the same action. Validate each JSON input before acting on it. A handler runs with the host’s authority.
 
-In JavaScript, the handler’s second argument carries the cell-local `id` and an abort `signal`. Zig passes `sdk.Call` and cancellable `Io`. Rust passes the ID and a JSON value to a closure that returns a future.
+In an automatic run, `sandbox.market.price()` calls the registered action. In a [manual cell](#states), the same call creates a pending request named `market.price`, and the host supplies the answer.
 
-If a handler throws or rejects, the guest can catch `Tool failed`. The original host exception stays private. A call to an ungranted name instead ends a fresh run with `permission-denied`.
+Guest code calls `js`, `fs` and custom tools under `sandbox`, as the host does, so a tool name never clashes with a global. `tools` names the same object, and `import { market } from 'zembed'` returns the same tool. A tool is also callable, so a flat name such as `tools.exec_command(input)` creates one call named `exec_command`.
 
-**Example: extract failing files from a build log.**
+**Example: quote a pair of items.** The host asks for one price. The guest doubles the same price and saves the total in the private workspace.
 
 ```js
-// Expose the current build log and return only failing files.
-import { Os } from 'zembed'
-import { javascript } from 'zembed/programs'
+// Register the action once for both callers.
+import { Sandbox } from 'zembed'
+import { tool } from 'zembed/tools'
 
-await using os = await Os.create({
-  programs: [javascript({
-    tools: {
-      log(build) {
-        if (build !== 'current') throw Error('Unknown build')
-        return ['a.ts: error', 'b.ts: ok', 'a.ts: error']
-      },
-    },
-  })],
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
-const result = await os.js.exec({
-  source: `
-    const log = await tools.log('current')
-    const errors = log.filter(line => line.endsWith(': error'))
-    text([...new Set(errors.map(line => line.split(':')[0]))])
-  `,
-})
+console.log(await sandbox.market.price())
+const result = await sandbox.js.exec(`
+    const total: number = 2 * await sandbox.market.price()
+    const path = 'quote'
+    await sandbox.fs.writeText(path, String(total))
+    const quote = await sandbox.fs.readText(path)
+    if (!quote.truncated) text(quote.text)
+  `)
 console.log(result.output)
 ```
 
 ```zig
-// The callback returns JSON bytes, not a Zig array.
-const Log = struct {
-    fn read(_: ?*anyopaque, _: std.Io, call: sdk.Call) std.Io.Cancelable!sdk.Answer {
-        if (!std.mem.eql(u8, call.input, "\"current\""))
-            return .{ .message = "Unknown build" };
-        return .{ .value =
-            \\["a.ts: error","b.ts: ok","a.ts: error"]
-        };
+// The callback returns a JSON number as bytes.
+const Market = struct {
+    fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        return .{ .value = "21" };
     }
 };
-var os = try sdk.Os.create(init.gpa, init.io, .{
-    .programs = &.{sdk.javascript(.{ .tools = &.{"log"}, .tool = Log.read })},
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{ .name = "price", .run = Market.price }},
+    })},
 });
-defer os.deinit();
-var result = try os.js.exec(.{ .source =
-    \\const log = await tools.log('current')
-    \\const errors = log.filter(line => line.endsWith(': error'))
-    \\text([...new Set(errors.map(line => line.split(':')[0]))])
-});
+defer sandbox.deinit();
+const source =
+    \\const total = 2 * await sandbox.market.price()
+    \\const path = 'quote'
+    \\await sandbox.fs.writeText(path, String(total))
+    \\const quote = await sandbox.fs.readText(path)
+    \\if (!quote.truncated) text(quote.text)
+;
+var result = try sandbox.js.exec(source, .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
-// Register the closure once on the owner.
-let os = Os::with_tool("log", |_, build| async move {
-    if build != "current" { return Err("Unknown build".into()); }
-    Ok(zembed::json!(["a.ts: error", "b.ts: ok", "a.ts: error"]))
-})?;
-let result = os.js.exec("const log = await tools.log('current')
-        const errors = log.filter(line => line.endsWith(': error'))
-        text([...new Set(errors.map(line => line.split(':')[0]))])").await?;
-assert_eq!(result.output, [zembed::Output::Text(r#"["a.ts"]"#.into())]);
+// Register a handler that returns a future.
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("market").action("price", |_, _| async { Ok(zembed::json!(21)) }),
+)?;
+let result = sandbox.js.exec("const total = 2 * await sandbox.market.price()
+    const path = 'quote'
+    await sandbox.fs.writeText(path, String(total))
+    const quote = await sandbox.fs.readText(path)
+    if (!quote.truncated) text(quote.text)").await?;
+assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 
-The guest reads three lines and emits `["a.ts"]` once.
+The guest emits `42`. Pass the `file` from `readText` to `edit` for a [guarded edit](#stores). Changes to other files leave that observation valid.
 
-> **Concurrent calls**
+**Delegate to a fresh JavaScript cell.**
+
+An automatic guest can run another script. A handler uses `context.sandbox.js.exec` for the same operation. Use that handle instead of the owner to preserve the task’s grants and cancellation.
+
+```js
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+// Return only the child’s answer. This child cannot call the filesystem or market.
+const nested = await sandbox.js.exec(`
+  const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+  if (child.status === 'ok') text(child.output[0].text)
+  else text(child.status)
+`)
+console.log(nested.output)
+```
+
+```zig
+// Give only JavaScript to the child.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
+defer sandbox.deinit();
+var nested = try sandbox.js.exec(
+    \\const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+    \\text(child.status === 'ok' ? child.output[0].text : child.status)
+, .{});
+defer nested.deinit();
+std.debug.print("{s}\n", .{nested.output[0].text});
+```
+
+```rust
+// Give only JavaScript to the child.
+let sandbox = Sandbox::create(sandbox::Create::default())?;
+let nested = sandbox.js.exec("const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+    text(child.status === 'ok' ? child.output[0].text : child.status)").await?;
+assert_eq!(nested.output, [zembed::Output::Text("42".into())]);
+```
+
+The child starts with fresh globals. It shares the caller’s private files if it retains `fs`. Its result goes only to the caller. A failed child does not roll back writes.
+
+Each action or interpreter call adds one level, up to 16. The tree shares 256 calls and 16 MiB of output. A parent that prints a child’s output spends those bytes again.
+
+Each child can borrow at most half the caller’s remaining fuel. Unspent fuel returns when the child closes. Live guest heaps count against every enclosing memory limit. A new child needs at least 2 MiB free. These limits exclude host allocations and VM bookkeeping.
+
+Only fresh execution supports delegation from a handler. The handle expires when the handler returns. A guest cannot open sessions or snapshot a live call tree.
+
+> **Tool grants**
 >
-> A guest can issue several calls with `Promise.all`. The fresh-run driver checks the whole batch before dispatch. A denied sibling prevents that batch from starting.
+> A [scope](#permissions) grants a whole tool. Put actions that need different grants in separate tools.

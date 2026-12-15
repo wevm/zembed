@@ -1,8 +1,8 @@
 # Getting started
 
-The application that runs an agent is its **harness**. The harness calls `Os.create` to create a machine inside the application. It chooses the programs, connects them to host tools and sets limits on memory and computation.
+Create a sandbox and call `sandbox.js.exec` to run a script. The script calls `text` to send a result back to the application.
 
-One machine can serve many tasks. The harness keeps the [owner](#os) and gives each task a [view](#permissions) of the machine. A view can remove tools or lower limits. It cannot grant access the owner withheld.
+For the next task, [register a tool](#tools), [restrict a view](#permissions) or [set resource limits](#fuel). To update an existing application, follow the [migration guide](#migration).
 
 **Example: run JavaScript.** Install the SDK for Node.js 24 or later, or follow the [Zig](#zig) or [Rust](#rust) setup for a native host.
 
@@ -14,10 +14,10 @@ Save the JavaScript example as `main.mjs` and run `node main.mjs`.
 
 ```js
 // Run one module and read its output.
-import { Os } from 'zembed'
+import { Sandbox } from 'zembed'
 
-await using os = await Os.create()
-const result = await os.js.exec({ source: 'text(6 * 7)' })
+await using sandbox = await Sandbox.create()
+const result = await sandbox.js.exec('text(6 * 7)')
 console.log(result.status, result.output)
 ```
 
@@ -27,29 +27,28 @@ const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var os = try sdk.Os.create(init.gpa, init.io, .{});
-    defer os.deinit();
-    var result = try os.js.exec(.{ .source = "text(6 * 7)" });
+    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
+    defer sandbox.deinit();
+    var result = try sandbox.js.exec("text(6 * 7)", .{});
     defer result.deinit();
-    std.debug.print("{s} {s}\n", .{ @tagName(result.status), result.output[0].text });
+    std.debug.print("{s}\n", .{result.output[0].text});
 }
 ```
 
 ```rust
 // Await the run on the application's executor.
-use zembed::{Os, os};
+use zembed::{Sandbox, sandbox};
 
-async fn run() -> Result<(), os::HostError> {
-    let os = Os::new()?;
-    let result = os.js.exec("text(6 * 7)").await?;
-    assert_eq!(result.status, os::Outcome::Exited(0));
+async fn run() -> Result<(), zembed::RunError> {
+    let sandbox = Sandbox::new()?;
+    let result = sandbox.js.exec("text(6 * 7)").await?;
     assert_eq!(result.output, [zembed::Output::Text("42".into())]);
     Ok(())
 }
 ```
 
-The [receipt](#errors) reports `exited` with one text item, `42`. Each host releases the machine when the example ends.
+The [result](#errors) reports `ok` with one text item, `42`. Each host releases the sandbox when the example ends.
 
-> **Host and program**
+> **Host and tool**
 >
-> The host language and the installed program are independent choices. The [Zig](#zig), [Rust](#rust) and TypeScript SDKs can all run the same JavaScript source.
+> The host language and the installed tool are independent choices. The [Zig](#zig), [Rust](#rust) and TypeScript SDKs can all run the same JavaScript source.

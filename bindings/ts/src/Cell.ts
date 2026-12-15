@@ -75,29 +75,43 @@ export type CellEvent =
       type: 'yield'
     }
 
-type Failure = {
+/** A guest exception or engine diagnostic. */
+export type Failure = {
   /** Exception text or budget diagnostic. */
   message: string
   /** Stack from the cell, when available. */
   stack?: string
 }
 
+/** The resource that stopped a run. */
+export type Limit = 'fuel' | 'memoryBytes' | 'operations' | 'outputBytes'
+
 type Stop<Status extends string> =
   | {
       /** Only a failed cell includes an error. */
       readonly error?: never
+      /** Only a limited cell names a limit. */
+      readonly limit?: never
       /** Last successful stop. */
       readonly status: Status
     }
   | {
       /** Uncaught exception or engine diagnostic. */
       readonly error: Failure
+      readonly limit?: never
       /** Terminal failure. */
       readonly status: 'failed'
     }
+  | {
+      readonly error?: never
+      /** The engine's fuel or heap ceiling. */
+      readonly limit: Extract<Limit, 'fuel' | 'memoryBytes'>
+      /** Terminal resource stop. */
+      readonly status: 'limited'
+    }
 
 /** The stop after one cell operation. Proceed on pause and settle one call at a wait. */
-export type State = Stop<'done' | 'paused' | 'waiting'> & {
+export type State = Stop<'ok' | 'paused' | 'waiting'> & {
   /** New effects only. A pause carries no report. */
   readonly events: readonly CellEvent[]
   /** Outstanding calls across reports, excluding cleared timers. */
@@ -122,7 +136,7 @@ export type Cell = {
 
 /** Cell limits from src/cell/cell.zig. */
 export type Limits = {
-  /** Each check adds 10,000 fuel to the first 10,000. The machine ceiling always applies. */
+  /** Each check adds 10,000 fuel to the first 10,000. The sandbox ceiling always applies. */
   maxChecks?: number
   /** Heap size in bytes. The engine reserves at least one MiB. @default 67108864 */
   memoryBytes?: number
@@ -160,21 +174,49 @@ export type Sandbox = {
 }
 
 /** A host tool. A throw or rejection raises `Tool failed` inside the cell. */
-export type Tool = (
+export type ActionHandler = (
   input: Json,
   options: { id: number; signal: AbortSignal },
 ) => Json | Promise<Json>
 
-/** Output and final storage across every stop of an automatic run. */
-export type Result = Stop<'done'> & {
-  /** Text and images in emission order. */
-  output: readonly Output[]
-  /** Only this turn's writes, with the last value for each key. */
-  stored: Readonly<Record<string, Json>>
-}
+/**
+ * The outcome of every automatic run, fresh or in a session, on the host or in a guest.
+ * Host misuse throws `HostError` before the guest starts.
+ */
+export type Result = {
+  /** Text and images in emission order, up to the stop. */
+  readonly output: readonly Output[]
+  /** Only this session turn's writes, with the last value for each key. Empty elsewhere. */
+  readonly stored: Readonly<Record<string, Json>>
+} & (
+  | {
+      /** The guest finished. */
+      status: 'ok'
+    }
+  | {
+      /** Uncaught guest exception or syntax error. */
+      error: Failure
+      status: 'failed'
+    }
+  | {
+      /** The guest called an action outside its grants. */
+      status: 'denied'
+      /** The refused call, such as `fs.readText`. */
+      tool: string
+    }
+  | {
+      /** The exhausted budget. */
+      limit: Limit
+      status: 'limited'
+    }
+  | {
+      /** Caller cancellation, revocation or owner close. */
+      status: 'cancelled'
+    }
+)
 
 /**
- * The machine owner can suspend and restore cells. Host failures throw `Errors.HostError`.
+ * The sandbox owner can suspend and restore cells. Host failures throw `Errors.HostError`.
  * The host limits each report to 16 MiB. A run permits 16 MiB of output and 256 pending calls.
  * The result counts UTF-8 payloads, at least one byte per chunk, not native object sizes.
  */
@@ -184,12 +226,12 @@ export type Cells = {
   /** Create or resume a realm for sequential turns. */
   session: {
     /** Allocate a fixed heap and initialize the realm. */
-    create(options?: Omit<spawn.Options, 'language' | 'source'>): Session
+    create(options?: Omit<spawn.Options, 'language'>): Session
     /** Resume a checkpoint without dispatch. Rebind grants from a trusted journal only. */
     restore(options: Restore): Session
   }
   /** Execute the module until it pauses, waits, or ends. */
-  spawn(options: spawn.Options): Cell
+  spawn(source: string, options?: spawn.Options): Cell
 }
 
 type Restore = {
@@ -201,7 +243,7 @@ type Restore = {
   snapshot: Uint8Array
 }
 
-type Turn = Pick<spawn.Options, 'language' | 'source'> & {
+type Turn = Pick<spawn.Options, 'language'> & {
   /** Restrict fuel within the session caps. Heap size stays fixed. */
   limits?: Omit<Limits, 'memoryBytes'>
 }
@@ -219,14 +261,17 @@ export type Session = {
   close(): void
   /** Active manual or restored turn, or undefined when idle. */
   readonly current: Cell | undefined
-  /** Drive one turn exclusively, with the registered tools unless narrowed. */
-  exec(options: Turn & Pick<exec.Options, 'onEvent' | 'signal' | 'tools'>): Promise<Result>
+  /** Drive one turn exclusively. Its tool grants also restrict nested actions. */
+  exec(
+    source: string,
+    options?: Turn & Pick<exec.Options, 'onEvent' | 'tools' | 'signal'>,
+  ): Promise<Result>
   /** Remove the matching name and function, if present. */
   off: ListenerAction<void>
   /**
    * Observe an exec effect by type or use `event` for all effects.
    * Return an idempotent unsubscribe function for this registration only.
-   * Each name and function pair runs once in registration order before `onEvent` and tools.
+   * Each name and function pair runs once in registration order before `onEvent` and dispatch.
    * Additions start with the next event. Closing clears listeners. Snapshots omit them.
    */
   on: ListenerAction<() => void>
@@ -235,7 +280,7 @@ export type Session = {
   /** Copy the realm while idle, paused or waiting. */
   snapshot(): Uint8Array
   /** Begin a manual turn. Another turn must wait until this one ends. */
-  spawn(options: Turn): Cell
+  spawn(source: string, options?: Turn): Cell
 }
 
 /** Options for manual execution. */
@@ -248,10 +293,8 @@ export declare namespace spawn {
     language?: 'js' | 'ts'
     /** Heap and instruction limits. */
     limits?: Limits
-    /** Omit to inherit the program's built-in grants. An empty object removes access. */
+    /** Omit to inherit the tool's built-in grants. An empty object removes access. */
     sandbox?: Sandbox
-    /** Module source with optional top-level await. */
-    source: string
     /** Room for additional writes. @default 1048576 */
     storageBytes?: number
     /** Initial values for load. */
@@ -265,10 +308,10 @@ export declare namespace exec {
   type Options = spawn.Options & {
     /** Receive each event in emission order before the driver dispatches calls. */
     onEvent?: (event: CellEvent) => void
+    /** Omit to inherit all tools. An explicit list must include `js`. */
+    tools?: readonly string[]
     /** Interrupt waits and check cancellation between slices. */
     signal?: AbortSignal
-    /** Own properties only. A missing name rejects its call in the cell. */
-    tools?: Readonly<Record<string, Tool>>
   }
 }
 
@@ -284,6 +327,6 @@ export type CellOptions = {
   module?: WebAssembly.Module
   /** Maximum built-in grants for manual cells and sessions. */
   sandbox?: Sandbox
-  /** Load the bundle with TypeScript support. @default false */
+  /** Enable type erasure for fresh runs. Defaults to true for bundled images. */
   typescript?: boolean
 }

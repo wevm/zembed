@@ -31,4 +31,4 @@ and eight race winners. Checking the winner alone misses half the differences.
 
 The test covers recorded replies and a single transfer. A live provider with an unknown
 outcome gives the replacement driver nothing to deliver. Reconcile that effect first.
-The [pipe case](../../../001-kernel/research/evidence/short-writes.md) adds another cursor for partially accepted bytes.
+The [pipe case](../../../001-execution/research/evidence/short-writes.md) adds another cursor for partially accepted bytes.

@@ -2,8 +2,8 @@
 #[cfg(feature = "web")]
 use crate::Grants;
 use crate::{
-    Cell, Error, Event, ExecOptions, ExecResult, Language, Limits, State, Status, Stored, Value,
-    budget, os::JavaScript, run,
+    Cell, Error, Event, ExecOptions, Language, Limits, Run, RunError, State, Status, Stored, Value,
+    budget, run, sandbox::JavaScript,
 };
 
 /// Initial realm contents and fixed ceilings for all turns.
@@ -55,29 +55,18 @@ pub struct TurnLimits {
 
 /// A new module in an existing realm.
 #[derive(Debug, Default, Clone, Copy)]
-pub struct TurnOptions<'a> {
-    /// UTF-8 source code.
-    pub source: &'a str,
+pub struct TurnOptions {
     /// JavaScript by default.
     pub language: Language,
     /// Optional reductions to the session's per-turn budgets.
     pub limits: TurnLimits,
 }
 
-impl<'a> From<&'a str> for TurnOptions<'a> {
-    fn from(source: &'a str) -> Self {
-        Self {
-            source,
-            ..Self::default()
-        }
-    }
-}
-
 /// Session operations under the owner's grants.
 pub struct Sessions<'r>(&'r JavaScript);
 
 impl JavaScript {
-    /// Start an empty session with the program's limits and grants.
+    /// Start an empty session with the tool's limits and grants.
     ///
     /// # Errors
     /// Returns an error if allocation or realm initialization fails.
@@ -101,9 +90,11 @@ impl<'r> Sessions<'r> {
             .limits
             .restricted(self.0.limits)
             .ok_or(Error::Open)?;
-        let (mut handle, context) = self.0.allocate(options, None)?;
+        let (mut handle, context) = self.0.allocate(options, None, true)?;
         handle.init_session(&context)?;
         Ok(Session {
+            #[cfg(feature = "node")]
+            host: handle.host(),
             runtime: self.0,
             limits,
             cell: Cell::new(handle, Some(self.0.shared.clone())),
@@ -151,13 +142,15 @@ impl<'r> Sessions<'r> {
             grants,
         )?;
         let phase = match cell.state.status {
-            Status::Done => Phase::Idle,
+            Status::Ok => Phase::Idle,
             Status::Waiting | Status::Paused => Phase::Restored,
-            Status::Failed => return Err(Error::Restore),
+            Status::Failed | Status::Limited(_) => return Err(Error::Restore),
         };
         Ok(Session {
             runtime: self.0,
             limits: limits.restricted(self.0.limits).ok_or(Error::Open)?,
+            #[cfg(feature = "node")]
+            host: cell.handle.host(),
             cell,
             listeners: crate::listeners::Listeners::default(),
             phase,
@@ -173,6 +166,8 @@ enum Phase {
 
 /// One realm. After a hard failure or abandonment, restore an earlier snapshot explicitly.
 pub struct Session<'r> {
+    #[cfg(feature = "node")]
+    host: std::sync::Arc<crate::providers::Adapter>,
     runtime: &'r JavaScript,
     limits: Limits,
     cell: Cell,
@@ -194,51 +189,98 @@ impl Session<'_> {
     /// Drive one turn with the runtime's tools. `stored` contains only this turn's writes.
     ///
     /// # Errors
-    /// Returns an error on an unavailable session, cancellation, report or timer failure.
-    pub async fn exec<'a, 's>(
+    /// Returns the guest stops of a fresh run, [`RunError::Cancelled`] on cancellation, and
+    /// [`RunError::Host`] on an unavailable session, report or timer failure.
+    pub async fn exec(&mut self, source: &str) -> Result<Run, RunError> {
+        self.exec_with(source, ExecOptions::default()).await
+    }
+
+    /// Drive one turn with explicit settings and callbacks.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Self::exec`].
+    pub async fn exec_with(
         &mut self,
-        options: impl Into<ExecOptions<'a, TurnOptions<'s>>>,
-    ) -> Result<ExecResult, Error> {
-        let mut options = options.into();
+        source: &str,
+        mut options: ExecOptions<'_>,
+    ) -> Result<Run, RunError> {
         run::interrupt(options.cancel.take(), async {
             if options.spawn.limits.slice == 0 && self.limits.slice == 0 {
                 options.spawn.limits.slice = 10_000;
             }
-            self.begin(options.spawn)?;
+            let limits = self.turn_limits(options.spawn);
+            let names = options
+                .tools
+                .as_ref()
+                .map(|tools| crate::json!(tools).to_string());
+            let mut driver = self.runtime.session_driver(
+                options.tools.take(),
+                limits,
+                #[cfg(feature = "node")]
+                self.host.clone(),
+            )?;
+            self.begin(
+                source,
+                options.spawn,
+                driver.files_enabled(),
+                names.as_deref().unwrap_or_default(),
+            )?;
             let shared = &self.runtime.shared;
             let result = shared
-                .drive_session(shared.drive(
-                    &mut self.cell,
-                    options,
-                    None,
-                    Some(&mut self.listeners),
-                ))
-                .await?;
-            if result.status == self.cell.state.status && self.cell.handle.idle() {
+                .drive_session(driver.drive(&mut self.cell, options, Some(&mut self.listeners)))
+                .await;
+            // A driver stop or a host failure leaves the turn open in the engine.
+            if driver.stop.is_none()
+                && !matches!(result, Err(RunError::Host(_) | RunError::Cancelled { .. }))
+                && self.cell.handle.idle()
+            {
                 self.phase = Phase::Idle;
             }
-            Ok(result)
+            result
         })
         .await
     }
 
-    fn begin(&mut self, options: TurnOptions<'_>) -> Result<(), Error> {
+    fn turn_limits(&self, options: TurnOptions) -> Limits {
+        Limits {
+            max_checks: budget(options.limits.max_checks, self.limits.max_checks),
+            slice: budget(options.limits.slice, self.limits.slice),
+            ..self.limits
+        }
+    }
+
+    fn begin(
+        &mut self,
+        source: &str,
+        options: TurnOptions,
+        files: bool,
+        names: &str,
+    ) -> Result<(), Error> {
         self.runtime.check()?;
         if !matches!(self.phase, Phase::Idle) {
             return Err(Error::SessionUnavailable);
         }
-        let limits = Limits {
-            max_checks: budget(options.limits.max_checks, self.limits.max_checks),
-            slice: budget(options.limits.slice, self.limits.slice),
-            ..self.limits
-        };
+        let limits = self.turn_limits(options);
         // Only a terminal engine stop can release the session, even if a future never returns.
         self.phase = Phase::Unavailable;
         self.cell.recover_pending = false;
+        #[cfg(not(feature = "node"))]
+        let _ = files;
+        #[cfg(feature = "node")]
+        {
+            let mut adapter = self.host.clone();
+            if adapter.private && !files {
+                // The realm caches its connection status across turns, not its grants.
+                let host = &mut std::sync::Arc::make_mut(&mut adapter).host;
+                host.read.clear();
+                host.write.clear();
+            }
+            self.cell.handle.set_host(adapter);
+        }
         let status = self
             .cell
             .handle
-            .turn(options.source, options.language, limits)?;
+            .turn(source, options.language, limits, names)?;
         self.cell.update(status)?;
         Ok(())
     }
@@ -247,8 +289,16 @@ impl Session<'_> {
     ///
     /// # Errors
     /// Returns an error on an unavailable session or invalid report.
-    pub fn spawn<'a>(&mut self, options: impl Into<TurnOptions<'a>>) -> Result<Turn<'_>, Error> {
-        self.begin(options.into())?;
+    pub fn spawn(&mut self, source: &str) -> Result<Turn<'_>, Error> {
+        self.spawn_with(source, TurnOptions::default())
+    }
+
+    /// Start a manual turn with explicit settings.
+    ///
+    /// # Errors
+    /// Returns an error on an unavailable session or invalid report.
+    pub fn spawn_with(&mut self, source: &str, options: TurnOptions) -> Result<Turn<'_>, Error> {
+        self.begin(source, options, true, "")?;
         Ok(Turn {
             cell: &mut self.cell,
             phase: &mut self.phase,
@@ -290,7 +340,7 @@ pub struct Turn<'s> {
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
         let state = self.cell.state();
-        if (state.status == Status::Done
+        if (matches!(state.status, Status::Ok | Status::Limited(_))
             || (state.status == Status::Failed && state.error.is_some()))
             && self.cell.handle.idle()
         {

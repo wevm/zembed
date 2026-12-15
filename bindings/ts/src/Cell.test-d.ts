@@ -1,10 +1,15 @@
 /**
- * Checks event narrowing and the host tool boundary.
+ * Checks event narrowing and the tool boundary.
  * @module
  */
-import type { Cell, CellEvent, Json, Os, Session, Tool } from 'zembed'
+import type { Cell, CellEvent, Json, Sandbox, Result, Session } from 'zembed'
 
-declare const os: Os.Os
+// @ts-expect-error Dispatch handlers stay internal to the engine.
+expectTypeOf<import('zembed').Tool>()
+// @ts-expect-error Lite exposes the same public cell types.
+expectTypeOf<import('zembed/lite').Tool>()
+
+declare const os: Sandbox.Sandbox
 const session = os.js.session.create()
 expectTypeOf(session).toEqualTypeOf<Session>()
 expectTypeOf(session.current).toEqualTypeOf<Cell | undefined>()
@@ -19,10 +24,23 @@ session.on('event', (item) => expectTypeOf(item).toEqualTypeOf<CellEvent>())
 session.on('message', () => {})
 // @ts-expect-error A text listener cannot handle timer events.
 session.off('timer', (item: Extract<CellEvent, { type: 'text' }>) => void item.text)
+expectTypeOf(os.js.spawn('')).toEqualTypeOf<Cell>()
+expectTypeOf(session.spawn('')).toEqualTypeOf<Cell>()
+// @ts-expect-error Only positional source is valid.
+os.js.spawn({ source: '' })
+// @ts-expect-error Sessions reject duplicate sources.
+session.spawn('', { source: '' })
+// @ts-expect-error Automatic turns also require positional source.
+session.exec({ source: '' })
 // @ts-expect-error Heap size belongs to the session.
-session.spawn({ source: '', limits: { memoryBytes: 1 << 20 } })
-// @ts-expect-error Only automatic execution accepts tools.
-session.spawn({ source: '', tools: {} })
+session.spawn('', { limits: { memoryBytes: 1 << 20 } })
+expectTypeOf(session.exec('', { tools: ['market'] })).toEqualTypeOf<Promise<Result>>()
+// @ts-expect-error Manual turns do not dispatch tools.
+session.spawn('', { tools: [] })
+// @ts-expect-error Sessions cannot install handlers.
+await session.exec('', { tools: {} })
+// @ts-expect-error Tool grants take names, not callbacks.
+await session.exec('', { tools: { price: () => 21 } })
 
 declare const event: CellEvent
 if (event.type === 'tool') {
@@ -30,6 +48,5 @@ if (event.type === 'tool') {
   // @ts-expect-error Only timers have delays.
   void event.delayMs
 }
-// @ts-expect-error A tool must return a JSON value.
-const invalid: Tool = () => undefined
-void invalid
+// @ts-expect-error Manual replies must contain a JSON value.
+session.current?.resolve({ id: 1, value: undefined })

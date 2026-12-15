@@ -1,7 +1,7 @@
 /** Drive the portable volume codec. Never retain a Wasm byte view across a store call. @module */
 import type { Files } from '../Files.js'
-import { HostError } from '../Os.js'
-import type { Block, Store } from '../Os.js'
+import { HostError } from '../Sandbox.js'
+import type { Block, Store } from '../Sandbox.js'
 
 type Exports = {
   memory: WebAssembly.Memory
@@ -182,13 +182,13 @@ function drive(
     }
   }
 
-  async function run<T, U>(action: (arg: T) => Promise<U>, arg: T) {
+  async function run(action: (...args: never[]) => Promise<unknown>, args: never[]) {
     const store = owner
     if (closed || !store) throw new HostError('closed')
-    const input = structuredClone(arg)
+    const input = structuredClone(args)
     const result = tail.then(async () => {
       if ((await read(() => store.load(id)))?.token !== token) throw new HostError('ownership-lost')
-      const reply = await action(input)
+      const reply = await action(...input)
       await publish()
       return reply
     })
@@ -209,14 +209,9 @@ function drive(
     },
     publish,
     wrap(fs) {
-      return {
-        appendFile: (input) => run(fs.appendFile, input),
-        edit: (input) => run(fs.edit, input),
-        readFile: (input) => run(fs.readFile, input),
-        readText: (input) => run(fs.readText, input),
-        writeFile: (input) => run(fs.writeFile, input),
-        writeText: (input) => run(fs.writeText, input),
-      }
+      return Object.fromEntries(
+        Object.entries(fs).map(([name, action]) => [name, (...args: never[]) => run(action, args)]),
+      ) as Files
     },
   }
 }

@@ -1,13 +1,16 @@
 /** Resolve host permissions before a guest can emit its first event. @module */
 import * as Errors from '../Errors.js'
-import type { CellOptions, exec, Json, Sandbox, Tool } from '../Cell.js'
+import type { CellOptions, exec, Json, Sandbox, ActionHandler } from '../Cell.js'
+import type { Batch } from './Driver.js'
 
-/** One program's captured policy and owner lifetime. */
+/** One tool's captured policy and owner lifetime. */
 export type Defaults = CellOptions & {
+  /** Capture the active volume after both images initialize. */
+  bindings(): { names: string[]; fs: NonNullable<Sandbox['fs']>; cwd: string }
   /** Owner cancellation also interrupts a running session. */
   signal: AbortSignal
-  /** Only the owner installs callbacks. */
-  tools: Readonly<Record<string, Tool>>
+  /** Bind tool calls to one turn's grants and budget. */
+  routes(options: exec.Options): Batch
 }
 
 function deny(): never {
@@ -82,21 +85,12 @@ function grants(input: Sandbox, base?: Sandbox): Sandbox {
   return result
 }
 
-function registry(input: NonNullable<exec.Options['tools']>, base?: exec.Options['tools']) {
-  const tools = { ...input }
-  for (const [name, handler] of Object.entries(tools)) {
-    if (name === '__zembedFetch' || typeof handler !== 'function') deny()
-    if (base && (!Object.hasOwn(base, name) || base[name] !== handler)) deny()
-  }
-  return tools
-}
-
 /** Capture configuration before the first await. */
 export function defaults(options: Defaults): Defaults {
   if (options.image && options.module) deny()
   const config = { ...options }
   if (options.lib) config.lib = [...options.lib]
-  config.tools = registry(options.tools)
+  config.typescript ??= !options.image && !options.module
   config.sandbox = grants(options.sandbox ?? {})
   if (options.limits) {
     config.limits = { ...options.limits }
@@ -108,8 +102,11 @@ export function defaults(options: Defaults): Defaults {
   return config
 }
 
-/** An explicit map replaces inherited grants. Resource caps inherit field by field. */
+/** An explicit list replaces inherited grants. Resource caps inherit field by field. */
 export function resolve(base: Defaults, input: exec.Options): exec.Options {
+  // Ignoring an obsolete allowlist would grant every inherited tool.
+  if ('programs' in input) deny()
+  if (input.tools !== undefined && !Array.isArray(input.tools)) deny()
   const options = { ...input }
   const limits = { ...base.limits, ...input.limits }
   if (limits.memoryBytes !== undefined && limits.memoryBytes > 0xffffffff)
@@ -126,13 +123,18 @@ export function resolve(base: Defaults, input: exec.Options): exec.Options {
   options.limits = limits
   const sandbox = input.sandbox ? grants(input.sandbox, base.sandbox) : base.sandbox
   if (sandbox) options.sandbox = sandbox
-  const tools = input.tools ? registry(input.tools, base.tools) : base.tools
-  if (tools) options.tools = tools
-  if (sandbox?.net) options.tools = { ...tools, __zembedFetch: network(sandbox.net.allow) }
   return options
 }
 
-function network(allow: readonly string[]): Tool {
+/** Keep HTTPS tied to the session's narrowed policy. */
+export function routes(base: Defaults, options: exec.Options) {
+  const batch = base.routes(options)
+  const net = base.sandbox?.net
+  if (net) batch.routes.__zembedFetch = network(net.allow)
+  return batch
+}
+
+function network(allow: readonly string[]): ActionHandler {
   return async (input, options) => {
     if (!input || typeof input !== 'object' || !('url' in input) || typeof input.url !== 'string')
       deny()
@@ -207,7 +209,10 @@ function file(fs: NonNullable<Sandbox['fs']>, input: unknown): Json {
 }
 
 /** Handle only known requests. Never forward arbitrary guest fields to a provider. */
-export function dispatch(policy: Sandbox, request: unknown): Json {
+export function dispatch(
+  policy: Sandbox & { cwd?: string; entropy?: false },
+  request: unknown,
+): Json {
   if (!Array.isArray(request) || request.length !== 2) deny()
   const op: unknown = request[0]
   const input: unknown = request[1]
@@ -218,7 +223,7 @@ export function dispatch(policy: Sandbox, request: unknown): Json {
       const value = globalThis.process?.env?.[name]
       if (value !== undefined) env[name] = value
     }
-    return { connected: !!policy.fs, env, append: true }
+    return { connected: !!policy.fs, env, append: true, ...(policy.cwd && { cwd: policy.cwd }) }
   }
   if (op === 'fs' && policy.fs) return file(policy.fs, input)
   if (op === 'exchange' && policy.exchange && typeof input === 'string') {
@@ -233,6 +238,8 @@ export function dispatch(policy: Sandbox, request: unknown): Json {
     input >= 0 &&
     input <= 65536
   ) {
+    // A fresh run has no providers, so it never samples host entropy, as on Rust and Zig.
+    if (!policy.random && policy.entropy === false) deny()
     const bytes = policy.random
       ? policy.random.bytes(input)
       : crypto.getRandomValues(new Uint8Array(input))

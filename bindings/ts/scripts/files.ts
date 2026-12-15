@@ -1,7 +1,7 @@
 /** Measure owned Wasm range reads and versioned edits through the public SDK. @module */
 import * as assert from 'node:assert/strict'
-import { Os } from 'zembed/lite'
-import { fs } from 'zembed/programs'
+import { Sandbox } from 'zembed/lite'
+import { fs } from 'zembed/tools'
 
 const encoder = new TextEncoder()
 const rounds = 4096
@@ -19,12 +19,12 @@ function report(times: number[], options: { op: string; size: number }) {
 for (const size of [64 << 10, 8 << 20]) {
   const source = new Uint8Array(size)
   for (let i = 0; i < size / 64; i++) encoder.encodeInto(line(i), source.subarray(i * 64))
-  await using os = await Os.create({
+  await using os = await Sandbox.create({
     files: { '/work/log': source },
-    programs: [fs()],
+    tools: [fs()],
   })
   const path = 'log'
-  const window = { lineCount: 1, path, startLine: size / 64 - 1 }
+  const window = { lineCount: 1, startLine: size / 64 - 1 }
   const data = source.subarray(0, 64)
   const expected = line(window.startLine - 1)
   const ops = [
@@ -47,28 +47,29 @@ for (const size of [64 << 10, 8 << 20]) {
           const bytes =
             op === 'copy-64k'
               ? source.slice(offset, offset + length)
-              : await os.fs.readFile({ path, range: { length, offset: BigInt(offset) } })
+              : await os.fs.readFile(path, { range: { length, offset: BigInt(offset) } })
           if (!sample) assert.deepEqual(bytes, source.subarray(offset, offset + length))
           if (bytes.length !== length || bytes[0] !== 65 || bytes[length - 1] !== 10)
             throw Error(op)
         } else if (op === 'read-line') {
-          if ((await os.fs.readText(window)).text !== expected) throw Error(op)
+          if ((await os.fs.readText(path, window)).text !== expected) throw Error(op)
         } else if (op === 'read-edit' || op === 'resize-first') {
           const other = op === 'read-edit' ? 'B' : 'BB'
           const { file } = await os.fs.readText(
-            op === 'read-edit' ? window : { path, lineCount: 1 },
+            path,
+            op === 'read-edit' ? window : { lineCount: 1 },
           )
           const newText = n % 2 ? 'A' : other
           const oldText = n % 2 ? other : 'A'
-          if ((await os.fs.edit({ file, newText, oldText })).status !== 'committed') throw Error(op)
-        } else if ((await os.fs.appendFile({ data, path })).status !== 'committed') throw Error(op)
+          if ((await os.fs.edit(file, { newText, oldText })).status !== 'committed') throw Error(op)
+        } else if ((await os.fs.appendFile(path, data)).status !== 'committed') throw Error(op)
       }
       if (sample) times.push(((performance.now() - start) * 1e6) / rounds)
     }
     report(times, { op, size })
   }
   const offset = BigInt(size + (samples + 1) * rounds * 64 - 64)
-  assert.deepEqual(await os.fs.readFile({ path, range: { length: 64, offset } }), data)
+  assert.deepEqual(await os.fs.readFile(path, { range: { length: 64, offset } }), data)
 
   // Keep large batches long enough to distinguish a faster copy from a deferred index.
   const count = Math.min(1024, (128 << 20) / size)
@@ -86,24 +87,24 @@ for (const size of [64 << 10, 8 << 20]) {
       const start = performance.now()
       for (let i = 0; i < count; i++) {
         penultimate[0] = penultimate[0]! ^ 1
-        const result = await os.fs.writeFile({ data: source, mode: 'replace', path })
+        const result = await os.fs.writeFile(path, source, { mode: 'replace' })
         assert.equal(result.status, 'committed')
         if (op === 'replace-ascii') continue
         try {
-          const read = await os.fs.readText(window)
+          const read = await os.fs.readText(path, window)
           assert.notEqual(op, 'replace-invalid')
           assert.equal(read.text, decoder.decode(penultimate))
         } catch (error) {
           if (
             op !== 'replace-invalid' ||
-            !(error instanceof Os.HostError) ||
+            !(error instanceof Sandbox.HostError) ||
             error.code !== 'invalid-text'
           )
             throw error
         }
       }
       if (sample) times.push(((performance.now() - start) * 1e6) / count)
-      assert.deepEqual(await os.fs.readFile({ path }), source)
+      assert.deepEqual(await os.fs.readFile(path), source)
     }
     report(times, { op, size })
   }

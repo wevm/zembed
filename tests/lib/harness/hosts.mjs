@@ -45,14 +45,15 @@ function wasmHost(lib, wasm) {
     return data.length
   }
 
-  const context = put('{"stored":[],"room":1048576}')
+  const empty = '{"stored":[],"room":1048576}'
   function report(status, handle = cell) {
     const data = Buffer.from(vm.memory.buffer, vm.zcc_report(handle) >>> 0, vm.zcc_report_len(handle))
     return { status, report: JSON.parse(data.toString()) }
   }
 
-  function start(source, handle = cell) {
-    const status = vm.zcc_start(handle, ptr, context, ptr + 64, put(source, 64))
+  function start(source, handle = cell, context = empty) {
+    const size = put(context)
+    const status = vm.zcc_start(handle, ptr, size, ptr + size, put(source, size))
     return report(status, handle)
   }
 
@@ -99,9 +100,12 @@ export function open(lib, binary, wasm, entropy) {
   function check(source, text, exchange) {
     if (requests.length >= 48) replay()
     runs++
-    requests.push({ id: 'cell', source })
-    let result = host.start(source)
-    if (exchange) {
+    const context = exchange?.grants && JSON.stringify({
+      grants: exchange.grants, ordered: true, room: 1048576, stored: [],
+    })
+    requests.push({ id: 'cell', source, context })
+    let result = host.start(source, host.cell, context)
+    if (exchange?.call) {
       const { call, value } = exchange
       expected.push({ status: 0, report: { calls: [call], output: [] } })
       assert.deepEqual(result, expected.at(-1))
@@ -109,7 +113,8 @@ export function open(lib, binary, wasm, entropy) {
       result = host.resolve(call.id, value)
     }
     if (typeof text === 'string') {
-      expected.push({ status: 1, report: { calls: [], output: [{ text, type: 'text' }] } })
+      const order = context ? { order: 'o' } : {}
+      expected.push({ status: 1, report: { calls: [], output: [{ text, type: 'text' }], ...order } })
     } else expected.push({ status: 2, report: { calls: [], error: text.error, output: [] } })
     assert.deepEqual(result, expected.at(-1), source.slice(0, 100))
     assert.equal(host.vm.zcc_recycle(host.cell), 0)

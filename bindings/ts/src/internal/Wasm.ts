@@ -14,6 +14,7 @@ export type Exports = {
   memory: WebAssembly.Memory
   zcc_allocate(len: number): number
   zcc_bind?(cell: number): void
+  zcc_child(tree: number, memory: number, fuel: bigint): number
   zcc_lib?(): number
   zcc_close(cell: number): void
   zcc_free(ptr: number, len: number): void
@@ -21,15 +22,18 @@ export type Exports = {
   zcc_limit(cell: number): number
   zcc_open_sliced(memory: number, checks: bigint, slice: bigint): number
   zcc_proceed(cell: number): number
+  zcc_release(tree: number): void
   zcc_report(cell: number): number
   zcc_report_len(cell: number): number
   zcc_resolve(cell: number, id: number, ptr: number, len: number, failed: number): number
   zcc_session_init(cell: number, context: number, len: number): number
   zcc_session_thaw(memory: number, checks: bigint, ptr: number, len: number): number
+  zcc_share(cell: number): number
   zcc_snapshot(cell: number): bigint
   zcc_start: Start
   zcc_start_ts?: Start
   zcc_thaw(memory: number, checks: bigint, ptr: number, len: number): number
+  zcc_tree(memory: number, fuel: bigint): number
   zcc_turn(
     cell: number,
     source: number,
@@ -37,11 +41,13 @@ export type Exports = {
     typed: number,
     checks: bigint,
     slice: bigint,
+    grants: number,
+    grantsLength: number,
   ): number
   zcc_waiting(cell: number): number
 }
 
-/** Read one packaged program image without importing Node APIs in a browser. */
+/** Read one packaged tool image without importing Node APIs in a browser. */
 export async function compile(name: string) {
   const url = new URL(/* @vite-ignore */ name, import.meta.url)
   const fs = (
@@ -54,7 +60,7 @@ export async function compile(name: string) {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
-/** Instantiate one WASI reactor per machine. */
+/** Instantiate one WASI reactor per sandbox. */
 export async function load(options: CellOptions, policies: Map<number, Sandbox>): Promise<Exports> {
   let lib = 0
   for (const name of options.lib ?? []) {

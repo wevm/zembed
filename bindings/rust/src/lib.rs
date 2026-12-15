@@ -1,21 +1,21 @@
-//! Drive JavaScript and TypeScript cells through the JavaScript program on [`Os`].
+//! Drive JavaScript and TypeScript cells through the JavaScript tool on [`Sandbox`].
 //! On bare Wasm, install `WasmHost` before starting cells and drive timers through `spawn`.
 mod listeners;
 mod native;
-pub mod os;
+#[cfg(feature = "web")]
+mod providers;
 mod report;
 mod run;
-#[cfg(feature = "web")]
-mod sandbox;
+pub mod sandbox;
 mod session;
 
 pub use listeners::{EventKind, Subscription};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
-pub use os::Os;
-pub use run::{EventHandler, ExecOptions, ExecResult, Tool, ToolError, ToolFuture};
 #[cfg(feature = "web")]
-pub use sandbox::{ByteSource, Clock, Exchange, Grants, Sandbox, Workspace};
+pub use providers::{ByteSource, Clock, Exchange, Grants, JavaScriptSandbox, Workspace};
+pub use run::{ActionError, EventHandler, ExecOptions, Run, RunError};
+pub use sandbox::Sandbox;
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
 use std::{collections::BTreeMap, fmt, sync::Arc};
@@ -89,13 +89,11 @@ pub type Stored = BTreeMap<String, Value>;
 /// Inputs for one module with optional top-level await.
 #[derive(Debug, Clone)]
 pub struct SpawnOptions<'a> {
-    /// UTF-8 source code.
-    pub source: &'a str,
     /// JavaScript by default.
     pub language: Language,
-    /// Heap and execution budgets. Fields at their defaults inherit program limits.
+    /// Heap and execution budgets. Fields at their defaults inherit tool limits.
     pub limits: Limits,
-    /// Optional restrictions on the program's library providers.
+    /// Optional restrictions on the tool's library providers.
     #[cfg(feature = "web")]
     pub sandbox: Grants,
     /// Initial values for `load`.
@@ -109,7 +107,6 @@ pub struct SpawnOptions<'a> {
 impl Default for SpawnOptions<'_> {
     fn default() -> Self {
         Self {
-            source: "",
             language: Language::Js,
             limits: Limits::default(),
             #[cfg(feature = "web")]
@@ -117,15 +114,6 @@ impl Default for SpawnOptions<'_> {
             stored: Stored::new(),
             all_tools: None,
             storage_bytes: 1 << 20,
-        }
-    }
-}
-
-impl<'a> From<&'a str> for SpawnOptions<'a> {
-    fn from(source: &'a str) -> Self {
-        Self {
-            source,
-            ..Self::default()
         }
     }
 }
@@ -168,9 +156,11 @@ pub enum Status {
     /// Continue with another fuel slice.
     Paused,
     /// The module finished successfully.
-    Done,
-    /// The module failed. Read `State::error`.
+    Ok,
+    /// The module threw or failed to parse. Read `State::error`.
     Failed,
+    /// The engine stopped the module at a fuel or heap ceiling.
+    Limited(sandbox::Limit),
 }
 
 /// A request from a cell to its host.
@@ -281,7 +271,7 @@ pub struct State {
 pub enum Error {
     /// The machine no longer accepts operations.
     Closed,
-    /// The machine lacks the requested program.
+    /// The machine lacks the requested tool.
     Denied,
     /// The machine cannot admit a cell within the requested budget.
     Limit,
@@ -313,7 +303,7 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Closed => "machine closed",
-            Self::Denied => "program denied",
+            Self::Denied => "tool denied",
             Self::Limit => "machine limit too low for a cell",
             Self::Open => "cannot allocate cell",
             Self::Restore => "cannot restore snapshot",
@@ -332,13 +322,21 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-impl os::JavaScript {
+impl sandbox::JavaScript {
     /// Run a module to the first pause, wait or end. The cell owns a copy of its source.
     ///
     /// # Errors
     /// Returns an error on allocation or report decoding failure.
-    pub fn spawn<'a>(&self, options: impl Into<SpawnOptions<'a>>) -> Result<Cell, Error> {
-        self.spawn_reusing(options.into(), None)
+    pub fn spawn(&self, source: &str) -> Result<Cell, Error> {
+        self.spawn_with(source, SpawnOptions::default())
+    }
+
+    /// Run a module with explicit settings and manual settlement.
+    ///
+    /// # Errors
+    /// Returns an error on allocation or report decoding failure.
+    pub fn spawn_with(&self, source: &str, options: SpawnOptions<'_>) -> Result<Cell, Error> {
+        self.spawn_reusing(source, options, None)
     }
 
     /// Discard a previous cell and reuse its allocation when the limits match.
@@ -347,6 +345,7 @@ impl os::JavaScript {
     /// Returns an error on allocation or report decoding failure.
     pub fn spawn_reusing(
         &self,
+        source: &str,
         options: SpawnOptions<'_>,
         previous: Option<Cell>,
     ) -> Result<Cell, Error> {
@@ -358,8 +357,8 @@ impl os::JavaScript {
             #[cfg(feature = "web")]
             sandbox: options.sandbox,
         };
-        let (mut handle, context) = self.allocate(options_for_cell, previous)?;
-        let status = handle.spawn(options.source, options.language, &context)?;
+        let (mut handle, context) = self.allocate(options_for_cell, previous, false)?;
+        let status = handle.spawn(source, options.language, &context)?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.update(status)?;
         Ok(cell)
@@ -369,6 +368,7 @@ impl os::JavaScript {
         &self,
         options: SessionOptions<'_>,
         previous: Option<Cell>,
+        session: bool,
     ) -> Result<(native::Handle, String), Error> {
         #[derive(serde::Serialize)]
         struct Entry {
@@ -380,6 +380,8 @@ impl os::JavaScript {
             stored: Vec<Entry>,
             room: u32,
             ordered: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            grants: Option<Vec<&'a str>>,
             #[serde(skip_serializing_if = "Option::is_none")]
             all_tools: Option<&'a serde_json::value::RawValue>,
         }
@@ -399,13 +401,14 @@ impl os::JavaScript {
                 None => options.storage_bytes,
             },
             ordered: true,
+            grants: session.then(|| self.names()),
             all_tools: options.all_tools,
         })?;
         let handle = native::Handle::open(
             previous.map(|cell| cell.handle),
             options.limits.restricted(self.limits).ok_or(Error::Open)?,
             #[cfg(feature = "web")]
-            self.sandbox.restrict(options.sandbox),
+            self.providers(options.sandbox),
         )?;
         Ok((handle, context))
     }
@@ -479,10 +482,10 @@ impl os::JavaScript {
             limits.restricted(self.limits).ok_or(Error::Restore)?,
             session,
             #[cfg(feature = "web")]
-            self.sandbox.restrict(grants),
+            self.providers(grants),
         )?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
-        if status != Status::Done {
+        if status != Status::Ok {
             cell.recover_pending = status == Status::Paused;
             cell.update(status)?;
             cell.state.events.clear();
@@ -494,18 +497,18 @@ impl os::JavaScript {
 /// An independent cell. Dropping the cell releases all native memory, even at a pause.
 pub struct Cell {
     handle: native::Handle,
-    owner: Option<Arc<os::Shared>>,
+    owner: Option<Arc<sandbox::Shared>>,
     state: State,
     recover_pending: bool,
 }
 
 impl Cell {
-    fn new(handle: native::Handle, owner: Option<Arc<os::Shared>>) -> Self {
+    fn new(handle: native::Handle, owner: Option<Arc<sandbox::Shared>>) -> Self {
         Self {
             handle,
             owner,
             state: State {
-                status: Status::Done,
+                status: Status::Ok,
                 events: vec![],
                 pending: vec![],
                 error: None,
@@ -635,7 +638,13 @@ impl Cell {
             }
         }
         let stalled = status == Status::Waiting && self.state.pending.is_empty();
-        self.state.status = if stalled { Status::Failed } else { status };
+        self.state.status = if stalled {
+            Status::Failed
+        } else if status == Status::Failed {
+            self.handle.limit()?.map_or(Status::Failed, Status::Limited)
+        } else {
+            status
+        };
         self.state.events = events;
         self.state.error = if stalled {
             Some(Failure::from(

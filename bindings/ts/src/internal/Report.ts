@@ -49,7 +49,11 @@ function events(report: Report): CellEvent[] {
     t: (report.cleared ?? []).map((id): CellEvent => ({ id, type: 'timer-cleared' })),
     y: report.yield ? [{ type: 'yield' } as const] : [],
   }
-  if (report.order === undefined) return Object.values(groups).flat()
+  if (report.order === undefined) {
+    if (!groups.o.length && !groups.s.length && !groups.t.length && !groups.y.length)
+      return groups.c
+    return Object.values(groups).flat()
+  }
 
   const indices = { c: 0, o: 0, s: 0, t: 0, y: 0 }
   const result: CellEvent[] = []
@@ -72,7 +76,7 @@ function events(report: Report): CellEvent[] {
 
 /** Only a wait keeps calls live. A pause has no new report and keeps earlier calls. */
 export function read(pending: Map<number, Call>, options: { code: number; json: string }): State {
-  const status = (['waiting', 'done', 'failed', 'paused'] as const)[options.code]
+  const status = (['waiting', 'ok', 'failed', 'paused'] as const)[options.code]
   if (!status) throw new Errors.HostError('invalid-report', 'Invalid cell status.')
   if (status === 'paused') return { events: [], pending: [...pending.values()], status }
 

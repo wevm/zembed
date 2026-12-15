@@ -80,7 +80,7 @@ export fn zfs_call(
     stream_len: u32,
     sequence: u32,
 ) *const Result {
-    if (op > @backingInt(files.Operation.overwrite)) {
+    if (op > @backingInt(files.Operation.mkdtemp)) {
         h.reply.status = 9;
         return &h.reply;
     }
@@ -146,6 +146,10 @@ fn code(err: storage.Error) u32 {
         error.InvalidText => 8,
         error.Unsupported => 9,
         error.NotFound => 10,
+        error.NotDirectory => 11,
+        error.IsDirectory => 12,
+        error.NotEmpty => 13,
+        error.Exists => 14,
         else => if (!stored) unreachable else switch (err) {
             error.AlreadyExists => 32,
             error.Corrupt => 33,

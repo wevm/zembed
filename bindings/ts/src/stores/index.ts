@@ -1,6 +1,6 @@
 /** One trusted tenant per store. The caller owns the SQLite connection. @module */
-import type { Block, Store } from '../Os.js'
-import { HostError } from '../Os.js'
+import type { Block, Store } from '../Sandbox.js'
+import { HostError } from '../Sandbox.js'
 
 const encoder = new TextEncoder()
 
@@ -31,11 +31,11 @@ function exchange(current: Entry | undefined, options: Parameters<Store['compare
  * Retain a private volume across owners in this process only. Each call starts empty.
  * @example
  * ```ts
- * import { Os } from 'zembed'
+ * import { Sandbox } from 'zembed'
  * import { memory } from 'zembed/stores'
  * const store = memory()
- * await using os = await Os.create({ store })
- * await using next = await Os.restore({ store })
+ * await using os = await Sandbox.create({ store })
+ * await using next = await Sandbox.restore({ store })
  * ```
  */
 export function memory(): Store {
@@ -96,11 +96,11 @@ export function memory(): Store {
  * @example
  * ```ts
  * import { DatabaseSync } from 'node:sqlite'
- * import { Os } from 'zembed'
+ * import { Sandbox } from 'zembed'
  * import { sqlite } from 'zembed/stores'
  * using db = new DatabaseSync('project.db')
  * const store = sqlite(db, { key: Buffer.from(process.env.STORE_KEY!, 'hex') })
- * await using os = await Os.create({ store })
+ * await using os = await Sandbox.create({ store })
  * await os.fs.writeText({ path: 'log', text: 'A' })
  * ```
  */

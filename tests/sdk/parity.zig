@@ -5,18 +5,25 @@ const sdk = @import("sdk");
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    var os = try sdk.Os.create(init.gpa, init.io, .{ .programs = &.{sdk.javascript(.{})} });
-    defer os.deinit();
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
+    defer box.deinit();
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
+        var run = try box.js.exec(args[2], .{});
+        defer run.deinit();
+        if (run.output.len == 0 or run.output[0] != .text) return error.Unexpected;
+        return std.Io.File.stdout().writeStreamingAll(init.io, run.output[0].text);
+    }
+    if (args.len == 4 and std.mem.eql(u8, args[1], "--admission"))
+        return admission(init.gpa, box, args[2], args[3]);
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
     if (args.len == 4) {
         var session = if (input.len == 0)
-            try os.js.session.create(.{})
+            try box.js.session.create(.{})
         else
-            try os.js.session.restore(input);
+            try box.js.session.restore(input);
         defer session.deinit();
-        const turn = try session.spawn(.{
-            .source = if (input.len == 0) args[1] else args[3],
+        const turn = try session.spawn(if (input.len == 0) args[1] else args[3], .{
             .language = if (input.len == 0) .ts else .js,
         });
         var buffer: [4096]u8 = undefined;
@@ -26,11 +33,10 @@ pub fn main(init: std.process.Init) !void {
         if (input.len == 0) try session.snapshot(&stdout.interface);
         return stdout.interface.flush();
     }
-    var cell = if (input.len == 0) try os.js.spawn(.{
-        .source = args[1],
+    var cell = if (input.len == 0) try box.js.spawn(args[1], .{
         .language = .ts,
         .limits = .{ .slice = try std.fmt.parseInt(u64, args[2], 10) },
-    }) else try os.js.restore(input);
+    }) else try box.js.restore(input);
     defer cell.deinit();
 
     var buffer: [4096]u8 = undefined;
@@ -51,13 +57,46 @@ pub fn main(init: std.process.Init) !void {
                         try cell.reject(.{ .id = id, .message = "denied" });
                     } else try cell.resolve(.{ .id = id, .value = "42" });
                 },
-                .done, .failed => break,
+                .ok, .failed, .limited => break,
             }
             if (cell.state().status != .paused) try describe(cell.state(), out);
         } else return error.TooManySteps;
         try out.writeByte('\n');
     }
     try out.flush();
+}
+
+fn admission(
+    gpa: std.mem.Allocator,
+    box: sdk.Sandbox,
+    source: []const u8,
+    script: []const u8,
+) !void {
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    try std.testing.expectError(error.Denied, session.exec(source, .{ .tools = &.{} }));
+    var allowed = try session.exec(source, .{ .tools = &.{"js"} });
+    defer allowed.deinit();
+    try std.testing.expectEqual(1, allowed.output.len);
+    try std.testing.expectEqualStrings("42", allowed.output[0].text);
+
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    // A failed turn still reports the writes the session keeps.
+    const stop = "store('checkpoint', 42); throw new Error('oops')";
+    try std.testing.expectError(error.Failed, session.exec(stop, .{ .diagnostics = &diag }));
+    try std.testing.expectEqual(1, diag.stored.len);
+    try std.testing.expectEqualStrings("checkpoint", diag.stored[0].key);
+    try std.testing.expectEqualStrings("42", diag.stored[0].value);
+    var after = try session.exec("text(load('checkpoint'))", .{});
+    defer after.deinit();
+    try std.testing.expectEqualStrings("42", after.output[0].text);
+    try std.testing.expectError(error.Limited, box.js.exec(script, .{ .diagnostics = &diag }));
+    try std.testing.expectEqual(sdk.Limit.operations, diag.limit.?);
+    try std.testing.expectEqual(1, diag.output.len);
+    try std.testing.expectEqualStrings("before", diag.output[0].text);
+    const probe = try box.fs.writeFile(.{ .path = "partial", .data = "ok", .mode = .create });
+    try std.testing.expect(probe == .committed);
 }
 
 fn describe(state: sdk.State, out: *std.Io.Writer) !void {

@@ -15,6 +15,8 @@
 //!   `zcc_proceed(cell)` continues it or returns -1 at any other stop.
 //! - `zcc_isolated(memory_bytes, fuel)` opens a fresh cell with a fixed clock and seed.
 //!   `zcc_limit(cell)` distinguishes fuel (1) and heap (2) from guest failure (0).
+//! - `zcc_child` joins a budget borrowed from a waiting cell via `zcc_share` or owned
+//!   by the host between `zcc_tree` and `zcc_release`. It returns -1 for exhausted fuel.
 //! - `zcc_waiting(cell)` replaces the report with all outstanding calls at a wait. After
 //!   restore from a pause, earlier calls become visible only once the cell waits again.
 //! - `zcc_recycle(cell) -> 0 or -1`: `Cell.recycle`, which makes a cell that ended a fresh one
@@ -110,6 +112,27 @@ export fn zcc_limit(cell: *const Cell) u32 {
     return @backingInt(cell.limit);
 }
 
+export fn zcc_share(cell: *Cell) ?*Cell.Tree {
+    return cell.share() catch null;
+}
+
+export fn zcc_tree(memory: u32, fuel: u64) ?*Cell.Tree {
+    return Cell.Tree.create(memory, fuel) catch null;
+}
+
+export fn zcc_release(tree: *Cell.Tree) void {
+    tree.release();
+}
+
+export fn zcc_child(tree: *Cell.Tree, memory: u32, fuel: u64) u32 {
+    const cell = gpa.create(Cell) catch return 0;
+    cell.* = Cell.openChild(tree, memory, fuel) catch |err| {
+        gpa.destroy(cell);
+        return if (err == error.NoFuel) std.math.maxInt(u32) else 0;
+    };
+    return @intFromPtr(cell);
+}
+
 export fn zcc_proceed(cell: *Cell) i32 {
     const state = cell.proceed() catch return -1;
     return @intCast(@backingInt(state));
@@ -130,10 +153,10 @@ export fn zcc_session_init(cell: *Cell, context: ?[*]const u8, len: u32) i32 {
     return @backingInt(cell.initSession(bytesOf(context, len)));
 }
 
-export fn zcc_turn(cell: *Cell, source: ?[*]const u8, len: u32, typed: u32, checks: u64, slice: u64) i32 {
+export fn zcc_turn(cell: *Cell, source: ?[*]const u8, len: u32, typed: u32, checks: u64, slice: u64, grants: ?[*]const u8, grants_len: u32) i32 {
     if (typed > @intFromBool(zembed_typescript)) return -1;
     const language: @import("backend").Language = if (typed == 0) .js else .ts;
-    const state = cell.turn(bytesOf(source, len), language, checks, slice) orelse return -1;
+    const state = cell.turn(bytesOf(source, len), language, checks, slice, bytesOf(grants, grants_len)) orelse return -1;
     return @backingInt(state);
 }
 

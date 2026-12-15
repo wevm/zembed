@@ -1,56 +1,57 @@
-//! Resume a TypeScript cell manually and run JavaScript with a host tool and a timer.
+//! Resume a TypeScript cell manually and run JavaScript with a tool and a timer.
 const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
-    var os = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = &.{sdk.javascript(.{ .tools = &.{"echo"}, .tool = tool })},
+    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.tool(.{
+            .name = "test",
+            .actions = &.{.{ .name = "echo", .run = echo }},
+        })},
         .limits = .{ .fuel = 60_000 },
     });
-    defer os.deinit();
+    defer sandbox.deinit();
 
     // The snapshot carries the promise, not the host's answer.
     var bytes: std.Io.Writer.Allocating = .init(init.gpa);
     defer bytes.deinit();
     {
-        var cell = try os.js.spawn(.{
+        var cell = try sandbox.js.spawn("const n: number = await tools[ALL_TOOLS[0]](); text(n)", .{
             .all_tools = "[\"lookup\"]",
             .language = .ts,
-            .source = "const n: number = await tools[ALL_TOOLS[0]](); text(n)",
         });
         defer cell.deinit();
         try cell.snapshot(&bytes.writer);
     }
-    var restored = try os.js.restore(bytes.written());
+    var restored = try sandbox.js.restore(bytes.written());
     defer restored.deinit();
     const call = restored.state().pending[0];
     if (!std.mem.eql(u8, call.tool, "lookup")) return error.Unexpected;
     if (!call.omitted) return error.Unexpected;
     try restored.resolve(.{ .id = call.id, .value = "42" });
-    if (restored.state().status != .done) return error.Unexpected;
+    if (restored.state().status != .ok) return error.Unexpected;
 
     // The driver settles both calls and fires the timer before the module returns.
-    var session = try os.js.session.create(.{
+    var session = try sandbox.js.session.create(.{
         .stored = &.{.{ .key = "a", .value = "40" }},
     });
     defer session.deinit();
-    var result = try session.exec(.{
-        .source =
+    var result = try session.exec(
+        \\import { test } from 'zembed'
         \\store('web', typeof TextEncoder !== 'undefined')
         \\store('node', typeof process !== 'undefined')
-        \\const [a, b] = await Promise.all([tools.echo(load('a')), tools.echo(2)])
+        \\const { echo } = test
+        \\const [a, b] = await Promise.all([echo(load('a')), echo(2)])
         \\await new Promise(resolve => setTimeout(resolve, 1))
         \\store('sum', a + b)
         \\text(load('sum'))
-        ,
-        .limits = .{ .max_checks = 2 },
-    });
+    , .{ .limits = .{ .max_checks = 2 } });
     defer result.deinit();
-    if (result.status != .done) return error.Unexpected;
     if (result.stored.len != 3) return error.Unexpected;
-    try checkScope(os, init);
-    try events(os);
-    try sessions(os, init);
+    try checkScope(sandbox, init);
+    try events(sandbox);
+    try sessions(sandbox, init);
+    try privateFiles(init, std.mem.eql(u8, result.stored[1].value, "true"));
     if (std.mem.eql(u8, result.stored[0].value, "true"))
         try workspace(init, std.mem.eql(u8, result.stored[1].value, "true"));
     var buffer: [1024]u8 = undefined;
@@ -62,7 +63,62 @@ pub fn main(init: std.process.Init) !void {
     try stdout.interface.flush();
 }
 
-fn events(os: sdk.Os) !void {
+fn privateFiles(init: std.process.Init, node: bool) !void {
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{});
+    defer box.deinit();
+    var edited = try box.js.exec(
+        \\import { fs } from 'zembed'
+        \\await fs.mkdir('notes')
+        \\await fs.writeFile('notes/a', new Uint8Array([65, 66]))
+        \\const { file } = await fs.readText('notes/a')
+        \\await fs.writeFile('other', 'unrelated')
+        \\const change = await fs.edit(file, { oldText: 'B', newText: 'C' })
+        \\const stale = await fs.writeText(file, 'lost')
+        \\text([change.status, stale.status, await fs.readFile('notes/a', 'utf8')])
+    , .{});
+    defer edited.deinit();
+    try std.testing.expectEqualStrings("[\"committed\",\"conflict\",\"AC\"]", edited.output[0].text);
+    if (!node) return;
+
+    // Both the child and its caller use the same restricted private directory.
+    const view = try box.scope(.{
+        .cwd = "/work/notes",
+        .permissions = .{ .read = &.{"/work/notes"}, .write = &.{"/work/notes"} },
+    });
+    var nested = try view.js.exec(
+        \\import { js } from 'zembed'
+        \\const fs = await import('node:fs')
+        \\fs.appendFileSync('a', 'D')
+        \\const result = await js.exec(`
+        \\  const node = await import('node:fs')
+        \\  if (node.existsSync('/work/other')) throw Error('scope')
+        \\  node.renameSync('a', 'b')
+        \\  text(node.readFileSync('b', 'utf8'))`)
+        \\text([result.output[0].text, fs.readdirSync('.')])
+    , .{});
+    defer nested.deinit();
+    try std.testing.expectEqualStrings("[\"ACD\",[\"b\"]]", nested.output[0].text);
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var first = try session.exec(
+        \\const node = await import('node:fs')
+        \\node.writeFileSync('session', node.readFileSync('notes/b'))
+    , .{});
+    defer first.deinit();
+    var denied = try session.exec("text(node.existsSync('session'))", .{ .tools = &.{"js"} });
+    defer denied.deinit();
+    try std.testing.expectEqualStrings("false", denied.output[0].text);
+    var cell = try box.js.spawn("(await import('node:fs')).appendFileSync('session','E')", .{});
+    defer cell.deinit();
+    try std.testing.expect(cell.state().status == .ok);
+    var buf: [8]u8 = undefined;
+    try std.testing.expectEqualStrings("ACDE", try box.fs.readFile(.{
+        .path = "session",
+        .buffer = &buf,
+    }));
+}
+
+fn events(sandbox: sdk.Sandbox) !void {
     const Log = struct {
         bytes: [8]u8 = undefined,
         len: u32 = 0,
@@ -80,45 +136,42 @@ fn events(os: sdk.Os) !void {
         }
     };
     var log: Log = .{};
-    var session = try os.js.session.create(.{});
+    var session = try sandbox.js.session.create(.{});
     defer session.deinit();
 
     // Listen to the call and its output without replacing the echo tool.
     const id = try session.on(.text, &log, Log.first);
     const all = try session.on(.all, &log, Log.second);
     defer session.off(all);
-    var pair = try session.exec(.{ .source = "text(await tools.echo(42))" });
+    var pair = try session.exec("text(await sandbox.test.echo(42))", .{});
     defer pair.deinit();
     session.off(id);
     session.off(id);
-    var next = try session.exec(.{ .source = "text(1)" });
+    var next = try session.exec("text(1)", .{});
     defer next.deinit();
     if (!std.mem.eql(u8, log.bytes[0..log.len], "Babb")) return error.Unexpected;
 }
 
-fn sessions(os: sdk.Os, init: std.process.Init) !void {
+fn sessions(sandbox: sdk.Sandbox, init: std.process.Init) !void {
     var bytes: std.Io.Writer.Allocating = .init(init.gpa);
     defer bytes.deinit();
     {
         // The closure survives the exception, including the increment before the throw.
-        var session = try os.js.session.create(.{});
+        var session = try sandbox.js.session.create(.{});
         defer session.deinit();
-        var first = try session.exec(.{
-            .language = .ts,
-            .source =
+        var diag = sdk.Diagnostics.init(init.gpa);
+        defer diag.deinit();
+        const first = session.exec(
             \\let n: number = 39
             \\globalThis.next = () => ++n
             \\store('first', next())
             \\throw Error('stop')
-            ,
-        });
-        defer first.deinit();
-        if (first.status != .failed) return error.Unexpected;
-        if (first.stored.len != 1 or !std.mem.eql(u8, first.stored[0].value, "40"))
-            return error.Unexpected;
+        , .{ .language = .ts, .diagnostics = &diag });
+        try std.testing.expectError(error.Failed, first);
+        try std.testing.expectEqualStrings("Error: stop", diag.failure.?.message);
 
         // Save the outstanding call without running the host tool.
-        var turn = try session.spawn(.{ .source = "text(await tools.echo(next()))" });
+        var turn = try session.spawn("text(await tools.echo(next()))", .{});
         if (turn.state().status != .waiting) return error.Unexpected;
         try session.snapshot(&bytes.writer);
         turn.deinit();
@@ -129,7 +182,7 @@ fn sessions(os: sdk.Os, init: std.process.Init) !void {
     }
 
     // Settle the original echo call without dispatching it again.
-    var session = try os.js.session.restore(bytes.written());
+    var session = try sandbox.js.session.restore(bytes.written());
     defer session.deinit();
     var turn = session.current() orelse return error.Unexpected;
     defer turn.deinit();
@@ -137,18 +190,19 @@ fn sessions(os: sdk.Os, init: std.process.Init) !void {
     const call = turn.state().pending[0];
     if (!std.mem.eql(u8, call.input, "41")) return error.Unexpected;
     try turn.resolve(.{ .id = call.id, .value = call.input });
-    if (turn.state().status != .done or session.current() != null) return error.Unexpected;
+    if (turn.state().status != .ok or session.current() != null) return error.Unexpected;
 
     // The automatic driver handles the next wait. Only this turn's writes enter the result.
-    var last = try session.exec(.{
-        .source = "store('last', await tools.echo(next())); text(load('first'))",
-    });
+    var last = try session.exec(
+        "store('last', await sandbox.test.echo(next())); text(load('first'))",
+        .{},
+    );
     defer last.deinit();
-    if (last.status != .done or last.stored.len != 1) return error.Unexpected;
+    if (last.stored.len != 1) return error.Unexpected;
     if (!std.mem.eql(u8, last.stored[0].value, "42")) return error.Unexpected;
     if (last.output.len != 1 or !std.mem.eql(u8, last.output[0].text, "40"))
         return error.Unexpected;
-    try recover(os, &session, init.gpa);
+    try recover(sandbox, &session, init.gpa);
     var buffer: [128]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     try stdout.interface.print("session: {s} to {s}\n", .{
@@ -157,48 +211,48 @@ fn sessions(os: sdk.Os, init: std.process.Init) !void {
     try stdout.interface.flush();
 }
 
-fn recover(os: sdk.Os, session: *sdk.Session, gpa: std.mem.Allocator) !void {
+fn recover(sandbox: sdk.Sandbox, session: *sdk.Session, gpa: std.mem.Allocator) !void {
     // A turn cannot lift the machine cap. Exhaustion requires an explicit restore.
     var bytes: std.Io.Writer.Allocating = .init(gpa);
     defer bytes.deinit();
     try session.snapshot(&bytes.writer);
-    var exhausted = try session.exec(.{
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    const exhausted = session.exec("next(); for (let i = 0; i < 100000; i++) {}", .{
         .limits = .{ .max_checks = 0 },
-        .source = "next(); for (let i = 0; i < 100000; i++) {}",
+        .diagnostics = &diag,
     });
-    defer exhausted.deinit();
-    if (exhausted.status != .failed) return error.Unexpected;
-    if (session.spawn(.{ .source = "next()" })) |_| {
+    try std.testing.expectError(error.Limited, exhausted);
+    try std.testing.expectEqual(sdk.Limit.fuel, diag.limit.?);
+    if (session.spawn("next()", .{})) |_| {
         return error.Unexpected;
     } else |err| if (err != error.SessionUnavailable) return err;
 
-    var restored = try os.js.session.restore(bytes.written());
+    var restored = try sandbox.js.session.restore(bytes.written());
     defer restored.deinit();
     if (restored.current() != null) return error.Unexpected;
-    var turn = try restored.spawn(.{
+    var turn = try restored.spawn("try { await tools.echo(next()) } catch { text(next()) }", .{
         .limits = .{ .slice = 1 },
-        .source = "try { await tools.echo(next()) } catch { text(next()) }",
     });
     defer turn.deinit();
     if (turn.state().status != .paused) return error.Unexpected;
     for (0..1000) |_| switch (turn.state().status) {
         .paused => try turn.proceed(),
         .waiting => try turn.reject(.{ .id = turn.state().pending[0].id, .message = "denied" }),
-        .failed => return error.Unexpected,
-        .done => break,
+        .failed, .limited => return error.Unexpected,
+        .ok => break,
     } else return error.Unexpected;
     if (!std.mem.eql(u8, turn.state().events[0].output.text, "44")) return error.Unexpected;
 }
 
-fn tool(_: ?*anyopaque, _: std.Io, call: sdk.Call) std.Io.Cancelable!sdk.Answer {
-    if (std.mem.eql(u8, call.tool, "echo")) return .{ .value = call.input };
-    return .{ .message = "Unknown tool" };
+fn echo(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    return .{ .value = call.input };
 }
 
 // Web and Node images support synchronous providers. Only Node exposes process.env.
 fn workspace(init: std.process.Init, node: bool) !void {
-    var os = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = &.{sdk.javascript(.{ .sandbox = .{
+    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.javascript(.{ .sandbox = .{
             .env = &.{ .{ .name = "MODE", .value = "demo" }, .{ .name = "EXTRA", .value = "1" } },
             .fs = file,
             .read = &.{"/work"},
@@ -206,7 +260,7 @@ fn workspace(init: std.process.Init, node: bool) !void {
             .exchange = exchange,
         } })},
     });
-    defer os.deinit();
+    defer sandbox.deinit();
     const web = "if (Math.random() !== 0.25) throw Error('Missing provider')\n" ++
         "if (__zembedHost('exchange', 'read') !== 'ok') throw Error('Missing exchange')\n";
     const files =
@@ -215,14 +269,22 @@ fn workspace(init: std.process.Init, node: bool) !void {
         \\if (fs.readFileSync('/work/public', 'utf8') !== 'hi') throw Error()
         \\if (fs.existsSync('/work/public2')) throw Error()
     ;
-    var session = try os.js.session.create(.{
+    var session = try sandbox.js.session.create(.{
         .sandbox = .{ .env = &.{"MODE"}, .read = &.{"/work/public"} },
     });
     defer session.deinit();
-    var result = try session.exec(.{ .source = if (node) web ++ files else web });
+    var diag = sdk.Diagnostics.init(init.gpa);
+    defer diag.deinit();
+    var result = session.exec(if (node) web ++ files else web, .{
+        .diagnostics = &diag,
+    }) catch |err| switch (err) {
+        error.Failed => {
+            std.debug.print("{s}\n", .{diag.failure.?.message});
+            return err;
+        },
+        else => |e| return e,
+    };
     defer result.deinit();
-    if (result.@"error") |failure| std.debug.print("{s}\n", .{failure.message});
-    if (result.status != .done) return error.Unexpected;
 }
 
 fn exchange(_: ?*anyopaque, request: []const u8, out: *std.Io.Writer) bool {
@@ -244,52 +306,51 @@ fn random(_: ?*anyopaque) f64 {
     return 0.25;
 }
 
-fn checkScope(os: sdk.Os, init: std.process.Init) !void {
-    // Even the same callback cannot borrow a different host context.
-    var other: u8 = 0;
-    if (os.js.session.create(.{
-        .host = .{ .tool = tool, .context = &other },
-    })) |unexpected| {
-        var cell = unexpected;
-        defer cell.deinit();
-        return error.Unexpected;
-    } else |err| if (err != error.CapabilityDenied) return err;
+fn checkScope(sandbox: sdk.Sandbox, init: std.process.Init) !void {
+    // A turn cannot restore actions the session removed.
+    var bare = try sandbox.js.session.create(.{ .host = .{} });
+    defer bare.deinit();
+    try std.testing.expectError(error.CapabilityDenied, bare.exec("await sandbox.test.echo(1)", .{
+        .host = .{ .actions = true },
+    }));
 
     // An empty host removes the inherited tool. Zero cannot lift the machine budget.
-    var session = try os.js.session.create(.{});
+    var session = try sandbox.js.session.create(.{});
     defer session.deinit();
-    var restricted = try session.exec(.{
-        .host = .{},
-        .limits = .{ .max_checks = 0 },
-        .source =
-        \\try { await tools.echo(1) } catch {
+    var scoped = try session.exec(
+        "try { await sandbox.test.echo(1) } catch { text('denied') }",
+        .{ .tools = &.{"js"} },
+    );
+    defer scoped.deinit();
+    try std.testing.expectEqualStrings("denied", scoped.output[0].text);
+    var diag = sdk.Diagnostics.init(init.gpa);
+    defer diag.deinit();
+    const restricted = session.exec(
+        \\try { await sandbox.test.echo(1) } catch {
         \\  for (let i = 0; i < 100000; i++) {}
         \\}
-        ,
-    });
-    defer restricted.deinit();
-    if (restricted.status != .failed) return error.Unexpected;
-    if (!std.mem.eql(u8, restricted.@"error".?.message, "the cell ran past its step budget"))
-        return error.Unexpected;
+    , .{ .host = .{}, .limits = .{ .max_checks = 0 }, .diagnostics = &diag });
+    try std.testing.expectError(error.Limited, restricted);
+    try std.testing.expectEqual(sdk.Limit.fuel, diag.limit.?);
 
     // A checkpoint from a larger machine must respect this machine's fuel cap.
-    var unrestricted = try sdk.Os.create(init.gpa, init.io, .{
-        .programs = &.{sdk.javascript(.{})},
+    var unrestricted = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.javascript(.{})},
     });
     defer unrestricted.deinit();
     var bytes: std.Io.Writer.Allocating = .init(init.gpa);
     defer bytes.deinit();
     {
-        var cell = try unrestricted.js.spawn(.{
-            .source = "await tools.echo(1); for (let i = 0; i < 100000; i++) {}",
-        });
+        var cell = try unrestricted.js.spawn(
+            "await tools.echo(1); for (let i = 0; i < 100000; i++) {}",
+            .{},
+        );
         defer cell.deinit();
         try cell.snapshot(&bytes.writer);
     }
-    var resumed = try os.js.restore(bytes.written());
+    var resumed = try sandbox.js.restore(bytes.written());
     defer resumed.deinit();
     try resumed.resolve(.{ .id = resumed.state().pending[0].id });
-    if (resumed.state().status != .failed) return error.Unexpected;
-    const message = resumed.state().@"error".?.message;
-    if (!std.mem.eql(u8, message, "the cell ran past its step budget")) return error.Unexpected;
+    if (resumed.state().status != .limited) return error.Unexpected;
+    if (resumed.state().limit.? != .fuel) return error.Unexpected;
 }
