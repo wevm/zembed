@@ -74,7 +74,9 @@ global({
     font: '12px Mono', padding: '4px 0 9px', color: '#66665e', marginBottom: '-1px',
   },
   '[role=tab][aria-selected=true]': { color: '#974424', borderBottom: '2px solid' },
-  '[role=tabpanel]': { marginTop: '12px' },
+  '.example:has([role=tablist])': { position: 'relative' },
+  '.example:has([role=tablist]) > button': { position: 'absolute', top: 0, right: 0 },
+  'pre[role=tabpanel]': { marginTop: 0, borderTopLeftRadius: 0, borderTopRightRadius: 0 },
   'section img': { display: 'block', width: '100%', margin: '22px 0 6px' },
   'section a:not(.line a)': {
     color: '#874223',
