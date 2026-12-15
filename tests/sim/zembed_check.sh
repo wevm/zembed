@@ -22,9 +22,9 @@ esac
 "$zig" build-exe -O Debug --cache-dir "$out/cache" --dep js -Mroot=tools/jsimage.zig -Mjs="$out/js/zembed.zig" -femit-bin="$out/jsimage" >/dev/null 2>&1 || exit 3
 "$out/jsimage" "$out/realm.img" "$out/realm.stored" src/cell/prelude.js "$out/prelude.lz" >/dev/null 2>&1 || exit 3
 printf 'const data align(16 << 10) = @embedFile("realm.stored").*;\npub const bytes: []const u8 = &data;\n' > "$out/image.zig"
-# The image tool builds Debug, which compiles fastest and records the same image. The sim builds
-# ReleaseSafe, which keeps every safety check: a clean run of 200 seeds took 85 s this way, 205 s
-# with a Debug sim and a ReleaseFast image tool.
-"$zig" build-exe -O ReleaseSafe -lc --cache-dir "$out/cache" --dep js --dep cell --dep jsgen -Mroot=tests/sim/zembed.zig -Mjs="$out/js/zembed.zig" --dep js --dep realm_image --dep cellrun -Mcell="$out/cell/cell.zig" -Mrealm_image="$out/image.zig" -Mcellrun="$cellrun" -Mjsgen=tools/jsgen.zig -femit-bin="$out/sim" >/dev/null 2>&1 || exit 3
+# Both build Debug, which keeps every safety check and skips LLVM: the sim compiled in 1.7 s, where
+# ReleaseSafe took 57 s on 4 cores. A mutant stops at its first failing seed, so the build
+# dominates. The unpatched run of all seeds uses the build's ReleaseSafe sim instead.
+"$zig" build-exe -O Debug -lc --cache-dir "$out/cache" --dep js --dep cell --dep jsgen -Mroot=tests/sim/zembed.zig -Mjs="$out/js/zembed.zig" --dep js --dep realm_image --dep cellrun -Mcell="$out/cell/cell.zig" -Mrealm_image="$out/image.zig" -Mcellrun="$cellrun" -Mjsgen=tools/jsgen.zig -femit-bin="$out/sim" >/dev/null 2>&1 || exit 3
 # The first failing seed ends the run, so a caught mutant costs only the seeds before it.
 "$out/sim" "$2" "$3" >/dev/null 2>&1
