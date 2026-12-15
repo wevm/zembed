@@ -850,11 +850,11 @@ fn cellWasm(
     cell_wasm.entry = .disabled;
     cell_wasm.rdynamic = true;
     cell_wasm.wasi_exec_model = .reactor;
-    // Repeat size passes to a fixed point. The typed SDK saves another 1,496 bytes.
+    // Hoist repeated constants into locals before the final function ordering.
     const run = b.addSystemCommand(&.{
         wasm_opt,                            "-Oz",                             "--converge",              "--strip-debug",       "--strip-producers",
         "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
-        "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--reorder-functions",
+        "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--const-hoisting",        "--reorder-functions",
     });
     run.addArtifactArg(cell_wasm);
     run.addArg("-o");
