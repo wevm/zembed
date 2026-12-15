@@ -42,7 +42,7 @@ fn main() -> io::Result<()> {
         }
     }
     let state = resumed.state();
-    assert_eq!(state.status, Status::Done);
+    assert_eq!(state.status, Status::Ok);
     // The inclusive sum is 10,000 × 10,001 / 2, even across partial slices.
     assert_eq!(
         state.events,

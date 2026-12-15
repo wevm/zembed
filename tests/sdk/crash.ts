@@ -50,7 +50,7 @@ async function crash(seed: number) {
 
   // The observer sees output before the host advances its checkpoint.
   const result = cell.resolve({ id: event.id, value })
-  assert.equal(result.status, 'done')
+  assert.equal(result.status, 'ok')
   fs.writeSync(1, JSON.stringify(result.events))
   process.kill(process.pid, 'SIGKILL')
 }
@@ -84,7 +84,7 @@ async function resume(dir: string, seed: number) {
       return fs.readFileSync(receipt, 'utf8')
     })()
     const result = cell.resolve({ id, value })
-    assert.equal(result.status, 'done')
+    assert.equal(result.status, 'ok')
     assert.deepEqual(result.pending, [])
     assert.throws(() => cell.resolve({ id, value }), { code: 'unknown-call' })
     return result.events

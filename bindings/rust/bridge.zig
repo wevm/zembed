@@ -130,13 +130,14 @@ export fn zembed_turn(
     source: Bytes,
     max_checks: u64,
     slice: u64,
+    grants: Bytes,
 ) i32 {
     const lang: backend.Language = switch (language) {
         0 => .js,
         1 => .ts,
         else => return -1,
     };
-    state.* = @backingInt(cell.turn(source.slice(), lang, max_checks, slice) orelse return -1);
+    state.* = @backingInt(cell.turn(source.slice(), lang, max_checks, slice, grants.slice()) orelse return -1);
     return 0;
 }
 

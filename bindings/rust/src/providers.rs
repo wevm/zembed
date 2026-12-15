@@ -98,14 +98,21 @@ fn intersect(roots: Vec<String>, requested: Option<Vec<String>>) -> Vec<String> 
     allowed
 }
 
-impl JavaScriptSandbox {
-    pub(crate) fn restrict(&self, grants: Grants) -> Self {
-        let mut host = self.clone();
+/// The native callback keeps provider policy separate from the private volume protocol.
+#[derive(Clone, Default)]
+pub(crate) struct Adapter {
+    pub(crate) host: JavaScriptSandbox,
+    pub(crate) private: bool,
+}
+
+impl Adapter {
+    pub(crate) fn restrict(mut self, grants: Grants) -> Self {
+        let host = &mut self.host;
         if let Some(names) = grants.env {
             host.env.retain(|name, _| names.contains(name));
         }
-        host.read = intersect(host.read, grants.read);
-        host.write = intersect(host.write, grants.write);
+        host.read = intersect(std::mem::take(&mut host.read), grants.read);
+        host.write = intersect(std::mem::take(&mut host.write), grants.write);
         if grants.clock == Some(false) {
             host.clock = None;
         }
@@ -118,26 +125,31 @@ impl JavaScriptSandbox {
         if grants.exchange == Some(false) {
             host.exchange = None;
         }
-        host
+        self
     }
 
     pub(crate) fn answer(&self, request: &[u8], capacity: u32) -> Option<Vec<u8>> {
+        let host = &self.host;
         let (op, input): (&str, Value) = serde_json::from_slice(request).ok()?;
         let reply = match op {
             "policy" if input.is_null() => json!({
-                "clock": self.clock.is_some(), "random": self.random.is_some()
+                "clock": host.clock.is_some(), "random": host.random.is_some()
             }),
             "info" if input.is_null() => {
-                let mut info = json!({"connected": self.fs.is_some(), "env": self.env});
-                if let Some(cwd) = self.cwd.as_ref().filter(|path| valid(path)) {
+                let mut info = json!({"connected": host.fs.is_some(), "env": host.env});
+                if self.private {
+                    info.as_object_mut()?
+                        .insert("append".into(), Value::Bool(true));
+                }
+                if let Some(cwd) = host.cwd.as_ref().filter(|path| valid(path)) {
                     info.as_object_mut()?.insert("cwd".into(), json!(cwd));
                 }
                 info
             }
-            "fs" => self.workspace(&input)?,
-            "exchange" => Value::String(self.exchange.as_ref()?(input.as_str()?)?),
+            "fs" => host.workspace(&input)?,
+            "exchange" => Value::String(host.exchange.as_ref()?(input.as_str()?)?),
             "bytes" => {
-                let fill = self.bytes.as_ref()?;
+                let fill = host.bytes.as_ref()?;
                 let n = u32::try_from(input.as_u64()?).ok()?;
                 if n > capacity / 2 {
                     return None;
@@ -151,9 +163,9 @@ impl JavaScriptSandbox {
             }
             "wall" | "monotonic" | "random" if input.is_null() => {
                 let number = match op {
-                    "wall" => (self.clock.as_ref()?.wall)(),
-                    "monotonic" => (self.clock.as_ref()?.monotonic)(),
-                    _ => (self.random.as_ref()?)(),
+                    "wall" => (host.clock.as_ref()?.wall)(),
+                    "monotonic" => (host.clock.as_ref()?.monotonic)(),
+                    _ => (host.random.as_ref()?)(),
                 };
                 if op == "random" && !(0.0..1.0).contains(&number) {
                     return None;
@@ -164,7 +176,9 @@ impl JavaScriptSandbox {
         };
         serde_json::to_vec(&reply).ok()
     }
+}
 
+impl JavaScriptSandbox {
     fn workspace(&self, input: &Value) -> Option<Value> {
         let fs = self.fs.as_ref()?;
         let op = input.get("op")?.as_str()?;

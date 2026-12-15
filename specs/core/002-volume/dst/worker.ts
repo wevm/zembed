@@ -142,7 +142,7 @@ async function recover(db: DatabaseSync, plan: Schedule) {
         { id: 2, input: JSON.parse(saved.input), name: 'commitIfVersion', type: 'tool' },
       ])
       const state = cell.resolve({ id: 2, value })
-      assert.equal(state.status, 'done')
+      assert.equal(state.status, 'ok')
       assert.deepEqual(state.events, output)
       assert.deepEqual(state.pending, [])
     } finally {

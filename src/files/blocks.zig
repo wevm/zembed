@@ -213,6 +213,7 @@ pub fn validText(data: []const u8) bool {
 }
 
 pub const File = struct {
+    revision: u32 = 0,
     blocks: std.ArrayList(Block) = .empty,
     head: u32 = 0,
     origin: Counts = @splat(0),
@@ -226,6 +227,24 @@ pub const File = struct {
 
     pub fn size(self: File) u32 {
         return self.offset(@intCast(self.live().len));
+    }
+
+    pub fn discard(self: *File, space: *Space) void {
+        assert(space.live >= self.live().len);
+        space.live -= @intCast(self.live().len);
+        space.release(self.live());
+        self.blocks.deinit(space.gpa);
+        self.* = .{};
+    }
+
+    pub fn truncate(self: *File, space: *Space, len: u32) Error!void {
+        if (len > max_file) return error.Limit;
+        const kept = @min(len, self.size());
+        try space.scratch.resize(space.gpa, len);
+        _ = try self.range(space, 0, kept, .{ .buffer = space.scratch.items });
+        @memset(space.scratch.items[kept..], 0);
+        try self.overwrite(space, .{ .bytes = space.scratch.items });
+        assert(self.size() == len);
     }
 
     fn stop(self: File, i: u32) Counts {

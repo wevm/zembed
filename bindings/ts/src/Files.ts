@@ -18,7 +18,7 @@ export type Commit<path extends Bytes = string> = Committed<path> | { status: 'c
 
 declare const observation: unique symbol
 
-/** Serializable observation, never a grant. A write anywhere on the volume invalidates it. */
+/** Serializable observation, never a grant. Changing or replacing this file invalidates it. */
 export type File = {
   /** First byte after the range. */
   readonly endByte: number
@@ -34,38 +34,66 @@ export type File = {
 
 /** Direct operations on /work. The owner serializes commits across all views. */
 export type Files = {
+  /** Check that a readable path exists. */
+  access(path: string): Promise<void>
   /** Append a suffix, creating a missing file under an existing directory. */
-  appendFile(options: { data: Bytes; path: Bytes }): Promise<Committed<Uint8Array>>
+  appendFile(path: Bytes, data: Bytes): Promise<Committed<Uint8Array>>
+  /** Copy one file. Set exclusive to refuse replacement. */
+  copyFile(path: string, dest: string, options?: { exclusive?: boolean }): Promise<void>
+  /** Copy a file or, with recursive, a directory tree. */
+  cp(path: string, dest: string, options?: { recursive?: boolean; force?: boolean }): Promise<void>
   /** Replace one exact match in the observed lines. Only a whole read permits replaceAll. */
-  edit(
+  edit<F extends File>(
+    file: F,
     options: {
       newText: string
       oldText: string
       path?: never
       /** Persist one reply per stream. Start at one and advance after consuming the reply. */
       request?: { sequence: number; stream: string }
-    } & ({ file: File; replaceAll?: false } | { file: WholeFile; replaceAll: boolean }),
+      replaceAll?: [F] extends [WholeFile] ? boolean : false
+    },
   ): Promise<Commit | { status: 'ambiguous' | 'no-match' }>
-  /** Copy a byte range, stopping at EOF. Omit range for the entire file. */
-  readFile(options: {
-    path: Bytes
-    range?: { length: number; offset: bigint }
-  }): Promise<Uint8Array>
+  /** List matching paths within the view. */
+  glob(pattern: string): Promise<string[]>
+  /** Create a directory and optionally its missing parents. */
+  mkdir(path: string, options?: { recursive?: boolean }): Promise<void>
+  /** Create a unique directory and return its absolute path. */
+  mkdtemp(prefix: string): Promise<string>
+  /** List immediate children in byte order. */
+  readdir<T extends boolean = false>(
+    path: string,
+    options?: { withFileTypes?: T },
+  ): Promise<T extends true ? { name: string; type: 'file' | 'directory' }[] : string[]>
+  /** Copy bytes up to EOF or decode the entire file as UTF-8. */
+  readFile<
+    T extends 'utf8' | { range?: { length: number; offset: bigint } } | undefined = undefined,
+  >(
+    path: Bytes,
+    options?: T,
+  ): Promise<T extends 'utf8' ? string : Uint8Array>
   /** Read complete UTF-8 lines, including their line endings. Line numbers start at one. */
-  readText(options: { lineCount?: number; path: string; startLine?: number }): Promise<Text>
-  /** Create only if absent, or explicitly replace an existing file without a version check. */
-  writeFile(options: {
-    data: Bytes
-    mode: 'create' | 'replace'
-    path: Bytes
-  }): Promise<Commit<Uint8Array>>
+  readText(path: string, options?: { lineCount?: number; startLine?: number }): Promise<Text>
+  /** Resolve an existing virtual path. */
+  realpath(path: string): Promise<string>
+  /** Move an entry within the volume. */
+  rename(path: string, dest: string): Promise<void>
+  /** Remove a file or, with recursive, a tree. Force tolerates a missing path. */
+  rm(path: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>
+  /** Inspect kind and byte size. */
+  stat(path: string): Promise<{ size: number; type: 'file' | 'directory' }>
+  /** Resize a file, filling new bytes with zeros. */
+  truncate(path: string, length?: number): Promise<void>
+  /** Remove a file, never a directory. */
+  unlink(path: string): Promise<void>
+  /** Create or overwrite. An explicit mode requires absence or presence respectively. */
+  writeFile(
+    path: Bytes,
+    data: Bytes,
+    options?: { mode: 'create' | 'replace' },
+  ): Promise<Commit<Uint8Array>>
   /** Create a new file by path, or replace an observed whole file at its original version. */
-  writeText(
-    options: { text: string } & (
-      | { file?: never; path: string }
-      | { file: WholeFile; path?: never }
-    ),
-  ): Promise<Commit>
+  writeText(path: string | WholeFile, text: string): Promise<Commit>
 }
 
 /** An explicit policy grants only the listed absolute virtual roots. */

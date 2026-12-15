@@ -66,10 +66,10 @@ let [zembed::Call::Tool { id, tool, input, .. }] = resumed.state().pending.as_sl
     else { return Err("Expected lookup".into()); };
 assert_eq!(tool, "lookup");
 assert_eq!(input, "Ada");
-assert_eq!(resumed.resolve(*id, 42)?.status, zembed::Status::Done);
+assert_eq!(resumed.resolve(*id, 42)?.status, zembed::Status::Ok);
 ```
 
-The cell emits `42` and stops with `done`.
+The cell emits `42` and stops with `ok`.
 
 > **Fresh grants**
 >

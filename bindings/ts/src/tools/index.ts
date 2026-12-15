@@ -1,6 +1,7 @@
 /** Register embedded tools without starting a cell. @module */
 import { type Exec, HostError, type Result } from '../Sandbox.js'
 import type { CellOptions, Json } from '../Cell.js'
+import type { Files } from '../Files.js'
 
 /** One action can call other actions only while its caller remains active. */
 export type Invocation = {
@@ -13,16 +14,8 @@ export type Invocation = {
       /** Return a fresh execution receipt without exposing session controls. */
       exec(source: string, options?: Exec): Promise<Result>
     }
-    /** Text operations on the caller's private volume. */
-    readonly fs: {
-      /** Read a UTF-8 file. */
-      readText(input: { path: string }): Promise<{ text: string; truncated: boolean }>
-      /** Create a file without replacing existing data. */
-      writeText(input: {
-        path: string
-        text: string
-      }): Promise<{ status: 'committed' | 'conflict' }>
-    }
+    /** Scoped operations on the caller's private volume. */
+    readonly fs: Files
   } & Readonly<Record<string, Readonly<Record<string, (input?: Json) => Promise<Json>>>>>
   /** Aborts when the caller stops or the action returns. */
   readonly signal: AbortSignal

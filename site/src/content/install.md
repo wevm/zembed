@@ -31,7 +31,7 @@ pub fn main(init: std.process.Init) !void {
     defer sandbox.deinit();
     var result = try sandbox.js.exec("text(6 * 7)", .{});
     defer result.deinit();
-    std.debug.print("{s} {s}\n", .{ @tagName(result.status), result.output[0].text });
+    std.debug.print("{s}\n", .{result.output[0].text});
 }
 ```
 
@@ -39,16 +39,15 @@ pub fn main(init: std.process.Init) !void {
 // Await the run on the application's executor.
 use zembed::{Sandbox, sandbox};
 
-async fn run() -> Result<(), sandbox::HostError> {
+async fn run() -> Result<(), zembed::RunError> {
     let sandbox = Sandbox::new()?;
     let result = sandbox.js.exec("text(6 * 7)").await?;
-    assert_eq!(result.status, sandbox::Outcome::Exited(0));
     assert_eq!(result.output, [zembed::Output::Text("42".into())]);
     Ok(())
 }
 ```
 
-The [receipt](#errors) reports `exited` with one text item, `42`. Each host releases the sandbox when the example ends.
+The [result](#errors) reports `ok` with one text item, `42`. Each host releases the sandbox when the example ends.
 
 > **Host and tool**
 >

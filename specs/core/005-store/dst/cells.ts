@@ -79,7 +79,7 @@ async function resume(snapshot: Uint8Array, options: Delivery) {
     const read = cell.resolve({ id: 1, value })
     assert.deepEqual(read.pending, [{ id: 2, input: '/w/log', name: 'read', type: 'tool' }])
     const done = cell.resolve({ id: 2, value: current })
-    assert.equal(done.status, 'done')
+    assert.equal(done.status, 'ok')
     assert.deepEqual(done.pending, [])
     assert.deepEqual(done.events, output)
   } finally {

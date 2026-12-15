@@ -38,7 +38,7 @@ let mut session = sandbox.js.new_session()?;
 session.exec_with("globalThis.total = (n: number) => n * 21", ExecOptions::default().language(Language::Ts),
 ).await?;
 let next = session.spawn("text(total(2))")?;
-assert_eq!(next.state().status, zembed::Status::Done);
+assert_eq!(next.state().status, zembed::Status::Ok);
 ```
 
 The second turn calls `total(2)` and emits `42`.

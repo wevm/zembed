@@ -10,7 +10,7 @@ In a manual cell, `tools` creates requests for the host to settle. No registered
 |---|---|
 |paused|Call `proceed()` for another slice or take a snapshot.|
 |waiting|Read `pending`. Resolve or reject one outstanding operation, or take a snapshot.|
-|done|Consume the final events and close the cell.|
+|ok|Consume the final events and close the cell.|
 |failed|Read `error.message` and the optional stack. Close the cell.|
 
 `events` describes the new effects at this stop. `pending` describes work still outstanding at a wait. An older call can remain pending without appearing in the latest events.
@@ -32,7 +32,7 @@ try {
     if (call?.type !== 'tool' || call.name !== 'approve')
       throw Error('Expected approval')
     const end = turn.resolve({ id: call.id, value: call.input === 42 })
-    if (end.status !== 'done') throw Error(end.status)
+    if (end.status !== 'ok') throw Error(end.status)
   } finally {
     turn.close()
   }

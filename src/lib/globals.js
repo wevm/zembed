@@ -44,7 +44,9 @@ require.resolve = (id) => bare(id);
 require.cache = Object.create(null);
 
 const namespaces = new Map();
-globalThis.__zembedImport = async id => {
+globalThis.__zembedImport = async id => builtinNamespace(id);
+globalThis.__zembedImport.link = builtinNamespace;
+function builtinNamespace(id) {
   const value = modules[bare(String(id))];
   if (!namespaces.has(value)) {
     const named = { ...value };
@@ -63,7 +65,7 @@ globalThis.__zembedImport = async id => {
     namespaces.set(value, Object.freeze(namespace));
   }
   return namespaces.get(value);
-};
+}
 
 const { setInterval, clearInterval, setImmediate, clearImmediate } = timers;
 const globals = { Buffer, process, global: globalThis, setInterval, clearInterval, setImmediate, clearImmediate, require };

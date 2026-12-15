@@ -1,5 +1,65 @@
 # Files and network
 
+The host, guest `fs` and the Node library share the same private `/work` directory by default. Each fresh run starts with new globals. A write persists until the sandbox closes.
+
+```js
+import { Sandbox } from 'zembed'
+import { javascript } from 'zembed/tools'
+
+// Read a host seed through Node, then save the result through the guest tool.
+await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['node'] })] })
+await sandbox.fs.writeText('price', '21')
+await sandbox.js.exec(`
+  import { readFile } from 'node:fs/promises'
+  const price = await readFile('price', 'utf8')
+  await sandbox.fs.writeFile('total', String(2 * Number(price)))
+`)
+console.log(await sandbox.fs.readFile('total', 'utf8')) // 42
+```
+
+```zig
+// Build with -Dlib=node to read through Node.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .files = &.{.{ .path = "/work/price", .data = "21" }},
+});
+defer sandbox.deinit();
+var result = try sandbox.js.exec(
+    \\import { readFile } from 'node:fs/promises'
+    \\const price = await readFile('price', 'utf8')
+    \\await sandbox.fs.writeFile('total', String(2 * Number(price)))
+, .{});
+defer result.deinit();
+var buf: [2]u8 = undefined;
+const total = try sandbox.fs.readFile(.{ .path = "total", .buffer = &buf });
+try std.testing.expectEqualStrings("42", total);
+```
+
+```rust
+// Enable the node feature to read through Node.
+let sandbox = Sandbox::create(sandbox::Create::default()
+    .files(vec![("/work/price".into(), b"21".to_vec())]))?;
+sandbox.js.exec("import { readFile } from 'node:fs/promises'
+    const price = await readFile('price', 'utf8')
+    await sandbox.fs.writeFile('total', String(2 * Number(price)))").await?;
+assert_eq!(sandbox.fs.read_file(b"total", None)?, b"42");
+```
+
+**Node filesystem compatibility.**
+
+The table compares the Node image with [Node 26.13.1](https://nodejs.org/download/release/v26.13.1/docs/api/fs.html). The same adapter serves `require`, static imports and dynamic imports, with or without the `node:` prefix.
+
+|Promise methods|Private volume behavior|
+|---|---|
+|`access`, `appendFile`, `copyFile`, `cp`, `mkdir`, `mkdtemp`, `open`, `readFile`, `readdir`, `realpath`, `rename`, `rm`, `rmdir`, `stat`, `truncate`, `unlink`, `writeFile`|Files and directories share the volume. Handles belong to one realm. The synchronous bridge limits each JSON message to 1 MiB.|
+|`chmod`, `lchmod`, `utimes`, `lutimes`, `lstat`|Metadata belongs to the adapter. The volume does not persist permissions or timestamps.|
+|`chown`, `lchown`, `link`, `readlink`, `symlink`|No persistent ownership or link semantics. `symlink` reports `ENOSYS`.|
+|`glob`|Use `await sandbox.fs.glob('**/*.txt')` on the guest tool. It supports `*`, `?` and whole-component `**` within a bounded scan.|
+|`mkdtempDisposable`, `opendir`, `statfs`, `watch`|Unavailable.|
+
+With an asynchronous TypeScript store, use the guest `fs` tool. Even the Node promise methods use the synchronous bridge, which refuses private store access before a write.
+
+**External providers.**
+
 Set `sandbox` on the JavaScript tool for manual cells and sessions. These grants govern host resources, not the [private filesystem](#tools). A fresh `sandbox.js.exec` does not inherit these grants. In the TypeScript SDK, pass `sandbox: {}` at creation to remove host file and network access from one session.
 
 In a Node image, supply `sandbox.fs.provider` for synchronous file requests. Define `read` and `write` separately as lists of absolute guest paths. Keep the provider bound to the intended workspace.

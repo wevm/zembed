@@ -76,7 +76,7 @@ function events(report: Report): CellEvent[] {
 
 /** Only a wait keeps calls live. A pause has no new report and keeps earlier calls. */
 export function read(pending: Map<number, Call>, options: { code: number; json: string }): State {
-  const status = (['waiting', 'done', 'failed', 'paused'] as const)[options.code]
+  const status = (['waiting', 'ok', 'failed', 'paused'] as const)[options.code]
   if (!status) throw new Errors.HostError('invalid-report', 'Invalid cell status.')
   if (status === 'paused') return { events: [], pending: [...pending.values()], status }
 

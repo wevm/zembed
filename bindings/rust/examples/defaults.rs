@@ -5,7 +5,7 @@ use std::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{Output, Sandbox, SessionOptions, Status, sandbox};
+use zembed::{Output, Sandbox, SessionOptions, sandbox};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut js = sandbox::JavaScriptOptions::default();
@@ -37,7 +37,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for _ in 0..16 {
         if let Poll::Ready(result) = run.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
             let result = result?;
-            assert_eq!(result.status, Status::Done);
             assert_eq!(result.output, [Output::Text("hello".into())]);
             writeln!(io::stdout(), "{:?}", result.output)?;
             return Ok(());

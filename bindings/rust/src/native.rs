@@ -4,7 +4,7 @@
     reason = "The private native bridge calls the Zig cell's C ABI."
 )]
 #[cfg(feature = "web")]
-use crate::JavaScriptSandbox;
+use crate::providers::Adapter;
 use crate::sandbox::{
     HostError,
     files::{Access, Request},
@@ -96,6 +96,10 @@ fn check(status: u32) -> Result<(), HostError> {
         7 => HostError::InvalidRange,
         8 => HostError::InvalidText,
         10 => HostError::NotFound,
+        11 => HostError::NotDirectory,
+        12 => HostError::IsDirectory,
+        13 => HostError::NotEmpty,
+        14 => HostError::Exists,
         32 => HostError::AlreadyExists,
         33 => HostError::Corrupt,
         34 => HostError::Gap,
@@ -368,6 +372,7 @@ unsafe extern "C" {
         source: Bytes,
         max_checks: u64,
         slice: u64,
+        grants: Bytes,
     ) -> i32;
     fn zembed_idle(cell: *const c_void) -> i32;
     fn zembed_restore(
@@ -388,7 +393,7 @@ unsafe extern "C" {
 fn status(code: i32) -> Result<Status, Error> {
     match code {
         0 => Ok(Status::Waiting),
-        1 => Ok(Status::Done),
+        1 => Ok(Status::Ok),
         2 => Ok(Status::Failed),
         3 => Ok(Status::Paused),
         _ => Err(Error::InvalidReport),
@@ -408,7 +413,7 @@ unsafe extern "C" fn answer(
         // SAFETY: The handle owns the shared providers for the entire synchronous call.
         // Zig supplies exactly len initialized bytes. The borrow ends before writing output.
         let bytes = unsafe {
-            let host = &*ctx.cast::<JavaScriptSandbox>();
+            let host = &*ctx.cast::<Adapter>();
             host.answer(slice::from_raw_parts(request, len as usize), capacity)?
         };
         let count = u32::try_from(bytes.len()).ok()?;
@@ -459,7 +464,7 @@ impl Tree {
                 ptr,
                 None,
                 #[cfg(feature = "web")]
-                JavaScriptSandbox::default(),
+                Adapter::default(),
             ))),
             1 => Ok(Err(crate::sandbox::Limit::Fuel)),
             2 => Ok(Err(crate::sandbox::Limit::MemoryBytes)),
@@ -468,7 +473,7 @@ impl Tree {
     }
 }
 
-pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<JavaScriptSandbox>);
+pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<Adapter>);
 
 // SAFETY: The engine owns its buffers and retains no thread-local references. Access stays exclusive.
 unsafe impl Send for Handle {}
@@ -481,6 +486,22 @@ impl Drop for Handle {
 }
 
 impl Handle {
+    #[cfg(feature = "node")]
+    pub(crate) fn host(&self) -> Arc<Adapter> {
+        Arc::clone(&self.1)
+    }
+
+    #[cfg(feature = "node")]
+    pub(crate) fn set_host(&mut self, host: Arc<Adapter>) {
+        if Arc::ptr_eq(&host, &self.1) {
+            return;
+        }
+        // SAFETY: No callback runs while this handle has exclusive access between turns.
+        // The new Arc owns the stable context until the next rebind or close.
+        unsafe { zcc_set_host(self.0, Arc::as_ptr(&host).cast_mut().cast(), answer) };
+        self.1 = host;
+    }
+
     pub(crate) fn share(&mut self) -> Result<Tree, Error> {
         // SAFETY: Exclusive access keeps the cell live. The bridge retains the tree before
         // returning, so neither closing this cell nor a later turn invalidates it.
@@ -491,11 +512,7 @@ impl Handle {
         Ok(Tree(tree))
     }
 
-    fn bind(
-        ptr: *mut c_void,
-        spare: Option<Self>,
-        #[cfg(feature = "web")] host: JavaScriptSandbox,
-    ) -> Self {
+    fn bind(ptr: *mut c_void, spare: Option<Self>, #[cfg(feature = "web")] host: Adapter) -> Self {
         #[cfg(feature = "web")]
         let host = Arc::new(host);
         #[cfg(feature = "web")]
@@ -525,7 +542,7 @@ impl Handle {
     pub(crate) fn open(
         spare: Option<Self>,
         limits: Limits,
-        #[cfg(feature = "web")] host: JavaScriptSandbox,
+        #[cfg(feature = "web")] host: Adapter,
     ) -> Result<Self, Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Open)?;
@@ -552,7 +569,7 @@ impl Handle {
             ptr,
             None,
             #[cfg(feature = "web")]
-            JavaScriptSandbox::default(),
+            Adapter::default(),
         ))
     }
 
@@ -584,6 +601,7 @@ impl Handle {
         source: &str,
         language: Language,
         limits: Limits,
+        grants: &str,
     ) -> Result<Status, Error> {
         let mut code = -1;
         // SAFETY: The exclusive cell compiles the borrowed source and writes one status on success.
@@ -595,6 +613,7 @@ impl Handle {
                 source.as_bytes().into(),
                 limits.max_checks,
                 limits.slice,
+                grants.as_bytes().into(),
             )
         };
         if rc != 0 {
@@ -630,7 +649,7 @@ impl Handle {
         snapshot: &[u8],
         limits: Limits,
         session: bool,
-        #[cfg(feature = "web")] host: JavaScriptSandbox,
+        #[cfg(feature = "web")] host: Adapter,
     ) -> Result<(Self, Status), Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Restore)?;

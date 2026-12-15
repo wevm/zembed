@@ -58,11 +58,50 @@ pub fn main(init: std.process.Init) !void {
     edit.file = line.file;
     try expect(try box.fs.edit(edit) == .committed);
     try equal("A\nX", try reader.fs.readFile(.{ .path = "lines", .buffer = &buf }));
+    try namespace(box, reader);
     box.close();
     try expectError(error.Closed, reader.fs.readText(log));
     try checkReserved(init);
     try checkReplacement(init);
     try std.Io.File.stdout().writeStreamingAll(init.io, "A -> AB -> XB -> A, lines: A / X\n");
+}
+
+fn namespace(box: sdk.Sandbox, reader: sdk.Sandbox.View) !void {
+    // Move and copy files without leaving the private volume.
+    try box.fs.mkdir(.{ .path = "docs/pages", .recursive = true });
+    _ = try box.fs.writeFile(.{ .path = "docs/pages/a", .data = "old" });
+    _ = try box.fs.writeFile(.{ .path = "docs/pages/a", .data = "new" });
+    try box.fs.copyFile(.{ .path = "docs/pages/a", .dest = "docs/b" });
+    try expectError(error.Exists, box.fs.copyFile(.{
+        .path = "docs/pages/a",
+        .dest = "docs/b",
+        .exclusive = true,
+    }));
+    try box.fs.truncate(.{ .path = "docs/b", .length = 4 });
+    try box.fs.rename(.{ .path = "docs/b", .dest = "docs/c" });
+    try expectError(error.Denied, reader.fs.unlink(.{ .path = "docs/c" }));
+    try expectError(error.NotFound, reader.fs.access(.{ .path = "docs/b" }));
+    try equal("/work/docs/c", try reader.fs.realpath(.{ .path = "docs/c" }));
+    try expect((try reader.fs.stat(.{ .path = "docs/c" })).size == 4);
+    var buf: [64]u8 = undefined;
+    try equal("new\x00", try reader.fs.readFile(.{ .path = "docs/c", .buffer = &buf }));
+    var names = try reader.fs.readdir(.{ .path = "docs", .buffer = &buf });
+    try equal("c", names.next().?);
+    try equal("pages", names.next().?);
+    try expect(names.next() == null);
+    try box.fs.cp(.{ .path = "docs", .dest = "copy", .recursive = true });
+    try box.fs.rm(.{ .path = "docs", .recursive = true });
+    var matches = try reader.fs.glob(.{ .path = "copy/*/a", .buffer = &buf });
+    try equal("copy/pages/a", matches.next().?);
+    try expect(matches.next() == null);
+    try expectError(error.IsDirectory, box.fs.unlink(.{ .path = "copy" }));
+    try expectError(error.NotEmpty, box.fs.rmdir(.{ .path = "copy" }));
+    try box.fs.unlink(.{ .path = "copy/c" });
+    try box.fs.rm(.{ .path = "copy/c", .force = true });
+    const temp = try box.fs.mkdtemp(.{ .path = "cache-" });
+    try expect(std.mem.startsWith(u8, temp, "/work/cache-"));
+    try expect((try reader.fs.stat(.{ .path = temp })).type == .directory);
+    try box.fs.rmdir(.{ .path = temp });
 }
 
 // Refuse every new allocation after seeding. A crossing range must go straight into

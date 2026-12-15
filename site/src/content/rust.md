@@ -6,7 +6,7 @@ Start with `Sandbox::new()?` or add a [custom tool](#tools) with `Sandbox::with_
 
 Pass source directly to `exec` and `spawn` on the JavaScript tool or a session. For a custom ceiling, use `sandbox.js.exec_with(source, sandbox::Exec::default().fuel(100_000))`.
 
-Await `sandbox.js.exec` on the application executor and check `sandbox::Outcome::Exited(0)` before using the output. Call `sandbox.close()` to stop the sandbox.
+Await `sandbox.js.exec` on the application executor. It returns `Ok(Run)` or a `RunError` that keeps the output before the stop. Call `sandbox.close()` to stop the sandbox.
 
 Add the crate with `cargo add --git https://github.com/wevm/zembed zembed`. The native tabs use `use zembed::{Sandbox, sandbox}` in an async function. For examples that combine error types, return `Result<(), Box<dyn std::error::Error>>` and finish with `Ok(())`.
 

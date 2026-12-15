@@ -14,7 +14,7 @@ async function writer(file: string, cut: string) {
   using db = new DatabaseSync(file)
   const store = sqlite(db, { key: fs.readFileSync(0) })
   await using owner = await Sandbox.create({ files: { '/work/log': 'A' }, store })
-  const first = await owner.fs.readText({ path: 'log' })
+  const first = await owner.fs.readText('log')
   fs.writeFileSync(file + '.ref', JSON.stringify(first.file), { flush: true })
   const die = () => process.kill(process.pid, 'SIGKILL')
   db.function('die', die)
@@ -27,7 +27,7 @@ async function writer(file: string, cut: string) {
       return result
     }
   }
-  await owner.fs.edit({ file: first.file, newText: 'B', oldText: 'A', request })
+  await owner.fs.edit(first.file, { newText: 'B', oldText: 'A', request })
   assert.fail('Owner survived the cut')
 }
 
@@ -45,10 +45,10 @@ async function recover(cut: string) {
   const store = sqlite(db, { key: input })
   await using next = await Sandbox.restore({ store })
   const before = await store.load('default')
-  const retry = await next.fs.edit({ file: original, newText: 'B', oldText: 'A', request })
+  const retry = await next.fs.edit(original, { newText: 'B', oldText: 'A', request })
   assert.deepEqual(retry, { paths: ['/work/log'], status: 'committed', version: original.version.slice(0, -1) + '3' })
   assert.deepEqual(await store.load('default'), before)
-  assert.equal((await next.fs.readText({ path: 'log' })).text, 'BC')
+  assert.equal((await next.fs.readText('log')).text, 'BC')
 }
 
 if (process.argv[2]) await writer(process.argv[2], process.argv[3]!)

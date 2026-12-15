@@ -2,7 +2,9 @@
 
 Register a named tool with one or more actions. A host and its JavaScript guests can call the same action. Validate each JSON input before acting on it. A handler runs with the host’s authority.
 
-In an automatic run, `sandbox.market.price()` calls the registered action. In a [manual cell](#states), `tools.price()` creates a pending request and the host supplies the answer.
+In an automatic run, `sandbox.market.price()` calls the registered action. In a [manual cell](#states), the same call creates a pending request named `market.price`, and the host supplies the answer.
+
+Guest code calls `js`, `fs` and custom tools under `sandbox`, as the host does, so a tool name never clashes with a global. `tools` names the same object, and `import { market } from 'zembed'` returns the same tool. A tool is also callable, so a flat name such as `tools.exec_command(input)` creates one call named `exec_command`.
 
 **Example: quote a pair of items.** The host asks for one price. The guest doubles the same price and saves the total in the private workspace.
 
@@ -18,8 +20,8 @@ console.log(await sandbox.market.price())
 const result = await sandbox.js.exec(`
     const total: number = 2 * await sandbox.market.price()
     const path = 'quote'
-    await sandbox.fs.writeText({ path, text: String(total) })
-    const quote = await sandbox.fs.readText({ path })
+    await sandbox.fs.writeText(path, String(total))
+    const quote = await sandbox.fs.readText(path)
     if (!quote.truncated) text(quote.text)
   `)
 console.log(result.output)
@@ -42,8 +44,8 @@ defer sandbox.deinit();
 const source =
     \\const total = 2 * await sandbox.market.price()
     \\const path = 'quote'
-    \\await sandbox.fs.writeText({ path, text: String(total) })
-    \\const quote = await sandbox.fs.readText({ path })
+    \\await sandbox.fs.writeText(path, String(total))
+    \\const quote = await sandbox.fs.readText(path)
     \\if (!quote.truncated) text(quote.text)
 ;
 var result = try sandbox.js.exec(source, .{});
@@ -58,36 +60,59 @@ let sandbox = Sandbox::with_tool(
 )?;
 let result = sandbox.js.exec("const total = 2 * await sandbox.market.price()
     const path = 'quote'
-    await sandbox.fs.writeText({ path, text: String(total) })
-    const quote = await sandbox.fs.readText({ path })
+    await sandbox.fs.writeText(path, String(total))
+    const quote = await sandbox.fs.readText(path)
     if (!quote.truncated) text(quote.text)").await?;
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 
-The guest emits `42`. Guest `readText` returns only `text` and `truncated`. Guest `writeText` returns only `status`. The host retains the richer file handles for [guarded edits](#stores).
+The guest emits `42`. Pass the `file` from `readText` to `edit` for a [guarded edit](#stores). Changes to other files leave that observation valid.
 
-> **Tool grants**
->
-> A [scope](#permissions) grants a whole tool. Put actions that need different grants in separate tools.
-
-## Delegate to a fresh JavaScript cell
+**Delegate to a fresh JavaScript cell.**
 
 An automatic guest can run another script. A handler uses `context.sandbox.js.exec` for the same operation. Use that handle instead of the owner to preserve the task’s grants and cancellation.
 
 ```js
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
 // Return only the child’s answer. This child cannot call the filesystem or market.
 const nested = await sandbox.js.exec(`
   const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
-  if (child.status === 'exited') text(child.output[0].text)
+  if (child.status === 'ok') text(child.output[0].text)
   else text(child.status)
 `)
 console.log(nested.output)
 ```
 
-The child starts with fresh globals. It shares the caller’s private files if it retains `fs`. Its receipt goes only to the caller. A failed child does not roll back writes.
+```zig
+// Give only JavaScript to the child.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
+defer sandbox.deinit();
+var nested = try sandbox.js.exec(
+    \\const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+    \\text(child.status === 'ok' ? child.output[0].text : child.status)
+, .{});
+defer nested.deinit();
+std.debug.print("{s}\n", .{nested.output[0].text});
+```
+
+```rust
+// Give only JavaScript to the child.
+let sandbox = Sandbox::create(sandbox::Create::default())?;
+let nested = sandbox.js.exec("const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+    text(child.status === 'ok' ? child.output[0].text : child.status)").await?;
+assert_eq!(nested.output, [zembed::Output::Text("42".into())]);
+```
+
+The child starts with fresh globals. It shares the caller’s private files if it retains `fs`. Its result goes only to the caller. A failed child does not roll back writes.
 
 Each action or interpreter call adds one level, up to 16. The tree shares 256 calls and 16 MiB of output. A parent that prints a child’s output spends those bytes again.
 
 Each child can borrow at most half the caller’s remaining fuel. Unspent fuel returns when the child closes. Live guest heaps count against every enclosing memory limit. A new child needs at least 2 MiB free. These limits exclude host allocations and VM bookkeeping.
 
 Only fresh execution supports delegation from a handler. The handle expires when the handler returns. A guest cannot open sessions or snapshot a live call tree.
+
+> **Tool grants**
+>
+> A [scope](#permissions) grants a whole tool. Put actions that need different grants in separate tools.

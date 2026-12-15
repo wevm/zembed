@@ -153,10 +153,10 @@ export fn zcc_session_init(cell: *Cell, context: ?[*]const u8, len: u32) i32 {
     return @backingInt(cell.initSession(bytesOf(context, len)));
 }
 
-export fn zcc_turn(cell: *Cell, source: ?[*]const u8, len: u32, typed: u32, checks: u64, slice: u64) i32 {
+export fn zcc_turn(cell: *Cell, source: ?[*]const u8, len: u32, typed: u32, checks: u64, slice: u64, grants: ?[*]const u8, grants_len: u32) i32 {
     if (typed > @intFromBool(zembed_typescript)) return -1;
     const language: @import("backend").Language = if (typed == 0) .js else .ts;
-    const state = cell.turn(bytesOf(source, len), language, checks, slice) orelse return -1;
+    const state = cell.turn(bytesOf(source, len), language, checks, slice, bytesOf(grants, grants_len)) orelse return -1;
     return @backingInt(state);
 }
 

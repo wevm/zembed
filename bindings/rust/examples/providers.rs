@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
         let state = cell.state();
         let draw = if bytes.is_none() { "7" } else { "denied" };
-        assert_eq!(state.status, Status::Done);
+        assert_eq!(state.status, Status::Ok);
         assert_eq!(
             state.events,
             [

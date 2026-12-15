@@ -223,8 +223,11 @@ pub fn build(b: *std.Build) void {
         files.entry = .disabled;
         files.rdynamic = true;
         files.stack_size = 128 << 10;
+        // Binaryen can emit experimental exact heap types if it enables every proposal.
         const shrink = b.addSystemCommand(&.{
-            wasm_opt, "-Oz", "--converge", "--strip-debug", "--strip-producers", "--all-features",
+            wasm_opt,                            "-Oz",                             "--converge",              "--strip-debug",       "--strip-producers",
+            "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
+            "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--enable-simd",
         });
         shrink.addArtifactArg(files);
         shrink.addArg("-o");

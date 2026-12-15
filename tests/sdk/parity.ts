@@ -18,8 +18,8 @@ const cases = [
       text(bump())`,
     next: `await 0; text([alias.n, bump(), alias === box, globalThis.box === undefined])`,
     slice: 0,
-    start: 'done[]text:4|',
-    resume: 'done[]text:[4,6,true,true]|',
+    start: 'ok[]text:4|',
+    resume: 'ok[]text:[4,6,true,true]|',
   },
   {
     source: `
@@ -32,16 +32,16 @@ const cases = [
       text([n, await second, load('key')])`,
     slice: 0,
     start: 'waiting[1,2,]a:1:7|text:between|b:2:11|key=3|yield|',
-    resume: 'waiting[1,2,]waiting[1,]done[]text:[42,"denied",3]|',
+    resume: 'waiting[1,2,]waiting[1,]ok[]text:[42,"denied",3]|',
   },
   {
     source: `
       let total: number = 0
       for (let i = 1; i <= 5000; ++i) total += i
-      text(total + await tools.offset(1))`,
+      text([total + await sandbox.market.offset(1), tools === sandbox])`,
     slice: 500,
     start: 'paused[]',
-    resume: 'paused[]waiting[1,]offset:1:1|done[]text:12502542|',
+    resume: 'paused[]waiting[1,]market.offset:1:1|ok[]text:[12502542,true]|',
   },
   {
     source: `
@@ -50,7 +50,7 @@ const cases = [
       text(await tools.b(0).catch(() => 'caught'))`,
     slice: 0,
     start: 'waiting[2,]setTimeout:1:123|clear:1|b:2:0|',
-    resume: 'waiting[2,]done[]text:caught|',
+    resume: 'waiting[2,]ok[]text:caught|',
   },
 ] as const
 
@@ -148,12 +148,20 @@ process.stdout.write(`Differential (3): ${cases.length} scenarios across all nin
 
 // A refused turn must leave the session available to run the same source with js.
 const source = 'text(42)'
+const stop = "store('checkpoint', 42); throw new Error('oops')"
 const session = os.js.session.create()
 try {
   await assert.rejects(session.exec(source, { tools: [] }), { code: 'denied' })
   assert.deepEqual(await session.exec(source, { tools: ['js'] }), {
-    output: [{ type: 'text', text: '42' }], status: 'done', stored: {},
+    status: 'ok', output: [{ type: 'text', text: '42' }], stored: {},
   })
+  // A failed turn still reports the writes the session keeps.
+  const failed = await session.exec(stop)
+  assert.equal(failed.status, 'failed')
+  assert.deepEqual(failed.stored, { checkpoint: 42 })
+  assert.deepEqual((await session.exec("text(load('checkpoint'))")).output, [
+    { type: 'text', text: '42' },
+  ])
 } finally {
   session.close()
 }
@@ -172,9 +180,9 @@ for (const n of [256, 255]) {
     child.execFileSync(path, ['--admission', source, script], { input: '', timeout: 10000 })
   await using box = await Sandbox.create()
   assert.deepEqual(await box.js.exec(script), {
-    limit: 'operations', output: [{ type: 'text', text: 'before' }], status: 'limited',
+    status: 'limited', limit: 'operations', output: [{ type: 'text', text: 'before' }], stored: {},
   })
-  assert.equal((await box.fs.writeText({ path: 'partial', text: 'ok' })).status, 'committed')
+  assert.equal((await box.fs.writeText('partial', 'ok')).status, 'committed')
 }
 process.stdout.write('Differential (3): session grants and two action budget boundaries.\n')
 
@@ -185,6 +193,22 @@ const hop = `const body = (await sandbox.fs.readText({path:'hop'})).text
   text(child.limit ? [n, child.limit] : child.output[0].text)`
 // Child output belongs to its caller. Only the private volume crosses the realm boundary.
 const nested = [
+  {
+    source: `import { js as run, fs as files } from 'zembed'
+      await sandbox.fs.mkdir('quotes')
+      await files.writeFile('quotes/price.txt', '21')
+      const child = await sandbox.js.exec(
+        'text(2 * Number(await sandbox.fs.readFile("quotes/price.txt", "utf8")))')
+      text([sandbox.js === run, sandbox.fs === files, child.output[0].text,
+        await sandbox.fs.glob('quotes/*.txt')])`,
+    expected: '[true,true,"42",["quotes/price.txt"]]',
+  },
+  {
+    // Granted tools stay under sandbox, so no tool name becomes a global.
+    source: `const child = await sandbox.js.exec('text([typeof js, typeof globalThis.fs])', {tools:['js']})
+      text(child.output[0].text)`,
+    expected: '["undefined","undefined"]',
+  },
   {
     source: `const body = ${JSON.stringify(hop)}
       await sandbox.fs.writeText({path:'hop', text:body})
@@ -200,7 +224,7 @@ const nested = [
       text([first.status, second.limit])
     \`, {limits:{fuel:100000}})
     text(child.output[0].text)`,
-    expected: '["exited","fuel"]',
+    expected: '["ok","fuel"]',
   },
   {
     source: `const children = await Promise.all([
@@ -215,18 +239,35 @@ const nested = [
         text(typeof globalThis.secret)
       \`)
       const file = await sandbox.fs.readText({path:'child'})
-      text([child.status, child.code, child.output[0].text, Number(file.text) * 2])`,
-    expected: '["exited",0,"undefined",42]',
+      text([child.status, child.output[0].text, Number(file.text) * 2, file.startLine, file.lineCount])`,
+    expected: '["ok","undefined",42,1,1]',
   },
   {
     source: `const child = await sandbox.js.exec(\`
       const blocked = await sandbox.js.exec(
         "text('before'); await sandbox.js.exec('');" +
         "text('after'); await sandbox.fs.readText({path:'denied'})")
-      text([blocked.reason, blocked.output.map(item => item.text)])
+      text([blocked.status, blocked.tool, blocked.output.map(item => item.text)])
     \`, { tools: ['js'] })
     text(child.output[0].text)`,
-    expected: '["permission-denied",["before","after"]]',
+    expected: '["denied","fs.readText",["before","after"]]',
+  },
+  {
+    // Every host refuses an exclusive write, honors a read range and keeps a leading BOM.
+    source: `await sandbox.fs.writeFile('range', 'abcd')
+      const refused = await sandbox.fs.writeFile('range', 'lost', { flag: 'wx' })
+        .then(() => 'wrote', () => 'refused')
+      const part = await sandbox.fs.readFile({ path: 'range', range: { offset: 1, length: 2 }, encoding: 'utf8' })
+      await sandbox.fs.writeFile('bom', '\\uFEFFx')
+      const bom = await sandbox.fs.readFile('bom', 'utf8')
+      text([refused, part, await sandbox.fs.readFile('range', 'utf8'), bom.length])`,
+    expected: '["refused","bc","abcd",2]',
+  },
+  {
+    // A failed child returns the exception text and the output before the throw.
+    source: `const child = await sandbox.js.exec('text(1); throw new Error("boom")')
+      text([child.status, child.error.message, child.output.length, Object.keys(child.stored).length])`,
+    expected: '["failed","Error: boom",1,0]',
   },
   {
     source: `const short = await sandbox.js.exec('for (;;) {}', { limits: { fuel: 21000 } })
@@ -252,7 +293,7 @@ for (const entry of nested) {
     assert.equal(answer.trimEnd(), entry.expected, `${path}: ${entry.source}`)
   }
   assert.deepEqual(await os.js.exec(entry.source), {
-    code: 0, output: [{ text: entry.expected, type: 'text' }], status: 'exited',
+    status: 'ok', output: [{ text: entry.expected, type: 'text' }], stored: {},
   })
 }
 process.stdout.write(`Differential (3): ${nested.length} nested execution cases.\n`)

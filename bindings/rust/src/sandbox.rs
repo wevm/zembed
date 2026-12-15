@@ -1,7 +1,10 @@
 //! Scoped JavaScript and private files. Dropping the owner closes its views.
 pub mod files;
 pub use crate::native::Store;
-use crate::{ActionError, Call, Cell, Error, ExecOptions, Language, Output, Status, Value, native};
+use crate::{
+    ActionError, Call, Cell, Error, ExecOptions, Language, Output, Run, RunError, Value, native,
+};
+use serde_json::value::RawValue;
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
@@ -49,7 +52,7 @@ pub struct JavaScriptOptions {
     pub limits: crate::Limits,
     /// Maximum room for new writes.
     pub storage_bytes: Option<u32>,
-    /// Providers for manual cells and sessions only.
+    /// Library providers. Node uses the private volume unless an explicit workspace replaces it.
     #[cfg(feature = "web")]
     pub sandbox: crate::JavaScriptSandbox,
 }
@@ -243,84 +246,119 @@ impl<'a> Exec<'a> {
 }
 
 /// The resource that stopped the run.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Limit {
     /// Instruction budget.
     Fuel,
     /// Guest heap.
     MemoryBytes,
-    /// Concurrent pending calls.
+    /// Concurrent pending calls or the shared action budget.
     Operations,
     /// Report or aggregate output size.
     OutputBytes,
 }
 
-/// Cause of a failed run.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Reason {
-    /// Syntax error or uncaught guest exception.
-    Guest,
-    /// The guest requested a forbidden effect.
-    PermissionDenied,
+impl Limit {
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Fuel => "fuel",
+            Self::MemoryBytes => "memoryBytes",
+            Self::Operations => "operations",
+            Self::OutputBytes => "outputBytes",
+        }
+    }
 }
 
-/// Terminal status after admission.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Outcome {
-    /// Caller cancellation or owner close.
-    Cancelled,
-    /// Normal completion with exit code zero.
-    Exited(u8),
-    /// Guest exception or denied effect.
-    Failed(Reason),
-    /// Resource exhaustion.
+/// A stop the driver decides before the engine finishes.
+pub(crate) enum Stop {
+    Denied(String),
+    Invalid,
     Limited(Limit),
 }
 
-/// Owned terminal result.
-#[derive(Debug, PartialEq)]
-pub struct Receipt {
-    /// Terminal status.
-    pub status: Outcome,
-    /// Text and image chunks in emission order.
-    pub output: Vec<Output>,
+/// The JSON a guest parent receives from `js.exec`, in the key order every SDK writes.
+#[derive(serde::Serialize)]
+struct Wire<'a> {
+    status: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<WireFailure<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    limit: Option<&'static str>,
+    output: Vec<WireOutput<'a>>,
+    stored: &'a crate::Stored,
 }
 
-impl Receipt {
-    fn wire(&self) -> Value {
-        use crate::json;
-        let output = Value::Array(
-            self.output
-                .iter()
-                .map(|item| match item {
-                    Output::Text(text) => json!({"type":"text","text":text}),
-                    Output::Image { data_url, detail } => {
-                        json!({"type":"image","dataUrl":data_url,"detail":detail})
-                    }
-                })
-                .collect(),
-        );
-        match &self.status {
-            Outcome::Cancelled => json!({"status":"cancelled","output":output}),
-            Outcome::Exited(code) => json!({"status":"exited","code":code,"output":output}),
-            Outcome::Failed(reason) => {
-                let reason = match reason {
-                    Reason::Guest => "guest",
-                    Reason::PermissionDenied => "permission-denied",
-                };
-                json!({"status":"failed","reason":reason,"output":output})
-            }
-            Outcome::Limited(limit) => {
-                let limit = match limit {
-                    Limit::Fuel => "fuel",
-                    Limit::MemoryBytes => "memoryBytes",
-                    Limit::Operations => "operations",
-                    Limit::OutputBytes => "outputBytes",
-                };
-                json!({"status":"limited","limit":limit,"output":output})
-            }
+#[derive(serde::Serialize)]
+struct WireFailure<'a> {
+    message: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    stack: Option<&'a str>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
+enum WireOutput<'a> {
+    Text {
+        text: &'a str,
+    },
+    Image {
+        #[serde(rename = "dataUrl")]
+        data_url: &'a str,
+        detail: &'a str,
+    },
+}
+
+/// Serialize a guest result. Host failures have no wire form and return `None`.
+fn wire(result: &Result<crate::Run, crate::RunError>) -> Option<Result<Box<RawValue>, HostError>> {
+    use crate::RunError;
+    let empty = crate::Stored::new();
+    let mut wire = Wire {
+        status: "ok",
+        error: None,
+        tool: None,
+        limit: None,
+        output: vec![],
+        stored: &empty,
+    };
+    let output = match result {
+        Ok(run) => {
+            wire.stored = &run.stored;
+            &run.output
         }
-    }
+        Err(RunError::Failed { error, output, .. }) => {
+            wire.status = "failed";
+            wire.error = Some(WireFailure {
+                message: &error.message,
+                stack: error.stack.as_deref(),
+            });
+            output
+        }
+        Err(RunError::Denied { tool, output, .. }) => {
+            wire.status = "denied";
+            wire.tool = Some(tool);
+            output
+        }
+        Err(RunError::Limited { limit, output, .. }) => {
+            wire.status = "limited";
+            wire.limit = Some(limit.name());
+            output
+        }
+        Err(RunError::Cancelled { output }) => {
+            wire.status = "cancelled";
+            output
+        }
+        Err(RunError::Host(_)) => return None,
+    };
+    wire.output = output
+        .iter()
+        .map(|item| match item {
+            Output::Text(text) => WireOutput::Text { text },
+            Output::Image { data_url, detail } => WireOutput::Image { data_url, detail },
+        })
+        .collect();
+    Some(serde_json::value::to_raw_value(&wire).map_err(|_| HostError::Limit))
 }
 
 /// Failure to admit or drive a run.
@@ -356,6 +394,14 @@ pub enum HostError {
     InvalidText,
     /// A file or parent directory does not exist.
     NotFound,
+    /// A path component is not a directory.
+    NotDirectory,
+    /// The operation requires a regular file.
+    IsDirectory,
+    /// A directory still contains entries.
+    NotEmpty,
+    /// An exclusive operation found an existing entry.
+    Exists,
     /// Zero, too small or expanded resource limit.
     Limit,
     /// Invalid registration.
@@ -389,6 +435,8 @@ pub struct Capabilities {
 
 #[derive(Clone)]
 struct Grants {
+    #[cfg(feature = "node")]
+    workspace: Arc<crate::providers::Adapter>,
     budget: Option<Arc<Budget>>,
     depth: u8,
     capabilities: Arc<Capabilities>,
@@ -398,6 +446,16 @@ struct Grants {
 }
 
 impl Grants {
+    fn names(&self) -> Vec<&str> {
+        self.capabilities
+            .languages
+            .iter()
+            .map(String::as_str)
+            .chain(self.files.then_some("fs"))
+            .chain(self.capabilities.tools.iter().map(String::as_str))
+            .collect()
+    }
+
     fn narrow(&self, options: Scope) -> Result<Self, HostError> {
         let mut child = self.clone();
         if let Some(names) = options.tools {
@@ -457,6 +515,7 @@ struct Active {
 }
 
 pub(crate) struct Shared {
+    binding: std::hash::RandomState,
     actions: BTreeMap<String, Handler>,
     language: Language,
     active: Mutex<Active>,
@@ -470,10 +529,10 @@ impl Shared {
         Ok(())
     }
 
-    pub(crate) async fn drive_session<T>(
+    pub(crate) async fn drive_session<T, E: From<Error>>(
         &self,
-        work: impl Future<Output = Result<T, Error>>,
-    ) -> Result<T, Error> {
+        work: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, E> {
         let mut registration =
             Registration::start(self, &Branch::default()).map_err(|error| match error {
                 HostError::Limit => Error::Limit,
@@ -482,7 +541,7 @@ impl Shared {
         let mut future = pin!(work);
         poll_fn(|cx| {
             if registration.closed(cx.waker()) {
-                return Poll::Ready(Err(Error::Canceled));
+                return Poll::Ready(Err(Error::Canceled.into()));
             }
             future.as_mut().poll(cx)
         })
@@ -519,6 +578,21 @@ impl Deref for JavaScript {
 }
 
 impl JavaScript {
+    pub(crate) fn names(&self) -> Vec<&str> {
+        self.grants.names()
+    }
+
+    #[cfg(feature = "web")]
+    pub(crate) fn providers(&self, grants: crate::Grants) -> crate::providers::Adapter {
+        let host = crate::providers::Adapter {
+            host: self.sandbox.clone(),
+            private: false,
+        };
+        #[cfg(feature = "node")]
+        let host = self.fs.workspace(host);
+        host.restrict(grants)
+    }
+
     pub(crate) fn check(&self) -> Result<(), Error> {
         self.shared.check()?;
         if self.grants.capabilities.languages.is_empty() {
@@ -648,6 +722,11 @@ impl Sandbox {
         };
         let tool = js.unwrap_or_default();
         let grants = Grants {
+            #[cfg(feature = "node")]
+            workspace: Arc::new(crate::providers::Adapter {
+                host: tool.sandbox.clone(),
+                private: false,
+            }),
             budget: None,
             depth: 0,
             capabilities: Arc::new(Capabilities {
@@ -675,6 +754,7 @@ impl Sandbox {
         };
         limits.memory_bytes = limits.memory_bytes.min(u64::from(grants.memory));
         let shared = Arc::new(Shared {
+            binding: std::hash::RandomState::new(),
             actions,
             language: if tool.typescript {
                 Language::Ts
@@ -738,10 +818,13 @@ impl View {
             read: a.read.split_terminator('\0').map(str::to_owned).collect(),
             write: a.write.split_terminator('\0').map(str::to_owned).collect(),
         });
+        // Guest file calls reserve their own budget, so only the handler's view is metered.
+        let mut inner = fs.clone();
+        inner.meter = None;
         Self {
             js: Scoped {
                 shared,
-                fs: fs.clone(),
+                fs: inner,
                 grants,
             },
             fs,
@@ -750,7 +833,7 @@ impl View {
 
     /// Close this view and its descendants. Repeated calls have no effect.
     /// Revoking the root closes the owner. Only affected operations receive a wakeup.
-    /// Active JavaScript runs return cancelled receipts. Pending native calls and new
+    /// Active JavaScript runs return [`RunError::Cancelled`]. Pending native calls and new
     /// operations return [`HostError::Closed`].
     pub fn revoke(&self) {
         let mut active = self.js.shared.lock();
@@ -787,12 +870,15 @@ impl View {
     /// Rejects missing tools, closed owners, exhausted budgets and failed actions.
     pub async fn invoke(&self, name: &str, input: Value) -> Result<Value, HostError> {
         self.check()?;
-        let run = self.js.run(self.js.grants.clone(), false);
-        if !run.allows(name) {
+        let driver = self.js.driver(self.js.grants.clone(), false);
+        if !driver.allows(name) {
             return Err(HostError::Denied);
         }
-        let id = run.reserve(&input)?;
-        run.action(name, id, input).await
+        let id = driver.reserve(&input)?;
+        match driver.action(name, id, input).await? {
+            Reply::Json(value) => Ok(value),
+            Reply::Wire(raw) => serde_json::from_str(raw.get()).map_err(|_| HostError::Limit),
+        }
     }
 
     fn check(&self) -> Result<(), HostError> {
@@ -823,6 +909,7 @@ impl View {
         })?;
         let mut fs = self.js.fs.scope(cwd, permissions, grants.files)?;
         fs.branch = self.js.fs.branch.child();
+        fs.meter.clone_from(&self.fs.meter);
         Ok(Self::new(Arc::clone(&self.js.shared), fs, grants))
     }
 }
@@ -836,12 +923,13 @@ pub struct Scoped {
 
 impl Scoped {
     /// Drive one module. Cancellation, revocation and close drop outstanding action futures
-    /// and return [`Outcome::Cancelled`] without output once a run starts.
+    /// and return [`RunError::Cancelled`] without output once a run starts.
     ///
     /// # Errors
-    /// Returns [`HostError::Closed`] if the view expires before admission.
-    /// Returns other admission errors before dispatch and driver errors on host failure.
-    pub async fn exec(&self, source: &str) -> Result<Receipt, HostError> {
+    /// Returns [`RunError::Failed`], [`RunError::Denied`], [`RunError::Limited`] or
+    /// [`RunError::Cancelled`] when the guest stops early, and [`RunError::Host`] with
+    /// [`HostError::Closed`] if the view expires before admission or on other host failures.
+    pub async fn exec(&self, source: &str) -> Result<Run, RunError> {
         self.exec_with(source, Exec::default()).await
     }
 
@@ -849,16 +937,17 @@ impl Scoped {
     /// Handler calls share their caller's budgets and count as one action.
     ///
     /// # Errors
-    /// Returns admission errors before dispatch and driver errors on host failure.
-    pub async fn exec_with(&self, source: &str, options: Exec<'_>) -> Result<Receipt, HostError> {
+    /// Returns the guest stops of [`Self::exec`], and [`RunError::Host`] for admission errors
+    /// before dispatch and driver errors on host failure.
+    pub async fn exec_with(&self, source: &str, options: Exec<'_>) -> Result<Run, RunError> {
         if self.shared.lock().closed || self.fs.branch.revoked() {
-            return Err(HostError::Closed);
+            return Err(HostError::Closed.into());
         }
         let mut grants = self.admit_js(options.tools.clone(), options.limits)?;
         if let Some(budget) = &grants.budget {
             grants.depth += 1;
             if grants.depth > 16 {
-                return Err(HostError::Limit);
+                return Err(HostError::Limit.into());
             }
             let mut input = serde_json::Map::new();
             input.insert("source".into(), source.into());
@@ -877,11 +966,11 @@ impl Scoped {
             }
             budget.charge(Budget::length(&Value::Object(input))?, true)?;
         }
-        let result = self.drive(source, grants, options.cancel).await?;
-        if let Some(budget) = &self.grants.budget {
-            budget.charge(Budget::length(&result.wire())?, false)?;
+        let result = self.drive(source, grants, options.cancel).await;
+        if let (Some(budget), Some(reply)) = (&self.grants.budget, wire(&result)) {
+            budget.charge(Budget::size(reply?.get())?, false)?;
         }
-        Ok(result)
+        result
     }
 
     fn child_input<'a>(&self, input: &'a Value) -> Result<(&'a str, Grants), HostError> {
@@ -934,16 +1023,11 @@ impl Scoped {
         source: &str,
         grants: Grants,
         mut cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>>,
-    ) -> Result<Receipt, HostError> {
+    ) -> Result<Run, RunError> {
         let mut registration = Registration::start(&self.shared, &self.fs.branch)?;
         let mut future = pin!(self.execute(grants, source));
         poll_fn(|cx| {
-            let cancelled = || {
-                Poll::Ready(Ok(Receipt {
-                    status: Outcome::Cancelled,
-                    output: vec![],
-                }))
-            };
+            let cancelled = || Poll::Ready(Err(RunError::Cancelled { output: vec![] }));
             if registration.closed(cx.waker())
                 || cancel
                     .as_mut()
@@ -955,33 +1039,32 @@ impl Scoped {
             if self.fs.branch.revoked() || self.shared.lock().closed {
                 return cancelled();
             }
-            match result {
-                Poll::Ready(Err(Error::ReportLimit)) => Poll::Ready(Ok(Receipt {
-                    status: Outcome::Limited(Limit::OutputBytes),
-                    output: vec![],
-                })),
-                other => other.map_err(HostError::Driver),
-            }
+            result
         })
         .await
     }
 
-    pub(crate) fn session_run(
+    pub(crate) fn session_driver(
         &self,
         tools: Option<Vec<String>>,
         limits: crate::Limits,
-    ) -> Result<Run, Error> {
+        #[cfg(feature = "node")] workspace: Arc<crate::providers::Adapter>,
+    ) -> Result<Driver, Error> {
         let mut grants = self
             .admit_js(tools, Limits::default())
             .map_err(|_| Error::Denied)?;
+        #[cfg(feature = "node")]
+        {
+            grants.workspace = workspace;
+        }
         grants.memory = u32::try_from(limits.memory_bytes).map_err(|_| Error::Open)?;
         if limits.max_checks != 0 {
             grants.fuel = grants.fuel.min((limits.max_checks + 1) * 10_000);
         }
-        Ok(self.run(grants, true))
+        Ok(self.driver(grants, true))
     }
 
-    fn run(&self, mut grants: Grants, session: bool) -> Run {
+    fn driver(&self, mut grants: Grants, session: bool) -> Driver {
         grants.depth += 1;
         let budget = grants
             .budget
@@ -998,7 +1081,7 @@ impl Scoped {
         if !grants.files {
             fs.access = None;
         }
-        Run {
+        Driver {
             view: Arc::new(View::new(Arc::clone(&self.shared), fs, grants)),
             session,
             budget,
@@ -1006,7 +1089,7 @@ impl Scoped {
         }
     }
 
-    async fn execute(&self, mut grants: Grants, source: &str) -> Result<Receipt, Error> {
+    async fn execute(&self, mut grants: Grants, source: &str) -> Result<Run, RunError> {
         let mut handle = if let Some(budget) = &grants.budget {
             let child = budget.child(grants.memory, grants.fuel)?;
             // Descendants borrow the child's remaining fuel, not the root's unspent share.
@@ -1019,37 +1102,29 @@ impl Scoped {
             match child {
                 Ok(handle) => handle,
                 Err(limit) => {
-                    return Ok(Receipt {
-                        status: Outcome::Limited(limit),
+                    return Err(RunError::Limited {
+                        limit,
                         output: vec![],
+                        stored: crate::Stored::new(),
                     });
                 }
             }
         } else {
             native::Handle::isolated(grants.memory, grants.fuel)?
         };
-        let status = handle.spawn(
-            source,
-            self.shared.language,
-            r#"{"ordered":true,"room":0,"stored":[]}"#,
-        )?;
+        let context = crate::json!({"ordered":true,"room":0,"stored":[],"grants":grants.names()});
+        let mut driver = self.driver(grants, false);
+        #[cfg(feature = "node")]
+        handle.set_host(Arc::new(
+            driver
+                .view
+                .fs
+                .isolated_workspace(&driver.view.js.grants.workspace),
+        ));
+        let status = handle.spawn(source, self.shared.language, &context.to_string())?;
         let mut cell = Cell::new(handle, None);
         cell.update(status)?;
-        let mut run = self.run(grants, false);
-        let result = run.drive(&mut cell, ExecOptions::default(), None).await?;
-        let status = if let Some(stop) = run.stop {
-            stop
-        } else if result.status == Status::Done {
-            Outcome::Exited(0)
-        } else {
-            cell.handle
-                .limit()?
-                .map_or(Outcome::Failed(Reason::Guest), Outcome::Limited)
-        };
-        Ok(Receipt {
-            status,
-            output: result.output,
-        })
+        driver.drive(&mut cell, ExecOptions::default(), None).await
     }
 }
 
@@ -1092,6 +1167,10 @@ impl Budget {
         Ok(used.calls)
     }
 
+    fn size(json: &str) -> Result<u32, HostError> {
+        u32::try_from(json.len()).map_err(|_| HostError::Limit)
+    }
+
     fn length(value: &Value) -> Result<u32, HostError> {
         // Measure the wire length without allocating a second copy of the JSON.
         let mut bytes = Length(0);
@@ -1117,14 +1196,45 @@ impl std::io::Write for Length {
     }
 }
 
-pub(crate) struct Run {
+/// Dispatch and accounting for one automatic run and the actions it calls.
+pub(crate) struct Driver {
     view: Arc<View>,
     session: bool,
     budget: Arc<Budget>,
-    pub(crate) stop: Option<Outcome>,
+    pub(crate) stop: Option<Stop>,
 }
 
-impl Run {
+/// An action's reply. A nested run keeps its wire key order, which a JSON map would sort.
+enum Reply {
+    Json(Value),
+    Wire(Box<RawValue>),
+}
+
+impl Driver {
+    pub(crate) fn stopped(&self, output: Vec<Output>, stored: crate::Stored) -> RunError {
+        match &self.stop {
+            Some(Stop::Denied(tool)) => RunError::Denied {
+                tool: tool.clone(),
+                output,
+                stored,
+            },
+            Some(Stop::Limited(limit)) => RunError::Limited {
+                limit: *limit,
+                output,
+                stored,
+            },
+            Some(Stop::Invalid) | None => RunError::Failed {
+                error: crate::Failure::from("Invalid js.exec request.".to_owned()),
+                output,
+                stored,
+            },
+        }
+    }
+
+    pub(crate) fn files_enabled(&self) -> bool {
+        self.view.js.grants.files
+    }
+
     pub(crate) fn share(&self, handle: &mut native::Handle) -> Result<(), Error> {
         let mut slot = self
             .budget
@@ -1147,7 +1257,7 @@ impl Run {
         if name == "js.exec" {
             return !self.view.capabilities().languages.is_empty();
         }
-        if matches!(name, "fs.readText" | "fs.writeText") {
+        if files::Files::allows(name) {
             return self.view.js.grants.files;
         }
         name.split_once('.').is_some_and(|(tool, _)| {
@@ -1171,36 +1281,45 @@ impl Run {
             if tool == "js.exec"
                 && let Err(error) = self.view.js.child_input(input)
             {
-                self.stop = Some(Outcome::Failed(match error {
-                    HostError::Denied => Reason::PermissionDenied,
-                    _ => Reason::Guest,
-                }));
+                self.stop = Some(match error {
+                    HostError::Denied => Stop::Denied(tool.clone()),
+                    _ => Stop::Invalid,
+                });
                 return false;
             }
             if self.reserve(input).is_err() {
-                self.stop = Some(Outcome::Limited(Limit::Operations));
+                self.stop = Some(Stop::Limited(Limit::Operations));
                 return false;
             }
             return true;
         }
         if !self.session {
-            self.stop = Some(Outcome::Failed(Reason::PermissionDenied));
+            self.stop = Some(Stop::Denied(match call {
+                Call::Tool { tool, .. } => tool.clone(),
+                Call::Timer { .. } => "setTimeout".into(),
+            }));
         }
         self.session
     }
 
-    pub(crate) fn dispatch(&self, name: &str, id: u32, input: &Value) -> crate::run::ActionFuture {
+    pub(crate) fn dispatch(&self, name: &str, id: u32, input: &Value) -> crate::run::Dispatched {
         if !self.allows(name) {
             let message = format!("Unknown tool: {name}");
             return Box::pin(std::future::ready(Err(message.into())));
         }
         let action = self.action(name, id, input.clone());
         Box::pin(async move {
-            action.await.map_err(|error| match error {
+            let reply = action.await.map_err(|error| match error {
                 HostError::Action(reason) => reason,
                 HostError::Limit => "limit".into(),
                 other => other.to_string().into(),
-            })
+            })?;
+            match reply {
+                Reply::Wire(raw) => Ok(raw),
+                Reply::Json(value) => {
+                    serde_json::value::to_raw_value(&value).map_err(|_| "limit".into())
+                }
+            }
         })
     }
 
@@ -1209,14 +1328,14 @@ impl Run {
         name: &str,
         id: u32,
         input: Value,
-    ) -> impl Future<Output = Result<Value, HostError>> + Send + use<> {
+    ) -> impl Future<Output = Result<Reply, HostError>> + Send + use<> {
         let budget = Arc::clone(&self.budget);
         let view = Arc::clone(&self.view);
         let name = name.to_owned();
         async move {
             let value = if let Some(handler) = view.js.shared.actions.get(&name) {
                 match Pending::call(&view, handler, id, input).await? {
-                    Ok(value) => value,
+                    Ok(value) => Reply::Json(value),
                     Err(reason) => {
                         budget.charge(
                             u32::try_from(reason.0.len()).map_err(|_| HostError::Limit)?,
@@ -1227,36 +1346,21 @@ impl Run {
                 }
             } else if name == "js.exec" {
                 let (source, grants) = view.js.child_input(&input)?;
-                view.js.drive(source, grants, None).await?.wire()
-            } else {
-                Self::builtin(&view, &name, &input)?
-            };
-            budget.charge(Budget::length(&value)?, false)?;
-            Ok(value)
-        }
-    }
-
-    fn builtin(view: &View, name: &str, input: &Value) -> Result<Value, HostError> {
-        let field = |key: &str| {
-            input
-                .get(key)
-                .and_then(Value::as_str)
-                .ok_or(HostError::Unsupported)
-        };
-        match name {
-            "fs.readText" => {
-                let result = view.fs.read_text(field("path")?, None)?;
-                Ok(crate::json!({"text":result.text, "truncated":result.truncated}))
-            }
-            "fs.writeText" => {
-                let target = files::Target::Path(field("path")?);
-                match view.fs.write_text(target, field("text")?)? {
-                    files::Commit::Committed { .. } => Ok(crate::json!({"status":"committed"})),
-                    files::Commit::Conflict => Ok(crate::json!({"status":"conflict"})),
-                    _ => Err(HostError::Unsupported),
+                match view.js.drive(source, grants, None).await {
+                    Err(RunError::Host(error)) => return Err(error),
+                    result => Reply::Wire(wire(&result).ok_or(HostError::Unsupported)??),
                 }
-            }
-            _ => Err(HostError::Unsupported),
+            } else {
+                Reply::Json(view.fs.action(&name, &input)?)
+            };
+            budget.charge(
+                match &value {
+                    Reply::Json(json) => Budget::length(json)?,
+                    Reply::Wire(raw) => Budget::size(raw.get())?,
+                },
+                false,
+            )?;
+            Ok(value)
         }
     }
 }
@@ -1289,7 +1393,18 @@ impl Pending<'_> {
         id: u32,
         input: Value,
     ) -> Result<Result<Value, ActionError>, HostError> {
-        let child = Arc::new(view.scope(Scope::default())?);
+        let mut child = view.scope(Scope::default())?;
+        // A handler's file operations share the run's 256 calls, as nested actions do.
+        if let Some(budget) = view.js.grants.budget.clone() {
+            let depth = view.js.grants.depth;
+            child.fs.meter = Some(Arc::new(move || {
+                if depth > 16 {
+                    return Err(HostError::Limit);
+                }
+                budget.charge(0, true).map(|_calls| ())
+            }));
+        }
+        let child = Arc::new(child);
         let shared = &view.js.shared;
         let slot = {
             let mut active = shared.lock();

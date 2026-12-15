@@ -13,7 +13,7 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const result = await sandbox.js.exec(`text(await sandbox.welcome.greet('Ada'))`)
+const result = await sandbox.js.exec(`text(await welcome.greet('Ada'))`)
 
 console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 

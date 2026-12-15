@@ -49,9 +49,12 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 const reader = try sandbox.scope(.{ .tools = &.{ "js", "market" } });
 const child = try reader.scope(.{});
-var result = try child.js.exec("text(await sandbox.market.price())", .{ .tools = &.{"js"} });
-defer result.deinit();
-std.debug.assert(result.status.failed == .permission_denied);
+var diag: sdk.Diagnostics = .init(init.gpa);
+defer diag.deinit();
+const only_js: sdk.Sandbox.Exec = .{ .tools = &.{"js"}, .diagnostics = &diag };
+const source = "text(await sandbox.market.price())";
+try std.testing.expectError(error.Denied, child.js.exec(source, only_js));
+std.debug.assert(std.mem.eql(u8, diag.tool.?, "market.price"));
 reader.revoke();
 try std.testing.expectError(error.Closed, child.scope(.{}));
 ```
@@ -63,9 +66,9 @@ let sandbox = Sandbox::with_tool(
 )?;
 let reader = sandbox.scope(sandbox::Scope::default().tools(vec!["js".into(), "market".into()]))?;
 let child = reader.scope(sandbox::Scope::default())?;
-let result = child.js.exec_with("text(await sandbox.market.price())", sandbox::Exec::default().tools(vec!["js".into()]),
-).await?;
-assert_eq!(result.status, sandbox::Outcome::Failed(sandbox::Reason::PermissionDenied));
+let only_js = sandbox::Exec::default().tools(vec!["js".into()]);
+let result = child.js.exec_with("text(await sandbox.market.price())", only_js).await;
+assert!(matches!(result, Err(zembed::RunError::Denied { tool, .. }) if tool == "market.price"));
 reader.revoke();
 assert!(matches!(child.scope(sandbox::Scope::default()), Err(sandbox::HostError::Closed)));
 ```

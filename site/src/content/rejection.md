@@ -39,7 +39,7 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 // Reject only the outstanding call.
 let mut cell = sandbox.js.spawn("try { await tools.lookup('Ada') } catch (e) { text(e.message) }")?;
 let id = cell.state().pending.first().ok_or("Expected lookup")?.id();
-assert_eq!(cell.reject(id, "Unavailable")?.status, zembed::Status::Done);
+assert_eq!(cell.reject(id, "Unavailable")?.status, zembed::Status::Ok);
 ```
 
 The guest catches the error, emits `Unavailable` and completes.

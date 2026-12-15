@@ -73,7 +73,7 @@ describe('create', () => {
             },
           ],
           stored: {},
-          status: 'done',
+          status: 'ok',
         })
       }
     // @ts-expect-error Untyped callers cannot install callbacks or use a stale allowlist.
@@ -137,7 +137,7 @@ describe('create', () => {
       expect(restored.resolve({ id: 1, value: null })).toStrictEqual({
         events: [{ type: 'text', text: '[41,42,9,0.125,"1111"]' }],
         pending: [],
-        status: 'done',
+        status: 'ok',
       })
     } finally {
       restored.close()
@@ -175,7 +175,7 @@ describe('create', () => {
       const source = `const fs=require('fs'); fs.writeFileSync('a','one'); fs.renameSync('a','b'); text(fs.readFileSync('b','utf8'))`
       expect(await turn(os, { source })).toStrictEqual({
         output: [{ type: 'text', text: 'one' }],
-        status: 'done',
+        status: 'ok',
         stored: {},
       })
       expect(await Fs.readFile(root + '/b', 'utf8')).toBe('one')
@@ -190,7 +190,7 @@ describe('create', () => {
       try {
         expect(resumed.resolve({ id: 1, value: null })).toStrictEqual({
           events: [{ type: 'text', text: 'revoked' }],
-          status: 'done',
+          status: 'ok',
           pending: [],
         })
       } finally {
@@ -205,7 +205,7 @@ describe('create', () => {
       })
       expect(check).toStrictEqual({
         output: ['one', 'no read', 'no write'].map((text) => ({ type: 'text', text })),
-        status: 'done',
+        status: 'ok',
         stored: {},
       })
       expect(await Fs.readFile(root + '/b', 'utf8')).toBe('one')
@@ -221,7 +221,7 @@ describe('create', () => {
         { ...fs, provider: () => null },
       ])
         await expect(turn(os, { source, sandbox: { fs: grant } })).rejects.toThrow('policy')
-      expect((await turn(os, { source: `require('fs').unlinkSync('b')` })).status).toBe('done')
+      expect((await turn(os, { source: `require('fs').unlinkSync('b')` })).status).toBe('ok')
       expect(await Fs.readdir(root)).toStrictEqual([])
     } finally {
       await Fs.rm(root, { recursive: true, force: true })
@@ -293,13 +293,13 @@ describe('create', () => {
     try {
       expect(await turn(sandbox, { source: `text(load('x'))`, stored: { x: 9 } })).toStrictEqual({
         output: [{ type: 'text', text: '9' }],
-        status: 'done',
+        status: 'ok',
         stored: {},
       })
       expect(cell.resolve({ id: 1, value: 42 })).toStrictEqual({
         events: [{ type: 'text', text: '42' }],
         pending: [],
-        status: 'done',
+        status: 'ok',
       })
     } finally {
       cell.close()
@@ -320,7 +320,7 @@ describe('spawn', () => {
       expect(cell.resolve({ id: 1, value: 21 })).toStrictEqual({
         events: [{ text: '21', type: 'text' }],
         pending: [],
-        status: 'done',
+        status: 'ok',
       })
     } finally {
       cell.close()
@@ -393,7 +393,7 @@ describe('spawn', () => {
       expect(cell.reject({ id: 2, message: 'missing' })).toStrictEqual({
         events: [{ type: 'text', text: 'missing' }],
         pending: [],
-        status: 'done',
+        status: 'ok',
       })
     } finally {
       cell.close()
@@ -425,9 +425,9 @@ describe('restore', () => {
       const restored = fresh.js.restore({ snapshot, ...grant })
       try {
         const result = restored.resolve({ id: 1, value: null })
-        if (grant.limits) expect(result.status).toBe('failed')
+        if (grant.limits) expect(result).toMatchObject({ limit: 'fuel', status: 'limited' })
         else {
-          expect(result.status).toBe('done')
+          expect(result.status).toBe('ok')
           expect(result.events).toStrictEqual([
             { type: 'text', text: grant.sandbox ? 'ok' : 'denied' },
           ])
@@ -453,7 +453,7 @@ describe('restore', () => {
       expect(restored.resolve({ id: 1, value: 8 })).toStrictEqual({
         events: [{ type: 'text', text: '8' }],
         pending: [],
-        status: 'done',
+        status: 'ok',
       })
     } finally {
       restored.close()
@@ -487,7 +487,7 @@ describe('restore', () => {
       expect(resume(restored)).toStrictEqual({
         events: [{ type: 'text', text: 'ok' }],
         pending: [],
-        status: 'done',
+        status: 'ok',
       })
     } finally {
       restored.close()
@@ -513,7 +513,7 @@ describe('exec', () => {
       await turn(sandbox, {
         source: `try {await sandbox.storage.read()} catch(e){text(e.message)}`,
       }),
-    ).toStrictEqual({ output: [{ text: 'Tool failed', type: 'text' }], status: 'done', stored: {} })
+    ).toStrictEqual({ output: [{ text: 'Tool failed', type: 'text' }], status: 'ok', stored: {} })
   })
 
   test('refuses an oversized batch before dispatch', async () => {
@@ -526,12 +526,7 @@ describe('exec', () => {
       await Promise.all(requests)
     `,
       }),
-    ).toStrictEqual({
-      error: { message: 'More than 256 pending calls.' },
-      output: [],
-      status: 'failed',
-      stored: {},
-    })
+    ).toStrictEqual({ status: 'limited', limit: 'operations', output: [], stored: {} })
   })
 
   test('overlaps tools, fires a timer and carries writes across waits', async () => {
@@ -570,7 +565,7 @@ describe('exec', () => {
         { type: 'text', text: '[3,2]' },
         { type: 'text', text: 'Unknown tool: toString' },
       ],
-      status: 'done',
+      status: 'ok',
       stored: { values: [3, 2] },
     })
     expect(events).toStrictEqual(['tool', 'tool', 'timer', 'store', 'text', 'tool', 'text'])
@@ -585,9 +580,9 @@ describe('exec', () => {
       stored: {},
     })
     expect(await turn(sandbox, { limits: { maxChecks: 1 }, source: 'for(;;){}' })).toStrictEqual({
-      error: { message: 'the cell ran past its step budget' },
+      status: 'limited',
+      limit: 'fuel',
       output: [],
-      status: 'failed',
       stored: {},
     })
   })
@@ -601,7 +596,7 @@ describe('exec', () => {
       limits: { maxChecks: 1_000 },
     })
     controller.abort('stop')
-    await expect(result).rejects.toBe('stop')
+    await expect(result).resolves.toStrictEqual({ status: 'cancelled', output: [], stored: {} })
   })
 
   test('aborts a tool that never answers and preserves the reason', async () => {
@@ -623,7 +618,7 @@ describe('exec', () => {
     const result = turn(sandbox, { signal: controller.signal, source: 'await sandbox.gate.hold()' })
     const signal = await started.promise
     controller.abort('stop')
-    await expect(result).rejects.toBe('stop')
+    await expect(result).resolves.toStrictEqual({ status: 'cancelled', output: [], stored: {} })
     expect(signal.reason).toBe('stop')
   })
 })
@@ -655,7 +650,7 @@ describe('sessions', () => {
       expect(restored.current?.resolve({ id: 1, value: 42 })).toStrictEqual({
         events: [{ text: '42', type: 'text' }],
         pending: [],
-        status: 'done',
+        status: 'ok',
       })
       expect(calls).toBe(0)
       await expect(restored.exec(source, { tools: ['missing'] })).rejects.toThrow('denied')
@@ -670,7 +665,7 @@ describe('sessions', () => {
         const { text, ...options } = entry
         expect(await restored.exec(source, { ...options })).toStrictEqual({
           output: [{ text, type: 'text' }],
-          status: 'done',
+          status: 'ok',
           stored: {},
         })
       }
@@ -712,7 +707,7 @@ describe('sessions', () => {
         await session.exec('text(await sandbox.market.price(42))', {
           onEvent: (event) => log.push(`turn:${event.type}`),
         }),
-      ).toStrictEqual({ output: [{ text: '42', type: 'text' }], status: 'done', stored: {} })
+      ).toStrictEqual({ output: [{ text: '42', type: 'text' }], status: 'ok', stored: {} })
       session.removeEventListener('event', first)
       const detach = session.addEventListener('event', first)
       stop()
@@ -762,7 +757,7 @@ describe('sessions', () => {
         const setup = session.spawn(`let n: number = load('seed'); globalThis.next = () => ++n`, {
           language: 'ts',
         })
-        expect(setup.state).toStrictEqual({ events: [], pending: [], status: 'done' })
+        expect(setup.state).toStrictEqual({ events: [], pending: [], status: 'ok' })
         setup.close()
         expect(session.current).toBeUndefined()
         return session.snapshot()
@@ -781,11 +776,11 @@ describe('sessions', () => {
             expect(() => restored.close()).toThrow('busy')
           },
         }),
-      ).toStrictEqual({ output: [{ text: '42', type: 'text' }], status: 'done', stored: { x: 42 } })
+      ).toStrictEqual({ output: [{ text: '42', type: 'text' }], status: 'ok', stored: { x: 42 } })
       expect(events).toStrictEqual(['tool', 'store', 'text'])
       expect(await restored.exec(`text([next(),load('x'),String(next)])`)).toStrictEqual({
         output: [{ text: '[42,42,"() => ++n"]', type: 'text' }],
-        status: 'done',
+        status: 'ok',
         stored: {},
       })
     } finally {
@@ -818,7 +813,7 @@ describe('sessions', () => {
       expect(turn.resolve({ id: 1, value: 7 })).toStrictEqual({
         events: [{ type: 'text', text: '7' }],
         pending: [],
-        status: 'done',
+        status: 'ok',
       })
       expect(restored.current).toBeUndefined()
       const next = restored.spawn(source)
@@ -829,7 +824,7 @@ describe('sessions', () => {
       expect(next.resolve({ id, value: 9 })).toStrictEqual({
         events: [{ type: 'text', text: '9' }],
         pending: [],
-        status: 'done',
+        status: 'ok',
       })
     } finally {
       restored.close()
@@ -850,7 +845,7 @@ describe('sessions', () => {
       expect(resume(restored.current!)).toStrictEqual({
         events: [{ type: 'text', text: '5' }],
         pending: [],
-        status: 'done',
+        status: 'ok',
       })
       expect(restored.current).toBeUndefined()
     } finally {
@@ -868,19 +863,24 @@ describe('sessions', () => {
         expect((await session.exec(bad)).status).toBe('failed')
         expect(await session.exec(source)).toStrictEqual({
           output: [{ text: '3', type: 'text' }],
-          status: 'done',
+          status: 'ok',
           stored: {},
         })
       }
       const snapshot = session.snapshot()
-      expect((await session.exec('for(;;){}', { limits: { maxChecks: 1 } })).status).toBe('failed')
+      expect(await session.exec('for(;;){}', { limits: { maxChecks: 1 } })).toStrictEqual({
+        status: 'limited',
+        limit: 'fuel',
+        output: [],
+        stored: {},
+      })
       expect(() => session.snapshot()).toThrow()
       expect(() => session.spawn(source)).toThrow()
       const restored = sandbox.js.session.restore({ snapshot })
       try {
         expect(await restored.exec(source)).toStrictEqual({
           output: [{ text: '3', type: 'text' }],
-          status: 'done',
+          status: 'ok',
           stored: {},
         })
       } finally {
@@ -912,7 +912,7 @@ describe('sessions', () => {
       for (const slice of [0, 501])
         expect(() => session.spawn(source, { limits: { slice } })).toThrow('policy')
       const result = session.exec(source, { signal: controller.signal })
-      await expect(result).rejects.toBe('stop')
+      await expect(result).resolves.toStrictEqual({ status: 'cancelled', output: [], stored: {} })
       expect(() => session.spawn(source)).toThrow('closed')
     } finally {
       session.close()
@@ -945,7 +945,7 @@ describe('sessions', () => {
       await expect(session.exec(source, { tools: { add: () => 1 } })).rejects.toThrow('policy')
       expect(await session.exec(source)).toStrictEqual({
         output: [{ text: '77', type: 'text' }],
-        status: 'done',
+        status: 'ok',
         stored: {},
       })
       const snapshot = session.snapshot()

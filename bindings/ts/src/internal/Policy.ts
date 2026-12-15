@@ -5,6 +5,8 @@ import type { Batch } from './Driver.js'
 
 /** One tool's captured policy and owner lifetime. */
 export type Defaults = CellOptions & {
+  /** Capture the active volume after both images initialize. */
+  bindings(): { names: string[]; fs: NonNullable<Sandbox['fs']>; cwd: string }
   /** Owner cancellation also interrupts a running session. */
   signal: AbortSignal
   /** Bind tool calls to one turn's grants and budget. */
@@ -128,7 +130,7 @@ export function resolve(base: Defaults, input: exec.Options): exec.Options {
 export function routes(base: Defaults, options: exec.Options) {
   const batch = base.routes(options)
   const net = base.sandbox?.net
-  if (net) batch.routes = { ...batch.routes, __zembedFetch: network(net.allow) }
+  if (net) batch.routes.__zembedFetch = network(net.allow)
   return batch
 }
 
@@ -207,7 +209,10 @@ function file(fs: NonNullable<Sandbox['fs']>, input: unknown): Json {
 }
 
 /** Handle only known requests. Never forward arbitrary guest fields to a provider. */
-export function dispatch(policy: Sandbox, request: unknown): Json {
+export function dispatch(
+  policy: Sandbox & { cwd?: string; entropy?: false },
+  request: unknown,
+): Json {
   if (!Array.isArray(request) || request.length !== 2) deny()
   const op: unknown = request[0]
   const input: unknown = request[1]
@@ -218,7 +223,7 @@ export function dispatch(policy: Sandbox, request: unknown): Json {
       const value = globalThis.process?.env?.[name]
       if (value !== undefined) env[name] = value
     }
-    return { connected: !!policy.fs, env, append: true }
+    return { connected: !!policy.fs, env, append: true, ...(policy.cwd && { cwd: policy.cwd }) }
   }
   if (op === 'fs' && policy.fs) return file(policy.fs, input)
   if (op === 'exchange' && policy.exchange && typeof input === 'string') {
@@ -233,6 +238,8 @@ export function dispatch(policy: Sandbox, request: unknown): Json {
     input >= 0 &&
     input <= 65536
   ) {
+    // A fresh run has no providers, so it never samples host entropy, as on Rust and Zig.
+    if (!policy.random && policy.entropy === false) deny()
     const bytes = policy.random
       ? policy.random.bytes(input)
       : crypto.getRandomValues(new Uint8Array(input))

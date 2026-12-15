@@ -37,8 +37,7 @@ std.debug.print("{s}\n", .{second.output[0].text});
 // Both modules use one session.
 let mut session = sandbox.js.new_session()?;
 for source in ["globalThis.n = 41", "text(++n)"] {
-    let result = session.exec(source).await?;
-    assert_eq!(result.status, zembed::Status::Done);
+    session.exec(source).await?;
 }
 ```
 

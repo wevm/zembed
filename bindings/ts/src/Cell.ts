@@ -75,29 +75,43 @@ export type CellEvent =
       type: 'yield'
     }
 
-type Failure = {
+/** A guest exception or engine diagnostic. */
+export type Failure = {
   /** Exception text or budget diagnostic. */
   message: string
   /** Stack from the cell, when available. */
   stack?: string
 }
 
+/** The resource that stopped a run. */
+export type Limit = 'fuel' | 'memoryBytes' | 'operations' | 'outputBytes'
+
 type Stop<Status extends string> =
   | {
       /** Only a failed cell includes an error. */
       readonly error?: never
+      /** Only a limited cell names a limit. */
+      readonly limit?: never
       /** Last successful stop. */
       readonly status: Status
     }
   | {
       /** Uncaught exception or engine diagnostic. */
       readonly error: Failure
+      readonly limit?: never
       /** Terminal failure. */
       readonly status: 'failed'
     }
+  | {
+      readonly error?: never
+      /** The engine's fuel or heap ceiling. */
+      readonly limit: Extract<Limit, 'fuel' | 'memoryBytes'>
+      /** Terminal resource stop. */
+      readonly status: 'limited'
+    }
 
 /** The stop after one cell operation. Proceed on pause and settle one call at a wait. */
-export type State = Stop<'done' | 'paused' | 'waiting'> & {
+export type State = Stop<'ok' | 'paused' | 'waiting'> & {
   /** New effects only. A pause carries no report. */
   readonly events: readonly CellEvent[]
   /** Outstanding calls across reports, excluding cleared timers. */
@@ -165,13 +179,41 @@ export type ActionHandler = (
   options: { id: number; signal: AbortSignal },
 ) => Json | Promise<Json>
 
-/** Output and final storage across every stop of an automatic run. */
-export type Result = Stop<'done'> & {
-  /** Text and images in emission order. */
-  output: readonly Output[]
-  /** Only this turn's writes, with the last value for each key. */
-  stored: Readonly<Record<string, Json>>
-}
+/**
+ * The outcome of every automatic run, fresh or in a session, on the host or in a guest.
+ * Host misuse throws `HostError` before the guest starts.
+ */
+export type Result = {
+  /** Text and images in emission order, up to the stop. */
+  readonly output: readonly Output[]
+  /** Only this session turn's writes, with the last value for each key. Empty elsewhere. */
+  readonly stored: Readonly<Record<string, Json>>
+} & (
+  | {
+      /** The guest finished. */
+      status: 'ok'
+    }
+  | {
+      /** Uncaught guest exception or syntax error. */
+      error: Failure
+      status: 'failed'
+    }
+  | {
+      /** The guest called an action outside its grants. */
+      status: 'denied'
+      /** The refused call, such as `fs.readText`. */
+      tool: string
+    }
+  | {
+      /** The exhausted budget. */
+      limit: Limit
+      status: 'limited'
+    }
+  | {
+      /** Caller cancellation, revocation or owner close. */
+      status: 'cancelled'
+    }
+)
 
 /**
  * The sandbox owner can suspend and restore cells. Host failures throw `Errors.HostError`.

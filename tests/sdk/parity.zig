@@ -8,14 +8,13 @@ pub fn main(init: std.process.Init) !void {
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
-        var receipt = try box.js.exec(args[2], .{});
-        defer receipt.deinit();
-        if (receipt.status != .exited or receipt.output.len == 0 or receipt.output[0] != .text)
-            return error.Unexpected;
-        return std.Io.File.stdout().writeStreamingAll(init.io, receipt.output[0].text);
+        var run = try box.js.exec(args[2], .{});
+        defer run.deinit();
+        if (run.output.len == 0 or run.output[0] != .text) return error.Unexpected;
+        return std.Io.File.stdout().writeStreamingAll(init.io, run.output[0].text);
     }
     if (args.len == 4 and std.mem.eql(u8, args[1], "--admission"))
-        return admission(box, args[2], args[3]);
+        return admission(init.gpa, box, args[2], args[3]);
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
     if (args.len == 4) {
@@ -58,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
                         try cell.reject(.{ .id = id, .message = "denied" });
                     } else try cell.resolve(.{ .id = id, .value = "42" });
                 },
-                .done, .failed => break,
+                .ok, .failed, .limited => break,
             }
             if (cell.state().status != .paused) try describe(cell.state(), out);
         } else return error.TooManySteps;
@@ -67,22 +66,35 @@ pub fn main(init: std.process.Init) !void {
     try out.flush();
 }
 
-fn admission(box: sdk.Sandbox, source: []const u8, script: []const u8) !void {
+fn admission(
+    gpa: std.mem.Allocator,
+    box: sdk.Sandbox,
+    source: []const u8,
+    script: []const u8,
+) !void {
     var session = try box.js.session.create(.{});
     defer session.deinit();
     try std.testing.expectError(error.Denied, session.exec(source, .{ .tools = &.{} }));
     var allowed = try session.exec(source, .{ .tools = &.{"js"} });
     defer allowed.deinit();
-    try std.testing.expect(allowed.status == .done);
     try std.testing.expectEqual(1, allowed.output.len);
     try std.testing.expectEqualStrings("42", allowed.output[0].text);
 
-    var result = try box.js.exec(script, .{});
-    defer result.deinit();
-    try std.testing.expect(result.status == .limited);
-    try std.testing.expect(result.status.limited == .operations);
-    try std.testing.expectEqual(1, result.output.len);
-    try std.testing.expectEqualStrings("before", result.output[0].text);
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    // A failed turn still reports the writes the session keeps.
+    const stop = "store('checkpoint', 42); throw new Error('oops')";
+    try std.testing.expectError(error.Failed, session.exec(stop, .{ .diagnostics = &diag }));
+    try std.testing.expectEqual(1, diag.stored.len);
+    try std.testing.expectEqualStrings("checkpoint", diag.stored[0].key);
+    try std.testing.expectEqualStrings("42", diag.stored[0].value);
+    var after = try session.exec("text(load('checkpoint'))", .{});
+    defer after.deinit();
+    try std.testing.expectEqualStrings("42", after.output[0].text);
+    try std.testing.expectError(error.Limited, box.js.exec(script, .{ .diagnostics = &diag }));
+    try std.testing.expectEqual(sdk.Limit.operations, diag.limit.?);
+    try std.testing.expectEqual(1, diag.output.len);
+    try std.testing.expectEqualStrings("before", diag.output[0].text);
     const probe = try box.fs.writeFile(.{ .path = "partial", .data = "ok", .mode = .create });
     try std.testing.expect(probe == .committed);
 }

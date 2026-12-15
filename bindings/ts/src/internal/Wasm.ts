@@ -41,6 +41,8 @@ export type Exports = {
     typed: number,
     checks: bigint,
     slice: bigint,
+    grants: number,
+    grantsLength: number,
   ): number
   zcc_waiting(cell: number): number
 }

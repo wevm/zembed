@@ -25,26 +25,25 @@ console.log((await sandbox.js.exec('text(1)')).status)
 var run = try init.io.concurrent(sdk.Sandbox.JavaScript.exec, .{
     sandbox.js, "for (;;) {}", .{},
 });
-if (run.cancel(init.io)) |receipt| {
-    var result = receipt;
-    defer result.deinit();
-    std.debug.assert(result.status == .cancelled);
+if (run.cancel(init.io)) |finished| {
+    var result = finished;
+    result.deinit();
 } else |err| if (err != error.Canceled) return err;
 var next = try sandbox.js.exec("text(1)", .{});
 defer next.deinit();
-std.debug.assert(next.status == .exited);
 ```
 
 ```rust
 // A ready future cancels only the first run.
-let first = sandbox.js.exec_with("for (;;) {}", sandbox::Exec::default().cancel(std::future::ready(()))).await?;
-assert_eq!(first.status, sandbox::Outcome::Cancelled);
+let cancel = sandbox::Exec::default().cancel(std::future::ready(()));
+let first = sandbox.js.exec_with("for (;;) {}", cancel).await;
+assert!(matches!(first, Err(zembed::RunError::Cancelled { .. })));
 let next = sandbox.js.exec("text(1)").await?;
-assert_eq!(next.status, sandbox::Outcome::Exited(0));
+assert_eq!(next.output, [zembed::Output::Text("1".into())]);
 ```
 
-The first request reports `cancelled` or propagates Zig’s `error.Canceled`. The second reports `exited`.
+The first request reports `cancelled`, or `error.Canceled` in Zig. The second reports `ok`.
 
 > **Session turns**
 >
-> Unlike a fresh run, a cancelled `session.exec` rejects with the abort reason. Restore a checkpoint before continuing an interrupted turn.
+> A cancelled `session.exec` also reports `cancelled`. Restore a checkpoint before continuing an interrupted turn.

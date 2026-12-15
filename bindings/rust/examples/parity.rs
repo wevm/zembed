@@ -6,8 +6,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 use zembed::{
-    Call, Error, Event, ExecOptions, Language, Output, Sandbox, SpawnOptions, State, Status,
-    TurnLimits, TurnOptions, json, sandbox,
+    Call, Error, Event, ExecOptions, Language, Output, RunError, Sandbox, SpawnOptions, State,
+    Status, TurnLimits, TurnOptions, json, sandbox,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -17,10 +17,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let source = args.next();
     let slice = args.next();
     if source.as_deref() == Some("--nested") {
-        let result = drive(sandbox.js.exec(&slice.ok_or("missing source")?))??;
-        let (sandbox::Outcome::Exited(0), Some(Output::Text(text))) =
-            (result.status, result.output.first())
-        else {
+        let run = drive(sandbox.js.exec(&slice.ok_or("missing source")?))??;
+        let Some(Output::Text(text)) = run.output.first() else {
             return Err("expected a successful text result".into());
         };
         write!(out, "{text}")?;
@@ -120,7 +118,10 @@ fn admission(
             ..ExecOptions::default()
         },
     ))?;
-    assert_eq!(denied, Err(Error::Denied));
+    assert_eq!(
+        denied,
+        Err(RunError::Host(sandbox::HostError::Driver(Error::Denied)))
+    );
     let allowed = drive(session.exec_with(
         source,
         ExecOptions {
@@ -128,15 +129,28 @@ fn admission(
             ..ExecOptions::default()
         },
     ))??;
-    assert_eq!(allowed.status, Status::Done);
     assert_eq!(allowed.output, [Output::Text("42".into())]);
-
-    let result = drive(sandbox.js.exec(script))??;
+    // A failed turn still reports the writes the session keeps.
+    let failed = drive(session.exec("store('checkpoint', 42); throw new Error('oops')"))?;
+    let Err(failed @ RunError::Failed { .. }) = failed else {
+        return Err(format!("expected a failed turn: {failed:?}").into());
+    };
     assert_eq!(
-        result.status,
-        sandbox::Outcome::Limited(sandbox::Limit::Operations)
+        failed.stored(),
+        &[("checkpoint".into(), zembed::json!(42))].into()
     );
-    assert_eq!(result.output, [Output::Text("before".into())]);
+    let after = drive(session.exec("text(load('checkpoint'))"))??;
+    assert_eq!(after.output, [Output::Text("42".into())]);
+
+    let result = drive(sandbox.js.exec(script))?;
+    assert_eq!(
+        result,
+        Err(RunError::Limited {
+            limit: sandbox::Limit::Operations,
+            output: vec![Output::Text("before".into())],
+            stored: zembed::Stored::new(),
+        })
+    );
     let probe = sandbox
         .fs
         .write_file(b"partial", b"ok", sandbox::files::Mode::Create)?;

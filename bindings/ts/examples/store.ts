@@ -5,12 +5,12 @@ import { memory } from 'zembed/stores'
 
 const store = memory()
 await using sandbox = await Sandbox.create({ files: { '/work/log': 'A' }, store })
-const { file } = await sandbox.fs.readText({ path: 'log' })
+const { file } = await sandbox.fs.readText('log')
 const request = { sequence: 1, stream: 'review' }
-const first = await sandbox.fs.edit({ file, newText: 'B', oldText: 'A', request })
+const first = await sandbox.fs.edit(file, { newText: 'B', oldText: 'A', request })
 
 await using next = await Sandbox.restore({ store })
-await next.fs.appendFile({ data: 'C', path: 'log' })
-const retry = await next.fs.edit({ file, newText: 'B', oldText: 'A', request })
+await next.fs.appendFile('log', 'C')
+const retry = await next.fs.edit(file, { newText: 'B', oldText: 'A', request })
 assert.deepEqual(retry, first)
-assert.equal((await next.fs.readText({ path: 'log' })).text, 'BC')
+assert.equal((await next.fs.readText('log')).text, 'BC')

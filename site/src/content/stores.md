@@ -18,14 +18,14 @@ import { memory } from 'zembed/stores'
 
 const store = memory()
 await using sandbox = await Sandbox.create({ files: { '/work/log': 'A' }, store })
-const { file } = await sandbox.fs.readText({ path: 'log' })
+const { file } = await sandbox.fs.readText('log')
 const request = { sequence: 1, stream: 'review' }
-await sandbox.fs.edit({ file, newText: 'B', oldText: 'A', request })
+await sandbox.fs.edit(file, { newText: 'B', oldText: 'A', request })
 
 await using next = await Sandbox.restore({ store })
-await next.fs.appendFile({ data: 'C', path: 'log' })
-const retry = await next.fs.edit({ file, newText: 'B', oldText: 'A', request })
-console.log(retry.status, (await next.fs.readText({ path: 'log' })).text)
+await next.fs.appendFile('log', 'C')
+const retry = await next.fs.edit(file, { newText: 'B', oldText: 'A', request })
+console.log(retry.status, (await next.fs.readText('log')).text)
 ```
 
 ```zig
@@ -107,7 +107,7 @@ const store = sqlite(db, { key: Buffer.from(process.env.STORE_KEY, 'hex') })
 await using sandbox = process.argv[2] === 'create'
   ? await Sandbox.create({ files: { '/work/status': 'ready' }, store })
   : await Sandbox.restore({ store })
-console.log((await sandbox.fs.readText({ path: 'status' })).text)
+console.log((await sandbox.fs.readText('status')).text)
 ```
 
 ```zig

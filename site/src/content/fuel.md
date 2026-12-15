@@ -25,15 +25,17 @@ if (result.status === 'limited') console.log(result.limit)
 
 ```zig
 // Lower the ceiling for this request only.
-var result = try sandbox.js.exec("for (;;) {}", .{ .limits = .{ .fuel = 21_000 } });
-defer result.deinit();
-std.debug.assert(result.status.limited == .fuel);
+var diag: sdk.Diagnostics = .init(init.gpa);
+defer diag.deinit();
+const options: sdk.Sandbox.Exec = .{ .limits = .{ .fuel = 21_000 }, .diagnostics = &diag };
+try std.testing.expectError(error.Limited, sandbox.js.exec("for (;;) {}", options));
+std.debug.assert(diag.limit == .fuel);
 ```
 
 ```rust
 // Lower the ceiling for this request only.
-let result = sandbox.js.exec_with("for (;;) {}", sandbox::Exec::default().fuel(21_000)).await?;
-assert_eq!(result.status, sandbox::Outcome::Limited(sandbox::Limit::Fuel));
+let result = sandbox.js.exec_with("for (;;) {}", sandbox::Exec::default().fuel(21_000)).await;
+assert!(matches!(result, Err(zembed::RunError::Limited { limit: sandbox::Limit::Fuel, .. })));
 ```
 
 The run stops at its own ceiling of 21,000 units and reports `fuel`.

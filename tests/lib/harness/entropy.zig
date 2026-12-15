@@ -14,7 +14,7 @@ pub fn main(init: std.process.Init) !void {
     defer session.deinit();
     var result = try session.exec(args[1], .{});
     defer result.deinit();
-    if (result.status != .done or result.output.len != 1) return error.Unexpected;
+    if (result.output.len != 1) return error.Unexpected;
     try std.Io.File.stdout().writeStreamingAll(io, result.output[0].text);
 }
 

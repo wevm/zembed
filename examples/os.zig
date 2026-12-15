@@ -25,6 +25,7 @@ pub fn main(init: std.process.Init) !void {
                 .actions = &.{
                     .{ .name = "price", .run = price },
                     .{ .name = "batch", .run = batch },
+                    .{ .name = "files", .run = writeMany },
                     .{ .name = "depth", .run = depth },
                     .{ .name = "bytes", .run = bytes },
                     .{ .name = "confirm", .run = confirm },
@@ -46,7 +47,6 @@ pub fn main(init: std.process.Init) !void {
         .{},
     );
     defer result.deinit();
-    if (result.status != .exited or result.status.exited != 0) return error.Unexpected;
     if (result.output.len != 1 or !std.mem.eql(u8, result.output[0].text, "42"))
         return error.Unexpected;
     var buf: [128]u8 = undefined;
@@ -64,7 +64,7 @@ pub fn main(init: std.process.Init) !void {
     if (counter.output.len != 1 or !std.mem.eql(u8, counter.output[0].text, "21"))
         return error.Unexpected;
 
-    try checkScope(view);
+    try checkScope(init.gpa, view);
     try checkTools(init, sandbox, view);
     try checkRevocation(init.io, sandbox, &started);
     started.reset();
@@ -80,8 +80,8 @@ fn checkClose(
     var active = try io.concurrent(sdk.Sandbox.JavaScript.exec, .{
         sandbox.js, "await sandbox.js.exec('await sandbox.jobs.hold()')", .{},
     });
-    defer if (active.cancel(io)) |receipt| {
-        var owned = receipt;
+    defer if (active.cancel(io)) |run| {
+        var owned = run;
         owned.deinit();
     } else |_| {};
     try started.waitTimeout(io, .{ .duration = .{
@@ -89,8 +89,7 @@ fn checkClose(
         .raw = .fromSeconds(5),
     } });
     sandbox.close();
-    const cancelled = try active.await(io);
-    if (cancelled.status != .cancelled) return error.Unexpected;
+    try std.testing.expectError(error.Canceled, active.await(io));
     if (view.js.exec("text(1)", .{})) |_| return error.Unexpected else |err| {
         if (err != error.Closed) return err;
     }
@@ -114,16 +113,14 @@ fn checkRevocation(io: std.Io, sandbox: sdk.Sandbox, started: *std.Io.Event) !vo
     var active = try io.concurrent(sdk.Sandbox.Scoped.exec, .{
         child.js, "await sandbox.js.exec('await sandbox.jobs.hold()')", .{},
     });
-    defer if (active.cancel(io)) |receipt| {
-        var owned = receipt;
+    defer if (active.cancel(io)) |run| {
+        var owned = run;
         owned.deinit();
     } else |_| {};
     try started.waitTimeout(io, .{ .duration = .{ .clock = .awake, .raw = .fromSeconds(5) } });
     parent.revoke();
     parent.revoke();
-    const cancelled = try active.await(io);
-    try std.testing.expect(cancelled.status == .cancelled);
-    try std.testing.expect(cancelled.output.len == 0);
+    try expectError(error.Canceled, active.await(io));
     try expectError(error.Closed, parent.scope(.{}));
     try expectError(error.Closed, child.scope(.{}));
     try expectError(error.Closed, child.js.exec("text(1)", .{}));
@@ -246,7 +243,7 @@ fn checkReuse(init: std.process.Init) !void {
     try std.testing.expectError(error.Closed, saved.view.?.js.exec("text(1)", .{}));
 }
 
-fn checkScope(view: sdk.Sandbox.View) !void {
+fn checkScope(gpa: std.mem.Allocator, view: sdk.Sandbox.View) !void {
     try std.testing.expect(view.capabilities.cwd == null);
     try std.testing.expect(view.capabilities.permissions == null);
     if (view.capabilities.tools.len != 1) return error.Unexpected;
@@ -255,20 +252,25 @@ fn checkScope(view: sdk.Sandbox.View) !void {
     if (disabled.js.exec("text(1)", .{})) |_| {
         return error.Unexpected;
     } else |err| if (err != error.Denied) return err;
-    if (view.js.exec("text(1)", .{ .tools = &.{} })) |receipt| {
-        var unexpected = receipt;
+    if (view.js.exec("text(1)", .{ .tools = &.{} })) |run| {
+        var unexpected = run;
         unexpected.deinit();
         return error.Unexpected;
     } else |err| if (err != error.Denied) return err;
-    var once = try view.js.exec("await sandbox.market.price()", .{
+    // An ungranted call stops the run. The diagnostics name the call.
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    const once = view.js.exec("await sandbox.market.price()", .{
         .tools = &.{"js"},
+        .diagnostics = &diag,
     });
-    defer once.deinit();
-    if (once.status.failed != .permission_denied) return error.Unexpected;
+    try std.testing.expectError(error.Denied, once);
+    try std.testing.expectEqualStrings("market.price", diag.tool.?);
     const bare = try view.scope(.{ .tools = &.{"js"} });
-    var denied = try bare.js.exec("await sandbox.market.price()", .{});
-    defer denied.deinit();
-    if (denied.status.failed != .permission_denied) return error.Unexpected;
+    const denied = bare.js.exec("text(1); setTimeout(() => {}, 1)", .{ .diagnostics = &diag });
+    try std.testing.expectError(error.Denied, denied);
+    try std.testing.expectEqualStrings("setTimeout", diag.tool.?);
+    try std.testing.expectEqualStrings("1", diag.output[0].text);
     if (bare.scope(.{ .tools = &.{"market"} })) |_| {
         return error.Unexpected;
     } else |err| if (err != error.Denied) return err;
@@ -277,18 +279,26 @@ fn checkScope(view: sdk.Sandbox.View) !void {
     var second = try bare.js.exec("text([typeof x,Date.now(),performance.now()])", .{});
     defer second.deinit();
     if (!std.mem.eql(u8, second.output[0].text, "[\"undefined\",0,0]")) return error.Unexpected;
-    var failed = try bare.js.exec("throw 'the cell ran past its step budget'", .{});
-    defer failed.deinit();
-    if (failed.status.failed != .guest) return error.Unexpected;
-    var limited = try bare.js.exec("for(;;){}", .{ .limits = .{ .fuel = 21_000 } });
-    defer limited.deinit();
-    if (limited.status.limited != .fuel) return error.Unexpected;
+    const failed = bare.js.exec("throw 'the cell ran past its step budget'", .{
+        .diagnostics = &diag,
+    });
+    try std.testing.expectError(error.Failed, failed);
+    try std.testing.expectEqualStrings("the cell ran past its step budget", diag.failure.?.message);
+    try std.testing.expect(diag.limit == null);
+    const limited = bare.js.exec("for(;;){}", .{
+        .limits = .{ .fuel = 21_000 },
+        .diagnostics = &diag,
+    });
+    try std.testing.expectError(error.Limited, limited);
+    try std.testing.expectEqual(sdk.Limit.fuel, diag.limit.?);
 }
 
 fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.View) !void {
     const expectError = std.testing.expectError;
     const native = try sandbox.invoke(.{ .name = "market.price" });
     try std.testing.expectEqualStrings("21", native.value);
+    const written = try sandbox.invoke(.{ .name = "market.files" });
+    try std.testing.expectEqualStrings("255", written.value);
     try expectError(error.Denied, view.invoke(.{ .name = "jobs.hold" }));
     try expectError(error.InvalidJson, view.invoke(.{ .name = "market.price", .input = "[" }));
     const scoped = try view.invoke(.{ .name = "market.batch" });
@@ -306,30 +316,34 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
         \\text(result.output[0].text)
     , .{ .tools = &.{ "js", "market" } });
     defer child.deinit();
-    try std.testing.expect(child.status == .done);
     try std.testing.expectEqualStrings("42", child.output[0].text);
+    // A child cannot widen the turn's grant. The session stops the turn at the call.
+    var diag = sdk.Diagnostics.init(init.gpa);
+    defer diag.deinit();
+    try expectError(error.Denied, session.exec("await sandbox.js.exec('text(1)', {tools: ['jobs']})", .{
+        .tools = &.{ "js", "market" },
+        .diagnostics = &diag,
+    }));
+    try std.testing.expectEqualStrings("js.exec", diag.tool.?);
     // Reject the entire batch before the write when a sibling requests an invalid limit.
-    var invalid = try sandbox.js.exec(
+    try expectError(error.Failed, sandbox.js.exec(
         \\await Promise.all([
-        \\  sandbox.fs.writeText({path: 'bad', text: 'partial'}),
+        \\  sandbox.fs.writeText('bad', 'partial'),
         \\  sandbox.js.exec('text(1)', {limits: {fuel: '42'}}).catch(() => 0),
         \\])
-    , .{});
-    defer invalid.deinit();
-    try std.testing.expect(invalid.status == .failed);
+    , .{}));
     _ = try sandbox.fs.writeFile(.{ .path = "bad", .data = "ok", .mode = .create });
-    var limited = try view.js.exec(
+    try expectError(error.Limited, view.js.exec(
         \\text(await sandbox.market.batch())
         \\await sandbox.market.price()
-    , .{});
-    defer limited.deinit();
-    try std.testing.expect(limited.status.limited == .operations);
+    , .{ .diagnostics = &diag }));
+    try std.testing.expectEqual(sdk.Limit.operations, diag.limit.?);
+    try std.testing.expectEqualStrings("255", diag.output[0].text);
     var files = try sandbox.js.exec(
-        \\const file = await sandbox.fs.readText({path: 'log'})
-        \\await sandbox.fs.writeText({path: 'copy', text: file.text})
+        \\const file = await sandbox.fs.readText('log')
+        \\await sandbox.fs.writeText('copy', file.text)
     , .{});
     defer files.deinit();
-    try std.testing.expect(files.status == .exited);
     var buf: [2]u8 = undefined;
     const copy = try sandbox.fs.readFile(.{ .path = "copy", .buffer = &buf });
     try std.testing.expectEqualStrings("21", copy);
@@ -337,9 +351,7 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
         .tools = &.{sdk.javascript(.{ .typescript = false })},
     });
     defer plain.deinit();
-    var typed = try plain.js.exec("const n: number = 2; text(n)", .{});
-    defer typed.deinit();
-    try std.testing.expect(typed.status.failed == .guest);
+    try expectError(error.Failed, plain.js.exec("const n: number = 2; text(n)", .{}));
 }
 
 fn confirm(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
@@ -348,7 +360,7 @@ fn confirm(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sd
         return .{ .message = @errorName(err) };
     };
     defer result.deinit();
-    if (result.status != .exited or result.output.len != 1 or
+    if (result.output.len != 1 or
         !std.mem.eql(u8, result.output[0].text, call.input))
         return .{ .message = "Unexpected result" };
     return .{ .value = call.input };
@@ -391,6 +403,17 @@ fn batch(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.
     for (0..256) |i| {
         _ = call.sandbox.invoke(.{ .name = "market.price" }) catch |err| {
             if (err == error.Canceled) return error.Canceled;
+            if (i == 255 and err == error.Limit) return .{ .value = "255" };
+            return .{ .message = @errorName(err) };
+        };
+    }
+    return .{ .message = "Unbounded" };
+}
+
+fn writeMany(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    // File operations share the run's 256 calls with the outer action.
+    for (0..256) |i| {
+        _ = call.sandbox.fs.writeFile(.{ .path = "budget", .data = "x" }) catch |err| {
             if (i == 255 and err == error.Limit) return .{ .value = "255" };
             return .{ .message = @errorName(err) };
         };

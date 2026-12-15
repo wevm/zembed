@@ -85,6 +85,7 @@ function busy(): never {
 }
 
 type Owner = {
+  narrow(tools?: readonly string[]): void
   close(): void
   exclusive<T>(operation: () => T): T
   live(): number
@@ -115,7 +116,6 @@ function open(
   options: {
     finish?: () => void
     first: () => number
-    onLimit?: (limit: 'fuel' | 'memoryBytes') => void
     restored?: 'waiting' | 'paused'
     shared?: Driver.Batch['shared'] | undefined
   },
@@ -139,11 +139,17 @@ function open(
   function step(operation: () => number): State {
     try {
       const code = operation()
-      if (code === 2 && options.onLimit) {
-        const limit = wasm.zcc_limit(handle)
-        if (limit) options.onLimit(limit === 1 ? 'fuel' : 'memoryBytes')
-      }
-      const stop = report(owner, { code, pending, recover })
+      const limit = code === 2 ? wasm.zcc_limit(handle) : 0
+      const failed = report(owner, { code, pending, recover })
+      // The engine reports a fuel or heap stop as a failure with diagnostic text. Name the limit.
+      const stop: State = limit
+        ? {
+            events: failed.events,
+            limit: limit === 1 ? 'fuel' : 'memoryBytes',
+            pending: [],
+            status: 'limited',
+          }
+        : failed
       if (stop.status === 'waiting') {
         recover = false
         if (options.shared && !options.shared.tree) {
@@ -153,7 +159,7 @@ function open(
         }
       }
       // A terminal session turn no longer owns the handle, even before its caller closes it.
-      if (options.finish && (stop.status === 'done' || stop.status === 'failed')) {
+      if (options.finish && stop.status !== 'paused' && stop.status !== 'waiting') {
         handle = 0
         options.finish()
       }
@@ -236,7 +242,7 @@ function resumed(phase: number) {
 function turn(
   owner: Owner,
   options: {
-    input: spawn.Options
+    input: exec.Options
     source: string
     finish: () => void
     shared?: Driver.Batch['shared'] | undefined
@@ -254,7 +260,14 @@ function turn(
     first: () =>
       argument(owner.wasm, {
         bytes: encoder.encode(options.source),
-        use: (ptr, len) => owner.wasm.zcc_turn(handle, ptr, len, typed, checks, slice),
+        use: (ptr, len) => {
+          if (!input.tools) return owner.wasm.zcc_turn(handle, ptr, len, typed, checks, slice, 0, 0)
+          return argument(owner.wasm, {
+            bytes: encoder.encode(JSON.stringify(input.tools)),
+            use: (at, size) =>
+              owner.wasm.zcc_turn(handle, ptr, len, typed, checks, slice, at, size),
+          })
+        },
       }),
   })
 }
@@ -378,12 +391,14 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
         notify?.(event)
       }
       driving = true
+      owner.narrow(turn.tools)
       try {
         return await Driver.run((slice) => {
           const input = { ...turn, limits: { ...turn.limits, slice } }
           return exclusive(() => spawn(source, input, turn.shared))
         }, turn)
       } finally {
+        owner.narrow()
         driving = false
       }
     },
@@ -424,6 +439,13 @@ async function reactor(defaults: Policy.Defaults) {
       wasm.zcc_bind?.(handle)
     }
     return {
+      narrow(tools) {
+        if (!sandbox || !policies.has(handle >>> 0)) return
+        policies.set(
+          handle >>> 0,
+          tools && !tools.includes('fs') ? { ...sandbox, fs: { provider: () => null } } : sandbox,
+        )
+      },
       close() {
         if (!handle) return
         if (!sandbox || policies.delete(handle >>> 0)) wasm.zcc_close(handle)
@@ -449,6 +471,13 @@ async function reactor(defaults: Policy.Defaults) {
 }
 
 type Reactor = Awaited<ReturnType<typeof reactor>>
+
+// The current owner supplies private roots on both open and restore. Never revive a provider.
+function workspace(host: Reactor, sandbox: Sandbox) {
+  if (host.wasm.zcc_lib?.() !== 2 || sandbox.fs || host.defaults.sandbox?.fs) return sandbox
+  const { fs, cwd } = host.defaults.bindings()
+  return { ...sandbox, fs, cwd }
+}
 
 function restore(
   host: Reactor,
@@ -487,7 +516,11 @@ function restore(
     },
   })
   if (!handle) throw new Errors.HostError('invalid-snapshot', 'Cannot restore the snapshot.')
-  return { owner: bind(handle, sandbox), phase, defaults: { ...defaults, limits, sandbox } }
+  return {
+    owner: bind(handle, workspace(host, sandbox)),
+    phase,
+    defaults: { ...defaults, limits, sandbox },
+  }
 }
 
 function allocate(host: Reactor, options: spawn.Options) {
@@ -495,6 +528,7 @@ function allocate(host: Reactor, options: spawn.Options) {
   const { limits = {}, sandbox = {}, storageBytes = 1 << 20, stored = {} } = options
   validate(sandbox)
   const context = JSON.stringify({
+    grants: defaults.bindings().names,
     all_tools: options.allTools,
     ordered: true,
     room: limit(storageBytes, 0xffffffff),
@@ -508,7 +542,11 @@ function allocate(host: Reactor, options: spawn.Options) {
     BigInt(limit(limits.maxChecks ?? maxChecks)),
     BigInt(limit(limits.slice ?? 0)),
   )
-  return { context, owner: bind(handle, sandbox), defaults: { ...defaults, limits, sandbox } }
+  return {
+    context,
+    owner: bind(handle, workspace(host, sandbox)),
+    defaults: { ...defaults, limits, sandbox },
+  }
 }
 
 function start(
@@ -518,7 +556,6 @@ function start(
     source: string
     run: Wasm.Exports['zcc_start']
     shared?: Driver.Batch['shared']
-    onLimit?: (limit: 'fuel' | 'memoryBytes') => void
   },
 ) {
   const { wasm } = owner
@@ -533,7 +570,6 @@ function start(
             use: (src, size) => options.run(owner.live(), ptr, len, src, size),
           }),
       }),
-    ...(options.onLimit && { onLimit: options.onLimit }),
   })
 }
 
@@ -541,9 +577,9 @@ function start(
 function isolated(host: Reactor) {
   const { bind, exclusive, wasm } = host
   return (options: {
+    bindings: ReturnType<Policy.Defaults['bindings']>
     fuel: number
     memoryBytes: number
-    onLimit: (limit: 'fuel' | 'memoryBytes') => void
     parent: number
     shared: Driver.Batch['shared']
     source: string
@@ -554,13 +590,12 @@ function isolated(host: Reactor) {
       const handle = parent
         ? wasm.zcc_child(parent, memoryBytes, fuel)
         : wasm.zcc_isolated(memoryBytes, fuel)
-      if (!handle || handle === -1) {
-        options.onLimit(handle === -1 ? 'fuel' : 'memoryBytes')
-        throw new Errors.HostError('out-of-memory', 'Cannot allocate a cell within the budget.')
-      }
-      return start(bind(handle), {
-        context: '{"ordered":true,"room":0,"stored":[]}',
-        onLimit: options.onLimit,
+      // A child that cannot borrow its budget stops the run as a limit, never a host failure.
+      if (!handle || handle === -1) return handle === -1 ? 'fuel' : 'memoryBytes'
+      const { names, fs, cwd } = options.bindings
+      const policy = wasm.zcc_lib?.() === 2 ? { cwd, entropy: false as const, fs } : undefined
+      return start(bind(handle, policy), {
+        context: JSON.stringify({ ordered: true, room: 0, stored: [], grants: names }),
         run: host.defaults.typescript ? wasm.zcc_start_ts! : wasm.zcc_start,
         shared,
         source: options.source,

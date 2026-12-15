@@ -8,7 +8,7 @@ Each fresh run starts with clean globals, zero clocks and the same random seed. 
 
 |Execution mode|Entry point|Host receives|
 |---|---|---|
-|Automatic|`sandbox.js.exec`|A terminal [receipt](#errors).|
+|Automatic|`sandbox.js.exec`|A terminal [result](#errors).|
 |Automatic turn|`session.exec`|Output, writes and any guest error.|
 |Manual|`sandbox.js.spawn`|A live cell at its first stop.|
 |Manual turn|`session.spawn`|A live turn inside the session.|

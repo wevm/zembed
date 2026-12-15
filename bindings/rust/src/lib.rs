@@ -14,7 +14,7 @@ pub use listeners::{EventKind, Subscription};
 pub use native::WasmHost;
 #[cfg(feature = "web")]
 pub use providers::{ByteSource, Clock, Exchange, Grants, JavaScriptSandbox, Workspace};
-pub use run::{ActionError, EventHandler, ExecOptions, ExecResult};
+pub use run::{ActionError, EventHandler, ExecOptions, Run, RunError};
 pub use sandbox::Sandbox;
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
@@ -156,9 +156,11 @@ pub enum Status {
     /// Continue with another fuel slice.
     Paused,
     /// The module finished successfully.
-    Done,
-    /// The module failed. Read `State::error`.
+    Ok,
+    /// The module threw or failed to parse. Read `State::error`.
     Failed,
+    /// The engine stopped the module at a fuel or heap ceiling.
+    Limited(sandbox::Limit),
 }
 
 /// A request from a cell to its host.
@@ -355,7 +357,7 @@ impl sandbox::JavaScript {
             #[cfg(feature = "web")]
             sandbox: options.sandbox,
         };
-        let (mut handle, context) = self.allocate(options_for_cell, previous)?;
+        let (mut handle, context) = self.allocate(options_for_cell, previous, false)?;
         let status = handle.spawn(source, options.language, &context)?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.update(status)?;
@@ -366,6 +368,7 @@ impl sandbox::JavaScript {
         &self,
         options: SessionOptions<'_>,
         previous: Option<Cell>,
+        session: bool,
     ) -> Result<(native::Handle, String), Error> {
         #[derive(serde::Serialize)]
         struct Entry {
@@ -377,6 +380,8 @@ impl sandbox::JavaScript {
             stored: Vec<Entry>,
             room: u32,
             ordered: bool,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            grants: Option<Vec<&'a str>>,
             #[serde(skip_serializing_if = "Option::is_none")]
             all_tools: Option<&'a serde_json::value::RawValue>,
         }
@@ -396,13 +401,14 @@ impl sandbox::JavaScript {
                 None => options.storage_bytes,
             },
             ordered: true,
+            grants: session.then(|| self.names()),
             all_tools: options.all_tools,
         })?;
         let handle = native::Handle::open(
             previous.map(|cell| cell.handle),
             options.limits.restricted(self.limits).ok_or(Error::Open)?,
             #[cfg(feature = "web")]
-            self.sandbox.restrict(options.sandbox),
+            self.providers(options.sandbox),
         )?;
         Ok((handle, context))
     }
@@ -476,10 +482,10 @@ impl sandbox::JavaScript {
             limits.restricted(self.limits).ok_or(Error::Restore)?,
             session,
             #[cfg(feature = "web")]
-            self.sandbox.restrict(grants),
+            self.providers(grants),
         )?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
-        if status != Status::Done {
+        if status != Status::Ok {
             cell.recover_pending = status == Status::Paused;
             cell.update(status)?;
             cell.state.events.clear();
@@ -502,7 +508,7 @@ impl Cell {
             handle,
             owner,
             state: State {
-                status: Status::Done,
+                status: Status::Ok,
                 events: vec![],
                 pending: vec![],
                 error: None,
@@ -632,7 +638,13 @@ impl Cell {
             }
         }
         let stalled = status == Status::Waiting && self.state.pending.is_empty();
-        self.state.status = if stalled { Status::Failed } else { status };
+        self.state.status = if stalled {
+            Status::Failed
+        } else if status == Status::Failed {
+            self.handle.limit()?.map_or(Status::Failed, Status::Limited)
+        } else {
+            status
+        };
         self.state.events = events;
         self.state.error = if stalled {
             Some(Failure::from(

@@ -1,4 +1,5 @@
 /** Translate SDK calls to the private volume ABI. One synchronous call owns the slab. @module */
+import type { FileRequest, Json } from '../Cell.js'
 import type { Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
 import { HostError } from '../Sandbox.js'
 import type { Store } from '../Sandbox.js'
@@ -21,6 +22,16 @@ const op = {
   all: 8,
   put: 9,
   overwrite: 10,
+  upsert: 11,
+  stat: 12,
+  list: 13,
+  mkdir: 14,
+  rename: 15,
+  remove: 16,
+  copy: 17,
+  truncate: 18,
+  glob: 19,
+  mkdtemp: 20,
 } as const
 const errors: Readonly<Record<number, HostError['code']>> = {
   4: 'denied',
@@ -30,6 +41,10 @@ const errors: Readonly<Record<number, HostError['code']>> = {
   8: 'invalid-text',
   9: 'unsupported',
   10: 'not-found',
+  11: 'not-directory',
+  12: 'is-directory',
+  13: 'not-empty',
+  14: 'already-exists',
   32: 'already-exists',
   33: 'corrupt',
   34: 'gap',
@@ -55,6 +70,7 @@ type Request = {
   a?: Bytes
   b?: Bytes
   file?: File
+  whole?: boolean
   retry?: { sequence: number; stream: string } | undefined
   start?: number
   end?: number
@@ -86,6 +102,7 @@ export type View = {
   permissions: Readonly<Required<Permissions>>
   fs: Files
   during(signal: AbortSignal): Files
+  provider(request: FileRequest): Json
   scope(options: Options, revoked: AbortSignal): View
 }
 
@@ -169,7 +186,7 @@ function call(machine: Machine, request: Request) {
   const b = 'b' in request ? payload(request.b) : ''
   const start = file ? index(file.startByte) : (request.start ?? 0)
   const end = file ? index(file.endByte) : (request.end ?? max)
-  const whole = file ? file.whole : false
+  const whole = file ? file.whole : (request.whole ?? false)
   if (typeof whole !== 'boolean') throw new HostError('invalid-range')
   const expected = file ? revisionOf(machine, file.version) : 0
   const retry = request.retry
@@ -188,7 +205,10 @@ function call(machine: Machine, request: Request) {
   const upload =
     typeof a !== 'string' &&
     lengthOf(a) >= 32 << 10 &&
-    (request.op === op.put || request.op === op.overwrite || request.op === op.seed)
+    (request.op === op.put ||
+      request.op === op.overwrite ||
+      request.op === op.seed ||
+      request.op === op.upsert)
       ? borrow(a)
       : undefined
   const { handle, wasm } = machine
@@ -313,20 +333,51 @@ function written(machine: Machine, words: Uint32Array): Committed<Uint8Array> {
   }
 }
 
+function data(reply: Uint32Array) {
+  return reply[5] ? new Uint8Array(reply.buffer, reply[7]!, reply[5]) : new Uint8Array()
+}
+
+function names(reply: Uint32Array) {
+  return reply[5] ? decoder.decode(data(reply)).split('\0') : []
+}
+
+function kind(reply: Uint32Array) {
+  return reply[4] ? 'directory' : 'file'
+}
+
 function bind(machine: Machine, access: Access): Files {
+  function stat(path: string) {
+    return call(machine, { access, op: op.stat, path })
+  }
   return {
-    async appendFile(options) {
-      const reply = call(machine, { access, op: op.append, path: options.path, a: options.data })
+    async access(path) {
+      stat(path)
+    },
+    async appendFile(path, a) {
+      const reply = call(machine, { access, op: op.append, path, a })
       return written(machine, reply)
     },
-    async edit(options) {
+    async copyFile(path, a, options = {}) {
+      call(machine, { access, op: op.copy, path, a, start: options.exclusive ? 1 : 0 })
+    },
+    async cp(path, a, options = {}) {
+      call(machine, {
+        access,
+        op: op.copy,
+        path,
+        a,
+        start: options.force === false ? 3 : 2,
+        whole: options.recursive ?? false,
+      })
+    },
+    async edit(file, options) {
       if (
         Object.keys(options).some(
-          (k) => !['file', 'oldText', 'newText', 'replaceAll', 'request'].includes(k),
+          (k) => !['oldText', 'newText', 'replaceAll', 'request'].includes(k),
         )
       )
         throw new HostError('unsupported')
-      const { file, replaceAll = false } = options
+      const { replaceAll = false } = options
       if (!file || typeof replaceAll !== 'boolean') throw new HostError('unsupported')
       const reply = call(machine, {
         access,
@@ -341,19 +392,40 @@ function bind(machine: Machine, access: Access): Files {
       if (reply[0] === 3) return { status: 'ambiguous' }
       return commit(machine, reply)
     },
-    async readFile(options) {
-      const { path, range } = options
+    async glob(path) {
+      return names(call(machine, { access, op: op.glob, path }))
+    },
+    async mkdir(path, options = {}) {
+      call(machine, { access, op: op.mkdir, path, whole: options.recursive ?? false })
+    },
+    async mkdtemp(path) {
+      return pathOf(call(machine, { access, op: op.mkdtemp, path }))
+    },
+    readdir: (async (path: string, options: { withFileTypes?: boolean } = {}) => {
+      const entries = names(call(machine, { access, op: op.list, path }))
+      if (!options.withFileTypes) return entries
+      return entries.map((name) => ({
+        name,
+        type: kind(stat(path === '.' ? name : `${path}/${name}`)),
+      }))
+    }) as Files['readdir'],
+    readFile: (async (
+      path: Bytes,
+      options?: 'utf8' | { range?: { length: number; offset: bigint } },
+    ) => {
+      const range = options === 'utf8' ? undefined : options?.range
       const offset = range?.offset
       if (range !== undefined && (typeof offset !== 'bigint' || offset < 0n))
         throw new HostError('invalid-range')
       const start = offset === undefined ? 0 : Math.min(max, Number(offset))
       const end = range ? index(range.length) : max
       const reply = call(machine, { access, op: op.read, path, start, end })
-      if (!reply[5]) return new Uint8Array()
-      return new Uint8Array(new Uint8Array(reply.buffer, reply[7]!, reply[5]))
-    },
-    async readText(options) {
-      const { path, startLine = 1, lineCount = max } = options
+      return options === 'utf8'
+        ? new TextDecoder(undefined, { ignoreBOM: true }).decode(data(reply))
+        : new Uint8Array(data(reply))
+    }) as Files['readFile'],
+    async readText(path, options = {}) {
+      const { startLine = 1, lineCount = max } = options
       const reply = call(machine, {
         access,
         op: op.text,
@@ -377,32 +449,108 @@ function bind(machine: Machine, access: Access): Files {
         truncated: false,
       }
     },
-    async writeFile(options) {
-      const { mode, path, data } = options
-      if (mode !== 'create' && mode !== 'replace') throw new HostError('unsupported')
+    async realpath(path) {
+      return pathOf(stat(path))
+    },
+    async rename(path, a) {
+      call(machine, { access, op: op.rename, path, a })
+    },
+    async rm(path, options = {}) {
+      call(machine, {
+        access,
+        op: op.remove,
+        path,
+        whole: options.recursive ?? false,
+        start: options.force ? 1 : 0,
+      })
+    },
+    async stat(path) {
+      const reply = stat(path)
+      return { size: reply[3]!, type: kind(reply) }
+    },
+    async truncate(path, length = 0) {
+      call(machine, { access, op: op.truncate, path, start: index(length) })
+    },
+    async unlink(path) {
+      call(machine, { access, op: op.remove, path, start: 2 })
+    },
+    async writeFile(path, data, options) {
+      const mode = options?.mode
+      if (mode !== undefined && mode !== 'create' && mode !== 'replace')
+        throw new HostError('unsupported')
       const reply = call(machine, {
         access,
-        op: mode === 'create' ? op.put : op.overwrite,
+        op: mode ? { create: op.put, replace: op.overwrite }[mode] : op.upsert,
         path,
         a: data,
       })
       if (reply[0] === 1) return { status: 'conflict' }
       return written(machine, reply)
     },
-    async writeText(options) {
-      if (Object.keys(options).some((k) => !['file', 'path', 'text'].includes(k)))
-        throw new HostError('unsupported')
-      const { file, path } = options
-      if ('file' in options && (!file || 'path' in options)) throw new HostError('unsupported')
-      const a = text(options.text)
-      if (file)
+    async writeText(path, value) {
+      const a = text(value)
+      if (typeof path !== 'string')
         return commit(
           machine,
-          call(machine, { access, op: op.replace, file, path: text(file.path), a }),
+          call(machine, { access, op: op.replace, file: path, path: text(path.path), a }),
         )
       return commit(machine, call(machine, { access, op: op.create, path: text(path), a }))
     },
   }
+}
+
+// Node 24 lacks Uint8Array base64 methods, and the package supports Node 23.6.
+function toBase64(bytes: Uint8Array) {
+  let binary = ''
+  for (let at = 0; at < bytes.length; at += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000))
+  return btoa(binary)
+}
+
+function fromBase64(text: string) {
+  const binary = atob(text)
+  const bytes = new Uint8Array(binary.length)
+  for (let at = 0; at < binary.length; at++) bytes[at] = binary.charCodeAt(at)
+  return bytes
+}
+
+// Node runs inside the cell import. Only the independent volatile volume can answer synchronously.
+function provide(machine: Machine, access: Access, request: FileRequest): Json {
+  if (machine.stored) throw new HostError('unsupported')
+  if (request.op === 'rename') {
+    call(machine, { access, op: op.rename, path: request.from, a: request.to })
+    return {}
+  }
+  const { path } = request
+  if (request.op === 'read') {
+    try {
+      if (call(machine, { access, op: op.stat, path })[4]) return { kind: 'dir' }
+      return { kind: 'file', data: toBase64(data(call(machine, { access, op: op.read, path }))) }
+    } catch (error) {
+      if (error instanceof HostError && error.code === 'not-found') return { kind: 'none' }
+      throw error
+    }
+  }
+  if (request.op === 'list') {
+    const entries = names(call(machine, { access, op: op.list, path }))
+    return {
+      entries: entries.map((name) => {
+        const entry = call(machine, { access, op: op.stat, path: `${path}/${name}` })
+        return [name, entry[4] ? 'dir' : 'file']
+      }),
+    }
+  }
+  if ('data' in request)
+    call(machine, {
+      access,
+      path,
+      op: request.op === 'append' ? op.append : op.upsert,
+      a: fromBase64(request.data),
+    })
+  // The Node adapter checks recursion and existence before publishing the tree operation.
+  else
+    call(machine, { access, path, op: request.op === 'mkdir' ? op.mkdir : op.remove, whole: true })
+  return {}
 }
 
 function narrow(access: Access, options: Options) {
@@ -434,6 +582,7 @@ function view(machine: Machine, access: Access): View {
     cwd: decoder.decode(access.cwd),
     permissions: Object.freeze({ read: paths(access.read), write: paths(access.write) }),
     fs: files(access),
+    provider: (request) => provide(machine, access, request),
     during: (revoked) => files({ ...access, revoked }),
     scope(options, revoked) {
       const next = narrow(access, options)

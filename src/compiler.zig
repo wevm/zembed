@@ -355,10 +355,10 @@ pub const Compiler = struct {
     arena: std.heap.ArenaAllocator,
     /// The source index each function records.
     source: u32 = 0,
-    /// The first module an `import` declaration names. A cell can load no module, so after a
-    /// clean parse the source fails at module load.
+    /// Without an image hook, report the first unavailable module after a clean parse.
     import_name: ?[]const u8 = null,
     image_import: bool = false,
+    image_bindings: std.ArrayList(ImageBinding) = .empty,
     is_module: bool = false,
     typed: bool = false,
     // A return annotation at the start of a ternary arm competes with its colon.
@@ -1087,7 +1087,11 @@ pub const Compiler = struct {
     /// Emits scope `s`'s entry block: a box for each captured declaration, then each hoisted
     /// function. The scope's entry jump comes here, and the block jumps back after it.
     fn emitEntry(c: *Compiler, s: *Scope) Error!void {
-        var needed = s.hoisted.items.len > 0;
+        const imports = if (s.parent == null and s.func.parent == null)
+            c.image_bindings.items
+        else
+            &.{};
+        var needed = s.hoisted.items.len > 0 or imports.len > 0;
         for (s.decls.items) |d| {
             const decl = s.func.decls.items[d];
             needed = needed or decl.global or decl.captured or decl.kind == .@"var" or decl.kind == .private;
@@ -1099,7 +1103,20 @@ pub const Compiler = struct {
         }
         const over = try c.emitJump(.jump);
         c.patch(s.entry);
+        // Link before even declaring session globals. A missing export leaves no bindings.
+        for (imports) |binding| {
+            try c.emitU16(.push_const, binding.specifier);
+            if (binding.name) |name| try c.emitU16(.push_const, name) else try c.emit(.push_null);
+            try c.emit(.push_true);
+            try c.emit(.import_call);
+            if (binding.decl == null) try c.emit(.pop);
+        }
         try c.emitEntryOps(s);
+        var i = imports.len;
+        while (i > 0) {
+            i -= 1;
+            if (imports[i].decl) |d| try c.emitInit(d);
+        }
         try c.emitLoop(s.entry + 4);
         c.patch(over);
     }
@@ -2377,7 +2394,11 @@ pub fn compile(
     }
     const top = try openTop(&c, async_top);
     top.non_strict = kind == .classic_script and !useStrict(src);
-    while (c.tok.kind != .eof) try statement(p);
+    while (c.tok.kind != .eof) {
+        // Session turns keep script globals but allow imports at the top level.
+        c.item = !modules and c.image_import and async_top;
+        try statement(p);
+    }
     try c.emit(.push_undefined);
     try c.emit(.ret);
     try c.closeScope();
@@ -3010,7 +3031,8 @@ fn moduleItem(p: Parser, item: bool) Error!void {
         if (modules or c.image_import) return expressionStatement(p);
         return c.fail(c.tok.start, "unsupported syntax");
     }
-    const allowed = c.is_module and (item or (!modules and c.scope.parent == null));
+    const allowed = if (modules) c.is_module and item else item or
+        (!c.image_import and c.is_module and c.scope.parent == null);
     if (!allowed) return c.fail(c.tok.start, "unsupported syntax");
     if (typescript and c.typed and try Ts.moduleItemAhead(p, is_import)) return;
     if (is_import) return importDeclaration(p);
@@ -3069,11 +3091,10 @@ fn importAhead(p: Parser) bool {
     return p.is("(") or p.is(".");
 }
 
-/// Skips an `import` declaration and records the module it names. A build with `modules`
-/// declares its bindings and records its entries instead (ECMA-262 16.2.2).
+/// Parse the bindings for a linker or image hook. Without either, record the failed load.
 fn importDeclaration(p: Parser) Error!void {
     const c = p.c;
-    if (modules) return moduleImport(p);
+    if (modules or c.image_import) return moduleImport(p);
     try p.advance();
     while (c.tok.kind != .string) {
         if (c.tok.kind == .eof) return p.unexpected();
@@ -3088,11 +3109,29 @@ fn importDeclaration(p: Parser) Error!void {
 /// A binding an import declaration makes: `name` null binds the namespace.
 const ImportBinding = struct { local: []const u8, name: ?[]const u16, at: u32 };
 
+/// An image resolves constant keys at entry, after the host supplies the grants.
+const ImageBinding = struct { specifier: u16, name: ?u16 = null, decl: ?u16 = null };
+
+fn imageImport(p: Parser, bindings: []const ImportBinding) Error!void {
+    const c = p.c;
+    assert(c.image_import);
+    assert(c.func.parent == null);
+    const specifier = try c.addConst(.{ .string = try stringToken(p) });
+    try p.semicolon();
+    if (bindings.len == 0) try c.image_bindings.append(c.alloc(), .{ .specifier = specifier });
+    for (bindings) |b| {
+        const decl = try c.declare(c.scope, b.local, .@"const", b.at);
+        const name = if (b.name) |s| try c.addConst(.{ .string = s }) else null;
+        try c.image_bindings.append(c.alloc(), .{ .specifier = specifier, .name = name, .decl = decl });
+    }
+}
+
 fn moduleImport(p: Parser) Error!void {
     const c = p.c;
-    c.meta.linked = true;
+    if (modules) c.meta.linked = true;
     try p.advance();
     if (c.tok.kind == .string) {
+        if (!modules) return imageImport(p, &.{});
         _ = try moduleRequest(p);
         return p.semicolon();
     }
@@ -3129,6 +3168,10 @@ fn moduleImport(p: Parser) Error!void {
 fn importFrom(p: Parser, bindings: []const ImportBinding, phase: Phase) Error!void {
     const c = p.c;
     try expectWord(p, "from");
+    if (!modules) {
+        if (phase != .evaluation) return p.unexpected();
+        return imageImport(p, bindings);
+    }
     const request = try phasedRequest(p, phase);
     try p.semicolon();
     assert(request < c.meta.requests.items.len);

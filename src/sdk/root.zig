@@ -3,6 +3,7 @@
 const std = @import("std");
 const backend = @import("backend");
 const volume = @import("files");
+const guest = @import("guest_files.zig").Guest(Sandbox.Files);
 pub const stores = @import("stores.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -81,6 +82,8 @@ const Adapter = struct {
     allocator: Allocator,
     sandbox: JavaScriptSandbox,
     grants: Grants,
+    files: ?Sandbox.Files = null,
+    enabled: bool = true,
 
     fn call(
         ctx: ?*anyopaque,
@@ -110,7 +113,7 @@ const Adapter = struct {
     ) !void {
         const s = self.sandbox;
         const grants = self.grants;
-        if (eql(op, "fs")) return self.workspace(input, out);
+        if (eql(op, "fs")) return self.workspace(gpa, input, out);
         if (eql(op, "exchange")) {
             const exchange = s.exchange orelse return error.Denied;
             if (!grants.exchange or input != .string) return error.Denied;
@@ -131,7 +134,10 @@ const Adapter = struct {
             .random = grants.random and s.random != null,
         }, .{}, out);
         if (eql(op, "info")) {
-            try out.print("{{\"connected\":{},\"env\":{{", .{s.fs != null});
+            const connected = s.fs != null or self.files != null;
+            try out.print("{{\"connected\":{},", .{connected});
+            if (self.files != null) try out.writeAll("\"append\":true,");
+            try out.writeAll("\"env\":{");
             var comma = false;
             for (s.env) |entry| {
                 if (grants.env) |names| {
@@ -168,9 +174,9 @@ const Adapter = struct {
         try out.print("{d}", .{number});
     }
 
-    fn workspace(self: Adapter, input: std.json.Value, out: *Io.Writer) !void {
+    fn workspace(self: Adapter, gpa: Allocator, input: std.json.Value, out: *Io.Writer) !void {
         const s = self.sandbox;
-        const provider = s.fs orelse return error.Denied;
+        if (!self.enabled) return error.Denied;
         const op = try field(input, "op");
         const rename = eql(op, "rename");
         const path = try field(input, if (rename) "from" else "path");
@@ -190,6 +196,8 @@ const Adapter = struct {
             if (rename and !allowed(s.write, self.grants.write, try field(input, "to")))
                 return error.Denied;
         }
+        if (self.files) |files| return guest.workspace(files, gpa, input, out);
+        const provider = s.fs orelse return error.Denied;
         if (!provider(s.context, input, out)) return error.Denied;
     }
 
@@ -242,7 +250,83 @@ const Adapter = struct {
 };
 
 pub const Language = backend.Language;
-pub const Status = backend.State;
+/// The stop of a manual cell or turn. `State.limit` names the bound of a `limited` stop.
+pub const Status = enum { waiting, paused, ok, failed, limited };
+/// The bound that stopped a run.
+pub const Limit = enum { fuel, memory_bytes, operations, output_bytes };
+/// Every exec returns a `Run` or one of these errors. `Diagnostics` holds each stop's details.
+pub const ExecError = Sandbox.Admission || error{ Failed, Denied, Limited } || Io.Cancelable;
+
+/// A run that finished normally. Owns output and stored values until deinit.
+/// A fresh run stores nothing. A session turn holds its own writes, the last for each key.
+pub const Run = struct {
+    output: []const Output = &.{},
+    stored: []const Stored = &.{},
+    arena: Arena,
+
+    pub fn deinit(run: *Run) void {
+        run.arena.deinit();
+        run.* = undefined;
+    }
+};
+
+/// Details of the last exec that returned `Failed`, `Denied` or `Limited`. A revocation or
+/// close that cancels a run clears it. Admission errors, caller cancellation and successful
+/// runs leave it unchanged. The diagnostics own their slices until deinit.
+pub const Diagnostics = struct {
+    /// Set for `error.Failed`: a guest exception or an invalid nested request.
+    failure: ?Failure = null,
+    /// Set for `error.Denied`: the ungranted call, such as `fs.readText` or `setTimeout`.
+    tool: ?[]const u8 = null,
+    /// Set for `error.Limited`.
+    limit: ?Limit = null,
+    /// Output before the stop. Empty after `error.Canceled`.
+    output: []const Output = &.{},
+    /// This session turn's writes before the stop. Empty after `error.Canceled` and elsewhere.
+    stored: []const Stored = &.{},
+    arena: Arena,
+
+    pub fn init(gpa: Allocator) Diagnostics {
+        return .{ .arena = .init(gpa) };
+    }
+
+    pub fn deinit(diag: *Diagnostics) void {
+        diag.arena.deinit();
+        diag.* = undefined;
+    }
+
+    // Copy the stop into this arena, so the details outlive the run's allocator.
+    fn fill(diag: *Diagnostics, outcome: *const Outcome) Error!void {
+        assert(outcome.ending != .ok);
+        _ = diag.arena.reset(.retain_capacity);
+        const arena = diag.arena;
+        diag.* = .{ .arena = arena };
+        const gpa = diag.arena.allocator();
+        if (outcome.ending != .cancelled) {
+            const items = try gpa.alloc(Output, outcome.output.len);
+            for (outcome.output, items) |item, *copy| copy.* = try Outcome.copy(gpa, item);
+            diag.output = items;
+            const entries = try gpa.alloc(Stored, outcome.stored.len);
+            for (outcome.stored, entries) |entry, *copy| copy.* = .{
+                .key = try gpa.dupe(u8, entry.key),
+                .value = try gpa.dupe(u8, entry.value),
+            };
+            diag.stored = entries;
+        }
+        switch (outcome.ending) {
+            .ok, .cancelled => {},
+            .failed => |failure| diag.failure = .{
+                .message = try gpa.dupe(u8, failure.message),
+                .stack = if (failure.stack) |stack| try gpa.dupe(u8, stack) else null,
+            },
+            .denied => |name| diag.tool = try gpa.dupe(u8, name),
+            .limited => |limit| diag.limit = limit,
+        }
+        assert(diag.output.len == 0 or outcome.ending != .cancelled);
+        assert(diag.stored.len == 0 or outcome.ending != .cancelled);
+    }
+};
+
 pub const Error = backend.Error || error{
     CapabilityDenied,
     Closed,
@@ -305,7 +389,10 @@ pub const State = struct {
     status: Status,
     events: []const Event = &.{},
     pending: []const Call = &.{},
+    /// Set when the status is `failed`.
     @"error": ?Failure = null,
+    /// Set when the status is `limited`.
+    limit: ?Limit = null,
 };
 
 pub const Options = struct {
@@ -337,11 +424,14 @@ pub const TurnOptions = struct {
     tools: ?Sandbox.Names = null,
     /// Only `exec` dispatches actions and events. A turn can narrow the session host.
     host: ?Host = null,
+    /// Only `exec` fills it, when the turn returns `Failed`, `Denied` or `Limited`.
+    diagnostics: ?*Diagnostics = null,
 };
 
 const CellContext = struct {
     allocator: Allocator,
     shared: *Sandbox.Shared,
+    policy: *const Sandbox.Policy,
     config: Config = .{},
 
     const Config = struct {
@@ -391,9 +481,16 @@ const CellContext = struct {
             if (!try std.json.validate(gpa, entry.value)) return error.InvalidJson;
         }
         if (!try std.json.validate(gpa, options.all_tools)) return error.InvalidJson;
+        const names = try runtime.policy.toolNames(gpa);
+        defer gpa.free(names);
         const context = try gpa.print(
-            "{{\"ordered\":true,\"room\":{d},\"stored\":{f},\"all_tools\":{s}}}",
-            .{ storage, std.json.fmt(options.stored, .{}), options.all_tools },
+            "{{\"ordered\":true,\"room\":{d},\"stored\":{f},\"all_tools\":{s},\"grants\":{f}}}",
+            .{
+                storage,
+                std.json.fmt(options.stored, .{}),
+                options.all_tools,
+                std.json.fmt(names, .{}),
+            },
         );
         defer gpa.free(context);
         var cell = try Cell.init(scoped, try backend.Cell.open(limits), options.sandbox);
@@ -402,7 +499,7 @@ const CellContext = struct {
             try cell.update(cell.raw.startWithLanguage(context, turn.source, turn.language));
         } else {
             if (cell.raw.initSession(context) != .done) return error.SessionUnavailable;
-            cell.current.status = .done;
+            cell.current.status = .ok;
         }
         return cell;
     }
@@ -433,49 +530,40 @@ const CellContext = struct {
             },
             .paused => cell.recover_pending = true,
             .done => if (session) {
-                cell.current.status = .done;
+                cell.current.status = .ok;
             } else return error.InvalidSnapshot,
             else => return error.InvalidSnapshot,
         }
         return cell;
     }
 
-    fn drive(cell: *Cell, host: Host, run: *Sandbox.Run) (Error || Io.Cancelable)!Result {
+    fn drive(cell: *Cell, host: Host, run: *Sandbox.Job) (Error || Io.Cancelable)!Outcome {
         const runtime = cell.runtime;
         const io = run.shared.io;
         var driver = try Driver.init(runtime, io);
         defer driver.deinit();
         run.attach(&driver.wake);
         defer run.detach();
-        var result: Result = .{ .arena = .init(runtime.allocator) };
-        errdefer result.deinit();
+        var outcome: Outcome = .{ .arena = .init(runtime.allocator) };
+        errdefer outcome.deinit();
         steps: while (true) {
             try io.checkCancel();
             const current = cell.state();
             if (run.policy.closed()) {
-                if (cell.raw.session) return error.Canceled;
-                run.status = .cancelled;
-                result.status = .failed;
-                result.@"error" = .{ .message = "Tool call refused." };
+                run.stop = .cancelled;
                 break;
             }
             // Keep the prefix before a refusal. Dispatch only after the whole report passes.
             for (current.events) |event| {
-                if (event == .call and !run.admit(event.call)) {
-                    result.status = .failed;
-                    result.@"error" = .{ .message = "Tool call refused." };
-                    break :steps;
-                }
+                if (event == .call and !run.admit(event.call)) break :steps;
                 if (run.session) |session| session.emit(event);
                 if (host.on_event) |notify| try notify(host.context, event);
                 switch (event) {
-                    .output => |item| if (!try result.append(item, run)) {
-                        run.status = .{ .limited = .output_bytes };
-                        result.status = .failed;
-                        result.@"error" = .{ .message = "Output exceeds 16 MiB." };
+                    .output => |item| if (!try outcome.append(item, run)) {
+                        run.stop = .{ .limited = .output_bytes };
                         break :steps;
                     },
-                    .store => |entry| try result.store(entry),
+                    .store => |entry| try outcome.store(entry),
                     else => {},
                 }
             }
@@ -483,27 +571,17 @@ const CellContext = struct {
                 .paused => try cell.proceed(),
                 .waiting => {
                     if (current.pending.len > max_pending) {
-                        run.status = .{ .limited = .operations };
-                        result.status = .failed;
-                        result.@"error" = .{ .message = "More than 256 pending calls." };
+                        run.stop = .{ .limited = .operations };
                         break;
                     }
                     if (run.meter.tree == null) run.meter.tree = try cell.raw.share();
                     try driver.step(cell, run);
                 },
-                .done, .failed => {
-                    result.status = current.status;
-                    if (current.@"error") |failure| {
-                        const text = failure.stack orelse failure.message;
-                        result.@"error" = .from(try result.arena.allocator().dupe(u8, text));
-                    }
-                    break;
-                },
+                .ok, .failed, .limited => break,
             }
         }
-        result.output = result.items.items;
-        result.stored = result.entries.items;
-        return result;
+        try outcome.end(cell.state(), run.stop);
+        return outcome;
     }
 };
 
@@ -601,12 +679,10 @@ pub const Session = struct {
         self.* = undefined;
     }
 
-    /// Drive one turn. The caller owns the result, including only this turn's writes.
-    pub fn exec(
-        self: *Session,
-        source: []const u8,
-        options: TurnOptions,
-    ) (Sandbox.Admission || Io.Cancelable)!Result {
+    /// Drive one turn. The caller owns the run, including only this turn's writes.
+    /// A stopped turn returns `Failed`, `Denied`, `Limited` or `Canceled` and fills
+    /// `options.diagnostics`. A thrown exception leaves the session usable.
+    pub fn exec(self: *Session, source: []const u8, options: TurnOptions) ExecError!Run {
         const shared = self.cell.runtime.shared;
         try shared.io.checkCancel();
         const host = try self.cell.runtime.scope(options.host);
@@ -620,16 +696,24 @@ pub const Session = struct {
         // The automatic driver owns the session even across host callbacks. On cancellation
         // or a driver failure, only an explicit restore can recover the previous checkpoint.
         self.unavailable = true;
-        var run: Sandbox.Run = .{
+        var run: Sandbox.Job = .{
             .shared = shared,
             .session = self,
             .policy = &policy,
             .actions = host.actions,
         };
-        const result = try CellContext.drive(&self.cell, host, &run);
-        if (result.status == self.cell.current.status and self.cell.raw.run.phase == .done)
-            self.unavailable = false;
-        return result;
+        const outcome = CellContext.drive(&self.cell, host, &run) catch |err| switch (err) {
+            error.Closed => return Outcome.stopped(shared.allocator, .cancelled)
+                .finish(options.diagnostics),
+            error.ReportLimit => return Outcome.stopped(shared.allocator, .{
+                .limited = .output_bytes,
+            }).finish(options.diagnostics),
+            else => |other| return other,
+        };
+        // A driver stop leaves the turn mid-run. A fuel or heap stop fails the session phase.
+        if (run.stop == null and self.cell.raw.run.phase == .done) self.unavailable = false;
+        assert(outcome.ending != .ok or !self.unavailable);
+        return outcome.finish(options.diagnostics);
     }
 
     /// The turn borrows the session until the next turn or session deinit.
@@ -649,11 +733,22 @@ pub const Session = struct {
             .slice = options.limits.slice,
         });
         const slice = if (automatic and limits.slice == 0) 10_000 else limits.slice;
+        if (cell.adapter) |adapter| {
+            // A cached Node module must still respect this turn's grant.
+            if (adapter.files != null) adapter.enabled = if (options.tools) |tools|
+                Sandbox.contains(tools, "fs")
+            else
+                true;
+        }
+        const gpa = cell.runtime.allocator;
+        const names = if (options.tools) |tools| try gpa.print("{f}", .{std.json.fmt(tools, .{})}) else "";
+        defer gpa.free(names);
         const status = cell.raw.turn(
             source,
             options.language,
             limits.max_checks,
             slice,
+            names,
         ) orelse return error.SessionUnavailable;
         self.generation += 1;
         while (cell.calls.items.len != 0) cell.remove(@intCast(cell.calls.items.len - 1));
@@ -667,7 +762,7 @@ pub const Session = struct {
         if (self.unavailable) return null;
         return switch (self.cell.current.status) {
             .waiting, .paused => .{ .session = self, .generation = self.generation },
-            .failed, .done => null,
+            .ok, .failed, .limited => null,
         };
     }
 
@@ -749,9 +844,23 @@ pub const Cell = struct {
     fn init(runtime: CellContext, raw: backend.Cell, grants: Grants) Error!Cell {
         var cell: Cell = .{ .runtime = runtime, .raw = raw, .scratch = .init(runtime.allocator) };
         errdefer cell.deinit();
-        if (runtime.config.sandbox) |sandbox| {
+        // Only the Node image supplies a module loader before the prelude starts.
+        const policy = runtime.policy;
+        const private = policy.files and raw.vm.realm.modules != 0;
+        if (runtime.config.sandbox != null or private) {
             const adapter = try runtime.allocator.create(Adapter);
-            adapter.* = .{ .allocator = runtime.allocator, .sandbox = sandbox, .grants = grants };
+            adapter.* = .{
+                .allocator = runtime.allocator,
+                .sandbox = runtime.config.sandbox orelse .{},
+                .grants = grants,
+            };
+            if (private and adapter.sandbox.fs == null) {
+                const permissions = policy.grants.permissions.?;
+                adapter.files = .{ .link = policy.branch.? };
+                adapter.sandbox.cwd = adapter.sandbox.cwd orelse policy.grants.cwd;
+                adapter.sandbox.read = permissions.read;
+                adapter.sandbox.write = permissions.write;
+            }
             cell.adapter = adapter;
             cell.raw.setHost(adapter, Adapter.call);
         }
@@ -841,18 +950,30 @@ pub const Cell = struct {
         });
     }
 
-    fn update(cell: *Cell, status: Status) Error!void {
+    fn update(cell: *Cell, stop: backend.State) Error!void {
         _ = cell.scratch.reset(.retain_capacity);
-        cell.current = .{ .status = status };
+        cell.current = .{ .status = switch (stop) {
+            .waiting => .waiting,
+            .paused => .paused,
+            .done => .ok,
+            .failed => .failed,
+        } };
         // A pause leaves the previous report in the backend buffer.
-        if (status == .paused) {
+        if (stop == .paused) {
             cell.current.pending = cell.calls.items;
             return;
         }
         const report = try cell.readReport();
         cell.current.events = try report.events(cell.scratch.allocator());
         if (report.@"error") |text| cell.current.@"error" = .from(text);
-        if (status != .waiting) return;
+        // The engine records a hard stop apart from the guest's exception text.
+        if (stop == .failed and cell.raw.limit != .none) {
+            cell.current.status = .limited;
+            cell.current.limit = if (cell.raw.limit == .fuel) .fuel else .memory_bytes;
+            cell.current.@"error" = null;
+        }
+        assert(cell.current.status != .limited or cell.current.limit != null);
+        if (stop != .waiting) return;
 
         if (cell.recover_pending) {
             // The VM cannot enumerate waiters in the middle of an instruction.
@@ -1005,52 +1126,161 @@ pub const Host = struct {
     on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
 };
 
-/// Owns output and this turn's writes until `deinit`. The last write wins for each key.
-pub const Result = struct {
-    status: Status = .done,
+// A run's end before exec splits it into a `Run` or an error with diagnostics.
+// Owns output and this turn's writes until `deinit` or `finish`. The last write wins.
+const Outcome = struct {
+    ending: Ending = .ok,
     output: []const Output = &.{},
     stored: []const Stored = &.{},
-    @"error": ?Failure = null,
     arena: Arena,
     items: std.ArrayList(Output) = .empty,
     entries: std.ArrayList(Stored) = .empty,
     keys: std.StringHashMapUnmanaged(u32) = .empty,
 
-    pub fn deinit(result: *Result) void {
-        result.arena.deinit();
-        result.* = undefined;
+    const Ending = union(enum) {
+        ok,
+        failed: Failure,
+        denied: []const u8,
+        limited: Limit,
+        cancelled,
+    };
+
+    fn stopped(gpa: Allocator, ending: Ending) Outcome {
+        assert(ending != .ok);
+        assert(ending != .denied);
+        return .{ .ending = ending, .arena = .init(gpa) };
     }
 
-    fn append(result: *Result, item: Output, run: *Sandbox.Run) Error!bool {
-        const amount = @max(1, switch (item) {
-            .text => |text| text.len,
-            .image => |image| image.data_url.len,
-        });
-        if (!run.output(amount)) return false;
-        const gpa = result.arena.allocator();
-        try result.items.append(gpa, switch (item) {
+    fn deinit(outcome: *Outcome) void {
+        outcome.arena.deinit();
+        outcome.* = undefined;
+    }
+
+    fn copy(gpa: Allocator, item: Output) Error!Output {
+        return switch (item) {
             .text => |text| .{ .text = try gpa.dupe(u8, text) },
             .image => |image| .{ .image = .{
                 .data_url = try gpa.dupe(u8, image.data_url),
                 .detail = try gpa.dupe(u8, image.detail),
             } },
+        };
+    }
+
+    fn append(outcome: *Outcome, item: Output, run: *Sandbox.Job) Error!bool {
+        const amount = @max(1, switch (item) {
+            .text => |text| text.len,
+            .image => |image| image.data_url.len,
         });
+        if (!run.output(amount)) return false;
+        const gpa = outcome.arena.allocator();
+        try outcome.items.append(gpa, try copy(gpa, item));
+        assert(outcome.items.items.len != 0);
         return true;
     }
 
-    fn store(result: *Result, entry: Stored) Error!void {
-        const gpa = result.arena.allocator();
+    fn store(outcome: *Outcome, entry: Stored) Error!void {
+        const gpa = outcome.arena.allocator();
         const value = try gpa.dupe(u8, entry.value);
-        const slot = try result.keys.getOrPut(gpa, entry.key);
+        const slot = try outcome.keys.getOrPut(gpa, entry.key);
         if (slot.found_existing) {
-            assert(slot.value_ptr.* < result.entries.items.len);
-            result.entries.items[slot.value_ptr.*].value = value;
+            assert(slot.value_ptr.* < outcome.entries.items.len);
+            outcome.entries.items[slot.value_ptr.*].value = value;
             return;
         }
         slot.key_ptr.* = try gpa.dupe(u8, entry.key);
-        slot.value_ptr.* = @intCast(result.entries.items.len);
-        try result.entries.append(gpa, .{ .key = slot.key_ptr.*, .value = value });
-        assert(result.keys.count() == result.entries.items.len);
+        slot.value_ptr.* = @intCast(outcome.entries.items.len);
+        try outcome.entries.append(gpa, .{ .key = slot.key_ptr.*, .value = value });
+        assert(outcome.keys.count() == outcome.entries.items.len);
+    }
+
+    // A driver stop wins over the cell's own stop. Copy borrowed text into the arena.
+    fn end(outcome: *Outcome, state: State, stop: ?Ending) Error!void {
+        const gpa = outcome.arena.allocator();
+        outcome.output = outcome.items.items;
+        outcome.stored = outcome.entries.items;
+        outcome.ending = if (stop) |early| switch (early) {
+            .denied => |name| .{ .denied = try gpa.dupe(u8, name) },
+            else => early,
+        } else switch (state.status) {
+            .ok => .ok,
+            .limited => .{ .limited = state.limit.? },
+            .failed => failed: {
+                const failure = state.@"error" orelse Failure{ .message = "The cell failed." };
+                const text = failure.stack orelse failure.message;
+                break :failed .{ .failed = .from(try gpa.dupe(u8, text)) };
+            },
+            .paused, .waiting => unreachable,
+        };
+        if (outcome.ending == .cancelled) {
+            outcome.output = &.{};
+            outcome.stored = &.{};
+        }
+        assert(outcome.output.len <= outcome.items.items.len);
+        assert(outcome.stored.len <= outcome.entries.items.len);
+    }
+
+    // Consume the outcome. Only a stop with diagnostics copies its details out.
+    fn finish(outcome: Outcome, diagnostics: ?*Diagnostics) ExecError!Run {
+        if (outcome.ending == .ok) return .{
+            .output = outcome.output,
+            .stored = outcome.stored,
+            .arena = outcome.arena,
+        };
+        var owned = outcome;
+        defer owned.arena.deinit();
+        assert(owned.ending != .ok);
+        assert(owned.ending != .cancelled or owned.output.len == 0);
+        if (diagnostics) |diag| try diag.fill(&owned);
+        return switch (owned.ending) {
+            .ok => unreachable,
+            .failed => error.Failed,
+            .denied => error.Denied,
+            .limited => error.Limited,
+            .cancelled => error.Canceled,
+        };
+    }
+
+    // The reply a guest parent reads from `js.exec`, with JavaScript's spelling.
+    fn write(outcome: Outcome, out: *Io.Writer) Io.Writer.Error!void {
+        assert(outcome.ending != .cancelled or outcome.output.len == 0);
+        assert(outcome.ending != .cancelled or outcome.stored.len == 0);
+        try out.print("{{\"status\":\"{s}\",", .{@tagName(outcome.ending)});
+        switch (outcome.ending) {
+            .ok, .cancelled => {},
+            .failed => |failure| {
+                try out.print("\"error\":{{\"message\":{f}", .{std.json.fmt(failure.message, .{})});
+                if (failure.stack) |stack|
+                    try out.print(",\"stack\":{f}", .{std.json.fmt(stack, .{})});
+                try out.writeAll("},");
+            },
+            .denied => |name| try out.print("\"tool\":{f},", .{std.json.fmt(name, .{})}),
+            .limited => |limit| try out.print("\"limit\":\"{s}\",", .{switch (limit) {
+                .memory_bytes => "memoryBytes",
+                .output_bytes => "outputBytes",
+                .fuel, .operations => @tagName(limit),
+            }}),
+        }
+        try out.writeAll("\"output\":[");
+        for (outcome.output, 0..) |item, i| {
+            if (i != 0) try out.writeByte(',');
+            switch (item) {
+                .text => |text| try std.json.Stringify.value(.{
+                    .type = "text",
+                    .text = text,
+                }, .{}, out),
+                .image => |image| try std.json.Stringify.value(.{
+                    .type = "image",
+                    .dataUrl = image.data_url,
+                    .detail = image.detail,
+                }, .{}, out),
+            }
+        }
+        try out.writeAll("],\"stored\":{");
+        for (outcome.stored, 0..) |entry, i| {
+            if (i != 0) try out.writeByte(',');
+            try out.print("{f}:{s}", .{ std.json.fmt(entry.key, .{}), entry.value });
+        }
+        try out.writeAll("}}");
     }
 };
 
@@ -1088,7 +1318,7 @@ const Driver = struct {
         driver.timers.deinit(driver.gpa);
     }
 
-    fn invoke(driver: *Driver, run: *Sandbox.Run, call: Call) Io.Cancelable!void {
+    fn invoke(driver: *Driver, run: *Sandbox.Job, call: Call) Io.Cancelable!void {
         assert(call.timer_ms == null);
         var owned: ?[]const u8 = null;
         const answer = run.dispatch(call, &owned);
@@ -1100,7 +1330,7 @@ const Driver = struct {
         driver.wake.set(driver.io);
     }
 
-    fn step(driver: *Driver, cell: *Cell, run: *Sandbox.Run) (Error || Io.Cancelable)!void {
+    fn step(driver: *Driver, cell: *Cell, run: *Sandbox.Job) (Error || Io.Cancelable)!void {
         assert(cell.current.status == .waiting);
         assert(cell.calls.items.len != 0);
         var i: u32 = 0;
@@ -1230,7 +1460,7 @@ pub const Sandbox = struct {
         fn wakeClosed(self: *Shared) void {
             var node = self.active.first;
             while (node) |n| : (node = n.next) {
-                const run: *Run = @fieldParentPtr("node", n);
+                const run: *Job = @fieldParentPtr("node", n);
                 assert(run.shared == self);
                 if (run.policy.closedLocked()) run.wake.set(self.io);
             }
@@ -1295,57 +1525,9 @@ pub const Sandbox = struct {
     pub const Exec = struct {
         tools: ?Names = null,
         limits: @FieldType(Scope, "limits") = .{},
+        /// Filled when the run returns `Failed`, `Denied` or `Limited`.
+        diagnostics: ?*Diagnostics = null,
     };
-    pub const Outcome = union(enum) {
-        exited: u8,
-        cancelled,
-        failed: enum { guest, permission_denied },
-        limited: enum { fuel, memory_bytes, operations, output_bytes },
-    };
-    pub const Receipt = struct {
-        status: Outcome,
-        output: []const Output = &.{},
-        arena: Arena,
-
-        pub fn deinit(self: *Receipt) void {
-            self.arena.deinit();
-            self.* = undefined;
-        }
-
-        fn write(self: Receipt, out: *Io.Writer) Io.Writer.Error!void {
-            try out.print("{{\"status\":\"{s}\",", .{@tagName(self.status)});
-            switch (self.status) {
-                .exited => |code| try out.print("\"code\":{d},", .{code}),
-                .cancelled => {},
-                .failed => |reason| try out.print("\"reason\":\"{s}\",", .{switch (reason) {
-                    .permission_denied => "permission-denied",
-                    .guest => "guest",
-                }}),
-                .limited => |limit| try out.print("\"limit\":\"{s}\",", .{switch (limit) {
-                    .memory_bytes => "memoryBytes",
-                    .output_bytes => "outputBytes",
-                    else => @tagName(limit),
-                }}),
-            }
-            try out.writeAll("\"output\":[");
-            for (self.output, 0..) |item, i| {
-                if (i != 0) try out.writeByte(',');
-                switch (item) {
-                    .text => |text| try std.json.Stringify.value(.{
-                        .type = "text",
-                        .text = text,
-                    }, .{}, out),
-                    .image => |image| try std.json.Stringify.value(.{
-                        .type = "image",
-                        .dataUrl = image.data_url,
-                        .detail = image.detail,
-                    }, .{}, out),
-                }
-            }
-            try out.writeAll("]}");
-        }
-    };
-
     fn contains(names: Names, name: []const u8) bool {
         for (names) |item| if (std.mem.eql(u8, item, name)) return true;
         return false;
@@ -1514,6 +1696,7 @@ pub const Sandbox = struct {
             .session = .{ .runtime = .{
                 .allocator = shared.allocator,
                 .shared = shared,
+                .policy = policy,
                 .config = .{
                     .host = .{
                         .actions = true,
@@ -1568,7 +1751,9 @@ pub const Sandbox = struct {
         capabilities: Capabilities,
 
         pub fn scope(self: View, options: Scope) Admission!View {
-            return self.js.link.scope(options);
+            var view = try self.js.link.scope(options);
+            view.fs.metered = self.fs.metered;
+            return view;
         }
 
         /// Close this view and its descendants, leaving siblings and the owner live.
@@ -1588,7 +1773,7 @@ pub const Sandbox = struct {
                 .input = options.input orelse "null",
                 .omitted = options.input == null,
             };
-            var run: Run = .{ .shared = policy.shared, .policy = &policy };
+            var run: Job = .{ .shared = policy.shared, .policy = &policy };
             run.meter.limits = policy.grants.limits;
             defer if (run.meter.tree) |tree| tree.release();
             const route = run.action(call) orelse return error.Denied;
@@ -1670,6 +1855,17 @@ pub const Sandbox = struct {
         grants: Capabilities,
         files: bool,
         access: volume.Access = .{},
+
+        fn toolNames(self: Policy, gpa: Allocator) Allocator.Error!Names {
+            const tools = self.grants.tools;
+            const languages = self.grants.languages;
+            const count = languages.len + @intFromBool(self.files) + tools.len;
+            const result = try gpa.alloc([]const u8, count);
+            @memcpy(result[0..languages.len], languages);
+            if (self.files) result[languages.len] = "fs";
+            @memcpy(result[result.len - tools.len ..], tools);
+            return result;
+        }
 
         fn closedLocked(self: *const Policy) bool {
             if (self.shared.closed.isSet()) return true;
@@ -1791,6 +1987,8 @@ pub const Sandbox = struct {
     /// Paths borrow from the owner until deinit. Read bytes borrow from the caller's buffer.
     pub const Files = struct {
         link: Link,
+        /// Charges each operation to the enclosing run's calls. Only a handler's view sets it.
+        metered: bool = false,
         pub const Version = struct { machine: [16]u8, revision: u32 };
         pub const File = struct {
             path: []const u8,
@@ -1822,7 +2020,7 @@ pub const Sandbox = struct {
         pub const Write = struct {
             path: []const u8,
             data: []const u8,
-            mode: enum { create, replace },
+            mode: enum { create, replace, upsert } = .upsert,
         };
         pub const WriteText = struct {
             target: union(enum) { path: []const u8, file: File },
@@ -1845,6 +2043,13 @@ pub const Sandbox = struct {
             const p = b.policy.?;
             if (p.closedLocked()) return error.Closed;
             if (!p.files) return error.Denied;
+            if (self.metered) {
+                // A handler's file operations share the run's calls, as nested actions do.
+                const meter = p.meter orelse return error.Limit;
+                if (p.depth >= 16 or meter.calls == max_pending) return error.Limit;
+                meter.calls += 1;
+                assert(meter.calls <= max_pending);
+            }
             if (owner.stored) |store| return store.apply(&owner.tree.?, p.access, request, retry);
             if (retry != null) return error.Unsupported;
             return owner.tree.?.apply(p.access, request);
@@ -1916,10 +2121,162 @@ pub const Sandbox = struct {
 
         pub fn writeFile(self: *const Files, options: Write) Admission!Commit {
             return self.change(.{
-                .op = if (options.mode == .create) .put else .overwrite,
+                .op = switch (options.mode) {
+                    .create => .put,
+                    .replace => .overwrite,
+                    .upsert => .upsert,
+                },
                 .path = options.path,
                 .a = options.data,
             }, null, null);
+        }
+
+        pub const Path = struct { path: []const u8 };
+        pub const Stat = struct { size: u32, type: enum { file, directory } };
+        pub const List = struct { path: []const u8, buffer: []u8 };
+        pub const NamesIterator = std.mem.TokenIterator(u8, .scalar);
+        pub const Directory = struct { path: []const u8, recursive: bool = false };
+        pub const Remove = struct {
+            path: []const u8,
+            recursive: bool = false,
+            force: bool = false,
+        };
+        pub const Rename = struct { path: []const u8, dest: []const u8 };
+        pub const CopyFile = struct { path: []const u8, dest: []const u8, exclusive: bool = false };
+        pub const Copy = struct {
+            path: []const u8,
+            dest: []const u8,
+            recursive: bool = false,
+            force: bool = true,
+        };
+        pub const Truncate = struct { path: []const u8, length: u32 = 0 };
+
+        pub fn stat(self: *const Files, options: Path) Admission!Stat {
+            const reply = try self.call(.{ .op = .stat, .path = options.path }, null);
+            return .{ .size = reply.count, .type = if (reply.whole) .directory else .file };
+        }
+
+        pub fn access(self: *const Files, options: Path) Admission!void {
+            _ = try self.stat(options);
+        }
+
+        /// The volume owns the absolute name until teardown.
+        pub fn realpath(self: *const Files, options: Path) Admission![]const u8 {
+            return (try self.call(.{ .op = .stat, .path = options.path }, null)).path;
+        }
+
+        /// The volume owns the absolute name until teardown. Pass the prefix in path.
+        pub fn mkdtemp(self: *const Files, options: Path) Admission![]const u8 {
+            return (try self.call(.{ .op = .mkdtemp, .path = options.path }, null)).path;
+        }
+
+        /// Return sorted child names in the caller's buffer.
+        pub fn readdir(self: *const Files, options: List) Admission!NamesIterator {
+            return self.enumerate(options, .list);
+        }
+
+        pub const Dirent = struct { name: []const u8, type: @FieldType(Stat, "type") };
+        pub const Dirents = struct {
+            files: Files,
+            path: []const u8,
+            names: NamesIterator,
+
+            /// The caller's buffer owns each name. A concurrent removal can fail stat.
+            pub fn next(self: *Dirents) Admission!?Dirent {
+                const name = self.names.next() orelse return null;
+                var buf: [volume.max_path]u8 = undefined;
+                const child = if (std.mem.eql(u8, self.path, ".")) name else std.fmt.bufPrint(
+                    &buf,
+                    "{s}/{s}",
+                    .{ self.path, name },
+                ) catch return error.Limit;
+                const info = try self.files.stat(.{ .path = child });
+                return .{ .name = name, .type = info.type };
+            }
+        };
+
+        /// The iterator borrows the path and buffer. Each step checks the view's grant.
+        pub fn readdirWithFileTypes(self: *const Files, options: List) Admission!Dirents {
+            return .{ .files = self.*, .path = options.path, .names = try self.readdir(options) };
+        }
+
+        /// Pass the pattern in path. The iterator borrows the caller's buffer.
+        pub fn glob(self: *const Files, options: List) Admission!NamesIterator {
+            return self.enumerate(options, .glob);
+        }
+
+        fn enumerate(
+            self: *const Files,
+            options: List,
+            op: volume.Operation,
+        ) Admission!NamesIterator {
+            const reply = try self.call(.{
+                .op = op,
+                .path = options.path,
+                .output = .{ .buffer = options.buffer },
+            }, null);
+            return std.mem.tokenizeScalar(u8, reply.data, 0);
+        }
+
+        pub fn mkdir(self: *const Files, options: Directory) Admission!void {
+            _ = try self.call(.{
+                .op = .mkdir,
+                .path = options.path,
+                .whole = options.recursive,
+            }, null);
+        }
+
+        pub fn rename(self: *const Files, options: Rename) Admission!void {
+            _ = try self.call(.{ .op = .rename, .path = options.path, .a = options.dest }, null);
+        }
+
+        pub fn rm(self: *const Files, options: Remove) Admission!void {
+            _ = try self.call(.{
+                .op = .remove,
+                .path = options.path,
+                .whole = options.recursive,
+                .start = @intFromBool(options.force),
+            }, null);
+        }
+
+        pub fn unlink(self: *const Files, options: Path) Admission!void {
+            _ = try self.call(.{ .op = .remove, .path = options.path, .start = 2 }, null);
+        }
+
+        pub fn rmdir(self: *const Files, options: Directory) Admission!void {
+            _ = try self.call(.{
+                .op = .remove,
+                .path = options.path,
+                .whole = options.recursive,
+                .start = 4,
+            }, null);
+        }
+
+        pub fn copyFile(self: *const Files, options: CopyFile) Admission!void {
+            _ = try self.call(.{
+                .op = .copy,
+                .path = options.path,
+                .a = options.dest,
+                .start = @intFromBool(options.exclusive),
+            }, null);
+        }
+
+        pub fn cp(self: *const Files, options: Copy) Admission!void {
+            _ = try self.call(.{
+                .op = .copy,
+                .path = options.path,
+                .a = options.dest,
+                .whole = options.recursive,
+                .start = if (options.force) 2 else 3,
+            }, null);
+        }
+
+        pub fn truncate(self: *const Files, options: Truncate) Admission!void {
+            _ = try self.call(.{
+                .op = .truncate,
+                .path = options.path,
+                .start = options.length,
+            }, null);
         }
 
         pub fn writeText(self: *const Files, options: WriteText) Admission!Commit {
@@ -1952,11 +2309,8 @@ pub const Sandbox = struct {
         session: Sessions,
 
         /// Run a fresh module without the session's providers or mutable globals.
-        pub fn exec(
-            self: *const JavaScript,
-            source: []const u8,
-            options: Exec,
-        ) (Admission || Io.Cancelable)!Receipt {
+        /// The caller owns the run. A stop fills `options.diagnostics`.
+        pub fn exec(self: *const JavaScript, source: []const u8, options: Exec) ExecError!Run {
             return self.scoped.exec(source, options);
         }
 
@@ -1996,12 +2350,9 @@ pub const Sandbox = struct {
     pub const Scoped = struct {
         link: Link,
 
-        /// The caller owns the receipt. Caller cancellation propagates through std.Io.
-        pub fn exec(
-            self: Scoped,
-            source: []const u8,
-            options: Exec,
-        ) (Admission || Io.Cancelable)!Receipt {
+        /// The caller owns the run. Caller cancellation, revocation and close return
+        /// `error.Canceled`. A stop fills `options.diagnostics`.
+        pub fn exec(self: Scoped, source: []const u8, options: Exec) ExecError!Run {
             const shared = self.link.branch().shared;
             var scratch = Arena.init(shared.allocator);
             defer scratch.deinit();
@@ -2011,8 +2362,8 @@ pub const Sandbox = struct {
             });
             if (child.grants.languages.len == 0) return error.Denied;
             try shared.io.checkCancel();
-            var run: Run = .{ .shared = shared, .policy = &child };
-            if (child.meter == null) return run.fresh(source);
+            var run: Job = .{ .shared = shared, .policy = &child };
+            if (child.meter == null) return (try run.fresh(source)).finish(options.diagnostics);
 
             // A handler's direct call bypasses the guest wire, but pays for the same bytes.
             var count = Io.Writer.Discarding.init(&.{});
@@ -2030,13 +2381,14 @@ pub const Sandbox = struct {
             try shared.acquire(&child);
             defer shared.release();
             child.depth += 1;
-            var receipt = try run.fresh(source);
-            errdefer receipt.deinit();
+            var outcome = try run.fresh(source);
             count = .init(&.{});
-            receipt.write(&count.writer) catch unreachable;
-            if (receipt.status != .cancelled and !run.charge(count.fullCount(), false))
+            outcome.write(&count.writer) catch unreachable;
+            if (outcome.ending != .cancelled and !run.charge(count.fullCount(), false)) {
+                outcome.deinit();
                 return error.Limit;
-            return receipt;
+            }
+            return outcome.finish(options.diagnostics);
         }
     };
 
@@ -2049,19 +2401,20 @@ pub const Sandbox = struct {
     };
 
     // Link a wait only while its driver's wake address remains stable. Close takes the same lock.
-    const Run = struct {
+    const Job = struct {
         shared: *Shared,
         session: ?*Session = null,
         policy: *const Policy,
         actions: bool = true,
         meter: Meter = .{},
         nested: Io.Mutex = .init,
-        status: ?Outcome = null,
+        /// A stop the driver decides before the cell ends. Never `ok`.
+        stop: ?Outcome.Ending = null,
         node: std.DoublyLinkedList.Node = .{},
         wake: *Io.Event = undefined,
 
         // Retain under the expiry lock. A callback may return before a delegated run starts.
-        fn retainTree(self: *Run) Error!*backend.Cell.Tree {
+        fn retainTree(self: *Job) Error!*backend.Cell.Tree {
             self.shared.mutex.lockUncancelable(self.shared.io);
             defer self.shared.mutex.unlock(self.shared.io);
             if (self.policy.closedLocked()) return error.Closed;
@@ -2079,7 +2432,7 @@ pub const Sandbox = struct {
             return tree;
         }
 
-        fn fresh(self: *Run, source: []const u8) (Admission || Io.Cancelable)!Receipt {
+        fn fresh(self: *Job, source: []const u8) (Admission || Io.Cancelable)!Outcome {
             const shared = self.shared;
             const limits = self.policy.grants.limits;
             const raw = if (self.policy.meter != null) raw: {
@@ -2087,46 +2440,41 @@ pub const Sandbox = struct {
                 defer tree.release();
                 const opened = backend.Cell.openChild(tree, limits.memory_bytes, limits.fuel);
                 break :raw opened catch |err| switch (err) {
-                    error.NoFuel, error.OutOfMemory => return .{
-                        .status = .{ .limited = if (err == error.NoFuel) .fuel else .memory_bytes },
-                        .arena = .init(shared.allocator),
-                    },
+                    error.NoFuel => return .stopped(shared.allocator, .{ .limited = .fuel }),
+                    error.OutOfMemory => return .stopped(shared.allocator, .{
+                        .limited = .memory_bytes,
+                    }),
                     else => |other| return other,
                 };
             } else try backend.Cell.openIsolated(limits.memory_bytes, limits.fuel);
             var cell = try Cell.init(.{
                 .allocator = shared.allocator,
                 .shared = shared,
+                .policy = self.policy,
             }, raw, .{});
             defer cell.deinit();
-            const result = self.execute(&cell, source) catch |err| switch (err) {
-                error.Closed => return .{ .status = .cancelled, .arena = .init(shared.allocator) },
-                error.ReportLimit => return .{
-                    .status = .{ .limited = .output_bytes },
-                    .arena = .init(shared.allocator),
-                },
-                else => return err,
-            };
-            const status: Outcome = self.status orelse switch (cell.raw.limit) {
-                .fuel => .{ .limited = .fuel },
-                .memory => .{ .limited = .memory_bytes },
-                .none => if (result.status == .done) .{ .exited = 0 } else .{ .failed = .guest },
-            };
-            return .{
-                .status = status,
-                .output = if (status == .cancelled) &.{} else result.output,
-                .arena = result.arena,
+            return self.execute(&cell, source) catch |err| switch (err) {
+                error.Closed => .stopped(shared.allocator, .cancelled),
+                error.ReportLimit => .stopped(shared.allocator, .{ .limited = .output_bytes }),
+                else => |other| return other,
             };
         }
 
-        fn execute(self: *Run, cell: *Cell, source: []const u8) (Error || Io.Cancelable)!Result {
+        fn execute(self: *Job, cell: *Cell, source: []const u8) (Error || Io.Cancelable)!Outcome {
             const language: Language = if (self.shared.typescript) .ts else .js;
-            const context = "{\"ordered\":true,\"room\":0,\"stored\":[]}";
+            const gpa = self.shared.allocator;
+            const names = try self.policy.toolNames(gpa);
+            defer gpa.free(names);
+            const context = try gpa.print(
+                "{{\"ordered\":true,\"room\":0,\"stored\":[],\"grants\":{f}}}",
+                .{std.json.fmt(names, .{})},
+            );
+            defer gpa.free(context);
             try cell.update(cell.raw.startWithLanguage(context, source, language));
             return CellContext.drive(cell, .{}, self);
         }
 
-        fn attach(self: *Run, wake: *Io.Event) void {
+        fn attach(self: *Job, wake: *Io.Event) void {
             const shared = self.shared;
             shared.mutex.lockUncancelable(shared.io);
             defer shared.mutex.unlock(shared.io);
@@ -2136,7 +2484,7 @@ pub const Sandbox = struct {
             assert(self.node.next == null);
         }
 
-        fn detach(self: *Run) void {
+        fn detach(self: *Job) void {
             const shared = self.shared;
             shared.mutex.lockUncancelable(shared.io);
             defer shared.mutex.unlock(shared.io);
@@ -2145,9 +2493,9 @@ pub const Sandbox = struct {
             assert(shared.active.first != &self.node);
         }
 
-        const Route = union(enum) { read, write, exec, custom: Action };
+        const Route = union(enum) { files: guest.Action, exec, custom: Action };
 
-        fn output(self: *Run, amount: u64) bool {
+        fn output(self: *Job, amount: u64) bool {
             self.shared.mutex.lockUncancelable(self.shared.io);
             defer self.shared.mutex.unlock(self.shared.io);
             if (self.policy.closedLocked()) return false;
@@ -2157,7 +2505,7 @@ pub const Sandbox = struct {
             return true;
         }
 
-        fn charge(self: *Run, bytes: u64, request: bool) bool {
+        fn charge(self: *Job, bytes: u64, request: bool) bool {
             // A retained view must observe expiry before touching its caller's stack meter.
             self.shared.mutex.lockUncancelable(self.shared.io);
             defer self.shared.mutex.unlock(self.shared.io);
@@ -2172,14 +2520,17 @@ pub const Sandbox = struct {
             return true;
         }
 
-        fn action(self: *Run, call: Call) ?Route {
+        fn action(self: *Job, call: Call) ?Route {
             if (!self.actions) return null;
             const dot = std.mem.indexOfScalar(u8, call.tool, '.') orelse return null;
             const name = call.tool[0..dot];
             if (self.policy.grants.languages.len != 0 and std.mem.eql(u8, call.tool, "js.exec"))
                 return .exec;
-            if (self.policy.files and std.mem.eql(u8, call.tool, "fs.readText")) return .read;
-            if (self.policy.files and std.mem.eql(u8, call.tool, "fs.writeText")) return .write;
+            if (self.policy.files and std.mem.eql(u8, name, "fs")) {
+                const action_name = call.tool[dot + 1 ..];
+                const op = std.meta.stringToEnum(guest.Action, action_name) orelse return null;
+                return .{ .files = op };
+            }
             if (!contains(self.policy.grants.tools, name)) return null;
             for (self.shared.custom) |spec| {
                 if (!std.mem.eql(u8, name, spec.name)) continue;
@@ -2191,7 +2542,7 @@ pub const Sandbox = struct {
             return null;
         }
 
-        fn invocation(self: *Run, child: *Policy) Admission!void {
+        fn invocation(self: *Job, child: *Policy) Admission!void {
             const shared = self.shared;
             shared.mutex.lockUncancelable(shared.io);
             defer shared.mutex.unlock(shared.io);
@@ -2215,7 +2566,7 @@ pub const Sandbox = struct {
             return error.Limit;
         }
 
-        fn expire(self: *Run, link: Link) void {
+        fn expire(self: *Job, link: Link) void {
             const shared = self.shared;
             shared.mutex.lockUncancelable(shared.io);
             defer shared.mutex.unlock(shared.io);
@@ -2226,14 +2577,16 @@ pub const Sandbox = struct {
             shared.wakeClosed();
         }
 
-        fn custom(self: *Run, handler: Action, call: Call) (Admission || Io.Cancelable)!Answer {
+        fn custom(self: *Job, handler: Action, call: Call) (Admission || Io.Cancelable)!Answer {
             try self.shared.acquire(self.policy);
             defer self.shared.release();
             var child: Policy = undefined;
             try self.invocation(&child);
             defer self.expire(child.branch.?);
+            var view = child.borrow();
+            view.fs.metered = true;
             const answer = try handler.run(handler.context, self.shared.io, .{
-                .sandbox = child.borrow(),
+                .sandbox = view,
                 .id = call.id,
                 .name = call.tool,
                 .input = call.input,
@@ -2249,7 +2602,7 @@ pub const Sandbox = struct {
             return answer;
         }
 
-        fn dispatch(self: *Run, call: Call, owned: *?[]const u8) Io.Cancelable!Answer {
+        fn dispatch(self: *Job, call: Call, owned: *?[]const u8) Io.Cancelable!Answer {
             const route = self.action(call).?;
             if (route == .custom) return self.custom(route.custom, call) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
@@ -2271,7 +2624,7 @@ pub const Sandbox = struct {
 
         const Request = struct { source: []const u8, child: Policy };
 
-        fn requestFor(self: *Run, scratch: Allocator, input: []const u8) !Request {
+        fn requestFor(self: *Job, scratch: Allocator, input: []const u8) !Request {
             const request = try std.json.parseFromSliceLeaky(std.json.Value, scratch, input, .{});
             if (request != .object) return error.InvalidJson;
             const source = Adapter.field(request, "source") catch return error.InvalidJson;
@@ -2314,7 +2667,7 @@ pub const Sandbox = struct {
             return .{ .source = source, .child = child };
         }
 
-        fn javascriptCall(self: *Run, scratch: Allocator, input: []const u8) ![]const u8 {
+        fn javascriptCall(self: *Job, scratch: Allocator, input: []const u8) ![]const u8 {
             // Workers outlive the report arena. Decode against the pending call's owned bytes.
             const request = try self.requestFor(scratch, input);
             var child = request.child;
@@ -2323,16 +2676,16 @@ pub const Sandbox = struct {
             child.depth += 1;
             child.meter = self.policy.meter orelse &self.meter;
             child.parent_tree = self.meter.tree.?;
-            var run: Run = .{ .shared = self.shared, .policy = &child };
-            var receipt = try run.fresh(request.source);
-            defer receipt.deinit();
+            var run: Job = .{ .shared = self.shared, .policy = &child };
+            var outcome = try run.fresh(request.source);
+            defer outcome.deinit();
             var encoded = Io.Writer.Allocating.init(self.shared.allocator);
             defer encoded.deinit();
-            try receipt.write(&encoded.writer);
+            try outcome.write(&encoded.writer);
             return encoded.toOwnedSlice();
         }
 
-        fn builtin(self: *Run, route: Route, input: []const u8) ![]const u8 {
+        fn builtin(self: *Job, route: Route, input: []const u8) ![]const u8 {
             const gpa = self.shared.allocator;
             var arena = Arena.init(gpa);
             defer arena.deinit();
@@ -2341,55 +2694,41 @@ pub const Sandbox = struct {
             // Serialize large file buffers, never a child that can wait for a sibling.
             try self.nested.lock(self.shared.io);
             defer self.nested.unlock(self.shared.io);
-            const files: Files = .{ .link = self.policy.branch.? };
-            const parse = std.json.parseFromSliceLeaky;
-            switch (route) {
-                .read => {
-                    const Path = struct { path: []const u8 };
-                    const request = try parse(Path, scratch, input, .{});
-                    const size = @min(volume.max_file, self.policy.grants.limits.memory_bytes);
-                    const result = try files.readText(.{
-                        .path = request.path,
-                        .buffer = try scratch.alloc(u8, size),
-                    });
-                    return std.json.Stringify.valueAlloc(gpa, .{
-                        .text = result.text,
-                        .truncated = result.truncated,
-                    }, .{});
-                },
-                .write => {
-                    const Write = struct { path: []const u8, text: []const u8 };
-                    const request = try parse(Write, scratch, input, .{});
-                    const commit = try files.writeText(.{
-                        .target = .{ .path = request.path },
-                        .text = request.text,
-                    });
-                    return gpa.print("{{\"status\":\"{s}\"}}", .{@tagName(commit)});
-                },
-                .custom, .exec => unreachable,
-            }
+            const files: guest = .{
+                .files = .{ .link = self.policy.branch.? },
+                .scratch = scratch,
+                .size = @min(volume.max_file, self.policy.grants.limits.memory_bytes),
+            };
+            var encoded = Io.Writer.Allocating.init(gpa);
+            defer encoded.deinit();
+            try files.dispatch(route.files, input, &encoded.writer);
+            return encoded.toOwnedSlice();
         }
 
-        fn admit(self: *Run, call: Call) bool {
+        fn admit(self: *Job, call: Call) bool {
             const route = self.action(call);
+            // A session rejects an unknown tool's promise. A fresh run stops at the call.
             if (self.session == null and (call.timer_ms != null or route == null)) {
-                self.status = .{ .failed = .permission_denied };
+                self.stop = .{ .denied = call.tool };
                 return false;
             }
             if (route != null and route.? == .exec) {
                 var arena = Arena.init(self.shared.allocator);
                 defer arena.deinit();
                 _ = self.requestFor(arena.allocator(), call.input) catch |err| {
-                    self.status = .{
-                        .failed = if (err == error.Denied) .permission_denied else .guest,
+                    self.stop = switch (err) {
+                        error.Denied => .{ .denied = "js.exec" },
+                        error.Closed => .cancelled,
+                        else => .{ .failed = .{ .message = "Invalid js.exec request." } },
                     };
                     return false;
                 };
             }
             if (call.timer_ms == null and !self.charge(call.input.len, true)) {
-                self.status = .{ .limited = .operations };
+                self.stop = .{ .limited = .operations };
                 return false;
             }
+            assert(self.stop == null);
             return true;
         }
     };

@@ -1,5 +1,5 @@
 /** Check ownership and terminal receipt narrowing. @module */
-import { Sandbox } from 'zembed'
+import { Sandbox, type Json } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
 import { fs, javascript, tool } from 'zembed/tools'
 import { memory } from 'zembed/stores'
@@ -28,12 +28,20 @@ expectTypeOf(Sandbox.create({ tools: [fs()] })).toEqualTypeOf<Promise<Sandbox.Sa
 expectTypeOf(Lite.create({ tools: [javascript(), fs()] })).toEqualTypeOf<Promise<Sandbox.Sandbox>>()
 expectTypeOf(both.js).toEqualTypeOf(os.js)
 expectTypeOf(both.scope({}).fs).toEqualTypeOf(disk.fs)
-const { file } = await disk.fs.readText({ path: 'log' })
+expectTypeOf(await disk.fs.readFile('log')).toEqualTypeOf<Uint8Array>()
+expectTypeOf(await disk.fs.readFile('log', 'utf8')).toEqualTypeOf<string>()
+// @ts-expect-error The host requires a positional path.
+await disk.fs.readText({ path: 'log' })
+// @ts-expect-error Byte writes distinguish creation from replacement.
+await disk.fs.writeFile('log', 'text', { mode: 'append' })
+const { file } = await disk.fs.readText('log')
+// @ts-expect-error A partial observation cannot authorize replacement across the whole file.
+await disk.fs.edit(file, { oldText: 'a', newText: 'b', replaceAll: true })
 // @ts-expect-error Replacement requires a whole-file observation.
-await disk.fs.writeText({ file, text: '' })
+await disk.fs.writeText(file, '')
 // @ts-expect-error A second path cannot redirect a guarded edit.
-await disk.fs.edit({ file, oldText: 'a', newText: 'b', path: 'other' })
-if (file.whole) await disk.fs.writeText({ file, text: 'new' })
+await disk.fs.edit(file, { oldText: 'a', newText: 'b', path: 'other' })
+if (file.whole) await disk.fs.writeText(file, 'new')
 // @ts-expect-error Each tool can register only once.
 await Sandbox.create({ tools: [fs(), fs()] })
 const market = tool({ actions: { price: (units: number) => units * 21 }, name: 'market' })
@@ -72,9 +80,14 @@ expectTypeOf(invocation.sandbox.js.exec('')).toEqualTypeOf<Promise<Sandbox.Resul
 // @ts-expect-error Nested calls have no session methods.
 invocation.sandbox.js.session.create()
 const result = await view.js.exec('text(42)')
-if (result.status === 'exited') expectTypeOf(result.code).toEqualTypeOf<0>()
+expectTypeOf(result.stored).toEqualTypeOf<Readonly<Record<string, Json>>>()
 if (result.status === 'failed') {
-  expectTypeOf(result.reason).toEqualTypeOf<'guest' | 'permission-denied'>()
-  // @ts-expect-error Failures have no exit code.
-  void result.code
+  expectTypeOf(result.error.message).toEqualTypeOf<string>()
+  // @ts-expect-error Only a limited run names a limit.
+  void result.limit
 }
+if (result.status === 'denied') expectTypeOf(result.tool).toEqualTypeOf<string>()
+if (result.status === 'limited')
+  expectTypeOf(result.limit).toEqualTypeOf<'fuel' | 'memoryBytes' | 'operations' | 'outputBytes'>()
+// @ts-expect-error Success is ok, never exited.
+if (result.status === 'exited') void result

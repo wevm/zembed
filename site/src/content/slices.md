@@ -49,7 +49,7 @@ assert_eq!(sum.drain_events().next(), Some(zembed::Event::Output(
 )));
 ```
 
-The first stop is `paused`. The final stop is `done` and the text is `50005000`, the sum of the integers from 1 through 10,000. An interactive scheduler can enqueue another worker between calls to `proceed`.
+The first stop is `paused`. The final stop is `ok` and the text is `50005000`, the sum of the integers from 1 through 10,000. An interactive scheduler can enqueue another worker between calls to `proceed`.
 
 > **Scheduling**
 >

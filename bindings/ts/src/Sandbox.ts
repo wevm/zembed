@@ -1,8 +1,8 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 /** Scope private files, JavaScript runs, manual cells and sessions to one owner. @module */
-import type { Cells, Json, Output, ActionHandler } from './Cell.js'
-import * as Errors from './Errors.js'
-import type { Bytes, Files, Permissions } from './Files.js'
+import type * as Cell from './Cell.js'
+import type { Cells, Json, ActionHandler, Sandbox as PolicyInput } from './Cell.js'
+import type { Bytes, Files, Permissions, WholeFile } from './Files.js'
 import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
 import type * as Volume from './internal/Files.js'
@@ -54,16 +54,8 @@ export type Sandbox<name extends Name = Name, custom extends Tool = never> = Sur
   readonly id?: string
 } & Pick<{ readonly js: Cells }, Extract<name, 'js'>>
 
-/** Terminal receipt. No diagnostic text determines the status. */
-export type Result = {
-  /** Text and image chunks in emission order. */
-  readonly output: readonly Output[]
-} & (
-  | { status: 'cancelled' }
-  | { status: 'exited'; code: 0 }
-  | { status: 'failed'; reason: 'guest' | 'permission-denied' }
-  | { status: 'limited'; limit: 'fuel' | 'memoryBytes' | 'operations' | 'outputBytes' }
-)
+/** The outcome of a run. A guest parent receives the same JSON from `js.exec`. */
+export type Result = Cell.Result
 
 /** Restrictions on a view or an individual run. */
 export type Scope = {
@@ -249,38 +241,104 @@ function reserve(shared: Caller['budget'], input: Json) {
   return true
 }
 
-function fileActions(grants: Grants): Tool['actions'] {
-  const files = grants.files
-  return {
-    async readText(input, context) {
-      if (!files || !grants.fs) throw new HostError('denied')
-      if (
-        !input ||
-        typeof input !== 'object' ||
-        !('path' in input) ||
-        typeof input.path !== 'string'
-      )
-        throw new HostError('unsupported')
-      const { text, truncated } = await files.during(context.signal).readText({ path: input.path })
-      return { text, truncated }
-    },
-    async writeText(input, context) {
-      if (!files || !grants.fs) throw new HostError('denied')
-      if (
-        !input ||
-        typeof input !== 'object' ||
-        !('path' in input) ||
-        typeof input.path !== 'string' ||
-        !('text' in input) ||
-        typeof input.text !== 'string'
-      )
-        throw new HostError('unsupported')
-      const { status } = await files
-        .during(context.signal)
-        .writeText({ path: input.path, text: input.text })
-      return { status }
-    },
+function guestFiles(fs: Files, method: keyof Files, input: Json) {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw new HostError('unsupported')
+  const args = input as Record<string, Json>
+  const { file, path, data, dest, encoding } = args
+  if (method === 'edit') {
+    const { file, ...options } = args
+    return fs.edit(file as WholeFile, options as Parameters<Files['edit']>[1])
   }
+  if (method === 'writeText' && file && path === undefined)
+    return fs.writeText(file as WholeFile, args.text as string)
+  if (typeof path !== 'string') throw new HostError('unsupported')
+  switch (method) {
+    case 'readText':
+      return fs.readText(path, args)
+    case 'writeText':
+      return fs.writeText(path, args.text as string)
+    case 'readFile': {
+      // Match the Rust and Zig guest routes: an optional byte range, then the encoding.
+      const text = encoding === 'utf8' || encoding === 'utf-8'
+      if (!text && encoding !== undefined && encoding !== 'buffer')
+        throw new HostError('unsupported')
+      const range = args.range as { offset?: Json; length?: Json } | undefined
+      if (
+        range !== undefined &&
+        (!range ||
+          typeof range !== 'object' ||
+          !Number.isSafeInteger(range.offset) ||
+          (range.offset as number) < 0 ||
+          !Number.isSafeInteger(range.length))
+      )
+        throw new HostError('unsupported')
+      const options = range && {
+        range: { length: range.length as number, offset: BigInt(range.offset as number) },
+      }
+      return fs
+        .readFile(path, options)
+        .then((bytes) =>
+          text ? new TextDecoder(undefined, { ignoreBOM: true }).decode(bytes) : [...bytes],
+        )
+    }
+    case 'appendFile':
+    case 'writeFile': {
+      if (
+        typeof data !== 'string' &&
+        (!Array.isArray(data) ||
+          data.some((value) => !Number.isInteger(value) || value < 0 || value > 255))
+      )
+        throw new HostError('unsupported')
+      const bytes = typeof data === 'string' ? data : new Uint8Array(data)
+      // Node's flags select the operation, as in the Rust and Zig guest routes.
+      const flag = args.flag ?? (method === 'appendFile' ? 'a' : 'w')
+      const mode = args.mode ?? 'upsert'
+      if (mode !== 'create' && mode !== 'replace' && mode !== 'upsert')
+        throw new HostError('unsupported')
+      if (flag === 'a' || flag === 'a+') return fs.appendFile(path, bytes).then(() => null)
+      const exclusive = flag === 'wx' || flag === 'wx+' || flag === 'ax' || flag === 'ax+'
+      if (!exclusive && flag !== 'w' && flag !== 'w+') throw new HostError('unsupported')
+      const write = (() => {
+        if (exclusive) return fs.writeFile(path, bytes, { mode: 'create' })
+        if (mode === 'upsert') return fs.writeFile(path, bytes)
+        return fs.writeFile(path, bytes, { mode })
+      })()
+      return write.then((result) => {
+        if (result.status === 'conflict') throw new HostError('already-exists')
+        return null
+      })
+    }
+    case 'rename':
+    case 'cp':
+    case 'copyFile': {
+      if (typeof dest !== 'string') throw new HostError('unsupported')
+      if (method === 'rename') return fs.rename(path, dest)
+      return fs[method](path, dest, args)
+    }
+    case 'truncate':
+      return fs.truncate(path, args.length as number)
+    case 'readdir':
+    case 'mkdir':
+    case 'rm':
+      return fs[method](path, args)
+    default:
+      return fs[method](path)
+  }
+}
+
+function bindings(grants: Grants) {
+  const files = grants.fs ? grants.files : undefined
+  const names = [...grants.capabilities.languages, ...grants.capabilities.tools]
+  if (files) names.push('fs')
+  const fs: NonNullable<PolicyInput['fs']> = files
+    ? { ...files.permissions, provider: files.provider }
+    : {
+        provider() {
+          throw new HostError('denied')
+        },
+      }
+  return { names, fs, cwd: files?.cwd ?? '/work' }
 }
 
 type Methods = Record<string, Record<string, (input?: Json) => Promise<Json>>>
@@ -350,16 +408,29 @@ function bindAction(
 
 function actions(machine: Machine, grants: Grants, parent?: Caller) {
   const result: Methods = {}
-  const tools = parent
-    ? [...machine.tools, { name: 'fs', actions: fileActions(grants) }]
-    : machine.tools
-  for (const { name, actions: handlers } of tools) {
+  for (const { name, actions: handlers } of machine.tools) {
     const methods: Methods[string] = {}
     result[name] = methods
     for (const [key, handler] of Object.entries(handlers)) {
       const invoke = bindAction(machine, grants, name, handler)
       methods[key] = (input) => invoke(input, parent)
     }
+  }
+  if (parent && grants.files) {
+    const methods = grants.files.during(parent.signal)
+    const fs = Object.fromEntries(
+      Object.entries(methods).map(([name, action]) => [
+        name,
+        async (...args: never[]) => {
+          if (parent.signal.aborted) throw new HostError('closed')
+          if (!grants.fs) throw new HostError('denied')
+          if (parent.depth >= 16 || !parent.budget.charges.calls) throw new HostError('limit')
+          parent.budget.charges.calls--
+          return (action as (...args: never[]) => Promise<unknown>)(...args)
+        },
+      ]),
+    ) as Files
+    return { ...result, fs }
   }
   return result
 }
@@ -373,22 +444,14 @@ function routes(
   const handlers: Record<string, ActionHandler> = {}
   const shared = budget(caller?.budget.charges)
   const depth = caller?.depth ?? 0
-  for (const { name, actions } of [
-    ...machine.tools,
-    { name: 'fs', actions: fileActions(grants) },
-  ]) {
-    if (name === 'fs' ? !grants.fs : !grants.capabilities.tools.includes(name)) continue
-    for (const [key, handler] of Object.entries(actions)) {
-      const invoke = bindAction(machine, grants, name, handler)
-      handlers[`${name}.${key}`] = (input, context) => {
-        return invoke(input, {
-          budget: shared,
-          depth,
-          reserved: true,
-          signal: context.signal,
-        })
-      }
-    }
+  function register(name: string, key: string, handler: Tool['actions'][string]) {
+    const invoke = bindAction(machine, grants, name, handler)
+    handlers[`${name}.${key}`] = (input, context) =>
+      invoke(input, { budget: shared, depth, reserved: true, signal: context.signal })
+  }
+  for (const { name, actions } of machine.tools) {
+    if (!grants.capabilities.tools.includes(name)) continue
+    for (const [key, handler] of Object.entries(actions)) register(name, key, handler)
   }
   handlers['js.exec'] = (input, context) => {
     const request = guestRequest(input)
@@ -398,15 +461,31 @@ function routes(
   return {
     admit(call) {
       // Sessions can use timers and observe unknown tool rejections in the guest.
-      if (call.type === 'timer') return caller ? 'permission-denied' : undefined
-      if (caller && !Object.hasOwn(handlers, call.name)) return 'permission-denied'
+      if (call.type === 'timer') return caller ? 'denied' : undefined
+      const files = grants.files
+      if (
+        files &&
+        grants.fs &&
+        call.name.startsWith('fs.') &&
+        !Object.hasOwn(handlers, call.name)
+      ) {
+        const method = call.name.slice(3) as keyof Files
+        if (Object.hasOwn(files.fs, method))
+          register(
+            'fs',
+            method,
+            async (input, context) =>
+              (await guestFiles(files.during(context.signal), method, input)) ?? null,
+          )
+      }
+      if (caller && !Object.hasOwn(handlers, call.name)) return 'denied'
       if (call.name === 'js.exec') {
         try {
           const child = restrict(grants, guestRequest(call.input).options)
-          if (!child.capabilities.languages.includes('js')) return 'permission-denied'
+          if (!child.capabilities.languages.includes('js')) return 'denied'
         } catch (error) {
           if (!(error instanceof HostError)) throw error
-          return error.code === 'denied' ? 'permission-denied' : 'guest'
+          return error.code === 'denied' ? 'denied' : 'invalid'
         }
       }
       if (depth >= 16 || !reserve(shared, call.input)) return 'operations'
@@ -509,40 +588,17 @@ async function exec(
   const owner = caller.signal
   const scope = options.revoked ? AbortSignal.any([owner, options.revoked]) : owner
   const signal = options.signal ? AbortSignal.any([scope, options.signal]) : scope
-  let limit: Extract<Result, { status: 'limited' }>['limit'] | undefined
-  let reason: Extract<Result, { status: 'failed' }>['reason'] = 'guest'
-  function onLimit(value: NonNullable<typeof limit>) {
-    limit = value
-  }
-  try {
-    const { output, status } = await Driver.run(
-      () =>
-        engine.isolated({
-          ...limits,
-          onLimit,
-          source,
-          shared: batch.shared,
-          parent: caller.budget.tree,
-        }),
-      {
-        ...batch,
-        onFailure(value) {
-          reason = value
-        },
-        onLimit,
-        signal,
-      },
-    )
-    if (limit) return { limit, output, status: 'limited' }
-    if (status === 'failed') return { output, reason, status: 'failed' }
-    return { code: 0, output, status: 'exited' }
-  } catch (error) {
-    if (signal.aborted) return { output: [], status: 'cancelled' }
-    if (limit) return { limit, output: [], status: 'limited' }
-    if (error instanceof Errors.HostError && error.code === 'report-limit')
-      return { limit: 'outputBytes', output: [], status: 'limited' }
-    throw error
-  }
+  return Driver.run(
+    () =>
+      engine.isolated({
+        ...limits,
+        bindings: bindings(options),
+        source,
+        shared: batch.shared,
+        parent: caller.budget.tree,
+      }),
+    { ...batch, signal },
+  )
 }
 
 /**
@@ -602,7 +658,7 @@ export declare namespace createLite {
  * const store = memory()
  * await using sandbox = await Sandbox.create({ files: { '/work/log': 'A' }, store })
  * await using next = await Sandbox.restore({ store })
- * await next.fs.readText({ path: 'log' })
+ * await next.fs.readText('log')
  * ```
  */
 export function restore<const P extends Tools = readonly []>(
@@ -708,6 +764,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
 async function openEngine(machine: Machine, js: JavaScript, grants: Grants) {
   const defaults = Policy.defaults({
     ...js.cells,
+    bindings: () => bindings(grants),
     signal: machine.controller.signal,
     routes(options) {
       const next = options.tools ? restrict(grants, { tools: options.tools }) : { ...grants }
@@ -811,8 +868,11 @@ export class HostError extends Error {
     | 'invalid-path'
     | 'invalid-range'
     | 'invalid-text'
+    | 'is-directory'
     | 'limit'
     | 'mismatch'
+    | 'not-directory'
+    | 'not-empty'
     | 'not-found'
     | 'ownership-lost'
     | 'retired'

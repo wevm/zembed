@@ -139,7 +139,7 @@ try {
 
 #### Call sandbox tools from JavaScript
 
-Inside a script, `sandbox.js.exec` runs another script and `sandbox.fs` accesses the same private files as the host. The child starts with fresh globals, inherits the parent’s tools by default and shares its resource limits.
+A script reaches the same tools as the host under `sandbox`, also named `tools`, so a tool name never clashes with a global. `sandbox.js.exec` runs another script, and `sandbox.fs` accesses the same private files. The child starts with fresh globals, inherits the parent’s tools by default and shares its resource limits.
 
 ```ts
 import { Sandbox } from 'zembed'
@@ -147,14 +147,12 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 const result = await sandbox.js.exec(`
   // Run a child script that saves a unit price in /work.
-  const child = await sandbox.js.exec(
-    'await sandbox.fs.writeText({ path: "price.txt", text: "21" })'
-  )
-  if (child.status !== 'exited') throw new Error(child.status)
+  const child = await sandbox.js.exec('await sandbox.fs.writeFile("price.txt", "21")')
+  if (child.status !== 'ok') throw new Error(child.status)
 
   // Read the child's file and return only the total for two items.
-  const price = await sandbox.fs.readText({ path: 'price.txt' })
-  text(2 * Number(price.text))
+  const price = await sandbox.fs.readFile('price.txt', 'utf8')
+  text(2 * Number(price))
 `)
 console.log(result.output)
 ```
@@ -169,12 +167,12 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 
 // Relative paths start in /work.
-await sandbox.fs.writeText({ path: 'price.txt', text: '21' })
-const { file } = await sandbox.fs.readText({ path: 'price.txt' })
+await sandbox.fs.writeText('price.txt', '21')
+const { file } = await sandbox.fs.readText('price.txt')
 
 // Reject the edit if the file changed since the read.
-await sandbox.fs.edit({ file, oldText: '21', newText: '24' })
-console.log((await sandbox.fs.readText({ path: 'price.txt' })).text)
+await sandbox.fs.edit(file, { oldText: '21', newText: '24' })
+console.log(await sandbox.fs.readFile('price.txt', 'utf8'))
 ```
 
 [Compare to alternatives](COMPARISON.md#filesystem)

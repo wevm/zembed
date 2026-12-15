@@ -646,9 +646,10 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             const args = fn_at + 1;
             var callee = stack[fn_at];
             if (!callee.isObject()) return .step;
-            // Charge the invoke closure's full success path, including the try block.
+            // Charge the invoke closure's full success path, including the try block. A callable
+            // tool namespace adds the Proxy call through `proxyCall`, as the slow path runs it.
             if (op == .call_method and this.isObject() and vm.obj(this).class == .proxy and
-                vm.fuel >= 5 and vm.heap.inject == 0 and !vm.gc_retry and !vm.heap.inject_hold)
+                vm.fuel >= 14 and vm.heap.inject == 0 and !vm.gc_retry and !vm.heap.inject_hold)
             {
                 if (toolSlot(vm, this)) |slot| {
                     if (slot[10] == callee and slot[0] == .undefined) {
@@ -658,7 +659,7 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
                         if (v != .undefined) {
                             slot[11] = Value.number(slot[11].asNumber() + 1);
                             stack[ret_sp] = v;
-                            vm.fuel -= 5;
+                            vm.fuel -= if (vm.obj(callee).class == .proxy) 14 else 5;
                             next = advance(bytes, &pc, op);
                             continue :sw next;
                         }
@@ -1409,7 +1410,7 @@ fn toolSlot(vm: *Vm, receiver: Value) ?[]Value {
     const root = vm.extra_roots[3];
     if (!root.isObject() or vm.obj(root).class != .array) return null;
     const slot = vm.elements(root);
-    if (slot.len != 13 or slot[8] != receiver) return null;
+    if (slot.len != 14 or slot[8] != receiver) return null;
     const target = vm.obj(receiver).a;
     if (target == 0 or vm.heap.obj(target).count != 0) return null;
     return slot;

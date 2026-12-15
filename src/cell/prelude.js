@@ -1,4 +1,4 @@
-globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
+globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   'use strict'
   let pending = []
   const waiters = new Map()
@@ -9,27 +9,30 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
   const slots = new Map()
   let left
   let order
+  // Sandbox cells fill these once. Manual cells leave them unset and import nothing.
+  let imports
+  let namespace
   slot[11] = (context) => {
     const data = JSON.parse(context)
     if (data.ordered) {
       order = []
-      g.sandbox = new Proxy({}, {
-        get(_, tool) {
-          if (typeof tool !== 'string' || tool === 'then' || tool.includes('.')) return
-          return new Proxy({}, {
-            get(_, action) {
-              if (typeof action !== 'string' || action === 'then' || action.includes('.')) return
-              const call = slot[8][tool + '.' + action]
-              if (tool !== 'js' || action !== 'exec') return call
-              return (source, options = {}) => {
-                if (typeof source !== 'string' || !options || typeof options !== 'object' ||
-                    Array.isArray(options) || 'source' in options) throw new TypeError('Invalid js.exec')
-                return call({ ...options, source })
-              }
-            },
-          })
-        },
-      })
+      let active
+      let selected
+      imports = () => {
+        if (slot[13] === undefined) return namespace
+        if (active !== slot[13]) {
+          active = slot[13]
+          const view = Object.create(null)
+          for (const name of JSON.parse(active)) if (namespace[name]) view[name] = namespace[name]
+          Object.defineProperty(view, Symbol.toStringTag, { value: 'Module' })
+          selected = Object.freeze(view)
+        }
+        return selected
+      }
+      namespace = Object.create(null)
+      for (const name of data.grants ?? []) namespace[name] = g.tools[name]
+      Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' })
+      Object.freeze(namespace)
     }
     if (data.all_tools !== undefined) g.ALL_TOOLS = data.all_tools
     left = data.room
@@ -157,39 +160,72 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     }),
   })
 
-  g.tools = new Proxy(
-    {},
-    {
-      get(_, name) {
-        if (typeof name !== 'string' || (order && name === 'then')) return undefined
-        const invoke = (input) => {
-          const id = slot[11]++
-          try {
-            const promise = callHost(id, name, input)
-            if (promise) return promise
-            if (order && input === undefined) {
-              const empty = callHost(id, name, null)
-              if (empty) {
-                slot[2] = undefined
-                return empty
-              }
+  // `tools` and `sandbox` name one object. A tool is callable for a flat name, as in
+  // `tools.exec_command(input)`, and its properties call actions, as in `sandbox.fs.readFile(path)`.
+  g.tools = g.sandbox = new Proxy({}, {
+    get(_, name) {
+      if (typeof name !== 'string' || (order && name === 'then')) return undefined
+      if (namespace?.[name]) return namespace[name]
+      const invoke = (input) => {
+        const id = slot[11]++
+        try {
+          const promise = callHost(id, name, input)
+          if (promise) return promise
+          if (order && input === undefined) {
+            const empty = callHost(id, name, null)
+            if (empty) {
+              slot[2] = undefined
+              return empty
             }
-          } catch (error) { return Promise.reject(error) }
-          return new Promise((resolve, reject) => {
-            const call = { id, input: JSON.stringify(input === undefined ? null : input), tool: name }
-            if (order && input === undefined) call.omitted = true
-            overlap()
-            pending.push(call)
-            if (order) order.push('c')
-            waiters.set(id, { call, promise: undefined, reject, resolve })
-          })
-        }
-        slot[9] = name
-        slot[10] = invoke
-        return invoke
-      },
+          }
+        } catch (error) { return Promise.reject(error) }
+        return new Promise((resolve, reject) => {
+          const call = { id, input: JSON.stringify(input === undefined ? null : input), tool: name }
+          if (order && input === undefined) call.omitted = true
+          overlap()
+          pending.push(call)
+          if (order) order.push('c')
+          waiters.set(id, { call, promise: undefined, reject, resolve })
+        })
+      }
+      const tool = name.includes('.') ? invoke : new Proxy(invoke, {
+        get(_, action) {
+          if (typeof action !== 'string' || action === 'then' || action.includes('.')) return
+          const call = slot[8][name + '.' + action]
+          if (name === 'js' && action === 'exec') return (source, options = {}) => {
+            if (typeof source !== 'string' || !options || typeof options !== 'object' ||
+                Array.isArray(options) || 'source' in options) throw new TypeError('Invalid js.exec')
+            return call({ ...options, source })
+          }
+          if (name !== 'fs') return call
+          return (path, value, options) => {
+            const object = path !== null && typeof path === 'object'
+            if (object && value === undefined) return call(path)
+            switch (action) {
+              case 'writeText': return call(object ? { file: path, text: value } : { path, text: value })
+              case 'edit': return call({ file: path, ...value })
+              case 'readFile':
+                return call({ path, encoding: value }).then(data =>
+                  Array.isArray(data) ? new Uint8Array(data) : data)
+              case 'writeFile':
+              case 'appendFile': {
+                const data = value instanceof Uint8Array ? Array.from(value) : value
+                return call({ path, data, ...options })
+              }
+              case 'copyFile':
+              case 'cp':
+              case 'rename': return call({ path, dest: value, ...options })
+              case 'truncate': return call({ path, length: value })
+              default: return call({ path, ...value })
+            }
+          }
+        },
+      })
+      slot[9] = name
+      slot[10] = tool
+      return tool
     },
-  )
+  })
   slot[8] = g.tools
   g.ALL_TOOLS = []
   g.text = (value) => {
@@ -267,4 +303,24 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle) {
     yielded = true
   }
   g.exit = exit
+  return (id, name, link) => {
+    const missing = () => {
+      const error = new ReferenceError(`could not load module '${id}'`)
+      error.stack = ''
+      throw error
+    }
+    if (!link) return (async () => {
+      id = String(id)
+      if (id === 'zembed') return imports?.() ?? missing()
+      if (imageImport) return imageImport(id, name)
+      return missing()
+    })()
+    const exports = id === 'zembed' ? imports?.() : imageImport?.link?.(id)
+    if (!exports) return missing()
+    if (name === null) return exports
+    if (name in exports) return exports[name]
+    const error = new SyntaxError(`module '${id}' has no export '${name}'`)
+    error.stack = ''
+    throw error
+  }
 }

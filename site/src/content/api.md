@@ -58,11 +58,11 @@ On the owner, `javascript` accepts `lib`, `typescript`, `module` or `image`, `sa
 |`snapshot()`|Copy a suspended computation into a `Uint8Array`. Sessions also support idle checkpoints.|
 |`close()`|Release a cell or session synchronously. Safe to repeat.|
 
-**Zig.** [The SDK module](https://github.com/wevm/zembed/blob/main/src/sdk/root.zig) takes `Sandbox.Create`, `Sandbox.Scope` and `Sandbox.Exec` for sandbox operations. Check `Sandbox.Receipt.status` for the outcome. Admission errors return through the error union.
+**Zig.** [The SDK module](https://github.com/wevm/zembed/blob/main/src/sdk/root.zig) takes `Sandbox.Create`, `Sandbox.Scope` and `Sandbox.Exec` for sandbox operations. Each exec returns a `Run` or an error. `error.Failed`, `error.Denied` and `error.Limited` fill the optional `Diagnostics`.
 
 Use `Options` for a cell, `SessionOptions` for a realm and `TurnOptions` for one module. A turn can restrict the session’s `Host` callbacks. It cannot replace them. `Result` owns the turn’s output and writes.
 
-**Rust.** [The crate](https://github.com/wevm/zembed/tree/main/bindings/rust/src) separates `sandbox::HostError` at admission from `sandbox::Outcome` on a receipt. Cells and sessions return `zembed::Error`. An action returns JSON or an `ActionError`. Convert a guest-facing message with `Err(message.into())`.
+**Rust.** [The crate](https://github.com/wevm/zembed/tree/main/bindings/rust/src) returns `Result<Run, RunError>` from every run. `RunError::Host` wraps admission failures. Manual cells return `zembed::Error`. An action returns JSON or an `ActionError`. Convert a guest-facing message with `Err(message.into())`.
 
 Pass `&str` to `exec` or `spawn` for JavaScript with inherited limits. To pass options, use `exec_with(source, options)` or `spawn_with(source, options)`. Start a session with `js.new_session()` or pass `SessionOptions` to `js.session().create`.
 
