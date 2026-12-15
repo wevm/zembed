@@ -11,10 +11,13 @@ use zembed::{
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::new()?;
     let mut out = io::stdout().lock();
     let mut args = std::env::args().skip(1);
     let source = args.next();
+    if source.as_deref() == Some("--lib") {
+        return library(args, &mut out);
+    }
+    let sandbox = Sandbox::new()?;
     let slice = args.next();
     if source.as_deref() == Some("--sources") {
         return sources(&slice.ok_or("missing source")?, &mut out);
@@ -98,6 +101,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Err("too many steps".into())
+}
+
+// Report whether the linked image holds every named library, then run one check of it.
+fn library(
+    names: impl Iterator<Item = String>,
+    out: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::Library;
+    let lib = names
+        .map(|name| match name.as_str() {
+            "esnext" => Ok(Library::Esnext),
+            "esnext.intl" => Ok(Library::EsnextIntl),
+            "esnext.temporal" => Ok(Library::EsnextTemporal),
+            "node" => Ok(Library::Node),
+            "web" => Ok(Library::Web),
+            _ => Err("unknown library"),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let machine = match Sandbox::with_tool(sandbox::JavaScriptOptions {
+        lib,
+        ..Default::default()
+    }) {
+        Err(sandbox::HostError::Unsupported) => return Ok(write!(out, "unsupported")?),
+        other => other?,
+    };
+    let run = drive(machine.js.exec("text(typeof Intl)"))??;
+    let Some(Output::Text(text)) = run.output.first() else {
+        return Err("expected a successful text result".into());
+    };
+    Ok(write!(out, "{text}")?)
 }
 
 // A fresh run, a manual cell and a session turn read the same fixed sources.

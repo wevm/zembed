@@ -324,8 +324,12 @@ export declare namespace exec {
 export type CellOptions = {
   /** Trusted prebuilt image with custom setup scripts. Mutually exclusive with module. */
   image?: WebAssembly.Module
-  /** Select the bundled image. Node includes Web. @default ['esnext'] */
-  lib?: readonly ('esnext' | 'node' | 'web')[]
+  /**
+   * Select the bundled image by tsconfig `lib` name. Node includes Web. `esnext.intl` and
+   * `esnext.temporal` add one Intl and Temporal image, which loads only when requested.
+   * @default ['esnext']
+   */
+  lib?: readonly ('esnext' | 'esnext.intl' | 'esnext.temporal' | 'node' | 'web')[]
   /** Per-cell defaults. Explicit caps cannot increase on a run. */
   limits?: Limits
   /** Precompiled module, for example in a Worker without a filesystem. */

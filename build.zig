@@ -74,9 +74,17 @@ const Images = struct { stored: *std.Build.Module, compressed: *std.Build.Module
 
 const Library = enum { esnext, web, node };
 
+/// The libraries an image holds. Intl and Temporal combine with each library.
+const Selection = struct { lib: Library, intl: bool = false };
+
+// The Intl and Temporal realm initializers, recorded before the library and custom scripts.
+const intl_scripts = [_][]const u8{ "src/lib/intl/runtime.js", "src/lib/intl/collator.js", "src/lib/intl/warm.js" };
+
 // Keep library internals in one lexical scope, separate from custom setup scripts.
-fn imageScripts(b: *std.Build, lib: Library, custom: []const std.Build.LazyPath) []const std.Build.LazyPath {
-    if (lib == .esnext) return custom;
+fn imageScripts(b: *std.Build, selection: Selection, custom: []const std.Build.LazyPath) []const std.Build.LazyPath {
+    const lib = selection.lib;
+    const intl: []const std.Build.LazyPath = if (selection.intl) &.{ b.path(intl_scripts[0]), b.path(intl_scripts[1]), b.path(intl_scripts[2]) } else &.{};
+    if (lib == .esnext) return std.mem.concat(b.allocator, std.Build.LazyPath, &.{ intl, custom }) catch @panic("OOM");
     const web = .{ "bind", "utf8", "console", "random", "noble/crypto", "idna/data", "web", "bytes" };
     const node = .{
         "buffer",  "host",   "events", "process",     "path",           "fs",     "util",            "assert", "child-process",
@@ -93,17 +101,17 @@ fn imageScripts(b: *std.Build, lib: Library, custom: []const std.Build.LazyPath)
     }
     parts.append(b.allocator, "})();") catch @panic("OOM");
     const source = std.mem.join(b.allocator, "\n", parts.items) catch @panic("OOM");
-    const scripts = b.allocator.alloc(std.Build.LazyPath, custom.len + 2) catch @panic("OOM");
     const decoder = "// Deferred initializer.\n" ++
         "Object.defineProperty(globalThis, 'WebAssembly', { writable: true, configurable: true, value: (function(WebAssembly) {\n" ++
         @embedFile("src/lib/wasm/runtime.js") ++ "\n})({}) });";
-    scripts[0] = b.addWriteFiles().add("decoder.js", decoder);
-    scripts[1] = b.addWriteFiles().add("library.js", source);
-    @memcpy(scripts[2..], custom);
-    return scripts;
+    const library = [_]std.Build.LazyPath{
+        b.addWriteFiles().add("decoder.js", decoder),
+        b.addWriteFiles().add("library.js", source),
+    };
+    return std.mem.concat(b.allocator, std.Build.LazyPath, &.{ intl, &library, custom }) catch @panic("OOM");
 }
 
-fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const std.Build.LazyPath, contract: []const u8) Images {
+fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const std.Build.LazyPath, contract: []const u8, selection: Selection) Images {
     const run = b.addRunArtifact(tool);
     const files = b.addWriteFiles();
     _ = files.addCopyFile(run.addOutputFileArg("realm.img"), "realm.img");
@@ -117,11 +125,12 @@ fn buildImages(b: *std.Build, tool: *std.Build.Step.Compile, scripts: []const st
     }
     // Linux maps the stored heap copy-on-write at a whole-page offset. Wasm downloads
     // only the compressed template and expands it once per instance.
-    const deferred = "pub const scripts = @embedFile(\"scripts.lz\");\n";
-    const stored = deferred ++ "const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
-        "pub const bytes: []const u8 = &data;\n";
-    const compressed = deferred ++ "pub const bytes = @embedFile(\"realm.img\");\n" ++
-        "pub const source = @embedFile(\"prelude.lz\");\n";
+    const deferred = b.fmt("pub const scripts = @embedFile(\"scripts.lz\");\n" ++
+        "pub const lib: u32 = {d};\npub const intl = {};\n", .{ @backingInt(selection.lib), selection.intl });
+    const stored = b.fmt("{s}const data align(16 << 10) = @embedFile(\"realm.stored\").*;\n" ++
+        "pub const bytes: []const u8 = &data;\n", .{deferred});
+    const compressed = b.fmt("{s}pub const bytes = @embedFile(\"realm.img\");\n" ++
+        "pub const source = @embedFile(\"prelude.lz\");\n", .{deferred});
     return .{
         .stored = b.createModule(.{ .root_source_file = files.add("stored.zig", stored) }),
         .compressed = b.createModule(.{ .root_source_file = files.add("image.zig", compressed) }),
@@ -148,10 +157,12 @@ pub fn build(b: *std.Build) void {
     const js_host = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
     const jsimage = devTool(b, "jsimage", "tools/jsimage.zig", &.{.{ .name = "js", .module = js_host }});
     const lib = b.option(Library, "lib", "Cell library (default: esnext)") orelse .esnext;
+    const intl = b.option(bool, "intl", "Add Intl and Temporal to the cell library (default off)") orelse false;
+    const selection: Selection = .{ .lib = lib, .intl = intl };
     const setup_scripts = b.option([]const std.Build.LazyPath, "image-script", "Trusted setup scripts in execution order") orelse &.{};
-    const scripts = imageScripts(b, lib, setup_scripts);
+    const scripts = imageScripts(b, selection, setup_scripts);
     const contract = b.option([]const u8, "image-contract", "Host operation contract for snapshot compatibility") orelse "";
-    const images = buildImages(b, jsimage, scripts, contract);
+    const images = buildImages(b, jsimage, scripts, contract, selection);
     const realm_image = images.compressed;
     const realm_stored = images.stored;
 
@@ -188,11 +199,11 @@ pub fn build(b: *std.Build) void {
     const wasm_backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, realm_image);
     const pack = devTool(b, "pack", "tools/pack.zig", &.{.{ .name = "js", .module = js_host }});
     const custom = scripts.len != 0;
-    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .plain, custom, lib);
-    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .typed, custom, lib);
+    const cell_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .plain, custom, selection);
+    const typed_wasm = cellWasm(b, wasm_opt, wasm_backend, pack, .typed, custom, selection);
     const latency = b.addSystemCommand(&.{ "node", "--no-warnings" });
     latency.addFileArg(b.path("bench/compilation.mjs"));
-    latency.addFileArg(cellWasm(b, wasm_opt, wasm_backend, pack, .timed, custom, lib));
+    latency.addFileArg(cellWasm(b, wasm_opt, wasm_backend, pack, .timed, custom, selection));
     latency.has_side_effects = true;
     b.step("type-latency", "Measure type erasure inside the Wasm compiler").dependOn(&latency.step);
     const typed_step = b.step("wasm-ts", "Build the cell with both JavaScript and TypeScript");
@@ -243,22 +254,37 @@ pub fn build(b: *std.Build) void {
     if (!b.isRoot()) return;
 
     // Every image `bindings/ts/scripts/wasm.ts` stages, from one graph, so an engine edit
-    // rebuilds all six cells beside each other. Web and node select their realm images here
+    // rebuilds all nine cells beside each other. Web and node select their realm images here
     // with the same inputs as `-Dlib=web` and `-Dlib=node`, which share the cache entries.
+    // Each Intl image ships typed only: its realm dwarfs the second parser.
     const ts_wasm = b.step("ts-wasm", "Build every Wasm image the TypeScript package stages");
-    if (lib != .esnext or custom or contract.len != 0) {
-        ts_wasm.dependOn(&b.addFail("ts-wasm builds the default library: drop -Dlib, -Dimage-script and -Dimage-contract").step);
+    const intl_budget = b.step("budget-intl", "Check the Intl and Temporal Wasm image against bench/budgets.zon");
+    var intl_wasm: ?std.Build.LazyPath = null;
+    if (lib != .esnext or intl or custom or contract.len != 0) {
+        const fail = &b.addFail("ts-wasm builds the default library: drop -Dlib, -Dintl, -Dimage-script and -Dimage-contract").step;
+        ts_wasm.dependOn(fail);
+        intl_budget.dependOn(fail);
     } else {
         ts_wasm.dependOn(wasm_step);
         ts_wasm.dependOn(typed_step);
-        for ([_]Library{ .web, .node }) |other| {
-            const other_images = buildImages(b, jsimage, imageScripts(b, other, &.{}), "");
+        for ([_]Selection{
+            .{ .lib = .web },
+            .{ .lib = .node },
+            .{ .lib = .esnext, .intl = true },
+            .{ .lib = .web, .intl = true },
+            .{ .lib = .node, .intl = true },
+        }) |other| {
+            const other_images = buildImages(b, jsimage, imageScripts(b, other, &.{}), "", other);
             const backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, other_images.compressed);
-            const dir: std.Build.InstallDir = .{ .custom = b.fmt("{t}/bin", .{other}) };
-            const plain = cellWasm(b, wasm_opt, backend, pack, .plain, true, other);
+            const dir: std.Build.InstallDir = .{ .custom = b.fmt("{t}{s}/bin", .{ other.lib, if (other.intl) "-intl" else "" }) };
             const typed = cellWasm(b, wasm_opt, backend, pack, .typed, true, other);
-            ts_wasm.dependOn(&b.addInstallFileWithDir(plain, dir, "zembed-cell.wasm").step);
             ts_wasm.dependOn(&b.addInstallFileWithDir(typed, dir, "zembed-cell-ts.wasm").step);
+            if (other.intl) {
+                if (other.lib == .esnext) intl_wasm = typed;
+                continue;
+            }
+            const plain = cellWasm(b, wasm_opt, backend, pack, .plain, true, other);
+            ts_wasm.dependOn(&b.addInstallFileWithDir(plain, dir, "zembed-cell.wasm").step);
         }
     }
 
@@ -399,8 +425,8 @@ pub fn build(b: *std.Build) void {
         b.path("examples/image.js"),
         invalid.add("wide.js", wide.items),
     };
-    const ledger = buildImages(b, jsimage, &setup, "ledger-1");
-    const changed = buildImages(b, jsimage, &setup, "ledger-2");
+    const ledger = buildImages(b, jsimage, &setup, "ledger-1", .{ .lib = .esnext });
+    const changed = buildImages(b, jsimage, &setup, "ledger-2", .{ .lib = .esnext });
     for ([_]*std.Build.Module{ ledger.stored, ledger.compressed, changed.stored }, 0..) |image, i| {
         const portable = image == ledger.compressed;
         const platform = if (portable) cell_wasm_target else b.graph.host;
@@ -764,6 +790,13 @@ pub fn build(b: *std.Build) void {
     native_run.addArg("cell_bytes");
     native_run.addArtifactArg(budget_cell);
     native_budget.dependOn(&native_run.step);
+    if (intl_wasm) |path| {
+        const intl_run = parallel(b.addRunArtifact(budget_tool));
+        intl_run.addFileArg(b.path("bench/budgets.zon"));
+        intl_run.addArg("intl_wasm_bytes");
+        intl_run.addFileArg(path);
+        intl_budget.dependOn(&intl_run.step);
+    }
 
     const budget_run = parallel(b.addRunArtifact(budget_tool));
     budget_run.addFileArg(b.path("bench/budgets.zon"));
@@ -858,7 +891,7 @@ fn cellWasm(
     pack: *std.Build.Step.Compile,
     mode: enum { plain, typed, timed },
     custom: bool,
-    lib: Library,
+    selection: Selection,
 ) std.Build.LazyPath {
     const cell_wasm = b.addExecutable(.{
         .name = "zembed-cell",
@@ -871,7 +904,8 @@ fn cellWasm(
     });
     const features = b.addOptions();
     features.addOption(bool, "custom_image", custom);
-    features.addOption(u32, "lib", @backingInt(lib));
+    features.addOption(u32, "lib", @backingInt(selection.lib));
+    features.addOption(bool, "intl", selection.intl);
     features.addOption(bool, "typescript", mode != .plain);
     features.addOption(bool, "timed", mode == .timed);
     cell_wasm.root_module.addOptions("features", features);

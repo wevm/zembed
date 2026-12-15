@@ -6,6 +6,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--sources")) return sources(init, args[2]);
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--lib")) return library(init, args[2..]);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
@@ -66,6 +67,26 @@ pub fn main(init: std.process.Init) !void {
         try out.writeByte('\n');
     }
     try out.flush();
+}
+
+// Report whether the linked image holds every named library, then run one check of it.
+fn library(init: std.process.Init, names: []const [:0]const u8) !void {
+    const arena = init.arena.allocator();
+    const lib = try arena.alloc(sdk.Sandbox.Library, names.len);
+    for (names, lib) |name, *item| item.* = std.meta.stringToEnum(sdk.Sandbox.Library, name) orelse
+        return error.UnknownLibrary;
+    const out = std.Io.File.stdout();
+    var box = sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.javascript(.{ .lib = lib })},
+    }) catch |err| switch (err) {
+        error.Unsupported => return out.writeStreamingAll(init.io, "unsupported"),
+        else => return err,
+    };
+    defer box.deinit();
+    var run = try box.js.exec("text(typeof Intl)", .{});
+    defer run.deinit();
+    if (run.output.len == 0 or run.output[0] != .text) return error.Unexpected;
+    return out.writeStreamingAll(init.io, run.output[0].text);
 }
 
 // A fresh run, a manual cell and a session turn read the same fixed sources.

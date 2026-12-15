@@ -18,6 +18,9 @@ fn main() -> io::Result<()> {
         zig.arg("-Dsqlite");
         writeln!(io::stdout(), "cargo:rustc-link-lib=sqlite3")?;
     }
+    if cfg!(feature = "intl") {
+        zig.arg("-Dintl=true");
+    }
     if cfg!(feature = "node") {
         zig.arg("-Dlib=node");
     } else if cfg!(feature = "web") {

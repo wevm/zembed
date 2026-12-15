@@ -44,10 +44,43 @@ pub fn fs() -> Tool {
     Tool(ToolKind::Filesystem(files::Files::install))
 }
 
+/// A tsconfig `lib` name. [`Library::EsnextIntl`] and [`Library::EsnextTemporal`] select
+/// one image.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Library {
+    /// The language without host libraries.
+    Esnext,
+    /// `Intl`, in the image that also holds `Temporal`.
+    EsnextIntl,
+    /// `Temporal`, in the image that also holds `Intl`.
+    EsnextTemporal,
+    /// Node modules and globals, which include Web.
+    Node,
+    /// Web globals.
+    Web,
+}
+
+impl Library {
+    /// Report whether this build links the library. The `web`, `node` and `intl` features
+    /// select the one image a native build holds.
+    #[must_use]
+    pub const fn linked(self) -> bool {
+        match self {
+            Self::Esnext => true,
+            Self::EsnextIntl | Self::EsnextTemporal => cfg!(feature = "intl"),
+            Self::Node => cfg!(feature = "node"),
+            Self::Web => cfg!(feature = "web"),
+        }
+    }
+}
+
 /// Interpreter settings. Manual cells and sessions select their own language.
 pub struct JavaScriptOptions {
     /// Accept TypeScript syntax in fresh runs. Defaults to true.
     pub typescript: bool,
+    /// Libraries the guest needs. Creation returns [`HostError::Unsupported`] for a library
+    /// this build does not link.
+    pub lib: Vec<Library>,
     /// Additional ceilings for manual cells and sessions.
     pub limits: crate::Limits,
     /// Maximum room for new writes.
@@ -61,6 +94,7 @@ impl Default for JavaScriptOptions {
     fn default() -> Self {
         Self {
             typescript: true,
+            lib: Vec::new(),
             limits: crate::Limits::default(),
             storage_bytes: None,
             #[cfg(feature = "web")]
@@ -780,6 +814,9 @@ impl Sandbox {
             vec![]
         };
         let tool = js.unwrap_or_default();
+        if !tool.lib.iter().all(|lib| lib.linked()) {
+            return Err(HostError::Unsupported);
+        }
         let grants = Grants {
             #[cfg(feature = "node")]
             workspace: Arc::new(crate::providers::Adapter {

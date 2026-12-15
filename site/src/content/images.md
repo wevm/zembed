@@ -24,4 +24,4 @@ Call the captured function with a zero-based index among deferred scripts. Each 
 
 > **Build limits**
 >
-> Setup shares 10 million fuel units and a 64 MiB heap. Each script may occupy up to 16 MiB.
+> Setup shares 2 billion fuel units and a 64 MiB heap. Each script may occupy up to 16 MiB.

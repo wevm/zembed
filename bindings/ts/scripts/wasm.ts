@@ -1,5 +1,5 @@
 /**
- * Build and stage the two syntax variants of each library for tests or distribution.
+ * Build and stage the two syntax variants of each library, and its typed Intl variant.
  * `zig build ts-wasm` runs first, so a staged image never predates the engine sources.
  * @module
  */
@@ -24,4 +24,8 @@ for (const lib of ['', 'web', 'node']) {
     const name = `zembed-cell${lib ? `-${lib}` : ''}${syntax}.wasm`
     await Fs.copyFile(new URL(source, root), new URL(name, destination))
   }
+  // Each Intl and Temporal image ships only with both parsers.
+  const source = `zig-out/${lib || 'esnext'}-intl/bin/zembed-cell-ts.wasm`
+  const name = `zembed-cell${lib ? `-${lib}` : ''}-intl-ts.wasm`
+  await Fs.copyFile(new URL(source, root), new URL(name, destination))
 }

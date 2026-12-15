@@ -15,6 +15,7 @@ export type Exports = {
   zcc_allocate(len: number): number
   zcc_bind?(cell: number): void
   zcc_child(tree: number, memory: number, fuel: bigint): number
+  zcc_intl?(): number
   zcc_lib?(): number
   zcc_close(cell: number): void
   zcc_free(ptr: number, len: number): void
@@ -67,16 +68,21 @@ export async function load(
   policies: Map<number, Sandbox>,
 ): Promise<Exports> {
   let lib = 0
+  let intl = false
   for (const name of options.lib ?? []) {
-    const index = ['esnext', 'web', 'node'].indexOf(name)
-    if (index < 0) throw new TypeError('Unknown library.')
-    lib = Math.max(index, lib)
+    // Intl and Temporal share one image, in the tsconfig names of their declarations.
+    if (name === 'esnext.intl' || name === 'esnext.temporal') intl = true
+    else {
+      const index = ['esnext', 'web', 'node'].indexOf(name)
+      if (index < 0) throw new TypeError('Unknown library.')
+      lib = Math.max(index, lib)
+    }
   }
   const suffix = ['', '-web', '-node'][lib]
+  // Each Intl image ships with both parsers. A sandbox without it never fetches the file.
+  const syntax = intl ? '-intl-ts' : options.typescript ? '-ts' : ''
   const module =
-    options.image ??
-    options.module ??
-    (await compile(`./zembed-cell${suffix}${options.typescript ? '-ts' : ''}.wasm`))
+    options.image ?? options.module ?? (await compile(`./zembed-cell${suffix}${syntax}.wasm`))
   let memory: WebAssembly.Memory
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
@@ -140,7 +146,8 @@ export async function load(
   const wasm = instance.exports as unknown as Exports
   memory = wasm.memory
   wasm._initialize()
-  if (options.lib && (wasm.zcc_lib?.() ?? 0) !== lib) throw new TypeError('Library mismatch.')
+  if (options.lib && ((wasm.zcc_lib?.() ?? 0) !== lib || (intl && !wasm.zcc_intl?.())))
+    throw new TypeError('Library mismatch.')
   if (options.typescript && !wasm.zcc_start_ts)
     throw new TypeError('Expected the TypeScript module.')
   return wasm

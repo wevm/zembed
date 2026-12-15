@@ -1546,9 +1546,15 @@ pub const Sandbox = struct {
     pub const Variable = struct { name: []const u8, value: []const u8 };
     pub const Seed = struct { path: []const u8, data: []const u8 };
 
+    /// A tsconfig `lib` name. `esnext.intl` and `esnext.temporal` select one image.
+    pub const Library = enum { esnext, @"esnext.intl", @"esnext.temporal", node, web };
+
     pub const JavaScriptOptions = struct {
         /// Fresh runs accept erasable types. Manual cells and turns select their language.
         typescript: bool = true,
+        /// Libraries the guest needs. The build links one image (`-Dlib`, `-Dintl`), and
+        /// create returns `error.Unsupported` for a library it lacks. Node includes Web.
+        lib: []const Library = &.{},
         context: ?*anyopaque = null,
         /// Only manual cells and sessions use these options. Fresh runs stay isolated.
         sandbox: ?JavaScriptSandbox = null,
@@ -1707,6 +1713,17 @@ pub const Sandbox = struct {
         return names.items;
     }
 
+    fn linked(name: Library) bool {
+        const image = backend.image_library;
+        assert(image.lib <= 2);
+        return switch (name) {
+            .esnext => true,
+            .@"esnext.intl", .@"esnext.temporal" => image.intl,
+            .web => image.lib >= 1,
+            .node => image.lib == 2,
+        };
+    }
+
     fn install(
         gpa: Allocator,
         io: Io,
@@ -1733,6 +1750,7 @@ pub const Sandbox = struct {
         }
         if (!files and (options.files.len != 0 or options.store != null)) return error.Unsupported;
         const javascript_options = js orelse JavaScriptOptions{};
+        for (javascript_options.lib) |name| if (!linked(name)) return error.Unsupported;
         const shared = try gpa.create(Shared);
         errdefer gpa.destroy(shared);
         shared.* = .{

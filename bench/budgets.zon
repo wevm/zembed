@@ -10,4 +10,7 @@
     // The host loads one filesystem image, with the codec only for a stored machine.
     .fs_wasm_bytes = 31_000,
     .store_wasm_bytes = 52_000,
+    // The typed esnext module with Intl and Temporal, which a host loads only on request.
+    // Its realm holds 50 MiB of heap, with the English date patterns already parsed.
+    .intl_wasm_bytes = 7_050_000,
 }

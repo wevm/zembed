@@ -1,6 +1,8 @@
 # Intl and Temporal images
 
-Load `runtime.js` before `collator.js` with two `-Dimage-script=` arguments.
+`zig build -Dintl=true` records `runtime.js`, `collator.js` and `warm.js` in that order, and
+`javascript({ lib: ['esnext.intl'] })` selects the result. `warm.js` parses the English date
+patterns once, so each cell starts with them.
 The [FormatJS](https://github.com/formatjs/formatjs) versions and integrity hashes live in `package-lock.json`.
 The generator expands date patterns, time zones and collation pages on first use in the cell.
 

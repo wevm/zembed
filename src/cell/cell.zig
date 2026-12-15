@@ -133,6 +133,13 @@ pub const Error = error{ OutOfMemory, UnknownCall, NotPaused };
 
 pub const empty_context = "{\"stored\":[],\"room\":1048576}";
 
+/// The libraries the linked image holds, which `zig build -Dlib -Dintl` selects. A native host
+/// links one image, so it checks a requested library against these before it opens a cell.
+pub const image_library: struct { lib: u32, intl: bool } = .{
+    .lib = if (@hasDecl(realm_image, "lib")) realm_image.lib else 0,
+    .intl = @hasDecl(realm_image, "intl") and realm_image.intl,
+};
+
 const stack_values = 1 << 16;
 const frame_count = 4096;
 const handler_count = 4096;

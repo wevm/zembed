@@ -223,6 +223,32 @@ describe('create', () => {
     }
   })
 
+  test('adds Intl and Temporal only to the libraries that name them', async () => {
+    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch.
+    const source = `const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
+      text([date.format(0), new Intl.NumberFormat('de-DE').format(1234.5),
+        Temporal.PlainDate.from('2026-12-31').add({ days: 1 }).toString(),
+        typeof require === 'function' ? require('node:path').join('a', 'b') : typeof fetch].join('|'))`
+    const cases = [
+      [['node', 'esnext.intl'], 'a/b'],
+      [['esnext.temporal', 'web'], 'function'],
+      [['esnext.intl'], 'undefined'],
+    ] as const
+    for (const [lib, tail] of cases) {
+      await using box = await Sandbox.create({ tools: [javascript({ lib })] })
+      // The image parses English date patterns once. Parsing them per cell takes over 10M.
+      expect(await box.js.exec(source, { limits: { fuel: 1_000_000 } })).toStrictEqual({
+        output: [{ type: 'text', text: `January 1, 1970|1.234,5|2027-01-01|${tail}` }],
+        status: 'ok',
+        stored: {},
+      })
+    }
+    await using plain = await Sandbox.create({ tools: [javascript({ lib: ['node'] })] })
+    expect((await plain.js.exec('text(typeof Intl + typeof Temporal)')).output).toStrictEqual([
+      { type: 'text', text: 'undefinedundefined' },
+    ])
+  })
+
   test('rejects unavailable libraries, ambiguous images and unsupported permissions', async () => {
     const bytes = await Fs.readFile(new URL('./internal/zembed-cell-web.wasm', import.meta.url))
     const image = await WebAssembly.compile(bytes)
@@ -267,6 +293,9 @@ describe('create', () => {
     await expect(Sandbox.create({ tools: [javascript({ image, lib: ['node'] })] })).rejects.toThrow(
       'mismatch',
     )
+    await expect(
+      Sandbox.create({ tools: [javascript({ image, lib: ['web', 'esnext.intl'] })] }),
+    ).rejects.toThrow('mismatch')
     await expect(
       Sandbox.create({ tools: [javascript({ image, sandbox: { fs: { provider: () => null } } })] }),
     ).rejects.toThrow('compatible')

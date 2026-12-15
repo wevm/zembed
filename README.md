@@ -115,6 +115,19 @@ const result = await sandbox.js.exec('const price: number = 21; text(price * 2)'
 console.log(result.output)
 ```
 
+`lib` takes tsconfig names. `web` and `node` add host APIs. `esnext.intl` and `esnext.temporal` load the Intl and Temporal image only for the sandbox that asks.
+
+```ts
+import { Sandbox } from 'zembed'
+import { javascript } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['node', 'esnext.intl'] })] })
+
+// Prints 2027-01-01.
+const result = await sandbox.js.exec(`text(Temporal.PlainDate.from('2026-12-31').add({ days: 1 }).toString())`)
+console.log(result.output)
+```
+
 [Compare to alternatives](COMPARISON.md#javascript)
 
 #### Sessions

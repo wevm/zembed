@@ -241,6 +241,28 @@ process.stdout.write('Differential (3): session grants and two action budget bou
   process.stdout.write('Differential (3): clock and random sources in every run kind.\n')
 }
 
+// A native build links one image, so it refuses a library it lacks before a cell runs.
+// The Wasm host loads the Intl and Temporal module on demand instead.
+{
+  const cases = [
+    { lib: ['esnext'], native: 'undefined', wasm: 'undefined' },
+    { lib: ['esnext', 'esnext.intl'], native: 'unsupported', wasm: 'object' },
+    { lib: ['esnext.temporal'], native: 'unsupported', wasm: 'object' },
+    { lib: ['node'], native: 'unsupported', wasm: 'undefined' },
+  ] as const
+  for (const entry of cases) {
+    for (const path of [rust, zig]) {
+      const answer = child.execFileSync(path, ['--lib', ...entry.lib], { encoding: 'utf8', input: '' })
+      assert.equal(answer, entry.native, `${path}: ${entry.lib.join(',')}`)
+    }
+    await using box = await Sandbox.create({ tools: [javascript({ lib: entry.lib })] })
+    assert.deepEqual((await box.js.exec('text(typeof Intl)')).output, [
+      { type: 'text', text: entry.wasm },
+    ])
+  }
+  process.stdout.write(`Differential (3): ${cases.length} library selections.\n`)
+}
+
 // Read the next hop from the private volume to keep the source size constant.
 const hop = `const body = (await sandbox.fs.readText({path:'hop'})).text
   const child = await sandbox.js.exec(n === 15 ? "await sandbox.js.exec('text(42)')" :

@@ -1442,6 +1442,52 @@ fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn libraries_match_the_linked_image() -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::Library;
+    let with = |lib: Vec<Library>| {
+        Sandbox::with_tool(sandbox::JavaScriptOptions {
+            lib,
+            ..Default::default()
+        })
+    };
+    let esnext = with(vec![Library::Esnext])?;
+    let probe = "text(typeof Intl + typeof Temporal)";
+    #[cfg(not(feature = "intl"))]
+    {
+        // A build without the feature refuses both names before a cell runs.
+        for name in [Library::EsnextIntl, Library::EsnextTemporal] {
+            assert!(matches!(
+                with(vec![Library::Esnext, name]),
+                Err(sandbox::HostError::Unsupported)
+            ));
+        }
+        let output = wait(esnext.js.exec(probe))?.output;
+        assert_eq!(output, [Output::Text("undefinedundefined".into())]);
+    }
+    #[cfg(feature = "intl")]
+    {
+        // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch.
+        let intl = with(vec![Library::EsnextTemporal])?;
+        let run = wait(intl.js.exec(
+            "text([new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
+              .format(0), Temporal.PlainDate.from('2026-12-31').add({ days: 1 })].join('|'))",
+        ))?;
+        assert_eq!(
+            run.output,
+            [Output::Text("January 1, 1970|2027-01-01".into())]
+        );
+        let output = wait(esnext.js.exec(probe))?.output;
+        assert_eq!(output, [Output::Text("objectobject".into())]);
+    }
+    #[cfg(not(feature = "node"))]
+    assert!(matches!(
+        with(vec![Library::Node]),
+        Err(sandbox::HostError::Unsupported)
+    ));
+    Ok(())
+}
+
+#[test]
 fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::create(sandbox::Create {
         tools: vec![

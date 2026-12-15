@@ -124,7 +124,8 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
     };
     engine.clock = Clock.now;
     engine.monotonic = Clock.now;
-    engine.fuel = 10_000_000;
+    // Warming the English date patterns of the Intl image takes more than 10 million units.
+    engine.fuel = 2_000_000_000;
     const seed = engine.random_state;
     const sha = "__zembedSha256";
     const hash = try js.builtins.newNative(engine, js.builtins.nativeId("%ImageSha256%"));

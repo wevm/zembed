@@ -23,9 +23,10 @@ pub fn groups(b: *Build, wasm_opt: []const u8) void {
     group(b, "test:ts", "Run the TypeScript suites", &.{
         "test:ts:e2e", "test:ts:package", "test:ts:conformance",
     });
+    // The TypeScript package stages the Intl image, so its budget shares that build.
     group(b, "test:sdk", "Run the SDK suites against one host build", &.{
         "test:ts:e2e", "test:ts:package",     "test:sdk:conformance",
-        "test:crash",  "test:sdk:simulation",
+        "test:crash",  "test:sdk:simulation", "budget-intl",
     });
     group(b, "test:e2e", "Run end-to-end tests across languages", &.{
         "test:zig:e2e", "test:rust:e2e", "test:ts:e2e",

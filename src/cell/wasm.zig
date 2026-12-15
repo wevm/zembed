@@ -32,6 +32,8 @@
 //!   cell's next call.
 //! - `zcc_snapshot(cell) -> (len << 32) | ptr`: a waiting or paused cell, in memory
 //!   the host frees with `zcc_free(ptr, len)`, or 0 when the cell cannot write one.
+//! - `zcc_lib() -> 1 or 2` in Web and Node images, and `zcc_intl() -> 1` in images with Intl
+//!   and Temporal (`-Dintl`). A host checks both before it runs a supplied module.
 //! - `zcc_thaw(memory_bytes, max_checks, bytes, len) -> cell`: `Cell.thaw` of a snapshot, whose
 //!   report lists every call at a wait (`Cell.writeWaiting`), or 0. A pause has no report.
 const std = @import("std");
@@ -43,6 +45,7 @@ pub const time_compile = @import("features").timed;
 const gpa = std.heap.wasm_allocator;
 
 const library = @import("features").lib;
+const intl = @import("features").intl;
 extern "zembed" fn sync(ctx: ?*anyopaque, ptr: [*]const u8, len: u32, out: [*]u8, capacity: u32) u32;
 
 fn bind(cell: *Cell) callconv(.c) void {
@@ -53,11 +56,17 @@ fn selected() callconv(.c) u32 {
     return library;
 }
 
+fn international() callconv(.c) u32 {
+    return 1;
+}
+
 comptime {
     if (library != 0) {
         @export(&bind, .{ .name = "zcc_bind" });
         @export(&selected, .{ .name = "zcc_lib" });
     }
+    // Only an image with Intl and Temporal exports it, so the default module stays unchanged.
+    if (intl) @export(&international, .{ .name = "zcc_intl" });
 }
 
 // The packer makes this the start function and removes its export. It runs before
