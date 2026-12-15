@@ -1178,6 +1178,57 @@ test "spawn: validates inputs, limits and storage before the cell starts" {
     try host.expectEvent(tools.state().events, 0, "42");
 }
 
+test "spawn: a deterministic cell reads only its seeded clock and generator" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    // The clock starts at 1000 and moves only with `now`, never backwards.
+    const source =
+        \\const before = [Date.now(), performance.now(), Math.random()]
+        \\await tools.wait()
+        \\const middle = [Date.now(), performance.now()]
+        \\await tools.wait()
+        \\text(JSON.stringify([...before, ...middle, Date.now(), Math.random()]))
+    ;
+    const seeded: sdk.Deterministic = .{ .seed = 42, .started_at = 1000 };
+    var first: [128]u8 = undefined;
+    const straight = straight: {
+        var cell = try box.js.spawn(source, .{ .deterministic = seeded });
+        defer cell.deinit();
+        try cell.resolve(.{ .id = cell.state().pending[0].id, .now = 2500 });
+        try cell.resolve(.{ .id = cell.state().pending[0].id, .now = 500 });
+        const text = cell.state().events[0].output.text;
+        @memcpy(first[0..text.len], text);
+        break :straight first[0..text.len];
+    };
+    try expect(std.mem.startsWith(u8, straight, "[1000,0,"));
+    try expect(std.mem.indexOf(u8, straight, ",2500,1500,2500,") != null);
+    // A restore keeps the clock and the generator, so the second half repeats exactly.
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    {
+        var cell = try box.js.spawn(source, .{ .deterministic = seeded });
+        defer cell.deinit();
+        try cell.resolve(.{ .id = cell.state().pending[0].id, .now = 2500 });
+        try snapshotOf(&cell, &bytes);
+    }
+    var restored = try box.js.restore(bytes.written());
+    defer restored.deinit();
+    try restored.resolve(.{ .id = restored.state().pending[0].id, .now = 500 });
+    try host.expectEvent(restored.state().events, 0, straight);
+    // Another seed draws another sequence, and a cell without the mode ignores `now`.
+    var other = try box.js.spawn(source, .{ .deterministic = .{ .seed = 43, .started_at = 1000 } });
+    defer other.deinit();
+    try other.resolve(.{ .id = other.state().pending[0].id, .now = 2500 });
+    try other.resolve(.{ .id = other.state().pending[0].id });
+    try expect(!std.mem.eql(u8, straight, other.state().events[0].output.text));
+    var live = try box.js.spawn("await tools.wait(); text(Date.now() > 1e12)", .{});
+    defer live.deinit();
+    try live.resolve(.{ .id = live.state().pending[0].id, .now = 5 });
+    try host.expectEvent(live.state().events, 0, "true");
+    try expectError(error.Limit, box.js.spawn("", .{ .deterministic = .{ .seed = 0, .started_at = 0 } }));
+    try expectError(error.Limit, box.js.spawn("", .{ .deterministic = .{ .seed = 1, .started_at = -1 } }));
+}
+
 test "restore: recovers pending calls without repeating effects" {
     var box = try Sandbox.create(gpa, io, .{});
     defer box.deinit();

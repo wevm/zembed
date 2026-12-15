@@ -435,11 +435,24 @@ pub const Options = struct {
     /// Immutable JSON text for this cell alone, read as `context` from `zembed:cell`.
     /// At most 1 MiB. Snapshots keep it. Null leaves `context` undefined.
     context: ?[]const u8 = null,
+    /// Seed the clock and `Math.random` so a replay with the same answers repeats the run.
+    /// Null reads the sandbox's clock and random sources.
+    deterministic: ?Deterministic = null,
     language: Language = .js,
     limits: Limits = .{},
     stored: []const Stored = &.{},
     /// Room for writes in addition to the initial values.
     storage_bytes: ?u32 = null,
+};
+
+/// A repeatable cell. `Date` reads `started_at` until a settled call passes a later `now`,
+/// `performance.now()` counts from `started_at`, and `Math.random` and crypto bytes draw from
+/// `seed`. A snapshot keeps the clock and the generator.
+pub const Deterministic = struct {
+    /// A nonzero seed.
+    seed: u64,
+    /// Milliseconds since the Unix epoch.
+    started_at: f64,
 };
 
 /// The host, grants and memory stay fixed for the life of the session.
@@ -501,7 +514,7 @@ const CellContext = struct {
     fn create(
         runtime: CellContext,
         options: SessionOptions,
-        first: ?struct { source: []const u8, language: Language },
+        first: ?struct { source: []const u8, language: Language, deterministic: ?Deterministic = null },
     ) Error!Cell {
         try runtime.check();
         var scoped = runtime;
@@ -534,6 +547,11 @@ const CellContext = struct {
         var cell = try Cell.init(scoped, try backend.Cell.open(limits));
         errdefer cell.deinit();
         if (first) |turn| {
+            if (turn.deterministic) |seeded| {
+                if (seeded.seed == 0) return error.Limit;
+                if (!std.math.isFinite(seeded.started_at) or seeded.started_at < 0) return error.Limit;
+                cell.raw.setDeterministic(seeded.seed, seeded.started_at);
+            }
             try cell.update(cell.raw.startWithLanguage(context, turn.source, turn.language));
         } else {
             if (cell.raw.initSession(context) != .done) return error.SessionUnavailable;
@@ -997,13 +1015,14 @@ pub const Cell = struct {
         return cell.current;
     }
 
-    pub const Resolution = struct { id: u32, value: []const u8 = "null" };
-    pub const Rejection = struct { id: u32, message: []const u8 };
+    /// `now` moves a deterministic cell's clock before it reads the answer. Other cells ignore it.
+    pub const Resolution = struct { id: u32, value: []const u8 = "null", now: ?f64 = null };
+    pub const Rejection = struct { id: u32, message: []const u8, now: ?f64 = null };
 
     /// Settles one call with a JSON value. A timer needs only its id.
     pub fn resolve(cell: *Cell, answer: Resolution) Error!void {
         if (!try std.json.validate(cell.runtime.allocator, answer.value)) return error.InvalidJson;
-        try cell.settle(answer.id, answer.value, false);
+        try cell.settle(answer.id, answer.value, false, answer.now);
     }
 
     /// Rejects one tool promise with a plain error message.
@@ -1012,7 +1031,7 @@ pub const Cell = struct {
         const gpa = cell.runtime.allocator;
         const value = try std.json.Stringify.valueAlloc(gpa, answer.message, .{});
         defer gpa.free(value);
-        try cell.settle(answer.id, value, true);
+        try cell.settle(answer.id, value, true, answer.now);
     }
 
     pub fn proceed(cell: *Cell) Error!void {
@@ -1028,10 +1047,11 @@ pub const Cell = struct {
         try cell.raw.snapshot(writer);
     }
 
-    fn settle(cell: *Cell, id: u32, value: []const u8, failed: bool) Error!void {
+    fn settle(cell: *Cell, id: u32, value: []const u8, failed: bool, now: ?f64) Error!void {
         try cell.runtime.check();
         if (cell.current.status != .waiting) return error.UnknownCall;
         const index = cell.find(id) orelse return error.UnknownCall;
+        if (now) |time| cell.raw.advance(time);
         const status = try cell.raw.resolve(id, value, failed);
         cell.remove(index);
         try cell.update(status);
@@ -2687,7 +2707,7 @@ pub const Sandbox = struct {
                 .limits = options.limits,
                 .stored = options.stored,
                 .storage_bytes = options.storage_bytes,
-            }, .{ .source = source, .language = options.language });
+            }, .{ .source = source, .language = options.language, .deterministic = options.deterministic });
         }
 
         /// Restore outstanding calls without dispatching them or retaining the bytes.

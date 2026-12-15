@@ -381,6 +381,54 @@ describe('restore', () => {
     }
   })
 
+  test('repeats a deterministic cell across a restore and ignores the sandbox sources', async () => {
+    // The sandbox sources would read 41, 9, 0.125 and 0x11 bytes. A deterministic cell reads none.
+    const clock = { wall: () => 41, monotonic: () => 9 }
+    const random = {
+      number: () => 0.125,
+      bytes: (length: number) => new Uint8Array(length).fill(17),
+    }
+    await using sandbox = await Sandbox.create({
+      clock,
+      random,
+      tools: [javascript({ lib: ['web'] })],
+    })
+    const source = `const before = [Date.now(), performance.now(), Math.random()]
+await tools.wait()
+const bytes = crypto.getRandomValues(new Uint8Array(4)).toHex()
+await tools.wait()
+text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.random()]))`
+    const deterministic = { seed: 42, startedAt: 1000 }
+    const straight = sandbox.js.spawn(source, { deterministic })
+    straight.resolve({ id: 1, value: null, now: 2500 })
+    const first = straight.resolve({ id: 2, value: null, now: 500 })
+    straight.close()
+    expect(first.status).toBe('ok')
+    const [text] = first.events as readonly { text: string }[]
+    const values = JSON.parse(text!.text) as readonly (number | string)[]
+    expect(values.slice(0, 2)).toStrictEqual([1000, 0])
+    expect(values.slice(3, 5)).toStrictEqual([2500, 1500])
+    expect(values[2]).not.toBe(0.125)
+    expect(values[5]).not.toBe('11111111')
+
+    const cell = sandbox.js.spawn(source, { deterministic })
+    cell.resolve({ id: 1, value: null, now: 2500 })
+    const snapshot = cell.snapshot()
+    cell.close()
+    const restored = sandbox.js.restore({ snapshot })
+    try {
+      expect(restored.resolve({ id: 2, value: null, now: 500 })).toStrictEqual(first)
+    } finally {
+      restored.close()
+    }
+    expect(() => sandbox.js.spawn('', { deterministic: { seed: 0, startedAt: 0 } })).toThrow(
+      'Invalid deterministic cell.',
+    )
+    expect(() => sandbox.js.spawn('', { deterministic: { seed: 1, startedAt: -1 } })).toThrow(
+      'Invalid deterministic cell.',
+    )
+  })
+
   test('recovers an older call when a paused thaw reaches its next wait', async () => {
     await using sandbox = await Sandbox.create({ tools: [javascript()] })
     const cell = sandbox.js.spawn(

@@ -203,6 +203,20 @@ export fn zcc_journal(cell: *Cell, on: u32) void {
     });
 }
 
+/// Seed a fresh cell's clock and generator before it starts. Returns -1 for a zero seed,
+/// an invalid start time or a cell that already ran.
+export fn zcc_deterministic(cell: *Cell, seed: u64, started_at: f64) i32 {
+    if (seed == 0 or !std.math.isFinite(started_at) or started_at < 0) return -1;
+    if (cell.run.phase != .idle) return -1;
+    cell.setDeterministic(seed, started_at);
+    return 0;
+}
+
+/// Move a deterministic cell's clock before the next settlement. Other cells ignore it.
+export fn zcc_advance(cell: *Cell, now: f64) void {
+    cell.advance(now);
+}
+
 export fn zcc_limit(cell: *const Cell) u32 {
     return @backingInt(cell.limit);
 }

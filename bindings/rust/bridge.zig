@@ -160,6 +160,19 @@ export fn zembed_entropy(bytes: Bytes) bool {
     return backend.entropy(@constCast(bytes.slice()));
 }
 
+// Seed a fresh cell's clock and generator before it starts, as `zcc_deterministic` does.
+export fn zembed_deterministic(cell: *Cell, seed: u64, started_at: f64) i32 {
+    if (seed == 0 or !std.math.isFinite(started_at) or started_at < 0) return -1;
+    if (cell.run.phase != .idle) return -1;
+    cell.setDeterministic(seed, started_at);
+    return 0;
+}
+
+// Move a deterministic cell's clock before the next settlement. Other cells ignore it.
+export fn zembed_advance(cell: *Cell, now: f64) void {
+    cell.advance(now);
+}
+
 export fn zembed_limit(cell: *const Cell) u32 {
     return @backingInt(cell.limit);
 }

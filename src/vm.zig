@@ -361,6 +361,10 @@ pub const Vm = struct {
     /// Host sources that replace both clocks and `Math.random`, for replay from a journal. The
     /// host rebinds them after restore, as it does `sync_call`. Each reader takes `context`.
     journal: ?Sources = null,
+    /// A deterministic cell reads `now_ms` as its only clock, which the host advances with
+    /// each settled call, and draws `Math.random` and crypto bytes from `random_state`. The
+    /// cell sets it after a thaw from its own snapshot header, so it is no snapshot scalar.
+    deterministic: bool = false,
     /// Whether `exit()` ran.
     exited: bool = false,
     /// Stack depth of the last instruction's retry, to detect a second `NeedGc`.

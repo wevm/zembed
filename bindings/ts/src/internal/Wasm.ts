@@ -18,7 +18,9 @@ export type Exports = {
   zcc_child(tree: number, memory: number, fuel: bigint): number
   zcc_intl?(): number
   zcc_lib?(): number
+  zcc_advance(cell: number, now: number): void
   zcc_close(cell: number): void
+  zcc_deterministic(cell: number, seed: bigint, startedAt: number): number
   zcc_free(ptr: number, len: number): void
   zcc_image?(ptr: number, len: number): number
   zcc_image_build?(memory: number, ptr: number, len: number): bigint

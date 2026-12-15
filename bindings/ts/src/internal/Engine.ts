@@ -230,12 +230,13 @@ function open(
   // A waiting thaw returns the full pending list and past writes, not new effects.
   if (options.restored === 'waiting') state = { ...state, events: [] }
 
-  function settle(id: number, reply: { value: Json; failed: number }) {
+  function settle(id: number, reply: { value: Json; failed: number; now?: number | undefined }) {
     live()
     if (state.status !== 'waiting' || !pending.has(id))
       throw new Errors.HostError('unknown-call', 'No such pending call.')
     const bytes = encoder.encode(serialize(reply.value))
     pending.delete(id)
+    if (reply.now !== undefined) wasm.zcc_advance(handle, reply.now)
     const use = (ptr: number, len: number) => wasm.zcc_resolve(handle, id, ptr, len, reply.failed)
     state = step(() => argument(wasm, { bytes, use }))
     return state
@@ -250,8 +251,10 @@ function open(
           throw new Errors.HostError('not-paused', 'Cell is not paused.')
         return (state = step(() => wasm.zcc_proceed(handle)))
       }),
-    reject: (options) => exclusive(() => settle(options.id, { failed: 1, value: options.message })),
-    resolve: (options) => exclusive(() => settle(options.id, { failed: 0, value: options.value })),
+    reject: (options) =>
+      exclusive(() => settle(options.id, { failed: 1, now: options.now, value: options.message })),
+    resolve: (options) =>
+      exclusive(() => settle(options.id, { failed: 0, now: options.now, value: options.value })),
     snapshot: () => exclusive(() => snapshot(wasm, live())),
     get state() {
       return state
@@ -279,6 +282,23 @@ function validateInput(source: string, options: exec.Options, allowed: readonly 
         )))
   )
     throw new Errors.HostError('invalid-policy', 'Invalid cell policy.')
+}
+
+// The engine's generator needs a nonzero 64-bit seed and a finite, non-negative start time.
+function deterministic(input: spawn.Options['deterministic']) {
+  if (input === undefined) return undefined
+  const valid =
+    input !== null &&
+    typeof input === 'object' &&
+    (typeof input.seed === 'bigint' || Number.isSafeInteger(input.seed)) &&
+    typeof input.startedAt === 'number' &&
+    Number.isFinite(input.startedAt) &&
+    input.startedAt >= 0
+  if (!valid) throw new Errors.HostError('invalid-limit', 'Invalid deterministic cell.')
+  const seed = BigInt(input.seed)
+  if (seed <= 0n || seed >= 1n << 64n)
+    throw new Errors.HostError('invalid-limit', 'Invalid deterministic cell.')
+  return { seed, startedAt: input.startedAt }
 }
 
 function syntax(wasm: Wasm.Exports, options: spawn.Options) {
@@ -548,7 +568,8 @@ function restore(
   // Raw portable snapshots never grant access to this runtime's host providers.
   const { limits = {} } = Policy.resolve(defaults, { limits: options.limits ?? {} })
   // The cell snapshot starts with the slice and then cellrun.Phase, not Cell.State.
-  const phase = (bytes[8] ?? 0) - (persistent ? 128 : 0)
+  // Bit 0x40 marks a deterministic cell, which the engine restores on its own.
+  const phase = ((bytes[8] ?? 0) & 0xbf) - (persistent ? 128 : 0)
   if (phase !== 2 && phase !== 3 && !(persistent && phase === 4))
     throw new Errors.HostError('invalid-snapshot', 'Invalid cell snapshot.')
   const handle = argument(wasm, {
@@ -719,6 +740,7 @@ export async function create(defaults: Policy.Defaults): Promise<
           'allTools',
           'bytes',
           'context',
+          'deterministic',
           'language',
           'limits',
           'storageBytes',
@@ -726,7 +748,12 @@ export async function create(defaults: Policy.Defaults): Promise<
         ])
         const options = Policy.resolve(defaults, input)
         const run = syntax(wasm, options)
+        const seeded = deterministic(options.deterministic)
         const { context, owner } = allocate(host, options)
+        if (seeded && wasm.zcc_deterministic(owner.live(), seeded.seed, seeded.startedAt) !== 0) {
+          owner.close()
+          throw new Errors.HostError('invalid-limit', 'Invalid deterministic cell.')
+        }
         return start(owner, { context, run, source })
       }),
   }

@@ -94,9 +94,13 @@ fn imageScript(vm: *Vm, _: Value, args: []const Value) Error!Value {
 }
 
 fn sandbox(vm: *Vm, _: Value, args: []const Value) Error!Value {
-    const callback = vm.sync_call orelse return .undefined;
     const input = arg(args, 0);
     if (!input.isString()) return .undefined;
+    // A deterministic cell draws crypto bytes from its seed, so a replay reads the same bytes.
+    if (vm.deterministic) {
+        if (try seededBytes(vm, input)) |reply| return reply;
+    }
+    const callback = vm.sync_call orelse return .undefined;
     const gpa = vm.compile_gpa orelse return .undefined;
     const bound = 1 << 20;
     const size = vm.heap.strLen(input.payload());
@@ -115,6 +119,43 @@ fn sandbox(vm: *Vm, _: Value, args: []const Value) Error!Value {
     if (len == 0 or len > reply.len) return .undefined;
     // A GC retry after dispatch would repeat a workspace mutation or entropy draw.
     return .string(vm.heap.utf8(reply[0..len]) catch return .undefined);
+}
+
+/// Answers a `["bytes",N]` request from the seed with the JSON array the host would send, or
+/// returns null for any other request. More than 65,536 bytes is refused, as Web Crypto does.
+fn seededBytes(vm: *Vm, input: Value) Error!?Value {
+    assert(vm.deterministic);
+    assert(input.isString());
+    const prefix = "[\"bytes\",";
+    if (vm.heap.strLen(input.payload()) > 32) return null;
+    var local: [96]u8 = undefined;
+    var writer = std.Io.Writer.fixed(&local);
+    vm.heap.writeUtf8(input.payload(), &writer) catch return null;
+    const request = writer.buffered();
+    if (!std.mem.startsWith(u8, request, prefix) or !std.mem.endsWith(u8, request, "]")) return null;
+    const count = std.fmt.parseInt(u32, request[prefix.len .. request.len - 1], 10) catch return .undefined;
+    if (count > 65536) return .undefined;
+    const gpa = vm.compile_gpa orelse return .undefined;
+    const reply = gpa.alloc(u8, 2 + @as(usize, count) * 4) catch return .undefined;
+    defer gpa.free(reply);
+    var out = std.Io.Writer.fixed(reply);
+    out.writeByte('[') catch unreachable;
+    var x = vm.random_state;
+    var word: u64 = 0;
+    for (0..count) |i| {
+        if (i % 8 == 0) {
+            x ^= x >> 12;
+            x ^= x << 25;
+            x ^= x >> 27;
+            word = x *% 0x2545F4914F6CDD1D;
+        }
+        if (i != 0) out.writeByte(',') catch unreachable;
+        out.print("{d}", .{@as(u8, @truncate(word >> @intCast((i % 8) * 8)))}) catch unreachable;
+    }
+    out.writeByte(']') catch unreachable;
+    vm.random_state = x;
+    assert(vm.random_state != 0);
+    return .string(vm.heap.utf8(out.buffered()) catch return .undefined);
 }
 
 fn imageSha256(vm: *Vm, _: Value, args: []const Value) Error!Value {

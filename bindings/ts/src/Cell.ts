@@ -132,10 +132,16 @@ export type Cell = {
   close(): void
   /** Continue a paused cell for another slice. */
   proceed(): State
-  /** Reject an outstanding tool call with an Error inside the cell. */
-  reject(options: { id: number; message: string }): State
-  /** Fulfill a call or fire a timer. */
-  resolve(options: { id: number; value: Json }): State
+  /**
+   * Reject an outstanding tool call with an Error inside the cell. `now` moves a deterministic
+   * cell's clock first, in milliseconds since the Unix epoch. Other cells ignore it.
+   */
+  reject(options: { id: number; message: string; now?: number }): State
+  /**
+   * Fulfill a call or fire a timer. `now` moves a deterministic cell's clock first, in
+   * milliseconds since the Unix epoch. The clock never runs backwards. Other cells ignore it.
+   */
+  resolve(options: { id: number; value: Json; now?: number }): State
   /** Copy a paused or waiting cell into an independent byte array. */
   snapshot(): Uint8Array
   /** Most recent stop. */
@@ -280,6 +286,12 @@ export declare namespace spawn {
      * The host serializes it apart from the source, up to 1 MiB. Snapshots keep it.
      */
     context?: Json
+    /**
+     * Repeat the run from the same answers. `Date` reads `startedAt` until a settled call passes
+     * a later `now`, `performance.now()` counts from `startedAt`, and `Math.random` and crypto
+     * bytes draw from `seed`, a nonzero integer. A snapshot keeps the clock and the generator.
+     */
+    deterministic?: { seed: number | bigint; startedAt: number }
     /** Source syntax. TypeScript requires the typed wasm module. @default 'js' */
     language?: 'js' | 'ts'
     /** Heap and instruction limits. */

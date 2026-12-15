@@ -755,6 +755,8 @@ pub const Cell = struct {
         engine.image_script = image_script;
         engine.random_state = if (limits.seed != 0) limits.seed else drawSeed();
         assert(engine.random_state != 0);
+        // A recycled cell starts on the system clocks again until the host asks otherwise.
+        engine.deterministic = false;
         engine.fuel = cell.fuel;
         engine.clock = wallClock;
         engine.monotonic = monotonicClock;
@@ -994,6 +996,8 @@ pub const Cell = struct {
     /// Before the first run, `performance.timeOrigin` restarts from the source's monotonic clock.
     pub fn setSources(cell: *Cell, sources: ?Sources) void {
         const vm = cell.vm;
+        // A deterministic cell keeps its seeded sources, also after a thaw.
+        if (vm.deterministic) return;
         vm.journal = sources;
         // A started or thawed run keeps its origin, so `performance.now()` stays continuous.
         if (cell.run.phase != .idle) return;
@@ -1002,6 +1006,35 @@ pub const Cell = struct {
         vm.time_origin = origin;
         if (!cell.isolated) js.web.start(vm) catch {};
         assert((vm.journal == null) == (sources == null));
+    }
+
+    /// Make the run repeatable before it starts: `Date` reads `started_at` until `advance`
+    /// moves it, `performance.now()` counts from it, and `Math.random` and crypto bytes draw
+    /// from `seed`. Host clocks and sources no longer apply, and a snapshot keeps the mode.
+    pub fn setDeterministic(cell: *Cell, seed: u64, started_at: f64) void {
+        assert(seed != 0);
+        assert(std.math.isFinite(started_at));
+        assert(started_at >= 0);
+        assert(cell.run.phase == .idle);
+        const vm = cell.vm;
+        vm.journal = null;
+        vm.clock = null;
+        vm.monotonic = null;
+        vm.now_ms = started_at;
+        vm.random_state = seed;
+        vm.deterministic = true;
+        // The origin restarts from the seeded clock, so `performance.now()` reads 0 first.
+        if (!cell.isolated) js.web.start(vm) catch {};
+        assert(vm.now() == started_at);
+    }
+
+    /// Move a deterministic cell's clock to `now` before the host settles a call. The clock
+    /// never runs backwards, so an earlier or invalid reading keeps the current time.
+    pub fn advance(cell: *Cell, now: f64) void {
+        const vm = cell.vm;
+        if (!vm.deterministic) return;
+        if (std.math.isFinite(now) and now > vm.now_ms) vm.now_ms = now;
+        assert(vm.now_ms >= 0);
     }
 
     /// Whether the image defines `__zembedBind`, so `setHost` applies. Only web and Node images do.
@@ -1196,12 +1229,17 @@ pub const Cell = struct {
         assert(cell.vm.heap.top >= cell.vm.pinned);
         if (cell.vm.heap.top - cell.vm.pinned > snapshot_collect_bytes) js.gc.collect(cell.vm);
         try w.writeInt(u64, cell.run.slice, .little);
-        try w.writeByte(@backingInt(cell.run.phase) | if (cell.session) session_bit else 0);
+        const mode: u8 = (if (cell.session) session_bit else 0) | if (cell.vm.deterministic) deterministic_bit else 0;
+        try w.writeByte(@backingInt(cell.run.phase) | mode);
         try w.writeByte(@backingInt(cell.run.stage));
         js.snapshot.write(cell.vm, cell.gpa, w, cell.all.template) catch return error.WriteFailed;
     }
 
     const session_bit: u8 = 0x80;
+    /// A deterministic cell's snapshot sets this bit beside the phase, so a thaw keeps its clock.
+    const deterministic_bit: u8 = 0x40;
+    /// The bits of byte 8 that record the cell's mode, not its phase.
+    const mode_bits: u8 = session_bit | deterministic_bit;
 
     /// Reject corrupt checkpoints and checkpoints from a different base image.
     pub fn thaw(limits: Limits, bytes: []const u8) (Error || error{InvalidSnapshot})!Cell {
@@ -1220,7 +1258,7 @@ pub const Cell = struct {
         cell.session = session;
         cell.run = .{
             .slice = std.mem.readInt(u64, bytes[0..8], .little),
-            .phase = std.enums.fromInt(cellrun.Phase, bytes[8] & ~session_bit) orelse return error.InvalidSnapshot,
+            .phase = std.enums.fromInt(cellrun.Phase, bytes[8] & ~mode_bits) orelse return error.InvalidSnapshot,
             .stage = std.enums.fromInt(cellrun.Stage, bytes[9]) orelse return error.InvalidSnapshot,
         };
         const own = cell.vm.sources;
@@ -1260,8 +1298,11 @@ pub const Cell = struct {
         cell.vm.sources = own;
         cell.vm.sources[1] = .{ .name = "<prelude>", .text = prelude };
         cell.vm.sources[2] = .{ .name = "<cell>", .text = cell.source };
-        cell.vm.clock = wallClock;
-        cell.vm.monotonic = monotonicClock;
+        // The snapshot carries the seeded clock and generator. Only the mode needs restoring.
+        const deterministic = bytes[8] & deterministic_bit != 0;
+        cell.vm.deterministic = deterministic;
+        cell.vm.clock = if (deterministic) null else wallClock;
+        cell.vm.monotonic = if (deterministic) null else monotonicClock;
         cell.vm.compile_gpa = scratch;
         cell.vm.image_script = image_script;
         return cell;

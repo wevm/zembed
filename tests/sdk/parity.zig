@@ -41,11 +41,14 @@ pub fn main(init: std.process.Init) !void {
     var cell = if (input.len == 0) try box.js.spawn(args[1], .{
         .bytes = try handles(arena, init.environ_map.get("ZEMBED_BYTES") orelse ""),
         .context = init.environ_map.get("ZEMBED_CONTEXT"),
+        .deterministic = try seeded(init.environ_map.get("ZEMBED_DETERMINISTIC")),
         .language = .ts,
         .limits = .{ .slice = try std.fmt.parseInt(u64, args[2], 10) },
     }) else try box.js.restore(input);
     defer cell.deinit();
 
+    // A deterministic scenario settles each call at this time.
+    const now: ?f64 = if (init.environ_map.get("ZEMBED_NOW")) |n| try std.fmt.parseFloat(f64, n) else null;
     var buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
     const out = &stdout.interface;
@@ -62,7 +65,7 @@ pub fn main(init: std.process.Init) !void {
                     const id = state.pending[state.pending.len - 1].id;
                     if (id == 2) {
                         try cell.reject(.{ .id = id, .message = "denied" });
-                    } else try cell.resolve(.{ .id = id, .value = "42" });
+                    } else try cell.resolve(.{ .id = id, .value = "42", .now = now });
                 },
                 .ok, .failed, .limited => break,
             }
@@ -259,5 +262,15 @@ fn describe(state: sdk.State, out: *std.Io.Writer) !void {
         .cleared => |id| try out.print("clear:{d}|", .{id}),
         .message => |m| try out.print("message:{s}:{s}|", .{ m.name, m.data }),
         .yield => try out.writeAll("yield|"),
+    };
+}
+
+// Parse `seed:startedAt` into a deterministic cell's options.
+fn seeded(text: ?[]const u8) !?sdk.Deterministic {
+    const value = text orelse return null;
+    const colon = std.mem.indexOfScalar(u8, value, ':') orelse return error.Invalid;
+    return .{
+        .seed = try std.fmt.parseInt(u64, value[0..colon], 10),
+        .started_at = try std.fmt.parseFloat(f64, value[colon + 1 ..]),
     };
 }

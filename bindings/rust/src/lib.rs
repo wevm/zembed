@@ -243,6 +243,20 @@ pub struct SpawnOptions<'a> {
     pub context: Option<Value>,
     /// Room for new writes, in the prelude's units of key and JSON string length.
     pub storage_bytes: u32,
+    /// Seed the clock and `Math.random` so a replay with the same answers repeats the run.
+    /// `None` reads the sandbox's clock and random sources.
+    pub deterministic: Option<Deterministic>,
+}
+
+/// A repeatable cell. `Date` reads `started_at` until a settled call passes a later `now`,
+/// `performance.now()` counts from `started_at`, and `Math.random` and crypto bytes draw from
+/// `seed`. A snapshot keeps the clock and the generator.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Deterministic {
+    /// A nonzero seed.
+    pub seed: u64,
+    /// Milliseconds since the Unix epoch.
+    pub started_at: f64,
 }
 
 impl Default for SpawnOptions<'_> {
@@ -255,6 +269,7 @@ impl Default for SpawnOptions<'_> {
             bytes: Bytes::new(),
             context: None,
             storage_bytes: 1 << 20,
+            deterministic: None,
         }
     }
 }
@@ -278,6 +293,13 @@ impl<'a> SpawnOptions<'a> {
     #[must_use]
     pub const fn language(mut self, language: Language) -> Self {
         self.language = language;
+        self
+    }
+
+    /// Seed the clock and `Math.random`, so a replay with the same answers repeats the run.
+    #[must_use]
+    pub const fn deterministic(mut self, seed: u64, started_at: f64) -> Self {
+        self.deterministic = Some(Deterministic { seed, started_at });
         self
     }
 
@@ -521,6 +543,9 @@ impl sandbox::JavaScript {
             storage_bytes: options.storage_bytes,
         };
         let (mut handle, context) = self.allocate(options_for_cell, previous, false)?;
+        if let Some(seeded) = options.deterministic {
+            handle.deterministic(seeded.seed, seeded.started_at)?;
+        }
         let status = handle.spawn(source, options.language, &context)?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.update(status)?;
@@ -684,6 +709,47 @@ impl Cell {
         self.settle(id, &reason.into().to_string(), true)
     }
 
+    /// Move a deterministic cell's clock to `now`, in milliseconds since the Unix epoch, then
+    /// fulfill a call. The clock never runs backwards. Other cells ignore `now`.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown call or invalid report.
+    pub fn resolve_at(
+        &mut self,
+        id: u32,
+        value: impl Into<Value>,
+        now: f64,
+    ) -> Result<&State, Error> {
+        self.settle_at(id, &value.into().to_string(), false, Some(now))
+    }
+
+    /// Move a deterministic cell's clock to `now`, then reject a tool promise.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown call or invalid report.
+    pub fn reject_at(
+        &mut self,
+        id: u32,
+        reason: impl Into<Value>,
+        now: f64,
+    ) -> Result<&State, Error> {
+        self.settle_at(id, &reason.into().to_string(), true, Some(now))
+    }
+
+    /// Move a deterministic cell's clock to `now`, then settle a call from validated JSON.
+    ///
+    /// # Errors
+    /// Returns an error for an unknown call or invalid report.
+    pub fn settle_json_at(
+        &mut self,
+        id: u32,
+        value: &serde_json::value::RawValue,
+        failed: bool,
+        now: f64,
+    ) -> Result<&State, Error> {
+        self.settle_at(id, value.get(), failed, Some(now))
+    }
+
     /// Settle a call from validated JSON without decoding and encoding it again.
     ///
     /// # Errors
@@ -698,6 +764,16 @@ impl Cell {
     }
 
     fn settle(&mut self, id: u32, value: &str, failed: bool) -> Result<&State, Error> {
+        self.settle_at(id, value, failed, None)
+    }
+
+    fn settle_at(
+        &mut self,
+        id: u32,
+        value: &str,
+        failed: bool,
+        now: Option<f64>,
+    ) -> Result<&State, Error> {
         if let Some(owner) = &self.owner {
             owner.check()?;
         }
@@ -710,6 +786,9 @@ impl Cell {
             .iter()
             .position(|call| call.id() == id)
             .ok_or(Error::UnknownCall)?;
+        if let Some(time) = now {
+            self.handle.advance(time);
+        }
         let status = self.handle.settle(id, value, failed)?;
         self.state.pending.remove(index);
         self.update(status)

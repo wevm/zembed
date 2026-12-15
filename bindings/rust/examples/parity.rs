@@ -109,6 +109,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Ok(context) = std::env::var("ZEMBED_CONTEXT") {
             options = options.context(serde_json::from_str(&context)?);
         }
+        // `seed:startedAt` makes the cell deterministic.
+        if let Ok(seeded) = std::env::var("ZEMBED_DETERMINISTIC") {
+            let (seed, started_at) = seeded.split_once(':').ok_or("bad seed")?;
+            options = options.deterministic(seed.parse()?, started_at.parse()?);
+        }
         // Comma-separated `name:hex` pairs become the cell's byte handles.
         for pair in std::env::var("ZEMBED_BYTES")
             .unwrap_or_default()
@@ -130,13 +135,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let mut cell = sandbox.js.restore(&input)?;
+    // A deterministic scenario settles each call at this time.
+    let now: Option<f64> = std::env::var("ZEMBED_NOW")
+        .ok()
+        .map(|n| n.parse())
+        .transpose()?;
     describe(cell.state(), &mut out)?;
     for _ in 0..1024 {
         let state = match cell.state().status {
             Status::Paused => cell.proceed()?,
             Status::Waiting => match cell.state().pending.last().ok_or("no call")?.id() {
                 2 => cell.reject(2, "denied")?,
-                id => cell.resolve(id, json!(42))?,
+                id => match now {
+                    Some(time) => cell.resolve_at(id, json!(42), time)?,
+                    None => cell.resolve(id, json!(42))?,
+                },
             },
             _ => {
                 writeln!(out)?;

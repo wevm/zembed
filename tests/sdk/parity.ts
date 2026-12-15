@@ -94,6 +94,19 @@ const cases = [
     start: 'waiting[1,]a:1:3|',
     resume: 'waiting[1,]ok[]text:[42,[1,2,255],"refused",[7]]|',
   },
+  {
+    // A seeded cell reads its clock and generator from the snapshot, and moves its clock only
+    // when a call settles with `now`. The expected numbers are xorshift64* from seed 7.
+    deterministic: { now: 1765843200250, seed: 7, startedAt: 1765843200000 },
+    source: `
+      const before = [Date.now(), performance.now(), Math.random()]
+      const n: number = await tools.a(1)
+      text([...before, n, Date.now(), performance.now(), Math.random()])`,
+    slice: 0,
+    start: 'waiting[1,]a:1:1|',
+    resume: 'waiting[1,]ok[]text:[1765843200000,0,0.8202466665411988,42,1765843200250,250,' +
+      '0.9282901565044228]|',
+  },
 ] as const
 
 type Scenario = (typeof cases)[number]
@@ -116,6 +129,10 @@ function native(path: string): Worker {
         ...process.env,
         ...(context !== undefined && { ZEMBED_CONTEXT: context }),
         ...(handles !== undefined && { ZEMBED_BYTES: handles }),
+        ...('deterministic' in scenario && {
+          ZEMBED_DETERMINISTIC: `${scenario.deterministic.seed}:${scenario.deterministic.startedAt}`,
+          ZEMBED_NOW: String(scenario.deterministic.now),
+        }),
       },
       input: snapshot ?? new Uint8Array(),
       maxBuffer: 9 << 20,
@@ -158,6 +175,11 @@ const wasm: Worker = (scenario, snapshot) => {
   }
   const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn(scenario.source, {
     ...('context' in scenario && { context: scenario.context }),
+    ...('deterministic' in scenario && {
+      deterministic: {
+        seed: scenario.deterministic.seed, startedAt: scenario.deterministic.startedAt,
+      },
+    }),
     ...('bytes' in scenario && {
       bytes: Object.fromEntries(Object.entries(scenario.bytes).map(([name, data]) =>
         [name, new Uint8Array(data)])),
@@ -174,7 +196,11 @@ const wasm: Worker = (scenario, snapshot) => {
         const call = state.pending.at(-1)
         assert.ok(call)
         if (call.id === 2) cell.reject({ id: call.id, message: 'denied' })
-        else cell.resolve({ id: call.id, value: 42 })
+        else cell.resolve({
+          id: call.id,
+          ...('deterministic' in scenario && { now: scenario.deterministic.now }),
+          value: 42,
+        })
       } else return { bytes: new Uint8Array(), line }
       if (cell.state.status !== 'paused') line += describe(cell.state)
     }

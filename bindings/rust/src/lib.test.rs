@@ -4,8 +4,8 @@ mod support;
 
 use support::wait;
 use zembed::{
-    Call, Error, Event, ExecOptions, Language, Limits, Output, Sandbox, SessionOptions,
-    SpawnOptions, Status, json, sandbox,
+    Call, Deterministic, Error, Event, ExecOptions, Language, Limits, Output, Sandbox,
+    SessionOptions, SpawnOptions, Status, json, sandbox,
 };
 
 #[test]
@@ -148,6 +148,53 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
     );
     assert_eq!(cell.state().status, Status::Ok);
     assert_eq!(cell.snapshot(), Err(Error::Snapshot));
+    Ok(())
+}
+
+#[test]
+fn deterministic_cells_repeat_across_a_restore() -> Result<(), Box<dyn std::error::Error>> {
+    // The clock starts at 1000 and moves only with `now`, never backwards.
+    const SOURCE: &str = "
+        const before = [Date.now(), performance.now(), Math.random()]
+        await tools.wait()
+        await tools.wait()
+        text(JSON.stringify([...before, Date.now(), performance.now(), Math.random()]))
+    ";
+    let seeded = || SpawnOptions {
+        deterministic: Some(Deterministic {
+            seed: 42,
+            started_at: 1000.0,
+        }),
+        ..Default::default()
+    };
+    let sandbox = Sandbox::new()?;
+    let mut straight = sandbox.js.spawn_with(SOURCE, seeded())?;
+    straight.resolve_at(1, json!(null), 2500.0)?;
+    let first = straight.resolve_at(2, json!(null), 500.0)?.events.clone();
+    let [Event::Output(Output::Text(text))] = first.as_slice() else {
+        return Err("expected one text".into());
+    };
+    let values: Vec<serde_json::Value> = serde_json::from_str(text)?;
+    assert_eq!(values.get(..2), Some([json!(1000), json!(0)].as_slice()));
+    assert_eq!(
+        values.get(3..5),
+        Some([json!(2500), json!(1500)].as_slice())
+    );
+    // A restore keeps the clock and the generator, so the rest of the run repeats.
+    let mut cell = sandbox.js.spawn_with(SOURCE, seeded())?;
+    cell.resolve_at(1, json!(null), 2500.0)?;
+    let snapshot = cell.snapshot()?;
+    drop(cell);
+    let mut restored = sandbox.js.restore(&snapshot)?;
+    assert_eq!(restored.resolve_at(2, json!(null), 500.0)?.events, first);
+    let zero = SpawnOptions {
+        deterministic: Some(Deterministic {
+            seed: 0,
+            started_at: 0.0,
+        }),
+        ..Default::default()
+    };
+    assert!(matches!(sandbox.js.spawn_with("", zero), Err(Error::Limit)));
     Ok(())
 }
 

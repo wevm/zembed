@@ -85,6 +85,7 @@ fn rust(b: *Build, toolchain: *Step) void {
         build.addArgs(&.{ "--example", name });
     }
     native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", "inputs" }).step);
+    native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", "deterministic" }).step);
     native.dependOn(&command(b, &.{ "cargo", "run", "--locked", "--example", "images" }).step);
     for (native.dependencies.items) |check| check.dependOn(toolchain);
     build.step.dependOn(&install.step);

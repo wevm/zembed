@@ -192,6 +192,26 @@ console.log(cell.state.events)
 cell.close()
 ```
 
+#### Repeat a cell
+
+A deterministic cell draws `Math.random()` and `crypto` from a seed and reads a clock that moves only when an answer passes `now`. The same seed and answers repeat the run, also across a snapshot.
+
+```ts
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+
+// The id and the time come from the seed and the answer, not the machine.
+const cell = sandbox.js.spawn(
+  'const id = Math.random(); text([await tools.version(), id, Date.now()])',
+  { deterministic: { seed: 7, startedAt: Date.UTC(2026, 11, 15) } },
+)
+const call = cell.state.pending[0]!
+// [{ text: '["1.4.0",0.8202466665411988,1797327000000]', type: 'text' }]
+console.log(cell.resolve({ id: call.id, now: Date.UTC(2026, 11, 15, 9, 30), value: '1.4.0' }).events)
+cell.close()
+```
+
 #### Call sandbox tools from JavaScript
 
 A script reaches the same tools as the host under `sandbox`, also named `tools`, so a tool name never clashes with a global. `sandbox.js.exec` runs another script, and `sandbox.fs` accesses the same files. The child starts with fresh globals, inherits the parent’s tools by default and shares its resource limits.

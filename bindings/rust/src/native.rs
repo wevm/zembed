@@ -605,6 +605,8 @@ unsafe extern "C" {
     fn zembed_release(tree: *mut c_void);
     fn zembed_child(out: *mut *mut c_void, tree: *mut c_void, memory: u32, fuel: u64) -> i32;
     fn zembed_limit(cell: *const c_void) -> u32;
+    fn zembed_deterministic(cell: *mut c_void, seed: u64, started_at: f64) -> i32;
+    fn zembed_advance(cell: *mut c_void, now: f64);
     fn zembed_journal(
         cell: *mut c_void,
         context: *const c_void,
@@ -1066,6 +1068,20 @@ impl Handle {
             ),
             status(code)?,
         ))
+    }
+
+    pub(crate) fn deterministic(&mut self, seed: u64, started_at: f64) -> Result<(), Error> {
+        // SAFETY: The call has exclusive access to a cell that has not started.
+        let rc = unsafe { zembed_deterministic(self.0, seed, started_at) };
+        if rc != 0 {
+            return Err(Error::Limit);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn advance(&mut self, now: f64) {
+        // SAFETY: The call has exclusive access to the cell.
+        unsafe { zembed_advance(self.0, now) }
     }
 
     pub(crate) fn settle(&mut self, id: u32, json: &str, failed: bool) -> Result<Status, Error> {
