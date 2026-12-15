@@ -383,12 +383,12 @@ Apply its writing rules, not its dictionary.
 - **Diagram review.** Use a `text` fence, spaces and at most 76 columns. Read the diagram without the surrounding prose. Check arrow alignment, values and outcomes against the cited source.
 - **Evidence.** Put sources, experiments and measurements under `## Evidence` at the end of the paper. Link longer studies in `research/evidence/` from that section. Cite primary sources and revisions. Include the workload, controls, results, limits and reproduction steps. Distinguish prototypes from SDK behavior.
 - **README.** Show usage and installation. Link the manual for guides on scoped access and recovery.
-- **Tools.** List tools in the README with a short description and status. Mark future tools as planned and link their specs. Show usage only for available tools.
+- **Tools.** Show each tool inline in the README. Mark future tools as planned in the table and in each placeholder snippet.
 - **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using sandbox = await Sandbox.create({ ... })` with inline options and the tool call. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.
-- Check facts against the code. Update docs and doc comments in the same change as the behavior, and run each example.
-- Omit comments from the README Usage and Tools examples. Start other code blocks with a comment, except JSON and diagrams.
+- Check facts against the code. Update docs and doc comments in the same change as the behavior. Run each available example and check placeholders against their specs.
+- Comment the step each README example illustrates. Start other code blocks with a comment, except JSON and diagrams.
 
 ## Commits
 

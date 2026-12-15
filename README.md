@@ -39,6 +39,8 @@ Create a sandbox and run JavaScript. Each example returns the answer 42.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
+
+// The script sends its answer to the host through text().
 const result = await sandbox.js.exec('text(6 * 7)')
 console.log(result.status, result.output)
 ```
@@ -53,6 +55,7 @@ pub fn main(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
     defer sandbox.deinit();
 
+    // The script sends its answer to the host through text().
     var result = try sandbox.js.exec("text(6 * 7)", .{});
     defer result.deinit();
     std.debug.print("{s}\n", .{result.output[0].text});
@@ -65,6 +68,8 @@ pub fn main(init: std.process.Init) !void {
 use zembed::Sandbox;
 
 let sandbox = Sandbox::new()?;
+
+// The script sends its answer to the host through text().
 let result = sandbox.js.exec("text(6 * 7)").await?;
 println!("{:?}", result.output);
 ```
@@ -77,7 +82,7 @@ The three SDKs share one [release](https://github.com/wevm/zembed/releases). The
 # TypeScript.
 npm install zembed
 
-# Zig. Import the dependency's `sdk` module in build.zig.
+# Zig.
 zig fetch --save git+https://github.com/wevm/zembed.git
 
 # Rust.
@@ -91,43 +96,88 @@ cargo add --git https://github.com/wevm/zembed zembed
 | [JavaScript](#javascript) | Run code and call other tools | ✅ |
 | [Filesystem](#filesystem) | Share private files across runs | ✅ |
 | [Custom tools](#custom-tools) | Expose application actions | 🔌 |
-| [Shell](specs/shell/000-overview/README.md) | Combine commands with pipes and redirection | 🚧 |
-| [Python](specs/python/000-overview/README.md) | Run Python scripts | 🚧 |
+| [Shell](#shell) | Combine commands with pipes and redirection | 🚧 |
+| [Python](#python) | Run Python scripts | 🚧 |
 
 ✅ Included by default · 🔌 Register in the application · 🚧 Planned
 
 ### JavaScript
 
-Run JavaScript or erasable TypeScript with fresh globals, or keep bindings across turns in a [session](site/src/content/sessions.md). A script can [delegate to another script](site/src/content/tools.md#delegate-to-a-fresh-javascript-cell) without granting it more permissions or a separate budget.
+Each `sandbox.js.exec` call runs JavaScript or erasable TypeScript with fresh globals.
 
 ```ts
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
+
+// Only the total crosses back to the host.
 const result = await sandbox.js.exec('const price: number = 21; text(price * 2)')
 console.log(result.output)
 ```
 
-[Compare JavaScript engines](COMPARISON.md#javascript)
+[Compare to alternatives](COMPARISON.md#javascript)
 
-### Filesystem
+#### Sessions
 
-The application and its scripts share a private `/work` directory. The application can [read and edit files](bindings/ts/examples/files.ts) without starting an interpreter.
+A session keeps globals across turns. Each turn produces its own output.
 
 ```ts
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-await sandbox.fs.writeText({ path: 'price.txt', text: '21' })
-const file = await sandbox.fs.readText({ path: 'price.txt' })
-console.log(file.text)
+const session = sandbox.js.session.create()
+
+try {
+  // The second turn uses the price from the first turn.
+  await session.exec('globalThis.price = 21')
+  const result = await session.exec('text(price * 2)')
+  console.log(result.output)
+} finally {
+  session.close()
+}
 ```
 
-[Compare filesystems](COMPARISON.md#filesystem)
+#### Delegate to another script
+
+A script can run a child script with fewer tools. The child shares the parent’s resource limits and starts with fresh globals.
+
+```ts
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const result = await sandbox.js.exec(`
+  // Give the child JavaScript access only.
+  const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+
+  // Forward the child's first text result to the host.
+  text(child.output[0].text)
+`)
+console.log(result.output)
+```
+
+### Filesystem
+
+The application and its scripts share a private `/work` directory. The application can read and edit files without starting an interpreter.
+
+```ts
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+
+// Relative paths start in /work.
+await sandbox.fs.writeText({ path: 'price.txt', text: '21' })
+const { file } = await sandbox.fs.readText({ path: 'price.txt' })
+
+// Reject the edit if the file changed since the read.
+await sandbox.fs.edit({ file, oldText: '21', newText: '24' })
+console.log((await sandbox.fs.readText({ path: 'price.txt' })).text)
+```
+
+[Compare to alternatives](COMPARISON.md#filesystem)
 
 ### Custom tools
 
-Expose selected actions to the agent, such as a price lookup. The application and guest can [call the same action](bindings/ts/examples/os.ts).
+Register an application action once and call it from both the host and the script.
 
 ```ts
 import { Sandbox } from 'zembed'
@@ -137,7 +187,43 @@ await using sandbox = await Sandbox.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 
-const result = await sandbox.js.exec('text(await sandbox.market.price())')
+// The host calls the action directly.
+console.log(await sandbox.market.price())
+
+// The script calls the same action to calculate a total.
+const result = await sandbox.js.exec('text(2 * await sandbox.market.price())')
+console.log(result.output)
+```
+
+### Shell
+
+**Planned.** The shell will run pipelines inside the sandbox.
+
+```ts
+// Planned API. The SDK does not yet export sh().
+import { Sandbox } from 'zembed'
+import { sh } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({ tools: [sh()] })
+
+// Sort the numbers from smallest to largest.
+const result = await sandbox.sh.exec('printf "%s\\n" 21 7 14 | sort -n')
+console.log(result.output)
+```
+
+### Python
+
+**Planned.** The sandbox will run Python without a host Python installation.
+
+```ts
+// Planned API. The SDK does not yet export python().
+import { Sandbox } from 'zembed'
+import { python } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({ tools: [python()] })
+
+// Print the sum of three numbers.
+const result = await sandbox.py.exec('print(sum([21, 7, 14]))')
 console.log(result.output)
 ```
 
