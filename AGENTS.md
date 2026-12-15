@@ -47,20 +47,20 @@ uphill                             # Cells, Benchmarks, Wasm and the packs
 - `zig build` caches its configuration without the environment, so pass `-Dtla2tools=`, `-Dwasm-opt=`, and `-Dlean=` on the command line, as CI does.
 - CI runs on 2-vCPU Linux runners and 3-vCPU macOS runners. Every job stays under 5 minutes. Time a job on 2 cores (`taskset -c 0,1`) before adding work to it.
 - Build tools that cross Linux CI jobs with `zig build --build-file metrics.zig metric-tools`. Runners can differ in CPU features, and `-Dcpu` does not target `b.graph.host` tools.
-- Run the narrowest check while iterating. Before declaring the work ready, run `verify` and `zig build spec lab mutate -Dpackets=...` for each packet or table the change touches.
+- **Run the tests of the features a change touches, then push to `main`.** Skip the rest of the suite. CI runs `verify`, the SDK suites and test262 on every push, and nightly runs the mutations and proofs. Fix what they report.
+- **Write the tests.** Every behavior change adds or edits a test, and every new check plants a bug that it catches.
 
 ## Declaring work ready
 
 Do not say the work is ready, done, or complete until every item holds:
 
-1. `zig build verify` passes on the exact tree you are reporting, and so do `spec lab mutate -Dpackets=...` for every packet whose module, spec, or checks the change touches, and `mutate -Dpackets=sim-zembed` for a change to the engine or the cell.
-2. You ran the freshly built `zig-out/bin/zembed-cell` or an example on the changed path and recorded its output.
-3. Every new check has a planted bug that it catches, and you saw it fail.
-4. The commit body records what the change establishes, the commands, the numbers, and answers to the review questions below.
-5. Any difference from an oracle is stated in the code that makes it, in the commit body, and, for a recorded reply, in `tests/js/departures.txt`.
-6. Sizes still meet `bench/budgets.zon`, or the entry explains why a budget moved.
-7. A change that can move test262 runs `zig build test262` and updates `tests/test262/zembed-failures.txt` only for intended changes.
-8. A user-facing feature has an example in `examples/`, which `zig build examples` runs, and a README section whose `zig` block is lines copied whole from it, which `zig build tidy` checks.
+1. The change adds or edits the tests that cover it, and CI passes on the pushed commit.
+2. Every new check has a planted bug in its table, which `mutate` requires it to catch.
+3. The commit body records what the change establishes, the commands, the numbers, and answers to the review questions below.
+4. Any difference from an oracle is stated in the code that makes it, in the commit body, and, for a recorded reply, in `tests/js/departures.txt`.
+5. Sizes still meet `bench/budgets.zon`, or the entry explains why a budget moved.
+6. A change that moves test262 in CI updates `tests/test262/zembed-failures.txt` only for intended changes.
+7. A user-facing feature has an example in `examples/`, which `zig build examples` runs, and a README section whose `zig` block is lines copied whole from it, which `zig build tidy` checks.
 
 ## Review questions
 
@@ -72,7 +72,7 @@ Answer these questions in the commit body in one line each:
 
 ## Verification
 
-Pick every row the change touches. The checks in a row are the minimum, not the whole proof.
+CI runs every row. Use a row to find where the change's tests belong.
 
 | Change | Checks that must pass | Evidence to record |
 | --- | --- | --- |
@@ -400,7 +400,7 @@ Apply its writing rules, not its dictionary.
 - **The body says what changed and the evidence,** in a few wrapped lines, and stands alone for a reader who has not seen the thread.
 - **State the change, not the reason,** in the codebase's identifiers.
 - **A `fix:` commit adds or edits a test source:** a case in `tests/js`, a sim seed or property, or a planted bug.
-- **Push small commits,** one logical change each. Work that has not passed `zig build verify` goes to a branch.
+- **Push small commits to `main`,** one logical change each. CI runs `zig build verify` on each push.
 - **Never commit generated output:** `zig-out/`, `.zig-cache/`, `vendor/test262/`, or `/tmp` graphs.
 
 ### Release notes
@@ -429,7 +429,7 @@ Release example:
 
 ## Host safety
 
-- Never push to `main` with a failing `zig build verify`.
+- Fix a red CI run on `main` before anything else.
 - Never kill processes by pattern. Kill the pid you started.
 - Keep scratch files and TLC metadata in `/tmp`, never in the tree.
 
