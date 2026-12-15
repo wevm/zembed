@@ -2,11 +2,11 @@
 
 A script calls the same tools as the host, which lets an agent chain several actions in one run. Only the result the script prints returns to the model.
 
-Guest code reaches every granted tool under the global `sandbox`, as in `sandbox.market.price()` or `sandbox.fs.readText(path)`. `tools` names the same object. No tool name becomes a global, so a tool called `fs` or `js` never clashes with a library or a variable.
+Guest code reaches every granted tool under the global `tools`, as in `tools.market.price()` or `tools.fs.readText(path)`. No tool name becomes a global, so a tool called `fs` or `js` never clashes with a library or a variable.
 
-Each namespace is also callable. A flat call such as `tools.exec_command(input)` creates one call named `exec_command`, beside qualified calls such as `sandbox.market.price()`. A [manual cell](#manual) receives it as a pending call for the host to settle. Automatic runs route only qualified `tool.action` names.
+Each namespace is also callable. A flat call such as `tools.exec_command(input)` creates one call named `exec_command`, beside qualified calls such as `tools.market.price()`. A [manual cell](#manual) receives it as a pending call for the host to settle. Automatic runs route only qualified `tool.action` names.
 
-`sandbox.js.exec(source, options)` starts a child script and returns its result as JSON. The child starts with fresh globals and inherits the caller's tools.
+`tools.js.exec(source, options)` starts a child script and returns its result as JSON. The child starts with fresh globals and inherits the caller's tools.
 
 Its `tools` option keeps a subset, and it cannot add a tool the caller lacks. Its `context` option attaches JSON that the child reads as [`cell.context`](#inputs). Its `bytes` option copies each `Uint8Array` into a [handle](#bytes) of the child. The child's [messages](#messages) reach the host in order. Every child shares the caller's [limits](#limits) and call tree. A tree that passes 256 action calls or 16 levels reports `limited` with limit `operations`.
 
@@ -26,9 +26,9 @@ await using sandbox = await Sandbox.create()
 
 // [!code highlight:6]
 const result = await sandbox.js.exec(`
-  const child = 'await sandbox.fs.writeFile("price.txt", "21")'
-  await sandbox.js.exec(child)
-  const price = await sandbox.fs.readFile('price.txt', 'utf8')
+  const child = 'await tools.fs.writeFile("price.txt", "21")'
+  await tools.js.exec(child)
+  const price = await tools.fs.readFile('price.txt', 'utf8')
   text(2 * Number(price))
 `)
 console.log(result.output) // [{ text: '42', type: 'text' }]
@@ -41,9 +41,9 @@ defer sandbox.deinit();
 
 // [!code highlight:6]
 var result = try sandbox.js.exec(
-    \\const child = 'await sandbox.fs.writeFile("price.txt", "21")'
-    \\await sandbox.js.exec(child)
-    \\const price = await sandbox.fs.readFile('price.txt', 'utf8')
+    \\const child = 'await tools.fs.writeFile("price.txt", "21")'
+    \\await tools.js.exec(child)
+    \\const price = await tools.fs.readFile('price.txt', 'utf8')
     \\text(2 * Number(price))
 , .{});
 defer result.deinit();
@@ -59,9 +59,9 @@ let result = sandbox
     .js
     .exec(
         r#"
-    const child = 'await sandbox.fs.writeFile("price.txt", "21")'
-    await sandbox.js.exec(child)
-    const price = await sandbox.fs.readFile('price.txt', 'utf8')
+    const child = 'await tools.fs.writeFile("price.txt", "21")'
+    await tools.js.exec(child)
+    const price = await tools.fs.readFile('price.txt', 'utf8')
     text(2 * Number(price))
 "#,
     )
@@ -84,7 +84,7 @@ await using sandbox = await Sandbox.create({
 
 // [!code highlight:4]
 const result = await sandbox.js.exec(
-  "text('start'); text(await sandbox.market.price())",
+  "text('start'); text(await tools.market.price())",
   { tools: ['js'] },
 )
 
@@ -111,7 +111,7 @@ var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
 
 try std.testing.expectError(error.Denied, sandbox.js.exec(
-    "text('start'); text(await sandbox.market.price())",
+    "text('start'); text(await tools.market.price())",
     .{
         .tools = &.{"js"}, // [!code highlight]
         .diagnostics = &diag,
@@ -134,7 +134,7 @@ let sandbox = Sandbox::with_tool(
 let result = sandbox
     .js
     .exec_with(
-        "text('start'); text(await sandbox.market.price())",
+        "text('start'); text(await tools.market.price())",
         sandbox::Exec::default().tools(vec!["js".into()]),
     )
     .await;

@@ -20,7 +20,7 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
         .create(SessionOptions::default().stored([("seed".into(), json!(3))].into()))?;
     let mut stores = Vec::new();
     let first = wait(session.exec_with(
-        "let n: number = await sandbox.market.echo(load('seed'));
+        "let n: number = await tools.market.echo(load('seed'));
                  const bump = () => ++n; store('a', bump())",
         ExecOptions::default().on_event(|event| {
             if let Event::Store { key, value } = event {
@@ -176,10 +176,10 @@ fn sync_tools_answer_without_await() -> Result<(), Box<dyn std::error::Error>> {
     ));
     let owner = Sandbox::create(sandbox::Create::default().tools(vec![bytes]))?;
     let source = r"
-        const first = sandbox.bytes.put('a')
+        const first = tools.bytes.put('a')
         let failed
-        try { sandbox.bytes.put(1) } catch (error) { failed = error.message }
-        text(JSON.stringify([first, sandbox.bytes.put('b'), failed]))
+        try { tools.bytes.put(1) } catch (error) { failed = error.message }
+        text(JSON.stringify([first, tools.bytes.put('b'), failed]))
     ";
     #[cfg(feature = "web")]
     {
@@ -191,14 +191,14 @@ fn sync_tools_answer_without_await() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(wait(owner.invoke("bytes.put", json!("host")))?, json!(2));
         let mut session = owner.js.new_session()?;
         let narrowed = wait(session.exec_with(
-            "text(String(sandbox.bytes.put('c')))",
+            "text(String(tools.bytes.put('c')))",
             ExecOptions {
                 tools: Some(vec!["js".into()]),
                 ..Default::default()
             },
         ));
         assert!(narrowed.is_err());
-        let full = wait(session.exec("text(String(sandbox.bytes.put('d')))"))?;
+        let full = wait(session.exec("text(String(tools.bytes.put('d')))"))?;
         assert_eq!(full.output, [Output::Text("3".into())]);
         let list = saved.lock().map_err(|_poison| "lock")?.clone();
         assert_eq!(list, ["a", "b", "host", "d"]);
@@ -213,7 +213,7 @@ fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::with_tool(
         sandbox::tool("market").action("echo", |_, input| async move { Ok(input) }),
     )?;
-    let script = "text(await sandbox.market.echo(7).catch(e=>e.message));
+    let script = "text(await tools.market.echo(7).catch(e=>e.message));
                   text(await tools.other().catch(e=>e.message))";
     let mut session = sandbox.js.new_session()?;
     for (allow, first) in [
@@ -330,7 +330,7 @@ fn owner_close_cancels_a_waiting_turn() -> Result<(), Box<dyn std::error::Error>
     std::thread::scope(|scope| {
         scope.spawn(|| {
             assert_eq!(
-                wait(session.exec("await sandbox.market.hold()")),
+                wait(session.exec("await tools.market.hold()")),
                 Err(RunError::Cancelled { output: vec![] })
             );
         });

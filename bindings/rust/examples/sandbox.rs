@@ -26,8 +26,8 @@ async fn price() -> Result<(), Box<dyn Error>> {
     let run = view
         .js
         .exec_with(
-            "const n: number = await sandbox.market.price();
-             const child = await sandbox.js.exec(`text(2 * ${n})`, {tools: ['js']});
+            "const n: number = await tools.market.price();
+             const child = await tools.js.exec(`text(2 * ${n})`, {tools: ['js']});
              text(child.output[0].text)",
             sandbox::Exec::default().fuel(100_000),
         )

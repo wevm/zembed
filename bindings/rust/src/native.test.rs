@@ -259,7 +259,7 @@ fn a_guest_version_names_the_stored_incarnation() -> Result<(), Box<dyn std::err
     })?;
     let read = wait(
         os.js
-            .exec("text((await sandbox.fs.readText('log')).file.version)"),
+            .exec("text((await tools.fs.readText('log')).file.version)"),
     )?;
     let [Output::Text(token)] = read.output.as_slice() else {
         return Err(format!("expected one version: {read:?}").into());
@@ -275,7 +275,7 @@ fn a_guest_version_names_the_stored_incarnation() -> Result<(), Box<dyn std::err
         format!(
             "const file = {{ path: '/work/log', version: '{version}', whole: true,
               startByte: 0, endByte: 1 }}
-            text((await sandbox.fs.edit(file, {{ oldText: 'A', newText: 'B' }})).status)"
+            text((await tools.fs.edit(file, {{ oldText: 'A', newText: 'B' }})).status)"
         )
     };
     let forged = format!("{}:{revision}", "0".repeat(32));

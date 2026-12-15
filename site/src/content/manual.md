@@ -129,7 +129,7 @@ assert_eq!(
 
 The guest catches the error, emits `CRM offline` and ends with `ok`. An uncaught rejection fails the cell instead.
 
-**`for await` runs the sandbox's own tools and returns only the harness's calls.** The loop proceeds through pauses, runs each registered action, file call and nested `sandbox.js.exec`, and fires timers. It stops only when every pending call belongs to the harness. Zig calls `cell.next()` in a `while` loop, and Rust awaits `cell.next()`.
+**`for await` runs the sandbox's own tools and returns only the harness's calls.** The loop proceeds through pauses, runs each registered action, file call and nested `tools.js.exec`, and fires timers. It stops only when every pending call belongs to the harness. Zig calls `cell.next()` in a `while` loop, and Rust awaits `cell.next()`.
 
 **A snapshot in the loop body is always clean.** Supplied calls run only inside the loop, never between passes, so a checkpoint holds no half-done tool. A snapshot taken while a supplied call runs throws `busy`. Zig and Rust return only after the work settles, so their snapshots cannot see it.
 

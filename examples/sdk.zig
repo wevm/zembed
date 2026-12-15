@@ -144,7 +144,7 @@ fn events(sandbox: sdk.Sandbox) !void {
     const id = try session.on(.text, &log, Log.first);
     const all = try session.on(.all, &log, Log.second);
     defer session.off(all);
-    var pair = try session.exec("text(await sandbox.test.echo(42))", .{});
+    var pair = try session.exec("text(await tools.test.echo(42))", .{});
     defer pair.deinit();
     session.off(id);
     session.off(id);
@@ -195,7 +195,7 @@ fn sessions(sandbox: sdk.Sandbox, init: std.process.Init) !void {
 
     // The automatic driver handles the next wait. Only this turn's writes enter the result.
     var last = try session.exec(
-        "store('last', await sandbox.test.echo(next())); text(load('first'))",
+        "store('last', await tools.test.echo(next())); text(load('first'))",
         .{},
     );
     defer last.deinit();
@@ -259,8 +259,8 @@ fn syncTool(init: std.process.Init) !void {
     defer sandbox.deinit();
     const source =
         \\let failed
-        \\try { sandbox.bytes.size(1) } catch (error) { failed = error.message }
-        \\text(JSON.stringify([sandbox.bytes.size('abc'), failed]))
+        \\try { tools.bytes.size(1) } catch (error) { failed = error.message }
+        \\text(JSON.stringify([tools.bytes.size('abc'), failed]))
     ;
     var probe = try sandbox.js.exec("text(typeof __zembedHost)", .{});
     defer probe.deinit();
@@ -364,7 +364,7 @@ fn checkScope(sandbox: sdk.Sandbox, init: std.process.Init) !void {
     // A turn cannot restore actions the session removed.
     var bare = try sandbox.js.session.create(.{ .host = .{} });
     defer bare.deinit();
-    try std.testing.expectError(error.CapabilityDenied, bare.exec("await sandbox.test.echo(1)", .{
+    try std.testing.expectError(error.CapabilityDenied, bare.exec("await tools.test.echo(1)", .{
         .host = .{ .actions = true },
     }));
 
@@ -372,7 +372,7 @@ fn checkScope(sandbox: sdk.Sandbox, init: std.process.Init) !void {
     var session = try sandbox.js.session.create(.{});
     defer session.deinit();
     var scoped = try session.exec(
-        "try { await sandbox.test.echo(1) } catch { text('denied') }",
+        "try { await tools.test.echo(1) } catch { text('denied') }",
         .{ .tools = &.{"js"} },
     );
     defer scoped.deinit();
@@ -380,7 +380,7 @@ fn checkScope(sandbox: sdk.Sandbox, init: std.process.Init) !void {
     var diag = sdk.Diagnostics.init(init.gpa);
     defer diag.deinit();
     const restricted = session.exec(
-        \\try { await sandbox.test.echo(1) } catch {
+        \\try { await tools.test.echo(1) } catch {
         \\  for (let i = 0; i < 100000; i++) {}
         \\}
     , .{ .host = .{}, .limits = .{ .max_checks = 0 }, .diagnostics = &diag });

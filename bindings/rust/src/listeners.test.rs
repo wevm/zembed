@@ -126,7 +126,7 @@ fn each_listener_sees_only_its_kind() -> Result<(), Box<dyn std::error::Error>> 
         "import * as cell from 'zembed:cell'
         image('data:image/png;base64,AA=='); store('k', 1); cell.emit('m'); yield_control()
         const t = setTimeout(() => {}, 5); clearTimeout(t)
-        text(await sandbox.market.echo(2))",
+        text(await tools.market.echo(2))",
     ))?;
     drop(guards);
     let seen = seen.lock().unwrap_or_else(PoisonError::into_inner).clone();

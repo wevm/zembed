@@ -94,7 +94,7 @@ await using sandbox = await Sandbox.create({
 })
 
 await sandbox.js.exec(`
-  const price = await sandbox.market.price()
+  const price = await tools.market.price()
   require('node:fs').writeFileSync('price.txt', String(price))
 `)
 
@@ -121,7 +121,7 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 var run = try sandbox.js.exec(
-    \\const price = await sandbox.market.price()
+    \\const price = await tools.market.price()
     \\require('node:fs').writeFileSync('price.txt', String(price))
 , .{});
 defer run.deinit();
@@ -155,7 +155,7 @@ sandbox
     .js
     .exec(
         "
-    const price = await sandbox.market.price()
+    const price = await tools.market.price()
     require('node:fs').writeFileSync('price.txt', String(price))
 ",
     )

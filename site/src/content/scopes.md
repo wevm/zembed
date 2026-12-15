@@ -23,7 +23,7 @@ await using sandbox = await Sandbox.create({
 
 // [!code highlight:4]
 const result = await sandbox.js.exec(
-  'text(await sandbox.market.price())',
+  'text(await tools.market.price())',
   { tools: ['js'] },
 )
 
@@ -49,7 +49,7 @@ var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
 
 try std.testing.expectError(error.Denied, sandbox.js.exec(
-    "text(await sandbox.market.price())",
+    "text(await tools.market.price())",
     .{
         .tools = &.{"js"}, // [!code highlight]
         .diagnostics = &diag,
@@ -71,7 +71,7 @@ let sandbox = Sandbox::with_tool(
 let result = sandbox
     .js
     .exec_with(
-        "text(await sandbox.market.price())",
+        "text(await tools.market.price())",
         sandbox::Exec::default().tools(vec!["js".into()]),
     )
     .await;

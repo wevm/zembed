@@ -31,9 +31,9 @@ fn checkRoot(init: std.process.Init) !void {
     defer box.deinit();
     try equal("/project", box.capabilities.cwd.?);
     var result = try box.js.exec(
-        \\const seed = await sandbox.fs.readFile('/project/seed', 'utf8')
-        \\await sandbox.fs.writeFile('out', String(2 * Number(seed)))
-        \\text(await sandbox.fs.realpath('out'))
+        \\const seed = await tools.fs.readFile('/project/seed', 'utf8')
+        \\await tools.fs.writeFile('out', String(2 * Number(seed)))
+        \\text(await tools.fs.realpath('out'))
     , .{});
     defer result.deinit();
     try equal("/project/out", result.output[0].text);

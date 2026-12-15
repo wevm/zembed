@@ -17,7 +17,7 @@ matching default. `zembed/lite` installs only the listed tools. A files-only hos
 interpreter image. Reject duplicate registrations and names that collide with built-in methods.
 
 `tool({ name: 'market', actions: { price: () => 21 } })` registers `market.price`.
-Host code and guest JavaScript call `sandbox.market.price()`. Check every name in a guest batch
+Host code calls `sandbox.market.price()`, and guest JavaScript calls `tools.market.price()`. Check every name in a guest batch
 before invoking the first handler. Separate actions into distinct tools if they need different grants.
 
 A handler accepts JSON input and returns a JSON value. Its invocation supplies a call ID,
@@ -50,8 +50,8 @@ handlers. A view cannot close the owner, drive manual cells or create sessions.
 reports `cwd` and `permissions`. Without `fs`, it omits both. Changing caller input after creation
 must not change the grants.
 
-Guest `sandbox.fs.readText({ path })` returns only `text` and `truncated`.
-`sandbox.fs.writeText({ path, text })` returns only `status`. The host retains the richer
+Guest `tools.fs.readText({ path })` returns only `text` and `truncated`.
+`tools.fs.writeText({ path, text })` returns only `status`. The host retains the richer
 [file references](../002-volume/README.md#file-surfaces) for guarded edits.
 
 ### JavaScript sessions
@@ -73,7 +73,7 @@ Reject another turn with `busy` until it ends. A snapshot grants no new [authori
 Pass the source string first to `exec` and `spawn`. TypeScript accepts optional settings second.
 Zig requires the second argument. Rust uses `exec_with` and `spawn_with` for explicit options.
 
-At a wait, a guest or its handler can call `sandbox.js.exec(source, options)` on its scoped sandbox.
+At a wait, a guest can call `tools.js.exec(source, options)`, and a handler `sandbox.js.exec` on its scoped sandbox.
 Start a separate cell. Never enter a live VM from a synchronous callback. Keep the private volume,
 effective grants and cancellation ancestry. Deliver the child's receipt only to its immediate caller.
 

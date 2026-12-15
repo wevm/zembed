@@ -48,8 +48,8 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 var result = try sandbox.js.exec(
-    \\await sandbox.ledger.record('lamp')
-    \\await sandbox.ledger.record('desk')
+    \\await tools.ledger.record('lamp')
+    \\await tools.ledger.record('desk')
 , .{});
 defer result.deinit();
 std.debug.print("{d} orders\n", .{ledger.orders}); // 2 orders

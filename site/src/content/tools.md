@@ -33,7 +33,7 @@ console.log(await sandbox.market.price()) // 21
 
 // [!code highlight:3]
 const result = await sandbox.js.exec(
-  'text(2 * await sandbox.market.price())',
+  'text(2 * await tools.market.price())',
 )
 console.log(result.output) // [{ text: '42', type: 'text' }]
 ```
@@ -58,7 +58,7 @@ std.debug.print("{s}\n", .{answer.value}); // 21
 
 // [!code highlight:4]
 var result = try sandbox.js.exec(
-    "text(2 * await sandbox.market.price())",
+    "text(2 * await tools.market.price())",
     .{},
 );
 defer result.deinit();
@@ -82,7 +82,7 @@ assert_eq!(price, zembed::json!(21));
 // [!code highlight:4]
 let result = sandbox
     .js
-    .exec("text(2 * await sandbox.market.price())")
+    .exec("text(2 * await tools.market.price())")
     .await?;
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```

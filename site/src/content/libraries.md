@@ -11,7 +11,7 @@ The TypeScript host takes tsconfig `lib` names in `javascript({ lib })`. Zig and
 |`node`|`web` plus a subset of Node modules and a synthetic `process`.|
 |`esnext.intl`, `esnext.temporal`|`Intl` and `Temporal`, added to any library above. See [Intl and Temporal](#intl).|
 
-**A library supplies APIs and grants nothing.** Node's `fs` reads and writes the same virtual filesystem as `sandbox.fs`, within the file roots. `process.env` reads the variables the sandbox passes in `env`, never the host's environment. Guest `fetch` reaches only the hosts in [`permissions.net`](#permissions), through the transport of the [network](#network) tool.
+**A library supplies APIs and grants nothing.** Node's `fs` reads and writes the same virtual filesystem as `tools.fs`, within the file roots. `process.env` reads the variables the sandbox passes in `env`, never the host's environment. Guest `fetch` reaches only the hosts in [`permissions.net`](#permissions), through the transport of the [network](#network) tool.
 
 **Native hosts pick the library at build time.** A Zig build links one image, selected with `zig build -Dlib=web` or `-Dlib=node`. A Rust build enables the `web` or `node` feature, and `node` includes `web`. Creation fails with `error.Unsupported` or `HostError::Unsupported` when `lib` names a library the build lacks.
 

@@ -248,7 +248,7 @@ fn cell_context_stays_with_one_cell() -> Result<(), Box<dyn std::error::Error>> 
         .create(SessionOptions::default().context(json!({"n": 21})))?;
     let turn = wait(session.exec(
         "import * as cell from 'zembed:cell'
-        const child = await sandbox.js.exec(
+        const child = await tools.js.exec(
           \"import * as cell from 'zembed:cell'; text(String(cell.context))\")
         text([cell.context.n * 2, child.output[0].text])",
     ))?;
@@ -504,7 +504,7 @@ fn next_runs_supplied_tools_and_timers_and_returns_only_host_calls()
     })?;
     let source = "const t = await new Promise(r => setTimeout(() => r('timer'), 5))
         const [a, b] = await Promise.all([tools.math.tick(), tools.read({ path: 'a' })])
-        const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+        const child = await tools.js.exec('text(6 * 7)', { tools: ['js'] })
         text(JSON.stringify([t, a, b, await tools.math.price(), child.output[0].text]))";
     let want = vec![Output::Text(r#"["timer",1,"B",21,"42"]"#.into())];
     let mut cell = sandbox.js.spawn(source)?;

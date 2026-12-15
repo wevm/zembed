@@ -1,4 +1,4 @@
-//! Drive the private volume through the Rust API, guest `sandbox.fs`, Node `fs` and backends.
+//! Drive the private volume through the Rust API, guest `tools.fs`, Node `fs` and backends.
 #[path = "../support.test.rs"]
 mod support;
 
@@ -212,9 +212,9 @@ fn backend_appears_at_a_chosen_root() -> Result<(), Box<dyn std::error::Error>> 
     assert_eq!(repo.capabilities().cwd.as_deref(), Some("/project"));
     let out = wait(repo.js.exec(
         r"
-        const seed = await sandbox.fs.readFile('/project/seed', 'utf8')
-        await sandbox.fs.writeFile('out', String(2 * Number(seed)))
-        text(await sandbox.fs.realpath('out'))
+        const seed = await tools.fs.readFile('/project/seed', 'utf8')
+        await tools.fs.writeFile('out', String(2 * Number(seed)))
+        text(await tools.fs.realpath('out'))
     ",
     ))?;
     assert_eq!(out.output, vec![Output::Text("/project/out".into())]);
@@ -325,7 +325,7 @@ fn private_node_workspace_follows_the_view() -> Result<(), Box<dyn std::error::E
         r"
         const fs = require('node:fs');
         fs.writeFileSync('a',Buffer.from([0,1,255,128]));
-        const child = await sandbox.js.exec(`const fs=require('node:fs');
+        const child = await tools.js.exec(`const fs=require('node:fs');
             fs.renameSync('a','b'); text([fs.existsSync('/work/other'),fs.readdirSync('.')]);`);
         text(child.output[0].text);
     ",
@@ -532,7 +532,7 @@ fn guest_file_requests_are_validated_before_the_volume() -> Result<(), Box<dyn s
     )?;
     let run = wait(owner.js.exec(
         r"
-        const fs = sandbox.fs
+        const fs = tools.fs
         const seen = []
         async function r(f) {
           try { seen.push(await f()) } catch (e) { seen.push('E:' + e.message) }
@@ -587,7 +587,7 @@ fn guest_file_requests_are_validated_before_the_volume() -> Result<(), Box<dyn s
 
 /// Guest file calls in the object and positional forms, one result per call.
 const GUEST_ACTIONS: &str = r"
-        const fs = sandbox.fs
+        const fs = tools.fs
         const seen = []
         async function r(f) {
           try { seen.push(await f()) } catch (e) { seen.push('E:' + e.message) }
@@ -693,8 +693,8 @@ fn guest_file_actions_match_the_rust_api() -> Result<(), Box<dyn std::error::Err
         .fs
         .write_file(b"\xff", b"", sandbox::files::Mode::Create)?;
     let names = wait(owner.js.exec(
-        "for (const f of [() => sandbox.fs.readdir('.'), () => sandbox.fs.glob('*'),
-            () => sandbox.fs.readdir('.', { withFileTypes: true })])
+        "for (const f of [() => tools.fs.readdir('.'), () => tools.fs.glob('*'),
+            () => tools.fs.readdir('.', { withFileTypes: true })])
           text(await f().catch((e) => e.message))",
     ))?;
     assert_eq!(names.output, vec![Output::Text("Tool failed".into()); 3]);
@@ -1101,7 +1101,7 @@ fn node_fs_maps_each_request_to_the_private_volume() -> Result<(), Box<dyn std::
 
 /// Guest file requests that each name the field or the volume check that refuses them.
 const GUEST_ERRORS: &str = r"
-        const { file } = await sandbox.fs.readText('f')
+        const { file } = await tools.fs.readText('f')
         const calls = [
           ['readText', { path: 'f', lineCount: 'x' }],
           ['writeText', { path: 5, text: 'x' }],

@@ -28,8 +28,8 @@ await using sandbox = await Sandbox.create({
 
 // [!code highlight:5]
 const quote = await sandbox.js.exec(`
-  const price = await sandbox.shop.price()
-  const taxRate = await sandbox.shop.taxRate()
+  const price = await tools.shop.price()
+  const taxRate = await tools.shop.taxRate()
   text(price * (1 + taxRate))
 `)
 console.log(quote.output) // [{ text: '42', type: 'text' }]
@@ -59,8 +59,8 @@ defer sandbox.deinit();
 
 // [!code highlight:5]
 var quote = try sandbox.js.exec(
-    \\const price = await sandbox.shop.price()
-    \\const taxRate = await sandbox.shop.taxRate()
+    \\const price = await tools.shop.price()
+    \\const taxRate = await tools.shop.taxRate()
     \\text(price * (1 + taxRate))
 , .{});
 defer quote.deinit();
@@ -84,8 +84,8 @@ let quote = sandbox
     .js
     .exec(
         "
-    const price = await sandbox.shop.price()
-    const taxRate = await sandbox.shop.taxRate()
+    const price = await tools.shop.price()
+    const taxRate = await tools.shop.taxRate()
     text(price * (1 + taxRate))
 ",
     )

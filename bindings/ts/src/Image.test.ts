@@ -25,7 +25,7 @@ describe('build', () => {
       tools: [javascript({ image, typescript: false })],
     })
     expect(text(await untyped.js.exec(source))).toBe('24')
-    const child = `const child = await sandbox.js.exec("text(ledger.add(1))"); text(child.output[0].text)`
+    const child = `const child = await tools.js.exec("text(ledger.add(1))"); text(child.output[0].text)`
     expect(text(await box.js.exec(child))).toBe('6')
 
     const session = box.js.session.create()

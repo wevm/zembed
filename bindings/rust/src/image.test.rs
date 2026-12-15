@@ -25,7 +25,7 @@ fn runtime_images_start_every_cell_from_setup() -> Result<(), Box<dyn std::error
         let run = wait(sandbox.js.exec("text(ledger.add(7) * rate)"))?;
         assert_eq!(text(run), [Output::Text("24".into())]);
     }
-    let child = "const c = await sandbox.js.exec('text(ledger.add(1))'); text(c.output[0].text)";
+    let child = "const c = await tools.js.exec('text(ledger.add(1))'); text(c.output[0].text)";
     assert_eq!(
         text(wait(sandbox.js.exec(child))?),
         [Output::Text("6".into())]

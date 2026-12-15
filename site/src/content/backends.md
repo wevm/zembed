@@ -2,7 +2,7 @@
 
 A backend keeps the virtual filesystem in host storage instead of the sandbox's in-memory tree. A harness can point an agent at a real project directory, a database or an object store. Every file call then reads and writes that storage directly.
 
-Pass the backend to the `fs` tool: `fs({ backend })` in TypeScript, `sdk.fs(.{ .backend = ... })` in Zig and `sandbox::FsOptions { backend }` in Rust. The host API, guest `sandbox.fs` and the [Node library](#node-fs) then read the same bytes. A change the storage makes outside the sandbox reaches the next read, since the sandbox keeps no copy.
+Pass the backend to the `fs` tool: `fs({ backend })` in TypeScript, `sdk.fs(.{ .backend = ... })` in Zig and `sandbox::FsOptions { backend }` in Rust. The host API, guest `tools.fs` and the [Node library](#node-fs) then read the same bytes. A change the storage makes outside the sandbox reaches the next read, since the sandbox keeps no copy.
 
 A backend answers seven synchronous calls on paths relative to its root, `/work` by default. The sandbox sends `/work/src/a` as `/src/a` and the root as `/`. The root must stat as a directory. The sandbox builds every other operation, such as `cp`, `glob` and guarded edits, from these calls.
 
@@ -79,9 +79,9 @@ await using sandbox = await Sandbox.create({
 })
 
 await sandbox.js.exec(`
-  await sandbox.fs.mkdir('report')
+  await tools.fs.mkdir('report')
   const cents = 1999 + 2201
-  await sandbox.fs.writeFile('report/total.txt', String(cents))
+  await tools.fs.writeFile('report/total.txt', String(cents))
 `)
 
 const total = entries.get('/report/total.txt') as Uint8Array // [!code highlight]
@@ -244,9 +244,9 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 var run = try sandbox.js.exec(
-    \\await sandbox.fs.mkdir('report')
+    \\await tools.fs.mkdir('report')
     \\const cents = 1999 + 2201
-    \\await sandbox.fs.writeFile('report/total.txt', String(cents))
+    \\await tools.fs.writeFile('report/total.txt', String(cents))
 , .{});
 defer run.deinit();
 
@@ -389,9 +389,9 @@ sandbox
     .js
     .exec(
         "
-    await sandbox.fs.mkdir('report')
+    await tools.fs.mkdir('report')
     const cents = 1999 + 2201
-    await sandbox.fs.writeFile('report/total.txt', String(cents))
+    await tools.fs.writeFile('report/total.txt', String(cents))
         ",
     )
     .await?;

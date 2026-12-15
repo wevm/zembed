@@ -6,7 +6,7 @@ Each message arrives as a `message` event with its `name` and JSON `data`, in or
 
 `js.exec` and `session.exec` deliver it to the run's `onEvent` hook, `on_event` in Zig and Rust. It never joins the run's `output`, but an automatic run charges its name and data to the output budget.
 
-A child that a script starts with `sandbox.js.exec` sends its messages to the same host listeners and hook, in order with the parent's own, at any depth. The guest throws a `TypeError` for an empty name or for data JSON cannot represent. A [snapshot](#snapshots) keeps nothing of a message that already left the cell.
+A child that a script starts with `tools.js.exec` sends its messages to the same host listeners and hook, in order with the parent's own, at any depth. The guest throws a `TypeError` for an empty name or for data JSON cannot represent. A [snapshot](#snapshots) keeps nothing of a message that already left the cell.
 
 **Example: report progress from a cell.** The message arrives as an event, in order before the text.
 

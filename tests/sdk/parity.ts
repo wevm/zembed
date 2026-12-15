@@ -38,7 +38,7 @@ const cases = [
     source: `
       let total: number = 0
       for (let i = 1; i <= 5000; ++i) total += i
-      text([total + await sandbox.market.offset(1), tools === sandbox])`,
+      text([total + await tools.market.offset(1), typeof sandbox === 'undefined'])`,
     slice: 500,
     start: 'paused[]',
     resume: 'paused[]waiting[1,]market.offset:1:1|ok[]text:[12502542,true]|',
@@ -237,7 +237,7 @@ process.stdout.write(`Differential (3): ${cases.length} scenarios across all nin
   const source = `
     const t = await new Promise(r => setTimeout(() => r('t'), 1))
     const n = await tools.a(1)
-    const child = await sandbox.js.exec('text(6 * 7)')
+    const child = await tools.js.exec('text(6 * 7)')
     text([t, n, child.output[0].text])`
   const start = 'waiting[2,]setTimeout:1:1|a:2:1|'
   const resume = 'waiting[2,]result:text:["t",42,"42"]|'
@@ -296,11 +296,11 @@ try {
 // One write plus n - 1 reads leaves either zero or one slot for the last batch.
 for (const n of [256, 255]) {
   const script = `
-    await sandbox.fs.writeText({path:'seed${n}', text:'ok'})
-    for (let i = 1; i < ${n}; i++) await sandbox.fs.readText({path:'seed${n}'})
+    await tools.fs.writeText({path:'seed${n}', text:'ok'})
+    for (let i = 1; i < ${n}; i++) await tools.fs.readText({path:'seed${n}'})
     text('before')
     const calls = Array.from({length:${257 - n}}, () =>
-      sandbox.fs.writeText({path:'partial', text:'bad'}))
+      tools.fs.writeText({path:'partial', text:'bad'}))
     text('after')
     await Promise.all(calls)`
   for (const path of [rust, zig])
@@ -375,9 +375,9 @@ process.stdout.write('Differential (3): session grants and two action budget bou
       source: `import * as cell from 'zembed:cell'
         cell.emit('a', cell.context.n)
         const data = cell.bytes.take('input')
-        const child = await sandbox.js.exec(\`import * as cell from 'zembed:cell'
+        const child = await tools.js.exec(\`import * as cell from 'zembed:cell'
           cell.emit('b', [cell.context, Array.from(cell.bytes.take('b'))])
-          const grandchild = await sandbox.js.exec(\\\`import * as cell from 'zembed:cell'
+          const grandchild = await tools.js.exec(\\\`import * as cell from 'zembed:cell'
             let seen = 'none'
             try { cell.bytes.take('b') } catch { seen = 'refused' }
             cell.emit('c', seen)\\\`)
@@ -458,40 +458,41 @@ process.stdout.write('Differential (3): session grants and two action budget bou
 }
 
 // Read the next hop from the private volume to keep the source size constant.
-const hop = `const body = (await sandbox.fs.readText({path:'hop'})).text
-  const child = await sandbox.js.exec(n === 15 ? "await sandbox.js.exec('text(42)')" :
+const hop = `const body = (await tools.fs.readText({path:'hop'})).text
+  const child = await tools.js.exec(n === 15 ? "await tools.js.exec('text(42)')" :
     'const n=' + (n+1) + ';' + body)
   text(child.limit ? [n, child.limit] : child.output[0].text)`
 // Child output belongs to its caller. Only the private volume crosses the realm boundary.
 const nested = [
   {
     source: `import { js as run, fs as files } from 'zembed'
-      await sandbox.fs.mkdir('quotes')
+      await tools.fs.mkdir('quotes')
       await files.writeFile('quotes/price.txt', '21')
-      const child = await sandbox.js.exec(
-        'text(2 * Number(await sandbox.fs.readFile("quotes/price.txt", "utf8")))')
-      text([sandbox.js === run, sandbox.fs === files, child.output[0].text,
-        await sandbox.fs.glob('quotes/*.txt')])`,
+      const child = await tools.js.exec(
+        'text(2 * Number(await tools.fs.readFile("quotes/price.txt", "utf8")))')
+      text([tools.js === run, tools.fs === files, child.output[0].text,
+        await tools.fs.glob('quotes/*.txt')])`,
     expected: '[true,true,"42",["quotes/price.txt"]]',
   },
   {
-    // Granted tools stay under sandbox, so no tool name becomes a global.
-    source: `const child = await sandbox.js.exec('text([typeof js, typeof globalThis.fs])', {tools:['js']})
-      text(child.output[0].text)`,
-    expected: '["undefined","undefined"]',
+    // Granted tools stay under tools, so no tool name and no sandbox global exist.
+    source: `const child = await tools.js.exec(
+        'text([typeof js, typeof globalThis.fs, typeof sandbox])', {tools:['js']})
+      text([typeof sandbox, child.output[0].text])`,
+    expected: '["undefined","[\\"undefined\\",\\"undefined\\",\\"undefined\\"]"]',
   },
   {
     source: `const body = ${JSON.stringify(hop)}
-      await sandbox.fs.writeText({path:'hop', text:body})
-      text((await sandbox.js.exec('const n=1;' + body)).output[0].text)`,
+      await tools.fs.writeText({path:'hop', text:body})
+      text((await tools.js.exec('const n=1;' + body)).output[0].text)`,
     expected: '[15,"operations"]',
   },
   {
     // Each loop spends roughly 40k. The second loan falls below that after the first.
-    source: `const child = await sandbox.js.exec(\`
+    source: `const child = await tools.js.exec(\`
       const body = 'for(let i=0;i<20000;i++);'
-      const first = await sandbox.js.exec(body)
-      const second = await sandbox.js.exec(body)
+      const first = await tools.js.exec(body)
+      const second = await tools.js.exec(body)
       text([first.status, second.limit])
     \`, {limits:{fuel:100000}})
     text(child.output[0].text)`,
@@ -499,25 +500,25 @@ const nested = [
   },
   {
     source: `const children = await Promise.all([
-      sandbox.js.exec('for(let i=0;i<10000;i++);text(1)'), sandbox.js.exec('text(2)')])
+      tools.js.exec('for(let i=0;i<10000;i++);text(1)'), tools.js.exec('text(2)')])
       text(children.map(child => child.output[0].text))`,
     expected: '["1","2"]',
   },
   {
     source: `globalThis.secret = 99
-      const child = await sandbox.js.exec(\`
-        await sandbox.fs.writeText({ path: 'child', text: '21' })
+      const child = await tools.js.exec(\`
+        await tools.fs.writeText({ path: 'child', text: '21' })
         text(typeof globalThis.secret)
       \`)
-      const file = await sandbox.fs.readText({path:'child'})
+      const file = await tools.fs.readText({path:'child'})
       text([child.status, child.output[0].text, Number(file.text) * 2, file.startLine, file.lineCount])`,
     expected: '["ok","undefined",42,1,1]',
   },
   {
-    source: `const child = await sandbox.js.exec(\`
-      const blocked = await sandbox.js.exec(
-        "text('before'); await sandbox.js.exec('');" +
-        "text('after'); await sandbox.fs.readText({path:'denied'})")
+    source: `const child = await tools.js.exec(\`
+      const blocked = await tools.js.exec(
+        "text('before'); await tools.js.exec('');" +
+        "text('after'); await tools.fs.readText({path:'denied'})")
       text([blocked.status, blocked.tool, blocked.output.map(item => item.text)])
     \`, { tools: ['js'] })
     text(child.output[0].text)`,
@@ -525,53 +526,53 @@ const nested = [
   },
   {
     // Every host refuses an exclusive write, honors a read range and keeps a leading BOM.
-    source: `await sandbox.fs.writeFile('range', 'abcd')
-      const refused = await sandbox.fs.writeFile('range', 'lost', { flag: 'wx' })
+    source: `await tools.fs.writeFile('range', 'abcd')
+      const refused = await tools.fs.writeFile('range', 'lost', { flag: 'wx' })
         .then(() => 'wrote', () => 'refused')
-      const part = await sandbox.fs.readFile({ path: 'range', range: { offset: 1, length: 2 }, encoding: 'utf8' })
-      await sandbox.fs.writeFile('bom', '\\uFEFFx')
-      const bom = await sandbox.fs.readFile('bom', 'utf8')
-      text([refused, part, await sandbox.fs.readFile('range', 'utf8'), bom.length])`,
+      const part = await tools.fs.readFile({ path: 'range', range: { offset: 1, length: 2 }, encoding: 'utf8' })
+      await tools.fs.writeFile('bom', '\\uFEFFx')
+      const bom = await tools.fs.readFile('bom', 'utf8')
+      text([refused, part, await tools.fs.readFile('range', 'utf8'), bom.length])`,
     expected: '["refused","bc","abcd",2]',
   },
   {
     // A failed child returns the exception text and the output before the throw.
-    source: `const child = await sandbox.js.exec('text(1); throw new Error("boom")')
+    source: `const child = await tools.js.exec('text(1); throw new Error("boom")')
       text([child.status, child.error.message, child.output.length, Object.keys(child.stored).length])`,
     expected: '["failed","Error: boom",1,0]',
   },
   {
-    source: `const short = await sandbox.js.exec('for (;;) {}', { limits: { fuel: 21000 } })
-      const next = await sandbox.js.exec('text(42)')
+    source: `const short = await tools.js.exec('for (;;) {}', { limits: { fuel: 21000 } })
+      const next = await tools.js.exec('text(42)')
       text([short.status, short.limit, next.output[0].text])`,
     expected: '["limited","fuel","42"]',
   },
   {
     // A fuel stop keeps the output written before it, even in the same step.
-    source: `const child = await sandbox.js.exec("text('a'); await 0; text('b'); for (;;) {}",
+    source: `const child = await tools.js.exec("text('a'); await 0; text('b'); for (;;) {}",
         { limits: { fuel: 50000 } })
       text(JSON.stringify([child.limit, child.output.map(item => item.text)]))`,
     expected: '["fuel",["a","b"]]',
   },
   {
     // A first report past 16 MiB stops at the output limit, as one after a wait does.
-    source: `const child = await sandbox.js.exec("text('x'.repeat(17 << 20))")
+    source: `const child = await tools.js.exec("text('x'.repeat(17 << 20))")
       text(JSON.stringify([child.status, child.limit, child.output.length]))`,
     expected: '["limited","outputBytes",0]',
   },
   {
     // A failed file request hides the host's error name, and a malformed one too.
     source: `const messages = []
-      for (const f of [() => sandbox.fs.readFile('missing'),
-        () => sandbox.fs.readFile({ path: 'missing', range: { offset: -1 } })])
+      for (const f of [() => tools.fs.readFile('missing'),
+        () => tools.fs.readFile({ path: 'missing', range: { offset: -1 } })])
         messages.push(await f().then(() => 'read', error => error.message))
       text(JSON.stringify(messages))`,
     expected: '["Tool failed","Tool failed"]',
   },
   {
     // A live 2 MiB cell leaves less than the minimum heap for its own child.
-    source: `const child = await sandbox.js.exec(\`
-      const grandchild = await sandbox.js.exec('text(42)')
+    source: `const child = await tools.js.exec(\`
+      const grandchild = await tools.js.exec('text(42)')
       text(grandchild.limit)
     \`, { limits: { memoryBytes: 2 << 20 } })
     text(child.output[0].text)`,

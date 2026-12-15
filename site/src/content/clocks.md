@@ -96,7 +96,7 @@ assert_eq!(
 );
 ```
 
-The script prints `["2026-01-01T00:00:00.000Z",0.25]`. A manual cell, a session turn and a nested `sandbox.js.exec` print the same.
+The script prints `["2026-01-01T00:00:00.000Z",0.25]`. A manual cell, a session turn and a nested `tools.js.exec` print the same.
 
 > **Raw WebAssembly hosts**
 >

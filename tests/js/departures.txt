@@ -2,4 +2,4 @@
 # one per line: the case name, then the reason. jsdiff requires each to differ (tools/jsdiff.zig, --departures).
 math Math.exp(1) rounds to Math.E as in Test262 staging/sm/Math/exp-exact.js, one ulp below quickjs-ng
 paren-targets sloppy assignments to calls throw ReferenceError at execution instead of SyntaxError at parse time
-surface the engine adds ShadowRealm, legacy RegExp statics, Symbol.metadata, Promise.allKeyed and Promise.allSettledKeyed, and the cell names its tools sandbox beside tools
+surface the engine adds ShadowRealm, legacy RegExp statics, Symbol.metadata, Promise.allKeyed and Promise.allSettledKeyed

@@ -215,9 +215,9 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   // The action handler of the last tool name read. Each new name replaces it.
   let named
   let actions
-  // `tools` and `sandbox` name one object. A tool is callable for a flat name, as in
-  // `tools.exec_command(input)`, and its properties call actions, as in `sandbox.fs.readFile(path)`.
-  g.tools = g.sandbox = new Proxy({}, {
+  // `tools` names every tool. A tool is callable for a flat name, as in
+  // `tools.exec_command(input)`, and its properties call actions, as in `tools.fs.readFile(path)`.
+  g.tools = new Proxy({}, {
     get(_, name) {
       if (typeof name !== 'string' || (order && name === 'then')) return undefined
       if (names()?.[name]) return namespace[name]

@@ -1,8 +1,8 @@
 # Node fs compatibility
 
-The Node library lets scripts written for Node read and write the virtual filesystem. A harness can run model code that imports `node:fs` without rewriting it for `sandbox.fs`.
+The Node library lets scripts written for Node read and write the virtual filesystem. A harness can run model code that imports `node:fs` without rewriting it for `tools.fs`.
 
-Enable the library with `javascript({ lib: ['node'] })` in TypeScript, `-Dlib=node` in Zig or the `node` feature in Rust. One adapter then serves `require('fs')`, static imports and dynamic imports, with or without the `node:` prefix. `fs`, `fs/promises` and the callback API all reach the files that the host and `sandbox.fs` see.
+Enable the library with `javascript({ lib: ['node'] })` in TypeScript, `-Dlib=node` in Zig or the `node` feature in Rust. One adapter then serves `require('fs')`, static imports and dynamic imports, with or without the `node:` prefix. `fs`, `fs/promises` and the callback API all reach the files that the host and `tools.fs` see.
 
 The table compares the promise methods with [Node 26.13.1](https://nodejs.org/download/release/v26.13.1/docs/api/fs.html). The synchronous and callback forms of each method behave the same way.
 
@@ -12,11 +12,11 @@ The table compares the promise methods with [Node 26.13.1](https://nodejs.org/do
 |`chmod`, `lchmod`, `utimes`, `lutimes`, `lstat`|Metadata lives in the adapter, and a fresh run starts from defaults again. The virtual filesystem keeps no permissions or timestamps.|
 |`chown`, `lchown`|Accept the call and keep no ownership.|
 |`link`, `readlink`, `symlink`|No links. `readlink` reports `EINVAL`, `symlink` reports `ENOSYS`, and `link` throws.|
-|`glob`, `opendir`, `statfs`, `watch`, `mkdtempDisposable`|Absent. Call `sandbox.fs.glob` for pattern matches.|
+|`glob`, `opendir`, `statfs`, `watch`, `mkdtempDisposable`|Absent. Call `tools.fs.glob` for pattern matches.|
 
-Paths follow the [virtual filesystem](#files) rules: relative paths start at `cwd`, and nothing outside `/work` exists. In TypeScript, a sandbox with a [store](#persistence) refuses Node file calls, so scripts there use `sandbox.fs`.
+Paths follow the [virtual filesystem](#files) rules: relative paths start at `cwd`, and nothing outside `/work` exists. In TypeScript, a sandbox with a [store](#persistence) refuses Node file calls, so scripts there use `tools.fs`.
 
-**Example: read through Node, write through the tool.** The host seeds a price. The script reads it with `node:fs/promises` and saves a total with `sandbox.fs`.
+**Example: read through Node, write through the tool.** The host seeds a price. The script reads it with `node:fs/promises` and saves a total with `tools.fs`.
 
 ```ts
 // Enable the Node library, then mix Node calls with the fs tool.
@@ -32,7 +32,7 @@ await using sandbox = await Sandbox.create({
 await sandbox.js.exec(`
   import { readFile } from 'node:fs/promises'
   const price = await readFile('price', 'utf8')
-  await sandbox.fs.writeFile('total', String(2 * Number(price)))
+  await tools.fs.writeFile('total', String(2 * Number(price)))
 `)
 
 console.log(await sandbox.fs.readFile('total', 'utf8')) // 42
@@ -50,7 +50,7 @@ defer sandbox.deinit();
 var result = try sandbox.js.exec(
     \\import { readFile } from 'node:fs/promises'
     \\const price = await readFile('price', 'utf8')
-    \\await sandbox.fs.writeFile('total', String(2 * Number(price)))
+    \\await tools.fs.writeFile('total', String(2 * Number(price)))
 , .{});
 defer result.deinit();
 
@@ -83,7 +83,7 @@ sandbox
         "
     import { readFile } from 'node:fs/promises'
     const price = await readFile('price', 'utf8')
-    await sandbox.fs.writeFile('total', String(2 * Number(price)))
+    await tools.fs.writeFile('total', String(2 * Number(price)))
         ",
     )
     .await?;

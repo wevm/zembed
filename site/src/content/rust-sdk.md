@@ -44,8 +44,8 @@ async fn quote() -> Result<(), Box<dyn std::error::Error>> {
         .exec(
             "
         const [price, shipping] = await Promise.all([
-          sandbox.market.price(),
-          sandbox.market.shipping(),
+          tools.market.price(),
+          tools.market.shipping(),
         ])
         text(price + shipping)
     ",

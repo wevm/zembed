@@ -56,7 +56,7 @@ pub fn fs() -> Tool {
 /// Filesystem settings.
 #[derive(Default)]
 pub struct FsOptions {
-    /// Host storage that replaces the private tree for `fs`, guest `sandbox.fs` and Node
+    /// Host storage that replaces the private tree for `fs`, guest `tools.fs` and Node
     /// `fs`. Creation rejects a backend with a store as [`HostError::Unsupported`].
     pub backend: Option<Arc<dyn files::backend::Backend>>,
     /// Absolute guest path where the backend appears. Defaults to `/work`. Creation rejects

@@ -151,7 +151,7 @@ fn a_named_run_saves_each_hop_and_never_resends_a_lost_reply()
     };
     let source = "const out = []
         for (const path of ['/redirect', '/lost'])
-          out.push(await sandbox.net.fetch({ url: 'https://api.example.org' + path })
+          out.push(await tools.net.fetch({ url: 'https://api.example.org' + path })
             .then((r) => r.body, (e) => e.message))
         text(out.join(','))";
     let run = |sandbox: &Sandbox, id: Option<&str>| {
@@ -177,7 +177,7 @@ fn a_named_run_saves_each_hop_and_never_resends_a_lost_reply()
     assert_eq!(count(), 9);
     // The same call position with another URL is a conflict, never a saved reply.
     let other = wait(second.js.exec_with(
-        "text(await sandbox.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))",
+        "text(await tools.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))",
         sandbox::Exec::default().id("job-1"),
     ))?;
     assert_eq!(other.output, text("Conflict"));

@@ -134,11 +134,11 @@ fn nested_modules_inherit_grants_and_start_fresh() -> Result<(), Box<dyn std::er
     let mut session = owner.js.new_session()?;
     let source = r"{
         globalThis.secret = 1;
-        const script = 'text([typeof secret, await sandbox.market.price()])';
-        const ok = await sandbox.js.exec(script);
-        const denied = await sandbox.js.exec(script, {tools:['js']});
-        const failed = await sandbox.js.exec('throw 1');
-        const limited = await sandbox.js.exec('for (;;) {}', {limits:{fuel:10000}});
+        const script = 'text([typeof secret, await tools.market.price()])';
+        const ok = await tools.js.exec(script);
+        const denied = await tools.js.exec(script, {tools:['js']});
+        const failed = await tools.js.exec('throw 1');
+        const limited = await tools.js.exec('for (;;) {}', {limits:{fuel:10000}});
         text([ok.status, ok.output[0].type, ok.output[0].text, denied.status, denied.tool,
             failed.status, failed.error.message, limited.status, limited.limit]);
     }";
@@ -178,7 +178,7 @@ fn nested_modules_inherit_grants_and_start_fresh() -> Result<(), Box<dyn std::er
 #[test]
 fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
     let owner = Sandbox::new()?;
-    let source = "await sandbox.fs.writeText({path:'marker',text:'bad'})";
+    let source = "await tools.fs.writeText({path:'marker',text:'bad'})";
     for input in [
         json!({"source":source,"tools":null}),
         json!({"source":source,"limits":{"fuel":1.1}}),
@@ -194,8 +194,8 @@ fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
     assert_eq!(
         wait(owner.js.exec(
             "text('before'); await Promise.all([
-                sandbox.fs.writeText({path:'marker',text:'bad'}),
-                sandbox.js.exec('text(42)', {limits:{fuel:0}})
+                tools.fs.writeText({path:'marker',text:'bad'}),
+                tools.js.exec('text(42)', {limits:{fuel:0}})
             ])"
         )),
         Err(RunError::Failed {
@@ -222,7 +222,7 @@ fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
         wait(
             small
                 .js
-                .exec("text((await sandbox.js.exec('text(42)')).limit)")
+                .exec("text((await tools.js.exec('text(42)')).limit)")
         ),
         Ok(zembed::Run {
             output: vec![Output::Text("memoryBytes".into())],
@@ -250,9 +250,9 @@ fn scoped_js_and_guest_js_each_consume_one_level() -> Result<(), sandbox::HostEr
                 .js
                 .exec(
                     r#"
-                        text((await sandbox.js.exec('text(42)')).output[0].text);
-                        const source = "await sandbox.js.exec('text(0)')";
-                        text((await sandbox.js.exec(source)).limit);
+                        text((await tools.js.exec('text(42)')).output[0].text);
+                        const source = "await tools.js.exec('text(0)')";
+                        text((await tools.js.exec(source)).limit);
                     "#,
                 )
                 .await
@@ -333,10 +333,10 @@ fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
     // One child and its 255 calls leave no room for a sibling in the parent.
     assert_eq!(
         wait(owner.js.exec(
-            "const result = await sandbox.js.exec(`
-            for (let i = 0; i < 255; i++) await sandbox.market.echo(i)
+            "const result = await tools.js.exec(`
+            for (let i = 0; i < 255; i++) await tools.market.echo(i)
         `);
-        text(result.status); await sandbox.market.echo(256)"
+        text(result.status); await tools.market.echo(256)"
         )),
         Err(RunError::Limited {
             limit: sandbox::Limit::Operations,
@@ -400,7 +400,7 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
     );
     assert_eq!(
         wait(view.js.exec_with(
-            "await sandbox.market.price()",
+            "await tools.market.price()",
             sandbox::Exec::default().tools(vec!["js".into()])
         )),
         Err(RunError::Denied {
@@ -410,12 +410,9 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
         })
     );
     for (source, text) in [
+        ("globalThis.x=1;text(2 * await tools.market.price())", "42"),
         (
-            "globalThis.x=1;text(2 * await sandbox.market.price())",
-            "42",
-        ),
-        (
-            "text(await sandbox.market.price('missing').catch(e => e.message))",
+            "text(await tools.market.price('missing').catch(e => e.message))",
             "Unknown item in call 1",
         ),
         (
@@ -433,7 +430,7 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
         );
     }
     assert_eq!(
-        wait(bare.js.exec("await sandbox.market.price()")),
+        wait(bare.js.exec("await tools.market.price()")),
         Err(RunError::Denied {
             tool: "market.price".into(),
             output: vec![],
@@ -582,7 +579,7 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Er
                 wait(
                     child
                         .js
-                        .exec("await sandbox.js.exec('await sandbox.market.hold()')")
+                        .exec("await tools.js.exec('await tools.market.hold()')")
                 ),
                 Err(RunError::Cancelled { output: vec![] })
             );
@@ -609,7 +606,7 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Er
         json!(21)
     );
     assert_eq!(
-        wait(sibling.js.exec("text(await sandbox.market.price())"))?.output,
+        wait(sibling.js.exec("text(await tools.market.price())"))?.output,
         [Output::Text("21".into())]
     );
     Ok(())
@@ -631,7 +628,7 @@ fn invocation_expires_on_return_and_drop() -> Result<(), Box<dyn std::error::Err
         },
     ))?;
     assert_eq!(
-        wait(owner.js.exec("text(await sandbox.market.retain(false))"))?.output,
+        wait(owner.js.exec("text(await tools.market.retain(false))"))?.output,
         [Output::Text("21".into())]
     );
     let returned = rx.try_recv()?;
@@ -720,7 +717,7 @@ fn machine_close_interrupts_a_wait() -> Result<(), sandbox::HostError> {
     thread::scope(|scope| {
         scope.spawn(|| {
             assert_eq!(
-                wait(view.js.exec("await sandbox.market.hold()")),
+                wait(view.js.exec("await tools.market.hold()")),
                 Err(RunError::Cancelled { output: vec![] })
             );
         });
@@ -915,7 +912,7 @@ fn a_ready_cancel_starts_no_work() -> Result<(), sandbox::HostError> {
     let mut events = Vec::new();
     let result = wait(
         owner.js.exec_with(
-            "await sandbox.log.add(1)",
+            "await tools.log.add(1)",
             sandbox::Exec::default()
                 .on_event(|event| events.push(event.clone()))
                 .cancel(std::future::ready(())),
@@ -945,7 +942,7 @@ fn handler_runs_narrow_their_children() -> Result<(), sandbox::HostError> {
                 .js
                 .exec_with(
                     "import * as cell from 'zembed:cell'
-                    text(cell.context.n); await sandbox.market.echo(1)",
+                    text(cell.context.n); await tools.market.echo(1)",
                     options,
                 )
                 .await;
@@ -964,7 +961,7 @@ fn handler_runs_narrow_their_children() -> Result<(), sandbox::HostError> {
         wait(
             owner
                 .js
-                .exec("text(await sandbox.market.nest().catch((e) => e.message))")
+                .exec("text(await tools.market.nest().catch((e) => e.message))")
         ),
         Ok(zembed::Run {
             output: vec![Output::Text("plain".into())],
@@ -991,14 +988,14 @@ fn invoked_js_exec_returns_the_guest_wire_form() -> Result<(), Box<dyn std::erro
             {"type": "image", "dataUrl": "data:image/png;base64,AA==", "detail": "high"}],
             "stored": {}})
     );
-    let limits = "const r = await sandbox.js.exec('text(1)', {limits:{memoryBytes:4194304}});
+    let limits = "const r = await tools.js.exec('text(1)', {limits:{memoryBytes:4194304}});
         text(r.status)";
     assert_eq!(
         wait(owner.js.exec(limits))?.output,
         [Output::Text("ok".into())]
     );
     for memory in ["4294967296", "1"] {
-        let source = format!("await sandbox.js.exec('', {{limits:{{memoryBytes:{memory}}}}})");
+        let source = format!("await tools.js.exec('', {{limits:{{memoryBytes:{memory}}}}})");
         assert_eq!(
             wait(owner.js.exec(&source)),
             Err(RunError::Failed {
@@ -1188,7 +1185,7 @@ fn an_invalid_timer_is_a_host_error_at_every_level() -> Result<(), Box<dyn std::
     let nested = wait(owner.invoke("market.nest", json!(null)))?;
     assert_eq!(nested, json!("Err(Host(Driver(TimerLimit)))"));
     let guest = wait(owner.js.exec(
-        "text(await sandbox.js.exec('setTimeout(() => {}, 4294967296)').catch((e) => e.message))",
+        "text(await tools.js.exec('setTimeout(() => {}, 4294967296)').catch((e) => e.message))",
     ))?;
     // The guest reads the driver failure as a tool failure without its private name.
     assert_eq!(guest.output, [Output::Text("Tool failed".into())]);
@@ -1210,10 +1207,10 @@ fn guest_tool_failures_name_only_a_denial() -> Result<(), Box<dyn std::error::Er
         ..Default::default()
     })?;
     let probe = "const m = (f) => f().then(() => 'ok', (e) => e.message)
-        text(JSON.stringify([await m(() => sandbox.fs.readFile('missing')),
-          await m(() => sandbox.fs.truncate('m', 16777217)),
-          await m(() => sandbox.fs.readFile({ path: 'm', range: { offset: -1, length: 1 } })),
-          await m(() => sandbox.market.fail(1)), await m(() => sandbox.fs.readFile('m'))]))";
+        text(JSON.stringify([await m(() => tools.fs.readFile('missing')),
+          await m(() => tools.fs.truncate('m', 16777217)),
+          await m(() => tools.fs.readFile({ path: 'm', range: { offset: -1, length: 1 } })),
+          await m(() => tools.market.fail(1)), await m(() => tools.fs.readFile('m'))]))";
     let run = wait(owner.js.exec(probe))?;
     let failed = "Tool failed";
     let expected = json!([failed, failed, failed, "NotFound: kept verbatim", "ok"]);
@@ -1263,7 +1260,7 @@ fn typed_actions_parse_input_before_the_handler() -> Result<(), Box<dyn std::err
     let source = r"
         const reasons = []
         for (const input of [{ symbol: 'A', units: 2 }, { symbol: 'A', units: -1 }, { units: 2 }]) {
-            try { reasons.push(await sandbox.market.quote(input)) }
+            try { reasons.push(await tools.market.quote(input)) }
             catch (error) { reasons.push(error.message) }
         }
         text(JSON.stringify(reasons))";

@@ -1,7 +1,7 @@
 /** Private files owned by a single sandbox. @module */
 
 /**
- * Host storage that replaces the private tree for `fs`, guest `sandbox.fs` and Node `fs`.
+ * Host storage that replaces the private tree for `fs`, guest `tools.fs` and Node `fs`.
  * Paths are absolute and relative to the root (`/work` by default), so `/work/src/a` arrives
  * as `/src/a` and the root as `/`. Every call is synchronous. Throw an error whose `code` is
  * `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY` or `EACCES`. Any other throw reports

@@ -238,7 +238,7 @@ console.log(cell.result)
 
 #### Call sandbox tools from JavaScript
 
-A script reaches the same tools as the host under `sandbox`, also named `tools`, so a tool name never clashes with a global. `sandbox.js.exec` runs another script, and `sandbox.fs` accesses the same files. The child starts with fresh globals, inherits the parent’s tools by default and shares its resource limits.
+A script reaches the same tools as the host under `tools`, so a tool name never clashes with a global. `tools.js.exec` runs another script, and `tools.fs` accesses the same files. The child starts with fresh globals, inherits the parent’s tools by default and shares its resource limits.
 
 ```ts
 import { Sandbox } from 'zembed'
@@ -246,11 +246,11 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 const result = await sandbox.js.exec(`
   // Run a child script that saves a unit price in /work.
-  const child = await sandbox.js.exec('await sandbox.fs.writeFile("price.txt", "21")')
+  const child = await tools.js.exec('await tools.fs.writeFile("price.txt", "21")')
   if (child.status !== 'ok') throw new Error(child.status)
 
   // Read the child's file and return only the total for two items.
-  const price = await sandbox.fs.readFile('price.txt', 'utf8')
+  const price = await tools.fs.readFile('price.txt', 'utf8')
   text(2 * Number(price))
 `)
 console.log(result.output)
@@ -260,7 +260,7 @@ console.log(result.output)
 
 The sandbox holds a virtual filesystem that the application and its scripts share, starting in `/work`. The application can read and edit files without starting an interpreter.
 
-Scripts use the files through `sandbox.fs`. The [Node library](site/src/content/node-fs.md) adds `node:fs`, `fs/promises` and `require('fs')` over the same files. Enable it with `javascript({ lib: ['node'] })` in TypeScript, `-Dlib=node` in Zig or the `node` feature in Rust.
+Scripts use the files through `tools.fs`. The [Node library](site/src/content/node-fs.md) adds `node:fs`, `fs/promises` and `require('fs')` over the same files. Enable it with `javascript({ lib: ['node'] })` in TypeScript, `-Dlib=node` in Zig or the `node` feature in Rust.
 
 ```ts
 import { Sandbox } from 'zembed'
@@ -294,7 +294,7 @@ await using sandbox = await Sandbox.create({
 console.log(await sandbox.market.price())
 
 // The script calls the same action to calculate a total.
-const result = await sandbox.js.exec('text(2 * await sandbox.market.price())')
+const result = await sandbox.js.exec('text(2 * await tools.market.price())')
 console.log(result.output)
 ```
 

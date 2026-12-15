@@ -28,9 +28,9 @@ await using sandbox = await Sandbox.create({
 })
 
 const result = await sandbox.js.exec(`
-  await sandbox.fs.writeFile('report.txt', 'Sales up 4%')
+  await tools.fs.writeFile('report.txt', 'Sales up 4%')
   try {
-    await sandbox.fs.writeFile('notes.txt', 'draft')
+    await tools.fs.writeFile('notes.txt', 'draft')
   } catch {
     text('notes.txt refused')
   }
@@ -50,9 +50,9 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 var result = try sandbox.js.exec(
-    \\await sandbox.fs.writeFile('report.txt', 'Sales up 4%')
+    \\await tools.fs.writeFile('report.txt', 'Sales up 4%')
     \\try {
-    \\  await sandbox.fs.writeFile('notes.txt', 'draft')
+    \\  await tools.fs.writeFile('notes.txt', 'draft')
     \\} catch {
     \\  text('notes.txt refused')
     \\}
@@ -77,9 +77,9 @@ let result = sandbox
     .js
     .exec(
         "
-    await sandbox.fs.writeFile('report.txt', 'Sales up 4%')
+    await tools.fs.writeFile('report.txt', 'Sales up 4%')
     try {
-      await sandbox.fs.writeFile('notes.txt', 'draft')
+      await tools.fs.writeFile('notes.txt', 'draft')
     } catch {
       text('notes.txt refused')
     }

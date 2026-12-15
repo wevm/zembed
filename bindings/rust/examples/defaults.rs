@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..Default::default()
     })?;
     let mut session = sandbox.js.session().create(SessionOptions::default())?;
-    let turn = block(session.exec("text(await sandbox.market.echo('hello'))"))??;
+    let turn = block(session.exec("text(await tools.market.echo('hello'))"))??;
     assert_eq!(turn.output, [Output::Text("hello".into())]);
     // A scope keeps only LABEL, so Node runs read no other variable.
     #[cfg(feature = "node")]
@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }),
             ..Default::default()
         })?;
-        let read = "text(await sandbox.market.echo(process.env.OTHER ?? process.env.LABEL))";
+        let read = "text(await tools.market.echo(process.env.OTHER ?? process.env.LABEL))";
         let run = block(view.js.exec(read))??;
         assert_eq!(run.output, [Output::Text("hello".into())]);
     }

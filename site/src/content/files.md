@@ -90,9 +90,9 @@ await using sandbox = await Sandbox.create()
 
 // [!code highlight:5]
 await sandbox.js.exec(`
-  await sandbox.fs.mkdir('report')
+  await tools.fs.mkdir('report')
   const cents = 1999 + 2201
-  await sandbox.fs.writeFile('report/total.txt', String(cents))
+  await tools.fs.writeFile('report/total.txt', String(cents))
 `)
 
 const [match] = await sandbox.fs.glob('**/*.txt')
@@ -106,9 +106,9 @@ defer sandbox.deinit();
 
 // [!code highlight:5]
 var run = try sandbox.js.exec(
-    \\await sandbox.fs.mkdir('report')
+    \\await tools.fs.mkdir('report')
     \\const cents = 1999 + 2201
-    \\await sandbox.fs.writeFile('report/total.txt', String(cents))
+    \\await tools.fs.writeFile('report/total.txt', String(cents))
 , .{});
 defer run.deinit();
 
@@ -134,9 +134,9 @@ sandbox
     .js
     .exec(
         "
-    await sandbox.fs.mkdir('report')
+    await tools.fs.mkdir('report')
     const cents = 1999 + 2201
-    await sandbox.fs.writeFile('report/total.txt', String(cents))
+    await tools.fs.writeFile('report/total.txt', String(cents))
         ",
     )
     .await?;

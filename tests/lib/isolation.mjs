@@ -6,8 +6,8 @@ export function isolation(lib, { check, connected }) {
   else check(web, JSON.stringify([...Array(6).fill('function'), 'object']))
 
   const sourceWithGrants = `const bytes = await files.readFile('a')
-    text([files === sandbox.fs && typeof fs === 'undefined', z === await import('zembed'),
-      z.custom === sandbox.custom,
+    text([files === tools.fs && typeof fs === 'undefined', z === await import('zembed'),
+      z.custom === tools.custom,
       z.denied === undefined, bytes instanceof Uint8Array, ...bytes])
     import { fs as files } from 'zembed'
     import * as z from 'zembed'`
@@ -22,7 +22,7 @@ export function isolation(lib, { check, connected }) {
     error: "SyntaxError: module 'zembed' has no export 'missing'",
   }, { grants: ['js'] })
   check(`import {js as script, Math as tool} from 'zembed'
-    text([typeof globalThis.js, script === sandbox.js, typeof fs, Math.max(2,3), tool !== Math])`,
+    text([typeof globalThis.js, script === tools.js, typeof fs, Math.max(2,3), tool !== Math])`,
     '["undefined",true,"undefined",3,true]', { grants: ['js', 'Math'] })
 
   if (lib !== 'node') {

@@ -15,7 +15,7 @@ pub fn main(init: std.process.Init) !void {
 
     // Guest fetch calls this action. Each hop passes the grant before the transport sees it.
     const job =
-        \\const quote = await sandbox.net.fetch({ url: 'https://api.example.org/price' })
+        \\const quote = await tools.net.fetch({ url: 'https://api.example.org/price' })
         \\text(2 * Number(quote.body))
     ;
     var result = try sandbox.js.exec(job, .{ .id = "quote-1" });

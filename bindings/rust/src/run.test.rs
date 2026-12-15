@@ -35,7 +35,7 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
     let result = wait(session.exec(
         r"
             const timer = setTimeout(() => text('bad'), 1000);
-            const winner = await Promise.race([sandbox.market.slow(), sandbox.market.echo(load('seed'))]);
+            const winner = await Promise.race([tools.market.slow(), tools.market.echo(load('seed'))]);
             clearTimeout(timer); store('answer', winner);
             await new Promise(resolve => setTimeout(resolve, 2));
             text(load('answer')); image('data:image/png;base64,AA==');
@@ -62,12 +62,12 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
     let sandbox = Sandbox::new()?;
     // The expected strings come from the shared wire contract, not from this host.
     let source = r#"
-        const show = async (code, options) => JSON.stringify(await sandbox.js.exec(code, options));
+        const show = async (code, options) => JSON.stringify(await tools.js.exec(code, options));
         text(await show('text(1)'));
-        text(await show("text('a'); await sandbox.fs.readText({path:'x'})", {tools:['js']}));
+        text(await show("text('a'); await tools.fs.readText({path:'x'})", {tools:['js']}));
         text(await show('for (;;) {}', {limits:{fuel:21000}}));
         text(await show('throw 1'));
-        const failed = await sandbox.js.exec('text(1); throw new Error("boom")');
+        const failed = await tools.js.exec('text(1); throw new Error("boom")');
         text([Object.keys(failed), Object.keys(failed.error), failed.error.message]);
     "#;
     let lines = [
@@ -98,7 +98,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
     // Sessions stop a refused child request as fresh runs do.
     let mut session = sandbox.js.new_session()?;
     let denied = wait(session.exec_with(
-        "text(0); await sandbox.js.exec('', {tools:['fs']})",
+        "text(0); await tools.js.exec('', {tools:['fs']})",
         ExecOptions {
             tools: Some(vec!["js".into()]),
             ..Default::default()
@@ -113,7 +113,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
         })
     );
     let mut session = sandbox.js.new_session()?;
-    let invalid = wait(session.exec("text(0); await sandbox.js.exec('', {bogus:1})"));
+    let invalid = wait(session.exec("text(0); await tools.js.exec('', {bogus:1})"));
     assert_eq!(
         invalid,
         Err(RunError::Failed {
@@ -142,8 +142,8 @@ fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
     let mut session = sandbox.js.new_session()?;
     let result = wait(session.exec(
         "const s='x'.repeat(1048576);
-         for(let i=0;i<16;i++){text(s); await sandbox.market.next()}
-         const child = await sandbox.js.exec('text(1)');
+         for(let i=0;i<16;i++){text(s); await tools.market.next()}
+         const child = await tools.js.exec('text(1)');
          if (child.limit !== 'outputBytes') throw 'missing output cap';
          text('!')",
     ));
@@ -240,13 +240,13 @@ fn simultaneous_replies_and_timers_reach_the_guest_in_order()
     let mut session = sandbox.js.new_session()?;
     // Both echoes settle in one poll, so the second waits in the ready queue for the next turn.
     let both = wait(
-        session.exec("text(await Promise.all([sandbox.market.echo(1), sandbox.market.echo(2)]))"),
+        session.exec("text(await Promise.all([tools.market.echo(1), tools.market.echo(2)]))"),
     )?;
     assert_eq!(both.output, [Output::Text("[1,2]".into())]);
     // The spinning action polls the run while the timer's alarm sleeps.
     let timed = wait(session.exec(
         "const fired = new Promise((resolve) => setTimeout(resolve, 30))
-        text(await sandbox.market.spin()); await fired; text('timer')",
+        text(await tools.market.spin()); await fired; text('timer')",
     ))?;
     assert_eq!(
         timed.output,
@@ -254,7 +254,7 @@ fn simultaneous_replies_and_timers_reach_the_guest_in_order()
     );
     // A run that stops with a timer still pending drops its sleeping alarm.
     let limited = wait(session.exec_with(
-        "setTimeout(() => {}, 10000); await sandbox.market.spin(); for (;;) {}",
+        "setTimeout(() => {}, 10000); await tools.market.spin(); for (;;) {}",
         ExecOptions {
             spawn: zembed::TurnOptions {
                 limits: zembed::TurnLimits {
@@ -289,9 +289,9 @@ fn messages_share_the_output_budget() -> Result<(), Box<dyn std::error::Error>> 
         "import * as cell from 'zembed:cell'
         const s = 'x'.repeat(1048576)
         for (let i = 0; i < 16; i++) {
-          text(i < 15 ? s : s.slice(8)); await sandbox.market.next()
+          text(i < 15 ? s : s.slice(8)); await tools.market.next()
         }
-        cell.emit('a'); await sandbox.market.next(); cell.emit('b', 'xyz')",
+        cell.emit('a'); await tools.market.next(); cell.emit('b', 'xyz')",
     ));
     let Err(RunError::Limited {
         limit: sandbox::Limit::OutputBytes,
@@ -416,7 +416,7 @@ fn a_heap_below_the_image_is_a_memory_limit() -> Result<(), Box<dyn std::error::
     assert_eq!(run.output, [Output::Text("4194305".into())]);
     // A guest child with the same heap stops at the same limit.
     let child = wait(sandbox.js.exec(
-        "const c = await sandbox.js.exec('text(1)', { limits: { memoryBytes: 2097152 } })
+        "const c = await tools.js.exec('text(1)', { limits: { memoryBytes: 2097152 } })
         text(c.status + ' ' + c.limit)",
     ))?;
     assert_eq!(child.output, [Output::Text("limited memoryBytes".into())]);

@@ -32,7 +32,7 @@ await using sandbox = await Sandbox.create({
   tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
 const session = sandbox.js.session.create()
-const quote = 'text(await sandbox.market.price())'
+const quote = 'text(await tools.market.price())'
 
 // [!code highlight:3]
 const unsubscribe = session.on('tool', (event) => {
@@ -68,7 +68,7 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
-const quote = "text(await sandbox.market.price())";
+const quote = "text(await tools.market.price())";
 
 const id = try session.on(.tool, null, Host.log); // [!code highlight]
 var first = try session.exec(quote, .{});
@@ -88,7 +88,7 @@ let sandbox = Sandbox::with_tool(
         }),
 )?;
 let mut session = sandbox.js.new_session()?;
-let quote = "text(await sandbox.market.price())";
+let quote = "text(await tools.market.price())";
 
 // [!code highlight:5]
 let subscription = session.on(EventKind::Tool, |event| {

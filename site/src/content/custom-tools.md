@@ -43,9 +43,9 @@ await using sandbox = await Sandbox.create({
 })
 
 const result = await sandbox.js.exec(`
-  text(await sandbox.market.quote(2))
+  text(await tools.market.quote(2))
   try {
-    await sandbox.market.quote('two')
+    await tools.market.quote('two')
   } catch {
     text('rejected')
   }
@@ -74,9 +74,9 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 var result = try sandbox.js.exec(
-    \\text(await sandbox.market.quote(2))
+    \\text(await tools.market.quote(2))
     \\try {
-    \\  await sandbox.market.quote('two')
+    \\  await tools.market.quote('two')
     \\} catch {
     \\  text('rejected')
     \\}
@@ -97,9 +97,9 @@ let result = sandbox
     .js
     .exec(
         "
-    text(await sandbox.market.quote(2))
+    text(await tools.market.quote(2))
     try {
-      await sandbox.market.quote('two')
+      await tools.market.quote('two')
     } catch {
       text('rejected')
     }
@@ -133,7 +133,7 @@ await using sandbox = await Sandbox.create({
         async bundle(_, invocation) {
           // [!code highlight:3]
           const result = await invocation.sandbox.js.exec(
-            'text(2 * await sandbox.market.price())',
+            'text(2 * await tools.market.price())',
           )
           const [item] = result.output
           return item?.type === 'text' ? Number(item.text) : null
@@ -158,7 +158,7 @@ const Market = struct {
     fn bundle(context: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         const market: *@This() = @ptrCast(@alignCast(context.?));
         var result = call.sandbox.js.exec( // [!code highlight:7]
-            "text(2 * await sandbox.market.price())",
+            "text(2 * await tools.market.price())",
             .{},
         ) catch |err| {
             if (err == error.Canceled) return error.Canceled;
@@ -205,7 +205,7 @@ let sandbox = Sandbox::with_tool(
             let output = call
                 .sandbox
                 .js
-                .exec("text(2 * await sandbox.market.price())")
+                .exec("text(2 * await tools.market.price())")
                 .await
                 .map_err(|e| e.to_string())?
                 .output;
@@ -247,8 +247,8 @@ await using sandbox = await Sandbox.create({
 })
 
 const result = await sandbox.js.exec(`
-  const coffee = sandbox.ledger.record('coffee')
-  text([coffee, sandbox.ledger.record('tea')].join())
+  const coffee = tools.ledger.record('coffee')
+  text([coffee, tools.ledger.record('tea')].join())
 `)
 console.log(result.output) // [{ text: '0,1', type: 'text' }]
 ```
@@ -283,8 +283,8 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 var result = try sandbox.js.exec(
-    \\const coffee = sandbox.ledger.record('coffee')
-    \\text([coffee, sandbox.ledger.record('tea')].join())
+    \\const coffee = tools.ledger.record('coffee')
+    \\text([coffee, tools.ledger.record('tea')].join())
 , .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text}); // 0,1
@@ -311,8 +311,8 @@ let result = sandbox
     .js
     .exec(
         "
-    const coffee = sandbox.ledger.record('coffee')
-    text([coffee, sandbox.ledger.record('tea')].join())
+    const coffee = tools.ledger.record('coffee')
+    text([coffee, tools.ledger.record('tea')].join())
 ",
     )
     .await?;

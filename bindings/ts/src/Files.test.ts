@@ -46,7 +46,7 @@ describe('shared volume', () => {
         ).output,
       ).toStrictEqual([{ type: 'text', text: 'undefined,js' }])
       expect(
-        (await session.exec(`text(sandbox.fs === (await import('zembed')).fs)`)).output,
+        (await session.exec(`text(tools.fs === (await import('zembed')).fs)`)).output,
       ).toStrictEqual([{ type: 'text', text: 'true' }])
       await session.exec(`globalThis.node=require('node:fs'); node.writeFileSync('x','A')`)
       await session.exec(`node.writeFileSync('x','B')`, { tools: ['js'] })
@@ -69,7 +69,7 @@ describe('shared volume', () => {
     await expect(other.fs.access('total')).rejects.toMatchObject({ code: 'not-found' })
   })
 
-  test('serves fs, guest sandbox.fs and Node fs from one backend', async () => {
+  test('serves fs, guest tools.fs and Node fs from one backend', async () => {
     const entries = new Map<string, Uint8Array | 'directory'>()
     const fail = (code: string) => Object.assign(new Error(code), { code })
     const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
@@ -117,12 +117,12 @@ describe('shared volume', () => {
     })
     expect(entries.get('/seed')).toStrictEqual(new TextEncoder().encode('S'))
     const run = await box.js.exec(`
-      await sandbox.fs.mkdir('src/docs', { recursive: true })
-      await sandbox.fs.writeFile('src/a', 'guest')
+      await tools.fs.mkdir('src/docs', { recursive: true })
+      await tools.fs.writeFile('src/a', 'guest')
       const node = require('node:fs')
       node.renameSync('src/a', 'src/b')
       node.appendFileSync('src/b', '+node')
-      text(JSON.stringify([node.readdirSync('src'), await sandbox.fs.readFile('seed', 'utf8')]))
+      text(JSON.stringify([node.readdirSync('src'), await tools.fs.readFile('seed', 'utf8')]))
     `)
     expect(run.output).toStrictEqual([{ text: '[["b","docs"],"S"]', type: 'text' }])
     // Keys hold paths relative to /work, and a write outside the sandbox reaches the next read.
@@ -149,7 +149,7 @@ describe('shared volume', () => {
     const moved = await repo.js.exec(`
       const node = require('node:fs')
       node.writeFileSync('out', String(2 * Number(node.readFileSync('/project/seed', 'utf8'))))
-      text(JSON.stringify([process.cwd(), await sandbox.fs.realpath('out')]))
+      text(JSON.stringify([process.cwd(), await tools.fs.realpath('out')]))
     `)
     expect(moved.output).toStrictEqual([{ text: '["/project","/project/out"]', type: 'text' }])
     expect(new TextDecoder().decode(entries.get('/out') as Uint8Array)).toBe('42')
@@ -213,7 +213,7 @@ describe('shared volume', () => {
     await using stored = await Sandbox.create({ tools, store: memory() })
     expect((await stored.js.exec(`require('fs').writeFileSync('n','lost')`)).status).toBe('failed')
     await expect(stored.fs.access('n')).rejects.toMatchObject({ code: 'not-found' })
-    expect((await stored.js.exec(`await sandbox.fs.writeFile('n','saved')`)).status).toBe('ok')
+    expect((await stored.js.exec(`await tools.fs.writeFile('n','saved')`)).status).toBe('ok')
     expect(await stored.fs.readFile('n', 'utf8')).toBe('saved')
   })
 

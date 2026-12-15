@@ -47,7 +47,7 @@ describe('create', () => {
     })
     tools.search = () => 'changed'
     env.NODE_ENV = 'changed'
-    const source = `text([await sandbox.catalog.search().catch(() => null),process.env.NODE_ENV ?? null])`
+    const source = `text([await tools.catalog.search().catch(() => null),process.env.NODE_ENV ?? null])`
     for (const useTools of [true, false]) {
       const result = await turn(os, { source, ...(useTools ? {} : { tools: ['js'] }) })
       expect(result).toStrictEqual({
@@ -229,7 +229,7 @@ describe('create', () => {
 describe('spawn', () => {
   test('leaves nested JavaScript for the manual caller to settle', async () => {
     await using owner = await Sandbox.create()
-    const source = `text(await sandbox.js.exec('text(42)', { tools: ['js'] }))`
+    const source = `text(await tools.js.exec('text(42)', { tools: ['js'] }))`
     const cell = owner.js.spawn(source)
     try {
       const input = { source: 'text(42)', tools: ['js'] }
@@ -254,7 +254,7 @@ describe('spawn', () => {
     const source = `
       const t = await new Promise(r => setTimeout(() => r('timer'), 5))
       const [a, b] = await Promise.all([tools.slow.get(), tools.read({ path: 'a' })])
-      const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+      const child = await tools.js.exec('text(6 * 7)', { tools: ['js'] })
       text([t, a, b, await tools.math.add(1), child.output[0].text])`
     const cell = sandbox.js.spawn(source)
     const seen: Json[] = []
@@ -338,7 +338,7 @@ describe('spawn', () => {
 
   test('distinguishes missing inputs from null without treating tools as a promise', async () => {
     await using sandbox = await Sandbox.create({ tools: [javascript()] })
-    const single = sandbox.js.spawn('await sandbox.jobs.run(); await tools.t(null)')
+    const single = sandbox.js.spawn('await tools.jobs.run(); await tools.t(null)')
     const only = { type: 'tool', input: null, name: 'jobs.run', id: 1, omitted: true }
     expect(single.state.pending).toStrictEqual([only])
     const snapshot = single.snapshot()
@@ -572,7 +572,7 @@ describe('exec', () => {
     })
     expect(
       await turn(sandbox, {
-        source: `try {await sandbox.storage.read()} catch(e){text(e.message)}`,
+        source: `try {await tools.storage.read()} catch(e){text(e.message)}`,
       }),
     ).toStrictEqual({ output: [{ text: 'Tool failed', type: 'text' }], status: 'ok', stored: {} })
   })
@@ -612,7 +612,7 @@ describe('exec', () => {
       await turn(sandbox, {
         onEvent: (event) => events.push(event.type),
         source: `
-      const values:number[]=await Promise.all([sandbox.gate.first(),sandbox.gate.second(load('x'))])
+      const values:number[]=await Promise.all([tools.gate.first(),tools.gate.second(load('x'))])
       await new Promise(resolve=>setTimeout(resolve,1))
       store('values',values)
       text(values)
@@ -675,7 +675,7 @@ describe('exec', () => {
         }),
       ],
     })
-    const result = turn(sandbox, { signal: controller.signal, source: 'await sandbox.gate.hold()' })
+    const result = turn(sandbox, { signal: controller.signal, source: 'await tools.gate.hold()' })
     const signal = await started.promise
     controller.abort('stop')
     await expect(result).resolves.toStrictEqual({ status: 'cancelled', output: [], stored: {} })
@@ -832,7 +832,7 @@ describe('exec', () => {
     })
     // One text of 17 MiB exceeds the 16 MiB report before the driver can count it.
     expect(
-      await sandbox.js.exec(`await sandbox.gate.pass(); text('x'.repeat(17 << 20))`),
+      await sandbox.js.exec(`await tools.gate.pass(); text('x'.repeat(17 << 20))`),
     ).toStrictEqual({ limit: 'outputBytes', output: [], status: 'limited', stored: {} })
   })
 
@@ -897,7 +897,7 @@ describe('sessions', () => {
     })
     await using sandbox = await Sandbox.create({ tools: [market, rates] })
     const session = sandbox.js.session.create()
-    const source = `text(await sandbox.market.price().catch(e => e.message))`
+    const source = `text(await tools.market.price().catch(e => e.message))`
     const snapshot = (() => {
       try {
         const cell = session.spawn(source)
@@ -968,7 +968,7 @@ describe('sessions', () => {
     session.addEventListener('tool', (event) => log.push(`tool:${event.name}`))
     try {
       expect(
-        await session.exec('text(await sandbox.market.price(42))', {
+        await session.exec('text(await tools.market.price(42))', {
           onEvent: (event) => log.push(`turn:${event.type}`),
         }),
       ).toStrictEqual({ output: [{ text: '42', type: 'text' }], status: 'ok', stored: {} })
@@ -1170,7 +1170,7 @@ describe('sessions', () => {
     })
     const session = sandbox.js.session.create({ limits: { slice: 500 } })
     try {
-      const source = 'await sandbox.gate.hold()'
+      const source = 'await tools.gate.hold()'
       for (const slice of [0, 501])
         expect(() => session.spawn(source, { limits: { slice } })).toThrow('policy')
       const result = session.exec(source, { signal: controller.signal })
@@ -1231,7 +1231,7 @@ describe('zembed:cell', () => {
       // Turns share one realm, so a second static import would redeclare the binding.
       await session.exec(`globalThis.first = (await import('zembed:cell')).context`)
       const turn = await session.exec(`import * as cell from 'zembed:cell'
-        const child = await sandbox.js.exec(
+        const child = await tools.js.exec(
           "import * as cell from 'zembed:cell'; text(String(cell.context))")
         text([cell.context === first, cell.context.n * 2, child.output[0].text])`)
       expect(turn.output).toStrictEqual([{ text: '[true,42,"undefined"]', type: 'text' }])
@@ -1262,14 +1262,14 @@ describe('zembed:cell', () => {
       const turn = await session.exec(`import * as cell from 'zembed:cell'
         cell.emit('before')
         const data = new Uint8Array([0, 255, 7])
-        const child = await sandbox.js.exec(\`import * as cell from 'zembed:cell'
+        const child = await tools.js.exec(\`import * as cell from 'zembed:cell'
           const taken = Array.from(cell.bytes.take('data'))
           let again = 'taken'
           try { cell.bytes.take('data') } catch { again = 'refused' }
           cell.emit('child', [cell.context, taken, again])
           text('c')\`, { bytes: { data }, context: { k: [1] } })
         let invalid = 'accepted'
-        try { sandbox.js.exec('', { bytes: { data: [1] } }) } catch (error) { invalid = error.name }
+        try { tools.js.exec('', { bytes: { data: [1] } }) } catch (error) { invalid = error.name }
         cell.emit('after', [child.output[0].text, Array.from(data), invalid])`)
       expect(turn.output).toStrictEqual([])
       expect(seen).toStrictEqual([
@@ -1354,7 +1354,7 @@ describe('zembed:cell', () => {
     const session = sandbox.js.session.create({ bytes: { input: new Uint8Array([9]) } })
     try {
       const turn = await session.exec(`import * as cell from 'zembed:cell'
-        const child = await sandbox.js.exec(
+        const child = await tools.js.exec(
           "import * as cell from 'zembed:cell'; cell.bytes.take('input')")
         text([child.status, Array.from(cell.bytes.take('input'))])`)
       expect(turn.output).toStrictEqual([{ text: '["failed",[9]]', type: 'text' }])

@@ -6,7 +6,7 @@ Pass `context` to `sandbox.js.exec`, `sandbox.js.spawn` or `sandbox.js.session.c
 
 The guest imports `zembed:cell` and reads `cell.context`. The value is deeply frozen, so an assignment to it throws. It reads `undefined` when the host passes no context.
 
-A session shares one context across all its turns. A [snapshot](#snapshots) keeps the context. A child run that the guest starts with `sandbox.js.exec` does not inherit it, and no other cell sees it. The guest passes a child its own with `sandbox.js.exec(source, { context })`, under the same 1 MiB cap.
+A session shares one context across all its turns. A [snapshot](#snapshots) keeps the context. A child run that the guest starts with `tools.js.exec` does not inherit it, and no other cell sees it. The guest passes a child its own with `tools.js.exec(source, { context })`, under the same 1 MiB cap.
 
 |Input|TypeScript|Zig|Rust|
 |---|---|---|---|

@@ -43,7 +43,7 @@ pub fn main(init: std.process.Init) !void {
     // Drop jobs and private files before sharing the view.
     const view = try sandbox.scope(.{ .tools = &.{ "js", "market" } });
     var result = try view.js.exec(
-        "const n: number = 2; text(n * await sandbox.market.price())",
+        "const n: number = 2; text(n * await tools.market.price())",
         .{},
     );
     defer result.deinit();
@@ -57,7 +57,7 @@ pub fn main(init: std.process.Init) !void {
     // Two views in one cell share the same counter across a tool call.
     var counter = try view.js.exec(
         \\const buffer = new SharedArrayBuffer(4)
-        \\Atomics.add(new Int32Array(buffer), 0, await sandbox.market.price())
+        \\Atomics.add(new Int32Array(buffer), 0, await tools.market.price())
         \\text(Atomics.load(new Int32Array(buffer), 0))
     , .{});
     defer counter.deinit();
@@ -78,7 +78,7 @@ fn checkClose(
     started: *std.Io.Event,
 ) !void {
     var active = try io.concurrent(sdk.Sandbox.JavaScript.exec, .{
-        sandbox.js, "await sandbox.js.exec('await sandbox.jobs.hold()')", .{},
+        sandbox.js, "await tools.js.exec('await tools.jobs.hold()')", .{},
     });
     defer if (active.cancel(io)) |run| {
         var owned = run;
@@ -111,7 +111,7 @@ fn checkRevocation(io: std.Io, sandbox: sdk.Sandbox, started: *std.Io.Event) !vo
     try std.testing.expectEqual(1_000_000, grants.limits.fuel);
     try std.testing.expectEqual(8 << 20, grants.limits.memory_bytes);
     var active = try io.concurrent(sdk.Sandbox.Scoped.exec, .{
-        child.js, "await sandbox.js.exec('await sandbox.jobs.hold()')", .{},
+        child.js, "await tools.js.exec('await tools.jobs.hold()')", .{},
     });
     defer if (active.cancel(io)) |run| {
         var owned = run;
@@ -260,7 +260,7 @@ fn checkScope(gpa: std.mem.Allocator, view: sdk.Sandbox.View) !void {
     // An ungranted call stops the run. The diagnostics name the call.
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
-    const once = view.js.exec("await sandbox.market.price()", .{
+    const once = view.js.exec("await tools.market.price()", .{
         .tools = &.{"js"},
         .diagnostics = &diag,
     });
@@ -315,7 +315,7 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
     var session = try sandbox.js.session.create(.{});
     defer session.deinit();
     var child = try session.exec(
-        \\const result = await sandbox.js.exec('text(await sandbox.market.confirm(42))')
+        \\const result = await tools.js.exec('text(await tools.market.confirm(42))')
         \\text(result.output[0].text)
     , .{ .tools = &.{ "js", "market" } });
     defer child.deinit();
@@ -323,7 +323,7 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
     // A child cannot widen the turn's grant. The session stops the turn at the call.
     var diag = sdk.Diagnostics.init(init.gpa);
     defer diag.deinit();
-    try expectError(error.Denied, session.exec("await sandbox.js.exec('text(1)', {tools: ['jobs']})", .{
+    try expectError(error.Denied, session.exec("await tools.js.exec('text(1)', {tools: ['jobs']})", .{
         .tools = &.{ "js", "market" },
         .diagnostics = &diag,
     }));
@@ -331,20 +331,20 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
     // Reject the entire batch before the write when a sibling requests an invalid limit.
     try expectError(error.Failed, sandbox.js.exec(
         \\await Promise.all([
-        \\  sandbox.fs.writeText('bad', 'partial'),
-        \\  sandbox.js.exec('text(1)', {limits: {fuel: '42'}}).catch(() => 0),
+        \\  tools.fs.writeText('bad', 'partial'),
+        \\  tools.js.exec('text(1)', {limits: {fuel: '42'}}).catch(() => 0),
         \\])
     , .{}));
     _ = try sandbox.fs.writeFile(.{ .path = "bad", .data = "ok", .mode = .create });
     try expectError(error.Limited, view.js.exec(
-        \\text(await sandbox.market.batch())
-        \\await sandbox.market.price()
+        \\text(await tools.market.batch())
+        \\await tools.market.price()
     , .{ .diagnostics = &diag }));
     try std.testing.expectEqual(sdk.Limit.operations, diag.limit.?);
     try std.testing.expectEqualStrings("255", diag.output[0].text);
     var files = try sandbox.js.exec(
-        \\const file = await sandbox.fs.readText('log')
-        \\await sandbox.fs.writeText('copy', file.text)
+        \\const file = await tools.fs.readText('log')
+        \\await tools.fs.writeText('copy', file.text)
     , .{});
     defer files.deinit();
     var buf: [2]u8 = undefined;
@@ -358,7 +358,7 @@ fn checkTools(init: std.process.Init, sandbox: sdk.Sandbox, view: sdk.Sandbox.Vi
 }
 
 fn confirm(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-    var result = call.sandbox.js.exec("text(2 * await sandbox.market.price())", .{}) catch |err| {
+    var result = call.sandbox.js.exec("text(2 * await tools.market.price())", .{}) catch |err| {
         if (err == error.Canceled) return error.Canceled;
         return .{ .message = @errorName(err) };
     };

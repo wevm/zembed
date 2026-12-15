@@ -47,7 +47,7 @@ test "create: shares default tools with guests without widening views" {
         try expectDefaults(box.capabilities);
         try expectEqual(0, box.capabilities.tools.len);
         _ = try box.fs.writeText(.{ .target = .{ .path = "x" }, .text = "private" });
-        try host.expectRun(box.js, "text(await sandbox.fs.readFile('x', 'utf8'))", "private");
+        try host.expectRun(box.js, "text(await tools.fs.readFile('x', 'utf8'))", "private");
         const disabled = try box.scope(.{ .tools = &.{} });
         try expectEqual(0, disabled.capabilities.languages.len);
         try expect(disabled.capabilities.permissions == null);
@@ -80,7 +80,7 @@ test "create: lite installs only the named tools" {
     try expect(js.capabilities.permissions == null);
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
-    try expectExecError(error.Denied, js.js.exec("await sandbox.fs.readFile('x')", .{
+    try expectExecError(error.Denied, js.js.exec("await tools.fs.readFile('x')", .{
         .diagnostics = &diag,
     }));
     try expectEqualStrings("fs.readFile", diag.tool.?);
@@ -204,12 +204,12 @@ test "create: keeps tools under sandbox so no tool name clashes with a global" {
     defer box.deinit();
     const want = if (config.node) "[\"function\",\"undefined\",21]" else "[\"undefined\",\"undefined\",21]";
     try host.expectRun(box.js, "text([typeof fetch, typeof globalThis.fs, " ++
-        "await sandbox.fetch.get()])", want);
+        "await tools.fetch.get()])", want);
     var session = try box.js.session.create(.{});
     defer session.deinit();
     var first = try session.exec("var fetch = 1; var fs = 2", .{});
     first.deinit();
-    var next = try session.exec("text([fetch, fs, await sandbox.fetch.get()])", .{});
+    var next = try session.exec("text([fetch, fs, await tools.fetch.get()])", .{});
     defer next.deinit();
     try host.expectOnly(next, "[1,2,21]");
 }
@@ -217,8 +217,8 @@ test "create: keeps tools under sandbox so no tool name clashes with a global" {
 test "create: runs typed source unless JavaScript opts out" {
     const source =
         \\const n: number = 21
-        \\await sandbox.fs.writeText({ path: 'n', text: String(n * 2) })
-        \\text((await sandbox.fs.readText({ path: 'n' })).text)
+        \\await tools.fs.writeText({ path: 'n', text: String(n * 2) })
+        \\text((await tools.fs.readText({ path: 'n' })).text)
     ;
     var owner = try Sandbox.create(gpa, io, .{});
     defer owner.deinit();
@@ -305,7 +305,7 @@ test "network: checks every hop against the grant before the transport sees it" 
     const paths =
         \\const out = []
         \\for (const path of ['/hop', '/away', '/big', '/loop'])
-        \\  out.push(await sandbox.net.fetch({ url: 'https://api.example.org' + path })
+        \\  out.push(await tools.net.fetch({ url: 'https://api.example.org' + path })
         \\    .then((r) => r.status + ':' + r.body, (e) => e.message))
         \\text(out.join(','))
     ;
@@ -321,13 +321,13 @@ test "network: checks every hop against the grant before the transport sees it" 
         \\    { url: 'https://api.example.org:8443/price' },
         \\    { url: 'https://user:secret@api.example.org/price' },
         \\    { url: 'https://sub.api.example.org/price' }])
-        \\  out.push(await sandbox.net.fetch(input).then(() => 'fetched', (e) => e.message))
+        \\  out.push(await tools.net.fetch(input).then(() => 'fetched', (e) => e.message))
         \\text(out.join(','))
     ;
     try host.expectRun(box.js, direct, "Denied,Denied,Denied,Denied,Denied,Denied");
     // A narrower view loses the host or the whole tool. Neither reaches the transport.
     const offline = try box.scope(.{ .permissions = .{ .net = &.{} } });
-    const price = "text(await sandbox.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))";
+    const price = "text(await tools.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))";
     try host.expectRun(offline.js, price, "Denied");
     const plain = try box.scope(.{ .tools = &.{"js"} });
     try expectEqual(0, plain.capabilities.tools.len);
@@ -352,7 +352,7 @@ test "network: saves each hop of a named run and never resends a lost reply" {
     const source =
         \\const out = []
         \\for (const path of ['/hop', '/lost'])
-        \\  out.push(await sandbox.net.fetch({ url: 'https://api.example.org' + path })
+        \\  out.push(await tools.net.fetch({ url: 'https://api.example.org' + path })
         \\    .then((r) => r.body, (e) => e.message))
         \\text(out.join(','))
     ;
@@ -377,7 +377,7 @@ test "network: saves each hop of a named run and never resends a lost reply" {
     try expectEqualStrings("21,Uncertain", restored.output[0].text);
     try expectEqualStrings(all ++ all, site.sent.items);
     // The same call position with another URL is a conflict, never a saved reply.
-    const price = "text(await sandbox.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))";
+    const price = "text(await tools.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))";
     var other = try second.js.exec(price, .{ .id = "job-1" });
     defer other.deinit();
     try expectEqualStrings("Conflict", other.output[0].text);
@@ -415,7 +415,7 @@ test "registration: grants the named tool and nothing else" {
     const quotes =
         \\const reasons = []
         \\for (const input of [{ symbol: 'A', units: 2 }, { symbol: 'A', units: -1 }, { units: 2 }]) {
-        \\  try { reasons.push(await sandbox.market.quote(input)) }
+        \\  try { reasons.push(await tools.market.quote(input)) }
         \\  catch (error) { reasons.push(error.message) }
         \\}
         \\text(JSON.stringify(reasons))
@@ -424,8 +424,8 @@ test "registration: grants the named tool and nothing else" {
     try host.expectRun(box.js, quotes, want);
     try expectEqual(1, box.capabilities.tools.len);
     try expectEqualStrings("market", box.capabilities.tools[0]);
-    try host.expectRun(box.js, "text(await sandbox.market.price())", "21");
-    try host.expectRun(box.js, "text(await sandbox.market.refuse().catch(e => e.message))", "Refused");
+    try host.expectRun(box.js, "text(await tools.market.price())", "21");
+    try host.expectRun(box.js, "text(await tools.market.refuse().catch(e => e.message))", "Refused");
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
     try expectExecError(error.Denied, box.js.exec("text(0); await tools.other()", .{
@@ -462,7 +462,7 @@ test "scope: revokes descendants during a wait without affecting a sibling" {
     const child = try parent.scope(.{});
     const sibling = try owner.scope(.{});
     var active = try io.concurrent(Sandbox.Scoped.exec, .{
-        child.js, "await sandbox.job.hold()", .{},
+        child.js, "await tools.job.hold()", .{},
     });
     defer if (active.cancel(io)) |run| {
         var owned = run;
@@ -514,7 +514,7 @@ test "scope: passes the caller's file grants only for the lifetime of the invoca
     try expectError(error.Closed, kept.scope(.{}));
     try expectExecError(error.Closed, kept.js.exec("text(1)", .{}));
     kept.revoke();
-    const source = "text(await sandbox.report.load().catch(e => e.message))";
+    const source = "text(await tools.report.load().catch(e => e.message))";
     const without_files = try owner.scope(.{ .permissions = .{ .read = &.{}, .write = &.{} } });
     try host.expectRun(without_files.js, source, "Denied");
     const without_fs = try owner.scope(.{ .tools = &.{ "js", "report" } });
@@ -581,8 +581,8 @@ test "scope: charges siblings and descendants against one call budget" {
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
     try expectExecError(error.Limited, owner.js.exec(
-        \\text(await sandbox.batch.run())
-        \\await sandbox.leaf.tick()
+        \\text(await tools.batch.run())
+        \\await tools.leaf.tick()
     , .{ .diagnostics = &diag }));
     try expectEqual(sdk.Limit.operations, diag.limit.?);
     try host.expectText(diag.output, 0, "510");
@@ -600,21 +600,21 @@ test "scope: captures registration and checks a whole batch before dispatch" {
     names[0] = "js";
     try expectEqual(1, view.capabilities.tools.len);
     try expect(view.capabilities.permissions == null);
-    try host.expectRun(view.js, "text(2 * await sandbox.market.price())", "2");
+    try host.expectRun(view.js, "text(2 * await tools.market.price())", "2");
     const bare = try view.scope(.{ .tools = &.{"js"} });
     try expectEqual(0, bare.capabilities.tools.len);
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
-    try expectExecError(error.Denied, bare.js.exec("await sandbox.market.price()", .{
+    try expectExecError(error.Denied, bare.js.exec("await tools.market.price()", .{
         .diagnostics = &diag,
     }));
     try expectEqualStrings("market.price", diag.tool.?);
     try expectExecError(error.Denied, view.js.exec(
-        "await Promise.all([sandbox.market.price(), sandbox.market.hidden()])",
+        "await Promise.all([tools.market.price(), tools.market.hidden()])",
         .{ .diagnostics = &diag },
     ));
     try expectEqualStrings("market.hidden", diag.tool.?);
-    const source = "await sandbox.market.price()";
+    const source = "await tools.market.price()";
     try expectExecError(error.Denied, bare.js.exec(source, .{ .tools = &.{ "js", "market" } }));
     try expectExecError(error.Denied, view.js.exec(source, .{ .tools = &.{} }));
     const disabled = try view.scope(.{ .tools = &.{} });
@@ -770,7 +770,7 @@ test "exec: every run reads the sandbox clock and random sources" {
     defer turn.deinit();
     try host.expectOnly(turn, want);
     // A parent and a child Intl realm exceed the 64 MiB tree that they share.
-    const nested = "const child = await sandbox.js.exec(" ++
+    const nested = "const child = await tools.js.exec(" ++
         "'text([Date.now(), Math.random()])'); text(child.output[0]?.text ?? child.limit)";
     try host.expectRun(box.js, nested, if (config.intl) "memoryBytes" else "[111,0.25]");
     // Without a number source, bytes 1..8 split as little-endian 0x04030201 >> 5 and
@@ -853,19 +853,19 @@ test "exec: stops at the cumulative action limit before dispatching a partial ba
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
     try expectExecError(error.Limited, box.js.exec(
-        "text(1); await Promise.all(Array.from({length: 257}, () => sandbox.counter.next()))",
+        "text(1); await Promise.all(Array.from({length: 257}, () => tools.counter.next()))",
         .{ .diagnostics = &diag },
     ));
     try expectEqual(sdk.Limit.operations, diag.limit.?);
     try host.expectText(diag.output, 0, "1");
     try expectEqual(0, counter.load());
     try host.expectRun(box.js, "text((await Promise.all(Array.from({length: 256}, " ++
-        "() => sandbox.counter.next()))).length)", "256");
+        "() => tools.counter.next()))).length)", "256");
     try expectEqual(256, counter.load());
     try expectExecError(error.Limited, box.js.exec(
-        \\for (let i = 0; i < 255; i++) await sandbox.counter.next()
+        \\for (let i = 0; i < 255; i++) await tools.counter.next()
         \\text('before')
-        \\await Promise.all([sandbox.counter.next(), sandbox.counter.next()])
+        \\await Promise.all([tools.counter.next(), tools.counter.next()])
     , .{ .diagnostics = &diag }));
     try host.expectText(diag.output, 0, "before");
     try expectEqual(511, counter.load());
@@ -883,21 +883,21 @@ test "exec: runs nested guests through the guest wire and validates their option
         })},
     });
     defer box.deinit();
-    const child = "text(typeof globalThis.outer); text((await sandbox.fs.readText({path:'a'})).text)";
+    const child = "text(typeof globalThis.outer); text((await tools.fs.readText({path:'a'})).text)";
     const receipt = "{\"status\":\"ok\",\"output\":[{\"type\":\"text\",\"text\":\"undefined\"}," ++
         "{\"type\":\"text\",\"text\":\"ok\"}],\"stored\":{}}";
-    const source = "globalThis.outer = 1; text(JSON.stringify(await sandbox.js.exec(" ++
+    const source = "globalThis.outer = 1; text(JSON.stringify(await tools.js.exec(" ++
         "\"" ++ child ++ "\")))";
     try host.expectRun(box.js, source, receipt);
     const denied = "{\"status\":\"denied\",\"tool\":\"fs.readText\",\"output\":[{\"type\":" ++
         "\"text\",\"text\":\"undefined\"}],\"stored\":{}}";
-    const narrow = "text(JSON.stringify(await sandbox.js.exec(\"" ++ child ++ "\", {tools: ['js']})))";
+    const narrow = "text(JSON.stringify(await tools.js.exec(\"" ++ child ++ "\", {tools: ['js']})))";
     try host.expectRun(box.js, narrow, denied);
-    const limited = "text(JSON.stringify(await sandbox.js.exec('for(;;){}', {limits: {fuel: 1}})))";
+    const limited = "text(JSON.stringify(await tools.js.exec('for(;;){}', {limits: {fuel: 1}})))";
     try host.expectRun(box.js, limited, "{\"status\":\"limited\",\"limit\":\"fuel\",\"output\":[],\"stored\":{}}");
-    const memory = "text((await sandbox.js.exec('text(1)', {limits: {memoryBytes: 2097152}})).status)";
+    const memory = "text((await tools.js.exec('text(1)', {limits: {memoryBytes: 2097152}})).status)";
     try host.expectRun(box.js, memory, "ok");
-    const failed = "text(JSON.stringify(await sandbox.js.exec('throw 1')))";
+    const failed = "text(JSON.stringify(await tools.js.exec('throw 1')))";
     try host.expectRun(box.js, failed, "{\"status\":\"failed\",\"error\":{\"message\":\"1\"},\"output\":[],\"stored\":{}}");
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
@@ -907,20 +907,20 @@ test "exec: runs nested guests through the guest wire and validates their option
         "{tools: 'js'}",                 "{limits: []}",          "{limits: {heap: 1}}",
         "{limits: {memoryBytes: 1e12}}", "{signal: 1}",
     }) |options| {
-        const batch = try gpa.print("await Promise.all([sandbox.counter.tick(), " ++
-            "sandbox.js.exec('', {s})])", .{options});
+        const batch = try gpa.print("await Promise.all([tools.counter.tick(), " ++
+            "tools.js.exec('', {s})])", .{options});
         defer gpa.free(batch);
         try expectExecError(error.Failed, box.js.exec(batch, .{ .diagnostics = &diag }));
         try expectEqualStrings("Invalid js.exec request.", diag.failure.?.message);
     }
-    try expectExecError(error.Failed, box.js.exec("await sandbox.js.exec(1)", .{}));
-    try expectExecError(error.Denied, box.js.exec("await sandbox.js.exec('', {tools: ['jobs']})", .{
+    try expectExecError(error.Failed, box.js.exec("await tools.js.exec(1)", .{}));
+    try expectExecError(error.Denied, box.js.exec("await tools.js.exec('', {tools: ['jobs']})", .{
         .diagnostics = &diag,
     }));
     try expectEqualStrings("js.exec", diag.tool.?);
-    const many = "await sandbox.js.exec('', {tools: ['js', 'fs', 'counter', 'x']})";
+    const many = "await tools.js.exec('', {tools: ['js', 'fs', 'counter', 'x']})";
     try expectExecError(error.Denied, box.js.exec(many, .{}));
-    try expectExecError(error.Denied, box.js.exec("await sandbox.js.exec('', {tools: ['fs']})", .{}));
+    try expectExecError(error.Denied, box.js.exec("await tools.js.exec('', {tools: ['fs']})", .{}));
     try expectEqual(0, counter.load());
 }
 
@@ -960,7 +960,7 @@ test "exec: charges every nested action level, including calls back into JavaScr
     const failed = "\"throw 1\"";
     try expectEqualStrings("\"Failed\"", (try box.invoke(.{ .name = "bridge.enter", .input = failed })).value);
     // Each level of guest and handler takes one level of depth.
-    const deep = "text(await sandbox.bridge.enter('text(await sandbox.bridge.enter(\\'text(7)\\'))'))";
+    const deep = "text(await tools.bridge.enter('text(await tools.bridge.enter(\\'text(7)\\'))'))";
     // Three Intl realms exceed the 64 MiB tree that they share.
     try host.expectRun(box.js, deep, if (config.intl) "memory_bytes" else "7");
 }
@@ -984,14 +984,14 @@ test "exec: bounds output across reports and keeps messages out of the result" {
     try expectEqual(0, diag.output.len);
     // Across reports, the run keeps the output before the item that crosses the bound.
     try expectExecError(error.Limited, box.js.exec(
-        "for (let i = 0; i < 17; i++) { text('x'.repeat(1048576)); await sandbox.t.echo(i) }",
+        "for (let i = 0; i < 17; i++) { text('x'.repeat(1048576)); await tools.t.echo(i) }",
         .{ .diagnostics = &diag },
     ));
     try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
     try expectEqual(16, diag.output.len);
     try expectExecError(error.Limited, box.js.exec(
         "import * as cell from 'zembed:cell'\n" ++
-            "for (let i = 0; i < 17; i++) { cell.emit('x'.repeat(1048576)); await sandbox.t.echo(i) }",
+            "for (let i = 0; i < 17; i++) { cell.emit('x'.repeat(1048576)); await tools.t.echo(i) }",
         .{ .diagnostics = &diag },
     ));
     try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
@@ -1030,7 +1030,7 @@ test "exec: lets the host cancel a CPU-bound guest and a tool that never answers
     // Caller cancellation leaves the previous diagnostics unchanged.
     try expectEqualStrings("1", diag.failure.?.message);
     var wait = try io.concurrent(Sandbox.JavaScript.exec, .{
-        box.js, "await sandbox.gate.hold()", Sandbox.Exec{},
+        box.js, "await tools.gate.hold()", Sandbox.Exec{},
     });
     try gate.entered(io);
     try expectError(error.Canceled, wait.cancel(io));
@@ -1053,7 +1053,7 @@ test "close: invalidates views, sessions and suspended cells" {
     var turn = try session.spawn("await tools.wait()", .{});
     defer turn.deinit();
     var active = try io.concurrent(Sandbox.JavaScript.exec, .{
-        box.js, "await sandbox.gate.hold()", Sandbox.Exec{},
+        box.js, "await tools.gate.hold()", Sandbox.Exec{},
     });
     defer if (active.cancel(io)) |run| {
         var owned = run;
@@ -1245,7 +1245,7 @@ test "spawn: next runs supplied tools and timers and returns only the host's cal
     const source =
         \\const t = await new Promise(r => setTimeout(() => r('timer'), 5))
         \\const [a, b] = await Promise.all([tools.math.tick(), tools.read({ path: 'a' })])
-        \\const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+        \\const child = await tools.js.exec('text(6 * 7)', { tools: ['js'] })
         \\text(JSON.stringify([t, a, b, await tools.math.price(), child.output[0].text]))
     ;
     const want = "[\"timer\",1,\"B\",21,\"42\"]";
@@ -1446,7 +1446,7 @@ test "sessions: delivers effects before tools and detaches each registration ind
     const stop = try session.on(.all, &state, Listeners.first);
     state.second = try session.on(.all, &state, Listeners.once);
     const texts = try session.on(.text, &state, Listeners.first);
-    var run = try session.exec("text(await sandbox.market.price(42))", .{
+    var run = try session.exec("text(await tools.market.price(42))", .{
         .host = .{ .actions = true, .context = &turn_log, .on_event = null },
     });
     run.deinit();
@@ -1511,7 +1511,7 @@ test "sessions: scopes the host and narrows tools for one turn" {
     defer box.deinit();
     var session = try box.js.session.create(.{});
     defer session.deinit();
-    var run = try session.exec("text(await sandbox.market.price())", .{});
+    var run = try session.exec("text(await tools.market.price())", .{});
     run.deinit();
     try expectEqualStrings("co", log.written());
     try expectError(error.CapabilityDenied, session.exec("", .{ .host = .{ .on_event = host.Log.hook, .context = &other } }));
@@ -1519,7 +1519,7 @@ test "sessions: scopes the host and narrows tools for one turn" {
     var bare = try box.js.session.create(.{ .host = .{} });
     defer bare.deinit();
     try expectError(error.CapabilityDenied, bare.exec("", .{ .host = .{ .actions = true } }));
-    const source = "text(await sandbox.market.price().catch(e => e.message))";
+    const source = "text(await tools.market.price().catch(e => e.message))";
     var rejected = try bare.exec(source, .{});
     defer rejected.deinit();
     try host.expectOnly(rejected, "Unknown tool: market.price");
@@ -1667,7 +1667,7 @@ test "sessions: requires a checkpoint after cancellation during a tool wait" {
     defer box.deinit();
     var session = try box.js.session.create(.{});
     defer session.deinit();
-    var wait = try io.concurrent(sdk.Session.exec, .{ &session, "await sandbox.gate.hold()", sdk.TurnOptions{} });
+    var wait = try io.concurrent(sdk.Session.exec, .{ &session, "await tools.gate.hold()", sdk.TurnOptions{} });
     try gate.entered(io);
     try expectError(error.Canceled, wait.cancel(io));
     try expectError(error.SessionUnavailable, session.spawn("", .{}));
@@ -1721,7 +1721,7 @@ test "zembed:cell: attaches immutable context to one cell and hides it from chil
     if (!config.intl) {
         var turn = try session.exec(
             \\import * as cell from 'zembed:cell'
-            \\const child = await sandbox.js.exec("import * as cell from 'zembed:cell'; text(String(cell.context))")
+            \\const child = await tools.js.exec("import * as cell from 'zembed:cell'; text(String(cell.context))")
             \\text([cell.context === first, cell.context.n * 2, child.output[0].text])
         , .{});
         defer turn.deinit();

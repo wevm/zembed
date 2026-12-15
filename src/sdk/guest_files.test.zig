@@ -1,4 +1,4 @@
-//! Drive `guest_files.zig` through the public `sdk` module: every guest `sandbox.fs` action,
+//! Drive `guest_files.zig` through the public `sdk` module: every guest `tools.fs` action,
 //! the Node `fs` workspace protocol and an external backend, each on real private files.
 const std = @import("std");
 const sdk = @import("sdk");
@@ -18,7 +18,7 @@ test "guest: lists, copies, moves and removes private files" {
     var box = try Sandbox.create(gpa, io, .{});
     defer box.deinit();
     try host.expectRun(box.js,
-        \\const fs = sandbox.fs
+        \\const fs = tools.fs
         \\await fs.mkdir({ path: 'dir/sub', recursive: true })
         \\await fs.writeFile({ path: 'dir/sub/x.txt', data: 'hello' })
         \\await fs.cp({ path: 'dir', dest: 'copy', recursive: true })
@@ -48,7 +48,7 @@ test "guest: reads and writes with flags, encodings, ranges and observations" {
     var box = try Sandbox.create(gpa, io, .{});
     defer box.deinit();
     try host.expectRun(box.js,
-        \\const fs = sandbox.fs
+        \\const fs = tools.fs
         \\await fs.writeFile({ path: 'a', data: 'ab', flag: 'wx' })
         \\const again = await fs.writeFile({ path: 'a', data: 'x', flag: 'wx' })
         \\  .then(() => 'written', e => e.message)
@@ -62,7 +62,7 @@ test "guest: reads and writes with flags, encodings, ranges and observations" {
         \\text(JSON.stringify([again, Array.from(bytes), range, created]))
     , "[\"Tool failed\",[97,98,99,100],\"bc\",\"Tool failed\"]");
     try host.expectRun(box.js,
-        \\const fs = sandbox.fs
+        \\const fs = tools.fs
         \\const first = await fs.writeText({ path: 'n', text: 'one\ntwo\n' })
         \\const { file, text: whole } = await fs.readText({ path: 'n' })
         \\const line = await fs.readText({ path: 'n', startLine: 2, lineCount: 1 })
@@ -90,7 +90,7 @@ test "guest: decodes invalid UTF-8 as replacement characters like Node" {
     const data = "A\xc3\xe0\x80\xed\xa0\x80\xf0\x90\x80\xf4\x90\x80\x80\xff" ++
         "\xc0\x80\xc1\xbfZ\xe2\x82\xac";
     _ = try box.fs.writeFile(.{ .path = "bad", .data = data });
-    var run = try box.js.exec("text(await sandbox.fs.readFile({ path: 'bad', encoding: 'utf8' }))", .{});
+    var run = try box.js.exec("text(await tools.fs.readFile({ path: 'bad', encoding: 'utf8' }))", .{});
     defer run.deinit();
     const r = "\xef\xbf\xbd";
     const four = r ++ r ++ r ++ r;
@@ -98,7 +98,7 @@ test "guest: decodes invalid UTF-8 as replacement characters like Node" {
     _ = try box.fs.writeFile(.{ .path = "\xff", .data = "" });
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
-    const listed = box.js.exec("await sandbox.fs.readdir({ path: '.' })", .{ .diagnostics = &diag });
+    const listed = box.js.exec("await tools.fs.readdir({ path: '.' })", .{ .diagnostics = &diag });
     try expectExecError(error.Failed, listed);
     const failed = "Error: Tool failed";
     try expectEqualStrings(failed, diag.failure.?.message[0..failed.len]);
@@ -116,14 +116,14 @@ test "guest: refuses reads past the view's memory and malformed requests" {
         const view = try box.scope(.{ .limits = .{ .memory_bytes = 2 << 20 } });
         try host.expectRun(
             view.js,
-            "text(await sandbox.fs.readFile({ path: 'big' }).then(() => 'read', e => e.message))",
+            "text(await tools.fs.readFile({ path: 'big' }).then(() => 'read', e => e.message))",
             "Tool failed",
         );
     }
     try host.expectRun(box.js,
         \\const results = []
         \\for (const input of [{}, { path: 1 }, { path: 'big', encoding: 'latin1' }])
-        \\  results.push(await sandbox.fs.readFile(input).then(() => 'read', e => e.message))
+        \\  results.push(await tools.fs.readFile(input).then(() => 'read', e => e.message))
         \\text(results.join())
     , "Tool failed,Tool failed,Tool failed");
 }
@@ -265,7 +265,7 @@ const Memory = struct {
     }
 };
 
-test "backend: serves host files, guest sandbox.fs and Node fs from one backend" {
+test "backend: serves host files, guest tools.fs and Node fs from one backend" {
     var memory: Memory = .{};
     defer memory.deinit();
     var box = try Sandbox.create(gpa, io, .{
@@ -276,14 +276,14 @@ test "backend: serves host files, guest sandbox.fs and Node fs from one backend"
     try expectEqualStrings("S", memory.entries.get("/seed").?);
     const node = if (config.node) "require('node:fs').appendFileSync('src/b', '+node')" else "";
     var run = try box.js.exec(
-        \\await sandbox.fs.mkdir({ path: 'src/docs', recursive: true })
-        \\await sandbox.fs.writeFile({ path: 'src/a', data: 'guest' })
-        \\await sandbox.fs.rename({ path: 'src/a', dest: 'src/b' })
+        \\await tools.fs.mkdir({ path: 'src/docs', recursive: true })
+        \\await tools.fs.writeFile({ path: 'src/a', data: 'guest' })
+        \\await tools.fs.rename({ path: 'src/a', dest: 'src/b' })
         \\
     ++ node ++
         \\
-        \\text(JSON.stringify([await sandbox.fs.readdir({ path: 'src' }),
-        \\  await sandbox.fs.readFile({ path: 'seed', encoding: 'utf8' })]))
+        \\text(JSON.stringify([await tools.fs.readdir({ path: 'src' }),
+        \\  await tools.fs.readFile({ path: 'seed', encoding: 'utf8' })]))
     , .{});
     defer run.deinit();
     try host.expectOnly(run, "[[\"b\",\"docs\"],\"S\"]");

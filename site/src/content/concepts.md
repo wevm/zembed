@@ -13,7 +13,7 @@ Six terms describe every part of Zembed. Each later page builds on them.
 
 **Tools implement, permissions grant and limits bound.** Installing a tool makes it callable. Permissions decide which paths, variables and hosts it reaches. Limits decide when a run stops. The JavaScript `lib` option selects language APIs and grants nothing.
 
-The host is the application that embeds the sandbox. The guest is the script it runs. A guest reaches the same tools as the host under `sandbox`, so the two call the same actions.
+The host is the application that embeds the sandbox. The guest is the script it runs. A guest reaches the same tools as the host under `tools`, so the two call the same actions.
 
 **Example: configure each part.** The sandbox restricts writes to `/work/out` and caps fuel. A view for one worker keeps only JavaScript, and the worker totals an order.
 
