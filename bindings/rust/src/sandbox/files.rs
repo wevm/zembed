@@ -15,7 +15,7 @@ pub struct Permissions {
     pub write: Option<Vec<String>>,
     /// Keep only these environment variable names.
     pub env: Option<Vec<String>>,
-    /// Exact hostnames that guest `fetch` may reach. Rust hosts have no transport yet.
+    /// Exact hostnames that guest `fetch` may reach through [`crate::sandbox::network`].
     pub net: Option<Vec<String>>,
 }
 

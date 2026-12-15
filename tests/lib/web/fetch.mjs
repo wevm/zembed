@@ -15,7 +15,7 @@ export function fetch(check, withEntropy) {
     }
     const res = await fetch('https://example.org/p#fragment')
     text([res.status, await res.text()])`, '[201,"ok"]', {
-    call: { id: 1, input: '{"url":"https://example.org/p"}', tool: '__zembedFetch' },
+    call: { id: 1, input: '{"url":"https://example.org/p"}', tool: 'net.fetch' },
     value: { body: 'ok', status: 201 },
   })
 }

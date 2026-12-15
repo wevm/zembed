@@ -41,6 +41,7 @@ enum ToolKind {
     Custom(String, Vec<(String, Handler)>, Vec<(String, SyncHandler)>),
     Invalid,
     JavaScript(Box<JavaScriptOptions>),
+    Network(crate::net::Transport),
     // Keep the volume constructor out of JavaScript-only binaries.
     Filesystem(Install, FsOptions),
 }
@@ -67,6 +68,19 @@ impl From<FsOptions> for Tool {
     fn from(options: FsOptions) -> Self {
         Self(ToolKind::Filesystem(files::Files::install, options))
     }
+}
+
+/// Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The sandbox
+/// checks each hop, including every redirect, before the transport sees it, and follows at
+/// most five redirects. Guests need the `web` feature. A host grant without this tool fails
+/// creation as [`HostError::Unsupported`].
+pub fn network<F>(transport: impl Fn(crate::net::Request) -> F + Send + Sync + 'static) -> Tool
+where
+    F: Future<Output = Result<crate::net::Response, ActionError>> + Send + 'static,
+{
+    Tool(ToolKind::Network(Arc::new(move |request| {
+        Box::pin(transport(request)) as crate::net::Sending
+    })))
 }
 
 /// A tsconfig `lib` name. [`Library::EsnextIntl`] and [`Library::EsnextTemporal`] select
@@ -688,6 +702,8 @@ pub(crate) struct Shared {
     #[cfg(feature = "web")]
     env: BTreeMap<String, String>,
     actions: BTreeMap<String, Handler>,
+    /// The only path from guest `fetch` to the network.
+    network: Option<crate::net::Transport>,
     /// Synchronous tools, which answer through the bridge during a guest's step.
     pub(crate) sync: SyncTools,
     language: Language,
@@ -875,6 +891,7 @@ impl Sandbox {
             .map(|_| options.id.get_or_insert_with(|| "default".into()).clone());
         let mut js = None;
         let mut files = None;
+        let mut network = None;
         let mut custom = Vec::new();
         let mut actions = BTreeMap::new();
         let mut sync_tools = SyncTools::new();
@@ -885,6 +902,7 @@ impl Sandbox {
                         || matches!(
                             name.as_str(),
                             "js" | "fs"
+                                | "net"
                                 | "scope"
                                 | "close"
                                 | "capabilities"
@@ -913,6 +931,10 @@ impl Sandbox {
                     custom.push(name);
                 }
                 ToolKind::JavaScript(value) if js.is_none() => js = Some(value),
+                ToolKind::Network(transport) if network.is_none() => {
+                    network = Some(transport);
+                    custom.push("net".into());
+                }
                 ToolKind::Filesystem(install, backend) if files.is_none() => {
                     files = Some((install, backend));
                 }
@@ -931,6 +953,11 @@ impl Sandbox {
                     .as_ref()
                     .is_some_and(|p| p.files().is_some()))
         {
+            return Err(HostError::Unsupported);
+        }
+        let net = hosts(options.permissions.as_ref().and_then(|p| p.net.clone()))?;
+        // A grant without a transport could never send, so it is a configuration error.
+        if !net.is_empty() && network.is_none() {
             return Err(HostError::Unsupported);
         }
         let languages = if DEFAULTS || js.is_some() {
@@ -961,7 +988,7 @@ impl Sandbox {
                 permissions: None,
                 limits: Limits::default(),
                 env: environment(&options.env)?,
-                net: hosts(options.permissions.as_ref().and_then(|p| p.net.clone()))?,
+                net,
                 languages,
                 tools: custom,
             }),
@@ -995,6 +1022,7 @@ impl Sandbox {
             #[cfg(feature = "web")]
             env: options.env.clone(),
             actions,
+            network,
             sync: sync_tools,
             language: if tool.typescript {
                 Language::Ts
@@ -1621,6 +1649,10 @@ impl Driver {
         if name == "js.exec" {
             return !self.view.capabilities().languages.is_empty();
         }
+        if name == "net.fetch" {
+            return self.view.js.shared.network.is_some()
+                && self.view.capabilities().tools.iter().any(|p| p == "net");
+        }
         if files::Files::allows(name) {
             return self.view.js.grants.files;
         }
@@ -1728,6 +1760,11 @@ impl Driver {
                     Err(RunError::Host(error)) => return Err(error),
                     result => Reply::Wire(wire(&result).ok_or(HostError::Unsupported)??),
                 }
+            } else if let Some(transport) = view.js.shared.network.clone()
+                && name == "net.fetch"
+            {
+                let allow = view.capabilities().net.clone();
+                Reply::Json(crate::net::fetch(transport, allow, input).await?)
             } else {
                 Reply::Json(view.fs.action(&name, &input)?)
             };

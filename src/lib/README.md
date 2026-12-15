@@ -15,8 +15,9 @@ It omits Nanocode's value helpers, tool setup, journal and startup hooks.
 Each library shares one private scope. Custom scripts run after it.
 
 Zembed supplies its own host bridge, random bytes and workspace information.
-The Web library sends simple HTTPS GET requests through `tools.__zembedFetch`.
-The host must check each URL. The image opens no sockets.
+The Web library sends simple HTTPS GET requests through the `net.fetch` action.
+The host checks each hop, including redirects, and sends it through a registered transport.
+The image opens no sockets.
 
 The Node library keeps `/tmp` private even with a workspace provider.
 Renames and hard links across this boundary fail with `EXDEV`.

@@ -3,6 +3,7 @@
 pub mod image;
 mod listeners;
 mod native;
+pub mod net;
 #[cfg(feature = "web")]
 mod providers;
 mod report;

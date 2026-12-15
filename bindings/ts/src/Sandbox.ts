@@ -7,7 +7,7 @@ import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
 import type * as Volume from './internal/Files.js'
 import * as Policy from './internal/Policy.js'
-import type { Filesystem, Invocation, JavaScript, Tool } from './tools/index.js'
+import type { Filesystem, Invocation, JavaScript, Network, Tool } from './tools/index.js'
 
 /** Effective grants for this view. */
 export type Capabilities = {
@@ -17,11 +17,11 @@ export type Capabilities = {
   readonly env: readonly string[]
   /** Effective ceilings for a fresh run. */
   readonly limits: Readonly<Required<Limits>>
-  /** Hostnames that guest `fetch` may reach over HTTPS. */
+  /** Hostnames that guest `fetch` may reach over HTTPS. Requires `network()`. */
   readonly net: readonly string[]
   /** Effective roots, absent without the filesystem grant. */
   readonly permissions?: Readonly<Required<Omit<Permissions, 'env' | 'net'>>>
-  /** Custom namespaces available to this view. */
+  /** Custom namespaces available to this view, and `net` when `network()` is installed. */
   readonly tools: readonly string[]
   /** Interpreters this view can run. */
   readonly languages: readonly 'js'[]
@@ -90,8 +90,8 @@ type Builtins =
   | readonly [Filesystem, JavaScript]
   | readonly [JavaScript, Filesystem]
 type Name = Builtins[number]['name']
-type Tools = readonly (Filesystem | JavaScript | Tool)[]
-type Valid<P extends Tools> = Extract<P[number], Tool> extends never ? Builtins : Tools
+type Tools = readonly (Filesystem | JavaScript | Network | Tool)[]
+type Valid<P extends Tools> = Extract<P[number], Network | Tool> extends never ? Builtins : Tools
 type Selected<P extends Tools> = Extract<P[number], Filesystem | JavaScript>['name']
 type Namespaces = {
   /** Private files without a JavaScript interpreter. */
@@ -130,6 +130,7 @@ type Machine = {
   active: number
   controller: AbortController
   engine: Awaited<ReturnType<typeof Engine.create>> | undefined
+  network: Network['transport'] | undefined
   tools: readonly Tool[]
 }
 
@@ -202,7 +203,7 @@ function capture(tools: Tools) {
   const reserved = new Set(['capabilities', 'close', 'id', 'invoke', 'revoke', 'scope'])
   for (const item of tools) {
     if (!item || typeof item !== 'object') throw new HostError('unsupported')
-    if (item.name === 'js' || item.name === 'fs') continue
+    if (item.name === 'js' || item.name === 'fs' || item.name === 'net') continue
     if (
       !('actions' in item) ||
       !item.actions ||
@@ -482,7 +483,8 @@ function routes(
     if (!grants.capabilities.tools.includes(name)) continue
     for (const [key, handler] of Object.entries(actions)) register(name, key, handler)
   }
-  if (grants.net.length) handlers.__zembedFetch = Policy.network(grants.net)
+  if (machine.network && grants.capabilities.tools.includes('net'))
+    handlers['net.fetch'] = Policy.network(grants.net, machine.network)
   handlers['js.exec'] = (input, context) => {
     const request = guestRequest(input)
     const parent = { budget: shared, depth, reserved: true, signal: context.signal }
@@ -779,9 +781,15 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   if (!Array.isArray(tools)) throw new HostError('unsupported')
   let js = tools.find((p): p is JavaScript => p?.name === 'js')
   let fs = tools.find((p): p is Filesystem => p?.name === 'fs')
+  const net = tools.find((p): p is Network => p?.name === 'net')
   const custom = capture(tools)
-  if (Number(!!fs) + Number(!!js) + custom.length !== tools.length)
+  if (Number(!!fs) + Number(!!js) + Number(!!net) + custom.length !== tools.length)
     throw new HostError('unsupported')
+  if (net) keys(net, ['name', 'transport'])
+  if (net && typeof net.transport !== 'function') throw new HostError('unsupported')
+  const allowed = hosts(options.permissions?.net)
+  // A grant without a transport could never send, so it is a configuration error.
+  if (allowed.length && !net) throw new HostError('unsupported')
   if (includeDefaults) {
     js ??= { cells: {}, name: 'js' }
     fs ??= { name: 'fs' }
@@ -795,12 +803,12 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   const grants = restrict(
     {
       capabilities: Object.freeze({
-        tools: Object.freeze(custom.map((p) => p.name)),
+        tools: Object.freeze([...custom.map((p) => p.name), ...(net ? ['net'] : [])]),
         languages: Object.freeze(js ? (['js'] as const) : []),
       }),
       env: environment(options.env),
       fs: !!fs,
-      net: hosts(options.permissions?.net),
+      net: allowed,
       limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
     },
     options.limits === undefined ? {} : { limits: options.limits },
@@ -809,6 +817,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     active: 0,
     controller: new AbortController(),
     engine: undefined,
+    network: net?.transport,
     tools: custom,
   }
   // Snapshot grants and seed bytes before either tool can suspend creation.

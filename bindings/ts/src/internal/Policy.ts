@@ -115,13 +115,23 @@ export function routes(base: Defaults, options: exec.Options) {
   return base.routes(options)
 }
 
-/** Simple HTTPS GET to exact hostnames, rechecked on each redirect. */
-export function network(allow: readonly string[]): ActionHandler {
+/**
+ * Simple HTTPS GET to exact hostnames. Each hop, including every redirect, passes the grant
+ * check before the transport sees it. The Zig and Rust hosts apply the same rules.
+ */
+export function network(
+  allow: readonly string[],
+  transport: (request: Request) => Promise<Response>,
+): ActionHandler {
+  const refuse = (reason: 'Denied' | 'Limit'): never => {
+    throw new Errors.ActionError(reason)
+  }
   return async (input, options) => {
     if (!input || typeof input !== 'object' || !('url' in input) || typeof input.url !== 'string')
-      deny()
-    let url = new URL(input.url)
-    for (let i = 0; i < 6; i++) {
+      return refuse('Denied')
+    let url = URL.parse(input.url) ?? refuse('Denied')
+    // Five redirects at most, as the Zig and Rust hosts count them.
+    for (let hop = 0; hop < 6; hop++) {
       if (
         url.protocol !== 'https:' ||
         url.port ||
@@ -129,16 +139,17 @@ export function network(allow: readonly string[]): ActionHandler {
         url.password ||
         !allow.includes(url.hostname)
       )
-        deny()
-      const response = await fetch(url, {
+        return refuse('Denied')
+      const request = new Request(url, {
         credentials: 'omit',
         redirect: 'manual',
         signal: options.signal,
       })
+      const response = await transport(request)
       const location = response.headers.get('location')
       if (location && [301, 302, 303, 307, 308].includes(response.status)) {
         await response.body?.cancel()
-        url = new URL(location, url)
+        url = URL.parse(location, url) ?? refuse('Denied')
         continue
       }
       const reader = response.body?.getReader()
@@ -151,13 +162,13 @@ export function network(allow: readonly string[]): ActionHandler {
         left -= chunk.value.length
         if (left < 0) {
           await reader.cancel()
-          deny()
+          return refuse('Limit')
         }
         body += decoder.decode(chunk.value, { stream: true })
       }
       return { body: body + decoder.decode(), status: response.status }
     }
-    return deny()
+    return refuse('Denied')
   }
 }
 

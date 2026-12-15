@@ -7,17 +7,15 @@ Permissions decide what the installed tools may reach: file paths, environment v
 |`read`|Reading files at or under each absolute path|`['/work']`|
 |`write`|Changing files at or under each absolute path|`['/work']`|
 |`env`|Keeping only these [environment variable](#environment) names|Every variable the sandbox was given|
-|`net`|Guest `fetch` to these exact hostnames over HTTPS|`[]`|
+|`net`|Guest `fetch` to these exact hostnames over HTTPS, through the [network](#network) tool|`[]`|
 
 **File roots.** A value that names `read` or `write` replaces both lists, so `{ read: [], write: [] }` denies all file access. A value with only `env` or `net` leaves the file roots unchanged. Guarded edits need read access as well as write access.
 
 **Refusals.** A refused path or host throws an error inside the script, which the script can catch, and the run continues.
 
-The message is `Tool failed` in TypeScript and `Denied` in Zig and Rust. A call to a tool the view lacks stops the run with `denied` instead, as [Scopes and views](#scopes) shows.
+A refused path reads `Tool failed` in TypeScript and `Denied` in Zig and Rust. A refused host reads `Denied` in every SDK. A call to a tool the view lacks stops the run with `denied` instead, as [Scopes and views](#scopes) shows.
 
-**Network hosts.** A hostname is lowercase letters, digits, dots and hyphens. Guest `fetch` sends a plain HTTPS GET with no port or credentials, rechecks each redirect, follows at most five and reads at most 1 MiB.
-
-It needs the `web` or `node` [library](#libraries). The Zig and Rust SDKs check and report the list but have no HTTPS transport yet, so guest `fetch` is denied there.
+**Network hosts.** A hostname is lowercase letters, digits, dots and hyphens. A host grant requires the [network](#network) tool, which sends each hop through the application's transport. The sandbox rechecks each redirect, follows at most five and reads at most 1 MiB.
 
 **Example: allow one output file.** The script may read all of `/work` but write only `/work/report.txt`. Its write to a notes file throws inside the script.
 
@@ -96,16 +94,18 @@ assert_eq!(
 
 The report write succeeds, and the script catches the refused notes write and prints `notes.txt refused`.
 
-**Example: narrow the allowed hosts.** The owner allows a price API and an image CDN. A pricing view keeps only the API, so asking for the CDN again fails.
+**Example: narrow the allowed hosts.** The owner allows a price API and an image CDN through one transport. A pricing view keeps only the API, so asking for the CDN again fails.
 
 ```ts
 // Keep one host on a view, then ask for the other again.
 import { Sandbox } from 'zembed'
+import { network } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
   permissions: {
     net: ['prices.example.com', 'images.example.com'],
   },
+  tools: [network({ transport: fetch })],
 })
 
 const pricing = sandbox.scope({
@@ -123,11 +123,12 @@ try {
 ```
 
 ```zig
-// Keep one host on a view, then ask for the other again.
+// Keep one host on a view. `Http.send` wraps the application's HTTP client.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .permissions = .{
         .net = &.{ "prices.example.com", "images.example.com" },
     },
+    .tools = &.{sdk.network(.{ .send = Http.send })},
 });
 defer sandbox.deinit();
 
@@ -141,7 +142,7 @@ try std.testing.expectError(error.Denied, pricing.scope(.{
 ```
 
 ```rust
-// Keep one host on a view, then ask for the other again.
+// Keep one host on a view. `http::send` wraps the application's HTTP client.
 let hosts = |names: &[&str]| sandbox::files::Permissions {
     net: Some(names.iter().map(|name| name.to_string()).collect()),
     ..Default::default()
@@ -151,6 +152,7 @@ let sandbox = Sandbox::create(sandbox::Create {
         "prices.example.com",
         "images.example.com",
     ])),
+    tools: vec![sandbox::network(http::send)],
     ..Default::default()
 })?;
 

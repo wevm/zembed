@@ -96,6 +96,7 @@ cargo add --git https://github.com/wevm/zembed zembed
 | [JavaScript](#javascript) | Run code and call other tools | ✅ |
 | [Filesystem](#filesystem) | Access and use files in a virtual filesystem | ✅ |
 | [Custom tools](#custom-tools) | Expose application actions | 🔌 |
+| [Network](#network) | Let scripts fetch from granted hosts | 🔌 |
 | [Shell](#shell) | Run commands in a virtual shell | 🚧 |
 | [Python](#python) | Run code | 🚧 |
 
@@ -250,6 +251,26 @@ console.log(await sandbox.market.price())
 
 // The script calls the same action to calculate a total.
 const result = await sandbox.js.exec('text(2 * await sandbox.market.price())')
+console.log(result.output)
+```
+
+### Network
+
+Guest `fetch` reaches the hosts in `permissions.net` only through a transport the application registers. The sandbox checks each hop, including every redirect, before the transport sees it.
+
+```ts
+import { Sandbox } from 'zembed'
+import { javascript, network } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  permissions: { net: ['api.example.org'] },
+  // Pass fetch, or any function from a Request to a Response.
+  tools: [javascript({ lib: ['web'] }), network({ transport: fetch })],
+})
+
+const result = await sandbox.js.exec(
+  `text(await (await fetch('https://api.example.org/price')).text())`,
+)
 console.log(result.output)
 ```
 

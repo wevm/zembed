@@ -2594,8 +2594,14 @@ function installWeb(host) {
           state.credentials === "include" || state.integrity !== "") {
         return fail("Only simple HTTPS GET requests are available");
       }
-      // The host must authorize each URL, including direct calls to the tool.
-      const result = await globalThis.tools.__zembedFetch({ url: serializeURL(url, true) });
+      // The host checks each hop against the grant, including direct calls to the action.
+      let result;
+      try {
+        result = await globalThis.tools.net.fetch({ url: serializeURL(url, true) });
+      } catch (error) {
+        if (request.signal.aborted) throw request.signal.reason;
+        return fail(error?.message ?? "Tool failed");
+      }
       if (request.signal.aborted) throw request.signal.reason;
       if (typeof result?.body !== "string" || !Number.isInteger(result.status)) {
         return fail("Invalid fetch response");

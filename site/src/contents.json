@@ -62,7 +62,6 @@
     { "planned": "Run Python" }
   ],
   "Network": [
-    { "planned": "Allow hosts" },
-    { "planned": "Custom transport" }
+    "network"
   ]
 }

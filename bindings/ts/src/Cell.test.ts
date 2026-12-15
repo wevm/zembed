@@ -4,7 +4,7 @@
  */
 import * as Fs from 'node:fs/promises'
 import { type Cell, type CellEvent, Sandbox, type Session } from 'zembed'
-import { javascript, tool } from 'zembed/tools'
+import { javascript, network, tool } from 'zembed/tools'
 
 // Each case owns its realm, even when several cases share an image and host policy.
 async function turn(
@@ -145,7 +145,10 @@ describe('create', () => {
     await using os = await Sandbox.create({
       permissions: { net: ['other.example.org'] },
       random,
-      tools: [javascript({ module, lib: ['esnext', 'web'] })],
+      tools: [
+        javascript({ module, lib: ['esnext', 'web'] }),
+        network({ transport: () => Promise.reject(new Error('unreachable')) }),
+      ],
     })
     await expect(
       Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 0 } })] }),
@@ -174,6 +177,10 @@ describe('create', () => {
     expect(offline.capabilities.permissions).toStrictEqual(os.capabilities.permissions)
     expect(() => os.scope({ permissions: { net: ['example.org'] } })).toThrow('denied')
     await expect(Sandbox.create({ permissions: { net: ['Bad Host'] } })).rejects.toThrow(
+      'unsupported',
+    )
+    // A host grant without a registered transport could never send.
+    await expect(Sandbox.create({ permissions: { net: ['example.org'] } })).rejects.toThrow(
       'unsupported',
     )
     await expect(
@@ -554,29 +561,77 @@ describe('exec', () => {
     })
   })
 
-  test('refuses fetches outside the exact HTTPS hosts before any request', async () => {
+  test('checks every hop against the grant before the transport sees it', async () => {
+    const sent: string[] = []
+    // A real transport over a fixed site map. Redirect targets are hand-picked per path.
+    const site: Record<string, () => Response> = {
+      '/away': () => Response.redirect('https://evil.example.org/steal', 302),
+      '/big': () => new Response('x'.repeat((1 << 20) + 1)),
+      '/hop': () => new Response(null, { headers: { location: '/price' }, status: 307 }),
+      '/loop': () => new Response(null, { headers: { location: '/loop' }, status: 301 }),
+      '/price': () => new Response('21'),
+    }
     await using sandbox = await Sandbox.create({
-      permissions: { net: ['example.org'] },
-      tools: [javascript({ lib: ['web'] })],
+      permissions: { net: ['api.example.org'] },
+      tools: [
+        javascript({ lib: ['web'] }),
+        network({
+          async transport(request) {
+            sent.push(`${request.url} ${request.redirect} ${request.credentials}`)
+            return site[new URL(request.url).pathname]!()
+          },
+        }),
+      ],
     })
-    // The guest fetch checks its own URL, so call the host route directly as a guest can.
+    expect(sandbox.capabilities.tools).toStrictEqual(['net'])
+    const get = (path: string) =>
+      sandbox.js.exec(`text(await fetch('https://api.example.org${path}').then(
+        async (r) => r.status + ':' + (await r.text()).length, (e) => e.cause.message))`)
+    // A relative redirect on the granted host is followed. A redirect off it never leaves.
+    expect((await get('/hop')).output).toStrictEqual([{ text: '200:2', type: 'text' }])
+    expect((await get('/away')).output).toStrictEqual([{ text: 'Denied', type: 'text' }])
+    expect((await get('/big')).output).toStrictEqual([{ text: 'Limit', type: 'text' }])
+    expect((await get('/loop')).output).toStrictEqual([{ text: 'Denied', type: 'text' }])
+    const at = (path: string) => `https://api.example.org${path} manual omit`
+    expect(sent).toStrictEqual([
+      at('/hop'),
+      at('/price'),
+      at('/away'),
+      at('/big'),
+      ...Array.from({ length: 6 }, () => at('/loop')),
+    ])
+    sent.length = 0
+    // The guest fetch checks its own URL, so call the action directly as a guest can.
     const inputs = [
       null,
       { url: 1 },
-      { url: 'http://example.org/' },
-      { url: 'https://example.org:8443/' },
-      { url: 'https://user:secret@example.org/' },
-      { url: 'https://sub.example.org/' },
+      { url: 'http://api.example.org/price' },
+      { url: 'https://api.example.org:8443/price' },
+      { url: 'https://user:secret@api.example.org/price' },
+      { url: 'https://sub.api.example.org/price' },
     ]
-    const result = await sandbox.js.exec(`
+    const direct = await sandbox.js.exec(`
       for (const input of ${JSON.stringify(inputs)})
-        text(await tools.__zembedFetch(input).then(() => 'fetched', (error) => error.message))
+        text(await tools.net.fetch(input).then(() => 'fetched', (error) => error.message))
     `)
-    expect(result).toStrictEqual({
-      output: inputs.map(() => ({ text: 'Tool failed', type: 'text' })),
-      status: 'ok',
+    expect(direct.output).toStrictEqual(inputs.map(() => ({ text: 'Denied', type: 'text' })))
+    // A narrower view loses the host or the whole tool. Neither reaches the transport.
+    const offline = sandbox.scope({ permissions: { net: [] } })
+    expect(
+      (
+        await offline.js.exec(`text(await fetch('https://api.example.org/price')
+      .then(() => 'fetched', (e) => e.cause.message))`)
+      ).output,
+    ).toStrictEqual([{ text: 'Denied', type: 'text' }])
+    const plain = sandbox.scope({ tools: ['js'] })
+    expect(plain.capabilities.tools).toStrictEqual([])
+    expect(await plain.js.exec(`await fetch('https://api.example.org/price')`)).toStrictEqual({
+      output: [],
+      status: 'denied',
       stored: {},
+      tool: 'net.fetch',
     })
+    expect(sent).toStrictEqual([])
   })
 
   test('stops a run whose report exceeds 16 MiB at an output limit', async () => {

@@ -4,6 +4,7 @@ const std = @import("std");
 const backend = @import("backend");
 const volume = @import("files");
 const guest = @import("guest_files.zig").Guest(Sandbox.Files);
+const net = @import("net.zig");
 pub const stores = @import("stores.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -1547,6 +1548,13 @@ pub fn tool(options: Sandbox.Custom) Sandbox.Tool {
     return .{ .custom = options };
 }
 
+/// Let guest `fetch` reach the hosts in `permissions.net` through `options.send`. The
+/// sandbox checks each hop, including every redirect, before the transport sees it. Guests
+/// need a web or Node image. A host grant without this tool fails with `error.Unsupported`.
+pub fn network(options: Sandbox.Network) Sandbox.Tool {
+    return .{ .net = options };
+}
+
 /// Install the /work tree without an interpreter. A backend replaces the private tree.
 pub fn fs(options: Sandbox.Filesystem) Sandbox.Tool {
     return .{ .fs = options };
@@ -1569,6 +1577,8 @@ pub const Sandbox = struct {
         arena: Arena,
         io: Io,
         custom: []const Custom = &.{},
+        /// The only path from guest `fetch` to the network.
+        network: ?Network = null,
         typescript: bool,
         js: JavaScript,
         has_js: bool,
@@ -1649,7 +1659,35 @@ pub const Sandbox = struct {
         }
     };
 
-    pub const Tool = union(enum) { js: JavaScriptOptions, fs: Filesystem, custom: Custom };
+    pub const Tool = union(enum) {
+        js: JavaScriptOptions,
+        fs: Filesystem,
+        net: Network,
+        custom: Custom,
+    };
+    /// One transport that sends a checked hop and never follows a redirect itself.
+    pub const Network = struct {
+        context: ?*anyopaque = null,
+        /// Can run concurrently with other hops and must honor cancellation through `Io`.
+        send: *const fn (?*anyopaque, Io, Hop) Io.Cancelable!Reply,
+
+        pub const Hop = struct {
+            /// An absolute `https` URL on a granted host.
+            url: []const u8,
+            /// Allocates `Response.location` and `Response.body`. The sandbox frees both.
+            allocator: Allocator,
+            /// A longer body rejects the request with `Limit`, so stop reading past it.
+            max_body: u32 = net.max_body,
+        };
+        /// A message rejects the request with that text, so it must hold no private detail.
+        pub const Reply = union(enum) { response: Response, message: []const u8 };
+        pub const Response = struct {
+            status: u16,
+            /// Followed only after a 301, 302, 303, 307 or 308.
+            location: []const u8 = "",
+            body: []const u8 = "",
+        };
+    };
     pub const Filesystem = struct {
         /// Host storage for /work. Files, guest calls and Node read it directly, so a
         /// backend excludes `store`. Versions come from a checksum of each file's bytes.
@@ -1688,7 +1726,7 @@ pub const Sandbox = struct {
         write: ?Names = null,
         /// Keep only these variable names.
         env: ?Names = null,
-        /// Exact hostnames that guest `fetch` may reach. Zig hosts have no transport yet.
+        /// Exact hostnames that guest `fetch` may reach through `network`.
         net: ?Names = null,
     };
     /// One variable that Node runs read from `process.env`.
@@ -1853,7 +1891,7 @@ pub const Sandbox = struct {
             if (entry != .custom) continue;
             const spec = entry.custom;
             if (!validName(spec.name) or spec.actions.len == 0 or contains(&.{
-                "js", "fs", "scope", "close", "capabilities", "id", "invoke", "revoke",
+                "js", "fs", "net", "scope", "close", "capabilities", "id", "invoke", "revoke",
             }, spec.name) or contains(names.items, spec.name)) return error.Unsupported;
             const name = try gpa.dupe(u8, spec.name);
             const actions = try gpa.dupe(Action, spec.actions);
@@ -1868,6 +1906,7 @@ pub const Sandbox = struct {
             try custom.append(gpa, .{ .name = name, .actions = actions, .sync = spec.sync });
         }
         shared.custom = custom.items;
+        if (shared.network != null) try names.append(gpa, "net");
         return names.items;
     }
 
@@ -1895,6 +1934,7 @@ pub const Sandbox = struct {
         var files = false;
         var external: ?Filesystem.Backend = null;
         var fs_root: []const u8 = "/work";
+        var transport: ?Network = null;
         for (options.tools) |entry| switch (entry) {
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
@@ -1904,8 +1944,14 @@ pub const Sandbox = struct {
                 external = opts.backend;
                 fs_root = opts.root;
             },
+            .net => |opts| if (transport != null) return error.Unsupported else {
+                transport = opts;
+            },
             .custom => {},
         };
+        const allowed = if (options.permissions) |p| p.net orelse &.{} else &.{};
+        // A grant without a transport could never send, so it is a configuration error.
+        if (allowed.len != 0 and transport == null) return error.Unsupported;
         if (defaults) {
             if (js == null) js = .{};
             files = true;
@@ -1926,6 +1972,7 @@ pub const Sandbox = struct {
             .has_js = js != null,
             .clock = options.clock,
             .random = options.random,
+            .network = transport,
         };
         errdefer shared.arena.deinit();
         if (javascript_options.image) |bytes| {
@@ -1969,7 +2016,7 @@ pub const Sandbox = struct {
                 .languages = if (js != null) &.{"js"} else &.{},
                 .tools = names,
                 .env = try environment(shared, options.env),
-                .net = try hosts(shared, if (options.permissions) |p| p.net orelse &.{} else &.{}),
+                .net = try hosts(shared, allowed),
             },
         };
         const root = try ceiling.view(.{
@@ -2836,7 +2883,7 @@ pub const Sandbox = struct {
             assert(shared.active.first != &self.node);
         }
 
-        const Route = union(enum) { files: guest.Action, exec, custom: Action };
+        const Route = union(enum) { files: guest.Action, exec, net, custom: Action };
 
         fn output(self: *Job, amount: u64) bool {
             self.shared.mutex.lockUncancelable(self.shared.io);
@@ -2875,6 +2922,8 @@ pub const Sandbox = struct {
                 return .{ .files = op };
             }
             if (!contains(self.policy.grants.tools, name)) return null;
+            if (self.shared.network != null and std.mem.eql(u8, call.tool, "net.fetch"))
+                return .net;
             for (self.shared.custom) |spec| {
                 if (!std.mem.eql(u8, name, spec.name)) continue;
                 for (spec.actions) |item| {
@@ -2961,7 +3010,13 @@ pub const Sandbox = struct {
             };
             self.shared.acquire(self.policy) catch |err| return refusal(err);
             defer self.shared.release();
-            owned.* = self.builtin(route, call.input) catch |err| switch (err) {
+            if (route == .net) {
+                const answer = self.fetch(call.input, owned) catch |err| switch (err) {
+                    error.Canceled => return error.Canceled,
+                    else => return refusal(err),
+                };
+                if (answer == .message) return answer;
+            } else owned.* = self.builtin(route, call.input) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
                 else => return refusal(err),
             };
@@ -2971,6 +3026,39 @@ pub const Sandbox = struct {
                 return .{ .message = "Limit" };
             }
             return .{ .value = owned.*.? };
+        }
+
+        // Each hop passes the grant before the transport sees it. A refusal is a message.
+        fn fetch(self: *Job, input: []const u8, owned: *?[]const u8) !Answer {
+            const transport = self.shared.network.?;
+            const gpa = self.shared.allocator;
+            var arena = Arena.init(gpa);
+            defer arena.deinit();
+            const scratch = arena.allocator();
+            const request = std.json.parseFromSliceLeaky(std.json.Value, scratch, input, .{}) catch
+                return .{ .message = "Denied" };
+            if (request != .object) return .{ .message = "Denied" };
+            const field = request.object.get("url") orelse return .{ .message = "Denied" };
+            if (field != .string) return .{ .message = "Denied" };
+            var url = field.string;
+            for (0..net.max_hops) |_| {
+                if (!net.granted(url, self.policy.grants.net)) return .{ .message = "Denied" };
+                const hop: Network.Hop = .{ .url = url, .allocator = gpa };
+                const response = switch (try transport.send(transport.context, self.shared.io, hop)) {
+                    .message => |text| return .{ .message = text },
+                    .response => |response| response,
+                };
+                defer gpa.free(response.body);
+                defer gpa.free(response.location);
+                if (net.redirect(response.status) and response.location.len != 0) {
+                    url = try net.resolve(scratch, url, response.location);
+                    continue;
+                }
+                if (response.body.len > net.max_body) return .{ .message = "Limit" };
+                owned.* = try net.reply(gpa, response.status, response.body);
+                return .{ .value = owned.*.? };
+            }
+            return .{ .message = "Denied" };
         }
 
         const Request = struct {

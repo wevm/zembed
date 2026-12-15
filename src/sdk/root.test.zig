@@ -131,6 +131,9 @@ test "create: rejects duplicate tools and unsupported options" {
         .{ .options = .{ .permissions = .{ .net = &.{"Bad Host"} } } },
         .{ .options = .{ .permissions = .{ .net = &.{ "a.org", "a.org" } } } },
         .{ .options = .{ .permissions = .{ .net = &.{""} } } },
+        // A host grant without a registered transport could never send.
+        .{ .options = .{ .permissions = .{ .net = &.{"a.org"} } } },
+        .{ .options = .{ .tools = &.{ sdk.network(.{ .send = Site.send }), sdk.network(.{ .send = Site.send }) } } },
     };
     for (cases) |case| {
         const result = if (case.lite)
@@ -229,9 +232,12 @@ test "create: runs typed source unless JavaScript opts out" {
 }
 
 test "create: narrows variables and hosts but cannot add one" {
+    var site: Site = .{};
+    defer site.sent.deinit(gpa);
     var box = try Sandbox.create(gpa, io, .{
         .env = &.{ .{ .name = "NODE_ENV", .value = "test" }, .{ .name = "SECRET", .value = "x" } },
         .permissions = .{ .net = &.{ "api.example.org", "cdn.example.org" } },
+        .tools = &.{ sdk.javascript(.{}), sdk.network(.{ .context = &site, .send = Site.send }) },
     });
     defer box.deinit();
     try expectEqual(2, box.capabilities.env.len);
@@ -253,6 +259,82 @@ test "create: narrows variables and hosts but cannot add one" {
     const read = "text([process.env.NODE_ENV ?? null, process.env.SECRET ?? null])";
     try host.expectRun(narrow.js, read, "[\"test\",null]");
     try host.expectRun(box.js, read, "[\"test\",\"x\"]");
+}
+
+/// A real transport over a fixed site map. Redirect targets are hand-picked per path.
+const Site = struct {
+    sent: std.ArrayList(u8) = .empty,
+
+    fn send(context: ?*anyopaque, _: std.Io, hop: Sandbox.Network.Hop) std.Io.Cancelable!Sandbox.Network.Reply {
+        const self: *Site = @ptrCast(@alignCast(context.?));
+        self.sent.print(gpa, "{s}\n", .{hop.url}) catch return .{ .message = "Tool failed" };
+        const prefix = "https://api.example.org";
+        std.debug.assert(std.mem.startsWith(u8, hop.url, prefix));
+        const path = hop.url[prefix.len..];
+        const Moved = struct { path: []const u8, status: u16, location: []const u8 };
+        const moves = [_]Moved{
+            .{ .path = "/away", .status = 302, .location = "https://evil.example.org/steal" },
+            .{ .path = "/hop", .status = 307, .location = "/price" },
+            .{ .path = "/loop", .status = 301, .location = "/loop" },
+        };
+        for (moves) |move| if (std.mem.eql(u8, path, move.path)) {
+            const location = hop.allocator.dupe(u8, move.location) catch return .{ .message = "Tool failed" };
+            return .{ .response = .{ .status = move.status, .location = location } };
+        };
+        const size: usize = if (std.mem.eql(u8, path, "/big")) hop.max_body + 1 else 2;
+        const body = hop.allocator.alloc(u8, size) catch return .{ .message = "Tool failed" };
+        @memset(body, 'x');
+        if (size == 2) @memcpy(body, "21");
+        return .{ .response = .{ .status = 200, .body = body } };
+    }
+};
+
+test "network: checks every hop against the grant before the transport sees it" {
+    var site: Site = .{};
+    defer site.sent.deinit(gpa);
+    var box = try Sandbox.create(gpa, io, .{
+        .permissions = .{ .net = &.{"api.example.org"} },
+        .tools = &.{ sdk.javascript(.{}), sdk.network(.{ .context = &site, .send = Site.send }) },
+    });
+    defer box.deinit();
+    try expectEqual(1, box.capabilities.tools.len);
+    try expectEqualStrings("net", box.capabilities.tools[0]);
+    // A relative redirect on the granted host is followed. A redirect off it never leaves.
+    const paths =
+        \\const out = []
+        \\for (const path of ['/hop', '/away', '/big', '/loop'])
+        \\  out.push(await sandbox.net.fetch({ url: 'https://api.example.org' + path })
+        \\    .then((r) => r.status + ':' + r.body, (e) => e.message))
+        \\text(out.join(','))
+    ;
+    try host.expectRun(box.js, paths, "200:21,Denied,Limit,Denied");
+    const loop = "https://api.example.org/loop\n";
+    try expectEqualStrings("https://api.example.org/hop\nhttps://api.example.org/price\n" ++
+        "https://api.example.org/away\nhttps://api.example.org/big\n" ++
+        loop ++ loop ++ loop ++ loop ++ loop ++ loop, site.sent.items);
+    site.sent.clearRetainingCapacity();
+    const direct =
+        \\const out = []
+        \\for (const input of [null, { url: 1 }, { url: 'http://api.example.org/price' },
+        \\    { url: 'https://api.example.org:8443/price' },
+        \\    { url: 'https://user:secret@api.example.org/price' },
+        \\    { url: 'https://sub.api.example.org/price' }])
+        \\  out.push(await sandbox.net.fetch(input).then(() => 'fetched', (e) => e.message))
+        \\text(out.join(','))
+    ;
+    try host.expectRun(box.js, direct, "Denied,Denied,Denied,Denied,Denied,Denied");
+    // A narrower view loses the host or the whole tool. Neither reaches the transport.
+    const offline = try box.scope(.{ .permissions = .{ .net = &.{} } });
+    const price = "text(await sandbox.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))";
+    try host.expectRun(offline.js, price, "Denied");
+    const plain = try box.scope(.{ .tools = &.{"js"} });
+    try expectEqual(0, plain.capabilities.tools.len);
+    try expectExecError(error.Denied, plain.js.exec(price, .{}));
+    try expectEqual(0, site.sent.items.len);
+    try expectError(error.Denied, box.invoke(.{ .name = "net.fetch", .input = "{}" }));
+    if (!config.node) return;
+    const guest = "text(await (await fetch('https://api.example.org/hop')).text())";
+    try host.expectRun(box.js, guest, "21");
 }
 
 const Quote = struct {

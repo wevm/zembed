@@ -1,7 +1,7 @@
 /** Check ownership and terminal receipt narrowing. @module */
 import { Sandbox, type Json } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { fs, javascript, tool } from 'zembed/tools'
+import { fs, javascript, network, tool } from 'zembed/tools'
 import { memory } from 'zembed/stores'
 
 const store = memory()
@@ -24,6 +24,15 @@ expectTypeOf(os).not.toHaveProperty('fs')
 await using disk = await Lite.create({ tools: [fs()] })
 expectTypeOf(disk).not.toHaveProperty('js')
 await using both = await Sandbox.create()
+// A transport takes the shape of fetch. Guest fetch is the only caller, so no host namespace.
+await using online = await Sandbox.create({
+  permissions: { net: ['api.example.org'] },
+  tools: [network({ transport: fetch }), tool({ name: 'market', actions: { price: () => 21 } })],
+})
+expectTypeOf(online).not.toHaveProperty('net')
+expectTypeOf(await online.market.price()).toEqualTypeOf<number>()
+// @ts-expect-error A network registration needs a transport.
+network({})
 expectTypeOf(Sandbox.create({ tools: [fs()] })).toEqualTypeOf<Promise<Sandbox.Sandbox>>()
 expectTypeOf(Lite.create({ tools: [javascript(), fs()] })).toEqualTypeOf<Promise<Sandbox.Sandbox>>()
 expectTypeOf(both.js).toEqualTypeOf(os.js)

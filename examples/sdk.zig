@@ -334,6 +334,7 @@ fn workspace(init: std.process.Init, node: bool) !void {
 fn network(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         .permissions = .{ .net = &.{ "api.example.org", "cdn.example.org" } },
+        .tools = &.{sdk.network(.{ .send = offline })},
     });
     defer sandbox.deinit();
     try std.testing.expectEqual(2, sandbox.capabilities.net.len);
@@ -345,6 +346,10 @@ fn network(init: std.process.Init) !void {
     try std.testing.expectError(error.Denied, wider);
     const bad = sdk.Sandbox.create(init.gpa, init.io, .{ .permissions = .{ .net = &.{"Bad"} } });
     try std.testing.expectError(error.Unsupported, bad);
+}
+
+fn offline(_: ?*anyopaque, _: std.Io, _: sdk.Sandbox.Network.Hop) std.Io.Cancelable!sdk.Sandbox.Network.Reply {
+    return .{ .message = "Offline" };
 }
 
 fn random(_: ?*anyopaque) f64 {

@@ -447,6 +447,7 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
     };
     let owner = Sandbox::create(sandbox::Create {
         permissions: Some(net(&["api.example.org", "cdn.example.org"])),
+        tools: vec![sandbox::network(|_| async { Err("Offline".into()) })],
         ..Default::default()
     })?;
     assert_eq!(
@@ -1072,7 +1073,18 @@ fn creation_rejects_invalid_grants() -> Result<(), Box<dyn std::error::Error>> {
     for options in fileless {
         assert!(matches!(lite(options), Err(HostError::Unsupported)));
     }
-    let hosts = lite(net(&["api.example.org"]))?;
+    // A host grant needs a transport, and with one a lite owner holds hosts and no files.
+    assert!(matches!(
+        Sandbox::create(net(&["api.example.org"])),
+        Err(HostError::Unsupported)
+    ));
+    let hosts = Sandbox::create_lite(sandbox::Create {
+        tools: vec![
+            sandbox::javascript(),
+            sandbox::network(|_| async { Err("Offline".into()) }),
+        ],
+        ..net(&["api.example.org"])
+    })?;
     assert_eq!(hosts.capabilities().net, ["api.example.org"]);
     assert_eq!(hosts.capabilities().permissions, None);
     Ok(())

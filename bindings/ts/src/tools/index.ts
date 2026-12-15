@@ -186,6 +186,52 @@ export declare namespace fs {
   type Options = Pick<Filesystem, 'backend' | 'module' | 'root'>
 }
 
+/**
+ * Send one HTTPS request and return its response without following redirects. The sandbox
+ * builds each `Request` with `redirect: 'manual'` and `credentials: 'omit'`, so `fetch` fits.
+ */
+export type Transport = (request: Request) => Promise<Response>
+
+/** Guest `fetch` through one explicit transport. */
+export type Network = {
+  /** Guest namespace, which `scope({ tools })` can drop. */
+  readonly name: 'net'
+  /** The only way a request leaves the sandbox. */
+  readonly transport: Transport
+}
+
+/**
+ * Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The sandbox
+ * checks each hop, including every redirect, before the transport sees it. Requires the
+ * `web` or `node` library.
+ * @example
+ * ```ts
+ * import { Sandbox } from 'zembed'
+ * import { javascript, network } from 'zembed/tools'
+ * await using sandbox = await Sandbox.create({
+ *   permissions: { net: ['api.example.org'] },
+ *   tools: [javascript({ lib: ['web'] }), network({ transport: fetch })],
+ * })
+ * await sandbox.js.exec('text(await (await fetch("https://api.example.org/price")).text())')
+ * ```
+ */
+export function network(options: network.Options): Network {
+  if (
+    !options ||
+    typeof options !== 'object' ||
+    Object.keys(options).some((key) => key !== 'transport') ||
+    typeof options.transport !== 'function'
+  )
+    throw new HostError('unsupported')
+  return Object.freeze({ name: 'net', transport: options.transport })
+}
+
+/** Network registration. */
+export declare namespace network {
+  /** The transport that sends each checked hop. */
+  type Options = Pick<Network, 'transport'>
+}
+
 /** A JavaScript image and its cell policy. */
 export type JavaScript = {
   /** Image and policy for the owner's manual cells and sessions. */
