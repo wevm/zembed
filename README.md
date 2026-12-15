@@ -139,15 +139,14 @@ try {
 
 #### Delegate to another script
 
-A script can run a child script with fewer tools. The child shares the parent’s resource limits and starts with fresh globals.
+A child script starts with fresh globals and shares the parent’s resource limits. By default, it inherits the parent’s tools.
 
 ```ts
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const result = await sandbox.js.exec(`
-  // Give the child JavaScript access only.
-  const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+  const child = await sandbox.js.exec('text(6 * 7)')
 
   // Forward the child's first text result to the host.
   text(child.output[0].text)
