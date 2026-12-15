@@ -466,7 +466,7 @@ async function reactor(defaults: Policy.Defaults) {
 
   function validate(sandbox: Sandbox) {
     const lib = wasm.zcc_lib?.() ?? 0
-    if ((lib < 2 && (sandbox.env || sandbox.fs)) || (lib === 0 && Object.keys(sandbox).length))
+    if ((lib < 2 && sandbox.fs) || (lib === 0 && Object.keys(sandbox).length))
       throw new Errors.HostError('invalid-policy', 'Sandbox requires a compatible library.')
   }
   validate(defaults.sandbox ?? {})
@@ -477,9 +477,10 @@ type Reactor = Awaited<ReturnType<typeof reactor>>
 
 // The current owner supplies private roots on both open and restore. Never revive a provider.
 function workspace(host: Reactor, sandbox: Sandbox) {
-  if (host.wasm.zcc_lib?.() !== 2 || sandbox.fs || host.defaults.sandbox?.fs) return sandbox
-  const { fs, cwd } = host.defaults.bindings()
-  return { ...sandbox, fs, cwd }
+  if (host.wasm.zcc_lib?.() !== 2) return sandbox
+  const { fs, cwd, env } = host.defaults.bindings()
+  if (sandbox.fs || host.defaults.sandbox?.fs) return { ...sandbox, env }
+  return { ...sandbox, fs, cwd, env }
 }
 
 function restore(
@@ -595,8 +596,8 @@ function isolated(host: Reactor) {
         : wasm.zcc_isolated(memoryBytes, fuel)
       // A child that cannot borrow its budget stops the run as a limit, never a host failure.
       if (!handle || handle === -1) return handle === -1 ? 'fuel' : 'memoryBytes'
-      const { names, fs, cwd } = options.bindings
-      const policy = wasm.zcc_lib?.() === 2 ? { cwd, fs } : undefined
+      const { names, fs, cwd, env } = options.bindings
+      const policy = wasm.zcc_lib?.() === 2 ? { cwd, env, fs } : undefined
       return start(bind(handle, policy), {
         context: JSON.stringify({ ordered: true, room: 0, stored: [], grants: names }),
         run: host.defaults.typescript ? wasm.zcc_start_ts! : wasm.zcc_start,

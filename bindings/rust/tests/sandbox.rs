@@ -436,6 +436,7 @@ fn private_node_workspace_follows_the_view() -> Result<(), Box<dyn std::error::E
         permissions: Some(sandbox::files::Permissions {
             read: vec!["/work/dir".into()],
             write: vec!["/work/dir".into()],
+            env: None,
         }),
         ..Default::default()
     })?;
@@ -850,6 +851,7 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
         &sandbox::Capabilities {
             cwd: None,
             permissions: None,
+            env: vec![],
             limits: sandbox::Limits {
                 fuel: Some(10_000_000_000),
                 memory_bytes: Some(64 << 20)
@@ -991,6 +993,7 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Er
         permissions: Some(sandbox::files::Permissions {
             read: vec!["/work".into()],
             write: vec![],
+            env: None,
         }),
         ..sandbox::Scope::default().fuel(100_000)
     })?;
@@ -1000,9 +1003,11 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Er
         child.capabilities(),
         &sandbox::Capabilities {
             cwd: Some("/work".into()),
+            env: vec![],
             permissions: Some(sandbox::files::Permissions {
                 read: vec!["/work".into()],
-                write: vec![]
+                write: vec![],
+                env: None,
             }),
             limits: sandbox::Limits {
                 fuel: Some(100_000),
@@ -1518,10 +1523,10 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
 fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
     use zembed::{Grants, JavaScriptSandbox};
     let sandbox = Sandbox::create(sandbox::Create {
+        env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
         tools: vec![
             sandbox::JavaScriptOptions {
                 sandbox: JavaScriptSandbox {
-                    env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
                     read: vec!["/work".into()],
                     write: vec!["/work".into()],
                     fs: Some(Arc::new(|request| match request.get("path")?.as_str()? {
@@ -1543,7 +1548,6 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::erro
             try { fs.writeFileSync('/work/item','bad') } catch { text('denied') }",
         SpawnOptions {
             sandbox: Grants {
-                env: Some(vec!["KEEP".into(), "MISSING".into()]),
                 read: Some(vec!["/".into()]),
                 write: Some(vec![]),
                 ..Default::default()
@@ -1555,7 +1559,7 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::erro
     assert_eq!(
         cell.state().events,
         [
-            Event::Output(Output::Text(r#"["yes",null,null,"ok",false]"#.into())),
+            Event::Output(Output::Text(r#"["yes","no",null,"ok",false]"#.into())),
             Event::Output(Output::Text("denied".into()))
         ]
     );
@@ -1565,6 +1569,27 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::erro
             try { text(fs.readFileSync('/work/item','utf8')) } catch (e) { text(e.code) }",
     ))?;
     assert_eq!(fresh.output, [Output::Text("ENOENT".into())]);
+    // A scope keeps only the named variables and cannot add one the owner lacks.
+    let env = |names: &[&str]| sandbox::Scope {
+        permissions: Some(sandbox::files::Permissions {
+            env: Some(names.iter().map(|&name| name.into()).collect()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let narrow = sandbox.scope(env(&["KEEP"]))?;
+    assert_eq!(narrow.capabilities().env, ["KEEP"]);
+    let read = "text([process.env.KEEP ?? null, process.env.DROP ?? null])";
+    let scoped = wait(narrow.js.exec(read))?;
+    assert_eq!(scoped.output, [Output::Text(r#"["yes",null]"#.into())]);
+    assert_eq!(
+        narrow.scope(env(&["DROP"])).err(),
+        Some(sandbox::HostError::Denied)
+    );
+    assert_eq!(
+        sandbox.scope(env(&["MISSING"])).err(),
+        Some(sandbox::HostError::Denied)
+    );
     Ok(())
 }
 

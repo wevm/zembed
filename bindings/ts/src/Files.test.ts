@@ -159,6 +159,7 @@ describe('scope', () => {
     await using os = await opening
     expect(os.capabilities).toStrictEqual({
       cwd: '/work/src',
+      env: [],
       languages: ['js'],
       tools: [],
       limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },

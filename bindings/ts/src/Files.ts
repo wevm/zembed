@@ -98,6 +98,8 @@ export type Files = {
 
 /** An explicit policy grants only the listed absolute virtual roots. */
 export type Permissions = {
+  /** Keep only these environment variable names. Omit to inherit the view's environment. */
+  env?: readonly string[]
   /** Read files at or under each path. */
   read?: readonly string[]
   /** Modify files at or under each path. Guarded operations require read access too. */

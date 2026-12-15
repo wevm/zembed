@@ -157,6 +157,8 @@ pub struct Create {
     pub permissions: Option<files::Permissions>,
     /// Initial ceilings.
     pub limits: Limits,
+    /// Variables that Node runs read from `process.env`. The host's environment never leaks in.
+    pub env: BTreeMap<String, String>,
     /// Every run reads this clock instead of the host's.
     pub clock: Option<crate::Clock>,
     /// Every run draws these numbers and bytes instead of the system's entropy.
@@ -184,6 +186,15 @@ impl Create {
         self.limits.memory_bytes = Some(bytes);
         self
     }
+}
+
+fn environment(env: &BTreeMap<String, String>) -> Result<Vec<String>, HostError> {
+    for (name, value) in env {
+        if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
+            return Err(HostError::Unsupported);
+        }
+    }
+    Ok(env.keys().cloned().collect())
 }
 
 /// Each omitted list inherits its parent. An empty list removes every name in that list.
@@ -431,6 +442,8 @@ pub struct Capabilities {
     pub permissions: Option<files::Permissions>,
     /// Effective ceilings, including inherited defaults.
     pub limits: Limits,
+    /// Variable names that Node runs read from `process.env`.
+    pub env: Vec<String>,
     /// Allowed interpreters.
     pub languages: Vec<String>,
     /// Granted custom tools.
@@ -521,12 +534,22 @@ struct Active {
 pub(crate) struct Shared {
     binding: std::hash::RandomState,
     pub(crate) journal: Option<Arc<native::Journal>>,
+    #[cfg(feature = "web")]
+    env: BTreeMap<String, String>,
     actions: BTreeMap<String, Handler>,
     language: Language,
     active: Mutex<Active>,
 }
 
 impl Shared {
+    // A view keeps names. Each cell borrows only the matching owner values.
+    #[cfg(feature = "web")]
+    fn environment(&self, names: &[String]) -> BTreeMap<String, String> {
+        let mut env = self.env.clone();
+        env.retain(|name, _| names.contains(name));
+        env
+    }
+
     pub(crate) fn check(&self) -> Result<(), Error> {
         if self.lock().closed {
             return Err(Error::Closed);
@@ -591,6 +614,7 @@ impl JavaScript {
     pub(crate) fn providers(&self, grants: crate::Grants) -> crate::providers::Adapter {
         let host = crate::providers::Adapter {
             host: self.sandbox.clone(),
+            env: self.shared.environment(&self.grants.capabilities.env),
             random: self.shared.journal.as_ref().and_then(|j| j.random.clone()),
             private: false,
         };
@@ -731,6 +755,7 @@ impl Sandbox {
             #[cfg(feature = "node")]
             workspace: Arc::new(crate::providers::Adapter {
                 host: tool.sandbox.clone(),
+                env: options.env.clone(),
                 random: options.random.clone(),
                 private: false,
             }),
@@ -740,6 +765,7 @@ impl Sandbox {
                 cwd: None,
                 permissions: None,
                 limits: Limits::default(),
+                env: environment(&options.env)?,
                 languages,
                 tools: custom,
             }),
@@ -769,6 +795,8 @@ impl Sandbox {
         let shared = Arc::new(Shared {
             binding: std::hash::RandomState::new(),
             journal,
+            #[cfg(feature = "web")]
+            env: options.env.clone(),
             actions,
             language: if tool.typescript {
                 Language::Ts
@@ -831,6 +859,7 @@ impl View {
         caps.permissions = fs.access.as_ref().map(|a| files::Permissions {
             read: a.read.split_terminator('\0').map(str::to_owned).collect(),
             write: a.write.split_terminator('\0').map(str::to_owned).collect(),
+            env: None,
         });
         // Guest file calls reserve their own budget, so only the handler's view is metered.
         let mut inner = fs.clone();
@@ -916,11 +945,30 @@ impl View {
         let Scope {
             cwd, permissions, ..
         } = options;
-        let grants = self.js.grants.narrow(Scope {
+        let mut grants = self.js.grants.narrow(Scope {
             tools: options.tools,
             limits: options.limits,
             ..Scope::default()
         })?;
+        let env = permissions.as_ref().and_then(|p| p.env.clone());
+        if let Some(names) = env {
+            let mut seen = BTreeSet::new();
+            if names
+                .iter()
+                .any(|name| name.is_empty() || !seen.insert(name.as_str()))
+            {
+                return Err(HostError::Unsupported);
+            }
+            let caps = Arc::make_mut(&mut grants.capabilities);
+            if names.iter().any(|name| !caps.env.contains(name)) {
+                return Err(HostError::Denied);
+            }
+            caps.env = names;
+        }
+        // A permissions value that names only variables leaves file grants alone without fs.
+        let files = self.js.grants.files;
+        let permissions =
+            permissions.filter(|p| files || !p.read.is_empty() || !p.write.is_empty());
         let mut fs = self.js.fs.scope(cwd, permissions, grants.files)?;
         fs.branch = self.js.fs.branch.child();
         fs.meter.clone_from(&self.fs.meter);
@@ -1140,6 +1188,9 @@ impl Scoped {
             #[cfg(not(feature = "node"))]
             let adapter = crate::providers::Adapter::default();
             handle.set_host(Arc::new(crate::providers::Adapter {
+                env: self
+                    .shared
+                    .environment(&driver.view.js.grants.capabilities.env),
                 random: self.shared.journal.as_ref().and_then(|j| j.random.clone()),
                 ..adapter
             }));

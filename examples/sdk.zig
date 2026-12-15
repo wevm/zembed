@@ -253,8 +253,8 @@ fn echo(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.A
 fn workspace(init: std.process.Init, node: bool) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         .random = .{ .number = random, .bytes = fill },
+        .env = &.{ .{ .name = "MODE", .value = "demo" }, .{ .name = "EXTRA", .value = "1" } },
         .tools = &.{sdk.javascript(.{ .sandbox = .{
-            .env = &.{ .{ .name = "MODE", .value = "demo" }, .{ .name = "EXTRA", .value = "1" } },
             .fs = file,
             .read = &.{"/work"},
             .exchange = exchange,
@@ -264,13 +264,13 @@ fn workspace(init: std.process.Init, node: bool) !void {
     const web = "if (Math.random() !== 0.25) throw Error('Missing provider')\n" ++
         "if (__zembedHost('exchange', 'read') !== 'ok') throw Error('Missing exchange')\n";
     const files =
-        \\if (process.env.MODE !== 'demo' || process.env.EXTRA !== undefined) throw Error()
+        \\if (process.env.MODE !== 'demo' || process.env.EXTRA !== '1') throw Error()
         \\const fs = await import('node:fs')
         \\if (fs.readFileSync('/work/public', 'utf8') !== 'hi') throw Error()
         \\if (fs.existsSync('/work/public2')) throw Error()
     ;
     var session = try sandbox.js.session.create(.{
-        .sandbox = .{ .env = &.{"MODE"}, .read = &.{"/work/public"} },
+        .sandbox = .{ .read = &.{"/work/public"} },
     });
     defer session.deinit();
     var diag = sdk.Diagnostics.init(init.gpa);
@@ -285,6 +285,15 @@ fn workspace(init: std.process.Init, node: bool) !void {
         else => |e| return e,
     };
     defer result.deinit();
+    if (!node) return;
+    // A scope keeps only the named variables and cannot add one the owner lacks.
+    const narrow = try sandbox.scope(.{ .permissions = .{ .env = &.{"MODE"} } });
+    if (narrow.capabilities.env.len != 1) return error.Unexpected;
+    var fresh = try narrow.js.exec("text([process.env.MODE, process.env.EXTRA ?? null])", .{});
+    defer fresh.deinit();
+    try std.testing.expectEqualStrings("[\"demo\",null]", fresh.output[0].text);
+    const wider = narrow.scope(.{ .permissions = .{ .env = &.{"EXTRA"} } });
+    try std.testing.expectError(error.Denied, wider);
 }
 
 fn exchange(_: ?*anyopaque, request: []const u8, out: *std.Io.Writer) bool {

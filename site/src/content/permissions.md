@@ -6,6 +6,8 @@ Omit `tools` or a limit to inherit it. Pass `tools: []` to disable every tool. W
 
 With `fs`, use `cwd` for relative paths and `permissions` for private `read` and `write` roots. An explicit `permissions` object replaces both lists. An empty object denies all private file access.
 
+`Sandbox.create({ env })` sets the variables that Node runs read from `process.env`. The host's environment never leaks in. Pass `permissions: { env: ['HOME'] }` to keep only some names. A name the view lacks fails with `denied`. `capabilities.env` lists the names a view keeps. Sessions and manual cells read the owner's variables.
+
 Call `view.revoke()` to cancel active runs when the task ends. The view and all its descendants expire together. The owner and sibling views keep their grants. Revocation cannot undo an external write.
 
 ![The owner sets the ceiling. A view can only narrow it, and one run can narrow it again.](/scope.svg)

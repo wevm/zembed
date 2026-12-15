@@ -17,6 +17,9 @@ Replace `Os` with `Sandbox` in TypeScript, Zig and Rust. In Rust, import the `sa
 |Zero clocks and a fixed seed in fresh runs|Fresh runs read the host clocks and entropy. Supply `clock` and `random` for replay.|
 |Zig `JavaScriptSandbox.clock`, `.random`, `.bytes` and `Grants.clock`, `.random`, `.bytes`|Use `Sandbox.Create.clock` and `.random`. A scope cannot remove them.|
 |Rust `JavaScriptSandbox::clock`, `random`, `bytes` and the matching `Grants` fields|Use `sandbox::Create { clock, random }` with `zembed::Clock` and `zembed::Random`.|
+|`javascript({ sandbox: { env: ['HOME'] } })`, which copied host variables by name|Pass values to `Sandbox.create({ env: { HOME: '/home/agent' } })`. Narrow a view with `scope({ permissions: { env: ['HOME'] } })`. A session or manual cell can no longer narrow env.|
+|Zig `JavaScriptSandbox.env` and `Grants.env`|Use `Sandbox.Create.env` and `Sandbox.Permissions.env`. `Capabilities.env` lists the kept names.|
+|Rust `JavaScriptSandbox::env` and `Grants::env`|Use `sandbox::Create { env }` and `files::Permissions { env }`. `Capabilities::env` lists the kept names.|
 |A raw Wasm host that passes only WASI imports|Add `zembed.journal(cell, kind)`. It returns wall time for kind 0, monotonic time for 1 and a number in [0, 1) for 2. Only cells after `zcc_journal(cell, 1)` call it.|
 
 Replace `zembed/programs` with `zembed/tools`. Pass registrations to `Sandbox.create({ tools })` and names to `scope({ tools })`. In a manual cell, the guest expression `tools.price()` still creates a [pending request](#states) for the host to settle.

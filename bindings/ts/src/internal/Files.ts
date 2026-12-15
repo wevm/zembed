@@ -99,7 +99,7 @@ type Options = { cwd?: string; permissions?: Permissions }
 /** One restricted view of the sandbox's shared volume. */
 export type View = {
   cwd: string
-  permissions: Readonly<Required<Permissions>>
+  permissions: Readonly<Required<Omit<Permissions, 'env'>>>
   fs: Files
   during(signal: AbortSignal): Files
   provider(request: FileRequest): Json
@@ -560,7 +560,7 @@ function narrow(access: Access, options: Options) {
     (!permissions ||
       typeof permissions !== 'object' ||
       Array.isArray(permissions) ||
-      Object.keys(permissions).some((k) => k !== 'read' && k !== 'write'))
+      Object.keys(permissions).some((k) => k !== 'read' && k !== 'write' && k !== 'env'))
   )
     throw new HostError('unsupported')
   return {

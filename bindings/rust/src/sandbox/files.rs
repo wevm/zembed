@@ -12,6 +12,8 @@ pub struct Permissions {
     pub read: Vec<String>,
     /// Writable paths and subtrees.
     pub write: Vec<String>,
+    /// Keep only these environment variable names. None inherits the view's environment.
+    pub env: Option<Vec<String>>,
 }
 
 /// One private volume revision.

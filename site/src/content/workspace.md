@@ -147,4 +147,4 @@ The cell emits `42`. The provider never opens a host file.
 
 > **Environment**
 >
-> In the TypeScript Node image, `sandbox.env` names the host variables to copy at start. Keep the list narrow. The [SDK integration examples](https://github.com/wevm/zembed/tree/f602298/bindings/ts/src/Cell.test.ts) include real workspace operations.
+> Pass values to `Sandbox.create({ env })` and narrow them with `scope({ permissions: { env } })`. Node runs read them from `process.env`. The [SDK integration examples](https://github.com/wevm/zembed/tree/f602298/bindings/ts/src/Cell.test.ts) include real workspace operations.

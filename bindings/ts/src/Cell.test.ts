@@ -44,38 +44,42 @@ describe('create', () => {
   test('inherits, restricts and restores independent grants on the same machine', async () => {
     const search = () => 'found'
     const tools = { search }
-    const env = ['NODE_ENV']
+    const env: Record<string, string> = { NODE_ENV: 'test', SECRET: 'hidden' }
     await using os = await Sandbox.create({
+      env,
       tools: [
         javascript({
           lib: ['web', 'node', 'web'],
-          sandbox: { env },
           limits: { memoryBytes: 16 << 20, maxChecks: 4 },
         }),
         tool({ name: 'catalog', actions: tools }),
       ],
     })
     tools.search = () => 'changed'
-    env.length = 0
+    env.NODE_ENV = 'changed'
     const source = `text([await sandbox.catalog.search().catch(() => null),process.env.NODE_ENV ?? null])`
-    for (const useTools of [true, false])
-      for (const useEnv of [true, false]) {
-        const result = await turn(os, {
-          source,
-          ...(useTools ? {} : { tools: ['js'] }),
-          ...(useEnv ? {} : { sandbox: {} }),
-        })
-        expect(result).toStrictEqual({
-          output: [
-            {
-              type: 'text',
-              text: JSON.stringify([useTools ? 'found' : null, useEnv ? 'test' : null]),
-            },
-          ],
-          stored: {},
-          status: 'ok',
-        })
-      }
+    for (const useTools of [true, false]) {
+      const result = await turn(os, { source, ...(useTools ? {} : { tools: ['js'] }) })
+      expect(result).toStrictEqual({
+        output: [{ type: 'text', text: JSON.stringify([useTools ? 'found' : null, 'test']) }],
+        stored: {},
+        status: 'ok',
+      })
+    }
+    // A scope keeps only the named variables. It cannot add one the owner lacks.
+    const read = 'text([process.env.NODE_ENV ?? null, process.env.SECRET ?? null])'
+    expect(os.capabilities.env).toStrictEqual(['NODE_ENV', 'SECRET'])
+    const narrow = os.scope({ permissions: { env: ['NODE_ENV'] } })
+    expect(narrow.capabilities.env).toStrictEqual(['NODE_ENV'])
+    expect((await narrow.js.exec(read)).output).toStrictEqual([
+      { type: 'text', text: '["test",null]' },
+    ])
+    expect((await os.js.exec(read)).output).toStrictEqual([
+      { type: 'text', text: '["test","hidden"]' },
+    ])
+    expect(() => narrow.scope({ permissions: { env: ['SECRET'] } })).toThrow('denied')
+    expect(() => os.scope({ permissions: { env: ['HOME'] } })).toThrow('denied')
+    await expect(Sandbox.create({ env: { 'A=B': 'x' } })).rejects.toThrow('unsupported')
     // @ts-expect-error Untyped callers cannot install callbacks or use a stale allowlist.
     await expect(turn(os, { source, programs: [] })).rejects.toThrow('policy')
     // @ts-expect-error Even registered callbacks cannot replace the list of names.
@@ -264,7 +268,7 @@ describe('create', () => {
       'mismatch',
     )
     await expect(
-      Sandbox.create({ tools: [javascript({ image, sandbox: { env: ['HOME'] } })] }),
+      Sandbox.create({ tools: [javascript({ image, sandbox: { fs: { provider: () => null } } })] }),
     ).rejects.toThrow('compatible')
     await expect(
       Sandbox.create({ tools: [javascript({ lib: ['bogus' as 'web'] })] }),

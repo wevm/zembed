@@ -13,10 +13,12 @@ import type { Filesystem, Invocation, JavaScript, Tool } from './tools/index.js'
 export type Capabilities = {
   /** Private working directory, absent without the filesystem grant. */
   readonly cwd?: string
+  /** Environment variable names that Node runs read from `process.env`. */
+  readonly env: readonly string[]
   /** Effective ceilings for a fresh run. */
   readonly limits: Readonly<Required<Limits>>
   /** Effective roots, absent without the filesystem grant. */
-  readonly permissions?: Readonly<Required<Permissions>>
+  readonly permissions?: Readonly<Required<Omit<Permissions, 'env'>>>
   /** Custom namespaces available to this view. */
   readonly tools: readonly string[]
   /** Interpreters this view can run. */
@@ -63,7 +65,7 @@ export type Scope = {
   cwd?: string
   /** Inherit omitted ceilings individually. */
   limits?: Limits
-  /** Replace file grants. An empty object denies all file access. */
+  /** Replace file grants and narrow `env`. An empty object denies all file access. */
   permissions?: Permissions
   /** Keep only these installed tools. Omit to inherit, or pass `[]` to disable all. */
   tools?: readonly string[]
@@ -112,6 +114,7 @@ type Surface<name extends Name, custom extends Tool> = Bound<custom> &
 
 type Grants = {
   capabilities: Pick<Capabilities, 'languages' | 'tools'>
+  env: Readonly<Record<string, string>>
   revoked?: AbortSignal
   files?: Volume.View
   fs: boolean
@@ -149,6 +152,11 @@ function names<T extends string>(input: readonly T[], allowed: readonly T[]): re
 function restrict(base: Grants, options: Scope): Grants {
   const { limits, tools } = options
   const next = { ...base }
+  const env = options.permissions?.env
+  if (env !== undefined) {
+    const kept = names(env, Object.keys(base.env))
+    next.env = Object.freeze(Object.fromEntries(kept.map((name) => [name, base.env[name]!])))
+  }
   if (tools !== undefined) {
     const { tools: custom, languages } = base.capabilities
     const allowed = [...languages, ...custom]
@@ -330,6 +338,7 @@ function guestFiles(fs: Files, method: keyof Files, input: Json) {
 function bindings(grants: Grants) {
   const files = grants.fs ? grants.files : undefined
   const names = [...grants.capabilities.languages, ...grants.capabilities.tools]
+  const { env } = grants
   if (files) names.push('fs')
   const fs: NonNullable<PolicyInput['fs']> = files
     ? { ...files.permissions, provider: files.provider }
@@ -338,7 +347,7 @@ function bindings(grants: Grants) {
           throw new HostError('denied')
         },
       }
-  return { names, fs, cwd: files?.cwd ?? '/work' }
+  return { names, fs, cwd: files?.cwd ?? '/work', env }
 }
 
 type Methods = Record<string, Record<string, (input?: Json) => Promise<Json>>>
@@ -554,6 +563,7 @@ function view(machine: Machine, grants: Grants): Installed {
     ...actions(machine, grants),
     capabilities: Object.freeze({
       ...grants.capabilities,
+      env: Object.freeze(Object.keys(grants.env)),
       limits: Object.freeze(grants.limits),
       ...(files && { cwd: files.cwd, permissions: files.permissions }),
     }),
@@ -562,7 +572,13 @@ function view(machine: Machine, grants: Grants): Installed {
     scope(options) {
       if (machine.controller.signal.aborted || grants.revoked?.aborted)
         throw new HostError('closed')
-      keys(options, grants.files ? ['cwd', 'limits', 'permissions', 'tools'] : ['limits', 'tools'])
+      keys(
+        options,
+        grants.files
+          ? ['cwd', 'limits', 'permissions', 'tools']
+          : ['limits', 'permissions', 'tools'],
+      )
+      if (!grants.files && options.permissions) keys(options.permissions, ['env'])
       const next = restrict(grants, options)
       const controller = new AbortController()
       next.revoked = grants.revoked
@@ -697,6 +713,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   keys(options, [
     'clock',
     'cwd',
+    'env',
     'files',
     'id',
     'limits',
@@ -725,13 +742,14 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   }
   if (js) keys(js, ['cells', 'name'])
   if (fs) keys(fs, ['module', 'name'])
-  else keys(options, ['clock', 'limits', 'random', 'tools'])
+  else keys(options, ['clock', 'env', 'limits', 'random', 'tools'])
   const grants = restrict(
     {
       capabilities: Object.freeze({
         tools: Object.freeze(custom.map((p) => p.name)),
         languages: Object.freeze(js ? (['js'] as const) : []),
       }),
+      env: environment(options.env),
       fs: !!fs,
       limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
     },
@@ -749,6 +767,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     structuredClone({
       ...options,
       clock: undefined,
+      env: undefined,
       random: undefined,
       tools: undefined,
       store: undefined,
@@ -857,6 +876,17 @@ export type Store = {
   writeBlocks(options: { blocks: readonly Block[]; id: string }): Promise<void>
 }
 
+function environment(input: create.Options['env'] = {}): Grants['env'] {
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw new HostError('unsupported')
+  const entries = Object.entries(input)
+  for (const [name, value] of entries) {
+    if (!name || /[=\0]/.test(name) || typeof value !== 'string' || value.includes('\0'))
+      throw new HostError('unsupported')
+  }
+  return Object.freeze(Object.fromEntries(entries))
+}
+
 /** Time and randomness for every run. Omit both to read the host's clocks and entropy. */
 type Sources = {
   /** Replace `Date` and `performance.now()`, for example with a replay journal, in milliseconds. */
@@ -883,6 +913,11 @@ export declare namespace create {
   /** Register each tool at most once. */
   type Options<P extends Tools = Tools> = FileOptions &
     Sources & {
+      /**
+       * Variables that Node runs read from `process.env`. The host's environment never leaks in.
+       * @default {}
+       */
+      env?: Readonly<Record<string, string>>
       /** Set ceilings for every run on this sandbox. */
       limits?: Limits
       /** Replace matching defaults and grant registered host calls. @default [] */

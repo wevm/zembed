@@ -47,7 +47,6 @@ pub const Limits = struct {
 pub const JavaScriptSandbox = struct {
     context: ?*anyopaque = null,
     cwd: ?[]const u8 = null,
-    env: []const Variable = &.{},
     /// Read one Nanocode request and write its JSON reply, or return false to deny it.
     /// The provider must confine symlinks and directory entries to the virtual workspace.
     /// The request and writer last only for this call.
@@ -56,8 +55,6 @@ pub const JavaScriptSandbox = struct {
     write: []const []const u8 = &.{},
     /// A custom image's synchronous string exchange. Write a JSON string or deny the request.
     exchange: ?*const fn (?*anyopaque, []const u8, *Io.Writer) bool = null,
-
-    pub const Variable = struct { name: []const u8, value: []const u8 };
 };
 
 /// Replaces `Date` and `performance.now()` in every run, for example with a replay journal.
@@ -78,7 +75,6 @@ pub const Random = struct {
 
 /// Omitted grants inherit. Empty lists and false remove access. No grant adds a provider.
 pub const Grants = struct {
-    env: ?[]const []const u8 = null,
     read: ?[]const []const u8 = null,
     write: ?[]const []const u8 = null,
     exchange: bool = true,
@@ -89,6 +85,9 @@ const Adapter = struct {
     allocator: Allocator,
     io: Io,
     random: ?Random = null,
+    /// The owner's variables and the names this cell's view keeps.
+    env: []const Sandbox.Variable = &.{},
+    names: Sandbox.Names = &.{},
     sandbox: JavaScriptSandbox,
     grants: Grants,
     files: ?Sandbox.Files = null,
@@ -146,12 +145,10 @@ const Adapter = struct {
             if (self.files != null) try out.writeAll("\"append\":true,");
             try out.writeAll("\"env\":{");
             var comma = false;
-            for (s.env) |entry| {
-                if (grants.env) |names| {
-                    for (names) |name| {
-                        if (eql(name, entry.name)) break;
-                    } else continue;
-                }
+            for (self.env) |entry| {
+                for (self.names) |name| {
+                    if (eql(name, entry.name)) break;
+                } else continue;
                 if (comma) try out.writeByte(',');
                 try out.print("{f}:{f}", .{
                     std.json.fmt(entry.name, .{}),
@@ -593,7 +590,6 @@ pub const Sessions = struct {
         return self.restoreScoped(snapshot, .{
             .read = &.{},
             .write = &.{},
-            .env = &.{},
             .exchange = false,
         });
     }
@@ -848,6 +844,8 @@ pub const Cell = struct {
             .allocator = runtime.allocator,
             .io = runtime.shared.io,
             .random = runtime.shared.random,
+            .env = runtime.shared.env,
+            .names = policy.grants.env,
             .sandbox = runtime.config.sandbox orelse .{},
             .grants = grants,
         };
@@ -1429,6 +1427,7 @@ pub const Sandbox = struct {
         has_js: bool,
         tree: ?volume.Volume = null,
         stored: ?*stores.Owner = null,
+        env: []const Variable = &.{},
         clock: ?Clock = null,
         random: ?Random = null,
         identity: [16]u8 = @splat(0),
@@ -1508,7 +1507,14 @@ pub const Sandbox = struct {
         input: ?[]const u8 = null,
         id: u32 = 1,
     };
-    pub const Permissions = struct { read: Names = &.{}, write: Names = &.{} };
+    pub const Permissions = struct {
+        read: Names = &.{},
+        write: Names = &.{},
+        /// Keep only these variable names. Null inherits the view's environment.
+        env: ?Names = null,
+    };
+    /// One variable that Node runs read from `process.env`.
+    pub const Variable = struct { name: []const u8, value: []const u8 };
     pub const Seed = struct { path: []const u8, data: []const u8 };
 
     pub const JavaScriptOptions = struct {
@@ -1528,6 +1534,8 @@ pub const Sandbox = struct {
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
         limits: struct { fuel: u64 = 10_000_000_000, memory_bytes: u32 = 64 << 20 } = .{},
+        /// Variable names that Node runs read from `process.env`.
+        env: Names = &.{},
         languages: Names,
         /// Custom tool names in registration order.
         tools: Names,
@@ -1548,6 +1556,8 @@ pub const Sandbox = struct {
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
         limits: @FieldType(Scope, "limits") = .{},
+        /// Variables that Node runs read from `process.env`. The host's environment never leaks in.
+        env: []const Variable = &.{},
         /// Every run reads this clock instead of the host's.
         clock: ?Clock = null,
         /// Every run draws these numbers and bytes instead of the host's entropy.
@@ -1568,6 +1578,27 @@ pub const Sandbox = struct {
         for (names, 0..) |name, i| {
             if (name.len == 0 or contains(names[0..i], name)) return error.Unsupported;
         }
+    }
+
+    // The owner copies each variable once. Views keep names and borrow these values.
+    fn environment(shared: *Shared, variables: []const Variable) Admission!Names {
+        const gpa = shared.arena.allocator();
+        const copies = try gpa.alloc(Variable, variables.len);
+        const names = try gpa.alloc([]const u8, variables.len);
+        for (variables, copies, names, 0..) |variable, *copy, *name, i| {
+            const bad = std.mem.indexOfAny(u8, variable.name, "=\x00") != null;
+            if (bad or std.mem.indexOfScalar(u8, variable.value, 0) != null)
+                return error.Unsupported;
+            copy.* = .{
+                .name = try gpa.dupe(u8, variable.name),
+                .value = try gpa.dupe(u8, variable.value),
+            };
+            name.* = copy.name;
+            if (variable.name.len == 0 or contains(names[0..i], variable.name))
+                return error.Unsupported;
+        }
+        shared.env = copies;
+        return names;
     }
 
     /// The allocator and I/O implementation must outlive this owner and all active runs.
@@ -1697,6 +1728,7 @@ pub const Sandbox = struct {
                 .permissions = if (files) .{ .read = &.{"/work"}, .write = &.{"/work"} } else null,
                 .languages = if (js != null) &.{"js"} else &.{},
                 .tools = names,
+                .env = try environment(shared, options.env),
             },
         };
         const root = try ceiling.view(.{
@@ -1942,6 +1974,11 @@ pub const Sandbox = struct {
                 // A nested run may outlive the caller's scratch after cancellation.
                 child.grants.tools = try gpa.dupe([]const u8, self.grants.tools);
             }
+            if (options.permissions) |p| if (p.env) |names| {
+                try validate(names);
+                for (names) |name| if (!contains(self.grants.env, name)) return error.Denied;
+                child.grants.env = try gpa.dupe([]const u8, names);
+            };
             const base = self.grants.limits;
             const fuel = options.limits.fuel orelse base.fuel;
             const memory = options.limits.memory_bytes orelse base.memory_bytes;
@@ -1956,7 +1993,12 @@ pub const Sandbox = struct {
             const gpa = self.shared.arena.allocator();
             var narrowed = try self.narrow(gpa, options);
             narrowed.temporary_tools = false;
-            if (options.cwd != null or options.permissions != null) {
+            // A permissions value that names only variables leaves file grants alone without fs.
+            const files = if (options.permissions) |p|
+                self.files or p.read.len != 0 or p.write.len != 0
+            else
+                false;
+            if (options.cwd != null or files) {
                 const tree = if (self.shared.tree) |*t| t else return error.Unsupported;
                 if (!self.files) return error.Denied;
                 var read: [volume.max_roots]u8 = undefined;
@@ -2363,7 +2405,6 @@ pub const Sandbox = struct {
             return self.restoreScoped(snapshot, .{
                 .read = &.{},
                 .write = &.{},
-                .env = &.{},
                 .exchange = false,
             });
         }

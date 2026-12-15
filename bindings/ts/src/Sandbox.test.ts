@@ -5,7 +5,12 @@ import { fs, javascript, tool } from 'zembed/tools'
 import { memory } from 'zembed/stores'
 
 const limits = { fuel: 10_000_000_000, memoryBytes: 64 << 20 }
-const defaultFiles = { cwd: '/work', permissions: { read: ['/work'], write: ['/work'] }, limits }
+const defaultFiles = {
+  cwd: '/work',
+  env: [],
+  permissions: { read: ['/work'], write: ['/work'] },
+  limits,
+}
 
 describe('create', () => {
   test('keeps tools under sandbox so no tool name clashes with a global', async () => {
@@ -270,14 +275,19 @@ describe('scope', () => {
       const view = sandbox.scope({ tools: grants })
       grants.length = 0
       expect('close' in view).toBe(false)
-      expect(view.capabilities).toStrictEqual({ limits, tools: ['market'], languages: ['js'] })
+      expect(view.capabilities).toStrictEqual({
+        env: [],
+        limits,
+        tools: ['market'],
+        languages: ['js'],
+      })
       expect(await view.js.exec('text(2 * await sandbox.market.price())')).toStrictEqual({
         output: [{ text: '42', type: 'text' }],
         status: 'ok',
         stored: {},
       })
       const bare = view.scope({ tools: ['js'] })
-      expect(bare.capabilities).toStrictEqual({ limits, tools: [], languages: ['js'] })
+      expect(bare.capabilities).toStrictEqual({ env: [], limits, tools: [], languages: ['js'] })
       expect(await bare.js.exec('await sandbox.market.price()')).toStrictEqual({
         output: [],
         status: 'denied',
@@ -303,7 +313,7 @@ describe('scope', () => {
         tool: 'market.price',
       })
       const disabled = view.scope({ tools: [] })
-      expect(disabled.capabilities).toStrictEqual({ limits, tools: [], languages: [] })
+      expect(disabled.capabilities).toStrictEqual({ env: [], limits, tools: [], languages: [] })
       expect(() => disabled.scope({ tools: ['js'] })).toThrow(new Sandbox.HostError('denied'))
       expect(() => view.scope({ tools: ['js', 'js'] })).toThrow(
         new Sandbox.HostError('unsupported'),

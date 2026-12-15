@@ -114,7 +114,6 @@ impl<'r> Sessions<'r> {
             Limits::default(),
             #[cfg(feature = "web")]
             Grants {
-                env: Some(vec![]),
                 read: Some(vec![]),
                 write: Some(vec![]),
                 exchange: Some(false),

@@ -12,8 +12,6 @@ pub type Workspace = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
 pub struct JavaScriptSandbox {
     /// Virtual working directory. The guest defaults to `/work`.
     pub cwd: Option<String>,
-    /// Explicit environment entries, never the process environment.
-    pub env: BTreeMap<String, String>,
     /// Node workspace. Only the listed roots reach this callback.
     pub fs: Option<Workspace>,
     /// Absolute virtual roots for reads and directory listings.
@@ -30,8 +28,6 @@ pub type Exchange = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 /// Restrictions on the runtime sandbox. An omitted field inherits the runtime grant.
 #[derive(Debug, Default, Clone)]
 pub struct Grants {
-    /// Keep only these environment keys.
-    pub env: Option<Vec<String>>,
     /// Intersect the readable roots with these virtual paths.
     pub read: Option<Vec<String>>,
     /// Intersect the writable roots with these virtual paths.
@@ -78,6 +74,8 @@ fn intersect(roots: Vec<String>, requested: Option<Vec<String>>) -> Vec<String> 
 #[derive(Clone, Default)]
 pub(crate) struct Adapter {
     pub(crate) host: JavaScriptSandbox,
+    /// The variables this cell's view keeps from the owner's environment.
+    pub(crate) env: BTreeMap<String, String>,
     /// The sandbox's random source. Without one, crypto reads the system's entropy.
     pub(crate) random: Option<Random>,
     pub(crate) private: bool,
@@ -86,9 +84,6 @@ pub(crate) struct Adapter {
 impl Adapter {
     pub(crate) fn restrict(mut self, grants: Grants) -> Self {
         let host = &mut self.host;
-        if let Some(names) = grants.env {
-            host.env.retain(|name, _| names.contains(name));
-        }
         host.read = intersect(std::mem::take(&mut host.read), grants.read);
         host.write = intersect(std::mem::take(&mut host.write), grants.write);
         if grants.exchange == Some(false) {
@@ -102,7 +97,7 @@ impl Adapter {
         let (op, input): (&str, Value) = serde_json::from_slice(request).ok()?;
         let reply = match op {
             "info" if input.is_null() => {
-                let mut info = json!({"connected": host.fs.is_some(), "env": host.env});
+                let mut info = json!({"connected": host.fs.is_some(), "env": self.env});
                 if self.private {
                     info.as_object_mut()?
                         .insert("append".into(), Value::Bool(true));

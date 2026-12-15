@@ -10,7 +10,12 @@ export type Defaults = CellOptions & {
   /** The sandbox's numbers and bytes, which every cell draws instead of the host's. */
   random?: { bytes: (length: number) => Uint8Array; number: () => number } | undefined
   /** Capture the active volume after both images initialize. */
-  bindings(): { names: string[]; fs: NonNullable<Sandbox['fs']>; cwd: string }
+  bindings(): {
+    names: string[]
+    fs: NonNullable<Sandbox['fs']>
+    cwd: string
+    env: Readonly<Record<string, string>>
+  }
   /** Owner cancellation also interrupts a running session. */
   signal: AbortSignal
   /** Bind tool calls to one turn's grants and budget. */
@@ -42,7 +47,7 @@ function inside(name: string, roots: readonly string[] = []) {
 function grants(input: Sandbox, base?: Sandbox): Sandbox {
   const result: Sandbox = {}
   for (const key of Object.keys(input)) {
-    if (!['fs', 'net', 'env', 'exchange'].includes(key)) deny()
+    if (!['fs', 'net', 'exchange'].includes(key)) deny()
   }
   if (input.exchange !== undefined) {
     if (typeof input.exchange !== 'function' || (base && input.exchange !== base.exchange)) deny()
@@ -66,12 +71,6 @@ function grants(input: Sandbox, base?: Sandbox): Sandbox {
       if (!/^[a-z0-9.-]+$/.test(host) || (base && !base.net?.allow.includes(host))) deny()
     }
     result.net = { allow }
-  }
-  if (input.env) {
-    result.env = [...input.env]
-    for (const name of result.env) {
-      if (typeof name !== 'string' || (base && !base.env?.includes(name))) deny()
-    }
   }
   return result
 }
@@ -201,18 +200,18 @@ function file(fs: NonNullable<Sandbox['fs']>, input: unknown): Json {
 
 /** Handle only known requests. Never forward arbitrary guest fields to a provider. */
 export function dispatch(
-  policy: Sandbox & { cwd?: string; random?: Defaults['random'] },
+  policy: Sandbox & {
+    cwd?: string
+    env?: Readonly<Record<string, string>>
+    random?: Defaults['random']
+  },
   request: unknown,
 ): Json {
   if (!Array.isArray(request) || request.length !== 2) deny()
   const op: unknown = request[0]
   const input: unknown = request[1]
   if (op === 'info') {
-    const env: Record<string, string> = Object.create(null)
-    for (const name of policy.env ?? []) {
-      const value = globalThis.process?.env?.[name]
-      if (value !== undefined) env[name] = value
-    }
+    const env = { ...policy.env }
     return { connected: !!policy.fs, env, append: true, ...(policy.cwd && { cwd: policy.cwd }) }
   }
   if (op === 'fs' && policy.fs) return file(policy.fs, input)

@@ -458,7 +458,6 @@ impl sandbox::JavaScript {
     pub fn restore_with_limits(&self, snapshot: &[u8], limits: Limits) -> Result<Cell, Error> {
         #[cfg(feature = "web")]
         let grants = Grants {
-            env: Some(vec![]),
             read: Some(vec![]),
             write: Some(vec![]),
             exchange: Some(false),
