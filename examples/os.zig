@@ -276,9 +276,12 @@ fn checkScope(gpa: std.mem.Allocator, view: sdk.Sandbox.View) !void {
     } else |err| if (err != error.Denied) return err;
     var first = try bare.js.exec("globalThis.x=1", .{});
     defer first.deinit();
-    var second = try bare.js.exec("text([typeof x,Date.now(),performance.now()])", .{});
+    // Each run starts with fresh globals on the host clock.
+    const fresh = "text([typeof x,Date.now()>1.7e12,performance.now()<1e4])";
+    var second = try bare.js.exec(fresh, .{});
     defer second.deinit();
-    if (!std.mem.eql(u8, second.output[0].text, "[\"undefined\",0,0]")) return error.Unexpected;
+    const want = "[\"undefined\",true,true]";
+    if (!std.mem.eql(u8, second.output[0].text, want)) return error.Unexpected;
     const failed = bare.js.exec("throw 'the cell ran past its step budget'", .{
         .diagnostics = &diag,
     });

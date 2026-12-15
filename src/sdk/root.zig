@@ -54,16 +54,26 @@ pub const JavaScriptSandbox = struct {
     fs: ?*const fn (?*anyopaque, std.json.Value, *Io.Writer) bool = null,
     read: []const []const u8 = &.{},
     write: []const []const u8 = &.{},
-    clock: ?Clock = null,
-    random: ?Number = null,
-    bytes: ?*const fn (?*anyopaque, []u8) bool = null,
     /// A custom image's synchronous string exchange. Write a JSON string or deny the request.
     exchange: ?*const fn (?*anyopaque, []const u8, *Io.Writer) bool = null,
 
     pub const Variable = struct { name: []const u8, value: []const u8 };
-    pub const Number = *const fn (?*anyopaque) f64;
-    /// Wall and monotonic clocks measure milliseconds.
-    pub const Clock = struct { wall: Number, monotonic: Number };
+};
+
+/// Replaces `Date` and `performance.now()` in every run, for example with a replay journal.
+/// Both readers return milliseconds. The host owns `context` for the sandbox's lifetime.
+pub const Clock = struct {
+    context: ?*anyopaque = null,
+    wall: *const fn (?*anyopaque) f64,
+    monotonic: *const fn (?*anyopaque) f64,
+};
+
+/// Replaces `Math.random()` with numbers in [0, 1) and fills `crypto` byte requests in every run.
+/// `bytes` returns false on failure. The host owns `context` for the sandbox's lifetime.
+pub const Random = struct {
+    context: ?*anyopaque = null,
+    number: *const fn (?*anyopaque) f64,
+    bytes: *const fn (?*anyopaque, []u8) bool,
 };
 
 /// Omitted grants inherit. Empty lists and false remove access. No grant adds a provider.
@@ -71,15 +81,14 @@ pub const Grants = struct {
     env: ?[]const []const u8 = null,
     read: ?[]const []const u8 = null,
     write: ?[]const []const u8 = null,
-    clock: bool = true,
-    random: bool = true,
-    bytes: bool = true,
     exchange: bool = true,
 };
 
 // The VM keeps this address across moves of the SDK cell. Only JSON crosses the bridge.
 const Adapter = struct {
     allocator: Allocator,
+    io: Io,
+    random: ?Random = null,
     sandbox: JavaScriptSandbox,
     grants: Grants,
     files: ?Sandbox.Files = null,
@@ -121,18 +130,16 @@ const Adapter = struct {
             return;
         }
         if (eql(op, "bytes")) {
-            if (!grants.bytes or input != .integer or input.integer < 0) return error.Denied;
+            if (input != .integer or input.integer < 0) return error.Denied;
             if (input.integer > out.buffer.len / 2) return error.Denied;
-            const fill = s.bytes orelse return error.Denied;
             const bytes = try gpa.alloc(u8, @intCast(input.integer));
-            if (!fill(s.context, bytes)) return error.Denied;
+            // Without a random source, crypto reads the host's entropy, as Node does.
+            if (self.random) |random| {
+                if (!random.bytes(random.context, bytes)) return error.Denied;
+            } else self.io.random(bytes);
             return std.json.Stringify.value(bytes, .{ .emit_strings_as_arrays = true }, out);
         }
         if (input != .null) return error.Denied;
-        if (eql(op, "policy")) return std.json.Stringify.value(.{
-            .clock = grants.clock and s.clock != null,
-            .random = grants.random and s.random != null,
-        }, .{}, out);
         if (eql(op, "info")) {
             const connected = s.fs != null or self.files != null;
             try out.print("{{\"connected\":{},", .{connected});
@@ -158,20 +165,7 @@ const Adapter = struct {
             }
             return out.writeByte('}');
         }
-        const number = if (eql(op, "random") and grants.random) blk: {
-            const random = s.random orelse return error.Denied;
-            const n = random(s.context);
-            if (n < 0 or n >= 1) return error.Denied;
-            break :blk n;
-        } else blk: {
-            if (!grants.clock) return error.Denied;
-            const clock = s.clock orelse return error.Denied;
-            if (eql(op, "wall")) break :blk clock.wall(s.context);
-            if (eql(op, "monotonic")) break :blk clock.monotonic(s.context);
-            return error.Denied;
-        };
-        if (!std.math.isFinite(number)) return error.Denied;
-        try out.print("{d}", .{number});
+        return error.Denied;
     }
 
     fn workspace(self: Adapter, gpa: Allocator, input: std.json.Value, out: *Io.Writer) !void {
@@ -600,7 +594,6 @@ pub const Sessions = struct {
             .read = &.{},
             .write = &.{},
             .env = &.{},
-            .bytes = false,
             .exchange = false,
         });
     }
@@ -844,26 +837,29 @@ pub const Cell = struct {
     fn init(runtime: CellContext, raw: backend.Cell, grants: Grants) Error!Cell {
         var cell: Cell = .{ .runtime = runtime, .raw = raw, .scratch = .init(runtime.allocator) };
         errdefer cell.deinit();
+        cell.raw.setSources(runtime.shared.sources());
         // Only the Node image supplies a module loader before the prelude starts.
         const policy = runtime.policy;
         const private = policy.files and raw.vm.realm.modules != 0;
-        if (runtime.config.sandbox != null or private) {
-            const adapter = try runtime.allocator.create(Adapter);
-            adapter.* = .{
-                .allocator = runtime.allocator,
-                .sandbox = runtime.config.sandbox orelse .{},
-                .grants = grants,
-            };
-            if (private and adapter.sandbox.fs == null) {
-                const permissions = policy.grants.permissions.?;
-                adapter.files = .{ .link = policy.branch.? };
-                adapter.sandbox.cwd = adapter.sandbox.cwd orelse policy.grants.cwd;
-                adapter.sandbox.read = permissions.read;
-                adapter.sandbox.write = permissions.write;
-            }
-            cell.adapter = adapter;
-            cell.raw.setHost(adapter, Adapter.call);
+        // Web and Node images take the adapter, so their crypto reads the sandbox's random source.
+        if (runtime.config.sandbox == null and !private and !cell.raw.bindable()) return cell;
+        const adapter = try runtime.allocator.create(Adapter);
+        adapter.* = .{
+            .allocator = runtime.allocator,
+            .io = runtime.shared.io,
+            .random = runtime.shared.random,
+            .sandbox = runtime.config.sandbox orelse .{},
+            .grants = grants,
+        };
+        if (private and adapter.sandbox.fs == null) {
+            const permissions = policy.grants.permissions.?;
+            adapter.files = .{ .link = policy.branch.? };
+            adapter.sandbox.cwd = adapter.sandbox.cwd orelse policy.grants.cwd;
+            adapter.sandbox.read = permissions.read;
+            adapter.sandbox.write = permissions.write;
         }
+        cell.adapter = adapter;
+        cell.raw.setHost(adapter, Adapter.call);
         return cell;
     }
 
@@ -1433,6 +1429,8 @@ pub const Sandbox = struct {
         has_js: bool,
         tree: ?volume.Volume = null,
         stored: ?*stores.Owner = null,
+        clock: ?Clock = null,
+        random: ?Random = null,
         identity: [16]u8 = @splat(0),
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
@@ -1448,6 +1446,35 @@ pub const Sandbox = struct {
             if (self.pending == max_pending) return error.Limit;
             self.pending += 1;
             assert(self.pending <= max_pending);
+        }
+
+        // The engine reads through one context, so these readers find each source here.
+        fn sources(self: *Shared) ?backend.Sources {
+            if (self.clock == null and self.random == null) return null;
+            return .{
+                .context = self,
+                .wall = if (self.clock != null) wall else null,
+                .monotonic = if (self.clock != null) monotonic else null,
+                .number = if (self.random != null) number else null,
+            };
+        }
+
+        fn wall(context: ?*anyopaque) callconv(.c) f64 {
+            const self: *Shared = @ptrCast(@alignCast(context.?));
+            const clock = self.clock.?;
+            return clock.wall(clock.context);
+        }
+
+        fn monotonic(context: ?*anyopaque) callconv(.c) f64 {
+            const self: *Shared = @ptrCast(@alignCast(context.?));
+            const clock = self.clock.?;
+            return clock.monotonic(clock.context);
+        }
+
+        fn number(context: ?*anyopaque) callconv(.c) f64 {
+            const self: *Shared = @ptrCast(@alignCast(context.?));
+            const random = self.random.?;
+            return random.number(random.context);
         }
 
         fn release(self: *Shared) void {
@@ -1521,6 +1548,10 @@ pub const Sandbox = struct {
         cwd: ?[]const u8 = null,
         permissions: ?Permissions = null,
         limits: @FieldType(Scope, "limits") = .{},
+        /// Every run reads this clock instead of the host's.
+        clock: ?Clock = null,
+        /// Every run draws these numbers and bytes instead of the host's entropy.
+        random: ?Random = null,
     };
     pub const Exec = struct {
         tools: ?Names = null,
@@ -1632,6 +1663,8 @@ pub const Sandbox = struct {
             .typescript = javascript_options.typescript,
             .js = undefined,
             .has_js = js != null,
+            .clock = options.clock,
+            .random = options.random,
         };
         errdefer shared.arena.deinit();
         const names = try register(shared, options.tools);
@@ -2331,7 +2364,6 @@ pub const Sandbox = struct {
                 .read = &.{},
                 .write = &.{},
                 .env = &.{},
-                .bytes = false,
                 .exchange = false,
             });
         }

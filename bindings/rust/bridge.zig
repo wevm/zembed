@@ -91,6 +91,28 @@ export fn zembed_child(out: **Cell, tree: *Cell.Tree, memory: u32, fuel: u64) i3
     return 0;
 }
 
+// The host owns `context` and the readers. A null reader keeps the system source.
+export fn zembed_journal(
+    cell: *Cell,
+    context: ?*anyopaque,
+    wall: ?backend.Sources.Reader,
+    monotonic: ?backend.Sources.Reader,
+    number: ?backend.Sources.Reader,
+) void {
+    const any = wall != null or monotonic != null or number != null;
+    cell.setSources(if (!any) null else .{
+        .context = context,
+        .wall = wall,
+        .monotonic = monotonic,
+        .number = number,
+    });
+}
+
+// Crypto bytes for Node and Web images when the host supplies no random source.
+export fn zembed_entropy(bytes: Bytes) bool {
+    return backend.entropy(@constCast(bytes.slice()));
+}
+
 export fn zembed_limit(cell: *const Cell) u32 {
     return @backingInt(cell.limit);
 }

@@ -16,6 +16,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let source = args.next();
     let slice = args.next();
+    if source.as_deref() == Some("--sources") {
+        return sources(&slice.ok_or("missing source")?, &mut out);
+    }
     if source.as_deref() == Some("--nested") {
         let run = drive(sandbox.js.exec(&slice.ok_or("missing source")?))??;
         let Some(Output::Text(text)) = run.output.first() else {
@@ -92,6 +95,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     Err("too many steps".into())
+}
+
+// A fresh run, a manual cell and a session turn read the same fixed sources.
+fn sources(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create {
+        clock: Some(zembed::Clock {
+            wall: std::sync::Arc::new(|| 1234.0),
+            monotonic: std::sync::Arc::new(|| 17.0),
+        }),
+        random: Some(zembed::Random {
+            number: std::sync::Arc::new(|| 0.25),
+            bytes: std::sync::Arc::new(|bytes| {
+                bytes.fill(9);
+                true
+            }),
+        }),
+        tools: vec![sandbox::JavaScriptOptions::default().into()],
+        ..sandbox::Create::default()
+    })?;
+    let text = |output: &[Output]| match output.first() {
+        Some(Output::Text(text)) => Ok(text.clone()),
+        _ => Err("expected text"),
+    };
+    let fresh = drive(sandbox.js.exec(source))??;
+    let cell = sandbox.js.spawn(source)?;
+    let Some(Event::Output(manual)) = cell.state().events.first() else {
+        return Err("expected manual output".into());
+    };
+    let mut session = sandbox.js.new_session()?;
+    let turn = drive(session.exec(source))??;
+    write!(
+        out,
+        "{}|{}|{}",
+        text(&fresh.output)?,
+        text(std::slice::from_ref(manual))?,
+        text(&turn.output)?
+    )?;
+    Ok(())
 }
 
 // The private file actions resolve immediately. The driver yields between replies.

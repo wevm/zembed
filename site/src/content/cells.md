@@ -4,7 +4,7 @@ Run modules through `sandbox.js`. The default JavaScript tool supplies the inter
 
 A cell holds one execution of a module. Each call to `sandbox.js.exec` creates a fresh cell, runs it to completion and releases it.
 
-Each fresh run starts with clean globals, zero clocks and the same random seed. Never use that seed for secrets. A module may use top-level `await`. Call `text` or `image` to return output.
+Each fresh run starts with clean globals. It reads the host clock and a fresh random seed unless the sandbox supplies `clock` and `random` sources. A module may use top-level `await`. Call `text` or `image` to return output.
 
 |Execution mode|Entry point|Host receives|
 |---|---|---|

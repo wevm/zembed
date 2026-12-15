@@ -4,10 +4,15 @@ import * as fs from 'node:fs'
 import * as readline from 'node:readline'
 import * as wasi from 'node:wasi'
 
+// These hosts never call `zcc_journal`, so the cell reads its own clocks and seed.
+function journal() {
+  throw new Error('zembed.journal is not enabled')
+}
+
 const [, , path, action, file, argument] = process.argv
 const host = new wasi.WASI({ version: 'preview1' })
 const module = new WebAssembly.Module(fs.readFileSync(path))
-const instance = new WebAssembly.Instance(module, host.getImportObject())
+const instance = new WebAssembly.Instance(module, { ...host.getImportObject(), zembed: { journal } })
 host.initialize(instance)
 const vm = instance.exports
 const limits = [64 << 20, 1000000n]

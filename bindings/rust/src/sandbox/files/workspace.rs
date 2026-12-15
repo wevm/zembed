@@ -15,6 +15,7 @@ impl Files {
         }
         let adapter = Adapter {
             private: false,
+            random: None,
             host: JavaScriptSandbox {
                 cwd: source.host.cwd.clone(),
                 ..JavaScriptSandbox::default()

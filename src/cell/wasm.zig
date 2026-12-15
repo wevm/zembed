@@ -13,7 +13,9 @@
 //!   `Cell.Limits` of these values.
 //! - `zcc_open_sliced` takes a third argument, the fuel per slice. A pause returns 3.
 //!   `zcc_proceed(cell)` continues it or returns -1 at any other stop.
-//! - `zcc_isolated(memory_bytes, fuel)` opens a fresh cell with a fixed clock and seed.
+//! - `zcc_isolated(memory_bytes, fuel)` opens a fresh cell on the host clock and a drawn seed.
+//! - `zcc_journal(cell, on)` replaces both clocks and `Math.random` with the import
+//!   `zembed.journal(cell, kind)`, where kind 0 is wall time, 1 monotonic time and 2 a number.
 //!   `zcc_limit(cell)` distinguishes fuel (1) and heap (2) from guest failure (0).
 //! - `zcc_child` joins a budget borrowed from a waiting cell via `zcc_share` or owned
 //!   by the host between `zcc_tree` and `zcc_release`. It returns -1 for exhausted fuel.
@@ -106,6 +108,29 @@ export fn zcc_isolated(memory_bytes: u32, fuel: u64) ?*Cell {
         return null;
     };
     return cell;
+}
+
+extern "zembed" fn journal(cell: u32, kind: u32) f64;
+
+fn journalWall(context: ?*anyopaque) callconv(.c) f64 {
+    return journal(@intCast(@intFromPtr(context.?)), 0);
+}
+
+fn journalMonotonic(context: ?*anyopaque) callconv(.c) f64 {
+    return journal(@intCast(@intFromPtr(context.?)), 1);
+}
+
+fn journalNumber(context: ?*anyopaque) callconv(.c) f64 {
+    return journal(@intCast(@intFromPtr(context.?)), 2);
+}
+
+export fn zcc_journal(cell: *Cell, on: u32) void {
+    cell.setSources(if (on == 0) null else .{
+        .context = cell,
+        .wall = journalWall,
+        .monotonic = journalMonotonic,
+        .number = journalNumber,
+    });
 }
 
 export fn zcc_limit(cell: *const Cell) u32 {

@@ -152,8 +152,6 @@ export type FileRequest =
 
 /** Host grants for built-ins. No filesystem or network access by default. */
 export type Sandbox = {
-  /** Journal sources return milliseconds. */
-  clock?: { monotonic: () => number; wall: () => number }
   /** Names to copy into the synthetic environment at start. */
   env?: readonly string[]
   /** Synchronous string requests from a custom image. Return undefined to deny a request. */
@@ -169,8 +167,6 @@ export type Sandbox = {
   }
   /** Exact hostnames for simple HTTPS GET. */
   net?: { allow: readonly string[] }
-  /** Keep cryptographic draws separate from Math.random. */
-  random?: { bytes: (length: number) => Uint8Array; number: () => number }
 }
 
 /** A host tool. A throw or rejection raises `Tool failed` inside the cell. */

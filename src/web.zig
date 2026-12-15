@@ -96,6 +96,9 @@ pub fn start(vm: *Vm) Error!void {
 }
 
 fn monotonic(vm: *Vm) f64 {
+    if (vm.journal) |*s| {
+        if (s.monotonic) |f| return s.read(f);
+    }
     const t = if (vm.monotonic) |c| c() else vm.now();
     assert(!std.math.isNan(t));
     return t;

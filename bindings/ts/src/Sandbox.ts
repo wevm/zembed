@@ -89,7 +89,7 @@ type Selected<P extends Tools> = Extract<P[number], Filesystem | JavaScript>['na
 type Namespaces = {
   /** Private files without a JavaScript interpreter. */
   readonly fs: Files
-  /** Each call starts with fresh globals, zero clocks and the same non-secret random seed. */
+  /** Each call starts with fresh globals and reads the sandbox's clock and random sources. */
   readonly js: {
     /** Reject invalid requests before dispatch. Guest failures return receipts. */
     exec(source: string, options?: Exec): Promise<Result>
@@ -644,7 +644,7 @@ export function createLite(options: create.Options = {}) {
 /** Explicit registration options. */
 export declare namespace createLite {
   /** File options require a filesystem registration. */
-  type Options<P extends Tools = Tools> = Pick<create.Options, 'limits'> &
+  type Options<P extends Tools = Tools> = Pick<create.Options, 'clock' | 'limits' | 'random'> &
     (P extends readonly [] ? { tools?: P } : { tools: P & Valid<P> }) &
     ('fs' extends Selected<P> ? FileOptions : {})
 }
@@ -694,7 +694,18 @@ export function restoreLite(options: restore.Options) {
 }
 
 async function install(options: create.Options, includeDefaults: boolean, claim = false) {
-  keys(options, ['cwd', 'files', 'id', 'limits', 'permissions', 'tools', 'store'])
+  keys(options, [
+    'clock',
+    'cwd',
+    'files',
+    'id',
+    'limits',
+    'permissions',
+    'random',
+    'tools',
+    'store',
+  ])
+  const sources = journal(options)
   const { store, id = store ? 'default' : undefined } = options
   if (
     (claim && options.files !== undefined) ||
@@ -714,7 +725,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   }
   if (js) keys(js, ['cells', 'name'])
   if (fs) keys(fs, ['module', 'name'])
-  else keys(options, ['limits', 'tools'])
+  else keys(options, ['clock', 'limits', 'random', 'tools'])
   const grants = restrict(
     {
       capabilities: Object.freeze({
@@ -737,10 +748,12 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     fs &&
     structuredClone({
       ...options,
+      clock: undefined,
+      random: undefined,
       tools: undefined,
       store: undefined,
     })
-  if (js) machine.engine = await openEngine(machine, js, grants)
+  if (js) machine.engine = await openEngine(machine, js, grants, sources)
   const volume =
     fs &&
     input &&
@@ -761,9 +774,21 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   }
 }
 
-async function openEngine(machine: Machine, js: JavaScript, grants: Grants) {
+// Validate sources before creation, so a bad callback never reaches a guest.
+function journal(options: Sources): Sources {
+  const { clock, random } = options
+  const fn = (value: unknown) => typeof value === 'function'
+  if (clock !== undefined && (!clock || !fn(clock.wall) || !fn(clock.monotonic)))
+    throw new HostError('unsupported')
+  if (random !== undefined && (!random || !fn(random.number) || !fn(random.bytes)))
+    throw new HostError('unsupported')
+  return { ...(clock && { clock }), ...(random && { random }) }
+}
+
+async function openEngine(machine: Machine, js: JavaScript, grants: Grants, sources: Sources) {
   const defaults = Policy.defaults({
     ...js.cells,
+    ...sources,
     bindings: () => bindings(grants),
     signal: machine.controller.signal,
     routes(options) {
@@ -832,6 +857,14 @@ export type Store = {
   writeBlocks(options: { blocks: readonly Block[]; id: string }): Promise<void>
 }
 
+/** Time and randomness for every run. Omit both to read the host's clocks and entropy. */
+type Sources = {
+  /** Replace `Date` and `performance.now()`, for example with a replay journal, in milliseconds. */
+  clock?: { monotonic: () => number; wall: () => number } | undefined
+  /** Replace `Math.random()` with numbers in [0, 1) and `crypto` with bytes. */
+  random?: { bytes: (length: number) => Uint8Array; number: () => number } | undefined
+}
+
 type FileOptions = {
   /** Initial directory. @default '/work' */
   cwd?: string
@@ -848,12 +881,13 @@ type FileOptions = {
 /** Creation options. */
 export declare namespace create {
   /** Register each tool at most once. */
-  type Options<P extends Tools = Tools> = FileOptions & {
-    /** Set ceilings for every run on this sandbox. */
-    limits?: Limits
-    /** Replace matching defaults and grant registered host calls. @default [] */
-    tools?: P & Valid<P>
-  }
+  type Options<P extends Tools = Tools> = FileOptions &
+    Sources & {
+      /** Set ceilings for every run on this sandbox. */
+      limits?: Limits
+      /** Replace matching defaults and grant registered host calls. @default [] */
+      tools?: P & Valid<P>
+    }
 }
 
 /** Failure to admit a request. */

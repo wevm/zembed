@@ -93,6 +93,23 @@ extern fn zembed_seed() u64;
 extern fn zembed_wall_ms() f64;
 extern fn zembed_monotonic_ms() f64;
 
+/// Fill `bytes` from the system's entropy, or return false. Bare Wasm has no such source.
+pub fn entropy(bytes: []u8) bool {
+    if (bare_wasm) return false;
+    var done: usize = 0;
+    while (done < bytes.len) {
+        const part = bytes[done..][0..@min(bytes.len - done, 256)];
+        const ok = if (linux_host)
+            system.getrandom(part.ptr, part.len, 0) == part.len
+        else
+            getentropy(part.ptr, part.len) == 0;
+        if (!ok) return false;
+        done += part.len;
+    }
+    assert(done == bytes.len);
+    return true;
+}
+
 /// A nonzero seed from the system, or from the clocks when the entropy call fails.
 fn drawSeed() u64 {
     if (bare_wasm) return zembed_seed();
@@ -375,6 +392,7 @@ const Prepared = struct {
 };
 
 pub const Language = enum { js, ts };
+pub const Sources = js.vm.Sources;
 
 pub const Cell = struct {
     vm: *Vm,
@@ -389,6 +407,8 @@ pub const Cell = struct {
     fuel: u64,
     tree: ?*Tree = null,
     held: u64 = 0,
+    /// A fresh run from `openIsolated`, which may share the trusted setup within a Wasm instance.
+    isolated: bool = false,
     /// The run protocol: which stop the cell is at and what a paused cell continues.
     run: cellrun.State,
     /// The last resolve named no call the cell waits on.
@@ -577,15 +597,19 @@ pub const Cell = struct {
         return cell;
     }
 
-    /// Start a fresh machine run without sampling host clocks or entropy. The realm image
-    /// starts both clocks at zero. The fuel cap includes the cell prelude.
+    /// Start a fresh machine run with fresh globals. It reads the system clocks and draws a
+    /// seed, as a session does, until `setSources` replaces them. The fuel cap includes the prelude.
     pub fn openIsolated(memory: u64, fuel: u64) Error!Cell {
         assert(memory >= 1 << 20);
         assert(fuel > 0);
         var cell = try create(.{ .memory_bytes = memory, .slice = 10_000, .seed = 1 }, null);
         cell.vm.compile_gpa = scratch;
         cell.vm.image_script = image_script;
-        cell.vm.random_state = 1;
+        cell.vm.random_state = drawSeed();
+        cell.vm.clock = wallClock;
+        cell.vm.monotonic = monotonicClock;
+        cell.vm.time_origin = monotonicClock();
+        cell.isolated = true;
         cell.fuel = fuel;
         cell.vm.fuel = fuel;
         return cell;
@@ -809,7 +833,7 @@ pub const Cell = struct {
         engine.sources[2] = .{ .name = "<cell>", .text = cell.source };
         // Isolated Wasm cells have no clocks, entropy or session state. Share only the
         // trusted setup, before compiling any guest source, within this Wasm instance.
-        const isolated = is_wasm and engine.clock == null and engine.sync_call == null;
+        const isolated = is_wasm and cell.isolated and engine.sync_call == null;
         if (isolated) {
             if (cell.prepareIsolated(context)) |stop| return stop;
         } else {
@@ -882,6 +906,27 @@ pub const Cell = struct {
         Cache.len = @intCast(context.len);
         @memcpy(Cache.key[0..Cache.len], context);
         return null;
+    }
+
+    /// Replace the system clocks and `Math.random` with host sources, such as a replay journal,
+    /// before the first run. The host owns them and rebinds them after a thaw, as with `setHost`.
+    /// Before the first run, `performance.timeOrigin` restarts from the source's monotonic clock.
+    pub fn setSources(cell: *Cell, sources: ?Sources) void {
+        const vm = cell.vm;
+        vm.journal = sources;
+        // A started or thawed run keeps its origin, so `performance.now()` stays continuous.
+        if (cell.run.phase != .idle) return;
+        const reader = if (sources) |source| source.monotonic else null;
+        const origin = if (reader) |f| sources.?.read(f) else monotonicClock();
+        vm.time_origin = origin;
+        if (!cell.isolated) js.web.start(vm) catch {};
+        assert((vm.journal == null) == (sources == null));
+    }
+
+    /// Whether the image defines `__zembedBind`, so `setHost` applies. Only web and Node images do.
+    pub fn bindable(cell: *Cell) bool {
+        const bind = cell.global("__zembedBind") catch return false;
+        return bind != .undefined;
     }
 
     /// Bind a synchronous adapter for this run only. The host owns its context.

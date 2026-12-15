@@ -186,6 +186,29 @@ for (const n of [256, 255]) {
 }
 process.stdout.write('Differential (3): session grants and two action budget boundaries.\n')
 
+// Every run kind on every host reads the sandbox's clock and random sources.
+{
+  const source = 'text([Date.now(), performance.now(), Math.random(), new Date().getTime()])'
+  await using box = await Sandbox.create({
+    clock: { monotonic: () => 17, wall: () => 1234 },
+    random: { bytes: (n) => new Uint8Array(n).fill(9), number: () => 0.25 },
+    tools: [javascript()],
+  })
+  const fresh = await box.js.exec(source)
+  const cell = box.js.spawn(source)
+  const session = box.js.session.create()
+  const turn = await session.exec(source)
+  session.close()
+  const event = cell.state.events[0]
+  const texts = [fresh.output[0], event, turn.output[0]].map((item) =>
+    item?.type === 'text' ? item.text : '')
+  const line = texts.join('|')
+  assert.equal(line, Array(3).fill('[1234,0,0.25,1234]').join('|'))
+  for (const path of [rust, zig])
+    assert.equal(child.execFileSync(path, ['--sources', source], { encoding: 'utf8', input: '' }), line)
+  process.stdout.write('Differential (3): clock and random sources in every run kind.\n')
+}
+
 // Read the next hop from the private volume to keep the source size constant.
 const hop = `const body = (await sandbox.fs.readText({path:'hop'})).text
   const child = await sandbox.js.exec(n === 15 ? "await sandbox.js.exec('text(42)')" :

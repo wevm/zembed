@@ -25,7 +25,7 @@ cargo run --example sandbox
 
 The [Rust host](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/sandbox.rs) registers `market.price`. The handler returns a future for `json!(21)`. The tool prints `[Text("42")]`.
 
-The [web example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/providers.rs) supplies a clock and a byte source. The [session example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/session.rs) runs several turns in one realm. The [cell example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/cell.rs) resumes a pending call manually.
+The [web example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/providers.rs) supplies a clock and a random source. The [session example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/session.rs) runs several turns in one realm. The [cell example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/cell.rs) resumes a pending call manually.
 
 > **Action lifetime**
 >

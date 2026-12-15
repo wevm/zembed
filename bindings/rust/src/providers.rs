@@ -1,20 +1,11 @@
 //! Restrict synchronous library requests to a cell's explicit host capabilities.
-use crate::{Value, json};
+use crate::{Random, Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
 /// A workspace callback accepts a virtual filesystem request and returns its JSON reply.
 /// The provider confines symlinks and directory entries to the virtual workspace.
 /// File payloads use base64. Reads return `kind` and optional `data`, lists return `entries`.
 pub type Workspace = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
-
-/// Clocks in milliseconds, independent of the host process's clock.
-#[derive(Clone)]
-pub struct Clock {
-    /// Milliseconds since the Unix epoch.
-    pub wall: Arc<dyn Fn() -> f64 + Send + Sync>,
-    /// Milliseconds since a stable origin.
-    pub monotonic: Arc<dyn Fn() -> f64 + Send + Sync>,
-}
 
 /// Private runtime providers. No provider reads the process environment or filesystem by default.
 #[derive(Default, Clone)]
@@ -29,21 +20,12 @@ pub struct JavaScriptSandbox {
     pub read: Vec<String>,
     /// Absolute virtual roots for changes, including both sides of a rename.
     pub write: Vec<String>,
-    /// Optional wall and monotonic clock overrides.
-    pub clock: Option<Clock>,
-    /// Optional `Math.random` override. Values must fall in `[0, 1)`.
-    pub random: Option<Arc<dyn Fn() -> f64 + Send + Sync>>,
-    /// Fill a bounded buffer with random bytes. Return false on failure.
-    pub bytes: Option<ByteSource>,
     /// Synchronous string requests from a custom image. Return None to deny a request.
     pub exchange: Option<Exchange>,
 }
 
 /// A bounded request and reply on the synchronous image bridge.
 pub type Exchange = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
-/// A source of random bytes for web crypto and Node.
-pub type ByteSource = Arc<dyn Fn(&mut [u8]) -> bool + Send + Sync>;
 
 /// Restrictions on the runtime sandbox. An omitted field inherits the runtime grant.
 #[derive(Debug, Default, Clone)]
@@ -54,12 +36,6 @@ pub struct Grants {
     pub read: Option<Vec<String>>,
     /// Intersect the writable roots with these virtual paths.
     pub write: Option<Vec<String>>,
-    /// False withholds the runtime clock provider.
-    pub clock: Option<bool>,
-    /// False withholds the runtime random number provider.
-    pub random: Option<bool>,
-    /// False withholds the runtime byte provider.
-    pub bytes: Option<bool>,
     /// False withholds the custom image exchange.
     pub exchange: Option<bool>,
 }
@@ -102,6 +78,8 @@ fn intersect(roots: Vec<String>, requested: Option<Vec<String>>) -> Vec<String> 
 #[derive(Clone, Default)]
 pub(crate) struct Adapter {
     pub(crate) host: JavaScriptSandbox,
+    /// The sandbox's random source. Without one, crypto reads the system's entropy.
+    pub(crate) random: Option<Random>,
     pub(crate) private: bool,
 }
 
@@ -113,15 +91,6 @@ impl Adapter {
         }
         host.read = intersect(std::mem::take(&mut host.read), grants.read);
         host.write = intersect(std::mem::take(&mut host.write), grants.write);
-        if grants.clock == Some(false) {
-            host.clock = None;
-        }
-        if grants.random == Some(false) {
-            host.random = None;
-        }
-        if grants.bytes == Some(false) {
-            host.bytes = None;
-        }
         if grants.exchange == Some(false) {
             host.exchange = None;
         }
@@ -132,9 +101,6 @@ impl Adapter {
         let host = &self.host;
         let (op, input): (&str, Value) = serde_json::from_slice(request).ok()?;
         let reply = match op {
-            "policy" if input.is_null() => json!({
-                "clock": host.clock.is_some(), "random": host.random.is_some()
-            }),
             "info" if input.is_null() => {
                 let mut info = json!({"connected": host.fs.is_some(), "env": host.env});
                 if self.private {
@@ -149,28 +115,20 @@ impl Adapter {
             "fs" => host.workspace(&input)?,
             "exchange" => Value::String(host.exchange.as_ref()?(input.as_str()?)?),
             "bytes" => {
-                let fill = host.bytes.as_ref()?;
                 let n = u32::try_from(input.as_u64()?).ok()?;
                 if n > capacity / 2 {
                     return None;
                 }
                 let mut bytes = vec![0; n as usize];
-                if !fill(&mut bytes) {
+                let filled = match &self.random {
+                    Some(random) => (random.bytes)(&mut bytes),
+                    None => crate::native::entropy(&mut bytes),
+                };
+                if !filled {
                     return None;
                 }
                 // Serialize the byte slice directly instead of allocating one Value per byte.
                 return serde_json::to_vec(&bytes).ok();
-            }
-            "wall" | "monotonic" | "random" if input.is_null() => {
-                let number = match op {
-                    "wall" => (host.clock.as_ref()?.wall)(),
-                    "monotonic" => (host.clock.as_ref()?.monotonic)(),
-                    _ => (host.random.as_ref()?)(),
-                };
-                if op == "random" && !(0.0..1.0).contains(&number) {
-                    return None;
-                }
-                Value::Number(serde_json::Number::from_f64(number)?)
             }
             _ => return None,
         };

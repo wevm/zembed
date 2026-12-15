@@ -252,11 +252,11 @@ fn echo(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.A
 // Web and Node images support synchronous providers. Only Node exposes process.env.
 fn workspace(init: std.process.Init, node: bool) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .random = .{ .number = random, .bytes = fill },
         .tools = &.{sdk.javascript(.{ .sandbox = .{
             .env = &.{ .{ .name = "MODE", .value = "demo" }, .{ .name = "EXTRA", .value = "1" } },
             .fs = file,
             .read = &.{"/work"},
-            .random = random,
             .exchange = exchange,
         } })},
     });
@@ -304,6 +304,11 @@ fn file(_: ?*anyopaque, request: std.json.Value, out: *std.Io.Writer) bool {
 
 fn random(_: ?*anyopaque) f64 {
     return 0.25;
+}
+
+fn fill(_: ?*anyopaque, bytes: []u8) bool {
+    @memset(bytes, 17);
+    return true;
 }
 
 fn checkScope(sandbox: sdk.Sandbox, init: std.process.Init) !void {

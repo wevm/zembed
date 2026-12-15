@@ -275,6 +275,24 @@ pub const Agent = struct {
     exception: Value = .undefined,
 };
 
+/// Time and randomness from the host, such as a replay journal. Each reader returns
+/// milliseconds, or a number in [0, 1) for `number`. A value outside that range reads as 0.
+/// A null reader keeps the system clock or the seeded generator.
+pub const Sources = struct {
+    context: ?*anyopaque = null,
+    wall: ?Reader = null,
+    monotonic: ?Reader = null,
+    number: ?Reader = null,
+
+    pub const Reader = *const fn (?*anyopaque) callconv(.c) f64;
+
+    pub fn read(s: *const Sources, f: Reader) f64 {
+        assert(@intFromPtr(f) != 0);
+        const t = f(s.context);
+        return if (std.math.isFinite(t) and t >= 0) t else 0;
+    }
+};
+
 pub const Vm = struct {
     pub const collection_window = 896 << 10;
 
@@ -340,6 +358,9 @@ pub const Vm = struct {
     monotonic: ?*const fn () f64 = null,
     time_origin: f64 = 0,
     random_state: u64 = 0x9E3779B97F4A7C15,
+    /// Host sources that replace both clocks and `Math.random`, for replay from a journal. The
+    /// host rebinds them after restore, as it does `sync_call`. Each reader takes `context`.
+    journal: ?Sources = null,
     /// Whether `exit()` ran.
     exited: bool = false,
     /// Stack depth of the last instruction's retry, to detect a second `NeedGc`.
@@ -634,6 +655,9 @@ pub const Vm = struct {
 
     /// The time in milliseconds that `Date` reads.
     pub fn now(vm: *const Vm) f64 {
+        if (vm.journal) |*s| {
+            if (s.wall) |f| return s.read(f);
+        }
         const t = if (vm.clock) |c| c() else vm.now_ms;
         assert(!std.math.isNan(t));
         return t;

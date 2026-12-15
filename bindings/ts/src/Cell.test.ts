@@ -122,9 +122,7 @@ describe('create', () => {
       number: () => 0.125,
       bytes: (length: number) => new Uint8Array(length).fill(17),
     }
-    await using os = await Sandbox.create({
-      tools: [javascript({ lib: ['web'], sandbox: { clock, random } })],
-    })
+    await using os = await Sandbox.create({ clock, random, tools: [javascript({ lib: ['web'] })] })
     const cell = os.js.spawn(
       `const n=Date.now(); await tools.checkpoint(); text([n,+new Date(),performance.now(),Math.random(),crypto.getRandomValues(new Uint8Array(2)).toHex()])`,
       { sandbox: {} },
@@ -135,19 +133,14 @@ describe('create', () => {
     try {
       expect(restored.state.events).toStrictEqual([])
       expect(restored.resolve({ id: 1, value: null })).toStrictEqual({
-        events: [{ type: 'text', text: '[41,42,9,0.125,"1111"]' }],
+        // The monotonic source reads 9 at start, which becomes the time origin.
+        events: [{ type: 'text', text: '[41,42,0,0.125,"1111"]' }],
         pending: [],
         status: 'ok',
       })
     } finally {
       restored.close()
     }
-    await expect(
-      turn(os, { source: '', sandbox: { clock: { ...clock, wall: () => 0 } } }),
-    ).rejects.toThrow('policy')
-    await expect(
-      turn(os, { source: '', sandbox: { random: { ...random, number: () => 0 } } }),
-    ).rejects.toThrow('policy')
   })
 
   test('confines real workspace mutations and checks both rename endpoints', async () => {
@@ -233,11 +226,12 @@ describe('create', () => {
     const image = await WebAssembly.compile(bytes)
     const random = { number: () => 1, bytes: () => new Uint8Array(0) }
     await using os = await Sandbox.create({
+      random,
       tools: [
         javascript({
           image,
           lib: ['esnext', 'web'],
-          sandbox: { random, net: { allow: ['other.example.org'] } },
+          sandbox: { net: { allow: ['other.example.org'] } },
         }),
       ],
     })
@@ -250,13 +244,13 @@ describe('create', () => {
     await expect(
       Sandbox.create({ tools: [javascript({ limits: { maxChecks: -1 } })] }),
     ).rejects.toThrow('policy')
+    // An out-of-range number reads as 0. A short byte reply throws in the guest.
     const bad = await turn(os, {
-      sandbox: { random },
-      source: `try { Math.random() } catch { text('invalid number') }
+      source: `text(Math.random())
         try { crypto.getRandomValues(new Uint8Array(1)) } catch { text('invalid bytes') }`,
     })
     expect(bad.output).toStrictEqual([
-      { type: 'text', text: 'invalid number' },
+      { type: 'text', text: '0' },
       { type: 'text', text: 'invalid bytes' },
     ])
     const source = `text(await fetch('https://example.org').then(()=>true,()=>false))`
@@ -927,13 +921,8 @@ describe('sessions', () => {
       return 77
     }
     await using sandbox = await Sandbox.create({
-      tools: [
-        javascript({
-          lib: ['web'],
-          sandbox: { clock: { monotonic: () => 1, wall } },
-          limits: { maxChecks: 100 },
-        }),
-      ],
+      clock: { monotonic: () => 1, wall },
+      tools: [javascript({ lib: ['web'], limits: { maxChecks: 100 } })],
     })
     expect(() => sandbox.js.session.create({ limits: { maxChecks: 101 } })).toThrow('policy')
     const session = sandbox.js.session.create({ limits: { maxChecks: 50 } })

@@ -893,8 +893,9 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
             "Unknown item in call 1",
         ),
         (
-            "text([typeof x,Date.now(),performance.now()])",
-            "[\"undefined\",0,0]",
+            // A fresh run keeps no globals and reads the host clock.
+            "text([typeof x,Date.now()>1.7e12,performance.now()>=0])",
+            "[\"undefined\",true,true]",
         ),
     ] {
         assert_eq!(
@@ -1472,32 +1473,29 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
 #[cfg(feature = "web")]
 #[test]
 fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error>> {
-    use zembed::{Clock, Grants, JavaScriptSandbox};
+    use zembed::{Clock, Grants, Random};
     let sandbox = Sandbox::create(sandbox::Create {
-        tools: vec![
-            sandbox::JavaScriptOptions {
-                sandbox: JavaScriptSandbox {
-                    clock: Some(Clock {
-                        wall: Arc::new(|| 1234.0),
-                        monotonic: Arc::new(|| 17.0),
-                    }),
-                    random: Some(Arc::new(|| 0.25)),
-                    bytes: Some(Arc::new(|bytes| {
-                        bytes.fill(9);
-                        true
-                    })),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-            .into(),
-        ],
+        clock: Some(Clock {
+            wall: Arc::new(|| 1234.0),
+            monotonic: Arc::new(|| 17.0),
+        }),
+        random: Some(Random {
+            number: Arc::new(|| 0.25),
+            bytes: Arc::new(|bytes| {
+                bytes.fill(9);
+                true
+            }),
+        }),
+        tools: vec![sandbox::JavaScriptOptions::default().into()],
         ..Default::default()
     })?;
-    let mut cell = sandbox.js.spawn(
-        "await tools.resume(); text([Date.now(), performance.now(),
-        Math.random(), crypto.getRandomValues(new Uint8Array(1))[0]])",
-    )?;
+    let source = "text([Date.now(), performance.now(),
+        Math.random(), crypto.getRandomValues(new Uint8Array(1))[0]])";
+    // The monotonic source reads 17 at start, which becomes the time origin.
+    let expected = [Event::Output(Output::Text("[1234,0,0.25,9]".into()))];
+    let mut cell = sandbox
+        .js
+        .spawn(&format!("await tools.resume(); {source}"))?;
     let mut restored =
         sandbox
             .js
@@ -1505,25 +1503,13 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
     assert_eq!(restored.state().events, []);
     let state = restored.resolve(1, json!(null))?;
     assert_eq!(state.status, Status::Ok, "{state:?}");
-    assert_eq!(
-        state.events,
-        [Event::Output(Output::Text("[1234,17,0.25,9]".into()))]
-    );
-    let restricted = sandbox.js.spawn_reusing(
-        "try { crypto.getRandomValues(new Uint8Array(1)) } catch { text(Date.now()) }",
-        SpawnOptions {
-            sandbox: Grants {
-                bytes: Some(false),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-        Some(cell),
-    )?;
-    assert_eq!(
-        restricted.state().events,
-        [Event::Output(Output::Text("1234".into()))]
-    );
+    assert_eq!(state.events, expected);
+    let fresh = wait(sandbox.js.exec(source))?;
+    assert_eq!(fresh.output, [Output::Text("[1234,0,0.25,9]".into())]);
+    let recycled = sandbox
+        .js
+        .spawn_reusing(source, SpawnOptions::default(), Some(cell))?;
+    assert_eq!(recycled.state().events, expected);
     Ok(())
 }
 

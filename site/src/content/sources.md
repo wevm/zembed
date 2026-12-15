@@ -1,25 +1,24 @@
 # Clocks and data
 
-The Web and Node images accept `sandbox.clock` with `wall()` and `monotonic()` callbacks that return milliseconds. Use wall time for dates and monotonic time for elapsed intervals.
+Every run reads the host's clocks and entropy by default, as Node and browsers do. `Date`, `performance.now()`, `Math.random()` and `crypto` behave as the guest expects.
 
-Supply `sandbox.random.number()` for numeric draws and `sandbox.random.bytes(length)` for byte requests. Keep the sources separate. A numeric generator is not a substitute for cryptographic bytes.
+Pass `clock` and `random` when creating the sandbox to replace them, for example with a replay journal. `clock.wall()` and `clock.monotonic()` return milliseconds. `random.number()` returns a number in [0, 1), and `random.bytes(length)` fills `crypto` requests. A number outside that range reads as 0.
+
+Fresh runs, nested runs, manual cells and sessions all read the same sources, in every image. `performance.now()` starts at 0 from the monotonic reading at the start of a run. A restored cell keeps its original origin.
 
 For repeatable recovery, keep the sequence of observations with the application journal. Resume from the matching position. A snapshot cannot rewind an external clock or provider.
 
-**Example: compare the clocks of a fresh run and a manual cell.**
+**Example: replay a recorded clock and random source.**
 
 ```js
-// Compare a fresh run with a cell on a recorded clock.
+// Every run kind reads the same sources.
 import { Sandbox } from 'zembed'
-import { javascript } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
-  tools: [javascript({
-    lib: ['node'],
-    sandbox: { clock: { wall: () => 111, monotonic: () => 22 } },
-  })],
+  clock: { wall: () => 111, monotonic: () => 22 },
+  random: { number: () => 0.25, bytes: (n) => new Uint8Array(n) },
 })
-const source = 'text([Date.now(), performance.now()])'
+const source = 'text([Date.now(), performance.now(), Math.random()])'
 console.log((await sandbox.js.exec(source)).output)
 const cell = sandbox.js.spawn(source)
 try {
@@ -30,18 +29,19 @@ try {
 ```
 
 ```zig
-// Build with -Dlib=node and supply both clocks.
-const Clock = struct {
+// The host owns each source's context for the sandbox's lifetime.
+const Journal = struct {
     fn wall(_: ?*anyopaque) f64 { return 111; }
     fn tick(_: ?*anyopaque) f64 { return 22; }
+    fn number(_: ?*anyopaque) f64 { return 0.25; }
+    fn bytes(_: ?*anyopaque, out: []u8) bool { @memset(out, 0); return true; }
 };
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{sdk.javascript(.{ .sandbox = .{
-        .clock = .{ .wall = Clock.wall, .monotonic = Clock.tick },
-    } })},
+    .clock = .{ .wall = Journal.wall, .monotonic = Journal.tick },
+    .random = .{ .number = Journal.number, .bytes = Journal.bytes },
 });
 defer sandbox.deinit();
-const source = "text([Date.now(), performance.now()])";
+const source = "text([Date.now(), performance.now(), Math.random()])";
 var fresh = try sandbox.js.exec(source, .{});
 defer fresh.deinit();
 var cell = try sandbox.js.spawn(source, .{});
@@ -50,24 +50,27 @@ std.debug.print("{s} {s}\n", .{fresh.output[0].text, cell.state().events[0].outp
 ```
 
 ```rust
-// Enable the node feature for the matching image.
+// Clock and Random are plain closures behind Arc.
 use std::sync::Arc;
-let mut tool = sandbox::JavaScriptOptions::default();
-tool.sandbox.clock = Some(zembed::Clock {
-    wall: Arc::new(|| 111.0), monotonic: Arc::new(|| 22.0),
-});
-let sandbox = Sandbox::with_tool(tool)?;
-let source = "text([Date.now(), performance.now()])";
+let sandbox = Sandbox::create(sandbox::Create {
+    clock: Some(zembed::Clock { wall: Arc::new(|| 111.0), monotonic: Arc::new(|| 22.0) }),
+    random: Some(zembed::Random {
+        number: Arc::new(|| 0.25),
+        bytes: Arc::new(|out| { out.fill(0); true }),
+    }),
+    ..sandbox::Create::default()
+})?;
+let source = "text([Date.now(), performance.now(), Math.random()])";
 let fresh = sandbox.js.exec(source).await?;
-assert_eq!(fresh.output, [zembed::Output::Text("[0,0]".into())]);
+assert_eq!(fresh.output, [zembed::Output::Text("[111,0,0.25]".into())]);
 let cell = sandbox.js.spawn(source)?;
 assert_eq!(cell.state().events, [zembed::Event::Output(
-    zembed::Output::Text("[111,22]".into())
+    zembed::Output::Text("[111,0,0.25]".into())
 )]);
 ```
 
-The fresh run emits `[0,0]`. The manual cell emits `[111,22]`. A session also inherits the registered clock.
+Both runs emit `[111,0,0.25]`. A session turn and a nested `sandbox.js.exec` emit the same.
 
 > **Scope**
 >
-> A narrower set of access grants does not replace the runtime’s clock or random callbacks. Keep a provider’s journal scoped to the run.
+> Sources belong to the sandbox, not to a grant. A narrower scope keeps them. Keep a journal's position with the run that reads it.

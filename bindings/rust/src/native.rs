@@ -351,6 +351,15 @@ unsafe extern "C" {
     fn zembed_release(tree: *mut c_void);
     fn zembed_child(out: *mut *mut c_void, tree: *mut c_void, memory: u32, fuel: u64) -> i32;
     fn zembed_limit(cell: *const c_void) -> u32;
+    fn zembed_journal(
+        cell: *mut c_void,
+        context: *const c_void,
+        wall: Option<Reader>,
+        monotonic: Option<Reader>,
+        number: Option<Reader>,
+    );
+    #[cfg(feature = "web")]
+    fn zembed_entropy(bytes: Bytes) -> bool;
     #[cfg(feature = "web")]
     fn zcc_set_host(
         cell: *mut c_void,
@@ -473,7 +482,49 @@ impl Tree {
     }
 }
 
-pub(crate) struct Handle(*mut c_void, #[cfg(feature = "web")] Arc<Adapter>);
+pub(crate) struct Handle(
+    *mut c_void,
+    Option<Arc<Journal>>,
+    #[cfg(feature = "web")] Arc<Adapter>,
+);
+
+type Reader = unsafe extern "C" fn(*const c_void) -> f64;
+
+/// The sandbox's clock and random sources, which every cell reads instead of the host's.
+#[derive(Default)]
+pub(crate) struct Journal {
+    pub(crate) clock: Option<crate::Clock>,
+    pub(crate) random: Option<crate::Random>,
+}
+
+// A panicking source reads as zero in the engine instead of unwinding across the bridge.
+fn read(context: *const c_void, pick: fn(&Journal) -> Option<f64>) -> f64 {
+    // SAFETY: The handle keeps the Journal alive while its cell can call this reader.
+    let journal = unsafe { &*context.cast::<Journal>() };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pick(journal)))
+        .ok()
+        .flatten()
+        .unwrap_or(f64::NAN)
+}
+
+unsafe extern "C" fn wall(context: *const c_void) -> f64 {
+    read(context, |j| j.clock.as_ref().map(|c| (c.wall)()))
+}
+
+unsafe extern "C" fn monotonic(context: *const c_void) -> f64 {
+    read(context, |j| j.clock.as_ref().map(|c| (c.monotonic)()))
+}
+
+unsafe extern "C" fn number(context: *const c_void) -> f64 {
+    read(context, |j| j.random.as_ref().map(|r| (r.number)()))
+}
+
+/// Fill `bytes` from the system's entropy, as the engine seeds `Math.random`.
+#[cfg(feature = "web")]
+pub(crate) fn entropy(bytes: &mut [u8]) -> bool {
+    // SAFETY: The bridge writes only within the borrowed slice during this call.
+    unsafe { zembed_entropy((&*bytes).into()) }
+}
 
 // SAFETY: The engine owns its buffers and retains no thread-local references. Access stays exclusive.
 unsafe impl Send for Handle {}
@@ -488,18 +539,35 @@ impl Drop for Handle {
 impl Handle {
     #[cfg(feature = "node")]
     pub(crate) fn host(&self) -> Arc<Adapter> {
-        Arc::clone(&self.1)
+        Arc::clone(&self.2)
     }
 
-    #[cfg(feature = "node")]
+    #[cfg(feature = "web")]
     pub(crate) fn set_host(&mut self, host: Arc<Adapter>) {
-        if Arc::ptr_eq(&host, &self.1) {
+        if Arc::ptr_eq(&host, &self.2) {
             return;
         }
         // SAFETY: No callback runs while this handle has exclusive access between turns.
         // The new Arc owns the stable context until the next rebind or close.
         unsafe { zcc_set_host(self.0, Arc::as_ptr(&host).cast_mut().cast(), answer) };
-        self.1 = host;
+        self.2 = host;
+    }
+
+    /// Bind the sandbox's sources. The handle keeps them alive until the next bind or close.
+    pub(crate) fn journal(&mut self, journal: Option<&Arc<Journal>>) {
+        let Some(journal) = journal else { return };
+        let (clock, random) = (journal.clock.is_some(), journal.random.is_some());
+        // SAFETY: The handle owns the cell exclusively and retains the Journal it points to.
+        unsafe {
+            zembed_journal(
+                self.0,
+                Arc::as_ptr(journal).cast(),
+                clock.then_some(wall as Reader),
+                clock.then_some(monotonic as Reader),
+                random.then_some(number as Reader),
+            );
+        }
+        self.1 = Some(Arc::clone(journal));
     }
 
     pub(crate) fn share(&mut self) -> Result<Tree, Error> {
@@ -526,13 +594,14 @@ impl Handle {
                 #[cfg(feature = "web")]
                 let old = {
                     let mut reused = old;
-                    reused.1 = host;
+                    reused.2 = host;
                     reused
                 };
                 old
             }
             _ => Self(
                 ptr,
+                None,
                 #[cfg(feature = "web")]
                 host,
             ),

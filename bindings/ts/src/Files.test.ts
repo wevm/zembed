@@ -18,8 +18,9 @@ describe('shared volume', () => {
     `)
     expect(run).toStrictEqual({ status: 'ok', output: [], stored: {} })
     expect(await box.fs.readFile('total', 'utf8')).toBe('42')
-    // A fresh run has no byte provider, so Node's crypto cannot sample host entropy.
-    expect((await box.js.exec(`require('node:crypto').randomBytes(4)`)).status).toBe('failed')
+    // A fresh run draws Node's crypto bytes from host entropy, as a session does.
+    const bytes = await box.js.exec(`text(require('node:crypto').randomBytes(4).length)`)
+    expect(bytes.output).toStrictEqual([{ text: '4', type: 'text' }])
     expect((await box.js.exec(`require('fs').appendFileSync('total',typeof saved)`)).status).toBe(
       'ok',
     )

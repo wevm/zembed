@@ -157,6 +157,10 @@ pub struct Create {
     pub permissions: Option<files::Permissions>,
     /// Initial ceilings.
     pub limits: Limits,
+    /// Every run reads this clock instead of the host's.
+    pub clock: Option<crate::Clock>,
+    /// Every run draws these numbers and bytes instead of the system's entropy.
+    pub random: Option<crate::Random>,
 }
 
 impl Create {
@@ -516,6 +520,7 @@ struct Active {
 
 pub(crate) struct Shared {
     binding: std::hash::RandomState,
+    pub(crate) journal: Option<Arc<native::Journal>>,
     actions: BTreeMap<String, Handler>,
     language: Language,
     active: Mutex<Active>,
@@ -586,6 +591,7 @@ impl JavaScript {
     pub(crate) fn providers(&self, grants: crate::Grants) -> crate::providers::Adapter {
         let host = crate::providers::Adapter {
             host: self.sandbox.clone(),
+            random: self.shared.journal.as_ref().and_then(|j| j.random.clone()),
             private: false,
         };
         #[cfg(feature = "node")]
@@ -725,6 +731,7 @@ impl Sandbox {
             #[cfg(feature = "node")]
             workspace: Arc::new(crate::providers::Adapter {
                 host: tool.sandbox.clone(),
+                random: options.random.clone(),
                 private: false,
             }),
             budget: None,
@@ -753,8 +760,15 @@ impl Sandbox {
             limits.max_checks.min(checks)
         };
         limits.memory_bytes = limits.memory_bytes.min(u64::from(grants.memory));
+        let journal = (options.clock.is_some() || options.random.is_some()).then(|| {
+            Arc::new(native::Journal {
+                clock: options.clock.clone(),
+                random: options.random.clone(),
+            })
+        });
         let shared = Arc::new(Shared {
             binding: std::hash::RandomState::new(),
+            journal,
             actions,
             language: if tool.typescript {
                 Language::Ts
@@ -1112,15 +1126,24 @@ impl Scoped {
         } else {
             native::Handle::isolated(grants.memory, grants.fuel)?
         };
+        handle.journal(self.shared.journal.as_ref());
         let context = crate::json!({"ordered":true,"room":0,"stored":[],"grants":grants.names()});
         let mut driver = self.driver(grants, false);
-        #[cfg(feature = "node")]
-        handle.set_host(Arc::new(
-            driver
+        // Fresh runs take the sandbox's random bytes, never a session's other providers.
+        #[cfg(feature = "web")]
+        {
+            #[cfg(feature = "node")]
+            let adapter = driver
                 .view
                 .fs
-                .isolated_workspace(&driver.view.js.grants.workspace),
-        ));
+                .isolated_workspace(&driver.view.js.grants.workspace);
+            #[cfg(not(feature = "node"))]
+            let adapter = crate::providers::Adapter::default();
+            handle.set_host(Arc::new(crate::providers::Adapter {
+                random: self.shared.journal.as_ref().and_then(|j| j.random.clone()),
+                ..adapter
+            }));
+        }
         let status = handle.spawn(source, self.shared.language, &context.to_string())?;
         let mut cell = Cell::new(handle, None);
         cell.update(status)?;

@@ -5,6 +5,7 @@ const sdk = @import("sdk");
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--sources")) return sources(init, args[2]);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
@@ -64,6 +65,48 @@ pub fn main(init: std.process.Init) !void {
         try out.writeByte('\n');
     }
     try out.flush();
+}
+
+// A fresh run, a manual cell and a session turn read the same fixed sources.
+fn sources(init: std.process.Init, source: []const u8) !void {
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.javascript(.{})},
+        .clock = .{ .wall = wall, .monotonic = monotonic },
+        .random = .{ .number = number, .bytes = fill },
+    });
+    defer box.deinit();
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    const out = &stdout.interface;
+    var run = try box.js.exec(source, .{});
+    defer run.deinit();
+    try out.print("{s}|", .{run.output[0].text});
+    var cell = try box.js.spawn(source, .{});
+    defer cell.deinit();
+    try out.print("{s}|", .{cell.state().events[0].output.text});
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var turn = try session.exec(source, .{});
+    defer turn.deinit();
+    try out.print("{s}", .{turn.output[0].text});
+    try out.flush();
+}
+
+fn wall(_: ?*anyopaque) f64 {
+    return 1234;
+}
+
+fn monotonic(_: ?*anyopaque) f64 {
+    return 17;
+}
+
+fn number(_: ?*anyopaque) f64 {
+    return 0.25;
+}
+
+fn fill(_: ?*anyopaque, bytes: []u8) bool {
+    @memset(bytes, 9);
+    return true;
 }
 
 fn admission(

@@ -13,12 +13,33 @@ pub use listeners::{EventKind, Subscription};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
 #[cfg(feature = "web")]
-pub use providers::{ByteSource, Clock, Exchange, Grants, JavaScriptSandbox, Workspace};
+pub use providers::{Exchange, Grants, JavaScriptSandbox, Workspace};
 pub use run::{ActionError, EventHandler, ExecOptions, Run, RunError};
 pub use sandbox::Sandbox;
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
 use std::{collections::BTreeMap, fmt, sync::Arc};
+
+/// Replaces `Date` and `performance.now()` in every run, for example with a replay journal.
+#[derive(Clone)]
+pub struct Clock {
+    /// Milliseconds since the Unix epoch.
+    pub wall: Arc<dyn Fn() -> f64 + Send + Sync>,
+    /// Milliseconds since a stable origin.
+    pub monotonic: Arc<dyn Fn() -> f64 + Send + Sync>,
+}
+
+/// Replaces `Math.random()` with numbers in `[0, 1)` and fills `crypto` byte requests in every run.
+#[derive(Clone)]
+pub struct Random {
+    /// A number in `[0, 1)`. Other values read as 0.
+    pub number: Arc<dyn Fn() -> f64 + Send + Sync>,
+    /// Fill a bounded buffer with random bytes. Return false on failure.
+    pub bytes: ByteSource,
+}
+
+/// A source of random bytes for web crypto and Node.
+pub type ByteSource = Arc<dyn Fn(&mut [u8]) -> bool + Send + Sync>;
 
 /// Limits apply to one cell. The engine reserves at least 1 MiB of heap.
 #[derive(Debug, Clone, Copy)]
@@ -410,6 +431,8 @@ impl sandbox::JavaScript {
             #[cfg(feature = "web")]
             self.providers(options.sandbox),
         )?;
+        let mut handle = handle;
+        handle.journal(self.shared.journal.as_ref());
         Ok((handle, context))
     }
 
@@ -438,9 +461,7 @@ impl sandbox::JavaScript {
             env: Some(vec![]),
             read: Some(vec![]),
             write: Some(vec![]),
-            bytes: Some(false),
             exchange: Some(false),
-            ..Grants::default()
         };
         self.restore_scoped(
             snapshot,
@@ -484,6 +505,8 @@ impl sandbox::JavaScript {
             #[cfg(feature = "web")]
             self.providers(grants),
         )?;
+        let mut handle = handle;
+        handle.journal(self.shared.journal.as_ref());
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         if status != Status::Ok {
             cell.recover_pending = status == Status::Paused;

@@ -8,20 +8,4 @@ globalThis.__zembedBind = function (sync) {
     return parse(result);
   };
   Object.defineProperty(globalThis, '__zembedHost', { value: host });
-  const policy = host('policy', null);
-  if (policy.random) Math.random = () => host('random', null);
-  if (!policy.clock) return;
-  const Original = Date;
-  const now = () => host('wall', null);
-  function JournalDate(...args) {
-    if (!new.target) return new Original(now()).toString();
-    return Reflect.construct(Original, args.length ? args : [now()], new.target);
-  }
-  JournalDate.prototype = Original.prototype;
-  JournalDate.prototype.constructor = JournalDate;
-  JournalDate.now = now;
-  JournalDate.parse = Original.parse;
-  JournalDate.UTC = Original.UTC;
-  globalThis.Date = JournalDate;
-  globalThis.performance = { now: () => host('monotonic', null), timeOrigin: 0 };
 };

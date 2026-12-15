@@ -3,6 +3,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { WASI } from 'node:wasi'
 
+// These hosts never call `zcc_journal`, so the cell reads its own clocks and seed.
+function journal() {
+  throw new Error('zembed.journal is not enabled')
+}
+
 const host = new WASI({ version: 'preview1' })
 let start, elapsed
 function tick(mark) {
@@ -10,7 +15,7 @@ function tick(mark) {
   else start = performance.now()
 }
 const mod = new WebAssembly.Module(readFileSync(process.argv[2]))
-const instance = new WebAssembly.Instance(mod, { ...host.getImportObject(), probe: { tick } })
+const instance = new WebAssembly.Instance(mod, { ...host.getImportObject(), probe: { tick }, zembed: { journal } })
 host.initialize(instance)
 const vm = instance.exports
 const cell = vm.zcc_open(16 << 20, 1000000n)

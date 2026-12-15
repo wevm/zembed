@@ -5,6 +5,10 @@ import type { Batch } from './Driver.js'
 
 /** One tool's captured policy and owner lifetime. */
 export type Defaults = CellOptions & {
+  /** The sandbox's clock, which every cell reads instead of the host's. */
+  clock?: { monotonic: () => number; wall: () => number } | undefined
+  /** The sandbox's numbers and bytes, which every cell draws instead of the host's. */
+  random?: { bytes: (length: number) => Uint8Array; number: () => number } | undefined
   /** Capture the active volume after both images initialize. */
   bindings(): { names: string[]; fs: NonNullable<Sandbox['fs']>; cwd: string }
   /** Owner cancellation also interrupts a running session. */
@@ -38,7 +42,7 @@ function inside(name: string, roots: readonly string[] = []) {
 function grants(input: Sandbox, base?: Sandbox): Sandbox {
   const result: Sandbox = {}
   for (const key of Object.keys(input)) {
-    if (!['fs', 'net', 'env', 'clock', 'random', 'exchange'].includes(key)) deny()
+    if (!['fs', 'net', 'env', 'exchange'].includes(key)) deny()
   }
   if (input.exchange !== undefined) {
     if (typeof input.exchange !== 'function' || (base && input.exchange !== base.exchange)) deny()
@@ -68,19 +72,6 @@ function grants(input: Sandbox, base?: Sandbox): Sandbox {
     for (const name of result.env) {
       if (typeof name !== 'string' || (base && !base.env?.includes(name))) deny()
     }
-  }
-  // Removing external grants must not silently switch replay back to live draws.
-  const clock = input.clock ?? base?.clock
-  const random = input.random ?? base?.random
-  if (clock) {
-    if (base && (clock.wall !== base.clock?.wall || clock.monotonic !== base.clock?.monotonic))
-      deny()
-    result.clock = { wall: clock.wall, monotonic: clock.monotonic }
-  }
-  if (random) {
-    if (base && (random.bytes !== base.random?.bytes || random.number !== base.random?.number))
-      deny()
-    result.random = { bytes: random.bytes, number: random.number }
   }
   return result
 }
@@ -210,13 +201,12 @@ function file(fs: NonNullable<Sandbox['fs']>, input: unknown): Json {
 
 /** Handle only known requests. Never forward arbitrary guest fields to a provider. */
 export function dispatch(
-  policy: Sandbox & { cwd?: string; entropy?: false },
+  policy: Sandbox & { cwd?: string; random?: Defaults['random'] },
   request: unknown,
 ): Json {
   if (!Array.isArray(request) || request.length !== 2) deny()
   const op: unknown = request[0]
   const input: unknown = request[1]
-  if (op === 'policy') return { clock: !!policy.clock, random: !!policy.random }
   if (op === 'info') {
     const env: Record<string, string> = Object.create(null)
     for (const name of policy.env ?? []) {
@@ -238,21 +228,11 @@ export function dispatch(
     input >= 0 &&
     input <= 65536
   ) {
-    // A fresh run has no providers, so it never samples host entropy, as on Rust and Zig.
-    if (!policy.random && policy.entropy === false) deny()
     const bytes = policy.random
       ? policy.random.bytes(input)
       : crypto.getRandomValues(new Uint8Array(input))
     if (!(bytes instanceof Uint8Array) || bytes.length !== input) deny()
     return [...bytes]
-  }
-  if ((op === 'wall' || op === 'monotonic') && policy.clock) {
-    const value = policy.clock[op]()
-    if (Number.isFinite(value)) return value
-  }
-  if (op === 'random' && policy.random) {
-    const value = policy.random.number()
-    if (value >= 0 && value < 1) return value
   }
   return deny()
 }

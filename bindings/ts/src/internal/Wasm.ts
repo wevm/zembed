@@ -19,6 +19,7 @@ export type Exports = {
   zcc_close(cell: number): void
   zcc_free(ptr: number, len: number): void
   zcc_isolated(memory: number, fuel: bigint): number
+  zcc_journal?(cell: number, on: number): void
   zcc_limit(cell: number): number
   zcc_open_sliced(memory: number, checks: bigint, slice: bigint): number
   zcc_proceed(cell: number): number
@@ -61,7 +62,10 @@ export async function compile(name: string) {
 }
 
 /** Instantiate one WASI reactor per sandbox. */
-export async function load(options: CellOptions, policies: Map<number, Sandbox>): Promise<Exports> {
+export async function load(
+  options: CellOptions & Pick<Policy.Defaults, 'clock' | 'random'>,
+  policies: Map<number, Sandbox>,
+): Promise<Exports> {
   let lib = 0
   for (const name of options.lib ?? []) {
     const index = ['esnext', 'web', 'node'].indexOf(name)
@@ -89,6 +93,18 @@ export async function load(options: CellOptions, policies: Map<number, Sandbox>)
     } catch {
       // Do not expose provider exceptions to the guest.
       return 0
+    }
+  }
+  // A throwing source reads as zero in the engine, never as a guest exception.
+  function journal(_cell: number, kind: number) {
+    try {
+      if (kind === 0) return options.clock ? options.clock.wall() : Date.now()
+      if (kind === 1) return options.clock ? options.clock.monotonic() : performance.now()
+      if (options.random) return options.random.number()
+      const [high = 0, low = 0] = crypto.getRandomValues(new Uint32Array(2))
+      return ((high >>> 5) * 67108864 + (low >>> 6)) / 9007199254740992
+    } catch {
+      return Number.NaN
     }
   }
   const wasi = {
@@ -119,7 +135,7 @@ export async function load(options: CellOptions, policies: Map<number, Sandbox>)
   }
   const instance = await WebAssembly.instantiate(module, {
     wasi_snapshot_preview1: wasi,
-    zembed: { sync },
+    zembed: { journal, sync },
   })
   const wasm = instance.exports as unknown as Exports
   memory = wasm.memory

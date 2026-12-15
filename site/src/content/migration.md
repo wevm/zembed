@@ -13,6 +13,11 @@ Replace `Os` with `Sandbox` in TypeScript, Zig and Rust. In Rust, import the `sa
 |Automatic guest call `tools.price()`|Call `await sandbox.market.price()` in a script and on the host.|
 |Scope by tool name|Pass `tools: ['js', 'market']`. Split actions into separate tools when their grants differ.|
 |Inspect `capabilities.hostTools`|Inspect `capabilities.tools` for custom tools and `capabilities.languages` for interpreters.|
+|`javascript({ sandbox: { clock, random } })`|Pass `clock` and `random` to `Sandbox.create`. Every run reads them, including fresh runs. Pass `random.bytes` beside `random.number`.|
+|Zero clocks and a fixed seed in fresh runs|Fresh runs read the host clocks and entropy. Supply `clock` and `random` for replay.|
+|Zig `JavaScriptSandbox.clock`, `.random`, `.bytes` and `Grants.clock`, `.random`, `.bytes`|Use `Sandbox.Create.clock` and `.random`. A scope cannot remove them.|
+|Rust `JavaScriptSandbox::clock`, `random`, `bytes` and the matching `Grants` fields|Use `sandbox::Create { clock, random }` with `zembed::Clock` and `zembed::Random`.|
+|A raw Wasm host that passes only WASI imports|Add `zembed.journal(cell, kind)`. It returns wall time for kind 0, monotonic time for 1 and a number in [0, 1) for 2. Only cells after `zcc_journal(cell, 1)` call it.|
 
 Replace `zembed/programs` with `zembed/tools`. Pass registrations to `Sandbox.create({ tools })` and names to `scope({ tools })`. In a manual cell, the guest expression `tools.price()` still creates a [pending request](#states) for the host to settle.
 

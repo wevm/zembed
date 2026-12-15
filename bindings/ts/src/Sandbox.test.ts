@@ -545,45 +545,48 @@ describe('exec', () => {
     }
   })
 
-  test('each run starts with fresh globals, zero clocks and the same seed', async () => {
-    const sandbox = await Sandbox.create({ tools: [javascript()] })
-    try {
-      const source =
-        'text([typeof x,Date.now(),performance.now(),performance.timeOrigin]);text(Math.random());globalThis.x=1'
-      const first = await sandbox.js.exec(source)
-      expect(first.output[0]).toStrictEqual({ text: '["undefined",0,0,0]', type: 'text' })
-      expect(await sandbox.js.exec(source)).toStrictEqual(first)
-      expect(await sandbox.js.exec('await new Promise(r=>setTimeout(r,1))')).toStrictEqual({
-        output: [],
-        status: 'denied',
-        stored: {},
-        tool: 'setTimeout',
-      })
-    } finally {
-      await sandbox.close()
+  test('each run starts with fresh globals on the host clock and a fresh seed', async () => {
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
+    const source = 'text([typeof x, Date.now(), Math.random()]); globalThis.x = 1'
+    const before = Date.now()
+    const read = async () => {
+      const [item] = (await sandbox.js.exec(source)).output
+      return item?.type === 'text' ? JSON.parse(item.text) : []
     }
+    const [first, second] = [await read(), await read()]
+    expect(first[0]).toBe('undefined')
+    expect(second[0]).toBe('undefined')
+    expect(first[1]).toBeGreaterThanOrEqual(before)
+    expect(second[1]).toBeLessThanOrEqual(Date.now())
+    expect(first[2]).not.toBe(second[2])
+    expect(await sandbox.js.exec('await new Promise(r=>setTimeout(r,1))')).toStrictEqual({
+      output: [],
+      status: 'denied',
+      stored: {},
+      tool: 'setTimeout',
+    })
   })
 
-  test('only sessions and manual cells inherit the registered clock', async () => {
+  test('every run reads the sandbox clock and random sources', async () => {
     await using sandbox = await Sandbox.create({
-      tools: [
-        javascript({
-          lib: ['node'],
-          sandbox: { clock: { monotonic: () => 22, wall: () => 111 } },
-        }),
-      ],
+      clock: { monotonic: () => 22, wall: () => 111 },
+      random: { bytes: (n) => new Uint8Array(n), number: () => 0.25 },
+      tools: [javascript({ lib: ['node'] })],
     })
-    const source = 'text([Date.now(),performance.now()])'
-    expect(await sandbox.js.exec(source)).toStrictEqual({
-      output: [{ text: '[0,0]', type: 'text' }],
-      status: 'ok',
-      stored: {},
-    })
+    const source = 'text([Date.now(), new Date().getTime(), performance.now(), Math.random()])'
+    const output = [{ text: '[111,111,0,0.25]', type: 'text' }]
+    expect(await sandbox.js.exec(source)).toStrictEqual({ output, status: 'ok', stored: {} })
+    expect(sandbox.js.spawn(source).state.events).toStrictEqual(output)
     const session = sandbox.js.session.create()
-    const cell = sandbox.js.spawn(source)
-    const output = [{ text: '[111,22]', type: 'text' }]
-    expect(cell.state.events).toStrictEqual(output)
-    expect(await session.exec(source)).toStrictEqual({ output, status: 'ok', stored: {} })
+    try {
+      expect(await session.exec(source)).toStrictEqual({ output, status: 'ok', stored: {} })
+    } finally {
+      session.close()
+    }
+    const nested = await sandbox.js
+      .exec(`const child = await sandbox.js.exec(${JSON.stringify(source)})
+      text(child.output[0].text)`)
+    expect(nested.output).toStrictEqual(output)
   })
 
   test('never rounds a cell budget up or down to unlimited', async () => {

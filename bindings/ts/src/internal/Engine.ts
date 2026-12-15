@@ -432,12 +432,15 @@ async function reactor(defaults: Policy.Defaults) {
     }
   }
 
-  function bind(handle: number, sandbox?: Sandbox): Owner {
+  function bind(handle: number, base?: Sandbox): Owner {
     if (!handle) throw new Errors.HostError('out-of-memory', 'Cannot open the cell.')
+    // Crypto bytes reach Node and Web images through the bridge. The engine reads the rest.
+    const sandbox = base && defaults.random ? { ...base, random: defaults.random } : base
     if (sandbox) {
       policies.set(handle >>> 0, sandbox)
       wasm.zcc_bind?.(handle)
     }
+    if (defaults.clock || defaults.random) wasm.zcc_journal?.(handle, 1)
     return {
       narrow(tools) {
         if (!sandbox || !policies.has(handle >>> 0)) return
@@ -573,7 +576,7 @@ function start(
   })
 }
 
-// A fresh, metered run never inherits the owner's session providers.
+// A fresh, metered run never inherits the owner's session providers, only its clock and random.
 function isolated(host: Reactor) {
   const { bind, exclusive, wasm } = host
   return (options: {
@@ -593,7 +596,7 @@ function isolated(host: Reactor) {
       // A child that cannot borrow its budget stops the run as a limit, never a host failure.
       if (!handle || handle === -1) return handle === -1 ? 'fuel' : 'memoryBytes'
       const { names, fs, cwd } = options.bindings
-      const policy = wasm.zcc_lib?.() === 2 ? { cwd, entropy: false as const, fs } : undefined
+      const policy = wasm.zcc_lib?.() === 2 ? { cwd, fs } : undefined
       return start(bind(handle, policy), {
         context: JSON.stringify({ ordered: true, room: 0, stored: [], grants: names }),
         run: host.defaults.typescript ? wasm.zcc_start_ts! : wasm.zcc_start,

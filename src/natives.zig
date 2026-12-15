@@ -1583,10 +1583,17 @@ fn hypot(vm: *Vm, this: Value, args: []const Value) Error!Value {
     return num(r);
 }
 
-/// xorshift64* seeded by the host, so a run replays from its seed.
+/// xorshift64* seeded by the host, so a run replays from its seed, unless host sources draw.
 fn random(vm: *Vm, this: Value, args: []const Value) Error!Value {
     _ = this;
     _ = args;
+    if (vm.journal) |*s| {
+        if (s.number) |f| {
+            const n = s.read(f);
+            assert(n >= 0);
+            return num(if (n < 1) n else 0);
+        }
+    }
     var x = vm.random_state;
     x ^= x >> 12;
     x ^= x << 25;
