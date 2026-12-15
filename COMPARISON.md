@@ -61,27 +61,6 @@ Each row uses `path = '/work/price.txt'` and awaits each call. The examples assu
 
 Node VFS requires `--experimental-vfs`. Both Node VFS and memfs accept `{ flag: 'wx' }` to refuse an existing path with `EEXIST`. That protects creation, not a later edit.
 
-#### What happens if another writer changes the file?
-
-On Node 26.13.1, each reader read `21`. A second writer changed it to `21!` before the reader tried to replace `21` with `24`.
-
-```ts
-import { Sandbox } from 'zembed'
-
-await using sandbox = await Sandbox.create({ files: { '/work/price.txt': '21' } })
-const path = '/work/price.txt'
-const { file } = await sandbox.fs.readText({ path })
-
-// Another writer appends a marker after the read.
-await sandbox.fs.appendFile({ path, data: '!' })
-const edit = await sandbox.fs.edit({ file, oldText: '21', newText: '24' })
-console.log(edit.status, (await sandbox.fs.readText({ path })).text) // conflict 21!
-```
-
-On all four alternatives, `writeFile(path, original.replace('21', '24'))` wrote `24` and lost the marker. That result applies to this read followed by an unconditional write. Applications can serialize writers separately.
-
-**The tradeoff is false conflicts.** Zembed tracks the whole volume. Appending to `/work/log` also caused `conflict` on `price.txt`. Read again and reconsider the edit. For unconditional replacement, use `writeFile({ path, data, mode: 'replace' })`.
-
 ### Native APIs
 
 | Read a range | Zembed | Alternative |
