@@ -16,7 +16,7 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
             monotonic: Arc::new(|| 17.0),
         }),
         random: Some(Random {
-            number: Arc::new(|| 0.25),
+            number: Some(Arc::new(|| 0.25)),
             bytes: Arc::new(|bytes| {
                 bytes.fill(9);
                 true
@@ -133,7 +133,7 @@ fn host_requests_outside_the_protocol_are_denied() -> Result<(), Box<dyn std::er
 fn a_failing_random_source_denies_crypto() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::create(sandbox::Create {
         random: Some(zembed::Random {
-            number: Arc::new(|| 0.5),
+            number: None,
             bytes: Arc::new(|_| false),
         }),
         ..Default::default()
@@ -146,9 +146,29 @@ fn a_failing_random_source_denies_crypto() -> Result<(), Box<dyn std::error::Err
     assert_eq!(
         run.output,
         [
-            Output::Text("0.5".into()),
+            Output::Text("0".into()),
             Output::Text("Host operation denied".into())
         ]
     );
+    Ok(())
+}
+
+#[test]
+fn random_numbers_draw_from_bytes() -> Result<(), Box<dyn std::error::Error>> {
+    // Bytes 1..=8 split as little-endian 0x04030201 >> 5 and 0x08070605 >> 6, over 2^53.
+    let owner = Sandbox::create(sandbox::Create {
+        random: Some(zembed::Random {
+            number: None,
+            bytes: Arc::new(|bytes| {
+                for (i, byte) in bytes.iter_mut().enumerate() {
+                    *byte = u8::try_from(i % 255).unwrap_or(0) + 1;
+                }
+                true
+            }),
+        }),
+        ..Default::default()
+    })?;
+    let run = wait(owner.js.exec("text(Math.random())"))?;
+    assert_eq!(run.output, [Output::Text("0.015670895810106167".into())]);
     Ok(())
 }

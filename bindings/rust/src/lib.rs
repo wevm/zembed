@@ -31,10 +31,27 @@ pub struct Clock {
 /// Replaces `Math.random()` with numbers in `[0, 1)` and fills `crypto` byte requests in every run.
 #[derive(Clone)]
 pub struct Random {
-    /// A number in `[0, 1)`. Other values read as 0.
-    pub number: Arc<dyn Fn() -> f64 + Send + Sync>,
+    /// A number in `[0, 1)`. Other values read as 0. `None` draws 53 bits from `bytes`.
+    pub number: Option<Arc<dyn Fn() -> f64 + Send + Sync>>,
     /// Fill a bounded buffer with random bytes. Return false on failure.
     pub bytes: ByteSource,
+}
+
+impl Random {
+    // The engine reads NaN as 0. 53 bits split as the TypeScript and Zig SDKs split them.
+    pub(crate) fn draw(&self) -> f64 {
+        if let Some(number) = &self.number {
+            return number();
+        }
+        let mut buf = [0; 8];
+        if !(self.bytes)(&mut buf) {
+            return f64::NAN;
+        }
+        let (first, second) = buf.split_at(4);
+        let word = |half: &[u8]| u32::from_le_bytes(half.try_into().unwrap_or_default());
+        let (high, low) = (word(first) >> 5, word(second) >> 6);
+        (f64::from(high) * 67_108_864.0 + f64::from(low)) / 9_007_199_254_740_992.0
+    }
 }
 
 /// A source of random bytes for web crypto and Node.

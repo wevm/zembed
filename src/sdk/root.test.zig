@@ -586,6 +586,11 @@ const fixed = struct {
         @memset(out, 17);
         return true;
     }
+    fn counting(_: ?*anyopaque, out: []u8) bool {
+        std.debug.assert(out.len != 0);
+        for (out, 0..) |*byte, i| byte.* = @intCast(i % 255 + 1);
+        return true;
+    }
     fn broken(_: ?*anyopaque, out: []u8) bool {
         std.debug.assert(out.len != 0);
         return false;
@@ -613,16 +618,23 @@ test "exec: every run reads the sandbox clock and random sources" {
     const nested = "const child = await sandbox.js.exec(" ++
         "'text([Date.now(), Math.random()])'); text(child.output[0]?.text ?? child.limit)";
     try host.expectRun(box.js, nested, if (config.intl) "memoryBytes" else "[111,0.25]");
+    // Without a number source, bytes 1..8 split as little-endian 0x04030201 >> 5 and
+    // 0x08070605 >> 6, over 2^53.
+    var drawn = try Sandbox.create(gpa, io, .{ .random = .{ .bytes = fixed.counting } });
+    defer drawn.deinit();
+    try host.expectRun(drawn.js, "text(Math.random())", "0.015670895810106167");
     if (!config.node) return;
     // Web crypto reads the random source's bytes. A failed draw throws in the guest.
     const draw = "text(crypto.getRandomValues(new Uint8Array(2)).join())";
     try host.expectRun(box.js, draw, "17,17");
     var broken = try Sandbox.create(gpa, io, .{
-        .random = .{ .number = fixed.number, .bytes = fixed.broken },
+        .random = .{ .bytes = fixed.broken },
     });
     defer broken.deinit();
     const guarded = "try { crypto.getRandomValues(new Uint8Array(1)) } catch { text('invalid') }";
     try host.expectRun(broken.js, guarded, "invalid");
+    // A failed draw for a number reads as 0.
+    try host.expectRun(broken.js, "text(Math.random())", "0");
     var entropy = try Sandbox.create(gpa, io, .{});
     defer entropy.deinit();
     try host.expectRun(entropy.js, "text(require('node:crypto').randomBytes(4).length)", "4");

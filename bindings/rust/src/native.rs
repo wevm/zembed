@@ -698,7 +698,7 @@ unsafe extern "C" fn monotonic(context: *const c_void) -> f64 {
 }
 
 unsafe extern "C" fn number(context: *const c_void) -> f64 {
-    read(context, |j| j.random.as_ref().map(|r| (r.number)()))
+    read(context, |j| j.random.as_ref().map(crate::Random::draw))
 }
 
 /// Fill `bytes` from the system's entropy, as the engine seeds `Math.random`.

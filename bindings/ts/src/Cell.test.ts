@@ -589,6 +589,18 @@ describe('exec', () => {
     ).toStrictEqual({ limit: 'outputBytes', output: [], status: 'limited', stored: {} })
   })
 
+  test('draws numbers from random bytes without a number source', async () => {
+    // Bytes 1..8 split as little-endian 0x04030201 >>> 5 and 0x08070605 >>> 6, over 2^53.
+    await using sandbox = await Sandbox.create({
+      random: { bytes: (n) => Uint8Array.from({ length: n }, (_, i) => (i % 255) + 1) },
+    })
+    expect(await sandbox.js.exec('text(Math.random())')).toStrictEqual({
+      output: [{ text: '0.015670895810106167', type: 'text' }],
+      status: 'ok',
+      stored: {},
+    })
+  })
+
   test('reads a throwing clock or random source as zero', async () => {
     const fail = () => {
       throw new Error('offline')

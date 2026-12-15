@@ -2,7 +2,9 @@
 
 Every run reads the host's clocks and entropy by default, as Node.js and browsers do. `Date`, `performance.now()`, `Math.random()` and `crypto` behave as a script expects.
 
-Pass `clock` and `random` to `Sandbox.create` to replace them, for example with a replay journal. `clock.wall()` and `clock.monotonic()` return milliseconds. `random.number()` returns a number in [0, 1), and `random.bytes(length)` fills `crypto` requests. A number outside that range reads as 0.
+Pass `clock` and `random` to `Sandbox.create` to replace them, for example with a replay journal. `clock.wall()` and `clock.monotonic()` return milliseconds. `random.bytes(length)` fills `crypto` requests. `random.number()` returns a number in [0, 1), and a number outside that range reads as 0.
+
+Without `number`, each `Math.random()` draws 53 bits from `bytes`. A host with only an entropy source, such as bare WebAssembly, passes just `bytes`.
 
 Fresh runs, nested runs, manual cells and sessions all read the same sources. `performance.now()` starts at 0 from the monotonic reading at the start of a run, and a restored cell keeps its original origin. The sources belong to the sandbox, so a [view](#scopes) cannot remove them.
 
@@ -67,7 +69,7 @@ let sandbox = Sandbox::create(sandbox::Create {
         monotonic: Arc::new(|| 0.0),
     }),
     random: Some(zembed::Random {
-        number: Arc::new(|| 0.25),
+        number: Some(Arc::new(|| 0.25)),
         bytes: Arc::new(|out| {
             out.fill(0);
             true

@@ -222,7 +222,7 @@ fn sources(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error:
             monotonic: std::sync::Arc::new(|| 17.0),
         }),
         random: Some(zembed::Random {
-            number: std::sync::Arc::new(|| 0.25),
+            number: Some(std::sync::Arc::new(|| 0.25)),
             bytes: std::sync::Arc::new(|bytes| {
                 bytes.fill(9);
                 true

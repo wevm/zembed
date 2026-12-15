@@ -125,8 +125,10 @@ export async function load(
     try {
       if (kind === 0) return options.clock ? options.clock.wall() : Date.now()
       if (kind === 1) return options.clock ? options.clock.monotonic() : performance.now()
-      if (options.random) return options.random.number()
-      const [high = 0, low = 0] = crypto.getRandomValues(new Uint32Array(2))
+      if (options.random?.number) return options.random.number()
+      const bytes = options.random?.bytes(8) ?? crypto.getRandomValues(new Uint8Array(8))
+      const view = new DataView(bytes.buffer, bytes.byteOffset, 8)
+      const [high, low] = [view.getUint32(0, true), view.getUint32(4, true)]
       return ((high >>> 5) * 67108864 + (low >>> 6)) / 9007199254740992
     } catch {
       return Number.NaN

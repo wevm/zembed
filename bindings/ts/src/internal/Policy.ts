@@ -8,7 +8,9 @@ export type Defaults = CellOptions & {
   /** The sandbox's clock, which every cell reads instead of the host's. */
   clock?: { monotonic: () => number; wall: () => number } | undefined
   /** The sandbox's numbers and bytes, which every cell draws instead of the host's. */
-  random?: { bytes: (length: number) => Uint8Array; number: () => number } | undefined
+  random?:
+    | { bytes: (length: number) => Uint8Array; number?: (() => number) | undefined }
+    | undefined
   /** Capture the active volume after both images initialize. */
   bindings(): {
     names: string[]

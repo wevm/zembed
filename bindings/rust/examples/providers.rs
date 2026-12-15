@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             monotonic: Arc::new(|| 42.0),
         }),
         random: Some(Random {
-            number: Arc::new(|| 0.25),
+            number: Some(Arc::new(|| 0.25)),
             bytes: Arc::new(|bytes| {
                 bytes.fill(7);
                 true

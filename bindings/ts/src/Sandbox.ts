@@ -849,7 +849,10 @@ function journal(options: Sources): Sources {
   const fn = (value: unknown) => typeof value === 'function'
   if (clock !== undefined && (!clock || !fn(clock.wall) || !fn(clock.monotonic)))
     throw new HostError('unsupported')
-  if (random !== undefined && (!random || !fn(random.number) || !fn(random.bytes)))
+  if (
+    random !== undefined &&
+    (!random || !fn(random.bytes) || (random.number !== undefined && !fn(random.number)))
+  )
     throw new HostError('unsupported')
   return { ...(clock && { clock }), ...(random && { random }) }
 }
@@ -948,8 +951,13 @@ function environment(input: create.Options['env'] = {}): Grants['env'] {
 type Sources = {
   /** Replace `Date` and `performance.now()`, for example with a replay journal, in milliseconds. */
   clock?: { monotonic: () => number; wall: () => number } | undefined
-  /** Replace `Math.random()` with numbers in [0, 1) and `crypto` with bytes. */
-  random?: { bytes: (length: number) => Uint8Array; number: () => number } | undefined
+  /**
+   * Replace `Math.random()` with numbers in [0, 1) and `crypto` with bytes. Without `number`,
+   * each number draws 53 bits from `bytes`.
+   */
+  random?:
+    | { bytes: (length: number) => Uint8Array; number?: (() => number) | undefined }
+    | undefined
 }
 
 type FileOptions = {

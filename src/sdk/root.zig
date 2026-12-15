@@ -63,10 +63,11 @@ pub const Clock = struct {
 };
 
 /// Replaces `Math.random()` with numbers in [0, 1) and fills `crypto` byte requests in every run.
-/// `bytes` returns false on failure. The host owns `context` for the sandbox's lifetime.
+/// `bytes` returns false on failure. Without `number`, each number draws 53 bits from `bytes`.
+/// The host owns `context` for the sandbox's lifetime.
 pub const Random = struct {
     context: ?*anyopaque = null,
-    number: *const fn (?*anyopaque) f64,
+    number: ?*const fn (?*anyopaque) f64 = null,
     bytes: *const fn (?*anyopaque, []u8) bool,
 };
 
@@ -1589,7 +1590,14 @@ pub const Sandbox = struct {
         fn number(context: ?*anyopaque) callconv(.c) f64 {
             const self: *Shared = @ptrCast(@alignCast(context.?));
             const random = self.random.?;
-            return random.number(random.context);
+            if (random.number) |read| return read(random.context);
+            // The engine reads NaN as 0. 53 bits split as the TypeScript and Rust SDKs split them.
+            var buf: [8]u8 = undefined;
+            if (!random.bytes(random.context, &buf)) return std.math.nan(f64);
+            const high = std.mem.readInt(u32, buf[0..4], .little) >> 5;
+            const low = std.mem.readInt(u32, buf[4..8], .little) >> 6;
+            const sum = @as(f64, @floatFromInt(high)) * 67108864.0 + @as(f64, @floatFromInt(low));
+            return sum / 9007199254740992.0;
         }
 
         fn release(self: *Shared) void {
