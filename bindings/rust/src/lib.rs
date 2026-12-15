@@ -12,8 +12,6 @@ mod session;
 pub use listeners::{EventKind, Subscription};
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use native::WasmHost;
-#[cfg(feature = "web")]
-pub use providers::{Exchange, Grants, JavaScriptSandbox, Workspace};
 pub use run::{ActionError, EventHandler, ExecOptions, Run, RunError};
 pub use sandbox::Sandbox;
 pub use serde_json::{Value, json};
@@ -177,9 +175,6 @@ pub struct SpawnOptions<'a> {
     pub language: Language,
     /// Heap and execution budgets. Fields at their defaults inherit tool limits.
     pub limits: Limits,
-    /// Optional restrictions on the tool's library providers.
-    #[cfg(feature = "web")]
-    pub sandbox: Grants,
     /// Initial values for `load`.
     pub stored: Stored,
     /// JSON metadata exposed as `ALL_TOOLS` without changing the compiled source.
@@ -200,8 +195,6 @@ impl Default for SpawnOptions<'_> {
         Self {
             language: Language::Js,
             limits: Limits::default(),
-            #[cfg(feature = "web")]
-            sandbox: Grants::default(),
             stored: Stored::new(),
             all_tools: None,
             bytes: Bytes::new(),
@@ -471,8 +464,6 @@ impl sandbox::JavaScript {
             bytes: options.bytes,
             context: options.context,
             storage_bytes: options.storage_bytes,
-            #[cfg(feature = "web")]
-            sandbox: options.sandbox,
         };
         let (mut handle, context) = self.allocate(options_for_cell, previous, false)?;
         let status = handle.spawn(source, options.language, &context)?;
@@ -535,7 +526,7 @@ impl sandbox::JavaScript {
             previous.map(|cell| cell.handle),
             options.limits.restricted(self.limits).ok_or(Error::Open)?,
             #[cfg(feature = "web")]
-            self.providers(options.sandbox),
+            self.providers(),
         )?;
         let mut handle = handle;
         handle.journal(self.shared.journal.as_ref());
@@ -558,57 +549,22 @@ impl sandbox::JavaScript {
     }
 
     /// Select a larger heap for snapshots whose live data exceeds the default heap.
+    /// The snapshot carries no authority. This tool's grants apply to the restored cell.
     ///
     /// # Errors
     /// Returns an error for invalid snapshots or insufficient heap space.
     pub fn restore_with_limits(&self, snapshot: &[u8], limits: Limits) -> Result<Cell, Error> {
-        #[cfg(feature = "web")]
-        let grants = Grants {
-            read: Some(vec![]),
-            write: Some(vec![]),
-            exchange: Some(false),
-        };
-        self.restore_scoped(
-            snapshot,
-            limits,
-            #[cfg(feature = "web")]
-            grants,
-        )
+        self.thaw(snapshot, limits, false)
     }
 
-    /// Rebind grants from the authenticated host journal under the current machine ceiling.
-    ///
-    /// # Errors
-    /// Returns an error for invalid snapshots or insufficient heap space.
-    pub fn restore_scoped(
-        &self,
-        snapshot: &[u8],
-        limits: Limits,
-        #[cfg(feature = "web")] grants: Grants,
-    ) -> Result<Cell, Error> {
-        self.thaw(
-            snapshot,
-            limits,
-            false,
-            #[cfg(feature = "web")]
-            grants,
-        )
-    }
-
-    fn thaw(
-        &self,
-        snapshot: &[u8],
-        limits: Limits,
-        session: bool,
-        #[cfg(feature = "web")] grants: Grants,
-    ) -> Result<Cell, Error> {
+    fn thaw(&self, snapshot: &[u8], limits: Limits, session: bool) -> Result<Cell, Error> {
         self.check()?;
         let (handle, status) = native::Handle::restore(
             snapshot,
             limits.restricted(self.limits).ok_or(Error::Restore)?,
             session,
             #[cfg(feature = "web")]
-            self.providers(grants),
+            self.providers(),
         )?;
         let mut handle = handle;
         handle.journal(self.shared.journal.as_ref());

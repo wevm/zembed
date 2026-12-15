@@ -109,9 +109,6 @@ pub struct JavaScriptOptions {
     pub limits: crate::Limits,
     /// Maximum room for new writes.
     pub storage_bytes: Option<u32>,
-    /// Library providers. Node uses the private volume unless an explicit workspace replaces it.
-    #[cfg(feature = "web")]
-    pub sandbox: crate::JavaScriptSandbox,
 }
 
 impl Default for JavaScriptOptions {
@@ -121,8 +118,6 @@ impl Default for JavaScriptOptions {
             lib: Vec::new(),
             limits: crate::Limits::default(),
             storage_bytes: None,
-            #[cfg(feature = "web")]
-            sandbox: crate::JavaScriptSandbox::default(),
         }
     }
 }
@@ -747,8 +742,6 @@ pub struct JavaScript {
     view: View,
     pub(crate) limits: crate::Limits,
     pub(crate) storage_bytes: Option<u32>,
-    #[cfg(feature = "web")]
-    pub(crate) sandbox: crate::JavaScriptSandbox,
 }
 
 impl Deref for JavaScript {
@@ -768,9 +761,9 @@ impl JavaScript {
     }
 
     #[cfg(feature = "web")]
-    pub(crate) fn providers(&self, grants: crate::Grants) -> crate::providers::Adapter {
+    pub(crate) fn providers(&self) -> crate::providers::Adapter {
         let host = crate::providers::Adapter {
-            host: self.sandbox.clone(),
+            host: crate::providers::Host::default(),
             env: self.shared.environment(&self.grants.capabilities.env),
             random: self.shared.journal.as_ref().and_then(|j| j.random.clone()),
             private: false,
@@ -778,7 +771,7 @@ impl JavaScript {
         };
         #[cfg(feature = "node")]
         let host = self.fs.workspace(host);
-        host.restrict(grants)
+        host
     }
 
     pub(crate) fn check(&self) -> Result<(), Error> {
@@ -925,7 +918,7 @@ impl Sandbox {
         let grants = Grants {
             #[cfg(feature = "node")]
             workspace: Arc::new(crate::providers::Adapter {
-                host: tool.sandbox.clone(),
+                host: crate::providers::Host::default(),
                 env: options.env.clone(),
                 random: options.random.clone(),
                 private: false,
@@ -989,8 +982,6 @@ impl Sandbox {
                 view: View::new(shared, fs, grants),
                 limits,
                 storage_bytes: tool.storage_bytes,
-                #[cfg(feature = "web")]
-                sandbox: tool.sandbox,
             },
         })
     }

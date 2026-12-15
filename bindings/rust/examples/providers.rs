@@ -11,8 +11,6 @@ use zembed::{Clock, Event, Output, Random, Sandbox, SpawnOptions, Status, sandbo
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // These fixed values suit replay, not cryptographic use.
-    let mut tool = sandbox::JavaScriptOptions::default();
-    tool.sandbox.exchange = Some(Arc::new(|request| (request == "read").then(|| "ok".into())));
     let sandbox = Sandbox::create(sandbox::Create {
         clock: Some(Clock {
             wall: Arc::new(|| 1_700_000_000_000.0),
@@ -25,40 +23,23 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 true
             }),
         }),
-        tools: vec![tool.into()],
+        tools: vec![sandbox::JavaScriptOptions::default().into()],
         ..sandbox::Create::default()
     })?;
     let source = "text([Date.now(), performance.now(), Math.random()]);
-        text(crypto.getRandomValues(new Uint8Array(1))[0]);
-        try { text(__zembedHost('exchange', 'read')) } catch { text('denied') }";
-    // Fresh runs and manual cells read the same sources. Only grants can narrow the exchange.
+        text(crypto.getRandomValues(new Uint8Array(1))[0]);";
+    // Fresh runs and manual cells read the same sources.
     let fresh = block_on(sandbox.js.exec(source))?;
-    for exchange in [None, Some(false)] {
-        let mut options = SpawnOptions::default();
-        options.sandbox.exchange = exchange;
-        let cell = sandbox.js.spawn_with(source, options)?;
-        let state = cell.state();
-        let reply = if exchange.is_none() { "ok" } else { "denied" };
-        assert_eq!(state.status, Status::Ok);
-        assert_eq!(
-            state.events,
-            [
-                Event::Output(Output::Text("[1700000000000,0,0.25]".into())),
-                Event::Output(Output::Text("7".into())),
-                Event::Output(Output::Text(reply.into())),
-            ]
-        );
-        writeln!(io::stdout(), "{:?}", state.events)?;
-    }
-    assert_eq!(
-        fresh.output.get(..2),
-        Some(
-            &[
-                Output::Text("[1700000000000,0,0.25]".into()),
-                Output::Text("7".into()),
-            ][..]
-        )
-    );
+    let cell = sandbox.js.spawn_with(source, SpawnOptions::default())?;
+    let state = cell.state();
+    let expected = [
+        Output::Text("[1700000000000,0,0.25]".into()),
+        Output::Text("7".into()),
+    ];
+    assert_eq!(state.status, Status::Ok);
+    assert_eq!(state.events, expected.clone().map(Event::Output));
+    assert_eq!(fresh.output, expected);
+    writeln!(io::stdout(), "{:?}", state.events)?;
     Ok(())
 }
 

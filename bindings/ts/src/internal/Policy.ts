@@ -1,6 +1,6 @@
 /** Resolve host permissions before a guest can emit its first event. @module */
 import * as Errors from '../Errors.js'
-import type { CellOptions, exec, Json, Sandbox, ActionHandler } from '../Cell.js'
+import type { CellOptions, exec, Json, ActionHandler } from '../Cell.js'
 import type { Batch } from './Driver.js'
 
 /** One tool's captured policy and owner lifetime. */
@@ -12,7 +12,7 @@ export type Defaults = CellOptions & {
   /** Capture the active volume after both images initialize. */
   bindings(): {
     names: string[]
-    fs: NonNullable<Sandbox['fs']>
+    fs: Workspace
     cwd: string
     env: Readonly<Record<string, string>>
     tools: Tools
@@ -23,12 +23,26 @@ export type Defaults = CellOptions & {
   routes(options: exec.Options): Batch
 }
 
+/** One request from the Node image's synchronous filesystem adapter. Payloads use base64. */
+export type FileRequest =
+  | { op: 'list' | 'mkdir' | 'read' | 'remove'; path: string }
+  | { data: string; op: 'append' | 'write'; path: string }
+  | { from: string; op: 'rename'; to: string }
+
+/** The private volume's provider for Node `fs`, confined to its read and write roots. */
+export type Workspace = {
+  provider: (request: FileRequest) => Json
+  read?: readonly string[]
+  write?: readonly string[]
+}
+
 /** Granted synchronous actions by tool and action name. */
 export type Tools = Readonly<Record<string, Readonly<Record<string, (input: Json) => unknown>>>>
 
 /** A cell's bridge policy: its grants and the host values it reads. */
-export type Bound = Sandbox & {
+export type Bound = {
   cwd?: string
+  fs?: Workspace | undefined
   env?: Readonly<Record<string, string>>
   random?: Defaults['random']
   tools?: Tools
@@ -56,37 +70,12 @@ function inside(name: string, roots: readonly string[] = []) {
   return roots.some((root) => root === '/' || name === root || name.startsWith(`${root}/`))
 }
 
-function grants(input: Sandbox, base?: Sandbox): Sandbox {
-  const result: Sandbox = {}
-  for (const key of Object.keys(input)) {
-    if (!['fs', 'exchange'].includes(key)) deny()
-  }
-  if (input.exchange !== undefined) {
-    if (typeof input.exchange !== 'function' || (base && input.exchange !== base.exchange)) deny()
-    result.exchange = input.exchange
-  }
-  if (input.fs) {
-    const { provider, read = [], write = [] } = input.fs
-    if (typeof provider !== 'function' || (base && provider !== base.fs?.provider)) deny()
-    const fs = { provider, read: read.map(path), write: write.map(path) }
-    if (
-      base &&
-      (fs.read.some((p) => !inside(p, base.fs?.read)) ||
-        fs.write.some((p) => !inside(p, base.fs?.write)))
-    )
-      deny()
-    result.fs = fs
-  }
-  return result
-}
-
 /** Capture configuration before the first await. */
 export function defaults(options: Defaults): Defaults {
   if (options.image && options.module) deny()
   const config = { ...options }
   if (options.lib) config.lib = [...options.lib]
   config.typescript ??= !options.image && !options.module
-  config.sandbox = grants(options.sandbox ?? {})
   if (options.limits) {
     config.limits = { ...options.limits }
     for (const value of Object.values(config.limits))
@@ -116,8 +105,6 @@ export function resolve(base: Defaults, input: exec.Options): exec.Options {
   )
     deny()
   options.limits = limits
-  const sandbox = input.sandbox ? grants(input.sandbox, base.sandbox) : base.sandbox
-  if (sandbox) options.sandbox = sandbox
   return options
 }
 
@@ -172,7 +159,7 @@ export function network(allow: readonly string[]): ActionHandler {
   }
 }
 
-function file(fs: NonNullable<Sandbox['fs']>, input: unknown): Json {
+function file(fs: Workspace, input: unknown): Json {
   if (!input || typeof input !== 'object' || !('op' in input)) deny()
   const op = input.op
   if (op === 'rename' && 'from' in input && 'to' in input) {
@@ -229,11 +216,6 @@ export function dispatch(policy: Bound, request: unknown): Json {
   }
   if (op === 'fs' && policy.fs) return file(policy.fs, input)
   if (op === 'tool') return tool(policy.tools, input)
-  if (op === 'exchange' && policy.exchange && typeof input === 'string') {
-    const reply = policy.exchange(input)
-    if (typeof reply !== 'string') deny()
-    return reply
-  }
   if (
     op === 'bytes' &&
     typeof input === 'number' &&

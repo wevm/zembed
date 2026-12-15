@@ -283,33 +283,33 @@ fn echo(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.A
     return .{ .value = call.input };
 }
 
-// Web and Node images support synchronous providers. Only Node exposes process.env.
+// Web and Node images read the sandbox's random source. Only Node exposes process.env.
+// The workspace contains two files. A scope that reads only the first cannot see the second.
 fn workspace(init: std.process.Init, node: bool) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         .random = .{ .number = random, .bytes = fill },
         .env = &.{ .{ .name = "MODE", .value = "demo" }, .{ .name = "EXTRA", .value = "1" } },
-        .tools = &.{sdk.javascript(.{ .sandbox = .{
-            .fs = file,
-            .read = &.{"/work"},
-            .exchange = exchange,
-        } })},
+        .tools = &.{sdk.javascript(.{})},
     });
     defer sandbox.deinit();
-    const web = "if (Math.random() !== 0.25) throw Error('Missing provider')\n" ++
-        "if (__zembedHost('exchange', 'read') !== 'ok') throw Error('Missing exchange')\n";
+    if (node) {
+        _ = try sandbox.fs.writeFile(.{ .path = "public", .data = "hi" });
+        _ = try sandbox.fs.writeFile(.{ .path = "public2", .data = "no" });
+    }
+    const web = "if (Math.random() !== 0.25) throw Error('Missing provider')\n";
     const files =
         \\if (process.env.MODE !== 'demo' || process.env.EXTRA !== '1') throw Error()
         \\const fs = await import('node:fs')
         \\if (fs.readFileSync('/work/public', 'utf8') !== 'hi') throw Error()
         \\if (fs.existsSync('/work/public2')) throw Error()
     ;
-    var session = try sandbox.js.session.create(.{
-        .sandbox = .{ .read = &.{"/work/public"} },
-    });
-    defer session.deinit();
+    const reader = try sandbox.scope(.{ .permissions = .{
+        .read = &.{"/work/public"},
+        .write = &.{},
+    } });
     var diag = sdk.Diagnostics.init(init.gpa);
     defer diag.deinit();
-    var result = session.exec(if (node) web ++ files else web, .{
+    var result = reader.js.exec(if (node) web ++ files else web, .{
         .diagnostics = &diag,
     }) catch |err| switch (err) {
         error.Failed => {
@@ -345,21 +345,6 @@ fn network(init: std.process.Init) !void {
     try std.testing.expectError(error.Denied, wider);
     const bad = sdk.Sandbox.create(init.gpa, init.io, .{ .permissions = .{ .net = &.{"Bad"} } });
     try std.testing.expectError(error.Unsupported, bad);
-}
-
-fn exchange(_: ?*anyopaque, request: []const u8, out: *std.Io.Writer) bool {
-    if (!std.mem.eql(u8, request, "read")) return false;
-    out.writeAll("\"ok\"") catch return false;
-    return true;
-}
-
-// The workspace contains two files. The cell can read only the first.
-fn file(_: ?*anyopaque, request: std.json.Value, out: *std.Io.Writer) bool {
-    const path = request.object.get("path").?.string;
-    if (!std.mem.eql(u8, path, "/work/public") and !std.mem.eql(u8, path, "/work/public2"))
-        return false;
-    out.writeAll("{\"kind\":\"file\",\"data\":\"aGk=\"}") catch return false;
-    return true;
 }
 
 fn random(_: ?*anyopaque) f64 {

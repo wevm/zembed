@@ -3,18 +3,7 @@
  * @module
  */
 import * as Errors from '../Errors.js'
-import type {
-  Call,
-  Cell,
-  CellEvent,
-  Cells,
-  exec,
-  Json,
-  Sandbox,
-  Session,
-  spawn,
-  State,
-} from '../Cell.js'
+import type { Call, Cell, CellEvent, Cells, exec, Json, Session, spawn, State } from '../Cell.js'
 import * as Driver from './Driver.js'
 import * as Policy from './Policy.js'
 import * as Report from './Report.js'
@@ -397,8 +386,8 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
       automatic ? ['language', 'limits', 'tools', 'signal', 'onEvent'] : ['language', 'limits'],
     )
     const turn = { ...input, limits: { ...input.limits } }
-    if ('memoryBytes' in turn.limits || 'sandbox' in turn)
-      throw new Errors.HostError('invalid-policy', 'Session policy fixes memory and sandbox.')
+    if ('memoryBytes' in turn.limits)
+      throw new Errors.HostError('invalid-policy', 'Session policy fixes memory.')
     return Policy.resolve(defaults, turn)
   }
 
@@ -508,40 +497,30 @@ async function reactor(defaults: Policy.Defaults) {
     }
   }
 
-  function validate(sandbox: Sandbox) {
-    const lib = wasm.zcc_lib?.() ?? 0
-    if ((lib < 2 && sandbox.fs) || (lib === 0 && Object.keys(sandbox).length))
-      throw new Errors.HostError('invalid-policy', 'Sandbox requires a compatible library.')
-  }
-  validate(defaults.sandbox ?? {})
-  return { bind, defaults, exclusive, validate, wasm }
+  return { bind, defaults, exclusive, wasm }
 }
 
 type Reactor = Awaited<ReturnType<typeof reactor>>
 
 // The current owner supplies private roots on both open and restore. Never revive a provider.
-function workspace(host: Reactor, sandbox: Sandbox) {
+// Every cell gets a policy, even an empty one, so owner disposal closes it.
+function workspace(host: Reactor): Policy.Bound {
   const lib = host.wasm.zcc_lib?.() ?? 0
-  if (lib === 0) return sandbox
+  if (lib === 0) return {}
   const { fs, cwd, env, tools } = host.defaults.bindings()
-  if (lib !== 2) return { ...sandbox, tools }
-  if (sandbox.fs || host.defaults.sandbox?.fs) return { ...sandbox, env, tools }
-  return { ...sandbox, fs, cwd, env, tools }
+  if (lib !== 2) return { tools }
+  return { fs, cwd, env, tools }
 }
 
 function restore(
   host: Reactor,
   options: Parameters<Cells['restore']>[0] & { persistent: boolean },
 ) {
-  const { bind, defaults, validate, wasm } = host
+  const { bind, defaults, wasm } = host
   const { persistent } = options
   const bytes = options.snapshot
   // Raw portable snapshots never grant access to this runtime's host providers.
-  const { sandbox = {}, limits = {} } = Policy.resolve(defaults, {
-    sandbox: options.sandbox ?? {},
-    limits: options.limits ?? {},
-  })
-  validate(sandbox)
+  const { limits = {} } = Policy.resolve(defaults, { limits: options.limits ?? {} })
   // The cell snapshot starts with the slice and then cellrun.Phase, not Cell.State.
   const phase = (bytes[8] ?? 0) - (persistent ? 128 : 0)
   if (phase !== 2 && phase !== 3 && !(persistent && phase === 4))
@@ -567,16 +546,15 @@ function restore(
   })
   if (!handle) throw new Errors.HostError('invalid-snapshot', 'Cannot restore the snapshot.')
   return {
-    owner: bind(handle, workspace(host, sandbox)),
+    owner: bind(handle, workspace(host)),
     phase,
-    defaults: { ...defaults, limits, sandbox },
+    defaults: { ...defaults, limits },
   }
 }
 
 function allocate(host: Reactor, options: spawn.Options) {
-  const { bind, defaults, validate, wasm } = host
-  const { limits = {}, sandbox = {}, storageBytes = 1 << 20, stored = {} } = options
-  validate(sandbox)
+  const { bind, defaults, wasm } = host
+  const { limits = {}, storageBytes = 1 << 20, stored = {} } = options
   const context = JSON.stringify({
     grants: defaults.bindings().names,
     sync: Object.keys(defaults.bindings().tools),
@@ -596,8 +574,8 @@ function allocate(host: Reactor, options: spawn.Options) {
   )
   return {
     context,
-    owner: bind(handle, workspace(host, sandbox)),
-    defaults: { ...defaults, limits, sandbox },
+    owner: bind(handle, workspace(host)),
+    defaults: { ...defaults, limits },
   }
 }
 
@@ -717,7 +695,6 @@ export async function create(defaults: Policy.Defaults): Promise<
           'context',
           'language',
           'limits',
-          'sandbox',
           'storageBytes',
           'stored',
         ])

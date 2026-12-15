@@ -120,7 +120,7 @@ export function javascript(options: javascript.Options = {}): JavaScript {
     typeof options !== 'object' ||
     Array.isArray(options) ||
     Object.keys(options).some(
-      (key) => !['image', 'lib', 'limits', 'module', 'sandbox', 'typescript'].includes(key),
+      (key) => !['image', 'lib', 'limits', 'module', 'typescript'].includes(key),
     ) ||
     (options.typescript !== undefined && typeof options.typescript !== 'boolean')
   )

@@ -22,7 +22,7 @@ TypeScript imports `Sandbox` and `Errors` from `zembed`, tool registrations from
 |[Run a script](#javascript)|`js.exec(source, options)`|`js.exec(source, .{ ... })`|`js.exec(source)`, `js.exec_with(source, sandbox::Exec)`|
 |[Pass inputs to a run](#inputs)|`js.exec` with `context`, `bytes` and `onEvent`|`js.exec` with `.context`, `.bytes`, `.on_event` and `.event_context`|`sandbox::Exec` with `context`, `bytes` and `on_event`|
 |[Start a manual cell](#manual)|`js.spawn(source, options)`|`js.spawn(source, .{ ... })`|`js.spawn(source)`, `js.spawn_with(source, options)`|
-|[Resume a cell](#snapshots)|`js.restore(options)`|`js.restore(bytes)`, `js.restoreScoped`|`js.restore(bytes)`, `restore_with_limits`, `restore_scoped`|
+|[Resume a cell](#snapshots)|`js.restore(options)`|`js.restore(bytes)`|`js.restore(bytes)`, `restore_with_limits`|
 |[Open a session](#sessions)|`js.session.create`, `js.session.restore`|`js.session.create`, `js.session.restore`|`js.session().create`, `js.session().restore`, `js.new_session()`|
 |[Observe turns](#session-events)|`session.on(name, fn)`|`session.on(kind, context, fn)`|`session.on(kind, f)`|
 |[Detach a listener](#session-events)|`unsubscribe()`, `session.off(name, fn)`|`session.off(id)`|Drop the `Subscription`|

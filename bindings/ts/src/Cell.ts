@@ -152,27 +152,6 @@ export type Limits = {
   slice?: number
 }
 
-/** A filesystem provider resolves paths within its own workspace, including symlinks. */
-export type FileRequest =
-  | { op: 'list' | 'mkdir' | 'read' | 'remove'; path: string }
-  | { data: string; op: 'append' | 'write'; path: string }
-  | { from: string; op: 'rename'; to: string }
-
-/** Host grants for built-ins. No filesystem or network access by default. */
-export type Sandbox = {
-  /** Synchronous string requests from a custom image. Return undefined to deny a request. */
-  exchange?: (request: string) => string | undefined
-  /** Synchronous workspace. File payloads use base64. Reads return kind and optional data. */
-  fs?: {
-    /** A scoped provider must complete mutations before returning. */
-    provider: (request: FileRequest) => Json
-    /** Absolute guest paths. */
-    read?: readonly string[]
-    /** Absolute guest paths. */
-    write?: readonly string[]
-  }
-}
-
 /** A host tool. A throw or rejection raises `Tool failed` inside the cell. */
 export type ActionHandler = (
   input: Json,
@@ -237,8 +216,6 @@ export type Cells = {
 type Restore = {
   /** Restrict the saved budget and choose the heap size. */
   limits?: Limits
-  /** External grants to bind to the restored realm. @default {} */
-  sandbox?: Sandbox
   /** Bytes from a compatible snapshot. */
   snapshot: Uint8Array
 }
@@ -304,8 +281,6 @@ export declare namespace spawn {
     language?: 'js' | 'ts'
     /** Heap and instruction limits. */
     limits?: Limits
-    /** Omit to inherit the tool's built-in grants. An empty object removes access. */
-    sandbox?: Sandbox
     /** Room for additional writes. @default 1048576 */
     storageBytes?: number
     /** Initial values for load. */
@@ -340,8 +315,6 @@ export type CellOptions = {
   limits?: Limits
   /** Precompiled module, for example in a Worker without a filesystem. */
   module?: WebAssembly.Module
-  /** Maximum built-in grants for manual cells and sessions. */
-  sandbox?: Sandbox
   /** Enable type erasure for fresh runs. Defaults to true for bundled images. */
   typescript?: boolean
 }

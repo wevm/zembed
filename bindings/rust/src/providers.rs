@@ -2,38 +2,27 @@
 use crate::{Random, Value, json};
 use std::{collections::BTreeMap, sync::Arc};
 
-/// A workspace callback accepts a virtual filesystem request and returns its JSON reply.
-/// The provider confines symlinks and directory entries to the virtual workspace.
-/// File payloads use base64. Reads return `kind` and optional `data`, lists return `entries`.
-pub type Workspace = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
+/// The private volume's answer to one virtual filesystem request, in base64 payloads.
+pub(crate) type Workspace = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
 
-/// Private runtime providers. No provider reads the process environment or filesystem by default.
+/// The private Node workspace of one cell. Only the listed roots reach `fs`.
 #[derive(Default, Clone)]
-pub struct JavaScriptSandbox {
+pub(crate) struct Host {
     /// Virtual working directory. The guest defaults to `/work`.
-    pub cwd: Option<String>,
-    /// Node workspace. Only the listed roots reach this callback.
-    pub fs: Option<Workspace>,
+    pub(crate) cwd: Option<String>,
+    pub(crate) fs: Option<Workspace>,
     /// Absolute virtual roots for reads and directory listings.
-    pub read: Vec<String>,
+    pub(crate) read: Vec<String>,
     /// Absolute virtual roots for changes, including both sides of a rename.
-    pub write: Vec<String>,
-    /// Synchronous string requests from a custom image. Return None to deny a request.
-    pub exchange: Option<Exchange>,
+    pub(crate) write: Vec<String>,
 }
 
-/// A bounded request and reply on the synchronous image bridge.
-pub type Exchange = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
-
-/// Restrictions on the runtime sandbox. An omitted field inherits the runtime grant.
+/// Roots to intersect with a workspace's own. An omitted list keeps the workspace's roots.
+#[cfg(feature = "node")]
 #[derive(Debug, Default, Clone)]
-pub struct Grants {
-    /// Intersect the readable roots with these virtual paths.
-    pub read: Option<Vec<String>>,
-    /// Intersect the writable roots with these virtual paths.
-    pub write: Option<Vec<String>>,
-    /// False withholds the custom image exchange.
-    pub exchange: Option<bool>,
+pub(crate) struct Roots {
+    pub(crate) read: Option<Vec<String>>,
+    pub(crate) write: Option<Vec<String>>,
 }
 
 fn valid(path: &str) -> bool {
@@ -50,6 +39,7 @@ fn under(path: &str, root: &str) -> bool {
     root == "/" || path == root || path.strip_prefix(root).is_some_and(|s| s.starts_with('/'))
 }
 
+#[cfg(feature = "node")]
 fn intersect(roots: Vec<String>, requested: Option<Vec<String>>) -> Vec<String> {
     let mut roots = roots;
     roots.retain(|root| valid(root));
@@ -73,7 +63,7 @@ fn intersect(roots: Vec<String>, requested: Option<Vec<String>>) -> Vec<String> 
 /// The native callback keeps provider policy separate from the private volume protocol.
 #[derive(Clone, Default)]
 pub(crate) struct Adapter {
-    pub(crate) host: JavaScriptSandbox,
+    pub(crate) host: Host,
     /// The variables this cell's view keeps from the owner's environment.
     pub(crate) env: BTreeMap<String, String>,
     /// The sandbox's random source. Without one, crypto reads the system's entropy.
@@ -84,13 +74,11 @@ pub(crate) struct Adapter {
 }
 
 impl Adapter {
-    pub(crate) fn restrict(mut self, grants: Grants) -> Self {
+    #[cfg(feature = "node")]
+    pub(crate) fn restrict(mut self, roots: Roots) -> Self {
         let host = &mut self.host;
-        host.read = intersect(std::mem::take(&mut host.read), grants.read);
-        host.write = intersect(std::mem::take(&mut host.write), grants.write);
-        if grants.exchange == Some(false) {
-            host.exchange = None;
-        }
+        host.read = intersect(std::mem::take(&mut host.read), roots.read);
+        host.write = intersect(std::mem::take(&mut host.write), roots.write);
         self
     }
 
@@ -130,7 +118,6 @@ impl Adapter {
             }
             "fs" => host.workspace(&input)?,
             "tool" => self.tool(input)?,
-            "exchange" => Value::String(host.exchange.as_ref()?(input.as_str()?)?),
             "bytes" => {
                 let n = u32::try_from(input.as_u64()?).ok()?;
                 if n > capacity / 2 {
@@ -153,7 +140,7 @@ impl Adapter {
     }
 }
 
-impl JavaScriptSandbox {
+impl Host {
     fn workspace(&self, input: &Value) -> Option<Value> {
         let fs = self.fs.as_ref()?;
         let op = input.get("op")?.as_str()?;

@@ -1,16 +1,18 @@
 //! Serve the synchronous protocol of src/lib/host.js and src/lib/fs.js from a scoped volume.
 use super::{FileType, Files, HostError, Mode};
-use crate::{Grants, JavaScriptSandbox, Value, json, providers::Adapter};
+use crate::{
+    Value, json,
+    providers::{Adapter, Host, Roots},
+};
 use std::sync::Arc;
 
 impl Files {
-    // Fresh cells inherit filesystem policy, not environment, clocks or exchange providers.
+    // Fresh cells inherit filesystem policy, not environment or clocks.
     pub(in crate::sandbox) fn isolated_workspace(&self, source: &Adapter) -> Adapter {
         if self.access.is_none() && self.shared.lock().volume.is_some() {
             return Adapter::default();
         }
         if !source.private {
-            // An external provider belongs to manual cells and sessions, never to fresh runs.
             return self.workspace(Adapter::default());
         }
         let adapter = Adapter {
@@ -18,16 +20,15 @@ impl Files {
             env: source.env.clone(),
             random: None,
             tools: std::sync::Arc::default(),
-            host: JavaScriptSandbox {
+            host: Host {
                 cwd: source.host.cwd.clone(),
-                ..JavaScriptSandbox::default()
+                ..Host::default()
             },
         };
         // Rebind the session's roots to this branch, including its revocation checks.
-        self.workspace(adapter).restrict(Grants {
+        self.workspace(adapter).restrict(Roots {
             read: Some(source.host.read.clone()),
             write: Some(source.host.write.clone()),
-            ..Grants::default()
         })
     }
 
@@ -41,10 +42,9 @@ impl Files {
             // A child may narrow an inherited session workspace but never widen its roots.
             if !self.branch.0.is_empty() {
                 host.cwd = Some(access.cwd.clone());
-                return adapter.restrict(Grants {
+                return adapter.restrict(Roots {
                     read: Some(roots(&access.read)),
                     write: Some(roots(&access.write)),
-                    ..Grants::default()
                 });
             }
             return adapter;

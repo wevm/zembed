@@ -1,6 +1,4 @@
 //! Keep one realm across turns. A manual turn borrows the session exclusively.
-#[cfg(feature = "web")]
-use crate::Grants;
 use crate::{
     Cell, Error, Event, ExecOptions, Language, Limits, Run, RunError, State, Status, Stored, Value,
     budget, run, sandbox::JavaScript,
@@ -11,9 +9,6 @@ use crate::{
 pub struct SessionOptions<'a> {
     /// Heap size and per-turn budget ceilings under the runtime limits.
     pub limits: Limits,
-    /// Library restrictions for the lifetime of the session.
-    #[cfg(feature = "web")]
-    pub sandbox: Grants,
     /// Initial entries for `load`.
     pub stored: Stored,
     /// Metadata for `ALL_TOOLS`.
@@ -30,8 +25,6 @@ impl Default for SessionOptions<'_> {
     fn default() -> Self {
         Self {
             limits: Limits::default(),
-            #[cfg(feature = "web")]
-            sandbox: Grants::default(),
             stored: Stored::new(),
             all_tools: None,
             context: None,
@@ -124,40 +117,24 @@ impl<'r> Sessions<'r> {
     }
 
     /// Restore an idle or active realm. Claim any unfinished turn with [`Session::current`].
-    /// Snapshots omit host policy. Restore under the same or narrower grants and limits.
+    /// Snapshots omit host policy. This tool's grants apply to the restored realm.
     ///
     /// # Errors
     /// Returns an error if the snapshot, heap size or pending calls fail validation.
     pub fn restore(&self, snapshot: &[u8]) -> Result<Session<'r>, Error> {
-        self.restore_scoped(
-            snapshot,
-            Limits::default(),
-            #[cfg(feature = "web")]
-            Grants {
-                read: Some(vec![]),
-                write: Some(vec![]),
-                exchange: Some(false),
-            },
-        )
+        self.restore_with_limits(snapshot, Limits::default())
     }
 
-    /// Rebind limits and grants from the host journal under the runtime ceilings.
+    /// Restore under limits from the host journal, within the runtime ceilings.
     ///
     /// # Errors
     /// Returns an error for invalid snapshots, reports or insufficient memory.
-    pub fn restore_scoped(
+    pub fn restore_with_limits(
         &self,
         snapshot: &[u8],
         limits: Limits,
-        #[cfg(feature = "web")] grants: Grants,
     ) -> Result<Session<'r>, Error> {
-        let cell = self.0.thaw(
-            snapshot,
-            limits,
-            true,
-            #[cfg(feature = "web")]
-            grants,
-        )?;
+        let cell = self.0.thaw(snapshot, limits, true)?;
         let phase = match cell.state.status {
             Status::Ok => Phase::Idle,
             Status::Waiting | Status::Paused => Phase::Restored,

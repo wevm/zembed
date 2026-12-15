@@ -1,7 +1,7 @@
 /// <reference lib="esnext.disposable" preserve="true" />
 /** Scope private files, JavaScript runs, manual cells and sessions to one owner. @module */
 import type * as Cell from './Cell.js'
-import type { Cells, Json, ActionHandler, Sandbox as PolicyInput } from './Cell.js'
+import type { Cells, Json, ActionHandler } from './Cell.js'
 import type { Bytes, Files, Permissions, WholeFile } from './Files.js'
 import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
@@ -360,7 +360,7 @@ function bindings(machine: Machine, grants: Grants) {
       tools[tool.name] = tool.actions as Policy.Tools[string]
   const { env } = grants
   if (files) names.push('fs')
-  const fs: NonNullable<PolicyInput['fs']> = files
+  const fs: Policy.Workspace = files
     ? { ...files.permissions, provider: files.provider }
     : {
         provider() {

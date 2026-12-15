@@ -47,19 +47,11 @@ pub const Limits = struct {
     }
 };
 
-/// Trusted providers for one workspace. Their context and slices must outlive every cell.
-/// Web and Node images use these providers. No process environment or filesystem leaks in.
-pub const JavaScriptSandbox = struct {
-    context: ?*anyopaque = null,
+// The private workspace a Node cell reads and writes, from the sandbox's permissions.
+const Workspace = struct {
     cwd: ?[]const u8 = null,
-    /// Read one Nanocode request and write its JSON reply, or return false to deny it.
-    /// The provider must confine symlinks and directory entries to the virtual workspace.
-    /// The request and writer last only for this call.
-    fs: ?*const fn (?*anyopaque, std.json.Value, *Io.Writer) bool = null,
     read: []const []const u8 = &.{},
     write: []const []const u8 = &.{},
-    /// A custom image's synchronous string exchange. Write a JSON string or deny the request.
-    exchange: ?*const fn (?*anyopaque, []const u8, *Io.Writer) bool = null,
 };
 
 /// Replaces `Date` and `performance.now()` in every run, for example with a replay journal.
@@ -78,13 +70,6 @@ pub const Random = struct {
     bytes: *const fn (?*anyopaque, []u8) bool,
 };
 
-/// Omitted grants inherit. Empty lists and false remove access. No grant adds a provider.
-pub const Grants = struct {
-    read: ?[]const []const u8 = null,
-    write: ?[]const []const u8 = null,
-    exchange: bool = true,
-};
-
 // The VM keeps this address across moves of the SDK cell. Only JSON crosses the bridge.
 const Adapter = struct {
     allocator: Allocator,
@@ -93,8 +78,7 @@ const Adapter = struct {
     /// The owner's variables and the names this cell's view keeps.
     env: []const Sandbox.Variable = &.{},
     names: Sandbox.Names = &.{},
-    sandbox: JavaScriptSandbox,
-    grants: Grants,
+    workspace: Workspace = .{},
     files: ?Sandbox.Files = null,
     enabled: bool = true,
     /// The owner's tools and the cell's grants, for synchronous actions.
@@ -141,16 +125,8 @@ const Adapter = struct {
         input: std.json.Value,
         out: *Io.Writer,
     ) !void {
-        const s = self.sandbox;
-        const grants = self.grants;
-        if (eql(op, "fs")) return self.workspace(gpa, input, out);
+        if (eql(op, "fs")) return self.fileOp(gpa, input, out);
         if (eql(op, "tool")) return self.tool(gpa, input, out);
-        if (eql(op, "exchange")) {
-            const exchange = s.exchange orelse return error.Denied;
-            if (!grants.exchange or input != .string) return error.Denied;
-            if (!exchange(s.context, input.string, out)) return error.Denied;
-            return;
-        }
         if (eql(op, "bytes")) {
             if (input != .integer or input.integer < 0) return error.Denied;
             if (input.integer > out.buffer.len / 2) return error.Denied;
@@ -163,8 +139,7 @@ const Adapter = struct {
         }
         if (input != .null) return error.Denied;
         if (eql(op, "info")) {
-            const connected = s.fs != null or self.files != null;
-            try out.print("{{\"connected\":{},", .{connected});
+            try out.print("{{\"connected\":{},", .{self.files != null});
             if (self.files != null) try out.writeAll("\"append\":true,");
             try out.writeAll("\"env\":{");
             var comma = false;
@@ -180,7 +155,7 @@ const Adapter = struct {
                 comma = true;
             }
             try out.writeByte('}');
-            if (s.cwd) |cwd| {
+            if (self.workspace.cwd) |cwd| {
                 if (valid(cwd)) try out.print(",\"cwd\":{f}", .{std.json.fmt(cwd, .{})});
             }
             return out.writeByte('}');
@@ -224,31 +199,28 @@ const Adapter = struct {
         return error.Denied;
     }
 
-    fn workspace(self: Adapter, gpa: Allocator, input: std.json.Value, out: *Io.Writer) !void {
-        const s = self.sandbox;
+    fn fileOp(self: Adapter, gpa: Allocator, input: std.json.Value, out: *Io.Writer) !void {
+        const s = self.workspace;
+        const files = self.files orelse return error.Denied;
         if (!self.enabled) return error.Denied;
         const op = try field(input, "op");
         const rename = eql(op, "rename");
         const path = try field(input, if (rename) "from" else "path");
         if (eql(op, "read") or eql(op, "list")) {
-            if (!allowed(s.read, self.grants.read, path)) {
+            if (!allowed(s.read, path)) {
                 // Traversal needs virtual ancestors, never a listing of their siblings.
                 if (eql(op, "read") and valid(path) and
-                    (ancestor(s.read, self.grants.read, path) or
-                        ancestor(s.write, self.grants.write, path)))
+                    (ancestor(s.read, path) or ancestor(s.write, path)))
                     return out.writeAll("{\"kind\":\"dir\"}");
                 return out.writeAll("{\"kind\":\"none\",\"entries\":[]}");
             }
         } else {
             if (!rename and !eql(op, "write") and !eql(op, "append") and
                 !eql(op, "mkdir") and !eql(op, "remove")) return error.Denied;
-            if (!allowed(s.write, self.grants.write, path)) return error.Denied;
-            if (rename and !allowed(s.write, self.grants.write, try field(input, "to")))
-                return error.Denied;
+            if (!allowed(s.write, path)) return error.Denied;
+            if (rename and !allowed(s.write, try field(input, "to"))) return error.Denied;
         }
-        if (self.files) |files| return guest.workspace(files, gpa, input, out);
-        const provider = s.fs orelse return error.Denied;
-        if (!provider(s.context, input, out)) return error.Denied;
+        return guest.workspace(files, gpa, input, out);
     }
 
     fn field(input: std.json.Value, key: []const u8) ![]const u8 {
@@ -273,19 +245,15 @@ const Adapter = struct {
         return true;
     }
 
-    fn allowed(roots: []const []const u8, grant: ?[]const []const u8, path: []const u8) bool {
+    fn allowed(roots: []const []const u8, path: []const u8) bool {
         if (under(&.{"/tmp"}, path)) return false;
         if (!valid(path)) return false;
-        return under(roots, path) and (grant == null or under(grant.?, path));
+        return under(roots, path);
     }
 
-    fn ancestor(roots: []const []const u8, grant: ?[]const []const u8, path: []const u8) bool {
+    fn ancestor(roots: []const []const u8, path: []const u8) bool {
         for (roots) |root| {
-            if (!valid(root) or !under(&.{path}, root)) continue;
-            if (grant == null or under(grant.?, root)) return true;
-        }
-        for (grant orelse return false) |root| {
-            if (valid(root) and under(&.{path}, root) and under(roots, root)) return true;
+            if (valid(root) and under(&.{path}, root)) return true;
         }
         return false;
     }
@@ -467,8 +435,6 @@ pub const Options = struct {
     stored: []const Stored = &.{},
     /// Room for writes in addition to the initial values.
     storage_bytes: ?u32 = null,
-    /// A manual cell borrows these restrictions until deinit.
-    sandbox: Grants = .{},
 };
 
 /// The host, grants and memory stay fixed for the life of the session.
@@ -482,7 +448,6 @@ pub const SessionOptions = struct {
     stored: []const Stored = &.{},
     storage_bytes: ?u32 = null,
     host: ?Host = null,
-    sandbox: Grants = .{},
 };
 
 pub const TurnOptions = struct {
@@ -504,7 +469,6 @@ const CellContext = struct {
 
     const Config = struct {
         host: Host = .{},
-        sandbox: ?JavaScriptSandbox = null,
         limits: Limits = .{},
         storage_bytes: ?u32 = null,
         max_report_bytes: u32 = 16 << 20,
@@ -561,7 +525,7 @@ const CellContext = struct {
             .policy = runtime.policy,
         }) catch return error.OutOfMemory;
         const context = init.written();
-        var cell = try Cell.init(scoped, try backend.Cell.open(limits), options.sandbox);
+        var cell = try Cell.init(scoped, try backend.Cell.open(limits));
         errdefer cell.deinit();
         if (first) |turn| {
             try cell.update(cell.raw.startWithLanguage(context, turn.source, turn.language));
@@ -634,7 +598,7 @@ const CellContext = struct {
         assert(total <= max_bytes);
     }
 
-    fn thaw(runtime: CellContext, snapshot: []const u8, grants: Grants, session: bool) Error!Cell {
+    fn thaw(runtime: CellContext, snapshot: []const u8, session: bool) Error!Cell {
         try runtime.check();
         const limits = try runtime.config.limits.effective(.{
             .memory_bytes = runtime.config.restore_memory_bytes,
@@ -644,7 +608,7 @@ const CellContext = struct {
             try backend.Cell.thawSession(limits, snapshot)
         else
             try backend.Cell.thaw(limits, snapshot);
-        var cell = try Cell.init(runtime, raw, grants);
+        var cell = try Cell.init(runtime, raw);
         errdefer cell.deinit();
         // Thaw recovers both halves of the unspent budget, including a paused slice.
         const vm = cell.raw.vm;
@@ -730,18 +694,10 @@ pub const Sessions = struct {
     }
 
     /// Restore under the same or tighter runtime policy. The session copies the snapshot.
+    /// The snapshot carries no authority: the restoring sandbox's view supplies it.
     /// Use `current` to settle outstanding calls without dispatching them again.
     pub fn restore(self: Sessions, snapshot: []const u8) Error!Session {
-        return self.restoreScoped(snapshot, .{
-            .read = &.{},
-            .write = &.{},
-            .exchange = false,
-        });
-    }
-
-    /// Rebind grants from the host's authenticated journal.
-    pub fn restoreScoped(self: Sessions, snapshot: []const u8, grants: Grants) Error!Session {
-        return .{ .cell = try self.runtime.thaw(snapshot, grants, true) };
+        return .{ .cell = try self.runtime.thaw(snapshot, true) };
     }
 };
 
@@ -976,7 +932,7 @@ pub const Cell = struct {
     recover_pending: bool = false,
     adapter: ?*Adapter = null,
 
-    fn init(runtime: CellContext, raw: backend.Cell, grants: Grants) Error!Cell {
+    fn init(runtime: CellContext, raw: backend.Cell) Error!Cell {
         var cell: Cell = .{ .runtime = runtime, .raw = raw, .scratch = .init(runtime.allocator) };
         errdefer cell.deinit();
         cell.raw.setSources(runtime.shared.sources());
@@ -984,7 +940,7 @@ pub const Cell = struct {
         const policy = runtime.policy;
         const private = policy.files and raw.vm.realm.modules != 0;
         // Web and Node images take the adapter, so their crypto reads the sandbox's random source.
-        if (runtime.config.sandbox == null and !private and !cell.raw.bindable()) return cell;
+        if (!private and !cell.raw.bindable()) return cell;
         const adapter = try runtime.allocator.create(Adapter);
         adapter.* = .{
             .allocator = runtime.allocator,
@@ -992,16 +948,16 @@ pub const Cell = struct {
             .random = runtime.shared.random,
             .env = runtime.shared.env,
             .names = policy.grants.env,
-            .sandbox = runtime.config.sandbox orelse .{},
-            .grants = grants,
             .policy = policy,
         };
-        if (private and adapter.sandbox.fs == null) {
+        if (private) {
             const permissions = policy.grants.permissions.?;
             adapter.files = .{ .link = policy.branch.? };
-            adapter.sandbox.cwd = adapter.sandbox.cwd orelse policy.grants.cwd;
-            adapter.sandbox.read = permissions.read;
-            adapter.sandbox.write = permissions.write;
+            adapter.workspace = .{
+                .cwd = policy.grants.cwd,
+                .read = permissions.read,
+                .write = permissions.write,
+            };
         }
         cell.adapter = adapter;
         cell.raw.setHost(adapter, Adapter.call);
@@ -1702,8 +1658,6 @@ pub const Sandbox = struct {
         /// create returns `error.Unsupported` for a library it lacks. Node includes Web.
         lib: []const Library = &.{},
         context: ?*anyopaque = null,
-        /// Only manual cells and sessions use these options. Fresh runs stay isolated.
-        sandbox: ?JavaScriptSandbox = null,
         limits: Limits = .{},
         storage_bytes: ?u32 = null,
         max_report_bytes: u32 = 16 << 20,
@@ -2001,7 +1955,6 @@ pub const Sandbox = struct {
                         .context = javascript_options.context,
                         .on_event = javascript_options.on_event,
                     },
-                    .sandbox = javascript_options.sandbox,
                     .limits = limits,
                     .storage_bytes = javascript_options.storage_bytes,
                     .max_report_bytes = javascript_options.max_report_bytes,
@@ -2626,26 +2579,13 @@ pub const Sandbox = struct {
                 .limits = options.limits,
                 .stored = options.stored,
                 .storage_bytes = options.storage_bytes,
-                .sandbox = options.sandbox,
             }, .{ .source = source, .language = options.language });
         }
 
         /// Restore outstanding calls without dispatching them or retaining the bytes.
+        /// Raw snapshots omit host policy. This view's grants apply to the restored cell.
         pub fn restore(self: *const JavaScript, snapshot: []const u8) Error!Cell {
-            return self.restoreScoped(snapshot, .{
-                .read = &.{},
-                .write = &.{},
-                .exchange = false,
-            });
-        }
-
-        /// Raw snapshots omit host policy. Rebind grants from the authenticated journal.
-        pub fn restoreScoped(
-            self: *const JavaScript,
-            snapshot: []const u8,
-            grants: Grants,
-        ) Error!Cell {
-            return self.session.runtime.thaw(snapshot, grants, false);
+            return self.session.runtime.thaw(snapshot, false);
         }
     };
 
@@ -2787,7 +2727,7 @@ pub const Sandbox = struct {
                 .allocator = shared.allocator,
                 .shared = shared,
                 .policy = self.policy,
-            }, raw, .{});
+            }, raw);
             defer cell.deinit();
             return self.execute(&cell, source) catch |err| switch (err) {
                 error.Closed => .stopped(shared.allocator, .cancelled),

@@ -8,7 +8,7 @@ A snapshot copies a paused or waiting cell into bytes that a harness can store a
 
 A restored paused cell can show empty `events` and `pending`. Call `proceed()` until the next wait reveals any call from before the pause.
 
-**Rebind grants only from a trusted journal.** A snapshot holds no host authority. A plain native `restore` drops the file roots. Zig `restoreScoped(bytes, grants)` and Rust `restore_scoped(bytes, limits, grants)` under the `web` feature rebind them. Take those grants from the application's authenticated records, never from the snapshot.
+**Restore through the view that should own the cell.** A snapshot holds no host authority. The restoring sandbox or scope supplies the file roots, variables and tools. To narrow a restored cell, restore it through `scope({ permissions })`.
 
 The TypeScript `restore` takes `limits` and Rust `restore_with_limits` takes `Limits`, to restrict the saved budget or choose the heap size.
 

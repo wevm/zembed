@@ -1832,7 +1832,7 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
 #[cfg(feature = "web")]
 #[test]
 fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error>> {
-    use zembed::{Clock, Grants, Random};
+    use zembed::{Clock, Random};
     let sandbox = Sandbox::create(sandbox::Create {
         clock: Some(Clock {
             wall: Arc::new(|| 1234.0),
@@ -1855,10 +1855,7 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
     let mut cell = sandbox
         .js
         .spawn(&format!("await tools.resume(); {source}"))?;
-    let mut restored =
-        sandbox
-            .js
-            .restore_scoped(&cell.snapshot()?, Limits::default(), Grants::default())?;
+    let mut restored = sandbox.js.restore(&cell.snapshot()?)?;
     assert_eq!(restored.state().events, []);
     let state = restored.resolve(1, json!(null))?;
     assert_eq!(state.status, Status::Ok, "{state:?}");
@@ -1875,54 +1872,37 @@ fn synchronous_sources_follow_the_cell() -> Result<(), Box<dyn std::error::Error
 #[cfg(feature = "node")]
 #[test]
 fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
-    use zembed::{Grants, JavaScriptSandbox};
     let sandbox = Sandbox::create(sandbox::Create {
         env: [("KEEP".into(), "yes".into()), ("DROP".into(), "no".into())].into(),
-        tools: vec![
-            sandbox::JavaScriptOptions {
-                sandbox: JavaScriptSandbox {
-                    read: vec!["/work".into()],
-                    write: vec!["/work".into()],
-                    fs: Some(Arc::new(|request| match request.get("path")?.as_str()? {
-                        "/work" => Some(json!({"kind":"dir"})),
-                        _ => Some(json!({"kind":"file", "data":"b2s="})),
-                    })),
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-            .into(),
-        ],
+        tools: vec![sandbox::JavaScriptOptions::default().into()],
         ..Default::default()
     })?;
-    let cell = sandbox.js.spawn_with(
+    sandbox
+        .fs
+        .write_file(b"item", b"ok", sandbox::files::Mode::Create)?;
+    // A scope that reads one file sees no sibling and writes nothing.
+    let reader = sandbox.scope(sandbox::Scope {
+        permissions: Some(sandbox::files::Permissions {
+            read: Some(vec!["/work/item".into()]),
+            write: Some(vec![]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    let run = wait(reader.js.exec(
         "const fs=require('node:fs');
             text([process.env.KEEP, process.env.DROP, process.env.MISSING,
                   fs.readFileSync('/work/item','utf8'), fs.existsSync('/worker')]);
             try { fs.writeFileSync('/work/item','bad') } catch { text('denied') }",
-        SpawnOptions {
-            sandbox: Grants {
-                read: Some(vec!["/".into()]),
-                write: Some(vec![]),
-                ..Default::default()
-            },
-            ..Default::default()
-        },
-    )?;
-    assert_eq!(cell.state().status, Status::Ok, "{:?}", cell.state());
+    ))?;
     assert_eq!(
-        cell.state().events,
+        run.output,
         [
-            Event::Output(Output::Text(r#"["yes","no",null,"ok",false]"#.into())),
-            Event::Output(Output::Text("denied".into()))
+            Output::Text(r#"["yes","no",null,"ok",false]"#.into()),
+            Output::Text("denied".into())
         ]
     );
-    // A fresh run sees only its private volume, never the cell's external provider.
-    let fresh = wait(sandbox.js.exec(
-        "const fs=require('node:fs');
-            try { text(fs.readFileSync('/work/item','utf8')) } catch (e) { text(e.code) }",
-    ))?;
-    assert_eq!(fresh.output, [Output::Text("ENOENT".into())]);
+    assert_eq!(sandbox.fs.read_file(b"item", None)?, b"ok");
     // A scope keeps only the named variables and cannot add one the owner lacks.
     let env = |names: &[&str]| sandbox::Scope {
         permissions: Some(sandbox::files::Permissions {

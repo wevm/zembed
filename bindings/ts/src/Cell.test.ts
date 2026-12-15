@@ -2,18 +2,8 @@
  * Drives real JavaScript and TypeScript modules through the public wasm host.
  * @module
  */
-import * as Sync from 'node:fs'
 import * as Fs from 'node:fs/promises'
-import * as Host from 'node:os'
-import {
-  type Cell,
-  type CellEvent,
-  type FileRequest,
-  type Json,
-  Sandbox,
-  type JavaScriptPolicy,
-  type Session,
-} from 'zembed'
+import { type Cell, type CellEvent, Sandbox, type Session } from 'zembed'
 import { javascript, tool } from 'zembed/tools'
 
 // Each case owns its realm, even when several cases share an image and host policy.
@@ -22,10 +12,9 @@ async function turn(
   input: { source: string } & Parameters<Session['exec']>[1] &
     Parameters<Sandbox.Sandbox['js']['session']['create']>[0],
 ) {
-  const { limits, sandbox, source, stored, ...options } = input
+  const { limits, source, stored, ...options } = input
   const session = os.js.session.create({
     ...(limits && { limits }),
-    ...(sandbox && { sandbox }),
     ...(stored && { stored }),
   })
   try {
@@ -96,27 +85,6 @@ describe('create', () => {
     ).toStrictEqual([{ type: 'text', text: '["found","test"]' }])
   })
 
-  test('restricts image exchanges to the granted provider', async () => {
-    const exchange = (request: string) => (request === 'read' ? 'result' : undefined)
-    await using os = await Sandbox.create({
-      tools: [javascript({ lib: ['web'], sandbox: { exchange } })],
-    })
-    const source = `for (const request of ['read', 'write']) {
-      try { text(__zembedHost('exchange', request)) } catch { text('denied') }
-    }`
-    expect((await turn(os, { source })).output).toStrictEqual([
-      { text: 'result', type: 'text' },
-      { text: 'denied', type: 'text' },
-    ])
-    expect((await turn(os, { sandbox: {}, source })).output).toStrictEqual([
-      { text: 'denied', type: 'text' },
-      { text: 'denied', type: 'text' },
-    ])
-    await expect(turn(os, { sandbox: { exchange: () => 'other' }, source })).rejects.toThrow(
-      'policy',
-    )
-  })
-
   test('keeps journal adapters across a pending call without replaying earlier draws', async () => {
     const numbers = [41, 42]
     const clock = { wall: () => numbers.shift()!, monotonic: () => 9 }
@@ -127,7 +95,6 @@ describe('create', () => {
     await using os = await Sandbox.create({ clock, random, tools: [javascript({ lib: ['web'] })] })
     const cell = os.js.spawn(
       `const n=Date.now(); await tools.checkpoint(); text([n,+new Date(),performance.now(),Math.random(),crypto.getRandomValues(new Uint8Array(2)).toHex()])`,
-      { sandbox: {} },
     )
     const snapshot = cell.snapshot()
     cell.close()
@@ -142,84 +109,6 @@ describe('create', () => {
       })
     } finally {
       restored.close()
-    }
-  })
-
-  test('confines real workspace mutations and checks both rename endpoints', async () => {
-    const root = await Fs.mkdtemp(`${Host.tmpdir()}/zembed-workspace-`)
-    try {
-      const provider = (request: FileRequest): Json => {
-        const file = (name: string) => root + name.slice('/work'.length)
-        if (request.op === 'rename') Sync.renameSync(file(request.from), file(request.to))
-        else {
-          const name = file(request.path)
-          if (request.op === 'read') {
-            if (!Sync.existsSync(name)) return { kind: 'none' }
-            if (Sync.statSync(name).isDirectory()) return { kind: 'dir' }
-            return { kind: 'file', data: Sync.readFileSync(name, 'base64') }
-          }
-          if (request.op === 'write') Sync.writeFileSync(name, request.data, 'base64')
-          if (request.op === 'remove') Sync.unlinkSync(name)
-        }
-        return {}
-      }
-      const fs = { provider, read: ['/work'], write: ['/work'] }
-      await using os = await Sandbox.create({
-        tools: [javascript({ lib: ['node'], sandbox: { fs } })],
-      })
-      const source = `const fs=require('fs'); fs.writeFileSync('a','one'); fs.renameSync('a','b'); text(fs.readFileSync('b','utf8'))`
-      expect(await turn(os, { source })).toStrictEqual({
-        output: [{ type: 'text', text: 'one' }],
-        status: 'ok',
-        stored: {},
-      })
-      expect(await Fs.readFile(root + '/b', 'utf8')).toBe('one')
-      const narrow = { fs: { ...fs, read: ['/work/b'], write: [] } }
-      const opened = os.js.spawn(`const fs = require('fs')
-          const fd = fs.openSync('b','r+')
-          await tools.checkpoint()
-          try { fs.writeSync(fd,'two') } catch { text('revoked') }`)
-      const snapshot = opened.snapshot()
-      opened.close()
-      const resumed = os.js.restore({ snapshot, sandbox: narrow })
-      try {
-        expect(resumed.resolve({ id: 1, value: null })).toStrictEqual({
-          events: [{ type: 'text', text: 'revoked' }],
-          status: 'ok',
-          pending: [],
-        })
-      } finally {
-        resumed.close()
-      }
-      const check = await turn(os, {
-        sandbox: narrow,
-        source: `const fs = require('fs')
-          text(fs.readFileSync('b','utf8'))
-          try { fs.readFileSync('bad') } catch { text('no read') }
-          try { fs.writeFileSync('b','two') } catch { text('no write') }`,
-      })
-      expect(check).toStrictEqual({
-        output: ['one', 'no read', 'no write'].map((text) => ({ type: 'text', text })),
-        status: 'ok',
-        stored: {},
-      })
-      expect(await Fs.readFile(root + '/b', 'utf8')).toBe('one')
-      const restricted = { fs: { ...fs, write: ['/work/b'] } }
-      expect(
-        (await turn(os, { sandbox: restricted, source: `require('fs').renameSync('b','bad')` }))
-          .status,
-      ).toBe('failed')
-      expect(await Fs.readdir(root)).toStrictEqual(['b'])
-      for (const grant of [
-        { ...fs, read: ['/work2'] },
-        { ...fs, write: ['/work/../bad'] },
-        { ...fs, provider: () => null },
-      ])
-        await expect(turn(os, { source, sandbox: { fs: grant } })).rejects.toThrow('policy')
-      expect((await turn(os, { source: `require('fs').unlinkSync('b')` })).status).toBe('ok')
-      expect(await Fs.readdir(root)).toStrictEqual([])
-    } finally {
-      await Fs.rm(root, { recursive: true, force: true })
     }
   })
 
@@ -297,14 +186,10 @@ describe('create', () => {
       Sandbox.create({ tools: [javascript({ image, lib: ['web', 'esnext.intl'] })] }),
     ).rejects.toThrow('mismatch')
     await expect(
-      Sandbox.create({ tools: [javascript({ image, sandbox: { fs: { provider: () => null } } })] }),
-    ).rejects.toThrow('compatible')
-    await expect(
       Sandbox.create({ tools: [javascript({ lib: ['bogus' as 'web'] })] }),
     ).rejects.toThrow('Unknown library')
-    await expect(
-      Sandbox.create({ tools: [javascript({ sandbox: { tools: {} } as JavaScriptPolicy })] }),
-    ).rejects.toThrow('policy')
+    // @ts-expect-error The per-image sandbox policy is gone.
+    expect(() => javascript({ sandbox: {} })).toThrow('unsupported')
     await expect(
       // @ts-expect-error Reject legacy tools on untyped calls.
       turn(os, { source: '', tools: { __zembedFetch: () => null } }),
@@ -431,33 +316,37 @@ describe('spawn', () => {
 })
 
 describe('restore', () => {
-  test('requires fresh workspace authorization and respects a tighter fuel ceiling', async () => {
-    const sandbox = {
-      fs: { read: ['/work/x'], provider: () => ({ kind: 'file', data: 'b2s=' }) },
-    }
-    await using first = await Sandbox.create({ tools: [javascript({ lib: ['node'], sandbox })] })
+  test('reads the restoring sandbox workspace and respects a tighter fuel ceiling', async () => {
+    const node = () => Sandbox.create({ tools: [javascript({ lib: ['node'] })] })
+    await using first = await node()
+    await first.fs.writeFile('x', 'first')
     const cell = first.js.spawn(`await tools.stop();
         try { text(require('fs').readFileSync('x','utf8')) } catch { text('denied') }
         for(let i=0;i<100000;i++) {}`)
     const snapshot = cell.snapshot().slice()
     cell.close()
-    await using fresh = await Sandbox.create({ tools: [javascript({ lib: ['node'], sandbox })] })
-    const sliced = fresh.js.restore({ snapshot, limits: { slice: 1000 } })
+    await using empty = await node()
+    await using owner = await node()
+    await owner.fs.writeFile('x', 'ok')
+    const sliced = owner.js.restore({ snapshot, limits: { slice: 1000 } })
     try {
       expect(sliced.resolve({ id: 1, value: null }).status).toBe('paused')
     } finally {
       sliced.close()
     }
-    for (const grant of [{}, { sandbox }, { sandbox, limits: { maxChecks: 1 } }]) {
-      const restored = fresh.js.restore({ snapshot, ...grant })
+    // A snapshot carries no workspace authority. Each restore reads its own sandbox.
+    for (const [host, limits, expected] of [
+      [empty, undefined, 'denied'],
+      [owner, undefined, 'ok'],
+      [owner, { maxChecks: 1 }, undefined],
+    ] as const) {
+      const restored = host.js.restore({ snapshot, ...(limits && { limits }) })
       try {
         const result = restored.resolve({ id: 1, value: null })
-        if (grant.limits) expect(result).toMatchObject({ limit: 'fuel', status: 'limited' })
+        if (limits) expect(result).toMatchObject({ limit: 'fuel', status: 'limited' })
         else {
           expect(result.status).toBe('ok')
-          expect(result.events).toStrictEqual([
-            { type: 'text', text: grant.sandbox ? 'ok' : 'denied' },
-          ])
+          expect(result.events).toStrictEqual([{ type: 'text', text: expected }])
         }
       } finally {
         restored.close()
