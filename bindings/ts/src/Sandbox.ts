@@ -28,10 +28,13 @@ export type Capabilities = {
 }
 
 /** Options for a fresh JavaScript module. */
-export type Exec = Omit<Scope, 'cwd' | 'permissions'> & {
-  /** Cancel before starting, between slices or during a tool wait. */
-  signal?: AbortSignal
-}
+export type Exec = Omit<Scope, 'cwd' | 'permissions'> &
+  Pick<Cell.spawn.Options, 'bytes' | 'context'> & {
+    /** Receive each event in emission order, including `cell.emit` messages. */
+    onEvent?: (event: Cell.CellEvent) => void
+    /** Cancel before starting, between slices or during a tool wait. */
+    signal?: AbortSignal
+  }
 
 /** Per-run ceilings. Scopes can only lower them. */
 export type Limits = {
@@ -530,13 +533,15 @@ function javascript(machine: Machine, grants: Grants, parent?: Caller): Namespac
     async exec(source, options = {}) {
       if (machine.controller.signal.aborted || grants.revoked?.aborted || parent?.signal.aborted)
         throw new HostError('closed')
-      keys(options, ['limits', 'tools', 'signal'])
+      keys(options, ['bytes', 'context', 'limits', 'onEvent', 'tools', 'signal'])
       if (
         typeof source !== 'string' ||
         'source' in options ||
-        (options.signal !== undefined && !(options.signal instanceof AbortSignal))
+        (options.signal !== undefined && !(options.signal instanceof AbortSignal)) ||
+        (options.onEvent !== undefined && typeof options.onEvent !== 'function')
       )
         throw new HostError('unsupported')
+      const inputs = Engine.inputs(options)
       const next = restrict(grants, options)
       if (!next.capabilities.languages.includes('js')) throw new HostError('denied')
       const engine = machine.engine
@@ -544,7 +549,9 @@ function javascript(machine: Machine, grants: Grants, parent?: Caller): Namespac
       const shared = parent?.budget ?? budget()
       const depth = parent ? parent.depth + 1 : 0
       if (parent) {
-        const { signal: _, ...input } = options
+        const { bytes: _bytes, context, onEvent: _onEvent, signal: _signal, ...rest } = options
+        // The guest wire carries no bytes or callbacks. Charge the context it would carry.
+        const input = context === undefined ? rest : { ...rest, context }
         if (depth > 16 || (!parent.reserved && !reserve(shared, { ...input, source })))
           throw new HostError('limit')
         // Direct host actions have no suspended cell to lend a tree.
@@ -552,6 +559,8 @@ function javascript(machine: Machine, grants: Grants, parent?: Caller): Namespac
       }
       const result = await exec(machine, {
         ...next,
+        inputs,
+        onEvent: options.onEvent,
         source,
         signal: options.signal,
         caller: { budget: shared, depth, signal: parent?.signal ?? machine.controller.signal },
@@ -604,7 +613,13 @@ function view(machine: Machine, grants: Grants): Installed {
 
 async function exec(
   machine: Machine,
-  options: Grants & { caller: Caller; source: string; signal: AbortSignal | undefined },
+  options: Grants & {
+    caller: Caller
+    inputs: ReturnType<typeof Engine.inputs>
+    onEvent: Exec['onEvent']
+    source: string
+    signal: AbortSignal | undefined
+  },
 ): Promise<Result> {
   const { engine } = machine
   const { caller, limits, source } = options
@@ -618,11 +633,12 @@ async function exec(
       engine.isolated({
         ...limits,
         bindings: bindings(options),
+        inputs: options.inputs,
         source,
         shared: batch.shared,
         parent: caller.budget.tree,
       }),
-    { ...batch, signal },
+    { ...batch, ...(options.onEvent && { onEvent: options.onEvent }), signal },
   )
 }
 

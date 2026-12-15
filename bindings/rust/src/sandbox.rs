@@ -308,6 +308,12 @@ impl Scope {
 /// Inputs for a fresh JavaScript module.
 #[derive(Default)]
 pub struct Exec<'a> {
+    /// Immutable JSON for this run alone, read as `context` from `zembed:cell`.
+    pub context: Option<Value>,
+    /// Single-use binary inputs for this run, as for `SpawnOptions::bytes`.
+    pub bytes: crate::Bytes,
+    /// Observe each event once in emission order, including `cell.emit` messages.
+    pub on_event: Option<crate::EventHandler<'a>>,
     /// Keep only these tools for this invocation.
     pub tools: Option<Vec<String>>,
     /// Narrow resource ceilings for this invocation.
@@ -328,6 +334,27 @@ impl<'a> Exec<'a> {
     #[must_use]
     pub fn tools(mut self, tools: Vec<String>) -> Self {
         self.tools = Some(tools);
+        self
+    }
+
+    /// Attach immutable JSON that the run reads from `zembed:cell`.
+    #[must_use]
+    pub fn context(mut self, context: Value) -> Self {
+        self.context = Some(context);
+        self
+    }
+
+    /// Add a single-use binary input that the run takes once from `zembed:cell`.
+    #[must_use]
+    pub fn bytes(mut self, name: impl Into<String>, data: impl Into<Vec<u8>>) -> Self {
+        self.bytes.insert(name.into(), data.into());
+        self
+    }
+
+    /// Observe each event as the run emits it.
+    #[must_use]
+    pub fn on_event(mut self, handler: impl FnMut(&crate::Event) + Send + 'a) -> Self {
+        self.on_event = Some(Box::new(handler));
         self
     }
 
@@ -1084,6 +1111,8 @@ impl Scoped {
             return Err(HostError::Closed.into());
         }
         let mut grants = self.admit_js(options.tools.clone(), options.limits)?;
+        let inputs = crate::Inputs::new(options.context.as_ref(), &options.bytes)
+            .map_err(HostError::Driver)?;
         if let Some(budget) = &grants.budget {
             grants.depth += 1;
             if grants.depth > 16 {
@@ -1104,9 +1133,17 @@ impl Scoped {
             if !limits.is_empty() {
                 input.insert("limits".into(), limits.into());
             }
+            // The guest wire carries no bytes or callbacks. Charge the context it would carry.
+            if let Some(context) = options.context {
+                input.insert("context".into(), context);
+            }
             budget.charge(Budget::length(&Value::Object(input))?, true)?;
         }
-        let result = self.drive(source, grants, options.cancel).await;
+        let fresh = Fresh {
+            inputs,
+            on_event: options.on_event,
+        };
+        let result = self.drive(source, grants, fresh, options.cancel).await;
         if let (Some(budget), Some(reply)) = (&self.grants.budget, wire(&result)) {
             budget.charge(Budget::size(reply?.get())?, false)?;
         }
@@ -1158,14 +1195,15 @@ impl Scoped {
         Ok(grants)
     }
 
-    async fn drive(
-        &self,
-        source: &str,
+    async fn drive<'a>(
+        &'a self,
+        source: &'a str,
         grants: Grants,
-        mut cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>>,
+        fresh: Fresh<'a>,
+        mut cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + 'a>>>,
     ) -> Result<Run, RunError> {
         let mut registration = Registration::start(&self.shared, &self.fs.branch)?;
-        let mut future = pin!(self.execute(grants, source));
+        let mut future = pin!(self.execute(grants, source, fresh));
         poll_fn(|cx| {
             let cancelled = || Poll::Ready(Err(RunError::Cancelled { output: vec![] }));
             if registration.closed(cx.waker())
@@ -1229,7 +1267,12 @@ impl Scoped {
         }
     }
 
-    async fn execute(&self, mut grants: Grants, source: &str) -> Result<Run, RunError> {
+    async fn execute(
+        &self,
+        mut grants: Grants,
+        source: &str,
+        fresh: Fresh<'_>,
+    ) -> Result<Run, RunError> {
         let mut handle = if let Some(budget) = &grants.budget {
             let child = budget.child(grants.memory, grants.fuel)?;
             // Descendants borrow the child's remaining fuel, not the root's unspent share.
@@ -1253,7 +1296,16 @@ impl Scoped {
             native::Handle::isolated(grants.memory, grants.fuel)?
         };
         handle.journal(self.shared.journal.as_ref());
-        let context = crate::json!({"ordered":true,"room":0,"stored":[],"grants":grants.names()});
+        let names = grants.names();
+        let context = serde_json::to_string(&FreshInit {
+            ordered: true,
+            room: 0,
+            stored: [],
+            grants: names,
+            context: fresh.inputs.context.as_deref(),
+            bytes: &fresh.inputs.bytes,
+        })
+        .map_err(|_| Error::InvalidReport)?;
         let mut driver = self.driver(grants, false);
         // Fresh runs take the sandbox's random bytes, never a session's other providers.
         #[cfg(feature = "web")]
@@ -1273,11 +1325,34 @@ impl Scoped {
                 ..adapter
             }));
         }
-        let status = handle.spawn(source, self.shared.language, &context.to_string())?;
+        let status = handle.spawn(source, self.shared.language, &context)?;
         let mut cell = Cell::new(handle, None);
         cell.update(status)?;
-        driver.drive(&mut cell, ExecOptions::default(), None).await
+        let options = ExecOptions {
+            on_event: fresh.on_event,
+            ..ExecOptions::default()
+        };
+        driver.drive(&mut cell, options, None).await
     }
+}
+
+// A fresh run's validated inputs and event hook.
+struct Fresh<'a> {
+    inputs: crate::Inputs,
+    on_event: Option<crate::EventHandler<'a>>,
+}
+
+// The prelude's init JSON for a fresh run, which keeps no stored values.
+#[derive(serde::Serialize)]
+struct FreshInit<'a> {
+    ordered: bool,
+    room: u32,
+    stored: [(); 0],
+    grants: Vec<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context: Option<&'a serde_json::value::RawValue>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    bytes: &'a BTreeMap<String, String>,
 }
 
 struct Budget {
@@ -1498,7 +1573,11 @@ impl Driver {
                 }
             } else if name == "js.exec" {
                 let (source, grants) = view.js.child_input(&input)?;
-                match view.js.drive(source, grants, None).await {
+                let fresh = Fresh {
+                    inputs: crate::Inputs::default(),
+                    on_event: None,
+                };
+                match view.js.drive(source, grants, fresh, None).await {
                     Err(RunError::Host(error)) => return Err(error),
                     result => Reply::Wire(wire(&result).ok_or(HostError::Unsupported)??),
                 }

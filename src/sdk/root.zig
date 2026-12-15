@@ -495,13 +495,9 @@ const CellContext = struct {
             if (!try std.json.validate(gpa, entry.value)) return error.InvalidJson;
         }
         if (!try std.json.validate(gpa, options.all_tools)) return error.InvalidJson;
-        if (options.context) |attached| {
-            if (attached.len > max_context) return error.Limit;
-            if (!try std.json.validate(gpa, attached)) return error.InvalidJson;
-        }
+        try validateInputs(gpa, options.context, options.bytes);
         const names = try runtime.policy.toolNames(gpa);
         defer gpa.free(names);
-        try validateBytes(options.bytes);
         var init: Io.Writer.Allocating = .init(gpa);
         defer init.deinit();
         writeInit(&init.writer, .{
@@ -542,6 +538,15 @@ const CellContext = struct {
         }
         if (options.bytes.len != 0) try out.writeByte('}');
         try out.writeByte('}');
+    }
+
+    // Fresh runs, manual cells and sessions share these bounds.
+    fn validateInputs(gpa: Allocator, context: ?[]const u8, handles: []const Bytes) Error!void {
+        if (context) |attached| {
+            if (attached.len > max_context) return error.Limit;
+            if (!try std.json.validate(gpa, attached)) return error.InvalidJson;
+        }
+        try validateBytes(handles);
     }
 
     fn validateBytes(handles: []const Bytes) Error!void {
@@ -1660,6 +1665,14 @@ pub const Sandbox = struct {
         random: ?Random = null,
     };
     pub const Exec = struct {
+        /// Immutable JSON text for this run alone, as for `Options.context`.
+        context: ?[]const u8 = null,
+        /// Single-use binary inputs for this run, as for `Options.bytes`.
+        bytes: []const Bytes = &.{},
+        /// Receives each event once in emission order, including `cell.emit` messages.
+        on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
+        /// Passed to `on_event`.
+        event_context: ?*anyopaque = null,
         tools: ?Names = null,
         limits: @FieldType(Scope, "limits") = .{},
         /// Filled when the run returns `Failed`, `Denied` or `Limited`.
@@ -2559,8 +2572,14 @@ pub const Sandbox = struct {
                 .limits = options.limits,
             });
             if (child.grants.languages.len == 0) return error.Denied;
+            try CellContext.validateInputs(shared.allocator, options.context, options.bytes);
             try shared.io.checkCancel();
-            var run: Job = .{ .shared = shared, .policy = &child };
+            var run: Job = .{
+                .shared = shared,
+                .policy = &child,
+                .inputs = .{ .context = options.context, .bytes = options.bytes },
+                .host = .{ .context = options.event_context, .on_event = options.on_event },
+            };
             if (child.meter == null) return (try run.fresh(source)).finish(options.diagnostics);
 
             // A handler's direct call bypasses the guest wire, but pays for the same bytes.
@@ -2575,7 +2594,9 @@ pub const Sandbox = struct {
                     .memoryBytes = limits.memory_bytes,
                 } else null,
             }, .{ .emit_null_optional_fields = false }, &count.writer) catch unreachable;
-            if (!run.charge(count.fullCount(), true)) return error.Limit;
+            // The guest wire carries no bytes or callbacks. Charge the context it would carry.
+            const context: u64 = if (options.context) |text| ",\"context\":".len + text.len else 0;
+            if (!run.charge(count.fullCount() + context, true)) return error.Limit;
             try shared.acquire(&child);
             defer shared.release();
             child.depth += 1;
@@ -2604,6 +2625,10 @@ pub const Sandbox = struct {
         session: ?*Session = null,
         policy: *const Policy,
         actions: bool = true,
+        /// A fresh run's context and byte handles, validated before the run starts.
+        inputs: SessionOptions = .{},
+        /// A fresh run's event hook. Sessions observe events through their own host.
+        host: Host = .{},
         meter: Meter = .{},
         nested: Io.Mutex = .init,
         /// A stop the driver decides before the cell ends. Never `ok`.
@@ -2663,13 +2688,15 @@ pub const Sandbox = struct {
             const gpa = self.shared.allocator;
             const names = try self.policy.toolNames(gpa);
             defer gpa.free(names);
-            const context = try gpa.print(
-                "{{\"ordered\":true,\"room\":0,\"stored\":[],\"grants\":{f}}}",
-                .{std.json.fmt(names, .{})},
-            );
-            defer gpa.free(context);
-            try cell.update(cell.raw.startWithLanguage(context, source, language));
-            return CellContext.drive(cell, .{}, self);
+            var init: Io.Writer.Allocating = .init(gpa);
+            defer init.deinit();
+            CellContext.writeInit(&init.writer, .{
+                .storage = 0,
+                .options = self.inputs,
+                .names = names,
+            }) catch return error.OutOfMemory;
+            try cell.update(cell.raw.startWithLanguage(init.written(), source, language));
+            return CellContext.drive(cell, self.host, self);
         }
 
         fn attach(self: *Job, wake: *Io.Event) void {

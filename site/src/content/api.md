@@ -35,7 +35,7 @@ Every session factory supports `create` and `restore`. A session supports `exec`
 |`capabilities`|Read `cwd`, `permissions`, `limits`, `languages` and custom `tools`.|
 |`scope`|Set `cwd` and narrow `permissions`, `tools` or `limits`. Returns a view.|
 |`revoke()`|Expire a view and all its descendants without closing the owner.|
-|`js.exec`|Pass `source` and optional `tools`, `limits` and `signal`. Await a `Sandbox.Result`.|
+|`js.exec`|Pass `source` and optional `tools`, `limits`, `signal`, `context`, `bytes` and `onEvent`. Await a `Sandbox.Result`. See [cell inputs](#inputs).|
 |`close()`|Owner only. Await shutdown or use `await using`.|
 
 On the owner, `javascript` accepts `lib`, `typescript`, `module` or `image`, `sandbox` and cell `limits`. Configure [host file and network access](#workspace) with `javascript({ sandbox: ... })`.

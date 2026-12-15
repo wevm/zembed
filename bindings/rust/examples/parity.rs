@@ -22,6 +22,35 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--sources") {
         return sources(&slice.ok_or("missing source")?, &mut out);
     }
+    if source.as_deref() == Some("--fresh") {
+        // A fresh run takes context and bytes and reports its messages through the hook.
+        let mut line = String::new();
+        let run = drive(
+            sandbox.js.exec_with(
+                &slice.ok_or("missing source")?,
+                sandbox::Exec::default()
+                    .context(json!({"n": 21}))
+                    .bytes("input", [1, 2, 3])
+                    .on_event(|event| {
+                        if let Event::Message { name, data } = event {
+                            let _ = std::fmt::Write::write_fmt(
+                                &mut line,
+                                format_args!("message:{name}:{data}|"),
+                            );
+                        }
+                    }),
+            ),
+        )??;
+        for item in &run.output {
+            let Output::Text(text) = item else {
+                return Err("expected text".into());
+            };
+            line.push_str("text:");
+            line.push_str(text);
+        }
+        write!(out, "{line}")?;
+        return Ok(());
+    }
     if source.as_deref() == Some("--nested") {
         let run = drive(sandbox.js.exec(&slice.ok_or("missing source")?))??;
         let Some(Output::Text(text)) = run.output.first() else {

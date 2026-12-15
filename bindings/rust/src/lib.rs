@@ -113,6 +113,38 @@ const MAX_BYTES: usize = 8 << 20;
 /// Single-use binary inputs by name.
 pub type Bytes = BTreeMap<String, Vec<u8>>;
 
+/// One cell's validated context and base64 byte handles, ready for its init JSON.
+/// Fresh runs, manual cells and sessions share these bounds.
+#[derive(Default)]
+pub(crate) struct Inputs {
+    pub(crate) context: Option<Box<serde_json::value::RawValue>>,
+    pub(crate) bytes: BTreeMap<String, String>,
+}
+
+impl Inputs {
+    pub(crate) fn new(context: Option<&Value>, bytes: &Bytes) -> Result<Self, Error> {
+        let context = context.map(serde_json::value::to_raw_value).transpose()?;
+        if context
+            .as_ref()
+            .is_some_and(|raw| raw.get().len() > MAX_CONTEXT)
+        {
+            return Err(Error::Limit);
+        }
+        let total: usize = bytes
+            .iter()
+            .map(|(name, data)| name.len() + data.len())
+            .sum();
+        if bytes.len() > MAX_HANDLES || total > MAX_BYTES {
+            return Err(Error::Limit);
+        }
+        let bytes = bytes
+            .iter()
+            .map(|(name, data)| (name.clone(), base64(data)))
+            .collect();
+        Ok(Self { context, bytes })
+    }
+}
+
 // Standard base64 with padding, which the guest's `Uint8Array.fromBase64` decodes.
 fn base64(data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -472,28 +504,10 @@ impl sandbox::JavaScript {
             #[serde(skip_serializing_if = "Option::is_none")]
             context: Option<&'a serde_json::value::RawValue>,
             #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-            bytes: BTreeMap<&'a str, String>,
+            bytes: &'a BTreeMap<String, String>,
         }
         self.check()?;
-        let attached = options
-            .context
-            .as_ref()
-            .map(serde_json::value::to_raw_value)
-            .transpose()?;
-        if attached
-            .as_ref()
-            .is_some_and(|raw| raw.get().len() > MAX_CONTEXT)
-        {
-            return Err(Error::Limit);
-        }
-        let total: usize = options
-            .bytes
-            .iter()
-            .map(|(name, data)| name.len() + data.len())
-            .sum();
-        if options.bytes.len() > MAX_HANDLES || total > MAX_BYTES {
-            return Err(Error::Limit);
-        }
+        let inputs = Inputs::new(options.context.as_ref(), &options.bytes)?;
         let context = serde_json::to_string(&Init {
             stored: options
                 .stored
@@ -511,12 +525,8 @@ impl sandbox::JavaScript {
             ordered: true,
             grants: session.then(|| self.names()),
             all_tools: options.all_tools,
-            context: attached.as_deref(),
-            bytes: options
-                .bytes
-                .iter()
-                .map(|(name, data)| (name.as_str(), base64(data)))
-                .collect(),
+            context: inputs.context.as_deref(),
+            bytes: &inputs.bytes,
         })?;
         let handle = native::Handle::open(
             previous.map(|cell| cell.handle),

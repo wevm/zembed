@@ -1048,11 +1048,19 @@ describe('zembed:cell', () => {
     } finally {
       session.close()
     }
-    // A fresh run has no event channel, so its messages go nowhere.
+    // A fresh run delivers messages only to its hook, and validates inputs before it starts.
+    const events: string[] = []
     const fresh = await sandbox.js.exec(
-      `import * as cell from 'zembed:cell'; cell.emit('lost', 1); text('ok')`,
+      `import * as cell from 'zembed:cell'; cell.emit('done', cell.context); text('ok')`,
+      { context: [1], onEvent: (event) => events.push(event.type) },
     )
     expect(fresh.output).toStrictEqual([{ text: 'ok', type: 'text' }])
+    expect(events).toStrictEqual(['message', 'text'])
+    await expect(
+      sandbox.js.exec('text(1)', { context: 'x'.repeat(1 << 20) }),
+    ).rejects.toMatchObject({ code: 'invalid-limit' })
+    // @ts-expect-error The hook must be a function.
+    await expect(sandbox.js.exec('text(1)', { onEvent: 1 })).rejects.toThrow('unsupported')
   })
 
   test('hands each byte handle to one cell once', async () => {

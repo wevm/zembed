@@ -152,7 +152,7 @@ try {
 
 #### Pass data to a cell
 
-A manual cell reads JSON context and single-use bytes from `zembed:cell`, so the host never interpolates values into source. `cell.emit` sends one-way messages that arrive as events, apart from output.
+A cell reads JSON context and single-use bytes from `zembed:cell`, so the host never interpolates values into source. `js.exec`, `js.spawn` and sessions accept both. `cell.emit` sends one-way messages that arrive as events, apart from output.
 
 ```ts
 import { Sandbox } from 'zembed'

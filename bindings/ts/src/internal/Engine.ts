@@ -67,6 +67,17 @@ function handles(input: spawn.Options['bytes']) {
   return result
 }
 
+/**
+ * Validate one cell's context and byte handles and encode them for its init JSON.
+ * Fresh runs, manual cells and sessions share these bounds.
+ */
+export function inputs(options: Pick<spawn.Options, 'bytes' | 'context'>) {
+  const attached = options.context === undefined ? undefined : serialize(options.context)
+  if (attached !== undefined && encoder.encode(attached).length > 1 << 20)
+    throw new Errors.HostError('invalid-limit', 'Cell context exceeds 1 MiB.')
+  return { bytes: handles(options.bytes), context: options.context }
+}
+
 function argument(
   wasm: Wasm.Exports,
   options: { bytes: Uint8Array; use: (ptr: number, len: number) => number },
@@ -561,14 +572,10 @@ function allocate(host: Reactor, options: spawn.Options) {
   const { bind, defaults, validate, wasm } = host
   const { limits = {}, sandbox = {}, storageBytes = 1 << 20, stored = {} } = options
   validate(sandbox)
-  const attached = options.context === undefined ? undefined : serialize(options.context)
-  if (attached !== undefined && encoder.encode(attached).length > 1 << 20)
-    throw new Errors.HostError('invalid-limit', 'Cell context exceeds 1 MiB.')
   const context = JSON.stringify({
     grants: defaults.bindings().names,
     all_tools: options.allTools,
-    bytes: handles(options.bytes),
-    context: options.context,
+    ...inputs(options),
     ordered: true,
     room: limit(storageBytes, 0xffffffff),
     stored: Object.entries(stored).map((entry) => ({
@@ -618,6 +625,7 @@ function isolated(host: Reactor) {
   return (options: {
     bindings: ReturnType<Policy.Defaults['bindings']>
     fuel: number
+    inputs: ReturnType<typeof inputs>
     memoryBytes: number
     parent: number
     shared: Driver.Batch['shared']
@@ -634,7 +642,13 @@ function isolated(host: Reactor) {
       const { names, fs, cwd, env } = options.bindings
       const policy = wasm.zcc_lib?.() === 2 ? { cwd, env, fs } : undefined
       return start(bind(handle, policy), {
-        context: JSON.stringify({ ordered: true, room: 0, stored: [], grants: names }),
+        context: JSON.stringify({
+          ...options.inputs,
+          grants: names,
+          ordered: true,
+          room: 0,
+          stored: [],
+        }),
         run: host.defaults.typescript ? wasm.zcc_start_ts! : wasm.zcc_start,
         shared,
         source: options.source,

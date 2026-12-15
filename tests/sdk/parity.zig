@@ -6,6 +6,7 @@ pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--sources")) return sources(init, args[2]);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--fresh")) return fresh(init, args[2]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--lib")) return library(init, args[2..]);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
@@ -88,6 +89,33 @@ fn library(init: std.process.Init, names: []const [:0]const u8) !void {
     defer run.deinit();
     if (run.output.len == 0 or run.output[0] != .text) return error.Unexpected;
     return out.writeStreamingAll(init.io, run.output[0].text);
+}
+
+// A fresh run takes context and bytes and reports its messages through the event hook.
+fn fresh(init: std.process.Init, source: []const u8) !void {
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
+    defer box.deinit();
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    const out = &stdout.interface;
+    const Hook = struct {
+        fn observe(context: ?*anyopaque, event: sdk.Event) std.Io.Cancelable!void {
+            const writer: *std.Io.Writer = @ptrCast(@alignCast(context.?));
+            if (event == .message) writer.print("message:{s}:{s}|", .{
+                event.message.name,
+                event.message.data,
+            }) catch {};
+        }
+    };
+    var run = try box.js.exec(source, .{
+        .context = "{\"n\":21}",
+        .bytes = &.{.{ .name = "input", .data = &.{ 1, 2, 3 } }},
+        .on_event = Hook.observe,
+        .event_context = out,
+    });
+    defer run.deinit();
+    for (run.output) |item| try out.print("text:{s}", .{item.text});
+    try out.flush();
 }
 
 // Decode comma-separated `name:hex` pairs into the cell's byte handles.

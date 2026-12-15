@@ -289,6 +289,29 @@ process.stdout.write('Differential (3): session grants and two action budget bou
   process.stdout.write(`Differential (3): ${cases.length} library selections.\n`)
 }
 
+// A fresh run takes context and bytes, and its messages reach only the event hook.
+{
+  const source = `import * as cell from 'zembed:cell'
+    const data = cell.bytes.take('input')
+    cell.emit('progress', { length: data.length })
+    let again = 'taken'
+    try { cell.bytes.take('input') } catch { again = 'refused' }
+    text([cell.context.n * 2, Array.from(data), again])`
+  let line = ''
+  const result = await os.js.exec(source, {
+    bytes: { input: new Uint8Array([1, 2, 3]) },
+    context: { n: 21 },
+    onEvent: (event) => {
+      if (event.type === 'message') line += `message:${event.name}:${JSON.stringify(event.data)}|`
+    },
+  })
+  for (const item of result.output) if (item.type === 'text') line += `text:${item.text}`
+  assert.equal(line, 'message:progress:{"length":3}|text:[42,[1,2,3],"refused"]')
+  for (const path of [rust, zig])
+    assert.equal(child.execFileSync(path, ['--fresh', source], { encoding: 'utf8', input: '' }), line)
+  process.stdout.write('Differential (3): context, bytes and messages in a fresh run.\n')
+}
+
 // Read the next hop from the private volume to keep the source size constant.
 const hop = `const body = (await sandbox.fs.readText({path:'hop'})).text
   const child = await sandbox.js.exec(n === 15 ? "await sandbox.js.exec('text(42)')" :
