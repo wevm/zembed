@@ -98,8 +98,12 @@ jobs:
           URL: ${{ steps.deploy.outputs.deployment-url }}
         with:
           script: |
-            const url = process.env.URL
-            if (!url || new URL(url).protocol !== 'https:') {
+            // Wrangler reports a custom domain as `zembed.sh (custom domain)`, not as a URL.
+            const reported = process.env.URL ?? ''
+            const url = reported.startsWith('https://')
+              ? reported
+              : `https://${reported.split(' ')[0]}`
+            if (!URL.canParse(url) || new URL(url).hostname === '') {
               throw new Error('Site deployment did not return an HTTPS URL')
             }
             await core.summary.addLink('Open site', url).write()
