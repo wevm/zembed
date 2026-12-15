@@ -8,57 +8,56 @@ Pass the initial values as `stored` to `sandbox.js.session.create` or `sandbox.j
 
 `storageBytes` sets the room for new writes, 1 MiB by default. A `store` past that room throws a `TypeError` in the guest.
 
-**Example: increment a counter and merge the result.**
+**Example: count an invoice and merge the result.** The turn changes one of two seeded keys, so its writes name only that key.
 
 ```ts
 // Seed two keys, change one, and merge the turn's writes.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const saved = { count: 41, unit: 'files' }
+const saved = { currency: 'EUR', invoices: 41 }
 const session = sandbox.js.session.create({ stored: saved }) // [!code highlight]
 
-const turn = await session.exec(`store('count', load('count') + 1)`)
-console.log(turn.stored, { ...saved, ...turn.stored }) // [!code highlight]
+const source = `store('invoices', load('invoices') + 1)`
+const turn = await session.exec(source)
+console.log({ ...saved, ...turn.stored }) // [!code highlight]
 ```
 
 ```zig
 // Seed two keys, change one, and read the turn's writes.
 // [!code highlight:4]
 var session = try sandbox.js.session.create(.{ .stored = &.{
-    .{ .key = "count", .value = "41" },
-    .{ .key = "unit", .value = "\"files\"" },
+    .{ .key = "currency", .value = "\"EUR\"" },
+    .{ .key = "invoices", .value = "41" },
 } });
 defer session.deinit();
 
-const source = "store('count', load('count') + 1)";
+const source = "store('invoices', load('invoices') + 1)";
 var turn = try session.exec(source, .{});
 defer turn.deinit();
 
-std.debug.assert(turn.stored.len == 1); // [!code highlight]
-const write = turn.stored[0];
+const write = turn.stored[0]; // [!code highlight]
 std.debug.print("{s}={s}\n", .{ write.key, write.value });
 ```
 
 ```rust
 // Seed two keys, change one, and merge the turn's writes.
-use zembed::{SessionOptions, json};
-let mut saved = zembed::Stored::new();
-saved.insert("count".into(), json!(41));
-saved.insert("unit".into(), json!("files"));
+use zembed::{SessionOptions, Stored, json};
+let mut saved = Stored::from([
+    ("currency".into(), json!("EUR")),
+    ("invoices".into(), json!(41)),
+]);
 let options = SessionOptions::default().stored(saved.clone()); // [!code highlight]
 let mut session = sandbox.js.session().create(options)?;
 
-let source = "store('count', load('count') + 1)";
+let source = "store('invoices', load('invoices') + 1)";
 let turn = session.exec(source).await?;
 
-assert_eq!(turn.stored, [("count".into(), json!(42))].into());
 saved.extend(turn.stored); // [!code highlight]
-assert_eq!(saved["count"], json!(42));
-assert_eq!(saved["unit"], json!("files"));
+println!("{}", json!(saved));
 ```
 
-The turn reports only `count: 42`. The merged store holds `count: 42` and `unit: "files"`. Replacing the store with `turn.stored` would lose `unit`.
+The turn writes only `invoices`, so the merged values hold `invoices: 42` and keep `currency: "EUR"`. Zig prints that single write, `invoices=42`. Replacing the store with the turn's writes would lose `currency`.
 
 > **Values and snapshots**
 >

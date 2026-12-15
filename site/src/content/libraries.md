@@ -15,29 +15,30 @@ The TypeScript host takes tsconfig `lib` names in `javascript({ lib })`. Zig and
 
 **Native hosts pick the library at build time.** A Zig build links one image, selected with `zig build -Dlib=web` or `-Dlib=node`. A Rust build enables the `web` or `node` feature, and `node` includes `web`. Creation fails with `error.Unsupported` or `HostError::Unsupported` when `lib` names a library the build lacks.
 
-**Example: encode text under `web`.**
+**Example: measure UTF-8 text under `web`.** `TextEncoder` comes with the `web` library, which the sandbox names.
 
 ```ts
-// Select the Web library. It grants no network access.
+// Name the Web library, then measure a string in UTF-8.
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 const tools = [javascript({ lib: ['web'] })] // [!code highlight]
 await using sandbox = await Sandbox.create({ tools })
 
-const source = `text(new TextEncoder().encode('A')[0])`
+const source = `text(new TextEncoder().encode('café').length)`
 const result = await sandbox.js.exec(source)
 console.log(result.output)
 ```
 
 ```zig
-// Build with -Dlib=web, then name the library the sandbox needs.
+// Name the Web library, then measure a string in UTF-8.
+// Build with -Dlib=web.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.javascript(.{ .lib = &.{.web} })}, // [!code highlight]
 });
 defer sandbox.deinit();
 
-const source = "text(new TextEncoder().encode('A')[0])";
+const source = "text(new TextEncoder().encode('café').length)";
 var result = try sandbox.js.exec(source, .{});
 defer result.deinit();
 
@@ -45,54 +46,56 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
-// Enable the web feature, then name the library the sandbox needs.
+// Name the Web library, then measure a string in UTF-8.
+// Enable the web feature.
 let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
     lib: vec![sandbox::Library::Web], // [!code highlight]
     ..Default::default()
 })?;
 
-let source = "text(new TextEncoder().encode('A')[0])";
+let source = "text(new TextEncoder().encode('café').length)";
 let result = sandbox.js.exec(source).await?;
 
-assert_eq!(result.output, [zembed::Output::Text("65".into())]);
+assert_eq!(result.output, [zembed::Output::Text("5".into())]);
 ```
 
-The run emits `65`, the first byte of the UTF-8 encoding of `A`.
+The run emits `5`, since `é` takes two bytes in UTF-8.
 
-**Example: read a file and the environment under `node`.**
+**Example: read a release file and the stage under `node`.** Node's `fs` and `process.env` read only what the sandbox seeds.
 
 ```ts
-// Seed a file and one variable, then read both through Node APIs.
+// Seed a release file and a stage, then read both through Node.
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
-  env: { PROJECT: 'zembed' },
-  files: { '/work/notes.txt': 'hello' },
+  env: { STAGE: 'production' },
+  files: { '/work/release.txt': '1.4.2' },
   tools: [javascript({ lib: ['node'] })], // [!code highlight]
 })
 
 const result = await sandbox.js.exec(`
   import { readFile } from 'node:fs/promises'
-  const notes = await readFile('notes.txt', 'utf8')
-  text([notes, process.env.PROJECT])
+  const release = await readFile('release.txt', 'utf8')
+  text([release, process.env.STAGE])
 `)
 console.log(result.output)
 ```
 
 ```zig
+// Seed a release file and a stage, then read both through Node.
 // Build with -Dlib=node. Relative paths start in /work.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.javascript(.{ .lib = &.{.node} })}, // [!code highlight]
-    .files = &.{.{ .path = "/work/notes.txt", .data = "hello" }},
-    .env = &.{.{ .name = "PROJECT", .value = "zembed" }},
+    .files = &.{.{ .path = "/work/release.txt", .data = "1.4.2" }},
+    .env = &.{.{ .name = "STAGE", .value = "production" }},
 });
 defer sandbox.deinit();
 
 var result = try sandbox.js.exec(
     \\import { readFile } from 'node:fs/promises'
-    \\const notes = await readFile('notes.txt', 'utf8')
-    \\text([notes, process.env.PROJECT])
+    \\const release = await readFile('release.txt', 'utf8')
+    \\text([release, process.env.STAGE])
 , .{});
 defer result.deinit();
 
@@ -100,6 +103,7 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
+// Seed a release file and a stage, then read both through Node.
 // Enable the node feature. Relative paths start in /work.
 let node = sandbox::JavaScriptOptions {
     lib: vec![sandbox::Library::Node], // [!code highlight]
@@ -107,23 +111,23 @@ let node = sandbox::JavaScriptOptions {
 };
 let sandbox = Sandbox::create(sandbox::Create {
     tools: vec![node.into()],
-    files: vec![("/work/notes.txt".into(), b"hello".to_vec())],
-    env: [("PROJECT".to_string(), "zembed".to_string())].into(),
+    files: vec![("/work/release.txt".into(), b"1.4.2".to_vec())],
+    env: [("STAGE".to_string(), "production".to_string())].into(),
     ..Default::default()
 })?;
 
 let source = "
     import { readFile } from 'node:fs/promises'
-    const notes = await readFile('notes.txt', 'utf8')
-    text([notes, process.env.PROJECT])
+    const release = await readFile('release.txt', 'utf8')
+    text([release, process.env.STAGE])
 ";
 let result = sandbox.js.exec(source).await?;
 
-let expected = r#"["hello","zembed"]"#;
+let expected = r#"["1.4.2","production"]"#;
 assert_eq!(result.output, [zembed::Output::Text(expected.into())]);
 ```
 
-The run emits `["hello","zembed"]`. The file comes from the virtual filesystem and the variable from `env`, never from the host process.
+The run emits `["1.4.2","production"]`. The file comes from the virtual filesystem and the variable from `env`, never from the host process.
 
 > **Node subset**
 >

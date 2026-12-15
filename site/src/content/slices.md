@@ -8,7 +8,7 @@ Every slice draws from one fuel budget, set with `limits.maxChecks`. Each check 
 
 A pause carries no events. The final events arrive at the next `waiting` or terminal stop.
 
-**Example: pause and resume a long sum.**
+**Example: run a long sum in slices.** The loop never awaits, yet the cell pauses every 1,001 fuel units until the sum is done.
 
 ```ts
 // Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
@@ -16,13 +16,12 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const source = `
-  let n = 0
-  for (let i = 1; i <= 10000; i++) n += i
-  text(n)
+  let total = 0
+  for (let i = 1; i <= 10000; i++) total += i
+  text(total)
 `
 const limits = { maxChecks: 100, slice: 1001 } // [!code highlight]
 const sum = sandbox.js.spawn(source, { limits })
-console.log(sum.state.status)
 
 let state = sum.state
 while (state.status === 'paused') state = sum.proceed() // [!code highlight]
@@ -32,15 +31,14 @@ console.log(state.status, state.events)
 ```zig
 // Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
 const source =
-    \\let n = 0
-    \\for (let i = 1; i <= 10000; i++) n += i
-    \\text(n)
+    \\let total = 0
+    \\for (let i = 1; i <= 10000; i++) total += i
+    \\text(total)
 ;
 var sum = try sandbox.js.spawn(source, .{
     .limits = .{ .slice = 1001, .max_checks = 100 }, // [!code highlight]
 });
 defer sum.deinit();
-std.debug.assert(sum.state().status == .paused);
 
 while (sum.state().status == .paused) try sum.proceed(); // [!code highlight]
 std.debug.print("{s}\n", .{sum.state().events[0].output.text});
@@ -50,13 +48,12 @@ std.debug.print("{s}\n", .{sum.state().events[0].output.text});
 // Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
 use zembed::{Event, Output, SpawnOptions, Status};
 let source = "
-    let n = 0
-    for (let i = 1; i <= 10000; i++) n += i
-    text(n)
+    let total = 0
+    for (let i = 1; i <= 10000; i++) total += i
+    text(total)
 ";
 let options = SpawnOptions::default().slice(1001).max_checks(100); // [!code highlight]
 let mut sum = sandbox.js.spawn_with(source, options)?;
-assert_eq!(sum.state().status, Status::Paused);
 
 // [!code highlight:3]
 while sum.state().status == Status::Paused {
@@ -66,7 +63,7 @@ let output = Output::Text("50005000".into());
 assert_eq!(sum.state().events, [Event::Output(output)]);
 ```
 
-The first stop is `paused`. The last stop is `ok` with the text `50005000`, the sum of the integers from 1 through 10,000.
+After the last slice the cell ends with `ok` and emits `50005000`, the sum of the integers from 1 through 10,000.
 
 > **Scheduling**
 >

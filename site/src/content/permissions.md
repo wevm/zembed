@@ -19,32 +19,29 @@ The message is `Tool failed` in TypeScript and `Denied` in Zig and Rust. A call 
 
 It needs the `web` or `node` [library](#libraries). The Zig and Rust SDKs check and report the list but have no HTTPS transport yet, so guest `fetch` is denied there.
 
-**Example: allow one output file.** The script may read all of `/work` but write only `/work/report.txt`. A write elsewhere throws inside the script.
+**Example: allow one output file.** The script may read all of `/work` but write only `/work/report.txt`. Its write to a notes file throws inside the script.
 
 ```ts
-// Write inside the write root, then outside it.
+// Write the report, then try to write notes beside it.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create({
   permissions: { read: ['/work'], write: ['/work/report.txt'] }, // [!code highlight]
 })
 
-const source = `
-  await sandbox.fs.writeFile('report.txt', 'done')
+const result = await sandbox.js.exec(`
+  await sandbox.fs.writeFile('report.txt', 'Sales up 4%')
   try {
     await sandbox.fs.writeFile('notes.txt', 'draft')
-  } catch (error) {
-    text('refused')
+  } catch {
+    text('notes.txt refused')
   }
-`
-const result = await sandbox.js.exec(source)
-
-const report = await sandbox.fs.readFile('report.txt', 'utf8')
-console.log(result.output, report)
+`)
+console.log(result.status, result.output)
 ```
 
 ```zig
-// Write inside the write root, then outside it.
+// Write the report, then try to write notes beside it.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .permissions = .{
         .read = &.{"/work"},
@@ -54,27 +51,19 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 var result = try sandbox.js.exec(
-    \\await sandbox.fs.writeFile('report.txt', 'done')
+    \\await sandbox.fs.writeFile('report.txt', 'Sales up 4%')
     \\try {
     \\  await sandbox.fs.writeFile('notes.txt', 'draft')
-    \\} catch (error) {
-    \\  text('refused')
+    \\} catch {
+    \\  text('notes.txt refused')
     \\}
 , .{});
 defer result.deinit();
-
-const expect = std.testing.expectEqualStrings;
-try expect("refused", result.output[0].text);
-var buf: [16]u8 = undefined;
-const report = try sandbox.fs.readFile(.{
-    .path = "report.txt",
-    .buffer = &buf,
-});
-try expect("done", report);
+std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
-// Write inside the write root, then outside it.
+// Write the report, then try to write notes beside it.
 let sandbox = Sandbox::create(sandbox::Create {
     permissions: Some(sandbox::files::Permissions {
         read: Some(vec!["/work".into()]),
@@ -85,37 +74,40 @@ let sandbox = Sandbox::create(sandbox::Create {
 })?;
 
 let source = "
-    await sandbox.fs.writeFile('report.txt', 'done')
+    await sandbox.fs.writeFile('report.txt', 'Sales up 4%')
     try {
       await sandbox.fs.writeFile('notes.txt', 'draft')
-    } catch (error) {
-      text('refused')
+    } catch {
+      text('notes.txt refused')
     }
 ";
 let result = sandbox.js.exec(source).await?;
-
-assert_eq!(result.output, [zembed::Output::Text("refused".into())]);
-assert_eq!(sandbox.fs.read_file(b"report.txt", None)?, b"done");
+let refused = zembed::Output::Text("notes.txt refused".into());
+assert_eq!(result.output, [refused]);
 ```
 
-The script catches the refused write and prints `refused`. The first write stays, so the host reads `done`.
+The report write succeeds, and the script catches the refused notes write and prints `notes.txt refused`.
 
-**Example: list the allowed hosts.** The owner allows two hosts. A view keeps one, and asking for the other again fails.
+**Example: narrow the allowed hosts.** The owner allows a price API and an image CDN. A pricing view keeps only the API, so asking for the CDN again fails.
 
 ```ts
 // Keep one host on a view, then ask for the other again.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create({
-  permissions: { net: ['api.example.org', 'cdn.example.org'] },
+  permissions: {
+    net: ['prices.example.com', 'images.example.com'],
+  },
 })
 
-const keep = { permissions: { net: ['api.example.org'] } }
-const api = sandbox.scope(keep) // [!code highlight]
-console.log(api.capabilities.net)
-
+const pricing = sandbox.scope({
+  permissions: { net: ['prices.example.com'] },
+})
 try {
-  api.scope({ permissions: { net: ['cdn.example.org'] } })
+  // [!code highlight:3]
+  pricing.scope({
+    permissions: { net: ['images.example.com'] },
+  })
 } catch (error) {
   if (error instanceof Sandbox.HostError) console.log(error.code)
 }
@@ -125,47 +117,48 @@ try {
 // Keep one host on a view, then ask for the other again.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .permissions = .{
-        .net = &.{ "api.example.org", "cdn.example.org" },
+        .net = &.{ "prices.example.com", "images.example.com" },
     },
 });
 defer sandbox.deinit();
 
+const pricing = try sandbox.scope(.{
+    .permissions = .{ .net = &.{"prices.example.com"} },
+});
 // [!code highlight:3]
-const api = try sandbox.scope(.{
-    .permissions = .{ .net = &.{"api.example.org"} },
+const images = pricing.scope(.{
+    .permissions = .{ .net = &.{"images.example.com"} },
 });
-const net = api.capabilities.net;
-try std.testing.expectEqualStrings("api.example.org", net[0]);
-
-const wider = api.scope(.{
-    .permissions = .{ .net = &.{"cdn.example.org"} },
-});
-try std.testing.expectError(error.Denied, wider);
+try std.testing.expectError(error.Denied, images);
 ```
 
 ```rust
 // Keep one host on a view, then ask for the other again.
-let net = |hosts: &[&str]| sandbox::files::Permissions {
-    net: Some(hosts.iter().map(|host| host.to_string()).collect()),
+let hosts = |names: &[&str]| sandbox::files::Permissions {
+    net: Some(names.iter().map(|name| name.to_string()).collect()),
     ..Default::default()
 };
 let sandbox = Sandbox::create(sandbox::Create {
-    permissions: Some(net(&["api.example.org", "cdn.example.org"])),
+    permissions: Some(hosts(&[
+        "prices.example.com",
+        "images.example.com",
+    ])),
     ..Default::default()
 })?;
-let only = |host: &str| sandbox::Scope {
-    permissions: Some(net(&[host])),
+
+let pricing = sandbox.scope(sandbox::Scope {
+    permissions: Some(hosts(&["prices.example.com"])),
     ..Default::default()
-};
-
-let api = sandbox.scope(only("api.example.org"))?; // [!code highlight]
-assert_eq!(api.capabilities().net, ["api.example.org"]);
-
-let wider = api.scope(only("cdn.example.org"));
-assert!(matches!(wider, Err(sandbox::HostError::Denied)));
+})?;
+// [!code highlight:4]
+let images = pricing.scope(sandbox::Scope {
+    permissions: Some(hosts(&["images.example.com"])),
+    ..Default::default()
+});
+assert!(matches!(images, Err(sandbox::HostError::Denied)));
 ```
 
-The view lists only `api.example.org`. The wider scope fails with `denied`, and the file roots stay at `/work`.
+The wider scope fails with `denied`, since the pricing view no longer holds `images.example.com`.
 
 > **Tools carry authority**
 >

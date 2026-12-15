@@ -17,7 +17,7 @@ Two tools ship built in. `javascript()` installs the interpreter under the names
 
 [Install tools](#install-tools) explains the defaults and the lite entry point. [Call tools from code](#guest-tools) covers the guest side, and [permissions](#permissions) covers grants.
 
-**Example: one action, two callers.** The host reads a price directly. A script reads the same price and doubles it.
+**Example: call one action from two callers.** The host reads the unit price, and a script quotes two units through the same `market.price`.
 
 ```ts
 // Register one action, then call it from the host and a script.
@@ -32,8 +32,8 @@ await using sandbox = await Sandbox.create({ tools: [market] })
 
 console.log(await sandbox.market.price()) // [!code highlight]
 
-const source = 'text(2 * await sandbox.market.price())'
-const result = await sandbox.js.exec(source) // [!code highlight]
+const quote = 'text(2 * await sandbox.market.price())' // [!code highlight]
+const result = await sandbox.js.exec(quote)
 console.log(result.output)
 ```
 
@@ -55,8 +55,8 @@ defer sandbox.deinit();
 const answer = try sandbox.invoke(.{ .name = "market.price" }); // [!code highlight]
 std.debug.print("{s}\n", .{answer.value});
 
-const source = "text(2 * await sandbox.market.price())";
-var result = try sandbox.js.exec(source, .{}); // [!code highlight]
+const quote = "text(2 * await sandbox.market.price())"; // [!code highlight]
+var result = try sandbox.js.exec(quote, .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
@@ -71,12 +71,12 @@ let input = zembed::json!(null);
 let price = sandbox.invoke("market.price", input).await?; // [!code highlight]
 assert_eq!(price, zembed::json!(21));
 
-let source = "text(2 * await sandbox.market.price())";
-let result = sandbox.js.exec(source).await?; // [!code highlight]
+let quote = "text(2 * await sandbox.market.price())"; // [!code highlight]
+let result = sandbox.js.exec(quote).await?;
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 
-The host reads `21`. The script returns one text item, `42`.
+The host reads `21`, and the script prints the quote, `42`.
 
 > **Planned tools**
 >

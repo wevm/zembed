@@ -14,7 +14,7 @@ A session shares one context across all its turns. A [snapshot](#snapshots) keep
 |Session context|`session.create({ context })`|`SessionOptions.context`|`SessionOptions::context(Value)`|
 |Oversize context|`invalid-limit`|`error.Limit`|`Error::Limit`|
 
-**Example: read the context.**
+**Example: read a cart from the context.** The source never changes, and each cell reads its customer and items from `cell.context`.
 
 ```ts
 // The source stays fixed. Only the context changes between cells.
@@ -23,11 +23,11 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 const source = `
   import * as cell from 'zembed:cell'
-  const { user, items } = cell.context
-  text(user + ' has ' + items.length + ' items')
+  const { customer, items } = cell.context
+  text(customer + ' has ' + items.length + ' items')
 `
 
-const context = { items: [1, 2], user: 'Ada' }
+const context = { customer: 'Ada', items: ['tea', 'scones'] }
 const cell = sandbox.js.spawn(source, { context }) // [!code highlight]
 
 console.log(cell.state.status, cell.state.events)
@@ -37,11 +37,13 @@ console.log(cell.state.status, cell.state.events)
 // The source stays fixed. Only the context changes between cells.
 const source =
     \\import * as cell from 'zembed:cell'
-    \\const { user, items } = cell.context
-    \\text(user + ' has ' + items.length + ' items')
+    \\const { customer, items } = cell.context
+    \\text(customer + ' has ' + items.length + ' items')
 ;
 
-const context = "{\"user\":\"Ada\",\"items\":[1,2]}";
+const context =
+    \\{"customer":"Ada","items":["tea","scones"]}
+;
 var cell = try sandbox.js.spawn(source, .{ .context = context }); // [!code highlight]
 defer cell.deinit();
 
@@ -53,11 +55,12 @@ std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 use zembed::{SpawnOptions, json};
 let source = "
     import * as cell from 'zembed:cell'
-    const { user, items } = cell.context
-    text(user + ' has ' + items.length + ' items')
+    const { customer, items } = cell.context
+    text(customer + ' has ' + items.length + ' items')
 ";
 
-let context = json!({"user": "Ada", "items": [1, 2]});
+let context =
+    json!({"customer": "Ada", "items": ["tea", "scones"]});
 let options = SpawnOptions::default().context(context); // [!code highlight]
 let cell = sandbox.js.spawn_with(source, options)?;
 

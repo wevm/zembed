@@ -10,71 +10,77 @@ A session keeps one JavaScript realm across turns, so a harness can build state 
 
 After a restore, settle the restored turn through `session.current` before starting another one. An idle session has no current turn. Close each session with `session.close()`, which also clears its [listeners](#session-events).
 
-**Example: share a global between turns.**
+**Example: carry a cart between turns.** The first turn creates a global cart, and the second turn adds to it.
 
 ```ts
-// The second turn reads the first turn's global.
-import { Sandbox } from 'zembed'
-
-await using sandbox = await Sandbox.create()
-const session = sandbox.js.session.create() // [!code highlight]
-
-await session.exec('globalThis.price = 21')
-const next = await session.exec('text(price * 2)')
-console.log(next.output)
-```
-
-```zig
-// The second turn reads the first turn's global.
-var session = try sandbox.js.session.create(.{}); // [!code highlight]
-defer session.deinit();
-
-var first = try session.exec("globalThis.price = 21", .{});
-defer first.deinit();
-var next = try session.exec("text(price * 2)", .{});
-defer next.deinit();
-
-std.debug.print("{s}\n", .{next.output[0].text});
-```
-
-```rust
-// The second turn reads the first turn's global.
-let mut session = sandbox.js.new_session()?; // [!code highlight]
-
-session.exec("globalThis.price = 21").await?;
-let next = session.exec("text(price * 2)").await?;
-
-assert_eq!(next.output, [zembed::Output::Text("42".into())]);
-```
-
-The first turn emits nothing. The second emits `42`.
-
-**Example: restore a session into a new one.**
-
-```ts
-// Snapshot a closure and its variable, then restore them.
+// The second turn reads the cart the first turn built.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
-await session.exec('let n = 41; globalThis.next = () => ++n')
+
+await session.exec(`globalThis.cart = ['tea']`) // [!code highlight]
+const checkout = `cart.push('jam'); text(cart.join(' + '))`
+const receipt = await session.exec(checkout) // [!code highlight]
+console.log(receipt.output)
+```
+
+```zig
+// The second turn reads the cart the first turn built.
+var session = try sandbox.js.session.create(.{});
+defer session.deinit();
+
+var first = try session.exec("globalThis.cart = ['tea']", .{}); // [!code highlight]
+defer first.deinit();
+const checkout = "cart.push('jam'); text(cart.join(' + '))";
+var receipt = try session.exec(checkout, .{}); // [!code highlight]
+defer receipt.deinit();
+
+std.debug.print("{s}\n", .{receipt.output[0].text});
+```
+
+```rust
+// The second turn reads the cart the first turn built.
+let mut session = sandbox.js.new_session()?;
+
+session.exec("globalThis.cart = ['tea']").await?; // [!code highlight]
+let checkout = "cart.push('jam'); text(cart.join(' + '))";
+let receipt = session.exec(checkout).await?; // [!code highlight]
+
+assert_eq!(
+    receipt.output,
+    [zembed::Output::Text("tea + jam".into())]
+);
+```
+
+The second turn finds the cart intact and emits `tea + jam`.
+
+**Example: restore a ticket counter.** The closure keeps its private counter across the snapshot.
+
+```ts
+// Snapshot a closure and its counter, then restore them.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const source = 'let last = 41; globalThis.nextTicket = () => ++last'
+const session = sandbox.js.session.create()
+await session.exec(source)
 const snapshot = session.snapshot() // [!code highlight]
 session.close()
 
 const resumed = sandbox.js.session.restore({ snapshot }) // [!code highlight]
-console.log(resumed.current)
-const result = await resumed.exec('text(next())')
-console.log(result.output)
+const ticket = await resumed.exec('text(nextTicket())')
+console.log(ticket.output)
 ```
 
 ```zig
-// Snapshot a closure and its variable, then restore them.
+// Snapshot a closure and its counter, then restore them.
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
+const source = "let last = 41; globalThis.nextTicket = () => ++last";
 {
     var session = try sandbox.js.session.create(.{});
     defer session.deinit();
-    const source = "let n = 41; globalThis.next = () => ++n";
     var first = try session.exec(source, .{});
     defer first.deinit();
     try session.snapshot(&bytes.writer); // [!code highlight]
@@ -82,29 +88,27 @@ defer bytes.deinit();
 
 var resumed = try sandbox.js.session.restore(bytes.written()); // [!code highlight]
 defer resumed.deinit();
-std.debug.assert(resumed.current() == null);
-var result = try resumed.exec("text(next())", .{});
-defer result.deinit();
+var ticket = try resumed.exec("text(nextTicket())", .{});
+defer ticket.deinit();
 
-std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{ticket.output[0].text});
 ```
 
 ```rust
-// Snapshot a closure and its variable, then restore them.
+// Snapshot a closure and its counter, then restore them.
+let source = "let last = 41; globalThis.nextTicket = () => ++last";
 let mut session = sandbox.js.new_session()?;
-let source = "let n = 41; globalThis.next = () => ++n";
 session.exec(source).await?;
 let bytes = session.snapshot()?; // [!code highlight]
 drop(session);
 
 let mut resumed = sandbox.js.session().restore(&bytes)?; // [!code highlight]
-assert!(resumed.current().is_none());
-let result = resumed.exec("text(next())").await?;
+let ticket = resumed.exec("text(nextTicket())").await?;
 
-assert_eq!(result.output, [zembed::Output::Text("42".into())]);
+assert_eq!(ticket.output, [zembed::Output::Text("42".into())]);
 ```
 
-The restored session has no current turn. Its first turn calls the saved closure and emits `42`.
+The restored closure still holds `last`, so the first restored turn emits ticket `42`.
 
 > **Object identity**
 >

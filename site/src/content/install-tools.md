@@ -16,11 +16,13 @@ The lite entry point installs only the listed tools. Use `Sandbox.create` from `
 |Lite `Sandbox.create({ tools: [fs()] })`|`fs` only|
 |Lite `Sandbox.create()`|Nothing|
 
+`capabilities.tools` lists only the custom tools. The sandbox in the second example below reports `['market']`, with the working directory `/work`.
+
 Each tool registers once. A duplicate name fails creation with `unsupported`. A custom name is an identifier such as `market`. It cannot be `js`, `fs`, `scope`, `close`, `capabilities`, `id`, `invoke` or `revoke`, and it needs at least one action.
 
 A view keeps a subset by name, as in `scope({ tools: ['js', 'market'] })`. A single run narrows the same way with `js.exec(source, { tools })`. An empty list disables every tool, and a name outside the view fails with `denied`. The TypeScript SDK rejects a leftover `programs` option with `unsupported`.
 
-**Example: files without an interpreter.** A lite sandbox installs only the filesystem. The host writes and reads a file, and no JavaScript image loads.
+**Example: store files without an interpreter.** A lite sandbox installs only the filesystem, so the host saves a to-do list and no JavaScript image loads.
 
 ```ts
 // Install only the filesystem from the lite entry point.
@@ -29,10 +31,10 @@ import { fs } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({ tools: [fs()] }) // [!code highlight]
 
-await sandbox.fs.writeText('log', 'ready')
-const log = await sandbox.fs.readFile('log', 'utf8')
+await sandbox.fs.writeText('todo.txt', 'ship docs')
+const todo = await sandbox.fs.readFile('todo.txt', 'utf8')
 
-console.log(sandbox.capabilities.languages, log)
+console.log(sandbox.capabilities.languages, todo)
 ```
 
 ```zig
@@ -43,17 +45,17 @@ var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{ // [!code highlig
 defer sandbox.deinit();
 
 _ = try sandbox.fs.writeText(.{
-    .target = .{ .path = "log" },
-    .text = "ready",
+    .target = .{ .path = "todo.txt" },
+    .text = "ship docs",
 });
 var buf: [16]u8 = undefined;
-const log = try sandbox.fs.readFile(.{
-    .path = "log",
+const todo = try sandbox.fs.readFile(.{
+    .path = "todo.txt",
     .buffer = &buf,
 });
 
-std.debug.assert(sandbox.capabilities.languages.len == 0);
-std.debug.print("{s}\n", .{log});
+const languages = sandbox.capabilities.languages.len;
+std.debug.print("{d} {s}\n", .{ languages, todo });
 ```
 
 ```rust
@@ -61,16 +63,16 @@ std.debug.print("{s}\n", .{log});
 let lite = sandbox::Create::default().tools(vec![sandbox::fs()]);
 let sandbox = Sandbox::create_lite(lite)?; // [!code highlight]
 
-let log = sandbox::files::Target::Path("log");
-sandbox.fs.write_text(log, "ready")?;
+let todo = sandbox::files::Target::Path("todo.txt");
+sandbox.fs.write_text(todo, "ship docs")?;
 
 assert!(sandbox.capabilities().languages.is_empty());
-assert_eq!(sandbox.fs.read_file(b"log", None)?, b"ready");
+assert_eq!(sandbox.fs.read_file(b"todo.txt", None)?, b"ship docs");
 ```
 
-The sandbox lists no languages and reads back `ready`.
+The sandbox lists no languages and reads back `ship docs`.
 
-**Example: the Node library beside a custom tool.** The list configures JavaScript and adds `market`. The default filesystem stays, so the script's write reaches the host.
+**Example: add the Node library beside a custom tool.** The list configures JavaScript and adds `market`, while the default filesystem stays for the script's write.
 
 ```ts
 // Replace the default JavaScript and add a custom tool.
@@ -84,7 +86,6 @@ const market = tool({
 await using sandbox = await Sandbox.create({
   tools: [javascript({ lib: ['node'] }), market], // [!code highlight]
 })
-console.log(sandbox.capabilities.tools, sandbox.capabilities.cwd)
 
 const source = `
   const price = await sandbox.market.price()
@@ -111,8 +112,6 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{ sdk.javascript(.{ .lib = &.{.node} }), market }, // [!code highlight]
 });
 defer sandbox.deinit();
-std.debug.print("{s}\n", .{sandbox.capabilities.tools[0]});
-std.debug.print("{s}\n", .{sandbox.capabilities.cwd.?});
 
 var run = try sandbox.js.exec(
     \\const price = await sandbox.market.price()
@@ -140,8 +139,6 @@ let market = sandbox::tool("market")
 let tools = vec![js.into(), market]; // [!code highlight]
 let sandbox =
     Sandbox::create(sandbox::Create::default().tools(tools))?;
-assert_eq!(sandbox.capabilities().tools, ["market"]);
-assert_eq!(sandbox.capabilities().cwd.as_deref(), Some("/work"));
 
 let source = "
     const price = await sandbox.market.price()
@@ -152,7 +149,7 @@ sandbox.js.exec(source).await?;
 assert_eq!(sandbox.fs.read_file(b"price.txt", None)?, b"21");
 ```
 
-The capabilities list `market` and the working directory `/work`. The host then reads `21` from `price.txt`.
+The host reads `21` from the file the script wrote.
 
 > **Native libraries**
 >

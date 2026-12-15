@@ -12,25 +12,22 @@ A restored paused cell can show empty `events` and `pending`. Call `proceed()` u
 
 The TypeScript `restore` takes `limits` and Rust `restore_with_limits` takes `Limits`, to restrict the saved budget or choose the heap size.
 
-**Example: answer a call after restore.**
+**Example: approve a refund after restore.** The original cell closes while it waits, and the restored copy receives the approval.
 
 ```ts
 // Save a waiting cell, close it, and answer its call after restore.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const original = sandbox.js.spawn(`text(await tools.lookup('Ada'))`)
-const id = original.state.pending[0]?.id
+const source = `text(await tools.approve('refund 1042'))`
+const original = sandbox.js.spawn(source)
 const snapshot = original.snapshot() // [!code highlight]
 original.close()
 
 const resumed = sandbox.js.restore({ snapshot }) // [!code highlight]
-const call = resumed.state.pending[0]
-if (call?.type !== 'tool' || call.id !== id)
-  throw Error('Expected the original lookup')
-console.log(resumed.state.events, call.name, call.input)
+const call = resumed.state.pending[0]!
 
-const state = resumed.resolve({ id: call.id, value: 42 })
+const state = resumed.resolve({ id: call.id, value: 'approved' })
 console.log(state.status, state.events)
 ```
 
@@ -38,50 +35,38 @@ console.log(state.status, state.events)
 // Save a waiting cell, close it, and answer its call after restore.
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
-const source = "text(await tools.lookup('Ada'))";
-const id = save: {
-    var cell = try sandbox.js.spawn(source, .{});
-    defer cell.deinit();
-    try cell.snapshot(&bytes.writer); // [!code highlight]
-    break :save cell.state().pending[0].id;
-};
+const source = "text(await tools.approve('refund 1042'))";
+{
+    var original = try sandbox.js.spawn(source, .{});
+    defer original.deinit();
+    try original.snapshot(&bytes.writer); // [!code highlight]
+}
 
 var resumed = try sandbox.js.restore(bytes.written()); // [!code highlight]
 defer resumed.deinit();
 const call = resumed.state().pending[0];
-try std.testing.expectEqual(id, call.id);
-try std.testing.expectEqualStrings("lookup", call.tool);
-try std.testing.expectEqualStrings("\"Ada\"", call.input);
 
-try resumed.resolve(.{ .id = call.id, .value = "42" });
+try resumed.resolve(.{ .id = call.id, .value = "\"approved\"" });
 std.debug.print("{s}\n", .{resumed.state().events[0].output.text});
 ```
 
 ```rust
 // Save a waiting cell, close it, and answer its call after restore.
-use zembed::{Call, Event, Output, json};
-let source = "text(await tools.lookup('Ada'))";
-let mut cell = sandbox.js.spawn(source)?;
-let id = cell.state().pending[0].id();
-let bytes = cell.snapshot()?; // [!code highlight]
-drop(cell);
+use zembed::{Event, Output};
+let source = "text(await tools.approve('refund 1042'))";
+let mut original = sandbox.js.spawn(source)?;
+let bytes = original.snapshot()?; // [!code highlight]
+drop(original);
 
 let mut resumed = sandbox.js.restore(&bytes)?; // [!code highlight]
-assert!(resumed.state().events.is_empty());
-let lookup = Call::Tool {
-    id,
-    tool: "lookup".into(),
-    input: json!("Ada"),
-    omitted: false,
-};
-assert_eq!(resumed.state().pending, [lookup]);
+let id = resumed.state().pending[0].id();
 
-let state = resumed.resolve(id, 42)?;
-let output = Output::Text("42".into());
+let state = resumed.resolve(id, "approved")?;
+let output = Output::Text("approved".into());
 assert_eq!(state.events, [Event::Output(output)]);
 ```
 
-The restored cell reports no new events and one pending `lookup` call with the original ID. After the answer it emits `42` and ends with `ok`.
+The restored cell still waits on `approve`. After the answer it emits `approved` and ends with `ok`.
 
 > **Checkpoint**
 >

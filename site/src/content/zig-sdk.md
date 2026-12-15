@@ -20,45 +20,42 @@ exe.root_module.addImport("sdk", zembed.module("sdk"));
 
 **JavaScript options.** `sdk.javascript(.{ ... })` also sets `storage_bytes`, the room for new writes, and `max_report_bytes`, 16 MiB by default. `restore_memory_bytes` sets the heap for restored cells. Keep a session at a stable address while a turn borrows it.
 
-**Example: count calls through a context.** The action reads and updates host state through its context pointer.
+**Example: record orders through a context.** The action reaches host state through its context pointer. The script records two orders, and the host reads the count.
 
 ```zig
-// Count calls through the action's context pointer.
-// The context outlives the sandbox, so the action can borrow it.
-const Counter = struct {
-    calls: u32 = 0,
-    fn next(context: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-        const self: *@This() = @ptrCast(@alignCast(context.?)); // [!code highlight]
-        self.calls += 1;
-        return .{ .value = if (self.calls == 1) "1" else "2" };
+// Record orders in host state through the action's context.
+// The ledger outlives the sandbox, so the action can borrow it.
+const Ledger = struct {
+    orders: u32 = 0,
+    fn record(context: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const ledger: *@This() = @ptrCast(@alignCast(context.?)); // [!code highlight]
+        ledger.orders += 1; // [!code highlight]
+        return .{ .value = "null" };
     }
 };
 
-var counter: Counter = .{};
+var ledger: Ledger = .{};
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
-        .name = "counter",
+        .name = "ledger",
         .actions = &.{.{
-            .name = "next",
-            .context = &counter, // [!code highlight]
-            .run = Counter.next,
+            .name = "record",
+            .context = &ledger, // [!code highlight]
+            .run = Ledger.record,
         }},
     })},
 });
 defer sandbox.deinit();
 
-const source =
-    \\const first = await sandbox.counter.next()
-    \\text(first + await sandbox.counter.next())
-;
-var result = try sandbox.js.exec(source, .{});
+var result = try sandbox.js.exec(
+    \\await sandbox.ledger.record('lamp')
+    \\await sandbox.ledger.record('desk')
+, .{});
 defer result.deinit();
-
-try std.testing.expectEqualStrings("3", result.output[0].text);
-try std.testing.expectEqual(2, counter.calls);
+std.debug.print("{d} orders\n", .{ledger.orders});
 ```
 
-The script adds `1` and `2` and prints `3`. The host's counter records two calls.
+The host prints `2 orders`, one for each call the script made.
 
 ```sh
 # Run the native examples from the repository root.

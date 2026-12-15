@@ -19,7 +19,7 @@ The host, guest `sandbox.fs` and every view share one order of commits. Zig and 
 
 **Retries with receipts.** With a [store](#persistence), pass `request: { stream, sequence }` to `edit`. A retry with the same observation and request returns the original result instead of applying the edit twice. Zig passes `.request`, and Rust calls `edit_with_request`.
 
-**Example: a successful edit, then a conflict.** The host reads a price and writes an unrelated file. The first edit commits, and a second edit with the same observation fails.
+**Example: commit a price edit, then refuse a stale one.** The host reads a price and writes an unrelated file. The first edit commits, and a second edit with the same observation fails.
 
 ```ts
 // An observation stays valid until its own file changes.
@@ -34,9 +34,7 @@ await fs.writeText('notes.txt', 'unrelated')
 // [!code highlight:2]
 const first = await fs.edit(file, { oldText: '21', newText: '24' })
 const second = await fs.edit(file, { oldText: '24', newText: '30' })
-
-const price = await fs.readFile('price.txt', 'utf8')
-console.log(first.status, second.status, price)
+console.log(first.status, second.status)
 ```
 
 ```zig
@@ -44,12 +42,15 @@ console.log(first.status, second.status, price)
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
 defer sandbox.deinit();
 const fs = &sandbox.fs;
-var buf: [64]u8 = undefined;
+var buffer: [64]u8 = undefined;
 _ = try fs.writeText(.{
     .target = .{ .path = "price.txt" },
     .text = "21",
 });
-const read = try fs.readText(.{ .path = "price.txt", .buffer = &buf });
+const read = try fs.readText(.{
+    .path = "price.txt",
+    .buffer = &buffer,
+});
 _ = try fs.writeText(.{
     .target = .{ .path = "notes.txt" },
     .text = "unrelated",
@@ -66,9 +67,7 @@ const second = try fs.edit(.{
     .old_text = "24",
     .new_text = "30",
 });
-
-const price = try fs.readFile(.{ .path = "price.txt", .buffer = &buf });
-std.debug.print("{t} {t} {s}\n", .{ first, second, price });
+std.debug.print("{t} {t}\n", .{ first, second });
 ```
 
 ```rust
@@ -83,13 +82,13 @@ fs.write_text(Target::Path("notes.txt"), "unrelated")?;
 // [!code highlight:2]
 let first = fs.edit(&read.file, "21", "24", false)?;
 let second = fs.edit(&read.file, "24", "30", false)?;
-
-assert!(matches!(first, Commit::Committed { .. }));
-assert_eq!(second, Commit::Conflict);
-assert_eq!(fs.read_file(b"price.txt", None)?, b"24");
+assert!(matches!(
+    (first, second),
+    (Commit::Committed { .. }, Commit::Conflict)
+));
 ```
 
-The first edit commits and the second reports `conflict`. The file holds `24`.
+The first edit commits and the second reports `conflict`, so the file keeps `24`.
 
 > **Scripts too**
 >

@@ -124,7 +124,7 @@ assert_eq!(
 
 The script prints `42`, then `rejected`. The handler never multiplies the string.
 
-**Example: run a script from a handler.** The `double` action starts a fresh script through its invocation's `sandbox`. That script calls `market.price` with the caller's grants and limits.
+**Example: run a script from a handler.** The `bundle` action prices two units with a script it starts through its invocation's `sandbox`. That script calls `market.price` with the caller's grants and limits.
 
 ```ts
 // Run a nested script through the invocation's view, not the owner.
@@ -136,17 +136,16 @@ const market = tool({
   name: 'market',
   actions: {
     price: () => 21,
-    async double(_, invocation) {
+    async bundle(_, invocation) {
       const result = await invocation.sandbox.js.exec(source) // [!code highlight]
       const [item] = result.output
-      if (item?.type !== 'text') throw new Error(result.status)
-      return Number(item.text)
+      return item?.type === 'text' ? Number(item.text) : null
     },
   },
 })
 await using sandbox = await Sandbox.create({ tools: [market] })
 
-console.log(await sandbox.market.double())
+console.log(await sandbox.market.bundle())
 ```
 
 ```zig
@@ -158,7 +157,7 @@ const Market = struct {
         return .{ .value = "21" };
     }
 
-    fn double(context: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    fn bundle(context: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         const market: *@This() = @ptrCast(@alignCast(context.?));
         const source = "text(2 * await sandbox.market.price())";
         var result = call.sandbox.js.exec(source, .{}) catch |err| { // [!code highlight]
@@ -181,8 +180,8 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         .actions = &.{
             .{ .name = "price", .run = Market.price },
             .{
-                .name = "double",
-                .run = Market.double,
+                .name = "bundle",
+                .run = Market.bundle,
                 .context = &market,
             },
         },
@@ -190,7 +189,7 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 });
 defer sandbox.deinit();
 
-const answer = try sandbox.invoke(.{ .name = "market.double" });
+const answer = try sandbox.invoke(.{ .name = "market.bundle" });
 std.debug.print("{s}\n", .{answer.value});
 ```
 
@@ -198,7 +197,7 @@ std.debug.print("{s}\n", .{answer.value});
 // Run a nested script through the invocation's view, not the owner.
 let market = sandbox::tool("market")
     .action("price", |_, _| async { Ok(zembed::json!(21)) })
-    .action("double", |call, _| async move {
+    .action("bundle", |call, _| async move {
         let source = "text(2 * await sandbox.market.price())";
         let run = call.sandbox.js.exec(source).await; // [!code highlight]
         let output = run.map_err(|e| e.to_string())?.output;
@@ -212,32 +211,32 @@ let market = sandbox::tool("market")
 let sandbox = Sandbox::with_tool(market)?;
 
 let input = zembed::json!(null);
-let doubled = sandbox.invoke("market.double", input).await?;
-assert_eq!(doubled, zembed::json!(42));
+let bundle = sandbox.invoke("market.bundle", input).await?;
+assert_eq!(bundle, zembed::json!(42));
 ```
 
-The host receives `42`. The nested script counts against the same call tree as the action that started it.
+The host receives the bundle price, `42`. The nested script counts against the same call tree as the action that started it.
 
-**Example: answer without `await`.** A `sync` tool answers during the guest's step, so the guest reads each value at once. Its handlers take only the input and return a JSON value, not a promise. Sync tools need the `web` or `node` library.
+**Example: answer without `await`.** A `sync` tool answers during the guest's step, so the script reads each ledger entry number at once. Its handlers take only the input and return a JSON value, not a promise. Sync tools need the `web` or `node` library.
 
 ```ts
 // Answer each call during the guest's step, without a promise.
 import { Sandbox } from 'zembed'
 import { javascript, tool } from 'zembed/tools'
 
-const saved: string[] = []
-const bytes = tool({
-  name: 'bytes',
+const entries: string[] = []
+const ledger = tool({
+  name: 'ledger',
   sync: true, // [!code highlight]
-  actions: { put: (text: string) => saved.push(text) - 1 },
+  actions: { record: (item: string) => entries.push(item) - 1 },
 })
 await using sandbox = await Sandbox.create({
-  tools: [javascript({ lib: ['web'] }), bytes],
+  tools: [javascript({ lib: ['web'] }), ledger],
 })
 
 const source = `
-  const a = sandbox.bytes.put('a')
-  text([a, sandbox.bytes.put('b')].join())
+  const coffee = sandbox.ledger.record('coffee')
+  text([coffee, sandbox.ledger.record('tea')].join())
 `
 const result = await sandbox.js.exec(source)
 console.log(result.output)
@@ -246,35 +245,35 @@ console.log(result.output)
 ```zig
 // Answer each call during the guest's step, without a promise.
 // Build with the web or node library.
-const Bytes = struct {
-    count: u8 = 0,
+const Ledger = struct {
+    entries: u8 = 0,
     reply: [4]u8 = undefined,
 
-    fn put(context: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-        const bytes: *@This() = @ptrCast(@alignCast(context.?));
-        const reply = std.fmt.bufPrint(&bytes.reply, "{d}", .{bytes.count});
+    fn record(context: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const ledger: *@This() = @ptrCast(@alignCast(context.?));
+        const reply = std.fmt.bufPrint(&ledger.reply, "{d}", .{ledger.entries});
         const text = reply catch unreachable;
-        bytes.count += 1;
+        ledger.entries += 1;
         return .{ .value = text };
     }
 };
-var bytes: Bytes = .{};
+var ledger: Ledger = .{};
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
-        .name = "bytes",
+        .name = "ledger",
         .sync = true, // [!code highlight]
         .actions = &.{.{
-            .name = "put",
-            .run = Bytes.put,
-            .context = &bytes,
+            .name = "record",
+            .run = Ledger.record,
+            .context = &ledger,
         }},
     })},
 });
 defer sandbox.deinit();
 
 var result = try sandbox.js.exec(
-    \\const a = sandbox.bytes.put('a')
-    \\text([a, sandbox.bytes.put('b')].join())
+    \\const coffee = sandbox.ledger.record('coffee')
+    \\text([coffee, sandbox.ledger.record('tea')].join())
 , .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
@@ -283,28 +282,29 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```rust
 // Answer each call during the guest's step, without a promise.
 // Enable the web or node feature.
-let saved = std::sync::Mutex::new(Vec::<String>::new());
+let entries = std::sync::Mutex::new(Vec::<String>::new());
 // [!code highlight:2]
-let bytes =
-    sandbox::tool("bytes").sync_action("put", move |input| {
-        let text = input.as_str().ok_or("Expected text")?;
-        let mut list = saved.lock().map_err(|_| "Lock poisoned")?;
-        list.push(text.into());
+let ledger =
+    sandbox::tool("ledger").sync_action("record", move |input| {
+        let item = input.as_str().ok_or("Expected an item")?;
+        let mut list =
+            entries.lock().map_err(|_| "Lock poisoned")?;
+        list.push(item.into());
         Ok(zembed::json!(list.len() - 1))
     });
-let create = sandbox::Create::default().tools(vec![bytes]);
+let create = sandbox::Create::default().tools(vec![ledger]);
 let sandbox = Sandbox::create(create)?;
 
 let source = "
-    const a = sandbox.bytes.put('a')
-    text([a, sandbox.bytes.put('b')].join())
+    const coffee = sandbox.ledger.record('coffee')
+    text([coffee, sandbox.ledger.record('tea')].join())
 ";
 let result = sandbox.js.exec(source).await?;
 let expected = zembed::Output::Text("0,1".into());
 assert_eq!(result.output, [expected]);
 ```
 
-The script prints `0,1`. A throw, a promise or an invalid value raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells receive none, and a Rust tool cannot mix sync and async actions.
+The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a promise or an invalid value raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells receive none, and a Rust tool cannot mix sync and async actions.
 
 **Handler limits.** A sandbox shares 256 handler slots across all its views. A direct call reports `limit` while every slot is busy. In TypeScript, a handler that ignores its `signal` keeps its slot until it returns.
 

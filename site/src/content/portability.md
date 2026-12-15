@@ -2,7 +2,7 @@
 
 A snapshot taken on one host resumes on another, native or WebAssembly. A harness can suspend a cell in a TypeScript worker and finish it in a Zig or Rust service, or the reverse.
 
-A snapshot holds no pointers. Heap cells refer to each other by their offset from the base of the heap, and every field goes out as little-endian words of a fixed width. The bytes therefore mean the same thing on a native host and in WebAssembly, whatever address each host gives the heap.
+A snapshot holds no pointers. Heap cells refer to each other by their offset from the base of the heap. Every field goes out as little-endian words of a fixed width. The bytes therefore mean the same thing on a native host and in WebAssembly, whatever address each host gives the heap.
 
 A snapshot records only the differences from the JavaScript image the cell started from. The reader restores that image first and requires the restored realm to hash as the writer's did. Restore refuses a snapshot from a different image with `invalid-snapshot`.
 

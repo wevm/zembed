@@ -17,7 +17,7 @@ A `-ts` suffix adds the TypeScript parser, and the default `typescript: true` se
 
 A bundler that imports `.wasm` files as `WebAssembly.Module`, such as Wrangler, passes the import directly. Only bundled modules accept TypeScript by default, so a supplied `-ts` module also needs `typescript: true`.
 
-**Example: pass a compiled module.** The host compiles the typed default module once and reuses it for every sandbox.
+**Example: pass a compiled module.** The host compiles the typed default module once and reuses it for every sandbox. The script carries a type annotation, which the `-ts` module parses.
 
 ```ts
 // Compile the module once, then pass it to each sandbox.
@@ -32,9 +32,10 @@ const module = await WebAssembly.compile(bytes) // [!code highlight]
 await using sandbox = await Sandbox.create({
   tools: [javascript({ module, typescript: true })], // [!code highlight]
 })
-const result = await sandbox.js.exec(
-  'const n: number = 6 * 7; text(n)',
-)
+const result = await sandbox.js.exec(`
+  const prices: number[] = [12, 30]
+  text(prices[0] + prices[1])
+`)
 
 console.log(result.output, sandbox.capabilities.permissions)
 ```

@@ -6,10 +6,10 @@ The session driver schedules each callback for `session.exec` and resumes the tu
 
 **Manual hosts schedule timers themselves.** A timer arrives in `state.pending` as a call with type `timer`, an `id` and `delayMs`. At the deadline, resolve that call with `null`. If a `timer-cleared` event names the call first, drop the scheduled work.
 
-**Example: wait for a timeout.**
+**Example: back off before a retry.** The guest awaits a promise that the timer settles, which keeps the turn alive for the delay.
 
 ```ts
-// Keep the turn alive until the timer fires.
+// Back off for 10 ms, then report the retry.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
@@ -18,20 +18,20 @@ const session = sandbox.js.session.create()
 // [!code highlight:4]
 const result = await session.exec(`
   await new Promise((resolve) => setTimeout(resolve, 10))
-  text('ready')
+  text('retrying')
 `)
 console.log(result.output)
 ```
 
 ```zig
-// Keep the turn alive until the timer fires.
+// Back off for 10 ms, then report the retry.
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
 
 // [!code highlight:4]
 var result = try session.exec(
     \\await new Promise((resolve) => setTimeout(resolve, 10))
-    \\text('ready')
+    \\text('retrying')
 , .{});
 defer result.deinit();
 
@@ -39,20 +39,23 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
-// Keep the turn alive until the timer fires.
+// Back off for 10 ms, then report the retry.
 let mut session = sandbox.js.new_session()?;
 
 // [!code highlight:5]
 let source = "
     await new Promise((resolve) => setTimeout(resolve, 10))
-    text('ready')
+    text('retrying')
 ";
 let result = session.exec(source).await?;
 
-assert_eq!(result.output, [zembed::Output::Text("ready".into())]);
+assert_eq!(
+    result.output,
+    [zembed::Output::Text("retrying".into())]
+);
 ```
 
-The turn emits `ready` after the timer fires.
+The turn emits `retrying` once the 10 ms timer fires.
 
 > **Two identifiers**
 >

@@ -15,7 +15,7 @@ zig fetch --save git+https://github.com/wevm/zembed.git
 cargo add --git https://github.com/wevm/zembed zembed
 ```
 
-**Example: run a script.** Each program creates a sandbox, runs one script and prints its output.
+**Example: total an order.** Each program creates a sandbox and runs one script that adds two prices. The script returns its answer through `text`.
 
 ```ts
 // Run one script. Save as main.ts and run `node main.ts`.
@@ -23,7 +23,9 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 
-const result = await sandbox.js.exec('text(6 * 7)') // [!code highlight]
+const source =
+  'const prices = [12, 30]; text(prices[0] + prices[1])'
+const result = await sandbox.js.exec(source) // [!code highlight]
 console.log(result.status, result.output)
 ```
 
@@ -36,7 +38,8 @@ pub fn main(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
     defer sandbox.deinit();
 
-    var result = try sandbox.js.exec("text(6 * 7)", .{}); // [!code highlight]
+    const source = "const prices = [12, 30]; text(prices[0] + prices[1])";
+    var result = try sandbox.js.exec(source, .{}); // [!code highlight]
     defer result.deinit();
     std.debug.print("{s}\n", .{result.output[0].text});
 }
@@ -49,7 +52,9 @@ use zembed::{Sandbox, sandbox};
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
 
-    let result = sandbox.js.exec("text(6 * 7)").await?; // [!code highlight]
+    let source =
+        "const prices = [12, 30]; text(prices[0] + prices[1])";
+    let result = sandbox.js.exec(source).await?; // [!code highlight]
     assert_eq!(result.output, [zembed::Output::Text("42".into())]);
     Ok(())
 }

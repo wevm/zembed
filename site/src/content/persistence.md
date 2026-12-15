@@ -10,7 +10,7 @@ A store keeps the virtual filesystem and the results of guarded edits after the 
 
 `Sandbox.create` creates a stored sandbox, and `Sandbox.restore` verifies its files and claims ownership. Both use the ID `default` unless the host passes `id`. Restore with the original ID, working directory and permissions. Only creation accepts seed files. JavaScript state does not survive, so keep [session snapshots](#snapshots) separately.
 
-**Example: retry an edit after a lost reply.** The first owner changes `A` to `B`, and its reply is lost. A new owner appends `C`, then repeats the same request.
+**Example: retry an edit after a lost reply.** The first owner changes `draft` to `final` in a status file, and its reply is lost. A new owner appends ` (approved)`, then repeats the same request.
 
 ```ts
 // Edit a file, restore the store, then repeat the same edit.
@@ -19,21 +19,22 @@ import { memory } from 'zembed/stores'
 
 const store = memory()
 await using sandbox = await Sandbox.create({
-  files: { '/work/log': 'A' },
+  files: { '/work/status.md': 'draft' },
   store,
 })
 
-const { file } = await sandbox.fs.readText('log')
+const { file } = await sandbox.fs.readText('status.md')
 const request = { sequence: 1, stream: 'review' }
-const edit = { newText: 'B', oldText: 'A', request }
+const edit = { newText: 'final', oldText: 'draft', request }
 await sandbox.fs.edit(file, edit)
 
 // [!code highlight:3]
 await using next = await Sandbox.restore({ store })
-await next.fs.appendFile('log', 'C')
+await next.fs.appendFile('status.md', ' (approved)')
 const retry = await next.fs.edit(file, edit)
 
-console.log(retry.status, (await next.fs.readText('log')).text)
+const { text } = await next.fs.readText('status.md')
+console.log(retry.status, text)
 ```
 
 ```zig
@@ -42,34 +43,36 @@ var store = try sdk.stores.memory(init.gpa, init.io);
 defer store.deinit();
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .store = &store,
-    .files = &.{.{ .path = "/work/log", .data = "A" }},
+    .files = &.{.{ .path = "/work/status.md", .data = "draft" }},
 });
 defer sandbox.deinit();
 
-var buf: [16]u8 = undefined;
-const log: sdk.Sandbox.Files.Lines = .{
-    .path = "log",
+var buf: [32]u8 = undefined;
+const status: sdk.Sandbox.Files.Lines = .{
+    .path = "status.md",
     .buffer = &buf,
 };
 const edit: sdk.Sandbox.Files.Edit = .{
-    .file = (try sandbox.fs.readText(log)).file,
-    .old_text = "A",
-    .new_text = "B",
+    .file = (try sandbox.fs.readText(status)).file,
+    .old_text = "draft",
+    .new_text = "final",
     .request = .{ .stream = "review", .sequence = 1 },
 };
 _ = try sandbox.fs.edit(edit);
 
-// [!code highlight:6]
+// [!code highlight:9]
 var next = try sdk.Sandbox.restore(init.gpa, init.io, .{
     .store = &store,
 });
 defer next.deinit();
-_ = try next.fs.appendFile(.{ .path = "log", .data = "C" });
+_ = try next.fs.appendFile(.{
+    .path = "status.md",
+    .data = " (approved)",
+});
 const retry = try next.fs.edit(edit);
 
-try std.testing.expect(retry == .committed);
-const after = try next.fs.readText(log);
-try std.testing.expectEqualStrings("BC", after.text);
+const text = (try next.fs.readText(status)).text;
+std.debug.print("{s} {s}\n", .{ @tagName(retry), text });
 ```
 
 ```rust
@@ -81,34 +84,36 @@ use zembed::sandbox::{
 
 let store = Store::memory()?;
 let sandbox = Sandbox::create(Create {
-    files: vec![("/work/log".into(), b"A".to_vec())],
+    files: vec![("/work/status.md".into(), b"draft".to_vec())],
     store: Some(store.clone()),
     ..Create::default()
 })?;
 
-let file = sandbox.fs.read_text("log", None)?.file;
+let file = sandbox.fs.read_text("status.md", None)?.file;
 let request = Some(EditRequest {
     stream: "review",
     sequence: 1,
 });
 sandbox
     .fs
-    .edit_with_request(&file, "A", "B", false, request)?;
+    .edit_with_request(&file, "draft", "final", false, request)?;
 
-// [!code highlight:7]
+// [!code highlight:8]
 let next = Sandbox::restore(Create {
     store: Some(store),
     ..Create::default()
 })?;
-next.fs.append_file(b"log", b"C")?;
-let retry =
-    next.fs.edit_with_request(&file, "A", "B", false, request)?;
+next.fs.append_file(b"status.md", b" (approved)")?;
+let retry = next
+    .fs
+    .edit_with_request(&file, "draft", "final", false, request)?;
 
+let text = next.fs.read_text("status.md", None)?.text;
 assert!(matches!(retry, Commit::Committed { .. }));
-assert_eq!(next.fs.read_file(b"log", None)?, b"BC");
+assert_eq!(text, "final (approved)");
 ```
 
-The retry returns `committed` at the original version, and the file holds `BC`. After the claim, the first owner's file calls fail with `ownership-lost`.
+The retry returns `committed` at the original version, and the file holds `final (approved)`. After the claim, the first owner's file calls fail with `ownership-lost`.
 
 **Retry rules.** Save the file reference, the edit and the request before sending. Start each stream at sequence 1, and save the result before advancing it. The sandbox keeps the latest receipt for each of up to 32 streams. Plain writes and appends have no receipt.
 

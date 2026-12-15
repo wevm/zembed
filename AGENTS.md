@@ -400,6 +400,12 @@ Apply its writing rules, not its dictionary.
 
 These rules govern the code blocks in `site/src/content`. Shiki highlights them at build time in the page's colors (`site/src/Highlight.ts`).
 
+**Treat the manual as the Louvre and each example as its Mona Lisa.** The manual hangs in public, and visitors should adore what they see. The prose is the walk through the gallery: it shows what Zembed offers and leads from one piece to the next. The examples are the masterpieces. Polish each one until nothing can be added or removed, and never hang an unfinished piece.
+
+- **Gallery walk.** Open each chapter with what it offers in one or two sentences. Introduce each example with a bold title and one sentence on what to watch for. Follow it with one sentence on the result.
+- **Masterpiece.** Give each example one idea and a task a real application performs, such as a price lookup, a file edit or a restored call. Use real names, never `foo`, `x` or `test`. Show the result with one print or one assertion, not a chain of checks.
+- **Composition.** The three tabs show the same task in the same order, with the same names where each language allows. The highlighted lines are the subject of the piece.
+
 - **Tabs.** Give each example adjacent `ts`, `zig` and `rust` fences. Only an SDK's own page shows one language.
 - **Concise.** Show only what the example teaches. Leave out checks, helpers and options it does not need. Keep each tab under about 40 lines.
 - **Spacing.** Separate setup, the call and the result with one blank line each. Keep related lines together, without a blank line after every statement.

@@ -8,7 +8,7 @@ A harness can format dates, numbers and lists with `Intl` and compute calendar d
 
 **Native hosts link the image at build time.** Zig builds with `zig build -Dintl=true` and Rust enables the `intl` feature. `JavaScriptOptions.lib` in Zig and `JavaScriptOptions::lib` in Rust name the libraries a sandbox needs. Creation fails with `error.Unsupported` or `HostError::Unsupported` when the build lacks one.
 
-**Example: format a date and add a day.**
+**Example: compute and format an invoice due date.** `Temporal` adds 30 days to the issue date, and `Intl` writes the result in US English.
 
 ```ts
 // Add Intl and Temporal to the Node library.
@@ -20,15 +20,16 @@ await using sandbox = await Sandbox.create({
 })
 
 const result = await sandbox.js.exec(`
-  const options = { timeZone: 'UTC', dateStyle: 'long' }
-  const date = new Intl.DateTimeFormat('en-US', options)
-  const day = Temporal.PlainDate.from('2026-12-31')
-  text(date.format(0) + ' ' + day.add({ days: 1 }).toString())
+  const issued = Temporal.PlainDate.from('2026-12-15')
+  const due = issued.add({ days: 30 })
+  const style = { dateStyle: 'long' }
+  text(new Intl.DateTimeFormat('en-US', style).format(due))
 `)
 console.log(result.output)
 ```
 
 ```zig
+// Add Intl and Temporal to the Node library.
 // Build with -Dlib=node -Dintl=true, or create fails.
 const intl = sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } }); // [!code highlight]
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
@@ -37,10 +38,10 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 var result = try sandbox.js.exec(
-    \\const options = { timeZone: 'UTC', dateStyle: 'long' }
-    \\const date = new Intl.DateTimeFormat('en-US', options)
-    \\const day = Temporal.PlainDate.from('2026-12-31')
-    \\text(date.format(0) + ' ' + day.add({ days: 1 }).toString())
+    \\const issued = Temporal.PlainDate.from('2026-12-15')
+    \\const due = issued.add({ days: 30 })
+    \\const style = { dateStyle: 'long' }
+    \\text(new Intl.DateTimeFormat('en-US', style).format(due))
 , .{});
 defer result.deinit();
 
@@ -48,6 +49,7 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
+// Add Intl and Temporal to the Node library.
 // Enable the node and intl features, or creation fails.
 let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
     // [!code highlight:1]
@@ -56,18 +58,18 @@ let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
 })?;
 
 let source = "
-    const options = { timeZone: 'UTC', dateStyle: 'long' }
-    const date = new Intl.DateTimeFormat('en-US', options)
-    const day = Temporal.PlainDate.from('2026-12-31')
-    text(date.format(0) + ' ' + day.add({ days: 1 }).toString())
+    const issued = Temporal.PlainDate.from('2026-12-15')
+    const due = issued.add({ days: 30 })
+    const style = { dateStyle: 'long' }
+    text(new Intl.DateTimeFormat('en-US', style).format(due))
 ";
 let result = sandbox.js.exec(source).await?;
 
-let expected = "January 1, 1970 2027-01-01";
+let expected = "January 14, 2027";
 assert_eq!(result.output, [zembed::Output::Text(expected.into())]);
 ```
 
-The run emits `January 1, 1970 2027-01-01`.
+The run emits `January 14, 2027`.
 
 **The image costs only the sandboxes that request it.** Each typed Intl module is about 7 MB, and its realm holds 50 MiB of heap. Each cell therefore needs a `memoryBytes` limit above 50 MiB. A native `zembed-cell` built with `-Dintl` grows from 2.3 MB to 58 MB.
 

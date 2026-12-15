@@ -8,37 +8,33 @@ Fresh runs, nested runs, manual cells and sessions all read the same sources. `p
 
 For a repeatable recovery, keep each observation in the application's journal and resume from the matching position. A snapshot cannot rewind an external clock.
 
-**Example: replay a recorded clock and random source.** A fresh run and a manual cell both read the replacement sources.
+**Example: replay a recorded clock and random source.** The sources return the values a journal recorded on 1 January 2026. The script stamps a receipt with them.
 
 ```ts
-// Replace both sources, then read them from two kinds of run.
+// Replay the recorded time and draw, then stamp a receipt.
 import { Sandbox } from 'zembed'
 
-const clock = { monotonic: () => 22, wall: () => 111 }
+const clock = { monotonic: () => 0, wall: () => 1_767_225_600_000 }
 const random = {
   bytes: (length: number) => new Uint8Array(length),
   number: () => 0.25,
 }
 await using sandbox = await Sandbox.create({ clock, random }) // [!code highlight]
 
-const source =
-  'text([Date.now(), performance.now(), Math.random()])'
-const fresh = await sandbox.js.exec(source)
-const cell = sandbox.js.spawn(source)
-
-console.log(fresh.output)
-console.log(cell.state.events)
-cell.close()
+const result = await sandbox.js.exec(
+  'text([new Date().toISOString(), Math.random()])',
+)
+console.log(result.output)
 ```
 
 ```zig
-// Replace both sources, then read them from two kinds of run.
+// Replay the recorded time and draw, then stamp a receipt.
 const Journal = struct {
     fn wall(_: ?*anyopaque) f64 {
-        return 111;
+        return 1_767_225_600_000;
     }
-    fn tick(_: ?*anyopaque) f64 {
-        return 22;
+    fn monotonic(_: ?*anyopaque) f64 {
+        return 0;
     }
     fn number(_: ?*anyopaque) f64 {
         return 0.25;
@@ -50,30 +46,25 @@ const Journal = struct {
 };
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     // [!code highlight:2]
-    .clock = .{ .wall = Journal.wall, .monotonic = Journal.tick },
+    .clock = .{ .wall = Journal.wall, .monotonic = Journal.monotonic },
     .random = .{ .number = Journal.number, .bytes = Journal.bytes },
 });
 defer sandbox.deinit();
 
-const source = "text([Date.now(), performance.now(), Math.random()])";
-var fresh = try sandbox.js.exec(source, .{});
-defer fresh.deinit();
-var cell = try sandbox.js.spawn(source, .{});
-defer cell.deinit();
-
-const expect = std.testing.expectEqualStrings;
-try expect("[111,0,0.25]", fresh.output[0].text);
-try expect("[111,0,0.25]", cell.state().events[0].output.text);
+const source = "text([new Date().toISOString(), Math.random()])";
+var result = try sandbox.js.exec(source, .{});
+defer result.deinit();
+std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
-// Replace both sources, then read them from two kinds of run.
+// Replay the recorded time and draw, then stamp a receipt.
 use std::sync::Arc;
 let sandbox = Sandbox::create(sandbox::Create {
     // [!code highlight:4]
     clock: Some(zembed::Clock {
-        wall: Arc::new(|| 111.0),
-        monotonic: Arc::new(|| 22.0),
+        wall: Arc::new(|| 1_767_225_600_000.0),
+        monotonic: Arc::new(|| 0.0),
     }),
     random: Some(zembed::Random {
         number: Arc::new(|| 0.25),
@@ -85,16 +76,13 @@ let sandbox = Sandbox::create(sandbox::Create {
     ..Default::default()
 })?;
 
-let source = "text([Date.now(), performance.now(), Math.random()])";
-let fresh = sandbox.js.exec(source).await?;
-let cell = sandbox.js.spawn(source)?;
-
-let text = zembed::Output::Text("[111,0,0.25]".into());
-assert_eq!(fresh.output, [text.clone()]);
-assert_eq!(cell.state().events, [zembed::Event::Output(text)]);
+let source = "text([new Date().toISOString(), Math.random()])";
+let result = sandbox.js.exec(source).await?;
+let receipt = r#"["2026-01-01T00:00:00.000Z",0.25]"#;
+assert_eq!(result.output, [zembed::Output::Text(receipt.into())]);
 ```
 
-Both runs print `[111,0,0.25]`. A session turn and a nested `sandbox.js.exec` print the same.
+The script prints `["2026-01-01T00:00:00.000Z",0.25]`. A manual cell, a session turn and a nested `sandbox.js.exec` print the same.
 
 > **Raw WebAssembly hosts**
 >

@@ -8,7 +8,7 @@ Each message arrives as a `message` event with its `name` and JSON `data`, in or
 
 A child that a script starts with `sandbox.js.exec` sends its messages to the same host listeners and hook, in order with the parent's own, at any depth. The guest throws a `TypeError` for an empty name or for data JSON cannot represent. A [snapshot](#snapshots) keeps nothing of a message that already left the cell.
 
-**Example: report progress from a cell.** The message arrives as an event before the text.
+**Example: report progress from a cell.** The message arrives as an event, in order before the text.
 
 ```ts
 // The host reads the message beside the output.
@@ -19,7 +19,7 @@ await using sandbox = await Sandbox.create()
 // [!code highlight:5]
 const cell = sandbox.js.spawn(`
   import * as cell from 'zembed:cell'
-  cell.emit('progress', { step: 1 })
+  cell.emit('progress', { percent: 50 })
   text('done')
 `)
 console.log(cell.state.events)
@@ -30,16 +30,15 @@ console.log(cell.state.events)
 // [!code highlight:5]
 var cell = try sandbox.js.spawn(
     \\import * as cell from 'zembed:cell'
-    \\cell.emit('progress', { step: 1 })
+    \\cell.emit('progress', { percent: 50 })
     \\text('done')
 , .{});
 defer cell.deinit();
 
 const events = cell.state().events;
 const message = events[0].message;
-try std.testing.expectEqualStrings("progress", message.name);
-try std.testing.expectEqualStrings("{\"step\":1}", message.data);
-try std.testing.expectEqualStrings("done", events[1].output.text);
+const done = events[1].output.text;
+std.debug.print("{s} {s} {s}\n", .{ message.name, message.data, done });
 ```
 
 ```rust
@@ -48,46 +47,51 @@ use zembed::{Event, Output, json};
 // [!code highlight:6]
 let source = "
     import * as cell from 'zembed:cell'
-    cell.emit('progress', { step: 1 })
+    cell.emit('progress', { percent: 50 })
     text('done')
 ";
 let cell = sandbox.js.spawn(source)?;
 
 let message = Event::Message {
     name: "progress".into(),
-    data: json!({ "step": 1 }),
+    data: json!({ "percent": 50 }),
 };
 let done = Event::Output(Output::Text("done".into()));
 assert_eq!(cell.state().events, [message, done]);
 ```
 
-The events hold the `progress` message with `{"step":1}`, then the text `done`.
+The events hold the `progress` message with `{"percent":50}`, then the text `done`.
 
-**Example: listen for messages in a session.** A listener receives each message, and the turn's output keeps only the text.
+**Example: listen for progress in a session.** A listener receives each message, and the turn's output keeps only the text.
 
 ```ts
-// Count progress messages across a session turn.
+// Record progress messages across a session turn.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
-const steps: unknown[] = []
+const percents: unknown[] = []
 
-session.on('message', (event) => steps.push(event.data)) // [!code highlight]
+session.on('message', (event) => percents.push(event.data)) // [!code highlight]
 const result = await session.exec(`
   import * as cell from 'zembed:cell'
-  for (const step of [1, 2, 3]) cell.emit('progress', step)
+  for (const percent of [25, 50, 100])
+    cell.emit('progress', percent)
   text('done')
 `)
-console.log(steps, result.output)
+console.log(percents, result.output)
 ```
 
 ```zig
-// Count progress messages across a session turn.
+// Record progress messages across a session turn.
 const Progress = struct {
-    count: u32 = 0,
-    fn seen(context: ?*anyopaque, _: sdk.Event) void {
+    percents: [3]u8 = undefined,
+    count: usize = 0,
+
+    fn seen(context: ?*anyopaque, event: sdk.Event) void {
         const self: *@This() = @ptrCast(@alignCast(context.?));
+        const data = event.message.data;
+        self.percents[self.count] = std.fmt.parseInt(u8, data, 10) catch 0;
         self.count += 1;
     }
 };
@@ -98,21 +102,22 @@ defer session.deinit();
 _ = try session.on(.message, &progress, Progress.seen); // [!code highlight]
 var result = try session.exec(
     \\import * as cell from 'zembed:cell'
-    \\for (const step of [1, 2, 3]) cell.emit('progress', step)
+    \\for (const percent of [25, 50, 100])
+    \\  cell.emit('progress', percent)
     \\text('done')
 , .{});
 defer result.deinit();
 
-try std.testing.expectEqual(3, progress.count);
-try std.testing.expectEqualStrings("done", result.output[0].text);
+const percents = progress.percents[0..progress.count];
+std.debug.print("{any} {s}\n", .{ percents, result.output[0].text });
 ```
 
 ```rust
-// Count progress messages across a session turn.
+// Record progress messages across a session turn.
 use std::sync::{Arc, Mutex};
 use zembed::{Event, EventKind, Output, json};
-let steps = Arc::new(Mutex::new(Vec::new()));
-let seen = steps.clone();
+let percents = Arc::new(Mutex::new(Vec::new()));
+let seen = percents.clone();
 let mut session = sandbox.js.new_session()?;
 
 // [!code highlight:5]
@@ -123,17 +128,18 @@ let _subscription = session.on(EventKind::Message, move |event| {
 });
 let source = "
     import * as cell from 'zembed:cell'
-    for (const step of [1, 2, 3]) cell.emit('progress', step)
+    for (const percent of [25, 50, 100])
+      cell.emit('progress', percent)
     text('done')
 ";
 let result = session.exec(source).await?;
 
-let expected = [json!(1), json!(2), json!(3)];
-assert_eq!(*steps.lock().unwrap(), expected);
+let expected = [json!(25), json!(50), json!(100)];
+assert_eq!(*percents.lock().unwrap(), expected);
 assert_eq!(result.output, [Output::Text("done".into())]);
 ```
 
-The listener records `1`, `2` and `3`, and the output holds only `done`.
+The listener records `25`, `50` and `100`, and the output holds only `done`.
 
 > **One way**
 >

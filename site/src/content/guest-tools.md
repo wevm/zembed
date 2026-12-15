@@ -16,7 +16,7 @@ A call to a tool the run lacks stops a fresh run with status `denied`. The resul
 
 A file call outside the permission roots is different. It throws an error the script can catch, and the run continues. The message reads `Tool failed` in TypeScript and `Denied` in Zig and Rust.
 
-**Example: a parent and a child share files.** The child saves a unit price in `/work`. The parent reads the child's file and prints only the total.
+**Example: share a file between a parent and a child.** The child saves a unit price in `/work`, and the parent reads it to quote two units.
 
 ```ts
 // Run a child script, then read the file it wrote.
@@ -25,8 +25,8 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 
 const source = `
-  const write = 'await sandbox.fs.writeFile("price.txt", "21")'
-  await sandbox.js.exec(write)
+  const child = 'await sandbox.fs.writeFile("price.txt", "21")'
+  await sandbox.js.exec(child)
   const price = await sandbox.fs.readFile('price.txt', 'utf8')
   text(2 * Number(price))
 `
@@ -40,8 +40,8 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
 defer sandbox.deinit();
 
 const source =
-    \\const write = 'await sandbox.fs.writeFile("price.txt", "21")'
-    \\await sandbox.js.exec(write)
+    \\const child = 'await sandbox.fs.writeFile("price.txt", "21")'
+    \\await sandbox.js.exec(child)
     \\const price = await sandbox.fs.readFile('price.txt', 'utf8')
     \\text(2 * Number(price))
 ;
@@ -55,8 +55,8 @@ std.debug.print("{s}\n", .{result.output[0].text});
 let sandbox = Sandbox::new()?;
 
 let source = r#"
-    const write = 'await sandbox.fs.writeFile("price.txt", "21")'
-    await sandbox.js.exec(write)
+    const child = 'await sandbox.fs.writeFile("price.txt", "21")'
+    await sandbox.js.exec(child)
     const price = await sandbox.fs.readFile('price.txt', 'utf8')
     text(2 * Number(price))
 "#;
@@ -66,7 +66,7 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 The parent prints `42`. The child printed nothing, so only the total crosses back to the host.
 
-**Example: a denied call.** The run keeps only `js`, so `market` is outside its grants. The script prints once before the refused call.
+**Example: refuse a call outside the grants.** The run keeps only `js`, so the script prints `start` and then calls `market` outside its grants.
 
 ```ts
 // Keep only JavaScript for this run, then call the market tool.

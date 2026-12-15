@@ -16,7 +16,7 @@ test('the HTML, directory and full manual share every chapter in reading order',
   assert.match(full, /Sandbox\.create\(/)
   assert.match(full, /sandbox\.market\.price\(\)/)
   assert.match(full, /sandbox\.fs\.writeText\(/)
-  assert.match(full, /reader\.revoke\(\)/)
+  assert.match(full, /\w+\.revoke\(\)/)
   assert.ok(ids.includes('migration'))
   assert.doesNotMatch(full, /(?:Os|Runtime)\.create\(|javascript\(\{\s*tools\b/)
   assert.equal(new Set(ids).size, ids.length)

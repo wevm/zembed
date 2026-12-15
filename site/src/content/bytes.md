@@ -11,7 +11,7 @@ Each cell accepts at most 256 handles and 8 MiB of names and data. Untaken handl
 |Bytes|`bytes: { name: Uint8Array }`|`.bytes = &.{.{ .name, .data }}`|`bytes(name, data)` on `Exec` or `SpawnOptions`|
 |Session bytes|`session.create({ bytes })`|`SessionOptions.bytes`|`SessionOptions::bytes`|
 
-**Example: measure an upload.** The host passes three bytes, and the script reads them once.
+**Example: measure an uploaded CSV file.** The host passes seven bytes of orders, and the script takes them once, then tries again.
 
 ```ts
 // The script takes the handle once, and a second take throws.
@@ -20,15 +20,16 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 const source = `
   import * as cell from 'zembed:cell'
-  const data = cell.bytes.take('upload')
+  const orders = cell.bytes.take('orders.csv')
   try {
-    cell.bytes.take('upload')
+    cell.bytes.take('orders.csv')
   } catch (error) {
-    text(data.length + ' ' + error.name)
+    text(orders.length + ' ' + error.name)
   }
 `
 
-const bytes = { upload: new Uint8Array([1, 2, 3]) }
+const csv = new TextEncoder().encode('Ada,42\n')
+const bytes = { 'orders.csv': csv }
 const cell = sandbox.js.spawn(source, { bytes }) // [!code highlight]
 
 console.log(cell.state.events)
@@ -38,20 +39,19 @@ console.log(cell.state.events)
 // The script takes the handle once, and a second take throws.
 const source =
     \\import * as cell from 'zembed:cell'
-    \\const data = cell.bytes.take('upload')
+    \\const orders = cell.bytes.take('orders.csv')
     \\try {
-    \\  cell.bytes.take('upload')
+    \\  cell.bytes.take('orders.csv')
     \\} catch (error) {
-    \\  text(data.length + ' ' + error.name)
+    \\  text(orders.length + ' ' + error.name)
     \\}
 ;
 
-const upload: sdk.Bytes = .{ .name = "upload", .data = &.{ 1, 2, 3 } };
-var cell = try sandbox.js.spawn(source, .{ .bytes = &.{upload} }); // [!code highlight]
+const csv: sdk.Bytes = .{ .name = "orders.csv", .data = "Ada,42\n" };
+var cell = try sandbox.js.spawn(source, .{ .bytes = &.{csv} }); // [!code highlight]
 defer cell.deinit();
 
-const text = cell.state().events[0].output.text;
-try std.testing.expectEqualStrings("3 TypeError", text);
+std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 ```
 
 ```rust
@@ -59,22 +59,23 @@ try std.testing.expectEqualStrings("3 TypeError", text);
 use zembed::SpawnOptions;
 let source = "
     import * as cell from 'zembed:cell'
-    const data = cell.bytes.take('upload')
+    const orders = cell.bytes.take('orders.csv')
     try {
-      cell.bytes.take('upload')
+      cell.bytes.take('orders.csv')
     } catch (error) {
-      text(data.length + ' ' + error.name)
+      text(orders.length + ' ' + error.name)
     }
 ";
 
-let options = SpawnOptions::default().bytes("upload", [1, 2, 3]); // [!code highlight]
+let csv = b"Ada,42\n";
+let options = SpawnOptions::default().bytes("orders.csv", csv); // [!code highlight]
 let cell = sandbox.js.spawn_with(source, options)?;
 
-let output = zembed::Output::Text("3 TypeError".into());
+let output = zembed::Output::Text("7 TypeError".into());
 assert_eq!(cell.state().events, [zembed::Event::Output(output)]);
 ```
 
-The script prints `3 TypeError`: three bytes, then the error from the second take.
+The script prints `7 TypeError`: the seven bytes of the file, then the error from the second take.
 
 > **JSON or bytes**
 >

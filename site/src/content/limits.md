@@ -13,64 +13,56 @@ Every run also has fixed caps. A run and the actions and nested runs it starts m
 
 Fresh runs take an exact positive fuel count. Manual cells and sessions need at least 20,000 fuel and round the ceiling down to whole 10,000-unit intervals. A [slice](#slices) decides when the host regains control within that budget.
 
-**Example: stop an infinite loop.** The sandbox allows 1 million fuel units, and one run lowers that to 21,000.
+**Example: stop a busy wait.** The script waits on a flag that nothing sets, and the loop never awaits. One run caps its own fuel at 100,000 units.
 
 ```ts
-// Lower the fuel for one run and stop a loop that never awaits.
+// Cap one run's fuel and stop a loop that never awaits.
 import { Sandbox } from 'zembed'
 
-await using sandbox = await Sandbox.create({
-  limits: { fuel: 1_000_000 },
-})
+await using sandbox = await Sandbox.create()
+const source = `
+  let ready = false
+  while (!ready) {}
+`
 
-const limits = { fuel: 21_000 }
-const result = await sandbox.js.exec('for (;;) {}', { limits }) // [!code highlight]
+const limits = { fuel: 100_000 }
+const result = await sandbox.js.exec(source, { limits }) // [!code highlight]
 
 if (result.status === 'limited') console.log(result.limit)
 ```
 
 ```zig
-// Lower the fuel for one run and stop a loop that never awaits.
-var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .limits = .{ .fuel = 1_000_000 },
-});
-defer sandbox.deinit();
+// Cap one run's fuel and stop a loop that never awaits.
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
+const source =
+    \\let ready = false
+    \\while (!ready) {}
+;
 
-const options: sdk.Sandbox.Exec = .{
-    .limits = .{ .fuel = 21_000 }, // [!code highlight]
+const run = sandbox.js.exec(source, .{
+    .limits = .{ .fuel = 100_000 }, // [!code highlight]
     .diagnostics = &diag,
-};
-const run = sandbox.js.exec("for (;;) {}", options);
-try std.testing.expectError(error.Limited, run);
+});
 
-try std.testing.expect(diag.limit.? == .fuel);
+try std.testing.expectError(error.Limited, run);
+std.debug.print("{s}\n", .{@tagName(diag.limit.?)});
 ```
 
 ```rust
-// Lower the fuel for one run and stop a loop that never awaits.
-let sandbox = Sandbox::create(sandbox::Create {
-    limits: sandbox::Limits {
-        fuel: Some(1_000_000),
-        ..Default::default()
-    },
-    ..Default::default()
-})?;
+// Cap one run's fuel and stop a loop that never awaits.
+let source = "
+    let ready = false
+    while (!ready) {}
+";
 
-let once = sandbox::Exec::default().fuel(21_000);
-let result = sandbox.js.exec_with("for (;;) {}", once).await; // [!code highlight]
+let limits = sandbox::Exec::default().fuel(100_000);
+let result = sandbox.js.exec_with(source, limits).await; // [!code highlight]
 
-assert!(matches!(
-    result,
-    Err(zembed::RunError::Limited {
-        limit: sandbox::Limit::Fuel,
-        ..
-    })
-));
+assert_eq!(result.unwrap_err().to_string(), "run limited: fuel");
 ```
 
-The run stops at its own ceiling of 21,000 units and reports `fuel`.
+The run stops at its ceiling of 100,000 units and reports `fuel`.
 
 > **Restore**
 >

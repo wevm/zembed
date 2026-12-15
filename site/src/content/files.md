@@ -26,7 +26,7 @@ By default the files live in an in-memory tree that the sandbox owns, and they l
 
 `glob` matches paths within the view. A `*` matches characters within one path component and `?` matches one character. A whole-component `**` matches any number of directories, as in `**/*.txt`.
 
-**Example: write and read text on the host.** The host creates a file by a relative path, reads it back as text and resolves its absolute path.
+**Example: write a to-do list on the host.** The host writes a file by a relative path and reads it back with its absolute path.
 
 ```ts
 // Relative paths start in /work.
@@ -34,9 +34,9 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 
-await sandbox.fs.writeText('price.txt', '21') // [!code highlight]
-const { text } = await sandbox.fs.readText('price.txt')
-const path = await sandbox.fs.realpath('price.txt')
+await sandbox.fs.writeText('todo.txt', 'ship v2') // [!code highlight]
+const { text } = await sandbox.fs.readText('todo.txt')
+const path = await sandbox.fs.realpath('todo.txt') // [!code highlight]
 
 console.log(text, path)
 ```
@@ -45,38 +45,37 @@ console.log(text, path)
 // Relative paths start in /work.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
 defer sandbox.deinit();
-var buf: [64]u8 = undefined;
+var buffer: [64]u8 = undefined;
 
 // [!code highlight:4]
 _ = try sandbox.fs.writeText(.{
-    .target = .{ .path = "price.txt" },
-    .text = "21",
+    .target = .{ .path = "todo.txt" },
+    .text = "ship v2",
 });
-const price = try sandbox.fs.readText(.{
-    .path = "price.txt",
-    .buffer = &buf,
+const todo = try sandbox.fs.readText(.{
+    .path = "todo.txt",
+    .buffer = &buffer,
 });
-const path = try sandbox.fs.realpath(.{ .path = "price.txt" });
+const path = try sandbox.fs.realpath(.{ .path = "todo.txt" }); // [!code highlight]
 
-std.debug.print("{s} {s}\n", .{ price.text, path });
+std.debug.print("{s} {s}\n", .{ todo.text, path });
 ```
 
 ```rust
 // Relative paths start in /work.
 let sandbox = Sandbox::new()?;
-let target = sandbox::files::Target::Path("price.txt");
+let target = sandbox::files::Target::Path("todo.txt");
 
-sandbox.fs.write_text(target, "21")?; // [!code highlight]
-let price = sandbox.fs.read_text("price.txt", None)?;
-let path = sandbox.fs.realpath(b"price.txt")?;
+sandbox.fs.write_text(target, "ship v2")?; // [!code highlight]
+let todo = sandbox.fs.read_text("todo.txt", None)?;
+let path = sandbox.fs.realpath(b"todo.txt")?; // [!code highlight]
 
-assert_eq!(price.text, "21");
-assert_eq!(path, b"/work/price.txt");
+println!("{} {}", todo.text, String::from_utf8_lossy(&path));
 ```
 
-The host reads `21` from `/work/price.txt`.
+The host reads `ship v2` back from `/work/todo.txt`.
 
-**Example: save a file in a script.** The script creates a directory and writes a total. The host finds the file with `glob` and reads it.
+**Example: total an invoice in a script.** The script writes the total to a new directory. The host finds the file with `glob` and reads the match.
 
 ```ts
 // The script and the host share one virtual filesystem.
@@ -84,15 +83,15 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 
-// [!code highlight:4]
+// [!code highlight:5]
 await sandbox.js.exec(`
   await sandbox.fs.mkdir('report')
-  await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
+  const cents = 1999 + 2201
+  await sandbox.fs.writeFile('report/total.txt', String(cents))
 `)
 
-const names = await sandbox.fs.glob('**/*.txt')
-const total = await sandbox.fs.readFile('report/total.txt', 'utf8')
-console.log(names, total)
+const [match] = await sandbox.fs.glob('**/*.txt')
+console.log(await sandbox.fs.readFile(match!, 'utf8'))
 ```
 
 ```zig
@@ -100,10 +99,11 @@ console.log(names, total)
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
 defer sandbox.deinit();
 
-// [!code highlight:4]
+// [!code highlight:5]
 var run = try sandbox.js.exec(
     \\await sandbox.fs.mkdir('report')
-    \\await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
+    \\const cents = 1999 + 2201
+    \\await sandbox.fs.writeFile('report/total.txt', String(cents))
 , .{});
 defer run.deinit();
 
@@ -112,32 +112,32 @@ var matches = try sandbox.fs.glob(.{
     .path = "**/*.txt",
     .buffer = &names,
 });
-var buf: [8]u8 = undefined;
+var buffer: [8]u8 = undefined;
 const total = try sandbox.fs.readFile(.{
-    .path = "report/total.txt",
-    .buffer = &buf,
+    .path = matches.next().?,
+    .buffer = &buffer,
 });
-std.debug.print("{s} {s}\n", .{ matches.next().?, total });
+std.debug.print("{s}\n", .{total});
 ```
 
 ```rust
 // The script and the host share one virtual filesystem.
 let sandbox = Sandbox::new()?;
 
-// [!code highlight:5]
+// [!code highlight:6]
 let source = "
     await sandbox.fs.mkdir('report')
-    await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
+    const cents = 1999 + 2201
+    await sandbox.fs.writeFile('report/total.txt', String(cents))
 ";
 sandbox.js.exec(source).await?;
 
-let names = sandbox.fs.glob(b"**/*.txt")?;
-let total = sandbox.fs.read_file(b"report/total.txt", None)?;
-assert_eq!(names, [b"report/total.txt"]);
-assert_eq!(total, b"42");
+let matches = sandbox.fs.glob(b"**/*.txt")?;
+let total = sandbox.fs.read_file_utf8(&matches[0])?;
+assert_eq!(total, "4200");
 ```
 
-`glob` returns `report/total.txt`, and the host reads `42`. The file stays until the sandbox closes, or longer with a [store](#persistence).
+`glob` finds `report/total.txt`, and the host reads `4200` from it. The file stays until the sandbox closes, or longer with a [store](#persistence).
 
 > **Bounds**
 >

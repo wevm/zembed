@@ -21,25 +21,25 @@ An action is a closure that returns a future of a JSON `Value`, and cancellation
 
 **Bare WebAssembly.** On `wasm32-unknown-unknown`, call `WasmHost::install` before opening cells. It supplies `wall_ms`, `monotonic_ms` and `seed`, and lasts for the instance. The host drives timers itself, since it has no timer thread.
 
-**Example: register two actions.** One tool holds both actions, and the script calls them in parallel.
+**Example: quote a price with shipping.** One tool holds both actions, and the script calls them in parallel.
 
 ```rust
-// Chain two actions on one tool, then await the run.
+// Register two actions on one tool, then await the run.
 use zembed::{Output, Sandbox, json, sandbox};
 
 async fn quote() -> Result<(), Box<dyn std::error::Error>> {
     // [!code highlight:3]
     let market = sandbox::tool("market")
-        .action("price", |_, _| async { Ok(json!(20)) })
-        .action("fee", |_, _| async { Ok(json!(1)) });
+        .action("price", |_, _| async { Ok(json!(40)) })
+        .action("shipping", |_, _| async { Ok(json!(2)) });
     let sandbox = Sandbox::with_tool(market)?;
 
     let source = "
-        const [p, f] = await Promise.all([
+        const [price, shipping] = await Promise.all([
           sandbox.market.price(),
-          sandbox.market.fee(),
+          sandbox.market.shipping(),
         ])
-        text(2 * (p + f))
+        text(price + shipping)
     ";
     let run = sandbox.js.exec(source).await?;
 

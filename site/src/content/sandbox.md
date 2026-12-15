@@ -19,7 +19,7 @@ await using sandbox = await Sandbox.create({
 })
 
 const worker = sandbox.scope({ limits: { fuel: 100_000 } }) // [!code highlight]
-console.log(worker.capabilities.cwd, worker.capabilities.limits)
+console.log(worker.capabilities.limits)
 ```
 
 ```zig
@@ -35,7 +35,6 @@ const worker = try sandbox.scope(.{
 });
 const limits = worker.capabilities.limits;
 
-std.debug.print("{s}\n", .{worker.capabilities.cwd.?});
 std.debug.print("{d} {d}\n", .{ limits.fuel, limits.memory_bytes });
 ```
 
@@ -45,16 +44,13 @@ let sandbox = Sandbox::create(
     sandbox::Create::default().memory_bytes(8 << 20),
 )?;
 
-let limits = sandbox::Scope::default().fuel(100_000);
-let worker = sandbox.scope(limits)?; // [!code highlight]
-let capabilities = worker.capabilities();
+let scope = sandbox::Scope::default().fuel(100_000);
+let worker = sandbox.scope(scope)?; // [!code highlight]
 
-assert_eq!(capabilities.cwd.as_deref(), Some("/work"));
-assert_eq!(capabilities.limits.fuel, Some(100_000));
-assert_eq!(capabilities.limits.memory_bytes, Some(8 << 20));
+println!("{:?}", worker.capabilities().limits);
 ```
 
-The worker starts in `/work`. Each of its runs gets at most 100,000 fuel units and the owner's 8 MiB heap.
+Each of the worker's runs gets at most 100,000 fuel units and the owner's 8 MiB heap.
 
 Without a [store](#persistence), closing the owner discards the files. To choose exactly which tools a sandbox installs, see [Install tools](#install-tools).
 

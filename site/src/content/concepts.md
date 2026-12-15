@@ -15,7 +15,7 @@ Six terms describe every part of Zembed. Each later page builds on them.
 
 The host is the application that embeds the sandbox. The guest is the script it runs. A guest reaches the same tools as the host under `sandbox`, so the two call the same actions.
 
-**Example: configure each part.** The sandbox restricts writes to `/work/out` and caps fuel. A view keeps only JavaScript, then runs one script.
+**Example: configure each part.** The sandbox restricts writes to `/work/out` and caps fuel. A view for one worker keeps only JavaScript, and the worker totals an order.
 
 ```ts
 // Each option maps to one term above.
@@ -27,10 +27,11 @@ await using sandbox = await Sandbox.create({
 })
 
 const worker = sandbox.scope({ tools: ['js'] }) // [!code highlight]
-const result = await worker.js.exec('text(6 * 7)')
+const source =
+  'const prices = [12, 30]; text(prices[0] + prices[1])'
+const result = await worker.js.exec(source)
 
 console.log(result.status, result.output)
-console.log(worker.capabilities.languages)
 ```
 
 ```zig
@@ -45,11 +46,11 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 
 const worker = try sandbox.scope(.{ .tools = &.{"js"} }); // [!code highlight]
-var result = try worker.js.exec("text(6 * 7)", .{});
+const source = "const prices = [12, 30]; text(prices[0] + prices[1])";
+var result = try worker.js.exec(source, .{});
 defer result.deinit();
 
 std.debug.print("{s}\n", .{result.output[0].text});
-std.debug.print("{s}\n", .{worker.capabilities.languages[0]});
 ```
 
 ```rust
@@ -69,13 +70,13 @@ let sandbox = Sandbox::create(sandbox::Create {
 
 let scope = sandbox::Scope::default().tools(vec!["js".into()]);
 let worker = sandbox.scope(scope)?; // [!code highlight]
-let result = worker.js.exec("text(6 * 7)").await?;
+let source = "const prices = [12, 30]; text(prices[0] + prices[1])";
+let result = worker.js.exec(source).await?;
 
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
-assert_eq!(worker.capabilities().languages, ["js"]);
 ```
 
-The run reports `ok` and `42`. The view lists `js` as its only language and has no file access.
+The worker's run reports `ok` and `42`. The view keeps only the `js` tool, so the worker has no file access.
 
 > **Where to go next**
 >

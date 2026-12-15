@@ -8,7 +8,7 @@ Manual cells and session turns default to JavaScript. Pass `language: 'ts'` to `
 
 The cell never checks types. Run a type checker on the host when the harness needs diagnostics.
 
-**Example: run a typed module.**
+**Example: run a typed module.** The source annotates `price` as a `number`, and the cell erases the annotation before the run.
 
 ```ts
 // Fresh runs accept type annotations by default.
@@ -40,49 +40,49 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 The run emits `42`.
 
-**Example: mix languages in a session.**
+**Example: mix languages in a session.** A typed turn defines `quote`, and a plain JavaScript turn calls it.
 
 ```ts
-// Define a typed function, then call it from a JavaScript turn.
+// Define a typed quote, then call it from a JavaScript turn.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 
-const define = 'globalThis.total = (n: number) => n * 21'
+const define = 'globalThis.quote = (units: number) => units * 21'
 await session.exec(define, { language: 'ts' }) // [!code highlight]
-const next = await session.exec('text(total(2))')
+const next = await session.exec('text(quote(2))')
 console.log(next.output)
 ```
 
 ```zig
-// Define a typed function, then call it from a JavaScript turn.
+// Define a typed quote, then call it from a JavaScript turn.
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
 
-const define = "globalThis.total = (n: number) => n * 21";
+const define = "globalThis.quote = (units: number) => units * 21";
 var first = try session.exec(define, .{ .language = .ts }); // [!code highlight]
 defer first.deinit();
-var next = try session.exec("text(total(2))", .{});
+var next = try session.exec("text(quote(2))", .{});
 defer next.deinit();
 
 std.debug.print("{s}\n", .{next.output[0].text});
 ```
 
 ```rust
-// Define a typed function, then call it from a JavaScript turn.
+// Define a typed quote, then call it from a JavaScript turn.
 use zembed::{ExecOptions, Language};
 let mut session = sandbox.js.new_session()?;
 
-let define = "globalThis.total = (n: number) => n * 21";
+let define = "globalThis.quote = (units: number) => units * 21";
 let typed = ExecOptions::default().language(Language::Ts); // [!code highlight]
 session.exec_with(define, typed).await?;
-let next = session.exec("text(total(2))").await?;
+let next = session.exec("text(quote(2))").await?;
 
 assert_eq!(next.output, [zembed::Output::Text("42".into())]);
 ```
 
-The second turn parses as JavaScript, calls `total(2)` and emits `42`.
+The second turn parses as JavaScript, calls `quote(2)` and emits `42`.
 
 > **Typed images**
 >

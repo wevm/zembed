@@ -46,14 +46,17 @@ Manual cells and sessions throw `Errors.HostError` for misuse of their own proto
 
 If a run reports `The cell waits without a pending call.`, a promise has nothing left to settle it. Check that a tool, timer or queued job can resolve it.
 
-**Example: read partial output after a failure.** The script prints `before`, then throws.
+**Example: read partial output after a failure.** The script reports its progress, then throws on an item with no price. The output before the throw survives.
 
 ```ts
-// Run a script that prints, then throws.
+// Run a script that reports progress, then throws.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const source = `text('before'); throw Error('bad input')`
+const source = `
+  text('Checked 2 of 3 items')
+  throw Error('No price for lamp')
+`
 
 const result = await sandbox.js.exec(source)
 
@@ -63,37 +66,44 @@ if (result.status === 'failed')
 ```
 
 ```zig
-// Run a script that prints, then throws.
+// Run a script that reports progress, then throws.
 // The diagnostics own the message and output until deinit.
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
-const source = "text('before'); throw Error('bad input')";
+const source =
+    \\text('Checked 2 of 3 items')
+    \\throw Error('No price for lamp')
+;
 
 const run = sandbox.js.exec(source, .{ .diagnostics = &diag });
 try std.testing.expectError(error.Failed, run);
 
-const expect = std.testing.expectEqualStrings;
 // [!code highlight:2]
-try expect("Error: bad input", diag.failure.?.message);
-try expect("before", diag.output[0].text);
+const progress = diag.output[0].text;
+const message = diag.failure.?.message;
+std.debug.print("{s}\n{s}\n", .{ progress, message });
 ```
 
 ```rust
-// Run a script that prints, then throws.
-let source = "text('before'); throw Error('bad input')";
+// Run a script that reports progress, then throws.
+let source = "
+    text('Checked 2 of 3 items')
+    throw Error('No price for lamp')
+";
 
 let failure = sandbox.js.exec(source).await.unwrap_err();
 
-let zembed::RunError::Failed { error, .. } = &failure else {
-    panic!("{failure}")
-};
-let before = [zembed::Output::Text("before".into())];
-// [!code highlight:2]
-assert_eq!(error.message, "Error: bad input");
-assert_eq!(failure.output(), before);
+let progress =
+    [zembed::Output::Text("Checked 2 of 3 items".into())];
+// [!code highlight:5]
+assert_eq!(failure.output(), progress);
+assert_eq!(
+    failure.to_string(),
+    "run failed: Error: No price for lamp"
+);
 ```
 
-The output holds `before`, and the message is `Error: bad input`.
+The output holds `Checked 2 of 3 items`, and the message is `Error: No price for lamp`.
 
 > **Diagnostics**
 >

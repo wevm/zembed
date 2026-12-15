@@ -19,7 +19,7 @@ Keep the compact `,"value":` and `,"failed":` delimiters in that order. The proc
 
 Add `"snapshot":true` to a start or a settlement to request a snapshot at the next wait. The reply then carries a base64 `snapshot` field. Send it back as `thaw` under a new ID to resume, and settle the listed calls as before.
 
-**Example: answer one lookup and drop a second cell.** Send each line after reading the reply to the previous one.
+**Example: answer one lookup and drop a second cell.** The host sends each line after it reads the reply to the previous one.
 
 ```json
 {"id":"a","source":"text(await tools.lookup(7))"}

@@ -1,6 +1,6 @@
 # Backends
 
-A backend keeps the virtual filesystem in host storage instead of the sandbox's in-memory tree. A harness can point an agent at a real project directory, a database or an object store, and every file call reads and writes that storage directly.
+A backend keeps the virtual filesystem in host storage instead of the sandbox's in-memory tree. A harness can point an agent at a real project directory, a database or an object store. Every file call then reads and writes that storage directly.
 
 Pass the backend to the `fs` tool: `fs({ backend })` in TypeScript, `sdk.fs(.{ .backend = ... })` in Zig and `sandbox::FsOptions { backend }` in Rust. The host API, guest `sandbox.fs` and the [Node library](#node-fs) then read the same bytes. A change the storage makes outside the sandbox reaches the next read, since the sandbox keeps no copy.
 
@@ -22,7 +22,7 @@ A refusal names its reason. TypeScript throws an error whose `code` is `ENOENT`,
 
 Versions come from a CRC32 of each file's bytes. An edit whose observation names the same bytes as the file commits, even after a reset to those bytes. Creation rejects a backend together with a [store](#persistence) as `unsupported`, since edits through a backend keep no receipts. [Permissions](#permissions) and `cwd` still apply on top of the backend.
 
-**Example: an in-memory backend.** The backend keeps paths in a map, with a marker for directories. A script writes a report, the host reads it from storage, then the storage changes the file outside the sandbox.
+**Example: keep an invoice report in a map.** The backend keeps paths in a map, with a marker for directories. A script writes a total, the host reads it from storage, and then the storage corrects the file outside the sandbox.
 
 ```ts
 // Keep /work in a Map. Each key is a path relative to /work.
@@ -80,12 +80,13 @@ await using sandbox = await Sandbox.create({
 
 await sandbox.js.exec(`
   await sandbox.fs.mkdir('report')
-  await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
+  const cents = 1999 + 2201
+  await sandbox.fs.writeFile('report/total.txt', String(cents))
 `)
 
-const stored = entries.get('/report/total.txt') as Uint8Array
-console.log(new TextDecoder().decode(stored))
-entries.set('/report/total.txt', new TextEncoder().encode('43'))
+const total = entries.get('/report/total.txt') as Uint8Array // [!code highlight]
+console.log(new TextDecoder().decode(total))
+entries.set('/report/total.txt', new TextEncoder().encode('3900'))
 console.log(await sandbox.fs.readFile('report/total.txt', 'utf8'))
 ```
 
@@ -129,28 +130,45 @@ const Memory = struct {
         if (entry != null) return error.NotDirectory;
     }
 
-    fn put(self: *@This(), path: []const u8, value: ?[]u8) Failure!void {
+    fn put(
+        self: *@This(),
+        path: []const u8,
+        value: ?[]u8,
+    ) Failure!void {
         if (self.files.getPtr(path)) |slot| {
             if (slot.*) |old| self.gpa.free(old);
             slot.* = value;
             return;
         }
-        const key = self.gpa.dupe(u8, path) catch return error.Storage;
-        self.files.put(self.gpa, key, value) catch return error.Storage;
+        const key = self.gpa.dupe(u8, path) catch
+            return error.Storage;
+        self.files.put(self.gpa, key, value) catch
+            return error.Storage;
     }
 
-    fn read(context: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Failure!void {
+    fn read(
+        context: ?*anyopaque,
+        path: []const u8,
+        out: *std.Io.Writer,
+    ) Failure!void {
         const entry = from(context).files.get(path) orelse
             return error.NotFound;
         const data = entry orelse return error.IsDirectory;
         out.writeAll(data) catch return error.Storage;
     }
 
-    fn write(context: ?*anyopaque, path: []const u8, data: []const u8) Failure!void {
+    fn write(
+        context: ?*anyopaque,
+        path: []const u8,
+        data: []const u8,
+    ) Failure!void {
         const self = from(context);
         try self.parent(path);
-        if (self.files.get(path)) |entry| if (entry == null) return error.IsDirectory;
-        try self.put(path, self.gpa.dupe(u8, data) catch return error.Storage);
+        if (self.files.get(path)) |entry|
+            if (entry == null) return error.IsDirectory;
+        const copy = self.gpa.dupe(u8, data) catch
+            return error.Storage;
+        try self.put(path, copy);
     }
 
     fn list(
@@ -166,12 +184,18 @@ const Memory = struct {
             if (key[base.len] != '/') continue;
             const name = key[base.len + 1 ..];
             if (std.mem.findScalar(u8, name, '/') != null) continue;
-            try entries.add(name, if (value == null) .directory else .file);
+            const kind: sdk.Sandbox.Filesystem.Kind =
+                if (value == null) .directory else .file;
+            try entries.add(name, kind);
         }
     }
 
-    fn stat(context: ?*anyopaque, path: []const u8) Failure!sdk.Sandbox.Filesystem.Stat {
-        if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
+    fn stat(
+        context: ?*anyopaque,
+        path: []const u8,
+    ) Failure!sdk.Sandbox.Filesystem.Stat {
+        if (std.mem.eql(u8, path, "/"))
+            return .{ .kind = .directory };
         const entry = from(context).files.get(path) orelse
             return error.NotFound;
         const data = entry orelse return .{ .kind = .directory };
@@ -199,7 +223,11 @@ const Memory = struct {
     }
 
     // Move one entry. The example never renames a full directory.
-    fn rename(context: ?*anyopaque, source: []const u8, target: []const u8) Failure!void {
+    fn rename(
+        context: ?*anyopaque,
+        source: []const u8,
+        target: []const u8,
+    ) Failure!void {
         const self = from(context);
         const entry = self.files.fetchSwapRemove(source) orelse
             return error.NotFound;
@@ -216,17 +244,18 @@ defer sandbox.deinit();
 
 var run = try sandbox.js.exec(
     \\await sandbox.fs.mkdir('report')
-    \\await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
+    \\const cents = 1999 + 2201
+    \\await sandbox.fs.writeFile('report/total.txt', String(cents))
 , .{});
 defer run.deinit();
 
 const total = "/report/total.txt";
-std.debug.print("{s}\n", .{memory.files.get(total).?.?});
-try memory.put(total, try init.gpa.dupe(u8, "43"));
-var buf: [8]u8 = undefined;
+std.debug.print("{s}\n", .{memory.files.get(total).?.?}); // [!code highlight]
+try memory.put(total, try init.gpa.dupe(u8, "3900"));
+var buffer: [8]u8 = undefined;
 const data = try sandbox.fs.readFile(.{
     .path = "report/total.txt",
-    .buffer = &buf,
+    .buffer = &buffer,
 });
 std.debug.print("{s}\n", .{data});
 ```
@@ -358,17 +387,18 @@ let sandbox = Sandbox::with_tool(sandbox::FsOptions {
 
 let source = "
     await sandbox.fs.mkdir('report')
-    await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
+    const cents = 1999 + 2201
+    await sandbox.fs.writeFile('report/total.txt', String(cents))
 ";
 sandbox.js.exec(source).await?;
 
 let total = "/report/total.txt";
-assert_eq!(storage.map()[total], Some(b"42".to_vec()));
-storage.map().insert(total.into(), Some(b"43".to_vec()));
-assert_eq!(sandbox.fs.read_file_utf8(b"report/total.txt")?, "43");
+assert_eq!(storage.map()[total], Some(b"4200".to_vec())); // [!code highlight]
+storage.map().insert(total.into(), Some(b"3900".to_vec()));
+assert_eq!(sandbox.fs.read_file_utf8(b"report/total.txt")?, "3900");
 ```
 
-The storage holds `42` under `/report/total.txt`, with no `/work` prefix. After the storage writes `43` itself, the host's next read returns `43`.
+The storage holds `4200` under `/report/total.txt`, with no `/work` prefix. After the storage writes `3900` itself, the host's next read returns `3900`.
 
 > **Host directories**
 >

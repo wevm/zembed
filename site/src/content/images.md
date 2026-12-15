@@ -6,19 +6,16 @@ A custom image runs trusted setup code once, so every cell starts with shared he
 
 **Keep setup synchronous and deterministic.** Scripts run in order as global code and define shared names on `globalThis`. The builder rejects scripts that leave queued jobs, read the clock or call `Math.random`. Setup shares 100 million fuel units and a 64 MiB heap by default.
 
-**Example: preload a formatter.** The setup script defines `money`, and each cell calls it.
+**Example: preload a currency formatter.** The setup script defines `money` once, and every cell calls it without defining it.
 
 ```ts
 // Setup runs once. Each cell starts from its result.
 import { Image, Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
-const image = await Image.build({
-  scripts: [
-    `globalThis.money = (cents) => '$' + (cents / 100).toFixed(2)`,
-  ],
-})
-await Image.validate(image)
+const money = `globalThis.money = (cents) =>
+  '$' + (cents / 100).toFixed(2)`
+const image = await Image.build({ scripts: [money] }) // [!code highlight]
 
 await using sandbox = await Sandbox.create({
   tools: [javascript({ image })], // [!code highlight]
@@ -29,33 +26,47 @@ console.log(result.output)
 
 ```zig
 // Setup runs once. Each cell starts from its result.
+const money =
+    \\globalThis.money = (cents) =>
+    \\  '$' + (cents / 100).toFixed(2)
+;
+// [!code highlight:3]
 const image = try sdk.images.build(init.gpa, .{
-    .scripts = &.{"globalThis.money = (cents) => '$' + (cents / 100).toFixed(2)"},
+    .scripts = &.{money},
 });
 defer init.gpa.free(image);
-try sdk.images.validate(image);
 
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.javascript(.{ .image = image })}, // [!code highlight]
 });
 defer sandbox.deinit();
+var result = try sandbox.js.exec("text(money(4200))", .{});
+defer result.deinit();
+
+std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
 // Setup runs once. Each cell starts from its result.
+use zembed::image;
+let money = "globalThis.money = (cents) =>
+    '$' + (cents / 100).toFixed(2)";
+// [!code highlight:4]
 let bytes = image::build(&image::BuildOptions {
-    scripts: vec!["globalThis.money = (cents) => '$' + (cents / 100).toFixed(2)".into()],
+    scripts: vec![money.into()],
     ..Default::default()
 })?;
-image::validate(&bytes)?;
 
 let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
     image: Some(bytes.into()), // [!code highlight]
     ..Default::default()
 })?;
+let result = sandbox.js.exec("text(money(4200))").await?;
+
+assert_eq!(result.output, [zembed::Output::Text("$42.00".into())]);
 ```
 
-The cell emits `$42.00`.
+The cell emits `$42.00` from a formatter it never defined.
 
 |Step|TypeScript|Zig|Rust|
 |---|---|---|---|

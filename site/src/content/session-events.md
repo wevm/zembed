@@ -21,10 +21,10 @@ A removal takes effect at once, and an addition starts with the next event. Clos
 |`yield`|A request for the host to yield control.|
 |`message`|The `name` and JSON `data` from [`cell.emit`](#messages).|
 
-**Example: log tool calls, then unsubscribe.**
+**Example: log one turn's tool calls, then unsubscribe.** Two turns quote the same price, and only the first runs while the listener is attached.
 
 ```ts
-// Log each tool call of one turn, then stop listening.
+// Log the tool calls of one turn, then stop listening.
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
@@ -34,24 +34,25 @@ const market = tool({
 })
 await using sandbox = await Sandbox.create({ tools: [market] })
 const session = sandbox.js.session.create()
-const twice = 'text(await sandbox.market.price() * 2)'
-const once = 'text(await sandbox.market.price())'
+const quote = 'text(await sandbox.market.price())'
 
 // [!code highlight:1]
 const unsubscribe = session.on('tool', (event) => {
   console.log(event.type, event.name)
 })
-const first = await session.exec(twice)
+await session.exec(quote)
 unsubscribe() // [!code highlight]
-const second = await session.exec(once)
-
-console.log(first.output, second.output)
+await session.exec(quote)
 ```
 
 ```zig
-// Log each tool call of one turn, then stop listening.
+// Log the tool calls of one turn, then stop listening.
 const Host = struct {
-    fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    fn price(
+        _: ?*anyopaque,
+        _: std.Io,
+        _: sdk.Invocation,
+    ) std.Io.Cancelable!sdk.Answer {
         return .{ .value = "21" };
     }
 
@@ -69,46 +70,37 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
-const twice = "text(await sandbox.market.price() * 2)";
-const once = "text(await sandbox.market.price())";
+const quote = "text(await sandbox.market.price())";
 
 const id = try session.on(.tool, null, Host.log); // [!code highlight]
-var first = try session.exec(twice, .{});
+var first = try session.exec(quote, .{});
 defer first.deinit();
 session.off(id); // [!code highlight]
-var second = try session.exec(once, .{});
+var second = try session.exec(quote, .{});
 defer second.deinit();
-
-std.debug.print("{s}\n", .{first.output[0].text});
-std.debug.print("{s}\n", .{second.output[0].text});
 ```
 
 ```rust
-// Log each tool call of one turn, then stop listening.
-use std::io::Write;
-use zembed::{Call, Event, EventKind, Output, json};
+// Log the tool calls of one turn, then stop listening.
+use zembed::{Call, Event, EventKind, json};
 let market = sandbox::tool("market")
     .action("price", |_, _| async { Ok(json!(21)) });
 let sandbox = Sandbox::with_tool(market)?;
 let mut session = sandbox.js.new_session()?;
-let twice = "text(await sandbox.market.price() * 2)";
-let once = "text(await sandbox.market.price())";
+let quote = "text(await sandbox.market.price())";
 
 // [!code highlight:1]
 let subscription = session.on(EventKind::Tool, |event| {
     if let Event::Call(Call::Tool { tool, .. }) = event {
-        let _ = writeln!(std::io::stdout(), "tool {tool}");
+        println!("tool {tool}");
     }
 });
-let first = session.exec(twice).await?;
+session.exec(quote).await?;
 drop(subscription); // [!code highlight]
-let second = session.exec(once).await?;
-
-assert_eq!(first.output, [Output::Text("42".into())]);
-assert_eq!(second.output, [Output::Text("21".into())]);
+session.exec(quote).await?;
 ```
 
-The listener logs `tool market.price` once, for the first turn. The turns emit `42` and `21`.
+The listener logs `tool market.price` once. The second turn quotes the price unobserved.
 
 > **Rust captures**
 >

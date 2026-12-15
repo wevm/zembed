@@ -10,35 +10,36 @@ An agent works best when it writes code. One script can call several actions, fi
 
 **Work resumes without running a tool twice.** A [snapshot](#snapshots) keeps a suspended computation as bytes. Another process can restore it and answer the call it waited on.
 
-**Example: return only the total.** The script calls two application actions and sends one number back. The quote and the tax rate never reach the model.
+**Example: return only the total.** The script looks up a price and a tax rate, then sends one number back. Neither tool result reaches the model.
 
 ```ts
-// The host registers two actions, and the script combines them.
+// The script prices an order and returns only the total.
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
 const shop = tool({
   name: 'shop',
-  actions: { price: () => 40, tax: () => 0.05 },
+  actions: { price: () => 40, taxRate: () => 0.05 },
 })
 await using sandbox = await Sandbox.create({ tools: [shop] })
 
 // [!code highlight:4]
-const result = await sandbox.js.exec(`
-  const [price, tax] = await Promise.all([sandbox.shop.price(), sandbox.shop.tax()])
-  text(price * (1 + tax))
+const quote = await sandbox.js.exec(`
+  const price = await sandbox.shop.price()
+  const taxRate = await sandbox.shop.taxRate()
+  text(price * (1 + taxRate))
 `)
-console.log(result.output)
+console.log(quote.output)
 ```
 
 ```zig
-// The host registers two actions, and the script combines them.
+// The script prices an order and returns only the total.
 const Shop = struct {
     fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         return .{ .value = "40" };
     }
 
-    fn tax(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    fn taxRate(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         return .{ .value = "0.05" };
     }
 };
@@ -47,35 +48,37 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
         .name = "shop",
         .actions = &.{
             .{ .name = "price", .run = Shop.price },
-            .{ .name = "tax", .run = Shop.tax },
+            .{ .name = "taxRate", .run = Shop.taxRate },
         },
     })},
 });
 defer sandbox.deinit();
 
 // [!code highlight:4]
-var result = try sandbox.js.exec(
-    \\const [price, tax] = await Promise.all([sandbox.shop.price(), sandbox.shop.tax()])
-    \\text(price * (1 + tax))
+var quote = try sandbox.js.exec(
+    \\const price = await sandbox.shop.price()
+    \\const taxRate = await sandbox.shop.taxRate()
+    \\text(price * (1 + taxRate))
 , .{});
-defer result.deinit();
-std.debug.print("{s}\n", .{result.output[0].text});
+defer quote.deinit();
+std.debug.print("{s}\n", .{quote.output[0].text});
 ```
 
 ```rust
-// The host registers two actions, and the script combines them.
+// The script prices an order and returns only the total.
 let shop = sandbox::tool("shop")
     .action("price", |_, _| async { Ok(zembed::json!(40)) })
-    .action("tax", |_, _| async { Ok(zembed::json!(0.05)) });
+    .action("taxRate", |_, _| async { Ok(zembed::json!(0.05)) });
 let sandbox = Sandbox::with_tool(shop)?;
 
-// [!code highlight:5]
+// [!code highlight:4]
 let source = "
-    const [price, tax] = await Promise.all([sandbox.shop.price(), sandbox.shop.tax()])
-    text(price * (1 + tax))
+    const price = await sandbox.shop.price()
+    const taxRate = await sandbox.shop.taxRate()
+    text(price * (1 + taxRate))
 ";
-let result = sandbox.js.exec(source).await?;
-assert_eq!(result.output, [zembed::Output::Text("42".into())]);
+let quote = sandbox.js.exec(source).await?;
+assert_eq!(quote.output, [zembed::Output::Text("42".into())]);
 ```
 
 The script prints `42`. The model reads one number instead of two tool results.
