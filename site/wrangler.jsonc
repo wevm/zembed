@@ -3,5 +3,6 @@
   "name": "zembed",
   "compatibility_date": "2026-09-21",
   "compatibility_flags": ["nodejs_compat"],
-  "main": "./src/entry.server.ts"
+  "main": "./src/entry.server.ts",
+  "routes": [{ "custom_domain": true, "pattern": "zembed.sh" }]
 }
