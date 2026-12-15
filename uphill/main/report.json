@@ -1,13 +1,13 @@
 {
   "version": 1,
-  "score": 94,
+  "score": 92,
   "categories": [
     {
       "name": "cells",
       "title": "Cells",
       "subject": null,
       "description": "Cells on each JavaScript engine: startup, CPU on fixed workloads, memory, nested calls, snapshots, and the wasm a page loads.",
-      "score": 97,
+      "score": 96,
       "rounds": 5,
       "metrics": [
         {
@@ -16,9 +16,9 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 938000,
+          "value": 1310000,
           "item": null,
-          "score": 100,
+          "score": 98,
           "target": 2000000,
           "default": 2000000,
           "note": null,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 39000,
+          "value": 40000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,7 +50,7 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 30200,
+          "value": 25100,
           "item": null,
           "score": 99,
           "target": 50000,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 794000,
+          "value": 1275000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,9 +84,9 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4938000,
+          "value": 7916000,
           "item": null,
-          "score": 100,
+          "score": 97,
           "target": 11000000,
           "default": 11000000,
           "note": null,
@@ -101,9 +101,9 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 19345000,
+          "value": 26589000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 45000000,
           "default": 45000000,
           "note": null,
@@ -118,9 +118,9 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 8012000,
+          "value": 12799000,
           "item": null,
-          "score": 98,
+          "score": 87,
           "target": 12000000,
           "default": 12000000,
           "note": null,
@@ -135,9 +135,9 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 12220000,
+          "value": 18931000,
           "item": null,
-          "score": 99,
+          "score": 93,
           "target": 21000000,
           "default": 21000000,
           "note": null,
@@ -152,9 +152,9 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 145868000,
+          "value": 188333000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 370000000,
           "default": 370000000,
           "note": null,
@@ -169,9 +169,9 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 6377000,
+          "value": 8764000,
           "item": null,
-          "score": 100,
+          "score": 99,
           "target": 15000000,
           "default": 15000000,
           "note": null,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2011136,
+          "value": 2015232,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -220,7 +220,7 @@
           "description": "Write a small snapshot. Leave garbage out and encode the heap as compactly as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 303024,
+          "value": 303569,
           "item": null,
           "score": 99,
           "target": 600000,
@@ -237,9 +237,9 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3604000,
+          "value": 5496000,
           "item": null,
-          "score": 100,
+          "score": 97,
           "target": 8000000,
           "default": 8000000,
           "note": null,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 471399,
+          "value": 471767,
           "item": null,
           "score": 61,
           "target": 275000,
@@ -272,7 +272,7 @@
       "title": "Benchmarks",
       "subject": null,
       "description": "Compare peak RSS, wall time and execution for each script, session and snapshot on native and Wasm hosts.",
-      "score": 91,
+      "score": 70,
       "rounds": 5,
       "metrics": [
         {
@@ -281,9 +281,9 @@
           "description": "Keep native elapsed time and session CPU within each workload's budget.",
           "kind": "time",
           "unit": "ns",
-          "value": 8220000,
-          "item": "array-pipeline",
-          "score": 92,
+          "value": 12295000,
+          "item": "app-schema",
+          "score": 75,
           "target": 9000000,
           "default": null,
           "note": null,
@@ -293,212 +293,212 @@
           "items": [
             {
               "name": "stream-search",
-              "value": 6369000,
+              "value": 8976000,
               "target": 6000000,
               "note": null
             },
             {
               "name": "micro-utf16",
-              "value": 1854000,
+              "value": 2906000,
               "target": 2000000,
               "note": null
             },
             {
-              "name": "app-schema",
-              "value": 8235000,
-              "target": 9000000,
-              "note": null
-            },
-            {
-              "name": "array-pipeline",
-              "value": 8220000,
-              "target": 9000000,
-              "note": null
-            },
-            {
               "name": "session-objects",
-              "value": 29039000,
+              "value": 44754000,
               "target": 32000000,
               "note": null
             },
             {
-              "name": "session-store-long",
-              "value": 26928000,
-              "target": 30000000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 13275000,
-              "target": 15000000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 3068000,
-              "target": 3500000,
-              "note": null
-            },
-            {
-              "name": "stream-batches",
-              "value": 126066000,
-              "target": 145000000,
-              "note": null
-            },
-            {
-              "name": "stream-pages",
-              "value": 29945000,
-              "target": 35000000,
-              "note": null
-            },
-            {
-              "name": "session-warm",
-              "value": 2927000,
-              "target": 3500000,
-              "note": null
-            },
-            {
-              "name": "session-loops",
-              "value": 976000,
-              "target": 1200000,
-              "note": null
-            },
-            {
-              "name": "session-heap",
-              "value": 2006000,
-              "target": 2500000,
+              "name": "app-schema",
+              "value": 12295000,
+              "target": 9000000,
               "note": null
             },
             {
               "name": "memory-live-100000",
-              "value": 8753000,
+              "value": 14141000,
               "target": 11000000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 1175000,
+              "value": 1905000,
               "target": 1500000,
               "note": null
             },
             {
-              "name": "memory-live-10000",
-              "value": 1936000,
+              "name": "session-heap",
+              "value": 3168000,
               "target": 2500000,
               "note": null
             },
             {
-              "name": "snapshot-write",
-              "value": 13821000,
-              "target": 18000000,
+              "name": "array-pipeline",
+              "value": 11380000,
+              "target": 9000000,
               "note": null
             },
             {
-              "name": "memory-live-1000",
-              "value": 894000,
-              "target": 1200000,
+              "name": "memory-map-churn",
+              "value": 18776000,
+              "target": 15000000,
               "note": null
             },
             {
-              "name": "app-shapes-1",
-              "value": 1480000,
-              "target": 2000000,
+              "name": "memory-live-10000",
+              "value": 3115000,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "session-yield",
+              "value": 723000,
+              "target": 600000,
               "note": null
             },
             {
               "name": "session-cold",
-              "value": 442000,
+              "value": 717000,
               "target": 600000,
               "note": null
             },
             {
               "name": "session-numeric",
-              "value": 421000,
+              "value": 715000,
               "target": 600000,
               "note": null
             },
             {
-              "name": "array-stack",
-              "value": 1374000,
+              "name": "memory-live-1000",
+              "value": 1423000,
+              "target": 1200000,
+              "note": null
+            },
+            {
+              "name": "session-loops",
+              "value": 1389000,
+              "target": 1200000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-4MiB",
+              "value": 3465000,
+              "target": 3000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-1",
+              "value": 2294000,
               "target": 2000000,
               "note": null
             },
             {
               "name": "app-shapes-2",
-              "value": 1361000,
+              "value": 2268000,
               "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "stream-batches",
+              "value": 163237000,
+              "target": 145000000,
               "note": null
             },
             {
               "name": "app-shapes-4",
-              "value": 1331000,
+              "value": 2244000,
               "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "session-yield",
-              "value": 399000,
-              "target": 600000,
-              "note": null
-            },
-            {
-              "name": "micro-properties",
-              "value": 2988000,
-              "target": 4500000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-4MiB",
-              "value": 1909000,
-              "target": 3000000,
-              "note": null
-            },
-            {
-              "name": "session-parallel",
-              "value": 1236000,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 925000,
-              "target": 1500000,
               "note": null
             },
             {
               "name": "micro-float",
-              "value": 2114000,
+              "value": 3773000,
+              "target": 3500000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 18791000,
+              "target": 18000000,
+              "note": null
+            },
+            {
+              "name": "session-store",
+              "value": 3558000,
+              "target": 3500000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 1508000,
+              "target": 1500000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 1984000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 1935000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 28301000,
+              "target": 30000000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 3280000,
               "target": 3500000,
               "note": null
             },
             {
               "name": "app-generator",
-              "value": 1176000,
+              "value": 1790000,
               "target": 2000000,
               "note": null
             },
             {
-              "name": "memory-u8-16MiB",
-              "value": 4859000,
-              "target": 10000000,
+              "name": "stream-pages",
+              "value": 29175000,
+              "target": 35000000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 3575000,
+              "target": 4500000,
               "note": null
             },
             {
               "name": "session-journal",
-              "value": 2147000,
+              "value": 3763000,
               "target": 5000000,
               "note": null
             },
             {
               "name": "session-sequential",
-              "value": 1235000,
+              "value": 2203000,
               "target": 3000000,
               "note": null
             },
             {
               "name": "session-tools",
-              "value": 11990000,
+              "value": 29161000,
               "target": 45000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-16MiB",
+              "value": 5823000,
+              "target": 10000000,
               "note": null
             }
           ]
@@ -509,10 +509,10 @@
           "description": "Run each workload in the shipped Wasm cell within its budget. Exclude Node startup and host waits.",
           "kind": "time",
           "unit": "ns",
-          "value": 99213366,
-          "item": "app-shapes-2",
-          "score": 90,
-          "target": 100000000,
+          "value": 4045243,
+          "item": "session-sequential",
+          "score": 65,
+          "target": 2500000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -520,267 +520,267 @@
           "rollup": "p90",
           "items": [
             {
-              "name": "session-parallel",
-              "value": 2403639,
-              "target": 2000000,
-              "note": null
-            },
-            {
               "name": "snapshot-thaw",
-              "value": 8841145,
+              "value": 13890919,
               "target": 8000000,
               "note": null
             },
             {
-              "name": "session-yield",
-              "value": 209349,
-              "target": 200000,
+              "name": "app-shapes-1",
+              "value": 150608509,
+              "target": 90000000,
               "note": null
             },
             {
-              "name": "session-sequential",
-              "value": 2507950,
-              "target": 2500000,
+              "name": "session-objects",
+              "value": 248715384,
+              "target": 150000000,
               "note": null
             },
             {
               "name": "app-shapes-2",
-              "value": 99213366,
+              "value": 162010719,
               "target": 100000000,
               "note": null
             },
             {
+              "name": "session-sequential",
+              "value": 4045243,
+              "target": 2500000,
+              "note": null
+            },
+            {
               "name": "cpu-calls",
-              "value": 39385626,
+              "value": 63638774,
               "target": 40000000,
               "note": null
             },
             {
               "name": "session-loops",
-              "value": 1178123384,
+              "value": 1907797176,
               "target": 1200000000,
               "note": null
             },
             {
-              "name": "app-shapes-1",
-              "value": 88341755,
-              "target": 90000000,
-              "note": null
-            },
-            {
-              "name": "cell-start",
-              "value": 9608147,
-              "target": 10000000,
-              "note": null
-            },
-            {
-              "name": "snapshot-write",
-              "value": 62084570,
-              "target": 65000000,
-              "note": null
-            },
-            {
-              "name": "session-objects",
-              "value": 142395067,
-              "target": 150000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-4",
-              "value": 98385435,
-              "target": 105000000,
-              "note": null
-            },
-            {
-              "name": "array-stack",
-              "value": 60750996,
-              "target": 65000000,
-              "note": null
-            },
-            {
-              "name": "array-pipeline",
-              "value": 200222861,
-              "target": 215000000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 59785328,
-              "target": 65000000,
-              "note": null
-            },
-            {
-              "name": "app-schema",
-              "value": 165373578,
-              "target": 180000000,
-              "note": null
-            },
-            {
               "name": "memory-live-100000",
-              "value": 59513273,
+              "value": 101686977,
               "target": 65000000,
               "note": null
             },
             {
               "name": "session-heap",
-              "value": 7282171,
+              "value": 12413424,
               "target": 8000000,
               "note": null
             },
             {
-              "name": "cpu-json",
-              "value": 67987264,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "cpu-objects",
-              "value": 1340587462,
-              "target": 1500000000,
+              "name": "app-schema",
+              "value": 278612859,
+              "target": 180000000,
               "note": null
             },
             {
               "name": "cpu-strings",
-              "value": 53597211,
+              "value": 92640849,
               "target": 60000000,
               "note": null
             },
             {
-              "name": "cpu-regexp",
-              "value": 26600240,
-              "target": 30000000,
+              "name": "array-stack",
+              "value": 100180554,
+              "target": 65000000,
               "note": null
             },
             {
-              "name": "stream-pages",
-              "value": 118323080,
-              "target": 135000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-10000",
-              "value": 6117098,
-              "target": 7000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-1000",
-              "value": 785314,
-              "target": 900000,
+              "name": "app-shapes-4",
+              "value": 161321119,
+              "target": 105000000,
               "note": null
             },
             {
               "name": "cpu-loop",
-              "value": 739234773,
+              "value": 1293029155,
               "target": 850000000,
               "note": null
             },
             {
-              "name": "stream-batches",
-              "value": 685798375,
-              "target": 800000000,
-              "note": null
-            },
-            {
-              "name": "micro-utf16",
-              "value": 8556312,
-              "target": 10000000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 59583931,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "cpu-promises",
-              "value": 18664647,
-              "target": 22000000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 20271789,
-              "target": 24000000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
-              "value": 41441757,
-              "target": 50000000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-16MiB",
-              "value": 6630133,
-              "target": 8000000,
-              "note": null
-            },
-            {
-              "name": "micro-float",
-              "value": 62108152,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 7022394,
-              "target": 8500000,
-              "note": null
-            },
-            {
               "name": "stream-search",
-              "value": 201752474,
+              "value": 372217524,
               "target": 245000000,
               "note": null
             },
             {
+              "name": "array-pipeline",
+              "value": 324517256,
+              "target": 215000000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 2985825,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 10373534,
+              "target": 7000000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 96284939,
+              "target": 65000000,
+              "note": null
+            },
+            {
               "name": "micro-properties",
-              "value": 101355476,
+              "value": 185094870,
               "target": 125000000,
               "note": null
             },
             {
+              "name": "stream-batches",
+              "value": 1175863314,
+              "target": 800000000,
+              "note": null
+            },
+            {
+              "name": "session-tools",
+              "value": 58466319,
+              "target": 40000000,
+              "note": null
+            },
+            {
+              "name": "cpu-objects",
+              "value": 2175790143,
+              "target": 1500000000,
+              "note": null
+            },
+            {
+              "name": "cpu-regexp",
+              "value": 43357028,
+              "target": 30000000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 34414141,
+              "target": 24000000,
+              "note": null
+            },
+            {
+              "name": "micro-utf16",
+              "value": 14296235,
+              "target": 10000000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 107092687,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "cpu-promises",
+              "value": 31274310,
+              "target": 22000000,
+              "note": null
+            },
+            {
+              "name": "memory-map-churn",
+              "value": 98683232,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 105066327,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 69021927,
+              "target": 50000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-1000",
+              "value": 1236260,
+              "target": 900000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 88006181,
+              "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "session-store",
+              "value": 11242896,
+              "target": 8500000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-16MiB",
+              "value": 10133004,
+              "target": 8000000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 92975170,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "cell-start",
+              "value": 12242452,
+              "target": 10000000,
+              "note": null
+            },
+            {
+              "name": "stream-pages",
+              "value": 161066865,
+              "target": 135000000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 9125604,
+              "target": 8000000,
+              "note": null
+            },
+            {
               "name": "memory-u8-4MiB",
-              "value": 1725075,
+              "value": 2518725,
               "target": 2500000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 1034650,
+              "value": 1338681,
               "target": 1500000,
               "note": null
             },
             {
-              "name": "session-cold",
-              "value": 204790,
-              "target": 300000,
-              "note": null
-            },
-            {
-              "name": "session-store-long",
-              "value": 50550440,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "session-tools",
-              "value": 25747098,
-              "target": 40000000,
-              "note": null
-            },
-            {
-              "name": "session-warm",
-              "value": 4672309,
-              "target": 8000000,
+              "name": "session-yield",
+              "value": 175747,
+              "target": 200000,
               "note": null
             },
             {
               "name": "session-journal",
-              "value": 2965457,
+              "value": 6467541,
               "target": 9000000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 205051,
+              "target": 300000,
               "note": null
             }
           ]
@@ -791,10 +791,10 @@
           "description": "Bound native time from spawn to exit, including session waits and snapshot I/O.",
           "kind": "time",
           "unit": "ns",
-          "value": 4859000,
-          "item": "memory-u8-16MiB",
-          "score": 89,
-          "target": 4800000,
+          "value": 4445000,
+          "item": "session-warm",
+          "score": 79,
+          "target": 3500000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -802,267 +802,267 @@
           "rollup": "p90",
           "items": [
             {
-              "name": "session-store-long",
-              "value": 39503000,
-              "target": 31000000,
-              "note": null
-            },
-            {
-              "name": "stream-pages",
-              "value": 29945000,
-              "target": 24000000,
-              "note": null
-            },
-            {
-              "name": "session-warm",
-              "value": 4282000,
-              "target": 3500000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 4376000,
-              "target": 3700000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-16MiB",
-              "value": 4859000,
-              "target": 4800000,
-              "note": null
-            },
-            {
-              "name": "session-loops",
-              "value": 1299000,
-              "target": 1400000,
-              "note": null
-            },
-            {
-              "name": "stream-batches",
-              "value": 126066000,
-              "target": 140000000,
-              "note": null
-            },
-            {
-              "name": "cpu-objects",
-              "value": 146885000,
-              "target": 170000000,
-              "note": null
-            },
-            {
-              "name": "stream-search",
-              "value": 6369000,
-              "target": 7400000,
-              "note": null
-            },
-            {
-              "name": "snapshot-thaw",
-              "value": 3656000,
-              "target": 4300000,
-              "note": null
-            },
-            {
-              "name": "cpu-json",
-              "value": 19316000,
-              "target": 23000000,
-              "note": null
-            },
-            {
-              "name": "array-pipeline",
-              "value": 8220000,
-              "target": 9900000,
-              "note": null
-            },
-            {
-              "name": "micro-properties",
-              "value": 2988000,
-              "target": 3600000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 13275000,
-              "target": 16000000,
-              "note": null
-            },
-            {
-              "name": "cpu-promises",
-              "value": 6301000,
-              "target": 7600000,
-              "note": null
-            },
-            {
-              "name": "snapshot-write",
-              "value": 13821000,
-              "target": 17000000,
-              "note": null
-            },
-            {
-              "name": "cpu-calls",
-              "value": 5005000,
-              "target": 6400000,
-              "note": null
-            },
-            {
-              "name": "micro-utf16",
-              "value": 1854000,
-              "target": 2400000,
-              "note": null
-            },
-            {
-              "name": "session-objects",
-              "value": 29838000,
-              "target": 39000000,
-              "note": null
-            },
-            {
               "name": "memory-u8-4MiB",
-              "value": 1909000,
+              "value": 3465000,
               "target": 2500000,
               "note": null
             },
             {
-              "name": "cpu-strings",
-              "value": 12175000,
-              "target": 16000000,
+              "name": "snapshot-thaw",
+              "value": 5572000,
+              "target": 4300000,
               "note": null
             },
             {
-              "name": "app-schema",
-              "value": 8235000,
-              "target": 11000000,
+              "name": "session-store",
+              "value": 4764000,
+              "target": 3700000,
               "note": null
             },
             {
-              "name": "cell-start",
-              "value": 959000,
-              "target": 1300000,
+              "name": "session-store-long",
+              "value": 39527000,
+              "target": 31000000,
               "note": null
             },
             {
-              "name": "cpu-regexp",
-              "value": 7997000,
-              "target": 11000000,
+              "name": "session-warm",
+              "value": 4445000,
+              "target": 3500000,
               "note": null
             },
             {
-              "name": "array-stack",
-              "value": 1374000,
-              "target": 1900000,
+              "name": "session-loops",
+              "value": 1746000,
+              "target": 1400000,
               "note": null
             },
             {
-              "name": "session-heap",
-              "value": 2093000,
-              "target": 2900000,
+              "name": "cpu-calls",
+              "value": 7967000,
+              "target": 6400000,
               "note": null
             },
             {
-              "name": "memory-live-10000",
-              "value": 1936000,
-              "target": 2700000,
+              "name": "stream-pages",
+              "value": 29175000,
+              "target": 24000000,
               "note": null
             },
             {
-              "name": "session-parallel",
-              "value": 1678000,
+              "name": "memory-u8-16MiB",
+              "value": 5823000,
+              "target": 4800000,
+              "note": null
+            },
+            {
+              "name": "stream-search",
+              "value": 8976000,
+              "target": 7400000,
+              "note": null
+            },
+            {
+              "name": "micro-utf16",
+              "value": 2906000,
               "target": 2400000,
               "note": null
             },
             {
-              "name": "session-numeric",
-              "value": 534000,
-              "target": 770000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
-              "value": 1176000,
-              "target": 1700000,
-              "note": null
-            },
-            {
-              "name": "memory-live-100000",
-              "value": 8753000,
-              "target": 13000000,
-              "note": null
-            },
-            {
-              "name": "session-cold",
-              "value": 554000,
-              "target": 830000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 925000,
-              "target": 1400000,
-              "note": null
-            },
-            {
-              "name": "cpu-loop",
-              "value": 786000,
-              "target": 1200000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-1MiB",
-              "value": 1175000,
-              "target": 1800000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-2",
-              "value": 1361000,
-              "target": 2100000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-1",
-              "value": 1480000,
-              "target": 2300000,
-              "note": null
-            },
-            {
-              "name": "memory-live-1000",
-              "value": 894000,
-              "target": 1400000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-4",
-              "value": 1331000,
-              "target": 2100000,
-              "note": null
-            },
-            {
               "name": "session-journal",
-              "value": 3424000,
+              "value": 6629000,
               "target": 5500000,
               "note": null
             },
             {
               "name": "session-sequential",
-              "value": 1898000,
+              "value": 3700000,
               "target": 3100000,
               "note": null
             },
             {
-              "name": "session-yield",
-              "value": 484000,
-              "target": 800000,
+              "name": "cpu-strings",
+              "value": 18952000,
+              "target": 16000000,
               "note": null
             },
             {
-              "name": "micro-float",
-              "value": 2114000,
-              "target": 4000000,
+              "name": "memory-map-churn",
+              "value": 18776000,
+              "target": 16000000,
+              "note": null
+            },
+            {
+              "name": "stream-batches",
+              "value": 163237000,
+              "target": 140000000,
+              "note": null
+            },
+            {
+              "name": "cpu-regexp",
+              "value": 12778000,
+              "target": 11000000,
+              "note": null
+            },
+            {
+              "name": "cpu-promises",
+              "value": 8814000,
+              "target": 7600000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 892000,
+              "target": 770000,
+              "note": null
+            },
+            {
+              "name": "session-objects",
+              "value": 45153000,
+              "target": 39000000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 26576000,
+              "target": 23000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 3115000,
+              "target": 2700000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 11380000,
+              "target": 9900000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 2749000,
+              "target": 2400000,
+              "note": null
+            },
+            {
+              "name": "session-heap",
+              "value": 3312000,
+              "target": 2900000,
               "note": null
             },
             {
               "name": "session-tools",
-              "value": 20324000,
+              "value": 56180000,
               "target": 50000000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 12295000,
+              "target": 11000000,
+              "note": null
+            },
+            {
+              "name": "cpu-objects",
+              "value": 189862000,
+              "target": 170000000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 18791000,
+              "target": 17000000,
+              "note": null
+            },
+            {
+              "name": "cpu-loop",
+              "value": 1310000,
+              "target": 1200000,
+              "note": null
+            },
+            {
+              "name": "memory-live-100000",
+              "value": 14141000,
+              "target": 13000000,
+              "note": null
+            },
+            {
+              "name": "session-yield",
+              "value": 867000,
+              "target": 800000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-2",
+              "value": 2268000,
+              "target": 2100000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 1508000,
+              "target": 1400000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-4",
+              "value": 2244000,
+              "target": 2100000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 882000,
+              "target": 830000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-1MiB",
+              "value": 1905000,
+              "target": 1800000,
+              "note": null
+            },
+            {
+              "name": "cell-start",
+              "value": 1373000,
+              "target": 1300000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 1790000,
+              "target": 1700000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 1984000,
+              "target": 1900000,
+              "note": null
+            },
+            {
+              "name": "memory-live-1000",
+              "value": 1423000,
+              "target": 1400000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-1",
+              "value": 2294000,
+              "target": 2300000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 3575000,
+              "target": 3600000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 3773000,
+              "target": 4000000,
               "note": null
             }
           ]
@@ -1073,10 +1073,10 @@
           "description": "Keep the peak resident memory of each native workload small.",
           "kind": "size",
           "unit": "B",
-          "value": 3051520,
-          "item": "cpu-promises",
+          "value": 3866624,
+          "item": "array-pipeline",
           "score": 89,
-          "target": 3000000,
+          "target": 3800000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -1085,20 +1085,26 @@
           "items": [
             {
               "name": "snapshot-thaw",
-              "value": 6414336,
+              "value": 6451200,
               "target": 6100000,
               "note": null
             },
             {
               "name": "app-schema",
-              "value": 2269184,
+              "value": 2273280,
               "target": 2200000,
               "note": null
             },
             {
               "name": "memory-live-1000",
-              "value": 2142208,
+              "value": 2146304,
               "target": 2100000,
+              "note": null
+            },
+            {
+              "name": "cpu-promises",
+              "value": 3055616,
+              "target": 3000000,
               "note": null
             },
             {
@@ -1108,20 +1114,74 @@
               "note": null
             },
             {
-              "name": "cpu-promises",
-              "value": 3051520,
-              "target": 3000000,
+              "name": "cpu-loop",
+              "value": 2019328,
+              "target": 2000000,
               "note": null
             },
             {
-              "name": "cpu-loop",
-              "value": 2015232,
+              "name": "session-numeric",
+              "value": 2019328,
               "target": 2000000,
               "note": null
             },
             {
               "name": "cell-start",
-              "value": 2011136,
+              "value": 2015232,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "cpu-calls",
+              "value": 2015232,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-2",
+              "value": 2015232,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-4",
+              "value": 2015232,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 2015232,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 2015232,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 2015232,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 2015232,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 2015232,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-yield",
+              "value": 2015232,
               "target": 2000000,
               "note": null
             },
@@ -1132,105 +1192,45 @@
               "note": null
             },
             {
-              "name": "app-shapes-2",
-              "value": 2011136,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-4",
-              "value": 2011136,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "array-stack",
-              "value": 2011136,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "micro-float",
-              "value": 2011136,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "micro-properties",
-              "value": 2011136,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 2011136,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "session-cold",
-              "value": 2011136,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 2011136,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "session-yield",
-              "value": 2011136,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "cpu-calls",
+              "name": "app-generator",
               "value": 2007040,
               "target": 2000000,
               "note": null
             },
             {
-              "name": "app-generator",
-              "value": 2002944,
-              "target": 2000000,
-              "note": null
-            },
-            {
               "name": "micro-utf16",
-              "value": 2797568,
+              "value": 2801664,
               "target": 2800000,
               "note": null
             },
             {
-              "name": "snapshot-write",
-              "value": 9846784,
-              "target": 10000000,
-              "note": null
-            },
-            {
               "name": "memory-live-10000",
-              "value": 3051520,
+              "value": 3055616,
               "target": 3100000,
               "note": null
             },
             {
               "name": "session-heap",
-              "value": 3444736,
+              "value": 3448832,
               "target": 3500000,
               "note": null
             },
             {
               "name": "session-journal",
-              "value": 2457600,
+              "value": 2461696,
               "target": 2500000,
               "note": null
             },
             {
               "name": "session-tools",
-              "value": 2457600,
+              "value": 2461696,
               "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 9818112,
+              "target": 10000000,
               "note": null
             },
             {
@@ -1246,26 +1246,26 @@
               "note": null
             },
             {
+              "name": "session-loops",
+              "value": 2150400,
+              "target": 2200000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 2146304,
+              "target": 2200000,
+              "note": null
+            },
+            {
               "name": "cpu-regexp",
               "value": 4780032,
               "target": 4900000,
               "note": null
             },
             {
-              "name": "session-warm",
-              "value": 2142208,
-              "target": 2200000,
-              "note": null
-            },
-            {
-              "name": "session-loops",
-              "value": 2142208,
-              "target": 2200000,
-              "note": null
-            },
-            {
               "name": "cpu-json",
-              "value": 5156864,
+              "value": 5160960,
               "target": 5300000,
               "note": null
             },
@@ -1276,74 +1276,74 @@
               "note": null
             },
             {
-              "name": "memory-u8-4MiB",
-              "value": 6279168,
-              "target": 6500000,
-              "note": null
-            },
-            {
               "name": "session-objects",
-              "value": 3649536,
+              "value": 3653632,
               "target": 3800000,
               "note": null
             },
             {
               "name": "stream-pages",
-              "value": 20951040,
+              "value": 21012480,
               "target": 22000000,
               "note": null
             },
             {
+              "name": "memory-u8-4MiB",
+              "value": 6201344,
+              "target": 6500000,
+              "note": null
+            },
+            {
               "name": "stream-search",
-              "value": 2273280,
+              "value": 2277376,
               "target": 2400000,
               "note": null
             },
             {
               "name": "session-sequential",
-              "value": 2265088,
+              "value": 2269184,
               "target": 2400000,
               "note": null
             },
             {
               "name": "session-parallel",
-              "value": 2265088,
+              "value": 2269184,
               "target": 2400000,
               "note": null
             },
             {
               "name": "memory-u8-16MiB",
-              "value": 18804736,
+              "value": 18866176,
               "target": 20000000,
               "note": null
             },
             {
               "name": "session-store",
-              "value": 2142208,
+              "value": 2146304,
               "target": 2300000,
               "note": null
             },
             {
               "name": "session-store-long",
-              "value": 2142208,
+              "value": 2146304,
               "target": 2300000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 3051520,
+              "value": 3055616,
               "target": 3300000,
               "note": null
             },
             {
               "name": "stream-batches",
-              "value": 10129408,
+              "value": 10133504,
               "target": 11000000,
               "note": null
             },
             {
               "name": "memory-live-100000",
-              "value": 11833344,
+              "value": 11837440,
               "target": 13000000,
               "note": null
             }
@@ -1355,7 +1355,7 @@
           "description": "Bound Wasm time from spawn to exit, including Node startup, compilation and host waits.",
           "kind": "time",
           "unit": "ns",
-          "value": 174671000,
+          "value": 172535000,
           "item": "app-shapes-1",
           "score": 89,
           "target": 170000000,
@@ -1366,266 +1366,266 @@
           "rollup": "p90",
           "items": [
             {
-              "name": "snapshot-thaw",
-              "value": 60259000,
-              "target": 54000000,
-              "note": null
-            },
-            {
               "name": "cell-start",
-              "value": 50964000,
+              "value": 54942000,
               "target": 47000000,
               "note": null
             },
             {
+              "name": "snapshot-thaw",
+              "value": 61731000,
+              "target": 54000000,
+              "note": null
+            },
+            {
               "name": "session-loops",
-              "value": 1253326000,
+              "value": 1239753000,
               "target": 1200000000,
               "note": null
             },
             {
               "name": "snapshot-write",
-              "value": 124035000,
+              "value": 123692000,
               "target": 120000000,
               "note": null
             },
             {
               "name": "app-shapes-1",
-              "value": 174671000,
+              "value": 172535000,
               "target": 170000000,
               "note": null
             },
             {
-              "name": "memory-live-1000",
-              "value": 54308000,
-              "target": 53000000,
-              "note": null
-            },
-            {
               "name": "app-shapes-4",
-              "value": 184019000,
+              "value": 182622000,
               "target": 180000000,
               "note": null
             },
             {
-              "name": "stream-search",
-              "value": 254577000,
-              "target": 250000000,
+              "name": "session-tools",
+              "value": 160751000,
+              "target": 160000000,
               "note": null
             },
             {
-              "name": "micro-utf16",
-              "value": 71692000,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "session-journal",
-              "value": 66237000,
-              "target": 67000000,
-              "note": null
-            },
-            {
-              "name": "session-yield",
-              "value": 52341000,
+              "name": "memory-live-1000",
+              "value": 52868000,
               "target": 53000000,
               "note": null
             },
             {
+              "name": "stream-search",
+              "value": 248923000,
+              "target": 250000000,
+              "note": null
+            },
+            {
               "name": "cpu-promises",
-              "value": 79566000,
+              "value": 79313000,
               "target": 81000000,
               "note": null
             },
             {
-              "name": "session-tools",
-              "value": 157142000,
-              "target": 160000000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 137449000,
-              "target": 140000000,
-              "note": null
-            },
-            {
               "name": "app-shapes-2",
-              "value": 186253000,
+              "value": 184937000,
               "target": 190000000,
               "note": null
             },
             {
-              "name": "session-parallel",
-              "value": 58646000,
-              "target": 60000000,
-              "note": null
-            },
-            {
-              "name": "session-store-long",
-              "value": 156331000,
-              "target": 160000000,
-              "note": null
-            },
-            {
               "name": "app-schema",
-              "value": 283181000,
+              "value": 282222000,
               "target": 290000000,
               "note": null
             },
             {
-              "name": "session-heap",
-              "value": 67328000,
-              "target": 69000000,
+              "name": "memory-map-churn",
+              "value": 136065000,
+              "target": 140000000,
               "note": null
             },
             {
-              "name": "micro-closures",
-              "value": 85798000,
-              "target": 88000000,
-              "note": null
-            },
-            {
-              "name": "array-pipeline",
-              "value": 331353000,
-              "target": 340000000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-4MiB",
-              "value": 56477000,
-              "target": 58000000,
+              "name": "session-yield",
+              "value": 51438000,
+              "target": 53000000,
               "note": null
             },
             {
               "name": "micro-float",
-              "value": 135979000,
+              "value": 135424000,
               "target": 140000000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 65907000,
-              "target": 68000000,
               "note": null
             },
             {
               "name": "stream-pages",
-              "value": 203520000,
+              "value": 202912000,
               "target": 210000000,
               "note": null
             },
             {
+              "name": "array-pipeline",
+              "value": 328031000,
+              "target": 340000000,
+              "note": null
+            },
+            {
               "name": "cpu-regexp",
-              "value": 86207000,
+              "value": 85688000,
               "target": 89000000,
               "note": null
             },
             {
-              "name": "stream-batches",
-              "value": 956699000,
-              "target": 990000000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 144053000,
-              "target": 150000000,
-              "note": null
-            },
-            {
-              "name": "array-stack",
-              "value": 134391000,
-              "target": 140000000,
-              "note": null
-            },
-            {
-              "name": "session-sequential",
-              "value": 57557000,
-              "target": 60000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-10000",
-              "value": 63034000,
-              "target": 66000000,
+              "name": "micro-closures",
+              "value": 84470000,
+              "target": 88000000,
               "note": null
             },
             {
               "name": "session-warm",
-              "value": 59919000,
+              "value": 60430000,
               "target": 63000000,
               "note": null
             },
             {
-              "name": "cpu-strings",
-              "value": 123482000,
-              "target": 130000000,
+              "name": "session-store",
+              "value": 65124000,
+              "target": 68000000,
               "note": null
             },
             {
-              "name": "cpu-calls",
-              "value": 103568000,
-              "target": 110000000,
+              "name": "stream-batches",
+              "value": 946162000,
+              "target": 990000000,
               "note": null
             },
             {
-              "name": "memory-u8-1MiB",
-              "value": 54598000,
+              "name": "memory-u8-4MiB",
+              "value": 55427000,
               "target": 58000000,
               "note": null
             },
             {
               "name": "session-objects",
-              "value": 206446000,
+              "value": 209629000,
               "target": 220000000,
               "note": null
             },
             {
-              "name": "cpu-json",
-              "value": 119966000,
+              "name": "session-numeric",
+              "value": 142911000,
+              "target": 150000000,
+              "note": null
+            },
+            {
+              "name": "cpu-calls",
+              "value": 104771000,
+              "target": 110000000,
+              "note": null
+            },
+            {
+              "name": "session-journal",
+              "value": 63754000,
+              "target": 67000000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 133059000,
+              "target": 140000000,
+              "note": null
+            },
+            {
+              "name": "micro-utf16",
+              "value": 67340000,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 151692000,
+              "target": 160000000,
+              "note": null
+            },
+            {
+              "name": "cpu-strings",
+              "value": 123134000,
               "target": 130000000,
               "note": null
             },
             {
-              "name": "memory-u8-16MiB",
-              "value": 66436000,
-              "target": 72000000,
+              "name": "session-sequential",
+              "value": 56013000,
+              "target": 60000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-1MiB",
+              "value": 54053000,
+              "target": 58000000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 55868000,
+              "target": 60000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 61355000,
+              "target": 66000000,
+              "note": null
+            },
+            {
+              "name": "session-heap",
+              "value": 64061000,
+              "target": 69000000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 118160000,
+              "target": 130000000,
               "note": null
             },
             {
               "name": "cpu-loop",
-              "value": 785998000,
+              "value": 779825000,
               "target": 860000000,
               "note": null
             },
             {
-              "name": "session-cold",
-              "value": 42940000,
-              "target": 47000000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
-              "value": 109531000,
-              "target": 120000000,
-              "note": null
-            },
-            {
               "name": "micro-properties",
-              "value": 191375000,
+              "value": 188656000,
               "target": 210000000,
               "note": null
             },
             {
+              "name": "memory-u8-16MiB",
+              "value": 64264000,
+              "target": 72000000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 106172000,
+              "target": 120000000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 41516000,
+              "target": 47000000,
+              "note": null
+            },
+            {
               "name": "memory-live-100000",
-              "value": 139463000,
+              "value": 140506000,
               "target": 160000000,
               "note": null
             },
             {
               "name": "cpu-objects",
-              "value": 1793573000,
+              "value": 1772022000,
               "target": 2100000000,
               "note": null
             }
@@ -1637,8 +1637,8 @@
           "description": "Keep each Wasm workload's peak resident memory small, including its Node host.",
           "kind": "size",
           "unit": "B",
-          "value": 69722112,
-          "item": "session-heap",
+          "value": 69406720,
+          "item": "memory-live-10000",
           "score": 90,
           "target": 71000000,
           "default": null,
@@ -1649,265 +1649,265 @@
           "items": [
             {
               "name": "cell-start",
-              "value": 66236416,
+              "value": 65318912,
               "target": 65000000,
               "note": null
             },
             {
               "name": "cpu-regexp",
-              "value": 71495680,
+              "value": 71442432,
               "target": 72000000,
               "note": null
             },
             {
               "name": "micro-closures",
-              "value": 76226560,
+              "value": 75804672,
               "target": 77000000,
               "note": null
             },
             {
-              "name": "session-store",
-              "value": 70955008,
-              "target": 72000000,
-              "note": null
-            },
-            {
-              "name": "session-heap",
-              "value": 69722112,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-10000",
-              "value": 69591040,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "stream-pages",
-              "value": 85250048,
-              "target": 87000000,
-              "note": null
-            },
-            {
               "name": "app-generator",
-              "value": 79368192,
+              "value": 79294464,
               "target": 81000000,
               "note": null
             },
             {
-              "name": "snapshot-thaw",
-              "value": 69529600,
+              "name": "memory-live-10000",
+              "value": 69406720,
               "target": 71000000,
               "note": null
             },
             {
-              "name": "session-loops",
-              "value": 68476928,
+              "name": "memory-map-churn",
+              "value": 81121280,
+              "target": 83000000,
+              "note": null
+            },
+            {
+              "name": "session-heap",
+              "value": 69279744,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "session-store",
+              "value": 70238208,
+              "target": 72000000,
+              "note": null
+            },
+            {
+              "name": "session-sequential",
+              "value": 68231168,
               "target": 70000000,
               "note": null
             },
             {
               "name": "array-stack",
-              "value": 68456448,
+              "value": 68210688,
               "target": 70000000,
               "note": null
             },
             {
-              "name": "memory-map-churn",
-              "value": 81149952,
-              "target": 83000000,
+              "name": "session-loops",
+              "value": 68067328,
+              "target": 70000000,
               "note": null
             },
             {
-              "name": "session-objects",
-              "value": 71204864,
-              "target": 73000000,
+              "name": "cpu-json",
+              "value": 90345472,
+              "target": 93000000,
               "note": null
             },
             {
-              "name": "cpu-strings",
-              "value": 76025856,
-              "target": 78000000,
-              "note": null
-            },
-            {
-              "name": "session-sequential",
-              "value": 68108288,
+              "name": "memory-live-1000",
+              "value": 67960832,
               "target": 70000000,
               "note": null
             },
             {
               "name": "snapshot-write",
-              "value": 75841536,
+              "value": 75694080,
               "target": 78000000,
               "note": null
             },
             {
-              "name": "session-journal",
-              "value": 69877760,
-              "target": 72000000,
+              "name": "cpu-strings",
+              "value": 75673600,
+              "target": 78000000,
+              "note": null
+            },
+            {
+              "name": "stream-search",
+              "value": 67821568,
+              "target": 70000000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 67858432,
+              "value": 67801088,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "session-journal",
+              "value": 69734400,
+              "target": 72000000,
+              "note": null
+            },
+            {
+              "name": "cpu-loop",
+              "value": 67645440,
               "target": 70000000,
               "note": null
             },
             {
               "name": "session-warm",
-              "value": 69783552,
+              "value": 69554176,
               "target": 72000000,
               "note": null
             },
             {
-              "name": "session-numeric",
-              "value": 67825664,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "array-pipeline",
-              "value": 78458880,
-              "target": 81000000,
-              "note": null
-            },
-            {
               "name": "memory-live-100000",
-              "value": 78438400,
+              "value": 78233600,
               "target": 81000000,
-              "note": null
-            },
-            {
-              "name": "stream-search",
-              "value": 67764224,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-16MiB",
-              "value": 86077440,
-              "target": 89000000,
-              "note": null
-            },
-            {
-              "name": "session-tools",
-              "value": 72495104,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "cpu-loop",
-              "value": 67620864,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-1000",
-              "value": 67600384,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "cpu-calls",
-              "value": 67571712,
-              "target": 70000000,
               "note": null
             },
             {
               "name": "session-parallel",
-              "value": 68485120,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "micro-float",
-              "value": 68382720,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "cpu-json",
-              "value": 89493504,
-              "target": 93000000,
-              "note": null
-            },
-            {
-              "name": "session-store-long",
-              "value": 73105408,
-              "target": 76000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-1",
-              "value": 68153344,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-4",
-              "value": 68128768,
+              "value": 68558848,
               "target": 71000000,
               "note": null
             },
             {
               "name": "app-shapes-2",
-              "value": 68124672,
+              "value": 68354048,
               "target": 71000000,
               "note": null
             },
             {
-              "name": "memory-u8-4MiB",
-              "value": 71843840,
-              "target": 75000000,
+              "name": "cpu-calls",
+              "value": 67383296,
+              "target": 70000000,
               "note": null
             },
             {
-              "name": "micro-properties",
-              "value": 67985408,
+              "name": "micro-float",
+              "value": 68345856,
               "target": 71000000,
               "note": null
             },
             {
               "name": "micro-utf16",
-              "value": 70799360,
+              "value": 71159808,
               "target": 74000000,
               "note": null
             },
             {
-              "name": "cpu-promises",
-              "value": 71639040,
+              "name": "session-numeric",
+              "value": 67305472,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-4MiB",
+              "value": 72101888,
               "target": 75000000,
               "note": null
             },
             {
-              "name": "session-cold",
-              "value": 61804544,
-              "target": 65000000,
+              "name": "micro-properties",
+              "value": 68210688,
+              "target": 71000000,
               "note": null
             },
             {
-              "name": "session-yield",
-              "value": 65515520,
-              "target": 69000000,
+              "name": "app-shapes-1",
+              "value": 68202496,
+              "target": 71000000,
               "note": null
             },
             {
-              "name": "app-schema",
-              "value": 82657280,
+              "name": "app-shapes-4",
+              "value": 68161536,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-16MiB",
+              "value": 85356544,
               "target": 89000000,
               "note": null
             },
             {
-              "name": "stream-batches",
-              "value": 134623232,
-              "target": 150000000,
+              "name": "app-schema",
+              "value": 85123072,
+              "target": 89000000,
+              "note": null
+            },
+            {
+              "name": "cpu-promises",
+              "value": 71614464,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "snapshot-thaw",
+              "value": 67788800,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 61984768,
+              "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "stream-pages",
+              "value": 82812928,
+              "target": 87000000,
+              "note": null
+            },
+            {
+              "name": "session-objects",
+              "value": 69439488,
+              "target": 73000000,
+              "note": null
+            },
+            {
+              "name": "session-yield",
+              "value": 65634304,
+              "target": 69000000,
+              "note": null
+            },
+            {
+              "name": "session-tools",
+              "value": 71163904,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 71720960,
+              "target": 76000000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 76197888,
+              "target": 81000000,
               "note": null
             },
             {
               "name": "cpu-objects",
-              "value": 132042752,
+              "value": 134930432,
+              "target": 150000000,
+              "note": null
+            },
+            {
+              "name": "stream-batches",
+              "value": 134635520,
               "target": 150000000,
               "note": null
             }
@@ -1929,7 +1929,7 @@
           "description": "Keep the JavaScript module within its byte budget.",
           "kind": "size",
           "unit": "B",
-          "value": 859872,
+          "value": 860409,
           "item": null,
           "score": 86,
           "target": 780000,
@@ -1946,7 +1946,7 @@
           "description": "Keep the module with both parsers within its byte budget.",
           "kind": "size",
           "unit": "B",
-          "value": 876429,
+          "value": 876966,
           "item": null,
           "score": 86,
           "target": 796000,
@@ -4345,7 +4345,7 @@
               "name": "bindings/rust/src/lib.rs",
               "value": false,
               "target": null,
-              "note": "line 108: usize"
+              "note": "line 108: usize; line 110: usize; line 111: usize; line 126: usize; line 489: usize"
             },
             {
               "name": "bindings/rust/src/providers.rs",
@@ -5191,7 +5191,7 @@
               "name": "bindings/rust/src/lib.rs",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 30 functions: default (0, line 57), restricted (0, line 67), budget (0, line 89)"
+              "note": "0 assertions in 32 functions: default (0, line 57), restricted (0, line 67), budget (0, line 89)"
             },
             {
               "name": "bindings/rust/src/listeners.rs",
@@ -5245,7 +5245,7 @@
               "name": "bindings/rust/src/session.rs",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 25 functions: default (0, line 28), stored (0, line 44), context (0, line 51)"
+              "note": "0 assertions in 26 functions: default (0, line 30), stored (0, line 47), bytes (0, line 54)"
             },
             {
               "name": "bindings/ts/examples/basic.ts",
@@ -5299,7 +5299,7 @@
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 72 functions: limit (0, line 28), serialize (0, line 34), argument (0, line 40)"
+              "note": "0 assertions in 74 functions: limit (0, line 28), serialize (0, line 34), base64 (0, line 44)"
             },
             {
               "name": "bindings/ts/src/internal/Files.ts",
@@ -5579,9 +5579,9 @@
             },
             {
               "name": "src/sdk/root.zig",
-              "value": 0.2608695652173913,
+              "value": 0.26993865030674846,
               "target": null,
-              "note": "42 assertions in 161 functions: cap (0, line 26), effective (0, line 31), call (0, line 98)"
+              "note": "44 assertions in 163 functions: cap (0, line 29), effective (0, line 34), call (0, line 101)"
             },
             {
               "name": "src/natives.zig",
@@ -5833,7 +5833,7 @@
               "name": "bindings/rust/examples/parity.rs",
               "value": 1,
               "target": null,
-              "note": "6 assertions in 6 functions: main (0, line 13), library (0, line 107), sources (0, line 137)"
+              "note": "6 assertions in 6 functions: main (0, line 13), library (0, line 119), sources (0, line 149)"
             },
             {
               "name": "bindings/rust/examples/providers.rs",
@@ -6073,7 +6073,7 @@
               "name": "src/sdk/root.zig",
               "value": false,
               "target": null,
-              "note": "line 318: fill: assert(diag.output.len == 0 or outcome.ending != .cancelled); line 319: fill: assert(diag.stored.len == 0 or outcome.ending != .cancelled); line 728: exec: assert(outcome.ending != .ok or !self.unavailable); line 993: update: assert(cell.current.status != .limited or cell.current.limit != null); line 1252: finish: assert(owned.ending != .cancelled or owned.output.len == 0) (and 2 more)"
+              "note": "line 321: fill: assert(diag.output.len == 0 or outcome.ending != .cancelled); line 322: fill: assert(diag.stored.len == 0 or outcome.ending != .cancelled); line 774: exec: assert(outcome.ending != .ok or !self.unavailable); line 1039: update: assert(cell.current.status != .limited or cell.current.limit != null); line 1298: finish: assert(owned.ending != .cancelled or owned.output.len == 0) (and 2 more)"
             },
             {
               "name": ".github/changes.ts",
@@ -9708,7 +9708,7 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.7717391304347826,
+          "value": 0.7663043478260869,
           "item": null,
           "score": 77,
           "target": null,
@@ -9734,7 +9734,13 @@
               "name": "bindings/rust/examples/parity.rs",
               "value": false,
               "target": null,
-              "note": "line 13: main has 92 lines; this function has too many lines (90/70) (clippy::too_many_lines)"
+              "note": "line 13: main has 104 lines; this function has too many lines (101/70) (clippy::too_many_lines)"
+            },
+            {
+              "name": "bindings/rust/src/lib.rs",
+              "value": false,
+              "target": null,
+              "note": "line 452: allocate has 79 lines; this function has too many lines (72/70) (clippy::too_many_lines)"
             },
             {
               "name": "bindings/rust/src/report.rs",
@@ -9794,7 +9800,7 @@
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": false,
               "target": null,
-              "note": "line 114: open has 91 lines; line 334: session has 78 lines"
+              "note": "line 144: open has 91 lines; line 364: session has 78 lines"
             },
             {
               "name": "bindings/ts/src/internal/Files.ts",
@@ -9932,7 +9938,7 @@
               "name": "src/sdk/root.zig",
               "value": false,
               "target": null,
-              "note": "line 1738: install has 93 lines"
+              "note": "line 1784: install has 93 lines"
             },
             {
               "name": "src/vm.zig",
@@ -10092,12 +10098,6 @@
             },
             {
               "name": "bindings/rust/examples/store_parity.rs",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bindings/rust/src/lib.rs",
               "value": true,
               "target": null,
               "note": null
@@ -10884,9 +10884,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.6787564766839378,
+          "value": 0.6735751295336787,
           "item": null,
-          "score": 68,
+          "score": 67,
           "target": null,
           "default": null,
           "note": null,
@@ -10971,6 +10971,12 @@
               "value": false,
               "target": null,
               "note": "line 14: 102 columns; line 16: 103 columns; line 24: 104 columns"
+            },
+            {
+              "name": "examples/inputs.zig",
+              "value": false,
+              "target": null,
+              "note": "line 24: 109 columns"
             },
             {
               "name": "examples/os.zig",
@@ -11162,7 +11168,7 @@
               "name": "src/sdk/root.zig",
               "value": false,
               "target": null,
-              "note": "line 494: 102 columns; line 757: 107 columns; line 1085: 101 columns; line 1796: 114 columns; line 1798: 126 columns (and 5 more)"
+              "note": "line 803: 107 columns; line 1131: 101 columns; line 1842: 114 columns; line 1844: 126 columns; line 1845: 129 columns (and 4 more)"
             },
             {
               "name": "src/sdk/sqlite.zig",
@@ -11216,7 +11222,7 @@
               "name": "tests/sdk/parity.ts",
               "value": false,
               "target": null,
-              "note": "line 77: 103 columns; line 240: 104 columns; line 255: 103 columns; line 285: 107 columns; line 319: 105 columns (and 2 more)"
+              "note": "line 77: 103 columns; line 266: 104 columns; line 281: 103 columns; line 311: 107 columns; line 345: 105 columns (and 2 more)"
             },
             {
               "name": "tests/sdk/store.ts",
@@ -11652,12 +11658,6 @@
             },
             {
               "name": "examples/hello.zig",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "examples/inputs.zig",
               "value": true,
               "target": null,
               "note": null
@@ -16472,7 +16472,7 @@
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": false,
               "target": null,
-              "note": "line 206: Function 'validateInput' has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
+              "note": "line 236: Function 'validateInput' has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
             },
             {
               "name": "bindings/ts/src/internal/Files.ts",
@@ -16842,9 +16842,9 @@
           "description": "Do not destructure parameters in the signature. Take each parameter whole and destructure it in the body.",
           "kind": "check",
           "unit": null,
-          "value": 0.9047619047619048,
+          "value": 0.8888888888888888,
           "item": null,
-          "score": 90,
+          "score": 89,
           "target": null,
           "default": null,
           "note": null,
@@ -16887,6 +16887,12 @@
               "value": false,
               "target": null,
               "note": "line 15: function destructures a parameter"
+            },
+            {
+              "name": "tests/sdk/parity.ts",
+              "value": false,
+              "target": null,
+              "note": "line 111: function destructures a parameter (and 1 more)"
             },
             {
               "name": ".github/changes.ts",
@@ -17208,12 +17214,6 @@
             },
             {
               "name": "tests/sdk/package.ts",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "tests/sdk/parity.ts",
               "value": true,
               "target": null,
               "note": null
@@ -34516,7 +34516,7 @@
       "title": "Commits",
       "subject": null,
       "description": null,
-      "score": 90,
+      "score": 91,
       "rounds": 1,
       "metrics": [
         {
@@ -34535,6 +34535,18 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "87d0c3a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "abd2a36",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "5e6c796",
               "value": true,
@@ -34819,18 +34831,6 @@
             },
             {
               "name": "7946267",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d79ef43",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e0a8354",
               "value": true,
               "target": null,
               "note": null
@@ -34854,6 +34854,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "87d0c3a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "abd2a36",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5e6c796",
               "value": true,
               "target": null,
@@ -35137,18 +35149,6 @@
             },
             {
               "name": "7946267",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d79ef43",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e0a8354",
               "value": true,
               "target": null,
               "note": null
@@ -35172,6 +35172,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "87d0c3a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "abd2a36",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5e6c796",
               "value": true,
               "target": null,
@@ -35455,18 +35467,6 @@
             },
             {
               "name": "7946267",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d79ef43",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e0a8354",
               "value": true,
               "target": null,
               "note": null
@@ -35490,6 +35490,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "87d0c3a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "abd2a36",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5e6c796",
               "value": true,
               "target": null,
@@ -35776,18 +35788,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "d79ef43",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e0a8354",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -35797,9 +35797,9 @@
           "description": "Put a blank line before the body and the footer, and wrap them at 100 characters (commitlint `body-leading-blank`, `body-max-line-length`, and the matching footer rules).",
           "kind": "check",
           "unit": null,
-          "value": 0.24,
+          "value": 0.28,
           "item": null,
-          "score": 24,
+          "score": 28,
           "target": null,
           "default": null,
           "note": null,
@@ -36024,16 +36024,16 @@
               "note": "footer must have leading blank line: docs(spec): name the problems and results in 17 research papers"
             },
             {
-              "name": "d79ef43",
-              "value": false,
+              "name": "87d0c3a",
+              "value": true,
               "target": null,
-              "note": "footer must have leading blank line: build: run Verify through native Zig test groups"
+              "note": null
             },
             {
-              "name": "e0a8354",
-              "value": false,
+              "name": "abd2a36",
+              "value": true,
               "target": null,
-              "note": "footer must have leading blank line: docs(spec): lead each research paper with the design and its tradeoffs"
+              "note": null
             },
             {
               "name": "5e6c796",
@@ -36126,6 +36126,18 @@
           "rollup": null,
           "items": [
             {
+              "name": "87d0c3a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "abd2a36",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5e6c796",
               "value": true,
               "target": null,
@@ -36409,18 +36421,6 @@
             },
             {
               "name": "7946267",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d79ef43",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e0a8354",
               "value": true,
               "target": null,
               "note": null
@@ -36450,6 +36450,18 @@
               "note": "\"bound\" is not a base form"
             },
             {
+              "name": "87d0c3a",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "abd2a36",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5e6c796",
               "value": true,
               "target": null,
@@ -36727,18 +36739,6 @@
             },
             {
               "name": "7946267",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "d79ef43",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "e0a8354",
               "value": true,
               "target": null,
               "note": null
@@ -38878,7 +38878,7 @@
               "name": "bindings/rust/src/run.rs",
               "value": false,
               "target": null,
-              "note": "scanner, Cargo default features and configured target: `ExecOptions.on_event` in bindings/rust/src/run.rs accessed at `bindings/rust/src/run.rs:233` | `ExecOptions.tools` in bindings/rust/src/run.rs accessed at `bindings/rust/src/session.rs:220`, `bindings/rust/src/session.rs:224` | `ExecOptions.cancel` in bindings/rust/src/run.rs accessed at `bindings/rust/src/session.rs:214`"
+              "note": "scanner, Cargo default features and configured target: `ExecOptions.on_event` in bindings/rust/src/run.rs accessed at `bindings/rust/src/run.rs:233` | `ExecOptions.tools` in bindings/rust/src/run.rs accessed at `bindings/rust/src/session.rs:230`, `bindings/rust/src/session.rs:234` | `ExecOptions.cancel` in bindings/rust/src/run.rs accessed at `bindings/rust/src/session.rs:224`"
             },
             {
               "name": "src/files/storage.zig",
@@ -38890,7 +38890,7 @@
               "name": "src/sdk/root.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `Policy.branch` in src/sdk/root.zig accessed at `src/sdk/root.zig:1952` | `Policy.meter` in src/sdk/root.zig accessed at `src/sdk/root.zig:2703` | `Policy.parent_tree` in src/sdk/root.zig accessed at `src/sdk/root.zig:2704` | `Policy.depth` in src/sdk/root.zig accessed at `src/sdk/root.zig:2705` | `Job.policy` in src/sdk/root.zig accessed at `src/sdk/root.zig:1397`, `src/sdk/root.zig:1517` | `Job.wake` in src/sdk/root.zig accessed at `src/sdk/root.zig:1517`"
+              "note": "source scanner: `Policy.branch` in src/sdk/root.zig accessed at `src/sdk/root.zig:1998` | `Policy.meter` in src/sdk/root.zig accessed at `src/sdk/root.zig:2750` | `Policy.parent_tree` in src/sdk/root.zig accessed at `src/sdk/root.zig:2751` | `Policy.depth` in src/sdk/root.zig accessed at `src/sdk/root.zig:2752` | `Job.policy` in src/sdk/root.zig accessed at `src/sdk/root.zig:1443`, `src/sdk/root.zig:1563` | `Job.wake` in src/sdk/root.zig accessed at `src/sdk/root.zig:1563`"
             },
             {
               "name": ".github/changes.ts",
@@ -39286,7 +39286,7 @@
               "name": "bindings/rust/src/lib.rs",
               "value": null,
               "target": null,
-              "note": "scanner, Cargo default features and configured target: unresolved receiver of context at bindings/rust/src/session.rs:52"
+              "note": "scanner, Cargo default features and configured target: unresolved receiver of context at bindings/rust/src/session.rs:62"
             },
             {
               "name": "bindings/rust/src/listeners.rs",
@@ -39304,7 +39304,7 @@
               "name": "bindings/rust/src/sandbox.rs",
               "value": null,
               "target": null,
-              "note": "scanner, Cargo default features and configured target: unresolved receiver of shared at bindings/rust/src/session.rs:110"
+              "note": "scanner, Cargo default features and configured target: unresolved receiver of shared at bindings/rust/src/session.rs:120"
             },
             {
               "name": "bindings/rust/src/sandbox/files.rs",
@@ -45143,7 +45143,7 @@
       "subject": null,
       "metric": "message-body",
       "item": null,
-      "items": 38,
+      "items": 36,
       "value": false,
       "target": true,
       "gain": 9
@@ -45189,12 +45189,52 @@
       "gain": 3
     },
     {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "native",
+      "item": "stream-search",
+      "items": 1,
+      "value": 8976000,
+      "target": 6000000,
+      "gain": 2
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "native",
+      "item": "micro-utf16",
+      "items": 1,
+      "value": 2906000,
+      "target": 2000000,
+      "gain": 2
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "native",
+      "item": "session-objects",
+      "items": 1,
+      "value": 44754000,
+      "target": 32000000,
+      "gain": 2
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "native",
+      "item": "app-schema",
+      "items": 1,
+      "value": 12295000,
+      "target": 9000000,
+      "gain": 2
+    },
+    {
       "category": "wasm",
       "subject": null,
       "metric": "js-bytes",
       "item": null,
       "items": 1,
-      "value": 859872,
+      "value": 860409,
       "target": 780000,
       "gain": 2
     },
@@ -45204,7 +45244,7 @@
       "metric": "ts-bytes",
       "item": null,
       "items": 1,
-      "value": 876429,
+      "value": 876966,
       "target": 796000,
       "gain": 2
     },
@@ -45214,7 +45254,7 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 471399,
+      "value": 471767,
       "target": 275000,
       "gain": 2
     },
@@ -45263,7 +45303,7 @@
       "subject": null,
       "metric": "line-length",
       "item": null,
-      "items": 62,
+      "items": 63,
       "value": false,
       "target": true,
       "gain": 1
@@ -45293,7 +45333,7 @@
       "subject": null,
       "metric": "function-length",
       "item": null,
-      "items": 42,
+      "items": 43,
       "value": false,
       "target": true,
       "gain": 1
@@ -45359,6 +45399,56 @@
       "gain": 1
     },
     {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "wasm-exec",
+      "item": "snapshot-thaw",
+      "items": 1,
+      "value": 13890919,
+      "target": 8000000,
+      "gain": 1
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "wasm-exec",
+      "item": "app-shapes-1",
+      "items": 1,
+      "value": 150608509,
+      "target": 90000000,
+      "gain": 1
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "wasm-exec",
+      "item": "session-objects",
+      "items": 1,
+      "value": 248715384,
+      "target": 150000000,
+      "gain": 1
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "wasm-exec",
+      "item": "app-shapes-2",
+      "items": 1,
+      "value": 162010719,
+      "target": 100000000,
+      "gain": 1
+    },
+    {
+      "category": "benchmarks",
+      "subject": null,
+      "metric": "wasm-exec",
+      "item": "session-sequential",
+      "items": 1,
+      "value": 4045243,
+      "target": 2500000,
+      "gain": 1
+    },
+    {
       "category": "architecture",
       "subject": null,
       "metric": "namespace-imports",
@@ -45377,7 +45467,7 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 303024
+      "after": 303569
     },
     {
       "category": "cells",
@@ -45386,7 +45476,7 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 471399
+      "after": 471767
     },
     {
       "category": "correctness",
@@ -46358,7 +46448,7 @@
       "item": null,
       "change": "better",
       "before": 863836,
-      "after": 859872
+      "after": 860409
     },
     {
       "category": "wasm",
@@ -46367,7 +46457,7 @@
       "item": null,
       "change": "better",
       "before": 880772,
-      "after": 876429
+      "after": 876966
     }
   ],
   "comparison": null
