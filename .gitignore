@@ -6,3 +6,4 @@ states/
 .uphill/
 # A test262 checkout for `zig build test262`, never committed.
 vendor/test262/
+.amp/portals/*

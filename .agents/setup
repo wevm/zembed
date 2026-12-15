@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Prepares an Amp orb for zembed: the pinned Zig, wasm-opt, tla2tools.jar and Lean from
+# tools/ci/install.sh, Java 21 for TLC, the pinned Rust with clippy and the wasm32 target, Node 24
+# beside the orb's Node 26, and the TypeScript packages. Each step skips work already present.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+tools="$HOME/.cache/zembed-tools"
+bin=/usr/local/bin
+zig_dir="$tools/zig-x86_64-linux-0.17.1"
+lean_dir="$tools/lean-4.36.0-linux"
+node24=24.22.3
+
+step() { printf '[setup] %s (%ss)\n' "$1" "$SECONDS"; }
+
+step "Java"
+if ! command -v java >/dev/null; then
+  sudo apt-get update -qq
+  sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+    openjdk-21-jre-headless zstd >/dev/null
+fi
+
+step "Zig, wasm-opt, tla2tools.jar and Lean"
+if [[ ! -x $zig_dir/zig || ! -x $lean_dir/bin/lean || ! -f $tools/tla2tools.jar ]]; then
+  rm -rf "$tools"
+  tools/ci/install.sh "$tools" --lean >/dev/null
+fi
+ln -sf "$zig_dir/zig" "$bin/zig"
+ln -sf "$tools/binaryen-version_133/bin/wasm-opt" "$bin/wasm-opt"
+# Lean finds its library through the resolved executable path, so a symlink works.
+ln -sf "$lean_dir/bin/lean" "$bin/lean"
+
+step "Rust"
+if [[ ! -x $HOME/.cargo/bin/rustup ]]; then
+  curl --compressed -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal \
+    --default-toolchain none --no-modify-path >/dev/null
+fi
+for tool in cargo rustc rustup cargo-clippy clippy-driver rustfmt cargo-fmt; do
+  ln -sf "$HOME/.cargo/bin/$tool" "$bin/$tool"
+done
+# rust-toolchain.toml pins the channel and components. The SDK builds also need wasm32.
+rustup show active-toolchain >/dev/null 2>&1 || rustup toolchain install >/dev/null
+rustup target list --installed | grep -qx wasm32-unknown-unknown ||
+  rustup target add wasm32-unknown-unknown >/dev/null
+
+step "Node $node24"
+if [[ ! -x $tools/node-v$node24-linux-x64/bin/node ]]; then
+  curl --compressed -fsSL "https://nodejs.org/dist/v$node24/node-v$node24-linux-x64.tar.xz" |
+    tar -xJ -C "$tools"
+fi
+# The orb's `node` stays Node 26. Run a suite on Node 24 with PATH="$(dirname "$(readlink -f
+# "$(which node24)")"):$PATH".
+ln -sf "$tools/node-v$node24-linux-x64/bin/node" "$bin/node24"
+
+step "TypeScript packages"
+pnpm -C bindings/ts install --frozen-lockfile --reporter=silent
+
+step "Done"
+zig version
+java -version 2>&1 | head -1
+lean --version
+cargo clippy --version
+wasm-opt --version
+node24 --version
