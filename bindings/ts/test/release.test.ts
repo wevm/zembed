@@ -50,16 +50,35 @@ test('plans one patch or minor release and never republishes a tagged commit', (
     git('tag', 'v0.4.9')
     expect(plan()).toBe('')
 
-    commit('feat: add timers!')
+    commit(
+      'feat: add timers!\n\nRelease example:\n```js\nsetTimeout(run, 10)\n```\n\nChecks passed.',
+    )
     commit('fix(cell): keep pending calls')
-    const notes = '### Features\n\n- Added timers.\n\n### Fixes\n\n- Kept pending calls.'
+    const notes = [
+      '### Features',
+      '- Added timers.',
+      '  ```js\n  setTimeout(run, 10)\n  ```',
+      '### Fixes',
+      '- Kept pending calls.',
+    ].join('\n\n')
     expect(plan()).toBe(`## 0.4.10\n\n${notes}\n`)
 
-    commit('feat(cell)!: drop a flag')
-    commit('refactor!: rename a method')
-    expect(plan('--write')).toBe(
-      `## 0.5.0\n\n${notes}\n\n### Breaking changes\n\n- Renamed a method.\n- Dropped a flag.\n`,
+    commit('feat(cell)!: drop a flag\n\nRelease example:\n```diff\n-run(true)\n+run()\n```')
+    commit(
+      'refactor!: rename a method\n\n```sh\nprivate-check\n```\n\nRelease example:\n\n' +
+        '```ts\n// Before\ncell.run()\n// After\ncell.exec()\n```',
     )
+    const entry = [
+      '## 0.5.0',
+      notes,
+      '### Breaking changes',
+      '- Renamed a method.',
+      '  ```ts\n  // Before\n  cell.run()\n  // After\n  cell.exec()\n  ```',
+      '- Dropped a flag.',
+      '  ```diff\n  -run(true)\n  +run()\n  ```',
+    ].join('\n\n')
+    expect(plan('--write')).toBe(`${entry}\n`)
+    expect(Fs.readFileSync(file('CHANGELOG.md'), 'utf8')).toBe(`# Changelog\n\n${entry}\n`)
     expect(Fs.readFileSync(file('output'), 'utf8')).toBe('publish=v0.5.0\n')
     Child.execFileSync(process.execPath, ['bindings/ts/scripts/version.ts'], { cwd })
     git('switch', '-q', '--detach')

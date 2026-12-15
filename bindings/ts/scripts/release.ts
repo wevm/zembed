@@ -19,14 +19,19 @@ function past(word: string) {
   return new Inflectors(word).toPast()
 }
 
-function bullet(subject: string) {
+function bullet(subject: string, body: string) {
   const sentence = subject
     .replace(/^[a-z]+/i, (word) => past(word.toLowerCase()))
     .replace(/\band ([a-z]+) (?=\S+ \S+)/g, (phrase, word: string) => {
       if (!Object.hasOwn(infinitives, word) && !word.endsWith('ate')) return phrase
       return `and ${past(word)} `
     })
-  return `- ${sentence.charAt(0).toUpperCase()}${sentence.slice(1).replace(/[.!]+$/, '')}.`
+  const summary = `- ${sentence.charAt(0).toUpperCase()}${sentence.slice(1).replace(/[.!]+$/, '')}.`
+
+  // Publish only marked fences. Commit bodies also contain checks and review notes.
+  const examples = /^Release example:\n\n?(```[^\n]*\n[\s\S]*?^```$)/gm
+  const blocks = Array.from(body.matchAll(examples), (match) => match[1]!.replace(/^./gm, '  $&'))
+  return [summary, ...blocks].join('\n\n')
 }
 
 function plan() {
@@ -35,17 +40,19 @@ function plan() {
   const tag = tags.split('\n').find((name) => /^v\d+\.\d+\.\d+$/.test(name))
   if (tag && git('rev-list', '-1', 'HEAD', '--not', tag) === '') return
   const previous = tag?.slice(1) ?? '0.0.0'
-  const subjects = git('log', '--format=%s', tag ? `${tag}..HEAD` : 'HEAD')
-  if (!subjects) return
+  const log = git('log', '-z', '--format=%s%n%b', tag ? `${tag}..HEAD` : 'HEAD')
+  if (!log) return
 
   const breaking: string[] = []
   const features: string[] = []
   const fixes: string[] = []
   const maintenance: string[] = []
-  for (const line of subjects.split('\n')) {
+  for (const commit of log.split('\0')) {
+    if (!commit) continue
+    const [line = '', ...body] = commit.split('\n')
     if (line.startsWith('Merge ')) continue
     const match = /^([\w-]+)(?:\([^)]+\))?(!)?:\s+(.+)$/.exec(line)
-    const note = bullet(match?.[3] ?? line)
+    const note = bullet(match?.[3] ?? line, body.join('\n'))
     if (match?.[2]) breaking.push(note)
     else if (match?.[1] === 'feat' || match?.[1] === 'perf') features.push(note)
     else if (match?.[1] === 'fix') fixes.push(note)
@@ -59,7 +66,8 @@ function plan() {
   const sections = { Features: features, Fixes: fixes, 'Breaking changes': breaking }
   const notes = []
   for (const [title, items] of Object.entries(sections)) {
-    if (items.length) notes.push(`### ${title}\n\n${items.join('\n')}`)
+    const separator = items.some((item) => item.includes('\n')) ? '\n\n' : '\n'
+    if (items.length) notes.push(`### ${title}\n\n${items.join(separator)}`)
   }
   return { tag, version, notes: notes.join('\n\n') || maintenance.join('\n') }
 }

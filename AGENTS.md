@@ -401,6 +401,30 @@ Apply its writing rules, not its dictionary.
 - **Push small commits,** one logical change each. Work that has not passed `zig build verify` goes to a branch.
 - **Never commit generated output:** `zig-out/`, `.zig-cache/`, `vendor/test262/`, or `/tmp` graphs.
 
+### Release notes
+
+- **Commit body.** Put `Release example:` on its own line before each triple-backtick block. The planner copies only marked blocks into the changelog and GitHub release. Keep them in the final commit when squashing.
+- **New features.** Show each feature with a minimal call in the language of the example. Copy it from a working example.
+- **Breaking changes.** For each `!` change, show the migration in a `diff` block or label the old and new calls `Before` and `After` inside one block.
+- **Preview.** Run `pnpm --dir bindings/ts release:plan` after committing. Check that each example appears under the right bullet.
+
+````text
+feat(cell): add JavaScript sessions
+
+Release example:
+```ts
+const session = os.js.session.create()
+```
+
+refactor(cell)!: rename run to exec
+
+Release example:
+```diff
+-const result = await runtime.run({ source })
++const result = await runtime.exec({ source })
+```
+````
+
 ## Host safety
 
 - Never push to `main` with a failing `zig build verify`.
