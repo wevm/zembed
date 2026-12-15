@@ -376,6 +376,40 @@ pub fn build(b: *std.Build) void {
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
     }
 
+    // The Zig SDK suite on the default image and on Node with Intl, which adds Web and Node
+    // files. The engine builds ReleaseSafe for speed. The SDK stays Debug for line coverage.
+    var suites: [2]*std.Build.Step.Compile = undefined;
+    for ([_]Selection{ .{ .lib = .esnext }, .{ .lib = .node, .intl = true } }, &suites) |image, *suite| {
+        const suite_images = buildImages(b, jsimage, imageScripts(b, image, &.{}), "", image);
+        const engine = jsCellModule(b, target, .ReleaseSafe, suite_images.stored);
+        const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = target, .optimize = .ReleaseSafe });
+        const library = b.createModule(.{
+            .root_source_file = b.path("src/sdk/root.zig"),
+            .target = target,
+            .optimize = .Debug,
+            .imports = &.{ .{ .name = "backend", .module = engine }, .{ .name = "files", .module = files } },
+        });
+        const suite_options = b.addOptions();
+        suite_options.addOption(bool, "node", image.lib == .node);
+        suite_options.addOption(bool, "intl", image.intl);
+        suite.* = b.addTest(.{
+            .name = b.fmt("sdk-{t}", .{image.lib}),
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/sdk/root.test.zig"),
+                .target = target,
+                .optimize = .Debug,
+                .link_libc = true,
+                .imports = &.{.{ .name = "sdk", .module = library }},
+            }),
+        });
+        // kcov reads the line tables that LLVM writes, not those of the self-hosted backend.
+        suite.*.use_llvm = true;
+        suite.*.root_module.addOptions("config", suite_options);
+        suite.*.root_module.linkSystemLibrary("sqlite3", .{});
+        check.dependOn(&suite.*.step);
+    }
+    var coverage: tests.Coverage = .{ .suites = &suites };
+
     // Each case of tests/js on the engine against its recorded replies, ReleaseSafe whatever the
     // command line's mode, as `cell-metrics` measures it.
     const host_cell = jsCellModule(b, b.graph.host, .ReleaseSafe, realm_stored);
@@ -503,7 +537,7 @@ pub fn build(b: *std.Build) void {
     {
         const t262_exe = hostTool(b, "test262", "tools/test262.zig", &.{ .{ .name = "js", .module = host_js }, .{ .name = "cell", .module = host_cell } });
         t262_exe.root_module.link_libc = true;
-        tests.javascript(b, t262_exe);
+        coverage.test262 = tests.javascript(b, t262_exe);
         tools.dependOn(&t262_exe.step);
 
         const jsmod_exe = hostTool(b, "jsmod", "tools/jsmod.zig", &.{ .{ .name = "js", .module = host_js }, .{ .name = "cell", .module = host_cell } });
@@ -513,6 +547,7 @@ pub fn build(b: *std.Build) void {
         jsmod_run.addArg("tests/js/modules.txt");
         if (b.option([]const u8, "jsmod-case", "Run one jsmod case by name")) |name| jsmod_run.addArgs(&.{ "--only", name });
         b.step("jsmod", "Run ES module graphs on the engine against their recorded output").dependOn(&jsmod_run.step);
+        coverage.jsmod = jsmod_exe;
         corpora.dependOn(&jsmod_run.step);
     }
 
@@ -746,6 +781,7 @@ pub fn build(b: *std.Build) void {
             start += size;
         }
         tests.simulation(b, exe, sim_step);
+        coverage.sim = exe;
         var offset: u32 = 0;
         if (selected(only_packets, "sim-zembed")) {
             // The unpatched check reuses the sim binary above, ReleaseSafe and already built, over
@@ -862,6 +898,7 @@ pub fn build(b: *std.Build) void {
 
     const verify = b.step("verify", "Compile everything and run the integration checks");
     for ([_]*std.Build.Step{ check, hosts, native_tests, examples, jsdiff, sim_step, tidy, trace, wasm_step, budget }) |s| verify.dependOn(s);
+    tests.coverage(b, coverage, devTool(b, "coverage", "tools/coverage.zig", &.{}));
     tests.groups(b, wasm_opt);
 }
 

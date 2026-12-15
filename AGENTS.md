@@ -32,6 +32,9 @@ zig build mutate -Dtla2tools=$JAR  # plant each recorded bug and require its che
 zig build mutate -Dpackets=sim-zembed -Dmutate-shard=0/4      # one shard of the sim's planted bugs
 zig build mutants                  # plant each packet's bugs in a copy of the tree against their integration checks
 zig build proofs -Dlean=$(which lean)   # the Lean proof, its planted bugs, and the fuel lab
+zig build test:zig:sdk             # the Zig SDK suite on the default and Node images
+zig build test:zig:coverage -Dtest262-coverage=DIR   # kcov line floors for src/sdk and src
+zig build test:js -Dtest262-kcov   # test262 under kcov, its report in zig-out/coverage/test262
 zig build test262 -Dtest262=PATH   # test262 over djs's active set, against tests/test262/zembed-failures.txt
 zig build fuzz-snapshot --fuzz=10K # search the snapshot reader past its checksum
 zig build fuzz-store --fuzz=10K    # search private file recovery past its authentication tag
@@ -325,6 +328,8 @@ zig build test:sdk:conformance
 - **Test every observable behavior change.** Add or extend a test that fails on the old behavior and passes on the new. Prefer an end-to-end test through a real host. Use an integration test through a public API for a narrower contract. Unit tests are banned.
 - **Record the evidence.** For changes other than bug fixes, an existing test suffices if the commit names it and records the failure it caught. If behavior stays the same, explain why in the commit instead of adding a test.
 - **Test schedules and invariants.** Use deterministic simulations of real cells for races and fault schedules. Use TLA+ to model-check bounded protocols and Lean to prove claims across all inputs. Keep conformance labs and fuzz targets. Every planted bug must still fail an integration test.
+- **Keep SDK tests beside their modules.** Zig uses `src/sdk/<module>.test.zig` under `root.test.zig`, and Rust uses `src/<module>.test.rs` as `[[test]]` crates. Each imports only the public module, so these stay integration tests. This departs from the Rust pack's `tests/` rule to match TypeScript's layout.
+- **Hold the coverage floors.** `test:zig:coverage` requires 91% of `src/sdk` lines and 79% of `src` lines under kcov. `test:rust:e2e` requires 91% of Rust lines, regions and functions. Raise a floor when tests reach more code.
 - **Put each behavior in the corpus that reaches it.** A behavior of a cell is a case in `tests/js` with its replies in the `.out` file beside it. A case that djs settles has djs's output as `//=` lines. A module graph is a case in `tests/js/modules.txt`. A race between fuel, snapshots, and collections is a sim property.
 - **No fakes of our own code.** Tests drive the real engine, the real cell, and real child processes, against recorded output.
 - **Waits are bounded.** jsdiff fails a case still waiting after 64 rounds, and test262 fails a test after 200 million units of fuel or 20 s.
@@ -480,4 +485,5 @@ Release example:
 - **Lean prints deprecation warnings, and the proofs step fails on any output.** Lean 4.36.0 deprecated `if_pos` and `if_neg`, so `Fuel.lean` uses `ite_eq_left` and `ite_eq_right`. Pin Lean in `tools/ci/install.sh` and fix warnings in the same change as a bump.
 - **A Debug zembed sim runs 400 seeds in 4 minutes, and a ReleaseSafe one in 79 s with its build.** The `sim` step builds ReleaseSafe whatever the command line's mode. `tests/sim/zembed_check.sh` builds the image tool Debug and the sim ReleaseSafe: its clean run took 85 s, against 205 s with a Debug sim.
 - **A lookahead that fails keeps its diagnostic unless it calls `Parser.forget`.** The first diagnostic wins, so a skip that misread `/\d/` as an escape reported its error in place of the real one.
+- **kcov reads only LLVM line tables and does not follow `exec`.** A self-hosted Debug binary produced an empty report, so the SDK suites set `use_llvm`. test262 workers run under their own kcov, and `tools/test262.zig` merges their reports.
 - **Recorded replies came through glibc's libm.** quickjs-ng called the platform's libm, and glibc's `cbrt`, `atan`, `asin`, and `acos` are not correctly rounded, so jsdiff allows 1 ulp in a case whose every `Math.` call is one of them. The engine's fdlibm computes the same on every platform, so jsdiff runs on macOS too.

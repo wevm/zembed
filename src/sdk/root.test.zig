@@ -1,0 +1,1492 @@
+//! Drive `root.zig` through the public `sdk` module: owners, views, actions, fresh runs,
+//! cells, sessions and host files. The build runs it on the default and Node images.
+const std = @import("std");
+const sdk = @import("sdk");
+const config = @import("config");
+const host = @import("test_host.zig");
+const testing = std.testing;
+const gpa = testing.allocator;
+const io = testing.io;
+const Sandbox = sdk.Sandbox;
+const expect = testing.expect;
+const expectEqual = testing.expectEqual;
+const expectEqualStrings = testing.expectEqualStrings;
+const expectError = testing.expectError;
+const expectExecError = host.expectExecError;
+
+// The build compiles one binary from this root. Each test file sits beside its module.
+test {
+    _ = @import("guest_files.test.zig");
+    _ = @import("stores.test.zig");
+    _ = @import("sqlite.test.zig");
+}
+
+const default_limits = .{ .fuel = 10_000_000_000, .memory_bytes = 64 << 20 };
+
+fn expectDefaults(capabilities: Sandbox.Capabilities) !void {
+    try expectEqualStrings("/work", capabilities.cwd.?);
+    const roots = capabilities.permissions.?;
+    try expectEqual(1, roots.read.len);
+    try expectEqualStrings("/work", roots.read[0]);
+    try expectEqualStrings("/work", roots.write[0]);
+    try expectEqual(default_limits.fuel, capabilities.limits.fuel);
+    try expectEqual(default_limits.memory_bytes, capabilities.limits.memory_bytes);
+    try expectEqual(0, capabilities.env.len);
+    try expectEqual(0, capabilities.net.len);
+    try expectEqual(1, capabilities.languages.len);
+    try expectEqualStrings("js", capabilities.languages[0]);
+}
+
+test "create: shares default tools with guests without widening views" {
+    const choices = [_][]const Sandbox.Tool{
+        &.{}, &.{sdk.fs(.{})}, &.{ sdk.javascript(.{}), sdk.fs(.{}) },
+    };
+    for (choices) |tools| {
+        var box = try Sandbox.create(gpa, io, .{ .tools = tools });
+        defer box.deinit();
+        try expectDefaults(box.capabilities);
+        try expectEqual(0, box.capabilities.tools.len);
+        _ = try box.fs.writeText(.{ .target = .{ .path = "x" }, .text = "private" });
+        try host.expectRun(box.js, "text(await sandbox.fs.readFile('x', 'utf8'))", "private");
+        const disabled = try box.scope(.{ .tools = &.{} });
+        try expectEqual(0, disabled.capabilities.languages.len);
+        try expect(disabled.capabilities.permissions == null);
+        var buf: [8]u8 = undefined;
+        const read: Sandbox.Files.Read = .{ .path = "x", .buffer = &buf };
+        try expectError(error.Denied, disabled.fs.readFile(read));
+        try expectError(error.Denied, disabled.scope(.{ .tools = &.{"fs"} }));
+        try expectExecError(error.Denied, disabled.js.exec("text(1)", .{}));
+    }
+}
+
+test "create: lite installs only the named tools" {
+    var empty = try Sandbox.createLite(gpa, io, .{});
+    defer empty.deinit();
+    try expect(empty.capabilities.cwd == null);
+    try expect(empty.capabilities.permissions == null);
+    try expectEqual(0, empty.capabilities.languages.len);
+    try expectError(error.Denied, empty.scope(.{ .tools = &.{"js"} }));
+    try expectError(error.Denied, empty.scope(.{ .tools = &.{"fs"} }));
+    try expectError(error.CapabilityDenied, empty.js.session.create(.{}));
+    try expectError(error.CapabilityDenied, empty.js.spawn("text(1)", .{}));
+    try expectExecError(error.Denied, empty.js.exec("text(1)", .{}));
+    var buf: [1]u8 = undefined;
+    try expectError(error.Denied, empty.fs.readFile(.{ .path = "x", .buffer = &buf }));
+    // A view of a volume needs the volume.
+    try expectError(error.Unsupported, empty.scope(.{ .cwd = "/work" }));
+
+    var js = try Sandbox.createLite(gpa, io, .{ .tools = &.{sdk.javascript(.{})} });
+    defer js.deinit();
+    try expect(js.capabilities.permissions == null);
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    try expectExecError(error.Denied, js.js.exec("await sandbox.fs.readFile('x')", .{
+        .diagnostics = &diag,
+    }));
+    try expectEqualStrings("fs.readFile", diag.tool.?);
+
+    var files = try Sandbox.createLite(gpa, io, .{
+        .tools = &.{sdk.fs(.{})},
+        .files = &.{.{ .path = "/work/a", .data = "A" }},
+    });
+    defer files.deinit();
+    try expectEqual(0, files.capabilities.languages.len);
+    try expectEqualStrings("A", try files.fs.readFile(.{ .path = "a", .buffer = &buf }));
+    try expectExecError(error.Denied, files.js.exec("text(1)", .{}));
+}
+
+test "create: rejects duplicate tools and unsupported options" {
+    const Case = struct { options: Sandbox.Create, lite: bool = false };
+    const actions = &[_]Sandbox.Action{.{ .name = "price", .run = host.price }};
+    const bad = &[_]Sandbox.Action{.{ .name = "", .run = host.price }};
+    const twice = &[_]Sandbox.Action{
+        .{ .name = "price", .run = host.price },
+        .{ .name = "price", .run = host.price },
+    };
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    const backend: Sandbox.Filesystem.Backend = undefined;
+    const cases = [_]Case{
+        .{ .options = .{ .tools = &.{ sdk.javascript(.{}), sdk.javascript(.{}) } } },
+        .{ .options = .{ .tools = &.{ sdk.fs(.{}), sdk.fs(.{}) } } },
+        .{ .options = .{ .tools = &.{sdk.tool(.{ .name = "market", .actions = bad })} } },
+        .{ .options = .{ .tools = &.{sdk.tool(.{ .name = "market", .actions = twice })} } },
+        .{ .options = .{ .tools = &.{sdk.tool(.{ .name = "market", .actions = &.{} })} } },
+        .{ .options = .{ .tools = &.{sdk.tool(.{ .name = "invoke", .actions = actions })} } },
+        .{ .options = .{ .tools = &.{sdk.tool(.{ .name = "then", .actions = actions })} } },
+        .{ .options = .{ .tools = &.{sdk.tool(.{ .name = "9lives", .actions = actions })} } },
+        .{ .options = .{ .tools = &.{sdk.tool(.{ .name = "a-b", .actions = actions })} } },
+        .{ .options = .{ .tools = &.{
+            sdk.tool(.{ .name = "market", .actions = actions }),
+            sdk.tool(.{ .name = "market", .actions = actions }),
+        } } },
+        .{ .options = .{ .id = "work" } },
+        .{ .options = .{ .store = &store, .tools = &.{sdk.fs(.{ .backend = backend })} } },
+        .{ .options = .{ .files = &.{.{ .path = "/work/a", .data = "" }} }, .lite = true },
+        .{ .options = .{ .store = &store }, .lite = true },
+        .{ .options = .{ .env = &.{.{ .name = "A=B", .value = "x" }} } },
+        .{ .options = .{ .env = &.{.{ .name = "", .value = "x" }} } },
+        .{ .options = .{ .env = &.{.{ .name = "A", .value = "x\x00" }} } },
+        .{ .options = .{ .env = &.{ .{ .name = "A", .value = "1" }, .{ .name = "A", .value = "2" } } } },
+        .{ .options = .{ .permissions = .{ .net = &.{"Bad Host"} } } },
+        .{ .options = .{ .permissions = .{ .net = &.{ "a.org", "a.org" } } } },
+        .{ .options = .{ .permissions = .{ .net = &.{""} } } },
+    };
+    for (cases) |case| {
+        const result = if (case.lite)
+            Sandbox.createLite(gpa, io, case.options)
+        else
+            Sandbox.create(gpa, io, case.options);
+        try expectError(error.Unsupported, result);
+    }
+    try expectError(error.Unsupported, Sandbox.restore(gpa, io, .{}));
+    try expectError(error.Unsupported, Sandbox.restoreLite(gpa, io, .{ .store = &store }));
+    try expectError(error.Unsupported, Sandbox.restore(gpa, io, .{
+        .store = &store,
+        .files = &.{.{ .path = "/work/a", .data = "" }},
+    }));
+    try expectError(error.InvalidPath, Sandbox.create(gpa, io, .{
+        .permissions = .{ .read = &.{"/work\x00/tmp"} },
+    }));
+}
+
+test "create: links only the libraries of the image" {
+    const supported: []const Sandbox.Library = if (config.node)
+        &.{ .esnext, .web, .node, .@"esnext.intl", .@"esnext.temporal" }
+    else
+        &.{.esnext};
+    for (supported) |library| {
+        var box = try Sandbox.create(gpa, io, .{
+            .tools = &.{sdk.javascript(.{ .lib = &.{library} })},
+        });
+        box.deinit();
+    }
+    const missing: []const Sandbox.Library = if (config.node)
+        &.{}
+    else
+        &.{ .web, .node, .@"esnext.intl", .@"esnext.temporal" };
+    for (missing) |library| try expectError(error.Unsupported, Sandbox.create(gpa, io, .{
+        .tools = &.{sdk.javascript(.{ .lib = &.{library} })},
+    }));
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    const want = if (config.node) "function|object" else "undefined|undefined";
+    try host.expectRun(box.js, "text([typeof require, typeof process].join('|'))", want);
+}
+
+test "create: adds Intl and Temporal to the image that links them" {
+    if (!config.intl) return error.SkipZigTest;
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })},
+    });
+    defer box.deinit();
+    // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch.
+    var run = try box.js.exec(
+        \\const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
+        \\text([date.format(0), new Intl.NumberFormat('de-DE').format(1234.5),
+        \\  Temporal.PlainDate.from('2026-12-31').add({ days: 1 }).toString(),
+        \\  require('node:path').join('a', 'b')].join('|'))
+    , .{ .limits = .{ .fuel = 1_000_000_000 } });
+    defer run.deinit();
+    try host.expectOnly(run, "January 1, 1970|1.234,5|2027-01-01|a/b");
+}
+
+test "create: keeps tools under sandbox so no tool name clashes with a global" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{sdk.tool(.{
+            .name = "fetch",
+            .actions = &.{.{ .name = "get", .run = host.price }},
+        })},
+    });
+    defer box.deinit();
+    const want = if (config.node) "[\"function\",\"undefined\",21]" else "[\"undefined\",\"undefined\",21]";
+    try host.expectRun(box.js, "text([typeof fetch, typeof globalThis.fs, " ++
+        "await sandbox.fetch.get()])", want);
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var first = try session.exec("var fetch = 1; var fs = 2", .{});
+    first.deinit();
+    var next = try session.exec("text([fetch, fs, await sandbox.fetch.get()])", .{});
+    defer next.deinit();
+    try host.expectOnly(next, "[1,2,21]");
+}
+
+test "create: runs typed source unless JavaScript opts out" {
+    const source =
+        \\const n: number = 21
+        \\await sandbox.fs.writeText({ path: 'n', text: String(n * 2) })
+        \\text((await sandbox.fs.readText({ path: 'n' })).text)
+    ;
+    var owner = try Sandbox.create(gpa, io, .{});
+    defer owner.deinit();
+    try host.expectRun(owner.js, source, "42");
+    var plain = try Sandbox.create(gpa, io, .{
+        .tools = &.{sdk.javascript(.{ .typescript = false })},
+    });
+    defer plain.deinit();
+    try expectExecError(error.Failed, plain.js.exec(source, .{}));
+    try host.expectRun(plain.js, "text(42)", "42");
+}
+
+test "create: narrows variables and hosts but cannot add one" {
+    var box = try Sandbox.create(gpa, io, .{
+        .env = &.{ .{ .name = "NODE_ENV", .value = "test" }, .{ .name = "SECRET", .value = "x" } },
+        .permissions = .{ .net = &.{ "api.example.org", "cdn.example.org" } },
+    });
+    defer box.deinit();
+    try expectEqual(2, box.capabilities.env.len);
+    try expectEqual(2, box.capabilities.net.len);
+    const narrow = try box.scope(.{ .permissions = .{
+        .env = &.{"NODE_ENV"},
+        .net = &.{"api.example.org"},
+    } });
+    try expectEqual(1, narrow.capabilities.env.len);
+    try expectEqual(1, narrow.capabilities.net.len);
+    // A scope that names only variables and hosts keeps the file roots.
+    try expectEqualStrings("/work", narrow.capabilities.permissions.?.write[0]);
+    try expectError(error.Denied, narrow.scope(.{ .permissions = .{ .env = &.{"SECRET"} } }));
+    try expectError(error.Denied, box.scope(.{ .permissions = .{ .env = &.{"HOME"} } }));
+    try expectError(error.Denied, narrow.scope(.{ .permissions = .{ .net = &.{"cdn.example.org"} } }));
+    try expectError(error.Unsupported, box.scope(.{ .permissions = .{ .env = &.{ "SECRET", "SECRET" } } }));
+    try expectError(error.Unsupported, box.scope(.{ .permissions = .{ .net = &.{ "a", "a" } } }));
+    if (!config.node) return;
+    const read = "text([process.env.NODE_ENV ?? null, process.env.SECRET ?? null])";
+    try host.expectRun(narrow.js, read, "[\"test\",null]");
+    try host.expectRun(box.js, read, "[\"test\",\"x\"]");
+}
+
+test "registration: grants the named tool and nothing else" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{sdk.tool(.{
+            .name = "market",
+            .actions = &.{
+                .{ .name = "price", .run = host.price },
+                .{ .name = "echo", .run = host.echo },
+                .{ .name = "refuse", .run = host.refuse },
+            },
+        })},
+    });
+    defer box.deinit();
+    try expectEqual(1, box.capabilities.tools.len);
+    try expectEqualStrings("market", box.capabilities.tools[0]);
+    try host.expectRun(box.js, "text(await sandbox.market.price())", "21");
+    try host.expectRun(box.js, "text(await sandbox.market.refuse().catch(e => e.message))", "Refused");
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    try expectExecError(error.Denied, box.js.exec("text(0); await tools.other()", .{
+        .diagnostics = &diag,
+    }));
+    try expectEqualStrings("other", diag.tool.?);
+    try host.expectText(diag.output, 0, "0");
+    try expectError(error.Denied, box.scope(.{ .tools = &.{"other"} }));
+
+    // A host call runs the action directly and keeps JSON input.
+    try expectEqualStrings("21", (try box.invoke(.{ .name = "market.price" })).value);
+    const echoed = try box.invoke(.{ .name = "market.echo", .input = "{\"a\":[1]}" });
+    try expectEqualStrings("{\"a\":[1]}", echoed.value);
+    try expectEqualStrings("null", (try box.invoke(.{ .name = "market.echo" })).value);
+    try expectEqualStrings("Refused", (try box.invoke(.{ .name = "market.refuse" })).message);
+    try expectError(error.Denied, box.invoke(.{ .name = "market.other" }));
+    try expectError(error.Denied, box.invoke(.{ .name = "market" }));
+    try expectError(error.Denied, box.invoke(.{ .name = "fs.readText", .input = "{}" }));
+    try expectError(error.Denied, box.invoke(.{ .name = "js.exec", .input = "{}" }));
+    try expectError(error.InvalidJson, box.invoke(.{ .name = "market.echo", .input = "[" }));
+}
+
+test "scope: revokes descendants during a wait without affecting a sibling" {
+    var gate: host.Gate = .{};
+    var owner = try Sandbox.create(gpa, io, .{
+        .files = &.{.{ .path = "/work/n", .data = "A" }},
+        .tools = &.{sdk.tool(.{
+            .name = "job",
+            .actions = &.{.{ .name = "hold", .run = host.Gate.hold, .context = &gate }},
+        })},
+    });
+    defer owner.deinit();
+    const parent = try owner.scope(.{});
+    const child = try parent.scope(.{});
+    const sibling = try owner.scope(.{});
+    var active = try io.concurrent(Sandbox.Scoped.exec, .{
+        child.js, "await sandbox.job.hold()", .{},
+    });
+    defer if (active.cancel(io)) |run| {
+        var owned = run;
+        owned.deinit();
+    } else |_| {};
+    try gate.entered(io);
+    parent.revoke();
+    parent.revoke();
+    try expectError(error.Canceled, active.await(io));
+    try expect(gate.canceled.load(.monotonic));
+    try expectError(error.Closed, child.scope(.{}));
+    try expectExecError(error.Closed, child.js.exec("text(0)", .{}));
+    try expectError(error.Closed, child.invoke(.{ .name = "job.hold" }));
+    try expectError(error.Closed, child.fs.appendFile(.{ .path = "n", .data = "B" }));
+    try expect(try sibling.fs.appendFile(.{ .path = "n", .data = "C" }) == .committed);
+    var buf: [4]u8 = undefined;
+    try expectEqualStrings("AC", try owner.fs.readFile(.{ .path = "n", .buffer = &buf }));
+}
+
+const Saved = struct {
+    view: ?Sandbox.View = null,
+    buffer: [16]u8 = undefined,
+
+    // Read a file through the caller's grant, then keep the view past the call.
+    fn load(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Saved = @ptrCast(@alignCast(ctx.?));
+        self.view = call.sandbox;
+        const data = call.sandbox.fs.readFile(.{ .path = "data", .buffer = &self.buffer }) catch |err|
+            return .{ .message = @errorName(err) };
+        return .{ .value = data };
+    }
+};
+
+test "scope: passes the caller's file grants only for the lifetime of the invocation" {
+    var saved: Saved = .{};
+    var owner = try Sandbox.create(gpa, io, .{
+        .files = &.{.{ .path = "/work/data", .data = "21" }},
+        .tools = &.{sdk.tool(.{
+            .name = "report",
+            .actions = &.{.{ .name = "load", .run = Saved.load, .context = &saved }},
+        })},
+    });
+    defer owner.deinit();
+    try expectEqualStrings("21", (try owner.invoke(.{ .name = "report.load" })).value);
+    const kept = saved.view.?;
+    var buf: [4]u8 = undefined;
+    try expectError(error.Closed, kept.fs.readFile(.{ .path = "data", .buffer = &buf }));
+    try expectError(error.Closed, kept.invoke(.{ .name = "report.load" }));
+    try expectError(error.Closed, kept.scope(.{}));
+    try expectExecError(error.Closed, kept.js.exec("text(1)", .{}));
+    kept.revoke();
+    const source = "text(await sandbox.report.load().catch(e => e.message))";
+    const without_files = try owner.scope(.{ .permissions = .{ .read = &.{}, .write = &.{} } });
+    try host.expectRun(without_files.js, source, "Denied");
+    const without_fs = try owner.scope(.{ .tools = &.{ "js", "report" } });
+    try host.expectRun(without_fs.js, source, "Denied");
+    try host.expectRun(owner.js, source, "21");
+}
+
+const Budget = struct {
+    counter: host.Counter = .{},
+
+    // Call the leaf action until the shared budget refuses, then answer the count.
+    fn batch(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Budget = @ptrCast(@alignCast(ctx.?));
+        for (0..300) |_| {
+            _ = call.sandbox.invoke(.{ .name = "leaf.tick" }) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                error.Limit => break,
+                else => return .{ .message = @errorName(err) },
+            };
+        }
+        return .{ .value = std.fmt.bufPrint(&self.counter.buffer, "{d}", .{self.counter.load()}) catch
+            unreachable };
+    }
+
+    // Recurse through the action until the depth bound refuses.
+    fn depth(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        if (call.id > 17) return .{ .message = "Unbounded" };
+        return call.sandbox.invoke(.{ .name = call.name, .id = call.id + 1 }) catch |err| {
+            if (err == error.Canceled) return error.Canceled;
+            if (err == error.Limit) return .{ .value = "16" };
+            return .{ .message = @errorName(err) };
+        };
+    }
+
+    // Write until the run's call budget refuses.
+    fn files(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        for (0..300) |i| {
+            _ = call.sandbox.fs.writeFile(.{ .path = "budget", .data = "x" }) catch |err| {
+                if (i == 255 and err == error.Limit) return .{ .value = "255" };
+                return .{ .message = @errorName(err) };
+            };
+        }
+        return .{ .message = "Unbounded" };
+    }
+};
+
+test "scope: charges siblings and descendants against one call budget" {
+    var budget: Budget = .{};
+    var owner = try Sandbox.create(gpa, io, .{ .tools = &.{
+        sdk.tool(.{ .name = "batch", .actions = &.{
+            .{ .name = "run", .run = Budget.batch, .context = &budget },
+            .{ .name = "depth", .run = Budget.depth },
+            .{ .name = "files", .run = Budget.files },
+        } }),
+        sdk.tool(.{ .name = "leaf", .actions = &.{
+            .{ .name = "tick", .run = host.Counter.tick, .context = &budget.counter },
+        } }),
+    } });
+    defer owner.deinit();
+    // The outer action takes one of the 256 calls.
+    try expectEqualStrings("255", (try owner.invoke(.{ .name = "batch.run" })).value);
+    try expectEqualStrings("16", (try owner.invoke(.{ .name = "batch.depth" })).value);
+    try expectEqualStrings("255", (try owner.invoke(.{ .name = "batch.files" })).value);
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    try expectExecError(error.Limited, owner.js.exec(
+        \\text(await sandbox.batch.run())
+        \\await sandbox.leaf.tick()
+    , .{ .diagnostics = &diag }));
+    try expectEqual(sdk.Limit.operations, diag.limit.?);
+    try host.expectText(diag.output, 0, "510");
+}
+
+test "scope: captures registration and checks a whole batch before dispatch" {
+    var counter: host.Counter = .{};
+    var names = [_][]const u8{ "market", "js" };
+    var owner = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{ .name = "price", .run = host.Counter.tick, .context = &counter }},
+    })} });
+    defer owner.deinit();
+    const view = try owner.scope(.{ .tools = &names });
+    names[0] = "js";
+    try expectEqual(1, view.capabilities.tools.len);
+    try expect(view.capabilities.permissions == null);
+    try host.expectRun(view.js, "text(2 * await sandbox.market.price())", "2");
+    const bare = try view.scope(.{ .tools = &.{"js"} });
+    try expectEqual(0, bare.capabilities.tools.len);
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    try expectExecError(error.Denied, bare.js.exec("await sandbox.market.price()", .{
+        .diagnostics = &diag,
+    }));
+    try expectEqualStrings("market.price", diag.tool.?);
+    try expectExecError(error.Denied, view.js.exec(
+        "await Promise.all([sandbox.market.price(), sandbox.market.hidden()])",
+        .{ .diagnostics = &diag },
+    ));
+    try expectEqualStrings("market.hidden", diag.tool.?);
+    const source = "await sandbox.market.price()";
+    try expectExecError(error.Denied, bare.js.exec(source, .{ .tools = &.{ "js", "market" } }));
+    try expectExecError(error.Denied, view.js.exec(source, .{ .tools = &.{} }));
+    const disabled = try view.scope(.{ .tools = &.{} });
+    try expectEqual(0, disabled.capabilities.languages.len);
+    try expectError(error.Denied, disabled.scope(.{ .tools = &.{"js"} }));
+    try expectError(error.Unsupported, view.scope(.{ .tools = &.{ "js", "js" } }));
+    try expectError(error.Unsupported, view.scope(.{ .tools = &.{""} }));
+    try expectExecError(error.Denied, disabled.js.exec(source, .{}));
+    try expectEqual(1, counter.load());
+}
+
+test "scope: narrows limits and roots, never widens them" {
+    var owner = try Sandbox.create(gpa, io, .{
+        .limits = .{ .fuel = 100_000 },
+        .files = &.{.{ .path = "/work/src/x", .data = "A" }},
+    });
+    defer owner.deinit();
+    try expectEqual(100_000, owner.capabilities.limits.fuel);
+    const cases = [_]@FieldType(Sandbox.Scope, "limits"){
+        .{ .fuel = 0 },
+        .{ .fuel = 100_001 },
+        .{ .memory_bytes = (2 << 20) - 1 },
+        .{ .memory_bytes = (64 << 20) + 1 },
+    };
+    for (cases) |limits| try expectError(error.Limit, owner.scope(.{ .limits = limits }));
+    const view = try owner.scope(.{
+        .cwd = "/work/src",
+        .permissions = .{ .read = &.{"/work/src"}, .write = &.{} },
+        .limits = .{ .memory_bytes = 2 << 20 },
+    });
+    try expectEqualStrings("/work/src", view.capabilities.cwd.?);
+    try expectEqual(0, view.capabilities.permissions.?.write.len);
+    try expectError(error.Denied, view.scope(.{ .permissions = .{ .read = &.{"/work"} } }));
+    try expectError(error.Limit, view.scope(.{ .limits = .{ .memory_bytes = 3 << 20 } }));
+    const js = try owner.scope(.{ .tools = &.{"js"} });
+    try expectError(error.Denied, js.scope(.{ .cwd = "/work" }));
+    try expectError(error.InvalidPath, owner.scope(.{ .permissions = .{ .read = &.{""} } }));
+    var buf: [2]u8 = undefined;
+    try expectEqualStrings("A", try view.fs.readFile(.{ .path = "x", .buffer = &buf }));
+    try expectError(error.Denied, view.fs.writeFile(.{ .path = "y", .data = "" }));
+}
+
+test "scope: holds revoked action slots until each callback settles" {
+    var slots: Slots = .{};
+    var owner = try Sandbox.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "jobs",
+        .actions = &.{
+            .{ .name = "wait", .run = Slots.wait, .context = &slots },
+            .{ .name = "ping", .run = host.price },
+        },
+    })} });
+    defer owner.deinit();
+    const branch = try owner.scope(.{});
+    var group: std.Io.Group = .init;
+    defer group.cancel(io);
+    for (0..256) |_| try group.concurrent(io, Slots.start, .{ &slots, branch });
+    try slots.ready.waitTimeout(io, host.timeout);
+    branch.revoke();
+    try expectError(error.Limit, owner.invoke(.{ .name = "jobs.ping" }));
+    slots.release.set(io);
+    try group.await(io);
+    try expectEqual(256, slots.closed.load(.monotonic));
+    try expectEqualStrings("21", (try owner.invoke(.{ .name = "jobs.ping" })).value);
+}
+
+const Slots = struct {
+    ready: std.Io.Event = .unset,
+    release: std.Io.Event = .unset,
+    waiting: std.atomic.Value(u32) = .init(0),
+    closed: std.atomic.Value(u32) = .init(0),
+
+    fn wait(ctx: ?*anyopaque, io_: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Slots = @ptrCast(@alignCast(ctx.?));
+        std.debug.assert(call.name.len != 0);
+        if (self.waiting.fetchAdd(1, .monotonic) == 255) self.ready.set(io_);
+        try self.release.wait(io_);
+        return .{ .value = "1" };
+    }
+
+    fn start(self: *Slots, view: Sandbox.View) std.Io.Cancelable!void {
+        std.debug.assert(view.capabilities.tools.len == 1);
+        _ = view.invoke(.{ .name = "jobs.wait" }) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            error.Closed => _ = self.closed.fetchAdd(1, .monotonic),
+            else => {},
+        };
+    }
+};
+
+test "exec: each run starts with fresh globals and stops at an ungranted timer" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    const source = "text([typeof x, Date.now() > 1.7e12, performance.now() < 1e4]); globalThis.x = 1";
+    for (0..2) |_| try host.expectRun(box.js, source, "[\"undefined\",true,true]");
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    try expectExecError(error.Denied, box.js.exec(
+        "text(1); await new Promise(r => setTimeout(r, 1))",
+        .{ .diagnostics = &diag },
+    ));
+    try expectEqualStrings("setTimeout", diag.tool.?);
+    try host.expectText(diag.output, 0, "1");
+    // A later stop replaces the details of an earlier one.
+    try expectExecError(error.Failed, box.js.exec("throw new TypeError('bad')", .{
+        .diagnostics = &diag,
+    }));
+    try expect(diag.tool == null);
+    try expectEqual(0, diag.output.len);
+    try expectEqualStrings("TypeError: bad", diag.failure.?.message);
+    try expect(std.mem.indexOf(u8, diag.failure.?.stack.?, "\n    at ") != null);
+}
+
+const fixed = struct {
+    fn wall(_: ?*anyopaque) f64 {
+        return 111;
+    }
+    fn monotonic(_: ?*anyopaque) f64 {
+        return 22;
+    }
+    fn number(_: ?*anyopaque) f64 {
+        return 0.25;
+    }
+    fn bytes(_: ?*anyopaque, out: []u8) bool {
+        @memset(out, 17);
+        return true;
+    }
+    fn broken(_: ?*anyopaque, out: []u8) bool {
+        std.debug.assert(out.len != 0);
+        return false;
+    }
+};
+
+test "exec: every run reads the sandbox clock and random sources" {
+    var box = try Sandbox.create(gpa, io, .{
+        .clock = .{ .wall = fixed.wall, .monotonic = fixed.monotonic },
+        .random = .{ .number = fixed.number, .bytes = fixed.bytes },
+    });
+    defer box.deinit();
+    const source = "text([Date.now(), new Date().getTime(), performance.now(), Math.random()])";
+    const want = "[111,111,0,0.25]";
+    try host.expectRun(box.js, source, want);
+    var cell = try box.js.spawn(source, .{});
+    defer cell.deinit();
+    try host.expectEvent(cell.state().events, 0, want);
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var turn = try session.exec(source, .{});
+    defer turn.deinit();
+    try host.expectOnly(turn, want);
+    // A parent and a child Intl realm exceed the 64 MiB tree that they share.
+    const nested = "const child = await sandbox.js.exec(" ++
+        "'text([Date.now(), Math.random()])'); text(child.output[0]?.text ?? child.limit)";
+    try host.expectRun(box.js, nested, if (config.intl) "memoryBytes" else "[111,0.25]");
+    if (!config.node) return;
+    // Web crypto reads the random source's bytes. A failed draw throws in the guest.
+    const draw = "text(crypto.getRandomValues(new Uint8Array(2)).join())";
+    try host.expectRun(box.js, draw, "17,17");
+    var broken = try Sandbox.create(gpa, io, .{
+        .random = .{ .number = fixed.number, .bytes = fixed.broken },
+    });
+    defer broken.deinit();
+    const guarded = "try { crypto.getRandomValues(new Uint8Array(1)) } catch { text('invalid') }";
+    try host.expectRun(broken.js, guarded, "invalid");
+    var entropy = try Sandbox.create(gpa, io, .{});
+    defer entropy.deinit();
+    try host.expectRun(entropy.js, "text(require('node:crypto').randomBytes(4).length)", "4");
+}
+
+test "exec: distinguishes guest exceptions from real fuel and heap limits" {
+    var box = try Sandbox.create(gpa, io, .{ .limits = .{ .fuel = 100_000 } });
+    defer box.deinit();
+    // The Intl realm alone exceeds the 2 MiB floor of a scope.
+    const heap: u32 = if (config.intl) 64 << 20 else 2 << 20;
+    const view = try box.scope(.{ .limits = .{ .memory_bytes = heap } });
+    const bad = [_]@FieldType(Sandbox.Exec, "limits"){
+        .{ .fuel = 0 },
+        .{ .fuel = 100_001 },
+        .{ .memory_bytes = (2 << 20) - 1 },
+        .{ .memory_bytes = heap + 1 },
+    };
+    for (bad) |limits| try expectExecError(error.Limit, view.js.exec("text(1)", .{ .limits = limits }));
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    // A guest exception that imitates a limit message stays a failure with its own text.
+    try expectExecError(error.Failed, view.js.exec("throw 'the cell ran past its step budget'", .{
+        .diagnostics = &diag,
+    }));
+    try expectEqualStrings("the cell ran past its step budget", diag.failure.?.message);
+    try expect(diag.failure.?.stack == null);
+    try expect(diag.limit == null);
+    for ([_]u64{ 1, 21_000 }) |fuel| {
+        try expectExecError(error.Limited, view.js.exec("for(;;){}", .{
+            .limits = .{ .fuel = fuel },
+            .diagnostics = &diag,
+        }));
+        try expectEqual(sdk.Limit.fuel, diag.limit.?);
+    }
+    try expectExecError(error.Limited, view.js.exec(
+        "text(0); let a=[]; for(;;) a.push(new Array(1000).fill(100))",
+        .{ .diagnostics = &diag },
+    ));
+    try expectEqual(sdk.Limit.memory_bytes, diag.limit.?);
+    try host.expectText(diag.output, 0, "0");
+    // A cell budget never rounds to unlimited.
+    var small = try Sandbox.create(gpa, io, .{ .limits = .{ .fuel = 19_999 } });
+    defer small.deinit();
+    try host.expectRun(small.js, "text(42)", "42");
+    try expectError(error.Limit, small.js.spawn("text(42)", .{}));
+    try expectError(error.Limit, small.js.session.create(.{}));
+    var enough = try Sandbox.create(gpa, io, .{ .limits = .{ .fuel = 20_000 } });
+    defer enough.deinit();
+    var cell = try enough.js.spawn("text(42)", .{});
+    defer cell.deinit();
+    try expectEqual(sdk.Status.ok, cell.state().status);
+}
+
+test "exec: stops at the cumulative action limit before dispatching a partial batch" {
+    var counter: host.Counter = .{};
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "counter",
+        .actions = &.{.{ .name = "next", .run = host.Counter.tick, .context = &counter }},
+    })} });
+    defer box.deinit();
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    try expectExecError(error.Limited, box.js.exec(
+        "text(1); await Promise.all(Array.from({length: 257}, () => sandbox.counter.next()))",
+        .{ .diagnostics = &diag },
+    ));
+    try expectEqual(sdk.Limit.operations, diag.limit.?);
+    try host.expectText(diag.output, 0, "1");
+    try expectEqual(0, counter.load());
+    try host.expectRun(box.js, "text((await Promise.all(Array.from({length: 256}, " ++
+        "() => sandbox.counter.next()))).length)", "256");
+    try expectEqual(256, counter.load());
+    try expectExecError(error.Limited, box.js.exec(
+        \\for (let i = 0; i < 255; i++) await sandbox.counter.next()
+        \\text('before')
+        \\await Promise.all([sandbox.counter.next(), sandbox.counter.next()])
+    , .{ .diagnostics = &diag }));
+    try host.expectText(diag.output, 0, "before");
+    try expectEqual(511, counter.load());
+}
+
+test "exec: runs nested guests through the guest wire and validates their options" {
+    // A parent and a child Intl realm exceed the 64 MiB tree that they share.
+    if (config.intl) return error.SkipZigTest;
+    var counter: host.Counter = .{};
+    var box = try Sandbox.create(gpa, io, .{
+        .files = &.{.{ .path = "/work/a", .data = "ok" }},
+        .tools = &.{sdk.tool(.{
+            .name = "counter",
+            .actions = &.{.{ .name = "tick", .run = host.Counter.tick, .context = &counter }},
+        })},
+    });
+    defer box.deinit();
+    const child = "text(typeof globalThis.outer); text((await sandbox.fs.readText({path:'a'})).text)";
+    const receipt = "{\"status\":\"ok\",\"output\":[{\"type\":\"text\",\"text\":\"undefined\"}," ++
+        "{\"type\":\"text\",\"text\":\"ok\"}],\"stored\":{}}";
+    const source = "globalThis.outer = 1; text(JSON.stringify(await sandbox.js.exec(" ++
+        "\"" ++ child ++ "\")))";
+    try host.expectRun(box.js, source, receipt);
+    const denied = "{\"status\":\"denied\",\"tool\":\"fs.readText\",\"output\":[{\"type\":" ++
+        "\"text\",\"text\":\"undefined\"}],\"stored\":{}}";
+    const narrow = "text(JSON.stringify(await sandbox.js.exec(\"" ++ child ++ "\", {tools: ['js']})))";
+    try host.expectRun(box.js, narrow, denied);
+    const limited = "text(JSON.stringify(await sandbox.js.exec('for(;;){}', {limits: {fuel: 1}})))";
+    try host.expectRun(box.js, limited, "{\"status\":\"limited\",\"limit\":\"fuel\",\"output\":[],\"stored\":{}}");
+    const memory = "text((await sandbox.js.exec('text(1)', {limits: {memoryBytes: 2097152}})).status)";
+    try host.expectRun(box.js, memory, "ok");
+    const failed = "text(JSON.stringify(await sandbox.js.exec('throw 1')))";
+    try host.expectRun(box.js, failed, "{\"status\":\"failed\",\"error\":{\"message\":\"1\"},\"output\":[],\"stored\":{}}");
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    // Each invalid request stops the batch before a sibling runs.
+    for ([_][]const u8{
+        "{limits: {fuel: 0}}",           "{limits: {fuel: '1'}}", "{tools: [42]}",
+        "{tools: 'js'}",                 "{limits: []}",          "{limits: {heap: 1}}",
+        "{limits: {memoryBytes: 1e12}}", "{signal: 1}",
+    }) |options| {
+        const batch = try gpa.print("await Promise.all([sandbox.counter.tick(), " ++
+            "sandbox.js.exec('', {s})])", .{options});
+        defer gpa.free(batch);
+        try expectExecError(error.Failed, box.js.exec(batch, .{ .diagnostics = &diag }));
+        try expectEqualStrings("Invalid js.exec request.", diag.failure.?.message);
+    }
+    try expectExecError(error.Failed, box.js.exec("await sandbox.js.exec(1)", .{}));
+    try expectExecError(error.Denied, box.js.exec("await sandbox.js.exec('', {tools: ['jobs']})", .{
+        .diagnostics = &diag,
+    }));
+    try expectEqualStrings("js.exec", diag.tool.?);
+    const many = "await sandbox.js.exec('', {tools: ['js', 'fs', 'counter', 'x']})";
+    try expectExecError(error.Denied, box.js.exec(many, .{}));
+    try expectExecError(error.Denied, box.js.exec("await sandbox.js.exec('', {tools: ['fs']})", .{}));
+    try expectEqual(0, counter.load());
+}
+
+const Bridge = struct {
+    buffer: [256]u8 = undefined,
+
+    // Run fresh JavaScript through the caller's view and answer its first text or its stop.
+    fn enter(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Bridge = @ptrCast(@alignCast(ctx.?));
+        var diag = sdk.Diagnostics.init(testing.allocator);
+        defer diag.deinit();
+        var run = call.sandbox.js.exec(call.input[1 .. call.input.len - 1], .{
+            .diagnostics = &diag,
+            .context = "{\"n\":1}",
+        }) catch |err| {
+            if (err == error.Canceled) return error.Canceled;
+            const name = if (diag.limit) |limit| @tagName(limit) else @errorName(err);
+            return .{ .value = std.fmt.bufPrint(&self.buffer, "\"{s}\"", .{name}) catch unreachable };
+        };
+        defer run.deinit();
+        const first = if (run.output.len == 0) "" else run.output[0].text;
+        return .{ .value = std.fmt.bufPrint(&self.buffer, "\"{s}\"", .{first}) catch unreachable };
+    }
+};
+
+test "exec: charges every nested action level, including calls back into JavaScript" {
+    var bridge: Bridge = .{};
+    var box = try Sandbox.create(gpa, io, .{ .limits = .{ .fuel = 20_000_000 }, .tools = &.{sdk.tool(.{
+        .name = "bridge",
+        .actions = &.{.{ .name = "enter", .run = Bridge.enter, .context = &bridge }},
+    })} });
+    defer box.deinit();
+    const child = "\"import * as cell from 'zembed:cell'; text(cell.context.n + 41)\"";
+    try expectEqualStrings("\"42\"", (try box.invoke(.{ .name = "bridge.enter", .input = child })).value);
+    const loop = "\"for(;;){}\"";
+    try expectEqualStrings("\"fuel\"", (try box.invoke(.{ .name = "bridge.enter", .input = loop })).value);
+    const failed = "\"throw 1\"";
+    try expectEqualStrings("\"Failed\"", (try box.invoke(.{ .name = "bridge.enter", .input = failed })).value);
+    // Each level of guest and handler takes one level of depth.
+    const deep = "text(await sandbox.bridge.enter('text(await sandbox.bridge.enter(\\'text(7)\\'))'))";
+    // Three Intl realms exceed the 64 MiB tree that they share.
+    try host.expectRun(box.js, deep, if (config.intl) "memory_bytes" else "7");
+}
+
+test "exec: bounds output across reports and keeps messages out of the result" {
+    // The Intl realm and 16 MiB of text exceed the 64 MiB heap before the output bound.
+    if (config.intl) return error.SkipZigTest;
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "t",
+        .actions = &.{.{ .name = "echo", .run = host.echo }},
+    })} });
+    defer box.deinit();
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    // One report past 16 MiB stops the run without its output.
+    try expectExecError(error.Limited, box.js.exec(
+        "text('a'); for (let i = 0; i < 17; i++) text('x'.repeat(1048576))",
+        .{ .diagnostics = &diag },
+    ));
+    try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
+    try expectEqual(0, diag.output.len);
+    // Across reports, the run keeps the output before the item that crosses the bound.
+    try expectExecError(error.Limited, box.js.exec(
+        "for (let i = 0; i < 17; i++) { text('x'.repeat(1048576)); await sandbox.t.echo(i) }",
+        .{ .diagnostics = &diag },
+    ));
+    try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
+    try expectEqual(16, diag.output.len);
+    try expectExecError(error.Limited, box.js.exec(
+        "import * as cell from 'zembed:cell'\n" ++
+            "for (let i = 0; i < 17; i++) { cell.emit('x'.repeat(1048576)); await sandbox.t.echo(i) }",
+        .{ .diagnostics = &diag },
+    ));
+    try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
+    var log: host.Log = .{};
+    var run = try box.js.exec(
+        \\import * as cell from 'zembed:cell'
+        \\cell.emit('done', cell.context)
+        \\image('data:image/png;base64,QQ==', 'low')
+        \\text('ok')
+    , .{ .context = "[1]", .on_event = host.Log.hook, .event_context = &log });
+    defer run.deinit();
+    try expectEqualStrings("mio", log.written());
+    try expectEqual(2, run.output.len);
+    try expectEqualStrings("data:image/png;base64,QQ==", run.output[0].image.data_url);
+    try expectEqualStrings("low", run.output[0].image.detail);
+    try host.expectText(run.output, 1, "ok");
+    const large: [(1 << 20) + 1]u8 = @splat('1');
+    try expectExecError(error.Limit, box.js.exec("text(1)", .{ .context = &large }));
+    try expectExecError(error.InvalidJson, box.js.exec("text(1)", .{ .context = "{" }));
+}
+
+test "exec: lets the host cancel a CPU-bound guest and a tool that never answers" {
+    var gate: host.Gate = .{};
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "gate",
+        .actions = &.{.{ .name = "hold", .run = host.Gate.hold, .context = &gate }},
+    })} });
+    defer box.deinit();
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    try expectExecError(error.Failed, box.js.exec("throw 1", .{ .diagnostics = &diag }));
+    var spin = try io.concurrent(Sandbox.JavaScript.exec, .{
+        box.js, "for(;;){}", Sandbox.Exec{ .diagnostics = &diag },
+    });
+    try expectError(error.Canceled, spin.cancel(io));
+    // Caller cancellation leaves the previous diagnostics unchanged.
+    try expectEqualStrings("1", diag.failure.?.message);
+    var wait = try io.concurrent(Sandbox.JavaScript.exec, .{
+        box.js, "await sandbox.gate.hold()", Sandbox.Exec{},
+    });
+    try gate.entered(io);
+    try expectError(error.Canceled, wait.cancel(io));
+    try expect(gate.canceled.load(.monotonic));
+    try host.expectRun(box.js, "text(1)", "1");
+}
+
+test "close: invalidates views, sessions and suspended cells" {
+    var gate: host.Gate = .{};
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "gate",
+        .actions = &.{.{ .name = "hold", .run = host.Gate.hold, .context = &gate }},
+    })} });
+    defer box.deinit();
+    const view = try box.scope(.{});
+    var cell = try box.js.spawn("await tools.wait()", .{});
+    defer cell.deinit();
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var turn = try session.spawn("await tools.wait()", .{});
+    defer turn.deinit();
+    var active = try io.concurrent(Sandbox.JavaScript.exec, .{
+        box.js, "await sandbox.gate.hold()", Sandbox.Exec{},
+    });
+    defer if (active.cancel(io)) |run| {
+        var owned = run;
+        owned.deinit();
+    } else |_| {};
+    try gate.entered(io);
+    box.close();
+    box.close();
+    try expectError(error.Canceled, active.await(io));
+    try expectExecError(error.Closed, view.js.exec("text(1)", .{}));
+    try expectError(error.Closed, view.scope(.{}));
+    try expectError(error.Closed, box.js.spawn("text(1)", .{}));
+    try expectError(error.Closed, box.js.session.create(.{}));
+    try expectError(error.Closed, box.js.restore(""));
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    try expectError(error.WriteFailed, cell.snapshot(&bytes.writer));
+    try expectError(error.WriteFailed, session.snapshot(&bytes.writer));
+    try expectError(error.Closed, cell.resolve(.{ .id = 1 }));
+    try expectError(error.Closed, cell.proceed());
+    try expectError(error.Closed, turn.resolve(.{ .id = 1 }));
+    try expectError(error.Closed, session.on(.all, null, ignore));
+    try expectError(error.Closed, session.spawn("text(1)", .{}));
+    var buf: [1]u8 = undefined;
+    try expectError(error.Closed, box.fs.readFile(.{ .path = "x", .buffer = &buf }));
+    try expectError(error.Closed, box.invoke(.{ .name = "gate.hold" }));
+}
+
+fn ignore(_: ?*anyopaque, _: sdk.Event) void {}
+
+fn snapshotOf(cell: *sdk.Cell, bytes: *std.Io.Writer.Allocating) !void {
+    bytes.clearRetainingCapacity();
+    try cell.snapshot(&bytes.writer);
+    try expect(bytes.written().len != 0);
+}
+
+test "spawn: distinguishes missing inputs from null and orders every effect" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .typescript = false })} });
+    defer box.deinit();
+    var cell = try box.js.spawn(
+        \\text('before')
+        \\const timer = setTimeout(() => text('late'), 20)
+        \\store('x', 1)
+        \\const promise = tools.read({ x: load('x') })
+        \\clearTimeout(timer)
+        \\image('data:image/png;base64,QQ==', 'low')
+        \\yield_control()
+        \\const omitted = Promise.all([tools.t(null), tools.t(), tools.t(undefined)])
+        \\text(await promise.catch(e => e.message))
+    , .{});
+    defer cell.deinit();
+    const state = cell.state();
+    try expectEqual(sdk.Status.waiting, state.status);
+    var log: [16]u8 = undefined;
+    for (state.events, 0..) |event, i| log[i] = host.Log.tag(event);
+    try expectEqualStrings("oTscxiyccc", log[0..state.events.len]);
+    try expectEqual(20, state.events[1].call.timer_ms.?);
+    try expectEqualStrings("{\"x\":1}", state.events[3].call.input);
+    try expectEqual(4, state.pending.len);
+    try expect(!state.pending[1].omitted);
+    try expect(state.pending[2].omitted);
+    try expect(state.pending[3].omitted);
+    try expectError(error.UnknownCall, cell.resolve(.{ .id = state.events[1].call.id }));
+    try expectError(error.NotPaused, cell.proceed());
+    try expectError(error.InvalidJson, cell.resolve(.{ .id = 2, .value = "{" }));
+    try expectError(error.InvalidJson, cell.reject(.{ .id = 2, .message = "\xff" }));
+    try cell.reject(.{ .id = 2, .message = "missing" });
+    try host.expectEvent(cell.state().events, 0, "missing");
+    try expectEqual(sdk.Status.ok, cell.state().status);
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    try expectError(error.WriteFailed, cell.snapshot(&bytes.writer));
+    try expectError(error.UnknownCall, cell.resolve(.{ .id = 3 }));
+}
+
+test "spawn: validates inputs, limits and storage before the cell starts" {
+    // The Intl realm alone needs most of the 64 MiB default.
+    const heap: u64 = if (config.intl) 64 << 20 else 16 << 20;
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{
+        .limits = .{ .memory_bytes = heap, .max_checks = 4 },
+        .storage_bytes = 64,
+    })} });
+    defer box.deinit();
+    try expectError(error.OutOfMemory, box.js.spawn("", .{ .limits = .{ .memory_bytes = (1 << 20) - 1 } }));
+    try expectError(error.InvalidJson, box.js.spawn("", .{ .stored = &.{.{ .key = "a", .value = "{" }} }));
+    try expectError(error.InvalidJson, box.js.spawn("", .{ .stored = &.{.{ .key = "\xff", .value = "1" }} }));
+    try expectError(error.InvalidJson, box.js.spawn("", .{ .all_tools = "[" }));
+    try expectError(error.InvalidJson, box.js.spawn("", .{ .bytes = &.{
+        .{ .name = "a", .data = "" }, .{ .name = "a", .data = "" },
+    } }));
+    try expectError(error.InvalidJson, box.js.spawn("", .{ .bytes = &.{.{ .name = "\xff", .data = "" }} }));
+    // A request above the tool's limits narrows to them.
+    var spin = try box.js.spawn("for(;;){}", .{ .limits = .{ .max_checks = 100, .memory_bytes = heap + 1 } });
+    defer spin.deinit();
+    try expectEqual(sdk.Status.limited, spin.state().status);
+    try expectEqual(sdk.Limit.fuel, spin.state().limit.?);
+    var full = try box.js.spawn("store('k', 'x'.repeat(100))", .{});
+    defer full.deinit();
+    try expectEqual(sdk.Status.failed, full.state().status);
+    var stall = try box.js.spawn("await new Promise(() => {})", .{});
+    defer stall.deinit();
+    try expectEqualStrings("The cell waits without a pending call.", stall.state().@"error".?.message);
+    var tools = try box.js.spawn("text(await tools[ALL_TOOLS[0]](load('n')))", .{
+        .all_tools = "[\"lookup\"]",
+        .stored = &.{.{ .key = "n", .value = "41" }},
+        .language = .ts,
+    });
+    defer tools.deinit();
+    try expectEqualStrings("lookup", tools.state().pending[0].tool);
+    try expectEqualStrings("41", tools.state().pending[0].input);
+    try tools.resolve(.{ .id = tools.state().pending[0].id, .value = "42" });
+    try host.expectEvent(tools.state().events, 0, "42");
+}
+
+test "restore: recovers pending calls without repeating effects" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    {
+        var cell = try box.js.spawn("store('x', 7); text(await tools.a(load('x')))", .{});
+        defer cell.deinit();
+        try snapshotOf(&cell, &bytes);
+    }
+    var restored = try box.js.restore(bytes.written());
+    defer restored.deinit();
+    try expectEqual(0, restored.state().events.len);
+    try expectEqualStrings("7", restored.state().pending[0].input);
+    try restored.resolve(.{ .id = restored.state().pending[0].id, .value = "8" });
+    try host.expectEvent(restored.state().events, 0, "8");
+    try expectError(error.InvalidSnapshot, box.js.restore("not a snapshot"));
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var idle: std.Io.Writer.Allocating = .init(gpa);
+    defer idle.deinit();
+    try session.snapshot(&idle.writer);
+    try expectError(error.InvalidSnapshot, box.js.restore(idle.written()));
+}
+
+test "restore: recovers an older call when a paused thaw reaches its next wait" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    {
+        var cell = try box.js.spawn(
+            \\const p = tools.slow()
+            \\await tools.fast()
+            \\for (let i = 0; i < 1000; i++) {}
+            \\text(await p)
+        , .{ .limits = .{ .slice = 1000 } });
+        defer cell.deinit();
+        try proceedAll(&cell);
+        try cell.resolve(.{ .id = 2 });
+        try expectEqual(sdk.Status.paused, cell.state().status);
+        try snapshotOf(&cell, &bytes);
+    }
+    var restored = try box.js.restore(bytes.written());
+    defer restored.deinit();
+    try expectEqual(sdk.Status.paused, restored.state().status);
+    try proceedAll(&restored);
+    const pending = restored.state().pending;
+    try expectEqual(1, pending.len);
+    try expectEqualStrings("slow", pending[0].tool);
+    try expect(pending[0].omitted);
+    try restored.resolve(.{ .id = 1, .value = "\"ok\"" });
+    try proceedAll(&restored);
+    try host.expectEvent(restored.state().events, 0, "ok");
+}
+
+fn proceedAll(cell: *sdk.Cell) !void {
+    for (0..1000) |_| {
+        if (cell.state().status != .paused) return;
+        try cell.proceed();
+    } else return error.TestUnexpectedResult;
+}
+
+test "restore: respects a tighter fuel ceiling and the restore heap" {
+    var wide = try Sandbox.create(gpa, io, .{});
+    defer wide.deinit();
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    {
+        var cell = try wide.js.spawn("await tools.stop(); for (let i = 0; i < 100000; i++) {} text(1)", .{});
+        defer cell.deinit();
+        try snapshotOf(&cell, &bytes);
+    }
+    var tight = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .limits = .{ .max_checks = 1 } })} });
+    defer tight.deinit();
+    var limited = try tight.js.restore(bytes.written());
+    defer limited.deinit();
+    try limited.resolve(.{ .id = 1 });
+    try expectEqual(sdk.Limit.fuel, limited.state().limit.?);
+    var sliced = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .limits = .{ .slice = 1000 } })} });
+    defer sliced.deinit();
+    var paused = try sliced.js.restore(bytes.written());
+    defer paused.deinit();
+    try paused.resolve(.{ .id = 1 });
+    try expectEqual(sdk.Status.paused, paused.state().status);
+    var small = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .restore_memory_bytes = 1 << 10 })} });
+    defer small.deinit();
+    try expectError(error.OutOfMemory, small.js.restore(bytes.written()));
+}
+
+const Listeners = struct {
+    log: host.Log = .{},
+    session: *sdk.Session = undefined,
+    second: u64 = 0,
+
+    fn first(ctx: ?*anyopaque, event: sdk.Event) void {
+        const self: *Listeners = @ptrCast(@alignCast(ctx.?));
+        self.log.add(std.ascii.toUpper(host.Log.tag(event)));
+    }
+
+    // Remove itself during delivery and register a listener for the next event.
+    fn once(ctx: ?*anyopaque, event: sdk.Event) void {
+        const self: *Listeners = @ptrCast(@alignCast(ctx.?));
+        self.log.add('2');
+        std.debug.assert(event != .yield);
+        self.session.off(self.second);
+        _ = self.session.on(.all, &self.log, host.Log.listen) catch unreachable;
+    }
+};
+
+test "sessions: delivers effects before tools and detaches each registration independently" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{ .name = "price", .run = host.echo }},
+    })} });
+    defer box.deinit();
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var state: Listeners = .{ .session = &session };
+    var turn_log: host.Log = .{};
+    const stop = try session.on(.all, &state, Listeners.first);
+    state.second = try session.on(.all, &state, Listeners.once);
+    const texts = try session.on(.text, &state, Listeners.first);
+    var run = try session.exec("text(await sandbox.market.price(42))", .{
+        .host = .{ .actions = true, .context = &turn_log, .on_event = null },
+    });
+    run.deinit();
+    session.off(stop);
+    session.off(stop);
+    var second = try session.exec("store('x', 1)", .{});
+    second.deinit();
+    session.off(texts);
+    session.off(999);
+    // C and O come from the first listener, 2 from the one that removes itself, and the
+    // lowercase tags from the listener it adds, which starts with the next event.
+    try expectEqualStrings("C2OOos", state.log.written());
+    try expectEqualStrings("", turn_log.written());
+}
+
+const Detach = struct {
+    log: host.Log = .{},
+    session: *sdk.Session = undefined,
+    middle: u64 = 0,
+
+    fn first(ctx: ?*anyopaque, _: sdk.Event) void {
+        const self: *Detach = @ptrCast(@alignCast(ctx.?));
+        self.log.add('a');
+    }
+
+    fn leave(ctx: ?*anyopaque, _: sdk.Event) void {
+        const self: *Detach = @ptrCast(@alignCast(ctx.?));
+        self.log.add('b');
+        self.session.off(self.middle);
+    }
+
+    fn last(ctx: ?*anyopaque, _: sdk.Event) void {
+        const self: *Detach = @ptrCast(@alignCast(ctx.?));
+        self.log.add('c');
+    }
+};
+
+test "sessions: a listener that detaches itself leaves the next one in the same delivery" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var state: Detach = .{ .session = &session };
+    _ = try session.on(.text, &state, Detach.first);
+    state.middle = try session.on(.text, &state, Detach.leave);
+    _ = try session.on(.text, &state, Detach.last);
+    var run = try session.exec("text('x'); text('y')", .{});
+    run.deinit();
+    // The first text reaches all three listeners and the second only the two that remain.
+    try expectEqualStrings("abcac", state.log.written());
+}
+
+test "sessions: scopes the host and narrows tools for one turn" {
+    var log: host.Log = .{};
+    var other: host.Log = .{};
+    var counter: host.Counter = .{};
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{
+        sdk.javascript(.{ .on_event = host.Log.hook, .context = &log }),
+        sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .run = host.Counter.tick, .context = &counter }} }),
+        sdk.tool(.{ .name = "rates", .actions = &.{.{ .name = "base", .run = host.price }} }),
+    } });
+    defer box.deinit();
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var run = try session.exec("text(await sandbox.market.price())", .{});
+    run.deinit();
+    try expectEqualStrings("co", log.written());
+    try expectError(error.CapabilityDenied, session.exec("", .{ .host = .{ .on_event = host.Log.hook, .context = &other } }));
+    try expectError(error.CapabilityDenied, session.spawn("", .{ .host = .{ .on_event = Silent.hook } }));
+    var bare = try box.js.session.create(.{ .host = .{} });
+    defer bare.deinit();
+    try expectError(error.CapabilityDenied, bare.exec("", .{ .host = .{ .actions = true } }));
+    const source = "text(await sandbox.market.price().catch(e => e.message))";
+    var rejected = try bare.exec(source, .{});
+    defer rejected.deinit();
+    try host.expectOnly(rejected, "Unknown tool: market.price");
+    try expectExecError(error.Denied, session.exec(source, .{ .tools = &.{"missing"} }));
+    try expectExecError(error.Denied, session.exec(source, .{ .tools = &.{"market"} }));
+    var narrow = try session.exec(source, .{ .tools = &.{ "js", "rates" } });
+    defer narrow.deinit();
+    try host.expectOnly(narrow, "Unknown tool: market.price");
+    try expectEqual(1, counter.load());
+}
+
+const Silent = struct {
+    fn hook(_: ?*anyopaque, event: sdk.Event) std.Io.Cancelable!void {
+        std.debug.assert(event != .yield or true);
+    }
+};
+
+test "sessions: keeps a closure and storage across languages, waits and idle checkpoints" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "math",
+        .actions = &.{.{ .name = "add", .run = host.echo }},
+    })} });
+    defer box.deinit();
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    {
+        var session = try box.js.session.create(.{
+            .all_tools = "[\"math.add\"]",
+            .stored = &.{.{ .key = "seed", .value = "40" }},
+        });
+        defer session.deinit();
+        var setup = try session.spawn("let n: number = load('seed'); globalThis.next = () => ++n", .{
+            .language = .ts,
+        });
+        try expectEqual(sdk.Status.ok, setup.state().status);
+        setup.deinit();
+        try expect(session.current() == null);
+        try session.snapshot(&bytes.writer);
+    }
+    var restored = try box.js.session.restore(bytes.written());
+    defer restored.deinit();
+    try expect(restored.current() == null);
+    var first = try restored.exec("store('x', await tools[ALL_TOOLS[0]](next() + 1)); text(load('x'))", .{});
+    defer first.deinit();
+    try host.expectOnly(first, "42");
+    try expectEqualStrings("x", first.stored[0].key);
+    var second = try restored.exec("store('x', 1); store('x', 2); text([next(), String(next)])", .{});
+    defer second.deinit();
+    try host.expectOnly(second, "[42,\"() => ++n\"]");
+    try expectEqual(1, second.stored.len);
+    try expectEqualStrings("2", second.stored[0].value);
+}
+
+test "sessions: restores outstanding work without replay and retires old handles" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    const source = "tools.ask('a').then(value => text(value))";
+    {
+        var session = try box.js.session.create(.{});
+        defer session.deinit();
+        var turn = try session.spawn(source, .{});
+        try expect(session.current() != null);
+        try expectError(error.SessionUnavailable, session.spawn(source, .{}));
+        try expectExecError(error.SessionUnavailable, session.exec(source, .{}));
+        try turn.snapshot(&bytes.writer);
+        turn.deinit();
+        try expectError(error.SessionUnavailable, session.spawn(source, .{}));
+    }
+    var restored = try box.js.session.restore(bytes.written());
+    defer restored.deinit();
+    var turn = restored.current().?;
+    try expectEqual(0, turn.state().events.len);
+    try expectEqualStrings("\"a\"", turn.state().pending[0].input);
+    try expectError(error.UnknownCall, turn.resolve(.{ .id = 9 }));
+    try expectError(error.InvalidJson, turn.resolve(.{ .id = 1, .value = "{" }));
+    try expectError(error.NotPaused, turn.proceed());
+    try turn.resolve(.{ .id = 1, .value = "7" });
+    try host.expectEvent(turn.state().events, 0, "7");
+    try expect(restored.current() == null);
+    var next = try restored.spawn(source, .{});
+    defer next.deinit();
+    try expectError(error.SessionUnavailable, turn.resolve(.{ .id = 1, .value = "8" }));
+    try expectError(error.SessionUnavailable, turn.reject(.{ .id = 1, .message = "x" }));
+    try expectError(error.SessionUnavailable, turn.proceed());
+    var dead: std.Io.Writer.Allocating = .init(gpa);
+    defer dead.deinit();
+    try expectError(error.WriteFailed, turn.snapshot(&dead.writer));
+    try expectEqualStrings("Session unavailable.", turn.state().@"error".?.message);
+    turn.deinit();
+    try next.reject(.{ .id = next.state().pending[0].id, .message = "no" });
+    try expectEqual(sdk.Status.ok, next.state().status);
+}
+
+test "sessions: resumes a paused turn and recovers from guest errors" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    {
+        var session = try box.js.session.create(.{});
+        defer session.deinit();
+        var turn = try session.spawn("for (let i = 0; i < 10000; i++) {} text(5)", .{ .limits = .{ .slice = 500 } });
+        defer turn.deinit();
+        try expectEqual(sdk.Status.paused, turn.state().status);
+        try session.snapshot(&bytes.writer);
+    }
+    var restored = try box.js.session.restore(bytes.written());
+    defer restored.deinit();
+    var turn = restored.current().?;
+    defer turn.deinit();
+    for (0..1000) |_| {
+        if (turn.state().status != .paused) break;
+        try turn.proceed();
+    }
+    try host.expectEvent(turn.state().events, 0, "5");
+    var set = try restored.exec("globalThis.x = 3", .{});
+    set.deinit();
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    for ([_][]const u8{ "const =", "throw new Error('bad')" }) |bad| {
+        try expectExecError(error.Failed, restored.exec(bad, .{ .diagnostics = &diag }));
+        var read = try restored.exec("text(globalThis.x)", .{});
+        defer read.deinit();
+        try host.expectOnly(read, "3");
+    }
+    var idle: std.Io.Writer.Allocating = .init(gpa);
+    defer idle.deinit();
+    try restored.snapshot(&idle.writer);
+    try expectExecError(error.Limited, restored.exec("for(;;){}", .{ .limits = .{ .max_checks = 1 } }));
+    try expectError(error.WriteFailed, restored.snapshot(&idle.writer));
+    try expectError(error.SessionUnavailable, restored.spawn("", .{}));
+    var again = try box.js.session.restore(idle.written());
+    defer again.deinit();
+    var read = try again.exec("text(globalThis.x)", .{});
+    defer read.deinit();
+    try host.expectOnly(read, "3");
+}
+
+test "sessions: requires a checkpoint after cancellation during a tool wait" {
+    var gate: host.Gate = .{};
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "gate",
+        .actions = &.{.{ .name = "hold", .run = host.Gate.hold, .context = &gate }},
+    })} });
+    defer box.deinit();
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var wait = try io.concurrent(sdk.Session.exec, .{ &session, "await sandbox.gate.hold()", sdk.TurnOptions{} });
+    try gate.entered(io);
+    try expectError(error.Canceled, wait.cancel(io));
+    try expectError(error.SessionUnavailable, session.spawn("", .{}));
+    try expect(session.current() == null);
+}
+
+test "sessions: bounds reports and reports a host hook's cancellation" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .max_report_bytes = 4096 })} });
+    defer box.deinit();
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    // A report past the bound after a wait stops the turn at the output limit.
+    const big = "try { await tools.none() } catch {} text('x'.repeat(8192))";
+    try expectExecError(error.Limited, session.exec(big, .{ .diagnostics = &diag }));
+    try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
+    try expectError(error.ReportLimit, box.js.spawn("text('x'.repeat(8192))", .{}));
+    var cancel = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .on_event = Refuse.hook })} });
+    defer cancel.deinit();
+    var refused = try cancel.js.session.create(.{});
+    defer refused.deinit();
+    try expectExecError(error.Canceled, refused.exec("text(1)", .{}));
+}
+
+const Refuse = struct {
+    fn hook(_: ?*anyopaque, event: sdk.Event) std.Io.Cancelable!void {
+        if (event == .output) return error.Canceled;
+    }
+};
+
+test "zembed:cell: attaches immutable context to one cell and hides it from children" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var cell = try box.js.spawn(
+        \\import * as cell from 'zembed:cell'
+        \\text([cell.context.root, Object.isFrozen(cell.context.tags), Object.keys(cell)])
+    , .{ .context = "{\"root\":\"/\",\"tags\":[\"a\"]}" });
+    defer cell.deinit();
+    try host.expectEvent(cell.state().events, 0, "[\"/\",true,[\"context\",\"emit\",\"bytes\"]]");
+    var session = try box.js.session.create(.{ .context = "{\"n\":21}" });
+    defer session.deinit();
+    var first = try session.exec("globalThis.first = (await import('zembed:cell')).context", .{});
+    first.deinit();
+    if (!config.intl) {
+        var turn = try session.exec(
+            \\import * as cell from 'zembed:cell'
+            \\const child = await sandbox.js.exec("import * as cell from 'zembed:cell'; text(String(cell.context))")
+            \\text([cell.context === first, cell.context.n * 2, child.output[0].text])
+        , .{});
+        defer turn.deinit();
+        try host.expectOnly(turn, "[true,42,\"undefined\"]");
+    }
+    const length = "import * as cell from 'zembed:cell'; text(cell.context.length)";
+    const full = try gpa.alloc(u8, 1 << 20);
+    defer gpa.free(full);
+    @memset(full, 'x');
+    full[0] = '"';
+    full[full.len - 1] = '"';
+    var big = try box.js.spawn(length, .{ .context = full });
+    defer big.deinit();
+    try host.expectEvent(big.state().events, 0, "1048574");
+    const over = try gpa.alloc(u8, (1 << 20) + 1);
+    defer gpa.free(over);
+    @memset(over, ' ');
+    try expectError(error.Limit, box.js.spawn(length, .{ .context = over }));
+    try expectError(error.InvalidJson, box.js.spawn(length, .{ .context = "() => 1" }));
+    try expectError(error.Limit, box.js.session.create(.{ .context = over }));
+}
+
+test "zembed:cell: delivers ordered messages as events and keeps them out of the result" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var session = try box.js.session.create(.{});
+    defer session.deinit();
+    var log: host.Log = .{};
+    _ = try session.on(.message, &log, host.Log.listen);
+    _ = try session.on(.timer, &log, host.Log.listen);
+    var run = try session.exec(
+        \\import * as cell from 'zembed:cell'
+        \\cell.emit('start')
+        \\text('between')
+        \\await new Promise((resolve) => setTimeout(resolve, 1))
+        \\cell.emit('progress', { done: [1, 2] })
+    , .{});
+    defer run.deinit();
+    try host.expectOnly(run, "between");
+    try expectEqualStrings("mTm", log.written());
+}
+
+test "zembed:cell: hands each byte handle to one cell once" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    const take =
+        \\import * as cell from 'zembed:cell'
+        \\const first = await tools.wait().then(() => cell.bytes.take('input'))
+        \\let again
+        \\try { cell.bytes.take('input') } catch (error) { again = error.message }
+        \\text([Array.from(first), again])
+    ;
+    var owner = try box.js.spawn(take, .{ .bytes = &.{.{ .name = "input", .data = "\x04\x02" }} });
+    defer owner.deinit();
+    var other = try box.js.spawn(take, .{});
+    defer other.deinit();
+    try other.resolve(.{ .id = 1 });
+    try expectEqual(sdk.Status.failed, other.state().status);
+    try expect(std.mem.indexOf(u8, other.state().@"error".?.message, "No bytes named \"input\"") != null);
+    // A snapshot keeps the handles the guest has not taken.
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    try snapshotOf(&owner, &bytes);
+    var restored = try box.js.restore(bytes.written());
+    defer restored.deinit();
+    try restored.resolve(.{ .id = 1 });
+    try host.expectEvent(restored.state().events, 0, "[[4,2],\"No bytes named \\\"input\\\". Each handle can be taken once.\"]");
+    const size = "import * as cell from 'zembed:cell'; text(cell.bytes.take('x').length)";
+    const data = try gpa.alloc(u8, (8 << 20) - 1);
+    defer gpa.free(data);
+    @memset(data, 0);
+    // The Intl realm and 8 MiB of bytes exceed the 64 MiB heap.
+    if (!config.intl) {
+        var full = try box.js.spawn(size, .{ .bytes = &.{.{ .name = "x", .data = data }} });
+        defer full.deinit();
+        try host.expectEvent(full.state().events, 0, "8388607");
+    }
+    try expectError(error.Limit, box.js.spawn(size, .{ .bytes = &.{.{ .name = "xy", .data = data }} }));
+    var many: [257]sdk.Bytes = undefined;
+    var names: [257][4]u8 = undefined;
+    for (&many, &names, 0..) |*handle, *name, i| {
+        handle.* = .{ .name = std.fmt.bufPrint(name, "{d}", .{i}) catch unreachable, .data = "" };
+    }
+    try expectError(error.Limit, box.js.spawn(size, .{ .bytes = &many }));
+    try expectExecError(error.Limit, box.js.exec(size, .{ .bytes = &many }));
+    var session = try box.js.session.create(.{ .bytes = &.{.{ .name = "input", .data = "\x09" }} });
+    defer session.deinit();
+    var turn = try session.exec("import * as cell from 'zembed:cell'; text(Array.from(cell.bytes.take('input')))", .{});
+    defer turn.deinit();
+    try host.expectOnly(turn, "[9]");
+    var fresh = try box.js.exec(size, .{ .bytes = &.{.{ .name = "x", .data = "abc" }} });
+    defer fresh.deinit();
+    try host.expectOnly(fresh, "3");
+}

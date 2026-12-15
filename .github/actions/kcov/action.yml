@@ -1,0 +1,40 @@
+name: Pinned kcov
+description: >-
+  kcov 43 built from its sha256-checked source tarball, since Ubuntu 24.04 packages none. The build
+  is cached, and the shared libraries it links come from apt on every run.
+
+runs:
+  using: composite
+
+  steps:
+    - name: Install libraries
+      run: |
+        sudo apt-get update -q
+        sudo apt-get install -y -q --no-install-recommends cmake binutils-dev libdw-dev \
+          libelf-dev libcurl4-openssl-dev zlib1g-dev libiberty-dev libssl-dev
+      shell: bash
+
+    - name: Cache kcov
+      id: cache
+      uses: actions/cache@v4
+      with:
+        key: kcov-43-${{ runner.os }}-${{ runner.arch }}-ubuntu-24.04
+        path: ${{ runner.temp }}/kcov
+
+    - name: Build kcov
+      if: steps.cache.outputs.cache-hit != 'true'
+      run: |
+        cd "$RUNNER_TEMP"
+        curl -fsSL --retry 3 -o kcov.tar.gz \
+          https://github.com/SimonKagstrom/kcov/archive/refs/tags/v43.tar.gz
+        echo '4cbba86af11f72de0c7514e09d59c7927ed25df7cebdad087f6d3623213b95bf  kcov.tar.gz' |
+          sha256sum -c -
+        tar xzf kcov.tar.gz
+        cmake -S kcov-43 -B kcov-build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/kcov"
+        cmake --build kcov-build -j"$(nproc)"
+        cmake --install kcov-build
+      shell: bash
+
+    - name: Add kcov
+      run: echo "$RUNNER_TEMP/kcov/bin" >> "$GITHUB_PATH"
+      shell: bash

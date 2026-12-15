@@ -66,7 +66,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.changed == 'true'
-    needs: [changes, sdk, test262, verify]
+    needs: [changes, coverage, sdk, test262, verify]
     permissions:
       contents: write
       id-token: write
@@ -98,6 +98,17 @@ jobs:
         uses: ./.github/actions/tools
         with:
           cache: ${{ matrix.name }}
+
+      # The Rust suite checks coverage with cargo-llvm-cov, pinned by sha256.
+      - name: Install cargo-llvm-cov
+        if: matrix.name == 'Rust'
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o llvm-cov.tar.gz \
+            https://github.com/taiki-e/cargo-llvm-cov/releases/download/v0.9.4/cargo-llvm-cov-x86_64-unknown-linux-gnu.tar.gz
+          echo 'd01fe75620737e7319bedcee93cd3a44d312ed0c0702cff6d4ea3e1a1f98b482  llvm-cov.tar.gz' |
+            sha256sum -c -
+          tar xzf llvm-cov.tar.gz -C "$HOME/.cargo/bin"
 
       - name: Install pnpm
         if: matrix.name == 'SDKs'
@@ -395,9 +406,59 @@ jobs:
         with:
           cache: test262
 
+      - name: Install kcov
+        if: needs.changes.outputs.changed == 'true'
+        uses: ./.github/actions/kcov
+
+      # Workers run under kcov, and the coverage job merges each shard's report.
       - name: Run tests
         if: needs.changes.outputs.changed == 'true'
-        run: '"$ZIG" build test:js -Dtest262-shard=${{ matrix.shard }} --error-style minimal'
+        run: |
+          "$ZIG" build test:js -Dtest262-shard=${{ matrix.shard }} -Dtest262-kcov \
+            --error-style minimal
+
+      - name: Upload coverage
+        if: needs.changes.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: test262-coverage-${{ strategy.job-index }}
+          path: zig-out/coverage/test262
+          retention-days: 1
+
+  # Line coverage of src from the Zig SDK suites, the simulation, module graphs and test262.
+  coverage:
+    name: Zig coverage
+    needs: [changes, test262]
+    if: needs.changes.outputs.changed == 'true'
+    concurrency:
+      cancel-in-progress: true
+      group: verify-coverage-${{ github.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: coverage
+
+      - name: Install kcov
+        uses: ./.github/actions/kcov
+
+      - name: Download test262 coverage
+        uses: actions/download-artifact@v4
+        with:
+          path: ${{ runner.temp }}/test262
+          pattern: test262-coverage-*
+
+      - name: Check coverage
+        run: |
+          shards=()
+          for dir in "$RUNNER_TEMP"/test262/*/; do shards+=("-Dtest262-coverage=$dir"); done
+          "$ZIG" build test:zig:coverage -j4 "${shards[@]}" --error-style minimal
 
   verify:
     name: ${{ matrix.name }}

@@ -17,7 +17,8 @@ pub fn groups(b: *Build, wasm_opt: []const u8) void {
     group(b, "test:zig:e2e", "Run corpora and recorded cells", &.{ "test-native", "jsdiff" });
     group(b, "test:zig:wasm", "Check migration and sizes", &.{ "test-hosts", "wasm", "budget" });
     group(b, "test:zig", "Run the Zig suites", &.{
-        "test:zig:checks", "test:zig:e2e", "test:zig:wasm", "test:zig:simulation",
+        "test:zig:checks", "test:zig:e2e",        "test:zig:wasm",
+        "test:zig:sdk",    "test:zig:simulation",
     });
     group(b, "test:rust", "Run the Rust suites", &.{ "test:rust:e2e", "test:rust:wasm" });
     group(b, "test:ts", "Run the TypeScript suites", &.{
@@ -64,8 +65,13 @@ fn rust(b: *Build, toolchain: *Step) void {
         "cargo", "clippy", "--locked", "--all-targets", "--", "-D", "warnings",
     }).step);
     native.dependOn(&command(b, &.{ "cargo", "test", "--locked", "--all-targets" }).step);
+    // The node run also checks line, region and function coverage of the SDK's own sources.
     native.dependOn(&command(b, &.{
-        "cargo", "test", "--locked", "--all-targets", "--features", "node",
+        "cargo",                   "llvm-cov",               "--locked",
+        "--all-targets",           "--features",             "node",
+        "--ignore-filename-regex", "\\.test\\.rs$",          "--summary-only",
+        "--fail-under-lines",      "91",                     "--fail-under-regions",
+        "91",                      "--fail-under-functions", "91",
     }).step);
 
     const target = "wasm32-unknown-unknown";
@@ -157,6 +163,74 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     }
 }
 
+/// The programs whose kcov reports make up line coverage of `src`.
+pub const Coverage = struct {
+    suites: []const *Step.Compile = &.{},
+    sim: ?*Step.Compile = null,
+    jsmod: ?*Step.Compile = null,
+    /// The merged report of a test262 run under kcov, unless shards supply theirs.
+    test262: ?Build.LazyPath = null,
+};
+
+/// The Zig SDK suite runs once per image. Coverage merges it with the simulation, module
+/// graphs and test262 under kcov, then checks one floor for `src/sdk` and one for `src`.
+pub fn coverage(b: *Build, inputs: Coverage, check: *Step.Compile) void {
+    const kcov = b.option([]const u8, "kcov", "kcov for test:zig:coverage") orelse "kcov";
+    const sdk_min = b.option([]const u8, "coverage-sdk-min", "Line floor of src/sdk in percent");
+    const src_min = b.option([]const u8, "coverage-src-min", "Line floor of src in percent");
+    const shards = b.option([]const []const u8, "test262-coverage", "Merged test262 reports");
+    const run = b.step("test:zig:sdk", "Run the Zig SDK suite on the default and Node images");
+    const merge = b.addSystemCommand(&.{ kcov, "--merge" });
+    merge.has_side_effects = true;
+    merge.expectExitCode(0);
+    const merged = merge.addOutputDirectoryArg("merged");
+    for (inputs.suites) |suite| {
+        const plain = b.addRunArtifact(suite);
+        plain.has_side_effects = true;
+        run.dependOn(&plain.step);
+        merge.addDirectoryArg(traced(b, kcov, suite, &.{}));
+    }
+    // The gate seeds walk generated cells and every case of tests/js.
+    if (inputs.sim) |sim| merge.addDirectoryArg(traced(b, kcov, sim, &.{ "0", "400" }));
+    if (inputs.jsmod) |jsmod| {
+        merge.addDirectoryArg(traced(b, kcov, jsmod, &.{"tests/js/modules.txt"}));
+    }
+    if (shards) |dirs| {
+        for (dirs) |dir| merge.addArg(dir);
+    } else if (inputs.test262) |dir| merge.addDirectoryArg(dir);
+    const report = b.addRunArtifact(check);
+    report.has_side_effects = true;
+    report.expectExitCode(0);
+    report.addDirectoryArg(merged.path(b, "kcov-merged"));
+    report.addArg(b.fmt("src/sdk/={s}", .{sdk_min orelse "91"}));
+    // The engine floor ratchets up from the measured 79.77%. Raise it as tests reach more of src.
+    report.addArg(b.fmt("src/={s}", .{src_min orelse "79"}));
+    b.step("test:zig:coverage", "Check Zig line coverage of src and src/sdk under kcov")
+        .dependOn(&report.step);
+}
+
+// Run one program under kcov over `src`, excluding the tests beside its modules.
+fn traced(
+    b: *Build,
+    kcov: []const u8,
+    exe: *Step.Compile,
+    args: []const []const u8,
+) Build.LazyPath {
+    const root = b.root.joinString(b.allocator, "src") catch @panic("OOM");
+    const run = b.addSystemCommand(&.{
+        kcov,
+        b.fmt("--include-path={s}", .{root}),
+        "--exclude-pattern=.test.zig,test_host.zig",
+    });
+    run.setCwd(b.path("."));
+    run.has_side_effects = true;
+    run.expectExitCode(0);
+    const dir = run.addOutputDirectoryArg(exe.name);
+    run.addArtifactArg(exe);
+    run.addArgs(args);
+    return dir;
+}
+
 pub fn simulation(b: *Build, exe: *Step.Compile, gate: *Step) void {
     // Read HEAD at execution time. Zig caches the graph across commits.
     const seed = command(b, &.{
@@ -245,12 +319,15 @@ pub fn typescript(
     }
 }
 
-pub fn javascript(b: *Build, exe: *Step.Compile) void {
+/// Returns test:js's merged kcov report when `-Dtest262-kcov` runs its workers under kcov.
+pub fn javascript(b: *Build, exe: *Step.Compile) ?Build.LazyPath {
     const path = b.option([]const u8, "test262", "Path to the pinned test262 checkout");
     const all = b.option(bool, "test262-all", "Include tests outside djs's active set") orelse false;
     const update = b.option(bool, "test262-update", "Rewrite the test262 failure list") orelse false;
     const only = b.option([]const u8, "test262-only", "Run one test262 path prefix");
     const shard = b.option([]const u8, "test262-shard", "Run part I of N of test262, as I/N");
+    const kcov = b.option(bool, "test262-kcov", "Run test262 workers under kcov") orelse false;
+    var report: ?Build.LazyPath = null;
     const local = b.step("test262", "Run test262 from a local checkout");
     const js = b.step("test:js", "Run JavaScript conformance against pinned test262");
     for ([_][]const u8{ "upstream", "pin", "apply" }) |mode| {
@@ -281,6 +358,19 @@ pub fn javascript(b: *Build, exe: *Step.Compile) void {
         if (update) run.addArg("--update");
         if (only) |prefix| run.addArgs(&.{ "--only", prefix });
         if (shard) |part| run.addArgs(&.{ "--shard", part });
+        if (kcov and parent == js) {
+            run.addArg("--kcov");
+            const merged = run.addOutputDirectoryArg("test262-kcov").path(b, "all");
+            // CI uploads each shard's report for the coverage job to merge.
+            const install = b.addInstallDirectory(.{
+                .source_dir = merged,
+                .install_dir = .prefix,
+                .install_subdir = "coverage/test262",
+            });
+            parent.dependOn(&install.step);
+            report = merged;
+        }
         parent.dependOn(&run.step);
     }
+    return report;
 }
