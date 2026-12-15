@@ -36,12 +36,33 @@ enum ToolKind {
     Invalid,
     JavaScript(Box<JavaScriptOptions>),
     // Keep the volume constructor out of JavaScript-only binaries.
-    Filesystem(fn(Arc<Shared>, Create, bool) -> Result<files::Files, HostError>),
+    Filesystem(Install, Option<Arc<dyn files::backend::Backend>>),
 }
+
+type Install = fn(
+    Arc<Shared>,
+    Create,
+    bool,
+    Option<Arc<dyn files::backend::Backend>>,
+) -> Result<files::Files, HostError>;
 
 /// Register the private filesystem. Use [`Sandbox::create_lite`] to omit JavaScript.
 pub fn fs() -> Tool {
-    Tool(ToolKind::Filesystem(files::Files::install))
+    FsOptions::default().into()
+}
+
+/// Filesystem settings.
+#[derive(Default)]
+pub struct FsOptions {
+    /// Host storage that replaces the private tree for `fs`, guest `sandbox.fs` and Node
+    /// `fs`. Creation rejects a backend with a store as [`HostError::Unsupported`].
+    pub backend: Option<Arc<dyn files::backend::Backend>>,
+}
+
+impl From<FsOptions> for Tool {
+    fn from(options: FsOptions) -> Self {
+        Self(ToolKind::Filesystem(files::Files::install, options.backend))
+    }
 }
 
 /// A tsconfig `lib` name. [`Library::EsnextIntl`] and [`Library::EsnextTemporal`] select
@@ -790,12 +811,14 @@ impl Sandbox {
                     custom.push(name);
                 }
                 ToolKind::JavaScript(value) if js.is_none() => js = Some(value),
-                ToolKind::Filesystem(install) if files.is_none() => files = Some(install),
+                ToolKind::Filesystem(install, backend) if files.is_none() => {
+                    files = Some((install, backend));
+                }
                 _ => return Err(HostError::Unsupported),
             }
         }
         if DEFAULTS {
-            files.get_or_insert(files::Files::install);
+            files.get_or_insert((files::Files::install, None));
         }
         if files.is_none()
             && (id.is_some()
@@ -873,7 +896,7 @@ impl Sandbox {
             active: Mutex::default(),
         });
         let fs = match files {
-            Some(install) => install(Arc::clone(&shared), options, restore)?,
+            Some((install, backend)) => install(Arc::clone(&shared), options, restore, backend)?,
             None => files::Files::disabled(Arc::clone(&shared)),
         };
         Ok(Self {

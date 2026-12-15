@@ -429,6 +429,189 @@ fn private_namespace_and_guest_edits() -> Result<(), Box<dyn std::error::Error>>
     Ok(())
 }
 
+/// A flat map from backend path to bytes, where `None` marks a directory.
+#[derive(Default)]
+struct Memory(std::sync::Mutex<std::collections::BTreeMap<String, Option<Vec<u8>>>>);
+
+impl Memory {
+    fn map(
+        &self,
+    ) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<String, Option<Vec<u8>>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    #[expect(clippy::option_option, reason = "The inner None marks a directory.")]
+    fn get(&self, path: &str) -> Option<Option<Vec<u8>>> {
+        self.map().get(path).cloned()
+    }
+}
+
+fn parent(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(0) | None => "/",
+        Some(index) => &path[..index],
+    }
+}
+
+impl sandbox::files::backend::Backend for Memory {
+    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+        use sandbox::files::backend::Failure;
+        match self.map().get(path) {
+            Some(Some(data)) => Ok(data.clone()),
+            Some(None) => Err(Failure::IsDirectory),
+            None => Err(Failure::NotFound),
+        }
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), sandbox::files::backend::Failure> {
+        self.map().insert(path.into(), Some(data.to_vec()));
+        Ok(())
+    }
+
+    fn list(
+        &self,
+        path: &str,
+    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
+        use sandbox::files::backend::{Entry, Kind};
+        let map = self.map();
+        Ok(map
+            .iter()
+            .filter(|(key, _)| key.as_str() != "/" && parent(key) == path)
+            .map(|(key, value)| Entry {
+                name: key[key.rfind('/').unwrap_or(0) + 1..].into(),
+                kind: if value.is_some() {
+                    Kind::File
+                } else {
+                    Kind::Directory
+                },
+            })
+            .collect())
+    }
+
+    fn stat(
+        &self,
+        path: &str,
+    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+        use sandbox::files::backend::{Failure, Kind, Stat};
+        if path == "/" {
+            return Ok(Stat {
+                kind: Kind::Directory,
+                size: 0,
+            });
+        }
+        match self.map().get(path) {
+            Some(Some(data)) => Ok(Stat {
+                kind: Kind::File,
+                size: data.len() as u64,
+            }),
+            Some(None) => Ok(Stat {
+                kind: Kind::Directory,
+                size: 0,
+            }),
+            None => Err(Failure::NotFound),
+        }
+    }
+
+    fn mkdir(&self, path: &str) -> Result<(), sandbox::files::backend::Failure> {
+        self.map().insert(path.into(), None);
+        Ok(())
+    }
+
+    fn remove(&self, path: &str) -> Result<(), sandbox::files::backend::Failure> {
+        self.map().remove(path);
+        Ok(())
+    }
+
+    fn rename(&self, source: &str, target: &str) -> Result<(), sandbox::files::backend::Failure> {
+        let mut map = self.map();
+        let prefix = format!("{source}/");
+        let moved: Vec<String> = map
+            .keys()
+            .filter(|key| key.as_str() == source || key.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for key in moved {
+            let value = map.remove(&key).flatten();
+            let kept = map.entry(format!("{target}{}", &key[source.len()..]));
+            *kept.or_default() = value;
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::{HostError, files::backend::Backend};
+    let memory = Arc::new(Memory::default());
+    let backend: Arc<dyn Backend> = memory.clone();
+    let tool = |backend: &Arc<dyn Backend>| {
+        sandbox::Tool::from(sandbox::FsOptions {
+            backend: Some(Arc::clone(backend)),
+        })
+    };
+    let refused = Sandbox::create(sandbox::Create {
+        store: Some(sandbox::Store::memory()?),
+        tools: vec![tool(&backend)],
+        ..Default::default()
+    });
+    assert!(matches!(refused, Err(HostError::Unsupported)));
+    let owner = Sandbox::create(sandbox::Create {
+        files: vec![("/work/seed".into(), b"S".to_vec())],
+        tools: vec![tool(&backend)],
+        ..Default::default()
+    })?;
+    assert_eq!(memory.get("/seed"), Some(Some(b"S".to_vec())));
+    let result = wait(owner.js.exec(
+        r"
+        import {fs} from 'zembed';
+        await fs.mkdir('src/docs',{recursive:true});
+        await fs.writeFile('src/a','a\na');
+        const {file} = await fs.readText('src/a', {startLine:2,lineCount:1});
+        const first = await fs.edit(file, {oldText:'a',newText:'B'});
+        const stale = await fs.edit(file, {oldText:'B',newText:'C'});
+        const whole = await fs.readText('src/a');
+        const reset = await fs.writeText(whole.file,'ok');
+        await fs.cp('src','copy',{recursive:true});
+        await fs.rename('copy/a','copy/b');
+        await fs.appendFile('copy/b',new Uint8Array([0,255]));
+        await fs.copyFile('copy/b','binary');
+        await fs.truncate('copy/b',2);
+        const names = await fs.readdir('copy',{withFileTypes:true});
+        text([first.status,stale.status,whole.text,reset.status,await fs.readFile('copy/b','utf8'),
+            names,Array.from(await fs.readFile('binary')),await fs.stat('copy/b')]);
+    ",
+    ))?;
+    let expected = json!(["committed","conflict","a\nB","committed","ok",
+        [{"name":"b","type":"file"},{"name":"docs","type":"directory"}],
+        [111,107,0,255],{"size":2,"type":"file"}]);
+    assert_eq!(result.output, vec![Output::Text(expected.to_string())]);
+    // The guest's writes live in the backend under paths relative to /work.
+    assert_eq!(memory.get("/src/a"), Some(Some(b"ok".to_vec())));
+    assert_eq!(memory.get("/copy/docs"), Some(None));
+    assert_eq!(memory.get("/binary"), Some(Some(vec![111, 107, 0, 255])));
+    assert!(memory.map().keys().all(|key| !key.starts_with("/work")));
+    // A write the storage makes outside the sandbox reaches the next read.
+    memory
+        .map()
+        .insert("/seed".into(), Some(b"outside".to_vec()));
+    assert_eq!(owner.fs.read_file_utf8(b"seed")?, "outside");
+    owner.fs.rm(b"copy", true, false)?;
+    assert_eq!(owner.fs.access(b"copy/b"), Err(HostError::NotFound));
+    assert_eq!(memory.get("/copy/b"), None);
+    #[cfg(feature = "node")]
+    {
+        let node = wait(owner.js.exec(
+            "const fs=require('node:fs'); fs.writeFileSync('node','N'); \
+             text(fs.readFileSync('seed','utf8'))",
+        ))?;
+        assert_eq!(node.output, [Output::Text("outside".into())]);
+        assert_eq!(memory.get("/node"), Some(Some(b"N".to_vec())));
+    }
+    Ok(())
+}
+
 #[cfg(feature = "node")]
 #[test]
 fn private_node_workspace_follows_the_view() -> Result<(), Box<dyn std::error::Error>> {

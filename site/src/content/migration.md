@@ -26,6 +26,7 @@ Replace `Os` with `Sandbox` in TypeScript, Zig and Rust. In Rust, import the `sa
 |`permissions: {}` to deny all private file access|Pass `{ read: [], write: [] }`. A value without `read` or `write` now leaves file roots unchanged.|
 |Zig `Permissions.read` and `.write` as plain lists|They are optional. `Capabilities.permissions` is now `Sandbox.Roots`.|
 |Rust `files::Permissions { read, write }` as `Vec`|Wrap them in `Some`. `Capabilities::permissions` is now `files::Roots`.|
+|Zig `sdk.fs()`|Use `sdk.fs(.{})`. Pass `.backend` to keep files in host storage.|
 |A raw Wasm host that passes only WASI imports|Add `zembed.journal(cell, kind)`. It returns wall time for kind 0, monotonic time for 1 and a number in [0, 1) for 2. Only cells after `zcc_journal(cell, 1)` call it.|
 
 Replace `zembed/programs` with `zembed/tools`. Pass registrations to `Sandbox.create({ tools })` and names to `scope({ tools })`. In a manual cell, the guest expression `tools.price()` still creates a [pending request](#states) for the host to settle.

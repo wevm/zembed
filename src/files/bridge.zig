@@ -11,6 +11,116 @@ const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 const standalone = wasm and @import("root") == @This();
 const stored = !standalone or @import("config").stored;
 extern "zfs" fn copy(dest: [*]u8, offset: u32, len: u32) void;
+// The standalone module asks its host to serve backend calls for one volume.
+extern "zfs" fn backend(h: *Handle, op: u32, path: [*]const u8, path_len: u32, arg: [*]const u8, arg_len: u32, sink: *Sink) u32;
+
+/// Host storage behind one C callback. Operation codes: 0 read, 1 write (arg is the data),
+/// 2 list, 3 stat, 4 mkdir, 5 remove, 6 rename (arg is the target). A read reserves the
+/// file's bytes. A list reserves each entry as a kind byte (0 file, 1 directory), the name
+/// and a zero byte. A stat reserves the kind byte and a little-endian u64 size. Statuses:
+/// 0 ok, 1 not found, 2 exists, 3 not a directory, 4 a directory, 5 not empty, 6 denied,
+/// and any other value a storage failure.
+const Call = *const fn (?*anyopaque, u32, [*]const u8, u32, [*]const u8, u32, *Sink) callconv(.c) u32;
+
+const Sink = struct {
+    bytes: std.ArrayList(u8) = .empty,
+
+    fn deinit(self: *Sink) void {
+        self.bytes.deinit(gpa);
+    }
+};
+
+/// Grow the reply of the current backend call by `len` bytes for the host to fill.
+export fn zfs_sink_reserve(sink: *Sink, len: u32) ?[*]u8 {
+    if (len > files.max_file + 9 - @min(sink.bytes.items.len, files.max_file + 9)) return null;
+    const start = sink.bytes.items.len;
+    sink.bytes.resize(gpa, start + len) catch return null;
+    return sink.bytes.items[start..].ptr;
+}
+
+const Remote = struct {
+    handle: *Handle = undefined,
+    context: ?*anyopaque = null,
+    call: ?Call = null,
+
+    fn invoke(self: *Remote, op: u32, path: []const u8, arg: []const u8, sink: *Sink) files.Failure!void {
+        const status = if (standalone)
+            backend(self.handle, op, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink)
+        else
+            self.call.?(self.context, op, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink);
+        return switch (status) {
+            0 => {},
+            1 => error.NotFound,
+            2 => error.Exists,
+            3 => error.NotDirectory,
+            4 => error.IsDirectory,
+            5 => error.NotEmpty,
+            6 => error.Denied,
+            else => error.Storage,
+        };
+    }
+
+    fn from(context: ?*anyopaque) *Remote {
+        return @ptrCast(@alignCast(context.?));
+    }
+
+    fn read(context: ?*anyopaque, path: []const u8, out: *std.Io.Writer) files.Failure!void {
+        var sink: Sink = .{};
+        defer sink.deinit();
+        try from(context).invoke(0, path, "", &sink);
+        out.writeAll(sink.bytes.items) catch return error.Storage;
+    }
+
+    fn write(context: ?*anyopaque, path: []const u8, data: []const u8) files.Failure!void {
+        var sink: Sink = .{};
+        defer sink.deinit();
+        return from(context).invoke(1, path, data, &sink);
+    }
+
+    fn list(context: ?*anyopaque, path: []const u8, entries: *files.Entries) files.Failure!void {
+        var sink: Sink = .{};
+        defer sink.deinit();
+        try from(context).invoke(2, path, "", &sink);
+        var rest = sink.bytes.items;
+        while (rest.len != 0) {
+            if (rest[0] > 1) return error.Storage;
+            const end = 1 + (std.mem.findScalar(u8, rest[1..], 0) orelse return error.Storage);
+            if (end == 1) return error.Storage;
+            try entries.add(rest[1..end], if (rest[0] == 0) .file else .directory);
+            rest = rest[end + 1 ..];
+        }
+    }
+
+    fn stat(context: ?*anyopaque, path: []const u8) files.Failure!files.Stat {
+        var sink: Sink = .{};
+        defer sink.deinit();
+        try from(context).invoke(3, path, "", &sink);
+        const bytes = sink.bytes.items;
+        if (bytes.len != 9 or bytes[0] > 1) return error.Storage;
+        return .{
+            .kind = if (bytes[0] == 0) .file else .directory,
+            .size = std.mem.readInt(u64, bytes[1..9], .little),
+        };
+    }
+
+    fn mkdir(context: ?*anyopaque, path: []const u8) files.Failure!void {
+        var sink: Sink = .{};
+        defer sink.deinit();
+        return from(context).invoke(4, path, "", &sink);
+    }
+
+    fn remove(context: ?*anyopaque, path: []const u8) files.Failure!void {
+        var sink: Sink = .{};
+        defer sink.deinit();
+        return from(context).invoke(5, path, "", &sink);
+    }
+
+    fn rename(context: ?*anyopaque, source: []const u8, dest: []const u8) files.Failure!void {
+        var sink: Sink = .{};
+        defer sink.deinit();
+        return from(context).invoke(6, source, dest, &sink);
+    }
+};
 
 const Handle = struct {
     volume: files.Volume,
@@ -18,6 +128,7 @@ const Handle = struct {
     image: if (standalone and stored) ?storage.Image else void = if (standalone and stored) null else {},
     input: std.ArrayList(u8) = .empty,
     reply: Result = .{ .status = 9 },
+    remote: Remote = .{},
 };
 
 const Result = extern struct {
@@ -36,6 +147,37 @@ export fn zfs_open() ?*Handle {
     const handle = gpa.create(Handle) catch return null;
     handle.* = .{ .volume = .init(gpa) };
     return handle;
+}
+
+// Replace the private tree with host storage before the first call.
+fn attachBackend(h: *Handle) void {
+    h.remote.handle = h;
+    h.volume.backend = .{
+        .context = &h.remote,
+        .read = Remote.read,
+        .write = Remote.write,
+        .list = Remote.list,
+        .stat = Remote.stat,
+        .mkdir = Remote.mkdir,
+        .remove = Remote.remove,
+        .rename = Remote.rename,
+    };
+}
+
+fn nativeBackend(h: *Handle, context: ?*anyopaque, call: Call) callconv(.c) void {
+    h.remote.context = context;
+    h.remote.call = call;
+    attachBackend(h);
+}
+
+fn wasmBackend(h: *Handle) callconv(.c) void {
+    attachBackend(h);
+}
+
+comptime {
+    if (standalone) {
+        @export(&wasmBackend, .{ .name = "zfs_backend" });
+    } else @export(&nativeBackend, .{ .name = "zfs_backend" });
 }
 
 export fn zfs_close(handle: *Handle) void {
@@ -150,6 +292,7 @@ fn code(err: storage.Error) u32 {
         error.IsDirectory => 12,
         error.NotEmpty => 13,
         error.Exists => 14,
+        error.Storage => 38,
         else => if (!stored) unreachable else switch (err) {
             error.AlreadyExists => 32,
             error.Corrupt => 33,
@@ -157,7 +300,6 @@ fn code(err: storage.Error) u32 {
             error.Mismatch => 35,
             error.OwnershipLost => 36,
             error.Retired => 37,
-            error.Storage => 38,
             error.Uncertain => 39,
             else => unreachable,
         },

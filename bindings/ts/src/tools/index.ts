@@ -1,7 +1,7 @@
 /** Register embedded tools without starting a cell. @module */
 import { type Exec, HostError, type Result } from '../Sandbox.js'
 import type { CellOptions, Json } from '../Cell.js'
-import type { Files } from '../Files.js'
+import type { Backend, Files } from '../Files.js'
 
 /** One action can call other actions only while its caller remains active. */
 export type Invocation = {
@@ -48,6 +48,11 @@ export function tool<const P extends Tool>(options: P): P {
 
 /** The private filesystem requires no interpreter. */
 export type Filesystem = {
+  /**
+   * Host storage in place of the private tree. Creation rejects a backend with a store,
+   * since edits through a backend keep no receipts.
+   */
+  readonly backend?: Backend | undefined
   /** Optional precompiled zembed-fs.wasm, or zembed-store.wasm with a store. */
   readonly module?: WebAssembly.Module
   /** Direct workspace namespace. */
@@ -69,7 +74,7 @@ export function fs(options: fs.Options = {}): Filesystem {
     !options ||
     typeof options !== 'object' ||
     Array.isArray(options) ||
-    Object.keys(options).some((key) => key !== 'module')
+    Object.keys(options).some((key) => key !== 'backend' && key !== 'module')
   )
     throw new HostError('unsupported')
   return Object.freeze({ ...options, name: 'fs' })
@@ -77,8 +82,8 @@ export function fs(options: fs.Options = {}): Filesystem {
 
 /** Filesystem registration. */
 export declare namespace fs {
-  /** Supply a precompiled module instead of loading the bundled file. */
-  type Options = Pick<Filesystem, 'module'>
+  /** Supply host storage or a precompiled module instead of the bundled file. */
+  type Options = Pick<Filesystem, 'backend' | 'module'>
 }
 
 /** A JavaScript image and its cell policy. */

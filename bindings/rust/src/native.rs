@@ -7,7 +7,10 @@
 use crate::providers::Adapter;
 use crate::sandbox::{
     HostError,
-    files::{Access, Request},
+    files::{
+        Access, Request,
+        backend::{Backend, Failure, Kind},
+    },
 };
 use crate::{Error, Language, Limits, Status};
 use std::sync::Arc;
@@ -60,6 +63,8 @@ unsafe extern "C" {
         machine: *mut u8,
     ) -> u32;
     fn zfs_open() -> *mut c_void;
+    fn zfs_backend(handle: *mut c_void, context: *mut c_void, call: Serve);
+    fn zfs_sink_reserve(sink: *mut c_void, len: u32) -> *mut u8;
     fn zfs_close(handle: *mut c_void);
     fn zfs_call(
         handle: *mut c_void,
@@ -85,6 +90,109 @@ unsafe extern "C" {
         stream_len: u32,
         sequence: u32,
     ) -> *const RawReply;
+}
+
+type Serve =
+    unsafe extern "C" fn(*mut c_void, u32, *const u8, u32, *const u8, u32, *mut c_void) -> u32;
+
+/// Borrow `len` bytes at `ptr`. Zig may pass a dangling pointer for an empty slice.
+unsafe fn borrow<'a>(ptr: *const u8, len: u32) -> &'a [u8] {
+    if len == 0 {
+        return &[];
+    }
+    // SAFETY: The caller guarantees `len` readable bytes for the duration of the call.
+    unsafe { slice::from_raw_parts(ptr, len as usize) }
+}
+
+fn put(sink: *mut c_void, bytes: &[u8]) -> Result<(), Failure> {
+    let len = u32::try_from(bytes.len()).map_err(|_overflow| Failure::Storage)?;
+    if len == 0 {
+        return Ok(());
+    }
+    // SAFETY: The sink lives for the current backend call and returns `len` writable bytes.
+    let out = unsafe { zfs_sink_reserve(sink, len) };
+    if out.is_null() {
+        return Err(Failure::Storage);
+    }
+    // SAFETY: The reservation holds `len` bytes and cannot overlap a Rust buffer.
+    unsafe { ptr::copy_nonoverlapping(bytes.as_ptr(), out, bytes.len()) };
+    Ok(())
+}
+
+// Operation codes and statuses match `Call` in src/files/bridge.zig.
+fn dispatch(
+    backend: &dyn Backend,
+    op: u32,
+    path: &str,
+    arg: &[u8],
+    sink: *mut c_void,
+) -> Result<(), Failure> {
+    let byte = |kind: Kind| match kind {
+        Kind::File => 0u8,
+        Kind::Directory => 1,
+    };
+    match op {
+        0 => put(sink, &backend.read(path)?),
+        1 => backend.write(path, arg),
+        2 => {
+            let mut bytes = Vec::new();
+            for entry in backend.list(path)? {
+                if entry.name.is_empty() || entry.name.contains(['/', '\0']) {
+                    return Err(Failure::Storage);
+                }
+                bytes.push(byte(entry.kind));
+                bytes.extend_from_slice(entry.name.as_bytes());
+                bytes.push(0);
+            }
+            put(sink, &bytes)
+        }
+        3 => {
+            let stat = backend.stat(path)?;
+            let mut bytes = [0; 9];
+            bytes[0] = byte(stat.kind);
+            bytes[1..].copy_from_slice(&stat.size.to_le_bytes());
+            put(sink, &bytes)
+        }
+        4 => backend.mkdir(path),
+        5 => backend.remove(path),
+        6 => backend.rename(
+            path,
+            std::str::from_utf8(arg).map_err(|_text| Failure::Storage)?,
+        ),
+        _ => Err(Failure::Storage),
+    }
+}
+
+unsafe extern "C" fn serve(
+    context: *mut c_void,
+    op: u32,
+    path: *const u8,
+    path_len: u32,
+    arg: *const u8,
+    arg_len: u32,
+    sink: *mut c_void,
+) -> u32 {
+    // SAFETY: The volume owns this box until after zfs_close.
+    let backend = unsafe { &*context.cast::<Arc<dyn Backend>>() };
+    // SAFETY: Zig lends both slices for the duration of this call.
+    let (path, arg) = unsafe { (borrow(path, path_len), borrow(arg, arg_len)) };
+    let Ok(path) = std::str::from_utf8(path) else {
+        return 7;
+    };
+    // A panic must not unwind into Zig.
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        dispatch(backend.as_ref(), op, path, arg, sink)
+    }));
+    match result {
+        Ok(Ok(())) => 0,
+        Ok(Err(Failure::NotFound)) => 1,
+        Ok(Err(Failure::Exists)) => 2,
+        Ok(Err(Failure::NotDirectory)) => 3,
+        Ok(Err(Failure::IsDirectory)) => 4,
+        Ok(Err(Failure::NotEmpty)) => 5,
+        Ok(Err(Failure::Denied)) => 6,
+        Ok(Err(Failure::Storage)) | Err(_) => 7,
+    }
 }
 
 fn check(status: u32) -> Result<(), HostError> {
@@ -157,9 +265,9 @@ impl Store {
     }
 }
 
-pub(crate) struct Volume(*mut c_void, Option<Store>);
+pub(crate) struct Volume(*mut c_void, Option<Store>, Option<Box<Arc<dyn Backend>>>);
 
-// SAFETY: Ownership moves exclusively. The volume retains no caller buffers or callbacks.
+// SAFETY: Ownership moves exclusively. The only callback context is a Send + Sync backend.
 unsafe impl Send for Volume {}
 
 impl Drop for Volume {
@@ -187,7 +295,19 @@ impl Volume {
         if handle.is_null() {
             return Err(HostError::Limit);
         }
-        Ok(Self(handle, None))
+        Ok(Self(handle, None, None))
+    }
+
+    /// Route every file call to the backend. Call before the first file operation.
+    pub(crate) fn serve(&mut self, backend: Arc<dyn Backend>) {
+        let context = Box::new(backend);
+        let pointer = ptr::from_ref::<Arc<dyn Backend>>(&context)
+            .cast_mut()
+            .cast();
+        // SAFETY: The box keeps the context at a stable address until the volume drops,
+        // and Drop closes the handle before the field drops.
+        unsafe { zfs_backend(self.0, pointer, serve) };
+        self.2 = Some(context);
     }
 
     pub(crate) fn attach(

@@ -1,6 +1,7 @@
 /** Exercise private files through the public Wasm SDK. @module */
 import { Sandbox } from 'zembed/lite'
 import { memory } from 'zembed/stores'
+import type { Files } from 'zembed'
 import { fs, javascript } from 'zembed/tools'
 
 const denied = new Sandbox.HostError('denied')
@@ -66,6 +67,77 @@ describe('shared volume', () => {
     await expect(box.fs.access('a')).rejects.toMatchObject({ code: 'not-found' })
     await using other = await Sandbox.create({ tools: [fs()] })
     await expect(other.fs.access('total')).rejects.toMatchObject({ code: 'not-found' })
+  })
+
+  test('serves fs, guest sandbox.fs and Node fs from one backend', async () => {
+    const entries = new Map<string, Uint8Array | 'directory'>()
+    const fail = (code: string) => Object.assign(new Error(code), { code })
+    const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
+    let offline = false
+    const backend: Files.Backend = {
+      list: (path) =>
+        [...entries]
+          .filter(([key]) => parent(key) === path)
+          .map(([key, value]) => ({
+            name: key.slice(key.lastIndexOf('/') + 1),
+            type: value === 'directory' ? 'directory' : 'file',
+          })),
+      mkdir: (path) => void entries.set(path, 'directory'),
+      read(path) {
+        const value = entries.get(path)
+        if (value === undefined) throw fail('ENOENT')
+        if (value === 'directory') throw fail('EISDIR')
+        return value
+      },
+      remove: (path) => void entries.delete(path),
+      rename(path, target) {
+        for (const [key, value] of Array.from(entries))
+          if (key === path || key.startsWith(path + '/')) {
+            entries.delete(key)
+            entries.set(target + key.slice(path.length), value)
+          }
+      },
+      stat(path) {
+        if (offline) throw new Error('offline')
+        if (path === '/') return { size: 0, type: 'directory' }
+        const value = entries.get(path)
+        if (value === undefined) throw fail('ENOENT')
+        return value === 'directory'
+          ? { size: 0, type: 'directory' }
+          : { size: value.length, type: 'file' }
+      },
+      write: (path, data) => void entries.set(path, data),
+    }
+    await expect(
+      Sandbox.create({ store: memory(), tools: [fs({ backend })] }),
+    ).rejects.toMatchObject({ code: 'unsupported' })
+    await using box = await Sandbox.create({
+      files: { '/work/seed': 'S' },
+      tools: [fs({ backend }), javascript({ lib: ['node'] })],
+    })
+    expect(entries.get('/seed')).toStrictEqual(new TextEncoder().encode('S'))
+    const run = await box.js.exec(`
+      await sandbox.fs.mkdir('src/docs', { recursive: true })
+      await sandbox.fs.writeFile('src/a', 'guest')
+      const node = require('node:fs')
+      node.renameSync('src/a', 'src/b')
+      node.appendFileSync('src/b', '+node')
+      text(JSON.stringify([node.readdirSync('src'), await sandbox.fs.readFile('seed', 'utf8')]))
+    `)
+    expect(run.output).toStrictEqual([{ text: '[["b","docs"],"S"]', type: 'text' }])
+    // Keys hold paths relative to /work, and a write outside the sandbox reaches the next read.
+    expect([...entries.keys()].sort()).toStrictEqual(['/seed', '/src', '/src/b', '/src/docs'])
+    expect(new TextDecoder().decode(entries.get('/src/b') as Uint8Array)).toBe('guest+node')
+    entries.set('/seed', new TextEncoder().encode('outside'))
+    expect(await box.fs.readFile('seed', 'utf8')).toBe('outside')
+    await box.fs.rm('src', { recursive: true })
+    expect([...entries.keys()]).toStrictEqual(['/seed'])
+    await expect(box.fs.access('src')).rejects.toMatchObject({ code: 'not-found' })
+    // A throw without a filesystem code reports storage.
+    entries.set('/seed', 'directory')
+    await expect(box.fs.readFile('seed', 'utf8')).rejects.toMatchObject({ code: 'is-directory' })
+    offline = true
+    await expect(box.fs.readFile('seed', 'utf8')).rejects.toMatchObject({ code: 'storage' })
   })
 
   test('rebinds Node to the new private volume and refuses sync writes to async stores', async () => {

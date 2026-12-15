@@ -1,6 +1,6 @@
 /** Translate SDK calls to the private volume ABI. One synchronous call owns the slab. @module */
 import type { FileRequest, Json } from '../Cell.js'
-import type { Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
+import type { Backend, Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
 import { HostError } from '../Sandbox.js'
 import type { Store } from '../Sandbox.js'
 import type * as Stored from './Stored.js'
@@ -57,6 +57,8 @@ const errors: Readonly<Record<number, HostError['code']>> = {
 
 type Exports = {
   memory: WebAssembly.Memory
+  zfs_backend(handle: number): void
+  zfs_sink_reserve(sink: number, length: number): number
   zfs_call(...args: number[]): number
   zfs_close(handle: number): void
   zfs_input(handle: number, size: number): number
@@ -594,9 +596,71 @@ function view(machine: Machine, access: Access): View {
   }
 }
 
+// Statuses and operation codes match `Call` in src/files/bridge.zig.
+const failures: Readonly<Record<string, number>> = {
+  EACCES: 6,
+  EEXIST: 2,
+  EISDIR: 4,
+  ENOENT: 1,
+  ENOTDIR: 3,
+  ENOTEMPTY: 5,
+}
+const kinds = { directory: 1, file: 0 } as const
+
+function serve(backend: Backend, wasm: Exports, call: number[]): number {
+  const [op, path, pathLength, arg, argLength, sink] = call as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ]
+  const memory = (at: number, length: number) => new Uint8Array(wasm.memory.buffer, at, length)
+  const kind = (type: unknown) => {
+    if (type !== 'directory' && type !== 'file') throw new TypeError('kind')
+    return kinds[type]
+  }
+  function reply(data: Uint8Array) {
+    if (!(data instanceof Uint8Array)) throw new TypeError('bytes')
+    if (data.length === 0) return
+    const at = wasm.zfs_sink_reserve(sink, data.length)
+    if (!at) throw new RangeError('reply')
+    memory(at, data.length).set(data)
+  }
+  try {
+    const name = decoder.decode(memory(path, pathLength))
+    if (op === 0) reply(backend.read(name))
+    else if (op === 1) backend.write(name, memory(arg, argLength).slice())
+    else if (op === 2) {
+      const parts: number[] = []
+      for (const entry of backend.list(name)) {
+        const bytes = encoder.encode(entry.name)
+        if (!bytes.length || bytes.includes(0) || bytes.includes(47)) throw new TypeError('name')
+        parts.push(kind(entry.type), ...bytes, 0)
+      }
+      reply(Uint8Array.from(parts))
+    } else if (op === 3) {
+      const stat = backend.stat(name)
+      const bytes = new Uint8Array(9)
+      bytes[0] = kind(stat.type)
+      new DataView(bytes.buffer).setBigUint64(1, BigInt(stat.size), true)
+      reply(bytes)
+    } else if (op === 4) backend.mkdir(name)
+    else if (op === 5) backend.remove(name)
+    else if (op === 6) backend.rename(name, decoder.decode(memory(arg, argLength)))
+    else return 7
+    return 0
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code
+    return typeof code === 'string' && Object.hasOwn(failures, code) ? failures[code]! : 7
+  }
+}
+
 /** Load the independent filesystem module only for a sandbox that installs it. */
 export async function create(
   options: Options & {
+    backend?: Backend | undefined
     files?: Readonly<Record<string, Bytes>>
     module?: WebAssembly.Module
     claim: boolean
@@ -608,6 +672,9 @@ export async function create(
     options.files !== undefined &&
     (!options.files || typeof options.files !== 'object' || Array.isArray(options.files))
   )
+    throw new HostError('unsupported')
+  const backend = options.backend
+  if (backend !== undefined && (options.store || !backend || typeof backend !== 'object'))
     throw new HostError('unsupported')
   const binding = crypto.randomUUID() + ':'
   const instance = await WebAssembly.instantiate(
@@ -622,6 +689,9 @@ export async function create(
             source.subarray(offset, offset + length),
           )
         },
+        backend(_handle: number, ...call: number[]) {
+          return backend ? serve(backend, machine.wasm!, call) : 7
+        },
       },
     },
   )
@@ -629,6 +699,7 @@ export async function create(
   const handle = wasm.zfs_open()
   if (!handle) throw new HostError('limit')
   const machine: Machine = { binding, handle, wasm }
+  if (backend) wasm.zfs_backend(handle)
   const root = encoder.encode('/work')
   const access = { cwd: root, read: root, write: root }
   try {

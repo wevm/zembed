@@ -1,5 +1,28 @@
 /** Private files owned by a single sandbox. @module */
 
+/**
+ * Host storage that replaces the private tree for `fs`, guest `sandbox.fs` and Node `fs`.
+ * Paths are absolute and relative to /work, so `/work/src/a` arrives as `/src/a` and the root
+ * as `/`. Every call is synchronous. Throw an error whose `code` is `ENOENT`, `EEXIST`,
+ * `ENOTDIR`, `EISDIR`, `ENOTEMPTY` or `EACCES`. Any other throw reports `storage`.
+ */
+export type Backend = {
+  /** List a directory. Order does not matter. */
+  readonly list: (path: string) => readonly { name: string; type: 'directory' | 'file' }[]
+  /** Create one directory. The parent exists. */
+  readonly mkdir: (path: string) => void
+  /** Return a file's bytes. */
+  readonly read: (path: string) => Uint8Array
+  /** Remove a file or an empty directory. */
+  readonly remove: (path: string) => void
+  /** Move a path, replacing a file or an empty directory at the target. */
+  readonly rename: (path: string, target: string) => void
+  /** Describe a path, or throw `ENOENT`. Directories report size zero. */
+  readonly stat: (path: string) => { size: number; type: 'directory' | 'file' }
+  /** Create or replace a file. The parent exists. */
+  readonly write: (path: string, data: Uint8Array) => void
+}
+
 /** A string encodes as UTF-8. Byte operations preserve arbitrary bytes. */
 export type Bytes = string | Uint8Array
 

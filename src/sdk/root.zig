@@ -1426,9 +1426,9 @@ pub fn tool(options: Sandbox.Custom) Sandbox.Tool {
     return .{ .custom = options };
 }
 
-/// Install a private tree at /work without a host filesystem or interpreter.
-pub fn fs() Sandbox.Tool {
-    return .fs;
+/// Install the /work tree without an interpreter. A backend replaces the private tree.
+pub fn fs(options: Sandbox.Filesystem) Sandbox.Tool {
+    return .{ .fs = options };
 }
 
 /// A machine owns its tools. Only the owner can create sessions and restore snapshots.
@@ -1519,7 +1519,18 @@ pub const Sandbox = struct {
         }
     };
 
-    pub const Tool = union(enum) { js: JavaScriptOptions, fs, custom: Custom };
+    pub const Tool = union(enum) { js: JavaScriptOptions, fs: Filesystem, custom: Custom };
+    pub const Filesystem = struct {
+        /// Host storage for /work. Files, guest calls and Node read it directly, so a
+        /// backend excludes `store`. Versions come from a checksum of each file's bytes.
+        backend: ?Backend = null,
+
+        pub const Backend = volume.Backend;
+        pub const Entries = volume.Entries;
+        pub const Failure = volume.Failure;
+        pub const Kind = volume.Kind;
+        pub const Stat = volume.Stat;
+    };
     pub const Custom = struct { name: []const u8, actions: []const Action };
     pub const Action = struct {
         name: []const u8,
@@ -1735,12 +1746,14 @@ pub const Sandbox = struct {
         if ((claim or options.id != null) and options.store == null) return error.Unsupported;
         var js: ?JavaScriptOptions = null;
         var files = false;
+        var external: ?Filesystem.Backend = null;
         for (options.tools) |entry| switch (entry) {
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
             },
-            .fs => if (files) return error.Unsupported else {
+            .fs => |opts| if (files) return error.Unsupported else {
                 files = true;
+                external = opts.backend;
             },
             .custom => {},
         };
@@ -1749,6 +1762,7 @@ pub const Sandbox = struct {
             files = true;
         }
         if (!files and (options.files.len != 0 or options.store != null)) return error.Unsupported;
+        if (external != null and options.store != null) return error.Unsupported;
         const javascript_options = js orelse JavaScriptOptions{};
         for (javascript_options.lib) |name| if (!linked(name)) return error.Unsupported;
         const shared = try gpa.create(Shared);
@@ -1770,6 +1784,7 @@ pub const Sandbox = struct {
         if (files) {
             io.random(&shared.identity);
             shared.tree = .init(gpa);
+            shared.tree.?.backend = external;
             for (options.files) |seed| _ = try shared.tree.?.apply(.{}, .{
                 .op = .seed,
                 .path = seed.path,

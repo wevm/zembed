@@ -6,9 +6,22 @@ const expectError = std.testing.expectError;
 const equal = std.testing.expectEqualStrings;
 
 pub fn main(init: std.process.Init) !void {
+    try transcript(init, .{});
+    // The same transcript runs on host storage, which then holds every committed byte.
+    var memory: Memory = .{ .gpa = init.gpa };
+    defer memory.deinit();
+    try transcript(init, .{ .backend = memory.backend() });
+    try equal("A\nX", memory.files.get("/lines").?.?);
+    try expect(memory.files.get("/work") == null);
+    try checkReserved(init);
+    try checkReplacement(init);
+    try std.Io.File.stdout().writeStreamingAll(init.io, "A -> AB -> XB -> A, lines: A / X\n");
+}
+
+fn transcript(init: std.process.Init, filesystem: sdk.Sandbox.Filesystem) !void {
     var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
         .files = &.{.{ .path = "/work/log", .data = "A" }},
-        .tools = &.{sdk.fs()},
+        .tools = &.{sdk.fs(filesystem)},
     });
     defer box.deinit();
     const reader = try box.scope(.{ .permissions = .{ .read = &.{"/work"} } });
@@ -40,10 +53,16 @@ pub fn main(init: std.process.Init) !void {
     const reset = try box.fs.writeText(.{ .target = .{ .file = current.file }, .text = "A" });
     try expect(reset == .committed);
     edit.file = first.file;
-    try expect(try box.fs.edit(edit) == .conflict);
     const reverted = try reader.fs.readText(log);
     try equal("A", reverted.text);
     try expect(std.meta.eql(reverted.file.version, reset.committed.version));
+    // A backend version names bytes, so a reference to equal bytes still applies.
+    const stale = try box.fs.edit(edit);
+    if (filesystem.backend == null) try expect(stale == .conflict) else {
+        try expect(stale == .committed);
+        const undo = try reader.fs.readText(log);
+        try expect(try box.fs.writeText(.{ .target = .{ .file = undo.file }, .text = "A" }) == .committed);
+    }
     const create: sdk.Sandbox.Files.WriteText = .{ .target = .{ .path = "lines" }, .text = "A\nA" };
     try expect(try box.fs.writeText(create) == .committed);
     try expect(try box.fs.writeText(create) == .conflict);
@@ -61,10 +80,145 @@ pub fn main(init: std.process.Init) !void {
     try namespace(box, reader);
     box.close();
     try expectError(error.Closed, reader.fs.readText(log));
-    try checkReserved(init);
-    try checkReplacement(init);
-    try std.Io.File.stdout().writeStreamingAll(init.io, "A -> AB -> XB -> A, lines: A / X\n");
 }
+
+// Host storage as a flat map. A null value marks a directory. The root is implicit.
+const Memory = struct {
+    gpa: std.mem.Allocator,
+    files: std.StringArrayHashMapUnmanaged(?[]u8) = .empty,
+    const Backend = sdk.Sandbox.Filesystem.Backend;
+    const Failure = sdk.Sandbox.Filesystem.Failure;
+
+    fn deinit(self: *Memory) void {
+        for (self.files.keys(), self.files.values()) |key, value| {
+            self.gpa.free(key);
+            if (value) |data| self.gpa.free(data);
+        }
+        self.files.deinit(self.gpa);
+    }
+
+    fn backend(self: *Memory) Backend {
+        return .{
+            .context = self,
+            .read = read,
+            .write = write,
+            .list = list,
+            .stat = stat,
+            .mkdir = mkdir,
+            .remove = remove,
+            .rename = rename,
+        };
+    }
+
+    fn from(context: ?*anyopaque) *Memory {
+        return @ptrCast(@alignCast(context.?));
+    }
+
+    fn parent(self: *Memory, path: []const u8) Failure!void {
+        const end = std.mem.findScalarLast(u8, path, '/').?;
+        if (end == 0) return;
+        const entry = self.files.get(path[0..end]) orelse return error.NotFound;
+        if (entry != null) return error.NotDirectory;
+    }
+
+    fn children(self: *Memory, path: []const u8) bool {
+        for (self.files.keys()) |key| {
+            if (key.len > path.len and std.mem.startsWith(u8, key, path) and key[path.len] == '/')
+                return true;
+        }
+        return std.mem.eql(u8, path, "/") and self.files.count() != 0;
+    }
+
+    fn read(context: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Failure!void {
+        const entry = from(context).files.get(path) orelse return error.NotFound;
+        const data = entry orelse return error.IsDirectory;
+        out.writeAll(data) catch return error.Storage;
+    }
+
+    fn write(context: ?*anyopaque, path: []const u8, data: []const u8) Failure!void {
+        const self = from(context);
+        try self.parent(path);
+        const copy = self.gpa.dupe(u8, data) catch return error.Storage;
+        if (self.files.getPtr(path)) |slot| {
+            const old = slot.* orelse {
+                self.gpa.free(copy);
+                return error.IsDirectory;
+            };
+            self.gpa.free(old);
+            slot.* = copy;
+            return;
+        }
+        const key = self.gpa.dupe(u8, path) catch return error.Storage;
+        self.files.put(self.gpa, key, copy) catch return error.Storage;
+    }
+
+    fn list(context: ?*anyopaque, path: []const u8, entries: *sdk.Sandbox.Filesystem.Entries) Failure!void {
+        const self = from(context);
+        if (!std.mem.eql(u8, path, "/")) {
+            const entry = self.files.get(path) orelse return error.NotFound;
+            if (entry != null) return error.NotDirectory;
+        }
+        const base = if (std.mem.eql(u8, path, "/")) "" else path;
+        for (self.files.keys(), self.files.values()) |key, value| {
+            if (key.len <= base.len + 1 or !std.mem.startsWith(u8, key, base)) continue;
+            if (key[base.len] != '/') continue;
+            const name = key[base.len + 1 ..];
+            if (std.mem.findScalar(u8, name, '/') != null) continue;
+            try entries.add(name, if (value == null) .directory else .file);
+        }
+    }
+
+    fn stat(context: ?*anyopaque, path: []const u8) Failure!sdk.Sandbox.Filesystem.Stat {
+        if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
+        const entry = from(context).files.get(path) orelse return error.NotFound;
+        const data = entry orelse return .{ .kind = .directory };
+        return .{ .kind = .file, .size = data.len };
+    }
+
+    fn mkdir(context: ?*anyopaque, path: []const u8) Failure!void {
+        const self = from(context);
+        if (self.files.contains(path)) return error.Exists;
+        try self.parent(path);
+        const key = self.gpa.dupe(u8, path) catch return error.Storage;
+        self.files.put(self.gpa, key, null) catch return error.Storage;
+    }
+
+    fn remove(context: ?*anyopaque, path: []const u8) Failure!void {
+        const self = from(context);
+        const entry = self.files.fetchSwapRemove(path) orelse return error.NotFound;
+        if (entry.value == null and self.children(path)) {
+            self.files.put(self.gpa, entry.key, null) catch return error.Storage;
+            return error.NotEmpty;
+        }
+        self.gpa.free(entry.key);
+        if (entry.value) |data| self.gpa.free(data);
+    }
+
+    // Move the entry and everything below it, replacing a file or empty directory.
+    fn rename(context: ?*anyopaque, source: []const u8, dest: []const u8) Failure!void {
+        const self = from(context);
+        if (!self.files.contains(source)) return error.NotFound;
+        try self.parent(dest);
+        if (self.files.contains(dest)) remove(context, dest) catch |err| return err;
+        var i: usize = 0;
+        while (i < self.files.count()) {
+            const key = self.files.keys()[i];
+            const inside = std.mem.eql(u8, key, source) or
+                (std.mem.startsWith(u8, key, source) and key[source.len] == '/');
+            if (!inside) {
+                i += 1;
+                continue;
+            }
+            const value = self.files.values()[i];
+            const moved = std.mem.concat(self.gpa, u8, &.{ dest, key[source.len..] }) catch
+                return error.Storage;
+            self.files.swapRemoveAt(i);
+            self.gpa.free(key);
+            self.files.put(self.gpa, moved, value) catch return error.Storage;
+            i = 0;
+        }
+    }
+};
 
 fn namespace(box: sdk.Sandbox, reader: sdk.Sandbox.View) !void {
     // Move and copy files without leaving the private volume.
@@ -109,7 +263,7 @@ fn namespace(box: sdk.Sandbox, reader: sdk.Sandbox.View) !void {
 fn checkReserved(init: std.process.Init) !void {
     var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
     var box = try sdk.Sandbox.createLite(allocator.allocator(), init.io, .{
-        .tools = &.{sdk.fs()},
+        .tools = &.{sdk.fs(.{})},
     });
     defer box.deinit();
     var data: [8195]u8 = @splat('x');
@@ -180,7 +334,7 @@ fn checkReplacement(init: std.process.Init) !void {
     @memcpy(input[boundary - 2 .. size], "\n🐈");
     var allocator = std.testing.FailingAllocator.init(init.gpa, .{});
     var box = try sdk.Sandbox.createLite(allocator.allocator(), init.io, .{
-        .tools = &.{sdk.fs()},
+        .tools = &.{sdk.fs(.{})},
         .files = &.{.{ .path = "/work/a", .data = input[0..size] }},
     });
     defer box.deinit();

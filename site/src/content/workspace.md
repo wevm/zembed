@@ -58,6 +58,57 @@ The table compares the Node image with [Node 26.13.1](https://nodejs.org/downloa
 
 With an asynchronous TypeScript store, use the guest `fs` tool. Even the Node promise methods use the synchronous bridge, which refuses private store access before a write.
 
+**Host storage.**
+
+Pass a backend to the `fs` tool to keep files in host storage instead of the private tree. The host, guest `sandbox.fs` and Node `fs` then read the same bytes. A change the storage makes outside the sandbox reaches the next read.
+
+A backend answers seven synchronous calls: `read`, `write`, `list`, `stat`, `mkdir`, `remove` and `rename`. Paths are relative to `/work`, so `/work/src/a` arrives as `/src/a`, and the root `/` must stat as a directory. Throw Node codes such as `ENOENT`. Any other failure reports `storage`.
+
+Creation rejects a backend with a store, since edits through a backend keep no receipts. Versions name the bytes, so an edit after a reset to the same bytes commits.
+
+```js
+// Keep /work in a host directory. Check symlinks before trusting a path.
+import * as nodeFs from 'node:fs'
+import { join } from 'node:path'
+import { Sandbox } from 'zembed'
+import { fs, javascript } from 'zembed/tools'
+
+const root = nodeFs.mkdtempSync('/tmp/work-')
+const at = (path) => join(root, path)
+const type = (stats) => (stats.isDirectory() ? 'directory' : 'file')
+await using sandbox = await Sandbox.create({
+  tools: [javascript({ lib: ['node'] }), fs({ backend: {
+    list: (path) => nodeFs.readdirSync(at(path)).map((name) =>
+      ({ name, type: type(nodeFs.statSync(join(at(path), name))) })),
+    mkdir: (path) => nodeFs.mkdirSync(at(path)),
+    read: (path) => nodeFs.readFileSync(at(path)),
+    remove: (path) =>
+      nodeFs.statSync(at(path)).isDirectory() ? nodeFs.rmdirSync(at(path)) : nodeFs.unlinkSync(at(path)),
+    rename: (path, target) => nodeFs.renameSync(at(path), at(target)),
+    stat: (path) => ({ size: nodeFs.statSync(at(path)).size, type: type(nodeFs.statSync(at(path))) }),
+    write: (path, data) => nodeFs.writeFileSync(at(path), data),
+  } })],
+})
+await sandbox.js.exec(`require('node:fs').writeFileSync('total', '42')`)
+console.log(nodeFs.readFileSync(at('total'), 'utf8')) // 42
+```
+
+```zig
+// The Memory backend in examples/files.zig keeps paths in a flat map.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .backend = memory.backend() }) },
+});
+defer sandbox.deinit();
+```
+
+```rust
+// Implement sandbox::files::backend::Backend on host storage.
+let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![
+    sandbox::javascript(),
+    sandbox::FsOptions { backend: Some(std::sync::Arc::new(storage)) }.into(),
+]))?;
+```
+
 **External providers.**
 
 Set `sandbox` on the JavaScript tool for manual cells and sessions. These grants govern host resources, not the [private filesystem](#tools). A fresh `sandbox.js.exec` does not inherit these grants. In the TypeScript SDK, pass `sandbox: {}` at creation to remove host file and network access from one session.

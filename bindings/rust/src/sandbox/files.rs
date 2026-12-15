@@ -1,5 +1,6 @@
 //! Private /work files. Versions identify one live machine, never a permission.
 mod actions;
+pub mod backend;
 #[cfg(feature = "node")]
 mod workspace;
 use super::{Create, HostError, Shared, native};
@@ -247,8 +248,16 @@ impl Files {
         shared: Arc<Shared>,
         options: Create,
         restore: bool,
+        backend: Option<Arc<dyn backend::Backend>>,
     ) -> Result<Self, HostError> {
-        shared.lock().volume = Some(native::Volume::open()?);
+        let mut volume = native::Volume::open()?;
+        if let Some(backend) = backend {
+            if options.store.is_some() {
+                return Err(HostError::Unsupported);
+            }
+            volume.serve(backend);
+        }
+        shared.lock().volume = Some(volume);
         let mut root = Self {
             shared,
             branch: super::Branch::default(),

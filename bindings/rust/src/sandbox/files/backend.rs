@@ -1,0 +1,95 @@
+//! Host storage that replaces the private tree. Paths are absolute and relative to /work,
+//! so `/work/src/a` arrives as `/src/a` and the root as `/`. Calls are synchronous.
+
+/// A backend's refusal. Every other failure maps to [`Failure::Storage`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Failure {
+    /// The path or its parent does not exist.
+    NotFound,
+    /// A file or directory already holds the path.
+    Exists,
+    /// A parent is a file.
+    NotDirectory,
+    /// The path names a directory where a file was required.
+    IsDirectory,
+    /// Remove or rename met a directory that has entries.
+    NotEmpty,
+    /// The storage refused the operation.
+    Denied,
+    /// The storage failed.
+    Storage,
+}
+
+/// What a path names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A regular file.
+    File,
+    /// A directory.
+    Directory,
+}
+
+/// One directory entry. Order does not matter, since the volume sorts entries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    /// Name without a slash.
+    pub name: String,
+    /// What the entry names.
+    pub kind: Kind,
+}
+
+/// What a path names and its size in bytes. Directories report zero.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stat {
+    /// What the path names.
+    pub kind: Kind,
+    /// File size in bytes.
+    pub size: u64,
+}
+
+/// Storage for every file call of one sandbox. A backend excludes a store, so edits
+/// keep no receipts and a restart reads whatever the storage holds.
+pub trait Backend: Send + Sync {
+    /// Return a file's bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns the storage's refusal as a [`Failure`].
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure>;
+    /// Create or replace a file. The parent exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns the storage's refusal as a [`Failure`].
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure>;
+    /// List a directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the storage's refusal as a [`Failure`].
+    fn list(&self, path: &str) -> Result<Vec<Entry>, Failure>;
+    /// Describe a path, or fail with [`Failure::NotFound`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the storage's refusal as a [`Failure`].
+    fn stat(&self, path: &str) -> Result<Stat, Failure>;
+    /// Create one directory. The parent exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns the storage's refusal as a [`Failure`].
+    fn mkdir(&self, path: &str) -> Result<(), Failure>;
+    /// Remove a file or an empty directory.
+    ///
+    /// # Errors
+    ///
+    /// Returns the storage's refusal as a [`Failure`].
+    fn remove(&self, path: &str) -> Result<(), Failure>;
+    /// Move a path, replacing a file or an empty directory at the target.
+    ///
+    /// # Errors
+    ///
+    /// Returns the storage's refusal as a [`Failure`].
+    fn rename(&self, source: &str, target: &str) -> Result<(), Failure>;
+}
