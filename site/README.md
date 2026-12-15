@@ -30,4 +30,8 @@ pnpm test
 
 Browsers follow `/docs/snapshots` to `/#snapshots`. Agents and terminal clients receive the chapter as Markdown. `/docs/snapshots.md` requests Markdown directly. `/llms.txt` lists the chapters and `/llms-full.txt` contains them all.
 
+## Deploy
+
+`.github/workflows/site.yml` builds the site and deploys the Worker to Cloudflare on every push to `main`. A pull request from this repository gets a preview Worker and a comment with its URL, and closing it deletes the preview. The workflow follows `wevm/zyzz` and needs the `CLOUDFLARE_ACCOUNT_ID` and `CLOUDFLARE_API_TOKEN` secrets.
+
 Search and content negotiation follow `wevm/ondine` at `51ba8db` (`site/src/Search.ts` and `site/src/entry.server.ts`). See `LICENSE-ondine` and `public/plexlicense`.
