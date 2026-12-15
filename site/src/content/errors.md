@@ -47,30 +47,48 @@ If a run reports `The cell waits without a pending call.`, a promise has nothing
 **Example: read partial output after a failure.** The script prints `before`, then throws.
 
 ```ts
-// A failed result keeps the output emitted before the throw.
+// Run a script that prints, then throws.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const result = await sandbox.js.exec(`text('before'); throw Error('bad input')`)
-if (result.status === 'failed') console.log(result.output, result.error.message)
+const source = `text('before'); throw Error('bad input')`
+
+const result = await sandbox.js.exec(source)
+
+// [!code highlight:2]
+if (result.status === 'failed')
+  console.log(result.output, result.error.message)
 ```
 
 ```zig
-// The diagnostics own the message and partial output until deinit.
+// Run a script that prints, then throws.
+// The diagnostics own the message and output until deinit.
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
 const source = "text('before'); throw Error('bad input')";
-try std.testing.expectError(error.Failed, sandbox.js.exec(source, .{ .diagnostics = &diag }));
-try std.testing.expectEqualStrings("Error: bad input", diag.failure.?.message);
-try std.testing.expectEqualStrings("before", diag.output[0].text);
+
+const run = sandbox.js.exec(source, .{ .diagnostics = &diag });
+try std.testing.expectError(error.Failed, run);
+
+const expect = std.testing.expectEqualStrings;
+// [!code highlight:2]
+try expect("Error: bad input", diag.failure.?.message);
+try expect("before", diag.output[0].text);
 ```
 
 ```rust
-// A guest exception returns its message and the output before it.
-let failure = sandbox.js.exec("text('before'); throw Error('bad input')").await.unwrap_err();
-let zembed::RunError::Failed { error, .. } = &failure else { panic!("{failure}") };
+// Run a script that prints, then throws.
+let source = "text('before'); throw Error('bad input')";
+
+let failure = sandbox.js.exec(source).await.unwrap_err();
+
+let zembed::RunError::Failed { error, .. } = &failure else {
+    panic!("{failure}")
+};
+let before = [zembed::Output::Text("before".into())];
+// [!code highlight:2]
 assert_eq!(error.message, "Error: bad input");
-assert_eq!(failure.output(), [zembed::Output::Text("before".into())]);
+assert_eq!(failure.output(), before);
 ```
 
 The output holds `before`, and the message is `Error: bad input`.

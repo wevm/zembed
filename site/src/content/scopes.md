@@ -17,14 +17,19 @@ One run can narrow further with the same `tools` and `limits` options, without c
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
-  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
+const market = tool({
+  name: 'market',
+  actions: { price: () => 21 },
 })
-const reader = sandbox.scope({ tools: ['js', 'market'] })
+await using sandbox = await Sandbox.create({ tools: [market] })
+
+const reader = sandbox.scope({ tools: ['js', 'market'] }) // [!code highlight]
 const child = reader.scope({})
-const result = await child.js.exec('text(await sandbox.market.price())', { tools: ['js'] })
+const source = 'text(await sandbox.market.price())'
+const result = await child.js.exec(source, { tools: ['js'] }) // [!code highlight]
 console.log(result.status, await child.market.price())
-reader.revoke()
+
+reader.revoke() // [!code highlight]
 try {
   await child.market.price()
 } catch (error) {
@@ -46,30 +51,47 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     })},
 });
 defer sandbox.deinit();
-const reader = try sandbox.scope(.{ .tools = &.{ "js", "market" } });
+
+// [!code highlight:3]
+const reader = try sandbox.scope(.{
+    .tools = &.{ "js", "market" },
+});
 const child = try reader.scope(.{});
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
-const only_js: sdk.Sandbox.Exec = .{ .tools = &.{"js"}, .diagnostics = &diag };
+const only_js: sdk.Sandbox.Exec = .{
+    .tools = &.{"js"}, // [!code highlight]
+    .diagnostics = &diag,
+};
 const source = "text(await sandbox.market.price())";
-try std.testing.expectError(error.Denied, child.js.exec(source, only_js));
+const run = child.js.exec(source, only_js);
+try std.testing.expectError(error.Denied, run);
 try std.testing.expectEqualStrings("market.price", diag.tool.?);
-reader.revoke();
+
+reader.revoke(); // [!code highlight]
 try std.testing.expectError(error.Closed, child.scope(.{}));
 ```
 
 ```rust
 // Narrow a view, narrow one run, then revoke the view.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market").action("price", |_, _| async { Ok(zembed::json!(21)) }),
-)?;
-let reader = sandbox.scope(sandbox::Scope::default().tools(vec!["js".into(), "market".into()]))?;
+let market = sandbox::tool("market")
+    .action("price", |_, _| async { Ok(zembed::json!(21)) });
+let sandbox = Sandbox::with_tool(market)?;
+
+let tools = vec!["js".into(), "market".into()];
+let scope = sandbox::Scope::default().tools(tools);
+let reader = sandbox.scope(scope)?; // [!code highlight]
 let child = reader.scope(sandbox::Scope::default())?;
-let only_js = sandbox::Exec::default().tools(vec!["js".into()]);
-let result = child.js.exec_with("text(await sandbox.market.price())", only_js).await;
-assert!(matches!(result, Err(zembed::RunError::Denied { tool, .. }) if tool == "market.price"));
-reader.revoke();
-assert!(matches!(child.scope(sandbox::Scope::default()), Err(sandbox::HostError::Closed)));
+let only_js = sandbox::Exec::default().tools(vec!["js".into()]); // [!code highlight]
+let source = "text(await sandbox.market.price())";
+let result = child.js.exec_with(source, only_js).await;
+assert!(
+    matches!(result, Err(zembed::RunError::Denied { tool, .. }) if tool == "market.price")
+);
+
+reader.revoke(); // [!code highlight]
+let after = child.scope(sandbox::Scope::default());
+assert!(matches!(after, Err(sandbox::HostError::Closed)));
 ```
 
 The run reports `denied` for `market.price`, while the child view itself still reads the price, `21`. After `reader.revoke()`, every request on either view fails with `closed`.

@@ -20,15 +20,22 @@ A bundler that imports `.wasm` files as `WebAssembly.Module`, such as Wrangler, 
 **Example: pass a compiled module.** The host compiles the typed default module once and reuses it for every sandbox.
 
 ```ts
-// Compile once, then create sandboxes without reading the file again.
+// Compile the module once, then pass it to each sandbox.
 import { readFile } from 'node:fs/promises'
 import { Sandbox } from 'zembed/lite'
 import { javascript } from 'zembed/tools'
 
-const path = new URL(import.meta.resolve('zembed/zembed-cell-ts.wasm'))
-const module = await WebAssembly.compile(await readFile(path))
-await using sandbox = await Sandbox.create({ tools: [javascript({ module, typescript: true })] })
-const result = await sandbox.js.exec('const n: number = 6 * 7; text(n)')
+const url = import.meta.resolve('zembed/zembed-cell-ts.wasm')
+const bytes = await readFile(new URL(url))
+const module = await WebAssembly.compile(bytes) // [!code highlight]
+
+await using sandbox = await Sandbox.create({
+  tools: [javascript({ module, typescript: true })], // [!code highlight]
+})
+const result = await sandbox.js.exec(
+  'const n: number = 6 * 7; text(n)',
+)
+
 console.log(result.output, sandbox.capabilities.permissions)
 ```
 

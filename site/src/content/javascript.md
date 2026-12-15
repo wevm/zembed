@@ -15,21 +15,25 @@ A fresh run denies timers. A call to `setTimeout` stops it with `denied` and the
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const result = await sandbox.js.exec('text({ answer: 6 * 7 })')
+
+const result = await sandbox.js.exec('text({ answer: 6 * 7 })') // [!code highlight]
 console.log(result.status, result.output)
 ```
 
 ```zig
 // Send a JSON value back to the host.
-var result = try sandbox.js.exec("text({ answer: 6 * 7 })", .{});
+var result = try sandbox.js.exec("text({ answer: 6 * 7 })", .{}); // [!code highlight]
 defer result.deinit();
+
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
 // Send a JSON value back to the host.
-let result = sandbox.js.exec("text({ answer: 6 * 7 })").await?;
-assert_eq!(result.output, [zembed::Output::Text(r#"{"answer":42}"#.into())]);
+let result = sandbox.js.exec("text({ answer: 6 * 7 })").await?; // [!code highlight]
+
+let answer = r#"{"answer":42}"#;
+assert_eq!(result.output, [zembed::Output::Text(answer.into())]);
 ```
 
 The run ends with `ok` and one text item, `{"answer":42}`.
@@ -41,6 +45,8 @@ The run ends with `ok` and one text item, `{"answer":42}`.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
+
+// [!code highlight:4]
 const result = await sandbox.js.exec(`
   image('data:image/png;base64,iVBORw0KGgo=', 'low')
   text('done')
@@ -50,24 +56,33 @@ console.log(result.output)
 
 ```zig
 // Emit an image, then a text item.
+// [!code highlight:4]
 var result = try sandbox.js.exec(
     \\image('data:image/png;base64,iVBORw0KGgo=', 'low')
     \\text('done')
 , .{});
 defer result.deinit();
-std.debug.print("{s} {s}\n", .{ result.output[0].image.detail, result.output[1].text });
+
+const image = result.output[0].image;
+const done = result.output[1].text;
+std.debug.print("{s} {s}\n", .{ image.detail, done });
 ```
 
 ```rust
 // Emit an image, then a text item.
-let result = sandbox.js.exec("image('data:image/png;base64,iVBORw0KGgo=', 'low'); text('done')").await?;
-assert_eq!(result.output, [
-    zembed::Output::Image {
-        data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
-        detail: "low".into(),
-    },
-    zembed::Output::Text("done".into()),
-]);
+// [!code highlight:5]
+let source = "
+    image('data:image/png;base64,iVBORw0KGgo=', 'low')
+    text('done')
+";
+let result = sandbox.js.exec(source).await?;
+
+let image = zembed::Output::Image {
+    data_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+    detail: "low".into(),
+};
+let done = zembed::Output::Text("done".into());
+assert_eq!(result.output, [image, done]);
 ```
 
 The output holds the image with detail `low`, then the text `done`, in the order the guest emitted them.
@@ -79,8 +94,9 @@ The output holds the image with detail `low`, then the text `done`, in the order
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
+
 await sandbox.js.exec('globalThis.count = 2')
-const next = await sandbox.js.exec('text(typeof count)')
+const next = await sandbox.js.exec('text(typeof count)') // [!code highlight]
 console.log(next.output)
 ```
 
@@ -88,16 +104,19 @@ console.log(next.output)
 // The second run cannot read the first run's global.
 var first = try sandbox.js.exec("globalThis.count = 2", .{});
 defer first.deinit();
-var next = try sandbox.js.exec("text(typeof count)", .{});
+var next = try sandbox.js.exec("text(typeof count)", .{}); // [!code highlight]
 defer next.deinit();
+
 std.debug.print("{s}\n", .{next.output[0].text});
 ```
 
 ```rust
 // The second run cannot read the first run's global.
 sandbox.js.exec("globalThis.count = 2").await?;
-let next = sandbox.js.exec("text(typeof count)").await?;
-assert_eq!(next.output, [zembed::Output::Text("undefined".into())]);
+let next = sandbox.js.exec("text(typeof count)").await?; // [!code highlight]
+
+let expected = zembed::Output::Text("undefined".into());
+assert_eq!(next.output, [expected]);
 ```
 
 The second run emits `undefined`. Use a [session](#sessions) to keep globals across turns.

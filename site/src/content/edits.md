@@ -26,25 +26,48 @@ The host, guest `sandbox.fs` and every view share one order of commits. Zig and 
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-await sandbox.fs.writeText('price.txt', '21')
-const { file } = await sandbox.fs.readText('price.txt')
-await sandbox.fs.writeText('notes.txt', 'unrelated')
-const first = await sandbox.fs.edit(file, { oldText: '21', newText: '24' })
-const second = await sandbox.fs.edit(file, { oldText: '24', newText: '30' })
-console.log(first.status, second.status, await sandbox.fs.readFile('price.txt', 'utf8'))
+const fs = sandbox.fs
+await fs.writeText('price.txt', '21')
+const { file } = await fs.readText('price.txt')
+await fs.writeText('notes.txt', 'unrelated')
+
+// [!code highlight:2]
+const first = await fs.edit(file, { oldText: '21', newText: '24' })
+const second = await fs.edit(file, { oldText: '24', newText: '30' })
+
+const price = await fs.readFile('price.txt', 'utf8')
+console.log(first.status, second.status, price)
 ```
 
 ```zig
 // An observation stays valid until its own file changes.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
 defer sandbox.deinit();
-_ = try sandbox.fs.writeText(.{ .target = .{ .path = "price.txt" }, .text = "21" });
+const fs = &sandbox.fs;
 var buf: [64]u8 = undefined;
-const read = try sandbox.fs.readText(.{ .path = "price.txt", .buffer = &buf });
-_ = try sandbox.fs.writeText(.{ .target = .{ .path = "notes.txt" }, .text = "unrelated" });
-const first = try sandbox.fs.edit(.{ .file = read.file, .old_text = "21", .new_text = "24" });
-const second = try sandbox.fs.edit(.{ .file = read.file, .old_text = "24", .new_text = "30" });
-const price = try sandbox.fs.readFile(.{ .path = "price.txt", .buffer = &buf });
+_ = try fs.writeText(.{
+    .target = .{ .path = "price.txt" },
+    .text = "21",
+});
+const read = try fs.readText(.{ .path = "price.txt", .buffer = &buf });
+_ = try fs.writeText(.{
+    .target = .{ .path = "notes.txt" },
+    .text = "unrelated",
+});
+
+// [!code highlight:10]
+const first = try fs.edit(.{
+    .file = read.file,
+    .old_text = "21",
+    .new_text = "24",
+});
+const second = try fs.edit(.{
+    .file = read.file,
+    .old_text = "24",
+    .new_text = "30",
+});
+
+const price = try fs.readFile(.{ .path = "price.txt", .buffer = &buf });
 std.debug.print("{t} {t} {s}\n", .{ first, second, price });
 ```
 
@@ -52,14 +75,18 @@ std.debug.print("{t} {t} {s}\n", .{ first, second, price });
 // An observation stays valid until its own file changes.
 use zembed::sandbox::files::{Commit, Target};
 let sandbox = Sandbox::new()?;
-sandbox.fs.write_text(Target::Path("price.txt"), "21")?;
-let read = sandbox.fs.read_text("price.txt", None)?;
-sandbox.fs.write_text(Target::Path("notes.txt"), "unrelated")?;
-let first = sandbox.fs.edit(&read.file, "21", "24", false)?;
-let second = sandbox.fs.edit(&read.file, "24", "30", false)?;
+let fs = &sandbox.fs;
+fs.write_text(Target::Path("price.txt"), "21")?;
+let read = fs.read_text("price.txt", None)?;
+fs.write_text(Target::Path("notes.txt"), "unrelated")?;
+
+// [!code highlight:2]
+let first = fs.edit(&read.file, "21", "24", false)?;
+let second = fs.edit(&read.file, "24", "30", false)?;
+
 assert!(matches!(first, Commit::Committed { .. }));
 assert_eq!(second, Commit::Conflict);
-assert_eq!(sandbox.fs.read_file(b"price.txt", None)?, b"24");
+assert_eq!(fs.read_file(b"price.txt", None)?, b"24");
 ```
 
 The first edit commits and the second reports `conflict`. The file holds `24`.

@@ -11,7 +11,7 @@ Reading `process.env` needs the Node library. TypeScript selects it with `javasc
 **Example: keep one variable.** The sandbox holds `MODE` and `TOKEN`. A view keeps only `MODE`, so its script reads no token.
 
 ```ts
-// A view narrows the variables a script can read.
+// Keep one variable on a view, then read both in a script.
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
@@ -19,42 +19,65 @@ await using sandbox = await Sandbox.create({
   env: { MODE: 'demo', TOKEN: 'secret' },
   tools: [javascript({ lib: ['node'] })],
 })
-const view = sandbox.scope({ permissions: { env: ['MODE'] } })
-const result = await view.js.exec('text([process.env.MODE, process.env.TOKEN ?? null])')
+
+const view = sandbox.scope({ permissions: { env: ['MODE'] } }) // [!code highlight]
+const source = 'text([process.env.MODE, process.env.TOKEN ?? null])'
+const result = await view.js.exec(source)
+
 console.log(view.capabilities.env, result.output)
 ```
 
 ```zig
-// Build with -Dlib=node. A view narrows the variables a script can read.
+// Keep one variable on a view, then read both in a script.
+// Build with -Dlib=node.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .env = &.{ .{ .name = "MODE", .value = "demo" }, .{ .name = "TOKEN", .value = "secret" } },
+    .env = &.{
+        .{ .name = "MODE", .value = "demo" },
+        .{ .name = "TOKEN", .value = "secret" },
+    },
     .tools = &.{sdk.javascript(.{ .lib = &.{.node} })},
 });
 defer sandbox.deinit();
-const view = try sandbox.scope(.{ .permissions = .{ .env = &.{"MODE"} } });
-var result = try view.js.exec("text([process.env.MODE, process.env.TOKEN ?? null])", .{});
+
+// [!code highlight:3]
+const view = try sandbox.scope(.{
+    .permissions = .{ .env = &.{"MODE"} },
+});
+const source = "text([process.env.MODE, process.env.TOKEN ?? null])";
+var result = try view.js.exec(source, .{});
 defer result.deinit();
-try std.testing.expectEqualStrings("[\"demo\",null]", result.output[0].text);
+
+const text = result.output[0].text;
+try std.testing.expectEqualStrings("[\"demo\",null]", text);
 ```
 
 ```rust
-// Enable the node feature. A view narrows the variables a script can read.
+// Keep one variable on a view, then read both in a script.
+// Enable the node feature.
 let mut js = sandbox::JavaScriptOptions::default();
 js.lib = vec![sandbox::Library::Node];
 let sandbox = Sandbox::create(sandbox::Create {
-    env: [("MODE".into(), "demo".into()), ("TOKEN".into(), "secret".into())].into(),
+    env: [
+        ("MODE".into(), "demo".into()),
+        ("TOKEN".into(), "secret".into()),
+    ]
+    .into(),
     tools: vec![js.into()],
     ..Default::default()
 })?;
+
 let view = sandbox.scope(sandbox::Scope {
     permissions: Some(sandbox::files::Permissions {
-        env: Some(vec!["MODE".into()]),
+        env: Some(vec!["MODE".into()]), // [!code highlight]
         ..Default::default()
     }),
     ..Default::default()
 })?;
-let result = view.js.exec("text([process.env.MODE, process.env.TOKEN ?? null])").await?;
-assert_eq!(result.output, [zembed::Output::Text(r#"["demo",null]"#.into())]);
+let source = "text([process.env.MODE, process.env.TOKEN ?? null])";
+let result = view.js.exec(source).await?;
+
+let expected = zembed::Output::Text(r#"["demo",null]"#.into());
+assert_eq!(result.output, [expected]);
 ```
 
 The view lists only `MODE`, and the script prints `["demo",null]`.

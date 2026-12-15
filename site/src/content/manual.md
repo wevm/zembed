@@ -25,40 +25,54 @@ Inspect `cell.state` after every step. `events` lists the new effects since the 
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const cell = sandbox.js.spawn(`text(await tools.market.price('ACME') * 2)`)
-try {
-  const call = cell.state.pending[0]
-  if (call?.type !== 'tool' || call.name !== 'market.price') throw Error('Expected a price call')
-  console.log(cell.state.status, call.input)
-  const state = cell.resolve({ id: call.id, value: 21 })
-  console.log(state.status, state.events)
-} finally {
-  cell.close()
-}
+const source = `text(await tools.market.price('ACME') * 2)`
+const cell = sandbox.js.spawn(source)
+
+const call = cell.state.pending[0]
+if (call?.type !== 'tool') throw Error('Expected a tool call')
+console.log(cell.state.status, call.name, call.input)
+
+const state = cell.resolve({ id: call.id, value: 21 }) // [!code highlight]
+console.log(state.status, state.events)
+cell.close()
 ```
 
 ```zig
 // Check the request, then supply its answer.
-var cell = try sandbox.js.spawn("text(await tools.market.price('ACME') * 2)", .{});
+const source = "text(await tools.market.price('ACME') * 2)";
+var cell = try sandbox.js.spawn(source, .{});
 defer cell.deinit();
+
 const call = cell.state().pending[0];
-if (!std.mem.eql(u8, call.tool, "market.price")) return error.Unexpected;
-if (!std.mem.eql(u8, call.input, "\"ACME\"")) return error.Unexpected;
-try cell.resolve(.{ .id = call.id, .value = "21" });
-std.debug.print("{s} {s}\n", .{ @tagName(cell.state().status), cell.state().events[0].output.text });
+try std.testing.expectEqualStrings("market.price", call.tool);
+try std.testing.expectEqualStrings("\"ACME\"", call.input);
+
+try cell.resolve(.{ .id = call.id, .value = "21" }); // [!code highlight]
+const state = cell.state();
+try std.testing.expectEqual(.ok, state.status);
+try std.testing.expectEqualStrings("42", state.events[0].output.text);
 ```
 
 ```rust
 // Check the request, then supply its answer.
-let mut cell = sandbox.js.spawn("text(await tools.market.price('ACME') * 2)")?;
-let [zembed::Call::Tool { id, tool, input, .. }] = cell.state().pending.as_slice() else {
-    return Err("Expected a price call".into());
+let source = "text(await tools.market.price('ACME') * 2)";
+let mut cell = sandbox.js.spawn(source)?;
+
+let [
+    zembed::Call::Tool {
+        id, tool, input, ..
+    },
+] = cell.state().pending.as_slice()
+else {
+    return Err("Expected a tool call".into());
 };
 assert_eq!(tool, "market.price");
 assert_eq!(input, "ACME");
-let state = cell.resolve(*id, 21)?;
+
+let state = cell.resolve(*id, 21)?; // [!code highlight]
 assert_eq!(state.status, zembed::Status::Ok);
-assert_eq!(state.events, [zembed::Event::Output(zembed::Output::Text("42".into()))]);
+let output = zembed::Output::Text("42".into());
+assert_eq!(state.events, [zembed::Event::Output(output)]);
 ```
 
 The cell waits on `market.price` with the input `ACME`. After the answer it ends with `ok` and emits `42`. No registered handler ran.
@@ -71,34 +85,55 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const cell = sandbox.js.spawn(`
-  try { await tools.lookup('Ada') }
-  catch (error) { text(error.message) }
+  try {
+    await tools.lookup('Ada')
+  } catch (error) {
+    text(error.message)
+  }
 `)
-try {
-  const call = cell.state.pending[0]
-  if (call?.type !== 'tool') throw Error('Expected a lookup')
-  const state = cell.reject({ id: call.id, message: 'Unavailable' })
-  console.log(state.status, state.events)
-} finally {
-  cell.close()
-}
+
+const call = cell.state.pending[0]
+if (call?.type !== 'tool') throw Error('Expected a lookup')
+const state = cell.reject({ id: call.id, message: 'Unavailable' }) // [!code highlight]
+
+console.log(state.status, state.events)
+cell.close()
 ```
 
 ```zig
 // The guest catches the rejection like any rejected promise.
-var cell = try sandbox.js.spawn("try { await tools.lookup('Ada') } catch (error) { text(error.message) }", .{});
+var cell = try sandbox.js.spawn(
+    \\try {
+    \\  await tools.lookup('Ada')
+    \\} catch (error) {
+    \\  text(error.message)
+    \\}
+, .{});
 defer cell.deinit();
-try cell.reject(.{ .id = cell.state().pending[0].id, .message = "Unavailable" });
+
+const id = cell.state().pending[0].id;
+try cell.reject(.{ .id = id, .message = "Unavailable" }); // [!code highlight]
+
 std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 ```
 
 ```rust
 // The guest catches the rejection like any rejected promise.
-let mut cell = sandbox.js.spawn("try { await tools.lookup('Ada') } catch (error) { text(error.message) }")?;
-let id = cell.state().pending.first().ok_or("Expected a lookup")?.id();
-let state = cell.reject(id, "Unavailable")?;
+let source = "
+    try {
+      await tools.lookup('Ada')
+    } catch (error) {
+      text(error.message)
+    }
+";
+let mut cell = sandbox.js.spawn(source)?;
+
+let id = cell.state().pending[0].id();
+let state = cell.reject(id, "Unavailable")?; // [!code highlight]
+
 assert_eq!(state.status, zembed::Status::Ok);
-assert_eq!(state.events, [zembed::Event::Output(zembed::Output::Text("Unavailable".into()))]);
+let output = zembed::Output::Text("Unavailable".into());
+assert_eq!(state.events, [zembed::Event::Output(output)]);
 ```
 
 The guest catches the error, emits `Unavailable` and ends with `ok`. An uncaught rejection fails the cell instead.

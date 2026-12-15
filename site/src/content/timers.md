@@ -14,35 +14,41 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
-try {
-  const result = await session.exec(`
-    await new Promise(resolve => setTimeout(resolve, 10))
-    text('ready')
-  `)
-  console.log(result.output)
-} finally {
-  session.close()
-}
+
+// [!code highlight:4]
+const result = await session.exec(`
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  text('ready')
+`)
+console.log(result.output)
 ```
 
 ```zig
 // Keep the turn alive until the timer fires.
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
+
+// [!code highlight:4]
 var result = try session.exec(
-    \\await new Promise(resolve => setTimeout(resolve, 10))
+    \\await new Promise((resolve) => setTimeout(resolve, 10))
     \\text('ready')
 , .{});
 defer result.deinit();
+
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
 // Keep the turn alive until the timer fires.
 let mut session = sandbox.js.new_session()?;
-let result = session
-    .exec("await new Promise(resolve => setTimeout(resolve, 10)); text('ready')")
-    .await?;
+
+// [!code highlight:5]
+let source = "
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    text('ready')
+";
+let result = session.exec(source).await?;
+
 assert_eq!(result.output, [zembed::Output::Text("ready".into())]);
 ```
 

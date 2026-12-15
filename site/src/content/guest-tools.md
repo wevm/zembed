@@ -23,12 +23,14 @@ A file call outside the permission roots is different. It throws an error the sc
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const result = await sandbox.js.exec(`
-  const child = await sandbox.js.exec('await sandbox.fs.writeFile("price.txt", "21")')
-  if (child.status !== 'ok') throw new Error(child.status)
+
+const source = `
+  const write = 'await sandbox.fs.writeFile("price.txt", "21")'
+  await sandbox.js.exec(write)
   const price = await sandbox.fs.readFile('price.txt', 'utf8')
   text(2 * Number(price))
-`)
+`
+const result = await sandbox.js.exec(source) // [!code highlight]
 console.log(result.output)
 ```
 
@@ -36,12 +38,14 @@ console.log(result.output)
 // Run a child script, then read the file it wrote.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
 defer sandbox.deinit();
-var result = try sandbox.js.exec(
-    \\const child = await sandbox.js.exec('await sandbox.fs.writeFile("price.txt", "21")')
-    \\if (child.status !== 'ok') throw new Error(child.status)
+
+const source =
+    \\const write = 'await sandbox.fs.writeFile("price.txt", "21")'
+    \\await sandbox.js.exec(write)
     \\const price = await sandbox.fs.readFile('price.txt', 'utf8')
     \\text(2 * Number(price))
-, .{});
+;
+var result = try sandbox.js.exec(source, .{}); // [!code highlight]
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
@@ -49,11 +53,14 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```rust
 // Run a child script, then read the file it wrote.
 let sandbox = Sandbox::new()?;
-let result = sandbox.js.exec(r#"
-    const child = await sandbox.js.exec('await sandbox.fs.writeFile("price.txt", "21")')
-    if (child.status !== 'ok') throw new Error(child.status)
+
+let source = r#"
+    const write = 'await sandbox.fs.writeFile("price.txt", "21")'
+    await sandbox.js.exec(write)
     const price = await sandbox.fs.readFile('price.txt', 'utf8')
-    text(2 * Number(price))"#).await?;
+    text(2 * Number(price))
+"#;
+let result = sandbox.js.exec(source).await?; // [!code highlight]
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 
@@ -66,13 +73,17 @@ The parent prints `42`. The child printed nothing, so only the total crosses bac
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
-  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
+const market = tool({
+  name: 'market',
+  actions: { price: () => 21 },
 })
-const result = await sandbox.js.exec("text('start'); text(await sandbox.market.price())", {
-  tools: ['js'],
-})
-if (result.status === 'denied') console.log(result.tool, result.output)
+await using sandbox = await Sandbox.create({ tools: [market] })
+
+const source = "text('start'); text(await sandbox.market.price())"
+const result = await sandbox.js.exec(source, { tools: ['js'] }) // [!code highlight]
+
+if (result.status === 'denied')
+  console.log(result.tool, result.output)
 ```
 
 ```zig
@@ -91,24 +102,36 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 defer sandbox.deinit();
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
+
 const source = "text('start'); text(await sandbox.market.price())";
-const run = sandbox.js.exec(source, .{ .tools = &.{"js"}, .diagnostics = &diag });
+const options: sdk.Sandbox.Exec = .{
+    .tools = &.{"js"}, // [!code highlight]
+    .diagnostics = &diag,
+};
+const run = sandbox.js.exec(source, options);
+
 try std.testing.expectError(error.Denied, run);
 std.debug.print("{s} {s}\n", .{ diag.tool.?, diag.output[0].text });
 ```
 
 ```rust
 // Keep only JavaScript for this run, then call the market tool.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market").action("price", |_, _| async { Ok(zembed::json!(21)) }),
-)?;
+let market = sandbox::tool("market")
+    .action("price", |_, _| async { Ok(zembed::json!(21)) });
+let sandbox = Sandbox::with_tool(market)?;
+
 let source = "text('start'); text(await sandbox.market.price())";
-let result = sandbox.js.exec_with(source, sandbox::Exec::default().tools(vec!["js".into()])).await;
-assert_eq!(result, Err(zembed::RunError::Denied {
-    tool: "market.price".into(),
-    output: vec![zembed::Output::Text("start".into())],
-    stored: zembed::Stored::new(),
-}));
+let only_js = sandbox::Exec::default().tools(vec!["js".into()]);
+let result = sandbox.js.exec_with(source, only_js).await; // [!code highlight]
+
+assert_eq!(
+    result,
+    Err(zembed::RunError::Denied {
+        tool: "market.price".into(),
+        output: vec![zembed::Output::Text("start".into())],
+        stored: zembed::Stored::new(),
+    })
+);
 ```
 
 The run stops at `market.price` and reports it as the refused call. The output keeps `start`.

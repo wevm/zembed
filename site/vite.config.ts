@@ -5,12 +5,15 @@ import { tanstackStart } from '@tanstack/react-start/plugin/vite'
 import react from '@vitejs/plugin-react'
 import { marked } from 'marked'
 import MiniSearch from 'minisearch'
-import { defineConfig } from 'vite'
+import { defineConfig, type ViteDevServer } from 'vite'
 import { zyzz } from 'zyzz/vite'
 import contents from './src/contents.json' with { type: 'json' }
+import * as Highlight from './src/Highlight.js'
+import * as Manual from './src/Manual.js'
 import * as Search from './src/Search.js'
 
-export default defineConfig(() => {
+export default defineConfig(async () => {
+  const highlight = await Highlight.create()
   const index = new MiniSearch<Search.Document>(Search.options)
   const nav = Object.entries(contents).map(([group, entries]) => ({
     group,
@@ -23,7 +26,7 @@ export default defineConfig(() => {
       const [, title, body, heading, note] = match ?? []
       if (!title || !body || !heading || !note)
         throw new Error(`${id}.md needs a heading, body and final margin note.`)
-      const blocks: (string | { language: string; code: string }[])[] = []
+      const blocks: (string | { language: string; code: string; html: string }[])[] = []
       for (const token of marked.lexer(body)) {
         if (token.type === 'space') continue
         if (token.type !== 'code') {
@@ -31,12 +34,14 @@ export default defineConfig(() => {
           continue
         }
         const previous = blocks.at(-1)
-        const sample = { language: token.lang ?? '', code: token.text }
+        const language = token.lang ?? ''
+        const html = highlight(language, token.text)
+        const sample = { code: Manual.plain(token.text), html, language }
         if (Array.isArray(previous)) previous.push(sample)
         else blocks.push([sample])
       }
       const margin = marked.parseInline(`${heading} ${note}`, { async: false })
-      const text = `${body} ${note}`
+      const text = `${Manual.plain(body)} ${note}`
         .replace(/```\w*|`/g, '')
         .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
         .replace(/\s+/g, ' ')
@@ -56,8 +61,8 @@ export default defineConfig(() => {
       cloudflare({ viteEnvironment: { name: 'ssr' } }),
       {
         name: 'manual',
-        configureServer(server) {
-          server.watcher.on('change', (path) => {
+        configureServer(server: ViteDevServer) {
+          server.watcher.on('change', (path: string) => {
             if (path.endsWith('.md')) return server.restart()
           })
         },

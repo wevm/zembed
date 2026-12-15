@@ -15,20 +15,26 @@ The cell never checks types. Run a type checker on the host when the harness nee
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const result = await sandbox.js.exec('const price: number = 21; text(price * 2)')
+
+const source = 'const price: number = 21; text(price * 2)' // [!code highlight]
+const result = await sandbox.js.exec(source)
 console.log(result.output)
 ```
 
 ```zig
 // Fresh runs accept type annotations by default.
-var result = try sandbox.js.exec("const price: number = 21; text(price * 2)", .{});
+const source = "const price: number = 21; text(price * 2)"; // [!code highlight]
+var result = try sandbox.js.exec(source, .{});
 defer result.deinit();
+
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
 // Fresh runs accept type annotations by default.
-let result = sandbox.js.exec("const price: number = 21; text(price * 2)").await?;
+let source = "const price: number = 21; text(price * 2)"; // [!code highlight]
+let result = sandbox.js.exec(source).await?;
+
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 
@@ -42,22 +48,24 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
-try {
-  await session.exec('globalThis.total = (n: number) => n * 21', { language: 'ts' })
-  console.log((await session.exec('text(total(2))')).output)
-} finally {
-  session.close()
-}
+
+const define = 'globalThis.total = (n: number) => n * 21'
+await session.exec(define, { language: 'ts' }) // [!code highlight]
+const next = await session.exec('text(total(2))')
+console.log(next.output)
 ```
 
 ```zig
 // Define a typed function, then call it from a JavaScript turn.
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
-var first = try session.exec("globalThis.total = (n: number) => n * 21", .{ .language = .ts });
+
+const define = "globalThis.total = (n: number) => n * 21";
+var first = try session.exec(define, .{ .language = .ts }); // [!code highlight]
 defer first.deinit();
 var next = try session.exec("text(total(2))", .{});
 defer next.deinit();
+
 std.debug.print("{s}\n", .{next.output[0].text});
 ```
 
@@ -65,10 +73,12 @@ std.debug.print("{s}\n", .{next.output[0].text});
 // Define a typed function, then call it from a JavaScript turn.
 use zembed::{ExecOptions, Language};
 let mut session = sandbox.js.new_session()?;
-session
-    .exec_with("globalThis.total = (n: number) => n * 21", ExecOptions::default().language(Language::Ts))
-    .await?;
+
+let define = "globalThis.total = (n: number) => n * 21";
+let typed = ExecOptions::default().language(Language::Ts); // [!code highlight]
+session.exec_with(define, typed).await?;
 let next = session.exec("text(total(2))").await?;
+
 assert_eq!(next.output, [zembed::Output::Text("42".into())]);
 ```
 

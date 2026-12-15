@@ -16,37 +16,46 @@ import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const saved = { count: 41, unit: 'files' }
-const session = sandbox.js.session.create({ stored: saved })
-try {
-  const turn = await session.exec(`store('count', load('count') + 1)`)
-  console.log(turn.stored, { ...saved, ...turn.stored })
-} finally {
-  session.close()
-}
+const session = sandbox.js.session.create({ stored: saved }) // [!code highlight]
+
+const turn = await session.exec(`store('count', load('count') + 1)`)
+console.log(turn.stored, { ...saved, ...turn.stored }) // [!code highlight]
 ```
 
 ```zig
 // Seed two keys, change one, and read the turn's writes.
+// [!code highlight:4]
 var session = try sandbox.js.session.create(.{ .stored = &.{
     .{ .key = "count", .value = "41" },
     .{ .key = "unit", .value = "\"files\"" },
 } });
 defer session.deinit();
-var turn = try session.exec("store('count', load('count') + 1)", .{});
+
+const source = "store('count', load('count') + 1)";
+var turn = try session.exec(source, .{});
 defer turn.deinit();
-std.debug.assert(turn.stored.len == 1);
-std.debug.print("{s}={s}\n", .{ turn.stored[0].key, turn.stored[0].value });
+
+std.debug.assert(turn.stored.len == 1); // [!code highlight]
+const write = turn.stored[0];
+std.debug.print("{s}={s}\n", .{ write.key, write.value });
 ```
 
 ```rust
 // Seed two keys, change one, and merge the turn's writes.
 use zembed::{SessionOptions, json};
-let mut saved: zembed::Stored = [("count".into(), json!(41)), ("unit".into(), json!("files"))].into();
-let mut session = sandbox.js.session().create(SessionOptions::default().stored(saved.clone()))?;
-let turn = session.exec("store('count', load('count') + 1)").await?;
+let mut saved = zembed::Stored::new();
+saved.insert("count".into(), json!(41));
+saved.insert("unit".into(), json!("files"));
+let options = SessionOptions::default().stored(saved.clone()); // [!code highlight]
+let mut session = sandbox.js.session().create(options)?;
+
+let source = "store('count', load('count') + 1)";
+let turn = session.exec(source).await?;
+
 assert_eq!(turn.stored, [("count".into(), json!(42))].into());
-saved.extend(turn.stored);
-assert_eq!(saved, [("count".into(), json!(42)), ("unit".into(), json!("files"))].into());
+saved.extend(turn.stored); // [!code highlight]
+assert_eq!(saved["count"], json!(42));
+assert_eq!(saved["unit"], json!("files"));
 ```
 
 The turn reports only `count: 42`. The merged store holds `count: 42` and `unit: "files"`. Replacing the store with `turn.stored` would lose `unit`.

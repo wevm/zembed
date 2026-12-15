@@ -391,6 +391,18 @@ Apply its writing rules, not its dictionary.
 - Check facts against the code. Update docs and doc comments in the same change as the behavior. Run each available example and check placeholders against their specs.
 - Comment the step each README example illustrates. Start other code blocks with a comment, except JSON and diagrams.
 
+### Manual examples
+
+These rules govern the code blocks in `site/src/content`. Shiki highlights them at build time in the page's colors (`site/src/Highlight.ts`).
+
+- **Tabs.** Give each example adjacent `ts`, `zig` and `rust` fences. Only an SDK's own page shows one language.
+- **Concise.** Show only what the example teaches. Leave out checks, helpers and options it does not need. Keep each tab under about 40 lines.
+- **Spacing.** Separate setup, the call and the result with one blank line each. Keep related lines together, without a blank line after every statement.
+- **Format.** Run `pnpm format` in `site/`. It formats `ts` with oxfmt and `zig` with `zig fmt`, and `rust` with rustfmt, at 68 columns. `pnpm check:format` fails on an unformatted example.
+- **Highlight.** Mark the lines the example teaches with `// [!code highlight]`, or `// [!code highlight:N]` on its own line for the next N lines. Mark one name with `// [!code word:name]`. Highlight a few lines per tab, never the whole example. Never place a notation inside a string, a template literal or a Zig `\\` line.
+- **Comments.** Open each tab with one comment that states the step. Add a comment inside only for a fact the code cannot show. Never repeat what a line says.
+- **Run each tab.** Every tab compiles and prints the output the prose states. Copied code and served Markdown drop the notations (`Manual.plain`).
+
 ## Commits
 
 - **Subject lines are conventional commits** in the form `type(scope): summary`: `feat(cell): thaw a snapshot on wasm`.

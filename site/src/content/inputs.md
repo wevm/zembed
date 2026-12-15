@@ -21,40 +21,48 @@ A session shares one context across all its turns. A [snapshot](#snapshots) keep
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const cell = sandbox.js.spawn(
-  `import * as cell from 'zembed:cell'
-  text(cell.context.user + ' has ' + cell.context.items.length + ' items')`,
-  { context: { items: [1, 2], user: 'Ada' } },
-)
-try {
-  console.log(cell.state.status, cell.state.events)
-} finally {
-  cell.close()
-}
+const source = `
+  import * as cell from 'zembed:cell'
+  const { user, items } = cell.context
+  text(user + ' has ' + items.length + ' items')
+`
+
+const context = { items: [1, 2], user: 'Ada' }
+const cell = sandbox.js.spawn(source, { context }) // [!code highlight]
+
+console.log(cell.state.status, cell.state.events)
 ```
 
 ```zig
 // The source stays fixed. Only the context changes between cells.
-var cell = try sandbox.js.spawn(
+const source =
     \\import * as cell from 'zembed:cell'
-    \\text(cell.context.user + ' has ' + cell.context.items.length + ' items')
-, .{ .context = "{\"user\":\"Ada\",\"items\":[1,2]}" });
+    \\const { user, items } = cell.context
+    \\text(user + ' has ' + items.length + ' items')
+;
+
+const context = "{\"user\":\"Ada\",\"items\":[1,2]}";
+var cell = try sandbox.js.spawn(source, .{ .context = context }); // [!code highlight]
 defer cell.deinit();
+
 std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 ```
 
 ```rust
 // The source stays fixed. Only the context changes between cells.
 use zembed::{SpawnOptions, json};
-let cell = sandbox.js.spawn_with(
-    "import * as cell from 'zembed:cell'
-    text(cell.context.user + ' has ' + cell.context.items.length + ' items')",
-    SpawnOptions::default().context(json!({"user": "Ada", "items": [1, 2]})),
-)?;
-assert_eq!(
-    cell.state().events,
-    [zembed::Event::Output(zembed::Output::Text("Ada has 2 items".into()))]
-);
+let source = "
+    import * as cell from 'zembed:cell'
+    const { user, items } = cell.context
+    text(user + ' has ' + items.length + ' items')
+";
+
+let context = json!({"user": "Ada", "items": [1, 2]});
+let options = SpawnOptions::default().context(context); // [!code highlight]
+let cell = sandbox.js.spawn_with(source, options)?;
+
+let output = zembed::Output::Text("Ada has 2 items".into());
+assert_eq!(cell.state().events, [zembed::Event::Output(output)]);
 ```
 
 The cell ends with `ok` and emits `Ada has 2 items`.

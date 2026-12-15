@@ -24,19 +24,25 @@ An action is a closure that returns a future of a JSON `Value`, and cancellation
 **Example: register two actions.** One tool holds both actions, and the script calls them in parallel.
 
 ```rust
-// Chain actions on one tool, then await the run.
+// Chain two actions on one tool, then await the run.
 use zembed::{Output, Sandbox, json, sandbox};
 
 async fn quote() -> Result<(), Box<dyn std::error::Error>> {
-    let sandbox = Sandbox::with_tool(
-        sandbox::tool("market")
-            .action("price", |_, _| async { Ok(json!(20)) })
-            .action("fee", |_, _| async { Ok(json!(1)) }),
-    )?;
-    let run = sandbox
-        .js
-        .exec("const [p, f] = await Promise.all([sandbox.market.price(), sandbox.market.fee()]); text(2 * (p + f))")
-        .await?;
+    // [!code highlight:3]
+    let market = sandbox::tool("market")
+        .action("price", |_, _| async { Ok(json!(20)) })
+        .action("fee", |_, _| async { Ok(json!(1)) });
+    let sandbox = Sandbox::with_tool(market)?;
+
+    let source = "
+        const [p, f] = await Promise.all([
+          sandbox.market.price(),
+          sandbox.market.fee(),
+        ])
+        text(2 * (p + f))
+    ";
+    let run = sandbox.js.exec(source).await?;
+
     assert_eq!(run.output, [Output::Text("42".into())]);
     sandbox.close();
     Ok(())

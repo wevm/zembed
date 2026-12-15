@@ -18,35 +18,38 @@ cargo add --git https://github.com/wevm/zembed zembed
 **Example: run a script.** Each program creates a sandbox, runs one script and prints its output.
 
 ```ts
-// Save as main.ts and run `node main.ts`.
+// Run one script. Save as main.ts and run `node main.ts`.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const result = await sandbox.js.exec('text(6 * 7)')
+
+const result = await sandbox.js.exec('text(6 * 7)') // [!code highlight]
 console.log(result.status, result.output)
 ```
 
 ```zig
-// The host supplies the allocator and I/O.
+// Run one script. The host supplies the allocator and I/O.
 const std = @import("std");
 const sdk = @import("sdk");
 
 pub fn main(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
     defer sandbox.deinit();
-    var result = try sandbox.js.exec("text(6 * 7)", .{});
+
+    var result = try sandbox.js.exec("text(6 * 7)", .{}); // [!code highlight]
     defer result.deinit();
     std.debug.print("{s}\n", .{result.output[0].text});
 }
 ```
 
 ```rust
-// Await the run on the application's executor.
+// Run one script on the application's executor.
 use zembed::{Sandbox, sandbox};
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
-    let result = sandbox.js.exec("text(6 * 7)").await?;
+
+    let result = sandbox.js.exec("text(6 * 7)").await?; // [!code highlight]
     assert_eq!(result.output, [zembed::Output::Text("42".into())]);
     Ok(())
 }

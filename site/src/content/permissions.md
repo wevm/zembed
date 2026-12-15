@@ -22,29 +22,37 @@ It needs the `web` or `node` [library](#libraries). The Zig and Rust SDKs check 
 **Example: allow one output file.** The script may read all of `/work` but write only `/work/report.txt`. A write elsewhere throws inside the script.
 
 ```ts
-// The second write falls outside the write root.
+// Write inside the write root, then outside it.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create({
-  permissions: { read: ['/work'], write: ['/work/report.txt'] },
+  permissions: { read: ['/work'], write: ['/work/report.txt'] }, // [!code highlight]
 })
-const result = await sandbox.js.exec(`
+
+const source = `
   await sandbox.fs.writeFile('report.txt', 'done')
   try {
     await sandbox.fs.writeFile('notes.txt', 'draft')
   } catch (error) {
     text('refused')
   }
-`)
-console.log(result.output, await sandbox.fs.readFile('report.txt', 'utf8'))
+`
+const result = await sandbox.js.exec(source)
+
+const report = await sandbox.fs.readFile('report.txt', 'utf8')
+console.log(result.output, report)
 ```
 
 ```zig
-// The second write falls outside the write root.
+// Write inside the write root, then outside it.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .permissions = .{ .read = &.{"/work"}, .write = &.{"/work/report.txt"} },
+    .permissions = .{
+        .read = &.{"/work"},
+        .write = &.{"/work/report.txt"}, // [!code highlight]
+    },
 });
 defer sandbox.deinit();
+
 var result = try sandbox.js.exec(
     \\await sandbox.fs.writeFile('report.txt', 'done')
     \\try {
@@ -54,30 +62,38 @@ var result = try sandbox.js.exec(
     \\}
 , .{});
 defer result.deinit();
-try std.testing.expectEqualStrings("refused", result.output[0].text);
+
+const expect = std.testing.expectEqualStrings;
+try expect("refused", result.output[0].text);
 var buf: [16]u8 = undefined;
-const report = try sandbox.fs.readFile(.{ .path = "report.txt", .buffer = &buf });
-try std.testing.expectEqualStrings("done", report);
+const report = try sandbox.fs.readFile(.{
+    .path = "report.txt",
+    .buffer = &buf,
+});
+try expect("done", report);
 ```
 
 ```rust
-// The second write falls outside the write root.
+// Write inside the write root, then outside it.
 let sandbox = Sandbox::create(sandbox::Create {
     permissions: Some(sandbox::files::Permissions {
         read: Some(vec!["/work".into()]),
-        write: Some(vec!["/work/report.txt".into()]),
+        write: Some(vec!["/work/report.txt".into()]), // [!code highlight]
         ..Default::default()
     }),
     ..Default::default()
 })?;
-let result = sandbox.js.exec(
-    "await sandbox.fs.writeFile('report.txt', 'done')
+
+let source = "
+    await sandbox.fs.writeFile('report.txt', 'done')
     try {
       await sandbox.fs.writeFile('notes.txt', 'draft')
     } catch (error) {
       text('refused')
-    }",
-).await?;
+    }
+";
+let result = sandbox.js.exec(source).await?;
+
 assert_eq!(result.output, [zembed::Output::Text("refused".into())]);
 assert_eq!(sandbox.fs.read_file(b"report.txt", None)?, b"done");
 ```
@@ -87,14 +103,17 @@ The script catches the refused write and prints `refused`. The first write stays
 **Example: list the allowed hosts.** The owner allows two hosts. A view keeps one, and asking for the other again fails.
 
 ```ts
-// A view can drop a host but never add one.
+// Keep one host on a view, then ask for the other again.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create({
   permissions: { net: ['api.example.org', 'cdn.example.org'] },
 })
-const api = sandbox.scope({ permissions: { net: ['api.example.org'] } })
+
+const keep = { permissions: { net: ['api.example.org'] } }
+const api = sandbox.scope(keep) // [!code highlight]
 console.log(api.capabilities.net)
+
 try {
   api.scope({ permissions: { net: ['cdn.example.org'] } })
 } catch (error) {
@@ -103,19 +122,29 @@ try {
 ```
 
 ```zig
-// A view can drop a host but never add one.
+// Keep one host on a view, then ask for the other again.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .permissions = .{ .net = &.{ "api.example.org", "cdn.example.org" } },
+    .permissions = .{
+        .net = &.{ "api.example.org", "cdn.example.org" },
+    },
 });
 defer sandbox.deinit();
-const api = try sandbox.scope(.{ .permissions = .{ .net = &.{"api.example.org"} } });
-try std.testing.expectEqualStrings("api.example.org", api.capabilities.net[0]);
-const wider = api.scope(.{ .permissions = .{ .net = &.{"cdn.example.org"} } });
+
+// [!code highlight:3]
+const api = try sandbox.scope(.{
+    .permissions = .{ .net = &.{"api.example.org"} },
+});
+const net = api.capabilities.net;
+try std.testing.expectEqualStrings("api.example.org", net[0]);
+
+const wider = api.scope(.{
+    .permissions = .{ .net = &.{"cdn.example.org"} },
+});
 try std.testing.expectError(error.Denied, wider);
 ```
 
 ```rust
-// A view can drop a host but never add one.
+// Keep one host on a view, then ask for the other again.
 let net = |hosts: &[&str]| sandbox::files::Permissions {
     net: Some(hosts.iter().map(|host| host.to_string()).collect()),
     ..Default::default()
@@ -124,9 +153,14 @@ let sandbox = Sandbox::create(sandbox::Create {
     permissions: Some(net(&["api.example.org", "cdn.example.org"])),
     ..Default::default()
 })?;
-let only = |host: &str| sandbox::Scope { permissions: Some(net(&[host])), ..Default::default() };
-let api = sandbox.scope(only("api.example.org"))?;
+let only = |host: &str| sandbox::Scope {
+    permissions: Some(net(&[host])),
+    ..Default::default()
+};
+
+let api = sandbox.scope(only("api.example.org"))?; // [!code highlight]
 assert_eq!(api.capabilities().net, ["api.example.org"]);
+
 let wider = api.scope(only("cdn.example.org"));
 assert!(matches!(wider, Err(sandbox::HostError::Denied)));
 ```

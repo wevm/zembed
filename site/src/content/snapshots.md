@@ -15,64 +15,70 @@ The TypeScript `restore` takes `limits` and Rust `restore_with_limits` takes `Li
 **Example: answer a call after restore.**
 
 ```ts
-// Save a waiting cell, close it, and answer its call in a restored cell.
+// Save a waiting cell, close it, and answer its call after restore.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const original = sandbox.js.spawn(`text(await tools.lookup('Ada'))`)
-const [id, snapshot] = (() => {
-  try {
-    return [original.state.pending[0]?.id, original.snapshot()] as const
-  } finally {
-    original.close()
-  }
-})()
-const resumed = sandbox.js.restore({ snapshot })
-try {
-  const call = resumed.state.pending[0]
-  if (call?.type !== 'tool' || call.id !== id || call.name !== 'lookup' || call.input !== 'Ada')
-    throw Error('Expected the original lookup')
-  console.log(resumed.state.events, resumed.resolve({ id: call.id, value: 42 }).events)
-} finally {
-  resumed.close()
-}
+const id = original.state.pending[0]?.id
+const snapshot = original.snapshot() // [!code highlight]
+original.close()
+
+const resumed = sandbox.js.restore({ snapshot }) // [!code highlight]
+const call = resumed.state.pending[0]
+if (call?.type !== 'tool' || call.id !== id)
+  throw Error('Expected the original lookup')
+console.log(resumed.state.events, call.name, call.input)
+
+const state = resumed.resolve({ id: call.id, value: 42 })
+console.log(state.status, state.events)
 ```
 
 ```zig
-// Save a waiting cell, close it, and answer its call in a restored cell.
+// Save a waiting cell, close it, and answer its call after restore.
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
+const source = "text(await tools.lookup('Ada'))";
 const id = save: {
-    var cell = try sandbox.js.spawn("text(await tools.lookup('Ada'))", .{});
+    var cell = try sandbox.js.spawn(source, .{});
     defer cell.deinit();
-    try cell.snapshot(&bytes.writer);
+    try cell.snapshot(&bytes.writer); // [!code highlight]
     break :save cell.state().pending[0].id;
 };
-var resumed = try sandbox.js.restore(bytes.written());
+
+var resumed = try sandbox.js.restore(bytes.written()); // [!code highlight]
 defer resumed.deinit();
 const call = resumed.state().pending[0];
-if (call.id != id) return error.Unexpected;
-if (!std.mem.eql(u8, call.tool, "lookup")) return error.Unexpected;
-if (!std.mem.eql(u8, call.input, "\"Ada\"")) return error.Unexpected;
+try std.testing.expectEqual(id, call.id);
+try std.testing.expectEqualStrings("lookup", call.tool);
+try std.testing.expectEqualStrings("\"Ada\"", call.input);
+
 try resumed.resolve(.{ .id = call.id, .value = "42" });
 std.debug.print("{s}\n", .{resumed.state().events[0].output.text});
 ```
 
 ```rust
-// Save a waiting cell, close it, and answer its call in a restored cell.
-let mut cell = sandbox.js.spawn("text(await tools.lookup('Ada'))")?;
-let id = cell.state().pending.first().ok_or("Expected a lookup")?.id();
-let bytes = cell.snapshot()?;
+// Save a waiting cell, close it, and answer its call after restore.
+use zembed::{Call, Event, Output, json};
+let source = "text(await tools.lookup('Ada'))";
+let mut cell = sandbox.js.spawn(source)?;
+let id = cell.state().pending[0].id();
+let bytes = cell.snapshot()?; // [!code highlight]
 drop(cell);
-let mut resumed = sandbox.js.restore(&bytes)?;
+
+let mut resumed = sandbox.js.restore(&bytes)?; // [!code highlight]
 assert!(resumed.state().events.is_empty());
-let [zembed::Call::Tool { id: pending, tool, input, .. }] = resumed.state().pending.as_slice() else {
-    return Err("Expected the original lookup".into());
+let lookup = Call::Tool {
+    id,
+    tool: "lookup".into(),
+    input: json!("Ada"),
+    omitted: false,
 };
-assert_eq!((*pending, tool.as_str()), (id, "lookup"));
-assert_eq!(input, "Ada");
+assert_eq!(resumed.state().pending, [lookup]);
+
 let state = resumed.resolve(id, 42)?;
-assert_eq!(state.events, [zembed::Event::Output(zembed::Output::Text("42".into()))]);
+let output = Output::Text("42".into());
+assert_eq!(state.events, [Event::Output(output)]);
 ```
 
 The restored cell reports no new events and one pending `lookup` call with the original ID. After the answer it emits `42` and ends with `ok`.

@@ -94,7 +94,9 @@ function Page() {
 
 const languages: Record<string, string> = { rust: 'Rust', ts: 'TypeScript', zig: 'Zig' }
 
-function Example(props: { samples: readonly { language: string; code: string }[] }) {
+function Example(props: {
+  samples: readonly { language: string; code: string; html: string }[]
+}) {
   const id = useId()
   const [active, select] = useState(0)
   const { samples } = props
@@ -150,7 +152,7 @@ function Example(props: { samples: readonly { language: string; code: string }[]
           role={samples.length > 1 ? 'tabpanel' : undefined}
           aria-labelledby={samples.length > 1 ? `${id}-${i}` : undefined}
         >
-          <code>{sample.code}</code>
+          <code dangerouslySetInnerHTML={{ __html: sample.html }} />
         </pre>
       ))}
     </div>

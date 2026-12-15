@@ -17,9 +17,13 @@ An agent works best when it writes code. One script can call several actions, fi
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
-  tools: [tool({ name: 'shop', actions: { price: () => 40, tax: () => 0.05 } })],
+const shop = tool({
+  name: 'shop',
+  actions: { price: () => 40, tax: () => 0.05 },
 })
+await using sandbox = await Sandbox.create({ tools: [shop] })
+
+// [!code highlight:4]
 const result = await sandbox.js.exec(`
   const [price, tax] = await Promise.all([sandbox.shop.price(), sandbox.shop.tax()])
   text(price * (1 + tax))
@@ -28,11 +32,12 @@ console.log(result.output)
 ```
 
 ```zig
-// Each action returns JSON bytes.
+// The host registers two actions, and the script combines them.
 const Shop = struct {
     fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         return .{ .value = "40" };
     }
+
     fn tax(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         return .{ .value = "0.05" };
     }
@@ -40,10 +45,15 @@ const Shop = struct {
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "shop",
-        .actions = &.{ .{ .name = "price", .run = Shop.price }, .{ .name = "tax", .run = Shop.tax } },
+        .actions = &.{
+            .{ .name = "price", .run = Shop.price },
+            .{ .name = "tax", .run = Shop.tax },
+        },
     })},
 });
 defer sandbox.deinit();
+
+// [!code highlight:4]
 var result = try sandbox.js.exec(
     \\const [price, tax] = await Promise.all([sandbox.shop.price(), sandbox.shop.tax()])
     \\text(price * (1 + tax))
@@ -53,16 +63,18 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
-// Each action returns a future of a JSON value.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("shop")
-        .action("price", |_, _| async { Ok(zembed::json!(40)) })
-        .action("tax", |_, _| async { Ok(zembed::json!(0.05)) }),
-)?;
-let result = sandbox.js.exec(
-    "const [price, tax] = await Promise.all([sandbox.shop.price(), sandbox.shop.tax()])
-    text(price * (1 + tax))",
-).await?;
+// The host registers two actions, and the script combines them.
+let shop = sandbox::tool("shop")
+    .action("price", |_, _| async { Ok(zembed::json!(40)) })
+    .action("tax", |_, _| async { Ok(zembed::json!(0.05)) });
+let sandbox = Sandbox::with_tool(shop)?;
+
+// [!code highlight:5]
+let source = "
+    const [price, tax] = await Promise.all([sandbox.shop.price(), sandbox.shop.tax()])
+    text(price * (1 + tax))
+";
+let result = sandbox.js.exec(source).await?;
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 

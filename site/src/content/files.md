@@ -33,28 +33,45 @@ By default the files live in an in-memory tree that the sandbox owns, and they l
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-await sandbox.fs.writeText('price.txt', '21')
+
+await sandbox.fs.writeText('price.txt', '21') // [!code highlight]
 const { text } = await sandbox.fs.readText('price.txt')
-console.log(text, await sandbox.fs.realpath('price.txt'))
+const path = await sandbox.fs.realpath('price.txt')
+
+console.log(text, path)
 ```
 
 ```zig
 // Relative paths start in /work.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
 defer sandbox.deinit();
-_ = try sandbox.fs.writeText(.{ .target = .{ .path = "price.txt" }, .text = "21" });
 var buf: [64]u8 = undefined;
-const price = try sandbox.fs.readText(.{ .path = "price.txt", .buffer = &buf });
+
+// [!code highlight:4]
+_ = try sandbox.fs.writeText(.{
+    .target = .{ .path = "price.txt" },
+    .text = "21",
+});
+const price = try sandbox.fs.readText(.{
+    .path = "price.txt",
+    .buffer = &buf,
+});
 const path = try sandbox.fs.realpath(.{ .path = "price.txt" });
+
 std.debug.print("{s} {s}\n", .{ price.text, path });
 ```
 
 ```rust
 // Relative paths start in /work.
 let sandbox = Sandbox::new()?;
-sandbox.fs.write_text(sandbox::files::Target::Path("price.txt"), "21")?;
-assert_eq!(sandbox.fs.read_text("price.txt", None)?.text, "21");
-assert_eq!(sandbox.fs.realpath(b"price.txt")?, b"/work/price.txt");
+let target = sandbox::files::Target::Path("price.txt");
+
+sandbox.fs.write_text(target, "21")?; // [!code highlight]
+let price = sandbox.fs.read_text("price.txt", None)?;
+let path = sandbox.fs.realpath(b"price.txt")?;
+
+assert_eq!(price.text, "21");
+assert_eq!(path, b"/work/price.txt");
 ```
 
 The host reads `21` from `/work/price.txt`.
@@ -66,36 +83,58 @@ The host reads `21` from `/work/price.txt`.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
+
+// [!code highlight:4]
 await sandbox.js.exec(`
   await sandbox.fs.mkdir('report')
   await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
 `)
-console.log(await sandbox.fs.glob('**/*.txt'), await sandbox.fs.readFile('report/total.txt', 'utf8'))
+
+const names = await sandbox.fs.glob('**/*.txt')
+const total = await sandbox.fs.readFile('report/total.txt', 'utf8')
+console.log(names, total)
 ```
 
 ```zig
 // The script and the host share one virtual filesystem.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
 defer sandbox.deinit();
+
+// [!code highlight:4]
 var run = try sandbox.js.exec(
     \\await sandbox.fs.mkdir('report')
     \\await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
 , .{});
 defer run.deinit();
+
 var names: [64]u8 = undefined;
-var matches = try sandbox.fs.glob(.{ .path = "**/*.txt", .buffer = &names });
+var matches = try sandbox.fs.glob(.{
+    .path = "**/*.txt",
+    .buffer = &names,
+});
 var buf: [8]u8 = undefined;
-const total = try sandbox.fs.readFile(.{ .path = "report/total.txt", .buffer = &buf });
+const total = try sandbox.fs.readFile(.{
+    .path = "report/total.txt",
+    .buffer = &buf,
+});
 std.debug.print("{s} {s}\n", .{ matches.next().?, total });
 ```
 
 ```rust
 // The script and the host share one virtual filesystem.
 let sandbox = Sandbox::new()?;
-sandbox.js.exec("await sandbox.fs.mkdir('report')
-    await sandbox.fs.writeFile('report/total.txt', String(2 * 21))").await?;
-assert_eq!(sandbox.fs.glob(b"**/*.txt")?, [b"report/total.txt"]);
-assert_eq!(sandbox.fs.read_file(b"report/total.txt", None)?, b"42");
+
+// [!code highlight:5]
+let source = "
+    await sandbox.fs.mkdir('report')
+    await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
+";
+sandbox.js.exec(source).await?;
+
+let names = sandbox.fs.glob(b"**/*.txt")?;
+let total = sandbox.fs.read_file(b"report/total.txt", None)?;
+assert_eq!(names, [b"report/total.txt"]);
+assert_eq!(total, b"42");
 ```
 
 `glob` returns `report/total.txt`, and the host reads `42`. The file stays until the sandbox closes, or longer with a [store](#persistence).

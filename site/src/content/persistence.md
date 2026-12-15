@@ -13,24 +13,31 @@ A store keeps the virtual filesystem and the results of guarded edits after the 
 **Example: retry an edit after a lost reply.** The first owner changes `A` to `B`, and its reply is lost. A new owner appends `C`, then repeats the same request.
 
 ```ts
-// The receipt answers the retry without applying the edit twice.
+// Edit a file, restore the store, then repeat the same edit.
 import { Sandbox } from 'zembed'
 import { memory } from 'zembed/stores'
 
 const store = memory()
-await using sandbox = await Sandbox.create({ files: { '/work/log': 'A' }, store })
+await using sandbox = await Sandbox.create({
+  files: { '/work/log': 'A' },
+  store,
+})
+
 const { file } = await sandbox.fs.readText('log')
 const request = { sequence: 1, stream: 'review' }
-await sandbox.fs.edit(file, { newText: 'B', oldText: 'A', request })
+const edit = { newText: 'B', oldText: 'A', request }
+await sandbox.fs.edit(file, edit)
 
+// [!code highlight:3]
 await using next = await Sandbox.restore({ store })
 await next.fs.appendFile('log', 'C')
-const retry = await next.fs.edit(file, { newText: 'B', oldText: 'A', request })
+const retry = await next.fs.edit(file, edit)
+
 console.log(retry.status, (await next.fs.readText('log')).text)
 ```
 
 ```zig
-// The receipt answers the retry without applying the edit twice.
+// Edit a file, restore the store, then repeat the same edit.
 var store = try sdk.stores.memory(init.gpa, init.io);
 defer store.deinit();
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
@@ -38,8 +45,12 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .files = &.{.{ .path = "/work/log", .data = "A" }},
 });
 defer sandbox.deinit();
+
 var buf: [16]u8 = undefined;
-const log: sdk.Sandbox.Files.Lines = .{ .path = "log", .buffer = &buf };
+const log: sdk.Sandbox.Files.Lines = .{
+    .path = "log",
+    .buffer = &buf,
+};
 const edit: sdk.Sandbox.Files.Edit = .{
     .file = (try sandbox.fs.readText(log)).file,
     .old_text = "A",
@@ -47,17 +58,26 @@ const edit: sdk.Sandbox.Files.Edit = .{
     .request = .{ .stream = "review", .sequence = 1 },
 };
 _ = try sandbox.fs.edit(edit);
-var next = try sdk.Sandbox.restore(init.gpa, init.io, .{ .store = &store });
+
+// [!code highlight:6]
+var next = try sdk.Sandbox.restore(init.gpa, init.io, .{
+    .store = &store,
+});
 defer next.deinit();
 _ = try next.fs.appendFile(.{ .path = "log", .data = "C" });
 const retry = try next.fs.edit(edit);
+
 try std.testing.expect(retry == .committed);
-try std.testing.expectEqualStrings("BC", (try next.fs.readText(log)).text);
+const after = try next.fs.readText(log);
+try std.testing.expectEqualStrings("BC", after.text);
 ```
 
 ```rust
-// The receipt answers the retry without applying the edit twice.
-use zembed::sandbox::{Create, Store, files::{Commit, EditRequest}};
+// Edit a file, restore the store, then repeat the same edit.
+use zembed::sandbox::{
+    Create, Store,
+    files::{Commit, EditRequest},
+};
 
 let store = Store::memory()?;
 let sandbox = Sandbox::create(Create {
@@ -65,13 +85,25 @@ let sandbox = Sandbox::create(Create {
     store: Some(store.clone()),
     ..Create::default()
 })?;
-let file = sandbox.fs.read_text("log", None)?.file;
-let request = Some(EditRequest { stream: "review", sequence: 1 });
-sandbox.fs.edit_with_request(&file, "A", "B", false, request)?;
 
-let next = Sandbox::restore(Create { store: Some(store), ..Create::default() })?;
+let file = sandbox.fs.read_text("log", None)?.file;
+let request = Some(EditRequest {
+    stream: "review",
+    sequence: 1,
+});
+sandbox
+    .fs
+    .edit_with_request(&file, "A", "B", false, request)?;
+
+// [!code highlight:7]
+let next = Sandbox::restore(Create {
+    store: Some(store),
+    ..Create::default()
+})?;
 next.fs.append_file(b"log", b"C")?;
-let retry = next.fs.edit_with_request(&file, "A", "B", false, request)?;
+let retry =
+    next.fs.edit_with_request(&file, "A", "B", false, request)?;
+
 assert!(matches!(retry, Commit::Committed { .. }));
 assert_eq!(next.fs.read_file(b"log", None)?, b"BC");
 ```
@@ -99,40 +131,54 @@ The retry returns `committed` at the original version, and the file holds `BC`. 
 **Example: recover a file in a second process.** The first run creates the sandbox and the second restores it. Both print `ready`.
 
 ```ts
-// Run `node work.ts create` once, then `node work.ts`. STORE_KEY holds 64 hex digits.
+// Create the sandbox on the first run, and restore it after.
+// Run `node work.ts create` once, then `node work.ts`.
 import { DatabaseSync } from 'node:sqlite'
 import { Sandbox } from 'zembed'
 import { sqlite } from 'zembed/stores'
 
 using db = new DatabaseSync('project.db')
-const store = sqlite(db, { key: Buffer.from(process.env.STORE_KEY ?? '', 'hex') })
+// STORE_KEY holds 64 hex digits.
+const key = Buffer.from(process.env.STORE_KEY ?? '', 'hex')
+const store = sqlite(db, { key })
+
+const files = { '/work/status': 'ready' }
 await using sandbox =
   process.argv[2] === 'create'
-    ? await Sandbox.create({ files: { '/work/status': 'ready' }, store })
-    : await Sandbox.restore({ store })
+    ? await Sandbox.create({ files, store })
+    : await Sandbox.restore({ store }) // [!code highlight]
+
 console.log((await sandbox.fs.readText('status')).text)
 ```
 
 ```zig
+// Create the sandbox on the first run, and restore it after.
 // `key` holds 32 bytes, and `create` is true only on the first run.
 var store = try sdk.stores.sqlite("project.db", key);
 defer store.deinit();
+
 var sandbox = if (create)
     try sdk.Sandbox.create(init.gpa, init.io, .{
         .files = &.{.{ .path = "/work/status", .data = "ready" }},
         .store = &store,
     })
 else
-    try sdk.Sandbox.restore(init.gpa, init.io, .{ .store = &store });
+    try sdk.Sandbox.restore(init.gpa, init.io, .{ .store = &store }); // [!code highlight]
 defer sandbox.deinit();
+
 var buf: [16]u8 = undefined;
-const status = try sandbox.fs.readText(.{ .path = "status", .buffer = &buf });
+const status = try sandbox.fs.readText(.{
+    .path = "status",
+    .buffer = &buf,
+});
 std.debug.print("{s}\n", .{status.text});
 ```
 
 ```rust
+// Create the sandbox on the first run, and restore it after.
 // `key` holds 32 bytes, and `create` is true only on the first run.
 let store = sandbox::Store::sqlite("project.db", &key)?;
+
 let sandbox = if create {
     Sandbox::create(sandbox::Create {
         files: vec![("/work/status".into(), b"ready".to_vec())],
@@ -140,8 +186,13 @@ let sandbox = if create {
         ..sandbox::Create::default()
     })?
 } else {
-    Sandbox::restore(sandbox::Create { store: Some(store), ..sandbox::Create::default() })?
+    // [!code highlight:4]
+    Sandbox::restore(sandbox::Create {
+        store: Some(store),
+        ..sandbox::Create::default()
+    })?
 };
+
 println!("{}", sandbox.fs.read_text("status", None)?.text);
 ```
 

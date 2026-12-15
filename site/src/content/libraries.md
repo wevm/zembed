@@ -22,29 +22,38 @@ The TypeScript host takes tsconfig `lib` names in `javascript({ lib })`. Zig and
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'] })] })
-const result = await sandbox.js.exec(`text(new TextEncoder().encode('A')[0])`)
+const tools = [javascript({ lib: ['web'] })] // [!code highlight]
+await using sandbox = await Sandbox.create({ tools })
+
+const source = `text(new TextEncoder().encode('A')[0])`
+const result = await sandbox.js.exec(source)
 console.log(result.output)
 ```
 
 ```zig
 // Build with -Dlib=web, then name the library the sandbox needs.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{sdk.javascript(.{ .lib = &.{.web} })},
+    .tools = &.{sdk.javascript(.{ .lib = &.{.web} })}, // [!code highlight]
 });
 defer sandbox.deinit();
-var result = try sandbox.js.exec("text(new TextEncoder().encode('A')[0])", .{});
+
+const source = "text(new TextEncoder().encode('A')[0])";
+var result = try sandbox.js.exec(source, .{});
 defer result.deinit();
+
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
 // Enable the web feature, then name the library the sandbox needs.
 let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
-    lib: vec![sandbox::Library::Web],
+    lib: vec![sandbox::Library::Web], // [!code highlight]
     ..Default::default()
 })?;
-let result = sandbox.js.exec("text(new TextEncoder().encode('A')[0])").await?;
+
+let source = "text(new TextEncoder().encode('A')[0])";
+let result = sandbox.js.exec(source).await?;
+
 assert_eq!(result.output, [zembed::Output::Text("65".into())]);
 ```
 
@@ -60,11 +69,13 @@ import { javascript } from 'zembed/tools'
 await using sandbox = await Sandbox.create({
   env: { PROJECT: 'zembed' },
   files: { '/work/notes.txt': 'hello' },
-  tools: [javascript({ lib: ['node'] })],
+  tools: [javascript({ lib: ['node'] })], // [!code highlight]
 })
+
 const result = await sandbox.js.exec(`
   import { readFile } from 'node:fs/promises'
-  text([await readFile('notes.txt', 'utf8'), process.env.PROJECT])
+  const notes = await readFile('notes.txt', 'utf8')
+  text([notes, process.env.PROJECT])
 `)
 console.log(result.output)
 ```
@@ -72,36 +83,44 @@ console.log(result.output)
 ```zig
 // Build with -Dlib=node. Relative paths start in /work.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{sdk.javascript(.{ .lib = &.{.node} })},
+    .tools = &.{sdk.javascript(.{ .lib = &.{.node} })}, // [!code highlight]
     .files = &.{.{ .path = "/work/notes.txt", .data = "hello" }},
     .env = &.{.{ .name = "PROJECT", .value = "zembed" }},
 });
 defer sandbox.deinit();
+
 var result = try sandbox.js.exec(
     \\import { readFile } from 'node:fs/promises'
-    \\text([await readFile('notes.txt', 'utf8'), process.env.PROJECT])
+    \\const notes = await readFile('notes.txt', 'utf8')
+    \\text([notes, process.env.PROJECT])
 , .{});
 defer result.deinit();
+
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
 // Enable the node feature. Relative paths start in /work.
+let node = sandbox::JavaScriptOptions {
+    lib: vec![sandbox::Library::Node], // [!code highlight]
+    ..Default::default()
+};
 let sandbox = Sandbox::create(sandbox::Create {
-    tools: vec![sandbox::JavaScriptOptions {
-        lib: vec![sandbox::Library::Node],
-        ..Default::default()
-    }
-    .into()],
+    tools: vec![node.into()],
     files: vec![("/work/notes.txt".into(), b"hello".to_vec())],
     env: [("PROJECT".to_string(), "zembed".to_string())].into(),
     ..Default::default()
 })?;
-let result = sandbox
-    .js
-    .exec("import { readFile } from 'node:fs/promises'; text([await readFile('notes.txt', 'utf8'), process.env.PROJECT])")
-    .await?;
-assert_eq!(result.output, [zembed::Output::Text(r#"["hello","zembed"]"#.into())]);
+
+let source = "
+    import { readFile } from 'node:fs/promises'
+    const notes = await readFile('notes.txt', 'utf8')
+    text([notes, process.env.PROJECT])
+";
+let result = sandbox.js.exec(source).await?;
+
+let expected = r#"["hello","zembed"]"#;
+assert_eq!(result.output, [zembed::Output::Text(expected.into())]);
 ```
 
 The run emits `["hello","zembed"]`. The file comes from the virtual filesystem and the variable from `env`, never from the host process.

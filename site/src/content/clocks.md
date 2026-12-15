@@ -11,22 +11,28 @@ For a repeatable recovery, keep each observation in the application's journal an
 **Example: replay a recorded clock and random source.** A fresh run and a manual cell both read the replacement sources.
 
 ```ts
-// Every kind of run reads the same sources.
+// Replace both sources, then read them from two kinds of run.
 import { Sandbox } from 'zembed'
 
-await using sandbox = await Sandbox.create({
-  clock: { monotonic: () => 22, wall: () => 111 },
-  random: { bytes: (length) => new Uint8Array(length), number: () => 0.25 },
-})
-const source = 'text([Date.now(), performance.now(), Math.random()])'
-console.log((await sandbox.js.exec(source)).output)
+const clock = { monotonic: () => 22, wall: () => 111 }
+const random = {
+  bytes: (length: number) => new Uint8Array(length),
+  number: () => 0.25,
+}
+await using sandbox = await Sandbox.create({ clock, random }) // [!code highlight]
+
+const source =
+  'text([Date.now(), performance.now(), Math.random()])'
+const fresh = await sandbox.js.exec(source)
 const cell = sandbox.js.spawn(source)
+
+console.log(fresh.output)
 console.log(cell.state.events)
 cell.close()
 ```
 
 ```zig
-// The host owns each source's context for the sandbox's lifetime.
+// Replace both sources, then read them from two kinds of run.
 const Journal = struct {
     fn wall(_: ?*anyopaque) f64 {
         return 111;
@@ -43,24 +49,32 @@ const Journal = struct {
     }
 };
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    // [!code highlight:2]
     .clock = .{ .wall = Journal.wall, .monotonic = Journal.tick },
     .random = .{ .number = Journal.number, .bytes = Journal.bytes },
 });
 defer sandbox.deinit();
+
 const source = "text([Date.now(), performance.now(), Math.random()])";
 var fresh = try sandbox.js.exec(source, .{});
 defer fresh.deinit();
 var cell = try sandbox.js.spawn(source, .{});
 defer cell.deinit();
-try std.testing.expectEqualStrings("[111,0,0.25]", fresh.output[0].text);
-try std.testing.expectEqualStrings("[111,0,0.25]", cell.state().events[0].output.text);
+
+const expect = std.testing.expectEqualStrings;
+try expect("[111,0,0.25]", fresh.output[0].text);
+try expect("[111,0,0.25]", cell.state().events[0].output.text);
 ```
 
 ```rust
-// Clock and Random hold plain closures behind Arc.
+// Replace both sources, then read them from two kinds of run.
 use std::sync::Arc;
 let sandbox = Sandbox::create(sandbox::Create {
-    clock: Some(zembed::Clock { wall: Arc::new(|| 111.0), monotonic: Arc::new(|| 22.0) }),
+    // [!code highlight:4]
+    clock: Some(zembed::Clock {
+        wall: Arc::new(|| 111.0),
+        monotonic: Arc::new(|| 22.0),
+    }),
     random: Some(zembed::Random {
         number: Arc::new(|| 0.25),
         bytes: Arc::new(|out| {
@@ -70,12 +84,14 @@ let sandbox = Sandbox::create(sandbox::Create {
     }),
     ..Default::default()
 })?;
+
 let source = "text([Date.now(), performance.now(), Math.random()])";
 let fresh = sandbox.js.exec(source).await?;
-assert_eq!(fresh.output, [zembed::Output::Text("[111,0,0.25]".into())]);
 let cell = sandbox.js.spawn(source)?;
-let expected = zembed::Event::Output(zembed::Output::Text("[111,0,0.25]".into()));
-assert_eq!(cell.state().events, [expected]);
+
+let text = zembed::Output::Text("[111,0,0.25]".into());
+assert_eq!(fresh.output, [text.clone()]);
+assert_eq!(cell.state().events, [zembed::Event::Output(text)]);
 ```
 
 Both runs print `[111,0,0.25]`. A session turn and a nested `sandbox.js.exec` print the same.

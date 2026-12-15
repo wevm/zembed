@@ -6,7 +6,11 @@ Add the dependency with `zig fetch --save git+https://github.com/wevm/zembed.git
 
 ```zig
 // build.zig: link the Node library into the executable's sandbox.
-const zembed = b.dependency("zembed", .{ .target = target, .optimize = optimize, .lib = .node });
+const zembed = b.dependency("zembed", .{
+    .target = target,
+    .optimize = optimize,
+    .lib = .node, // [!code highlight]
+});
 exe.root_module.addImport("sdk", zembed.module("sdk"));
 ```
 
@@ -19,25 +23,37 @@ exe.root_module.addImport("sdk", zembed.module("sdk"));
 **Example: count calls through a context.** The action reads and updates host state through its context pointer.
 
 ```zig
+// Count calls through the action's context pointer.
 // The context outlives the sandbox, so the action can borrow it.
 const Counter = struct {
     calls: u32 = 0,
     fn next(context: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-        const self: *@This() = @ptrCast(@alignCast(context.?));
+        const self: *@This() = @ptrCast(@alignCast(context.?)); // [!code highlight]
         self.calls += 1;
         return .{ .value = if (self.calls == 1) "1" else "2" };
     }
 };
+
 var counter: Counter = .{};
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "counter",
-        .actions = &.{.{ .name = "next", .context = &counter, .run = Counter.next }},
+        .actions = &.{.{
+            .name = "next",
+            .context = &counter, // [!code highlight]
+            .run = Counter.next,
+        }},
     })},
 });
 defer sandbox.deinit();
-var result = try sandbox.js.exec("text(await sandbox.counter.next() + await sandbox.counter.next())", .{});
+
+const source =
+    \\const first = await sandbox.counter.next()
+    \\text(first + await sandbox.counter.next())
+;
+var result = try sandbox.js.exec(source, .{});
 defer result.deinit();
+
 try std.testing.expectEqualStrings("3", result.output[0].text);
 try std.testing.expectEqual(2, counter.calls);
 ```

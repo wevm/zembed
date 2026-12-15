@@ -10,7 +10,7 @@ A harness can survive a worker crash between a tool call and its answer. A [snap
 **Example: deliver a recorded refusal after restore.** The first worker saves a session while a call is pending. A replacement worker restores it and delivers the recorded refusal without calling the service again.
 
 ```ts
-// Save a session at a wait, then answer the restored turn from the journal.
+// Save a session at a wait, then answer the restored turn.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
@@ -20,18 +20,18 @@ const id = turn.state.pending[0]?.id
 const snapshot = session.snapshot()
 session.close()
 
-const restored = sandbox.js.session.restore({ snapshot })
-try {
-  const active = restored.current
-  if (!active || active.state.pending[0]?.id !== id) throw Error('Mismatched call')
-  console.log(active.reject({ id: active.state.pending[0].id, message: 'Declined' }).status)
-} finally {
-  restored.close()
-}
+const restored = sandbox.js.session.restore({ snapshot }) // [!code highlight]
+const active = restored.current
+if (!active || id === undefined) throw Error('Missing turn')
+if (active.state.pending[0]?.id !== id)
+  throw Error('Mismatched call')
+
+const state = active.reject({ id, message: 'Declined' }) // [!code highlight]
+console.log(state.status)
 ```
 
 ```zig
-// Save a session at a wait, then answer the restored turn from the journal.
+// Save a session at a wait, then answer the restored turn.
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
 const id = save: {
@@ -42,27 +42,32 @@ const id = save: {
     try turn.snapshot(&bytes.writer);
     break :save turn.state().pending[0].id;
 };
-var restored = try sandbox.js.session.restore(bytes.written());
+
+var restored = try sandbox.js.session.restore(bytes.written()); // [!code highlight]
 defer restored.deinit();
 var active = restored.current() orelse return error.MissingTurn;
 defer active.deinit();
 if (active.state().pending[0].id != id) return error.MismatchedCall;
-try active.reject(.{ .id = id, .message = "Declined" });
+
+try active.reject(.{ .id = id, .message = "Declined" }); // [!code highlight]
 std.debug.print("{s}\n", .{@tagName(active.state().status)});
 ```
 
 ```rust
-// Save a session at a wait, then answer the restored turn from the journal.
+// Save a session at a wait, then answer the restored turn.
 let mut session = sandbox.js.new_session()?;
 let mut turn = session.spawn("await tools.approve()")?;
-let id = turn.state().pending.first().ok_or("Missing call")?.id();
+let id = turn.state().pending[0].id();
 let bytes = turn.snapshot()?;
 drop(turn);
 drop(session);
-let mut restored = sandbox.js.session().restore(&bytes)?;
+
+let mut restored = sandbox.js.session().restore(&bytes)?; // [!code highlight]
 let mut active = restored.current().ok_or("Missing turn")?;
-assert_eq!(active.state().pending.first().map(zembed::Call::id), Some(id));
-assert_eq!(active.reject(id, "Declined")?.status, zembed::Status::Failed);
+assert_eq!(active.state().pending[0].id(), id);
+
+let state = active.reject(id, "Declined")?; // [!code highlight]
+assert_eq!(state.status, zembed::Status::Failed);
 ```
 
 The guest does not catch the refusal, so the turn ends with `failed`. The example keeps one ID in memory. A durable host also checks the run, the operation and the input against its journal.

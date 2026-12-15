@@ -14,8 +14,11 @@ Closing the owner stops active runs and invalidates every view, session and cell
 // Read the grants a view inherits before passing it to a worker.
 import { Sandbox } from 'zembed'
 
-await using sandbox = await Sandbox.create({ limits: { memoryBytes: 8 << 20 } })
-const worker = sandbox.scope({ limits: { fuel: 100_000 } })
+await using sandbox = await Sandbox.create({
+  limits: { memoryBytes: 8 << 20 },
+})
+
+const worker = sandbox.scope({ limits: { fuel: 100_000 } }) // [!code highlight]
 console.log(worker.capabilities.cwd, worker.capabilities.limits)
 ```
 
@@ -25,16 +28,27 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .limits = .{ .memory_bytes = 8 << 20 },
 });
 defer sandbox.deinit();
-const worker = try sandbox.scope(.{ .limits = .{ .fuel = 100_000 } });
+
+// [!code highlight:3]
+const worker = try sandbox.scope(.{
+    .limits = .{ .fuel = 100_000 },
+});
 const limits = worker.capabilities.limits;
-std.debug.print("{s} {d} {d}\n", .{ worker.capabilities.cwd.?, limits.fuel, limits.memory_bytes });
+
+std.debug.print("{s}\n", .{worker.capabilities.cwd.?});
+std.debug.print("{d} {d}\n", .{ limits.fuel, limits.memory_bytes });
 ```
 
 ```rust
 // Read the grants a view inherits before passing it to a worker.
-let sandbox = Sandbox::create(sandbox::Create::default().memory_bytes(8 << 20))?;
-let worker = sandbox.scope(sandbox::Scope::default().fuel(100_000))?;
+let sandbox = Sandbox::create(
+    sandbox::Create::default().memory_bytes(8 << 20),
+)?;
+
+let limits = sandbox::Scope::default().fuel(100_000);
+let worker = sandbox.scope(limits)?; // [!code highlight]
 let capabilities = worker.capabilities();
+
 assert_eq!(capabilities.cwd.as_deref(), Some("/work"));
 assert_eq!(capabilities.limits.fuel, Some(100_000));
 assert_eq!(capabilities.limits.memory_bytes, Some(8 << 20));

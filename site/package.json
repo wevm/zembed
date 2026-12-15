@@ -5,9 +5,11 @@
   "packageManager": "pnpm@12.27.0",
   "scripts": {
     "build": "vite build",
+    "check:format": "node scripts/format.ts --check",
     "check:types": "tsr generate && tsc --noEmit",
     "deploy": "pnpm build && wrangler deploy",
     "dev": "vite dev --port 3000",
+    "format": "node scripts/format.ts",
     "preview": "vite preview",
     "test": "node --test test/*.ts"
   },
@@ -21,12 +23,16 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "catalog:",
+    "@shikijs/langs": "catalog:",
+    "@shikijs/transformers": "catalog:",
     "@tanstack/router-cli": "catalog:",
     "@types/node": "catalog:",
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "@vitejs/plugin-react": "catalog:",
     "marked": "catalog:",
+    "oxfmt": "catalog:",
+    "shiki": "catalog:",
     "typescript": "catalog:",
     "vite": "catalog:",
     "wrangler": "catalog:"

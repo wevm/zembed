@@ -29,22 +29,28 @@ import { readFile } from 'node:fs/promises'
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
-const image = await WebAssembly.compile(await readFile('zig-out/ledger/bin/zembed-cell.wasm'))
-await using sandbox = await Sandbox.create({ tools: [javascript({ image })] })
-const result = await sandbox.js.exec('text(ledger.add(7))')
+const bytes = await readFile('zig-out/ledger/bin/zembed-cell.wasm')
+const image = await WebAssembly.compile(bytes)
+await using sandbox = await Sandbox.create({
+  tools: [javascript({ image })],
+})
+
+const result = await sandbox.js.exec('text(ledger.add(7))') // [!code highlight]
 console.log(result.output)
 ```
 
 ```zig
 // The sdk module of this build links the ledger image.
-var result = try sandbox.js.exec("text(ledger.add(7))", .{});
+var result = try sandbox.js.exec("text(ledger.add(7))", .{}); // [!code highlight]
 defer result.deinit();
+
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
 // The crate built with ZEMBED_IMAGE_SCRIPTS links the ledger image.
-let result = sandbox.js.exec("text(ledger.add(7))").await?;
+let result = sandbox.js.exec("text(ledger.add(7))").await?; // [!code highlight]
+
 assert_eq!(result.output, [zembed::Output::Text("12".into())]);
 ```
 

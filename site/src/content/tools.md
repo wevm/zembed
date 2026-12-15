@@ -20,20 +20,25 @@ Two tools ship built in. `javascript()` installs the interpreter under the names
 **Example: one action, two callers.** The host reads a price directly. A script reads the same price and doubles it.
 
 ```ts
-// Register the market tool once for the host and its scripts.
+// Register one action, then call it from the host and a script.
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
-  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
+const market = tool({
+  name: 'market',
+  actions: { price: () => 21 },
 })
-console.log(await sandbox.market.price())
-const result = await sandbox.js.exec('text(2 * await sandbox.market.price())')
+await using sandbox = await Sandbox.create({ tools: [market] })
+
+console.log(await sandbox.market.price()) // [!code highlight]
+
+const source = 'text(2 * await sandbox.market.price())'
+const result = await sandbox.js.exec(source) // [!code highlight]
 console.log(result.output)
 ```
 
 ```zig
-// Register the market tool once for the host and its scripts.
+// Register one action, then call it from the host and a script.
 const Market = struct {
     fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         return .{ .value = "21" };
@@ -46,20 +51,28 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     })},
 });
 defer sandbox.deinit();
-const answer = try sandbox.invoke(.{ .name = "market.price" });
+
+const answer = try sandbox.invoke(.{ .name = "market.price" }); // [!code highlight]
 std.debug.print("{s}\n", .{answer.value});
-var result = try sandbox.js.exec("text(2 * await sandbox.market.price())", .{});
+
+const source = "text(2 * await sandbox.market.price())";
+var result = try sandbox.js.exec(source, .{}); // [!code highlight]
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
-// Register the market tool once for the host and its scripts.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market").action("price", |_, _| async { Ok(zembed::json!(21)) }),
-)?;
-assert_eq!(sandbox.invoke("market.price", zembed::json!(null)).await?, zembed::json!(21));
-let result = sandbox.js.exec("text(2 * await sandbox.market.price())").await?;
+// Register one action, then call it from the host and a script.
+let market = sandbox::tool("market")
+    .action("price", |_, _| async { Ok(zembed::json!(21)) });
+let sandbox = Sandbox::with_tool(market)?;
+
+let input = zembed::json!(null);
+let price = sandbox.invoke("market.price", input).await?; // [!code highlight]
+assert_eq!(price, zembed::json!(21));
+
+let source = "text(2 * await sandbox.market.price())";
+let result = sandbox.js.exec(source).await?; // [!code highlight]
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 

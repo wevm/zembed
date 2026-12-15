@@ -27,11 +27,14 @@ await using sandbox = await Sandbox.create({
   files: { '/work/price': '21' },
   tools: [javascript({ lib: ['node'] })],
 })
+
+// [!code highlight:5]
 await sandbox.js.exec(`
   import { readFile } from 'node:fs/promises'
   const price = await readFile('price', 'utf8')
   await sandbox.fs.writeFile('total', String(2 * Number(price)))
 `)
+
 console.log(await sandbox.fs.readFile('total', 'utf8'))
 ```
 
@@ -42,25 +45,43 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.javascript(.{ .lib = &.{.node} })},
 });
 defer sandbox.deinit();
+
+// [!code highlight:5]
 var result = try sandbox.js.exec(
     \\import { readFile } from 'node:fs/promises'
     \\const price = await readFile('price', 'utf8')
     \\await sandbox.fs.writeFile('total', String(2 * Number(price)))
 , .{});
 defer result.deinit();
+
 var buf: [8]u8 = undefined;
-std.debug.print("{s}\n", .{try sandbox.fs.readFile(.{ .path = "total", .buffer = &buf })});
+const total = try sandbox.fs.readFile(.{
+    .path = "total",
+    .buffer = &buf,
+});
+std.debug.print("{s}\n", .{total});
 ```
 
 ```rust
 // Enable the node feature, then mix Node calls with the fs tool.
-let js = sandbox::JavaScriptOptions { lib: vec![sandbox::Library::Node], ..Default::default() };
-let sandbox = Sandbox::create(sandbox::Create::default()
-    .tools(vec![js.into()])
-    .files(vec![("/work/price".into(), b"21".to_vec())]))?;
-sandbox.js.exec("import { readFile } from 'node:fs/promises'
+let js = sandbox::JavaScriptOptions {
+    lib: vec![sandbox::Library::Node],
+    ..Default::default()
+};
+let sandbox = Sandbox::create(
+    sandbox::Create::default()
+        .tools(vec![js.into()])
+        .files(vec![("/work/price".into(), b"21".to_vec())]),
+)?;
+
+// [!code highlight:6]
+let source = "
+    import { readFile } from 'node:fs/promises'
     const price = await readFile('price', 'utf8')
-    await sandbox.fs.writeFile('total', String(2 * Number(price)))").await?;
+    await sandbox.fs.writeFile('total', String(2 * Number(price)))
+";
+sandbox.js.exec(source).await?;
+
 assert_eq!(sandbox.fs.read_file(b"total", None)?, b"42");
 ```
 

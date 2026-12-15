@@ -11,53 +11,59 @@ A pause carries no events. The final events arrive at the next `waiting` or term
 **Example: pause and resume a long sum.**
 
 ```ts
-// Sum the integers from 1 through 10,000 in slices of 1,001 fuel units.
+// Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const sum = sandbox.js.spawn(
-  `let n = 0
+const source = `
+  let n = 0
   for (let i = 1; i <= 10000; i++) n += i
-  text(n)`,
-  { limits: { maxChecks: 100, slice: 1001 } },
-)
-try {
-  let state = sum.state
-  let pauses = 0
-  while (state.status === 'paused') {
-    pauses++
-    state = sum.proceed()
-  }
-  console.log(pauses > 0, state.status, state.events)
-} finally {
-  sum.close()
-}
+  text(n)
+`
+const limits = { maxChecks: 100, slice: 1001 } // [!code highlight]
+const sum = sandbox.js.spawn(source, { limits })
+console.log(sum.state.status)
+
+let state = sum.state
+while (state.status === 'paused') state = sum.proceed() // [!code highlight]
+console.log(state.status, state.events)
 ```
 
 ```zig
-// Sum the integers from 1 through 10,000 in slices of 1,001 fuel units.
-var sum = try sandbox.js.spawn(
+// Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
+const source =
     \\let n = 0
     \\for (let i = 1; i <= 10000; i++) n += i
     \\text(n)
-, .{ .limits = .{ .slice = 1001, .max_checks = 100 } });
+;
+var sum = try sandbox.js.spawn(source, .{
+    .limits = .{ .slice = 1001, .max_checks = 100 }, // [!code highlight]
+});
 defer sum.deinit();
 std.debug.assert(sum.state().status == .paused);
-while (sum.state().status == .paused) try sum.proceed();
+
+while (sum.state().status == .paused) try sum.proceed(); // [!code highlight]
 std.debug.print("{s}\n", .{sum.state().events[0].output.text});
 ```
 
 ```rust
-// Sum the integers from 1 through 10,000 in slices of 1,001 fuel units.
-let mut sum = sandbox.js.spawn_with(
-    "let n = 0; for (let i = 1; i <= 10000; i++) n += i; text(n)",
-    zembed::SpawnOptions::default().slice(1001).max_checks(100),
-)?;
-assert_eq!(sum.state().status, zembed::Status::Paused);
-while sum.state().status == zembed::Status::Paused {
+// Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
+use zembed::{Event, Output, SpawnOptions, Status};
+let source = "
+    let n = 0
+    for (let i = 1; i <= 10000; i++) n += i
+    text(n)
+";
+let options = SpawnOptions::default().slice(1001).max_checks(100); // [!code highlight]
+let mut sum = sandbox.js.spawn_with(source, options)?;
+assert_eq!(sum.state().status, Status::Paused);
+
+// [!code highlight:3]
+while sum.state().status == Status::Paused {
     sum.proceed()?;
 }
-assert_eq!(sum.state().events, [zembed::Event::Output(zembed::Output::Text("50005000".into()))]);
+let output = Output::Text("50005000".into());
+assert_eq!(sum.state().events, [Event::Output(output)]);
 ```
 
 The first stop is `paused`. The last stop is `ok` with the text `50005000`, the sum of the integers from 1 through 10,000.

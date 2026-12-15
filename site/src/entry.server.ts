@@ -15,7 +15,7 @@ const chapters = (entries: readonly (string | { planned: string })[]) =>
   entries.filter((entry) => typeof entry === 'string')
 
 function markdown(id: string, origin: string) {
-  return files[`./content/${id}.md`]!.replace(
+  return Manual.plain(files[`./content/${id}.md`]!).replace(
     /\]\(#([\w-]+)\)/g,
     `](${origin}/docs/$1.md)`,
   ).replace(/\]\(\/(?=[\w-]+\.svg\))/g, `](${origin}/`)

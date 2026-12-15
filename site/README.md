@@ -14,12 +14,15 @@ pnpm dev
 
 Place adjacent `ts`, `zig` and `rust` fences under each example to create host tabs. The test requires all three on every example, except on an SDK's own page. Keep shared output below the fences. Separate independent blocks with prose. The Markdown response includes all three languages.
 
+Shiki highlights each example at build time in the page's colors (`src/Highlight.ts`). Mark the lines an example teaches with `// [!code highlight]`. The copy button and the Markdown responses drop these notations. Run `pnpm format` to format every example, and see the rules in the root `AGENTS.md` under Manual examples.
+
 Explain the concept or API first. Keep scenarios inside examples that follow the explanation. Start each example with `**Example: short title.**` and keep its inputs, code and expected output together. The introduction describes the sandbox. Tool details belong in each tool's section.
 
 ## Check the Worker
 
 ```sh
 # Build before the HTTP tests. They start a local preview of the built Worker.
+pnpm check:format
 pnpm check:types
 pnpm build
 pnpm test

@@ -4,6 +4,8 @@ allowBuilds:
   workerd: true
 catalog:
   '@cloudflare/vite-plugin': 1.56.0
+  '@shikijs/langs': 4.6.1
+  '@shikijs/transformers': 4.6.1
   '@tanstack/react-router': 1.170.41
   '@tanstack/react-start': 1.168.60
   '@tanstack/router-cli': ^1.160.0
@@ -13,9 +15,32 @@ catalog:
   '@vitejs/plugin-react': 6.3.0
   marked: ^17.0.0
   minisearch: 7.2.0
+  oxfmt: 0.83.0
   react: 19.3.1
   react-dom: 19.3.1
+  shiki: 4.6.1
   typescript: 5.9.3
   vite: 8.3.8
   wrangler: 4.135.0
   zyzz: 0.0.47
+minimumReleaseAgeExclude:
+  - '@oxfmt/binding-android-arm-eabi@0.83.0'
+  - '@oxfmt/binding-android-arm64@0.83.0'
+  - '@oxfmt/binding-darwin-arm64@0.83.0'
+  - '@oxfmt/binding-darwin-x64@0.83.0'
+  - '@oxfmt/binding-freebsd-x64@0.83.0'
+  - '@oxfmt/binding-linux-arm-gnueabihf@0.83.0'
+  - '@oxfmt/binding-linux-arm-musleabihf@0.83.0'
+  - '@oxfmt/binding-linux-arm64-gnu@0.83.0'
+  - '@oxfmt/binding-linux-arm64-musl@0.83.0'
+  - '@oxfmt/binding-linux-ppc64-gnu@0.83.0'
+  - '@oxfmt/binding-linux-riscv64-gnu@0.83.0'
+  - '@oxfmt/binding-linux-riscv64-musl@0.83.0'
+  - '@oxfmt/binding-linux-s390x-gnu@0.83.0'
+  - '@oxfmt/binding-linux-x64-gnu@0.83.0'
+  - '@oxfmt/binding-linux-x64-musl@0.83.0'
+  - '@oxfmt/binding-openharmony-arm64@0.83.0'
+  - '@oxfmt/binding-win32-arm64-msvc@0.83.0'
+  - '@oxfmt/binding-win32-ia32-msvc@0.83.0'
+  - '@oxfmt/binding-win32-x64-msvc@0.83.0'
+  - oxfmt@0.83.0

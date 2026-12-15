@@ -16,37 +16,58 @@ Fresh runs take an exact positive fuel count. Manual cells and sessions need at 
 **Example: stop an infinite loop.** The sandbox allows 1 million fuel units, and one run lowers that to 21,000.
 
 ```ts
-// Bound a loop even if the guest never awaits.
+// Lower the fuel for one run and stop a loop that never awaits.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create({
-  limits: { fuel: 1_000_000, memoryBytes: 8 << 20 },
+  limits: { fuel: 1_000_000 },
 })
-const result = await sandbox.js.exec('for (;;) {}', { limits: { fuel: 21_000 } })
+
+const limits = { fuel: 21_000 }
+const result = await sandbox.js.exec('for (;;) {}', { limits }) // [!code highlight]
+
 if (result.status === 'limited') console.log(result.limit)
 ```
 
 ```zig
-// Bound a loop even if the guest never awaits.
+// Lower the fuel for one run and stop a loop that never awaits.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .limits = .{ .fuel = 1_000_000, .memory_bytes = 8 << 20 },
+    .limits = .{ .fuel = 1_000_000 },
 });
 defer sandbox.deinit();
 var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
-const options: sdk.Sandbox.Exec = .{ .limits = .{ .fuel = 21_000 }, .diagnostics = &diag };
-try std.testing.expectError(error.Limited, sandbox.js.exec("for (;;) {}", options));
+
+const options: sdk.Sandbox.Exec = .{
+    .limits = .{ .fuel = 21_000 }, // [!code highlight]
+    .diagnostics = &diag,
+};
+const run = sandbox.js.exec("for (;;) {}", options);
+try std.testing.expectError(error.Limited, run);
+
 try std.testing.expect(diag.limit.? == .fuel);
 ```
 
 ```rust
-// Bound a loop even if the guest never awaits.
+// Lower the fuel for one run and stop a loop that never awaits.
 let sandbox = Sandbox::create(sandbox::Create {
-    limits: sandbox::Limits { fuel: Some(1_000_000), memory_bytes: Some(8 << 20) },
+    limits: sandbox::Limits {
+        fuel: Some(1_000_000),
+        ..Default::default()
+    },
     ..Default::default()
 })?;
-let result = sandbox.js.exec_with("for (;;) {}", sandbox::Exec::default().fuel(21_000)).await;
-assert!(matches!(result, Err(zembed::RunError::Limited { limit: sandbox::Limit::Fuel, .. })));
+
+let once = sandbox::Exec::default().fuel(21_000);
+let result = sandbox.js.exec_with("for (;;) {}", once).await; // [!code highlight]
+
+assert!(matches!(
+    result,
+    Err(zembed::RunError::Limited {
+        limit: sandbox::Limit::Fuel,
+        ..
+    })
+));
 ```
 
 The run stops at its own ceiling of 21,000 units and reports `fuel`.

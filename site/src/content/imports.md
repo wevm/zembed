@@ -16,23 +16,28 @@ The exports follow the run's grants. A run started with `tools: ['js', 'market']
 **Example: import a custom tool and the filesystem.** The script saves the market price to a file and reads it back. It also checks that the import and the global name the same tool.
 
 ```ts
-// Bind the granted tools to local names with a static import.
+// Import the granted tools by name in a script.
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
-  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
+const market = tool({
+  name: 'market',
+  actions: { price: () => 21 },
 })
-const result = await sandbox.js.exec(`
+await using sandbox = await Sandbox.create({ tools: [market] })
+
+const source = `
   import { fs, market } from 'zembed'
   await fs.writeFile('price.txt', String(await market.price()))
-  text([market === sandbox.market, await fs.readFile('price.txt', 'utf8')])
-`)
+  const price = await fs.readFile('price.txt', 'utf8')
+  text([market === sandbox.market, price])
+`
+const result = await sandbox.js.exec(source) // [!code highlight]
 console.log(result.output)
 ```
 
 ```zig
-// Bind the granted tools to local names with a static import.
+// Import the granted tools by name in a script.
 const Market = struct {
     fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         return .{ .value = "21" };
@@ -45,24 +50,33 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     })},
 });
 defer sandbox.deinit();
-var result = try sandbox.js.exec(
+
+const source =
     \\import { fs, market } from 'zembed'
     \\await fs.writeFile('price.txt', String(await market.price()))
-    \\text([market === sandbox.market, await fs.readFile('price.txt', 'utf8')])
-, .{});
+    \\const price = await fs.readFile('price.txt', 'utf8')
+    \\text([market === sandbox.market, price])
+;
+var result = try sandbox.js.exec(source, .{}); // [!code highlight]
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
-// Bind the granted tools to local names with a static import.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market").action("price", |_, _| async { Ok(zembed::json!(21)) }),
-)?;
-let result = sandbox.js.exec("import { fs, market } from 'zembed'
+// Import the granted tools by name in a script.
+let market = sandbox::tool("market")
+    .action("price", |_, _| async { Ok(zembed::json!(21)) });
+let sandbox = Sandbox::with_tool(market)?;
+
+let source = "
+    import { fs, market } from 'zembed'
     await fs.writeFile('price.txt', String(await market.price()))
-    text([market === sandbox.market, await fs.readFile('price.txt', 'utf8')])").await?;
-assert_eq!(result.output, [zembed::Output::Text(r#"[true,"21"]"#.into())]);
+    const price = await fs.readFile('price.txt', 'utf8')
+    text([market === sandbox.market, price])
+";
+let result = sandbox.js.exec(source).await?; // [!code highlight]
+let expected = zembed::Output::Text(r#"[true,"21"]"#.into());
+assert_eq!(result.output, [expected]);
 ```
 
 The script prints `[true,"21"]`. The file stays in `/work` for the host and later runs.

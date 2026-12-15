@@ -30,9 +30,13 @@ import { Sandbox } from 'zembed'
 import type { Files } from 'zembed'
 import { fs } from 'zembed/tools'
 
-const entries = new Map<string, Uint8Array | 'directory'>([['/', 'directory']])
-const fail = (code: string) => Object.assign(new Error(code), { code })
-const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
+const entries = new Map<string, Uint8Array | 'directory'>([
+  ['/', 'directory'],
+])
+const fail = (code: string) =>
+  Object.assign(new Error(code), { code })
+const parent = (path: string) =>
+  path.slice(0, path.lastIndexOf('/')) || '/'
 const backend: Files.Backend = {
   list: (path) =>
     [...entries]
@@ -70,19 +74,23 @@ const backend: Files.Backend = {
   write: (path, data) => void entries.set(path, data),
 }
 
-await using sandbox = await Sandbox.create({ tools: [fs({ backend })] })
+await using sandbox = await Sandbox.create({
+  tools: [fs({ backend })], // [!code highlight]
+})
+
 await sandbox.js.exec(`
   await sandbox.fs.mkdir('report')
   await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
 `)
-const stored = entries.get('/report/total.txt')
-console.log(stored instanceof Uint8Array ? new TextDecoder().decode(stored) : stored)
+
+const stored = entries.get('/report/total.txt') as Uint8Array
+console.log(new TextDecoder().decode(stored))
 entries.set('/report/total.txt', new TextEncoder().encode('43'))
 console.log(await sandbox.fs.readFile('report/total.txt', 'utf8'))
 ```
 
 ```zig
-// Keep /work in a map. A null value marks a directory, and the root is implicit.
+// Keep /work in a map. Null marks a directory, and / is implicit.
 const Memory = struct {
     gpa: std.mem.Allocator,
     files: std.StringArrayHashMapUnmanaged(?[]u8) = .empty,
@@ -116,7 +124,8 @@ const Memory = struct {
     fn parent(self: *@This(), path: []const u8) Failure!void {
         const end = std.mem.findScalarLast(u8, path, '/').?;
         if (end == 0) return;
-        const entry = self.files.get(path[0..end]) orelse return error.NotFound;
+        const entry = self.files.get(path[0..end]) orelse
+            return error.NotFound;
         if (entry != null) return error.NotDirectory;
     }
 
@@ -131,7 +140,8 @@ const Memory = struct {
     }
 
     fn read(context: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Failure!void {
-        const entry = from(context).files.get(path) orelse return error.NotFound;
+        const entry = from(context).files.get(path) orelse
+            return error.NotFound;
         const data = entry orelse return error.IsDirectory;
         out.writeAll(data) catch return error.Storage;
     }
@@ -151,7 +161,8 @@ const Memory = struct {
         const self = from(context);
         const base = if (std.mem.eql(u8, path, "/")) "" else path;
         for (self.files.keys(), self.files.values()) |key, value| {
-            if (key.len <= base.len + 1 or !std.mem.startsWith(u8, key, base)) continue;
+            if (key.len <= base.len + 1) continue;
+            if (!std.mem.startsWith(u8, key, base)) continue;
             if (key[base.len] != '/') continue;
             const name = key[base.len + 1 ..];
             if (std.mem.findScalar(u8, name, '/') != null) continue;
@@ -161,7 +172,8 @@ const Memory = struct {
 
     fn stat(context: ?*anyopaque, path: []const u8) Failure!sdk.Sandbox.Filesystem.Stat {
         if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
-        const entry = from(context).files.get(path) orelse return error.NotFound;
+        const entry = from(context).files.get(path) orelse
+            return error.NotFound;
         const data = entry orelse return .{ .kind = .directory };
         return .{ .kind = .file, .size = data.len };
     }
@@ -176,18 +188,21 @@ const Memory = struct {
     fn remove(context: ?*anyopaque, path: []const u8) Failure!void {
         const self = from(context);
         for (self.files.keys()) |key| {
-            if (key.len > path.len and std.mem.startsWith(u8, key, path) and key[path.len] == '/')
-                return error.NotEmpty;
+            if (key.len <= path.len) continue;
+            if (!std.mem.startsWith(u8, key, path)) continue;
+            if (key[path.len] == '/') return error.NotEmpty;
         }
-        const entry = self.files.fetchSwapRemove(path) orelse return error.NotFound;
+        const entry = self.files.fetchSwapRemove(path) orelse
+            return error.NotFound;
         self.gpa.free(entry.key);
         if (entry.value) |data| self.gpa.free(data);
     }
 
-    // Move one entry. This example never renames a directory with entries.
+    // Move one entry. The example never renames a full directory.
     fn rename(context: ?*anyopaque, source: []const u8, target: []const u8) Failure!void {
         const self = from(context);
-        const entry = self.files.fetchSwapRemove(source) orelse return error.NotFound;
+        const entry = self.files.fetchSwapRemove(source) orelse
+            return error.NotFound;
         self.gpa.free(entry.key);
         try self.put(target, entry.value);
     }
@@ -195,32 +210,43 @@ const Memory = struct {
 var memory: Memory = .{ .gpa = init.gpa };
 defer memory.deinit();
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{sdk.fs(.{ .backend = memory.backend() })},
+    .tools = &.{sdk.fs(.{ .backend = memory.backend() })}, // [!code highlight]
 });
 defer sandbox.deinit();
+
 var run = try sandbox.js.exec(
     \\await sandbox.fs.mkdir('report')
     \\await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
 , .{});
 defer run.deinit();
-std.debug.print("{s}\n", .{memory.files.get("/report/total.txt").?.?});
-try memory.put("/report/total.txt", try init.gpa.dupe(u8, "43"));
+
+const total = "/report/total.txt";
+std.debug.print("{s}\n", .{memory.files.get(total).?.?});
+try memory.put(total, try init.gpa.dupe(u8, "43"));
 var buf: [8]u8 = undefined;
-std.debug.print("{s}\n", .{try sandbox.fs.readFile(.{ .path = "report/total.txt", .buffer = &buf })});
+const data = try sandbox.fs.readFile(.{
+    .path = "report/total.txt",
+    .buffer = &buf,
+});
+std.debug.print("{s}\n", .{data});
 ```
 
 ```rust
-// Keep /work in a map. A None value marks a directory, and the root is implicit.
+// Keep /work in a map. None marks a directory, and / is implicit.
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use zembed::sandbox::files::backend::{Backend, Entry, Failure, Kind, Stat};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use zembed::sandbox::files::backend::{
+    Backend, Entry, Failure, Kind, Stat,
+};
+
+type Map = BTreeMap<String, Option<Vec<u8>>>;
 
 #[derive(Default)]
-struct Memory(Mutex<BTreeMap<String, Option<Vec<u8>>>>);
+struct Memory(Mutex<Map>);
 
 impl Memory {
-    fn map(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Option<Vec<u8>>>> {
-        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    fn map(&self) -> MutexGuard<'_, Map> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -240,28 +266,47 @@ impl Backend for Memory {
         }
     }
 
-    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+    fn write(
+        &self,
+        path: &str,
+        data: &[u8],
+    ) -> Result<(), Failure> {
         self.map().insert(path.into(), Some(data.to_vec()));
         Ok(())
     }
 
     fn list(&self, path: &str) -> Result<Vec<Entry>, Failure> {
-        Ok(self.map().iter()
+        Ok(self
+            .map()
+            .iter()
             .filter(|(key, _)| parent(key) == path)
             .map(|(key, value)| Entry {
                 name: key[key.rfind('/').unwrap_or(0) + 1..].into(),
-                kind: if value.is_some() { Kind::File } else { Kind::Directory },
+                kind: if value.is_some() {
+                    Kind::File
+                } else {
+                    Kind::Directory
+                },
             })
             .collect())
     }
 
     fn stat(&self, path: &str) -> Result<Stat, Failure> {
         if path == "/" {
-            return Ok(Stat { kind: Kind::Directory, size: 0 });
+            return Ok(Stat {
+                kind: Kind::Directory,
+                size: 0,
+            });
         }
         match self.map().get(path) {
-            Some(Some(data)) => Ok(Stat { kind: Kind::File, size: data.len() as u64 }),
-            Some(None) => Ok(Stat { kind: Kind::Directory, size: 0 }),
+            Some(Some(data)) => Ok(Stat {
+                kind: Kind::File,
+                size: data.len() as u64,
+            }),
+            Some(None) => Ok(Stat {
+                kind: Kind::Directory,
+                size: 0,
+            }),
             None => Err(Failure::NotFound),
         }
     }
@@ -279,16 +324,26 @@ impl Backend for Memory {
         self.map().remove(path).map(|_| ()).ok_or(Failure::NotFound)
     }
 
-    fn rename(&self, source: &str, target: &str) -> Result<(), Failure> {
+    fn rename(
+        &self,
+        source: &str,
+        target: &str,
+    ) -> Result<(), Failure> {
         let mut map = self.map();
         let prefix = format!("{source}/");
-        let moved: Vec<String> = map.keys()
-            .filter(|key| key.as_str() == source || key.starts_with(&prefix))
+        let moved: Vec<String> = map
+            .keys()
+            .filter(|key| {
+                key.as_str() == source || key.starts_with(&prefix)
+            })
             .cloned()
             .collect();
         for key in moved {
             let value = map.remove(&key).flatten();
-            map.insert(format!("{target}{}", &key[source.len()..]), value);
+            map.insert(
+                format!("{target}{}", &key[source.len()..]),
+                value,
+            );
         }
         Ok(())
     }
@@ -296,11 +351,20 @@ impl Backend for Memory {
 
 let storage = Arc::new(Memory::default());
 let backend: Arc<dyn Backend> = storage.clone();
-let sandbox = Sandbox::with_tool(sandbox::FsOptions { backend: Some(backend), ..Default::default() })?;
-sandbox.js.exec("await sandbox.fs.mkdir('report')
-    await sandbox.fs.writeFile('report/total.txt', String(2 * 21))").await?;
-assert_eq!(storage.map().get("/report/total.txt"), Some(&Some(b"42".to_vec())));
-storage.map().insert("/report/total.txt".into(), Some(b"43".to_vec()));
+let sandbox = Sandbox::with_tool(sandbox::FsOptions {
+    backend: Some(backend), // [!code highlight]
+    ..Default::default()
+})?;
+
+let source = "
+    await sandbox.fs.mkdir('report')
+    await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
+";
+sandbox.js.exec(source).await?;
+
+let total = "/report/total.txt";
+assert_eq!(storage.map()[total], Some(b"42".to_vec()));
+storage.map().insert(total.into(), Some(b"43".to_vec()));
 assert_eq!(sandbox.fs.read_file_utf8(b"report/total.txt")?, "43");
 ```
 

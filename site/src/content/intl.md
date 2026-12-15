@@ -16,46 +16,55 @@ import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
-  tools: [javascript({ lib: ['node', 'esnext.intl'] })],
+  tools: [javascript({ lib: ['node', 'esnext.intl'] })], // [!code highlight]
 })
+
 const result = await sandbox.js.exec(`
-  const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
-  const next = Temporal.PlainDate.from('2026-12-31').add({ days: 1 })
-  text(date.format(0) + ' ' + next.toString())
+  const options = { timeZone: 'UTC', dateStyle: 'long' }
+  const date = new Intl.DateTimeFormat('en-US', options)
+  const day = Temporal.PlainDate.from('2026-12-31')
+  text(date.format(0) + ' ' + day.add({ days: 1 }).toString())
 `)
 console.log(result.output)
 ```
 
 ```zig
-// Build with -Dlib=node -Dintl=true. Create fails with error.Unsupported otherwise.
+// Build with -Dlib=node -Dintl=true, or create fails.
+const intl = sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } }); // [!code highlight]
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })},
+    .tools = &.{intl},
 });
 defer sandbox.deinit();
+
 var result = try sandbox.js.exec(
-    \\const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
-    \\const next = Temporal.PlainDate.from('2026-12-31').add({ days: 1 })
-    \\text(date.format(0) + ' ' + next.toString())
+    \\const options = { timeZone: 'UTC', dateStyle: 'long' }
+    \\const date = new Intl.DateTimeFormat('en-US', options)
+    \\const day = Temporal.PlainDate.from('2026-12-31')
+    \\text(date.format(0) + ' ' + day.add({ days: 1 }).toString())
 , .{});
 defer result.deinit();
+
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
-// Enable the node and intl features. Creation fails with HostError::Unsupported otherwise.
+// Enable the node and intl features, or creation fails.
 let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
+    // [!code highlight:1]
     lib: vec![sandbox::Library::Node, sandbox::Library::EsnextIntl],
     ..Default::default()
 })?;
-let result = sandbox
-    .js
-    .exec(
-        "const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
-        const next = Temporal.PlainDate.from('2026-12-31').add({ days: 1 })
-        text(date.format(0) + ' ' + next.toString())",
-    )
-    .await?;
-assert_eq!(result.output, [zembed::Output::Text("January 1, 1970 2027-01-01".into())]);
+
+let source = "
+    const options = { timeZone: 'UTC', dateStyle: 'long' }
+    const date = new Intl.DateTimeFormat('en-US', options)
+    const day = Temporal.PlainDate.from('2026-12-31')
+    text(date.format(0) + ' ' + day.add({ days: 1 }).toString())
+";
+let result = sandbox.js.exec(source).await?;
+
+let expected = "January 1, 1970 2027-01-01";
+assert_eq!(result.output, [zembed::Output::Text(expected.into())]);
 ```
 
 The run emits `January 1, 1970 2027-01-01`.

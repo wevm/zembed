@@ -25,28 +25,40 @@ await using sandbox = await Sandbox.create({
   limits: { fuel: 1_000_000 },
   permissions: { read: ['/work'], write: ['/work/out'] },
 })
-const worker = sandbox.scope({ tools: ['js'] })
+
+const worker = sandbox.scope({ tools: ['js'] }) // [!code highlight]
 const result = await worker.js.exec('text(6 * 7)')
-console.log(result.status, result.output, worker.capabilities.languages)
+
+console.log(result.status, result.output)
+console.log(worker.capabilities.languages)
 ```
 
 ```zig
 // Each option maps to one term above.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .limits = .{ .fuel = 1_000_000 },
-    .permissions = .{ .read = &.{"/work"}, .write = &.{"/work/out"} },
+    .permissions = .{
+        .read = &.{"/work"},
+        .write = &.{"/work/out"},
+    },
 });
 defer sandbox.deinit();
-const worker = try sandbox.scope(.{ .tools = &.{"js"} });
+
+const worker = try sandbox.scope(.{ .tools = &.{"js"} }); // [!code highlight]
 var result = try worker.js.exec("text(6 * 7)", .{});
 defer result.deinit();
-std.debug.print("{s} {s}\n", .{ result.output[0].text, worker.capabilities.languages[0] });
+
+std.debug.print("{s}\n", .{result.output[0].text});
+std.debug.print("{s}\n", .{worker.capabilities.languages[0]});
 ```
 
 ```rust
 // Each option maps to one term above.
 let sandbox = Sandbox::create(sandbox::Create {
-    limits: sandbox::Limits { fuel: Some(1_000_000), ..Default::default() },
+    limits: sandbox::Limits {
+        fuel: Some(1_000_000),
+        ..Default::default()
+    },
     permissions: Some(sandbox::files::Permissions {
         read: Some(vec!["/work".into()]),
         write: Some(vec!["/work/out".into()]),
@@ -54,8 +66,11 @@ let sandbox = Sandbox::create(sandbox::Create {
     }),
     ..Default::default()
 })?;
-let worker = sandbox.scope(sandbox::Scope::default().tools(vec!["js".into()]))?;
+
+let scope = sandbox::Scope::default().tools(vec!["js".into()]);
+let worker = sandbox.scope(scope)?; // [!code highlight]
 let result = worker.js.exec("text(6 * 7)").await?;
+
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 assert_eq!(worker.capabilities().languages, ["js"]);
 ```

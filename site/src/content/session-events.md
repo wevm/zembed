@@ -28,19 +28,24 @@ A removal takes effect at once, and an addition starts with the next event. Clos
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({
-  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
+const market = tool({
+  name: 'market',
+  actions: { price: () => 21 },
 })
+await using sandbox = await Sandbox.create({ tools: [market] })
 const session = sandbox.js.session.create()
-try {
-  const unsubscribe = session.on('tool', (event) => console.log(event.type, event.name))
-  const first = await session.exec('text(await sandbox.market.price() * 2)')
-  unsubscribe()
-  const second = await session.exec('text(await sandbox.market.price())')
-  console.log(first.output, second.output)
-} finally {
-  session.close()
-}
+const twice = 'text(await sandbox.market.price() * 2)'
+const once = 'text(await sandbox.market.price())'
+
+// [!code highlight:1]
+const unsubscribe = session.on('tool', (event) => {
+  console.log(event.type, event.name)
+})
+const first = await session.exec(twice)
+unsubscribe() // [!code highlight]
+const second = await session.exec(once)
+
+console.log(first.output, second.output)
 ```
 
 ```zig
@@ -49,45 +54,58 @@ const Host = struct {
     fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         return .{ .value = "21" };
     }
+
     fn log(_: ?*anyopaque, event: sdk.Event) void {
         std.debug.print("tool {s}\n", .{event.call.tool});
     }
 };
+const market = sdk.tool(.{
+    .name = "market",
+    .actions = &.{.{ .name = "price", .run = Host.price }},
+});
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{sdk.tool(.{
-        .name = "market",
-        .actions = &.{.{ .name = "price", .run = Host.price }},
-    })},
+    .tools = &.{market},
 });
 defer sandbox.deinit();
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
-const id = try session.on(.tool, null, Host.log);
-var first = try session.exec("text(await sandbox.market.price() * 2)", .{});
+const twice = "text(await sandbox.market.price() * 2)";
+const once = "text(await sandbox.market.price())";
+
+const id = try session.on(.tool, null, Host.log); // [!code highlight]
+var first = try session.exec(twice, .{});
 defer first.deinit();
-session.off(id);
-var second = try session.exec("text(await sandbox.market.price())", .{});
+session.off(id); // [!code highlight]
+var second = try session.exec(once, .{});
 defer second.deinit();
-std.debug.print("{s} {s}\n", .{ first.output[0].text, second.output[0].text });
+
+std.debug.print("{s}\n", .{first.output[0].text});
+std.debug.print("{s}\n", .{second.output[0].text});
 ```
 
 ```rust
 // Log each tool call of one turn, then stop listening.
 use std::io::Write;
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market").action("price", |_, _| async { Ok(zembed::json!(21)) }),
-)?;
+use zembed::{Call, Event, EventKind, Output, json};
+let market = sandbox::tool("market")
+    .action("price", |_, _| async { Ok(json!(21)) });
+let sandbox = Sandbox::with_tool(market)?;
 let mut session = sandbox.js.new_session()?;
-let subscription = session.on(zembed::EventKind::Tool, |event| {
-    if let zembed::Event::Call(zembed::Call::Tool { tool, .. }) = event {
+let twice = "text(await sandbox.market.price() * 2)";
+let once = "text(await sandbox.market.price())";
+
+// [!code highlight:1]
+let subscription = session.on(EventKind::Tool, |event| {
+    if let Event::Call(Call::Tool { tool, .. }) = event {
         let _ = writeln!(std::io::stdout(), "tool {tool}");
     }
 });
-let first = session.exec("text(await sandbox.market.price() * 2)").await?;
-drop(subscription);
-let second = session.exec("text(await sandbox.market.price())").await?;
-assert_eq!(first.output, [zembed::Output::Text("42".into())]);
-assert_eq!(second.output, [zembed::Output::Text("21".into())]);
+let first = session.exec(twice).await?;
+drop(subscription); // [!code highlight]
+let second = session.exec(once).await?;
+
+assert_eq!(first.output, [Output::Text("42".into())]);
+assert_eq!(second.output, [Output::Text("21".into())]);
 ```
 
 The listener logs `tool market.price` once, for the first turn. The turns emit `42` and `21`.

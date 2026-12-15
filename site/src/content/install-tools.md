@@ -27,26 +27,43 @@ A view keeps a subset by name, as in `scope({ tools: ['js', 'market'] })`. A sin
 import { Sandbox } from 'zembed/lite'
 import { fs } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({ tools: [fs()] })
+await using sandbox = await Sandbox.create({ tools: [fs()] }) // [!code highlight]
+
 await sandbox.fs.writeText('log', 'ready')
-console.log(sandbox.capabilities.languages, await sandbox.fs.readFile('log', 'utf8'))
+const log = await sandbox.fs.readFile('log', 'utf8')
+
+console.log(sandbox.capabilities.languages, log)
 ```
 
 ```zig
-// Install only the filesystem with createLite.
-var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{ .tools = &.{sdk.fs(.{})} });
+// Install only the filesystem from the lite entry point.
+var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{ // [!code highlight]
+    .tools = &.{sdk.fs(.{})},
+});
 defer sandbox.deinit();
-_ = try sandbox.fs.writeText(.{ .target = .{ .path = "log" }, .text = "ready" });
+
+_ = try sandbox.fs.writeText(.{
+    .target = .{ .path = "log" },
+    .text = "ready",
+});
 var buf: [16]u8 = undefined;
-const log = try sandbox.fs.readFile(.{ .path = "log", .buffer = &buf });
+const log = try sandbox.fs.readFile(.{
+    .path = "log",
+    .buffer = &buf,
+});
+
 std.debug.assert(sandbox.capabilities.languages.len == 0);
 std.debug.print("{s}\n", .{log});
 ```
 
 ```rust
-// Install only the filesystem with create_lite.
-let sandbox = Sandbox::create_lite(sandbox::Create::default().tools(vec![sandbox::fs()]))?;
-sandbox.fs.write_text(sandbox::files::Target::Path("log"), "ready")?;
+// Install only the filesystem from the lite entry point.
+let lite = sandbox::Create::default().tools(vec![sandbox::fs()]);
+let sandbox = Sandbox::create_lite(lite)?; // [!code highlight]
+
+let log = sandbox::files::Target::Path("log");
+sandbox.fs.write_text(log, "ready")?;
+
 assert!(sandbox.capabilities().languages.is_empty());
 assert_eq!(sandbox.fs.read_file(b"log", None)?, b"ready");
 ```
@@ -56,56 +73,82 @@ The sandbox lists no languages and reads back `ready`.
 **Example: the Node library beside a custom tool.** The list configures JavaScript and adds `market`. The default filesystem stays, so the script's write reaches the host.
 
 ```ts
-// Replace the default JavaScript and add a custom tool. The filesystem stays.
+// Replace the default JavaScript and add a custom tool.
 import { Sandbox } from 'zembed'
 import { javascript, tool } from 'zembed/tools'
 
+const market = tool({
+  name: 'market',
+  actions: { price: () => 21 },
+})
 await using sandbox = await Sandbox.create({
-  tools: [javascript({ lib: ['node'] }), tool({ name: 'market', actions: { price: () => 21 } })],
+  tools: [javascript({ lib: ['node'] }), market], // [!code highlight]
 })
 console.log(sandbox.capabilities.tools, sandbox.capabilities.cwd)
-await sandbox.js.exec(`
+
+const source = `
   const price = await sandbox.market.price()
   require('node:fs').writeFileSync('price.txt', String(price))
-`)
+`
+await sandbox.js.exec(source)
+
 console.log(await sandbox.fs.readFile('price.txt', 'utf8'))
 ```
 
 ```zig
-// Build with -Dlib=node. Replace the default JavaScript and add a custom tool.
+// Replace the default JavaScript and add a custom tool.
+// Build with -Dlib=node.
 const Market = struct {
     fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
         return .{ .value = "21" };
     }
 };
+const market = sdk.tool(.{
+    .name = "market",
+    .actions = &.{.{ .name = "price", .run = Market.price }},
+});
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{
-        sdk.javascript(.{ .lib = &.{.node} }),
-        sdk.tool(.{ .name = "market", .actions = &.{.{ .name = "price", .run = Market.price }} }),
-    },
+    .tools = &.{ sdk.javascript(.{ .lib = &.{.node} }), market }, // [!code highlight]
 });
 defer sandbox.deinit();
-std.debug.print("{s} {s}\n", .{ sandbox.capabilities.tools[0], sandbox.capabilities.cwd.? });
+std.debug.print("{s}\n", .{sandbox.capabilities.tools[0]});
+std.debug.print("{s}\n", .{sandbox.capabilities.cwd.?});
+
 var run = try sandbox.js.exec(
     \\const price = await sandbox.market.price()
     \\require('node:fs').writeFileSync('price.txt', String(price))
 , .{});
 defer run.deinit();
+
 var buf: [8]u8 = undefined;
-std.debug.print("{s}\n", .{try sandbox.fs.readFile(.{ .path = "price.txt", .buffer = &buf })});
+const price = try sandbox.fs.readFile(.{
+    .path = "price.txt",
+    .buffer = &buf,
+});
+std.debug.print("{s}\n", .{price});
 ```
 
 ```rust
-// Enable the node feature. Replace the default JavaScript and add a custom tool.
-let js = sandbox::JavaScriptOptions { lib: vec![sandbox::Library::Node], ..Default::default() };
-let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![
-    js.into(),
-    sandbox::tool("market").action("price", |_, _| async { Ok(zembed::json!(21)) }),
-]))?;
+// Replace the default JavaScript and add a custom tool.
+// Enable the node feature.
+let js = sandbox::JavaScriptOptions {
+    lib: vec![sandbox::Library::Node],
+    ..Default::default()
+};
+let market = sandbox::tool("market")
+    .action("price", |_, _| async { Ok(zembed::json!(21)) });
+let tools = vec![js.into(), market]; // [!code highlight]
+let sandbox =
+    Sandbox::create(sandbox::Create::default().tools(tools))?;
 assert_eq!(sandbox.capabilities().tools, ["market"]);
 assert_eq!(sandbox.capabilities().cwd.as_deref(), Some("/work"));
-sandbox.js.exec("const price = await sandbox.market.price()
-    require('node:fs').writeFileSync('price.txt', String(price))").await?;
+
+let source = "
+    const price = await sandbox.market.price()
+    require('node:fs').writeFileSync('price.txt', String(price))
+";
+sandbox.js.exec(source).await?;
+
 assert_eq!(sandbox.fs.read_file(b"price.txt", None)?, b"21");
 ```
 

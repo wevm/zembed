@@ -18,55 +18,60 @@ Each cell accepts at most 256 handles and 8 MiB of names and data. Untaken handl
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const cell = sandbox.js.spawn(
-  `import * as cell from 'zembed:cell'
+const source = `
+  import * as cell from 'zembed:cell'
   const data = cell.bytes.take('upload')
-  let again = 'taken'
   try {
     cell.bytes.take('upload')
   } catch (error) {
-    again = error.name
+    text(data.length + ' ' + error.name)
   }
-  text(data.length + ' ' + again)`,
-  { bytes: { upload: new Uint8Array([1, 2, 3]) } },
-)
+`
+
+const bytes = { upload: new Uint8Array([1, 2, 3]) }
+const cell = sandbox.js.spawn(source, { bytes }) // [!code highlight]
+
 console.log(cell.state.events)
-cell.close()
 ```
 
 ```zig
 // The script takes the handle once, and a second take throws.
-var cell = try sandbox.js.spawn(
+const source =
     \\import * as cell from 'zembed:cell'
     \\const data = cell.bytes.take('upload')
-    \\let again = 'taken'
     \\try {
     \\  cell.bytes.take('upload')
     \\} catch (error) {
-    \\  again = error.name
+    \\  text(data.length + ' ' + error.name)
     \\}
-    \\text(data.length + ' ' + again)
-, .{ .bytes = &.{.{ .name = "upload", .data = &.{ 1, 2, 3 } }} });
+;
+
+const upload: sdk.Bytes = .{ .name = "upload", .data = &.{ 1, 2, 3 } };
+var cell = try sandbox.js.spawn(source, .{ .bytes = &.{upload} }); // [!code highlight]
 defer cell.deinit();
-try std.testing.expectEqualStrings("3 TypeError", cell.state().events[0].output.text);
+
+const text = cell.state().events[0].output.text;
+try std.testing.expectEqualStrings("3 TypeError", text);
 ```
 
 ```rust
 // The script takes the handle once, and a second take throws.
-let cell = sandbox.js.spawn_with(
-    "import * as cell from 'zembed:cell'
+use zembed::SpawnOptions;
+let source = "
+    import * as cell from 'zembed:cell'
     const data = cell.bytes.take('upload')
-    let again = 'taken'
     try {
       cell.bytes.take('upload')
     } catch (error) {
-      again = error.name
+      text(data.length + ' ' + error.name)
     }
-    text(data.length + ' ' + again)",
-    zembed::SpawnOptions::default().bytes("upload", [1, 2, 3]),
-)?;
-let expected = zembed::Event::Output(zembed::Output::Text("3 TypeError".into()));
-assert_eq!(cell.state().events, [expected]);
+";
+
+let options = SpawnOptions::default().bytes("upload", [1, 2, 3]); // [!code highlight]
+let cell = sandbox.js.spawn_with(source, options)?;
+
+let output = zembed::Output::Text("3 TypeError".into());
+assert_eq!(cell.state().events, [zembed::Event::Output(output)]);
 ```
 
 The script prints `3 TypeError`: three bytes, then the error from the second take.
