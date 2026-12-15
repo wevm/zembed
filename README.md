@@ -86,19 +86,27 @@ cargo add --git https://github.com/wevm/zembed zembed
 
 ## Tools
 
-✅ Included by default · 🔌 Register in the application · 🚧 Planned
-
 | Tool | Purpose | Status |
 | :--- | :--- | :---: |
 | [JavaScript](#javascript) | Run code and call other tools | ✅ |
 | [Filesystem](#filesystem) | Share private files across runs | ✅ |
 | [Custom tools](#custom-tools) | Expose application actions | 🔌 |
-| [Shell](#shell) | Combine commands with pipes and redirection | 🚧 |
-| [Python](#python) | Run Python scripts | 🚧 |
+| [Shell](specs/shell/000-overview/README.md) | Combine commands with pipes and redirection | 🚧 |
+| [Python](specs/python/000-overview/README.md) | Run Python scripts | 🚧 |
+
+✅ Included by default · 🔌 Register in the application · 🚧 Planned
 
 ### JavaScript
 
 Run JavaScript or erasable TypeScript with fresh globals, or keep bindings across turns in a [session](site/src/content/sessions.md). A script can [delegate to another script](site/src/content/tools.md#delegate-to-a-fresh-javascript-cell) without granting it more permissions or a separate budget.
+
+```ts
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const result = await sandbox.js.exec('const price: number = 21; text(price * 2)')
+console.log(result.output)
+```
 
 [Compare JavaScript engines](COMPARISON.md#javascript)
 
@@ -106,33 +114,32 @@ Run JavaScript or erasable TypeScript with fresh globals, or keep bindings acros
 
 The application and its scripts share a private `/work` directory. The application can [read and edit files](bindings/ts/examples/files.ts) without starting an interpreter.
 
+```ts
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+await sandbox.fs.writeText({ path: 'price.txt', text: '21' })
+const file = await sandbox.fs.readText({ path: 'price.txt' })
+console.log(file.text)
+```
+
 [Compare filesystems](COMPARISON.md#filesystem)
 
 ### Custom tools
 
 Expose selected actions to the agent, such as a price lookup. The application and guest can [call the same action](bindings/ts/examples/os.ts).
 
-### Shell
+```ts
+import { Sandbox } from 'zembed'
+import { tool } from 'zembed/tools'
 
-The [shell design](specs/shell/000-overview/README.md) covers commands that read files, pipe output to other commands and write results back to the workspace.
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
+})
 
-### Python
-
-The [Python design](specs/python/000-overview/README.md) targets scripts that run inside the sandbox without a host Python installation.
-
-## Tests
-
-Run `zig build test` from the root for every test in [Verify](.github/workflows/verify.yml). Use Zig 0.17.1, wasm-opt, Node 24, npm, pnpm, Git and Rust with rustup, Clippy and rustfmt. Zig fetches the pinned compiler suites and installs the SDK dependencies.
-
-```sh
-# Select a language, a concern across languages, or one group.
-zig build test:rust
-zig build test:simulation
-zig build test:crash
-zig build --help
+const result = await sandbox.js.exec('text(await sandbox.market.price())')
+console.log(result.output)
 ```
-
-Combine groups in one command, such as `zig build test:zig test:ts`. Zig runs shared steps once. [Nightly](.github/workflows/nightly.yml) runs the deeper model, mutation and fuzz checks separately.
 
 ---
 
