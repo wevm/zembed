@@ -1394,16 +1394,24 @@ pub const Cell = struct {
     /// as `cell.c` adds it. The error text is escaped before the report runs, since running it
     /// may move the string.
     fn writeReport(cell: *Cell, error_text: ?Value) bool {
-        const engine = cell.vm;
         var error_json: std.ArrayList(u8) = .empty;
         defer error_json.deinit(cell.gpa);
-        if (error_text) |e| escapeJson(cell.gpa, &engine.heap, e.payload(), &error_json) catch return false;
+        const e = error_text orelse return cell.writeReportJson(null);
+        escapeJson(cell.gpa, &cell.vm.heap, e.payload(), &error_json) catch return false;
+        assert(error_json.items.len >= 2);
+        return cell.writeReportJson(error_json.items);
+    }
+
+    /// Writes the report with `error_json`, an encoded JSON string, as its error.
+    fn writeReportJson(cell: *Cell, error_json: ?[]const u8) bool {
+        const engine = cell.vm;
         // The report is the host's own work, which counts against no budget.
         const fuel = engine.fuel;
         engine.fuel = std.math.maxInt(u64);
         defer engine.fuel = fuel;
-        const reported = cell.runReport(error_text == null);
-        if (error_text == null) return reported;
+        const reported = cell.runReport(error_json == null);
+        const json = error_json orelse return reported;
+        assert(json[0] == '"');
         if (!reported) {
             cell.report_bytes.clearRetainingCapacity();
             cell.report_bytes.appendSlice(cell.gpa, "{}") catch return false;
@@ -1413,9 +1421,9 @@ pub const Cell = struct {
         cell.report_bytes.items.len -= 1;
         const key: []const u8 = if (items.len > 2) ",\"error\":" else "\"error\":";
         const out = &cell.report_bytes;
-        out.ensureUnusedCapacity(cell.gpa, key.len + error_json.items.len + 1) catch return false;
+        out.ensureUnusedCapacity(cell.gpa, key.len + json.len + 1) catch return false;
         out.appendSliceAssumeCapacity(key);
-        out.appendSliceAssumeCapacity(error_json.items);
+        out.appendSliceAssumeCapacity(json);
         out.appendAssumeCapacity('}');
         return true;
     }
@@ -1552,10 +1560,9 @@ pub const Cell = struct {
     }
 
     /// Ends a run at its step budget. The report keeps the effects the run made before the stop.
+    /// The message never enters the guest heap, so a full heap cannot drop those effects.
     fn failFuel(cell: *Cell) State {
-        const text = cell.vm.heap.utf8("the cell ran past its step budget") catch
-            return cell.fail(.fuel);
-        if (!cell.writeReport(Value.string(text))) return cell.fail(.fuel);
+        if (!cell.writeReportJson("\"the cell ran past its step budget\"")) return cell.fail(.fuel);
         if (cell.session) cell.run.phase = .failed;
         cell.limit = .fuel;
         assert(cell.report_bytes.items.len != 0);

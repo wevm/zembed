@@ -738,9 +738,10 @@ pub fn build(b: *std.Build) void {
     const sim_mode: std.builtin.OptimizeMode = .ReleaseSafe;
     // Each seed runs one cell five times or so, about 50 ms in Debug. Odd seeds walk the cases of
     // tests/js, so 200 seeds reach the first 100. `mutate_seeds` covers each planted bug's first
-    // failing seed about twice over.
-    const Sim = struct { seeds: u64, gate_seeds: u64, mutate_seeds: u64, tables: []const []const u8 };
-    const sim: Sim = .{ .seeds = 4000, .gate_seeds = 400, .mutate_seeds = 200, .tables = &.{
+    // failing seed about twice over. Each seed in `failed_seeds` once failed, in CI or by hand,
+    // and runs with the gate seeds.
+    const Sim = struct { seeds: u64, gate_seeds: u64, failed_seeds: []const u64, mutate_seeds: u64, tables: []const []const u8 };
+    const sim: Sim = .{ .seeds = 4000, .gate_seeds = 400, .failed_seeds = &.{444813797}, .mutate_seeds = 200, .tables = &.{
         "tests/sim/zembed",
         "specs/javascript/018-cells/dst/zembed_cell",
         "tests/sim/zembed_engine",
@@ -780,6 +781,12 @@ pub fn build(b: *std.Build) void {
             sim_step.dependOn(&run.step);
             start += size;
         }
+        if (sim_seed == null and sim_shard.index == 0) for (sim.failed_seeds) |failed| {
+            const run = parallel(b.addRunArtifact(exe));
+            run.setCwd(b.path("."));
+            run.addArgs(&.{ b.fmt("{d}", .{failed}), "1" });
+            sim_step.dependOn(&run.step);
+        };
         tests.simulation(b, exe, sim_step);
         coverage.sim = exe;
         var offset: u32 = 0;
