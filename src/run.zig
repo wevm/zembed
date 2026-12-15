@@ -647,19 +647,22 @@ fn fast(vm: *Vm, entry: []const u8, floor: u32, back_edges: *u6) Exit {
             var callee = stack[fn_at];
             if (!callee.isObject()) return .step;
             // Charge the invoke closure's full success path, including the try block. A callable
-            // tool namespace adds the Proxy call through `proxyCall`, as the slow path runs it.
+            // tool namespace adds nothing, since `call` enters its target without `proxyCall`.
             if (op == .call_method and this.isObject() and vm.obj(this).class == .proxy and
-                vm.fuel >= 14 and vm.heap.inject == 0 and !vm.gc_retry and !vm.heap.inject_hold)
+                vm.fuel >= 5 and vm.heap.inject == 0 and !vm.gc_retry and !vm.heap.inject_hold)
             {
                 if (toolSlot(vm, this)) |slot| {
-                    if (slot[10] == callee and slot[0] == .undefined) {
+                    // An `apply` trap on the namespace's handler chain must run instead.
+                    if (slot[10] == callee and slot[0] == .undefined and
+                        (vm.obj(callee).class != .proxy or untrapped(vm, callee) != callee))
+                    {
                         const input = if (argc == 0) Value.undefined else stack[args];
                         const call_host = builtins.table[builtins.nativeId("__intrinsics.cellCall")].f;
                         const v = call_host(vm, .undefined, &.{ slot[11], slot[9], input }) catch return .step;
                         if (v != .undefined) {
                             slot[11] = Value.number(slot[11].asNumber() + 1);
                             stack[ret_sp] = v;
-                            vm.fuel -= if (vm.obj(callee).class == .proxy) 14 else 5;
+                            vm.fuel -= 5;
                             next = advance(bytes, &pc, op);
                             continue :sw next;
                         }
@@ -1673,13 +1676,14 @@ fn rotate(values: []Value) void {
 pub fn call(vm: *Vm, fn_at: u32, argc: u32, has_this: bool, is_new: bool, next: u32) Error!void {
     assert(fn_at + 1 + argc == vm.sp);
     const ret_sp = if (has_this) fn_at - 1 else fn_at;
-    const callee = vm.stack[fn_at];
+    var callee = vm.stack[fn_at];
     const this: Value = if (has_this) vm.stack[ret_sp] else .undefined;
     if (!vm_mod.isCallable(vm, callee)) {
         // The engine names a constructor only when the callee is an object.
         if (is_new and callee.isObject()) return vm.throwType("not a constructor", .{});
         return vm.throwType("not a function", .{});
     }
+    if (!is_new and vm.obj(callee).class == .proxy) callee = untrapped(vm, callee);
     const o = vm.obj(callee);
     if (o.class == .native) {
         return builtins.callNative(vm, callee, this, ret_sp, fn_at + 1, argc, is_new, next);
@@ -1735,6 +1739,45 @@ fn returnsCall(bytes: []const u8, next: u32) bool {
         pc += 5 + @as(u32, @intCast(delta));
     }
     return false;
+}
+
+/// The closure a call of proxy `p` reaches through proxies whose handlers lack `apply`, as
+/// [[Call]] calls the target when the trap is undefined (ECMA-262 10.5.12), or `p` itself.
+/// A revoked proxy, a handler that `proxyCall` must read, or a native target keeps `p`, since
+/// a native such as `eval` must not see a direct call. The check runs no JavaScript.
+fn untrapped(vm: *Vm, p: Value) Value {
+    assert(vm.obj(p).class == .proxy);
+    var callee = p;
+    var depth: u32 = 0;
+    // A longer chain of proxies takes `proxyCall`, whose nesting the stack bounds.
+    while (depth < 64) : (depth += 1) {
+        const o = vm.obj(callee);
+        if (o.class == .closure) return callee;
+        if (o.class != .proxy or o.a == 0 or !lacksApply(vm, o.b)) return p;
+        callee = Value.object(o.a);
+    }
+    assert(vm.obj(callee).class == .proxy);
+    return p;
+}
+
+/// Whether `handler` and its prototypes are ordinary objects without an own `apply`. Any
+/// `apply`, even one holding undefined, and any exotic object return false.
+fn lacksApply(vm: *Vm, handler: u32) bool {
+    assert(handler != 0);
+    var at = handler;
+    var depth: u32 = 0;
+    while (at != 0) : (depth += 1) {
+        if (depth == 10_000) return false;
+        const o = vm.heap.obj(at);
+        if (o.class != .plain) return false;
+        for (vm_mod.props(vm, at)) |prop| {
+            if (prop.flags & vm_mod.prop_private != 0) continue;
+            if (vm.heap.strIs(prop.key, "apply")) return false;
+        }
+        at = o.proto;
+    }
+    assert(depth > 0);
+    return true;
 }
 
 /// Calls or constructs proxy `p` through `builtins.js`'s `proxyCall` or `proxyConstruct`, with

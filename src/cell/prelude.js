@@ -160,6 +160,9 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
     }),
   })
 
+  // The action handler of the last tool name read. Each new name replaces it.
+  let named
+  let actions
   // `tools` and `sandbox` name one object. A tool is callable for a flat name, as in
   // `tools.exec_command(input)`, and its properties call actions, as in `sandbox.fs.readFile(path)`.
   g.tools = g.sandbox = new Proxy({}, {
@@ -188,7 +191,8 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
           waiters.set(id, { call, promise: undefined, reject, resolve })
         })
       }
-      const tool = name.includes('.') ? invoke : new Proxy(invoke, {
+      // Reads of one name share its action handler and still return distinct functions.
+      if (name !== named) actions = name.includes('.') ? undefined : {
         get(_, action) {
           if (typeof action !== 'string' || action === 'then' || action.includes('.')) return
           const call = slot[8][name + '.' + action]
@@ -220,7 +224,9 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
             }
           }
         },
-      })
+      }
+      named = name
+      const tool = actions ? new Proxy(invoke, actions) : invoke
       slot[9] = name
       slot[10] = tool
       return tool
