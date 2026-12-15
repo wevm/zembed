@@ -256,7 +256,7 @@ console.log(result.output)
 
 ### Network
 
-Guest `fetch` reaches the hosts in `permissions.net` only through a transport the application registers. The sandbox checks each hop, including every redirect, before the transport sees it.
+Guest `fetch` reaches the hosts in `permissions.net` only through a transport the application registers. The sandbox checks each hop, including every redirect, before the transport sees it. With a `store`, `exec(source, { id })` saves each hop, so a rerun returns saved replies and never resends a lost one.
 
 ```ts
 import { Sandbox } from 'zembed'

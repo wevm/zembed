@@ -48,6 +48,12 @@ unsafe extern "C" fn reserve(context: *mut c_void, len: u32) -> *mut u8 {
 unsafe extern "C" {
     fn zfs_store(path: *const std::ffi::c_char, key: *const u8, out: *mut *mut c_void) -> u32;
     fn zfs_store_close(handle: *mut c_void);
+    fn zfs_journal(
+        store: *mut c_void,
+        hop: *const JournalHop,
+        reserve: *const Reserve,
+        out_len: *mut u32,
+    ) -> u32;
     fn zfs_attach(
         handle: *mut c_void,
         store: *mut c_void,
@@ -269,6 +275,123 @@ impl Store {
         check(unsafe { zfs_store(path.as_ptr(), key.as_ptr(), &raw mut out) })?;
         Ok(Self(Arc::new(Storage(out))))
     }
+}
+
+// Matches `Hop` in src/files/bridge.zig.
+#[repr(C)]
+struct JournalHop {
+    sequence: u32,
+    hop: u32,
+    finish: u32,
+    status: u32,
+    has_location: u32,
+    machine_len: u32,
+    run_len: u32,
+    url_len: u32,
+    location_len: u32,
+    body_len: u32,
+    machine: *const u8,
+    run: *const u8,
+    url: *const u8,
+    location: *const u8,
+    body: *const u8,
+}
+
+/// One hop of a named run, as `src/sdk/journal.zig` keys it.
+pub(crate) struct Effect<'a> {
+    pub(crate) machine: &'a str,
+    pub(crate) run: &'a str,
+    pub(crate) sequence: u32,
+    pub(crate) hop: u8,
+    pub(crate) url: &'a str,
+}
+
+/// One hop's reply as the journal saves it.
+pub(crate) struct Outcome {
+    pub(crate) status: u16,
+    pub(crate) location: Option<String>,
+    pub(crate) body: Vec<u8>,
+}
+
+/// A claim lets a hop go out once, returns its saved reply or refuses it.
+pub(crate) enum Claim {
+    Fresh,
+    Saved(Outcome),
+    Conflict,
+    Limit,
+    Uncertain,
+}
+
+impl Store {
+    fn hop(&self, effect: &Effect<'_>, finish: Option<&Outcome>, out: &mut Vec<u8>) -> u32 {
+        let len = |bytes: &[u8]| u32::try_from(bytes.len()).unwrap_or(u32::MAX);
+        let location = finish
+            .and_then(|o| o.location.as_deref())
+            .unwrap_or_default();
+        let body = finish.map_or(&[][..], |o| o.body.as_slice());
+        let hop = JournalHop {
+            sequence: effect.sequence,
+            hop: u32::from(effect.hop),
+            finish: u32::from(finish.is_some()),
+            status: finish.map_or(0, |o| u32::from(o.status)),
+            has_location: u32::from(finish.is_some_and(|o| o.location.is_some())),
+            machine_len: len(effect.machine.as_bytes()),
+            run_len: len(effect.run.as_bytes()),
+            url_len: len(effect.url.as_bytes()),
+            location_len: len(location.as_bytes()),
+            body_len: len(body),
+            machine: effect.machine.as_ptr(),
+            run: effect.run.as_ptr(),
+            url: effect.url.as_ptr(),
+            location: location.as_ptr(),
+            body: body.as_ptr(),
+        };
+        let reserve = Reserve {
+            context: ptr::from_mut(out).cast(),
+            allocate: reserve,
+        };
+        let mut size = 0;
+        // SAFETY: Every slice outlives the call, and the store handle lives while self does.
+        // Zig reserves into `out` at most once and reports the length it wrote.
+        let status =
+            unsafe { zfs_journal(self.0.0, &raw const hop, &raw const reserve, &raw mut size) };
+        if status == 1 && (size as usize) <= out.capacity() {
+            // SAFETY: Zig wrote exactly `size` initialized bytes into the reservation.
+            unsafe { out.set_len(size as usize) };
+        }
+        status
+    }
+
+    /// Claim a hop before it goes out. Store failures read as uncertain.
+    pub(crate) fn claim(&self, effect: &Effect<'_>) -> Claim {
+        let mut out = Vec::new();
+        match self.hop(effect, None, &mut out) {
+            0 => Claim::Fresh,
+            1 => saved(&out).map_or(Claim::Uncertain, Claim::Saved),
+            2 => Claim::Conflict,
+            3 => Claim::Limit,
+            _ => Claim::Uncertain,
+        }
+    }
+
+    /// Save a hop's reply. False means the receipt may be lost.
+    pub(crate) fn finish(&self, effect: &Effect<'_>, outcome: &Outcome) -> bool {
+        self.hop(effect, Some(outcome), &mut Vec::new()) == 0
+    }
+}
+
+// The status (u16), a location flag (u8), the location length (u32), the location, the body.
+fn saved(bytes: &[u8]) -> Option<Outcome> {
+    let status = u16::from_le_bytes(bytes.get(..2)?.try_into().ok()?);
+    let flag = *bytes.get(2)?;
+    let len = u32::from_le_bytes(bytes.get(3..7)?.try_into().ok()?) as usize;
+    let location = std::str::from_utf8(bytes.get(7..7 + len)?).ok()?;
+    let body = bytes.get(7 + len..)?.to_vec();
+    Some(Outcome {
+        status,
+        location: (flag != 0).then(|| location.to_owned()),
+        body,
+    })
 }
 
 pub(crate) struct Volume(*mut c_void, Option<Store>, Option<Box<Arc<dyn Backend>>>);

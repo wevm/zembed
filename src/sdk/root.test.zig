@@ -277,6 +277,8 @@ const Site = struct {
             .{ .path = "/hop", .status = 307, .location = "/price" },
             .{ .path = "/loop", .status = 301, .location = "/loop" },
         };
+        // The request left, then the connection dropped: the reply is lost.
+        if (std.mem.eql(u8, path, "/lost")) return .{ .message = "Tool failed" };
         for (moves) |move| if (std.mem.eql(u8, path, move.path)) {
             const location = hop.allocator.dupe(u8, move.location) catch return .{ .message = "Tool failed" };
             return .{ .response = .{ .status = move.status, .location = location } };
@@ -335,6 +337,55 @@ test "network: checks every hop against the grant before the transport sees it" 
     if (!config.node) return;
     const guest = "text(await (await fetch('https://api.example.org/hop')).text())";
     try host.expectRun(box.js, guest, "21");
+}
+
+test "network: saves each hop of a named run and never resends a lost reply" {
+    var site: Site = .{};
+    defer site.sent.deinit(gpa);
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    const options: Sandbox.Create = .{
+        .store = &store,
+        .permissions = .{ .net = &.{"api.example.org"} },
+        .tools = &.{sdk.network(.{ .context = &site, .send = Site.send })},
+    };
+    const source =
+        \\const out = []
+        \\for (const path of ['/hop', '/lost'])
+        \\  out.push(await sandbox.net.fetch({ url: 'https://api.example.org' + path })
+        \\    .then((r) => r.body, (e) => e.message))
+        \\text(out.join(','))
+    ;
+    const hop = "https://api.example.org/hop\nhttps://api.example.org/price\n";
+    const all = hop ++ "https://api.example.org/lost\n";
+    var first = try Sandbox.create(gpa, io, options);
+    try host.expectRun(first.js, source, "21,Tool failed");
+    var named = try first.js.exec(source, .{ .id = "job-1" });
+    defer named.deinit();
+    try expectEqualStrings("21,Tool failed", named.output[0].text);
+    try expectEqualStrings(all ++ all, site.sent.items);
+    // A rerun replays both saved hops and refuses the one whose reply was lost.
+    var again = try first.js.exec(source, .{ .id = "job-1" });
+    defer again.deinit();
+    try expectEqualStrings("21,Uncertain", again.output[0].text);
+    first.deinit();
+    // The receipts live in the store, so a new owner after takeover reads the same ones.
+    var second = try Sandbox.restore(gpa, io, options);
+    defer second.deinit();
+    var restored = try second.js.exec(source, .{ .id = "job-1" });
+    defer restored.deinit();
+    try expectEqualStrings("21,Uncertain", restored.output[0].text);
+    try expectEqualStrings(all ++ all, site.sent.items);
+    // The same call position with another URL is a conflict, never a saved reply.
+    const price = "text(await sandbox.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))";
+    var other = try second.js.exec(price, .{ .id = "job-1" });
+    defer other.deinit();
+    try expectEqualStrings("Conflict", other.output[0].text);
+    try expectEqualStrings(all ++ all, site.sent.items);
+    try expectExecError(error.Unsupported, second.js.exec(price, .{ .id = "a\nb" }));
+    var volatile_box = try Sandbox.create(gpa, io, .{ .tools = options.tools });
+    defer volatile_box.deinit();
+    try expectExecError(error.Unsupported, volatile_box.js.exec(price, .{ .id = "job-1" }));
 }
 
 const Quote = struct {

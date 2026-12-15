@@ -4,6 +4,7 @@
  */
 import * as Fs from 'node:fs/promises'
 import { type Cell, type CellEvent, Sandbox, type Session } from 'zembed'
+import { memory } from 'zembed/stores'
 import { javascript, network, tool } from 'zembed/tools'
 
 // Each case owns its realm, even when several cases share an image and host policy.
@@ -632,6 +633,58 @@ describe('exec', () => {
       tool: 'net.fetch',
     })
     expect(sent).toStrictEqual([])
+  })
+
+  test('saves each hop of a named run and never resends a lost reply', async () => {
+    const store = memory()
+    const sent: string[] = []
+    const tools = [
+      javascript({ lib: ['web'] }),
+      network({
+        async transport(request) {
+          const path = new URL(request.url).pathname
+          sent.push(path)
+          // The request left, then the connection dropped: the reply is lost.
+          if (path === '/lost') throw new Error('connection reset')
+          if (path === '/hop') return Response.redirect('https://api.example.org/price', 302)
+          return new Response('21')
+        },
+      }),
+    ]
+    const options = { permissions: { net: ['api.example.org'] }, store, tools }
+    await using first = await Sandbox.create(options)
+    const source = `
+      text(await (await fetch('https://api.example.org/hop')).text())
+      text(await fetch('https://api.example.org/lost').then(() => 'sent', (e) => e.cause.message))`
+    const run = async (sandbox: Sandbox.Sandbox, id?: string) =>
+      (await sandbox.js.exec(source, id === undefined ? {} : { id })).output.map(
+        (item) => item.type === 'text' && item.text,
+      )
+    expect(await run(first, 'job-1')).toStrictEqual(['21', 'Tool failed'])
+    expect(sent).toStrictEqual(['/hop', '/price', '/lost'])
+    // A rerun replays both saved hops and refuses the one whose reply was lost.
+    expect(await run(first, 'job-1')).toStrictEqual(['21', 'Uncertain'])
+    expect(sent).toStrictEqual(['/hop', '/price', '/lost'])
+    // The receipts live in the store, so a new owner after takeover reads the same ones.
+    await using second = await Sandbox.restore(options)
+    expect(await run(second, 'job-1')).toStrictEqual(['21', 'Uncertain'])
+    expect(sent).toStrictEqual(['/hop', '/price', '/lost'])
+    // Another name sends again. An unnamed run journals nothing.
+    expect(await run(second, 'job-2')).toStrictEqual(['21', 'Tool failed'])
+    expect(await run(second)).toStrictEqual(['21', 'Tool failed'])
+    expect(sent).toHaveLength(9)
+    // The same call position with another URL is a conflict, never a saved reply.
+    const other = await second.js.exec(
+      `text(await fetch('https://api.example.org/price').then(() => 'sent', (e) => e.cause.message))`,
+      { id: 'job-1' },
+    )
+    expect(other.output).toStrictEqual([{ text: 'Conflict', type: 'text' }])
+    expect(sent).toHaveLength(9)
+    const unsupported = new Sandbox.HostError('unsupported')
+    await using volatile = await Sandbox.create({ tools })
+    await expect(volatile.js.exec('text(1)', { id: 'job-1' })).rejects.toThrow(unsupported)
+    for (const id of ['', 'a\nb', 'x'.repeat(256)])
+      await expect(second.js.exec('text(1)', { id })).rejects.toThrow(unsupported)
   })
 
   test('stops a run whose report exceeds 16 MiB at an output limit', async () => {

@@ -33,6 +33,7 @@ fn site(request: &Request) -> Response {
             body: vec![b'x'; (1 << 20) + 1],
         },
         "/hop" => moved(307, "/price"),
+        "/redirect" => moved(302, "https://api.example.org/price"),
         "/loop" => moved(301, "/loop"),
         _ => Response {
             status: 200,
@@ -120,4 +121,75 @@ fn a_host_grant_requires_a_transport() {
         ..Default::default()
     });
     assert!(matches!(created, Err(HostError::Unsupported)));
+}
+
+#[test]
+fn a_named_run_saves_each_hop_and_never_resends_a_lost_reply()
+-> Result<(), Box<dyn std::error::Error>> {
+    let store = sandbox::Store::memory()?;
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let options = || {
+        let log = Arc::clone(&sent);
+        sandbox::Create {
+            store: Some(store.clone()),
+            permissions: Some(net(&["api.example.org"])),
+            tools: vec![sandbox::network(move |request: Request| {
+                let lost = request.url.ends_with("/lost");
+                let response = site(&request);
+                log.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(request.url);
+                // The request left, then the connection dropped: the reply is lost.
+                std::future::ready(if lost {
+                    Err("Tool failed".into())
+                } else {
+                    Ok(response)
+                })
+            })],
+            ..Default::default()
+        }
+    };
+    let source = "const out = []
+        for (const path of ['/redirect', '/lost'])
+          out.push(await sandbox.net.fetch({ url: 'https://api.example.org' + path })
+            .then((r) => r.body, (e) => e.message))
+        text(out.join(','))";
+    let run = |sandbox: &Sandbox, id: Option<&str>| {
+        let options = id.map_or_else(sandbox::Exec::default, |id| sandbox::Exec::default().id(id));
+        wait(sandbox.js.exec_with(source, options)).map(|result| result.output)
+    };
+    let text = |value: &str| vec![Output::Text(value.into())];
+    let count = || sent.lock().unwrap_or_else(PoisonError::into_inner).len();
+    let first = Sandbox::create(options())?;
+    assert_eq!(run(&first, Some("job-1"))?, text("21,Tool failed"));
+    assert_eq!(count(), 3);
+    // A rerun replays both saved hops and refuses the one whose reply was lost.
+    assert_eq!(run(&first, Some("job-1"))?, text("21,Uncertain"));
+    assert_eq!(count(), 3);
+    drop(first);
+    // The receipts live in the store, so a new owner after takeover reads the same ones.
+    let second = Sandbox::restore(options())?;
+    assert_eq!(run(&second, Some("job-1"))?, text("21,Uncertain"));
+    assert_eq!(count(), 3);
+    // Another name sends again. An unnamed run journals nothing.
+    assert_eq!(run(&second, Some("job-2"))?, text("21,Tool failed"));
+    assert_eq!(run(&second, None)?, text("21,Tool failed"));
+    assert_eq!(count(), 9);
+    // The same call position with another URL is a conflict, never a saved reply.
+    let other = wait(second.js.exec_with(
+        "text(await sandbox.net.fetch({ url: 'https://api.example.org/price' }).catch((e) => e.message))",
+        sandbox::Exec::default().id("job-1"),
+    ))?;
+    assert_eq!(other.output, text("Conflict"));
+    assert_eq!(count(), 9);
+    let refused = wait(
+        second
+            .js
+            .exec_with("text(1)", sandbox::Exec::default().id("a\nb")),
+    );
+    assert!(matches!(
+        refused,
+        Err(RunError::Host(HostError::Unsupported))
+    ));
+    Ok(())
 }

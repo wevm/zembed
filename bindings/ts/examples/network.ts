@@ -1,19 +1,27 @@
-/** Let a script fetch a price through one registered transport. @module */
+/** Let a script fetch a price through one registered transport, then replay its receipt. @module */
 import { Sandbox } from 'zembed'
+import { memory } from 'zembed/stores'
 import { javascript, network } from 'zembed/tools'
 
+let sent = 0
 await using sandbox = await Sandbox.create({
   permissions: { net: ['api.example.org'] },
+  store: memory(),
   tools: [
     javascript({ lib: ['web'] }),
     // A local transport. Pass `fetch` to reach the real host.
-    network({ transport: async () => new Response('21') }),
+    network({ transport: async () => (sent++, new Response('21')) }),
   ],
 })
 
 // Each hop, including every redirect, passes the grant before the transport sees it.
-const result = await sandbox.js.exec(`
+const job = `
   const price = await (await fetch('https://api.example.org/price')).text()
   text(2 * Number(price))
-`)
+`
+const result = await sandbox.js.exec(job, { id: 'quote-1' })
 console.log(result.output) // [{ type: 'text', text: '42' }]
+
+// A rerun under the same name reads the saved reply from the store.
+await sandbox.js.exec(job, { id: 'quote-1' })
+console.log(sent) // 1

@@ -309,6 +309,11 @@ fn subset(names: Vec<String>, allowed: &[String]) -> Result<Vec<String>, HostErr
     Ok(names)
 }
 
+// Run names exclude control characters, so a journal key has one reading.
+fn valid_run(run: &str) -> bool {
+    !run.is_empty() && run.len() <= 255 && !run.chars().any(char::is_control)
+}
+
 fn hosts(names: Option<Vec<String>>) -> Result<Vec<String>, HostError> {
     let names = names.unwrap_or_default();
     let bad = |c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
@@ -359,6 +364,11 @@ impl Scope {
 /// Inputs for a fresh JavaScript module.
 #[derive(Default)]
 pub struct Exec<'a> {
+    /// Name this run's effects. On a sandbox with a store, each `fetch` hop is saved under
+    /// the name, the order of the run's `fetch` calls and the hop. A rerun with the same name
+    /// returns saved replies. A hop sent without a saved reply refuses as `Uncertain` and
+    /// never goes out again. Without a store, [`HostError::Unsupported`].
+    pub id: Option<String>,
     /// Immutable JSON for this run alone, read as `context` from `zembed:cell`.
     pub context: Option<Value>,
     /// Single-use binary inputs for this run, as for `SpawnOptions::bytes`.
@@ -374,6 +384,13 @@ pub struct Exec<'a> {
 }
 
 impl<'a> Exec<'a> {
+    /// Name this run's effects, as [`Exec::id`] describes.
+    #[must_use]
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+
     /// Lower the fuel ceiling for this run.
     #[must_use]
     pub const fn fuel(mut self, fuel: u64) -> Self {
@@ -704,6 +721,8 @@ pub(crate) struct Shared {
     actions: BTreeMap<String, Handler>,
     /// The only path from guest `fetch` to the network.
     network: Option<crate::net::Transport>,
+    /// The store and machine name that keep network receipts beside the private files.
+    receipts: Option<(Store, String)>,
     /// Synchronous tools, which answer through the bridge during a guest's step.
     pub(crate) sync: SyncTools,
     language: Language,
@@ -1023,6 +1042,7 @@ impl Sandbox {
             env: options.env.clone(),
             actions,
             network,
+            receipts: options.store.clone().zip(id.clone()),
             sync: sync_tools,
             language: if tool.typescript {
                 Language::Ts
@@ -1220,6 +1240,12 @@ impl Scoped {
         let mut grants = self.admit_js(options.tools.clone(), options.limits)?;
         let inputs = crate::Inputs::new(options.context.as_ref(), &options.bytes)
             .map_err(HostError::Driver)?;
+        // Only the owner's views name a run. A name without a store would journal nothing.
+        if let Some(run) = &options.id
+            && (grants.budget.is_some() || self.shared.receipts.is_none() || !valid_run(run))
+        {
+            return Err(HostError::Unsupported.into());
+        }
         if let Some(budget) = &grants.budget {
             grants.depth += 1;
             if grants.depth > 16 {
@@ -1249,6 +1275,7 @@ impl Scoped {
         let fresh = Fresh {
             inputs,
             on_event: options.on_event,
+            run: options.id,
         };
         let result = self.drive(source, grants, fresh, options.cancel).await;
         if let (Some(budget), Some(reply)) = (&self.grants.budget, wire(&result)) {
@@ -1446,6 +1473,9 @@ impl Scoped {
         })
         .map_err(|_| Error::InvalidReport)?;
         let mut driver = self.driver(grants, false);
+        if fresh.run.is_some() {
+            driver.budget.lock().run = fresh.run;
+        }
         // Fresh runs take the sandbox's random bytes, never a session's other providers.
         #[cfg(feature = "web")]
         {
@@ -1483,10 +1513,11 @@ struct ChildInput<'a> {
     inputs: crate::Inputs,
 }
 
-// A fresh run's validated inputs and event hook.
+// A fresh run's validated inputs, event hook and effect name.
 struct Fresh<'a> {
     inputs: crate::Inputs,
     on_event: Option<crate::EventHandler<'a>>,
+    run: Option<String>,
 }
 
 // The prelude's init JSON for a fresh run, which keeps no stored values.
@@ -1515,11 +1546,29 @@ struct Usage {
     calls: u32,
     bytes: u32,
     output: u64,
+    /// The named run whose fetch calls the journal counts across the whole call tree.
+    run: Option<String>,
+    fetches: u32,
 }
 
 impl Budget {
     fn lock(&self) -> MutexGuard<'_, Usage> {
         self.usage.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // A named run on a stored sandbox numbers its fetch calls across the call tree.
+    fn receipts(&self, shared: &Shared) -> Option<crate::net::Receipts> {
+        let (store, machine) = shared.receipts.clone()?;
+        let mut usage = self.lock();
+        let run = usage.run.clone()?;
+        let sequence = usage.fetches;
+        usage.fetches += 1;
+        Some(crate::net::Receipts {
+            store,
+            machine,
+            run,
+            sequence,
+        })
     }
 
     fn child(
@@ -1755,6 +1804,7 @@ impl Driver {
                                 .push(event.clone());
                         }
                     })),
+                    run: None,
                 };
                 match view.js.drive(child.source, child.grants, fresh, None).await {
                     Err(RunError::Host(error)) => return Err(error),
@@ -1764,7 +1814,8 @@ impl Driver {
                 && name == "net.fetch"
             {
                 let allow = view.capabilities().net.clone();
-                Reply::Json(crate::net::fetch(transport, allow, input).await?)
+                let record = budget.receipts(&view.js.shared);
+                Reply::Json(crate::net::fetch(transport, allow, input, record).await?)
             } else {
                 Reply::Json(view.fs.action(&name, &input)?)
             };

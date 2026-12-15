@@ -138,8 +138,11 @@ fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     b.step("test:sdk:conformance", "Check admission and snapshots across three SDKs").dependOn(&parity.step);
     const crash = command(b, &.{ "node", "tests/sdk/crash.ts" });
     crash.step.dependOn(&build.step);
-    const cuts = b.step("test:crash", "Recover Code Mode calls and private edits across process kills");
+    const cuts = b.step("test:crash", "Recover Code Mode calls, private edits and fetch hops across process kills");
     cuts.dependOn(&crash.step);
+    const net_crash = command(b, &.{ "node", "tests/sdk/net-crash.ts" });
+    net_crash.step.dependOn(&build.step);
+    cuts.dependOn(&net_crash.step);
     const recovery = command(b, &.{ "node", "tests/sdk/store.ts" });
     recovery.step.dependOn(&build.step);
     recovery.step.dependOn(&b.top_level_steps.get("sdk-store").?.step);

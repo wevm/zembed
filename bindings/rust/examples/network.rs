@@ -1,10 +1,13 @@
-//! Let a script fetch a price through one registered transport.
+//! Let a script fetch a price through one registered transport, then replay its receipt.
 use std::{
     error::Error,
     future::Future,
     io::{self, Write},
     pin::pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     task::{Context, Poll, Wake},
     thread::{self, Thread},
 };
@@ -15,7 +18,10 @@ use zembed::{
 };
 
 fn main() -> Result<(), Box<dyn Error>> {
+    let sent = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&sent);
     let sandbox = Sandbox::create(sandbox::Create {
+        store: Some(sandbox::Store::memory()?),
         permissions: Some(Permissions {
             net: Some(vec!["api.example.org".into()]),
             ..Permissions::default()
@@ -27,24 +33,31 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             .into(),
             // A local transport. A real one sends the request with an HTTP client.
-            sandbox::network(|_| async {
-                Ok(Response {
-                    status: 200,
-                    location: None,
-                    body: b"21".to_vec(),
-                })
+            sandbox::network(move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+                async {
+                    Ok(Response {
+                        status: 200,
+                        location: None,
+                        body: b"21".to_vec(),
+                    })
+                }
             }),
         ],
         ..sandbox::Create::default()
     })?;
 
     // Each hop, including every redirect, passes the grant before the transport sees it.
-    let result = block_on(sandbox.js.exec(
-        "const price = await (await fetch('https://api.example.org/price')).text()
-         text(2 * Number(price))",
-    ))?;
+    let job = "const price = await (await fetch('https://api.example.org/price')).text()
+         text(2 * Number(price))";
+    let named = || sandbox::Exec::default().id("quote-1");
+    let result = block_on(sandbox.js.exec_with(job, named()))?;
     assert_eq!(result.output, [Output::Text("42".into())]);
     writeln!(io::stdout(), "{:?}", result.output)?;
+
+    // A rerun under the same name reads the saved reply from the store.
+    block_on(sandbox.js.exec_with(job, named()))?;
+    assert_eq!(sent.load(Ordering::Relaxed), 1);
     Ok(())
 }
 

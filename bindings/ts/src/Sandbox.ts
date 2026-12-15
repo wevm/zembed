@@ -5,6 +5,7 @@ import type { Cells, Json, ActionHandler } from './Cell.js'
 import type { Bytes, Files, Permissions, WholeFile } from './Files.js'
 import * as Driver from './internal/Driver.js'
 import * as Engine from './internal/Engine.js'
+import * as Journal from './internal/Journal.js'
 import type * as Volume from './internal/Files.js'
 import * as Policy from './internal/Policy.js'
 import type { Filesystem, Invocation, JavaScript, Network, Tool } from './tools/index.js'
@@ -30,6 +31,13 @@ export type Capabilities = {
 /** Options for a fresh JavaScript module. */
 export type Exec = Omit<Scope, 'cwd' | 'permissions'> &
   Pick<Cell.spawn.Options, 'bytes' | 'context'> & {
+    /**
+     * Name this run's effects. On a sandbox with a store, each `fetch` hop is saved under the
+     * name, the order of the run's `fetch` calls and the hop. A rerun with the same name
+     * returns saved replies. A hop sent without a saved reply refuses as `Uncertain` and never
+     * goes out again. Requires a store.
+     */
+    id?: string
     /** Receive each event in emission order, including `cell.emit` messages. */
     onEvent?: (event: Cell.CellEvent) => void
     /** Cancel before starting, between slices or during a tool wait. */
@@ -130,6 +138,8 @@ type Machine = {
   active: number
   controller: AbortController
   engine: Awaited<ReturnType<typeof Engine.create>> | undefined
+  /** Network receipts beside the private files. Absent without a store. */
+  journal: Journal.Journal | undefined
   network: Network['transport'] | undefined
   tools: readonly Tool[]
 }
@@ -241,7 +251,16 @@ type Caller = {
 }
 
 const encoder = new TextEncoder()
-function budget(charges = { bytes: 64 << 20, calls: 256, id: 0, output: 0 }) {
+function budget(
+  charges = {
+    bytes: 64 << 20,
+    calls: 256,
+    id: 0,
+    // The named run whose fetch calls the journal counts, shared by the whole call tree.
+    journal: undefined as { next: number; run: string } | undefined,
+    output: 0,
+  },
+) {
   // Each waiting cell lends its own branch. Only the counters span all branches.
   return {
     charges,
@@ -483,8 +502,11 @@ function routes(
     if (!grants.capabilities.tools.includes(name)) continue
     for (const [key, handler] of Object.entries(actions)) register(name, key, handler)
   }
+  const named = shared.charges.journal
+  const record = machine.journal &&
+    named && { journal: machine.journal, next: () => named.next++, run: named.run }
   if (machine.network && grants.capabilities.tools.includes('net'))
-    handlers['net.fetch'] = Policy.network(grants.net, machine.network)
+    handlers['net.fetch'] = Policy.network(grants.net, machine.network, record || undefined)
   handlers['js.exec'] = (input, context) => {
     const request = guestRequest(input)
     const parent = { budget: shared, depth, reserved: true, signal: context.signal }
@@ -556,7 +578,10 @@ function javascript(machine: Machine, grants: Grants, parent?: Caller): Namespac
     async exec(source, options = {}) {
       if (machine.controller.signal.aborted || grants.revoked?.aborted || parent?.signal.aborted)
         throw new HostError('closed')
-      keys(options, ['bytes', 'context', 'limits', 'onEvent', 'tools', 'signal'])
+      keys(options, ['bytes', 'context', 'id', 'limits', 'onEvent', 'tools', 'signal'])
+      // Only the owner's views name a run. A name without a store would journal nothing.
+      if (options.id !== undefined && (parent || !machine.journal || !Journal.valid(options.id)))
+        throw new HostError('unsupported')
       if (
         typeof source !== 'string' ||
         'source' in options ||
@@ -570,6 +595,7 @@ function javascript(machine: Machine, grants: Grants, parent?: Caller): Namespac
       const engine = machine.engine
       if (!engine) throw new HostError('closed')
       const shared = parent?.budget ?? budget()
+      if (options.id !== undefined) shared.charges.journal = { next: 0, run: options.id }
       const depth = parent ? parent.depth + 1 : 0
       if (parent) {
         const { bytes: _bytes, onEvent: _onEvent, signal: _signal, ...rest } = options
@@ -817,6 +843,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     active: 0,
     controller: new AbortController(),
     engine: undefined,
+    journal: store && id !== undefined ? Journal.open(store, id) : undefined,
     network: net?.transport,
     tools: custom,
   }

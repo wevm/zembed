@@ -2,6 +2,7 @@
 import * as Errors from '../Errors.js'
 import type { CellOptions, exec, Json, ActionHandler } from '../Cell.js'
 import type { Batch } from './Driver.js'
+import type * as Journal from './Journal.js'
 
 /** One tool's captured policy and owner lifetime. */
 export type Defaults = CellOptions & {
@@ -115,23 +116,68 @@ export function routes(base: Defaults, options: exec.Options) {
   return base.routes(options)
 }
 
+/** A run with a name journals each hop under its fetch call and hop index. */
+export type Receipts = { journal: Journal.Journal; next: () => number; run: string }
+
 /**
  * Simple HTTPS GET to exact hostnames. Each hop, including every redirect, passes the grant
- * check before the transport sees it. The Zig and Rust hosts apply the same rules.
+ * check before the transport sees it. With a record, each hop is claimed before it goes out
+ * and finished after its reply, so a rerun returns saved replies and never resends a hop
+ * whose reply was lost. The Zig and Rust hosts apply the same rules.
  */
 export function network(
   allow: readonly string[],
   transport: (request: Request) => Promise<Response>,
+  record?: Receipts,
 ): ActionHandler {
-  const refuse = (reason: 'Denied' | 'Limit'): never => {
+  const refuse = (reason: 'Conflict' | 'Denied' | 'Limit' | 'Uncertain'): never => {
     throw new Errors.ActionError(reason)
+  }
+  async function send(request: Request): Promise<Journal.Outcome> {
+    const response = await transport(request)
+    const location = response.headers.get('location')
+    if (location && [301, 302, 303, 307, 308].includes(response.status)) {
+      await response.body?.cancel()
+      return { body: new Uint8Array(), location, status: response.status }
+    }
+    const reader = response.body?.getReader()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    while (reader) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      size += chunk.value.length
+      if (size > 1 << 20) {
+        await reader.cancel()
+        return refuse('Limit')
+      }
+      chunks.push(chunk.value)
+    }
+    const body = new Uint8Array(size)
+    for (let offset = 0, i = 0; i < chunks.length; offset += chunks[i]!.length, i++)
+      body.set(chunks[i]!, offset)
+    return { body, location: null, status: response.status }
+  }
+  async function hop(url: URL, index: number, sequence: number | undefined, signal: AbortSignal) {
+    const request = new Request(url, { credentials: 'omit', redirect: 'manual', signal })
+    if (!record || sequence === undefined) return send(request)
+    const effect = { hop: index, run: record.run, sequence, url: url.href }
+    const claim = await record.journal.claim(effect).catch(() => ({ status: 'uncertain' }) as const)
+    if (claim.status === 'saved') return claim.outcome
+    if (claim.status === 'conflict') return refuse('Conflict')
+    if (claim.status === 'limit') return refuse('Limit')
+    if (claim.status === 'uncertain') return refuse('Uncertain')
+    const outcome = await send(request)
+    await record.journal.finish(effect, outcome).catch(() => refuse('Uncertain'))
+    return outcome
   }
   return async (input, options) => {
     if (!input || typeof input !== 'object' || !('url' in input) || typeof input.url !== 'string')
       return refuse('Denied')
     let url = URL.parse(input.url) ?? refuse('Denied')
+    const sequence = record?.next()
     // Five redirects at most, as the Zig and Rust hosts count them.
-    for (let hop = 0; hop < 6; hop++) {
+    for (let index = 0; index < 6; index++) {
       if (
         url.protocol !== 'https:' ||
         url.port ||
@@ -140,33 +186,12 @@ export function network(
         !allow.includes(url.hostname)
       )
         return refuse('Denied')
-      const request = new Request(url, {
-        credentials: 'omit',
-        redirect: 'manual',
-        signal: options.signal,
-      })
-      const response = await transport(request)
-      const location = response.headers.get('location')
-      if (location && [301, 302, 303, 307, 308].includes(response.status)) {
-        await response.body?.cancel()
-        url = URL.parse(location, url) ?? refuse('Denied')
+      const outcome = await hop(url, index, sequence, options.signal)
+      if (outcome.location !== null) {
+        url = URL.parse(outcome.location, url) ?? refuse('Denied')
         continue
       }
-      const reader = response.body?.getReader()
-      const decoder = new TextDecoder()
-      let body = ''
-      let left = 1 << 20
-      while (reader) {
-        const chunk = await reader.read()
-        if (chunk.done) break
-        left -= chunk.value.length
-        if (left < 0) {
-          await reader.cancel()
-          return refuse('Limit')
-        }
-        body += decoder.decode(chunk.value, { stream: true })
-      }
-      return { body: body + decoder.decode(), status: response.status }
+      return { body: new TextDecoder().decode(outcome.body), status: outcome.status }
     }
     return refuse('Denied')
   }

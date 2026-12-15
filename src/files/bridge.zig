@@ -318,6 +318,7 @@ comptime {
         @export(&openStore, .{ .name = "zfs_store" });
         @export(&closeStore, .{ .name = "zfs_store_close" });
         @export(&attach, .{ .name = "zfs_attach" });
+        @export(&journalHop, .{ .name = "zfs_journal" });
     } else if (stored) {
         @export(&begin, .{ .name = "zfs_begin" });
         @export(&feed, .{ .name = "zfs_feed" });
@@ -414,4 +415,69 @@ fn attach(h: *Handle, store: *stores.Store, id: [*]const u8, len: u32, cwd: [*]c
     h.owner.?.publish() catch |err| return code(err);
     machine.* = h.owner.?.image.machine;
     return 0;
+}
+
+/// One hop of a named run, claimed or finished in a native store as Zig hosts do it.
+const Hop = extern struct {
+    sequence: u32,
+    hop: u32,
+    finish: u32,
+    status: u32,
+    /// Zero means the finished hop has no `Location` value.
+    has_location: u32,
+    machine_len: u32,
+    run_len: u32,
+    url_len: u32,
+    location_len: u32,
+    body_len: u32,
+    machine: [*]const u8,
+    run: [*]const u8,
+    url: [*]const u8,
+    location: [*]const u8,
+    body: [*]const u8,
+};
+
+// Statuses: 0 fresh or finished, 1 saved, 2 conflict, 3 limit, 4 uncertain, 9 unsupported.
+// A saved reply reserves the status (u16), a location flag (u8), the location length (u32),
+// the location and the body, little-endian. `out_len` receives the reserved length.
+fn journalHop(store: *stores.Store, hop: *const Hop, reserve: *const files.Reserve, out_len: *u32) callconv(.c) u32 {
+    const journal = @import("sdk").journal;
+    const run = hop.run[0..hop.run_len];
+    if (!journal.valid(run) or hop.hop > 5 or hop.body_len > 1 << 20) return 9;
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const machine = hop.machine[0..hop.machine_len];
+    const effect: journal.Effect = .{
+        .run = run,
+        .sequence = hop.sequence,
+        .hop = @intCast(hop.hop),
+        .url = hop.url[0..hop.url_len],
+    };
+    out_len.* = 0;
+    if (hop.finish != 0) {
+        const outcome: journal.Outcome = .{
+            .status = std.math.cast(u16, hop.status) orelse return 9,
+            .location = if (hop.has_location != 0) hop.location[0..hop.location_len] else null,
+            .body = hop.body[0..hop.body_len],
+        };
+        return if (journal.finish(store, machine, arena.allocator(), effect, outcome)) 0 else 4;
+    }
+    return switch (journal.claim(store, machine, arena.allocator(), effect)) {
+        .fresh => 0,
+        .saved => |saved| saved: {
+            const location = saved.location orelse "";
+            const size = 7 + location.len + saved.body.len;
+            const out = reserve.allocate(reserve.context, @intCast(size)) orelse break :saved 4;
+            std.mem.writeInt(u16, out[0..2], saved.status, .little);
+            out[2] = @intFromBool(saved.location != null);
+            std.mem.writeInt(u32, out[3..7], @intCast(location.len), .little);
+            @memcpy(out[7..][0..location.len], location);
+            @memcpy(out[7 + location.len ..][0..saved.body.len], saved.body);
+            out_len.* = @intCast(size);
+            break :saved 1;
+        },
+        .conflict => 2,
+        .limit => 3,
+        .uncertain => 4,
+    };
 }

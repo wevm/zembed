@@ -5,6 +5,8 @@ const backend = @import("backend");
 const volume = @import("files");
 const guest = @import("guest_files.zig").Guest(Sandbox.Files);
 const net = @import("net.zig");
+/// Network receipts beside private files. The Rust bridge reuses it for its own hosts.
+pub const journal = @import("journal.zig");
 pub const stores = @import("stores.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -1791,6 +1793,11 @@ pub const Sandbox = struct {
         random: ?Random = null,
     };
     pub const Exec = struct {
+        /// Names this run's effects. On a sandbox with a store, each `fetch` hop is saved
+        /// under the name, the order of the run's `fetch` calls and the hop. A rerun with the
+        /// same name returns saved replies. A hop sent without a saved reply refuses as
+        /// `Uncertain` and never goes out again. Without a store, `error.Unsupported`.
+        id: ?[]const u8 = null,
         /// Immutable JSON text for this run alone, as for `Options.context`.
         context: ?[]const u8 = null,
         /// Single-use binary inputs for this run, as for `Options.bytes`.
@@ -2713,6 +2720,12 @@ pub const Sandbox = struct {
                 .inputs = .{ .context = options.context, .bytes = options.bytes },
                 .host = .{ .context = options.event_context, .on_event = options.on_event },
             };
+            // Only the owner's views name a run. A name without a store would journal nothing.
+            if (options.id) |name| {
+                if (child.meter != null or shared.stored == null or !journal.valid(name))
+                    return error.Unsupported;
+                run.meter.run = name;
+            }
             if (child.meter == null) return (try run.fresh(source)).finish(options.diagnostics);
 
             // A handler's direct call bypasses the guest wire, but pays for the same bytes.
@@ -2745,6 +2758,9 @@ pub const Sandbox = struct {
     };
 
     const Meter = struct {
+        /// The named run whose fetch calls the journal counts across the whole call tree.
+        run: ?[]const u8 = null,
+        fetches: u32 = 0,
         calls: u32 = 0,
         bytes: u64 = 0,
         remaining: u32 = max_output,
@@ -3028,9 +3044,59 @@ pub const Sandbox = struct {
             return .{ .value = owned.*.? };
         }
 
+        const Receipts = struct { store: *stores.Store, machine: []const u8, run: []const u8, sequence: u32 };
+
+        // A named run on a stored sandbox numbers its fetch calls across the call tree.
+        fn receipts(self: *Job) ?Receipts {
+            const shared = self.shared;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            const meter = self.policy.meter orelse &self.meter;
+            const name = meter.run orelse return null;
+            const owner = shared.stored orelse return null;
+            defer meter.fetches += 1;
+            assert(journal.valid(name));
+            return .{ .store = owner.store, .machine = owner.id, .run = name, .sequence = meter.fetches };
+        }
+
+        const Hop = union(enum) { reply: journal.Outcome, refusal: []const u8 };
+
+        // A claimed hop goes out once. Its reply is saved before the guest sees it.
+        fn hop(self: *Job, arena: Allocator, url: []const u8, index: u8, record: ?Receipts) !Hop {
+            const transport = self.shared.network.?;
+            const gpa = self.shared.allocator;
+            const effect: journal.Effect = if (record) |r|
+                .{ .run = r.run, .sequence = r.sequence, .hop = index, .url = url }
+            else
+                undefined;
+            if (record) |r| switch (journal.claim(r.store, r.machine, arena, effect)) {
+                .fresh => {},
+                .saved => |saved| return .{ .reply = saved },
+                .conflict => return .{ .refusal = "Conflict" },
+                .limit => return .{ .refusal = "Limit" },
+                .uncertain => return .{ .refusal = "Uncertain" },
+            };
+            const request: Network.Hop = .{ .url = url, .allocator = gpa };
+            const response = switch (try transport.send(transport.context, self.shared.io, request)) {
+                .message => |text| return .{ .refusal = text },
+                .response => |response| response,
+            };
+            defer gpa.free(response.body);
+            defer gpa.free(response.location);
+            const moved = net.redirect(response.status) and response.location.len != 0;
+            if (!moved and response.body.len > net.max_body) return .{ .refusal = "Limit" };
+            const reply: journal.Outcome = .{
+                .status = response.status,
+                .location = if (moved) try arena.dupe(u8, response.location) else null,
+                .body = if (moved) "" else try arena.dupe(u8, response.body),
+            };
+            if (record) |r| if (!journal.finish(r.store, r.machine, arena, effect, reply))
+                return .{ .refusal = "Uncertain" };
+            return .{ .reply = reply };
+        }
+
         // Each hop passes the grant before the transport sees it. A refusal is a message.
         fn fetch(self: *Job, input: []const u8, owned: *?[]const u8) !Answer {
-            const transport = self.shared.network.?;
             const gpa = self.shared.allocator;
             var arena = Arena.init(gpa);
             defer arena.deinit();
@@ -3041,21 +3107,18 @@ pub const Sandbox = struct {
             const field = request.object.get("url") orelse return .{ .message = "Denied" };
             if (field != .string) return .{ .message = "Denied" };
             var url = field.string;
-            for (0..net.max_hops) |_| {
+            const record = self.receipts();
+            for (0..net.max_hops) |index| {
                 if (!net.granted(url, self.policy.grants.net)) return .{ .message = "Denied" };
-                const hop: Network.Hop = .{ .url = url, .allocator = gpa };
-                const response = switch (try transport.send(transport.context, self.shared.io, hop)) {
-                    .message => |text| return .{ .message = text },
-                    .response => |response| response,
+                const reply = switch (try self.hop(scratch, url, @intCast(index), record)) {
+                    .refusal => |text| return .{ .message = text },
+                    .reply => |reply| reply,
                 };
-                defer gpa.free(response.body);
-                defer gpa.free(response.location);
-                if (net.redirect(response.status) and response.location.len != 0) {
-                    url = try net.resolve(scratch, url, response.location);
+                if (reply.location) |location| {
+                    url = try net.resolve(scratch, url, location);
                     continue;
                 }
-                if (response.body.len > net.max_body) return .{ .message = "Limit" };
-                owned.* = try net.reply(gpa, response.status, response.body);
+                owned.* = try net.reply(gpa, reply.status, reply.body);
                 return .{ .value = owned.*.? };
             }
             return .{ .message = "Denied" };

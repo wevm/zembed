@@ -105,6 +105,103 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 The transport sees one request, and the script prints `42`.
 
+## Receipts
+
+A sandbox with a [store](#persistence) keeps network receipts beside its private files. Name a run with `exec(source, { id })`, `.id` in Zig or `Exec::id` in Rust. Each hop of that run is saved under the name, the order of its `fetch` calls and the hop.
+
+The sandbox claims a hop in the store before the transport sends it, then saves the reply before the script reads it. A rerun with the same name, even on a new owner after `Sandbox.restore`, follows these rules:
+
+|Store holds|Rerun|
+|---|---|
+|A saved reply|Returns it without sending.|
+|A claim without a reply|Refuses with `Uncertain` and never sends again.|
+|Another URL at the same position|Refuses with `Conflict`.|
+|Nothing|Sends and saves the hop.|
+
+A claim without a reply means the process died after the claim, the transport failed or the reply was lost. The request may have reached the host, so the sandbox never repeats it on its own. Run under a new name to send again. A name requires a store, and an unnamed run saves nothing.
+
+**Example: rerun a job after its owner restarts.** The first owner fetches a price under `job-1`. A new owner reruns the job and reads the saved reply, so the transport sees one request.
+
+```ts
+// Save the hop under a name, then replay it on a new owner.
+import { Sandbox } from 'zembed'
+import { memory } from 'zembed/stores'
+import { javascript, network } from 'zembed/tools'
+
+let sent = 0
+const options = {
+  permissions: { net: ['api.example.org'] },
+  store: memory(),
+  tools: [
+    javascript({ lib: ['web'] }),
+    network({
+      transport: async () => (sent++, new Response('21')),
+    }),
+  ],
+}
+const job = `text(await (await fetch('https://api.example.org/price')).text())`
+
+await using first = await Sandbox.create(options)
+await first.js.exec(job, { id: 'job-1' }) // [!code highlight]
+await first.close()
+
+await using second = await Sandbox.restore(options)
+const result = await second.js.exec(job, { id: 'job-1' }) // [!code highlight]
+console.log(result.output, sent) // [{ type: 'text', text: '21' }] 1
+```
+
+```zig
+// Save the hop under a name, then replay it on a new owner.
+var store = try sdk.stores.memory(init.gpa, init.io);
+defer store.deinit();
+const options: sdk.Sandbox.Create = .{
+    .store = &store,
+    .permissions = .{ .net = &.{"api.example.org"} },
+    .tools = &.{
+        sdk.javascript(.{ .lib = &.{.web} }),
+        sdk.network(.{ .send = Price.send }),
+    },
+};
+const job = "text(await (await fetch('https://api.example.org/price')).text())";
+
+var first = try sdk.Sandbox.create(init.gpa, init.io, options);
+var sent = try first.js.exec(job, .{ .id = "job-1" }); // [!code highlight]
+sent.deinit();
+first.deinit();
+
+var second = try sdk.Sandbox.restore(init.gpa, init.io, options);
+defer second.deinit();
+var result = try second.js.exec(job, .{ .id = "job-1" }); // [!code highlight]
+defer result.deinit();
+std.debug.print("{s}\n", .{result.output[0].text}); // 21
+```
+
+```rust
+// Replay a named hop. `web()` and `price` are the library and transport above.
+let store = sandbox::Store::memory()?;
+let options = || sandbox::Create {
+    store: Some(store.clone()),
+    permissions: Some(sandbox::files::Permissions {
+        net: Some(vec!["api.example.org".into()]),
+        ..Default::default()
+    }),
+    tools: vec![web(), sandbox::network(price)],
+    ..Default::default()
+};
+let job = "text(await (await fetch('https://api.example.org/price')).text())";
+
+let first = Sandbox::create(options())?;
+let named = || sandbox::Exec::default().id("job-1");
+first.js.exec_with(job, named()).await?; // [!code highlight]
+drop(first);
+
+let second = Sandbox::restore(options())?;
+let result = second.js.exec_with(job, named()).await?; // [!code highlight]
+assert_eq!(result.output, [zembed::Output::Text("21".into())]);
+```
+
+The second owner prints `21` from the store, and the transport counts one request.
+
 > **A transport carries authority**
 >
 > The transport runs with the host's authority. The sandbox checks the URL, but the transport decides which headers, proxies and certificates a request uses.
