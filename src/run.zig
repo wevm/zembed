@@ -1749,15 +1749,14 @@ fn untrapped(vm: *Vm, p: Value) Value {
     assert(vm.obj(p).class == .proxy);
     var callee = p;
     var depth: u32 = 0;
-    // A longer chain of proxies takes `proxyCall`, whose nesting the stack bounds.
-    while (depth < 64) : (depth += 1) {
+    // A chain of more than 64 proxies takes `proxyCall`, whose nesting the stack bounds.
+    while (depth <= 64) : (depth += 1) {
         const o = vm.obj(callee);
         if (o.class == .closure) return callee;
-        if (o.class != .proxy or o.a == 0 or !lacksApply(vm, o.b)) return p;
+        if (depth == 64 or o.class != .proxy or o.a == 0 or !lacksApply(vm, o.b)) return p;
         callee = Value.object(o.a);
     }
-    assert(vm.obj(callee).class == .proxy);
-    return p;
+    unreachable;
 }
 
 /// Whether `handler` and its prototypes are ordinary objects without an own `apply`. Any

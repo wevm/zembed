@@ -179,3 +179,5 @@
 {"status":1,"report":{"calls":[],"output":[{"text":"4","type":"text"}]}}
 //@ proxy-90 e94f76ca5f3bbf30
 {"status":1,"report":{"calls":[],"output":[{"text":"[\"trap 1\",\"inner\",\"function\",true]","type":"text"}]}}
+//@ proxy-91 509978e475c5c826
+{"status":1,"report":{"calls":[],"output":[{"text":"[1,1,1]","type":"text"}]}}
