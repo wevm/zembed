@@ -57,7 +57,7 @@ function djsCompiler(suite) {
     }
   }
 
-  const sandbox = read('djs', 'js/test/tools.test.ts')
+  const sandbox = read('djs', 'js/test/sandbox.test.ts')
   check('djs syntax', sandbox.match(/ts.run\("(const x: = 1)"/)[1], null)
   check('djs flag', sandbox.match(/js.run\("(let x: number = 1)"/)[1], null, 'js')
   check('djs decorator', sandbox.match(/const src = "(.*m\(@d a: number.*)";/)[1], null)
