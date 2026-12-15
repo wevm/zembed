@@ -17,11 +17,14 @@ An agent works best when it writes code. One script can call several actions, fi
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-const shop = tool({
-  name: 'shop',
-  actions: { price: () => 40, taxRate: () => 0.05 },
+await using sandbox = await Sandbox.create({
+  tools: [
+    tool({
+      name: 'shop',
+      actions: { price: () => 40, taxRate: () => 0.05 },
+    }),
+  ],
 })
-await using sandbox = await Sandbox.create({ tools: [shop] })
 
 // [!code highlight:4]
 const quote = await sandbox.js.exec(`
@@ -66,10 +69,13 @@ std.debug.print("{s}\n", .{quote.output[0].text});
 
 ```rust
 // The script prices an order and returns only the total.
-let shop = sandbox::tool("shop")
-    .action("price", |_, _| async { Ok(zembed::json!(40)) })
-    .action("taxRate", |_, _| async { Ok(zembed::json!(0.05)) });
-let sandbox = Sandbox::with_tool(shop)?;
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("shop")
+        .action("price", |_, _| async { Ok(zembed::json!(40)) })
+        .action("taxRate", |_, _| async {
+            Ok(zembed::json!(0.05))
+        }),
+)?;
 
 // [!code highlight:4]
 let source = "

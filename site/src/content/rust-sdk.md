@@ -28,11 +28,12 @@ An action is a closure that returns a future of a JSON `Value`, and cancellation
 use zembed::{Output, Sandbox, json, sandbox};
 
 async fn quote() -> Result<(), Box<dyn std::error::Error>> {
-    // [!code highlight:3]
-    let market = sandbox::tool("market")
-        .action("price", |_, _| async { Ok(json!(40)) })
-        .action("shipping", |_, _| async { Ok(json!(2)) });
-    let sandbox = Sandbox::with_tool(market)?;
+    let sandbox = Sandbox::with_tool(
+        // [!code highlight:3]
+        sandbox::tool("market")
+            .action("price", |_, _| async { Ok(json!(40)) })
+            .action("shipping", |_, _| async { Ok(json!(2)) }),
+    )?;
 
     let source = "
         const [price, shipping] = await Promise.all([

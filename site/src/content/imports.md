@@ -20,11 +20,9 @@ The exports follow the run's grants. A run started with `tools: ['js', 'market']
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-const market = tool({
-  name: 'market',
-  actions: { price: () => 21 },
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
-await using sandbox = await Sandbox.create({ tools: [market] })
 
 const source = `
   import { fs, market } from 'zembed'
@@ -64,9 +62,10 @@ std.debug.print("{s}\n", .{result.output[0].text});
 
 ```rust
 // Import the granted tools by name in a script.
-let market = sandbox::tool("market")
-    .action("price", |_, _| async { Ok(zembed::json!(21)) });
-let sandbox = Sandbox::with_tool(market)?;
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("market")
+        .action("price", |_, _| async { Ok(zembed::json!(21)) }),
+)?;
 
 let source = "
     import { fs, market } from 'zembed'

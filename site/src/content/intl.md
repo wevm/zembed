@@ -31,9 +31,8 @@ console.log(result.output)
 ```zig
 // Add Intl and Temporal to the Node library.
 // Build with -Dlib=node -Dintl=true, or create fails.
-const intl = sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } }); // [!code highlight]
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{intl},
+    .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })}, // [!code highlight]
 });
 defer sandbox.deinit();
 

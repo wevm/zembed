@@ -60,8 +60,10 @@ std.debug.print("{d} {s}\n", .{ languages, todo });
 
 ```rust
 // Install only the filesystem from the lite entry point.
-let lite = sandbox::Create::default().tools(vec![sandbox::fs()]);
-let sandbox = Sandbox::create_lite(lite)?; // [!code highlight]
+// [!code highlight]
+let sandbox = Sandbox::create_lite(
+    sandbox::Create::default().tools(vec![sandbox::fs()]),
+)?;
 
 let todo = sandbox::files::Target::Path("todo.txt");
 sandbox.fs.write_text(todo, "ship docs")?;
@@ -79,12 +81,11 @@ The sandbox lists no languages and reads back `ship docs`.
 import { Sandbox } from 'zembed'
 import { javascript, tool } from 'zembed/tools'
 
-const market = tool({
-  name: 'market',
-  actions: { price: () => 21 },
-})
 await using sandbox = await Sandbox.create({
-  tools: [javascript({ lib: ['node'] }), market], // [!code highlight]
+  tools: [
+    javascript({ lib: ['node'] }), // [!code highlight:2]
+    tool({ name: 'market', actions: { price: () => 21 } }),
+  ],
 })
 
 const source = `
@@ -104,12 +105,14 @@ const Market = struct {
         return .{ .value = "21" };
     }
 };
-const market = sdk.tool(.{
-    .name = "market",
-    .actions = &.{.{ .name = "price", .run = Market.price }},
-});
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{ sdk.javascript(.{ .lib = &.{.node} }), market }, // [!code highlight]
+    .tools = &.{
+        sdk.javascript(.{ .lib = &.{.node} }), // [!code highlight:5]
+        sdk.tool(.{
+            .name = "market",
+            .actions = &.{.{ .name = "price", .run = Market.price }},
+        }),
+    },
 });
 defer sandbox.deinit();
 
@@ -130,15 +133,18 @@ std.debug.print("{s}\n", .{price});
 ```rust
 // Replace the default JavaScript and add a custom tool.
 // Enable the node feature.
-let js = sandbox::JavaScriptOptions {
-    lib: vec![sandbox::Library::Node],
-    ..Default::default()
-};
-let market = sandbox::tool("market")
-    .action("price", |_, _| async { Ok(zembed::json!(21)) });
-let tools = vec![js.into(), market]; // [!code highlight]
 let sandbox =
-    Sandbox::create(sandbox::Create::default().tools(tools))?;
+    Sandbox::create(sandbox::Create::default().tools(vec![
+        // [!code highlight:8]
+        sandbox::JavaScriptOptions {
+            lib: vec![sandbox::Library::Node],
+            ..Default::default()
+        }
+        .into(),
+        sandbox::tool("market").action("price", |_, _| async {
+            Ok(zembed::json!(21))
+        }),
+    ]))?;
 
 let source = "
     const price = await sandbox.market.price()

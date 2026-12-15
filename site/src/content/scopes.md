@@ -17,11 +17,9 @@ One run can narrow further with the same `tools` and `limits` options, without c
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-const market = tool({
-  name: 'market',
-  actions: { price: () => 21 },
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
-await using sandbox = await Sandbox.create({ tools: [market] })
 
 const source = 'text(await sandbox.market.price())'
 const result = await sandbox.js.exec(source, { tools: ['js'] }) // [!code highlight]
@@ -58,9 +56,10 @@ std.debug.print("{s}\n", .{diag.tool.?});
 
 ```rust
 // Run one script without the market tool.
-let market = sandbox::tool("market")
-    .action("price", |_, _| async { Ok(zembed::json!(21)) });
-let sandbox = Sandbox::with_tool(market)?;
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("market")
+        .action("price", |_, _| async { Ok(zembed::json!(21)) }),
+)?;
 
 let only_js = sandbox::Exec::default().tools(vec!["js".into()]); // [!code highlight]
 let source = "text(await sandbox.market.price())";

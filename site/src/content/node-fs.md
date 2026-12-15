@@ -64,13 +64,15 @@ std.debug.print("{s}\n", .{total});
 
 ```rust
 // Enable the node feature, then mix Node calls with the fs tool.
-let js = sandbox::JavaScriptOptions {
-    lib: vec![sandbox::Library::Node],
-    ..Default::default()
-};
 let sandbox = Sandbox::create(
     sandbox::Create::default()
-        .tools(vec![js.into()])
+        .tools(vec![
+            sandbox::JavaScriptOptions {
+                lib: vec![sandbox::Library::Node],
+                ..Default::default()
+            }
+            .into(),
+        ])
         .files(vec![("/work/price".into(), b"21".to_vec())]),
 )?;
 

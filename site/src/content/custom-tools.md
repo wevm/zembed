@@ -25,18 +25,21 @@ A [scope](#permissions) grants a whole tool, never one action. Put actions that 
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-const market = tool({
-  name: 'market',
-  actions: {
-    quote(units: number) {
-      // [!code highlight:2]
-      if (!Number.isSafeInteger(units) || units < 0)
-        throw new Error('Expected a whole number')
-      return units * 21
-    },
-  },
+await using sandbox = await Sandbox.create({
+  tools: [
+    tool({
+      name: 'market',
+      actions: {
+        quote(units: number) {
+          // [!code highlight:2]
+          if (!Number.isSafeInteger(units) || units < 0)
+            throw new Error('Expected a whole number')
+          return units * 21
+        },
+      },
+    }),
+  ],
 })
-await using sandbox = await Sandbox.create({ tools: [market] })
 
 const source = `
   text(await sandbox.market.quote(2))
@@ -93,7 +96,7 @@ std.debug.print("{s}\n", .{result.output[1].text});
 
 ```rust
 // Validate the input before the handler uses it.
-let market = sandbox::tool("market").action(
+let sandbox = Sandbox::with_tool(sandbox::tool("market").action(
     "quote",
     |_, input| async move {
         match input.as_u64() {
@@ -101,8 +104,7 @@ let market = sandbox::tool("market").action(
             None => Err("Expected a whole number".into()), // [!code highlight]
         }
     },
-);
-let sandbox = Sandbox::with_tool(market)?;
+))?;
 
 let source = "
     text(await sandbox.market.quote(2))
@@ -132,18 +134,21 @@ import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
 const source = 'text(2 * await sandbox.market.price())'
-const market = tool({
-  name: 'market',
-  actions: {
-    price: () => 21,
-    async bundle(_, invocation) {
-      const result = await invocation.sandbox.js.exec(source) // [!code highlight]
-      const [item] = result.output
-      return item?.type === 'text' ? Number(item.text) : null
-    },
-  },
+await using sandbox = await Sandbox.create({
+  tools: [
+    tool({
+      name: 'market',
+      actions: {
+        price: () => 21,
+        async bundle(_, invocation) {
+          const result = await invocation.sandbox.js.exec(source) // [!code highlight]
+          const [item] = result.output
+          return item?.type === 'text' ? Number(item.text) : null
+        },
+      },
+    }),
+  ],
 })
-await using sandbox = await Sandbox.create({ tools: [market] })
 
 console.log(await sandbox.market.bundle())
 ```
@@ -195,20 +200,23 @@ std.debug.print("{s}\n", .{answer.value});
 
 ```rust
 // Run a nested script through the invocation's view, not the owner.
-let market = sandbox::tool("market")
-    .action("price", |_, _| async { Ok(zembed::json!(21)) })
-    .action("bundle", |call, _| async move {
-        let source = "text(2 * await sandbox.market.price())";
-        let run = call.sandbox.js.exec(source).await; // [!code highlight]
-        let output = run.map_err(|e| e.to_string())?.output;
-        match output.first() {
-            Some(zembed::Output::Text(text)) => {
-                Ok(zembed::json!(text.parse::<u64>().ok()))
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("market")
+        .action("price", |_, _| async { Ok(zembed::json!(21)) })
+        .action("bundle", |call, _| async move {
+            let source = "text(2 * await sandbox.market.price())";
+            let run = call.sandbox.js.exec(source).await; // [!code highlight]
+            let output = run.map_err(|e| e.to_string())?.output;
+            match output.first() {
+                Some(zembed::Output::Text(text)) => {
+                    Ok(zembed::json!(text.parse::<u64>().ok()))
+                }
+                _ => {
+                    Err(zembed::ActionError::from("No text output"))
+                }
             }
-            _ => Err(zembed::ActionError::from("No text output")),
-        }
-    });
-let sandbox = Sandbox::with_tool(market)?;
+        }),
+)?;
 
 let input = zembed::json!(null);
 let bundle = sandbox.invoke("market.bundle", input).await?;
@@ -225,13 +233,15 @@ import { Sandbox } from 'zembed'
 import { javascript, tool } from 'zembed/tools'
 
 const entries: string[] = []
-const ledger = tool({
-  name: 'ledger',
-  sync: true, // [!code highlight]
-  actions: { record: (item: string) => entries.push(item) - 1 },
-})
 await using sandbox = await Sandbox.create({
-  tools: [javascript({ lib: ['web'] }), ledger],
+  tools: [
+    javascript({ lib: ['web'] }),
+    tool({
+      name: 'ledger',
+      sync: true, // [!code highlight]
+      actions: { record: (item: string) => entries.push(item) - 1 },
+    }),
+  ],
 })
 
 const source = `
@@ -283,17 +293,16 @@ std.debug.print("{s}\n", .{result.output[0].text});
 // Answer each call during the guest's step, without a promise.
 // Enable the web or node feature.
 let entries = std::sync::Mutex::new(Vec::<String>::new());
-// [!code highlight:2]
-let ledger =
+let sandbox = Sandbox::with_tool(
+    // [!code highlight]
     sandbox::tool("ledger").sync_action("record", move |input| {
         let item = input.as_str().ok_or("Expected an item")?;
         let mut list =
             entries.lock().map_err(|_| "Lock poisoned")?;
         list.push(item.into());
         Ok(zembed::json!(list.len() - 1))
-    });
-let create = sandbox::Create::default().tools(vec![ledger]);
-let sandbox = Sandbox::create(create)?;
+    }),
+)?;
 
 let source = "
     const coffee = sandbox.ledger.record('coffee')

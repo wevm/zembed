@@ -105,12 +105,14 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```rust
 // Seed a release file and a stage, then read both through Node.
 // Enable the node feature. Relative paths start in /work.
-let node = sandbox::JavaScriptOptions {
-    lib: vec![sandbox::Library::Node], // [!code highlight]
-    ..Default::default()
-};
 let sandbox = Sandbox::create(sandbox::Create {
-    tools: vec![node.into()],
+    tools: vec![
+        sandbox::JavaScriptOptions {
+            lib: vec![sandbox::Library::Node], // [!code highlight]
+            ..Default::default()
+        }
+        .into(),
+    ],
     files: vec![("/work/release.txt".into(), b"1.4.2".to_vec())],
     env: [("STAGE".to_string(), "production".to_string())].into(),
     ..Default::default()

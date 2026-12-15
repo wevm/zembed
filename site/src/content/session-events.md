@@ -28,11 +28,9 @@ A removal takes effect at once, and an addition starts with the next event. Clos
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-const market = tool({
-  name: 'market',
-  actions: { price: () => 21 },
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
-await using sandbox = await Sandbox.create({ tools: [market] })
 const session = sandbox.js.session.create()
 const quote = 'text(await sandbox.market.price())'
 
@@ -60,12 +58,11 @@ const Host = struct {
         std.debug.print("tool {s}\n", .{event.call.tool});
     }
 };
-const market = sdk.tool(.{
-    .name = "market",
-    .actions = &.{.{ .name = "price", .run = Host.price }},
-});
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{market},
+    .tools = &.{sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{ .name = "price", .run = Host.price }},
+    })},
 });
 defer sandbox.deinit();
 var session = try sandbox.js.session.create(.{});
@@ -83,9 +80,10 @@ defer second.deinit();
 ```rust
 // Log the tool calls of one turn, then stop listening.
 use zembed::{Call, Event, EventKind, json};
-let market = sandbox::tool("market")
-    .action("price", |_, _| async { Ok(json!(21)) });
-let sandbox = Sandbox::with_tool(market)?;
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("market")
+        .action("price", |_, _| async { Ok(json!(21)) }),
+)?;
 let mut session = sandbox.js.new_session()?;
 let quote = "text(await sandbox.market.price())";
 

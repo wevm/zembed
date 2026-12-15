@@ -73,11 +73,9 @@ The parent prints `42`. The child printed nothing, so only the total crosses bac
 import { Sandbox } from 'zembed'
 import { tool } from 'zembed/tools'
 
-const market = tool({
-  name: 'market',
-  actions: { price: () => 21 },
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
 })
-await using sandbox = await Sandbox.create({ tools: [market] })
 
 const source = "text('start'); text(await sandbox.market.price())"
 const result = await sandbox.js.exec(source, { tools: ['js'] }) // [!code highlight]
@@ -116,9 +114,10 @@ std.debug.print("{s} {s}\n", .{ diag.tool.?, diag.output[0].text });
 
 ```rust
 // Keep only JavaScript for this run, then call the market tool.
-let market = sandbox::tool("market")
-    .action("price", |_, _| async { Ok(zembed::json!(21)) });
-let sandbox = Sandbox::with_tool(market)?;
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("market")
+        .action("price", |_, _| async { Ok(zembed::json!(21)) }),
+)?;
 
 let source = "text('start'); text(await sandbox.market.price())";
 let only_js = sandbox::Exec::default().tools(vec!["js".into()]);

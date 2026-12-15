@@ -54,15 +54,19 @@ std.debug.print("{s}\n", .{result.output[0].text});
 ```rust
 // Keep the region on a view, then read both in a script.
 // Enable the node feature.
-let mut js = sandbox::JavaScriptOptions::default();
-js.lib = vec![sandbox::Library::Node];
 let sandbox = Sandbox::create(sandbox::Create {
     env: [
         ("API_KEY".into(), "secret-key".into()),
         ("REGION".into(), "eu-west-1".into()),
     ]
     .into(),
-    tools: vec![js.into()],
+    tools: vec![
+        sandbox::JavaScriptOptions {
+            lib: vec![sandbox::Library::Node],
+            ..Default::default()
+        }
+        .into(),
+    ],
     ..Default::default()
 })?;
 
