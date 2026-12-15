@@ -3,7 +3,7 @@
  * @module
  */
 import * as Fs from 'node:fs/promises'
-import { type Cell, type CellEvent, Sandbox, type Session } from 'zembed'
+import { type Cell, type CellEvent, type Json, Sandbox, type Session } from 'zembed'
 import { memory } from 'zembed/stores'
 import { javascript, network, tool } from 'zembed/tools'
 
@@ -242,6 +242,80 @@ describe('spawn', () => {
     } finally {
       cell.close()
     }
+  })
+
+  test('runs supplied tools and timers in for await and yields only the host calls', async () => {
+    await using sandbox = await Sandbox.create({
+      tools: [
+        tool({ name: 'math', actions: { add: (n: Json) => Number(n) + 1 } }),
+        tool({ name: 'slow', actions: { get: async () => 7 } }),
+      ],
+    })
+    const source = `
+      const t = await new Promise(r => setTimeout(() => r('timer'), 5))
+      const [a, b] = await Promise.all([tools.slow.get(), tools.read({ path: 'a' })])
+      const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+      text([t, a, b, await tools.math.add(1), child.output[0].text])`
+    const cell = sandbox.js.spawn(source)
+    const seen: Json[] = []
+    const snapshots: Uint8Array[] = []
+    for await (const state of cell) {
+      seen.push(state.pending.map((call) => (call.type === 'tool' ? call.name : 'timer')))
+      snapshots.push(cell.snapshot())
+      for (const call of state.pending) cell.resolve({ id: call.id, value: 'B' })
+    }
+    const text = '["timer",7,"B",2,"42"]'
+    expect(seen).toStrictEqual([['read']])
+    expect(cell.result).toStrictEqual({
+      output: [{ text, type: 'text' }],
+      status: 'ok',
+      stored: {},
+    })
+    // The snapshot holds no supplied call in flight, so the restored cell runs each one once.
+    const restored = sandbox.js.restore({ snapshot: snapshots[0]! })
+    for await (const state of restored)
+      for (const call of state.pending) restored.resolve({ id: call.id, value: 'B' })
+    expect(restored.result?.output).toStrictEqual([{ text, type: 'text' }])
+  })
+
+  test('closes on break, refuses a busy snapshot, needs an answer each pass', async () => {
+    let finish = (_value: Json) => {}
+    await using sandbox = await Sandbox.create({
+      tools: [
+        tool({ name: 'slow', actions: { get: () => new Promise<Json>((r) => (finish = r)) } }),
+      ],
+    })
+    const early = sandbox.js.spawn('await tools.other(); text(1)')
+    for await (const _ of early) break
+    expect(() => early.snapshot()).toThrow('closed')
+
+    const stuck = sandbox.js.spawn('await tools.other()')
+    await expect(async () => {
+      for await (const _ of stuck) continue
+    }).rejects.toThrow(expect.objectContaining({ code: 'unanswered' }))
+
+    const busy = sandbox.js.spawn('text(await tools.slow.get())')
+    const step = busy[Symbol.asyncIterator]().next()
+    await new Promise((resolve) => setTimeout(resolve, 1))
+    expect(() => busy.snapshot()).toThrow(expect.objectContaining({ code: 'busy' }))
+    finish(9)
+    expect((await step).done).toBe(true)
+    expect(busy.result?.output).toStrictEqual([{ text: '9', type: 'text' }])
+
+    // A host that drives the cell by hand still answers supplied calls itself.
+    const hand = sandbox.js.spawn('text(await tools.slow.get())')
+    expect(hand.resolve({ id: 1, value: 3 }).events).toStrictEqual([{ text: '3', type: 'text' }])
+
+    const timed = sandbox.js.spawn("await new Promise(r => setTimeout(r, 1)); text('fired')", {
+      timers: 'manual',
+    })
+    const fired: Json[] = []
+    for await (const state of timed) {
+      fired.push(state.pending)
+      timed.resolve({ id: 1, value: null })
+    }
+    expect(fired).toStrictEqual([[{ delayMs: 1, id: 1, type: 'timer' }]])
+    expect(timed.result?.output).toStrictEqual([{ text: 'fired', type: 'text' }])
   })
 
   test('erases types by default and parses JavaScript when a cell or turn opts out', async () => {

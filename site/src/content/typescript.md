@@ -57,8 +57,10 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 
-// [!code highlight:4]
-await session.exec('globalThis.quote = (units: number) => units * 21')
+// [!code highlight:6]
+await session.exec(
+  'globalThis.quote = (units: number) => units * 21',
+)
 const next = await session.exec('text(quote(2))', {
   typescript: false,
 })
@@ -87,12 +89,15 @@ std.debug.print("{s}\n", .{next.output[0].text}); // 42
 use zembed::ExecOptions;
 let mut session = sandbox.js.new_session()?;
 
-// [!code highlight:6]
+// [!code highlight:9]
 session
     .exec("globalThis.quote = (units: number) => units * 21")
     .await?;
 let next = session
-    .exec_with("text(quote(2))", ExecOptions::default().typescript(false))
+    .exec_with(
+        "text(quote(2))",
+        ExecOptions::default().typescript(false),
+    )
     .await?;
 
 assert_eq!(next.output, [zembed::Output::Text("42".into())]);

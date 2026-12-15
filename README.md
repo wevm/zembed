@@ -208,8 +208,32 @@ const cell = sandbox.js.spawn(
 )
 const call = cell.state.pending[0]!
 // [{ text: '["1.4.0",0.8202466665411988,1797327000000]', type: 'text' }]
-console.log(cell.resolve({ id: call.id, now: Date.UTC(2026, 11, 15, 9, 30), value: '1.4.0' }).events)
+console.log(
+  cell.resolve({ id: call.id, now: Date.UTC(2026, 11, 15, 9, 30), value: '1.4.0' }).events,
+)
 cell.close()
+```
+
+#### Run supplied tools in the loop
+
+`for await` runs the sandbox's own tools and timers and returns only the calls the harness owns. Nothing runs between passes, so a snapshot in the loop body is always clean.
+
+```ts
+import { Sandbox } from 'zembed'
+import { tool } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'weather', actions: { today: () => 'sunny' } })],
+})
+
+// The loop runs `weather`. Only `approve` reaches the harness.
+const cell = sandbox.js.spawn(`
+  const ok = await tools.approve({ sky: await tools.weather.today() })
+  text(ok ? 'picnic is on' : 'stay in')`)
+for await (const state of cell)
+  for (const call of state.pending) cell.resolve({ id: call.id, value: true })
+// { output: [{ text: 'picnic is on', type: 'text' }], status: 'ok', stored: {} }
+console.log(cell.result)
 ```
 
 #### Call sandbox tools from JavaScript

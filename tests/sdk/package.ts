@@ -28,6 +28,7 @@ function run(source: string) {
 
 run('bindings/ts/examples/basic.ts')
 run('bindings/ts/examples/deterministic.ts')
+run('bindings/ts/examples/loop.ts')
 run('bindings/ts/examples/inputs.ts')
 run('bindings/ts/examples/network.ts')
 run('bindings/ts/examples/images.ts')

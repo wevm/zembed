@@ -4,7 +4,7 @@ A manual cell stops at each tool call and lets the harness settle it by hand. A 
 
 `sandbox.js.spawn(source, options?)` starts a standalone cell. `session.spawn(source, options?)` starts a manual turn in a [session](#sessions). Both run until the first stop and return a live cell synchronously.
 
-**A manual cell runs no tool automatically.** The guest's `tools` proxy turns each call into a pending request, even for a registered tool. `tools.market.price(input)` creates a call named `market.price`.
+**`resolve` and `reject` run no tool automatically.** The guest's `tools` proxy turns each call into a pending request, even for a registered tool. `tools.market.price(input)` creates a call named `market.price`. To let the sandbox answer its own tools, drive the cell with [`for await`](#manual).
 
 Inspect `cell.state` after every step. `events` lists the new effects since the last step. `pending` lists every call still outstanding, so an older call can stay pending without a new event.
 
@@ -129,7 +129,77 @@ assert_eq!(
 
 The guest catches the error, emits `CRM offline` and ends with `ok`. An uncaught rejection fails the cell instead.
 
-## Repeat a cell
+**`for await` runs the sandbox's own tools and returns only the harness's calls.** The loop proceeds through pauses, runs each registered action, file call and nested `sandbox.js.exec`, and fires timers. It stops only when every pending call belongs to the harness. Zig calls `cell.next()` in a `while` loop, and Rust awaits `cell.next()`.
+
+**A snapshot in the loop body is always clean.** Supplied calls run only inside the loop, never between passes, so a checkpoint holds no half-done tool. A snapshot taken while a supplied call runs throws `busy`. Zig and Rust return only after the work settles, so their snapshots cannot see it.
+
+**Answer at least one call in each pass.** A pass that answers nothing fails with `unanswered`, `error.Unanswered` or `Error::Unanswered`, and closes the cell. Leaving the loop early also closes it. Once the loop ends, `cell.result` holds the status and output that `exec` returns. Zig reads it with `cell.result(diagnostics)`, and Rust with `cell.result()`.
+
+**Example: run the weather tool, ask the harness to approve.** The sandbox supplies `weather`, so the loop runs it. Only `approve` reaches the harness.
+
+```ts
+// Answer only the calls the sandbox cannot.
+import { Sandbox } from 'zembed'
+import { tool } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [
+    tool({ name: 'weather', actions: { today: () => 'sunny' } }),
+  ],
+})
+const cell = sandbox.js.spawn(`
+  const sky = await tools.weather.today()
+  const ok = await tools.approve({ plan: 'picnic', sky })
+  text(ok ? 'picnic is on' : 'stay in')`)
+
+// [!code highlight:4]
+for await (const state of cell) {
+  for (const call of state.pending)
+    cell.resolve({ id: call.id, value: true })
+}
+console.log(cell.result)
+// { output: [{ text: 'picnic is on', type: 'text' }], status: 'ok', stored: {} }
+```
+
+```zig
+// Answer only the calls the sandbox cannot.
+var cell = try sandbox.js.spawn(
+    \\const sky = await tools.weather.today()
+    \\const ok = await tools.approve({ plan: 'picnic', sky })
+    \\text(ok ? 'picnic is on' : 'stay in')
+, .{});
+defer cell.deinit();
+// [!code highlight:3]
+while (try cell.next()) |state| {
+    for (state.pending) |call| try cell.resolve(.{ .id = call.id, .value = "true" });
+}
+var run = try cell.result(null);
+defer run.deinit();
+// picnic is on
+```
+
+```rust
+// Answer only the calls the sandbox cannot.
+let mut cell = sandbox.js.spawn(
+    "const sky = await tools.weather.today()
+     const ok = await tools.approve({ plan: 'picnic', sky })
+     text(ok ? 'picnic is on' : 'stay in')",
+)?;
+// [!code highlight:7]
+while let Some(state) = cell.next().await? {
+    let ids: Vec<u32> =
+        state.pending.iter().map(|call| call.id()).collect();
+    for id in ids {
+        cell.resolve(id, true)?;
+    }
+}
+let run = cell.result().ok_or("no result")??;
+// [Text("picnic is on")]
+```
+
+Each program prints `picnic is on` after one pass. The [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/loop.ts), [Zig](https://github.com/wevm/zembed/blob/main/examples/loop.zig) and [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/loop.rs) examples run it.
+
+**Pass `timers: 'manual'` to own time.** Each timer then stays in `pending` for the harness to fire with `resolve({ id })`. Zig passes `.timers = .manual`, and Rust `SpawnOptions::default().timers(Timers::Manual)`. The default `auto` fires timers inside the loop.
 
 **A deterministic cell runs the same way every time it gets the same answers.** Pass `deterministic: { seed, startedAt }` to `spawn`. `Math.random()` and `crypto` then draw from `seed`, and `Date` reads `startedAt` until an answer moves it. `performance.now()` counts from `startedAt`. The sandbox's `clock` and `random` sources no longer apply.
 
@@ -146,14 +216,21 @@ import { Sandbox } from 'zembed'
 await using sandbox = await Sandbox.create()
 
 const release = () => {
-  const cell = sandbox.js.spawn(`
+  const cell = sandbox.js.spawn(
+    `
     const id = Math.random().toString(36).slice(2, 8)
     const version = await tools.version()
-    text(\`\${version} \${id} \${new Date().toISOString()}\`)`, {
-    deterministic: { seed: 7, startedAt: Date.UTC(2026, 11, 15) }, // [!code highlight]
-  })
+    text(\`\${version} \${id} \${new Date().toISOString()}\`)`,
+    {
+      deterministic: { seed: 7, startedAt: Date.UTC(2026, 11, 15) }, // [!code highlight]
+    },
+  )
   const call = cell.state.pending[0]!
-  const state = cell.resolve({ id: call.id, now: Date.UTC(2026, 11, 15, 9, 30), value: '1.4.0' })
+  const state = cell.resolve({
+    id: call.id,
+    now: Date.UTC(2026, 11, 15, 9, 30),
+    value: '1.4.0',
+  })
   cell.close()
   return state.events[0]
 }
@@ -164,11 +241,12 @@ console.log(release())
 
 ```zig
 // Run the cell twice with one seed and one answer.
+// [!code highlight:5]
 var cell = try sandbox.js.spawn(
     \\const id = Math.random().toString(36).slice(2, 8)
     \\const version = await tools.version()
     \\text(`${version} ${id} ${new Date().toISOString()}`)
-, .{ .deterministic = .{ .seed = 7, .started_at = 1797292800000 } }); // [!code highlight]
+, .{ .deterministic = .{ .seed = 7, .started_at = 1797292800000 } });
 defer cell.deinit();
 const call = cell.state().pending[0];
 try cell.resolve(.{ .id = call.id, .now = 1797327000000, .value = "\"1.4.0\"" });
@@ -184,7 +262,8 @@ let mut cell = sandbox.js.spawn_with(
     SpawnOptions::default().deterministic(7, 1_797_292_800_000.0), // [!code highlight]
 )?;
 let id = cell.state().pending[0].id();
-let state = cell.resolve_at(id, json!("1.4.0"), 1_797_327_000_000.0)?;
+let state =
+    cell.resolve_at(id, json!("1.4.0"), 1_797_327_000_000.0)?;
 // [Output(Text("1.4.0 tj1ffa 2026-12-15T09:30:00.000Z"))]
 ```
 

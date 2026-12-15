@@ -67,6 +67,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut input = Vec::new();
     io::stdin().take(8 << 20).read_to_end(&mut input)?;
+    if source.as_deref() == Some("--loop") {
+        return looped(&sandbox, &slice.ok_or("missing source")?, &input, &mut out);
+    }
     if let Some(next) = args.next() {
         if source.as_deref() == Some("--admission") {
             return admission(&sandbox, &slice.ok_or("missing source")?, &next);
@@ -260,6 +263,58 @@ fn sources(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error:
 }
 
 // The private file actions resolve immediately. The driver yields between replies.
+// Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.
+fn looped(
+    sandbox: &Sandbox,
+    source: &str,
+    input: &[u8],
+    out: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut cell = if input.is_empty() {
+        sandbox.js.spawn(source)?
+    } else {
+        sandbox.js.restore(input)?
+    };
+    while let Some(state) = block(cell.next())? {
+        describe(state, out)?;
+        let id = state.pending.first().ok_or("no call")?.id();
+        if input.is_empty() {
+            writeln!(out)?;
+            out.write_all(&cell.snapshot()?)?;
+            return Ok(());
+        }
+        cell.resolve(id, json!(42))?;
+    }
+    let run = cell.result().ok_or("no result")??;
+    write!(out, "result:")?;
+    for item in &run.output {
+        let Output::Text(text) = item else {
+            return Err("expected text".into());
+        };
+        write!(out, "text:{text}|")?;
+    }
+    writeln!(out)?;
+    Ok(())
+}
+
+// Wait for wakes, so a timer's alarm thread can finish the pass.
+fn block<F: Future>(future: F) -> F::Output {
+    struct Parker(std::thread::Thread);
+    impl std::task::Wake for Parker {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.0.unpark();
+        }
+    }
+    let mut run = pin!(future);
+    let waker = Waker::from(std::sync::Arc::new(Parker(std::thread::current())));
+    loop {
+        if let Poll::Ready(output) = run.as_mut().poll(&mut Context::from_waker(&waker)) {
+            return output;
+        }
+        std::thread::park_timeout(std::time::Duration::from_millis(100));
+    }
+}
+
 fn drive<F: Future>(future: F) -> io::Result<F::Output> {
     let mut run = pin!(future);
     for _ in 0..1024 {

@@ -301,6 +301,7 @@ impl Session<'_> {
     /// Returns an error on an unavailable session or invalid report.
     pub fn spawn_with(&mut self, source: &str, options: TurnOptions) -> Result<Turn<'_>, Error> {
         self.begin(source, options, true, "")?;
+        self.cell.supplied = self.runtime.supplied(crate::Timers::Auto);
         Ok(Turn {
             cell: &mut self.cell,
             phase: &mut self.phase,
@@ -355,6 +356,20 @@ impl Turn<'_> {
     /// Borrow the last stop.
     pub fn state(&self) -> &State {
         self.cell.state()
+    }
+
+    /// Run the session's tools and timers until only the host's calls remain, as
+    /// [`Cell::next`].
+    ///
+    /// # Errors
+    /// Returns an error on close, an unanswered pass or an invalid report.
+    pub async fn next(&mut self) -> Result<Option<&State>, Error> {
+        self.cell.next().await
+    }
+
+    /// Take the turn's outcome once [`Turn::next`] returns `None`, as [`Cell::result`].
+    pub fn result(&mut self) -> Option<Result<crate::Run, crate::RunError>> {
+        self.cell.result()
     }
 
     /// Move the current effects to the host without losing pending calls.

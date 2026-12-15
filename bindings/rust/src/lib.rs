@@ -246,6 +246,18 @@ pub struct SpawnOptions<'a> {
     /// Seed the clock and `Math.random` so a replay with the same answers repeats the run.
     /// `None` reads the sandbox's clock and random sources.
     pub deterministic: Option<Deterministic>,
+    /// Who fires timers when [`Cell::next`] drives the cell.
+    pub timers: Timers,
+}
+
+/// Who fires a cell's timers inside [`Cell::next`].
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum Timers {
+    /// `next` waits for each timer and fires it.
+    #[default]
+    Auto,
+    /// Each timer stays in `pending` for a host that owns time.
+    Manual,
 }
 
 /// A repeatable cell. `Date` reads `started_at` until a settled call passes a later `now`,
@@ -270,6 +282,7 @@ impl Default for SpawnOptions<'_> {
             context: None,
             storage_bytes: 1 << 20,
             deterministic: None,
+            timers: Timers::Auto,
         }
     }
 }
@@ -307,6 +320,13 @@ impl<'a> SpawnOptions<'a> {
     #[must_use]
     pub const fn slice(mut self, fuel: u64) -> Self {
         self.limits.slice = fuel;
+        self
+    }
+
+    /// Choose who fires timers inside [`Cell::next`].
+    #[must_use]
+    pub const fn timers(mut self, timers: Timers) -> Self {
+        self.timers = timers;
         self
     }
 
@@ -482,6 +502,8 @@ pub enum Error {
     Timer,
     /// The requested delay exceeds the 32-bit millisecond limit.
     TimerLimit,
+    /// [`Cell::next`] found no call settled since its last return.
+    Unanswered,
 }
 
 impl fmt::Display for Error {
@@ -501,6 +523,7 @@ impl fmt::Display for Error {
             Self::Canceled => "run canceled",
             Self::Timer => "cannot start timer",
             Self::TimerLimit => "invalid timer delay",
+            Self::Unanswered => "no call answered since the last pass",
         })
     }
 }
@@ -548,6 +571,7 @@ impl sandbox::JavaScript {
         }
         let status = handle.spawn(source, self.shared.language(options.typescript), &context)?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
+        cell.supplied = self.supplied(options.timers);
         cell.update(status)?;
         Ok(cell)
     }
@@ -651,6 +675,7 @@ impl sandbox::JavaScript {
         let mut handle = handle;
         handle.journal(self.shared.journal.as_ref());
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
+        cell.supplied = self.supplied(Timers::Auto);
         if status != Status::Ok {
             cell.recover_pending = status == Status::Paused;
             cell.update(status)?;
@@ -666,6 +691,13 @@ pub struct Cell {
     owner: Option<Arc<sandbox::Shared>>,
     state: State,
     recover_pending: bool,
+    /// The [`Cell::next`] loop, absent while a pass runs and after a pass fails.
+    supplied: Option<Box<run::Loop>>,
+    /// Set while a pass runs. A pass dropped or failed midway leaves it set and closes the cell.
+    passing: bool,
+    /// Counts reports and settlements, so the loop reads each report once and needs an answer.
+    steps: u64,
+    settled: u64,
 }
 
 impl Cell {
@@ -680,6 +712,10 @@ impl Cell {
                 error: None,
             },
             recover_pending: false,
+            supplied: None,
+            passing: false,
+            steps: 0,
+            settled: 0,
         }
     }
 
@@ -774,6 +810,18 @@ impl Cell {
         failed: bool,
         now: Option<f64>,
     ) -> Result<&State, Error> {
+        self.usable()?;
+        self.settle_inner(id, value, failed, now)
+    }
+
+    // The `next` loop settles here while its pass holds the cell.
+    fn settle_inner(
+        &mut self,
+        id: u32,
+        value: &str,
+        failed: bool,
+        now: Option<f64>,
+    ) -> Result<&State, Error> {
         if let Some(owner) = &self.owner {
             owner.check()?;
         }
@@ -791,6 +839,7 @@ impl Cell {
         }
         let status = self.handle.settle(id, value, failed)?;
         self.state.pending.remove(index);
+        self.settled += 1;
         self.update(status)
     }
 
@@ -799,9 +848,12 @@ impl Cell {
     /// # Errors
     /// Returns an error outside a pause or on an invalid report.
     pub fn proceed(&mut self) -> Result<&State, Error> {
-        if let Some(owner) = &self.owner {
-            owner.check()?;
-        }
+        self.usable()?;
+        self.advance()
+    }
+
+    // The `next` loop proceeds here while its pass holds the cell.
+    fn advance(&mut self) -> Result<&State, Error> {
         if self.state.status != Status::Paused {
             return Err(Error::NotPaused);
         }
@@ -814,16 +866,48 @@ impl Cell {
     /// # Errors
     /// Returns an error after termination or when the snapshot exceeds 8 MiB.
     pub fn snapshot(&mut self) -> Result<Vec<u8>, Error> {
-        if let Some(owner) = &self.owner {
-            owner.check()?;
-        }
+        self.usable()?;
         if !matches!(self.state.status, Status::Waiting | Status::Paused) {
             return Err(Error::Snapshot);
         }
         self.handle.snapshot()
     }
 
+    /// Run the sandbox's tools and timers until every pending call is the host's, then borrow
+    /// the state, or return `None` once the cell ends. No supplied call runs between returns, so
+    /// a snapshot after `next` holds none. Settle at least one call before the next `next`, or
+    /// it returns [`Error::Unanswered`]. The events gather every report since the last return.
+    /// A pass that fails or that the caller drops midway closes the cell.
+    ///
+    /// # Errors
+    /// Returns an error on close, an unanswered pass or an invalid report.
+    pub async fn next(&mut self) -> Result<Option<&State>, Error> {
+        self.usable()?;
+        let mut supplied = self.supplied.take().ok_or(Error::Denied)?;
+        self.passing = true;
+        let more = supplied.pass(self).await?;
+        self.passing = false;
+        self.supplied = Some(supplied);
+        Ok(more.then_some(&self.state))
+    }
+
+    /// Take the outcome once [`Cell::next`] returns `None`, as an automatic run returns it.
+    pub fn result(&mut self) -> Option<Result<Run, RunError>> {
+        self.supplied.as_mut()?.result.take()
+    }
+
+    fn usable(&self) -> Result<(), Error> {
+        if let Some(owner) = &self.owner {
+            owner.check()?;
+        }
+        if self.passing {
+            return Err(Error::Closed);
+        }
+        Ok(())
+    }
+
     fn update(&mut self, status: Status) -> Result<&State, Error> {
+        self.steps += 1;
         self.state.events.clear();
         self.state.error = None;
         self.state.status = status;

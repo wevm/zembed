@@ -22,6 +22,7 @@ pub fn main(init: std.process.Init) !void {
         return admission(init.gpa, box, args[2], args[3]);
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--loop")) return loop(init, box, args[2], input);
     if (args.len == 4) {
         var session = if (input.len == 0)
             try box.js.session.create(.{})
@@ -72,6 +73,30 @@ pub fn main(init: std.process.Init) !void {
         } else return error.TooManySteps;
         try out.writeByte('\n');
     }
+    try out.flush();
+}
+
+// Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.
+fn loop(init: std.process.Init, box: sdk.Sandbox, source: []const u8, input: []const u8) !void {
+    var cell = if (input.len == 0) try box.js.spawn(source, .{}) else try box.js.restore(input);
+    defer cell.deinit();
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    const out = &stdout.interface;
+    while (try cell.next()) |state| {
+        try describe(state, out);
+        if (input.len == 0) {
+            try out.writeByte('\n');
+            try cell.snapshot(out);
+            return out.flush();
+        }
+        try cell.resolve(.{ .id = state.pending[0].id, .value = "42" });
+    }
+    var run = try cell.result(null);
+    defer run.deinit();
+    try out.writeAll("result:");
+    for (run.output) |item| try out.print("text:{s}|", .{item.text});
+    try out.writeByte('\n');
     try out.flush();
 }
 

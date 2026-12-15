@@ -1401,6 +1401,13 @@ impl Scoped {
         Ok(self.driver(grants, true))
     }
 
+    /// The driver a manual cell's `next` loop runs supplied calls with. Unknown calls stay
+    /// with the host. None when the view runs no JavaScript.
+    pub(crate) fn supplied(&self, timers: crate::Timers) -> Option<Box<crate::run::Loop>> {
+        let grants = self.admit_js(None, Limits::default()).ok()?;
+        Some(crate::run::Loop::new(self.driver(grants, false), timers))
+    }
+
     fn driver(&self, mut grants: Grants, session: bool) -> Driver {
         grants.depth += 1;
         let budget = grants
@@ -1704,7 +1711,7 @@ impl Driver {
         usage.output <= 16 << 20
     }
 
-    fn allows(&self, name: &str) -> bool {
+    pub(crate) fn allows(&self, name: &str) -> bool {
         if name == "js.exec" {
             return !self.view.capabilities().languages.is_empty();
         }

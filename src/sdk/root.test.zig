@@ -1232,6 +1232,97 @@ test "spawn: a deterministic cell reads only its seeded clock and generator" {
     try expectError(error.Limit, box.js.spawn("", .{ .deterministic = .{ .seed = 1, .started_at = -1 } }));
 }
 
+test "spawn: next runs supplied tools and timers and returns only the host's calls" {
+    var counter: host.Counter = .{};
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.tool(.{
+        .name = "math",
+        .actions = &.{
+            .{ .name = "price", .run = host.price },
+            .{ .name = "tick", .run = host.Counter.tick, .context = &counter },
+        },
+    }) } });
+    defer box.deinit();
+    const source =
+        \\const t = await new Promise(r => setTimeout(() => r('timer'), 5))
+        \\const [a, b] = await Promise.all([tools.math.tick(), tools.read({ path: 'a' })])
+        \\const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+        \\text(JSON.stringify([t, a, b, await tools.math.price(), child.output[0].text]))
+    ;
+    const want = "[\"timer\",1,\"B\",21,\"42\"]";
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    var cell = try box.js.spawn(source, .{});
+    defer cell.deinit();
+    var passes: u32 = 0;
+    while (try cell.next()) |state| {
+        passes += 1;
+        try expectEqual(1, state.pending.len);
+        try expectEqualStrings("read", state.pending[0].tool);
+        try snapshotOf(&cell, &bytes);
+        try cell.resolve(.{ .id = state.pending[0].id, .value = "\"B\"" });
+    }
+    try expectEqual(1, passes);
+    var run = try cell.result(null);
+    defer run.deinit();
+    try host.expectOnly(run, want);
+    try expectEqual(1, counter.load());
+    // The snapshot holds no supplied call in flight, so the restored cell runs each one once.
+    var restored = try box.js.restore(bytes.written());
+    defer restored.deinit();
+    while (try restored.next()) |state|
+        try restored.resolve(.{ .id = state.pending[0].id, .value = "\"B\"" });
+    var again = try restored.result(null);
+    defer again.deinit();
+    try host.expectOnly(again, want);
+    try expectEqual(1, counter.load());
+}
+
+test "spawn: next needs an answer each pass, and manual timers stay with the host" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
+        .name = "math",
+        .actions = &.{.{ .name = "price", .run = host.price }},
+    }) } });
+    defer box.deinit();
+    var stuck = try box.js.spawn("await tools.other()", .{});
+    defer stuck.deinit();
+    try expect(try stuck.next() != null);
+    try expectError(error.NotPaused, stuck.result(null));
+    try expectError(error.Unanswered, stuck.next());
+    try expectError(error.Closed, stuck.resolve(.{ .id = stuck.state().pending[0].id }));
+    var refused: std.Io.Writer.Allocating = .init(gpa);
+    defer refused.deinit();
+    try expectError(error.WriteFailed, stuck.snapshot(&refused.writer));
+    // A host that drives the cell by hand still answers supplied calls itself.
+    var hand = try box.js.spawn("text(await tools.math.price())", .{});
+    defer hand.deinit();
+    try hand.resolve(.{ .id = hand.state().pending[0].id, .value = "3" });
+    try host.expectEvent(hand.state().events, 0, "3");
+    var timed = try box.js.spawn(
+        "await new Promise(r => setTimeout(r, 1)); text('fired')",
+        .{ .timers = .manual },
+    );
+    defer timed.deinit();
+    var fired: u32 = 0;
+    while (try timed.next()) |state| {
+        try expectEqual(1, state.pending[0].timer_ms.?);
+        try timed.resolve(.{ .id = state.pending[0].id });
+        fired += 1;
+    }
+    try expectEqual(1, fired);
+    var run = try timed.result(null);
+    defer run.deinit();
+    try host.expectOnly(run, "fired");
+    try expectError(error.NotPaused, timed.result(null));
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    var failing = try box.js.spawn("text(await tools.math.price()); throw new Error('boom')", .{});
+    defer failing.deinit();
+    try expect(try failing.next() == null);
+    try expectExecError(error.Failed, failing.result(&diag));
+    try host.expectText(diag.output, 0, "21");
+    try expectEqualStrings("Error: boom", diag.failure.?.message);
+}
+
 test "restore: recovers pending calls without repeating effects" {
     var box = try Sandbox.create(gpa, io, .{});
     defer box.deinit();

@@ -126,8 +126,15 @@ export type State = Stop<'ok' | 'paused' | 'waiting'> & {
   readonly pending: readonly Call[]
 }
 
-/** A manually driven cell. Close it even after a failure. */
-export type Cell = {
+/**
+ * A cell the host drives by hand or with `for await`. Close it even after a failure.
+ *
+ * The loop proceeds through pauses and runs the tools and timers the sandbox supplies. It yields
+ * only when every pending call is the host's, so a `snapshot()` in the loop body is always
+ * clean. The body answers at least one call before the next pass. Leaving the loop early closes
+ * the cell, and `result` holds the outcome once the loop ends.
+ */
+export type Cell = AsyncIterable<State, Result, undefined> & {
   /** Release the cell. Closing a pending turn discards its session. Idempotent. */
   close(): void
   /** Continue a paused cell for another slice. */
@@ -142,7 +149,12 @@ export type Cell = {
    * milliseconds since the Unix epoch. The clock never runs backwards. Other cells ignore it.
    */
   resolve(options: { id: number; value: Json; now?: number }): State
-  /** Copy a paused or waiting cell into an independent byte array. */
+  /** The outcome after `for await` ends, or undefined before then. */
+  readonly result: Result | undefined
+  /**
+   * Copy a paused or waiting cell into an independent byte array. Throws `busy` while a
+   * supplied call or timer runs.
+   */
   snapshot(): Uint8Array
   /** Most recent stop. */
   readonly state: State
@@ -303,6 +315,11 @@ export declare namespace spawn {
     storageBytes?: number
     /** Initial values for load. */
     stored?: Readonly<Record<string, Json>>
+    /**
+     * `auto` fires timers inside `for await`. `manual` leaves each timer in `pending` for a
+     * harness that owns time. @default 'auto'
+     */
+    timers?: 'auto' | 'manual'
   }
 }
 

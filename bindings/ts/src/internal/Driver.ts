@@ -73,8 +73,11 @@ function timer(delay: number, fire: () => void) {
   return () => clearTimeout(handle)
 }
 
-// One consumer waits on the queue, not on each promise again after every reply.
-function queue(options: Run) {
+/**
+ * Run tool calls side by side and deliver their replies one at a time. One consumer waits on
+ * the queue, not on each promise again after every reply.
+ */
+export function queue(options: Pick<Run, 'routes' | 'signal'>) {
   const { signal, routes } = options
   const controller = new AbortController()
   const timers = new Map<number, () => void>()
@@ -99,51 +102,79 @@ function queue(options: Run) {
     push(reply)
   }
 
-  function dispatch(state: State) {
-    for (const call of state.events) {
-      signal?.throwIfAborted()
-      if (call.type === 'tool') {
-        // Delivery runs independently of the other calls in this batch.
-        active++
-        void invoke(call, { signal: controller.signal, routes }).then(finish)
-      } else if (call.type === 'timer') {
-        const { id, delayMs } = call
-        if (state.pending.some((item) => item.id === id))
-          timers.set(
-            id,
-            timer(delayMs, () => push({ id, value: null })),
-          )
-      } else if (call.type === 'timer-cleared') {
-        timers.get(call.id)?.()
-        timers.delete(call.id)
-      }
+  function start(call: Extract<Call, { type: 'tool' }>) {
+    // Delivery runs independently of the other calls in this batch.
+    active++
+    void invoke(call, { signal: controller.signal, routes }).then(finish)
+  }
+
+  function schedule(call: Extract<Call, { type: 'timer' }>) {
+    const { id, delayMs } = call
+    timers.set(
+      id,
+      timer(delayMs, () => push({ id, value: null })),
+    )
+  }
+
+  function clear(id: number) {
+    timers.get(id)?.()
+    timers.delete(id)
+  }
+
+  // A prior answer can clear a timer even after its host callback fired.
+  function take(pending: readonly Call[]) {
+    for (;;) {
+      const reply = replies.shift()
+      if (!reply) return undefined
+      if (!pending.some((call) => call.id === reply.id)) continue
+      timers.delete(reply.id)
+      return reply
     }
   }
 
+  async function wait() {
+    signal?.throwIfAborted()
+    if (replies.length) return
+    await new Promise<void>((resolve) => {
+      wake = resolve
+    })
+    wake = undefined
+  }
+
   return {
+    /** Tool calls still running. */
+    get active() {
+      return active
+    },
+    clear,
     close() {
       signal?.removeEventListener('abort', abort)
       for (const cancel of timers.values()) cancel()
+      timers.clear()
       if (active) controller.abort()
     },
     async next(state: State) {
-      dispatch(state)
-      for (;;) {
+      for (const call of state.events) {
         signal?.throwIfAborted()
-        const reply = replies.shift()
-        if (!reply) {
-          await new Promise<void>((resolve) => {
-            wake = resolve
-          })
-          wake = undefined
-          continue
-        }
-        // A prior answer can clear a timer even after its host callback fired.
-        if (!state.pending.some((call) => call.id === reply.id)) continue
-        timers.delete(reply.id)
-        return reply
+        if (call.type === 'tool') start(call)
+        else if (call.type === 'timer') {
+          if (state.pending.some((item) => item.id === call.id)) schedule(call)
+        } else if (call.type === 'timer-cleared') clear(call.id)
+      }
+      for (;;) {
+        const reply = take(state.pending)
+        if (reply) return reply
+        await wait()
       }
     },
+    schedule,
+    start,
+    take,
+    /** Timers still scheduled. */
+    get timers(): ReadonlySet<number> {
+      return new Set(timers.keys())
+    },
+    wait,
   }
 }
 

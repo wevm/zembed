@@ -1,6 +1,6 @@
 //! Executor-independent host loop. Poll concurrent actions and deliver one reply at each wait.
 use crate::{
-    Call, Cell, Error, Event, Failure, Output, Status, Stored, TurnOptions, Value,
+    Call, Cell, Error, Event, Failure, Output, Status, Stored, Timers, TurnOptions, Value,
     sandbox::{Driver, HostError, Limit, Stop},
 };
 use serde_json::value::RawValue;
@@ -335,6 +335,147 @@ impl Driver {
 
 type Reply = (u32, Result<Box<RawValue>, ActionError>);
 
+/// A manual cell's `next` loop. Supplied calls run only inside a pass, so each return leaves
+/// nothing in flight. The loop never lends the cell's budget, since a lending cell cannot
+/// snapshot. A nested run takes its own budget from the sandbox's limits.
+pub(crate) struct Loop {
+    driver: Driver,
+    work: Work,
+    timers: Timers,
+    output: Vec<Output>,
+    stored: Stored,
+    gathered: Vec<Event>,
+    seen: u64,
+    yielded: Option<u64>,
+    ended: bool,
+    pub(crate) result: Option<Result<Run, RunError>>,
+}
+
+impl Loop {
+    pub(crate) fn new(driver: Driver, timers: Timers) -> Box<Self> {
+        Box::new(Self {
+            driver,
+            work: Work::default(),
+            timers,
+            output: vec![],
+            stored: Stored::new(),
+            gathered: vec![],
+            seen: 0,
+            yielded: None,
+            ended: false,
+            result: None,
+        })
+    }
+
+    /// Run supplied work until only the host's calls remain. False once the cell ends.
+    pub(crate) async fn pass(&mut self, cell: &mut Cell) -> Result<bool, Error> {
+        if self.ended {
+            return Ok(false);
+        }
+        loop {
+            if let Some(owner) = &cell.owner {
+                owner.check()?;
+            }
+            if cell.steps != self.seen {
+                self.seen = cell.steps;
+                if !self.gather(cell) {
+                    return Ok(self.end(cell));
+                }
+            }
+            match cell.state.status {
+                Status::Paused => {
+                    cell.advance()?;
+                    continue;
+                }
+                Status::Waiting => (),
+                Status::Ok | Status::Failed | Status::Limited(_) => return Ok(self.end(cell)),
+            }
+            if cell.state.pending.len() > 256 {
+                self.driver.stop = Some(Stop::Limited(Limit::Operations));
+                return Ok(self.end(cell));
+            }
+            if !self
+                .work
+                .supply(&cell.state.pending, &mut self.driver, self.timers)
+            {
+                return Ok(self.end(cell));
+            }
+            if self.work.busy() {
+                let (id, reply) = poll_fn(|cx| self.work.poll(cx)).await?;
+                // Children's messages reach no listener here, so drop them.
+                drop(self.driver.forwarded());
+                match reply {
+                    Ok(value) => cell.settle_inner(id, value.get(), false, None)?,
+                    Err(reason) => {
+                        let message = Value::from(reason.0).to_string();
+                        cell.settle_inner(id, &message, true, None)?
+                    }
+                };
+                continue;
+            }
+            // Only the host's calls remain. Each pass needs at least one answer.
+            if self.yielded == Some(cell.settled) {
+                return Err(Error::Unanswered);
+            }
+            self.yielded = Some(cell.settled);
+            debug_assert!(!self.work.busy());
+            cell.state.events = std::mem::take(&mut self.gathered);
+            return Ok(true);
+        }
+    }
+
+    fn gather(&mut self, cell: &mut Cell) -> bool {
+        for event in cell.state.events.drain(..) {
+            match &event {
+                Event::Output(item) => {
+                    let size = match item {
+                        Output::Text(text) => text.len(),
+                        Output::Image { data_url, .. } => data_url.len(),
+                    };
+                    if !self.driver.output(size.max(1) as u64) {
+                        self.driver.stop = Some(Stop::Limited(Limit::OutputBytes));
+                        return false;
+                    }
+                    self.output.push(item.clone());
+                }
+                Event::Store { key, value } => {
+                    self.stored.insert(key.clone(), value.clone());
+                }
+                _ => (),
+            }
+            self.gathered.push(event);
+        }
+        true
+    }
+
+    fn end(&mut self, cell: &mut Cell) -> bool {
+        self.ended = true;
+        self.gathered.clear();
+        let output = std::mem::take(&mut self.output);
+        let stored = std::mem::take(&mut self.stored);
+        self.result = Some(if self.driver.stop.is_some() {
+            Err(self.driver.stopped(output, stored))
+        } else {
+            match cell.state.status {
+                Status::Failed => Err(RunError::Failed {
+                    error: cell.state.error.take().unwrap_or_else(|| {
+                        Failure::from("The cell failed without a diagnostic.".to_owned())
+                    }),
+                    output,
+                    stored,
+                }),
+                Status::Limited(limit) => Err(RunError::Limited {
+                    limit,
+                    output,
+                    stored,
+                }),
+                _ => Ok(Run { output, stored }),
+            }
+        });
+        false
+    }
+}
+
 #[derive(Default)]
 struct Work {
     actions: BTreeMap<u32, Dispatched>,
@@ -344,6 +485,44 @@ struct Work {
 }
 
 impl Work {
+    /// Start each supplied call once and schedule automatic timers. False on a refusal.
+    fn supply(&mut self, pending: &[Call], run: &mut Driver, timers: Timers) -> bool {
+        self.timers
+            .retain(|id, _| pending.iter().any(|call| call.id() == *id));
+        let now = std::cell::LazyCell::new(Instant::now);
+        for call in pending {
+            match call {
+                Call::Tool {
+                    id,
+                    tool: name,
+                    input,
+                    ..
+                } => {
+                    if self.actions.contains_key(id)
+                        || self.ready.iter().any(|(done, _)| done == id)
+                        || !run.allows(name)
+                    {
+                        continue;
+                    }
+                    if !run.admit(call) {
+                        return false;
+                    }
+                    self.actions.insert(*id, run.dispatch(name, *id, input));
+                }
+                Call::Timer { id, delay_ms } if timers == Timers::Auto => {
+                    let delay = Duration::from_millis(u64::from(*delay_ms));
+                    self.timers.entry(*id).or_insert(*now + delay);
+                }
+                Call::Timer { .. } => (),
+            }
+        }
+        true
+    }
+
+    fn busy(&self) -> bool {
+        !self.actions.is_empty() || !self.ready.is_empty() || !self.timers.is_empty()
+    }
+
     fn dispatch(&mut self, pending: &[Call], run: &Driver) {
         self.timers
             .retain(|id, _| pending.iter().any(|call| call.id() == *id));

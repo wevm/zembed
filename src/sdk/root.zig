@@ -444,6 +444,8 @@ pub const Options = struct {
     stored: []const Stored = &.{},
     /// Room for writes in addition to the initial values.
     storage_bytes: ?u32 = null,
+    /// `manual` leaves each timer in `pending` for a host that owns time.
+    timers: Cell.Timers = .auto,
 };
 
 /// A repeatable cell. `Date` reads `started_at` until a settled call passes a later `now`,
@@ -882,6 +884,7 @@ pub const Session = struct {
             names,
         ) orelse return error.SessionUnavailable;
         self.generation += 1;
+        cell.drop();
         while (cell.calls.items.len != 0) cell.remove(@intCast(cell.calls.items.len - 1));
         cell.recover_pending = false;
         errdefer self.unavailable = true;
@@ -933,6 +936,18 @@ pub const Turn = struct {
         return active.state();
     }
 
+    /// Run the session's tools and timers until only the host's calls remain, as `Cell.next`.
+    pub fn next(self: Turn) Cell.NextError!?State {
+        const active = try self.cell();
+        return active.next();
+    }
+
+    /// The turn's outcome once `next` returns null, as `Cell.result`.
+    pub fn result(self: Turn, diagnostics: ?*Diagnostics) ExecError!Run {
+        const active = try self.cell();
+        return active.result(diagnostics);
+    }
+
     pub fn proceed(self: Turn) Error!void {
         const active = try self.cell();
         active.proceed() catch |err| return self.failure(err);
@@ -971,6 +986,12 @@ pub const Cell = struct {
     current: State = .{ .status = .paused },
     recover_pending: bool = false,
     adapter: ?*Adapter = null,
+    /// The `next` loop's run and driver, made on the first `next` and kept until deinit.
+    loop: ?*Loop = null,
+    /// Counts reports and settlements, so the loop reads each report once and needs an answer.
+    steps: u64 = 0,
+    settled: u64 = 0,
+    timers: Timers = .auto,
 
     fn init(runtime: CellContext, raw: backend.Cell) Error!Cell {
         var cell: Cell = .{ .runtime = runtime, .raw = raw, .scratch = .init(runtime.allocator) };
@@ -1005,6 +1026,8 @@ pub const Cell = struct {
     }
 
     pub fn deinit(cell: *Cell) void {
+        // Workers borrow the pending calls' strings, so the loop stops before they go.
+        cell.drop();
         while (cell.calls.items.len != 0) cell.remove(@intCast(cell.calls.items.len - 1));
         cell.calls.deinit(cell.runtime.allocator);
         cell.scratch.deinit();
@@ -1043,24 +1066,276 @@ pub const Cell = struct {
 
     pub fn proceed(cell: *Cell) Error!void {
         try cell.runtime.check();
+        if (cell.closed()) return error.Closed;
         try cell.update(try cell.raw.proceed());
     }
 
     /// Writes only the backend snapshot. The caller owns and flushes the writer.
     pub fn snapshot(cell: *Cell, writer: *Io.Writer) Io.Writer.Error!void {
         if (cell.runtime.shared.closed.isSet()) return error.WriteFailed;
+        if (cell.closed()) return error.WriteFailed;
         if (cell.current.status != .paused and cell.current.status != .waiting)
             return error.WriteFailed;
         try cell.raw.snapshot(writer);
     }
 
+    fn closed(cell: *const Cell) bool {
+        const loop = cell.loop orelse return false;
+        return loop.broken;
+    }
+
+    /// `auto` fires timers inside `next`. `manual` leaves each timer in `pending` for the host.
+    pub const Timers = enum { auto, manual };
+
+    pub const NextError = Error || Io.Cancelable || error{Unanswered};
+
+    /// Run the sandbox's tools and timers until every pending call is the host's, then return
+    /// the state, or null once the cell ends. No supplied call runs between returns, so a
+    /// snapshot after `next` holds none. The host settles at least one call before the next
+    /// `next`, or it returns `error.Unanswered`. The events gather every report since the last
+    /// return. The cell owns them until the next `next` or deinit.
+    pub fn next(cell: *Cell) NextError!?State {
+        const loop = try cell.start();
+        if (loop.broken) return error.Closed;
+        if (loop.done) return null;
+        _ = loop.arena.reset(.retain_capacity);
+        loop.events = .empty;
+        const run = &loop.job;
+        // A failed pass can leave supplied calls half done, so the cell closes with it.
+        errdefer {
+            loop.broken = true;
+            loop.driver.workers.cancel(loop.driver.io);
+        }
+        while (true) {
+            try run.shared.io.checkCancel();
+            if (run.policy.closed()) {
+                run.stop = .cancelled;
+                break;
+            }
+            if (cell.steps != loop.seen) {
+                loop.seen = cell.steps;
+                if (!try loop.gather(cell.current.events)) break;
+            }
+            switch (cell.current.status) {
+                .paused => {
+                    try cell.proceed();
+                    continue;
+                },
+                .waiting => {},
+                .ok, .failed, .limited => break,
+            }
+            if (cell.current.pending.len > max_pending) {
+                run.stop = .{ .limited = .operations };
+                break;
+            }
+            if (!try loop.dispatch(cell)) break;
+            if (loop.dispatched.items.len != 0 or loop.driver.timers.items.len != 0) {
+                try loop.wait(cell);
+                continue;
+            }
+            // Only the host's calls remain. Each pass needs at least one answer.
+            if (loop.yielded == cell.settled) return error.Unanswered;
+            loop.yielded = cell.settled;
+            assert(loop.dispatched.items.len == 0);
+            assert(loop.driver.timers.items.len == 0);
+            var view = cell.current;
+            view.events = loop.events.items;
+            return view;
+        }
+        loop.done = true;
+        try loop.outcome.end(cell.current, run.stop);
+        return null;
+    }
+
+    /// The outcome once `next` returns null, as `exec` returns it. The caller owns the run.
+    /// Call it once. Before the loop ends, or a second time, it returns `error.NotPaused`.
+    pub fn result(cell: *Cell, diagnostics: ?*Diagnostics) ExecError!Run {
+        const loop = cell.loop orelse return error.NotPaused;
+        if (loop.broken) return error.Closed;
+        if (!loop.done or loop.taken) return error.NotPaused;
+        loop.taken = true;
+        const outcome = loop.outcome;
+        loop.outcome = .{ .arena = .init(cell.runtime.allocator) };
+        return outcome.finish(diagnostics);
+    }
+
+    fn start(cell: *Cell) Error!*Loop {
+        if (cell.loop) |loop| return loop;
+        try cell.runtime.check();
+        const gpa = cell.runtime.allocator;
+        const loop = try gpa.create(Loop);
+        errdefer gpa.destroy(loop);
+        loop.* = .{
+            .job = .{ .shared = cell.runtime.shared, .policy = cell.runtime.policy },
+            .driver = try Driver.init(cell.runtime, cell.runtime.shared.io),
+            .outcome = .{ .arena = .init(gpa) },
+            .arena = .init(gpa),
+            .timers = cell.timers,
+        };
+        loop.job.attach(&loop.driver.wake);
+        cell.loop = loop;
+        assert(loop.seen == 0);
+        assert(cell.steps != 0);
+        return loop;
+    }
+
+    fn drop(cell: *Cell) void {
+        const loop = cell.loop orelse return;
+        const gpa = cell.runtime.allocator;
+        loop.driver.deinit();
+        loop.job.detach();
+        if (loop.job.meter.tree) |tree| tree.release();
+        loop.outcome.deinit();
+        loop.arena.deinit();
+        loop.dispatched.deinit(gpa);
+        gpa.destroy(loop);
+        cell.loop = null;
+    }
+
+    // The loop never lends the cell's budget, since a lending cell cannot snapshot. A nested
+    // run takes its own budget from the sandbox's limits, as a direct host call does.
+    const Loop = struct {
+        job: Sandbox.Job,
+        driver: Driver,
+        outcome: Outcome,
+        /// Copies of the events since the last return.
+        arena: Arena,
+        events: std.ArrayList(Event) = .empty,
+        /// Supplied tool calls in flight. Timers live in the driver.
+        dispatched: std.ArrayList(u32) = .empty,
+        timers: Timers,
+        seen: u64 = 0,
+        yielded: ?u64 = null,
+        done: bool = false,
+        taken: bool = false,
+        /// Set when a pass fails. Only deinit remains valid.
+        broken: bool = false,
+
+        fn gather(loop: *Loop, events: []const Event) Error!bool {
+            const scratch = loop.arena.allocator();
+            for (events) |event| {
+                try loop.events.append(scratch, try copy(scratch, event));
+                switch (event) {
+                    .output => |item| if (!try loop.outcome.append(item, &loop.job)) {
+                        loop.job.stop = .{ .limited = .output_bytes };
+                        return false;
+                    },
+                    .store => |entry| try loop.outcome.store(entry),
+                    else => {},
+                }
+            }
+            assert(loop.events.items.len >= events.len);
+            return true;
+        }
+
+        fn copy(gpa: Allocator, event: Event) Error!Event {
+            return switch (event) {
+                .call => |call| .{ .call = .{
+                    .id = call.id,
+                    .tool = try gpa.dupe(u8, call.tool),
+                    .input = try gpa.dupe(u8, call.input),
+                    .omitted = call.omitted,
+                    .timer_ms = call.timer_ms,
+                } },
+                .output => |item| .{ .output = try Outcome.copy(gpa, item) },
+                .store => |entry| .{ .store = .{
+                    .key = try gpa.dupe(u8, entry.key),
+                    .value = try gpa.dupe(u8, entry.value),
+                } },
+                .message => |message| .{ .message = .{
+                    .name = try gpa.dupe(u8, message.name),
+                    .data = try gpa.dupe(u8, message.data),
+                } },
+                .cleared, .yield => event,
+            };
+        }
+
+        // Start each supplied call once. A refusal stops the loop, as it stops `exec`.
+        fn dispatch(loop: *Loop, cell: *Cell) (Error || Io.Cancelable)!bool {
+            const driver = &loop.driver;
+            const gpa = cell.runtime.allocator;
+            var i: u32 = 0;
+            while (i < driver.timers.items.len) {
+                if (cell.find(driver.timers.items[i].id) == null) {
+                    _ = driver.timers.orderedRemove(i);
+                } else i += 1;
+            }
+            for (cell.calls.items) |call| {
+                if (std.mem.indexOfScalar(u32, loop.dispatched.items, call.id) != null) continue;
+                if (call.timer_ms) |delay| {
+                    if (loop.timers == .manual) continue;
+                    if (loop.timer(call.id)) continue;
+                    try driver.timers.append(gpa, .{ .id = call.id, .deadline = .fromNow(
+                        driver.io,
+                        .{ .clock = .awake, .raw = .fromMilliseconds(delay) },
+                    ) });
+                    continue;
+                }
+                if (loop.job.action(call) == null) continue;
+                if (!loop.job.admit(call)) return false;
+                try loop.dispatched.append(gpa, call.id);
+                // Inline fallback can block the control thread on its own cancellation.
+                driver.workers.concurrent(driver.io, Driver.invoke, .{ driver, &loop.job, call }) catch
+                    return error.Limit;
+            }
+            return true;
+        }
+
+        fn timer(loop: *const Loop, id: u32) bool {
+            for (loop.driver.timers.items) |item| if (item.id == id) return true;
+            return false;
+        }
+
+        // Settle one answer or the earliest timer, whichever comes first.
+        fn wait(loop: *Loop, cell: *Cell) (Error || Io.Cancelable)!void {
+            const driver = &loop.driver;
+            var first: ?Driver.Timer = null;
+            for (driver.timers.items) |item| {
+                if (first == null or item.deadline.compare(.lt, first.?.deadline)) first = item;
+            }
+            const timeout: Io.Timeout = if (first) |item| .{ .deadline = item.deadline } else .none;
+            while (true) {
+                // Reset before reading the queue. A worker that races the read sets it again.
+                driver.wake.reset();
+                if (loop.job.policy.closed()) return;
+                var ready: [1]Driver.Completion = undefined;
+                const n = driver.answers.get(driver.io, &ready, 0) catch |err| switch (err) {
+                    error.Canceled => return error.Canceled,
+                    error.Closed => unreachable,
+                };
+                if (n != 0) {
+                    const id = ready[0].id;
+                    defer if (ready[0].owned) |bytes| driver.gpa.free(bytes);
+                    const index = std.mem.indexOfScalar(u32, loop.dispatched.items, id).?;
+                    _ = loop.dispatched.swapRemove(index);
+                    return switch (try ready[0].answer) {
+                        .value => |value| cell.resolve(.{ .id = id, .value = value }),
+                        .message => |message| cell.reject(.{ .id = id, .message = message }),
+                    };
+                }
+                driver.wake.waitTimeout(driver.io, timeout) catch |err| switch (err) {
+                    error.Canceled => return error.Canceled,
+                    error.Timeout => {
+                        for (driver.timers.items, 0..) |item, i| if (item.id == first.?.id) {
+                            _ = driver.timers.orderedRemove(i);
+                            break;
+                        };
+                        return cell.resolve(.{ .id = first.?.id });
+                    },
+                };
+            }
+        }
+    };
+
     fn settle(cell: *Cell, id: u32, value: []const u8, failed: bool, now: ?f64) Error!void {
         try cell.runtime.check();
+        if (cell.closed()) return error.Closed;
         if (cell.current.status != .waiting) return error.UnknownCall;
         const index = cell.find(id) orelse return error.UnknownCall;
         if (now) |time| cell.raw.advance(time);
         const status = try cell.raw.resolve(id, value, failed);
         cell.remove(index);
+        cell.settled += 1;
         try cell.update(status);
     }
 
@@ -1094,6 +1369,7 @@ pub const Cell = struct {
 
     fn update(cell: *Cell, stop: backend.State) Error!void {
         _ = cell.scratch.reset(.retain_capacity);
+        cell.steps += 1;
         cell.current = .{ .status = switch (stop) {
             .waiting => .waiting,
             .paused => .paused,
@@ -2707,7 +2983,7 @@ pub const Sandbox = struct {
 
         /// The caller owns the manual cell. The machine and grants must outlive it.
         pub fn spawn(self: *const JavaScript, source: []const u8, options: Options) Error!Cell {
-            return self.session.runtime.create(.{
+            var cell = try self.session.runtime.create(.{
                 .all_tools = options.all_tools,
                 .bytes = options.bytes,
                 .context = options.context,
@@ -2715,6 +2991,8 @@ pub const Sandbox = struct {
                 .stored = options.stored,
                 .storage_bytes = options.storage_bytes,
             }, .{ .source = source, .typescript = options.typescript, .deterministic = options.deterministic });
+            cell.timers = options.timers;
+            return cell;
         }
 
         /// Restore outstanding calls without dispatching them or retaining the bytes.
@@ -3243,7 +3521,7 @@ pub const Sandbox = struct {
             assert(child.depth < 16);
             child.depth += 1;
             child.meter = self.policy.meter orelse &self.meter;
-            child.parent_tree = self.meter.tree.?;
+            child.parent_tree = self.meter.tree orelse self.policy.parent_tree;
             var run: Job = .{
                 .shared = self.shared,
                 .policy = &child,

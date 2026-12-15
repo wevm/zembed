@@ -2,10 +2,14 @@
 #[path = "support.test.rs"]
 mod support;
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicU32, Ordering},
+};
 use support::wait;
 use zembed::{
-    Call, Deterministic, Error, Event, ExecOptions, Limits, Output, Sandbox, SessionOptions,
-    SpawnOptions, Status, json, sandbox,
+    Call, Deterministic, Error, Event, ExecOptions, Limits, Output, RunError, Sandbox,
+    SessionOptions, SpawnOptions, Status, Timers, Value, json, sandbox,
 };
 
 #[test]
@@ -466,6 +470,7 @@ fn errors_read_as_distinct_lowercase_messages() {
         Error::Canceled,
         Error::Timer,
         Error::TimerLimit,
+        Error::Unanswered,
     ];
     let messages: std::collections::BTreeSet<String> =
         errors.iter().map(ToString::to_string).collect();
@@ -477,4 +482,99 @@ fn errors_read_as_distinct_lowercase_messages() {
         );
         assert!(!message.ends_with('.'), "{message}");
     }
+}
+
+#[test]
+fn next_runs_supplied_tools_and_timers_and_returns_only_host_calls()
+-> Result<(), Box<dyn std::error::Error>> {
+    let ticks = Arc::new(AtomicU32::new(0));
+    let counter = Arc::clone(&ticks);
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::javascript(),
+            sandbox::fs(),
+            sandbox::tool("math")
+                .action("price", |_, _: Value| async { Ok(json!(21)) })
+                .action("tick", move |_, _: Value| {
+                    let n = counter.fetch_add(1, Ordering::SeqCst) + 1;
+                    async move { Ok(json!(n)) }
+                }),
+        ],
+        ..Default::default()
+    })?;
+    let source = "const t = await new Promise(r => setTimeout(() => r('timer'), 5))
+        const [a, b] = await Promise.all([tools.math.tick(), tools.read({ path: 'a' })])
+        const child = await sandbox.js.exec('text(6 * 7)', { tools: ['js'] })
+        text(JSON.stringify([t, a, b, await tools.math.price(), child.output[0].text]))";
+    let want = vec![Output::Text(r#"["timer",1,"B",21,"42"]"#.into())];
+    let mut cell = sandbox.js.spawn(source)?;
+    let mut snapshot = vec![];
+    let mut passes = 0;
+    while let Some(state) = wait(cell.next())? {
+        passes += 1;
+        let [Call::Tool { id, tool, .. }] = state.pending.as_slice() else {
+            return Err(format!("{:?}", state.pending).into());
+        };
+        assert_eq!(tool, "read");
+        let id = *id;
+        snapshot = cell.snapshot()?;
+        cell.resolve(id, "B")?;
+    }
+    assert_eq!(passes, 1);
+    assert_eq!(cell.result().ok_or("no result")??.output, want);
+    assert!(cell.result().is_none());
+    assert_eq!(ticks.load(Ordering::SeqCst), 1);
+    // The snapshot holds no supplied call in flight, so the restored cell runs each one once.
+    let mut restored = sandbox.js.restore(&snapshot)?;
+    while let Some(state) = wait(restored.next())? {
+        let id = state.pending.first().ok_or("no call")?.id();
+        restored.resolve(id, "B")?;
+    }
+    assert_eq!(restored.result().ok_or("no result")??.output, want);
+    assert_eq!(ticks.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn next_needs_an_answer_each_pass_and_leaves_manual_timers_to_the_host()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::javascript(),
+            sandbox::tool("math").action("price", |_, _: Value| async { Ok(json!(21)) }),
+        ],
+        ..Default::default()
+    })?;
+    let mut stuck = sandbox.js.spawn("await tools.other()")?;
+    assert!(wait(stuck.next())?.is_some());
+    assert!(stuck.result().is_none());
+    assert_eq!(wait(stuck.next()).err(), Some(Error::Unanswered));
+    assert_eq!(stuck.resolve(1, 1).err(), Some(Error::Closed));
+    assert_eq!(stuck.snapshot().err(), Some(Error::Closed));
+    // A host that drives the cell by hand still answers supplied calls itself.
+    let mut hand = sandbox.js.spawn("text(await tools.math.price())")?;
+    let events = &hand.resolve(1, 3)?.events;
+    assert_eq!(events, &[Event::Output(Output::Text("3".into()))]);
+    let mut timed = sandbox.js.spawn_with(
+        "await new Promise(r => setTimeout(r, 1)); text('fired')",
+        SpawnOptions::default().timers(Timers::Manual),
+    )?;
+    let mut fired = vec![];
+    while let Some(state) = wait(timed.next())? {
+        fired.push(state.pending.clone());
+        timed.resolve(1, Value::Null)?;
+    }
+    assert_eq!(fired, [vec![Call::Timer { id: 1, delay_ms: 1 }]]);
+    let run = timed.result().ok_or("no result")??;
+    assert_eq!(run.output, [Output::Text("fired".into())]);
+    let mut failing = sandbox
+        .js
+        .spawn("text(await tools.math.price()); throw new Error('boom')")?;
+    assert!(wait(failing.next())?.is_none());
+    let Some(Err(RunError::Failed { error, output, .. })) = failing.result() else {
+        return Err("expected a failure".into());
+    };
+    assert_eq!(error.message, "Error: boom");
+    assert_eq!(output, [Output::Text("21".into())]);
+    Ok(())
 }

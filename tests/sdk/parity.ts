@@ -231,6 +231,48 @@ for (const scenario of cases) {
 }
 process.stdout.write(`Differential (3): ${cases.length} scenarios across all nine SDK pairs.\n`)
 
+// `next` runs the sandbox's timers and nested runs and yields only the host's calls, so each
+// SDK restores a checkpoint taken in another SDK's loop body and finishes it the same way.
+{
+  const source = `
+    const t = await new Promise(r => setTimeout(() => r('t'), 1))
+    const n = await tools.a(1)
+    const child = await sandbox.js.exec('text(6 * 7)')
+    text([t, n, child.output[0].text])`
+  const start = 'waiting[2,]setTimeout:1:1|a:2:1|'
+  const resume = 'waiting[2,]result:text:["t",42,"42"]|'
+  const run = async (snapshot?: Uint8Array) => {
+    const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn(source)
+    let line = ''
+    for await (const state of cell) {
+      line += describe(state)
+      if (!snapshot) {
+        const bytes = cell.snapshot()
+        cell.close()
+        return { bytes, line }
+      }
+      cell.resolve({ id: state.pending[0]!.id, value: 42 })
+    }
+    const output = cell.result?.output.map((item) => item.type === 'text' ? item.text : '')
+    return { bytes: new Uint8Array(), line: `${line}result:${output?.map((text) => `text:${text}|`).join('')}` }
+  }
+  const loop = (path: string) => async (snapshot?: Uint8Array) => {
+    const bytes = child.execFileSync(path, ['--loop', source], {
+      input: snapshot ?? new Uint8Array(), maxBuffer: 9 << 20, timeout: 10000,
+    })
+    const end = bytes.indexOf(10)
+    return { bytes: bytes.subarray(end + 1), line: bytes.toString('utf8', 0, end) }
+  }
+  const hosts = { rust: loop(rust), wasm: run, zig: loop(zig) }
+  for (const [from, first] of Object.entries(hosts)) {
+    const checkpoint = await first()
+    assert.equal(checkpoint.line, start, from)
+    for (const [to, then] of Object.entries(hosts))
+      assert.equal((await then(checkpoint.bytes)).line, resume, `${from} to ${to}`)
+  }
+  process.stdout.write('Differential (3): the next loop across all nine SDK pairs.\n')
+}
+
 // A refused turn must leave the session available to run the same source with js.
 const source = 'text(42)'
 const stop = "store('checkpoint', 42); throw new Error('oops')"

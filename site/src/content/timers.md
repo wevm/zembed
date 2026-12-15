@@ -4,7 +4,7 @@ A harness can let guest code wait with `setTimeout` inside a session. A fresh `s
 
 The session driver schedules each callback for `session.exec` and resumes the turn at the deadline. A timer alone does not keep a cell alive. The turn ends once no promise remains pending, so await a promise that the callback settles.
 
-**Manual hosts schedule timers themselves.** A timer arrives in `state.pending` as a call with type `timer`, an `id` and `delayMs`. At the deadline, resolve that call with `null`. If a `timer-cleared` event names the call first, drop the scheduled work.
+**A host that settles calls by hand schedules timers itself.** A manual cell's [`for await`](#manual) loop fires them instead, unless the cell passes `timers: 'manual'`. A timer arrives in `state.pending` as a call with type `timer`, an `id` and `delayMs`. At the deadline, resolve that call with `null`. If a `timer-cleared` event names the call first, drop the scheduled work.
 
 **Example: back off before a retry.** The guest awaits a promise that the timer settles, which keeps the turn alive for the delay.
 

@@ -20,6 +20,7 @@ export type Code =
   | 'report-limit'
   | 'session-unavailable'
   | 'timer-limit'
+  | 'unanswered'
   | 'unknown-call'
   | 'unsupported-language'
 

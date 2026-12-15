@@ -3,7 +3,19 @@
  * @module
  */
 import * as Errors from '../Errors.js'
-import type { Call, Cell, CellEvent, Cells, exec, Json, Session, spawn, State } from '../Cell.js'
+import type {
+  Call,
+  Cell,
+  CellEvent,
+  Cells,
+  exec,
+  Json,
+  Output,
+  Result,
+  Session,
+  spawn,
+  State,
+} from '../Cell.js'
 import * as Driver from './Driver.js'
 import * as Policy from './Policy.js'
 import * as Report from './Report.js'
@@ -136,6 +148,22 @@ function recoverCalls(wasm: Wasm.Exports, options: { handle: number; pending: Ma
   return Report.read(pending, { code: 0, json: readReport(wasm, handle) }).pending
 }
 
+// Every SDK caps a run's output at 16 MiB of UTF-8, at least one byte per chunk.
+const maxOutput = 16 << 20
+
+type Ending = Result extends infer R
+  ? R extends unknown
+    ? Omit<R, 'output' | 'stored'>
+    : never
+  : never
+
+// Map a terminal cell state to the status a result reports.
+function ending(state: State): Ending {
+  if (state.status === 'failed') return { error: state.error, status: 'failed' }
+  if (state.status === 'limited') return { limit: state.limit, status: 'limited' }
+  return { status: 'ok' }
+}
+
 function busy(): never {
   throw new Errors.HostError('busy', 'The runtime or session is busy.')
 }
@@ -173,13 +201,20 @@ function open(
     finish?: () => void
     first: () => number
     restored?: 'waiting' | 'paused'
+    routes?: (() => Driver.Batch) | undefined
     shared?: Driver.Batch['shared'] | undefined
+    timers?: spawn.Options['timers']
   },
 ): Cell {
   const { exclusive, wasm } = owner
   let handle = owner.live()
   const pending = new Map<number, Call>()
   let recover = options.restored === 'paused'
+  // The loop owns supplied calls while it waits on them, so a snapshot never sees them.
+  let work: ReturnType<typeof Driver.queue> | undefined
+  let iterating = false
+  let result: Result | undefined
+  let settled = 0
 
   function live() {
     if (!handle) throw new Errors.HostError('closed', 'Cell is closed.')
@@ -187,6 +222,8 @@ function open(
   }
 
   function close() {
+    work?.close()
+    work = undefined
     if (handle) owner.close()
     handle = 0
     pending.clear()
@@ -236,14 +273,121 @@ function open(
       throw new Errors.HostError('unknown-call', 'No such pending call.')
     const bytes = encoder.encode(serialize(reply.value))
     pending.delete(id)
+    settled++
     if (reply.now !== undefined) wasm.zcc_advance(handle, reply.now)
     const use = (ptr: number, len: number) => wasm.zcc_resolve(handle, id, ptr, len, reply.failed)
     state = step(() => argument(wasm, { bytes, use }))
     return state
   }
 
+  // Supplied calls and timers run only here. Each yield leaves nothing of Zembed's in flight,
+  // so a snapshot taken in the loop body never captures half-done work.
+  async function* loop(): AsyncGenerator<State, Result, undefined> {
+    if (iterating) busy()
+    iterating = true
+    // The loop never lends this cell's budget, since a lending cell cannot snapshot. A nested
+    // run takes its own budget from the sandbox's limits, as a direct host call does.
+    const batch = options.routes?.()
+    const dispatched = new Set<number>()
+    const events: CellEvent[] = []
+    const output: Output[] = []
+    const stored: Record<string, Json> = {}
+    let charged = 0
+    let seen: State | undefined
+    let yielded = -1
+    let done = false
+    try {
+      for (;;) {
+        live()
+        if (state !== seen) {
+          seen = state
+          for (const event of state.events) {
+            events.push(event)
+            if (event.type === 'store') stored[event.key] = event.value
+            if (event.type !== 'text' && event.type !== 'image') continue
+            charged += Math.max(
+              1,
+              encoder.encode(event.type === 'text' ? event.text : event.dataUrl).length,
+            )
+            if (charged > maxOutput) return stop({ limit: 'outputBytes', status: 'limited' })
+            output.push(event)
+          }
+        }
+        if (state.status === 'paused') {
+          exclusive(() => (state = step(() => wasm.zcc_proceed(handle))))
+          continue
+        }
+        if (state.status !== 'waiting') break
+        if (batch) work ??= Driver.queue({ routes: batch.routes })
+        // A timer the guest cleared leaves `pending`, so cancel its callback.
+        for (const id of work?.timers ?? [])
+          if (!state.pending.some((call) => call.id === id)) work?.clear(id)
+        for (const call of state.pending) {
+          if (!work || !batch || dispatched.has(call.id)) continue
+          if (call.type === 'timer') {
+            if (options.timers === 'manual') continue
+            dispatched.add(call.id)
+            work.schedule(call)
+            continue
+          }
+          // Admission registers file actions on first use, so it runs before the lookup.
+          if (!call.name.startsWith('fs.') && !Object.hasOwn(batch.routes, call.name)) continue
+          const refusal = batch.admit(call)
+          if (refusal === 'operations') return stop({ limit: 'operations', status: 'limited' })
+          if (refusal === 'denied') return stop({ status: 'denied', tool: call.name })
+          if (refusal === 'invalid')
+            return stop({ error: { message: `Invalid ${call.name} request.` }, status: 'failed' })
+          if (!Object.hasOwn(batch.routes, call.name)) continue
+          dispatched.add(call.id)
+          work.start(call)
+        }
+        const reply = work?.take(state.pending)
+        if (reply) {
+          exclusive(() =>
+            settle(
+              reply.id,
+              'message' in reply
+                ? { failed: 1, value: reply.message }
+                : { failed: 0, value: reply.value },
+            ),
+          )
+          continue
+        }
+        if (state.pending.some((call) => dispatched.has(call.id))) {
+          await work?.wait()
+          continue
+        }
+        // Only the host's calls remain. The loop body answers at least one before the next pass.
+        if (yielded === settled)
+          throw new Errors.HostError('unanswered', 'Answer a pending call before the next pass.')
+        yielded = settled
+        const view: State = { ...state, events: events.splice(0) }
+        yield view
+      }
+      done = true
+    } finally {
+      iterating = false
+      work?.close()
+      work = undefined
+      if (!done && !result) close()
+    }
+    result = { ...ending(state), output, stored }
+    return result
+
+    function stop(end: Ending) {
+      done = true
+      close()
+      result = { ...end, output, stored }
+      return result
+    }
+  }
+
   return {
+    [Symbol.asyncIterator]: loop,
     close: () => exclusive(close),
+    get result() {
+      return result
+    },
     proceed: () =>
       exclusive(() => {
         live()
@@ -255,7 +399,12 @@ function open(
       exclusive(() => settle(options.id, { failed: 1, now: options.now, value: options.message })),
     resolve: (options) =>
       exclusive(() => settle(options.id, { failed: 0, now: options.now, value: options.value })),
-    snapshot: () => exclusive(() => snapshot(wasm, live())),
+    snapshot: () =>
+      exclusive(() => {
+        if (work?.active || work?.timers.size)
+          throw new Errors.HostError('busy', 'Supplied calls are still running.')
+        return snapshot(wasm, live())
+      }),
     get state() {
       return state
     },
@@ -321,6 +470,7 @@ function turn(
     input: exec.Options
     source: string
     finish: () => void
+    routes?: (() => Driver.Batch) | undefined
     shared?: Driver.Batch['shared'] | undefined
   },
 ) {
@@ -332,6 +482,7 @@ function turn(
   const typed = Number(input.typescript === true)
   return open(owner, {
     finish,
+    routes: options.routes,
     shared: options.shared,
     first: () =>
       argument(owner.wasm, {
@@ -416,7 +567,8 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
   function finish() {
     current = undefined
   }
-  if (phase === 2 || phase === 3) current = open(owner, { ...resumed(phase), finish })
+  if (phase === 2 || phase === 3)
+    current = open(owner, { ...resumed(phase), finish, routes: () => Policy.routes(defaults, {}) })
 
   function manual() {
     if (driving) busy()
@@ -438,7 +590,9 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
   }
 
   function spawn(source: string, input: spawn.Options, shared?: Driver.Batch['shared']) {
-    const cell = turn(owner, { finish, input, source, shared })
+    // A manual turn's loop runs the session's supplied tools. An automatic turn drives itself.
+    const routes = shared ? undefined : () => Policy.routes(defaults, input)
+    const cell = turn(owner, { finish, input, routes, source, shared })
     if (cell.state.status === 'paused' || cell.state.status === 'waiting') current = cell
     return cell
   }
@@ -632,12 +786,16 @@ function start(
     context: string
     source: string
     run: Wasm.Exports['zcc_start']
+    routes?: (() => Driver.Batch) | undefined
     shared?: Driver.Batch['shared']
+    timers?: spawn.Options['timers']
   },
 ) {
   const { wasm } = owner
   return open(owner, {
+    routes: options.routes,
     shared: options.shared,
+    timers: options.timers,
     first: () =>
       argument(wasm, {
         bytes: encoder.encode(options.context),
@@ -707,8 +865,9 @@ export async function create(defaults: Policy.Defaults): Promise<
     },
     restore: (input) =>
       exclusive(() => {
-        const { owner, phase } = restore(host, { ...input, persistent: false })
-        return open(owner, resumed(phase))
+        const setup = restore(host, { ...input, persistent: false })
+        const routes = () => Policy.routes(setup.defaults, {})
+        return open(setup.owner, { ...resumed(setup.phase), routes })
       }),
     session: {
       create: (input = {}) =>
@@ -744,8 +903,11 @@ export async function create(defaults: Policy.Defaults): Promise<
           'limits',
           'storageBytes',
           'stored',
+          'timers',
           'typescript',
         ])
+        if (input.timers !== undefined && input.timers !== 'auto' && input.timers !== 'manual')
+          throw new Errors.HostError('invalid-policy', 'Invalid cell policy.')
         const options = Policy.resolve(defaults, input)
         const run = syntax(wasm, options)
         const seeded = deterministic(options.deterministic)
@@ -754,7 +916,8 @@ export async function create(defaults: Policy.Defaults): Promise<
           owner.close()
           throw new Errors.HostError('invalid-limit', 'Invalid deterministic cell.')
         }
-        return start(owner, { context, run, source })
+        const routes = () => Policy.routes(defaults, options)
+        return start(owner, { context, routes, run, source, timers: options.timers })
       }),
   }
 }
