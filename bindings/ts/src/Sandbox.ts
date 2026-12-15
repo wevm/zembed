@@ -766,7 +766,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     fs ??= { name: 'fs' }
   }
   if (js) keys(js, ['cells', 'name'])
-  if (fs) keys(fs, ['backend', 'module', 'name'])
+  if (fs) keys(fs, ['backend', 'module', 'name', 'root'])
   else {
     keys(options, ['clock', 'env', 'limits', 'permissions', 'random', 'tools'])
     if (options.permissions) keys(options.permissions, ['net'])

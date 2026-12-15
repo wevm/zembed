@@ -63,7 +63,13 @@ unsafe extern "C" {
         machine: *mut u8,
     ) -> u32;
     fn zfs_open() -> *mut c_void;
-    fn zfs_backend(handle: *mut c_void, context: *mut c_void, call: Serve);
+    fn zfs_backend(
+        handle: *mut c_void,
+        root: *const u8,
+        len: u32,
+        context: *mut c_void,
+        call: Serve,
+    ) -> u32;
     fn zfs_sink_reserve(sink: *mut c_void, len: u32) -> *mut u8;
     fn zfs_close(handle: *mut c_void);
     fn zfs_call(
@@ -298,16 +304,18 @@ impl Volume {
         Ok(Self(handle, None, None))
     }
 
-    /// Route every file call to the backend. Call before the first file operation.
-    pub(crate) fn serve(&mut self, backend: Arc<dyn Backend>) {
+    /// Route every file call to the backend at `root`. Call before the first file operation.
+    pub(crate) fn serve(&mut self, backend: Arc<dyn Backend>, root: &str) -> Result<(), HostError> {
+        let len = u32::try_from(root.len()).map_err(|_overflow| HostError::Limit)?;
         let context = Box::new(backend);
         let pointer = ptr::from_ref::<Arc<dyn Backend>>(&context)
             .cast_mut()
             .cast();
-        // SAFETY: The box keeps the context at a stable address until the volume drops,
-        // and Drop closes the handle before the field drops.
-        unsafe { zfs_backend(self.0, pointer, serve) };
+        // SAFETY: Zig copies the root. The box keeps the context at a stable address until
+        // the volume drops, and Drop closes the handle before the field drops.
+        check(unsafe { zfs_backend(self.0, root.as_ptr(), len, pointer, serve) })?;
         self.2 = Some(context);
+        Ok(())
     }
 
     pub(crate) fn attach(

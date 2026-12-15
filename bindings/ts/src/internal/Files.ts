@@ -57,7 +57,7 @@ const errors: Readonly<Record<number, HostError['code']>> = {
 
 type Exports = {
   memory: WebAssembly.Memory
-  zfs_backend(handle: number): void
+  zfs_backend(handle: number, length: number): number
   zfs_sink_reserve(sink: number, length: number): number
   zfs_call(...args: number[]): number
   zfs_close(handle: number): void
@@ -661,6 +661,7 @@ function serve(backend: Backend, wasm: Exports, call: number[]): number {
 export async function create(
   options: Options & {
     backend?: Backend | undefined
+    root?: string | undefined
     files?: Readonly<Record<string, Bytes>>
     module?: WebAssembly.Module
     claim: boolean
@@ -675,6 +676,8 @@ export async function create(
     throw new HostError('unsupported')
   const backend = options.backend
   if (backend !== undefined && (options.store || !backend || typeof backend !== 'object'))
+    throw new HostError('unsupported')
+  if (options.root !== undefined && (!backend || typeof options.root !== 'string'))
     throw new HostError('unsupported')
   const binding = crypto.randomUUID() + ':'
   const instance = await WebAssembly.instantiate(
@@ -699,8 +702,17 @@ export async function create(
   const handle = wasm.zfs_open()
   if (!handle) throw new HostError('limit')
   const machine: Machine = { binding, handle, wasm }
-  if (backend) wasm.zfs_backend(handle)
-  const root = encoder.encode('/work')
+  const root = encoder.encode(options.root ?? '/work')
+  if (backend) {
+    const at = wasm.zfs_input(handle, root.length)
+    if (!at) throw new HostError('limit')
+    new Uint8Array(wasm.memory.buffer, at, root.length).set(root)
+    const status = wasm.zfs_backend(handle, root.length)
+    if (status) {
+      wasm.zfs_close(handle)
+      throw new HostError(errors[status] ?? 'unsupported')
+    }
+  }
   const access = { cwd: root, read: root, write: root }
   try {
     for (const [path, a] of Object.entries(options.files ?? {}))

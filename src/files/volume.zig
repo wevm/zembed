@@ -1,4 +1,4 @@
-//! One in-memory /work tree. The owner serializes calls and binds versions to its identity.
+//! One in-memory /work tree, or a host backend at its own root. The owner serializes calls and binds versions to its identity.
 //! Specs core/002-volume and 003-files: a read and its revision are one observation. No host
 //! I/O, reentry or suspension can intervene between the version check and publication.
 const std = @import("std");
@@ -8,7 +8,7 @@ const wasm = @import("builtin").cpu.arch.isWasm();
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
-const root = "/work";
+const default_root = "/work";
 const directory = std.math.maxInt(u32);
 const max_entries = 16384;
 pub const max_path = 4096;
@@ -29,11 +29,11 @@ pub const Error = blocks.Error || error{
 
 /// Canonical roots separated by NUL. An empty list grants nothing.
 pub const Access = struct {
-    cwd: Bytes = root,
-    read: Bytes = root,
-    write: Bytes = root,
+    cwd: Bytes = default_root,
+    read: Bytes = default_root,
+    write: Bytes = default_root,
     // A stored owner must reopen with its original working directory.
-    anchor: Bytes = root,
+    anchor: Bytes = default_root,
 };
 
 // The Rust and Wasm bridges share this wire order.
@@ -190,7 +190,7 @@ fn glob(pattern: Bytes, name: Bytes, fuel: *u32) Error!bool {
     return true;
 }
 
-fn canonical(path: Bytes) Error!void {
+fn canonical(root: Bytes, path: Bytes) Error!void {
     if (path.len > max_path) return error.Limit;
     if (!std.mem.startsWith(u8, path, root)) return error.Denied;
     if (path.len == root.len) return;
@@ -205,8 +205,6 @@ fn canonical(path: Bytes) Error!void {
 
 fn allows(roots: Bytes, path: Bytes) bool {
     if (roots.len == 0) return false;
-    // Every caller has already checked that path is canonical under the volume root.
-    if (std.mem.eql(u8, roots, root)) return true;
     var it = std.mem.splitScalar(u8, roots, 0);
     while (it.next()) |prefix| {
         if (!std.mem.startsWith(u8, path, prefix)) continue;
@@ -215,12 +213,12 @@ fn allows(roots: Bytes, path: Bytes) bool {
     return false;
 }
 
-fn subset(roots: Bytes, child: Bytes) Error!void {
+fn subset(root: Bytes, roots: Bytes, child: Bytes) Error!void {
     if (child.len > max_roots) return error.Limit;
     if (child.len == 0) return;
     var it = std.mem.splitScalar(u8, child, 0);
     while (it.next()) |path| {
-        try canonical(path);
+        try canonical(root, path);
         if (!allows(roots, path)) return error.Denied;
     }
 }
@@ -252,6 +250,8 @@ pub const Volume = struct {
     backend: ?Backend = null,
     // A remote path in a reply lasts until the next call, as reply data does.
     remote_path: std.ArrayList(u8) = .empty,
+    /// Absolute guest path of the namespace. Only a backend can move it from /work.
+    root: Bytes = default_root,
 
     pub fn init(gpa: Allocator) Volume {
         return .{ .space = .{ .gpa = gpa } };
@@ -267,11 +267,28 @@ pub const Volume = struct {
         for (self.files.items) |*file| file.blocks.deinit(gpa);
         self.files.deinit(gpa);
         self.remote_path.deinit(gpa);
+        if (self.root.ptr != default_root.ptr) gpa.free(self.root);
         self.space.deinit();
     }
 
+    /// Show the backend at `path`, a canonical absolute path other than `/`. Call before
+    /// the first operation. The private tree always lives at /work.
+    pub fn setRoot(self: *Volume, path: Bytes) Error!void {
+        if (self.backend == null) return error.Unsupported;
+        if (path.len < 2 or path.len > max_path or path[0] != '/') return error.InvalidPath;
+        if (std.mem.findAny(u8, path, "\x00\\") != null) return error.InvalidPath;
+        var parts = std.mem.splitScalar(u8, path[1..], '/');
+        while (parts.next()) |part| {
+            if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, ".."))
+                return error.InvalidPath;
+        }
+        const copy = try self.space.gpa.dupe(u8, path);
+        if (self.root.ptr != default_root.ptr) self.space.gpa.free(self.root);
+        self.root = copy;
+    }
+
     fn isDir(self: *const Volume, path: Bytes) bool {
-        return std.mem.eql(u8, path, root) or self.names.get(path) == directory;
+        return std.mem.eql(u8, path, self.root) or self.names.get(path) == directory;
     }
 
     fn reserveName(self: *Volume, path: Bytes) Error![]u8 {
@@ -283,7 +300,7 @@ pub const Volume = struct {
 
     // The owner drops the entire tree on a failed seed.
     fn seedParents(self: *Volume, path: Bytes) Error!void {
-        var at: u32 = root.len + 1;
+        var at: u32 = @intCast(self.root.len + 1);
         while (std.mem.findScalarPos(u8, path, at, '/')) |i| {
             const parent = path[0..i];
             at = @intCast(i + 1);
@@ -296,7 +313,7 @@ pub const Volume = struct {
     }
 
     fn missing(self: *const Volume, path: Bytes) Error {
-        var at: u32 = root.len + 1;
+        var at: u32 = @intCast(self.root.len + 1);
         while (std.mem.findScalarPos(u8, path, at, '/')) |i| {
             const slot = self.names.get(path[0..i]) orelse return error.NotFound;
             if (slot != directory) return error.NotDirectory;
@@ -307,13 +324,13 @@ pub const Volume = struct {
 
     fn namespace(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
         if (r.op == .mkdtemp) return self.temporary(access, path);
-        try canonical(path);
+        try canonical(self.root, path);
         const reading = r.op == .stat or r.op == .list or r.op == .glob or r.op == .copy;
         if (!allows(if (reading) access.read else access.write, path)) return error.Denied;
         // A rename can expose bytes under a different read grant.
         if (r.op == .rename and !allows(access.read, path)) return error.Denied;
         if (r.op == .glob) {
-            if (path.len == root.len) return .{};
+            if (path.len == self.root.len) return .{};
             return self.enumerate(access, r, path);
         }
         if (r.op == .list) {
@@ -324,7 +341,7 @@ pub const Volume = struct {
             return self.enumerate(access, r, path);
         }
         if (r.op == .stat) {
-            if (path.len == root.len) return .{ .path = root, .whole = true };
+            if (path.len == self.root.len) return .{ .path = self.root, .whole = true };
             const e = self.names.getEntry(path) orelse return self.missing(path);
             if (e.value_ptr.* == directory) return .{ .path = e.key_ptr.*, .whole = true };
             const file = self.files.items[e.value_ptr.*];
@@ -332,7 +349,7 @@ pub const Volume = struct {
         }
         if (self.revision == std.math.maxInt(u32)) return error.Limit;
         if (r.op == .mkdir) return self.makeDirectory(access, path, r.whole);
-        if (path.len == root.len) return error.Denied;
+        if (path.len == self.root.len) return error.Denied;
         if (r.op != .copy and (std.mem.eql(u8, path, access.anchor) or below(path, access.anchor)))
             return error.Denied;
         return self.transfer(access, r, path);
@@ -351,7 +368,7 @@ pub const Volume = struct {
                 byte.* = "0123456789abcdefghijklmnopqrstuvwxyz"[n % 36];
                 n /= 36;
             }
-            try canonical(path);
+            try canonical(self.root, path);
             if (!allows(access.write, path)) return error.Denied;
             if (!self.names.contains(path)) return self.makeDirectory(access, path, false);
         }
@@ -365,7 +382,7 @@ pub const Volume = struct {
         }
         if (self.names.contains(path)) return error.Exists;
         var first = path.len;
-        while (first > root.len) {
+        while (first > self.root.len) {
             const parent = path[0..std.mem.findScalarLast(u8, path[0..first], '/').?];
             if (self.isDir(parent)) break;
             if (!recursive) return self.missing(path);
@@ -393,7 +410,7 @@ pub const Volume = struct {
     }
 
     fn enumerate(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
-        const base = if (r.op == .list) path else if (r.path[0] == '/') root else access.cwd;
+        const base = if (r.op == .list) path else if (r.path[0] == '/') self.root else access.cwd;
         const gpa = self.space.gpa;
         var found: std.ArrayList(Bytes) = .empty;
         defer found.deinit(gpa);
@@ -447,8 +464,8 @@ pub const Volume = struct {
         const dest: Bytes = if (r.op == .remove) "" else blk: {
             if (r.a.len == 0) return error.InvalidPath;
             const path = if (r.a[0] == '/') r.a else try join(&buf, access.cwd, r.a);
-            try canonical(path);
-            if (!allows(access.write, path) or path.len == root.len) return error.Denied;
+            try canonical(self.root, path);
+            if (!allows(access.write, path) or path.len == self.root.len) return error.Denied;
             break :blk path;
         };
         const slot = self.names.get(source) orelse {
@@ -613,9 +630,9 @@ pub const Volume = struct {
     /// Reply data lasts until the next call. Names remain valid until volume teardown.
     pub fn apply(self: *Volume, access: Access, r: Request) Error!Reply {
         if (r.op == .scope) {
-            try subset(access.read, r.a);
-            try subset(access.write, r.b);
-            try canonical(r.path);
+            try subset(self.root, access.read, r.a);
+            try subset(self.root, access.write, r.b);
+            try canonical(self.root, r.path);
             if (!std.mem.eql(u8, access.cwd, r.path) and
                 !allows(access.read, r.path) and !allows(access.write, r.path)) return error.Denied;
             if (!try self.directoryAt(r.path)) return error.NotFound;
@@ -652,11 +669,11 @@ pub const Volume = struct {
             return self.namespace(access, r, path);
         const guarded = r.op == .edit or r.op == .all or r.op == .replace;
         const hit = std.mem.eql(u8, self.last.name, path);
-        if (!hit) try canonical(path);
+        if (!hit) try canonical(self.root, path);
         const reading = r.op == .read or r.op == .text;
         if ((reading or guarded) and !allows(access.read, path)) return error.Denied;
         if (!reading and !allows(access.write, path)) return error.Denied;
-        if (path.len == root.len) return if (r.op == .seed) error.InvalidPath else error.IsDirectory;
+        if (path.len == self.root.len) return if (r.op == .seed) error.InvalidPath else error.IsDirectory;
         if (r.a.len > max_file or r.b.len > max_file) return error.Limit;
         if (wasm and r.upload != null) {
             if (r.op != .put and r.op != .overwrite and r.op != .seed and r.op != .upsert)
@@ -705,7 +722,7 @@ pub const Volume = struct {
 
     fn directoryAt(self: *Volume, path: Bytes) Error!bool {
         if (self.backend == null) return self.isDir(path);
-        if (path.len == root.len) return true;
+        if (path.len == self.root.len) return true;
         const st = try self.remoteStat(path) orelse return false;
         return st.kind == .directory;
     }
@@ -722,9 +739,9 @@ pub const Volume = struct {
         };
     }
 
-    fn hostPath(path: Bytes) Bytes {
-        assert(std.mem.startsWith(u8, path, root));
-        return if (path.len == root.len) "/" else path[root.len..];
+    fn hostPath(self: *const Volume, path: Bytes) Bytes {
+        assert(std.mem.startsWith(u8, path, self.root));
+        return if (path.len == self.root.len) "/" else path[self.root.len..];
     }
 
     // A version names exact bytes, so an unchanged file keeps its version across calls.
@@ -733,9 +750,9 @@ pub const Volume = struct {
     }
 
     fn remoteStat(self: *Volume, path: Bytes) Error!?Stat {
-        if (path.len == root.len) return .{ .kind = .directory };
+        if (path.len == self.root.len) return .{ .kind = .directory };
         const backend = self.backend.?;
-        const st = backend.stat(backend.context, hostPath(path)) catch |failure| {
+        const st = backend.stat(backend.context, self.hostPath(path)) catch |failure| {
             if (failure == error.NotFound) return null;
             return remoteFailure(failure);
         };
@@ -748,7 +765,7 @@ pub const Volume = struct {
         const backend = self.backend.?;
         var out: std.Io.Writer.Allocating = .init(self.space.gpa);
         errdefer out.deinit();
-        backend.read(backend.context, hostPath(path), &out.writer) catch |failure|
+        backend.read(backend.context, self.hostPath(path), &out.writer) catch |failure|
             return remoteFailure(failure);
         if (out.written().len > max_file) return error.Limit;
         return out.toOwnedSlice() catch error.OutOfMemory;
@@ -757,7 +774,7 @@ pub const Volume = struct {
     fn remoteWrite(self: *Volume, path: Bytes, data: Bytes) Error!void {
         if (data.len > max_file) return error.Limit;
         const backend = self.backend.?;
-        backend.write(backend.context, hostPath(path), data) catch |failure|
+        backend.write(backend.context, self.hostPath(path), data) catch |failure|
             return remoteFailure(failure);
     }
 
@@ -765,13 +782,13 @@ pub const Volume = struct {
         const backend = self.backend.?;
         var entries: Entries = .{ .gpa = self.space.gpa };
         errdefer entries.deinit();
-        backend.list(backend.context, hostPath(path), &entries) catch |failure|
+        backend.list(backend.context, self.hostPath(path), &entries) catch |failure|
             return remoteFailure(failure);
         return entries;
     }
 
     fn remoteMissing(self: *Volume, path: Bytes) Error {
-        var at: u32 = root.len + 1;
+        var at: u32 = @intCast(self.root.len + 1);
         while (std.mem.findScalarPos(u8, path, at, '/')) |i| {
             const st = (self.remoteStat(path[0..i]) catch |err| return err) orelse
                 return error.NotFound;
@@ -907,11 +924,11 @@ pub const Volume = struct {
 
     fn remoteParents(self: *Volume, path: Bytes) Error!void {
         const backend = self.backend.?;
-        var at: u32 = root.len + 1;
+        var at: u32 = @intCast(self.root.len + 1);
         while (std.mem.findScalarPos(u8, path, at, '/')) |i| {
             at = @intCast(i + 1);
             const st = try self.remoteStat(path[0..i]) orelse {
-                backend.mkdir(backend.context, hostPath(path[0..i])) catch |failure|
+                backend.mkdir(backend.context, self.hostPath(path[0..i])) catch |failure|
                     return remoteFailure(failure);
                 continue;
             };
@@ -923,11 +940,11 @@ pub const Volume = struct {
         if (@backingInt(r.op) >= @backingInt(Operation.stat) and r.op != .truncate)
             return self.remoteNamespace(access, r, path);
         const guarded = r.op == .edit or r.op == .all or r.op == .replace;
-        try canonical(path);
+        try canonical(self.root, path);
         const reading = r.op == .read or r.op == .text;
         if ((reading or guarded) and !allows(access.read, path)) return error.Denied;
         if (!reading and !allows(access.write, path)) return error.Denied;
-        if (path.len == root.len) return if (r.op == .seed) error.InvalidPath else error.IsDirectory;
+        if (path.len == self.root.len) return if (r.op == .seed) error.InvalidPath else error.IsDirectory;
         if (r.a.len > max_file or r.b.len > max_file) return error.Limit;
         if (wasm and r.upload != null) {
             if (r.op != .put and r.op != .overwrite and r.op != .seed and r.op != .upsert)
@@ -984,12 +1001,12 @@ pub const Volume = struct {
 
     fn remoteNamespace(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
         if (r.op == .mkdtemp) return self.remoteTemporary(access, path);
-        try canonical(path);
+        try canonical(self.root, path);
         const reading = r.op == .stat or r.op == .list or r.op == .glob or r.op == .copy;
         if (!allows(if (reading) access.read else access.write, path)) return error.Denied;
         if (r.op == .rename and !allows(access.read, path)) return error.Denied;
         if (r.op == .glob) {
-            if (path.len == root.len) return .{};
+            if (path.len == self.root.len) return .{};
             return self.remoteGlob(access, r, path);
         }
         if (r.op == .list) {
@@ -998,7 +1015,7 @@ pub const Volume = struct {
             return self.remoteEnumerate(path, r.output);
         }
         if (r.op == .stat) {
-            if (path.len == root.len) return .{ .path = root, .whole = true };
+            if (path.len == self.root.len) return .{ .path = self.root, .whole = true };
             const st = try self.remoteStat(path) orelse return self.remoteMissing(path);
             const name = try self.remoteName(path);
             if (st.kind == .directory) return .{ .path = name, .whole = true };
@@ -1007,7 +1024,7 @@ pub const Volume = struct {
             return .{ .path = name, .count = @intCast(data.len), .revision = checksum(data) };
         }
         if (r.op == .mkdir) return self.remoteDirectory(access, path, r.whole);
-        if (path.len == root.len) return error.Denied;
+        if (path.len == self.root.len) return error.Denied;
         if (r.op != .copy and (std.mem.eql(u8, path, access.anchor) or below(path, access.anchor)))
             return error.Denied;
         return self.remoteTransfer(access, r, path);
@@ -1025,7 +1042,7 @@ pub const Volume = struct {
                 byte.* = "0123456789abcdefghijklmnopqrstuvwxyz"[n % 36];
                 n /= 36;
             }
-            try canonical(path);
+            try canonical(self.root, path);
             if (!allows(access.write, path)) return error.Denied;
             if (try self.remoteStat(path) == null) return self.remoteDirectory(access, path, false);
         }
@@ -1039,7 +1056,7 @@ pub const Volume = struct {
             return error.Exists;
         }
         var first = path.len;
-        while (first > root.len) {
+        while (first > self.root.len) {
             const parent = path[0..std.mem.findScalarLast(u8, path[0..first], '/').?];
             const st = try self.remoteStat(parent);
             if (st) |found| {
@@ -1052,7 +1069,7 @@ pub const Volume = struct {
         }
         var at = first;
         while (true) {
-            backend.mkdir(backend.context, hostPath(path[0..at])) catch |failure|
+            backend.mkdir(backend.context, self.hostPath(path[0..at])) catch |failure|
                 return remoteFailure(failure);
             if (at == path.len) return .{ .path = try self.remoteName(path), .revision = 1 };
             at = std.mem.findScalarPos(u8, path, at + 1, '/') orelse path.len;
@@ -1083,7 +1100,7 @@ pub const Volume = struct {
 
     // Walk breadth first with a fixed entry budget. The backend owns no recursion.
     fn remoteGlob(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
-        const base = if (r.path[0] == '/') root else access.cwd;
+        const base = if (r.path[0] == '/') self.root else access.cwd;
         const gpa = self.space.gpa;
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
@@ -1118,8 +1135,8 @@ pub const Volume = struct {
         const dest: Bytes = if (r.op == .remove) "" else blk: {
             if (r.a.len == 0) return error.InvalidPath;
             const path = if (r.a[0] == '/') r.a else try join(&buf, access.cwd, r.a);
-            try canonical(path);
-            if (!allows(access.write, path) or path.len == root.len) return error.Denied;
+            try canonical(self.root, path);
+            if (!allows(access.write, path) or path.len == self.root.len) return error.Denied;
             break :blk path;
         };
         const st = try self.remoteStat(source) orelse {
@@ -1160,7 +1177,7 @@ pub const Volume = struct {
             }
         }
         if (r.op == .rename) {
-            backend.rename(backend.context, hostPath(source), hostPath(dest)) catch |failure|
+            backend.rename(backend.context, self.hostPath(source), self.hostPath(dest)) catch |failure|
                 return remoteFailure(failure);
         } else try self.remoteTree(source, dest, .copy);
         return .{ .revision = 1 };
@@ -1194,7 +1211,7 @@ pub const Volume = struct {
             var i = order.items.len;
             while (i > 0) {
                 i -= 1;
-                backend.remove(backend.context, hostPath(order.items[i].path)) catch |failure|
+                backend.remove(backend.context, self.hostPath(order.items[i].path)) catch |failure|
                     return remoteFailure(failure);
             }
             return;
@@ -1205,7 +1222,7 @@ pub const Volume = struct {
             const target = try std.mem.concat(scratch, u8, &.{ dest, suffix });
             if (item.kind == .directory) {
                 if (try self.remoteStat(target) == null)
-                    backend.mkdir(backend.context, hostPath(target)) catch |failure|
+                    backend.mkdir(backend.context, self.hostPath(target)) catch |failure|
                         return remoteFailure(failure);
                 continue;
             }
@@ -1238,7 +1255,8 @@ pub const Volume = struct {
 
     // A receipt is not a grant. Check both rights even when the reference is stale.
     pub fn authorizeEdit(access: Access, path: Bytes) Error!void {
-        try canonical(path);
+        // Receipts exist only for stored machines, which keep the private /work tree.
+        try canonical(default_root, path);
         if (!allows(access.read, path) or !allows(access.write, path)) return error.Denied;
     }
 

@@ -1575,6 +1575,8 @@ pub const Sandbox = struct {
         /// Host storage for /work. Files, guest calls and Node read it directly, so a
         /// backend excludes `store`. Versions come from a checksum of each file's bytes.
         backend: ?Backend = null,
+        /// Absolute guest path where the backend appears. Only a backend can move it.
+        root: []const u8 = "/work",
 
         pub const Backend = volume.Backend;
         pub const Entries = volume.Entries;
@@ -1806,6 +1808,7 @@ pub const Sandbox = struct {
         var js: ?JavaScriptOptions = null;
         var files = false;
         var external: ?Filesystem.Backend = null;
+        var fs_root: []const u8 = "/work";
         for (options.tools) |entry| switch (entry) {
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
@@ -1813,6 +1816,7 @@ pub const Sandbox = struct {
             .fs => |opts| if (files) return error.Unsupported else {
                 files = true;
                 external = opts.backend;
+                fs_root = opts.root;
             },
             .custom => {},
         };
@@ -1822,6 +1826,7 @@ pub const Sandbox = struct {
         }
         if (!files and (options.files.len != 0 or options.store != null)) return error.Unsupported;
         if (external != null and options.store != null) return error.Unsupported;
+        if (external == null and !std.mem.eql(u8, fs_root, "/work")) return error.Unsupported;
         const javascript_options = js orelse JavaScriptOptions{};
         for (javascript_options.lib) |name| if (!linked(name)) return error.Unsupported;
         const shared = try gpa.create(Shared);
@@ -1844,7 +1849,9 @@ pub const Sandbox = struct {
             io.random(&shared.identity);
             shared.tree = .init(gpa);
             shared.tree.?.backend = external;
-            for (options.files) |seed| _ = try shared.tree.?.apply(.{}, .{
+            if (external != null) try shared.tree.?.setRoot(fs_root);
+            const top = shared.tree.?.root;
+            for (options.files) |seed| _ = try shared.tree.?.apply(.{ .cwd = top, .read = top, .write = top }, .{
                 .op = .seed,
                 .path = seed.path,
                 .a = seed.data,
@@ -1860,12 +1867,15 @@ pub const Sandbox = struct {
                 shared.identity = shared.stored.?.image.machine;
             }
         }
+        const root_path: []const u8 = if (shared.tree) |tree| tree.root else "/work";
+        const root_list = try shared.arena.allocator().dupe([]const u8, &.{root_path});
         const ceiling: Policy = .{
             .shared = shared,
             .files = files,
+            .access = .{ .cwd = root_path, .read = root_path, .write = root_path },
             .grants = .{
-                .cwd = if (files) "/work" else null,
-                .permissions = if (files) .{ .read = &.{"/work"}, .write = &.{"/work"} } else null,
+                .cwd = if (files) root_path else null,
+                .permissions = if (files) .{ .read = root_list, .write = root_list } else null,
                 .languages = if (js != null) &.{"js"} else &.{},
                 .tools = names,
                 .env = try environment(shared, options.env),

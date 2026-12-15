@@ -248,14 +248,15 @@ impl Files {
         shared: Arc<Shared>,
         options: Create,
         restore: bool,
-        backend: Option<Arc<dyn backend::Backend>>,
+        fs: super::FsOptions,
     ) -> Result<Self, HostError> {
         let mut volume = native::Volume::open()?;
-        if let Some(backend) = backend {
-            if options.store.is_some() {
-                return Err(HostError::Unsupported);
-            }
-            volume.serve(backend);
+        let top = fs.root.unwrap_or_else(|| "/work".into());
+        match fs.backend {
+            Some(_) if options.store.is_some() => return Err(HostError::Unsupported),
+            Some(backend) => volume.serve(backend, &top)?,
+            None if top != "/work" => return Err(HostError::Unsupported),
+            None => {}
         }
         shared.lock().volume = Some(volume);
         let mut root = Self {
@@ -264,9 +265,9 @@ impl Files {
             incarnation: None,
             meter: None,
             access: Some(Arc::new(Access {
-                cwd: "/work".into(),
-                read: "/work".into(),
-                write: "/work".into(),
+                cwd: top.clone(),
+                read: top.clone(),
+                write: top,
             })),
         };
         for (path, data) in options.files {

@@ -549,6 +549,7 @@ fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>>
     let tool = |backend: &Arc<dyn Backend>| {
         sandbox::Tool::from(sandbox::FsOptions {
             backend: Some(Arc::clone(backend)),
+            root: None,
         })
     };
     let refused = Sandbox::create(sandbox::Create {
@@ -600,6 +601,38 @@ fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>>
     owner.fs.rm(b"copy", true, false)?;
     assert_eq!(owner.fs.access(b"copy/b"), Err(HostError::NotFound));
     assert_eq!(memory.get("/copy/b"), None);
+    // A backend can appear at the host's own path. A private tree cannot move.
+    let moved = Arc::new(Memory::default());
+    let repo = Sandbox::create(sandbox::Create {
+        files: vec![("/project/seed".into(), b"21".to_vec())],
+        tools: vec![sandbox::Tool::from(sandbox::FsOptions {
+            backend: Some(moved.clone()),
+            root: Some("/project".into()),
+        })],
+        ..Default::default()
+    })?;
+    assert_eq!(repo.capabilities().cwd.as_deref(), Some("/project"));
+    let out = wait(repo.js.exec(
+        r"
+        const seed = await sandbox.fs.readFile('/project/seed', 'utf8')
+        await sandbox.fs.writeFile('out', String(2 * Number(seed)))
+        text(await sandbox.fs.realpath('out'))
+    ",
+    ))?;
+    assert_eq!(out.output, vec![Output::Text("/project/out".into())]);
+    assert_eq!(moved.get("/out"), Some(Some(b"42".to_vec())));
+    assert_eq!(
+        repo.fs.read_file(b"/work/out", None),
+        Err(HostError::Denied)
+    );
+    let private = Sandbox::create(sandbox::Create {
+        tools: vec![sandbox::Tool::from(sandbox::FsOptions {
+            backend: None,
+            root: Some("/project".into()),
+        })],
+        ..Default::default()
+    });
+    assert!(matches!(private, Err(HostError::Unsupported)));
     #[cfg(feature = "node")]
     {
         let node = wait(owner.js.exec(

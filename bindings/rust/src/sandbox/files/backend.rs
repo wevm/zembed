@@ -1,5 +1,6 @@
-//! Host storage that replaces the private tree. Paths are absolute and relative to /work,
-//! so `/work/src/a` arrives as `/src/a` and the root as `/`. Calls are synchronous.
+//! Host storage that replaces the private tree. Paths are absolute and relative to the root
+//! (`/work` by default), so `/work/src/a` arrives as `/src/a` and the root as `/`. Calls are
+//! synchronous.
 
 /// A backend's refusal. Every other failure maps to [`Failure::Storage`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

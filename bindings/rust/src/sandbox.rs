@@ -36,15 +36,10 @@ enum ToolKind {
     Invalid,
     JavaScript(Box<JavaScriptOptions>),
     // Keep the volume constructor out of JavaScript-only binaries.
-    Filesystem(Install, Option<Arc<dyn files::backend::Backend>>),
+    Filesystem(Install, FsOptions),
 }
 
-type Install = fn(
-    Arc<Shared>,
-    Create,
-    bool,
-    Option<Arc<dyn files::backend::Backend>>,
-) -> Result<files::Files, HostError>;
+type Install = fn(Arc<Shared>, Create, bool, FsOptions) -> Result<files::Files, HostError>;
 
 /// Register the private filesystem. Use [`Sandbox::create_lite`] to omit JavaScript.
 pub fn fs() -> Tool {
@@ -57,11 +52,14 @@ pub struct FsOptions {
     /// Host storage that replaces the private tree for `fs`, guest `sandbox.fs` and Node
     /// `fs`. Creation rejects a backend with a store as [`HostError::Unsupported`].
     pub backend: Option<Arc<dyn files::backend::Backend>>,
+    /// Absolute guest path where the backend appears. Defaults to `/work`. Creation rejects
+    /// a root without a backend as [`HostError::Unsupported`].
+    pub root: Option<String>,
 }
 
 impl From<FsOptions> for Tool {
     fn from(options: FsOptions) -> Self {
-        Self(ToolKind::Filesystem(files::Files::install, options.backend))
+        Self(ToolKind::Filesystem(files::Files::install, options))
     }
 }
 
@@ -845,7 +843,7 @@ impl Sandbox {
             }
         }
         if DEFAULTS {
-            files.get_or_insert((files::Files::install, None));
+            files.get_or_insert((files::Files::install, FsOptions::default()));
         }
         if files.is_none()
             && (id.is_some()

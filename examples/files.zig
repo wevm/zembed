@@ -13,9 +13,38 @@ pub fn main(init: std.process.Init) !void {
     try transcript(init, .{ .backend = memory.backend() });
     try equal("A\nX", memory.files.get("/lines").?.?);
     try expect(memory.files.get("/work") == null);
+    try checkRoot(init);
     try checkReserved(init);
     try checkReplacement(init);
     try std.Io.File.stdout().writeStreamingAll(init.io, "A -> AB -> XB -> A, lines: A / X\n");
+}
+
+// A backend can appear at the host's own path, so the guest and the host share names.
+fn checkRoot(init: std.process.Init) !void {
+    var memory: Memory = .{ .gpa = init.gpa };
+    defer memory.deinit();
+    const moved: sdk.Sandbox.Filesystem = .{ .backend = memory.backend(), .root = "/project" };
+    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .files = &.{.{ .path = "/project/seed", .data = "21" }},
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(moved) },
+    });
+    defer box.deinit();
+    try equal("/project", box.capabilities.cwd.?);
+    var result = try box.js.exec(
+        \\const seed = await sandbox.fs.readFile('/project/seed', 'utf8')
+        \\await sandbox.fs.writeFile('out', String(2 * Number(seed)))
+        \\text(await sandbox.fs.realpath('out'))
+    , .{});
+    defer result.deinit();
+    try equal("/project/out", result.output[0].text);
+    try equal("42", memory.files.get("/out").?.?);
+    var buf: [8]u8 = undefined;
+    try equal("42", try box.fs.readFile(.{ .path = "/project/out", .buffer = &buf }));
+    try expectError(error.Denied, box.fs.readFile(.{ .path = "/work/out", .buffer = &buf }));
+    const private: sdk.Sandbox.Filesystem = .{ .root = "/project" };
+    try expectError(error.Unsupported, sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .tools = &.{sdk.fs(private)},
+    }));
 }
 
 fn transcript(init: std.process.Init, filesystem: sdk.Sandbox.Filesystem) !void {

@@ -62,7 +62,9 @@ With an asynchronous TypeScript store, use the guest `fs` tool. Even the Node pr
 
 Pass a backend to the `fs` tool to keep files in host storage instead of the private tree. The host, guest `sandbox.fs` and Node `fs` then read the same bytes. A change the storage makes outside the sandbox reaches the next read.
 
-A backend answers seven synchronous calls: `read`, `write`, `list`, `stat`, `mkdir`, `remove` and `rename`. Paths are relative to `/work`, so `/work/src/a` arrives as `/src/a`, and the root `/` must stat as a directory. Throw Node codes such as `ENOENT`. Any other failure reports `storage`.
+A backend answers seven synchronous calls: `read`, `write`, `list`, `stat`, `mkdir`, `remove` and `rename`. Paths are relative to the root, so `/work/src/a` arrives as `/src/a`, and `/` must stat as a directory. Throw Node codes such as `ENOENT`. Any other failure reports `storage`.
+
+Set `root` to show the backend at another absolute path, such as the host's own project path. The working directory and the default permissions follow it. Only a backend can move the root.
 
 Creation rejects a backend with a store, since edits through a backend keep no receipts. Versions name the bytes, so an edit after a reset to the same bytes commits.
 
@@ -96,7 +98,7 @@ console.log(nodeFs.readFileSync(at('total'), 'utf8')) // 42
 ```zig
 // The Memory backend in examples/files.zig keeps paths in a flat map.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .backend = memory.backend() }) },
+    .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .backend = memory.backend(), .root = "/project" }) },
 });
 defer sandbox.deinit();
 ```
@@ -105,7 +107,7 @@ defer sandbox.deinit();
 // Implement sandbox::files::backend::Backend on host storage.
 let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![
     sandbox::javascript(),
-    sandbox::FsOptions { backend: Some(std::sync::Arc::new(storage)) }.into(),
+    sandbox::FsOptions { backend: Some(std::sync::Arc::new(storage)), root: Some("/project".into()) }.into(),
 ]))?;
 ```
 

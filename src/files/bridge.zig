@@ -149,8 +149,8 @@ export fn zfs_open() ?*Handle {
     return handle;
 }
 
-// Replace the private tree with host storage before the first call.
-fn attachBackend(h: *Handle) void {
+// Replace the private tree with host storage at `root` before the first call.
+fn attachBackend(h: *Handle, root: []const u8) u32 {
     h.remote.handle = h;
     h.volume.backend = .{
         .context = &h.remote,
@@ -162,16 +162,23 @@ fn attachBackend(h: *Handle) void {
         .remove = Remote.remove,
         .rename = Remote.rename,
     };
+    h.volume.setRoot(root) catch |err| {
+        h.volume.backend = null;
+        return code(err);
+    };
+    return 0;
 }
 
-fn nativeBackend(h: *Handle, context: ?*anyopaque, call: Call) callconv(.c) void {
+fn nativeBackend(h: *Handle, root: [*]const u8, len: u32, context: ?*anyopaque, call: Call) callconv(.c) u32 {
     h.remote.context = context;
     h.remote.call = call;
-    attachBackend(h);
+    return attachBackend(h, root[0..len]);
 }
 
-fn wasmBackend(h: *Handle) callconv(.c) void {
-    attachBackend(h);
+// The host stages the root through zfs_input first.
+fn wasmBackend(h: *Handle, len: u32) callconv(.c) u32 {
+    if (len > h.input.items.len) return code(error.Limit);
+    return attachBackend(h, h.input.items[0..len]);
 }
 
 comptime {

@@ -138,6 +138,28 @@ describe('shared volume', () => {
     await expect(box.fs.readFile('seed', 'utf8')).rejects.toMatchObject({ code: 'is-directory' })
     offline = true
     await expect(box.fs.readFile('seed', 'utf8')).rejects.toMatchObject({ code: 'storage' })
+    offline = false
+    entries.clear()
+    // A backend can appear at the host's own path. A private tree cannot move.
+    await using repo = await Sandbox.create({
+      files: { '/project/seed': '21' },
+      tools: [fs({ backend, root: '/project' }), javascript({ lib: ['node'] })],
+    })
+    expect(repo.capabilities.cwd).toBe('/project')
+    const moved = await repo.js.exec(`
+      const node = require('node:fs')
+      node.writeFileSync('out', String(2 * Number(node.readFileSync('/project/seed', 'utf8'))))
+      text(JSON.stringify([process.cwd(), await sandbox.fs.realpath('out')]))
+    `)
+    expect(moved.output).toStrictEqual([{ text: '["/project","/project/out"]', type: 'text' }])
+    expect(new TextDecoder().decode(entries.get('/out') as Uint8Array)).toBe('42')
+    await expect(repo.fs.readFile('/work/out')).rejects.toMatchObject({ code: 'denied' })
+    await expect(Sandbox.create({ tools: [fs({ root: '/project' })] })).rejects.toMatchObject({
+      code: 'unsupported',
+    })
+    await expect(
+      Sandbox.create({ tools: [fs({ backend, root: '/project/' })] }),
+    ).rejects.toMatchObject({ code: 'invalid-path' })
   })
 
   test('rebinds Node to the new private volume and refuses sync writes to async stores', async () => {

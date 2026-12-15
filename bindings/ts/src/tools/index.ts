@@ -53,6 +53,8 @@ export type Filesystem = {
    * since edits through a backend keep no receipts.
    */
   readonly backend?: Backend | undefined
+  /** Absolute guest path where the backend appears. Requires `backend`. @default '/work' */
+  readonly root?: string | undefined
   /** Optional precompiled zembed-fs.wasm, or zembed-store.wasm with a store. */
   readonly module?: WebAssembly.Module
   /** Direct workspace namespace. */
@@ -74,7 +76,7 @@ export function fs(options: fs.Options = {}): Filesystem {
     !options ||
     typeof options !== 'object' ||
     Array.isArray(options) ||
-    Object.keys(options).some((key) => key !== 'backend' && key !== 'module')
+    Object.keys(options).some((key) => key !== 'backend' && key !== 'module' && key !== 'root')
   )
     throw new HostError('unsupported')
   return Object.freeze({ ...options, name: 'fs' })
@@ -83,7 +85,7 @@ export function fs(options: fs.Options = {}): Filesystem {
 /** Filesystem registration. */
 export declare namespace fs {
   /** Supply host storage or a precompiled module instead of the bundled file. */
-  type Options = Pick<Filesystem, 'backend' | 'module'>
+  type Options = Pick<Filesystem, 'backend' | 'module' | 'root'>
 }
 
 /** A JavaScript image and its cell policy. */
