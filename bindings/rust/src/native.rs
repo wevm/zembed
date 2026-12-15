@@ -665,7 +665,7 @@ impl Drop for Handle {
 }
 
 impl Handle {
-    #[cfg(feature = "node")]
+    #[cfg(feature = "web")]
     pub(crate) fn host(&self) -> Arc<Adapter> {
         Arc::clone(&self.2)
     }

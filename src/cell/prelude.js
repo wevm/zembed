@@ -28,7 +28,8 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
         for (const key of Object.keys(value)) stack.push(value[key])
       }
       const module = Object.create(null)
-      cell = { messages: undefined, module }
+      // Synchronous tools answer through the host bridge, so their actions return values.
+      cell = { messages: undefined, module, sync: data.sync ?? [] }
       module.context = data.context
       module.emit = (name, value) => {
         if (typeof name !== 'string' || name === '') throw new TypeError('emit expects a non-empty message name')
@@ -238,6 +239,14 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
       if (name !== named) actions = name.includes('.') ? undefined : {
         get(_, action) {
           if (typeof action !== 'string' || action === 'then' || action.includes('.')) return
+          if (cell?.sync.includes(name)) return (input) => {
+            const host = g.__zembedHost
+            if (typeof host !== 'function')
+              throw new TypeError(`${name}.${action} is synchronous and needs the web or node library`)
+            const reply = host('tool', [name, action, input === undefined ? null : input])
+            if (reply === null || typeof reply !== 'object' || !('value' in reply)) throw new Error('Tool failed')
+            return reply.value
+          }
           const call = slot[8][name + '.' + action]
           if (name === 'js' && action === 'exec') return (source, options = {}) => {
             if (typeof source !== 'string' || !options || typeof options !== 'object' ||

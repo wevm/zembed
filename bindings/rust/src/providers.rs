@@ -79,6 +79,8 @@ pub(crate) struct Adapter {
     /// The sandbox's random source. Without one, crypto reads the system's entropy.
     pub(crate) random: Option<Random>,
     pub(crate) private: bool,
+    /// Granted synchronous tools. A session turn that names its tools keeps only those.
+    pub(crate) tools: Arc<crate::sandbox::SyncTools>,
 }
 
 impl Adapter {
@@ -90,6 +92,25 @@ impl Adapter {
             host.exchange = None;
         }
         self
+    }
+
+    // A reply wraps the value, so an action's own null stays distinct from a denial.
+    fn tool(&self, input: Value) -> Option<Value> {
+        let Value::Array(mut parts) = input else {
+            return None;
+        };
+        if parts.len() != 3 {
+            return None;
+        }
+        let value = parts.pop()?;
+        let handler = self
+            .tools
+            .get(parts.first()?.as_str()?)?
+            .get(parts.get(1)?.as_str()?)?;
+        Some(match handler(value) {
+            Ok(value) => json!({ "value": value }),
+            Err(_) => json!({ "failed": true }),
+        })
     }
 
     pub(crate) fn answer(&self, request: &[u8], capacity: u32) -> Option<Vec<u8>> {
@@ -108,6 +129,7 @@ impl Adapter {
                 info
             }
             "fs" => host.workspace(&input)?,
+            "tool" => self.tool(input)?,
             "exchange" => Value::String(host.exchange.as_ref()?(input.as_str()?)?),
             "bytes" => {
                 let n = u32::try_from(input.as_u64()?).ok()?;

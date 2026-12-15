@@ -3,7 +3,7 @@
  * @module
  */
 import type * as Fs from 'node:fs/promises'
-import type { CellOptions, Sandbox } from '../Cell.js'
+import type { CellOptions } from '../Cell.js'
 import * as Policy from './Policy.js'
 
 type Start = (cell: number, context: number, size: number, source: number, len: number) => number
@@ -65,7 +65,7 @@ export async function compile(name: string) {
 /** Instantiate one WASI reactor per sandbox. */
 export async function load(
   options: CellOptions & Pick<Policy.Defaults, 'clock' | 'random'>,
-  policies: Map<number, Sandbox>,
+  policies: Map<number, Policy.Bound>,
 ): Promise<Exports> {
   let lib = 0
   let intl = false

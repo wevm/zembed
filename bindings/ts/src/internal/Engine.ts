@@ -452,7 +452,7 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
 }
 
 async function reactor(defaults: Policy.Defaults) {
-  const policies = new Map<number, Sandbox>()
+  const policies = new Map<number, Policy.Bound>()
   const wasm = await Wasm.load(defaults, policies)
   let entered = false
   // A synchronous provider can close its owner from a wasm import. Free only after return.
@@ -473,7 +473,7 @@ async function reactor(defaults: Policy.Defaults) {
     }
   }
 
-  function bind(handle: number, base?: Sandbox): Owner {
+  function bind(handle: number, base?: Policy.Bound): Owner {
     if (!handle) throw new Errors.HostError('out-of-memory', 'Cannot open the cell.')
     // Crypto bytes reach Node and Web images through the bridge. The engine reads the rest.
     const sandbox = base && defaults.random ? { ...base, random: defaults.random } : base
@@ -485,10 +485,13 @@ async function reactor(defaults: Policy.Defaults) {
     return {
       narrow(tools) {
         if (!sandbox || !policies.has(handle >>> 0)) return
-        policies.set(
-          handle >>> 0,
-          tools && !tools.includes('fs') ? { ...sandbox, fs: { provider: () => null } } : sandbox,
-        )
+        if (!tools) return void policies.set(handle >>> 0, sandbox)
+        const kept = Object.entries(sandbox.tools ?? {}).filter(([name]) => tools.includes(name))
+        policies.set(handle >>> 0, {
+          ...sandbox,
+          ...(!tools.includes('fs') && { fs: { provider: () => null } }),
+          tools: Object.fromEntries(kept),
+        })
       },
       close() {
         if (!handle) return
@@ -518,10 +521,12 @@ type Reactor = Awaited<ReturnType<typeof reactor>>
 
 // The current owner supplies private roots on both open and restore. Never revive a provider.
 function workspace(host: Reactor, sandbox: Sandbox) {
-  if (host.wasm.zcc_lib?.() !== 2) return sandbox
-  const { fs, cwd, env } = host.defaults.bindings()
-  if (sandbox.fs || host.defaults.sandbox?.fs) return { ...sandbox, env }
-  return { ...sandbox, fs, cwd, env }
+  const lib = host.wasm.zcc_lib?.() ?? 0
+  if (lib === 0) return sandbox
+  const { fs, cwd, env, tools } = host.defaults.bindings()
+  if (lib !== 2) return { ...sandbox, tools }
+  if (sandbox.fs || host.defaults.sandbox?.fs) return { ...sandbox, env, tools }
+  return { ...sandbox, fs, cwd, env, tools }
 }
 
 function restore(
@@ -574,6 +579,7 @@ function allocate(host: Reactor, options: spawn.Options) {
   validate(sandbox)
   const context = JSON.stringify({
     grants: defaults.bindings().names,
+    sync: Object.keys(defaults.bindings().tools),
     all_tools: options.allTools,
     ...inputs(options),
     ordered: true,
@@ -639,12 +645,14 @@ function isolated(host: Reactor) {
         : wasm.zcc_isolated(memoryBytes, fuel)
       // A child that cannot borrow its budget stops the run as a limit, never a host failure.
       if (!handle || handle === -1) return handle === -1 ? 'fuel' : 'memoryBytes'
-      const { names, fs, cwd, env } = options.bindings
-      const policy = wasm.zcc_lib?.() === 2 ? { cwd, env, fs } : undefined
+      const { names, fs, cwd, env, tools } = options.bindings
+      const lib = wasm.zcc_lib?.() ?? 0
+      const policy = lib === 2 ? { cwd, env, fs, tools } : lib === 1 ? { tools } : undefined
       return start(bind(handle, policy), {
         context: JSON.stringify({
           ...options.inputs,
           grants: names,
+          sync: Object.keys(tools),
           ordered: true,
           room: 0,
           stored: [],

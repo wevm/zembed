@@ -113,7 +113,7 @@ impl<'r> Sessions<'r> {
         let (mut handle, context) = self.0.allocate(options, None, true)?;
         handle.init_session(&context)?;
         Ok(Session {
-            #[cfg(feature = "node")]
+            #[cfg(feature = "web")]
             host: handle.host(),
             runtime: self.0,
             limits,
@@ -166,7 +166,7 @@ impl<'r> Sessions<'r> {
         Ok(Session {
             runtime: self.0,
             limits: limits.restricted(self.0.limits).ok_or(Error::Open)?,
-            #[cfg(feature = "node")]
+            #[cfg(feature = "web")]
             host: cell.handle.host(),
             cell,
             listeners: crate::listeners::Listeners::default(),
@@ -183,7 +183,7 @@ enum Phase {
 
 /// One realm. After a hard failure or abandonment, restore an earlier snapshot explicitly.
 pub struct Session<'r> {
-    #[cfg(feature = "node")]
+    #[cfg(feature = "web")]
     host: std::sync::Arc<crate::providers::Adapter>,
     runtime: &'r JavaScript,
     limits: Limits,
@@ -283,14 +283,20 @@ impl Session<'_> {
         self.cell.recover_pending = false;
         #[cfg(not(feature = "node"))]
         let _ = files;
-        #[cfg(feature = "node")]
+        #[cfg(feature = "web")]
         {
             let mut adapter = self.host.clone();
+            #[cfg(feature = "node")]
             if adapter.private && !files {
                 // The realm caches its connection status across turns, not its grants.
                 let host = &mut std::sync::Arc::make_mut(&mut adapter).host;
                 host.read.clear();
                 host.write.clear();
+            }
+            // A turn that names its tools keeps only those synchronous tools.
+            if let Ok(kept) = serde_json::from_str::<Vec<String>>(names) {
+                let tools = &mut std::sync::Arc::make_mut(&mut adapter).tools;
+                std::sync::Arc::make_mut(tools).retain(|name, _| kept.contains(name));
             }
             self.cell.handle.set_host(adapter);
         }

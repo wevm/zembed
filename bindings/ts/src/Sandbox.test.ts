@@ -668,6 +668,55 @@ describe('exec', () => {
   })
 })
 
+describe('tool', () => {
+  test('returns a synchronous action value without await', async () => {
+    const saved: string[] = []
+    const bytes = tool({
+      actions: {
+        later: async () => 1,
+        put(input) {
+          if (typeof input !== 'string') throw new TypeError('text')
+          return saved.push(input) - 1
+        },
+      },
+      name: 'bytes',
+      sync: true,
+    })
+    await using box = await Sandbox.create({ tools: [javascript({ lib: ['node'] }), bytes] })
+    const run = await box.js.exec(`
+      const first = sandbox.bytes.put('a')
+      const second = sandbox.bytes.put('b')
+      let failed
+      try { sandbox.bytes.put(1) } catch (error) { failed = error.message }
+      let later
+      try { sandbox.bytes.later() } catch (error) { later = error.message }
+      text(JSON.stringify([first, second, failed, later]))
+    `)
+    expect(run.output).toStrictEqual([{ text: '[0,1,"Tool failed","Tool failed"]', type: 'text' }])
+    expect(saved).toStrictEqual(['a', 'b'])
+    expect(await box.bytes.put('host')).toBe(2)
+    // A session turn that names its tools loses the synchronous ones too.
+    const session = box.js.session.create()
+    try {
+      const narrowed = await session.exec(`text(String(sandbox.bytes.put('c')))`, {
+        tools: ['js'],
+      })
+      expect(narrowed.status).toBe('failed')
+      const full = await session.exec(`text(String(sandbox.bytes.put('d')))`)
+      expect(full.output).toStrictEqual([{ text: '3', type: 'text' }])
+    } finally {
+      session.close()
+    }
+    expect(saved).toStrictEqual(['a', 'b', 'host', 'd'])
+    await using plain = await Sandbox.create({ tools: [javascript(), bytes] })
+    const refused = await plain.js.exec(`sandbox.bytes.put('e')`)
+    expect(refused).toMatchObject({
+      error: { message: 'TypeError: bytes.put is synchronous and needs the web or node library' },
+      status: 'failed',
+    })
+  })
+})
+
 describe('close', () => {
   test('owner disposal invalidates sessions and suspended cells, even through saved methods', async () => {
     const sandbox = await Sandbox.create({ tools: [javascript()] })

@@ -500,6 +500,8 @@ impl sandbox::JavaScript {
             #[serde(skip_serializing_if = "Option::is_none")]
             grants: Option<Vec<&'a str>>,
             #[serde(skip_serializing_if = "Option::is_none")]
+            sync: Option<Vec<&'a str>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
             all_tools: Option<&'a serde_json::value::RawValue>,
             #[serde(skip_serializing_if = "Option::is_none")]
             context: Option<&'a serde_json::value::RawValue>,
@@ -524,6 +526,7 @@ impl sandbox::JavaScript {
             },
             ordered: true,
             grants: session.then(|| self.names()),
+            sync: session.then(|| self.sync_names()),
             all_tools: options.all_tools,
             context: inputs.context.as_deref(),
             bytes: &inputs.bytes,

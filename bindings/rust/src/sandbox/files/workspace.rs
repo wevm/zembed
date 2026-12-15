@@ -17,6 +17,7 @@ impl Files {
             private: false,
             env: source.env.clone(),
             random: None,
+            tools: std::sync::Arc::default(),
             host: JavaScriptSandbox {
                 cwd: source.host.cwd.clone(),
                 ..JavaScriptSandbox::default()

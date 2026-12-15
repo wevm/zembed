@@ -224,8 +224,10 @@ function capture(tools: Tools) {
       )
         throw new HostError('unsupported')
     }
+    if (item.sync !== undefined && typeof item.sync !== 'boolean')
+      throw new HostError('unsupported')
     reserved.add(name)
-    result.push({ actions, name })
+    result.push({ actions, name, ...(item.sync && { sync: true }) })
   }
   return result
 }
@@ -348,9 +350,14 @@ function guestFiles(fs: Files, method: keyof Files, input: Json) {
   }
 }
 
-function bindings(grants: Grants) {
+function bindings(machine: Machine, grants: Grants) {
   const files = grants.fs ? grants.files : undefined
   const names = [...grants.capabilities.languages, ...grants.capabilities.tools]
+  // Synchronous actions take only their input, since the guest cannot wait for a scope.
+  const tools: Record<string, Readonly<Record<string, (input: Json) => unknown>>> = {}
+  for (const tool of machine.tools)
+    if (tool.sync && grants.capabilities.tools.includes(tool.name))
+      tools[tool.name] = tool.actions as Policy.Tools[string]
   const { env } = grants
   if (files) names.push('fs')
   const fs: NonNullable<PolicyInput['fs']> = files
@@ -360,7 +367,7 @@ function bindings(grants: Grants) {
           throw new HostError('denied')
         },
       }
-  return { names, fs, cwd: files?.cwd ?? '/work', env }
+  return { names, fs, cwd: files?.cwd ?? '/work', env, tools }
 }
 
 type Methods = Record<string, Record<string, (input?: Json) => Promise<Json>>>
@@ -644,7 +651,7 @@ async function exec(
     () =>
       engine.isolated({
         ...limits,
-        bindings: bindings(options),
+        bindings: bindings(machine, options),
         inputs: options.inputs,
         source,
         shared: batch.shared,
@@ -849,7 +856,7 @@ async function openEngine(machine: Machine, js: JavaScript, grants: Grants, sour
   const defaults = Policy.defaults({
     ...js.cells,
     ...sources,
-    bindings: () => bindings(grants),
+    bindings: () => bindings(machine, grants),
     signal: machine.controller.signal,
     routes(options) {
       const next = options.tools ? restrict(grants, { tools: options.tools }) : { ...grants }

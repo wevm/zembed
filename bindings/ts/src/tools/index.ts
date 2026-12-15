@@ -29,6 +29,12 @@ export type Tool = {
   readonly actions: Readonly<Record<string, Handler>>
   /** Unique namespace on the sandbox. */
   readonly name: string
+  /**
+   * Guests call each action without `await` and read its value at once. A handler must
+   * return a JSON value, not a promise. Guests need the `web` or `node` library.
+   * @default false
+   */
+  readonly sync?: boolean | undefined
 }
 
 /**

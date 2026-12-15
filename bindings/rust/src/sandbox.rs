@@ -31,8 +31,13 @@ pub struct Invocation {
     pub sandbox: Arc<View>,
 }
 
+/// A synchronous action takes only its input and returns at once.
+pub(crate) type SyncHandler = Arc<dyn Fn(Value) -> Result<Value, ActionError> + Send + Sync>;
+/// Granted synchronous actions by tool and action name.
+pub(crate) type SyncTools = BTreeMap<String, BTreeMap<String, SyncHandler>>;
+
 enum ToolKind {
-    Custom(String, Vec<(String, Handler)>),
+    Custom(String, Vec<(String, Handler)>, Vec<(String, SyncHandler)>),
     Invalid,
     JavaScript(Box<JavaScriptOptions>),
     // Keep the volume constructor out of JavaScript-only binaries.
@@ -124,7 +129,7 @@ impl Default for JavaScriptOptions {
 
 /// Create a named tool. Register at least one action before installation.
 pub fn tool(name: impl Into<String>) -> Tool {
-    Tool(ToolKind::Custom(name.into(), Vec::new()))
+    Tool(ToolKind::Custom(name.into(), Vec::new(), Vec::new()))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -161,13 +166,36 @@ impl Tool {
     where
         F: Future<Output = Result<Value, ActionError>> + Send + 'static,
     {
-        let ToolKind::Custom(_, actions) = &mut self.0 else {
+        let ToolKind::Custom(_, actions, _) = &mut self.0 else {
             return Self(ToolKind::Invalid);
         };
         actions.push((
             name.into(),
             Box::new(move |context, input| Box::pin(handler(context, input))),
         ));
+        self
+    }
+
+    /// Register a synchronous action. Guests call it without `await` and read its value at
+    /// once, so the handler takes only its input. Guests need the `web` feature's bridge.
+    /// Installation rejects a tool that mixes synchronous and asynchronous actions.
+    #[must_use]
+    pub fn sync_action(
+        mut self,
+        name: impl Into<String>,
+        handler: impl Fn(Value) -> Result<Value, ActionError> + Send + Sync + 'static,
+    ) -> Self {
+        let ToolKind::Custom(_, actions, sync) = &mut self.0 else {
+            return Self(ToolKind::Invalid);
+        };
+        let name = name.into();
+        let handler: SyncHandler = Arc::new(handler);
+        let host = Arc::clone(&handler);
+        actions.push((
+            name.clone(),
+            Box::new(move |_, input| Box::pin(std::future::ready(host(input)))),
+        ));
+        sync.push((name, handler));
         self
     }
 }
@@ -643,6 +671,8 @@ pub(crate) struct Shared {
     #[cfg(feature = "web")]
     env: BTreeMap<String, String>,
     actions: BTreeMap<String, Handler>,
+    /// Synchronous tools, which answer through the bridge during a guest's step.
+    pub(crate) sync: SyncTools,
     language: Language,
     active: Mutex<Active>,
 }
@@ -654,6 +684,23 @@ impl Shared {
         let mut env = self.env.clone();
         env.retain(|name, _| names.contains(name));
         env
+    }
+
+    /// The synchronous tools among `granted`, for one cell's bridge.
+    #[cfg(feature = "web")]
+    pub(crate) fn sync_tools(&self, granted: &[String]) -> Arc<SyncTools> {
+        let mut tools = self.sync.clone();
+        tools.retain(|name, _| granted.contains(name));
+        Arc::new(tools)
+    }
+
+    /// The guest's list of granted synchronous tools.
+    pub(crate) fn sync_names<'a>(&'a self, granted: &[String]) -> Vec<&'a str> {
+        self.sync
+            .keys()
+            .filter(|name| granted.contains(name))
+            .map(String::as_str)
+            .collect()
     }
 
     pub(crate) fn check(&self) -> Result<(), Error> {
@@ -716,6 +763,10 @@ impl JavaScript {
         self.grants.names()
     }
 
+    pub(crate) fn sync_names(&self) -> Vec<&str> {
+        self.shared.sync_names(&self.grants.capabilities.tools)
+    }
+
     #[cfg(feature = "web")]
     pub(crate) fn providers(&self, grants: crate::Grants) -> crate::providers::Adapter {
         let host = crate::providers::Adapter {
@@ -723,6 +774,7 @@ impl JavaScript {
             env: self.shared.environment(&self.grants.capabilities.env),
             random: self.shared.journal.as_ref().and_then(|j| j.random.clone()),
             private: false,
+            tools: self.shared.sync_tools(&self.grants.capabilities.tools),
         };
         #[cfg(feature = "node")]
         let host = self.fs.workspace(host);
@@ -805,9 +857,10 @@ impl Sandbox {
         let mut files = None;
         let mut custom = Vec::new();
         let mut actions = BTreeMap::new();
+        let mut sync_tools = SyncTools::new();
         for Tool(tool) in std::mem::take(&mut options.tools) {
             match tool {
-                ToolKind::Custom(name, handlers) => {
+                ToolKind::Custom(name, handlers, sync) => {
                     if !valid_name(&name)
                         || matches!(
                             name.as_str(),
@@ -821,8 +874,12 @@ impl Sandbox {
                         )
                         || handlers.is_empty()
                         || custom.contains(&name)
+                        || (!sync.is_empty() && sync.len() != handlers.len())
                     {
                         return Err(HostError::Unsupported);
+                    }
+                    if !sync.is_empty() {
+                        sync_tools.insert(name.clone(), sync.into_iter().collect());
                     }
                     for (action, handler) in handlers {
                         if !valid_name(&action)
@@ -872,6 +929,7 @@ impl Sandbox {
                 env: options.env.clone(),
                 random: options.random.clone(),
                 private: false,
+                tools: Arc::default(),
             }),
             budget: None,
             depth: 0,
@@ -913,6 +971,7 @@ impl Sandbox {
             #[cfg(feature = "web")]
             env: options.env.clone(),
             actions,
+            sync: sync_tools,
             language: if tool.typescript {
                 Language::Ts
             } else {
@@ -1304,11 +1363,15 @@ impl Scoped {
         };
         handle.journal(self.shared.journal.as_ref());
         let names = grants.names();
+        let sync = self.shared.sync_names(&grants.capabilities.tools);
+        #[cfg(feature = "web")]
+        let tools = self.shared.sync_tools(&grants.capabilities.tools);
         let context = serde_json::to_string(&FreshInit {
             ordered: true,
             room: 0,
             stored: [],
             grants: names,
+            sync,
             context: fresh.inputs.context.as_deref(),
             bytes: &fresh.inputs.bytes,
         })
@@ -1329,6 +1392,7 @@ impl Scoped {
                     .shared
                     .environment(&driver.view.js.grants.capabilities.env),
                 random: self.shared.journal.as_ref().and_then(|j| j.random.clone()),
+                tools,
                 ..adapter
             }));
         }
@@ -1363,6 +1427,7 @@ struct FreshInit<'a> {
     room: u32,
     stored: [(); 0],
     grants: Vec<&'a str>,
+    sync: Vec<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     context: Option<&'a serde_json::value::RawValue>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]

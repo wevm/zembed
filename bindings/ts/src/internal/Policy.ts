@@ -15,11 +15,23 @@ export type Defaults = CellOptions & {
     fs: NonNullable<Sandbox['fs']>
     cwd: string
     env: Readonly<Record<string, string>>
+    tools: Tools
   }
   /** Owner cancellation also interrupts a running session. */
   signal: AbortSignal
   /** Bind tool calls to one turn's grants and budget. */
   routes(options: exec.Options): Batch
+}
+
+/** Granted synchronous actions by tool and action name. */
+export type Tools = Readonly<Record<string, Readonly<Record<string, (input: Json) => unknown>>>>
+
+/** A cell's bridge policy: its grants and the host values it reads. */
+export type Bound = Sandbox & {
+  cwd?: string
+  env?: Readonly<Record<string, string>>
+  random?: Defaults['random']
+  tools?: Tools
 }
 
 function deny(): never {
@@ -189,15 +201,25 @@ function file(fs: NonNullable<Sandbox['fs']>, input: unknown): Json {
   return deny()
 }
 
+// A reply wraps the value, so a handler's own null stays distinct from a denial.
+function tool(tools: Tools | undefined, input: unknown): Json {
+  if (!Array.isArray(input) || input.length !== 3) deny()
+  const [name, action, value] = input as [unknown, unknown, Json]
+  if (typeof name !== 'string' || typeof action !== 'string') deny()
+  const actions = tools && Object.hasOwn(tools, name) ? tools[name] : undefined
+  const handler = actions && Object.hasOwn(actions, action) ? actions[action] : undefined
+  if (!handler) deny()
+  try {
+    const result = handler(value)
+    if (result instanceof Promise || result === undefined) return { failed: true }
+    return { value: result as Json }
+  } catch {
+    return { failed: true }
+  }
+}
+
 /** Handle only known requests. Never forward arbitrary guest fields to a provider. */
-export function dispatch(
-  policy: Sandbox & {
-    cwd?: string
-    env?: Readonly<Record<string, string>>
-    random?: Defaults['random']
-  },
-  request: unknown,
-): Json {
+export function dispatch(policy: Bound, request: unknown): Json {
   if (!Array.isArray(request) || request.length !== 2) deny()
   const op: unknown = request[0]
   const input: unknown = request[1]
@@ -206,6 +228,7 @@ export function dispatch(
     return { connected: !!policy.fs, env, append: true, ...(policy.cwd && { cwd: policy.cwd }) }
   }
   if (op === 'fs' && policy.fs) return file(policy.fs, input)
+  if (op === 'tool') return tool(policy.tools, input)
   if (op === 'exchange' && policy.exchange && typeof input === 'string') {
     const reply = policy.exchange(input)
     if (typeof reply !== 'string') deny()

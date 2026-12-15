@@ -53,6 +53,7 @@ pub fn main(init: std.process.Init) !void {
     try sessions(sandbox, init);
     try privateFiles(init, std.mem.eql(u8, result.stored[1].value, "true"));
     try network(init);
+    try syncTool(init);
     if (std.mem.eql(u8, result.stored[0].value, "true"))
         try workspace(init, std.mem.eql(u8, result.stored[1].value, "true"));
     var buffer: [1024]u8 = undefined;
@@ -244,6 +245,38 @@ fn recover(sandbox: sdk.Sandbox, session: *sdk.Session, gpa: std.mem.Allocator) 
         .ok => break,
     } else return error.Unexpected;
     if (!std.mem.eql(u8, turn.state().events[0].output.text, "44")) return error.Unexpected;
+}
+
+// A synchronous tool answers during the guest's step, so the guest reads its value at once.
+// Only web and Node images carry the bridge it needs.
+fn syncTool(init: std.process.Init) !void {
+    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.tool(.{
+            .name = "bytes",
+            .sync = true,
+            .actions = &.{.{ .name = "size", .run = size }},
+        })},
+    });
+    defer sandbox.deinit();
+    const source =
+        \\let failed
+        \\try { sandbox.bytes.size(1) } catch (error) { failed = error.message }
+        \\text(JSON.stringify([sandbox.bytes.size('abc'), failed]))
+    ;
+    var probe = try sandbox.js.exec("text(typeof __zembedHost)", .{});
+    defer probe.deinit();
+    if (!std.mem.eql(u8, probe.output[0].text, "function")) {
+        try std.testing.expectError(error.Failed, sandbox.js.exec(source, .{}));
+        return;
+    }
+    var result = try sandbox.js.exec(source, .{});
+    defer result.deinit();
+    try std.testing.expectEqualStrings("[3,\"Tool failed\"]", result.output[0].text);
+}
+
+fn size(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    if (!std.mem.eql(u8, call.input, "\"abc\"")) return .{ .message = "Expected abc" };
+    return .{ .value = "3" };
 }
 
 fn echo(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {

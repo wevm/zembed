@@ -113,6 +113,40 @@ Each child can borrow at most half the caller’s remaining fuel. Unspent fuel r
 
 Only fresh execution supports delegation from a handler. The handle expires when the handler returns. A guest cannot open sessions or snapshot a live call tree.
 
+**Answer without `await`.**
+
+Mark a tool `sync` when guest code must read its value at once, for example a byte store that returns a handle. The guest calls each action without `await`. The handler takes only its input and returns a JSON value, not a promise. Sync tools need the `web` or `node` library.
+
+```js
+import { Sandbox } from 'zembed'
+import { javascript, tool } from 'zembed/tools'
+
+// The guest reads each handle without awaiting it.
+const saved = []
+const bytes = tool({ name: 'bytes', sync: true, actions: { put: (text) => saved.push(text) - 1 } })
+await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'] }), bytes] })
+const result = await sandbox.js.exec(`text([sandbox.bytes.put('a'), sandbox.bytes.put('b')].join())`)
+console.log(result.output) // [{ type: 'text', text: '0,1' }]
+```
+
+```zig
+// Build with -Dlib=web. The action runs during the guest's step.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.tool(.{ .name = "bytes", .sync = true, .actions = &.{.{ .name = "size", .run = size }} })},
+});
+defer sandbox.deinit();
+```
+
+```rust
+// Enable the web feature. The handler takes only the input.
+let bytes = sandbox::tool("bytes").sync_action("size", |input| {
+    Ok(zembed::json!(input.as_str().map_or(0, str::len)))
+});
+let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![bytes]))?;
+```
+
+A throw, a rejected value or a promise raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells do not receive sync tools.
+
 > **Tool grants**
 >
 > A [scope](#permissions) grants a whole tool. Put actions that need different grants in separate tools.

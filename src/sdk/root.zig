@@ -97,6 +97,23 @@ const Adapter = struct {
     grants: Grants,
     files: ?Sandbox.Files = null,
     enabled: bool = true,
+    /// The owner's tools and the cell's grants, for synchronous actions.
+    policy: ?*const Sandbox.Policy = null,
+    /// Synchronous tools this session turn keeps, by index into the owner's tools.
+    kept: ?[]bool = null,
+
+    // A session turn that names its tools keeps only those synchronous tools.
+    fn keep(self: *Adapter, gpa: Allocator, tools: ?Sandbox.Names) Allocator.Error!void {
+        const policy = self.policy orelse return;
+        const names = tools orelse {
+            if (self.kept) |kept| gpa.free(kept);
+            self.kept = null;
+            return;
+        };
+        const kept = self.kept orelse try gpa.alloc(bool, policy.shared.custom.len);
+        self.kept = kept;
+        for (policy.shared.custom, kept) |spec, *slot| slot.* = Sandbox.contains(names, spec.name);
+    }
 
     fn call(
         ctx: ?*anyopaque,
@@ -127,6 +144,7 @@ const Adapter = struct {
         const s = self.sandbox;
         const grants = self.grants;
         if (eql(op, "fs")) return self.workspace(gpa, input, out);
+        if (eql(op, "tool")) return self.tool(gpa, input, out);
         if (eql(op, "exchange")) {
             const exchange = s.exchange orelse return error.Denied;
             if (!grants.exchange or input != .string) return error.Denied;
@@ -166,6 +184,42 @@ const Adapter = struct {
                 if (valid(cwd)) try out.print(",\"cwd\":{f}", .{std.json.fmt(cwd, .{})});
             }
             return out.writeByte('}');
+        }
+        return error.Denied;
+    }
+
+    // A reply wraps the value, so an action's own null stays distinct from a denial.
+    fn tool(self: Adapter, gpa: Allocator, input: std.json.Value, out: *Io.Writer) !void {
+        const policy = self.policy orelse return error.Denied;
+        if (input != .array or input.array.items.len != 3) return error.Denied;
+        const name = input.array.items[0];
+        const action = input.array.items[1];
+        if (name != .string or action != .string) return error.Denied;
+        const index = for (policy.shared.custom, 0..) |spec, i| {
+            if (spec.sync and eql(spec.name, name.string)) break i;
+        } else return error.Denied;
+        const spec = policy.shared.custom[index];
+        if (!Sandbox.contains(policy.grants.tools, spec.name)) return error.Denied;
+        if (self.kept) |kept| if (!kept[index]) return error.Denied;
+        if (policy.branch == null) return error.Denied;
+        for (spec.actions) |handler| {
+            if (!eql(handler.name, action.string)) continue;
+            const json = try std.json.Stringify.valueAlloc(gpa, input.array.items[2], .{});
+            const reply = handler.run(handler.context, self.io, .{
+                .sandbox = policy.borrow(),
+                .id = 0,
+                .name = try gpa.print("{s}.{s}", .{ spec.name, handler.name }),
+                .input = json,
+                .omitted = false,
+            }) catch return out.writeAll("{\"failed\":true}");
+            switch (reply) {
+                .value => |value| {
+                    if (!(std.json.validate(gpa, value) catch false))
+                        return out.writeAll("{\"failed\":true}");
+                    return out.print("{{\"value\":{s}}}", .{value});
+                },
+                .message => return out.writeAll("{\"failed\":true}"),
+            }
         }
         return error.Denied;
     }
@@ -504,6 +558,7 @@ const CellContext = struct {
             .storage = storage,
             .options = options,
             .names = names,
+            .policy = runtime.policy,
         }) catch return error.OutOfMemory;
         const context = init.written();
         var cell = try Cell.init(scoped, try backend.Cell.open(limits), options.sandbox);
@@ -517,7 +572,12 @@ const CellContext = struct {
         return cell;
     }
 
-    const Init = struct { storage: u32, options: SessionOptions, names: []const []const u8 };
+    const Init = struct {
+        storage: u32,
+        options: SessionOptions,
+        names: []const []const u8,
+        policy: *const Sandbox.Policy,
+    };
 
     // The prelude's initializer reads this JSON once. Handles travel as base64 strings.
     fn writeInit(out: *Io.Writer, init: Init) Io.Writer.Error!void {
@@ -528,6 +588,16 @@ const CellContext = struct {
             options.all_tools,
         });
         try out.print(",\"grants\":{f}", .{std.json.fmt(init.names, .{})});
+        // Granted synchronous tools answer through the host bridge.
+        try out.writeAll(",\"sync\":[");
+        var comma = false;
+        for (init.policy.shared.custom) |spec| {
+            if (!spec.sync or !Sandbox.contains(init.policy.grants.tools, spec.name)) continue;
+            if (comma) try out.writeByte(',');
+            try out.print("{f}", .{std.json.fmt(spec.name, .{})});
+            comma = true;
+        }
+        try out.writeByte(']');
         if (options.context) |attached| try out.print(",\"context\":{s}", .{attached});
         if (options.bytes.len != 0) try out.writeAll(",\"bytes\":{");
         for (options.bytes, 0..) |handle, i| {
@@ -803,6 +873,7 @@ pub const Session = struct {
                 Sandbox.contains(tools, "fs")
             else
                 true;
+            try adapter.keep(cell.runtime.allocator, options.tools);
         }
         const gpa = cell.runtime.allocator;
         const names = if (options.tools) |tools| try gpa.print("{f}", .{std.json.fmt(tools, .{})}) else "";
@@ -923,6 +994,7 @@ pub const Cell = struct {
             .names = policy.grants.env,
             .sandbox = runtime.config.sandbox orelse .{},
             .grants = grants,
+            .policy = policy,
         };
         if (private and adapter.sandbox.fs == null) {
             const permissions = policy.grants.permissions.?;
@@ -941,7 +1013,10 @@ pub const Cell = struct {
         cell.calls.deinit(cell.runtime.allocator);
         cell.scratch.deinit();
         cell.raw.close();
-        if (cell.adapter) |adapter| cell.runtime.allocator.destroy(adapter);
+        if (cell.adapter) |adapter| {
+            if (adapter.kept) |kept| cell.runtime.allocator.free(kept);
+            cell.runtime.allocator.destroy(adapter);
+        }
         cell.* = undefined;
     }
 
@@ -1585,7 +1660,13 @@ pub const Sandbox = struct {
         pub const Kind = volume.Kind;
         pub const Stat = volume.Stat;
     };
-    pub const Custom = struct { name: []const u8, actions: []const Action };
+    pub const Custom = struct {
+        name: []const u8,
+        actions: []const Action,
+        /// Guests call each action without `await` and read its value at once. The action
+        /// runs during the guest's step with the cell's view. Guests need a web or Node image.
+        sync: bool = false,
+    };
     pub const Action = struct {
         name: []const u8,
         context: ?*anyopaque = null,
@@ -1780,7 +1861,7 @@ pub const Sandbox = struct {
                 item.name = try gpa.dupe(u8, item.name);
             }
             try names.append(gpa, name);
-            try custom.append(gpa, .{ .name = name, .actions = actions });
+            try custom.append(gpa, .{ .name = name, .actions = actions, .sync = spec.sync });
         }
         shared.custom = custom.items;
         return names.items;
@@ -2726,6 +2807,7 @@ pub const Sandbox = struct {
                 .storage = 0,
                 .options = self.inputs,
                 .names = names,
+                .policy = self.policy,
             }) catch return error.OutOfMemory;
             try cell.update(cell.raw.startWithLanguage(init.written(), source, language));
             return CellContext.drive(cell, self.host, self);

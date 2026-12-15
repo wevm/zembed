@@ -1626,6 +1626,57 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
 }
 
 #[test]
+fn sync_tools_answer_without_await() -> Result<(), Box<dyn std::error::Error>> {
+    let saved = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let kept = Arc::clone(&saved);
+    let bytes = sandbox::tool("bytes").sync_action("put", move |input| {
+        let text = input.as_str().ok_or_else(|| String::from("text"))?;
+        let mut list = kept.lock().map_err(|_poison| String::from("lock"))?;
+        list.push(text.into());
+        Ok(json!(list.len() - 1))
+    });
+    let mixed = sandbox::tool("mixed")
+        .sync_action("a", |_| Ok(json!(1)))
+        .action("b", |_, _| async { Ok(json!(2)) });
+    assert!(matches!(
+        Sandbox::create(sandbox::Create::default().tools(vec![mixed])),
+        Err(sandbox::HostError::Unsupported)
+    ));
+    let owner = Sandbox::create(sandbox::Create::default().tools(vec![bytes]))?;
+    let source = r"
+        const first = sandbox.bytes.put('a')
+        let failed
+        try { sandbox.bytes.put(1) } catch (error) { failed = error.message }
+        text(JSON.stringify([first, sandbox.bytes.put('b'), failed]))
+    ";
+    #[cfg(feature = "web")]
+    {
+        let run = wait(owner.js.exec(source))?;
+        assert_eq!(
+            run.output,
+            vec![Output::Text(r#"[0,1,"Tool failed"]"#.into())]
+        );
+        assert_eq!(wait(owner.invoke("bytes.put", json!("host")))?, json!(2));
+        let mut session = owner.js.new_session()?;
+        let narrowed = wait(session.exec_with(
+            "text(String(sandbox.bytes.put('c')))",
+            ExecOptions {
+                tools: Some(vec!["js".into()]),
+                ..Default::default()
+            },
+        ));
+        assert!(narrowed.is_err());
+        let full = wait(session.exec("text(String(sandbox.bytes.put('d')))"))?;
+        assert_eq!(full.output, [Output::Text("3".into())]);
+        let list = saved.lock().map_err(|_poison| "lock")?.clone();
+        assert_eq!(list, ["a", "b", "host", "d"]);
+    }
+    #[cfg(not(feature = "web"))]
+    assert!(wait(owner.js.exec(source)).is_err());
+    Ok(())
+}
+
+#[test]
 fn session_tools_only_narrow() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::with_tool(
         sandbox::tool("market").action("echo", |_, input| async move { Ok(input) }),
