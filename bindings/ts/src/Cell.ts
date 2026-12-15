@@ -303,8 +303,11 @@ export declare namespace exec {
 
 /** Image selection and defaults for manual cells and sessions. */
 export type CellOptions = {
-  /** Trusted prebuilt image with custom setup scripts. Mutually exclusive with module. */
-  image?: WebAssembly.Module
+  /**
+   * A runtime image from `Image.build`. It selects the module of the library it grew from,
+   * and every cell restores it. Throws `invalid-image` when the module rejects it.
+   */
+  image?: Uint8Array
   /**
    * Select the bundled image by tsconfig `lib` name. Node includes Web. `esnext.intl` and
    * `esnext.temporal` add one Intl and Temporal image, which loads only when requested.

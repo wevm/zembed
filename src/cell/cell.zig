@@ -81,6 +81,9 @@ pub const Limits = struct {
     /// The seed of `Math.random`, or 0 to draw one from the system's entropy, so separate
     /// cells draw separate sequences. A thaw keeps the snapshot's.
     seed: u64 = 0,
+    /// A runtime image that `checkImage` accepted, or empty for the linked one. The cell
+    /// borrows it until close.
+    image: []const u8 = &.{},
 };
 
 extern "c" fn getentropy(buf: [*]u8, len: usize) c_int;
@@ -139,6 +142,67 @@ pub const image_library: struct { lib: u32, intl: bool } = .{
     .lib = if (@hasDecl(realm_image, "lib")) realm_image.lib else 0,
     .intl = @hasDecl(realm_image, "intl") and realm_image.intl,
 };
+
+/// What a runtime image records at the end of its padding, 24 bytes before the heap: the
+/// library (`lib | intl << 2`), the hash of the linked realm it grew from, and a checksum of
+/// its own heap.
+const Stamp = extern struct { magic: u32, library: u32, base: u64, sum: u64 };
+const stamp_magic: u32 = 0x7a6a7369;
+const stamp_seed: u64 = 0x7a656d6265642d69;
+const library_word: u32 = image_library.lib | @as(u32, @intFromBool(image_library.intl)) << 2;
+
+pub const ImageError = error{ OutOfMemory, InvalidImage };
+pub const BuildError = Error || js.setup.Error;
+
+/// Accepts a runtime image `buildImage` wrote for this build's linked realm and library, or
+/// returns `error.InvalidImage`. The check covers the format version, the library, the
+/// linked realm and the heap's checksum. A cell trusts the image it accepted as setup code.
+pub fn checkImage(bytes: []const u8) ImageError!void {
+    const heap = js.storedHeap(bytes) orelse return error.InvalidImage;
+    if (std.mem.readInt(u32, bytes[4..8], .little) != js.image_version) return error.InvalidImage;
+    const stamp = std.mem.bytesToValue(Stamp, bytes[js.stored_heap_offset - @sizeOf(Stamp) ..][0..@sizeOf(Stamp)]);
+    if (stamp.magic != stamp_magic) return error.InvalidImage;
+    if (stamp.library != library_word) return error.InvalidImage;
+    if (std.hash.Wyhash.hash(stamp_seed, heap) != stamp.sum) return error.InvalidImage;
+    // A cell holds the linked realm as a Wasm instance decodes it once for all its cells.
+    const top = std.mem.readInt(u32, realm_image.bytes[8..12], .little);
+    var cell = Cell.create(.{ .memory_bytes = @max(top + (1 << 20), 2 << 20) }, null) catch
+        return error.OutOfMemory;
+    defer cell.close();
+    if (std.hash.Wyhash.hash(stamp_seed, cell.all.template) != stamp.base) return error.InvalidImage;
+}
+
+/// Runs trusted `scripts` in order on the linked realm, as `zig build -Dimage-script` does,
+/// and returns the result as a stored image in memory from `gpa` that the caller owns. A heap
+/// of `memory_bytes` holds the setup. `message` receives a script's syntax error or exception.
+pub fn buildImage(gpa: std.mem.Allocator, memory_bytes: u64, scripts: []const []const u8, message: *std.Io.Writer) BuildError![]u8 {
+    var cell = try Cell.create(.{ .memory_bytes = memory_bytes }, null);
+    defer cell.close();
+    const engine = cell.vm;
+    const base = cell.all.template;
+    const frozen = engine.heap.frozen;
+    // Setup moves code and strings, so the image shares no frozen region with the linked one.
+    if (frozen > 16) @memcpy(cell.memory[16..frozen], base[16..frozen]);
+    std.mem.writeInt(u32, cell.memory[0..4], 0, .little);
+    engine.heap.frozen = 0;
+    engine.heap.template = &.{};
+    engine.pinned = 0;
+    var probe: js.setup.Probe = .{};
+    engine.journal = probe.sources();
+    engine.compile_gpa = scratch;
+    engine.image_script = image_script;
+    engine.fuel = js.setup.runtime_fuel;
+    for (scripts) |script| try js.setup.run(engine, scratch, script, &probe, message, .runtime);
+    try js.setup.strip(engine);
+    js.gc.collect(engine);
+    const stamp: Stamp = .{
+        .magic = stamp_magic,
+        .library = library_word,
+        .base = std.hash.Wyhash.hash(stamp_seed, base),
+        .sum = std.hash.Wyhash.hash(stamp_seed, engine.heap.bytes[0..engine.heap.top]),
+    };
+    return js.storedImage(engine, gpa, std.mem.asBytes(&stamp));
+}
 
 const stack_values = 1 << 16;
 const frame_count = 4096;
@@ -440,10 +504,12 @@ pub const Cell = struct {
         memory: u64,
         fuel: u64,
         depth: u32 = 0,
+        /// The runtime image each child restores, as `Limits.image`.
+        image: []const u8,
 
-        pub fn create(memory: u64, fuel: u64) Error!*Tree {
+        pub fn create(memory: u64, fuel: u64, image: []const u8) Error!*Tree {
             const tree = try scratch.create(Tree);
-            tree.* = .{ .root = tree, .memory = memory, .fuel = fuel };
+            tree.* = .{ .root = tree, .memory = memory, .fuel = fuel, .image = image };
             return tree;
         }
 
@@ -501,7 +567,7 @@ pub const Cell = struct {
     pub fn share(cell: *Cell) Error!*Tree {
         if (cell.tree) |tree| return tree;
         if (cell.run.phase != .waiting) return error.UnknownCall;
-        const tree = try Tree.create(cell.memory.len, cell.left());
+        const tree = try Tree.create(cell.memory.len, cell.left(), cell.limits.image);
         cell.tree = tree;
         cell.held = tree.resize(0, cell.vm.heap.top +| js.heap.reserve);
         return tree;
@@ -509,7 +575,7 @@ pub const Cell = struct {
 
     pub fn openChild(parent: *Tree, memory: u64, fuel: u64) (Error || error{NoFuel})!Cell {
         if (parent.depth >= 16) return error.NoFuel;
-        const tree = try Tree.create(memory, 0);
+        const tree = try Tree.create(memory, 0, parent.image);
         errdefer tree.release();
         parent.retain();
         tree.parent = parent;
@@ -530,7 +596,7 @@ pub const Cell = struct {
         }
         if (tree.fuel == 0) return error.NoFuel;
         if (size < 2 << 20) return error.OutOfMemory;
-        var cell = try openIsolated(size, tree.fuel);
+        var cell = try openIsolated(size, tree.fuel, tree.image);
         cell.tree = tree;
         cell.held = size;
         // Wasm starts the cell synchronously. Native workers can interleave here.
@@ -606,10 +672,10 @@ pub const Cell = struct {
 
     /// Start a fresh machine run with fresh globals. It reads the system clocks and draws a
     /// seed, as a session does, until `setSources` replaces them. The fuel cap includes the prelude.
-    pub fn openIsolated(memory: u64, fuel: u64) Error!Cell {
+    pub fn openIsolated(memory: u64, fuel: u64, image: []const u8) Error!Cell {
         assert(memory >= 1 << 20);
         assert(fuel > 0);
-        var cell = try create(.{ .memory_bytes = memory, .slice = 10_000, .seed = 1 }, null);
+        var cell = try create(.{ .memory_bytes = memory, .slice = 10_000, .seed = 1, .image = image }, null);
         cell.vm.compile_gpa = scratch;
         cell.vm.image_script = image_script;
         cell.vm.random_state = drawSeed();
@@ -637,7 +703,8 @@ pub const Cell = struct {
         const engine: *Vm = @ptrCast(@alignCast(raw + layout.vm));
         const marks_len = layout.marks;
         const buffers = raw[layout.buffers..layout.end];
-        const mapped = if (supplied == null) try mapRealm(memory) else null;
+        const custom = limits.image.len != 0;
+        const mapped = if (supplied == null and !custom) try mapRealm(memory) else null;
         var cell: Cell = .{
             .owned = if (supplied == null) raw[0..layout.end] else null,
             .mapped = mapped != null,
@@ -667,9 +734,12 @@ pub const Cell = struct {
             .handlers = handlers,
             .marks = marks,
             .regexp = regexp,
-            .template = try realmHeap(memory),
+            .template = if (custom)
+                js.storedHeap(limits.image) orelse return error.OutOfMemory
+            else
+                try realmHeap(memory),
         };
-        js.restore(engine, cell.all, realm_image.bytes, mapped orelse cell.all.template) catch return error.OutOfMemory;
+        js.restore(engine, cell.all, imageOf(limits), mapped orelse cell.all.template) catch return error.OutOfMemory;
         assert(engine.pinned == engine.heap.top);
         if (supplied != null) return cell;
         startPopulating(engine);
@@ -725,7 +795,7 @@ pub const Cell = struct {
                 @memcpy(cell.memory[at..end], copied[at..end]);
             at = end;
         }
-        js.restore(engine, cell.all, realm_image.bytes, cell.memory[0..copied.len]) catch return error.OutOfMemory;
+        js.restore(engine, cell.all, imageOf(cell.limits), cell.memory[0..copied.len]) catch return error.OutOfMemory;
         assert(engine.heap.top == copied.len);
         if (cell.owned != null) startPopulating(engine);
         try cell.begin();
@@ -741,6 +811,10 @@ pub const Cell = struct {
         const template: *align(1) const [16]Line = @ptrCast(b.ptr);
         for (0..16) |i| if (@reduce(.Or, current[i] != template[i])) return true;
         return false;
+    }
+
+    fn imageOf(limits: Limits) []const u8 {
+        return if (limits.image.len != 0) limits.image else realm_image.bytes;
     }
 
     /// The single-threaded Wasm instance owns its decoded template for its lifetime.

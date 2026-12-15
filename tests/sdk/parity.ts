@@ -5,7 +5,7 @@
  */
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
-import { Sandbox, type State } from '../../bindings/ts/dist/index.js'
+import { Image, Sandbox, type State } from '../../bindings/ts/dist/index.js'
 import { javascript } from '../../bindings/ts/dist/tools/index.js'
 
 await using os = await Sandbox.create({ tools: [javascript({ typescript: true })] })
@@ -336,6 +336,56 @@ process.stdout.write('Differential (3): session grants and two action budget bou
     }
   }
   process.stdout.write('Differential (3): inputs and messages in fresh runs and guest children.\n')
+}
+
+// Each host builds the same image from the same setup, and every host runs every image.
+// The Web image carries another library stamp: TypeScript loads the Web module for it, and
+// the default native builds refuse it.
+{
+  const scripts = ['(() => { let total = 5; globalThis.ledger = { add: (n) => total += n } })()',
+    'globalThis.rate = 2']
+  const built = {
+    ts: await Image.build({ scripts }),
+    rust: new Uint8Array(child.execFileSync(rust, ['--image-build', ...scripts], { input: '' })),
+    zig: new Uint8Array(child.execFileSync(zig, ['--image-build', ...scripts], { input: '' })),
+  }
+  assert.deepEqual(built.rust, built.ts)
+  assert.deepEqual(built.zig, built.ts)
+  const damaged = built.ts.slice()
+  damaged[damaged.length - 1]! ^= 1
+  const web = await Image.build({ scripts, lib: ['web'] })
+  const runs = [
+    { image: built.ts, answer: '24', ts: '24' },
+    { image: damaged, answer: 'invalid', ts: 'invalid' },
+    { image: web, answer: 'invalid', ts: '24' },
+  ]
+  for (const entry of runs) {
+    for (const path of [rust, zig]) {
+      const answer = child.execFileSync(path, ['--image-run', 'text(ledger.add(7) * rate)'], {
+        encoding: 'utf8',
+        input: entry.image,
+      })
+      assert.equal(answer, entry.answer, path)
+    }
+    const answer = await Sandbox.create({ tools: [javascript({ image: entry.image })] }).then(
+      async (box) => {
+        await using _ = box
+        const run = await box.js.exec('text(ledger.add(7) * rate)')
+        return run.output.map((item) => ('text' in item ? item.text : '')).join('')
+      },
+      () => 'invalid',
+    )
+    assert.equal(answer, entry.ts, 'ts')
+  }
+  for (const [script, name] of [['Date.now()', 'ClockDuringSetup'], ['for (;;) {}', 'SetupFuelExhausted']]) {
+    const ts = await Image.build({ scripts: [script!] }).catch((error: Error) => error.message)
+    for (const path of [rust, zig]) {
+      const answer = child.execFileSync(path, ['--image-build', script!], { encoding: 'utf8', input: '' })
+      assert.equal(answer, ts, path)
+    }
+    assert.ok(String(ts).startsWith(`${name}: `), String(ts))
+  }
+  process.stdout.write('Differential (3): one image from each host, 3 images on each host, 2 setup errors.\n')
 }
 
 // Read the next hop from the private volume to keep the source size constant.

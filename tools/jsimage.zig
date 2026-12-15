@@ -56,7 +56,7 @@ pub fn main(init: std.process.Init) !void {
     defer deferred.deinit();
     if (args.len > 6) {
         try install(engine, io, gpa, args[6..], &deferred.writer);
-        try stripSetupLocations(engine);
+        try js.setup.strip(engine);
     }
     if (args.len > 5) try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = args[5], .data = deferred.written() });
     var source: std.Io.Writer.Allocating = .init(gpa);
@@ -91,42 +91,13 @@ pub fn main(init: std.process.Init) !void {
     }
 }
 
-// Source 3 has no text at runtime. Stack frames and Function.toString treat it as native.
-// Keep the prelude, engine specializations and dynamically compiled sources intact.
-fn stripSetupLocations(engine: *js.vm.Vm) !void {
-    const heap = &engine.heap;
-    const empty = try heap.rawCell(.bytes, 0);
-    assert(heap.header(empty).len == 0);
-    var at: u32 = @sizeOf(js.heap.Header);
-    while (at < heap.top) : (at += heap.header(at).size) {
-        if (heap.header(at).kind != .code) continue;
-        const code = heap.code(at);
-        if (code.source != 3 or code.text != 0) continue;
-        code.pos = 0;
-        code.text_start = 0;
-        code.text_end = 0;
-        code.lines = empty;
-    }
-    assert(at == heap.top);
-}
-
 fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []const [:0]const u8, deferred: *std.Io.Writer) !void {
     assert(inputs.len > 0);
     assert(engine.realm.host != 0);
-    // The image tool builds one realm per process. A missing clock would silently
-    // bake the Unix epoch into every cell that uses the image.
-    const Clock = struct {
-        var read = false;
-        fn now() f64 {
-            read = true;
-            return 0;
-        }
-    };
-    engine.clock = Clock.now;
-    engine.monotonic = Clock.now;
-    // Warming the English date patterns of the Intl image takes more than 10 million units.
-    engine.fuel = 2_000_000_000;
-    const seed = engine.random_state;
+    // A missing clock would silently bake the Unix epoch into every cell that uses the image.
+    var probe: js.setup.Probe = .{};
+    engine.journal = probe.sources();
+    engine.fuel = js.setup.fuel;
     const sha = "__zembedSha256";
     const hash = try js.builtins.newNative(engine, js.builtins.nativeId("%ImageSha256%"));
     try js.vm.setOwn(engine, .object(engine.realm.global), try engine.key(sha), hash, js.vm.prop_hidden);
@@ -140,10 +111,9 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
         errdefer std.debug.print("image setup failed: {s}\n", .{path});
         identity.update(&std.mem.toBytes(std.mem.nativeToLittle(u32, @intCast(script.len))));
         identity.update(script);
-        // Source 3 marks host builtins, distinct from the engine's specialized source 0.
-        const compiled = js.compile(engine, gpa, script, .script, 3);
-        if (compiled == .value and std.mem.startsWith(u8, script, "// Deferred initializer.\n")) {
+        if (std.mem.startsWith(u8, script, "// Deferred initializer.\n")) {
             // Validate the script now, but keep its code and constants out of the template.
+            if (js.compile(engine, gpa, script, .script, js.setup.source_id) != .value) return error.InvalidScript;
             js.gc.collect(engine);
             if (!has_scripts) {
                 const load = try js.builtins.newNative(engine, js.builtins.nativeId("%ImageScript%"));
@@ -158,37 +128,12 @@ fn install(engine: *js.vm.Vm, io: std.Io, gpa: std.mem.Allocator, inputs: []cons
             try deferred.writeAll(packed_script.written());
             continue;
         }
-        if (compiled == .value and std.mem.startsWith(u8, script, "// Realm initializer.\n")) {
-            if (engine.realm.initializers == 0)
-                engine.realm.initializers = (try engine.newArray(0)).payload();
-            try engine.arrayPush(.object(engine.realm.initializers), compiled.value);
-        }
-        switch (if (compiled == .value) js.call(engine, compiled.value, .object(engine.realm.global), &.{}) else compiled) {
-            .value => {},
-            .syntax => |diag| {
-                std.debug.print("{s}\n", .{diag.message});
-                return error.InvalidScript;
-            },
-            .out_of_memory => return error.OutOfMemory,
-            .out_of_fuel => return error.SetupFuelExhausted,
-            .threw => |value| {
-                const message = if (value.isObject())
-                    js.vm.getProp(engine, value, try engine.key("message")) catch .undefined
-                else
-                    value;
-                if (message.isString()) {
-                    var bytes: [2048]u8 = undefined;
-                    var writer = std.Io.Writer.fixed(&bytes);
-                    engine.heap.writeUtf8(message.payload(), &writer) catch {};
-                    std.debug.print("image exception: {s}\n", .{writer.buffered()});
-                }
-                return error.ScriptFailed;
-            },
-            else => return error.ScriptFailed,
-        }
-        if (engine.job_len != engine.job_head) return error.PendingJobs;
-        if (Clock.read) return error.ClockDuringSetup;
-        if (engine.random_state != seed) return error.RandomDuringSetup;
+        var message: [2048]u8 = undefined;
+        var writer = std.Io.Writer.fixed(&message);
+        js.setup.run(engine, gpa, script, &probe, &writer, .build) catch |err| {
+            if (writer.buffered().len != 0) std.debug.print("image exception: {s}\n", .{writer.buffered()});
+            return err;
+        };
     }
     if (engine.realm.initializers != 0) {
         const index = try js.vm.getProp(engine, .object(engine.realm.js), try engine.key("indexIntl"));

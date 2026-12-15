@@ -35,6 +35,9 @@ Replace `Os` with `Sandbox` in TypeScript, Zig and Rust. In Rust, import the `sa
 |`javascript({ sandbox: { fs, read, write, cwd } })` and its Zig and Rust `JavaScriptSandbox`|Register `fs({ backend, root })` for [host storage](#backends). Narrow roots with `scope({ permissions: { read, write } })`.|
 |`__zembedHost('exchange', request)` and `JavaScriptSandbox.exchange`|Register `tool({ name, sync: true, actions })` and call `sandbox.name.action(input)` without `await`. Zig sets `Custom.sync`, and Rust calls `sync_action`.|
 |`sandbox` on `js.spawn`, `js.session.create` and `js.restore`, and Zig and Rust `Grants`|Restore or spawn through a `scope` with the narrower permissions. Zig `restoreScoped` and Rust `restore_scoped` are gone. Rust `restore_with_limits` keeps the limits argument.|
+|`javascript({ image: module })` with a custom-built Wasm module|Pass the module as `javascript({ module })`. `image` now takes the bytes of [`Image.build`](#images).|
+|Zig `Cell.Tree.create(memory, fuel)` and `Cell.openIsolated(memory, fuel)`|Pass a runtime image as the third argument, or `&.{}` for the linked one. `Limits.image` selects it for `Cell.open` and `Cell.thaw`.|
+|Rust exhaustive matches on `sandbox::HostError`|Handle `InvalidImage` and `ImageSetup(text)`.|
 |A raw Wasm host that passes only WASI imports|Add `zembed.journal(cell, kind)`. It returns wall time for kind 0, monotonic time for 1 and a number in [0, 1) for 2. Only cells after `zcc_journal(cell, 1)` call it.|
 
 In a [manual cell](#manual), the guest expression `tools.price()` still creates a pending call named `price` for the host to settle. Automatic runs route only qualified names such as `market.price`.

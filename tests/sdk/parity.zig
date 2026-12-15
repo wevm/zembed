@@ -8,6 +8,8 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 3 and std.mem.eql(u8, args[1], "--sources")) return sources(init, args[2]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--fresh")) return fresh(init, args[2]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--lib")) return library(init, args[2..]);
+    if (args.len >= 2 and std.mem.eql(u8, args[1], "--image-build")) return buildImage(init, args[2..]);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--image-run")) return runImage(init, args[2]);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
@@ -69,6 +71,45 @@ pub fn main(init: std.process.Init) !void {
         try out.writeByte('\n');
     }
     try out.flush();
+}
+
+// Write the image of the setup scripts to stdout, or the build error and its message.
+fn buildImage(init: std.process.Init, scripts: []const [:0]const u8) !void {
+    const arena = init.arena.allocator();
+    const parts = try arena.alloc([]const u8, scripts.len);
+    for (scripts, parts) |script, *part| part.* = script;
+    var message: [1024]u8 = undefined;
+    var text = std.Io.Writer.fixed(&message);
+    const out = std.Io.File.stdout();
+    const image = sdk.images.build(init.gpa, .{ .scripts = parts, .diagnostic = &text }) catch |err| {
+        const line = try arena.print("{t}: {s}", .{ err, text.buffered() });
+        return out.writeStreamingAll(init.io, line);
+    };
+    defer init.gpa.free(image);
+    return out.writeStreamingAll(init.io, image);
+}
+
+// Run one fresh source on the image from stdin, or report that create refused the image.
+fn runImage(init: std.process.Init, source: []const u8) !void {
+    var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
+    const image = try stdin.interface.allocRemaining(init.arena.allocator(), .limited(256 << 20));
+    const out = std.Io.File.stdout();
+    var box = sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{sdk.javascript(.{ .image = image })},
+    }) catch |err| switch (err) {
+        error.InvalidImage => return out.writeStreamingAll(init.io, "invalid"),
+        else => return err,
+    };
+    defer box.deinit();
+    var diagnostics: sdk.Diagnostics = .{ .arena = .init(init.gpa) };
+    defer diagnostics.arena.deinit();
+    var run = box.js.exec(source, .{ .diagnostics = &diagnostics }) catch |err| {
+        if (diagnostics.failure) |failure| std.debug.print("{s}\n{s}\n", .{ failure.message, failure.stack orelse "" });
+        return err;
+    };
+    defer run.deinit();
+    if (run.output.len == 0 or run.output[0] != .text) return error.Unexpected;
+    return out.writeStreamingAll(init.io, run.output[0].text);
 }
 
 // Report whether the linked image holds every named library, then run one check of it.

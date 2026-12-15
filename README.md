@@ -128,6 +128,21 @@ const result = await sandbox.js.exec(`text(Temporal.PlainDate.from('2026-12-31')
 console.log(result.output)
 ```
 
+`Image.build` runs trusted setup scripts once and returns an image. Every cell of a sandbox that registers it starts from that state.
+
+```ts
+import { Image, Sandbox } from 'zembed'
+import { javascript } from 'zembed/tools'
+
+// Setup runs once. Each cell starts from its result.
+const image = await Image.build({
+  scripts: [`globalThis.money = (cents) => '$' + (cents / 100).toFixed(2)`],
+})
+await using sandbox = await Sandbox.create({ tools: [javascript({ image })] })
+const result = await sandbox.js.exec('text(money(4200))')
+console.log(result.output)
+```
+
 [Compare to alternatives](COMPARISON.md#javascript)
 
 #### Sessions

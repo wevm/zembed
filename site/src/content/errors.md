@@ -23,7 +23,7 @@ A request that cannot start throws instead of returning a result. TypeScript thr
 |`limit`|A ceiling is out of range, or all 256 action slots are busy.|
 |`unsupported`|An option is malformed, or the build lacks a requested library.|
 
-Manual cells and sessions throw `Errors.HostError` for misuse of their own protocol.
+Manual cells and sessions throw `Errors.HostError` for misuse of their own protocol. [`Image.build`](#images), `Image.validate` and `Sandbox.create` with an image throw it for image errors.
 
 |Cell error code|What to check|
 |---|---|
@@ -33,6 +33,8 @@ Manual cells and sessions throw `Errors.HostError` for misuse of their own proto
 |`not-paused`|`proceed` only follows a pause.|
 |`unknown-call`|The ID is not pending. A settled or cleared call takes no answer.|
 |`invalid-snapshot`|The bytes, image, heap ceiling or phase do not match.|
+|`invalid-image`|The image came from another engine build or library, or its bytes are damaged.|
+|`image-setup`|A setup script failed. The message starts with the setup error's name.|
 |`invalid-policy`|The library selection, grants or inherited limits are invalid.|
 |`invalid-limit`|A numeric limit is out of range.|
 |`unsupported-language`|The runtime lacks the TypeScript parser.|

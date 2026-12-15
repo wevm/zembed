@@ -1,5 +1,6 @@
 //! Drive JavaScript and TypeScript cells through the JavaScript tool on [`Sandbox`].
 //! On bare Wasm, install `WasmHost` before starting cells and drive timers through `spawn`.
+pub mod image;
 mod listeners;
 mod native;
 #[cfg(feature = "web")]
@@ -561,6 +562,7 @@ impl sandbox::JavaScript {
         let handle = native::Handle::open(
             previous.map(|cell| cell.handle),
             options.limits.restricted(self.limits).ok_or(Error::Open)?,
+            self.shared.image.clone(),
             #[cfg(feature = "web")]
             self.providers(),
         )?;
@@ -598,6 +600,7 @@ impl sandbox::JavaScript {
         let (handle, status) = native::Handle::restore(
             snapshot,
             limits.restricted(self.limits).ok_or(Error::Restore)?,
+            self.shared.image.clone(),
             session,
             #[cfg(feature = "web")]
             self.providers(),

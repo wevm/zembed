@@ -2,12 +2,13 @@
 
 This page maps each sandbox operation to its name in the TypeScript, Zig and Rust SDKs. A harness ported between hosts keeps the same concepts and calls.
 
-TypeScript imports `Sandbox` and `Errors` from `zembed`, tool registrations from `zembed/tools` and stores from `zembed/stores`. Zig imports the `sdk` module. Rust imports `Sandbox` and the `sandbox` module from the `zembed` crate. Each page linked in the first column explains the operation and its options.
+TypeScript imports `Sandbox`, `Image` and `Errors` from `zembed`, tool registrations from `zembed/tools` and stores from `zembed/stores`. Zig imports the `sdk` module. Rust imports `Sandbox` and the `sandbox` and `image` modules from the `zembed` crate. Each page linked in the first column explains the operation and its options.
 
 |Operation|TypeScript|Zig|Rust|
 |---|---|---|---|
 |[Register a tool](#install-tools)|`javascript`, `fs`, `tool`|`sdk.javascript`, `sdk.fs`, `sdk.tool`|`sandbox::javascript`, `sandbox::fs`, `sandbox::tool`|
 |[Keep files in host storage](#backends)|`fs({ backend, root })`|`sdk.fs(.{ .backend = ..., .root = ... })`|`sandbox::FsOptions { backend, root }`|
+|[Build an image](#images)|`Image.build`, `Image.validate`|`sdk.images.build`, `sdk.images.validate`|`image::build`, `image::validate`|
 |[Create](#sandbox)|`Sandbox.create`|`sdk.Sandbox.create`|`Sandbox::new`, `Sandbox::with_tool`, `Sandbox::create`|
 |[Create with listed tools only](#install-tools)|`Sandbox.create` from `zembed/lite`|`sdk.Sandbox.createLite`|`Sandbox::create_lite`|
 |[Open a store](#persistence)|`memory()`, `sqlite(db, { key })`|`sdk.stores.memory`, `sdk.stores.sqlite`|`sandbox::Store::memory`, `sandbox::Store::sqlite`|

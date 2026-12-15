@@ -1,0 +1,103 @@
+import { Errors, Image, Sandbox } from 'zembed'
+import { javascript } from 'zembed/tools'
+
+// Setup state lands in the image. Each cell starts from it and drops its own changes.
+const ledger = `(() => {
+  let total = 5
+  globalThis.ledger = { add: (n) => total += n }
+})()`
+
+function text(result: { output: readonly { type: string }[] }) {
+  return result.output.map((item) => ('text' in item ? item.text : '')).join('|')
+}
+
+describe('build', () => {
+  test('starts every run kind and child from the setup state', async () => {
+    const image = await Image.build({ scripts: [ledger, 'globalThis.rate = 2'] })
+    await Image.validate(image)
+    await using box = await Sandbox.create({ tools: [javascript({ image })] })
+
+    const source = `text(ledger.add(7) * rate)`
+    expect(text(await box.js.exec(source))).toBe('24')
+    expect(text(await box.js.exec(source))).toBe('24')
+    // The typed module builds the image, and the plain module restores the same realm.
+    await using untyped = await Sandbox.create({
+      tools: [javascript({ image, typescript: false })],
+    })
+    expect(text(await untyped.js.exec(source))).toBe('24')
+    const child = `const child = await sandbox.js.exec("text(ledger.add(1))"); text(child.output[0].text)`
+    expect(text(await box.js.exec(child))).toBe('6')
+
+    const session = box.js.session.create()
+    try {
+      expect(text(await session.exec('text(ledger.add(1))'))).toBe('6')
+      expect(text(await session.exec('text(ledger.add(1))'))).toBe('7')
+    } finally {
+      session.close()
+    }
+
+    const cell = box.js.spawn('const n = await tools.wait(); text(ledger.add(n))')
+    const snapshot = cell.snapshot()
+    cell.close()
+    const resumed = box.js.restore({ snapshot })
+    try {
+      expect(resumed.resolve({ id: 1, value: 10 }).events).toStrictEqual([
+        { type: 'text', text: '15' },
+      ])
+    } finally {
+      resumed.close()
+    }
+    // A snapshot binds to its image, so a sandbox without it refuses the checkpoint.
+    await using plain = await Sandbox.create({ tools: [javascript()] })
+    expect(() => plain.js.restore({ snapshot })).toThrow('snapshot')
+  })
+
+  test('selects the module of the library the image grew from', async () => {
+    const image = await Image.build({ lib: ['node'], scripts: ['globalThis.sep = "/"'] })
+    await using box = await Sandbox.create({ tools: [javascript({ image })] })
+    expect(
+      text(await box.js.exec(`text(require('node:path').join('a', 'b') === 'a' + sep + 'b')`)),
+    ).toBe('true')
+    await expect(Sandbox.create({ tools: [javascript({ image, lib: ['web'] })] })).rejects.toThrow(
+      'mismatch',
+    )
+  })
+
+  test('rejects setup that a cell could not repeat', { timeout: 30_000 }, async () => {
+    const cases = [
+      ['Date.now()', 'ClockDuringSetup: '],
+      ['Math.random()', 'RandomDuringSetup: '],
+      ['Promise.resolve().then(() => {})', 'PendingJobs: '],
+      ["throw new Error('no ledger')", 'ScriptFailed: no ledger'],
+      ['let = ;', 'InvalidScript: '],
+      ['for (;;) {}', 'SetupFuelExhausted: '],
+    ] as const
+    for (const [script, message] of cases) {
+      const error = await Image.build({ scripts: [script] }).catch((caught: unknown) => caught)
+      expect(error).toBeInstanceOf(Errors.HostError)
+      expect((error as Errors.HostError).code).toBe('image-setup')
+      expect((error as Errors.HostError).message.startsWith(message)).toBe(true)
+    }
+  })
+})
+
+describe('validate', () => {
+  test('rejects damaged, foreign and truncated images', async () => {
+    const image = await Image.build({ scripts: ['globalThis.rate = 2'] })
+    // The last heap byte belongs to the checksum, and the stamp records the library.
+    const damaged = image.slice()
+    damaged[damaged.length - 1]! ^= 1
+    const foreign = image.slice()
+    new DataView(foreign.buffer).setUint32(16384 - 24 + 4, 1, true)
+    const base = image.slice()
+    new DataView(base.buffer).setUint8(16384 - 16, base[16384 - 16]! ^ 1)
+    for (const bytes of [damaged, base, image.subarray(0, image.length - 16), new Uint8Array(4)]) {
+      await expect(Image.validate(bytes)).rejects.toMatchObject({ code: 'invalid-image' })
+      await expect(Sandbox.create({ tools: [javascript({ image: bytes })] })).rejects.toMatchObject(
+        { code: 'invalid-image' },
+      )
+    }
+    // The stamp claims the Web library, whose module holds a different realm.
+    await expect(Image.validate(foreign)).rejects.toMatchObject({ code: 'invalid-image' })
+  })
+})

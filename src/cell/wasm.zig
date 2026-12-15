@@ -32,6 +32,9 @@
 //!   cell's next call.
 //! - `zcc_snapshot(cell) -> (len << 32) | ptr`: a waiting or paused cell, in memory
 //!   the host frees with `zcc_free(ptr, len)`, or 0 when the cell cannot write one.
+//! - `zcc_image_build(memory_bytes, scripts, len) -> (len << 32) | ptr` writes a runtime image
+//!   in modules with both parsers, and `zcc_image(ptr, len) -> 0` makes every later cell restore
+//!   it.
 //! - `zcc_lib() -> 1 or 2` in Web and Node images, and `zcc_intl() -> 1` in images with Intl
 //!   and Temporal (`-Dintl`). A host checks both before it runs a supplied module.
 //! - `zcc_thaw(memory_bytes, max_checks, bytes, len) -> cell`: `Cell.thaw` of a snapshot, whose
@@ -96,13 +99,71 @@ export fn zcc_free(ptr: ?[*]u8, len: u32) void {
     gpa.free((ptr orelse return)[0..@max(len, 1)]);
 }
 
+/// The runtime image every later cell of this instance restores, empty for the linked one.
+var image: []const u8 = &.{};
+
+/// Accepts a runtime image for every later cell: 0, -1 when `checkImage` refuses it or one is
+/// already set, or -2 without memory. On success the instance owns the buffer.
+export fn zcc_image(bytes: ?[*]const u8, len: u32) i32 {
+    if (image.len != 0) return -1;
+    const candidate = bytesOf(bytes, len);
+    @import("backend").checkImage(candidate) catch |err| return switch (err) {
+        error.InvalidImage => -1,
+        error.OutOfMemory => -2,
+    };
+    image = candidate;
+    std.debug.assert(image.len > 0);
+    return 0;
+}
+
+/// Runs setup scripts, each a little-endian `u32` length and its bytes, on the linked realm in
+/// a heap of `memory_bytes`. Returns `(len << 32) | ptr` of a stored image, or of the error
+/// name and message in UTF-8 when the bytes do not start with the stored image magic. The
+/// host frees either with `zcc_free`. Returns 0 without memory.
+export fn zcc_image_build(memory_bytes: u32, scripts: ?[*]const u8, len: u32) u64 {
+    // Only modules with both parsers build images. Both link the same realm, so an image from
+    // one restores in the other, and the plain module stays inside its byte budget.
+    if (!zembed_typescript) return 0;
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer parts.deinit(gpa);
+    var rest = bytesOf(scripts, len);
+    while (rest.len >= 4) {
+        const size = std.mem.readInt(u32, rest[0..4], .little);
+        if (size > rest.len - 4) return 0;
+        parts.append(gpa, rest[4..][0..size]) catch return 0;
+        rest = rest[4 + size ..];
+    }
+    if (rest.len != 0) return 0;
+    var message: [1024]u8 = undefined;
+    var text = std.Io.Writer.fixed(&message);
+    const bytes = @import("backend").buildImage(gpa, memory_bytes, parts.items, &text) catch |err| failed: {
+        // A switch keeps the program's whole error name table out of the module.
+        const name: []const u8 = switch (err) {
+            error.OutOfMemory, error.UnknownCall, error.NotPaused => return 0,
+            error.InvalidScript => "InvalidScript",
+            error.ScriptFailed => "ScriptFailed",
+            error.SetupFuelExhausted => "SetupFuelExhausted",
+            error.ClockDuringSetup => "ClockDuringSetup",
+            error.RandomDuringSetup => "RandomDuringSetup",
+            error.PendingJobs => "PendingJobs",
+        };
+        const reply = gpa.alloc(u8, name.len + 2 + text.end) catch return 0;
+        @memcpy(reply[0..name.len], name);
+        @memcpy(reply[name.len..][0..2], ": ");
+        @memcpy(reply[name.len + 2 ..], text.buffered());
+        break :failed reply;
+    };
+    std.debug.assert(bytes.len > 0);
+    return @as(u64, bytes.len) << 32 | @intFromPtr(bytes.ptr);
+}
+
 export fn zcc_open(memory_bytes: u32, max_checks: u64) ?*Cell {
     return zcc_open_sliced(memory_bytes, max_checks, 0);
 }
 
 export fn zcc_open_sliced(memory_bytes: u32, max_checks: u64, slice: u64) ?*Cell {
     const cell = gpa.create(Cell) catch return null;
-    cell.* = Cell.open(.{ .memory_bytes = memory_bytes, .max_checks = max_checks, .slice = slice }) catch {
+    cell.* = Cell.open(.{ .memory_bytes = memory_bytes, .max_checks = max_checks, .slice = slice, .image = image }) catch {
         gpa.destroy(cell);
         return null;
     };
@@ -112,7 +173,7 @@ export fn zcc_open_sliced(memory_bytes: u32, max_checks: u64, slice: u64) ?*Cell
 export fn zcc_isolated(memory_bytes: u32, fuel: u64) ?*Cell {
     if (memory_bytes < 1 << 20 or fuel == 0) return null;
     const cell = gpa.create(Cell) catch return null;
-    cell.* = Cell.openIsolated(memory_bytes, fuel) catch {
+    cell.* = Cell.openIsolated(memory_bytes, fuel, image) catch {
         gpa.destroy(cell);
         return null;
     };
@@ -151,7 +212,7 @@ export fn zcc_share(cell: *Cell) ?*Cell.Tree {
 }
 
 export fn zcc_tree(memory: u32, fuel: u64) ?*Cell.Tree {
-    return Cell.Tree.create(memory, fuel) catch null;
+    return Cell.Tree.create(memory, fuel, image) catch null;
 }
 
 export fn zcc_release(tree: *Cell.Tree) void {
@@ -274,6 +335,7 @@ fn thaw(memory_bytes: u32, max_checks: u64, bytes: []const u8, session: bool) ?*
         const limits: @import("backend").Limits = .{
             .memory_bytes = memory_bytes,
             .max_checks = max_checks,
+            .image = image,
         };
         cell.* = (if (session) Cell.thawSession(limits, bytes) else Cell.thaw(limits, bytes)) catch {
             gpa.destroy(cell);

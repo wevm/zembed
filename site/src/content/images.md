@@ -1,19 +1,84 @@
 # Custom images
 
-A custom image runs trusted setup code once at build time, so every cell starts with shared helpers already defined. A harness uses one to preload libraries or domain objects without paying their setup cost per cell.
+A custom image runs trusted setup code once, so every cell starts with shared helpers already defined. A harness uses one to preload libraries or domain objects without paying their setup cost per cell.
 
-Pass one `-Dimage-script=PATH` per setup script to `zig build`, in execution order. Bundle imports into each script first, and define shared names on `globalThis`. Each cell starts from the recorded realm and mutates its own copy.
+`Image.build` runs setup scripts on the bundled realm and returns the result as bytes. A sandbox that registers `javascript({ image })` starts every fresh run, session, manual cell and guest child from that state. Each cell mutates its own copy.
 
-**Keep setup synchronous and deterministic.** The builder rejects scripts that leave queued jobs, read the clock or call `Math.random`. Setup shares 2 billion fuel units and a 64 MiB heap, and each script may hold up to 16 MiB.
+**Keep setup synchronous and deterministic.** Scripts run in order as global code and define shared names on `globalThis`. The builder rejects scripts that leave queued jobs, read the clock or call `Math.random`. Setup shares 100 million fuel units and a 64 MiB heap by default.
+
+**Example: preload a formatter.** The setup script defines `money`, and each cell calls it.
+
+```ts
+// Setup runs once. Each cell starts from its result.
+import { Image, Sandbox } from 'zembed'
+import { javascript } from 'zembed/tools'
+
+const image = await Image.build({
+  scripts: [
+    `globalThis.money = (cents) => '$' + (cents / 100).toFixed(2)`,
+  ],
+})
+await Image.validate(image)
+
+await using sandbox = await Sandbox.create({
+  tools: [javascript({ image })], // [!code highlight]
+})
+const result = await sandbox.js.exec('text(money(4200))')
+console.log(result.output)
+```
+
+```zig
+// Setup runs once. Each cell starts from its result.
+const image = try sdk.images.build(init.gpa, .{
+    .scripts = &.{"globalThis.money = (cents) => '$' + (cents / 100).toFixed(2)"},
+});
+defer init.gpa.free(image);
+try sdk.images.validate(image);
+
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.javascript(.{ .image = image })}, // [!code highlight]
+});
+defer sandbox.deinit();
+```
+
+```rust
+// Setup runs once. Each cell starts from its result.
+let bytes = image::build(&image::BuildOptions {
+    scripts: vec!["globalThis.money = (cents) => '$' + (cents / 100).toFixed(2)".into()],
+    ..Default::default()
+})?;
+image::validate(&bytes)?;
+
+let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
+    image: Some(bytes.into()), // [!code highlight]
+    ..Default::default()
+})?;
+```
+
+The cell emits `$42.00`.
+
+|Step|TypeScript|Zig|Rust|
+|---|---|---|---|
+|Build|`Image.build({ scripts, lib, memoryBytes })`|`sdk.images.build(gpa, .{ .scripts, .memory_bytes, .diagnostic })`|`image::build(&BuildOptions { scripts, memory_bytes })`|
+|Check|`Image.validate(image)`|`sdk.images.validate(image)`|`image::validate(&image)`|
+|Use|`javascript({ image })`|`sdk.javascript(.{ .image = image })`|`JavaScriptOptions { image: Some(..) }`|
+|Setup failure|`image-setup`|`error.ClockDuringSetup` and the other setup errors|`HostError::ImageSetup(text)`|
+|Rejected image|`invalid-image`|`error.InvalidImage`|`HostError::InvalidImage`|
+
+**Images check their realm.** An image records its library and a hash of the bundled realm it grew from. `validate` and sandbox creation reject an image from another engine build or library, and an image whose heap fails its checksum. The bytes stay the same across hosts, so an image built in Rust runs in TypeScript and Zig.
+
+**TypeScript picks the module from the image.** An image built with `lib: ['web']` loads the Web module, and a `lib` option that disagrees with the image throws. A native build links one library, so it accepts only images of that library.
+
+**Build-time images link setup into the cell itself.** Pass one `-Dimage-script=PATH` per setup script to `zig build`, in execution order. The same rules apply, with 2 billion fuel units, and each script may hold up to 16 MiB.
 
 **Change the contract ID when tool semantics change.** `-Dimage-contract=ID` names the host operations that snapshots expect. A cell built with another contract refuses those snapshots, so an old checkpoint never resumes against changed tools.
 
-Each host loads the image its own way. TypeScript passes the compiled module as the `image` option of `javascript()`, in place of `module`. Zig links the image into the `sdk` module of the same build. Rust reads `ZEMBED_IMAGE_SCRIPTS`, a list of absolute paths, and `ZEMBED_IMAGE_CONTRACT` when its build script runs.
+Each host loads a build-time image its own way. TypeScript passes the compiled module as the `module` option of `javascript()`. Zig links the image into the `sdk` module of the same build. Rust reads `ZEMBED_IMAGE_SCRIPTS`, a list of absolute paths, and `ZEMBED_IMAGE_CONTRACT` when its build script runs.
 
 **Example: build a ledger image.** The setup script [`examples/image.js`](https://github.com/wevm/zembed/blob/main/examples/image.js) defines a `ledger` that starts at five. Build it once per host from the zembed source root.
 
 ```sh
-# TypeScript: the Wasm cell for the image option.
+# TypeScript: the Wasm cell for the module option.
 zig build wasm -Dimage-script=examples/image.js -Dimage-contract=ledger-1 -p zig-out/ledger
 # Zig: the sdk module and zembed-cell of this build.
 zig build -Dimage-script=examples/image.js -Dimage-contract=ledger-1
@@ -30,9 +95,9 @@ import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 const bytes = await readFile('zig-out/ledger/bin/zembed-cell.wasm')
-const image = await WebAssembly.compile(bytes)
+const module = await WebAssembly.compile(bytes)
 await using sandbox = await Sandbox.create({
-  tools: [javascript({ image })],
+  tools: [javascript({ module })],
 })
 
 const result = await sandbox.js.exec('text(ledger.add(7))') // [!code highlight]
@@ -58,4 +123,4 @@ The cell adds seven to the starting balance of five and emits `12`. A second cel
 
 > **Deferred scripts**
 >
-> A script that starts with the line `// Deferred initializer.` stays compressed outside the heap. A later setup script captures `globalThis.__zembedScript` and calls it with the deferred script's index to run it in a cell.
+> A build-time script that starts with the line `// Deferred initializer.` stays compressed outside the heap. A later setup script captures `globalThis.__zembedScript` and calls it with the deferred script's index to run it in a cell.

@@ -7,6 +7,8 @@
 export type Code =
   | 'busy'
   | 'closed'
+  | 'image-setup'
+  | 'invalid-image'
   | 'invalid-json'
   | 'invalid-limit'
   | 'invalid-policy'

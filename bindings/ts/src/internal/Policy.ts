@@ -72,10 +72,10 @@ function inside(name: string, roots: readonly string[] = []) {
 
 /** Capture configuration before the first await. */
 export function defaults(options: Defaults): Defaults {
-  if (options.image && options.module) deny()
   const config = { ...options }
+  if (options.image) config.image = options.image.slice()
   if (options.lib) config.lib = [...options.lib]
-  config.typescript ??= !options.image && !options.module
+  config.typescript ??= !options.module
   if (options.limits) {
     config.limits = { ...options.limits }
     for (const value of Object.values(config.limits))

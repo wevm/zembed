@@ -472,10 +472,13 @@ impl From<&[u8]> for Bytes {
 
 // SAFETY: The fixed-width layouts and signatures match bridge.zig.
 unsafe extern "C" {
-    fn zembed_open(out: *mut *mut c_void, limits: Limits) -> i32;
-    fn zembed_isolated(memory: u32, fuel: u64) -> *mut c_void;
+    fn zembed_open(out: *mut *mut c_void, limits: Limits, image: Bytes) -> i32;
+    fn zembed_isolated(memory: u32, fuel: u64, image: Bytes) -> *mut c_void;
     fn zembed_share(cell: *mut c_void) -> *mut c_void;
-    fn zembed_tree(memory: u32, fuel: u64) -> *mut c_void;
+    fn zembed_tree(memory: u32, fuel: u64, image: Bytes) -> *mut c_void;
+    fn zembed_image_check(image: Bytes) -> i32;
+    fn zembed_image_build(memory: u64, scripts: Bytes, out: *mut Bytes) -> i32;
+    fn zembed_image_free(bytes: Bytes);
     fn zembed_release(tree: *mut c_void);
     fn zembed_child(out: *mut *mut c_void, tree: *mut c_void, memory: u32, fuel: u64) -> i32;
     fn zembed_limit(cell: *const c_void) -> u32;
@@ -516,6 +519,7 @@ unsafe extern "C" {
         out: *mut *mut c_void,
         state: *mut i32,
         limits: Limits,
+        image: Bytes,
         snapshot: Bytes,
         session: u32,
     ) -> i32;
@@ -566,7 +570,7 @@ unsafe extern "C" fn answer(
     .unwrap_or(0)
 }
 
-pub(crate) struct Tree(*mut c_void);
+pub(crate) struct Tree(*mut c_void, Image);
 
 // SAFETY: The engine synchronizes shared limits and reference counts across cells.
 unsafe impl Send for Tree {}
@@ -579,13 +583,14 @@ impl Drop for Tree {
 }
 
 impl Tree {
-    pub(crate) fn new(memory: u32, fuel: u64) -> Result<Self, Error> {
-        // SAFETY: The bridge returns null or a new owned reference, with no borrowed buffers.
-        let tree = unsafe { zembed_tree(memory, fuel) };
+    pub(crate) fn new(memory: u32, fuel: u64, image: Image) -> Result<Self, Error> {
+        // SAFETY: The bridge returns null or a new owned reference. The tree and each child
+        // borrow the image, which this tree and every child handle keep alive.
+        let tree = unsafe { zembed_tree(memory, fuel, image_bytes(image.as_ref())) };
         if tree.is_null() {
             return Err(Error::Open);
         }
-        Ok(Self(tree))
+        Ok(Self(tree, image))
     }
 
     pub(crate) fn child(
@@ -600,6 +605,7 @@ impl Tree {
             0 => Ok(Ok(Handle::bind(
                 ptr,
                 None,
+                self.1.clone(),
                 #[cfg(feature = "web")]
                 Adapter::default(),
             ))),
@@ -613,8 +619,56 @@ impl Tree {
 pub(crate) struct Handle(
     *mut c_void,
     Option<Arc<Journal>>,
+    Image,
     #[cfg(feature = "web")] Arc<Adapter>,
 );
+
+/// A runtime image that cells borrow. `None` selects the linked image.
+pub(crate) type Image = Option<Arc<[u8]>>;
+
+fn image_bytes(image: Option<&Arc<[u8]>>) -> Bytes {
+    image.map_or(&[][..], |bytes| &bytes[..]).into()
+}
+
+/// Report whether this build accepts the image.
+pub(crate) fn check_image(image: &[u8]) -> Result<bool, Error> {
+    // SAFETY: The bridge reads the borrowed bytes during the call only.
+    match unsafe { zembed_image_check(image.into()) } {
+        0 => Ok(true),
+        1 => Ok(false),
+        _ => Err(Error::Open),
+    }
+}
+
+/// Run setup scripts on the linked realm. The inner error holds the setup error's name and
+/// message.
+pub(crate) fn build_image(memory: u64, scripts: &[&str]) -> Result<Result<Vec<u8>, String>, Error> {
+    let mut input = Vec::new();
+    for script in scripts {
+        let len = u32::try_from(script.len()).map_err(|_| Error::Limit)?;
+        input.extend_from_slice(&len.to_le_bytes());
+        input.extend_from_slice(script.as_bytes());
+    }
+    let mut out = Bytes {
+        ptr: ptr::null(),
+        len: 0,
+    };
+    // SAFETY: The bridge reads the borrowed scripts during the call and writes `out` only on
+    // a result of 0 or 1.
+    let rc = unsafe { zembed_image_build(memory, input.as_slice().into(), &raw mut out) };
+    if rc < 0 {
+        return Err(Error::Open);
+    }
+    let len = usize::try_from(out.len).map_err(|_| Error::Open)?;
+    // SAFETY: On success the bridge wrote a live allocation of `len` bytes that this call owns.
+    let bytes = unsafe { std::slice::from_raw_parts(out.ptr, len) }.to_vec();
+    // SAFETY: The bridge allocated `out`, and nothing borrows it after the copy.
+    unsafe { zembed_image_free(out) };
+    if rc == 0 {
+        return Ok(Ok(bytes));
+    }
+    Ok(Err(String::from_utf8_lossy(&bytes).into_owned()))
+}
 
 type Reader = unsafe extern "C" fn(*const c_void) -> f64;
 
@@ -667,18 +721,18 @@ impl Drop for Handle {
 impl Handle {
     #[cfg(feature = "web")]
     pub(crate) fn host(&self) -> Arc<Adapter> {
-        Arc::clone(&self.2)
+        Arc::clone(&self.3)
     }
 
     #[cfg(feature = "web")]
     pub(crate) fn set_host(&mut self, host: Arc<Adapter>) {
-        if Arc::ptr_eq(&host, &self.2) {
+        if Arc::ptr_eq(&host, &self.3) {
             return;
         }
         // SAFETY: No callback runs while this handle has exclusive access between turns.
         // The new Arc owns the stable context until the next rebind or close.
         unsafe { zcc_set_host(self.0, Arc::as_ptr(&host).cast_mut().cast(), answer) };
-        self.2 = host;
+        self.3 = host;
     }
 
     /// Bind the sandbox's sources. The handle keeps them alive until the next bind or close.
@@ -705,10 +759,15 @@ impl Handle {
         if tree.is_null() {
             return Err(Error::Open);
         }
-        Ok(Tree(tree))
+        Ok(Tree(tree, self.2.clone()))
     }
 
-    fn bind(ptr: *mut c_void, spare: Option<Self>, #[cfg(feature = "web")] host: Adapter) -> Self {
+    fn bind(
+        ptr: *mut c_void,
+        spare: Option<Self>,
+        image: Image,
+        #[cfg(feature = "web")] host: Adapter,
+    ) -> Self {
         #[cfg(feature = "web")]
         let host = Arc::new(host);
         #[cfg(feature = "web")]
@@ -722,7 +781,7 @@ impl Handle {
                 #[cfg(feature = "web")]
                 let old = {
                     let mut reused = old;
-                    reused.2 = host;
+                    reused.3 = host;
                     reused
                 };
                 old
@@ -730,6 +789,7 @@ impl Handle {
             _ => Self(
                 ptr,
                 None,
+                image,
                 #[cfg(feature = "web")]
                 host,
             ),
@@ -739,32 +799,37 @@ impl Handle {
     pub(crate) fn open(
         spare: Option<Self>,
         limits: Limits,
+        image: Image,
         #[cfg(feature = "web")] host: Adapter,
     ) -> Result<Self, Error> {
         #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
         HOST.get().ok_or(Error::Open)?;
         let mut ptr = spare.as_ref().map_or(ptr::null_mut(), |s| s.0);
-        // SAFETY: The optional cell remains exclusively owned until reuse or replacement.
-        if unsafe { zembed_open(&raw mut ptr, limits) } != 0 {
+        // SAFETY: The optional cell remains exclusively owned until reuse or replacement. The
+        // cell borrows the image, which the returned handle keeps alive.
+        if unsafe { zembed_open(&raw mut ptr, limits, image_bytes(image.as_ref())) } != 0 {
             return Err(Error::Open);
         }
         Ok(Self::bind(
             ptr,
             spare,
+            image,
             #[cfg(feature = "web")]
             host,
         ))
     }
 
-    pub(crate) fn isolated(memory: u32, fuel: u64) -> Result<Self, Error> {
-        // SAFETY: A non-null return transfers one fresh cell to this handle until Drop.
-        let ptr = unsafe { zembed_isolated(memory, fuel) };
+    pub(crate) fn isolated(memory: u32, fuel: u64, image: Image) -> Result<Self, Error> {
+        // SAFETY: A non-null return transfers one fresh cell to this handle until Drop. The
+        // cell borrows the image, which the handle keeps alive.
+        let ptr = unsafe { zembed_isolated(memory, fuel, image_bytes(image.as_ref())) };
         if ptr.is_null() {
             return Err(Error::Open);
         }
         Ok(Self::bind(
             ptr,
             None,
+            image,
             #[cfg(feature = "web")]
             Adapter::default(),
         ))
@@ -845,6 +910,7 @@ impl Handle {
     pub(crate) fn restore(
         snapshot: &[u8],
         limits: Limits,
+        image: Image,
         session: bool,
         #[cfg(feature = "web")] host: Adapter,
     ) -> Result<(Self, Status), Error> {
@@ -852,12 +918,14 @@ impl Handle {
         HOST.get().ok_or(Error::Restore)?;
         let mut ptr = ptr::null_mut();
         let mut code = -1;
-        // SAFETY: Cell.thaw copies source and engine data into its own buffers.
+        // SAFETY: Cell.thaw copies source and engine data into its own buffers. The cell
+        // borrows the image, which the returned handle keeps alive.
         if unsafe {
             zembed_restore(
                 &raw mut ptr,
                 &raw mut code,
                 limits,
+                image_bytes(image.as_ref()),
                 snapshot.into(),
                 session.into(),
             )
@@ -869,6 +937,7 @@ impl Handle {
             Self::bind(
                 ptr,
                 None,
+                image,
                 #[cfg(feature = "web")]
                 host,
             ),

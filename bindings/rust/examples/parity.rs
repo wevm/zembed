@@ -17,6 +17,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--lib") {
         return library(args, &mut out);
     }
+    if source.as_deref() == Some("--image-build") {
+        return build_image(args, &mut out);
+    }
+    if source.as_deref() == Some("--image-run") {
+        return run_image(&args.next().ok_or("missing source")?, &mut out);
+    }
     let sandbox = Sandbox::new()?;
     let slice = args.next();
     if source.as_deref() == Some("--sources") {
@@ -168,6 +174,40 @@ fn library(
         other => other?,
     };
     let run = drive(machine.js.exec("text(typeof Intl)"))??;
+    let Some(Output::Text(text)) = run.output.first() else {
+        return Err("expected a successful text result".into());
+    };
+    Ok(write!(out, "{text}")?)
+}
+
+// Write the image of the setup scripts, or the build error and its message.
+fn build_image(
+    scripts: impl Iterator<Item = String>,
+    out: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let built = zembed::image::build(&zembed::image::BuildOptions {
+        scripts: scripts.collect(),
+        ..Default::default()
+    });
+    match built {
+        Ok(image) => Ok(out.write_all(&image)?),
+        Err(sandbox::HostError::ImageSetup(text)) => Ok(write!(out, "{text}")?),
+        Err(error) => Err(error.into()),
+    }
+}
+
+// Run one fresh source on the image from stdin, or report that create refused the image.
+fn run_image(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let mut image = Vec::new();
+    io::stdin().read_to_end(&mut image)?;
+    let machine = match Sandbox::with_tool(sandbox::JavaScriptOptions {
+        image: Some(image.into()),
+        ..Default::default()
+    }) {
+        Err(sandbox::HostError::InvalidImage) => return Ok(write!(out, "invalid")?),
+        other => other?,
+    };
+    let run = drive(machine.js.exec(source))??;
     let Some(Output::Text(text)) = run.output.first() else {
         return Err("expected a successful text result".into());
     };

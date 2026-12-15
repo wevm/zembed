@@ -37,13 +37,21 @@ const Limits = extern struct {
     }
 };
 
+// A runtime image stays borrowed from the host for the life of every cell and tree that takes
+// it. An empty image selects the linked one.
+fn withImage(limits: Limits, image: Bytes) backend.Limits {
+    var native = limits.native();
+    native.image = image.slice();
+    return native;
+}
+
 // The host binds the cell's private callbacks between allocation and evaluation.
-export fn zembed_open(out: *?*Cell, limits: Limits) i32 {
-    if (out.* != null and std.meta.eql(out.*.?.limits, limits.native())) {
+export fn zembed_open(out: *?*Cell, limits: Limits, image: Bytes) i32 {
+    if (out.* != null and std.meta.eql(out.*.?.limits, withImage(limits, image))) {
         out.*.?.recycle() catch return -1;
     } else {
         const allocated = pages.create(Cell) catch return -1;
-        allocated.* = Cell.open(limits.native()) catch {
+        allocated.* = Cell.open(withImage(limits, image)) catch {
             pages.destroy(allocated);
             return -1;
         };
@@ -52,10 +60,10 @@ export fn zembed_open(out: *?*Cell, limits: Limits) i32 {
     return 0;
 }
 
-export fn zembed_isolated(memory: u32, fuel: u64) ?*Cell {
+export fn zembed_isolated(memory: u32, fuel: u64, image: Bytes) ?*Cell {
     if (memory < 1 << 20 or fuel == 0) return null;
     const cell = pages.create(Cell) catch return null;
-    cell.* = Cell.openIsolated(memory, fuel) catch {
+    cell.* = Cell.openIsolated(memory, fuel, image.slice()) catch {
         pages.destroy(cell);
         return null;
     };
@@ -69,8 +77,47 @@ export fn zembed_share(cell: *Cell) ?*Cell.Tree {
     return tree;
 }
 
-export fn zembed_tree(memory: u32, fuel: u64) ?*Cell.Tree {
-    return Cell.Tree.create(memory, fuel) catch null;
+export fn zembed_tree(memory: u32, fuel: u64, image: Bytes) ?*Cell.Tree {
+    return Cell.Tree.create(memory, fuel, image.slice()) catch null;
+}
+
+// Returns 0 for an image of this build, 1 for any other bytes and -1 without memory.
+export fn zembed_image_check(image: Bytes) i32 {
+    backend.checkImage(image.slice()) catch |err| return switch (err) {
+        error.InvalidImage => 1,
+        error.OutOfMemory => -1,
+    };
+    return 0;
+}
+
+// Scripts arrive as a little-endian u32 length before each script's bytes. Returns 0 with the
+// image in `out`, 1 with the error name and message in `out`, or -1 without memory. The host
+// frees `out` with `zembed_image_free`.
+export fn zembed_image_build(memory: u64, scripts: Bytes, out: *Bytes) i32 {
+    var parts: std.ArrayList([]const u8) = .empty;
+    defer parts.deinit(pages);
+    var rest = scripts.slice();
+    while (rest.len >= 4) {
+        const size = std.mem.readInt(u32, rest[0..4], .little);
+        if (size > rest.len - 4) return -1;
+        parts.append(pages, rest[4..][0..size]) catch return -1;
+        rest = rest[4 + size ..];
+    }
+    if (rest.len != 0) return -1;
+    var text: std.Io.Writer.Allocating = .init(pages);
+    defer text.deinit();
+    const image = backend.buildImage(pages, memory, parts.items, &text.writer) catch |err| {
+        if (err == error.OutOfMemory) return -1;
+        const reply = std.mem.concat(pages, u8, &.{ @errorName(err), ": ", text.written() }) catch return -1;
+        out.* = .{ .ptr = reply.ptr, .len = reply.len };
+        return 1;
+    };
+    out.* = .{ .ptr = image.ptr, .len = image.len };
+    return 0;
+}
+
+export fn zembed_image_free(bytes: Bytes) void {
+    pages.free(@constCast(bytes.slice()));
 }
 
 export fn zembed_release(tree: *Cell.Tree) void {
@@ -171,6 +218,7 @@ export fn zembed_restore(
     out: **Cell,
     state: *i32,
     limits: Limits,
+    image: Bytes,
     snapshot: Bytes,
     session: u32,
 ) i32 {
@@ -178,9 +226,9 @@ export fn zembed_restore(
     if (snapshot.len > Cell.max_snapshot_bytes) return -1;
     const cell = pages.create(Cell) catch return -1;
     const thaw = if (session == 1)
-        Cell.thawSession(limits.native(), snapshot.slice())
+        Cell.thawSession(withImage(limits, image), snapshot.slice())
     else
-        Cell.thaw(limits.native(), snapshot.slice());
+        Cell.thaw(withImage(limits, image), snapshot.slice());
     cell.* = thaw catch {
         pages.destroy(cell);
         return -1;

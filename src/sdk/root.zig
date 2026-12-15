@@ -345,7 +345,7 @@ pub const Diagnostics = struct {
     }
 };
 
-pub const Error = backend.Error || error{
+pub const Error = backend.Error || backend.ImageError || error{
     CapabilityDenied,
     Closed,
     InvalidJson,
@@ -504,7 +504,8 @@ const CellContext = struct {
         scoped.config.host = try runtime.scope(options.host);
         const room = options.storage_bytes orelse base.storage_bytes orelse 1 << 20;
         const storage = @min(room, base.storage_bytes orelse room);
-        const limits = try base.limits.effective(options.limits);
+        var limits = try base.limits.effective(options.limits);
+        limits.image = runtime.shared.image;
         if (options.limits.max_checks != null) scoped.config.limits.max_checks = limits.max_checks;
         scoped.config.limits.slice = limits.slice;
         const gpa = runtime.allocator;
@@ -600,10 +601,11 @@ const CellContext = struct {
 
     fn thaw(runtime: CellContext, snapshot: []const u8, session: bool) Error!Cell {
         try runtime.check();
-        const limits = try runtime.config.limits.effective(.{
+        var limits = try runtime.config.limits.effective(.{
             .memory_bytes = runtime.config.restore_memory_bytes,
             .max_checks = 0,
         });
+        limits.image = runtime.shared.image;
         const raw = if (session)
             try backend.Cell.thawSession(limits, snapshot)
         else
@@ -1499,6 +1501,9 @@ const Driver = struct {
     }
 };
 
+/// Build runtime images from trusted setup scripts and check them before a sandbox runs one.
+pub const images = @import("image.zig");
+
 /// Configure JavaScript cells and sessions.
 pub fn javascript(options: Sandbox.JavaScriptOptions) Sandbox.Tool {
     return .{ .js = options };
@@ -1539,6 +1544,8 @@ pub const Sandbox = struct {
         env: []const Variable = &.{},
         clock: ?Clock = null,
         random: ?Random = null,
+        /// The runtime image every cell restores, owned by the arena, or empty.
+        image: []const u8 = &.{},
         identity: [16]u8 = @splat(0),
         mutex: Io.Mutex = .init,
         closed: Io.Event = .unset,
@@ -1657,6 +1664,9 @@ pub const Sandbox = struct {
         /// Libraries the guest needs. The build links one image (`-Dlib`, `-Dintl`), and
         /// create returns `error.Unsupported` for a library it lacks. Node includes Web.
         lib: []const Library = &.{},
+        /// A runtime image from `images.build`, which every cell restores. Create copies it and
+        /// returns `error.InvalidImage` when `images.validate` would refuse it.
+        image: ?[]const u8 = null,
         context: ?*anyopaque = null,
         limits: Limits = .{},
         storage_bytes: ?u32 = null,
@@ -1878,6 +1888,10 @@ pub const Sandbox = struct {
             .random = options.random,
         };
         errdefer shared.arena.deinit();
+        if (javascript_options.image) |bytes| {
+            try images.validate(bytes);
+            shared.image = try shared.arena.allocator().dupe(u8, bytes);
+        }
         const names = try register(shared, options.tools);
         errdefer if (shared.tree) |*tree| tree.deinit();
         errdefer if (shared.stored) |store| store.deinit();
@@ -2701,7 +2715,7 @@ pub const Sandbox = struct {
             }
             if (meter.tree == null) {
                 const limits = meter.limits;
-                meter.tree = try backend.Cell.Tree.create(limits.memory_bytes, limits.fuel);
+                meter.tree = try backend.Cell.Tree.create(limits.memory_bytes, limits.fuel, self.shared.image);
             }
             const tree = meter.tree.?;
             tree.retain();
@@ -2722,7 +2736,7 @@ pub const Sandbox = struct {
                     }),
                     else => |other| return other,
                 };
-            } else try backend.Cell.openIsolated(limits.memory_bytes, limits.fuel);
+            } else try backend.Cell.openIsolated(limits.memory_bytes, limits.fuel, shared.image);
             var cell = try Cell.init(.{
                 .allocator = shared.allocator,
                 .shared = shared,

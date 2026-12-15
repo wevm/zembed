@@ -4,6 +4,7 @@
  */
 import type * as Fs from 'node:fs/promises'
 import type { CellOptions } from '../Cell.js'
+import * as Errors from '../Errors.js'
 import * as Policy from './Policy.js'
 
 type Start = (cell: number, context: number, size: number, source: number, len: number) => number
@@ -19,6 +20,8 @@ export type Exports = {
   zcc_lib?(): number
   zcc_close(cell: number): void
   zcc_free(ptr: number, len: number): void
+  zcc_image?(ptr: number, len: number): number
+  zcc_image_build?(memory: number, ptr: number, len: number): bigint
   zcc_isolated(memory: number, fuel: bigint): number
   zcc_journal?(cell: number, on: number): void
   zcc_limit(cell: number): number
@@ -62,6 +65,15 @@ export async function compile(name: string) {
   return WebAssembly.compile(await response.arrayBuffer())
 }
 
+/** The library a runtime image records 24 bytes before its heap, or undefined for other bytes. */
+export function stamp(image: Uint8Array) {
+  if (image.length < 16384) return undefined
+  const view = new DataView(image.buffer, image.byteOffset + 16384 - 24, 8)
+  if (view.getUint32(0, true) !== 0x7a6a7369) return undefined
+  const word = view.getUint32(4, true)
+  return { intl: (word & 4) !== 0, lib: word & 3 }
+}
+
 /** Instantiate one WASI reactor per sandbox. */
 export async function load(
   options: CellOptions & Pick<Policy.Defaults, 'clock' | 'random'>,
@@ -78,11 +90,18 @@ export async function load(
       lib = Math.max(index, lib)
     }
   }
+  // A runtime image selects the module that holds the realm it grew from.
+  if (options.image) {
+    const recorded = stamp(options.image)
+    if (!recorded) throw new Errors.HostError('invalid-image', 'Invalid image.')
+    if (options.lib && (lib !== recorded.lib || (intl && !recorded.intl)))
+      throw new TypeError('Library mismatch.')
+    ;({ intl, lib } = recorded)
+  }
   const suffix = ['', '-web', '-node'][lib]
   // Each Intl image ships with both parsers. A sandbox without it never fetches the file.
   const syntax = intl ? '-intl-ts' : options.typescript ? '-ts' : ''
-  const module =
-    options.image ?? options.module ?? (await compile(`./zembed-cell${suffix}${syntax}.wasm`))
+  const module = options.module ?? (await compile(`./zembed-cell${suffix}${syntax}.wasm`))
   let memory: WebAssembly.Memory
   const encoder = new TextEncoder()
   const decoder = new TextDecoder()
@@ -146,9 +165,25 @@ export async function load(
   const wasm = instance.exports as unknown as Exports
   memory = wasm.memory
   wasm._initialize()
-  if (options.lib && ((wasm.zcc_lib?.() ?? 0) !== lib || (intl && !wasm.zcc_intl?.())))
+  if (
+    (options.lib || options.image) &&
+    ((wasm.zcc_lib?.() ?? 0) !== lib || (intl && !wasm.zcc_intl?.()))
+  )
     throw new TypeError('Library mismatch.')
   if (options.typescript && !wasm.zcc_start_ts)
     throw new TypeError('Expected the TypeScript module.')
+  if (options.image) install(wasm, options.image)
   return wasm
+}
+
+// The instance keeps the copy for its lifetime. Every later cell restores it.
+function install(wasm: Exports, image: Uint8Array) {
+  const ptr = wasm.zcc_allocate(image.length)
+  if (!ptr) throw new Errors.HostError('out-of-memory', 'Cannot copy the image.')
+  new Uint8Array(wasm.memory.buffer, ptr, image.length).set(image)
+  const status = wasm.zcc_image?.(ptr, image.length) ?? -1
+  if (status === 0) return
+  wasm.zcc_free(ptr, image.length)
+  if (status === -2) throw new Errors.HostError('out-of-memory', 'Cannot check the image.')
+  throw new Errors.HostError('invalid-image', 'The image does not match this module.')
 }

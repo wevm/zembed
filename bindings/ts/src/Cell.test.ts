@@ -140,12 +140,12 @@ describe('create', () => {
 
   test('rejects unavailable libraries, ambiguous images and unsupported permissions', async () => {
     const bytes = await Fs.readFile(new URL('./internal/zembed-cell-web.wasm', import.meta.url))
-    const image = await WebAssembly.compile(bytes)
+    const module = await WebAssembly.compile(bytes)
     const random = { number: () => 1, bytes: () => new Uint8Array(0) }
     await using os = await Sandbox.create({
       permissions: { net: ['other.example.org'] },
       random,
-      tools: [javascript({ image, lib: ['esnext', 'web'] })],
+      tools: [javascript({ module, lib: ['esnext', 'web'] })],
     })
     await expect(
       Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 0 } })] }),
@@ -176,14 +176,11 @@ describe('create', () => {
     await expect(Sandbox.create({ permissions: { net: ['Bad Host'] } })).rejects.toThrow(
       'unsupported',
     )
-    await expect(Sandbox.create({ tools: [javascript({ image, module: image })] })).rejects.toThrow(
-      'policy',
-    )
-    await expect(Sandbox.create({ tools: [javascript({ image, lib: ['node'] })] })).rejects.toThrow(
-      'mismatch',
-    )
     await expect(
-      Sandbox.create({ tools: [javascript({ image, lib: ['web', 'esnext.intl'] })] }),
+      Sandbox.create({ tools: [javascript({ module, lib: ['node'] })] }),
+    ).rejects.toThrow('mismatch')
+    await expect(
+      Sandbox.create({ tools: [javascript({ module, lib: ['web', 'esnext.intl'] })] }),
     ).rejects.toThrow('mismatch')
     await expect(
       Sandbox.create({ tools: [javascript({ lib: ['bogus' as 'web'] })] }),

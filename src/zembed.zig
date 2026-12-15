@@ -24,6 +24,8 @@ pub const snapshot = @import("snapshot.zig");
 pub const module = @import("module.zig");
 pub const lz = @import("lz.zig");
 pub const realm = @import("realm.zig");
+/// Trusted setup scripts for realm images (`setup.zig`).
+pub const setup = @import("setup.zig");
 
 const Value = heap.Value;
 const Vm = vm.Vm;
@@ -99,9 +101,41 @@ pub fn writeImage(
     w: *std.Io.Writer,
     stored: bool,
 ) lz.CompressError!void {
+    try writeHeader(engine, w, if (stored) image_magic_stored else image_magic);
+    if (stored) {
+        try w.splatByteAll(0, stored_heap_offset - image_header);
+        return w.writeAll(engine.heap.bytes[0..engine.heap.top]);
+    }
+    const heap_bytes = engine.heap.bytes[0..engine.heap.top];
+    const coded = try gpa.dupe(u8, heap_bytes);
+    defer gpa.free(coded);
+    filterImage(coded, .encode) catch unreachable;
+    // The build pays for a longer search once. Each Wasm host loads the smaller image.
+    try lz.compress(gpa, coded, w, 512);
+}
+
+/// The bytes of the stored image of the realm `engine` holds, with `trailer` at the end of the
+/// padding before the heap, in memory from `gpa` that the caller owns. A runtime image records
+/// its base there, at an offset that does not depend on the realm's fields.
+pub fn storedImage(engine: *Vm, gpa: std.mem.Allocator, trailer: []const u8) error{OutOfMemory}![]u8 {
+    assert(trailer.len <= stored_heap_offset - image_header);
     assert(engine.fp == 0);
     assert(engine.job_len == engine.job_head);
-    const magic = if (stored) image_magic_stored else image_magic;
+    const top = engine.heap.top;
+    const bytes = try gpa.alloc(u8, stored_heap_offset + top);
+    var words: [image_header / 4]u32 = undefined;
+    words[0..6].* = .{ image_magic_stored, image_version, top, engine.jobs, engine.job_head, engine.job_len };
+    inline for (realm_fields.field_names, 6..) |name, i| words[i] = @field(engine.realm, name);
+    @memcpy(bytes[0..image_header], std.mem.sliceAsBytes(&words));
+    @memset(bytes[image_header .. stored_heap_offset - trailer.len], 0);
+    @memcpy(bytes[stored_heap_offset - trailer.len .. stored_heap_offset], trailer);
+    @memcpy(bytes[stored_heap_offset..], engine.heap.bytes[0..top]);
+    return bytes;
+}
+
+fn writeHeader(engine: *Vm, w: *std.Io.Writer, magic: u32) std.Io.Writer.Error!void {
+    assert(engine.fp == 0);
+    assert(engine.job_len == engine.job_head);
     const words = [6]u32{
         magic,       image_version,   engine.heap.top,
         engine.jobs, engine.job_head, engine.job_len,
@@ -110,16 +144,6 @@ pub fn writeImage(
     inline for (realm_fields.field_names) |name| {
         try w.writeInt(u32, @field(engine.realm, name), .little);
     }
-    const heap_bytes = engine.heap.bytes[0..engine.heap.top];
-    if (stored) {
-        try w.splatByteAll(0, stored_heap_offset - image_header);
-        return w.writeAll(heap_bytes);
-    }
-    const coded = try gpa.dupe(u8, heap_bytes);
-    defer gpa.free(coded);
-    filterImage(coded, .encode) catch unreachable;
-    // The build pays for a longer search once. Each Wasm host loads the smaller image.
-    try lz.compress(gpa, coded, w, 512);
 }
 
 /// After collection each forwarding address equals its cell offset. The line tables also

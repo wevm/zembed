@@ -105,6 +105,9 @@ pub struct JavaScriptOptions {
     /// Libraries the guest needs. Creation returns [`HostError::Unsupported`] for a library
     /// this build does not link.
     pub lib: Vec<Library>,
+    /// A runtime image from [`crate::image::build`] that every cell starts from. Creation
+    /// returns [`HostError::InvalidImage`] for an image another build wrote.
+    pub image: Option<Arc<[u8]>>,
     /// Additional ceilings for manual cells and sessions.
     pub limits: crate::Limits,
     /// Maximum room for new writes.
@@ -116,6 +119,7 @@ impl Default for JavaScriptOptions {
         Self {
             typescript: true,
             lib: Vec::new(),
+            image: None,
             limits: crate::Limits::default(),
             storage_bytes: None,
         }
@@ -548,6 +552,11 @@ pub enum HostError {
     Limit,
     /// Invalid registration.
     Unsupported,
+    /// The runtime image belongs to another build or library, or its bytes are damaged.
+    InvalidImage,
+    /// Image setup failed. The text holds the setup error's name and message, for example
+    /// `ClockDuringSetup: ...`.
+    ImageSetup(String),
     /// Underlying host failure.
     Driver(Error),
 }
@@ -663,6 +672,7 @@ struct Active {
 pub(crate) struct Shared {
     binding: std::hash::RandomState,
     pub(crate) journal: Option<Arc<native::Journal>>,
+    pub(crate) image: native::Image,
     #[cfg(feature = "web")]
     env: BTreeMap<String, String>,
     actions: BTreeMap<String, Handler>,
@@ -915,6 +925,9 @@ impl Sandbox {
         if !tool.lib.iter().all(|lib| lib.linked()) {
             return Err(HostError::Unsupported);
         }
+        if let Some(image) = &tool.image {
+            crate::image::validate(image)?;
+        }
         let grants = Grants {
             #[cfg(feature = "node")]
             workspace: Arc::new(crate::providers::Adapter {
@@ -961,6 +974,7 @@ impl Sandbox {
         let shared = Arc::new(Shared {
             binding: std::hash::RandomState::new(),
             journal,
+            image: tool.image.clone(),
             #[cfg(feature = "web")]
             env: options.env.clone(),
             actions,
@@ -1338,7 +1352,7 @@ impl Scoped {
         fresh: Fresh<'_>,
     ) -> Result<Run, RunError> {
         let mut handle = if let Some(budget) = &grants.budget {
-            let child = budget.child(grants.memory, grants.fuel)?;
+            let child = budget.child(grants.memory, grants.fuel, &self.shared.image)?;
             // Descendants borrow the child's remaining fuel, not the root's unspent share.
             grants.budget = Some(Arc::new(Budget {
                 memory: grants.memory,
@@ -1357,7 +1371,7 @@ impl Scoped {
                 }
             }
         } else {
-            native::Handle::isolated(grants.memory, grants.fuel)?
+            native::Handle::isolated(grants.memory, grants.fuel, self.shared.image.clone())?
         };
         handle.journal(self.shared.journal.as_ref());
         let names = grants.names();
@@ -1451,12 +1465,17 @@ impl Budget {
         self.usage.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn child(&self, memory: u32, fuel: u64) -> Result<Result<native::Handle, Limit>, Error> {
+    fn child(
+        &self,
+        memory: u32,
+        fuel: u64,
+        image: &native::Image,
+    ) -> Result<Result<native::Handle, Limit>, Error> {
         let mut slot = self.tree.lock().unwrap_or_else(PoisonError::into_inner);
         // Only a native root lacks a parent cell at the first dispatch.
         let tree = match &*slot {
             Some(tree) => tree,
-            None => slot.insert(native::Tree::new(self.memory, self.fuel)?),
+            None => slot.insert(native::Tree::new(self.memory, self.fuel, image.clone())?),
         };
         tree.child(memory, fuel)
     }
