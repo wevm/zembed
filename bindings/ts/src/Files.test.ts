@@ -160,6 +160,7 @@ describe('scope', () => {
     expect(os.capabilities).toStrictEqual({
       cwd: '/work/src',
       env: [],
+      net: [],
       languages: ['js'],
       tools: [],
       limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },

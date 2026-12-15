@@ -1520,11 +1520,14 @@ pub const Sandbox = struct {
         input: ?[]const u8 = null,
         id: u32 = 1,
     };
+    /// Naming `read` or `write` replaces both file lists. Null `env` and `net` inherit.
     pub const Permissions = struct {
-        read: Names = &.{},
-        write: Names = &.{},
-        /// Keep only these variable names. Null inherits the view's environment.
+        read: ?Names = null,
+        write: ?Names = null,
+        /// Keep only these variable names.
         env: ?Names = null,
+        /// Exact hostnames that guest `fetch` may reach. Zig hosts have no transport yet.
+        net: ?Names = null,
     };
     /// One variable that Node runs read from `process.env`.
     pub const Variable = struct { name: []const u8, value: []const u8 };
@@ -1542,13 +1545,17 @@ pub const Sandbox = struct {
         restore_memory_bytes: ?u64 = null,
         on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
     };
+    /// Effective private roots.
+    pub const Roots = struct { read: Names, write: Names };
     pub const Capabilities = struct {
         /// File grants borrow the owner's storage. Both fields are null without fs.
         cwd: ?[]const u8 = null,
-        permissions: ?Permissions = null,
+        permissions: ?Roots = null,
         limits: struct { fuel: u64 = 10_000_000_000, memory_bytes: u32 = 64 << 20 } = .{},
         /// Variable names that Node runs read from `process.env`.
         env: Names = &.{},
+        /// Hostnames that guest `fetch` may reach.
+        net: Names = &.{},
         languages: Names,
         /// Custom tool names in registration order.
         tools: Names,
@@ -1591,6 +1598,21 @@ pub const Sandbox = struct {
         for (names, 0..) |name, i| {
             if (name.len == 0 or contains(names[0..i], name)) return error.Unsupported;
         }
+    }
+
+    // Only a value that names file roots replaces them. Env and net alone leave them unchanged.
+    fn filesNamed(permissions: ?Permissions) ?Permissions {
+        const p = permissions orelse return null;
+        return if (p.read != null or p.write != null) p else null;
+    }
+
+    fn hosts(shared: *Shared, names: Names) Admission!Names {
+        try validate(names);
+        for (names) |name| for (name) |c| {
+            if (!std.ascii.isLower(c) and !std.ascii.isDigit(c) and c != '.' and c != '-')
+                return error.Unsupported;
+        };
+        return shared.arena.allocator().dupe([]const u8, names);
     }
 
     // The owner copies each variable once. Views keep names and borrow these values.
@@ -1727,8 +1749,8 @@ pub const Sandbox = struct {
                 var write: [volume.max_roots]u8 = undefined;
                 shared.stored = try stores.Owner.open(gpa, store, options.id orelse "default", shared.identity, .{
                     .cwd = options.cwd orelse "/work",
-                    .read = if (options.permissions) |p| try Policy.roots(&read, p.read) else "/work",
-                    .write = if (options.permissions) |p| try Policy.roots(&write, p.write) else "/work",
+                    .read = if (filesNamed(options.permissions)) |p| try Policy.roots(&read, p.read orelse &.{}) else "/work",
+                    .write = if (filesNamed(options.permissions)) |p| try Policy.roots(&write, p.write orelse &.{}) else "/work",
                 }, &shared.tree.?, claim);
                 shared.identity = shared.stored.?.image.machine;
             }
@@ -1742,6 +1764,7 @@ pub const Sandbox = struct {
                 .languages = if (js != null) &.{"js"} else &.{},
                 .tools = names,
                 .env = try environment(shared, options.env),
+                .net = try hosts(shared, if (options.permissions) |p| p.net orelse &.{} else &.{}),
             },
         };
         const root = try ceiling.view(.{
@@ -1992,6 +2015,11 @@ pub const Sandbox = struct {
                 for (names) |name| if (!contains(self.grants.env, name)) return error.Denied;
                 child.grants.env = try gpa.dupe([]const u8, names);
             };
+            if (options.permissions) |p| if (p.net) |names| {
+                try validate(names);
+                for (names) |name| if (!contains(self.grants.net, name)) return error.Denied;
+                child.grants.net = try gpa.dupe([]const u8, names);
+            };
             const base = self.grants.limits;
             const fuel = options.limits.fuel orelse base.fuel;
             const memory = options.limits.memory_bytes orelse base.memory_bytes;
@@ -2006,29 +2034,19 @@ pub const Sandbox = struct {
             const gpa = self.shared.arena.allocator();
             var narrowed = try self.narrow(gpa, options);
             narrowed.temporary_tools = false;
-            // A permissions value that names only variables leaves file grants alone without fs.
-            const files = if (options.permissions) |p|
-                self.files or p.read.len != 0 or p.write.len != 0
-            else
-                false;
-            if (options.cwd != null or files) {
+            const named = filesNamed(options.permissions);
+            if (options.cwd != null or named != null) {
                 const tree = if (self.shared.tree) |*t| t else return error.Unsupported;
                 if (!self.files) return error.Denied;
                 var read: [volume.max_roots]u8 = undefined;
                 var write: [volume.max_roots]u8 = undefined;
-                const a = if (options.permissions) |p|
-                    try roots(&read, p.read)
-                else
-                    self.access.read;
-                const b = if (options.permissions) |p|
-                    try roots(&write, p.write)
-                else
-                    self.access.write;
+                const a = if (named) |p| try roots(&read, p.read orelse &.{}) else self.access.read;
+                const b = if (named) |p| try roots(&write, p.write orelse &.{}) else self.access.write;
                 const path = options.cwd orelse self.access.cwd;
                 _ = try tree.apply(self.access, .{ .op = .scope, .path = path, .a = a, .b = b });
                 if (options.cwd != null) narrowed.access.cwd = try gpa.dupe(u8, path);
                 if (narrowed.files) narrowed.grants.cwd = narrowed.access.cwd;
-                if (options.permissions != null) {
+                if (named != null) {
                     narrowed.access.read = try gpa.dupe(u8, a);
                     narrowed.access.write = try gpa.dupe(u8, b);
                     if (narrowed.files) narrowed.grants.permissions = .{

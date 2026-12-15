@@ -21,6 +21,10 @@ Replace `Os` with `Sandbox` in TypeScript, Zig and Rust. In Rust, import the `sa
 |Zig `JavaScriptSandbox.env` and `Grants.env`|Use `Sandbox.Create.env` and `Sandbox.Permissions.env`. `Capabilities.env` lists the kept names.|
 |Rust `JavaScriptSandbox::env` and `Grants::env`|Use `sandbox::Create { env }` and `files::Permissions { env }`. `Capabilities::env` lists the kept names.|
 |Interpolate JSON into cell source|Pass `js.spawn(source, { context })`. Read `cell.context` after `import * as cell from 'zembed:cell'`.|
+|`javascript({ sandbox: { net: { allow } } })`|Pass `Sandbox.create({ permissions: { net: ['api.example.org'] } })`. Narrow a view with `scope({ permissions: { net } })`. Sessions use the owner's list.|
+|`permissions: {}` to deny all private file access|Pass `{ read: [], write: [] }`. A value without `read` or `write` now leaves file roots unchanged.|
+|Zig `Permissions.read` and `.write` as plain lists|They are optional. `Capabilities.permissions` is now `Sandbox.Roots`.|
+|Rust `files::Permissions { read, write }` as `Vec`|Wrap them in `Some`. `Capabilities::permissions` is now `files::Roots`.|
 |A raw Wasm host that passes only WASI imports|Add `zembed.journal(cell, kind)`. It returns wall time for kind 0, monotonic time for 1 and a number in [0, 1) for 2. Only cells after `zcc_journal(cell, 1)` call it.|
 
 Replace `zembed/programs` with `zembed/tools`. Pass registrations to `Sandbox.create({ tools })` and names to `scope({ tools })`. In a manual cell, the guest expression `tools.price()` still creates a [pending request](#states) for the host to settle.

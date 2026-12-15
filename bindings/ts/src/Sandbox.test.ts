@@ -8,6 +8,7 @@ const limits = { fuel: 10_000_000_000, memoryBytes: 64 << 20 }
 const defaultFiles = {
   cwd: '/work',
   env: [],
+  net: [],
   permissions: { read: ['/work'], write: ['/work'] },
   limits,
 }
@@ -233,7 +234,7 @@ describe('scope', () => {
     await expect(retained()).rejects.toThrow()
     const source = `text(await sandbox.report.load().catch(() => 'denied'))`
     for (const view of [
-      owner.scope({ permissions: {} }),
+      owner.scope({ permissions: { read: [], write: [] } }),
       owner.scope({ tools: ['js', 'report'] }),
     ]) {
       expect((await view.js.exec(source)).output).toStrictEqual([{ type: 'text', text: 'denied' }])
@@ -277,6 +278,7 @@ describe('scope', () => {
       expect('close' in view).toBe(false)
       expect(view.capabilities).toStrictEqual({
         env: [],
+        net: [],
         limits,
         tools: ['market'],
         languages: ['js'],
@@ -287,7 +289,13 @@ describe('scope', () => {
         stored: {},
       })
       const bare = view.scope({ tools: ['js'] })
-      expect(bare.capabilities).toStrictEqual({ env: [], limits, tools: [], languages: ['js'] })
+      expect(bare.capabilities).toStrictEqual({
+        env: [],
+        net: [],
+        limits,
+        tools: [],
+        languages: ['js'],
+      })
       expect(await bare.js.exec('await sandbox.market.price()')).toStrictEqual({
         output: [],
         status: 'denied',
@@ -313,7 +321,13 @@ describe('scope', () => {
         tool: 'market.price',
       })
       const disabled = view.scope({ tools: [] })
-      expect(disabled.capabilities).toStrictEqual({ env: [], limits, tools: [], languages: [] })
+      expect(disabled.capabilities).toStrictEqual({
+        env: [],
+        net: [],
+        limits,
+        tools: [],
+        languages: [],
+      })
       expect(() => disabled.scope({ tools: ['js'] })).toThrow(new Sandbox.HostError('denied'))
       expect(() => view.scope({ tools: ['js', 'js'] })).toThrow(
         new Sandbox.HostError('unsupported'),

@@ -188,6 +188,30 @@ impl Create {
     }
 }
 
+// Keep a subset of a view's names. A name outside the view widens it.
+fn subset(names: Vec<String>, allowed: &[String]) -> Result<Vec<String>, HostError> {
+    let mut seen = BTreeSet::new();
+    if names
+        .iter()
+        .any(|name| name.is_empty() || !seen.insert(name.as_str()))
+    {
+        return Err(HostError::Unsupported);
+    }
+    if names.iter().any(|name| !allowed.contains(name)) {
+        return Err(HostError::Denied);
+    }
+    Ok(names)
+}
+
+fn hosts(names: Option<Vec<String>>) -> Result<Vec<String>, HostError> {
+    let names = names.unwrap_or_default();
+    let bad = |c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit() || c == '.' || c == '-');
+    if names.iter().any(|name| name.contains(bad)) {
+        return Err(HostError::Unsupported);
+    }
+    subset(names.clone(), &names)
+}
+
 fn environment(env: &BTreeMap<String, String>) -> Result<Vec<String>, HostError> {
     for (name, value) in env {
         if name.is_empty() || name.contains(['=', '\0']) || value.contains('\0') {
@@ -439,11 +463,13 @@ pub struct Capabilities {
     /// Effective private directory, absent without the filesystem.
     pub cwd: Option<String>,
     /// Effective private roots, absent without the filesystem.
-    pub permissions: Option<files::Permissions>,
+    pub permissions: Option<files::Roots>,
     /// Effective ceilings, including inherited defaults.
     pub limits: Limits,
     /// Variable names that Node runs read from `process.env`.
     pub env: Vec<String>,
+    /// Hostnames that guest `fetch` may reach.
+    pub net: Vec<String>,
     /// Allowed interpreters.
     pub languages: Vec<String>,
     /// Granted custom tools.
@@ -741,7 +767,10 @@ impl Sandbox {
             && (id.is_some()
                 || !options.files.is_empty()
                 || options.cwd.is_some()
-                || options.permissions.is_some())
+                || options
+                    .permissions
+                    .as_ref()
+                    .is_some_and(|p| p.files().is_some()))
         {
             return Err(HostError::Unsupported);
         }
@@ -766,6 +795,7 @@ impl Sandbox {
                 permissions: None,
                 limits: Limits::default(),
                 env: environment(&options.env)?,
+                net: hosts(options.permissions.as_ref().and_then(|p| p.net.clone()))?,
                 languages,
                 tools: custom,
             }),
@@ -856,10 +886,9 @@ impl View {
             memory_bytes: Some(grants.memory),
         };
         caps.cwd = fs.access.as_ref().map(|a| a.cwd.clone());
-        caps.permissions = fs.access.as_ref().map(|a| files::Permissions {
+        caps.permissions = fs.access.as_ref().map(|a| files::Roots {
             read: a.read.split_terminator('\0').map(str::to_owned).collect(),
             write: a.write.split_terminator('\0').map(str::to_owned).collect(),
-            env: None,
         });
         // Guest file calls reserve their own budget, so only the handler's view is metered.
         let mut inner = fs.clone();
@@ -950,26 +979,15 @@ impl View {
             limits: options.limits,
             ..Scope::default()
         })?;
-        let env = permissions.as_ref().and_then(|p| p.env.clone());
-        if let Some(names) = env {
-            let mut seen = BTreeSet::new();
-            if names
-                .iter()
-                .any(|name| name.is_empty() || !seen.insert(name.as_str()))
-            {
-                return Err(HostError::Unsupported);
-            }
-            let caps = Arc::make_mut(&mut grants.capabilities);
-            if names.iter().any(|name| !caps.env.contains(name)) {
-                return Err(HostError::Denied);
-            }
-            caps.env = names;
+        let caps = Arc::make_mut(&mut grants.capabilities);
+        if let Some(names) = permissions.as_ref().and_then(|p| p.env.clone()) {
+            caps.env = subset(names, &caps.env)?;
         }
-        // A permissions value that names only variables leaves file grants alone without fs.
-        let files = self.js.grants.files;
-        let permissions =
-            permissions.filter(|p| files || !p.read.is_empty() || !p.write.is_empty());
-        let mut fs = self.js.fs.scope(cwd, permissions, grants.files)?;
+        if let Some(names) = permissions.as_ref().and_then(|p| p.net.clone()) {
+            caps.net = subset(names, &caps.net)?;
+        }
+        let permissions = permissions.filter(|p| p.files().is_some());
+        let mut fs = self.js.fs.scope(cwd, permissions.as_ref(), grants.files)?;
         fs.branch = self.js.fs.branch.child();
         fs.meter.clone_from(&self.fs.meter);
         Ok(Self::new(Arc::clone(&self.js.shared), fs, grants))

@@ -85,8 +85,6 @@ describe('create', () => {
     // @ts-expect-error Even registered callbacks cannot replace the list of names.
     await expect(turn(os, { source, tools })).rejects.toThrow('policy')
     for (const options of [
-      { sandbox: { env: ['HOME'] } },
-      { sandbox: { net: { allow: ['example.org'] } } },
       { limits: { maxChecks: 0 } },
       { limits: { maxChecks: 5 } },
       { limits: { memoryBytes: (1 << 20) - 1 } },
@@ -230,14 +228,9 @@ describe('create', () => {
     const image = await WebAssembly.compile(bytes)
     const random = { number: () => 1, bytes: () => new Uint8Array(0) }
     await using os = await Sandbox.create({
+      permissions: { net: ['other.example.org'] },
       random,
-      tools: [
-        javascript({
-          image,
-          lib: ['esnext', 'web'],
-          sandbox: { net: { allow: ['other.example.org'] } },
-        }),
-      ],
+      tools: [javascript({ image, lib: ['esnext', 'web'] })],
     })
     await expect(
       Sandbox.create({ tools: [javascript({ limits: { memoryBytes: 0 } })] }),
@@ -258,9 +251,16 @@ describe('create', () => {
       { type: 'text', text: 'invalid bytes' },
     ])
     const source = `text(await fetch('https://example.org').then(()=>true,()=>false))`
-    expect(
-      (await turn(os, { source, sandbox: { net: { allow: ['other.example.org'] } } })).output,
-    ).toStrictEqual([{ type: 'text', text: 'false' }])
+    expect((await turn(os, { source })).output).toStrictEqual([{ type: 'text', text: 'false' }])
+    // A net-only scope narrows hosts and keeps file roots. It cannot add a host.
+    expect(os.capabilities.net).toStrictEqual(['other.example.org'])
+    const offline = os.scope({ permissions: { net: [] } })
+    expect(offline.capabilities.net).toStrictEqual([])
+    expect(offline.capabilities.permissions).toStrictEqual(os.capabilities.permissions)
+    expect(() => os.scope({ permissions: { net: ['example.org'] } })).toThrow('denied')
+    await expect(Sandbox.create({ permissions: { net: ['Bad Host'] } })).rejects.toThrow(
+      'unsupported',
+    )
     await expect(Sandbox.create({ tools: [javascript({ image, module: image })] })).rejects.toThrow(
       'policy',
     )

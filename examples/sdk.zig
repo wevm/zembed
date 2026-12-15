@@ -52,6 +52,7 @@ pub fn main(init: std.process.Init) !void {
     try events(sandbox);
     try sessions(sandbox, init);
     try privateFiles(init, std.mem.eql(u8, result.stored[1].value, "true"));
+    try network(init);
     if (std.mem.eql(u8, result.stored[0].value, "true"))
         try workspace(init, std.mem.eql(u8, result.stored[1].value, "true"));
     var buffer: [1024]u8 = undefined;
@@ -294,6 +295,23 @@ fn workspace(init: std.process.Init, node: bool) !void {
     try std.testing.expectEqualStrings("[\"demo\",null]", fresh.output[0].text);
     const wider = narrow.scope(.{ .permissions = .{ .env = &.{"EXTRA"} } });
     try std.testing.expectError(error.Denied, wider);
+}
+
+// A net-only scope narrows hosts and keeps file roots. It cannot add a host.
+fn network(init: std.process.Init) !void {
+    var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .permissions = .{ .net = &.{ "api.example.org", "cdn.example.org" } },
+    });
+    defer sandbox.deinit();
+    try std.testing.expectEqual(2, sandbox.capabilities.net.len);
+    try std.testing.expectEqualStrings("/work", sandbox.capabilities.permissions.?.write[0]);
+    const narrow = try sandbox.scope(.{ .permissions = .{ .net = &.{"api.example.org"} } });
+    try std.testing.expectEqual(1, narrow.capabilities.net.len);
+    try std.testing.expectEqualStrings("/work", narrow.capabilities.permissions.?.write[0]);
+    const wider = narrow.scope(.{ .permissions = .{ .net = &.{"cdn.example.org"} } });
+    try std.testing.expectError(error.Denied, wider);
+    const bad = sdk.Sandbox.create(init.gpa, init.io, .{ .permissions = .{ .net = &.{"Bad"} } });
+    try std.testing.expectError(error.Unsupported, bad);
 }
 
 fn exchange(_: ?*anyopaque, request: []const u8, out: *std.Io.Writer) bool {

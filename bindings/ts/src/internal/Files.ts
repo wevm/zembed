@@ -99,7 +99,7 @@ type Options = { cwd?: string; permissions?: Permissions }
 /** One restricted view of the sandbox's shared volume. */
 export type View = {
   cwd: string
-  permissions: Readonly<Required<Omit<Permissions, 'env'>>>
+  permissions: Readonly<Required<Omit<Permissions, 'env' | 'net'>>>
   fs: Files
   during(signal: AbortSignal): Files
   provider(request: FileRequest): Json
@@ -560,13 +560,15 @@ function narrow(access: Access, options: Options) {
     (!permissions ||
       typeof permissions !== 'object' ||
       Array.isArray(permissions) ||
-      Object.keys(permissions).some((k) => k !== 'read' && k !== 'write' && k !== 'env'))
+      Object.keys(permissions).some((k) => !['env', 'net', 'read', 'write'].includes(k)))
   )
     throw new HostError('unsupported')
+  // Only a value that names file roots replaces them. Env and net alone leave them unchanged.
+  const files = !!permissions && ('read' in permissions || 'write' in permissions)
   return {
     cwd: cwd === undefined ? access.cwd : bytes(text(cwd)),
-    read: permissions ? roots(permissions.read) : access.read,
-    write: permissions ? roots(permissions.write) : access.write,
+    read: files ? roots(permissions.read) : access.read,
+    write: files ? roots(permissions.write) : access.write,
   }
 }
 

@@ -100,7 +100,11 @@ fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostE
             "version":version},"lineCount":1,"startLine":1,"text":"21","truncated":false})
     );
     let restricted = owner.scope(sandbox::Scope {
-        permissions: Some(sandbox::files::Permissions::default()),
+        permissions: Some(sandbox::files::Permissions {
+            read: Some(vec![]),
+            write: Some(vec![]),
+            ..Default::default()
+        }),
         ..Default::default()
     })?;
     assert_eq!(
@@ -434,9 +438,9 @@ fn private_node_workspace_follows_the_view() -> Result<(), Box<dyn std::error::E
     let view = owner.scope(sandbox::Scope {
         cwd: Some("/work/dir".into()),
         permissions: Some(sandbox::files::Permissions {
-            read: vec!["/work/dir".into()],
-            write: vec!["/work/dir".into()],
-            env: None,
+            read: Some(vec!["/work/dir".into()]),
+            write: Some(vec!["/work/dir".into()]),
+            ..Default::default()
         }),
         ..Default::default()
     })?;
@@ -491,7 +495,7 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
     assert!(matches!(sandbox.js.spawn("text(1)"), Err(Error::Denied)));
     let reader = sandbox.scope(sandbox::Scope {
         permissions: Some(Permissions {
-            read: vec!["/work".into()],
+            read: Some(vec!["/work".into()]),
             ..Default::default()
         }),
         ..Default::default()
@@ -510,7 +514,11 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
         Err(sandbox::HostError::Denied)
     );
     let bare = reader.scope(sandbox::Scope {
-        permissions: Some(Permissions::default()),
+        permissions: Some(Permissions {
+            read: Some(vec![]),
+            write: Some(vec![]),
+            ..Default::default()
+        }),
         ..Default::default()
     })?;
     assert_eq!(
@@ -520,7 +528,7 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
     assert!(matches!(
         reader.scope(sandbox::Scope {
             permissions: Some(Permissions {
-                write: vec!["/work".into()],
+                write: Some(vec!["/work".into()]),
                 ..Default::default()
             }),
             ..Default::default()
@@ -852,6 +860,7 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
             cwd: None,
             permissions: None,
             env: vec![],
+            net: vec![],
             limits: sandbox::Limits {
                 fuel: Some(10_000_000_000),
                 memory_bytes: Some(64 << 20)
@@ -916,6 +925,38 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
             stored: zembed::Stored::new(),
         })
     );
+    // A net-only scope narrows hosts and keeps file roots. It cannot add a host.
+    let net = |names: &[&str]| sandbox::files::Permissions {
+        net: Some(names.iter().map(|&name| name.into()).collect()),
+        ..Default::default()
+    };
+    let owner = Sandbox::create(sandbox::Create {
+        permissions: Some(net(&["api.example.org", "cdn.example.org"])),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        owner.capabilities().net,
+        ["api.example.org", "cdn.example.org"]
+    );
+    let narrow = owner.scope(sandbox::Scope {
+        permissions: Some(net(&["api.example.org"])),
+        ..Default::default()
+    })?;
+    assert_eq!(narrow.capabilities().net, ["api.example.org"]);
+    assert_eq!(
+        narrow.capabilities().permissions,
+        owner.capabilities().permissions
+    );
+    let wider = narrow.scope(sandbox::Scope {
+        permissions: Some(net(&["cdn.example.org"])),
+        ..Default::default()
+    });
+    assert!(matches!(wider, Err(sandbox::HostError::Denied)));
+    let bad = Sandbox::create(sandbox::Create {
+        permissions: Some(net(&["Bad"])),
+        ..Default::default()
+    });
+    assert!(matches!(bad, Err(sandbox::HostError::Unsupported)));
     Ok(())
 }
 
@@ -991,9 +1032,9 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Er
     )?;
     let parent = owner.scope(sandbox::Scope {
         permissions: Some(sandbox::files::Permissions {
-            read: vec!["/work".into()],
-            write: vec![],
-            env: None,
+            read: Some(vec!["/work".into()]),
+            write: Some(vec![]),
+            ..Default::default()
         }),
         ..sandbox::Scope::default().fuel(100_000)
     })?;
@@ -1004,10 +1045,10 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Er
         &sandbox::Capabilities {
             cwd: Some("/work".into()),
             env: vec![],
-            permissions: Some(sandbox::files::Permissions {
+            net: vec![],
+            permissions: Some(sandbox::files::Roots {
                 read: vec!["/work".into()],
                 write: vec![],
-                env: None,
             }),
             limits: sandbox::Limits {
                 fuel: Some(100_000),

@@ -47,7 +47,7 @@ function inside(name: string, roots: readonly string[] = []) {
 function grants(input: Sandbox, base?: Sandbox): Sandbox {
   const result: Sandbox = {}
   for (const key of Object.keys(input)) {
-    if (!['fs', 'net', 'exchange'].includes(key)) deny()
+    if (!['fs', 'exchange'].includes(key)) deny()
   }
   if (input.exchange !== undefined) {
     if (typeof input.exchange !== 'function' || (base && input.exchange !== base.exchange)) deny()
@@ -64,13 +64,6 @@ function grants(input: Sandbox, base?: Sandbox): Sandbox {
     )
       deny()
     result.fs = fs
-  }
-  if (input.net) {
-    const allow = [...input.net.allow]
-    for (const host of allow) {
-      if (!/^[a-z0-9.-]+$/.test(host) || (base && !base.net?.allow.includes(host))) deny()
-    }
-    result.net = { allow }
   }
   return result
 }
@@ -116,15 +109,13 @@ export function resolve(base: Defaults, input: exec.Options): exec.Options {
   return options
 }
 
-/** Keep HTTPS tied to the session's narrowed policy. */
+/** Bind one turn's tool calls. */
 export function routes(base: Defaults, options: exec.Options) {
-  const batch = base.routes(options)
-  const net = base.sandbox?.net
-  if (net) batch.routes.__zembedFetch = network(net.allow)
-  return batch
+  return base.routes(options)
 }
 
-function network(allow: readonly string[]): ActionHandler {
+/** Simple HTTPS GET to exact hostnames, rechecked on each redirect. */
+export function network(allow: readonly string[]): ActionHandler {
   return async (input, options) => {
     if (!input || typeof input !== 'object' || !('url' in input) || typeof input.url !== 'string')
       deny()

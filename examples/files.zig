@@ -21,7 +21,7 @@ pub fn main(init: std.process.Init) !void {
     var edit: sdk.Sandbox.Files.Edit = .{ .file = first.file, .old_text = "A", .new_text = "X" };
     try expectError(error.Denied, reader.fs.edit(edit));
     try expectError(error.Denied, reader.fs.appendFile(.{ .path = "log", .data = "B" }));
-    const denied = try reader.scope(.{ .permissions = .{} });
+    const denied = try reader.scope(.{ .permissions = .{ .read = &.{}, .write = &.{} } });
     try expectError(error.Denied, denied.fs.readText(log));
     try expectError(error.Denied, reader.scope(.{ .permissions = .{ .write = &.{"/work"} } }));
     try expect(std.meta.eql((try reader.fs.readText(log)).file, first.file));

@@ -17,8 +17,10 @@ export type Capabilities = {
   readonly env: readonly string[]
   /** Effective ceilings for a fresh run. */
   readonly limits: Readonly<Required<Limits>>
+  /** Hostnames that guest `fetch` may reach over HTTPS. */
+  readonly net: readonly string[]
   /** Effective roots, absent without the filesystem grant. */
-  readonly permissions?: Readonly<Required<Omit<Permissions, 'env'>>>
+  readonly permissions?: Readonly<Required<Omit<Permissions, 'env' | 'net'>>>
   /** Custom namespaces available to this view. */
   readonly tools: readonly string[]
   /** Interpreters this view can run. */
@@ -65,7 +67,7 @@ export type Scope = {
   cwd?: string
   /** Inherit omitted ceilings individually. */
   limits?: Limits
-  /** Replace file grants and narrow `env`. An empty object denies all file access. */
+  /** Replace file roots when `read` or `write` is present. Narrow `env` and `net`. */
   permissions?: Permissions
   /** Keep only these installed tools. Omit to inherit, or pass `[]` to disable all. */
   tools?: readonly string[]
@@ -115,6 +117,7 @@ type Surface<name extends Name, custom extends Tool> = Bound<custom> &
 type Grants = {
   capabilities: Pick<Capabilities, 'languages' | 'tools'>
   env: Readonly<Record<string, string>>
+  net: readonly string[]
   revoked?: AbortSignal
   files?: Volume.View
   fs: boolean
@@ -152,6 +155,8 @@ function names<T extends string>(input: readonly T[], allowed: readonly T[]): re
 function restrict(base: Grants, options: Scope): Grants {
   const { limits, tools } = options
   const next = { ...base }
+  const net = options.permissions?.net
+  if (net !== undefined) next.net = names(net, base.net)
   const env = options.permissions?.env
   if (env !== undefined) {
     const kept = names(env, Object.keys(base.env))
@@ -462,6 +467,7 @@ function routes(
     if (!grants.capabilities.tools.includes(name)) continue
     for (const [key, handler] of Object.entries(actions)) register(name, key, handler)
   }
+  if (grants.net.length) handlers.__zembedFetch = Policy.network(grants.net)
   handlers['js.exec'] = (input, context) => {
     const request = guestRequest(input)
     const parent = { budget: shared, depth, reserved: true, signal: context.signal }
@@ -565,6 +571,7 @@ function view(machine: Machine, grants: Grants): Installed {
       ...grants.capabilities,
       env: Object.freeze(Object.keys(grants.env)),
       limits: Object.freeze(grants.limits),
+      net: grants.net,
       ...(files && { cwd: files.cwd, permissions: files.permissions }),
     }),
     ...(grants.files && { fs: grants.files.fs }),
@@ -578,7 +585,7 @@ function view(machine: Machine, grants: Grants): Installed {
           ? ['cwd', 'limits', 'permissions', 'tools']
           : ['limits', 'permissions', 'tools'],
       )
-      if (!grants.files && options.permissions) keys(options.permissions, ['env'])
+      if (!grants.files && options.permissions) keys(options.permissions, ['env', 'net'])
       const next = restrict(grants, options)
       const controller = new AbortController()
       next.revoked = grants.revoked
@@ -586,7 +593,9 @@ function view(machine: Machine, grants: Grants): Installed {
         : controller.signal
       if (grants.files) {
         const files = grants.files.scope(options, next.revoked)
-        next.files = next.fs ? files : files.scope({ permissions: {} }, next.revoked)
+        next.files = next.fs
+          ? files
+          : files.scope({ permissions: { read: [], write: [] } }, next.revoked)
       }
       return { ...view(machine, next), revoke: () => controller.abort() }
     },
@@ -742,7 +751,10 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   }
   if (js) keys(js, ['cells', 'name'])
   if (fs) keys(fs, ['module', 'name'])
-  else keys(options, ['clock', 'env', 'limits', 'random', 'tools'])
+  else {
+    keys(options, ['clock', 'env', 'limits', 'permissions', 'random', 'tools'])
+    if (options.permissions) keys(options.permissions, ['net'])
+  }
   const grants = restrict(
     {
       capabilities: Object.freeze({
@@ -751,6 +763,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
       }),
       env: environment(options.env),
       fs: !!fs,
+      net: hosts(options.permissions?.net),
       limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
     },
     options.limits === undefined ? {} : { limits: options.limits },
@@ -874,6 +887,13 @@ export type Store = {
   readBlock(options: { digest: Uint8Array; id: string }): Promise<Uint8Array>
   /** Stage immutable blocks durably before returning. */
   writeBlocks(options: { blocks: readonly Block[]; id: string }): Promise<void>
+}
+
+function hosts(input: readonly string[] = []): readonly string[] {
+  if (!Array.isArray(input)) throw new HostError('unsupported')
+  if (input.some((host) => typeof host !== 'string' || !/^[a-z0-9.-]+$/.test(host)))
+    throw new HostError('unsupported')
+  return Object.freeze([...new Set(input)])
 }
 
 function environment(input: create.Options['env'] = {}): Grants['env'] {

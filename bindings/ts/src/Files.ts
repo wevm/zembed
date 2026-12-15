@@ -96,10 +96,12 @@ export type Files = {
   writeText(path: string | WholeFile, text: string): Promise<Commit>
 }
 
-/** An explicit policy grants only the listed absolute virtual roots. */
+/** Naming `read` or `write` replaces both file lists. Omitted `env` and `net` inherit. */
 export type Permissions = {
-  /** Keep only these environment variable names. Omit to inherit the view's environment. */
+  /** Keep only these environment variable names. */
   env?: readonly string[]
+  /** Exact hostnames that guest `fetch` may reach over HTTPS. @default [] */
+  net?: readonly string[]
   /** Read files at or under each path. */
   read?: readonly string[]
   /** Modify files at or under each path. Guarded operations require read access too. */

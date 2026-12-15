@@ -5,15 +5,38 @@ mod workspace;
 use super::{Create, HostError, Shared, native};
 use std::sync::{Arc, Weak};
 
-/// An explicit permission set grants only the listed absolute roots.
+/// Naming `read` or `write` replaces both file lists. `None` for `env` and `net` inherits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Permissions {
+    /// Readable paths and subtrees.
+    pub read: Option<Vec<String>>,
+    /// Writable paths and subtrees.
+    pub write: Option<Vec<String>>,
+    /// Keep only these environment variable names.
+    pub env: Option<Vec<String>>,
+    /// Exact hostnames that guest `fetch` may reach. Rust hosts have no transport yet.
+    pub net: Option<Vec<String>>,
+}
+
+impl Permissions {
+    // Only a value that names file roots replaces them. Env and net alone leave them unchanged.
+    pub(crate) fn files(&self) -> Option<(&[String], &[String])> {
+        (self.read.is_some() || self.write.is_some()).then(|| {
+            (
+                self.read.as_deref().unwrap_or_default(),
+                self.write.as_deref().unwrap_or_default(),
+            )
+        })
+    }
+}
+
+/// Effective private roots.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Roots {
     /// Readable paths and subtrees.
     pub read: Vec<String>,
     /// Writable paths and subtrees.
     pub write: Vec<String>,
-    /// Keep only these environment variable names. None inherits the view's environment.
-    pub env: Option<Vec<String>>,
 }
 
 /// One private volume revision.
@@ -251,9 +274,9 @@ impl Files {
                 read: "/work".into(),
                 write: "/work".into(),
             };
-            if let Some(p) = options.permissions {
-                access.read = roots(&p.read)?;
-                access.write = roots(&p.write)?;
+            if let Some((read, write)) = options.permissions.as_ref().and_then(Permissions::files) {
+                access.read = roots(read)?;
+                access.write = roots(write)?;
             }
             root.incarnation = Some(
                 root.shared
@@ -271,13 +294,14 @@ impl Files {
             root.access = Some(Arc::new(access));
             return Ok(root);
         }
-        root.scope(options.cwd, options.permissions, true)
+        let permissions = options.permissions.filter(|p| p.files().is_some());
+        root.scope(options.cwd, permissions.as_ref(), true)
     }
 
     pub(super) fn scope(
         &self,
         cwd: Option<String>,
-        permissions: Option<Permissions>,
+        permissions: Option<&Permissions>,
         enabled: bool,
     ) -> Result<Self, HostError> {
         let mut access = self.access.clone();
@@ -286,9 +310,9 @@ impl Files {
             if let Some(path) = cwd {
                 child.cwd = path;
             }
-            if let Some(p) = permissions {
-                child.read = roots(&p.read)?;
-                child.write = roots(&p.write)?;
+            if let Some((read, write)) = permissions.and_then(Permissions::files) {
+                child.read = roots(read)?;
+                child.write = roots(write)?;
             }
             self.call(Request {
                 op: 0,

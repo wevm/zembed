@@ -163,8 +163,6 @@ export type Sandbox = {
     /** Absolute guest paths. */
     write?: readonly string[]
   }
-  /** Exact hostnames for simple HTTPS GET. */
-  net?: { allow: readonly string[] }
 }
 
 /** A host tool. A throw or rejection raises `Tool failed` inside the cell. */

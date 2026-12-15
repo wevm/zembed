@@ -43,7 +43,9 @@ describe('memory', () => {
     const edit = { newText: 'B', oldText: 'A', request: { sequence: 1, stream: 'a' } }
     const result = await os.fs.edit(file, edit)
     expect(result.status).toBe('committed')
-    await expect(Sandbox.restore({ permissions: {}, store })).rejects.toMatchObject({
+    await expect(
+      Sandbox.restore({ permissions: { read: [], write: [] }, store }),
+    ).rejects.toMatchObject({
       code: 'denied',
     })
     await os.fs.appendFile('log', 'C')
