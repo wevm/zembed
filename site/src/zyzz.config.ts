@@ -6,8 +6,8 @@ fontFace({ fontFamily: 'Plex', fontDisplay: 'swap', src: 'url("/book.ttf.woff2")
 fontFace({
   fontFamily: 'Plex',
   fontDisplay: 'swap',
-  fontWeight: 700,
-  src: 'url("/bold.woff2")',
+  fontWeight: 500,
+  src: 'url("/medium.woff2")',
 })
 fontFace({ fontFamily: 'Mono', fontDisplay: 'swap', src: 'url("/mono.woff2")' })
 
@@ -53,6 +53,7 @@ global({
     marginBottom: '36px',
   },
   p: { margin: '0 0 14px' },
+  strong: { fontWeight: 500 },
   a: { color: 'inherit', textDecoration: 'none' },
   'a:hover, a:focus-visible, button:hover': {
     textDecoration: 'underline',
