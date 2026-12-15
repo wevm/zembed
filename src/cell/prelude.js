@@ -251,7 +251,12 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
           if (name === 'js' && action === 'exec') return (source, options = {}) => {
             if (typeof source !== 'string' || !options || typeof options !== 'object' ||
                 Array.isArray(options) || 'source' in options) throw new TypeError('Invalid js.exec')
-            return call({ ...options, source })
+            // Each handle crosses the JSON wire as the base64 a cell's init holds.
+            const bytes = options.bytes && Object.fromEntries(Object.entries(options.bytes).map(([k, v]) => {
+              if (v instanceof Uint8Array) return [k, v.toBase64()]
+              throw new TypeError('js.exec bytes must be Uint8Arrays')
+            }))
+            return call({ ...options, bytes, source })
           }
           if (name !== 'fs') return call
           return (path, value, options) => {

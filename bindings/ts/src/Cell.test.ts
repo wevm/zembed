@@ -907,7 +907,7 @@ describe('zembed:cell', () => {
     )
   })
 
-  test('passes context to a guest child and forwards its messages in order', async () => {
+  test('passes context and bytes to a guest child and forwards its messages', async () => {
     await using sandbox = await Sandbox.create()
     const session = sandbox.js.session.create()
     const seen: string[] = []
@@ -915,12 +915,22 @@ describe('zembed:cell', () => {
     try {
       const turn = await session.exec(`import * as cell from 'zembed:cell'
         cell.emit('before')
-        const child = await sandbox.js.exec(
-          "import * as cell from 'zembed:cell'; cell.emit('child', cell.context); text('c')",
-          { context: { k: [1] } })
-        cell.emit('after', child.output[0].text)`)
+        const data = new Uint8Array([0, 255, 7])
+        const child = await sandbox.js.exec(\`import * as cell from 'zembed:cell'
+          const taken = Array.from(cell.bytes.take('data'))
+          let again = 'taken'
+          try { cell.bytes.take('data') } catch { again = 'refused' }
+          cell.emit('child', [cell.context, taken, again])
+          text('c')\`, { bytes: { data }, context: { k: [1] } })
+        let invalid = 'accepted'
+        try { sandbox.js.exec('', { bytes: { data: [1] } }) } catch (error) { invalid = error.name }
+        cell.emit('after', [child.output[0].text, Array.from(data), invalid])`)
       expect(turn.output).toStrictEqual([])
-      expect(seen).toStrictEqual(['before:null', 'child:{"k":[1]}', 'after:"c"'])
+      expect(seen).toStrictEqual([
+        'before:null',
+        'child:[{"k":[1]},[0,255,7],"refused"]',
+        'after:["c",[0,255,7],"TypeError"]',
+      ])
     } finally {
       session.close()
     }

@@ -24,7 +24,7 @@ Replace `Os` with `Sandbox` in TypeScript, Zig and Rust. In Rust, import the `sa
 |Zig `JavaScriptSandbox.env` and `Grants.env`|Use `Sandbox.Create.env` and `Sandbox.Permissions.env`. `Capabilities.env` lists the kept names.|
 |Rust `JavaScriptSandbox::env` and `Grants::env`|Use `sandbox::Create { env }` and `files::Permissions { env }`. `Capabilities::env` lists the kept names.|
 |Interpolate JSON into cell source|Pass `js.spawn(source, { context })` or `js.exec(source, { context })`. Read `cell.context` after `import * as cell from 'zembed:cell'`.|
-|Interpolate JSON into a guest child's source|Call `sandbox.js.exec(source, { context })` in the guest. The child reads `cell.context`.|
+|Interpolate JSON or binary data into a guest child's source|Call `sandbox.js.exec(source, { context, bytes })` in the guest. The child reads `cell.context` and calls `cell.bytes.take(name)`.|
 |Binary input through `javascript({ sandbox: { exchange } })`|Pass `js.spawn(source, { bytes: { input } })` or the same option to `js.exec`. Call `cell.bytes.take('input')` once for a `Uint8Array`.|
 |Prefixed `text` output for progress or status|Call `cell.emit(name, data)`. Read `message` events from the cell state, `session.on('message')` or `onEvent`. `Result.output` keeps only text and images. A guest child's messages arrive in the same stream.|
 |`javascript({ sandbox: { net: { allow } } })`|Pass `Sandbox.create({ permissions: { net: ['api.example.org'] } })`. Narrow a view with `scope({ permissions: { net } })`.|

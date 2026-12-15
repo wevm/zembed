@@ -165,6 +165,42 @@ fn base64(data: &[u8]) -> String {
     text
 }
 
+// Decodes the padded standard base64 that a guest's `toBase64` writes, or rejects it.
+pub(crate) fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let chunks = text.as_bytes().chunks_exact(4);
+    if !chunks.remainder().is_empty() {
+        return None;
+    }
+    let last = chunks.len().checked_sub(1);
+    let mut data = Vec::with_capacity(text.len() / 4 * 3);
+    for (index, chunk) in chunks.enumerate() {
+        let mut word = 0_u32;
+        let mut pad = 0_u8;
+        for &symbol in chunk {
+            let digit = match symbol {
+                b'=' if Some(index) == last => {
+                    pad += 1;
+                    0
+                }
+                _ if pad > 0 => return None,
+                b'A'..=b'Z' => symbol - b'A',
+                b'a'..=b'z' => symbol - b'a' + 26,
+                b'0'..=b'9' => symbol - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => return None,
+            };
+            word = word << 6 | u32::from(digit);
+        }
+        if pad > 2 {
+            return None;
+        }
+        let [_, a, b, c] = word.to_be_bytes();
+        data.extend([a, b, c].into_iter().take(usize::from(3 - pad)));
+    }
+    Some(data)
+}
+
 /// Persistent JSON values by key.
 pub type Stored = BTreeMap<String, Value>;
 

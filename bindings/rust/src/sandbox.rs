@@ -1202,12 +1202,20 @@ impl Scoped {
         let invalid = HostError::Unsupported;
         let mut source = None;
         let mut context = None;
+        let mut bytes = crate::Bytes::new();
         let mut tools = None;
         let mut limits = Limits::default();
         for (key, value) in input.as_object().ok_or(HostError::Unsupported)? {
             match key.as_str() {
                 "source" => source = value.as_str(),
                 "context" => context = Some(value),
+                // The guest prelude sends each handle as base64.
+                "bytes" => {
+                    for (name, text) in value.as_object().ok_or(HostError::Unsupported)? {
+                        let data = text.as_str().and_then(crate::unbase64);
+                        bytes.insert(name.clone(), data.ok_or(HostError::Unsupported)?);
+                    }
+                }
                 "tools" => {
                     tools = Some(
                         serde::Deserialize::deserialize(value)
@@ -1230,8 +1238,7 @@ impl Scoped {
                 _ => return Err(invalid),
             }
         }
-        let inputs =
-            crate::Inputs::new(context, &crate::Bytes::new()).map_err(HostError::Driver)?;
+        let inputs = crate::Inputs::new(context, &bytes).map_err(HostError::Driver)?;
         Ok(ChildInput {
             source: source.ok_or(invalid)?,
             grants: self.admit_js(tools, limits)?,

@@ -57,6 +57,32 @@ function handles(input: spawn.Options['bytes']) {
 }
 
 /**
+ * Decode the base64 byte handles a guest passes to its child's `js.exec`.
+ * `inputs` then applies the same bounds as a host call.
+ */
+export function guestBytes(input: Json | undefined) {
+  if (input === undefined) return undefined
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw new Errors.HostError('invalid-policy', 'Expected named byte arrays.')
+  const result: Record<string, Uint8Array> = {}
+  for (const [name, text] of Object.entries(input)) {
+    if (typeof text !== 'string')
+      throw new Errors.HostError('invalid-policy', 'Expected named byte arrays.')
+    const binary = (() => {
+      try {
+        return atob(text)
+      } catch {
+        throw new Errors.HostError('invalid-policy', 'Expected base64 byte handles.')
+      }
+    })()
+    const bytes = new Uint8Array(binary.length)
+    for (let at = 0; at < binary.length; at++) bytes[at] = binary.charCodeAt(at)
+    result[name] = bytes
+  }
+  return result
+}
+
+/**
  * Validate one cell's context and byte handles and encode them for its init JSON.
  * Fresh runs, manual cells and sessions share these bounds.
  */

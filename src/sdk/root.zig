@@ -2901,7 +2901,12 @@ pub const Sandbox = struct {
             return .{ .value = owned.*.? };
         }
 
-        const Request = struct { source: []const u8, child: Policy, context: ?[]const u8 };
+        const Request = struct {
+            source: []const u8,
+            child: Policy,
+            context: ?[]const u8,
+            bytes: []const Bytes,
+        };
 
         fn requestFor(self: *Job, scratch: Allocator, input: []const u8) !Request {
             const request = try std.json.parseFromSliceLeaky(std.json.Value, scratch, input, .{});
@@ -2910,8 +2915,9 @@ pub const Sandbox = struct {
             const tools = request.object.get("tools");
             const limits = request.object.get("limits");
             const attached = request.object.get("context");
+            const handles = request.object.get("bytes");
             const count: u32 = 1 + @as(u32, @intFromBool(tools != null)) +
-                @intFromBool(attached != null);
+                @intFromBool(attached != null) + @intFromBool(handles != null);
             if (request.object.count() != count + @intFromBool(limits != null))
                 return error.InvalidJson;
             const context: ?[]const u8 = if (attached) |value|
@@ -2919,6 +2925,7 @@ pub const Sandbox = struct {
             else
                 null;
             if (context) |text| if (text.len > max_context) return error.Limit;
+            const bytes = try guestBytes(scratch, handles);
             var options: Scope = .{};
             if (tools) |list| {
                 if (list != .array) return error.InvalidJson;
@@ -2950,7 +2957,32 @@ pub const Sandbox = struct {
                 break :child try self.policy.narrow(scratch, options);
             };
             if (child.grants.languages.len == 0) return error.Denied;
-            return .{ .source = source, .child = child, .context = context };
+            return .{ .source = source, .child = child, .context = context, .bytes = bytes };
+        }
+
+        /// The guest prelude sends each handle as base64. The child copies the decoded bytes.
+        fn guestBytes(scratch: Allocator, handles: ?std.json.Value) ![]const Bytes {
+            const object = handles orelse return &.{};
+            if (object != .object) return error.InvalidJson;
+            if (object.object.count() > max_handles) return error.Limit;
+            const result = try scratch.alloc(Bytes, object.object.count());
+            var it = object.object.iterator();
+            var total: u64 = 0;
+            for (result) |*dest| {
+                const entry = it.next().?;
+                const text = entry.value_ptr.*;
+                if (text != .string) return error.InvalidJson;
+                const decoder = std.base64.standard.Decoder;
+                const size = decoder.calcSizeForSlice(text.string) catch return error.InvalidJson;
+                total += entry.key_ptr.len + size;
+                if (total > max_bytes) return error.Limit;
+                const data = try scratch.alloc(u8, size);
+                decoder.decode(data, text.string) catch return error.InvalidJson;
+                dest.* = .{ .name = entry.key_ptr.*, .data = data };
+            }
+            assert(it.next() == null);
+            assert(total <= max_bytes);
+            return result;
         }
 
         fn javascriptCall(self: *Job, scratch: Allocator, input: []const u8) ![]const u8 {
@@ -2965,7 +2997,7 @@ pub const Sandbox = struct {
             var run: Job = .{
                 .shared = self.shared,
                 .policy = &child,
-                .inputs = .{ .context = request.context },
+                .inputs = .{ .context = request.context, .bytes = request.bytes },
                 .host = .{ .context = self, .on_event = forward },
             };
             var outcome = try run.fresh(request.source);

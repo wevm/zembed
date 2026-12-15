@@ -490,8 +490,10 @@ function routes(
     const onEvent = (event: Cell.CellEvent) => {
       if (event.type === 'message') shared.notify?.(event)
     }
+    const bytes = Engine.guestBytes(request.bytes)
     return javascript(machine, grants, parent).exec(request.source, {
       ...request.options,
+      ...(bytes && { bytes }),
       onEvent,
     })
   }
@@ -541,10 +543,10 @@ function guestRequest(input: Json) {
     typeof input.source !== 'string'
   )
     throw new HostError('unsupported')
-  keys(input, ['context', 'limits', 'source', 'tools'])
-  const { source, ...options } = input
-  // Restrict validates both optional fields before dispatch.
-  return { source, options: options as Exec }
+  keys(input, ['bytes', 'context', 'limits', 'source', 'tools'])
+  const { bytes, source, ...options } = input
+  // Restrict validates the grants, and the handler decodes the base64 handles.
+  return { bytes, source, options: options as Exec }
 }
 
 function javascript(machine: Machine, grants: Grants, parent?: Caller): Namespaces['js'] {
@@ -568,9 +570,9 @@ function javascript(machine: Machine, grants: Grants, parent?: Caller): Namespac
       const shared = parent?.budget ?? budget()
       const depth = parent ? parent.depth + 1 : 0
       if (parent) {
-        const { bytes: _bytes, context, onEvent: _onEvent, signal: _signal, ...rest } = options
-        // The guest wire carries no bytes or callbacks. Charge the context it would carry.
-        const input = context === undefined ? rest : { ...rest, context }
+        const { bytes: _bytes, onEvent: _onEvent, signal: _signal, ...rest } = options
+        // The guest wire carries no callbacks. Charge the context and the base64 it would carry.
+        const input = inputs.bytes === undefined ? rest : { ...rest, bytes: inputs.bytes }
         if (depth > 16 || (!parent.reserved && !reserve(shared, { ...input, source })))
           throw new HostError('limit')
         // Direct host actions have no suspended cell to lend a tree.

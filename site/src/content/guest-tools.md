@@ -8,7 +8,7 @@ Each namespace is also callable. A flat call such as `tools.exec_command(input)`
 
 `sandbox.js.exec(source, options)` starts a child script and returns its result as JSON. The child starts with fresh globals and inherits the caller's tools.
 
-Its `tools` option keeps a subset, and it cannot add a tool the caller lacks. Its `context` option attaches JSON that the child reads as [`cell.context`](#inputs), and the child's [messages](#messages) reach the host in order. Every child shares the caller's [limits](#limits) and call tree. A tree that passes 256 action calls or 16 levels reports `limited` with limit `operations`.
+Its `tools` option keeps a subset, and it cannot add a tool the caller lacks. Its `context` option attaches JSON that the child reads as [`cell.context`](#inputs). Its `bytes` option copies each `Uint8Array` into a [handle](#bytes) of the child. The child's [messages](#messages) reach the host in order. Every child shares the caller's [limits](#limits) and call tree. A tree that passes 256 action calls or 16 levels reports `limited` with limit `operations`.
 
 A child's output belongs to its caller, which decides what to print. Files the child writes stay in the [virtual filesystem](#files), and a failed child does not roll back its writes.
 

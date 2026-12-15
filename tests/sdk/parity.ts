@@ -305,13 +305,18 @@ process.stdout.write('Differential (3): session grants and two action budget bou
     {
       source: `import * as cell from 'zembed:cell'
         cell.emit('a', cell.context.n)
+        const data = cell.bytes.take('input')
         const child = await sandbox.js.exec(\`import * as cell from 'zembed:cell'
-          cell.emit('b', cell.context)
-          const grandchild = await sandbox.js.exec("import * as cell from 'zembed:cell'; cell.emit('c')")
-          text([typeof cell.bytes, grandchild.status])\`, { context: { k: 1 } })
-        cell.emit('d', child.output[0].text)
+          cell.emit('b', [cell.context, Array.from(cell.bytes.take('b'))])
+          const grandchild = await sandbox.js.exec(\\\`import * as cell from 'zembed:cell'
+            let seen = 'none'
+            try { cell.bytes.take('b') } catch { seen = 'refused' }
+            cell.emit('c', seen)\\\`)
+          text(grandchild.status)\`, { bytes: { b: data.subarray(1) }, context: { k: 1 } })
+        cell.emit('d', [child.output[0].text, Array.from(data)])
         text('done')`,
-      expected: 'message:a:21|message:b:{"k":1}|message:c:null|message:d:"[\\"object\\",\\"ok\\"]"|text:done',
+      expected:
+        'message:a:21|message:b:[{"k":1},[2,3]]|message:c:"refused"|message:d:["ok",[1,2,3]]|text:done',
     },
   ]
   for (const { source, expected } of runs) {
