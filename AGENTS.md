@@ -321,8 +321,9 @@ zig build test:sdk:conformance
 
 ## Testing
 
-- **No unit tests.** jxom's rule: every test is an integration test. A test drives a real host end to end: a cell process against recorded replies (`jsdiff`), the module runner (`jsmod`), test262 in child processes, an example, or the seeded simulation of real cells. A test that calls one function in process and asserts its return is a unit test and is not written.
-- **Labs, proofs, and fuzz targets stay.** The labs (`tests/labs`) are model conformance, the fuel lab compares the core with the Lean model, and `fuzz-snapshot` is fuzzing. Every planted bug must still fail an integration test.
+- **Test every observable behavior change.** Add or extend a test that fails on the old behavior and passes on the new. Prefer an end-to-end test through a real host. Use an integration test through a public API for a narrower contract. Unit tests are banned.
+- **Record the evidence.** For changes other than bug fixes, an existing test suffices if the commit names it and records the failure it caught. If behavior stays the same, explain why in the commit instead of adding a test.
+- **Test schedules and invariants.** Use deterministic simulations of real cells for races and fault schedules. Use TLA+ to model-check bounded protocols and Lean to prove claims across all inputs. Keep conformance labs and fuzz targets. Every planted bug must still fail an integration test.
 - **Put each behavior in the corpus that reaches it.** A behavior of a cell is a case in `tests/js` with its replies in the `.out` file beside it. A case that djs settles has djs's output as `//=` lines. A module graph is a case in `tests/js/modules.txt`. A race between fuel, snapshots, and collections is a sim property.
 - **No fakes of our own code.** Tests drive the real engine, the real cell, and real child processes, against recorded output.
 - **Waits are bounded.** jsdiff fails a case still waiting after 64 rounds, and test262 fails a test after 200 million units of fuel or 20 s.
