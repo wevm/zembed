@@ -6,7 +6,8 @@
     .cell_bytes = 2_410_000,
     // Both cells carry realm creation and script evaluation. Locale images remain optional.
     .wasm_bytes = 865_000,
-    .typed_wasm_bytes = 882_000,
+    // Only the typed cell builds runtime images (`zcc_image_build`).
+    .typed_wasm_bytes = 890_000,
     // The host loads one filesystem image, with the codec only for a stored machine. Both
     // carry the storage backend, which reimplements every volume operation over host calls.
     .fs_wasm_bytes = 52_000,
