@@ -987,7 +987,7 @@ describe('zembed:cell', () => {
       text([cell.context.root, Object.isFrozen(cell.context.tags), Object.keys(cell)])`
     const cell = sandbox.js.spawn(read, { context: { root: '/', tags: ['a'] } })
     expect(cell.state.events).toStrictEqual([
-      { text: '["/",true,["context","emit"]]', type: 'text' },
+      { text: '["/",true,["context","emit","bytes"]]', type: 'text' },
     ])
     cell.close()
 
@@ -1053,5 +1053,58 @@ describe('zembed:cell', () => {
       `import * as cell from 'zembed:cell'; cell.emit('lost', 1); text('ok')`,
     )
     expect(fresh.output).toStrictEqual([{ text: 'ok', type: 'text' }])
+  })
+
+  test('hands each byte handle to one cell once', async () => {
+    await using sandbox = await Sandbox.create()
+    const take = `import * as cell from 'zembed:cell'
+      const first = await tools.wait().then(() => cell.bytes.take('input'))
+      let again
+      try { cell.bytes.take('input') } catch (error) { again = error.message }
+      text([Array.from(first), again])`
+    const owner = sandbox.js.spawn(take, { bytes: { input: new Uint8Array([4, 2]) } })
+    // Another cell holds its own handles, so the owner's input is out of its reach.
+    const other = sandbox.js.spawn(take)
+    other.resolve({ id: 1, value: null })
+    expect(other.state.status).toBe('failed')
+    expect(other.state.error?.message).toContain(`No bytes named "input"`)
+    other.close()
+    owner.resolve({ id: 1, value: null })
+    expect(owner.state.events).toStrictEqual([
+      {
+        text: '[[4,2],"No bytes named \\"input\\". Each handle can be taken once."]',
+        type: 'text',
+      },
+    ])
+    owner.close()
+
+    // A child started from the session cannot take the session's handle.
+    const session = sandbox.js.session.create({ bytes: { input: new Uint8Array([9]) } })
+    try {
+      const turn = await session.exec(`import * as cell from 'zembed:cell'
+        const child = await sandbox.js.exec(
+          "import * as cell from 'zembed:cell'; cell.bytes.take('input')")
+        text([child.status, Array.from(cell.bytes.take('input'))])`)
+      expect(turn.output).toStrictEqual([{ text: '["failed",[9]]', type: 'text' }])
+    } finally {
+      session.close()
+    }
+
+    // Names and bytes together may fill 8 MiB, and a cell takes at most 256 handles.
+    const size = `import * as cell from 'zembed:cell'; text(cell.bytes.take('x').length)`
+    const full = sandbox.js.spawn(size, { bytes: { x: new Uint8Array((8 << 20) - 1) } })
+    expect(full.state.events).toStrictEqual([{ text: String((8 << 20) - 1), type: 'text' }])
+    full.close()
+    expect(() => sandbox.js.spawn(size, { bytes: { x: new Uint8Array(8 << 20) } })).toThrow(
+      expect.objectContaining({ code: 'invalid-limit' }),
+    )
+    const many = Object.fromEntries(Array.from({ length: 257 }, (_, i) => [i, new Uint8Array()]))
+    expect(() => sandbox.js.spawn(size, { bytes: many })).toThrow(
+      expect.objectContaining({ code: 'invalid-limit' }),
+    )
+    // @ts-expect-error Handles hold bytes, not numbers.
+    expect(() => sandbox.js.spawn(size, { bytes: { x: [1] } })).toThrow(
+      expect.objectContaining({ code: 'invalid-policy' }),
+    )
   })
 })

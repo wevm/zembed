@@ -290,6 +290,12 @@ export declare namespace spawn {
     /** JSON metadata for ALL_TOOLS, independent of the compiled source. @default [] */
     allTools?: Json
     /**
+     * Single-use binary inputs by name. The guest calls `take(name)` on `bytes` from
+     * `zembed:cell` once per handle. At most 256 handles and 8 MiB of names and bytes.
+     * The cell copies them. A snapshot keeps only the handles the guest has not taken.
+     */
+    bytes?: Readonly<Record<string, Uint8Array>>
+    /**
      * Immutable JSON for this cell alone, read as `context` from `zembed:cell`.
      * The host serializes it apart from the source, up to 1 MiB. Snapshots keep it.
      */

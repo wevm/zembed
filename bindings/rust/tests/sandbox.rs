@@ -2079,7 +2079,7 @@ fn cell_context_stays_with_one_cell() -> Result<(), Box<dyn std::error::Error>> 
     assert_eq!(
         cell.state().events,
         [Event::Output(Output::Text(
-            r#"["/",true,["context","emit"]]"#.into()
+            r#"["/",true,["context","emit","bytes"]]"#.into()
         ))]
     );
     let mut session = sandbox
@@ -2131,5 +2131,45 @@ fn cell_messages_arrive_as_events_outside_output() -> Result<(), Box<dyn std::er
     ))?;
     assert_eq!(turn.output, [Output::Text("between".into())]);
     assert_eq!(seen, ["start:null", r#"progress:{"done":[1,2]}"#]);
+    Ok(())
+}
+
+#[test]
+fn cell_bytes_are_taken_once() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let take = "import * as cell from 'zembed:cell'
+        const first = cell.bytes.take('input')
+        let again = 'taken'
+        try { cell.bytes.take('input') } catch { again = 'refused' }
+        text([Array.from(first), again])";
+    // Every byte value and each padding length survives the encoding.
+    for data in [
+        vec![],
+        vec![0],
+        vec![255, 1],
+        (0..=255).collect::<Vec<u8>>(),
+    ] {
+        let cell = sandbox
+            .js
+            .spawn_with(take, SpawnOptions::default().bytes("input", data.clone()))?;
+        let expected = format!("[{},\"refused\"]", json!(data));
+        assert_eq!(cell.state().events, [Event::Output(Output::Text(expected))]);
+    }
+    let other = sandbox.js.spawn(take)?;
+    assert_eq!(other.state().status, Status::Failed);
+    let size = "import * as cell from 'zembed:cell'; text(cell.bytes.take('x').length)";
+    let over = SpawnOptions::default().bytes("x", vec![0; 8 << 20]);
+    assert!(matches!(
+        sandbox.js.spawn_with(size, over),
+        Err(Error::Limit)
+    ));
+    let mut many = SpawnOptions::default();
+    for i in 0..257 {
+        many = many.bytes(i.to_string(), vec![]);
+    }
+    assert!(matches!(
+        sandbox.js.spawn_with(size, many),
+        Err(Error::Limit)
+    ));
     Ok(())
 }

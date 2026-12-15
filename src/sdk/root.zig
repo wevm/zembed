@@ -13,6 +13,9 @@ const max_pending = 256;
 const max_output = 16 << 20;
 /// The largest JSON context one cell accepts, in bytes.
 const max_context = 1 << 20;
+/// The most byte handles one cell accepts, and their names and data together, in bytes.
+const max_handles = 256;
+const max_bytes = 8 << 20;
 
 /// Unset fields inherit the tool limit, then the machine ceiling.
 pub const Limits = struct {
@@ -393,9 +396,15 @@ pub const State = struct {
     limit: ?Limit = null,
 };
 
+/// A single-use binary input. The guest calls `take(name)` on `bytes` from `zembed:cell` once.
+pub const Bytes = struct { name: []const u8, data: []const u8 };
+
 pub const Options = struct {
     /// JSON metadata for ALL_TOOLS, independent of the compiled source.
     all_tools: []const u8 = "[]",
+    /// Unique names, at most 256 handles and 8 MiB of names and data. The cell copies them, and
+    /// a snapshot keeps only the handles the guest has not taken.
+    bytes: []const Bytes = &.{},
     /// Immutable JSON text for this cell alone, read as `context` from `zembed:cell`.
     /// At most 1 MiB. Snapshots keep it. Null leaves `context` undefined.
     context: ?[]const u8 = null,
@@ -411,6 +420,8 @@ pub const Options = struct {
 /// The host, grants and memory stay fixed for the life of the session.
 pub const SessionOptions = struct {
     all_tools: []const u8 = "[]",
+    /// Single-use binary inputs for the session's realm, as for `Options.bytes`.
+    bytes: []const Bytes = &.{},
     /// Immutable JSON text for every turn of this session, as for `Options.context`.
     context: ?[]const u8 = null,
     limits: Limits = .{},
@@ -490,18 +501,15 @@ const CellContext = struct {
         }
         const names = try runtime.policy.toolNames(gpa);
         defer gpa.free(names);
-        const context = try gpa.print(
-            "{{\"ordered\":true,\"room\":{d},\"stored\":{f},\"all_tools\":{s},\"grants\":{f}{s}{s}}}",
-            .{
-                storage,
-                std.json.fmt(options.stored, .{}),
-                options.all_tools,
-                std.json.fmt(names, .{}),
-                if (options.context == null) "" else ",\"context\":",
-                options.context orelse "",
-            },
-        );
-        defer gpa.free(context);
+        try validateBytes(options.bytes);
+        var init: Io.Writer.Allocating = .init(gpa);
+        defer init.deinit();
+        writeInit(&init.writer, .{
+            .storage = storage,
+            .options = options,
+            .names = names,
+        }) catch return error.OutOfMemory;
+        const context = init.written();
         var cell = try Cell.init(scoped, try backend.Cell.open(limits), options.sandbox);
         errdefer cell.deinit();
         if (first) |turn| {
@@ -511,6 +519,44 @@ const CellContext = struct {
             cell.current.status = .ok;
         }
         return cell;
+    }
+
+    const Init = struct { storage: u32, options: SessionOptions, names: []const []const u8 };
+
+    // The prelude's initializer reads this JSON once. Handles travel as base64 strings.
+    fn writeInit(out: *Io.Writer, init: Init) Io.Writer.Error!void {
+        const options = init.options;
+        try out.print("{{\"ordered\":true,\"room\":{d},\"stored\":{f},\"all_tools\":{s}", .{
+            init.storage,
+            std.json.fmt(options.stored, .{}),
+            options.all_tools,
+        });
+        try out.print(",\"grants\":{f}", .{std.json.fmt(init.names, .{})});
+        if (options.context) |attached| try out.print(",\"context\":{s}", .{attached});
+        if (options.bytes.len != 0) try out.writeAll(",\"bytes\":{");
+        for (options.bytes, 0..) |handle, i| {
+            if (i != 0) try out.writeByte(',');
+            try out.print("{f}:\"", .{std.json.fmt(handle.name, .{})});
+            try std.base64.standard.Encoder.encodeWriter(out, handle.data);
+            try out.writeByte('"');
+        }
+        if (options.bytes.len != 0) try out.writeByte('}');
+        try out.writeByte('}');
+    }
+
+    fn validateBytes(handles: []const Bytes) Error!void {
+        if (handles.len > max_handles) return error.Limit;
+        var total: u64 = 0;
+        for (handles) |handle| total += handle.name.len + handle.data.len;
+        if (total > max_bytes) return error.Limit;
+        for (handles, 0..) |handle, i| {
+            if (!std.unicode.utf8ValidateSlice(handle.name)) return error.InvalidJson;
+            for (handles[0..i]) |other| {
+                if (std.mem.eql(u8, other.name, handle.name)) return error.InvalidJson;
+            }
+        }
+        assert(handles.len <= max_handles);
+        assert(total <= max_bytes);
     }
 
     fn thaw(runtime: CellContext, snapshot: []const u8, grants: Grants, session: bool) Error!Cell {
@@ -2470,6 +2516,7 @@ pub const Sandbox = struct {
         pub fn spawn(self: *const JavaScript, source: []const u8, options: Options) Error!Cell {
             return self.session.runtime.create(.{
                 .all_tools = options.all_tools,
+                .bytes = options.bytes,
                 .context = options.context,
                 .limits = options.limits,
                 .stored = options.stored,

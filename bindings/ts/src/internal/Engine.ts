@@ -37,6 +37,36 @@ function serialize(value: Json) {
   return json
 }
 
+// Handles, then names and bytes together. The cell decodes each handle in its own heap.
+const maxHandles = 256
+const maxBytes = 8 << 20
+
+function base64(bytes: Uint8Array) {
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += 0x8000)
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  return btoa(binary)
+}
+
+function handles(input: spawn.Options['bytes']) {
+  if (input === undefined) return undefined
+  if (!input || typeof input !== 'object' || Array.isArray(input))
+    throw new Errors.HostError('invalid-policy', 'Expected named byte arrays.')
+  const entries = Object.entries(input)
+  if (entries.length > maxHandles)
+    throw new Errors.HostError('invalid-limit', 'A cell takes at most 256 byte handles.')
+  const result: Record<string, string> = {}
+  let total = 0
+  for (const [name, bytes] of entries) {
+    if (!(bytes instanceof Uint8Array))
+      throw new Errors.HostError('invalid-policy', 'Expected named byte arrays.')
+    total += encoder.encode(name).length + bytes.length
+    if (total > maxBytes) throw new Errors.HostError('invalid-limit', 'Cell bytes exceed 8 MiB.')
+    result[name] = base64(bytes)
+  }
+  return result
+}
+
 function argument(
   wasm: Wasm.Exports,
   options: { bytes: Uint8Array; use: (ptr: number, len: number) => number },
@@ -537,6 +567,7 @@ function allocate(host: Reactor, options: spawn.Options) {
   const context = JSON.stringify({
     grants: defaults.bindings().names,
     all_tools: options.allTools,
+    bytes: handles(options.bytes),
     context: options.context,
     ordered: true,
     room: limit(storageBytes, 0xffffffff),
@@ -660,6 +691,7 @@ export async function create(defaults: Policy.Defaults): Promise<
       exclusive(() => {
         validateInput(source, input, [
           'allTools',
+          'bytes',
           'context',
           'language',
           'limits',

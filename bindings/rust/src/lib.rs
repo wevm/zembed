@@ -106,6 +106,34 @@ pub enum Language {
 
 /// The largest serialized context one cell accepts, in bytes.
 const MAX_CONTEXT: usize = 1 << 20;
+/// The most byte handles one cell accepts, and their names and data together, in bytes.
+const MAX_HANDLES: usize = 256;
+const MAX_BYTES: usize = 8 << 20;
+
+/// Single-use binary inputs by name.
+pub type Bytes = BTreeMap<String, Vec<u8>>;
+
+// Standard base64 with padding, which the guest's `Uint8Array.fromBase64` decodes.
+fn base64(data: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::with_capacity(data.len().div_ceil(3) * 4);
+    for chunk in data.chunks(3) {
+        let a = chunk.first().copied().unwrap_or_default();
+        let b = chunk.get(1).copied().unwrap_or_default();
+        let c = chunk.get(2).copied().unwrap_or_default();
+        let word = u32::from(a) << 16 | u32::from(b) << 8 | u32::from(c);
+        for (i, shift) in [18_u32, 12, 6, 0].into_iter().enumerate() {
+            let index = (word >> shift & 63) as usize;
+            let symbol = ALPHABET.get(index).copied().unwrap_or(b'=');
+            text.push(if i <= chunk.len() {
+                char::from(symbol)
+            } else {
+                '='
+            });
+        }
+    }
+    text
+}
 
 /// Persistent JSON values by key.
 pub type Stored = BTreeMap<String, Value>;
@@ -124,6 +152,10 @@ pub struct SpawnOptions<'a> {
     pub stored: Stored,
     /// JSON metadata exposed as `ALL_TOOLS` without changing the compiled source.
     pub all_tools: Option<&'a serde_json::value::RawValue>,
+    /// Single-use binary inputs. The guest calls `take(name)` on `bytes` from `zembed:cell`
+    /// once per handle. At most 256 handles and 8 MiB of names and data. A snapshot keeps
+    /// only the handles the guest has not taken.
+    pub bytes: Bytes,
     /// Immutable JSON for this cell alone, read as `context` from `zembed:cell`.
     /// At most 1 MiB once serialized. Snapshots keep it.
     pub context: Option<Value>,
@@ -140,6 +172,7 @@ impl Default for SpawnOptions<'_> {
             sandbox: Grants::default(),
             stored: Stored::new(),
             all_tools: None,
+            bytes: Bytes::new(),
             context: None,
             storage_bytes: 1 << 20,
         }
@@ -147,6 +180,13 @@ impl Default for SpawnOptions<'_> {
 }
 
 impl<'a> SpawnOptions<'a> {
+    /// Add a single-use binary input that the cell takes once from `zembed:cell`.
+    #[must_use]
+    pub fn bytes(mut self, name: impl Into<String>, data: impl Into<Vec<u8>>) -> Self {
+        self.bytes.insert(name.into(), data.into());
+        self
+    }
+
     /// Attach immutable JSON that the cell reads from `zembed:cell`.
     #[must_use]
     pub fn context(mut self, context: Value) -> Self {
@@ -396,6 +436,7 @@ impl sandbox::JavaScript {
             limits: options.limits,
             stored: options.stored,
             all_tools: options.all_tools,
+            bytes: options.bytes,
             context: options.context,
             storage_bytes: options.storage_bytes,
             #[cfg(feature = "web")]
@@ -430,6 +471,8 @@ impl sandbox::JavaScript {
             all_tools: Option<&'a serde_json::value::RawValue>,
             #[serde(skip_serializing_if = "Option::is_none")]
             context: Option<&'a serde_json::value::RawValue>,
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            bytes: BTreeMap<&'a str, String>,
         }
         self.check()?;
         let attached = options
@@ -441,6 +484,14 @@ impl sandbox::JavaScript {
             .as_ref()
             .is_some_and(|raw| raw.get().len() > MAX_CONTEXT)
         {
+            return Err(Error::Limit);
+        }
+        let total: usize = options
+            .bytes
+            .iter()
+            .map(|(name, data)| name.len() + data.len())
+            .sum();
+        if options.bytes.len() > MAX_HANDLES || total > MAX_BYTES {
             return Err(Error::Limit);
         }
         let context = serde_json::to_string(&Init {
@@ -461,6 +512,11 @@ impl sandbox::JavaScript {
             grants: session.then(|| self.names()),
             all_tools: options.all_tools,
             context: attached.as_deref(),
+            bytes: options
+                .bytes
+                .iter()
+                .map(|(name, data)| (name.as_str(), base64(data)))
+                .collect(),
         })?;
         let handle = native::Handle::open(
             previous.map(|cell| cell.handle),

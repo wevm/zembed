@@ -74,6 +74,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if let Ok(context) = std::env::var("ZEMBED_CONTEXT") {
             options = options.context(serde_json::from_str(&context)?);
         }
+        // Comma-separated `name:hex` pairs become the cell's byte handles.
+        for pair in std::env::var("ZEMBED_BYTES")
+            .unwrap_or_default()
+            .split_terminator(',')
+        {
+            let (name, hex) = pair.split_once(':').ok_or("bad handle")?;
+            let data = (0..hex.len())
+                .step_by(2)
+                .map(|i| u8::from_str_radix(hex.get(i..i + 2).unwrap_or("x"), 16))
+                .collect::<Result<Vec<u8>, _>>()?;
+            options = options.bytes(name, data);
+        }
         let mut cell = sandbox
             .js
             .spawn_with(source.as_deref().ok_or("missing source")?, options)?;

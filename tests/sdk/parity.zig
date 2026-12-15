@@ -36,6 +36,7 @@ pub fn main(init: std.process.Init) !void {
         return stdout.interface.flush();
     }
     var cell = if (input.len == 0) try box.js.spawn(args[1], .{
+        .bytes = try handles(arena, init.environ_map.get("ZEMBED_BYTES") orelse ""),
         .context = init.environ_map.get("ZEMBED_CONTEXT"),
         .language = .ts,
         .limits = .{ .slice = try std.fmt.parseInt(u64, args[2], 10) },
@@ -87,6 +88,20 @@ fn library(init: std.process.Init, names: []const [:0]const u8) !void {
     defer run.deinit();
     if (run.output.len == 0 or run.output[0] != .text) return error.Unexpected;
     return out.writeStreamingAll(init.io, run.output[0].text);
+}
+
+// Decode comma-separated `name:hex` pairs into the cell's byte handles.
+fn handles(arena: std.mem.Allocator, text: []const u8) ![]const sdk.Bytes {
+    var list: std.ArrayList(sdk.Bytes) = .empty;
+    var pairs = std.mem.tokenizeScalar(u8, text, ',');
+    while (pairs.next()) |pair| {
+        const colon = std.mem.indexOfScalar(u8, pair, ':') orelse return error.Unexpected;
+        const hex = pair[colon + 1 ..];
+        const data = try arena.alloc(u8, hex.len / 2);
+        _ = try std.fmt.hexToBytes(data, hex);
+        try list.append(arena, .{ .name = pair[0..colon], .data = data });
+    }
+    return list.items;
 }
 
 // A fresh run, a manual cell and a session turn read the same fixed sources.

@@ -40,6 +40,18 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
         order.push('m')
         ;(cell.messages ??= []).push({ data: json, name })
       }
+      // Each handle holds base64 until its single take. A snapshot after the take omits it.
+      const handles = Object.assign(Object.create(null), data.bytes)
+      const decode = Uint8Array.fromBase64
+      module.bytes = Object.freeze({
+        take(name) {
+          if (typeof name !== 'string' || !(name in handles))
+            throw new TypeError(`No bytes named ${JSON.stringify(String(name))}. Each handle can be taken once.`)
+          const text = handles[name]
+          delete handles[name]
+          return decode(text)
+        },
+      })
       Object.defineProperty(module, Symbol.toStringTag, { value: 'Module' })
       Object.freeze(module)
       order = []

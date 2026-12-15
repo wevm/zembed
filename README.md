@@ -152,7 +152,7 @@ try {
 
 #### Pass data to a cell
 
-A manual cell reads JSON context from `zembed:cell`, so the host never interpolates values into source. `cell.emit` sends one-way messages that arrive as events, apart from output.
+A manual cell reads JSON context and single-use bytes from `zembed:cell`, so the host never interpolates values into source. `cell.emit` sends one-way messages that arrive as events, apart from output.
 
 ```ts
 import { Sandbox } from 'zembed'
@@ -162,9 +162,10 @@ await using sandbox = await Sandbox.create()
 // The source stays fixed. Only the context changes between cells.
 const cell = sandbox.js.spawn(
   `import * as cell from 'zembed:cell'
-  cell.emit('progress', { user: cell.context.user })
+  const data = cell.bytes.take('input')
+  cell.emit('progress', { user: cell.context.user, length: data.length })
   text(cell.context.user + ' has ' + cell.context.items.length + ' items')`,
-  { context: { items: [1, 2], user: 'Ada' } },
+  { bytes: { input: new Uint8Array([1, 2, 3]) }, context: { items: [1, 2], user: 'Ada' } },
 )
 // A progress message, then the text.
 console.log(cell.state.events)

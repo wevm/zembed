@@ -20,6 +20,8 @@ pub struct SessionOptions<'a> {
     pub all_tools: Option<&'a serde_json::value::RawValue>,
     /// Immutable JSON for every turn, read as `context` from `zembed:cell`.
     pub context: Option<Value>,
+    /// Single-use binary inputs for the realm, as for `SpawnOptions::bytes`.
+    pub bytes: crate::Bytes,
     /// Room for writes across all turns.
     pub storage_bytes: u32,
 }
@@ -33,6 +35,7 @@ impl Default for SessionOptions<'_> {
             stored: Stored::new(),
             all_tools: None,
             context: None,
+            bytes: crate::Bytes::new(),
             storage_bytes: 1 << 20,
         }
     }
@@ -43,6 +46,13 @@ impl SessionOptions<'_> {
     #[must_use]
     pub fn stored(mut self, stored: Stored) -> Self {
         self.stored = stored;
+        self
+    }
+
+    /// Add a single-use binary input that the realm takes once from `zembed:cell`.
+    #[must_use]
+    pub fn bytes(mut self, name: impl Into<String>, data: impl Into<Vec<u8>>) -> Self {
+        self.bytes.insert(name.into(), data.into());
         self
     }
 

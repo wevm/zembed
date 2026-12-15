@@ -80,6 +80,20 @@ const cases = [
     start: 'waiting[1,]text:a|message:progress:{"step":1}|a:1:1|',
     resume: 'waiting[1,]ok[]message:done:null|text:[42,3]|',
   },
+  {
+    // A taken handle stays taken across the snapshot. An untaken one survives it.
+    bytes: { input: [1, 2, 255], later: [7] },
+    source: `
+      import * as cell from 'zembed:cell'
+      const data = cell.bytes.take('input')
+      const n: number = await tools.a(data.length)
+      let again = 'taken'
+      try { cell.bytes.take('input') } catch { again = 'refused' }
+      text([n, Array.from(data), again, Array.from(cell.bytes.take('later'))])`,
+    slice: 0,
+    start: 'waiting[1,]a:1:3|',
+    resume: 'waiting[1,]ok[]text:[42,[1,2,255],"refused",[7]]|',
+  },
 ] as const
 
 type Scenario = (typeof cases)[number]
@@ -93,8 +107,16 @@ function native(path: string): Worker {
     const args = [scenario.source, String(scenario.slice)]
     if ('next' in scenario) args.push(scenario.next)
     const context = 'context' in scenario ? JSON.stringify(scenario.context) : undefined
+    const handles = 'bytes' in scenario
+      ? Object.entries(scenario.bytes).map(([name, data]) =>
+        `${name}:${Buffer.from(data).toString('hex')}`).join(',')
+      : undefined
     const bytes = child.execFileSync(path, args, {
-      env: { ...process.env, ...(context !== undefined && { ZEMBED_CONTEXT: context }) },
+      env: {
+        ...process.env,
+        ...(context !== undefined && { ZEMBED_CONTEXT: context }),
+        ...(handles !== undefined && { ZEMBED_BYTES: handles }),
+      },
       input: snapshot ?? new Uint8Array(),
       maxBuffer: 9 << 20,
       timeout: 10000,
@@ -136,6 +158,10 @@ const wasm: Worker = (scenario, snapshot) => {
   }
   const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn(scenario.source, {
     ...('context' in scenario && { context: scenario.context }),
+    ...('bytes' in scenario && {
+      bytes: Object.fromEntries(Object.entries(scenario.bytes).map(([name, data]) =>
+        [name, new Uint8Array(data)])),
+    }),
     language: 'ts', limits: { slice: scenario.slice },
   })
   try {
