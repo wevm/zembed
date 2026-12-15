@@ -286,4 +286,4 @@ benchmarks:
 
 wasm:
   js-bytes: { baseline: 863836B, target: 780000B }
-  ts-bytes: { baseline: 880772B, target: 796000B }
+  ts-bytes: { baseline: 881944B, target: 796000B }
