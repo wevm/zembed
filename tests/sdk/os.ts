@@ -26,7 +26,8 @@ try {
   const denied = { name: 'Sandbox.HostError', code: 'denied' }
   await assert.rejects(reader.fs.edit(original, edit), denied)
   await assert.rejects(reader.fs.appendFile(path, 'B'), denied)
-  await assert.rejects(reader.scope({ permissions: {} }).fs.readText(path), denied)
+  const none = { read: [], write: [] }
+  await assert.rejects(reader.scope({ permissions: none }).fs.readText(path), denied)
   assert.throws(() => reader.scope({ permissions: { write: ['/work'] } }), denied)
   assert.deepEqual(await reader.fs.readText(path), first)
 
