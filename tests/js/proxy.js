@@ -177,3 +177,7 @@ const f = function* g() { yield typeof g }; show([...f()])
 const g = 'outer'; const f = function g() { return () => g }; show(f()() === f)
 //@ proxy-89
 const f = function g() { var g = 4; return g }; show(f())
+//@ proxy-90
+Object.prototype.apply = function (t, self, args) { return 'trap ' + args[0].i }; const inner = new Proxy(function () { return 'target' }, { apply: () => 'inner' }); const outer = new Proxy(inner, Object.create(null)); show([await tools.echo({ i: 1 }), outer(), typeof tools.echo, tools === sandbox])
+//@ proxy-91
+const wrap = (n) => { let f = () => 1; for (let i = 0; i < n; i++) f = new Proxy(f, {}); return f }; show([wrap(63)(), wrap(64)(), wrap(65)()])
