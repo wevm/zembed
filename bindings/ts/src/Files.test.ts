@@ -162,6 +162,38 @@ describe('shared volume', () => {
     ).rejects.toMatchObject({ code: 'invalid-path' })
   })
 
+  test('rejects relative, dotted and empty backend roots before creation', async () => {
+    const entries = new Map<string, Uint8Array>()
+    const missing = () => {
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    }
+    const backend: Files.Backend = {
+      list: () => [],
+      mkdir: missing,
+      read: (path) => entries.get(path) ?? missing(),
+      remove: missing,
+      rename: missing,
+      stat(path) {
+        if (path === '/') return { size: 0, type: 'directory' }
+        return { size: (entries.get(path) ?? missing()).length, type: 'file' }
+      },
+      write: (path, data) => void entries.set(path, data),
+    }
+    // The volume splits a root at each slash and refuses an empty, `.` or `..` part.
+    for (const root of ['', '/', 'work', '/work/../etc', '/work/./a', '/work//a', '/a\\b', '/a\0b'])
+      await expect(Sandbox.create({ tools: [fs({ backend, root })] })).rejects.toMatchObject({
+        code: 'invalid-path',
+      })
+    // @ts-expect-error Untyped callers can pass a root that is not a string.
+    await expect(Sandbox.create({ tools: [fs({ backend, root: 1 })] })).rejects.toMatchObject({
+      code: 'unsupported',
+    })
+    await using nested = await Sandbox.create({ tools: [fs({ backend, root: '/a/b' })] })
+    await nested.fs.writeFile('out', 'B')
+    expect([...entries.keys()]).toStrictEqual(['/out'])
+    expect(await nested.fs.realpath('out')).toBe('/a/b/out')
+  })
+
   test('rebinds Node to the new private volume and refuses sync writes to async stores', async () => {
     const tools = [fs(), javascript({ lib: ['node'] })] as const
     await using first = await Sandbox.create({ tools, files: { '/work/n': 'old' } })
@@ -298,6 +330,75 @@ describe('scope', () => {
     expect(() => os.scope({ permissions: { read: ['/work\0/tmp'] } })).toThrow(
       new Sandbox.HostError('invalid-path'),
     )
+  })
+
+  test('rejects malformed text, sizes, options and roots before the volume changes', async () => {
+    await using os = await Sandbox.create({ files: { '/work/a': 'A' }, tools: [fs()] })
+    const code = (value: Sandbox.HostError['code']) => new Sandbox.HostError(value)
+    await expect(os.fs.writeText('b', '\uD800')).rejects.toThrow(code('invalid-text'))
+    await expect(os.fs.writeFile('b', 'x'.repeat((16 << 20) + 1))).rejects.toThrow(code('limit'))
+    await expect(os.fs.writeFile('b', new Uint8Array((16 << 20) + 1))).rejects.toThrow(
+      code('limit'),
+    )
+    await expect(os.fs.writeFile('x'.repeat(4097), 'x')).rejects.toThrow(code('limit'))
+    // @ts-expect-error Untyped callers can request an unknown mode.
+    await expect(os.fs.writeFile('b', 'x', { mode: 'merge' })).rejects.toThrow(code('unsupported'))
+    await expect(os.fs.truncate('a', -1)).rejects.toThrow(code('invalid-range'))
+    const { file } = await os.fs.readText('a')
+    const edit = { newText: 'B', oldText: 'A' }
+    // @ts-expect-error An observation already names its path.
+    await expect(os.fs.edit(file, { ...edit, path: 'a' })).rejects.toThrow(code('unsupported'))
+    // @ts-expect-error The switch takes a boolean.
+    await expect(os.fs.edit(file, { ...edit, replaceAll: 1 })).rejects.toThrow(code('unsupported'))
+    // A volatile volume keeps no receipts, so it refuses a retry stream.
+    const request = { sequence: 1, stream: 's' }
+    await expect(os.fs.edit(file, { ...edit, request })).rejects.toThrow(code('unsupported'))
+    // @ts-expect-error Roots are a list.
+    expect(() => os.scope({ permissions: { read: '/work' } })).toThrow(code('unsupported'))
+    // Each root is valid, but 1,000 roots of 11 bytes join to more than 8,192 bytes.
+    const many = Array.from({ length: 1000 }, (_, i) => `/work/${String(i).padStart(5, '0')}`)
+    expect(() => os.scope({ permissions: { read: many } })).toThrow(code('limit'))
+    expect(
+      os.scope({ permissions: { read: many.slice(0, 600) } }).capabilities.permissions,
+    ).toStrictEqual({
+      read: many.slice(0, 600),
+      write: [],
+    })
+    expect(await os.fs.readdir('.')).toStrictEqual(['a'])
+    expect(await os.fs.readFile('a', 'utf8')).toBe('A')
+  })
+})
+
+describe('cp', () => {
+  test('refuses replacement without force and lists entries with their types', async () => {
+    await using os = await Sandbox.create({
+      files: { '/work/a': 'A', '/work/b': 'B', '/work/d/e': 'E' },
+      tools: [fs()],
+    })
+    await expect(os.fs.copyFile('a', 'b', { exclusive: true })).rejects.toThrow(
+      new Sandbox.HostError('already-exists'),
+    )
+    await os.fs.copyFile('a', 'c', { exclusive: true })
+    // Without force, cp refuses to replace a destination, as in the Rust and Zig hosts.
+    await expect(os.fs.cp('a', 'b', { force: false })).rejects.toThrow(
+      new Sandbox.HostError('already-exists'),
+    )
+    await os.fs.cp('d', 'f', { recursive: true })
+    await os.fs.rm('missing', { force: true })
+    await expect(os.fs.rm('missing')).rejects.toThrow(new Sandbox.HostError('not-found'))
+    expect(await os.fs.glob('*.none')).toStrictEqual([])
+    expect(await os.fs.readdir('.', { withFileTypes: true })).toStrictEqual([
+      { name: 'a', type: 'file' },
+      { name: 'b', type: 'file' },
+      { name: 'c', type: 'file' },
+      { name: 'd', type: 'directory' },
+      { name: 'f', type: 'directory' },
+    ])
+    expect(await os.fs.readdir('f', { withFileTypes: true })).toStrictEqual([
+      { name: 'e', type: 'file' },
+    ])
+    const texts = await Promise.all(['b', 'c', 'f/e'].map((path) => os.fs.readFile(path, 'utf8')))
+    expect(texts).toStrictEqual(['B', 'A', 'E'])
   })
 })
 

@@ -32,7 +32,7 @@ export default defineConfig({
       include: ['src/**/*.ts'],
       provider: 'v8',
       reporter: ['text', 'json-summary'],
-      thresholds: { branches: 80, functions: 85, lines: 90, statements: 85 },
+      thresholds: { branches: 91, functions: 91, lines: 91, statements: 91 },
     },
     globals: true,
     include: ['src/**/*.test.ts', 'test/**/*.test.ts'],

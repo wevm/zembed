@@ -8,6 +8,31 @@ import { Sandbox as Lite } from 'zembed/lite'
 import { fs } from 'zembed/tools'
 import { memory, sqlite } from 'zembed/stores'
 
+// The two latest heads witness a retry. Any other stale token reports an uncertain outcome.
+async function exchanges(store: Sandbox.Store) {
+  const head = (byte: number) => Uint8Array.of(byte)
+  const publish = (expected: string | null, byte: number) =>
+    store.compareExchange({ blocks: [], expected, head: head(byte), id: 'a' })
+  expect(await store.load('a')).toBe(null)
+  expect(await publish(null, 1)).toStrictEqual({ status: 'stored', token: '1' })
+  expect(await publish('1', 2)).toStrictEqual({ status: 'stored', token: '2' })
+  expect(await publish('1', 2)).toStrictEqual({ status: 'replayed' })
+  expect(await publish('1', 9)).toStrictEqual({ status: 'conflict' })
+  expect(await publish(null, 1)).toStrictEqual({ status: 'replayed' })
+  expect(await publish(null, 9)).toStrictEqual({ status: 'conflict' })
+  expect(await publish('7', 2)).toStrictEqual({ status: 'uncertain' })
+  expect(await store.load('a')).toStrictEqual({ head: head(2), token: '2' })
+  const digest = new Uint8Array(32).fill(7)
+  const block = (byte: number) => ({ blocks: [{ data: head(byte), digest }], id: 'a' })
+  await store.writeBlocks(block(1))
+  await store.writeBlocks(block(1))
+  await expect(store.writeBlocks(block(2))).rejects.toThrow(new Sandbox.HostError('corrupt'))
+  expect(await store.readBlock({ digest, id: 'a' })).toStrictEqual(head(1))
+  await expect(store.readBlock({ digest, id: 'b' })).rejects.toThrow(
+    new Sandbox.HostError('corrupt'),
+  )
+}
+
 describe('memory', () => {
   test('claims only the selected machine and drains pending writes on close', async () => {
     const store = memory()
@@ -84,9 +109,101 @@ describe('memory', () => {
     expect(new TextDecoder().decode(bytes)).toBe(`A${'X'.repeat(10)}\n${tail}${'!'.repeat(10)}`)
     expect((await next.fs.readText('log', { startLine: 270_002 })).text).toBe('!!!!!!!!!!')
   })
+
+  test('publishes from the expected token and witnesses only the last two heads', async () => {
+    await exchanges(memory())
+  })
+
+  test('caps the number of sandboxes in one store', async () => {
+    const store = memory()
+    for (let i = 0; i < 1024; i++) await store.writeBlocks({ blocks: [], id: String(i) })
+    await store.writeBlocks({ blocks: [], id: '0' })
+    await expect(store.writeBlocks({ blocks: [], id: '1024' })).rejects.toThrow(
+      new Sandbox.HostError('limit'),
+    )
+  })
+
+  test('reports a failing or malformed store without trusting its replies', async () => {
+    const base = memory()
+    const store = (patch: Partial<Sandbox.Store>): Sandbox.Store => ({ ...base, ...patch })
+    const fail = async () => {
+      throw new Error('secret')
+    }
+    const code = (value: Sandbox.HostError['code']) => new Sandbox.HostError(value)
+    await expect(Sandbox.create({ store: store({ key: new Uint8Array(16) }) })).rejects.toThrow(
+      code('unsupported'),
+    )
+    await expect(Sandbox.create({ id: 'x'.repeat(256), store: base })).rejects.toThrow(
+      code('unsupported'),
+    )
+    await expect(Sandbox.create({ store: store({ load: fail }) })).rejects.toThrow(code('storage'))
+    const head = { head: 'x' as unknown as Uint8Array, token: '1' }
+    await expect(Sandbox.restore({ store: store({ load: async () => head }) })).rejects.toThrow(
+      code('corrupt'),
+    )
+    for (const reply of [{ status: 'uncertain' }, { status: 'stored', token: '' }])
+      await expect(
+        Sandbox.create({ store: store({ compareExchange: async () => reply as never }) }),
+      ).rejects.toThrow(code('uncertain'))
+    await expect(Sandbox.create({ store: store({ compareExchange: fail }) })).rejects.toThrow(
+      code('uncertain'),
+    )
+    // A lost race reports an existing sandbox at creation and lost ownership afterwards.
+    const lost = async () => ({ status: 'replayed' }) as const
+    await expect(Sandbox.create({ store: store({ compareExchange: lost }) })).rejects.toThrow(
+      code('already-exists'),
+    )
+    let published = 0
+    const racing = store({
+      compareExchange: (options) => (published++ ? lost() : base.compareExchange(options)),
+    })
+    await using raced = await Sandbox.create({ id: 'raced', store: racing })
+    await expect(raced.fs.writeText('a', 'A')).rejects.toThrow(code('ownership-lost'))
+    await using os = await Sandbox.create({ files: { '/work/a': 'A' }, store: base })
+    await os.close()
+    await expect(Sandbox.restore({ store: store({ readBlock: fail }) })).rejects.toThrow(
+      code('storage'),
+    )
+    await expect(
+      Sandbox.restore({ store: store({ readBlock: async () => 'A' as never }) }),
+    ).rejects.toThrow(code('corrupt'))
+    await using next = await Sandbox.restore({ store: base })
+    expect(await next.fs.readFile('a', 'utf8')).toBe('A')
+  })
 })
 
 describe('sqlite', () => {
+  test('validates the key and connection before creating tables', () => {
+    using dir = Fs.mkdtempDisposableSync(Path.join(Host.tmpdir(), 'zembed-store-'))
+    using db = new DatabaseSync(Path.join(dir.path, 'files.db'))
+    using volatile = new DatabaseSync(':memory:')
+    const key = crypto.getRandomValues(new Uint8Array(32))
+    expect(() => sqlite(db, { key: new Uint8Array(31) })).toThrow(
+      new Sandbox.HostError('unsupported'),
+    )
+    expect(() => sqlite(db, { key: [...key] as never })).toThrow(
+      new Sandbox.HostError('unsupported'),
+    )
+    // An in-memory database cannot use WAL, so it never passes for durable storage.
+    expect(() => sqlite(volatile, { key })).toThrow(new Sandbox.HostError('storage'))
+    db.exec('BEGIN')
+    expect(() => sqlite(db, { key })).toThrow(new Sandbox.HostError('storage'))
+    db.exec('ROLLBACK')
+    const tables = "SELECT count(*) AS n FROM sqlite_master WHERE type='table'"
+    expect(db.prepare(tables).get()?.n).toBe(0)
+    sqlite(db, { key })
+    expect(db.prepare(tables).get()?.n).toBe(2)
+  })
+
+  test('publishes from the expected token and refuses a corrupt head row', async () => {
+    using dir = Fs.mkdtempDisposableSync(Path.join(Host.tmpdir(), 'zembed-store-'))
+    using db = new DatabaseSync(Path.join(dir.path, 'files.db'))
+    const store = sqlite(db, { key: crypto.getRandomValues(new Uint8Array(32)) })
+    await exchanges(store)
+    // The id 'b' is stored as its UTF-8 bytes, and tokens start at one.
+    db.exec("INSERT INTO zembed_heads VALUES(x'62', 0, x'00', NULL)")
+    await expect(store.load('b')).rejects.toThrow(new Sandbox.HostError('corrupt'))
+  })
   test('rolls back a failed publication and fences the private proposal', async () => {
     using dir = Fs.mkdtempDisposableSync(Path.join(Host.tmpdir(), 'zembed-store-'))
     const path = Path.join(dir.path, 'files.db')

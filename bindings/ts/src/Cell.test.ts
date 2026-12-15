@@ -534,6 +534,73 @@ describe('exec', () => {
     await expect(result).resolves.toStrictEqual({ status: 'cancelled', output: [], stored: {} })
     expect(signal.reason).toBe('stop')
   })
+
+  test('keeps timers beyond one web timer delay from firing early', async () => {
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
+    // 3e9 needs two web timers and 2 ** 32 - 1, the largest u32 delay, needs three.
+    // A host that passed either delay to one web timer would fire it within the 20 ms wait.
+    const result = await turn(sandbox, {
+      source: `
+        const timers = [3e9, 2 ** 32 - 1].map((delay) => setTimeout(() => text('late'), delay))
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        timers.forEach(clearTimeout)
+        text('done')
+      `,
+    })
+    expect(result).toStrictEqual({
+      output: [{ text: 'done', type: 'text' }],
+      status: 'ok',
+      stored: {},
+    })
+  })
+
+  test('refuses fetches outside the exact HTTPS hosts before any request', async () => {
+    await using sandbox = await Sandbox.create({
+      permissions: { net: ['example.org'] },
+      tools: [javascript({ lib: ['web'] })],
+    })
+    // The guest fetch checks its own URL, so call the host route directly as a guest can.
+    const inputs = [
+      null,
+      { url: 1 },
+      { url: 'http://example.org/' },
+      { url: 'https://example.org:8443/' },
+      { url: 'https://user:secret@example.org/' },
+      { url: 'https://sub.example.org/' },
+    ]
+    const result = await sandbox.js.exec(`
+      for (const input of ${JSON.stringify(inputs)})
+        text(await tools.__zembedFetch(input).then(() => 'fetched', (error) => error.message))
+    `)
+    expect(result).toStrictEqual({
+      output: inputs.map(() => ({ text: 'Tool failed', type: 'text' })),
+      status: 'ok',
+      stored: {},
+    })
+  })
+
+  test('stops a run whose report exceeds 16 MiB at an output limit', async () => {
+    await using sandbox = await Sandbox.create({
+      tools: [tool({ name: 'gate', actions: { pass: () => null } })],
+    })
+    // One text of 17 MiB exceeds the 16 MiB report before the driver can count it.
+    expect(
+      await sandbox.js.exec(`await sandbox.gate.pass(); text('x'.repeat(17 << 20))`),
+    ).toStrictEqual({ limit: 'outputBytes', output: [], status: 'limited', stored: {} })
+  })
+
+  test('reads a throwing clock or random source as zero', async () => {
+    const fail = () => {
+      throw new Error('offline')
+    }
+    await using sandbox = await Sandbox.create({
+      clock: { monotonic: fail, wall: fail },
+      random: { bytes: (n) => new Uint8Array(n), number: fail },
+    })
+    expect(
+      await sandbox.js.exec('text([Date.now(), performance.now(), Math.random()])'),
+    ).toStrictEqual({ output: [{ text: '[0,0,0]', type: 'text' }], status: 'ok', stored: {} })
+  })
 })
 
 describe('sessions', () => {

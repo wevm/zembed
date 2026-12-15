@@ -1,5 +1,5 @@
 /** Drive the installed JavaScript interpreter through its owner and narrower views. @module */
-import { Sandbox } from 'zembed'
+import { type CellEvent, type Json, Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
 import { fs, javascript, tool } from 'zembed/tools'
 import { memory } from 'zembed/stores'
@@ -128,9 +128,88 @@ describe('create', () => {
       Sandbox.create({ tools: [tool({ name: 'invoke', actions: { price: () => 1 } })] }),
     ).rejects.toThrow(new Sandbox.HostError('unsupported'))
   })
+
+  test('rejects malformed tools, sources, grants and ceilings before creation', async () => {
+    const unsupported = new Sandbox.HostError('unsupported')
+    const invalid = [
+      { tools: 'js' },
+      { tools: [null] },
+      { tools: [{ name: 'market' }] },
+      { tools: [{ actions: [], name: 'market' }] },
+      { tools: [{ actions: { price: 21 }, name: 'market' }] },
+      { tools: [{ actions: { toString: () => 1 }, name: 'market' }] },
+      { env: [] },
+      { env: { A: 1 } },
+      { env: { 'A=B': 'x' } },
+      { env: { A: 'x\0' } },
+      { permissions: { net: 'example.org' } },
+      { clock: null },
+      { clock: { wall: () => 1 } },
+      { random: null },
+      { random: { number: () => 0 } },
+      { limits: { cpu: 1 } },
+      { limits: [] },
+      { store: undefined },
+    ]
+    for (const options of invalid)
+      await expect(Sandbox.create(options as Sandbox.create.Options)).rejects.toThrow(unsupported)
+    for (const limits of [
+      { fuel: 0 },
+      { fuel: 1.5 },
+      { fuel: 10_000_000_001 },
+      { memoryBytes: (2 << 20) - 1 },
+      { memoryBytes: (64 << 20) + 1 },
+    ])
+      await expect(Sandbox.create({ limits })).rejects.toThrow(new Sandbox.HostError('limit'))
+    await expect(
+      // @ts-expect-error Restore never seeds files.
+      Sandbox.restore({ files: { '/work/a': 'A' }, store: memory() }),
+    ).rejects.toThrow(unsupported)
+    // @ts-expect-error Restore requires a store.
+    await expect(Sandbox.restore({})).rejects.toThrow(unsupported)
+    for (const options of [null, [], { image: 1, mode: 'x' }])
+      // @ts-expect-error Untyped callers can pass any registration options.
+      expect(() => fs(options)).toThrow(unsupported)
+    // @ts-expect-error The syntax switch takes a boolean.
+    expect(() => javascript({ typescript: 'yes' })).toThrow(unsupported)
+  })
 })
 
 describe('scope', () => {
+  test('validates each grant and narrows environment names', async () => {
+    await using box = await Sandbox.create({
+      env: { A: '1', B: '2' },
+      tools: [javascript({ lib: ['node'] })],
+    })
+    const unsupported = new Sandbox.HostError('unsupported')
+    for (const options of [
+      { permissions: { net: 'example.org' } },
+      { permissions: { env: ['A', 'A'] } },
+      { permissions: { env: [''] } },
+      { limits: { cpu: 1 } },
+      { tools: 'js' },
+      { mounts: {} },
+    ])
+      expect(() => box.scope(options as Sandbox.Scope)).toThrow(unsupported)
+    expect(() => box.scope({ permissions: { env: ['HOME'] } })).toThrow(
+      new Sandbox.HostError('denied'),
+    )
+    expect(() => box.scope({ limits: { fuel: 10_000_000_001 } })).toThrow(
+      new Sandbox.HostError('limit'),
+    )
+    const view = box.scope({ permissions: { env: ['B'] } })
+    expect(view.capabilities.env).toStrictEqual(['B'])
+    expect(await view.js.exec('text(process.env.A + process.env.B)')).toStrictEqual({
+      output: [{ text: 'undefined2', type: 'text' }],
+      status: 'ok',
+      stored: {},
+    })
+    await using lite = await Lite.create({ tools: [javascript()] })
+    // A sandbox without files has no directory.
+    expect(() => lite.scope({ cwd: '/work' })).toThrow(unsupported)
+    expect(() => lite.scope({ permissions: { read: [] } })).toThrow(unsupported)
+  })
+
   test('revokes descendants during a wait without affecting a sibling', async () => {
     const entered = Promise.withResolvers<AbortSignal>()
     const release = Promise.withResolvers<void>()
@@ -348,6 +427,129 @@ describe('scope', () => {
 })
 
 describe('exec', () => {
+  test('validates guest file requests before they reach the volume', async () => {
+    await using box = await Sandbox.create({ files: { '/work/a': 'hello' } })
+    const run = await box.js.exec(`
+      const fs = sandbox.fs
+      const seen = []
+      async function r(f) {
+        try { seen.push(await f()) } catch (e) { seen.push('E:' + e.message) }
+      }
+      await r(() => tools['fs.readFile'](5))
+      await r(() => fs.readFile({ path: 1 }))
+      await r(() => fs.readFile({ path: 'a', encoding: 'latin1' }))
+      await r(() => fs.readFile({ path: 'a', range: { offset: -1, length: 1 } }))
+      await r(() => fs.readFile({ path: 'a', range: null }))
+      await r(() => fs.readFile({ path: 'a', range: { offset: 1, length: 3 }, encoding: 'utf8' }))
+      await r(() => fs.readFile({ path: 'a', range: { offset: 4, length: 1 }, encoding: 'buffer' }))
+      await r(() => fs.writeFile({ path: 'b', data: [256] }))
+      await r(() => fs.writeFile({ path: 'b', data: { length: 1 } }))
+      await r(() => fs.writeFile({ path: 'b', data: [104, 105] }))
+      await r(() => fs.writeFile({ path: 'b', data: 'x', mode: 'merge' }))
+      await r(() => fs.writeFile({ path: 'b', data: 'x', flag: 'r' }))
+      await r(() => fs.writeFile({ path: 'n', data: 'n', flag: 'wx' }))
+      await r(() => fs.writeFile({ path: 'b', data: 'x', flag: 'wx' }))
+      await r(() => fs.writeFile({ path: 'c', data: 'x', mode: 'replace' }))
+      await r(() => fs.writeFile({ path: 'b', data: 'yo', mode: 'replace' }))
+      await r(() => fs.appendFile({ path: 'b', data: '!', flag: 'a+' }))
+      await r(() => fs.rename({ path: 'b' }))
+      await r(() => fs.copyFile('b', 'c'))
+      await r(() => fs.cp('c', 'd'))
+      await r(() => fs.truncate('d', 1))
+      await r(() => fs.readFile('d', 'utf8'))
+      await r(() => fs.mkdir('e/f', { recursive: true }))
+      await r(() => fs.readdir('.'))
+      await r(() => fs.rm('e', { recursive: true }))
+      await r(() => fs.stat('b'))
+      const { file } = await fs.readText('c')
+      await r(() => fs.writeText(file, 'bye').then((commit) => commit.status))
+      text(JSON.stringify(seen))
+    `)
+    const failed = 'E:Tool failed'
+    expect(run).toStrictEqual({
+      output: [
+        {
+          text: JSON.stringify([
+            failed,
+            failed,
+            failed,
+            failed,
+            failed,
+            'ell',
+            [111],
+            failed,
+            failed,
+            null,
+            failed,
+            failed,
+            null,
+            failed,
+            failed,
+            null,
+            null,
+            failed,
+            null,
+            null,
+            null,
+            'y',
+            null,
+            ['a', 'b', 'c', 'd', 'e', 'n'],
+            null,
+            { size: 3, type: 'file' },
+            'committed',
+          ]),
+          type: 'text',
+        },
+      ],
+      status: 'ok',
+      stored: {},
+    })
+    expect(await box.fs.readFile('b', 'utf8')).toBe('yo!')
+    expect(await box.fs.readFile('c', 'utf8')).toBe('bye')
+    expect(await box.fs.readdir('.')).toStrictEqual(['a', 'b', 'c', 'd', 'n'])
+  })
+
+  test('rejects malformed options and starts no work for an aborted signal', async () => {
+    const calls: Json[] = []
+    await using box = await Sandbox.create({
+      tools: [tool({ name: 'log', actions: { add: (input) => calls.push(input) } })],
+    })
+    const unsupported = new Sandbox.HostError('unsupported')
+    // @ts-expect-error Untyped callers can pass a non-string source.
+    await expect(box.js.exec(1)).rejects.toThrow(unsupported)
+    // @ts-expect-error The signal must be an AbortSignal.
+    await expect(box.js.exec('', { signal: {} })).rejects.toThrow(unsupported)
+    // @ts-expect-error The listener must be a function.
+    await expect(box.js.exec('', { onEvent: 1 })).rejects.toThrow(unsupported)
+    await expect(box.scope({ tools: [] }).js.exec('text(1)')).rejects.toThrow(
+      new Sandbox.HostError('denied'),
+    )
+    const events: CellEvent[] = []
+    const result = await box.js.exec('await sandbox.log.add(1)', {
+      onEvent: (event) => events.push(event),
+      signal: AbortSignal.abort(),
+    })
+    expect(result).toStrictEqual({ output: [], status: 'cancelled', stored: {} })
+    expect(events).toStrictEqual([])
+    expect(calls).toStrictEqual([])
+  })
+
+  test('returns images between text in emission order', async () => {
+    await using box = await Sandbox.create()
+    const url = 'data:image/png;base64,AAAA'
+    expect(
+      await box.js.exec(`text('a'); image(${JSON.stringify(url)}, 'low'); text('b')`),
+    ).toStrictEqual({
+      output: [
+        { text: 'a', type: 'text' },
+        { dataUrl: url, detail: 'low', type: 'image' },
+        { text: 'b', type: 'text' },
+      ],
+      status: 'ok',
+      stored: {},
+    })
+  })
+
   test('rejects object-first and duplicate source before execution', async () => {
     await using owner = await Sandbox.create()
     const session = owner.js.session.create()
