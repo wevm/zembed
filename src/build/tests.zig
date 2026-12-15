@@ -87,24 +87,27 @@ fn rust(b: *Build, toolchain: *Step) void {
 fn hosts(b: *Build, wasm_opt: []const u8, toolchain: *Step) void {
     const install = command(b, &.{ "pnpm", "install", "--frozen-lockfile" });
     install.setCwd(b.path(ts));
+    // `pnpm build` runs `zig build ts-wasm` itself, which finds every image this graph built.
     const build = command(b, &.{ "pnpm", "build" });
     build.setCwd(b.path(ts));
+    build.setEnvironmentVariable("ZIG", b.graph.zig_exe);
+    build.setEnvironmentVariable("WASM_OPT", wasm_opt);
     build.step.dependOn(&install.step);
     build.step.dependOn(&command(b, &.{ "node", ts ++ "/scripts/version.ts" }).step);
-    for ([_][]const u8{ "install", "wasm", "wasm-ts" }) |key| {
+    for ([_][]const u8{ "install", "ts-wasm" }) |key| {
         build.step.dependOn(&b.top_level_steps.get(key).?.step);
-    }
-    // Each library selects a different realm image at build configuration time.
-    inline for (.{ "web", "node" }) |lib| {
-        const image = command(b, &.{
-            b.graph.zig_exe, "build", "wasm", "wasm-ts", "test-lib", "-Dlib=" ++ lib,
-        });
-        image.addArgs(&.{ "-j2", "-p", "zig-out/" ++ lib, "--error-style", "minimal" });
-        image.addArg(b.fmt("-Dwasm-opt={s}", .{wasm_opt}));
-        build.step.dependOn(&image.step);
     }
 
     const e2e = b.step("test:ts:e2e", "Check the TypeScript SDK, coverage and example");
+    // Each library selects a different realm image at build configuration time.
+    inline for (.{ "web", "node" }) |lib| {
+        const library = command(b, &.{ b.graph.zig_exe, "build", "test-lib", "-Dlib=" ++ lib });
+        library.addArgs(&.{ "-j2", "--error-style", "minimal" });
+        library.addArg(b.fmt("-Dwasm-opt={s}", .{wasm_opt}));
+        // The library's Wasm cell is then a cache hit instead of a second compile.
+        library.step.dependOn(&b.top_level_steps.get("ts-wasm").?.step);
+        e2e.dependOn(&library.step);
+    }
     inline for (.{ "check", "check:types", "test:coverage", "example" }) |script| {
         // These tools print diagnostics on stdout, which expectExitCode discards.
         const run = b.addSystemCommand(&.{ "pnpm", script });

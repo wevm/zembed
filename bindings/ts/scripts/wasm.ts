@@ -1,20 +1,27 @@
 /**
- * Stage the two syntax variants of each library for tests or distribution.
+ * Build and stage the two syntax variants of each library for tests or distribution.
+ * `zig build ts-wasm` runs first, so a staged image never predates the engine sources.
  * @module
  */
+import * as Child from 'node:child_process'
 import * as Fs from 'node:fs/promises'
+
+const root = new URL('../../../', import.meta.url)
+const optimizer = process.env.WASM_OPT
+Child.execFileSync(
+  process.env.ZIG ?? 'zig',
+  ['build', 'ts-wasm', ...(optimizer ? [`-Dwasm-opt=${optimizer}`] : [])],
+  { cwd: root, stdio: 'inherit' },
+)
 
 const destination = new URL('../src/internal/', import.meta.url)
 await Fs.mkdir(destination, { recursive: true })
 for (const name of ['zembed-fs.wasm', 'zembed-store.wasm'])
-  await Fs.copyFile(
-    new URL(`../../../zig-out/bin/${name}`, import.meta.url),
-    new URL(name, destination),
-  )
+  await Fs.copyFile(new URL(`zig-out/bin/${name}`, root), new URL(name, destination))
 for (const lib of ['', 'web', 'node']) {
   for (const syntax of ['', '-ts']) {
-    const source = `../../../zig-out/${lib}/bin/zembed-cell${syntax}.wasm`
+    const source = `zig-out/${lib}/bin/zembed-cell${syntax}.wasm`
     const name = `zembed-cell${lib ? `-${lib}` : ''}${syntax}.wasm`
-    await Fs.copyFile(new URL(source, import.meta.url), new URL(name, destination))
+    await Fs.copyFile(new URL(source, root), new URL(name, destination))
   }
 }

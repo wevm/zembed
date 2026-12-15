@@ -70,10 +70,7 @@ jobs:
             "$ZIG" build install -Doptimize=ReleaseSafe -Dtarget="$target" -Dcpu=baseline -p "out/$target"
             tar -czf "dist/zembed-cell-$TAG-$target.tar.gz" -C "out/$target/bin" zembed-cell
           done
-          "$ZIG" build wasm wasm-ts -Dwasm-opt="$WASM_OPT"
-          for lib in web node; do
-            "$ZIG" build wasm wasm-ts -Dlib="$lib" -p "zig-out/$lib" -Dwasm-opt="$WASM_OPT"
-          done
+          "$ZIG" build ts-wasm -Dwasm-opt="$WASM_OPT"
           for module in zembed-cell zembed-cell-ts zembed-fs zembed-store; do
             cp "zig-out/bin/$module.wasm" "dist/$module-$TAG.wasm"
           done

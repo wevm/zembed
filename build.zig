@@ -242,6 +242,26 @@ pub fn build(b: *std.Build) void {
     // ZLS does, so it never reads the tables below or builds the oracle.
     if (!b.isRoot()) return;
 
+    // Every image `bindings/ts/scripts/wasm.ts` stages, from one graph, so an engine edit
+    // rebuilds all six cells beside each other. Web and node select their realm images here
+    // with the same inputs as `-Dlib=web` and `-Dlib=node`, which share the cache entries.
+    const ts_wasm = b.step("ts-wasm", "Build every Wasm image the TypeScript package stages");
+    if (lib != .esnext or custom or contract.len != 0) {
+        ts_wasm.dependOn(&b.addFail("ts-wasm builds the default library: drop -Dlib, -Dimage-script and -Dimage-contract").step);
+    } else {
+        ts_wasm.dependOn(wasm_step);
+        ts_wasm.dependOn(typed_step);
+        for ([_]Library{ .web, .node }) |other| {
+            const other_images = buildImages(b, jsimage, imageScripts(b, other, &.{}), "");
+            const backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, other_images.compressed);
+            const dir: std.Build.InstallDir = .{ .custom = b.fmt("{t}/bin", .{other}) };
+            const plain = cellWasm(b, wasm_opt, backend, pack, .plain, true, other);
+            const typed = cellWasm(b, wasm_opt, backend, pack, .typed, true, other);
+            ts_wasm.dependOn(&b.addInstallFileWithDir(plain, dir, "zembed-cell.wasm").step);
+            ts_wasm.dependOn(&b.addInstallFileWithDir(typed, dir, "zembed-cell-ts.wasm").step);
+        }
+    }
+
     const native_options = b.addOptions();
     native_options.addOption(bool, "sqlite", b.option(bool, "sqlite", "Link the Rust SQLite adapter") orelse false);
     const bridge = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig"), .imports = &.{
@@ -701,12 +721,24 @@ pub fn build(b: *std.Build) void {
         }
         tests.simulation(b, exe, sim_step);
         var offset: u32 = 0;
-        if (selected(only_packets, "sim-zembed")) for (sim.tables, 0..) |table, index| {
-            const sim_check: []const []const u8 = &.{ "tests/sim/zembed_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
-            offset += plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = sim_check, .after = &.{}, .shard = mutate_shard, .clean = index == 0, .offset = offset });
-            // The first table's clean run occupies a slot before the next table's bugs.
-            if (index == 0) offset += 1;
-        };
+        if (selected(only_packets, "sim-zembed")) {
+            // The unpatched check reuses the sim binary above, ReleaseSafe and already built, over
+            // the mutants' seeds, and occupies the first shard slot. Each mutant builds its sim
+            // Debug, which compiled in 1.7 s where ReleaseSafe took 57 s on 4 cores, and stops at
+            // its first failing seed. The sim is deterministic, so a seed fails in both modes.
+            if (mutate_shard.index == 0) {
+                const clean = parallel(b.addRunArtifact(exe));
+                clean.setName("mutate sim-zembed unpatched");
+                clean.setCwd(b.path("."));
+                clean.addArgs(&.{ "0", b.fmt("{d}", .{sim.mutate_seeds}) });
+                mutate.dependOn(&clean.step);
+            }
+            offset += 1;
+            for (sim.tables) |table| {
+                const sim_check: []const []const u8 = &.{ "tests/sim/zembed_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{sim.mutate_seeds}) };
+                offset += plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = sim_check, .after = &.{}, .shard = mutate_shard, .clean = false, .offset = offset });
+            }
+        }
     }
 
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.
