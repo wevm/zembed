@@ -1850,7 +1850,7 @@ fn cell_context_stays_with_one_cell() -> Result<(), Box<dyn std::error::Error>> 
     assert_eq!(
         cell.state().events,
         [Event::Output(Output::Text(
-            r#"["/",true,["context"]]"#.into()
+            r#"["/",true,["context","emit"]]"#.into()
         ))]
     );
     let mut session = sandbox
@@ -1881,5 +1881,26 @@ fn cell_context_stays_with_one_cell() -> Result<(), Box<dyn std::error::Error>> 
         ),
         Err(Error::Limit)
     ));
+    Ok(())
+}
+
+#[test]
+fn cell_messages_arrive_as_events_outside_output() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let mut session = sandbox.js.new_session()?;
+    let mut seen = Vec::new();
+    let turn = wait(session.exec_with(
+        "import * as cell from 'zembed:cell'
+        cell.emit('start')
+        text('between')
+        cell.emit('progress', { done: [1, 2] })",
+        ExecOptions::default().on_event(|event| {
+            if let Event::Message { name, data } = event {
+                seen.push(format!("{name}:{data}"));
+            }
+        }),
+    ))?;
+    assert_eq!(turn.output, [Output::Text("between".into())]);
+    assert_eq!(seen, ["start:null", r#"progress:{"done":[1,2]}"#]);
     Ok(())
 }

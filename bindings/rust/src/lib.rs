@@ -260,6 +260,14 @@ pub enum Event {
     },
     /// Timer call id to discard.
     Cleared(u32),
+    /// One-way message from `cell.emit`. It shares the run's output budget but never
+    /// enters `Run::output`.
+    Message {
+        /// Message name.
+        name: String,
+        /// JSON value, or null when the guest passed none.
+        data: Value,
+    },
     /// Explicit `yield_control` request.
     Yield,
 }

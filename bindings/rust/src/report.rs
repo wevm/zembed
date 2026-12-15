@@ -87,6 +87,7 @@ pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<Str
     let mut outputs = group(data.get("output"))?;
     let mut stores = group(data.get("stores"))?;
     let mut cleared = group(data.get("cleared"))?;
+    let mut messages = group(data.get("messages"))?;
     let fallback;
     let order = if let Some(order) = data.get("order") {
         string(order)?
@@ -95,6 +96,7 @@ pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<Str
             + &"o".repeat(outputs.len())
             + &"s".repeat(stores.len())
             + &"t".repeat(cleared.len())
+            + &"m".repeat(messages.len())
             + if data.get("yield").and_then(Value::as_bool) == Some(true) {
                 "y"
             } else {
@@ -114,11 +116,18 @@ pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<Str
                 }
             }
             b't' => Event::Cleared(number(cleared.next().ok_or(InvalidReport)?)?),
+            b'm' => {
+                let message = messages.next().ok_or(InvalidReport)?;
+                Event::Message {
+                    name: string(&message["name"])?.into(),
+                    data: nested(&message["data"])?,
+                }
+            }
             b'y' => Event::Yield,
             _ => return Err(InvalidReport),
         });
     }
-    if calls.len() + outputs.len() + stores.len() + cleared.len() != 0 {
+    if calls.len() + outputs.len() + stores.len() + cleared.len() + messages.len() != 0 {
         return Err(InvalidReport);
     }
     Ok(error)

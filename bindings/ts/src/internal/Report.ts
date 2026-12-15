@@ -9,6 +9,7 @@ type Report = {
   calls?: readonly { id: number; input: string; omitted?: true; timer?: boolean; tool: string }[]
   cleared?: readonly number[]
   error?: string
+  messages?: readonly { data: string; name: string }[]
   order?: string
   output?: readonly (
     | { type: 'text'; text: string }
@@ -47,15 +48,26 @@ function events(report: Report): CellEvent[] {
       value: JSON.parse(entry.value),
     })),
     t: (report.cleared ?? []).map((id): CellEvent => ({ id, type: 'timer-cleared' })),
+    m: (report.messages ?? []).map((message): CellEvent => ({
+      data: JSON.parse(message.data),
+      name: message.name,
+      type: 'message',
+    })),
     y: report.yield ? [{ type: 'yield' } as const] : [],
   }
   if (report.order === undefined) {
-    if (!groups.o.length && !groups.s.length && !groups.t.length && !groups.y.length)
+    if (
+      !groups.o.length &&
+      !groups.s.length &&
+      !groups.t.length &&
+      !groups.m.length &&
+      !groups.y.length
+    )
       return groups.c
     return Object.values(groups).flat()
   }
 
-  const indices = { c: 0, o: 0, s: 0, t: 0, y: 0 }
+  const indices = { c: 0, m: 0, o: 0, s: 0, t: 0, y: 0 }
   const result: CellEvent[] = []
   for (const code of report.order) {
     if (code === 'y') {
@@ -67,7 +79,7 @@ function events(report: Report): CellEvent[] {
     if (!event) throw new Errors.HostError('invalid-report', 'Invalid event order.')
     result.push(event)
   }
-  for (const key of ['c', 'o', 's', 't'] as const) {
+  for (const key of ['c', 'm', 'o', 's', 't'] as const) {
     if (indices[key] !== groups[key].length)
       throw new Errors.HostError('invalid-report', 'Missing event.')
   }

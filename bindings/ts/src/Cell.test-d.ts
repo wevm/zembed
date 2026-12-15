@@ -20,8 +20,12 @@ session.on('text', (item) => {
 })
 session.addEventListener('tool', (item) => expectTypeOf(item.input).toEqualTypeOf<Json>())
 session.on('event', (item) => expectTypeOf(item).toEqualTypeOf<CellEvent>())
+session.on('message', (item) => {
+  expectTypeOf(item.name).toEqualTypeOf<string>()
+  expectTypeOf(item.data).toEqualTypeOf<Json>()
+})
 // @ts-expect-error Unknown event names are not cell effects.
-session.on('message', () => {})
+session.on('progress', () => {})
 // @ts-expect-error A text listener cannot handle timer events.
 session.off('timer', (item: Extract<CellEvent, { type: 'text' }>) => void item.text)
 expectTypeOf(os.js.spawn('')).toEqualTypeOf<Cell>()

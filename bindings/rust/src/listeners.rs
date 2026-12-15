@@ -9,6 +9,8 @@ pub enum EventKind {
     All,
     /// Image output.
     Image,
+    /// One-way message from `cell.emit`.
+    Message,
     /// Storage write.
     Store,
     /// Text output.
@@ -29,6 +31,7 @@ impl From<&Event> for EventKind {
             Event::Call(Call::Timer { .. }) => Self::Timer,
             Event::Call(Call::Tool { .. }) => Self::Tool,
             Event::Cleared(_) => Self::TimerCleared,
+            Event::Message { .. } => Self::Message,
             Event::Output(Output::Image { .. }) => Self::Image,
             Event::Output(Output::Text(_)) => Self::Text,
             Event::Store { .. } => Self::Store,

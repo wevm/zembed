@@ -57,6 +57,14 @@ export type CellEvent =
   | Call
   | Output
   | {
+      /** JSON value from `cell.emit`, or null when the guest passed none. */
+      data: Json
+      /** Message name from `cell.emit`. */
+      name: string
+      /** One-way message in emission order. It never enters `Result.output`. */
+      type: 'message'
+    }
+  | {
       /** Storage key. */
       key: string
       /** Write to storage. */

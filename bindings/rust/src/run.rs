@@ -248,6 +248,14 @@ impl Driver {
                     Event::Store { key, value } => {
                         result.stored.insert(key, value);
                     }
+                    // Messages share the output budget but never enter the result.
+                    Event::Message { name, data } => {
+                        let size = name.len() + data.to_string().len();
+                        if !self.output(size.max(1) as u64) {
+                            self.stop = Some(Stop::Limited(Limit::OutputBytes));
+                            return Err(self.stopped(result.output, result.stored));
+                        }
+                    }
                     _ => (),
                 }
             }

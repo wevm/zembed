@@ -217,6 +217,7 @@ fn describe(state: &State, out: &mut impl Write) -> io::Result<()> {
             Event::Output(Output::Text(text)) => write!(out, "text:{text}|"),
             Event::Store { key, value } => write!(out, "{key}={value}|"),
             Event::Cleared(id) => write!(out, "clear:{id}|"),
+            Event::Message { name, data } => write!(out, "message:{name}:{data}|"),
             Event::Yield => write!(out, "yield|"),
             Event::Output(Output::Image { .. }) => Err(io::Error::other("unexpected image")),
         }?;

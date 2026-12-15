@@ -346,12 +346,16 @@ pub const Call = struct {
 pub const Image = struct { data_url: []const u8, detail: []const u8 };
 pub const Output = union(enum) { text: []const u8, image: Image };
 /// Select all session effects or one kind of call, output or state change.
-pub const EventKind = enum { all, image, store, text, timer, timer_cleared, tool, yield };
+pub const EventKind = enum { all, image, message, store, text, timer, timer_cleared, tool, yield };
+/// A one-way message from `cell.emit`. `data` is JSON text, `null` when the guest passed none.
+pub const Message = struct { name: []const u8, data: []const u8 };
 pub const Event = union(enum) {
     call: Call,
     output: Output,
     store: Stored,
     cleared: u32,
+    /// Shares the output budget of an automatic run but never enters its output.
+    message: Message,
     yield,
 
     fn kind(event: Event) EventKind {
@@ -363,6 +367,7 @@ pub const Event = union(enum) {
             },
             .store => .store,
             .cleared => .timer_cleared,
+            .message => .message,
             .yield => .yield,
         };
     }
@@ -568,6 +573,12 @@ const CellContext = struct {
                         break :steps;
                     },
                     .store => |entry| try outcome.store(entry),
+                    .message => |message| if (!run.output(@max(1, message.name.len +
+                        message.data.len)))
+                    {
+                        run.stop = .{ .limited = .output_bytes };
+                        break :steps;
+                    },
                     else => {},
                 }
             }
@@ -1025,6 +1036,7 @@ const Report = struct {
     output: []const Item = &.{},
     stores: []const Stored = &.{},
     cleared: []const u32 = &.{},
+    messages: []const Message = &.{},
     yield: bool = false,
     order: ?[]const u8 = null,
     @"error": ?[]const u8 = null,
@@ -1070,14 +1082,14 @@ const Report = struct {
 
     fn events(report: Report, gpa: Allocator) Error![]const Event {
         const lengths = [_]u32{
-            @intCast(report.calls.len),   @intCast(report.output.len), @intCast(report.stores.len),
-            @intCast(report.cleared.len),
+            @intCast(report.calls.len),   @intCast(report.output.len),   @intCast(report.stores.len),
+            @intCast(report.cleared.len), @intCast(report.messages.len),
             if (report.order) |order|
                 @intCast(std.mem.countScalar(u8, order, 'y'))
             else
                 @intFromBool(report.yield),
         };
-        const tags = "costy";
+        const tags = "costmy";
         var total: u32 = 0;
         for (lengths) |length| total += length;
         const order = report.order orelse blk: {
@@ -1103,6 +1115,7 @@ const Report = struct {
                 'o' => .{ .output = try report.output[i].decode() },
                 's' => .{ .store = report.stores[i] },
                 't' => .{ .cleared = report.cleared[i] },
+                'm' => .{ .message = report.messages[i] },
                 'y' => .yield,
                 else => unreachable,
             };

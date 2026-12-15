@@ -957,7 +957,9 @@ describe('zembed:cell', () => {
     const read = `import * as cell from 'zembed:cell'
       text([cell.context.root, Object.isFrozen(cell.context.tags), Object.keys(cell)])`
     const cell = sandbox.js.spawn(read, { context: { root: '/', tags: ['a'] } })
-    expect(cell.state.events).toStrictEqual([{ text: '["/",true,["context"]]', type: 'text' }])
+    expect(cell.state.events).toStrictEqual([
+      { text: '["/",true,["context","emit"]]', type: 'text' },
+    ])
     cell.close()
 
     const session = sandbox.js.session.create({ context: { n: 21 } })
@@ -985,5 +987,42 @@ describe('zembed:cell', () => {
     expect(() => sandbox.js.spawn(length, { context: () => 1 })).toThrow(
       expect.objectContaining({ code: 'invalid-json' }),
     )
+  })
+
+  test('delivers ordered messages as events and keeps them out of the result', async () => {
+    await using sandbox = await Sandbox.create()
+    const session = sandbox.js.session.create()
+    const seen: string[] = []
+    session.on('message', (event) => seen.push(`${event.name}:${JSON.stringify(event.data)}`))
+    try {
+      const turn = await session.exec(
+        `import * as cell from 'zembed:cell'
+        cell.emit('start')
+        text('between')
+        await new Promise((resolve) => setTimeout(resolve, 1))
+        cell.emit('progress', { done: [1, 2] })`,
+        { onEvent: (event) => seen.push(event.type) },
+      )
+      expect(turn).toStrictEqual({
+        output: [{ text: 'between', type: 'text' }],
+        status: 'ok',
+        stored: {},
+      })
+      expect(seen).toStrictEqual([
+        'start:null',
+        'message',
+        'text',
+        'timer',
+        'progress:{"done":[1,2]}',
+        'message',
+      ])
+    } finally {
+      session.close()
+    }
+    // A fresh run has no event channel, so its messages go nowhere.
+    const fresh = await sandbox.js.exec(
+      `import * as cell from 'zembed:cell'; cell.emit('lost', 1); text('ok')`,
+    )
+    expect(fresh.output).toStrictEqual([{ text: 'ok', type: 'text' }])
   })
 })

@@ -176,13 +176,18 @@ export async function run(
             return stop({ status: 'failed', error: { message: `Invalid ${tool} request.` } })
         }
         options.onEvent?.(event)
-        if (event.type === 'text' || event.type === 'image') {
-          const value = event.type === 'text' ? event.text : event.dataUrl
+        if (event.type === 'text' || event.type === 'image' || event.type === 'message') {
+          const value = (() => {
+            if (event.type === 'text') return event.text
+            if (event.type === 'image') return event.dataUrl
+            return event.name + JSON.stringify(event.data)
+          })()
           const bytes = Math.max(1, encoder.encode(value).length)
           if (bytes > maxOutput - options.shared.charges.output)
             return stop({ status: 'limited', limit: 'outputBytes' })
           options.shared.charges.output += bytes
-          output.push(event)
+          // Messages share the output budget but never enter the result.
+          if (event.type !== 'message') output.push(event)
         }
         if (event.type === 'store') stored.set(event.key, event.value)
       }

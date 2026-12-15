@@ -21,6 +21,7 @@ Replace `Os` with `Sandbox` in TypeScript, Zig and Rust. In Rust, import the `sa
 |Zig `JavaScriptSandbox.env` and `Grants.env`|Use `Sandbox.Create.env` and `Sandbox.Permissions.env`. `Capabilities.env` lists the kept names.|
 |Rust `JavaScriptSandbox::env` and `Grants::env`|Use `sandbox::Create { env }` and `files::Permissions { env }`. `Capabilities::env` lists the kept names.|
 |Interpolate JSON into cell source|Pass `js.spawn(source, { context })`. Read `cell.context` after `import * as cell from 'zembed:cell'`.|
+|Prefixed `text` output for progress or status|Call `cell.emit(name, data)`. Read `message` events from the cell state, `session.on('message')` or `onEvent`. `Result.output` keeps only text and images.|
 |`javascript({ sandbox: { net: { allow } } })`|Pass `Sandbox.create({ permissions: { net: ['api.example.org'] } })`. Narrow a view with `scope({ permissions: { net } })`. Sessions use the owner's list.|
 |`permissions: {}` to deny all private file access|Pass `{ read: [], write: [] }`. A value without `read` or `write` now leaves file roots unchanged.|
 |Zig `Permissions.read` and `.write` as plain lists|They are optional. `Capabilities.permissions` is now `Sandbox.Roots`.|

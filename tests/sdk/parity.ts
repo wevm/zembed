@@ -65,6 +65,21 @@ const cases = [
     start: 'waiting[1,]a:1:7|',
     resume: 'waiting[1,]ok[]text:[42,"/",true,[1],true]|',
   },
+  {
+    // Messages keep their place among outputs and calls, and a thaw never repeats them.
+    source: `
+      import * as cell from 'zembed:cell'
+      text('a')
+      cell.emit('progress', { step: 1 })
+      const n: number = await tools.a(1)
+      cell.emit('done')
+      let refused = 0
+      for (const args of [[''], ['x', () => 1], [1, 2]]) try { cell.emit(...args) } catch { refused++ }
+      text([n, refused])`,
+    slice: 0,
+    start: 'waiting[1,]text:a|message:progress:{"step":1}|a:1:1|',
+    resume: 'waiting[1,]ok[]message:done:null|text:[42,3]|',
+  },
 ] as const
 
 type Scenario = (typeof cases)[number]
@@ -97,6 +112,7 @@ function describe(state: State) {
       case 'tool': line += `${event.name}:${event.id}:${JSON.stringify(event.input)}|`; break
       case 'timer': line += `setTimeout:${event.id}:${event.delayMs}|`; break
       case 'timer-cleared': line += `clear:${event.id}|`; break
+      case 'message': line += `message:${event.name}:${JSON.stringify(event.data)}|`; break
       case 'text': line += `text:${event.text}|`; break
       case 'store': line += `${event.key}=${JSON.stringify(event.value)}|`; break
       case 'yield': line += 'yield|'; break

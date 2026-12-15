@@ -12,6 +12,8 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   // Sandbox cells fill these once. Manual cells leave them unset and import nothing.
   let imports
   let namespace
+  // The `zembed:cell` module and the messages since the last report. One binding keeps prelude
+  // boot to the allocations it had before the module existed.
   let cell
   slot[11] = (context) => {
     const data = JSON.parse(context)
@@ -25,10 +27,21 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
         Object.freeze(value)
         for (const key of Object.keys(value)) stack.push(value[key])
       }
-      cell = Object.create(null)
-      cell.context = data.context
-      Object.defineProperty(cell, Symbol.toStringTag, { value: 'Module' })
-      Object.freeze(cell)
+      const module = Object.create(null)
+      cell = { messages: undefined, module }
+      module.context = data.context
+      module.emit = (name, value) => {
+        if (typeof name !== 'string' || name === '') throw new TypeError('emit expects a non-empty message name')
+        const json = JSON.stringify(value === undefined ? null : value)
+        if (json === undefined)
+          throw new TypeError(`Unable to emit ${JSON.stringify(name)}. Only plain serializable values can be sent.`)
+        slot[5] = true
+        overlap()
+        order.push('m')
+        ;(cell.messages ??= []).push({ data: json, name })
+      }
+      Object.defineProperty(module, Symbol.toStringTag, { value: 'Module' })
+      Object.freeze(module)
       order = []
       let active
       let selected
@@ -142,6 +155,10 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
           report.stores = writes
           writes = []
           slots.clear()
+        }
+        if (cell?.messages !== undefined) {
+          report.messages = cell.messages
+          cell.messages = undefined
         }
         if (yielded) report.yield = true
         yielded = false
@@ -332,11 +349,11 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
     if (!link) return (async () => {
       id = String(id)
       if (id === 'zembed') return imports?.() ?? missing()
-      if (id === 'zembed:cell') return cell ?? missing()
+      if (id === 'zembed:cell') return cell?.module ?? missing()
       if (imageImport) return imageImport(id, name)
       return missing()
     })()
-    const exports = id === 'zembed' ? imports?.() : id === 'zembed:cell' ? cell : imageImport?.link?.(id)
+    const exports = id === 'zembed' ? imports?.() : id === 'zembed:cell' ? cell?.module : imageImport?.link?.(id)
     if (!exports) return missing()
     if (name === null) return exports
     if (name in exports) return exports[name]

@@ -6,7 +6,7 @@ In JavaScript, `on` and `addEventListener` return an unsubscribe function. Both 
 
 To observe every effect, use `'event'` in JavaScript, `.all` in Zig or `EventKind::All` in Rust. Removal takes effect immediately. Additions start with the next event. Session teardown releases listeners. Snapshots omit them. Manual turns expose events through their state instead.
 
-The final `output` array contains only text and images. `stored` contains this turn’s writes.
+The final `output` array contains only text and images, never messages. `stored` contains this turn’s writes.
 
 |Event|Payload|
 |---|---|
@@ -16,6 +16,7 @@ The final `output` array contains only text and images. `stored` contains this t
 |tool|Call `id`, `name`, `input` and the optional `omitted` flag.|
 |timer|Call `id` and `delayMs`.|
 |timer-cleared|The cancelled timer’s call `id`.|
+|message|The `name` and JSON `data` from [`cell.emit`](#inputs). Never part of `output`.|
 |yield|A request for the host to yield control.|
 
 **Example: observe two concurrent calls.**

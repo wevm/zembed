@@ -152,6 +152,7 @@ fn describe(state: sdk.State, out: *std.Io.Writer) !void {
         .output => |o| try out.print("text:{s}|", .{o.text}),
         .store => |s| try out.print("{s}={s}|", .{ s.key, s.value }),
         .cleared => |id| try out.print("clear:{d}|", .{id}),
+        .message => |m| try out.print("message:{s}:{s}|", .{ m.name, m.data }),
         .yield => try out.writeAll("yield|"),
     };
 }
