@@ -141,9 +141,10 @@ let sandbox =
             ..Default::default()
         }
         .into(),
-        sandbox::tool("market").action("price", |_, _| async {
-            Ok(zembed::json!(21))
-        }),
+        sandbox::tool("market")
+            .action("price", |_, _: zembed::Value| async {
+                Ok(zembed::json!(21))
+            }),
     ]))?;
 
 let source = "

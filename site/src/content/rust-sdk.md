@@ -31,8 +31,12 @@ async fn quote() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::with_tool(
         // [!code highlight:3]
         sandbox::tool("market")
-            .action("price", |_, _| async { Ok(json!(40)) })
-            .action("shipping", |_, _| async { Ok(json!(2)) }),
+            .action("price", |_, _: zembed::Value| async {
+                Ok(json!(40))
+            })
+            .action("shipping", |_, _: zembed::Value| async {
+                Ok(json!(2))
+            }),
     )?;
 
     let source = "

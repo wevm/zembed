@@ -152,7 +152,10 @@ export type Limits = {
   slice?: number
 }
 
-/** A host tool. A throw or rejection raises `Tool failed` inside the cell. */
+/**
+ * A host tool. A throw raises `Tool failed` in the cell, and an `Errors.ActionError` raises its
+ * message.
+ */
 export type ActionHandler = (
   input: Json,
   options: { id: number; signal: AbortSignal },

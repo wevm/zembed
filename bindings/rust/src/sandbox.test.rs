@@ -129,7 +129,7 @@ fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostE
 #[test]
 fn nested_modules_inherit_grants_and_start_fresh() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::with_tool(
-        sandbox::tool("market").action("price", |_, _| async { Ok(json!(42)) }),
+        sandbox::tool("market").action("price", |_, _: zembed::Value| async { Ok(json!(42)) }),
     )?;
     let mut session = owner.js.new_session()?;
     let source = r"{
@@ -236,7 +236,7 @@ fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
 fn scoped_js_and_guest_js_each_consume_one_level() -> Result<(), sandbox::HostError> {
     let owner = Sandbox::with_tool(sandbox::tool("market").action(
         "depth",
-        |call, _| async move {
+        |call, _: zembed::Value| async move {
             if call.id < 14 {
                 return call
                     .sandbox
@@ -270,7 +270,7 @@ fn scoped_js_and_guest_js_each_consume_one_level() -> Result<(), sandbox::HostEr
 
 #[test]
 fn handler_files_share_the_call_budget() -> Result<(), sandbox::HostError> {
-    let tool = sandbox::tool("market").action("write", |call, _| async move {
+    let tool = sandbox::tool("market").action("write", |call, _: zembed::Value| async move {
         // The action itself holds one of the run's 256 calls.
         for _ in 1..256 {
             call.sandbox
@@ -300,7 +300,7 @@ fn handler_files_share_the_call_budget() -> Result<(), sandbox::HostError> {
 fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
     let tool = sandbox::tool("market")
         .action("echo", |_, value| async move { Ok(value) })
-        .action("batch", |call, _| async move {
+        .action("batch", |call, _: zembed::Value| async move {
             for _ in 1..256 {
                 assert_eq!(
                     call.sandbox.invoke("market.echo", json!(1)).await,
@@ -313,7 +313,7 @@ fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
             );
             Ok(json!(256))
         })
-        .action("depth", |call, _| async move {
+        .action("depth", |call, _: zembed::Value| async move {
             if call.id == 16 {
                 assert_eq!(
                     call.sandbox.invoke("market.echo", json!(1)).await,
@@ -357,7 +357,7 @@ fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
 fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
     let sandbox = Sandbox::with_tool(sandbox::tool("market").action(
         "price",
-        |call, input| async move {
+        |call, input: zembed::Value| async move {
             if input == "missing" {
                 return Err(format!("Unknown item in call {}", call.id).into());
             }
@@ -539,11 +539,11 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Er
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
     let owner = Sandbox::with_tool(
         sandbox::tool("market")
-            .action("hold", move |_, _| {
+            .action("hold", move |_, _: zembed::Value| {
                 assert!(tx.try_send(()).is_ok());
                 pending()
             })
-            .action("price", |_, _| async { Ok(json!(21)) }),
+            .action("price", |_, _: zembed::Value| async { Ok(json!(21)) }),
     )?;
     let parent = owner.scope(sandbox::Scope {
         permissions: Some(sandbox::files::Permissions {
@@ -617,15 +617,18 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Er
 #[test]
 fn invocation_expires_on_return_and_drop() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let owner = Sandbox::with_tool(sandbox::tool("market").action("retain", move |call, hold| {
-        assert!(tx.try_send(call.sandbox).is_ok());
-        async move {
-            if hold == true {
-                pending::<()>().await;
+    let owner = Sandbox::with_tool(sandbox::tool("market").action(
+        "retain",
+        move |call, hold: zembed::Value| {
+            assert!(tx.try_send(call.sandbox).is_ok());
+            async move {
+                if hold == true {
+                    pending::<()>().await;
+                }
+                Ok(json!(21))
             }
-            Ok(json!(21))
-        }
-    }))?;
+        },
+    ))?;
     assert_eq!(
         wait(owner.js.exec("text(await sandbox.market.retain(false))"))?.output,
         [Output::Text("21".into())]
@@ -674,8 +677,8 @@ fn invocation_expires_on_return_and_drop() -> Result<(), Box<dyn std::error::Err
 fn pending_handlers_hold_owner_slots_until_drop() -> Result<(), sandbox::HostError> {
     let owner = Sandbox::with_tool(
         sandbox::tool("market")
-            .action("hold", |_, _| pending())
-            .action("price", |_, _| async { Ok(json!(21)) }),
+            .action("hold", |_, _: zembed::Value| pending())
+            .action("price", |_, _: zembed::Value| async { Ok(json!(21)) }),
     )?;
     let view = owner.scope(sandbox::Scope::default())?;
     let mut tasks = Vec::new();
@@ -705,10 +708,13 @@ fn pending_handlers_hold_owner_slots_until_drop() -> Result<(), sandbox::HostErr
 #[test]
 fn machine_close_interrupts_a_wait() -> Result<(), sandbox::HostError> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let owner = Sandbox::with_tool(sandbox::tool("market").action("hold", move |_, _| {
-        assert!(tx.try_send(()).is_ok());
-        pending()
-    }))?;
+    let owner = Sandbox::with_tool(sandbox::tool("market").action(
+        "hold",
+        move |_, _: zembed::Value| {
+            assert!(tx.try_send(()).is_ok());
+            pending()
+        },
+    ))?;
     let view = owner.scope(sandbox::Scope::default())?;
     thread::scope(|scope| {
         scope.spawn(|| {
@@ -900,7 +906,7 @@ fn fresh_runs_take_context_bytes_and_report_events() -> Result<(), Box<dyn std::
 
 #[test]
 fn a_ready_cancel_starts_no_work() -> Result<(), sandbox::HostError> {
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<zembed::Value>(1);
     let owner = Sandbox::with_tool(sandbox::tool("log").action("add", move |_, input| {
         let sent = tx.try_send(input);
         async move { sent.map(|()| json!(null)).map_err(|_| "full".into()) }
@@ -924,7 +930,7 @@ fn a_ready_cancel_starts_no_work() -> Result<(), sandbox::HostError> {
 fn handler_runs_narrow_their_children() -> Result<(), sandbox::HostError> {
     let tool = sandbox::tool("market")
         .action("echo", |_, input| async move { Ok(input) })
-        .action("nest", |call, _| async move {
+        .action("nest", |call, _: zembed::Value| async move {
             let options = sandbox::Exec {
                 tools: Some(vec!["js".into()]),
                 limits: sandbox::Limits {
@@ -1155,16 +1161,17 @@ fn an_invalid_timer_is_a_host_error_at_every_level() -> Result<(), Box<dyn std::
     // A delay past 32 bits has no timer, so the driver fails before the guest continues.
     let source = "setTimeout(() => {}, 4294967296)";
     let timer = RunError::Host(sandbox::HostError::Driver(Error::TimerLimit));
-    let owner = Sandbox::with_tool(
-        sandbox::tool("market").action("nest", |call, _| async move {
+    let owner = Sandbox::with_tool(sandbox::tool("market").action(
+        "nest",
+        |call, _: zembed::Value| async move {
             let result = call
                 .sandbox
                 .js
                 .exec("setTimeout(() => {}, 4294967296)")
                 .await;
             Ok(json!(format!("{result:?}")))
-        }),
-    )?;
+        },
+    ))?;
     assert_eq!(wait(owner.js.exec(source)), Err(timer));
     let nested = wait(owner.invoke("market.nest", json!(null)))?;
     assert_eq!(nested, json!("Err(Host(Driver(TimerLimit)))"));
@@ -1184,7 +1191,7 @@ fn guest_tool_failures_name_only_a_denial() -> Result<(), Box<dyn std::error::Er
         tools: vec![
             sandbox::fs(),
             sandbox::javascript(),
-            sandbox::tool("market").action("fail", |_, _| async {
+            sandbox::tool("market").action("fail", |_, _: zembed::Value| async {
                 Err("NotFound: kept verbatim".into())
             }),
         ],
@@ -1226,5 +1233,36 @@ fn guest_tool_failures_name_only_a_denial() -> Result<(), Box<dyn std::error::Er
         "Denied"
     ]);
     assert_eq!(denied.output, [Output::Text(expected.to_string())]);
+    Ok(())
+}
+
+#[test]
+fn typed_actions_parse_input_before_the_handler() -> Result<(), Box<dyn std::error::Error>> {
+    #[derive(serde::Deserialize)]
+    struct Quote {
+        symbol: String,
+        units: u32,
+    }
+    let owner = Sandbox::with_tool(
+        sandbox::tool("market").action("quote", |_, quote: Quote| async move {
+            Ok(json!(format!("{} {}", quote.symbol, quote.units * 21)))
+        }),
+    )?;
+    let source = r"
+        const reasons = []
+        for (const input of [{ symbol: 'A', units: 2 }, { symbol: 'A', units: -1 }, { units: 2 }]) {
+            try { reasons.push(await sandbox.market.quote(input)) }
+            catch (error) { reasons.push(error.message) }
+        }
+        text(JSON.stringify(reasons))";
+    let expected = json!([
+        "A 42",
+        "Invalid input: invalid value: integer `-1`, expected u32",
+        "Invalid input: missing field `symbol`"
+    ]);
+    assert_eq!(
+        wait(owner.js.exec(source))?.output,
+        [Output::Text(expected.to_string())]
+    );
     Ok(())
 }

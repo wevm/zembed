@@ -1,7 +1,8 @@
 /** Drive the installed JavaScript interpreter through its owner and narrower views. @module */
-import { type CellEvent, type Json, Sandbox } from 'zembed'
+import { type CellEvent, Errors, type Json, Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { fs, javascript, tool } from 'zembed/tools'
+import { action, fs, javascript, tool } from 'zembed/tools'
+import { z } from 'zod'
 import { memory } from 'zembed/stores'
 
 const limits = { fuel: 10_000_000_000, memoryBytes: 64 << 20 }
@@ -916,6 +917,50 @@ describe('tool', () => {
       error: { message: 'TypeError: bytes.put is synchronous and needs the web or node library' },
       status: 'failed',
     })
+  })
+})
+
+describe('action', () => {
+  test('parses input with a schema before the handler runs', async () => {
+    const seen: unknown[] = []
+    const market = tool({
+      actions: {
+        // A plain handler's ActionError reaches the guest verbatim, unlike other throws.
+        closed: () => {
+          throw new Errors.ActionError('Market closed')
+        },
+        quote: action({
+          input: z.object({ symbol: z.string(), units: z.number().int().positive() }),
+          run: (input) => {
+            seen.push(input)
+            return input.units * 21
+          },
+        }),
+      },
+      name: 'market',
+    })
+    await using box = await Sandbox.create({ tools: [market] })
+    const run = await box.js.exec(`
+      const reasons = []
+      for (const input of [{ symbol: 'A', units: 2 }, { symbol: 'A', units: 1.5 }, { units: 2 }]) {
+        try { reasons.push(await sandbox.market.quote(input)) } catch (error) { reasons.push(error.message) }
+      }
+      try { await sandbox.market.closed() } catch (error) { reasons.push(error.message) }
+      text(JSON.stringify(reasons))
+    `)
+    expect(JSON.parse(run.output[0]?.type === 'text' ? run.output[0].text : '[]'))
+      .toMatchInlineSnapshot(`
+        [
+          42,
+          "units: Invalid input: expected int, received number",
+          "symbol: Invalid input: expected string, received undefined",
+          "Market closed",
+        ]
+      `)
+    expect(seen).toStrictEqual([{ symbol: 'A', units: 2 }])
+    await expect(box.market.quote({ symbol: 'B', units: 0 } as never)).rejects.toThrow(
+      Errors.ActionError,
+    )
   })
 })
 

@@ -165,15 +165,15 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
 fn sync_tools_answer_without_await() -> Result<(), Box<dyn std::error::Error>> {
     let saved = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
     let kept = std::sync::Arc::clone(&saved);
-    let bytes = sandbox::tool("bytes").sync_action("put", move |input| {
+    let bytes = sandbox::tool("bytes").sync_action("put", move |input: zembed::Value| {
         let text = input.as_str().ok_or_else(|| String::from("text"))?;
         let mut list = kept.lock().map_err(|_poison| String::from("lock"))?;
         list.push(text.into());
         Ok(json!(list.len() - 1))
     });
     let mixed = sandbox::tool("mixed")
-        .sync_action("a", |_| Ok(json!(1)))
-        .action("b", |_, _| async { Ok(json!(2)) });
+        .sync_action("a", |_: zembed::Value| Ok(json!(1)))
+        .action("b", |_, _: zembed::Value| async { Ok(json!(2)) });
     assert!(matches!(
         Sandbox::create(sandbox::Create::default().tools(vec![mixed])),
         Err(sandbox::HostError::Unsupported)
@@ -323,10 +323,13 @@ fn a_session_needs_js_and_an_open_owner() -> Result<(), Box<dyn std::error::Erro
 #[test]
 fn owner_close_cancels_a_waiting_turn() -> Result<(), Box<dyn std::error::Error>> {
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let owner = Sandbox::with_tool(sandbox::tool("market").action("hold", move |_, _| {
-        assert!(tx.try_send(()).is_ok());
-        std::future::pending()
-    }))?;
+    let owner = Sandbox::with_tool(sandbox::tool("market").action(
+        "hold",
+        move |_, _: zembed::Value| {
+            assert!(tx.try_send(()).is_ok());
+            std::future::pending()
+        },
+    ))?;
     let mut session = owner.js.new_session()?;
     std::thread::scope(|scope| {
         scope.spawn(|| {

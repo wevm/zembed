@@ -1,4 +1,5 @@
 /** Register embedded tools without starting a cell. @module */
+import * as Errors from '../Errors.js'
 import { type Exec, HostError, type Result } from '../Sandbox.js'
 import type { CellOptions, Json } from '../Cell.js'
 import type { Backend, Files } from '../Files.js'
@@ -50,6 +51,97 @@ export type Tool = {
  */
 export function tool<const P extends Tool>(options: P): P {
   return Object.freeze({ ...options, actions: Object.freeze({ ...options.actions }) })
+}
+
+/**
+ * A Standard Schema, such as a Zod, Valibot or ArkType schema. See https://standardschema.dev.
+ */
+export type StandardSchema<input = unknown, output = input> = {
+  /** The Standard Schema interface, version 1. */
+  readonly '~standard': {
+    /** Inferred types. Only the type checker reads them. */
+    readonly types?: { readonly input: input; readonly output: output } | undefined
+    /** Validate a value and return its output or its issues. */
+    readonly validate: (
+      value: unknown,
+    ) => StandardSchema.Result<output> | Promise<StandardSchema.Result<output>>
+    /** Library name. */
+    readonly vendor: string
+    /** Interface version. */
+    readonly version: 1
+  }
+}
+
+/** Standard Schema results. */
+export declare namespace StandardSchema {
+  /** A parsed value, or the issues that rejected it. */
+  type Result<output> =
+    | { readonly issues?: undefined; readonly value: output }
+    | {
+        readonly issues: readonly {
+          readonly message: string
+          readonly path?: readonly (PropertyKey | { readonly key: PropertyKey })[] | undefined
+        }[]
+      }
+  /** The type a schema accepts. */
+  type Input<schema extends StandardSchema> = NonNullable<schema['~standard']['types']>['input']
+  /** The type a schema returns. */
+  type Output<schema extends StandardSchema> = NonNullable<schema['~standard']['types']>['output']
+}
+
+/**
+ * Give an action an input schema. The schema parses the guest's argument before `run` sees
+ * it. A mismatch rejects the call with the schema's issues, each after its path, such as
+ * `units: Invalid input: expected int, received number`. A synchronous tool needs a schema
+ * that validates synchronously.
+ * @example
+ * ```ts
+ * import { Sandbox } from 'zembed'
+ * import { action, tool } from 'zembed/tools'
+ * import { z } from 'zod'
+ * const quote = action({ input: z.number().int(), run: (units) => units * 21 })
+ * await using sandbox = await Sandbox.create({ tools: [tool({ name: 'market', actions: { quote } })] })
+ * await sandbox.market.quote(2)
+ * ```
+ */
+export function action<const schema extends StandardSchema, result extends Json>(
+  options: action.Options<schema, result>,
+): (input: StandardSchema.Input<schema>, context: Invocation) => result | Promise<result> {
+  const { input: schema, run } = options
+  const finish = (
+    parsed: StandardSchema.Result<StandardSchema.Output<schema>>,
+    context: Invocation,
+  ) => {
+    if (parsed.issues) {
+      const issues = parsed.issues.map((issue) => {
+        const path = (issue.path ?? [])
+          .map((part) => String(typeof part === 'object' ? part.key : part))
+          .join('.')
+        return path ? `${path}: ${issue.message}` : issue.message
+      })
+      throw new Errors.ActionError(issues.join(', '))
+    }
+    return run(parsed.value, context)
+  }
+  return (input, context) => {
+    const parsed = schema['~standard'].validate(input)
+    if (parsed instanceof Promise) return parsed.then((result) => finish(result, context))
+    return finish(parsed, context)
+  }
+}
+
+/** Typed action options. */
+export declare namespace action {
+  /** The input schema and the handler that receives its output. */
+  type Options<schema extends StandardSchema, result extends Json> = {
+    /** Parses the guest's argument. */
+    readonly input: schema
+    /** Runs with the parsed input. */
+    readonly run: (
+      input: StandardSchema.Output<schema>,
+      context: Invocation,
+    ) => result | Promise<result>
+  }
 }
 
 /** The private filesystem requires no interpreter. */

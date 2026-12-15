@@ -13,6 +13,8 @@ TypeScript imports `Sandbox`, `Image` and `Errors` from `zembed`, tool registrat
 |[Create with listed tools only](#install-tools)|`Sandbox.create` from `zembed/lite`|`sdk.Sandbox.createLite`|`Sandbox::create_lite`|
 |[Open a store](#persistence)|`memory()`, `sqlite(db, { key })`|`sdk.stores.memory`, `sdk.stores.sqlite`|`sandbox::Store::memory`, `sandbox::Store::sqlite`|
 |[Claim stored files](#persistence)|`Sandbox.restore`, also from `zembed/lite`|`sdk.Sandbox.restore`, `restoreLite`|`Sandbox::restore`, `Sandbox::restore_lite`|
+|[Type an action's input](#custom-tools)|`action({ input, run })` with a Standard Schema|`sdk.action(Input, run)`|A `Deserialize` input in `action` or `sync_action`|
+|[Reject a call with a message](#custom-tools)|`throw new Errors.ActionError(message)`|`.{ .message = ... }`|`Err(ActionError)`|
 |[Call an action](#custom-tools)|`sandbox.market.price(input)`|`sandbox.invoke(.{ .name, .input })`|`sandbox.invoke(name, input)`|
 |[Use files](#files)|`sandbox.fs.readText`, `writeFile` and the rest|`sandbox.fs.readText`, `writeFile` and the rest|`sandbox.fs.read_text`, `write_file` and the rest|
 |[Edit a file](#edits)|`fs.edit(file, { oldText, newText })`|`fs.edit(.{ .file, .old_text, .new_text })`|`fs.edit(file, old, new, all)`|

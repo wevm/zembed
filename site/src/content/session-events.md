@@ -82,7 +82,9 @@ defer second.deinit();
 use zembed::{Call, Event, EventKind, json};
 let sandbox = Sandbox::with_tool(
     sandbox::tool("market")
-        .action("price", |_, _| async { Ok(json!(21)) }),
+        .action("price", |_, _: zembed::Value| async {
+            Ok(json!(21))
+        }),
 )?;
 let mut session = sandbox.js.new_session()?;
 let quote = "text(await sandbox.market.price())";

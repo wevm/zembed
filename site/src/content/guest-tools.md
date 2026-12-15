@@ -116,7 +116,9 @@ std.debug.print("{s} {s}\n", .{ diag.tool.?, diag.output[0].text });
 // Keep only JavaScript for this run, then call the market tool.
 let sandbox = Sandbox::with_tool(
     sandbox::tool("market")
-        .action("price", |_, _| async { Ok(zembed::json!(21)) }),
+        .action("price", |_, _: zembed::Value| async {
+            Ok(zembed::json!(21))
+        }),
 )?;
 
 let source = "text('start'); text(await sandbox.market.price())";

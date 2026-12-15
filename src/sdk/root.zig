@@ -169,8 +169,8 @@ const Adapter = struct {
         const policy = self.policy orelse return error.Denied;
         if (input != .array or input.array.items.len != 3) return error.Denied;
         const name = input.array.items[0];
-        const action = input.array.items[1];
-        if (name != .string or action != .string) return error.Denied;
+        const method = input.array.items[1];
+        if (name != .string or method != .string) return error.Denied;
         const index = for (policy.shared.custom, 0..) |spec, i| {
             if (spec.sync and eql(spec.name, name.string)) break i;
         } else return error.Denied;
@@ -179,7 +179,7 @@ const Adapter = struct {
         if (self.kept) |kept| if (!kept[index]) return error.Denied;
         if (policy.branch == null) return error.Denied;
         for (spec.actions) |handler| {
-            if (!eql(handler.name, action.string)) continue;
+            if (!eql(handler.name, method.string)) continue;
             const json = try std.json.Stringify.valueAlloc(gpa, input.array.items[2], .{});
             const reply = handler.run(handler.context, self.io, .{
                 .sandbox = policy.borrow(),
@@ -187,6 +187,7 @@ const Adapter = struct {
                 .name = try gpa.print("{s}.{s}", .{ spec.name, handler.name }),
                 .input = json,
                 .omitted = false,
+                .allocator = gpa,
             }) catch return out.writeAll("{\"failed\":true}");
             switch (reply) {
                 .value => |value| {
@@ -1229,7 +1230,30 @@ pub const Invocation = struct {
     name: []const u8,
     input: []const u8,
     omitted: bool,
+    /// Scratch memory for this call, such as a parsed input. Free it before return.
+    allocator: Allocator,
 };
+
+/// Give an action a typed input. `std.json` parses the guest's argument into `Input` before
+/// `run` sees it, and a mismatch answers `Invalid input: ` and the parse error's name. The
+/// parsed value lives until `run` returns. Pass the result as `Action.run`.
+pub fn action(
+    comptime Input: type,
+    comptime run: fn (?*anyopaque, Io, Invocation, Input) Io.Cancelable!Answer,
+) *const fn (?*anyopaque, Io, Invocation) Io.Cancelable!Answer {
+    return struct {
+        fn parsed(context: ?*anyopaque, io: Io, call: Invocation) Io.Cancelable!Answer {
+            const options: std.json.ParseOptions = .{ .allocate = .alloc_always };
+            const text = call.input;
+            const input = std.json.parseFromSlice(Input, call.allocator, text, options) catch |err|
+                return switch (err) {
+                    inline else => |e| .{ .message = "Invalid input: " ++ @errorName(e) },
+                };
+            defer input.deinit();
+            return run(context, io, call, input.value);
+        }
+    }.parsed;
+}
 
 pub const Host = struct {
     context: ?*anyopaque = null,
@@ -2910,6 +2934,7 @@ pub const Sandbox = struct {
                 .name = call.tool,
                 .input = call.input,
                 .omitted = call.omitted,
+                .allocator = self.shared.allocator,
             });
             const size = switch (answer) {
                 inline else => |data| data.len,

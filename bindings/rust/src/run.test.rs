@@ -12,7 +12,7 @@ use zembed::{
 #[test]
 fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
     // A session drains the loser of Promise.race before the next turn can start.
-    let slow = |_, _| {
+    let slow = |_, _: zembed::Value| {
         let mut first = true;
         poll_fn(move |cx| {
             if std::mem::take(&mut first) {
@@ -137,7 +137,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
 #[test]
 fn output_budget_spans_reports() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("next", |_, _| async { Ok(json!(null)) }),
+        sandbox::tool("market").action("next", |_, _: zembed::Value| async { Ok(json!(null)) }),
     )?;
     let mut session = sandbox.js.new_session()?;
     let result = wait(session.exec(
@@ -235,7 +235,7 @@ fn simultaneous_replies_and_timers_reach_the_guest_in_order()
     let sandbox = Sandbox::with_tool(
         sandbox::tool("market")
             .action("echo", |_, input| async move { Ok(input) })
-            .action("spin", |_, _| spin(200)),
+            .action("spin", |_, _: zembed::Value| spin(200)),
     )?;
     let mut session = sandbox.js.new_session()?;
     // Both echoes settle in one poll, so the second waits in the ready queue for the next turn.
@@ -280,7 +280,7 @@ fn simultaneous_replies_and_timers_reach_the_guest_in_order()
 #[test]
 fn messages_share_the_output_budget() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("next", |_, _| async { Ok(json!(null)) }),
+        sandbox::tool("market").action("next", |_, _: zembed::Value| async { Ok(json!(null)) }),
     )?;
     let mut session = sandbox.js.new_session()?;
     // The texts leave 8 bytes of the 16 MiB budget. A message costs its name and its JSON data,

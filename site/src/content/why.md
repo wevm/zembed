@@ -71,8 +71,10 @@ std.debug.print("{s}\n", .{quote.output[0].text});
 // The script prices an order and returns only the total.
 let sandbox = Sandbox::with_tool(
     sandbox::tool("shop")
-        .action("price", |_, _| async { Ok(zembed::json!(40)) })
-        .action("taxRate", |_, _| async {
+        .action("price", |_, _: zembed::Value| async {
+            Ok(zembed::json!(40))
+        })
+        .action("taxRate", |_, _: zembed::Value| async {
             Ok(zembed::json!(0.05))
         }),
 )?;

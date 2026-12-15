@@ -4,6 +4,7 @@ pub use crate::native::Store;
 use crate::{
     ActionError, Call, Cell, Error, ExecOptions, Language, Output, Run, RunError, Value, native,
 };
+use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -153,16 +154,19 @@ fn valid_name(name: &str) -> bool {
 }
 
 impl Tool {
-    /// Register a custom action for the invocation and JSON input. Installation rejects
-    /// duplicate names and attempts to extend a built-in tool.
-    /// Each call owns its future, so calls can overlap. Cancellation drops the future.
+    /// Register a custom action. Its input type is its schema: serde reads the guest's
+    /// argument into `T`, and a mismatch rejects the call with `Invalid input: ...` before
+    /// the handler runs. `Value` accepts any JSON. Installation rejects duplicate names and
+    /// attempts to extend a built-in tool. Each call owns its future, so calls can overlap.
+    /// Cancellation drops the future.
     #[must_use]
-    pub fn action<F>(
+    pub fn action<T, F>(
         mut self,
         name: impl Into<String>,
-        handler: impl Fn(Invocation, Value) -> F + Send + Sync + 'static,
+        handler: impl Fn(Invocation, T) -> F + Send + Sync + 'static,
     ) -> Self
     where
+        T: DeserializeOwned,
         F: Future<Output = Result<Value, ActionError>> + Send + 'static,
     {
         let ToolKind::Custom(_, actions, _) = &mut self.0 else {
@@ -170,25 +174,29 @@ impl Tool {
         };
         actions.push((
             name.into(),
-            Box::new(move |context, input| Box::pin(handler(context, input))),
+            Box::new(move |context, input| match parse::<T>(input) {
+                Ok(input) => Box::pin(handler(context, input)),
+                Err(error) => Box::pin(std::future::ready(Err(error))),
+            }),
         ));
         self
     }
 
     /// Register a synchronous action. Guests call it without `await` and read its value at
-    /// once, so the handler takes only its input. Guests need the `web` feature's bridge.
-    /// Installation rejects a tool that mixes synchronous and asynchronous actions.
+    /// once, so the handler takes only its input, read into `T` as [`Tool::action`] reads it.
+    /// Guests need the `web` feature's bridge. Installation rejects a tool that mixes
+    /// synchronous and asynchronous actions.
     #[must_use]
-    pub fn sync_action(
+    pub fn sync_action<T: DeserializeOwned>(
         mut self,
         name: impl Into<String>,
-        handler: impl Fn(Value) -> Result<Value, ActionError> + Send + Sync + 'static,
+        handler: impl Fn(T) -> Result<Value, ActionError> + Send + Sync + 'static,
     ) -> Self {
         let ToolKind::Custom(_, actions, sync) = &mut self.0 else {
             return Self(ToolKind::Invalid);
         };
         let name = name.into();
-        let handler: SyncHandler = Arc::new(handler);
+        let handler: SyncHandler = Arc::new(move |input| handler(parse(input)?));
         let host = Arc::clone(&handler);
         actions.push((
             name.clone(),
@@ -197,6 +205,10 @@ impl Tool {
         sync.push((name, handler));
         self
     }
+}
+
+fn parse<T: DeserializeOwned>(input: Value) -> Result<T, ActionError> {
+    serde_json::from_value(input).map_err(|error| ActionError(format!("Invalid input: {error}")))
 }
 
 impl From<JavaScriptOptions> for Tool {

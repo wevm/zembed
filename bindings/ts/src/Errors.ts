@@ -1,5 +1,6 @@
 /**
- * Distinguishes host failures from guest exceptions in a cell report.
+ * Distinguishes host failures from guest exceptions in a cell report, and lets an action
+ * reject a call with a message for the guest.
  * @module
  */
 
@@ -21,6 +22,16 @@ export type Code =
   | 'timer-limit'
   | 'unknown-call'
   | 'unsupported-language'
+
+/**
+ * Thrown by an action handler to reject a call with this message. The guest receives the
+ * message verbatim, so it must hold no private host details. Other throws reach the guest as
+ * `Tool failed`.
+ */
+export class ActionError extends Error {
+  /** Error class identifier. */
+  override readonly name = 'Errors.ActionError'
+}
 
 /** Thrown by the host, never by guest code. */
 export class HostError extends Error {

@@ -182,6 +182,9 @@ catalogs:
     zile:
       specifier: 0.0.31
       version: 0.0.31
+    zod:
+      specifier: 4.6.7
+      version: 4.6.7
 
 packageExtensionsChecksum: sha256-ZeLtBKClW1FLqWBGIsM6DO13ksy++qLARN/XyTZiG14=
 
@@ -207,6 +210,9 @@ importers:
       zile:
         specifier: 'catalog:'
         version: 0.0.31(typescript@7.0.2)
+      zod:
+        specifier: 'catalog:'
+        version: 4.6.7
 
 packages:
 
@@ -1479,6 +1485,9 @@ packages:
       typescript:
         optional: true
 
+  zod@4.6.7:
+    resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
+
 snapshots:
 
   '@babel/code-frame@7.29.17':
@@ -2406,3 +2415,5 @@ snapshots:
       typescript: 7.0.2
     transitivePeerDependencies:
       - svelte
+
+  zod@4.6.7: {}

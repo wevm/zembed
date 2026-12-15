@@ -4,41 +4,36 @@ A custom tool exposes application actions to the host and its scripts. A harness
 
 Register a tool with `tool({ name, actions })` from `zembed/tools`. Zig passes `sdk.tool(.{ .name, .actions })`, where each action names a `run` callback and an optional `context`. Rust chains `sandbox::tool(name).action(name, handler)` and installs it with `Sandbox::with_tool` or `Create::tools`.
 
-A handler runs with the host's authority, outside the sandbox. Its input is JSON from the caller, often a script the model wrote. Validate the shape and range of every input before acting on it, and return only JSON.
+A handler runs with the host's authority, outside the sandbox. Its input is JSON from the caller, often a script the model wrote. Give each action an input type, so the SDK rejects a wrong shape before the handler runs, and return only JSON.
 
-|Language|Handler receives|Rejects with|
-|---|---|---|
-|TypeScript|`input` and an `Invocation` with `id`, `sandbox` and `signal`|A throw or rejected promise|
-|Zig|`context`, `io` and an `Invocation` with `id`, `name`, `input`, `omitted` and `sandbox`|`.{ .message = ... }`|
-|Rust|An `Invocation` with `id` and `sandbox`, then the input `Value`|`Err(ActionError)`|
+|Language|Input type|Handler receives|Rejects with|
+|---|---|---|---|
+|TypeScript|`action({ input, run })` with any [Standard Schema](https://standardschema.dev), such as Zod|`input` and an `Invocation` with `id`, `sandbox` and `signal`|`throw new Errors.ActionError(message)`|
+|Zig|`sdk.action(Input, run)`, parsed by `std.json`|`context`, `io`, an `Invocation` and the parsed `Input`|`.{ .message = ... }`|
+|Rust|Any `Deserialize` type, parsed by serde|An `Invocation` with `id` and `sandbox`, then the input|`Err(ActionError)`|
+
+A mismatch rejects the call with the parser's message: the schema's issues in TypeScript, `Invalid input: ` and serde's message in Rust, and `Invalid input: ` and the parse error's name in Zig. An untyped handler receives raw JSON: a plain function in TypeScript, `zembed::Value` in Rust, and `Invocation.input` in Zig.
 
 The invocation's `sandbox` is a scoped view with the caller's grants, not the owner. It expires when the handler returns. TypeScript's `signal` aborts when the caller stops or the action returns. Zig handlers observe cancellation through `io`, and Rust drops the handler's future.
 
-A script never sees host exceptions. In TypeScript, any throw reaches the guest as `Tool failed`. Zig and Rust send a handler's message verbatim, so leave private host details out of it. Their other host errors reach the guest as `Tool failed`, and a refusal as `Denied`. A direct host call receives the original error.
+A script never sees host exceptions. In TypeScript, a throw reaches the guest as `Tool failed` unless it is an `Errors.ActionError`. Zig and Rust send a handler's message verbatim. Their other host errors reach the guest as `Tool failed`, and a refusal as `Denied`. Leave private host details out of every message a guest can read. A direct host call receives the original error.
 
 A [scope](#permissions) grants a whole tool, never one action. Put actions that need different grants in separate tools, such as `catalog` for reads and `orders` for writes.
 
-**Example: validate the input.** The `quote` action accepts a whole number of units. The script prints one quote, then catches the rejection of a string.
+**Example: type the input.** The `quote` action accepts a whole number of units. The script prints one quote, then catches the rejection of a string.
 
 ```ts
-// Validate the input before the handler uses it.
+// Parse the input before the handler uses it.
 import { Sandbox } from 'zembed'
-import { tool } from 'zembed/tools'
+import { action, tool } from 'zembed/tools'
+import { z } from 'zod'
 
+const quote = action({
+  input: z.number().int().nonnegative(), // [!code highlight]
+  run: (units) => units * 21,
+})
 await using sandbox = await Sandbox.create({
-  tools: [
-    tool({
-      name: 'market',
-      actions: {
-        quote(units: number) {
-          // [!code highlight:2]
-          if (!Number.isSafeInteger(units) || units < 0)
-            throw new Error('Expected a whole number')
-          return units * 21
-        },
-      },
-    }),
-  ],
+  tools: [tool({ name: 'market', actions: { quote } })],
 })
 
 const source = `
@@ -54,28 +49,19 @@ console.log(result.output)
 ```
 
 ```zig
-// Validate the input before the handler uses it.
+// Parse the input before the handler uses it.
 const Market = struct {
-    reply: [24]u8 = undefined,
-
-    fn quote(context: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-        const market: *@This() = @ptrCast(@alignCast(context.?));
-        // [!code highlight:2]
-        const units = std.fmt.parseInt(u32, call.input, 10) catch
-            return .{ .message = "Expected a whole number" };
-        const total: u64 = @as(u64, units) * 21;
-        const reply = std.fmt.bufPrint(&market.reply, "{d}", .{total});
-        return .{ .value = reply catch unreachable };
+    fn quote(_: ?*anyopaque, _: std.Io, _: sdk.Invocation, units: u32) std.Io.Cancelable!sdk.Answer {
+        return .{ .value = if (units == 2) "42" else "0" };
     }
 };
-var market: Market = .{};
+
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.tool(.{
         .name = "market",
         .actions = &.{.{
             .name = "quote",
-            .run = Market.quote,
-            .context = &market,
+            .run = sdk.action(u32, Market.quote), // [!code highlight]
         }},
     })},
 });
@@ -95,15 +81,10 @@ std.debug.print("{s}\n", .{result.output[1].text});
 ```
 
 ```rust
-// Validate the input before the handler uses it.
+// Parse the input before the handler uses it.
 let sandbox = Sandbox::with_tool(sandbox::tool("market").action(
     "quote",
-    |_, input| async move {
-        match input.as_u64() {
-            Some(units) => Ok(zembed::json!(units * 21)),
-            None => Err("Expected a whole number".into()), // [!code highlight]
-        }
-    },
+    |_, units: u64| async move { Ok(zembed::json!(units * 21)) }, // [!code highlight]
 ))?;
 
 let source = "
@@ -124,7 +105,7 @@ assert_eq!(
 );
 ```
 
-The script prints `42`, then `rejected`. The handler never multiplies the string.
+The script prints `42`, then `rejected`. The handler never sees the string.
 
 **Example: run a script from a handler.** The `bundle` action prices two units with a script it starts through its invocation's `sandbox`. That script calls `market.price` with the caller's grants and limits.
 
@@ -202,8 +183,10 @@ std.debug.print("{s}\n", .{answer.value});
 // Run a nested script through the invocation's view, not the owner.
 let sandbox = Sandbox::with_tool(
     sandbox::tool("market")
-        .action("price", |_, _| async { Ok(zembed::json!(21)) })
-        .action("bundle", |call, _| async move {
+        .action("price", |_, _: zembed::Value| async {
+            Ok(zembed::json!(21))
+        })
+        .action("bundle", |call, _: zembed::Value| async move {
             let source = "text(2 * await sandbox.market.price())";
             let run = call.sandbox.js.exec(source).await; // [!code highlight]
             let output = run.map_err(|e| e.to_string())?.output;
@@ -295,13 +278,15 @@ std.debug.print("{s}\n", .{result.output[0].text});
 let entries = std::sync::Mutex::new(Vec::<String>::new());
 let sandbox = Sandbox::with_tool(
     // [!code highlight]
-    sandbox::tool("ledger").sync_action("record", move |input| {
-        let item = input.as_str().ok_or("Expected an item")?;
-        let mut list =
-            entries.lock().map_err(|_| "Lock poisoned")?;
-        list.push(item.into());
-        Ok(zembed::json!(list.len() - 1))
-    }),
+    sandbox::tool("ledger").sync_action(
+        "record",
+        move |item: String| {
+            let mut list =
+                entries.lock().map_err(|_| "Lock poisoned")?;
+            list.push(item);
+            Ok(zembed::json!(list.len() - 1))
+        },
+    ),
 )?;
 
 let source = "

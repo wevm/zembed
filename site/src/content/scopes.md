@@ -58,7 +58,9 @@ std.debug.print("{s}\n", .{diag.tool.?});
 // Run one script without the market tool.
 let sandbox = Sandbox::with_tool(
     sandbox::tool("market")
-        .action("price", |_, _| async { Ok(zembed::json!(21)) }),
+        .action("price", |_, _: zembed::Value| async {
+            Ok(zembed::json!(21))
+        }),
 )?;
 
 let only_js = sandbox::Exec::default().tools(vec!["js".into()]); // [!code highlight]

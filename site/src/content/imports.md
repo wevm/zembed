@@ -64,7 +64,9 @@ std.debug.print("{s}\n", .{result.output[0].text});
 // Import the granted tools by name in a script.
 let sandbox = Sandbox::with_tool(
     sandbox::tool("market")
-        .action("price", |_, _| async { Ok(zembed::json!(21)) }),
+        .action("price", |_, _: zembed::Value| async {
+            Ok(zembed::json!(21))
+        }),
 )?;
 
 let source = "

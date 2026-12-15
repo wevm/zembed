@@ -49,8 +49,9 @@ async function invoke(
     const tool = Object.hasOwn(routes, name) && routes[name]
     if (typeof tool !== 'function') return { id, message: `Unknown tool: ${name}` }
     return { id, value: await tool(input, { id, signal }) }
-  } catch {
-    // Host exceptions can contain secrets. Only explicit cell.reject supplies a guest message.
+  } catch (error) {
+    // Host exceptions can contain secrets. Only an ActionError or cell.reject supplies a message.
+    if (error instanceof Errors.ActionError) return { id, message: error.message }
     return { id, message: 'Tool failed' }
   }
 }

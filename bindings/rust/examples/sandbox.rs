@@ -16,7 +16,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 async fn price() -> Result<(), Box<dyn Error>> {
     let sandbox = Sandbox::with_tool(
-        sandbox::tool("market").action("price", |_, _| async { Ok(json!(21)) }),
+        sandbox::tool("market").action("price", |_, _: zembed::Value| async { Ok(json!(21)) }),
     )?;
     let view =
         sandbox.scope(sandbox::Scope::default().tools(vec!["js".into(), "market".into()]))?;

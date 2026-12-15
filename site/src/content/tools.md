@@ -63,7 +63,9 @@ std.debug.print("{s}\n", .{result.output[0].text});
 // Register one action, then call it from the host and a script.
 let sandbox = Sandbox::with_tool(
     sandbox::tool("market")
-        .action("price", |_, _| async { Ok(zembed::json!(21)) }),
+        .action("price", |_, _: zembed::Value| async {
+            Ok(zembed::json!(21))
+        }),
 )?;
 
 let input = zembed::json!(null);

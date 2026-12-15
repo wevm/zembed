@@ -255,6 +255,16 @@ test "create: narrows variables and hosts but cannot add one" {
     try host.expectRun(box.js, read, "[\"test\",\"x\"]");
 }
 
+const Quote = struct {
+    symbol: []const u8,
+    units: u32,
+
+    fn run(_: ?*anyopaque, _: std.Io, _: sdk.Invocation, input: Quote) std.Io.Cancelable!sdk.Answer {
+        std.debug.assert(input.symbol.len != 0);
+        return .{ .value = if (input.units == 2) "42" else "0" };
+    }
+};
+
 test "registration: grants the named tool and nothing else" {
     var box = try Sandbox.create(gpa, io, .{
         .tools = &.{sdk.tool(.{
@@ -263,10 +273,22 @@ test "registration: grants the named tool and nothing else" {
                 .{ .name = "price", .run = host.price },
                 .{ .name = "echo", .run = host.echo },
                 .{ .name = "refuse", .run = host.refuse },
+                .{ .name = "quote", .run = sdk.action(Quote, Quote.run) },
             },
         })},
     });
     defer box.deinit();
+    // A typed action parses its input before the handler runs.
+    const quotes =
+        \\const reasons = []
+        \\for (const input of [{ symbol: 'A', units: 2 }, { symbol: 'A', units: -1 }, { units: 2 }]) {
+        \\  try { reasons.push(await sandbox.market.quote(input)) }
+        \\  catch (error) { reasons.push(error.message) }
+        \\}
+        \\text(JSON.stringify(reasons))
+    ;
+    const want = "[42,\"Invalid input: Overflow\",\"Invalid input: MissingField\"]";
+    try host.expectRun(box.js, quotes, want);
     try expectEqual(1, box.capabilities.tools.len);
     try expectEqualStrings("market", box.capabilities.tools[0]);
     try host.expectRun(box.js, "text(await sandbox.market.price())", "21");
