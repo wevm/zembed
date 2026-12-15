@@ -11,6 +11,8 @@ const Io = std.Io;
 const Arena = std.heap.ArenaAllocator;
 const max_pending = 256;
 const max_output = 16 << 20;
+/// The largest JSON context one cell accepts, in bytes.
+const max_context = 1 << 20;
 
 /// Unset fields inherit the tool limit, then the machine ceiling.
 pub const Limits = struct {
@@ -389,6 +391,9 @@ pub const State = struct {
 pub const Options = struct {
     /// JSON metadata for ALL_TOOLS, independent of the compiled source.
     all_tools: []const u8 = "[]",
+    /// Immutable JSON text for this cell alone, read as `context` from `zembed:cell`.
+    /// At most 1 MiB. Snapshots keep it. Null leaves `context` undefined.
+    context: ?[]const u8 = null,
     language: Language = .js,
     limits: Limits = .{},
     stored: []const Stored = &.{},
@@ -401,6 +406,8 @@ pub const Options = struct {
 /// The host, grants and memory stay fixed for the life of the session.
 pub const SessionOptions = struct {
     all_tools: []const u8 = "[]",
+    /// Immutable JSON text for every turn of this session, as for `Options.context`.
+    context: ?[]const u8 = null,
     limits: Limits = .{},
     stored: []const Stored = &.{},
     storage_bytes: ?u32 = null,
@@ -472,15 +479,21 @@ const CellContext = struct {
             if (!try std.json.validate(gpa, entry.value)) return error.InvalidJson;
         }
         if (!try std.json.validate(gpa, options.all_tools)) return error.InvalidJson;
+        if (options.context) |attached| {
+            if (attached.len > max_context) return error.Limit;
+            if (!try std.json.validate(gpa, attached)) return error.InvalidJson;
+        }
         const names = try runtime.policy.toolNames(gpa);
         defer gpa.free(names);
         const context = try gpa.print(
-            "{{\"ordered\":true,\"room\":{d},\"stored\":{f},\"all_tools\":{s},\"grants\":{f}}}",
+            "{{\"ordered\":true,\"room\":{d},\"stored\":{f},\"all_tools\":{s},\"grants\":{f}{s}{s}}}",
             .{
                 storage,
                 std.json.fmt(options.stored, .{}),
                 options.all_tools,
                 std.json.fmt(names, .{}),
+                if (options.context == null) "" else ",\"context\":",
+                options.context orelse "",
             },
         );
         defer gpa.free(context);
@@ -2393,6 +2406,7 @@ pub const Sandbox = struct {
         pub fn spawn(self: *const JavaScript, source: []const u8, options: Options) Error!Cell {
             return self.session.runtime.create(.{
                 .all_tools = options.all_tools,
+                .context = options.context,
                 .limits = options.limits,
                 .stored = options.stored,
                 .storage_bytes = options.storage_bytes,

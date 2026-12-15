@@ -104,6 +104,9 @@ pub enum Language {
     Ts,
 }
 
+/// The largest serialized context one cell accepts, in bytes.
+const MAX_CONTEXT: usize = 1 << 20;
+
 /// Persistent JSON values by key.
 pub type Stored = BTreeMap<String, Value>;
 
@@ -121,6 +124,9 @@ pub struct SpawnOptions<'a> {
     pub stored: Stored,
     /// JSON metadata exposed as `ALL_TOOLS` without changing the compiled source.
     pub all_tools: Option<&'a serde_json::value::RawValue>,
+    /// Immutable JSON for this cell alone, read as `context` from `zembed:cell`.
+    /// At most 1 MiB once serialized. Snapshots keep it.
+    pub context: Option<Value>,
     /// Room for new writes, in the prelude's units of key and JSON string length.
     pub storage_bytes: u32,
 }
@@ -134,12 +140,20 @@ impl Default for SpawnOptions<'_> {
             sandbox: Grants::default(),
             stored: Stored::new(),
             all_tools: None,
+            context: None,
             storage_bytes: 1 << 20,
         }
     }
 }
 
 impl<'a> SpawnOptions<'a> {
+    /// Attach immutable JSON that the cell reads from `zembed:cell`.
+    #[must_use]
+    pub fn context(mut self, context: Value) -> Self {
+        self.context = Some(context);
+        self
+    }
+
     /// Choose the parser for this module.
     #[must_use]
     pub const fn language(mut self, language: Language) -> Self {
@@ -374,6 +388,7 @@ impl sandbox::JavaScript {
             limits: options.limits,
             stored: options.stored,
             all_tools: options.all_tools,
+            context: options.context,
             storage_bytes: options.storage_bytes,
             #[cfg(feature = "web")]
             sandbox: options.sandbox,
@@ -397,7 +412,7 @@ impl sandbox::JavaScript {
             value: String,
         }
         #[derive(serde::Serialize)]
-        struct Context<'a> {
+        struct Init<'a> {
             stored: Vec<Entry>,
             room: u32,
             ordered: bool,
@@ -405,9 +420,22 @@ impl sandbox::JavaScript {
             grants: Option<Vec<&'a str>>,
             #[serde(skip_serializing_if = "Option::is_none")]
             all_tools: Option<&'a serde_json::value::RawValue>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            context: Option<&'a serde_json::value::RawValue>,
         }
         self.check()?;
-        let context = serde_json::to_string(&Context {
+        let attached = options
+            .context
+            .as_ref()
+            .map(serde_json::value::to_raw_value)
+            .transpose()?;
+        if attached
+            .as_ref()
+            .is_some_and(|raw| raw.get().len() > MAX_CONTEXT)
+        {
+            return Err(Error::Limit);
+        }
+        let context = serde_json::to_string(&Init {
             stored: options
                 .stored
                 .into_iter()
@@ -424,6 +452,7 @@ impl sandbox::JavaScript {
             ordered: true,
             grants: session.then(|| self.names()),
             all_tools: options.all_tools,
+            context: attached.as_deref(),
         })?;
         let handle = native::Handle::open(
             previous.map(|cell| cell.handle),

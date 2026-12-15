@@ -12,9 +12,23 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   // Sandbox cells fill these once. Manual cells leave them unset and import nothing.
   let imports
   let namespace
+  let cell
   slot[11] = (context) => {
     const data = JSON.parse(context)
     if (data.ordered) {
+      // The host attaches context to this cell only. Children and other cells never see it.
+      // Freeze the parsed tree with an explicit stack. It holds only plain objects and arrays.
+      const stack = [data.context]
+      while (stack.length > 0) {
+        const value = stack.pop()
+        if (value === null || typeof value !== 'object' || Object.isFrozen(value)) continue
+        Object.freeze(value)
+        for (const key of Object.keys(value)) stack.push(value[key])
+      }
+      cell = Object.create(null)
+      cell.context = data.context
+      Object.defineProperty(cell, Symbol.toStringTag, { value: 'Module' })
+      Object.freeze(cell)
       order = []
       let active
       let selected
@@ -312,10 +326,11 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
     if (!link) return (async () => {
       id = String(id)
       if (id === 'zembed') return imports?.() ?? missing()
+      if (id === 'zembed:cell') return cell ?? missing()
       if (imageImport) return imageImport(id, name)
       return missing()
     })()
-    const exports = id === 'zembed' ? imports?.() : imageImport?.link?.(id)
+    const exports = id === 'zembed' ? imports?.() : id === 'zembed:cell' ? cell : imageImport?.link?.(id)
     if (!exports) return missing()
     if (name === null) return exports
     if (name in exports) return exports[name]

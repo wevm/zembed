@@ -1797,3 +1797,48 @@ fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
     );
     Ok(())
 }
+
+#[test]
+fn cell_context_stays_with_one_cell() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let cell = sandbox.js.spawn_with(
+        "import * as cell from 'zembed:cell'
+        text([cell.context.root, Object.isFrozen(cell.context.tags), Object.keys(cell)])",
+        SpawnOptions::default().context(json!({"root": "/", "tags": ["a"]})),
+    )?;
+    assert_eq!(
+        cell.state().events,
+        [Event::Output(Output::Text(
+            r#"["/",true,["context"]]"#.into()
+        ))]
+    );
+    let mut session = sandbox
+        .js
+        .session()
+        .create(SessionOptions::default().context(json!({"n": 21})))?;
+    let turn = wait(session.exec(
+        "import * as cell from 'zembed:cell'
+        const child = await sandbox.js.exec(
+          \"import * as cell from 'zembed:cell'; text(String(cell.context))\")
+        text([cell.context.n * 2, child.output[0].text])",
+    ))?;
+    assert_eq!(turn.output, [Output::Text(r#"[42,"undefined"]"#.into())]);
+    // The serialized context may fill 1 MiB, quotes included, and no more.
+    let length = "import * as cell from 'zembed:cell'; text(cell.context.length)";
+    let full = sandbox.js.spawn_with(
+        length,
+        SpawnOptions::default().context(json!("x".repeat((1 << 20) - 2))),
+    )?;
+    assert_eq!(
+        full.state().events,
+        [Event::Output(Output::Text(((1 << 20) - 2).to_string()))]
+    );
+    assert!(matches!(
+        sandbox.js.spawn_with(
+            length,
+            SpawnOptions::default().context(json!("x".repeat((1 << 20) - 1))),
+        ),
+        Err(Error::Limit)
+    ));
+    Ok(())
+}

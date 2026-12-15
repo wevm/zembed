@@ -950,3 +950,40 @@ describe('sessions', () => {
     }
   })
 })
+
+describe('zembed:cell', () => {
+  test('attaches immutable context to one cell or session and hides it from children', async () => {
+    await using sandbox = await Sandbox.create()
+    const read = `import * as cell from 'zembed:cell'
+      text([cell.context.root, Object.isFrozen(cell.context.tags), Object.keys(cell)])`
+    const cell = sandbox.js.spawn(read, { context: { root: '/', tags: ['a'] } })
+    expect(cell.state.events).toStrictEqual([{ text: '["/",true,["context"]]', type: 'text' }])
+    cell.close()
+
+    const session = sandbox.js.session.create({ context: { n: 21 } })
+    try {
+      // Turns share one realm, so a second static import would redeclare the binding.
+      await session.exec(`globalThis.first = (await import('zembed:cell')).context`)
+      const turn = await session.exec(`import * as cell from 'zembed:cell'
+        const child = await sandbox.js.exec(
+          "import * as cell from 'zembed:cell'; text(String(cell.context))")
+        text([cell.context === first, cell.context.n * 2, child.output[0].text])`)
+      expect(turn.output).toStrictEqual([{ text: '[true,42,"undefined"]', type: 'text' }])
+    } finally {
+      session.close()
+    }
+
+    // The serialized context may fill 1 MiB, quotes included, and no more.
+    const length = `import * as cell from 'zembed:cell'; text(cell.context.length)`
+    const full = sandbox.js.spawn(length, { context: 'x'.repeat((1 << 20) - 2) })
+    expect(full.state.events).toStrictEqual([{ text: String((1 << 20) - 2), type: 'text' }])
+    full.close()
+    expect(() => sandbox.js.spawn(length, { context: 'x'.repeat((1 << 20) - 1) })).toThrow(
+      expect.objectContaining({ code: 'invalid-limit' }),
+    )
+    // @ts-expect-error A function is not JSON.
+    expect(() => sandbox.js.spawn(length, { context: () => 1 })).toThrow(
+      expect.objectContaining({ code: 'invalid-json' }),
+    )
+  })
+})

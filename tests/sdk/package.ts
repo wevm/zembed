@@ -27,6 +27,7 @@ function run(source: string) {
 }
 
 run('bindings/ts/examples/basic.ts')
+run('bindings/ts/examples/inputs.ts')
 run('bindings/ts/examples/os.ts')
 run('bindings/ts/examples/store.ts')
 

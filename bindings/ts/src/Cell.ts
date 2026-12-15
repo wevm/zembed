@@ -283,6 +283,11 @@ export declare namespace spawn {
   type Options = {
     /** JSON metadata for ALL_TOOLS, independent of the compiled source. @default [] */
     allTools?: Json
+    /**
+     * Immutable JSON for this cell alone, read as `context` from `zembed:cell`.
+     * The host serializes it apart from the source, up to 1 MiB. Snapshots keep it.
+     */
+    context?: Json
     /** Source syntax. TypeScript requires the typed wasm module. @default 'js' */
     language?: 'js' | 'ts'
     /** Heap and instruction limits. */

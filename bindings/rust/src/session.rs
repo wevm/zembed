@@ -18,6 +18,8 @@ pub struct SessionOptions<'a> {
     pub stored: Stored,
     /// Metadata for `ALL_TOOLS`.
     pub all_tools: Option<&'a serde_json::value::RawValue>,
+    /// Immutable JSON for every turn, read as `context` from `zembed:cell`.
+    pub context: Option<Value>,
     /// Room for writes across all turns.
     pub storage_bytes: u32,
 }
@@ -30,6 +32,7 @@ impl Default for SessionOptions<'_> {
             sandbox: Grants::default(),
             stored: Stored::new(),
             all_tools: None,
+            context: None,
             storage_bytes: 1 << 20,
         }
     }
@@ -40,6 +43,13 @@ impl SessionOptions<'_> {
     #[must_use]
     pub fn stored(mut self, stored: Stored) -> Self {
         self.stored = stored;
+        self
+    }
+
+    /// Attach immutable JSON that every turn reads from `zembed:cell`.
+    #[must_use]
+    pub fn context(mut self, context: Value) -> Self {
+        self.context = Some(context);
         self
     }
 }

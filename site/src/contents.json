@@ -27,6 +27,7 @@
   ],
   "JavaScript cells": [
     "states",
+    "inputs",
     "slices",
     "snapshots",
     "restore",

@@ -52,6 +52,19 @@ const cases = [
     start: 'waiting[2,]setTimeout:1:123|clear:1|b:2:0|',
     resume: 'waiting[2,]ok[]text:caught|',
   },
+  {
+    // The context crosses the snapshot without entering the source, and stays frozen.
+    context: { list: [1], n: 7, root: '/' },
+    source: `
+      import * as cell from 'zembed:cell'
+      const n: number = await tools.a(cell.context.n)
+      let refused = false
+      try { cell.context.list.push(2) } catch { refused = true }
+      text([n, cell.context.root, refused, cell.context.list, Object.isFrozen(cell)])`,
+    slice: 0,
+    start: 'waiting[1,]a:1:7|',
+    resume: 'waiting[1,]ok[]text:[42,"/",true,[1],true]|',
+  },
 ] as const
 
 type Scenario = (typeof cases)[number]
@@ -64,7 +77,9 @@ function native(path: string): Worker {
   return (scenario, snapshot) => {
     const args = [scenario.source, String(scenario.slice)]
     if ('next' in scenario) args.push(scenario.next)
+    const context = 'context' in scenario ? JSON.stringify(scenario.context) : undefined
     const bytes = child.execFileSync(path, args, {
+      env: { ...process.env, ...(context !== undefined && { ZEMBED_CONTEXT: context }) },
       input: snapshot ?? new Uint8Array(),
       maxBuffer: 9 << 20,
       timeout: 10000,
@@ -104,6 +119,7 @@ const wasm: Worker = (scenario, snapshot) => {
     }
   }
   const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn(scenario.source, {
+    ...('context' in scenario && { context: scenario.context }),
     language: 'ts', limits: { slice: scenario.slice },
   })
   try {

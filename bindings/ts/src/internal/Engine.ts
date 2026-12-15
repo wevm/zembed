@@ -531,9 +531,13 @@ function allocate(host: Reactor, options: spawn.Options) {
   const { bind, defaults, validate, wasm } = host
   const { limits = {}, sandbox = {}, storageBytes = 1 << 20, stored = {} } = options
   validate(sandbox)
+  const attached = options.context === undefined ? undefined : serialize(options.context)
+  if (attached !== undefined && encoder.encode(attached).length > 1 << 20)
+    throw new Errors.HostError('invalid-limit', 'Cell context exceeds 1 MiB.')
   const context = JSON.stringify({
     grants: defaults.bindings().names,
     all_tools: options.allTools,
+    context: options.context,
     ordered: true,
     room: limit(storageBytes, 0xffffffff),
     stored: Object.entries(stored).map((entry) => ({
@@ -656,6 +660,7 @@ export async function create(defaults: Policy.Defaults): Promise<
       exclusive(() => {
         validateInput(source, input, [
           'allTools',
+          'context',
           'language',
           'limits',
           'sandbox',

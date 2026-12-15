@@ -65,12 +65,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if input.is_empty() {
-        let mut cell = sandbox.js.spawn_with(
-            source.as_deref().ok_or("missing source")?,
-            SpawnOptions::default()
-                .language(Language::Ts)
-                .slice(slice.ok_or("missing slice")?.parse()?),
-        )?;
+        let mut options = SpawnOptions::default()
+            .language(Language::Ts)
+            .slice(slice.ok_or("missing slice")?.parse()?);
+        if let Ok(context) = std::env::var("ZEMBED_CONTEXT") {
+            options = options.context(serde_json::from_str(&context)?);
+        }
+        let mut cell = sandbox
+            .js
+            .spawn_with(source.as_deref().ok_or("missing source")?, options)?;
         describe(cell.state(), &mut out)?;
         writeln!(out)?;
         out.write_all(&cell.snapshot()?)?;

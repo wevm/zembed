@@ -42,7 +42,7 @@ On the owner, `javascript` accepts `lib`, `typescript`, `module` or `image`, `sa
 
 |Owner operation|Contract|
 |---|---|
-|`js.spawn`|Pass `source` and optionally `language`, `limits`, `allTools`, `stored`, `storageBytes` and `sandbox`. Returns a cell.|
+|`js.spawn`|Pass `source` and optionally `context`, `language`, `limits`, `allTools`, `stored`, `storageBytes` and `sandbox`. Returns a cell. See [cell inputs](#inputs).|
 |`js.session.create`|Same options except `source` and `language`. Returns an idle session.|
 |`js.restore`|Pass cell `snapshot` bytes and optional `limits` and `sandbox`.|
 |`js.session.restore`|Same inputs for a session checkpoint. Check `current` before the next turn.|

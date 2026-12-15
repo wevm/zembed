@@ -35,6 +35,7 @@ pub fn main(init: std.process.Init) !void {
         return stdout.interface.flush();
     }
     var cell = if (input.len == 0) try box.js.spawn(args[1], .{
+        .context = init.environ_map.get("ZEMBED_CONTEXT"),
         .language = .ts,
         .limits = .{ .slice = try std.fmt.parseInt(u64, args[2], 10) },
     }) else try box.js.restore(input);
