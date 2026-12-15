@@ -194,7 +194,7 @@ fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
         ))?,
         sandbox::Receipt {
             status: sandbox::Outcome::Failed(sandbox::Reason::Guest),
-            output: vec![],
+            output: vec![Output::Text("before".into())],
         }
     );
     assert_eq!(

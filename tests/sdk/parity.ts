@@ -220,11 +220,13 @@ const nested = [
   },
   {
     source: `const child = await sandbox.js.exec(\`
-      const blocked = await sandbox.js.exec("await sandbox.fs.readText({path:'denied'})")
-      text(blocked.reason)
+      const blocked = await sandbox.js.exec(
+        "text('before'); await sandbox.js.exec('');" +
+        "text('after'); await sandbox.fs.readText({path:'denied'})")
+      text([blocked.reason, blocked.output.map(item => item.text)])
     \`, { tools: ['js'] })
     text(child.output[0].text)`,
-    expected: 'permission-denied',
+    expected: '["permission-denied",["before","after"]]',
   },
   {
     source: `const short = await sandbox.js.exec('for (;;) {}', { limits: { fuel: 21000 } })

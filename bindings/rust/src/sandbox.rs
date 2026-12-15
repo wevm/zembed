@@ -1037,11 +1037,6 @@ impl Scoped {
         cell.update(status)?;
         let mut run = self.run(grants, false);
         let result = run.drive(&mut cell, ExecOptions::default(), None).await?;
-        let output = if matches!(run.stop, Some(Outcome::Failed(_))) {
-            vec![]
-        } else {
-            result.output
-        };
         let status = if let Some(stop) = run.stop {
             stop
         } else if result.status == Status::Done {
@@ -1051,7 +1046,10 @@ impl Scoped {
                 .limit()?
                 .map_or(Outcome::Failed(Reason::Guest), Outcome::Limited)
         };
-        Ok(Receipt { status, output })
+        Ok(Receipt {
+            status,
+            output: result.output,
+        })
     }
 }
 

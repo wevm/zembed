@@ -2114,8 +2114,7 @@ pub const Sandbox = struct {
             };
             return .{
                 .status = status,
-                .output = if (status == .cancelled or
-                    (status == .failed and self.status != null)) &.{} else result.output,
+                .output = if (status == .cancelled) &.{} else result.output,
                 .arena = result.arena,
             };
         }
