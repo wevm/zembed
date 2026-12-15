@@ -1,5 +1,6 @@
 /**
- * Formats the TypeScript, Zig and Rust examples in the manual with each language's formatter.
+ * Formats the TypeScript, Zig and Rust examples in the manual and the root README with each
+ * language's formatter.
  * Pass `--check` to list unformatted chapters and exit 1 instead of writing.
  * @module
  */
@@ -11,10 +12,11 @@ const check = process.argv.includes('--check')
 const site = path.resolve(import.meta.dirname, '..')
 const directory = path.join(site, 'src/content')
 const oxfmt = path.join(site, 'node_modules/.bin/oxfmt')
-const config = path.join(import.meta.dirname, 'snippets.oxfmtrc.json')
-
-/** Width of a formatted line. The manual's column shows about 70 monospace characters. */
-const width = 68
+/** Line widths: the manual's column shows about 70 monospace characters, GitHub about 100. */
+const styles = {
+  manual: { config: path.join(import.meta.dirname, 'snippets.oxfmtrc.json'), width: 68 },
+  readme: { config: path.join(import.meta.dirname, 'readme.oxfmtrc.json'), width: 100 },
+} as const
 
 function run(command: string, args: readonly string[], input: string) {
   const result = childProcess.spawnSync(command, args, { encoding: 'utf8', input })
@@ -35,15 +37,15 @@ function wrapped(code: string, open: string, format: (source: string) => string 
     .join('\n')
 }
 
-function format(language: string, code: string) {
+function format(language: string, code: string, style: (typeof styles)[keyof typeof styles]) {
   if (language === 'ts')
-    return run(oxfmt, ['-c', config, '--stdin-filepath', 'example.ts'], code)?.trimEnd()
+    return run(oxfmt, ['-c', style.config, '--stdin-filepath', 'example.ts'], code)?.trimEnd()
   if (language === 'zig') {
     const zig = (source: string) => run('zig', ['fmt', '--stdin'], source)
     return wrapped(code, 'fn example() void {', zig) ?? zig(code)?.trimEnd()
   }
   if (language === 'rust') {
-    const options = ['--edition', '2024', '--config', `max_width=${width + 4}`]
+    const options = ['--edition', '2024', '--config', `max_width=${style.width + 4}`]
     const rust = (source: string) => run('rustfmt', options, source)
     return wrapped(code, 'async fn example() {', rust)
   }
@@ -51,19 +53,29 @@ function format(language: string, code: string) {
 }
 
 const failures: string[] = []
-for (const file of fs.readdirSync(directory).filter((name) => name.endsWith('.md')).sort()) {
-  const source = fs.readFileSync(path.join(directory, file), 'utf8')
+// The README shows the same examples as the manual, so it follows the same format.
+const files = [
+  ...fs
+    .readdirSync(directory)
+    .filter((name) => name.endsWith('.md'))
+    .sort()
+    .map((name) => path.join(directory, name)),
+  path.join(site, '../README.md'),
+]
+for (const file of files) {
+  const source = fs.readFileSync(file, 'utf8')
+  const style = file.endsWith('README.md') ? styles.readme : styles.manual
   const output = source.replace(/^```(ts|zig|rust)\n([\s\S]*?)\n```$/gm, (fence, language, code) => {
-    const formatted = format(language, code)
+    const formatted = format(language, code, style)
     if (formatted === undefined) {
-      failures.push(`${file}: ${language} example does not parse`)
+      failures.push(`${path.relative(site, file)}: ${language} example does not parse`)
       return fence
     }
     return `\`\`\`${language}\n${formatted}\n\`\`\``
   })
   if (output === source) continue
-  if (check) failures.push(`${file}: run pnpm format`)
-  else fs.writeFileSync(path.join(directory, file), output)
+  if (check) failures.push(`${path.relative(site, file)}: run pnpm format`)
+  else fs.writeFileSync(file, output)
 }
 
 for (const failure of failures) process.stderr.write(`${failure}\n`)

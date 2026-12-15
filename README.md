@@ -121,10 +121,14 @@ console.log(result.output)
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
-await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['node', 'esnext.intl'] })] })
+await using sandbox = await Sandbox.create({
+  tools: [javascript({ lib: ['node', 'esnext.intl'] })],
+})
 
 // Prints 2027-01-01.
-const result = await sandbox.js.exec(`text(Temporal.PlainDate.from('2026-12-31').add({ days: 1 }).toString())`)
+const result = await sandbox.js.exec(
+  `text(Temporal.PlainDate.from('2026-12-31').add({ days: 1 }).toString())`,
+)
 console.log(result.output)
 ```
 
