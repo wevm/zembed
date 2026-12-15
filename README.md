@@ -94,10 +94,10 @@ cargo add --git https://github.com/wevm/zembed zembed
 | Tool | Purpose | Status |
 | :--- | :--- | :---: |
 | [JavaScript](#javascript) | Run code and call other tools | ✅ |
-| [Filesystem](#filesystem) | Share private files across runs | ✅ |
+| [Filesystem](#filesystem) | Access and use files in a virtual filesystem | ✅ |
 | [Custom tools](#custom-tools) | Expose application actions | 🔌 |
-| [Shell](#shell) | Combine commands with pipes and redirection | 🚧 |
-| [Python](#python) | Run Python scripts | 🚧 |
+| [Shell](#shell) | Run commands in a virtual shell | 🚧 |
+| [Python](#python) | Run code | 🚧 |
 
 ✅ Included by default · 🔌 Register in the application · 🚧 Planned
 
@@ -158,7 +158,7 @@ cell.close()
 
 #### Call sandbox tools from JavaScript
 
-A script reaches the same tools as the host under `sandbox`, also named `tools`, so a tool name never clashes with a global. `sandbox.js.exec` runs another script, and `sandbox.fs` accesses the same private files. The child starts with fresh globals, inherits the parent’s tools by default and shares its resource limits.
+A script reaches the same tools as the host under `sandbox`, also named `tools`, so a tool name never clashes with a global. `sandbox.js.exec` runs another script, and `sandbox.fs` accesses the same files. The child starts with fresh globals, inherits the parent’s tools by default and shares its resource limits.
 
 ```ts
 import { Sandbox } from 'zembed'
@@ -178,7 +178,9 @@ console.log(result.output)
 
 ### Filesystem
 
-The application and its scripts share a private `/work` directory. The application can read and edit files without starting an interpreter.
+The sandbox holds a virtual filesystem that the application and its scripts share, starting in `/work`. The application can read and edit files without starting an interpreter.
+
+Scripts use the files through `sandbox.fs`. The [Node library](site/src/content/workspace.md) adds `node:fs`, `fs/promises` and `require('fs')` over the same files. Enable it with `javascript({ lib: ['node'] })` in TypeScript, `-Dlib=node` in Zig or the `node` feature in Rust.
 
 ```ts
 import { Sandbox } from 'zembed'
@@ -218,7 +220,7 @@ console.log(result.output)
 
 ### Shell
 
-**Planned.** The shell will run pipelines inside the sandbox.
+**Planned.** The sandbox will run commands in a virtual shell, without host executables.
 
 ```ts
 // Planned API. The SDK does not yet export sh().
@@ -234,7 +236,7 @@ console.log(result.output)
 
 ### Python
 
-**Planned.** The sandbox will run Python without a host Python installation.
+**Planned.** The sandbox will run Python code, without a host Python installation.
 
 ```ts
 // Planned API. The SDK does not yet export python().
