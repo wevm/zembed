@@ -34,7 +34,7 @@ fn main() -> io::Result<()> {
             env::var_os("TARGET"),
             "unsupported target"
         );
-        zig.arg("-Doptimize=ReleaseSafe");
+        zig.args(["-Dcpu=baseline", "-Doptimize=ReleaseSafe"]);
     }
     let out =
         PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("missing OUT_DIR"))?);
