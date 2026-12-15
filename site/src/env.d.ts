@@ -7,3 +7,8 @@ declare const __CHAPTERS__: readonly {
   title: string
 }[]
 declare const __INDEX__: ReturnType<import('minisearch').default['toJSON']>
+/** Sidebar groups in reading order. A planned item has a title and no chapter. */
+declare const __NAV__: readonly {
+  group: string
+  items: readonly ({ id: string; planned?: never } | { id?: never; planned: string })[]
+}[]

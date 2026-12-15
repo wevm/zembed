@@ -1,13 +1,43 @@
 # TypeScript
 
-Fresh `sandbox.js.exec` runs accept JavaScript and erasable TypeScript by default. Register `javascript({ typescript: false })` from `zembed/tools` for JavaScript alone.
+A harness can send TypeScript to a cell without a build step. The cell erases the types and runs the remaining JavaScript.
 
-Manual cells and session turns default to JavaScript. Pass `language: 'ts'` to `sandbox.js.spawn`, `session.spawn` or `session.exec` for each typed module. Run a separate type checker for static diagnostics.
+Fresh `sandbox.js.exec` runs accept JavaScript and erasable TypeScript by default. Register `javascript({ typescript: false })` from `zembed/tools` to accept JavaScript alone. Erasable syntax covers annotations, interfaces and type aliases. Enums and parameter properties need code generation, so the cell rejects them.
 
-**Example: share a function across languages.**
+Manual cells and session turns default to JavaScript. Pass `language: 'ts'` to `sandbox.js.spawn`, `session.spawn` or `session.exec` for each typed module. Zig takes `.language = .ts` and Rust takes `Language::Ts`.
 
-```js
-// Define a typed function and call it from JavaScript.
+The cell never checks types. Run a type checker on the host when the harness needs diagnostics.
+
+**Example: run a typed module.**
+
+```ts
+// Fresh runs accept type annotations by default.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const result = await sandbox.js.exec('const price: number = 21; text(price * 2)')
+console.log(result.output)
+```
+
+```zig
+// Fresh runs accept type annotations by default.
+var result = try sandbox.js.exec("const price: number = 21; text(price * 2)", .{});
+defer result.deinit();
+std.debug.print("{s}\n", .{result.output[0].text});
+```
+
+```rust
+// Fresh runs accept type annotations by default.
+let result = sandbox.js.exec("const price: number = 21; text(price * 2)").await?;
+assert_eq!(result.output, [zembed::Output::Text("42".into())]);
+```
+
+The run emits `42`.
+
+**Example: mix languages in a session.**
+
+```ts
+// Define a typed function, then call it from a JavaScript turn.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
@@ -21,7 +51,7 @@ try {
 ```
 
 ```zig
-// Switch syntax without changing the realm.
+// Define a typed function, then call it from a JavaScript turn.
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
 var first = try session.exec("globalThis.total = (n: number) => n * 21", .{ .language = .ts });
@@ -32,17 +62,18 @@ std.debug.print("{s}\n", .{next.output[0].text});
 ```
 
 ```rust
-// The second turn defaults to JavaScript.
+// Define a typed function, then call it from a JavaScript turn.
 use zembed::{ExecOptions, Language};
 let mut session = sandbox.js.new_session()?;
-session.exec_with("globalThis.total = (n: number) => n * 21", ExecOptions::default().language(Language::Ts),
-).await?;
-let next = session.spawn("text(total(2))")?;
-assert_eq!(next.state().status, zembed::Status::Ok);
+session
+    .exec_with("globalThis.total = (n: number) => n * 21", ExecOptions::default().language(Language::Ts))
+    .await?;
+let next = session.exec("text(total(2))").await?;
+assert_eq!(next.output, [zembed::Output::Text("42".into())]);
 ```
 
-The second turn calls `total(2)` and emits `42`.
+The second turn parses as JavaScript, calls `total(2)` and emits `42`.
 
-> **Syntax selection**
+> **Typed images**
 >
-> A request for TypeScript on an untyped cell image raises `unsupported-language`.
+> `javascript({ typescript: false })` loads the smaller module without the TypeScript parser. A request for `language: 'ts'` on that module throws `unsupported-language`.

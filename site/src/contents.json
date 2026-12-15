@@ -1,56 +1,75 @@
 {
   "Introduction": [
-    "install",
     "why",
-    "faq",
-    "benchmarks"
+    "install",
+    "concepts",
+    "comparison",
+    "benchmarks",
+    "faq"
   ],
   "Sandbox": [
     "sandbox",
-    "tools",
+    "errors",
     "permissions",
-    "fuel",
+    "scopes",
+    "limits",
     "cancellation",
-    "stores",
-    "errors"
+    "environment",
+    "clocks",
+    "persistence",
+    "typescript-sdk",
+    "zig-sdk",
+    "rust-sdk"
+  ],
+  "Tools": [
+    "tools",
+    "install-tools",
+    "custom-tools",
+    "guest-tools",
+    "imports"
   ],
   "JavaScript": [
-    "cells",
+    "javascript",
     "typescript",
-    "libraries"
-  ],
-  "JavaScript sessions": [
+    "libraries",
+    "intl",
+    "inputs",
+    "bytes",
+    "messages",
     "sessions",
     "storage",
-    "events",
-    "timers"
-  ],
-  "JavaScript cells": [
-    "states",
-    "inputs",
+    "timers",
+    "session-events",
+    "manual",
     "slices",
     "snapshots",
-    "restore",
-    "rejection",
     "recovery",
-    "portability"
+    "images",
+    { "planned": "Image API" }
   ],
-  "JavaScript environment": [
-    "workspace",
-    "sources",
-    "realms",
-    "images"
+  "Filesystem": [
+    "files",
+    "edits",
+    "node-fs",
+    "backends",
+    { "planned": "Mounts" }
   ],
-  "Native hosts": [
-    "zig",
-    "rust",
-    "cli"
+  "Shell": [
+    { "planned": "Run commands" },
+    { "planned": "Pipes and redirection" }
+  ],
+  "Python": [
+    { "planned": "Run Python" }
+  ],
+  "Network": [
+    { "planned": "Allow hosts" },
+    { "planned": "Custom transport" }
   ],
   "Reference": [
     "api",
     "migration",
-    "compression",
-    "registers",
-    "loops"
+    "cli",
+    "portability",
+    "internals"
   ]
 }

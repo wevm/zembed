@@ -1,15 +1,73 @@
-# Why zembed
+# Why Zembed
 
-zembed separates the freedom to write code from the authority to run it. The agent chooses how to combine operations. The harness decides which operations are available and how much of the host’s resources each run may use.
+An agent works best when it writes code. One script can call several actions, filter their results and return only what the model needs. Zembed lets a harness run that code without giving the agent a machine.
 
-**Embedded execution.** The sandbox runs inside the application, natively or through WebAssembly. The harness controls its lifetime without managing a separate process or service.
+**The agent writes the code, and the harness decides what it reaches.** A script calls only the [tools](#tools) the harness installs. [Permissions](#permissions) grant files, environment variables and hosts. A [view](#scopes) narrows them for one task.
 
-**Explicit permissions.** The harness chooses which tools to expose. [Scopes](#permissions) let it share a sandbox without giving every task the same access.
+**The sandbox runs inside the application.** The TypeScript SDK runs it on WebAssembly. The Zig and Rust SDKs run it natively. The harness creates and closes it like any other object, with no process or service to manage.
 
-**Bounded work.** The sandbox enforces [computation and memory limits](#fuel) independently of the code it runs. The harness can also [cancel](#cancellation) a run from outside the tool.
+**Limits hold whatever the code does.** [Fuel and heap ceilings](#limits) stop a runaway loop or allocation. The harness can [cancel](#cancellation) a run from outside at any time.
 
-**Resumable execution.** A [snapshot](#snapshots) preserves a suspended computation independently of the process that started it. The harness can resume from that point without running the tool again from the beginning.
+**Work resumes without running a tool twice.** A [snapshot](#snapshots) keeps a suspended computation as bytes. Another process can restore it and answer the call it waited on.
+
+**Example: return only the total.** The script calls two application actions and sends one number back. The quote and the tax rate never reach the model.
+
+```ts
+// The host registers two actions, and the script combines them.
+import { Sandbox } from 'zembed'
+import { tool } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'shop', actions: { price: () => 40, tax: () => 0.05 } })],
+})
+const result = await sandbox.js.exec(`
+  const [price, tax] = await Promise.all([sandbox.shop.price(), sandbox.shop.tax()])
+  text(price * (1 + tax))
+`)
+console.log(result.output)
+```
+
+```zig
+// Each action returns JSON bytes.
+const Shop = struct {
+    fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        return .{ .value = "40" };
+    }
+    fn tax(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        return .{ .value = "0.05" };
+    }
+};
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.tool(.{
+        .name = "shop",
+        .actions = &.{ .{ .name = "price", .run = Shop.price }, .{ .name = "tax", .run = Shop.tax } },
+    })},
+});
+defer sandbox.deinit();
+var result = try sandbox.js.exec(
+    \\const [price, tax] = await Promise.all([sandbox.shop.price(), sandbox.shop.tax()])
+    \\text(price * (1 + tax))
+, .{});
+defer result.deinit();
+std.debug.print("{s}\n", .{result.output[0].text});
+```
+
+```rust
+// Each action returns a future of a JSON value.
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("shop")
+        .action("price", |_, _| async { Ok(zembed::json!(40)) })
+        .action("tax", |_, _| async { Ok(zembed::json!(0.05)) }),
+)?;
+let result = sandbox.js.exec(
+    "const [price, tax] = await Promise.all([sandbox.shop.price(), sandbox.shop.tax()])
+    text(price * (1 + tax))",
+).await?;
+assert_eq!(result.output, [zembed::Output::Text("42".into())]);
+```
+
+The script prints `42`. The model reads one number instead of two tool results.
 
 > **Division of work**
 >
-> The application handles model calls, approvals and [external effects](#recovery). The sandbox controls which tools a guest can call.
+> The application owns model calls, approvals and [external effects](#recovery). The sandbox decides what a script can reach and how much work it can do.

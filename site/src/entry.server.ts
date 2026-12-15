@@ -11,6 +11,8 @@ const files = import.meta.glob<string>('./content/*.md', {
   query: '?raw',
 })
 const intro = `# zembed\n\n> ${Manual.description}\n\n`
+const chapters = (entries: readonly (string | { planned: string })[]) =>
+  entries.filter((entry) => typeof entry === 'string')
 
 function markdown(id: string, origin: string) {
   return files[`./content/${id}.md`]!.replace(
@@ -24,10 +26,11 @@ function directory(origin: string) {
     intro +
     `[Full manual](${origin}/llms-full.txt)\n\n` +
     Object.entries(contents)
+      .filter(([, entries]) => chapters(entries).length > 0)
       .map(
         ([title, entries]) =>
           `## ${title}\n\n` +
-          entries
+          chapters(entries)
             .map((id) => {
               const heading = files[`./content/${id}.md`]!.split('\n', 1)[0]!.slice(2)
               return `- [${heading}](${origin}/docs/${id}.md)`
@@ -62,9 +65,8 @@ export default {
       )
     if (pathname === '/llms.txt') return text(directory(origin))
     if (pathname === '/llms-full.txt' || pathname === '/manual.md') {
-      const chapters = Object.values(contents).flat()
       return text(
-        intro + chapters.map((id) => markdown(id, origin)).join('\n---\n\n'),
+        intro + chapters(Object.values(contents).flat()).map((id) => markdown(id, origin)).join('\n---\n\n'),
         pathname.endsWith('.md') ? 'text/markdown' : 'text/plain',
       )
     }

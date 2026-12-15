@@ -1,75 +1,64 @@
-# Cell inputs and messages
+# Cell inputs
 
-Attach data and binary input to one cell through options instead of source text, and receive messages without parsing output. The guest imports `zembed:cell` for both. The source stays fixed, so the host never escapes values into code.
+A harness can pass JSON data to a cell beside its source. The source stays fixed, so the host never escapes or interpolates values into code.
 
-`context` holds immutable JSON. The host serializes it apart from the source, up to 1 MiB. The guest reads `cell.context` deeply frozen, or `undefined` when the host passes none. Pass it to `js.exec`, `js.spawn` or `js.session.create`. A session shares one context across its turns.
+Pass `context` to `sandbox.js.exec`, `sandbox.js.spawn` or `sandbox.js.session.create`. The host serializes it apart from the source, up to 1 MiB. A larger context fails with `invalid-limit` in TypeScript, `error.Limit` in Zig and `Error::Limit` in Rust.
 
-A snapshot keeps the context. A child that `sandbox.js.exec` starts never sees it, and neither does any other cell.
+The guest imports `zembed:cell` and reads `cell.context`. The value is deeply frozen, so an assignment to it throws. It reads `undefined` when the host passes no context.
 
-`bytes` maps names to binary handles. `cell.bytes.take(name)` returns a handle's bytes as a `Uint8Array` once. A second take, an unknown name or a name from another cell throws a `TypeError`. A cell takes at most 256 handles, and their names and bytes together hold at most 8 MiB.
-
-The cell copies the bytes into its own heap and decodes each handle on its take. A snapshot keeps only the untaken handles, so a restore never revives consumed input.
+A session shares one context across all its turns. A [snapshot](#snapshots) keeps the context. A child run that the guest starts with `sandbox.js.exec` does not inherit it, and no other cell sees it. The guest passes a child its own with `sandbox.js.exec(source, { context })`, under the same 1 MiB cap.
 
 |Input|TypeScript|Zig|Rust|
 |---|---|---|---|
-|Context|`context: Json`|`.context` as JSON text|`context(Value)` on `Exec`, `SpawnOptions` or `SessionOptions`|
+|Context|`context: Json`|`.context` as JSON text|`context(Value)` on `Exec` or `SpawnOptions`|
+|Session context|`session.create({ context })`|`SessionOptions.context`|`SessionOptions::context(Value)`|
 |Oversize context|`invalid-limit`|`error.Limit`|`Error::Limit`|
-|Bytes|`bytes: { input }` with `Uint8Array` values|`.bytes` as `[]const sdk.Bytes`|`bytes(name, data)` on the same option types|
-|Oversize bytes|`invalid-limit`|`error.Limit`|`Error::Limit`|
-|Message event|`{ type: 'message', name, data }`|`Event.message`|`Event::Message`|
-|Fresh run hook|`onEvent` on `js.exec`|`Sandbox.Exec.on_event` and `.event_context`|`Exec::on_event`|
 
-`cell.emit(name, data)` sends a one-way message. The name is a non-empty string, and the data is a JSON value or `null` when omitted. A value that JSON cannot represent throws a `TypeError` in the guest. Messages keep their order among outputs, writes and calls.
+**Example: read the context.**
 
-A message arrives as a [`message` event](#events) in a manual cell's state, a session's listeners or the `onEvent` hook of `js.exec` and `session.exec`. It never enters `Result.output`. In an automatic run, its name and JSON count toward the output budget.
-
-**Example: read context, take bytes and send a message.**
-
-```js
+```ts
 // The source stays fixed. Only the context changes between cells.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const cell = sandbox.js.spawn(
   `import * as cell from 'zembed:cell'
-  const data = cell.bytes.take('input')
-  cell.emit('progress', { user: cell.context.user, length: data.length })
   text(cell.context.user + ' has ' + cell.context.items.length + ' items')`,
-  { bytes: { input: new Uint8Array([1, 2, 3]) }, context: { items: [1, 2], user: 'Ada' } },
+  { context: { items: [1, 2], user: 'Ada' } },
 )
-console.log(cell.state.events)
-cell.close()
+try {
+  console.log(cell.state.status, cell.state.events)
+} finally {
+  cell.close()
+}
 ```
 
 ```zig
 // The source stays fixed. Only the context changes between cells.
 var cell = try sandbox.js.spawn(
     \\import * as cell from 'zembed:cell'
-    \\const data = cell.bytes.take('input')
-    \\cell.emit('progress', { user: cell.context.user, length: data.length })
     \\text(cell.context.user + ' has ' + cell.context.items.length + ' items')
-, .{
-    .bytes = &.{.{ .name = "input", .data = &.{ 1, 2, 3 } }},
-    .context = "{\"user\":\"Ada\",\"items\":[1,2]}",
-});
+, .{ .context = "{\"user\":\"Ada\",\"items\":[1,2]}" });
 defer cell.deinit();
+std.debug.print("{s}\n", .{cell.state().events[0].output.text});
 ```
 
 ```rust
 // The source stays fixed. Only the context changes between cells.
+use zembed::{SpawnOptions, json};
 let cell = sandbox.js.spawn_with(
     "import * as cell from 'zembed:cell'
-    const data = cell.bytes.take('input')
-    cell.emit('progress', { user: cell.context.user, length: data.length })
     text(cell.context.user + ' has ' + cell.context.items.length + ' items')",
-    SpawnOptions::default()
-        .bytes("input", [1, 2, 3])
-        .context(json!({"user": "Ada", "items": [1, 2]})),
+    SpawnOptions::default().context(json!({"user": "Ada", "items": [1, 2]})),
 )?;
+assert_eq!(
+    cell.state().events,
+    [zembed::Event::Output(zembed::Output::Text("Ada has 2 items".into()))]
+);
 ```
 
-The cell reports a `progress` message with `{"user":"Ada","length":3}`, then the text `Ada has 2 items`.
+The cell ends with `ok` and emits `Ada has 2 items`.
 
-> **Guest children**
+> **Binary data**
 >
-> A script's own `sandbox.js.exec(source, { context })` call passes JSON context to its child under the same 1 MiB cap. It passes no bytes. The child's messages reach the host's listeners and hook in order with the parent's own.
+> Pass binary data with [`bytes`](#bytes) instead of a number array in `context`.

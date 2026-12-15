@@ -1,0 +1,118 @@
+# Call tools from code
+
+A script calls the same tools as the host, which lets an agent chain several actions in one run. Only the result the script prints returns to the model.
+
+Guest code reaches every granted tool under the global `sandbox`, as in `sandbox.market.price()` or `sandbox.fs.readText(path)`. `tools` names the same object. No tool name becomes a global, so a tool called `fs` or `js` never clashes with a library or a variable.
+
+Each namespace is also callable. A flat call such as `tools.exec_command(input)` creates one call named `exec_command`, beside qualified calls such as `sandbox.market.price()`. A [manual cell](#manual) receives it as a pending call for the host to settle. Automatic runs route only qualified `tool.action` names.
+
+`sandbox.js.exec(source, options)` starts a child script and returns its result as JSON. The child starts with fresh globals and inherits the caller's tools.
+
+Its `tools` option keeps a subset, and it cannot add a tool the caller lacks. Its `context` option attaches JSON that the child reads as [`cell.context`](#inputs), and the child's [messages](#messages) reach the host in order. Every child shares the caller's [limits](#limits) and call tree. A tree that passes 256 action calls or 16 levels reports `limited` with limit `operations`.
+
+A child's output belongs to its caller, which decides what to print. Files the child writes stay in the [virtual filesystem](#files), and a failed child does not roll back its writes.
+
+A call to a tool the run lacks stops a fresh run with status `denied`. The result names the refused call in `tool` and keeps the output printed before it. A session turn rejects the same call inside the guest instead.
+
+A file call outside the permission roots is different. It throws an error the script can catch, and the run continues. The message reads `Tool failed` in TypeScript and `Denied` in Zig and Rust.
+
+**Example: a parent and a child share files.** The child saves a unit price in `/work`. The parent reads the child's file and prints only the total.
+
+```ts
+// Run a child script, then read the file it wrote.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+const result = await sandbox.js.exec(`
+  const child = await sandbox.js.exec('await sandbox.fs.writeFile("price.txt", "21")')
+  if (child.status !== 'ok') throw new Error(child.status)
+  const price = await sandbox.fs.readFile('price.txt', 'utf8')
+  text(2 * Number(price))
+`)
+console.log(result.output)
+```
+
+```zig
+// Run a child script, then read the file it wrote.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
+defer sandbox.deinit();
+var result = try sandbox.js.exec(
+    \\const child = await sandbox.js.exec('await sandbox.fs.writeFile("price.txt", "21")')
+    \\if (child.status !== 'ok') throw new Error(child.status)
+    \\const price = await sandbox.fs.readFile('price.txt', 'utf8')
+    \\text(2 * Number(price))
+, .{});
+defer result.deinit();
+std.debug.print("{s}\n", .{result.output[0].text});
+```
+
+```rust
+// Run a child script, then read the file it wrote.
+let sandbox = Sandbox::new()?;
+let result = sandbox.js.exec(r#"
+    const child = await sandbox.js.exec('await sandbox.fs.writeFile("price.txt", "21")')
+    if (child.status !== 'ok') throw new Error(child.status)
+    const price = await sandbox.fs.readFile('price.txt', 'utf8')
+    text(2 * Number(price))"#).await?;
+assert_eq!(result.output, [zembed::Output::Text("42".into())]);
+```
+
+The parent prints `42`. The child printed nothing, so only the total crosses back to the host.
+
+**Example: a denied call.** The run keeps only `js`, so `market` is outside its grants. The script prints once before the refused call.
+
+```ts
+// Keep only JavaScript for this run, then call the market tool.
+import { Sandbox } from 'zembed'
+import { tool } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
+})
+const result = await sandbox.js.exec("text('start'); text(await sandbox.market.price())", {
+  tools: ['js'],
+})
+if (result.status === 'denied') console.log(result.tool, result.output)
+```
+
+```zig
+// Keep only JavaScript for this run, then call the market tool.
+const Market = struct {
+    fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        return .{ .value = "21" };
+    }
+};
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{ .name = "price", .run = Market.price }},
+    })},
+});
+defer sandbox.deinit();
+var diag: sdk.Diagnostics = .init(init.gpa);
+defer diag.deinit();
+const source = "text('start'); text(await sandbox.market.price())";
+const run = sandbox.js.exec(source, .{ .tools = &.{"js"}, .diagnostics = &diag });
+try std.testing.expectError(error.Denied, run);
+std.debug.print("{s} {s}\n", .{ diag.tool.?, diag.output[0].text });
+```
+
+```rust
+// Keep only JavaScript for this run, then call the market tool.
+let sandbox = Sandbox::with_tool(
+    sandbox::tool("market").action("price", |_, _| async { Ok(zembed::json!(21)) }),
+)?;
+let source = "text('start'); text(await sandbox.market.price())";
+let result = sandbox.js.exec_with(source, sandbox::Exec::default().tools(vec!["js".into()])).await;
+assert_eq!(result, Err(zembed::RunError::Denied {
+    tool: "market.price".into(),
+    output: vec![zembed::Output::Text("start".into())],
+    stored: zembed::Stored::new(),
+}));
+```
+
+The run stops at `market.price` and reports it as the refused call. The output keeps `start`.
+
+> **Imports**
+>
+> A script can also import granted tools from `'zembed'`, as [Import tools as modules](#imports) shows. Both forms reach the same objects.

@@ -1,0 +1,69 @@
+# Intl and Temporal
+
+A harness can format dates, numbers and lists with `Intl` and compute calendar dates with `Temporal`. Both come from one optional image that a sandbox requests by name.
+
+`lib` takes `esnext.intl` and `esnext.temporal`. Either name selects the same image, which holds both APIs. Combine it with `web` or `node`, for example `javascript({ lib: ['node', 'esnext.intl'] })`. A sandbox without either name has no `Intl` and no `Temporal`.
+
+**The TypeScript host loads the image only when requested.** It fetches the typed Intl module for a sandbox that names the library and never for any other. A custom `image` or `module` without Intl fails with `Library mismatch.` when `lib` asks for it.
+
+**Native hosts link the image at build time.** Zig builds with `zig build -Dintl=true` and Rust enables the `intl` feature. `JavaScriptOptions.lib` in Zig and `JavaScriptOptions::lib` in Rust name the libraries a sandbox needs. Creation fails with `error.Unsupported` or `HostError::Unsupported` when the build lacks one.
+
+**Example: format a date and add a day.**
+
+```ts
+// Add Intl and Temporal to the Node library.
+import { Sandbox } from 'zembed'
+import { javascript } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({
+  tools: [javascript({ lib: ['node', 'esnext.intl'] })],
+})
+const result = await sandbox.js.exec(`
+  const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
+  const next = Temporal.PlainDate.from('2026-12-31').add({ days: 1 })
+  text(date.format(0) + ' ' + next.toString())
+`)
+console.log(result.output)
+```
+
+```zig
+// Build with -Dlib=node -Dintl=true. Create fails with error.Unsupported otherwise.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.javascript(.{ .lib = &.{ .node, .@"esnext.intl" } })},
+});
+defer sandbox.deinit();
+var result = try sandbox.js.exec(
+    \\const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
+    \\const next = Temporal.PlainDate.from('2026-12-31').add({ days: 1 })
+    \\text(date.format(0) + ' ' + next.toString())
+, .{});
+defer result.deinit();
+std.debug.print("{s}\n", .{result.output[0].text});
+```
+
+```rust
+// Enable the node and intl features. Creation fails with HostError::Unsupported otherwise.
+let sandbox = Sandbox::with_tool(sandbox::JavaScriptOptions {
+    lib: vec![sandbox::Library::Node, sandbox::Library::EsnextIntl],
+    ..Default::default()
+})?;
+let result = sandbox
+    .js
+    .exec(
+        "const date = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
+        const next = Temporal.PlainDate.from('2026-12-31').add({ days: 1 })
+        text(date.format(0) + ' ' + next.toString())",
+    )
+    .await?;
+assert_eq!(result.output, [zembed::Output::Text("January 1, 1970 2027-01-01".into())]);
+```
+
+The run emits `January 1, 1970 2027-01-01`.
+
+**The image costs only the sandboxes that request it.** Each typed Intl module is about 7 MB, and its realm holds 50 MiB of heap. Each cell therefore needs a `memoryBytes` limit above 50 MiB. A native `zembed-cell` built with `-Dintl` grows from 2.3 MB to 58 MB.
+
+**English dates start parsed.** The image parses the English date patterns at build time, so the first English `DateTimeFormat` of a fresh run took 4.1 ms. Another locale parses its patterns on first use and costs fuel. That took 2 s for `de` in a fresh run, and a session pays it once.
+
+> **First use**
+>
+> A TypeScript sandbox with `node` and Intl took 30 ms to create and 89 ms for its first run. Later fresh runs took a median of 2.4 ms.

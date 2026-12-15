@@ -12,7 +12,7 @@ const chapters = __CHAPTERS__.map((chapter, i) => ({
   ...chapter,
   number: String(i + 1).padStart(2, '0'),
 }))
-const groups = Object.groupBy(chapters, (chapter) => chapter.group)
+const numbers = new Map(chapters.map((chapter) => [chapter.id, chapter]))
 
 function Page() {
   useEffect(trackReadingPosition, [])
@@ -22,15 +22,25 @@ function Page() {
         <div className="rail">
           <img src="/zembed.svg" width="480" height="100" alt="" />
           <nav aria-label="Contents">
-            {Object.entries(groups).map(([name, entries]) => (
-              <div key={name}>
-                <small>{name}</small>
-                {entries?.map(({ id, title, number }) => (
-                  <a key={id} href={`#${id}`}>
-                    <span>{number}</span>
-                    {title}
-                  </a>
-                ))}
+            {__NAV__.map(({ group, items }) => (
+              <div key={group}>
+                <small>{group}</small>
+                {items.map((item) => {
+                  if (item.planned !== undefined)
+                    return (
+                      <p key={item.planned} className="planned" aria-disabled="true">
+                        <span>🚧</span>
+                        {item.planned}
+                      </p>
+                    )
+                  const { number, title } = numbers.get(item.id)!
+                  return (
+                    <a key={item.id} href={`#${item.id}`}>
+                      <span>{number}</span>
+                      {title}
+                    </a>
+                  )
+                })}
               </div>
             ))}
           </nav>
@@ -82,7 +92,7 @@ function Page() {
   )
 }
 
-const languages: Record<string, string> = { js: 'JavaScript', rust: 'Rust', zig: 'Zig' }
+const languages: Record<string, string> = { rust: 'Rust', ts: 'TypeScript', zig: 'Zig' }
 
 function Example(props: { samples: readonly { language: string; code: string }[] }) {
   const id = useId()

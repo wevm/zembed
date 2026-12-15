@@ -1,15 +1,21 @@
 # FAQ
 
-**Does each agent need a process?** No. The SDK embeds the sandbox in the application. A view restricts access on that sandbox. Give separate owners to workloads that need independent shutdown or different host providers.
+Short answers to common questions, with a link to the page that covers each one.
 
-**Which tools can I install?** The [sandbox](#sandbox) includes JavaScript and a private filesystem by default. Lite installs only the tools the host registers. Register [custom actions](#tools) to connect scripts to the application.
+**Does each agent need a process?** No. The SDK embeds the sandbox in the application. Give each task a [view](#scopes) of one sandbox, or create another sandbox for a separate lifetime.
 
-**When should tasks share a sandbox?** Use views when tasks share the same tools and lifetime but need different permissions. Views can share state through custom tools. A tool defines which variables persist between runs.
+**Can a script read the host's files?** No. Scripts see only the [virtual filesystem](#files) that the application and its scripts share. A [custom tool](#custom-tools) runs with the host's authority, so its handler must check every input.
 
-**Can a script read my files?** A default sandbox has no host filesystem grant. A registered action can read anything its host allows. Enforce access inside each handler, even when the caller has a scope.
+**Which tools does a sandbox include?** `Sandbox.create()` installs JavaScript and the filesystem. The lite variant installs only the tools passed in. [Install tools](#install-tools) covers both.
 
-**What survives a restart?** A [snapshot](#snapshots) preserves cell state. The harness must [record tool outcomes](#recovery) separately. A snapshot alone cannot establish whether an external operation finished.
+**Why do scripts see both `sandbox` and `tools`?** They name the same object. `sandbox.market.price()` and `tools.market.price()` call the same action, so harnesses that expect either name work. [Call tools from code](#guest-tools) has the details.
+
+**When should tasks share a sandbox?** Share one when tasks need the same files and tools but different permissions. Each task gets its own [view](#scopes), and revoking it leaves the others running.
+
+**What survives a restart?** A [store](#persistence) keeps the files. A [snapshot](#snapshots) keeps a suspended run. Neither proves that an external effect finished, so the application [records each call](#recovery).
+
+**Does a slow tool use up fuel?** No. [Fuel](#limits) counts interpreter work. Use [cancellation](#cancellation) to bound time.
 
 > **Choosing a guide**
 >
-> Start with the [sandbox](#sandbox) to configure the sandbox. See [JavaScript](#cells) for execution, sessions and checkpoints.
+> Start with [Getting started](#install). Read [Sandbox](#sandbox) to configure access and [JavaScript](#javascript) to run code.

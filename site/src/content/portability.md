@@ -1,11 +1,23 @@
 # Portability
 
-zembed stores references as offsets from the base of the heap. This keeps references valid across native and WebAssembly hosts with different heap addresses.
+A snapshot taken on one host resumes on another, native or WebAssembly. A harness can suspend a cell in a TypeScript worker and finish it in a Zig or Rust service, or the reverse.
 
-Keep the original library, compatible snapshot format and initial image available until all outstanding work finishes. A custom image also needs matching script bytes, order, base heap and contract. Change the contract ID when tool semantics change.
+A snapshot holds no pointers. Heap cells refer to each other by their offset from the base of the heap, and every field goes out as little-endian words of a fixed width. The bytes therefore mean the same thing on a native host and in WebAssembly, whatever address each host gives the heap.
 
-Transfer the raw bytes through the SDK, then supply the receiving host’s providers. Check the run identity, effective grants and journal position before restoring. Do not start the original script again if restore fails.
+A snapshot records only the differences from the JavaScript image the cell started from. The reader restores that image first and requires the restored realm to hash as the writer's did. Restore refuses a snapshot from a different image with `invalid-snapshot`.
 
-> **Migration**
+|Keep available|Why|
+|---|---|
+|The library build that wrote the snapshot|A new build can change the snapshot format or the guest image.|
+|The JavaScript image, including its `lib` selection|The reader rebuilds the realm from it before applying the differences.|
+|For a [custom image](#images), the same scripts in the same order and the same contract ID|These define the image and the meaning of its tool calls.|
+
+Keep the original library, image and contract until all outstanding work finishes. Change the contract ID whenever the meaning of a tool call changes, so an old snapshot cannot resume against new semantics.
+
+Move the raw bytes through the SDK: `snapshot()` in TypeScript and Rust, or `snapshot(writer)` in Zig. On the receiving host, restore with `js.restore` or `js.session.restore` and bind its tools there. The [cell process](#cli) carries the same bytes as base64.
+
+A snapshot carries the pending calls but not the grants, the journal position or the answers. Check the run's identity and grants before restoring, and settle each pending call once. If restore fails, never start the original script again: the [recovery](#recovery) page covers that case.
+
+> **Validation**
 >
-> The [cross-host suite](https://github.com/wevm/zembed/tree/f602298/tests/sdk/parity.ts) exercises transfers between TypeScript, Zig and Rust. The process protocol uses base64 for its transport.
+> A snapshot arrives from outside the process, so restore trusts none of it. It checks a checksum, every count and offset, and the heap's structure before any instruction runs.

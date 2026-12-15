@@ -1,50 +1,58 @@
 # Results and errors
 
-Every run returns one result: a fresh run, a session turn and a guest’s nested `js.exec`. Each result keeps the output emitted before the stop. A guest can emit text and then throw an exception.
+Every run returns one result, whether it is a fresh run, a session turn or a guest's nested `js.exec`. The result keeps the output emitted before the stop, so a script that prints and then throws still returns its text.
 
 |Status|Meaning|
 |---|---|
 |`ok`|The guest finished.|
-|`failed`|Read `error.message` and, when present, `error.stack`.|
-|`denied`|The guest called `tool` without a grant.|
-|`limited`|Check `limit` for `fuel`, `memoryBytes`, `operations` or `outputBytes`.|
-|`cancelled`|The host aborted the request or closed the owner.|
+|`failed`|The guest threw or had a syntax error. Read `error.message` and, when present, `error.stack`.|
+|`denied`|The guest called a tool outside its grants. `tool` names the call, such as `fs.readText`.|
+|`limited`|The run reached a ceiling. `limit` names `fuel`, `memoryBytes`, `operations` or `outputBytes`.|
+|`cancelled`|The host cancelled the run, revoked its view or closed the owner.|
 
-Rust returns `Ok(Run)` or `Err(RunError)`. Zig returns a `Run` or an error, with details in `Diagnostics`.
+TypeScript returns the status as a field. Rust returns `Ok(Run)` or a `RunError` variant: `Failed`, `Denied`, `Limited`, `Cancelled` or `Host`. Zig returns a `Run` or `error.Failed`, `error.Denied`, `error.Limited` or `error.Canceled`, with the details in an optional `Diagnostics`.
 
 A session turn that stops early still reports the values it stored, since the next turn reads them. TypeScript returns them in `stored`, Rust in `RunError::stored()` and Zig in `Diagnostics.stored`.
 
-A request that cannot start throws `Sandbox.HostError` instead. Check `code` for a closed owner (`closed`), a forbidden grant (`denied`), invalid ceilings (`limit`) or malformed options (`unsupported`). Cell operations can also throw `Errors.HostError` with these codes.
+A request that cannot start throws instead of returning a result. TypeScript throws `Sandbox.HostError`, Rust returns `HostError` and Zig returns an admission error. The code names the cause.
 
 |Host error code|What to check|
 |---|---|
-|`closed`|The application used a cell after cleanup.|
-|`busy`|Finish the active turn before starting another.|
-|`session-unavailable`|Check initialization or restore the last usable checkpoint.|
-|`not-paused`|Only call `proceed` after a pause.|
-|`unknown-call`|Use a current pending ID. Do not answer a settled or cleared call.|
-|`invalid-snapshot`|Check the bytes, image, memory ceiling and phase.|
-|`invalid-policy`|Check library selection, grant scopes and inherited limits.|
-|`invalid-limit`|Check that the numeric limit fits the accepted range.|
-|`unsupported-language`|Select a runtime with the TypeScript parser.|
-|`invalid-json`|Check values at the host boundary for JSON compatibility.|
-|`out-of-memory`|Reduce live data or increase the permitted heap.|
-|`report-limit`|Reduce the amount emitted between stops.|
-|`timer-limit`|Check timer delays and outstanding timers.|
-|`invalid-report`|Check the bridge and wasm module versions.|
+|`closed`|The owner closed or the view was revoked.|
+|`denied`|A scope asked for a tool, path, variable or host its parent lacks.|
+|`limit`|A ceiling is out of range, or all 256 action slots are busy.|
+|`unsupported`|An option is malformed, or the build lacks a requested library.|
 
-If a run reports `The cell waits without a pending call.`, the promise has no external work left to settle it. Check that a tool, timer or queued job can actually resolve it.
+Manual cells and sessions throw `Errors.HostError` for misuse of their own protocol.
 
-**Example: read partial output after a failure.**
+|Cell error code|What to check|
+|---|---|
+|`closed`|The application used a cell after closing it.|
+|`busy`|A session turn is still active.|
+|`session-unavailable`|The session failed to start. Restore the last usable checkpoint.|
+|`not-paused`|`proceed` only follows a pause.|
+|`unknown-call`|The ID is not pending. A settled or cleared call takes no answer.|
+|`invalid-snapshot`|The bytes, image, heap ceiling or phase do not match.|
+|`invalid-policy`|The library selection, grants or inherited limits are invalid.|
+|`invalid-limit`|A numeric limit is out of range.|
+|`unsupported-language`|The runtime lacks the TypeScript parser.|
+|`invalid-json`|A value at the host boundary is not JSON.|
+|`out-of-memory`|Live data exceeds the heap.|
+|`report-limit`|The cell emitted too much between two stops.|
+|`timer-limit`|A timer delay or the number of timers is out of range.|
+|`invalid-report`|The bridge and wasm module versions differ.|
 
-```js
-// Inspect a guest exception without losing output.
+If a run reports `The cell waits without a pending call.`, a promise has nothing left to settle it. Check that a tool, timer or queued job can resolve it.
+
+**Example: read partial output after a failure.** The script prints `before`, then throws.
+
+```ts
+// A failed result keeps the output emitted before the throw.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const failure = await sandbox.js.exec(`text('before'); throw Error('bad input')`)
-if (failure.status === 'failed')
-  console.log(failure.output, failure.error.message)
+const result = await sandbox.js.exec(`text('before'); throw Error('bad input')`)
+if (result.status === 'failed') console.log(result.output, result.error.message)
 ```
 
 ```zig
@@ -53,8 +61,8 @@ var diag: sdk.Diagnostics = .init(init.gpa);
 defer diag.deinit();
 const source = "text('before'); throw Error('bad input')";
 try std.testing.expectError(error.Failed, sandbox.js.exec(source, .{ .diagnostics = &diag }));
-std.debug.assert(std.mem.eql(u8, diag.failure.?.message, "Error: bad input"));
-std.debug.assert(std.mem.eql(u8, diag.output[0].text, "before"));
+try std.testing.expectEqualStrings("Error: bad input", diag.failure.?.message);
+try std.testing.expectEqualStrings("before", diag.output[0].text);
 ```
 
 ```rust
@@ -65,8 +73,8 @@ assert_eq!(error.message, "Error: bad input");
 assert_eq!(failure.output(), [zembed::Output::Text("before".into())]);
 ```
 
-The output still contains `before`. The message is `Error: bad input`.
+The output holds `before`, and the message is `Error: bad input`.
 
 > **Diagnostics**
 >
-> Use `error.stack` when present. The guest cannot inspect the original exception thrown inside a host handler. [Host errors](https://github.com/wevm/zembed/tree/f602298/bindings/ts/src/Errors.ts)
+> A guest never sees the original exception from a host handler. It receives `Tool failed` instead, so the host logs the cause.

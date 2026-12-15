@@ -1,60 +1,64 @@
-# Keep a session across turns
+# Sessions
 
-A session keeps one JavaScript environment, or realm, across turns. Each turn has its own output and budget.
+A session keeps one JavaScript realm across turns, so a harness can build state step by step. Globals, closures and [stored values](#storage) persist from one turn to the next.
 
-Run one turn at a time. A second turn fails with `busy`. Ordinary guest errors can leave the realm usable. After fuel exhaustion, cancellation or abandonment of a pending turn, return to a trusted checkpoint.
+`sandbox.js.session.create(options?)` allocates the realm and runs nothing. `session.exec(source, options?)` drives one turn to the end, dispatches its tool calls and returns a [result](#errors). Each turn has its own output and its own fuel budget. `session.spawn` starts a [manual turn](#manual) instead.
 
-Save the session while idle, paused or waiting. After restore, resume the `current` cell before starting another turn. An idle session has no current cell.
+**A session runs one turn at a time.** A second turn while one runs fails with `busy` in TypeScript and `SessionUnavailable` in Zig and Rust. An uncaught guest exception fails the turn and leaves the realm usable.
+
+**Restore a trusted checkpoint after a hard stop.** A fuel stop, a cancellation or an abandoned manual turn leaves the session unavailable. `session.snapshot()` copies the realm while it is idle, paused or waiting. `sandbox.js.session.restore({ snapshot })` resumes the copy in a new session.
+
+After a restore, settle the restored turn through `session.current` before starting another one. An idle session has no current turn. Close each session with `session.close()`, which also clears its [listeners](#session-events).
 
 **Example: share a global between turns.**
 
-```js
-// Each turn has its own output.
+```ts
+// The second turn reads the first turn's global.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 try {
-  await session.exec('globalThis.n = 41')
-  console.log((await session.exec('text(++n)')).output)
+  await session.exec('globalThis.price = 21')
+  const next = await session.exec('text(price * 2)')
+  console.log(next.output)
 } finally {
   session.close()
 }
 ```
 
 ```zig
-// Both modules use one session.
+// The second turn reads the first turn's global.
 var session = try sandbox.js.session.create(.{});
 defer session.deinit();
-var first = try session.exec("globalThis.n = 41", .{});
+var first = try session.exec("globalThis.price = 21", .{});
 defer first.deinit();
-var second = try session.exec("text(++n)", .{});
-defer second.deinit();
-std.debug.print("{s}\n", .{second.output[0].text});
+var next = try session.exec("text(price * 2)", .{});
+defer next.deinit();
+std.debug.print("{s}\n", .{next.output[0].text});
 ```
 
 ```rust
-// Both modules use one session.
+// The second turn reads the first turn's global.
 let mut session = sandbox.js.new_session()?;
-for source in ["globalThis.n = 41", "text(++n)"] {
-    session.exec(source).await?;
-}
+session.exec("globalThis.price = 21").await?;
+let next = session.exec("text(price * 2)").await?;
+assert_eq!(next.output, [zembed::Output::Text("42".into())]);
 ```
 
-The first turn emits nothing. The second increments `n` and emits `42`.
+The first turn emits nothing. The second emits `42`.
 
-**Example: restore a closure across turns.**
+**Example: restore a session into a new one.**
 
-```js
-// Save a function and the variable it captures.
+```ts
+// Save a closure and its variable, then resume them in a new session.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const session = sandbox.js.session.create()
 const snapshot = await (async () => {
   try {
-    const first = await session.exec('let n = 41; globalThis.next = () => ++n')
-    if (first.status === 'failed') throw Error(first.error.message)
+    await session.exec('let n = 41; globalThis.next = () => ++n')
     return session.snapshot()
   } finally {
     session.close()
@@ -62,14 +66,14 @@ const snapshot = await (async () => {
 })()
 const resumed = sandbox.js.session.restore({ snapshot })
 try {
-  console.log((await resumed.exec('text(next())')).output)
+  console.log(resumed.current, (await resumed.exec('text(next())')).output)
 } finally {
   resumed.close()
 }
 ```
 
 ```zig
-// Keep the snapshot buffer alive across the two sessions.
+// Save a closure and its variable, then resume them in a new session.
 var bytes: std.Io.Writer.Allocating = .init(init.gpa);
 defer bytes.deinit();
 {
@@ -81,13 +85,14 @@ defer bytes.deinit();
 }
 var resumed = try sandbox.js.session.restore(bytes.written());
 defer resumed.deinit();
+std.debug.assert(resumed.current() == null);
 var result = try resumed.exec("text(next())", .{});
 defer result.deinit();
 std.debug.print("{s}\n", .{result.output[0].text});
 ```
 
 ```rust
-// An idle checkpoint needs no pending answer.
+// Save a closure and its variable, then resume them in a new session.
 let mut session = sandbox.js.new_session()?;
 session.exec("let n = 41; globalThis.next = () => ++n").await?;
 let bytes = session.snapshot()?;
@@ -98,8 +103,8 @@ let result = resumed.exec("text(next())").await?;
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 
-The new session emits `42`. The checkpoint preserves the closure and its variable together.
+The restored session has no current turn. Its first turn calls the saved closure and emits `42`.
 
 > **Object identity**
 >
-> Two variables may refer to one object. The [checkpoint research](https://github.com/wevm/zembed/tree/f602298/specs/javascript/018-cells/research) shows why saving each variable as separate JSON would change the answer.
+> A snapshot keeps the whole realm, so two variables that refer to one object still share it after restore. Saving each variable as separate JSON would split them.

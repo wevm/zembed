@@ -1,84 +1,138 @@
-# Scope and revoke access
+# Permissions
 
-`sandbox.scope` returns a view that cannot close the sandbox or regain a removed tool. A single run can narrow the view further without changing later runs.
+Permissions decide what the installed tools may reach: file paths, environment variables and network hosts. Pass them to `Sandbox.create`, and narrow them on a [view](#scopes). Permissions grant access and never install a tool.
 
-Omit `tools` or a limit to inherit it. Pass `tools: []` to disable every tool. Without `js`, `exec` rejects before execution.
+|Field|Grants|Default|
+|---|---|---|
+|`read`|Reading files at or under each absolute path|`['/work']`|
+|`write`|Changing files at or under each absolute path|`['/work']`|
+|`env`|Keeping only these [environment variable](#environment) names|Every variable the sandbox was given|
+|`net`|Guest `fetch` to these exact hostnames over HTTPS|`[]`|
 
-With `fs`, use `cwd` for relative paths and `permissions` for private `read` and `write` roots. Naming either list replaces both, so `{ read: [], write: [] }` denies all private file access. A permissions value without `read` or `write` leaves file roots unchanged.
+**File roots.** A value that names `read` or `write` replaces both lists, so `{ read: [], write: [] }` denies all file access. A value with only `env` or `net` leaves the file roots unchanged. Guarded edits need read access as well as write access.
 
-`Sandbox.create({ env })` sets the variables that Node runs read from `process.env`. The host's environment never leaks in. Pass `permissions: { env: ['HOME'] }` to keep only some names. A name the view lacks fails with `denied`. `capabilities.env` lists the names a view keeps. Sessions and manual cells read the owner's variables.
+**Refusals.** A refused path or host throws an error inside the script, which the script can catch, and the run continues.
 
-`Sandbox.create({ permissions: { net: ['api.example.org'] } })` lets guest `fetch` reach those exact hostnames over HTTPS. Each redirect is checked again. A scope keeps a subset, and `capabilities.net` lists it. The Zig and Rust SDKs check and report the list but have no HTTPS transport yet, so guest `fetch` is denied there.
+The message is `Tool failed` in TypeScript and `Denied` in Zig and Rust. A call to a tool the view lacks stops the run with `denied` instead, as [Scopes and views](#scopes) shows.
 
-Call `view.revoke()` to cancel active runs when the task ends. The view and all its descendants expire together. The owner and sibling views keep their grants. Revocation cannot undo an external write.
+**Network hosts.** A hostname is lowercase letters, digits, dots and hyphens. Guest `fetch` sends a plain HTTPS GET with no port or credentials, rechecks each redirect, follows at most five and reads at most 1 MiB.
 
-![The owner sets the ceiling. A view can only narrow it, and one run can narrow it again.](/scope.svg)
+It needs the `web` or `node` [library](#libraries). The Zig and Rust SDKs check and report the list but have no HTTPS transport yet, so guest `fetch` is denied there.
 
-**Example: restrict a quote.** The view keeps JavaScript and the [market tool](#tools) but drops private file access. One run drops the market tool too.
+**Example: allow one output file.** The script may read all of `/work` but write only `/work/report.txt`. A write elsewhere throws inside the script.
 
-```js
-// Keep only JavaScript for this run.
+```ts
+// The second write falls outside the write root.
 import { Sandbox } from 'zembed'
-import { tool } from 'zembed/tools'
 
 await using sandbox = await Sandbox.create({
-  tools: [tool({ name: 'market', actions: { price: () => 21 } })],
+  permissions: { read: ['/work'], write: ['/work/report.txt'] },
 })
-const reader = sandbox.scope({ tools: ['js', 'market'] })
-const child = reader.scope({})
-const result = await child.js.exec('text(await sandbox.market.price())', { tools: ['js'] })
-console.log(result.status, await child.market.price())
-reader.revoke()
+const result = await sandbox.js.exec(`
+  await sandbox.fs.writeFile('report.txt', 'done')
+  try {
+    await sandbox.fs.writeFile('notes.txt', 'draft')
+  } catch (error) {
+    text('refused')
+  }
+`)
+console.log(result.output, await sandbox.fs.readFile('report.txt', 'utf8'))
+```
+
+```zig
+// The second write falls outside the write root.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .permissions = .{ .read = &.{"/work"}, .write = &.{"/work/report.txt"} },
+});
+defer sandbox.deinit();
+var result = try sandbox.js.exec(
+    \\await sandbox.fs.writeFile('report.txt', 'done')
+    \\try {
+    \\  await sandbox.fs.writeFile('notes.txt', 'draft')
+    \\} catch (error) {
+    \\  text('refused')
+    \\}
+, .{});
+defer result.deinit();
+try std.testing.expectEqualStrings("refused", result.output[0].text);
+var buf: [16]u8 = undefined;
+const report = try sandbox.fs.readFile(.{ .path = "report.txt", .buffer = &buf });
+try std.testing.expectEqualStrings("done", report);
+```
+
+```rust
+// The second write falls outside the write root.
+let sandbox = Sandbox::create(sandbox::Create {
+    permissions: Some(sandbox::files::Permissions {
+        read: Some(vec!["/work".into()]),
+        write: Some(vec!["/work/report.txt".into()]),
+        ..Default::default()
+    }),
+    ..Default::default()
+})?;
+let result = sandbox.js.exec(
+    "await sandbox.fs.writeFile('report.txt', 'done')
+    try {
+      await sandbox.fs.writeFile('notes.txt', 'draft')
+    } catch (error) {
+      text('refused')
+    }",
+).await?;
+assert_eq!(result.output, [zembed::Output::Text("refused".into())]);
+assert_eq!(sandbox.fs.read_file(b"report.txt", None)?, b"done");
+```
+
+The script catches the refused write and prints `refused`. The first write stays, so the host reads `done`.
+
+**Example: list the allowed hosts.** The owner allows two hosts. A view keeps one, and asking for the other again fails.
+
+```ts
+// A view can drop a host but never add one.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create({
+  permissions: { net: ['api.example.org', 'cdn.example.org'] },
+})
+const api = sandbox.scope({ permissions: { net: ['api.example.org'] } })
+console.log(api.capabilities.net)
 try {
-  await child.market.price()
+  api.scope({ permissions: { net: ['cdn.example.org'] } })
 } catch (error) {
-  if (!(error instanceof Sandbox.HostError) || error.code !== 'closed') throw error
-  console.log(error.code)
+  if (error instanceof Sandbox.HostError) console.log(error.code)
 }
 ```
 
 ```zig
-// Register the market tool before creating a view.
-const Market = struct {
-    fn price(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-        return .{ .value = "21" };
-    }
-};
+// A view can drop a host but never add one.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
-    .tools = &.{sdk.tool(.{
-        .name = "market",
-        .actions = &.{.{ .name = "price", .run = Market.price }},
-    })},
+    .permissions = .{ .net = &.{ "api.example.org", "cdn.example.org" } },
 });
 defer sandbox.deinit();
-const reader = try sandbox.scope(.{ .tools = &.{ "js", "market" } });
-const child = try reader.scope(.{});
-var diag: sdk.Diagnostics = .init(init.gpa);
-defer diag.deinit();
-const only_js: sdk.Sandbox.Exec = .{ .tools = &.{"js"}, .diagnostics = &diag };
-const source = "text(await sandbox.market.price())";
-try std.testing.expectError(error.Denied, child.js.exec(source, only_js));
-std.debug.assert(std.mem.eql(u8, diag.tool.?, "market.price"));
-reader.revoke();
-try std.testing.expectError(error.Closed, child.scope(.{}));
+const api = try sandbox.scope(.{ .permissions = .{ .net = &.{"api.example.org"} } });
+try std.testing.expectEqualStrings("api.example.org", api.capabilities.net[0]);
+const wider = api.scope(.{ .permissions = .{ .net = &.{"cdn.example.org"} } });
+try std.testing.expectError(error.Denied, wider);
 ```
 
 ```rust
-// Revoke both views without closing the owner.
-let sandbox = Sandbox::with_tool(
-    sandbox::tool("market").action("price", |_, _| async { Ok(zembed::json!(21)) }),
-)?;
-let reader = sandbox.scope(sandbox::Scope::default().tools(vec!["js".into(), "market".into()]))?;
-let child = reader.scope(sandbox::Scope::default())?;
-let only_js = sandbox::Exec::default().tools(vec!["js".into()]);
-let result = child.js.exec_with("text(await sandbox.market.price())", only_js).await;
-assert!(matches!(result, Err(zembed::RunError::Denied { tool, .. }) if tool == "market.price"));
-reader.revoke();
-assert!(matches!(child.scope(sandbox::Scope::default()), Err(sandbox::HostError::Closed)));
+// A view can drop a host but never add one.
+let net = |hosts: &[&str]| sandbox::files::Permissions {
+    net: Some(hosts.iter().map(|host| host.to_string()).collect()),
+    ..Default::default()
+};
+let sandbox = Sandbox::create(sandbox::Create {
+    permissions: Some(net(&["api.example.org", "cdn.example.org"])),
+    ..Default::default()
+})?;
+let only = |host: &str| sandbox::Scope { permissions: Some(net(&[host])), ..Default::default() };
+let api = sandbox.scope(only("api.example.org"))?;
+assert_eq!(api.capabilities().net, ["api.example.org"]);
+let wider = api.scope(only("cdn.example.org"));
+assert!(matches!(wider, Err(sandbox::HostError::Denied)));
 ```
 
-The run fails with `permission-denied`. The child still has access to the price, `21`, until `reader.revoke()` expires both views. Subsequent requests on either view report `closed`.
+The view lists only `api.example.org`. The wider scope fails with `denied`, and the file roots stay at `/work`.
 
-> **Two policies**
+> **Tools carry authority**
 >
-> Scopes restrict tool names. Configure external [file and network access](#workspace) separately for owner cells and sessions.
+> Permissions bound the built-in tools. A [custom tool](#custom-tools) runs with the host's authority, so its handler checks its own inputs.

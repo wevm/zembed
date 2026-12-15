@@ -12,7 +12,7 @@ test('the HTML, directory and full manual share every chapter in reading order',
   const index = await (await fetch(`${origin}/llms.txt`)).text()
   const full = await (await fetch(`${origin}/llms-full.txt`)).text()
   const ids = [...html.matchAll(/<section id="([\w-]+)"/g)].map((match) => match[1])
-  assert.deepEqual(ids.slice(0, 4), ['install', 'why', 'faq', 'benchmarks'])
+  assert.deepEqual(ids.slice(0, 6), ['why', 'install', 'concepts', 'comparison', 'benchmarks', 'faq'])
   assert.match(full, /Sandbox\.create\(/)
   assert.match(full, /sandbox\.market\.price\(\)/)
   assert.match(full, /sandbox\.fs\.writeText\(/)
@@ -26,10 +26,9 @@ test('the HTML, directory and full manual share every chapter in reading order',
   assert.equal(titles.length, ids.length)
   assert.deepEqual([...index.matchAll(/^- \[([^\]]+)\]/gm)].map((m) => m[1]), titles)
   const groups = [...html.matchAll(/role="tablist"(.*?)<\/div>/gs)]
-  assert.equal(groups.length, full.match(/^```js$/gm)?.length)
   for (const group of groups) {
     assert.deepEqual([...group[1]!.matchAll(/>(\w+)<\/button>/g)].map((m) => m[1]), [
-      'JavaScript', 'Zig', 'Rust',
+      'TypeScript', 'Zig', 'Rust',
     ])
   }
   const paths = [...index.matchAll(/\]\(([^)]+\.md)\)/g)].map((match) => match[1]!)
@@ -39,6 +38,7 @@ test('the HTML, directory and full manual share every chapter in reading order',
   )
 
   let offset = 0
+  let tabbed = 0
   for (const path of paths) {
     const response = await fetch(path)
     assert.match(response.headers.get('content-type')!, /^text\/markdown/)
@@ -48,20 +48,42 @@ test('the HTML, directory and full manual share every chapter in reading order',
     for (const link of chapter.matchAll(/\]\(([^)]+)\)/g)) {
       if (link[1]!.startsWith(`${origin}/docs/`)) assert.ok(paths.includes(link[1]!), link[1])
     }
+    // Every example has TypeScript, Zig and Rust tabs. Only an SDK's own page shows one language.
+    const id = /([\w-]+)\.md$/.exec(path)![1]!
+    for (const run of examples(chapter)) {
+      if (run.every((language) => !['rust', 'ts', 'zig'].includes(language))) continue
+      if (id.endsWith('-sdk') && run.length === 1) continue
+      assert.deepEqual(run, ['ts', 'zig', 'rust'], id)
+      tabbed++
+    }
     const start = full.indexOf(chapter, offset)
     assert.ok(start >= offset, path)
     offset = start + chapter.length
   }
+  assert.equal(groups.length, tabbed)
 })
 
+/** Lists each run of adjacent code fences by language, in reading order. */
+function examples(chapter: string) {
+  const runs: string[][] = []
+  let end = -1
+  for (const fence of chapter.matchAll(/^```(\w*)\n[\s\S]*?^```$/gm)) {
+    const adjacent = end >= 0 && chapter.slice(end, fence.index).trim() === ''
+    if (adjacent) runs.at(-1)!.push(fence[1]!)
+    else runs.push([fence[1]!])
+    end = fence.index + fence[0].length
+  }
+  return runs
+}
+
 test('browsers land at the section and agents receive Markdown', async () => {
-  const url = `${origin}/docs/restore`
+  const url = `${origin}/docs/snapshots`
   const browser = await fetch(url, { redirect: 'manual' })
-  assert.equal(browser.headers.get('location'), '/#restore')
+  assert.equal(browser.headers.get('location'), '/#snapshots')
   for (const agent of ['curl/8', 'ClaudeBot', 'GPTBot']) {
     const response = await fetch(url, { headers: { 'user-agent': agent } })
     assert.match(response.headers.get('vary')!, /Accept, User-Agent/i)
-    assert.match(await response.text(), /^# Restore/)
+    assert.match(await response.text(), /^# Snapshots and restore/)
   }
   const headers = { accept: 'text/plain;q=0.9,text/html;q=0.6' }
   const head = await fetch(url, { headers, method: 'HEAD' })

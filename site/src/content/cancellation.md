@@ -1,15 +1,15 @@
 # Cancellation
 
-Tie a request’s lifetime to a JavaScript `AbortSignal`, a Zig `Io` task or a Rust cancellation future. Other requests on the sandbox continue.
+Cancellation stops one run from outside while other runs on the sandbox continue. It bounds time, which [fuel](#limits) does not measure.
 
-Use `AbortSignal.timeout` to set a deadline in milliseconds. Cancellation cannot undo a completed write.
+TypeScript takes an `AbortSignal` in the run's options, and `AbortSignal.timeout(ms)` sets a deadline. Zig cancels the `Io` task that runs the request. Rust takes any future in `Exec::cancel` and cancels the run when it completes.
 
-Use `await sandbox.close()` to stop all active runs and invalidate every view, session and cell. Closing twice is safe. `await using` calls it automatically.
+A cancelled run reports `cancelled`, or `error.Canceled` in Zig. Cancellation cannot undo a write that already happened. To stop every run at once, close the owner or [revoke a view](#scopes).
 
-**Example: cancel one run and reuse the sandbox.**
+**Example: cancel one run and reuse the sandbox.** The first run loops forever until the host cancels it. The second run starts normally.
 
-```js
-// Stop one computation and reuse its sandbox.
+```ts
+// Stop one computation, then run another on the same sandbox.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
@@ -21,7 +21,7 @@ console.log((await sandbox.js.exec('text(1)')).status)
 ```
 
 ```zig
-// Cancel the task rather than closing its owner.
+// Cancel the task instead of closing its owner.
 var run = try init.io.concurrent(sdk.Sandbox.JavaScript.exec, .{
     sandbox.js, "for (;;) {}", .{},
 });
@@ -42,8 +42,8 @@ let next = sandbox.js.exec("text(1)").await?;
 assert_eq!(next.output, [zembed::Output::Text("1".into())]);
 ```
 
-The first request reports `cancelled`, or `error.Canceled` in Zig. The second reports `ok`.
+The first run reports `cancelled`, and the second reports `ok`.
 
 > **Session turns**
 >
-> A cancelled `session.exec` also reports `cancelled`. Restore a checkpoint before continuing an interrupted turn.
+> A cancelled session turn also reports `cancelled`. Restore a checkpoint before the next turn, as [Sessions](#sessions) explains.

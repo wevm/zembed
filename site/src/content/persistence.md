@@ -1,18 +1,19 @@
-# Private file stores
+# Persistence
 
-A store keeps the sandbox’s private `/work` directory and the results of guarded edits. Without a store, closing the owner discards the files. A store never grants guest JavaScript access to files on the host.
+A store keeps the virtual filesystem and the results of guarded edits after the owner closes. Without one, closing the owner discards the files. A store never gives a script access to host files.
 
-|Storage|What survives|When to use it|
+|Store|What survives|Use it to|
 |---|---|---|
-|Omit `store`|Nothing after the owner closes|Throwaway work|
-|`memory()`|A new owner with the same store object|Hand off files within one process|
-|`sqlite(db, { key })`|A new process with the same local database and key|Recover files after a restart|
+|None|Nothing after the owner closes|Run throwaway work|
+|`memory()`|A new owner in the same process with the same store object|Hand files to a new owner|
+|`sqlite(db, { key })`|A new process with the same database and key|Recover files after a restart|
 
-`Sandbox.create` creates a new sandbox. `Sandbox.restore` verifies its files and claims ownership. Both use `id: 'default'` unless the host supplies a name. Restore with the original ID, working directory and file permissions. Only creation accepts seed files.
+`Sandbox.create` creates a stored sandbox, and `Sandbox.restore` verifies its files and claims ownership. Both use the ID `default` unless the host passes `id`. Restore with the original ID, working directory and permissions. Only creation accepts seed files. JavaScript state does not survive, so keep [session snapshots](#snapshots) separately.
 
-**Example: recover an edit after a lost reply.** The first owner changes `A` to `B`. The next owner appends `C`, then repeats the original request. A receipt records the edit’s result alongside the file change.
+**Example: retry an edit after a lost reply.** The first owner changes `A` to `B`, and its reply is lost. A new owner appends `C`, then repeats the same request.
 
-```js
+```ts
+// The receipt answers the retry without applying the edit twice.
 import { Sandbox } from 'zembed'
 import { memory } from 'zembed/stores'
 
@@ -29,6 +30,7 @@ console.log(retry.status, (await next.fs.readText('log')).text)
 ```
 
 ```zig
+// The receipt answers the retry without applying the edit twice.
 var store = try sdk.stores.memory(init.gpa, init.io);
 defer store.deinit();
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
@@ -49,11 +51,12 @@ var next = try sdk.Sandbox.restore(init.gpa, init.io, .{ .store = &store });
 defer next.deinit();
 _ = try next.fs.appendFile(.{ .path = "log", .data = "C" });
 const retry = try next.fs.edit(edit);
-std.debug.assert(retry == .committed);
+try std.testing.expect(retry == .committed);
 try std.testing.expectEqualStrings("BC", (try next.fs.readText(log)).text);
 ```
 
 ```rust
+// The receipt answers the retry without applying the edit twice.
 use zembed::sandbox::{Create, Store, files::{Commit, EditRequest}};
 
 let store = Store::memory()?;
@@ -73,44 +76,45 @@ assert!(matches!(retry, Commit::Committed { .. }));
 assert_eq!(next.fs.read_file(b"log", None)?, b"BC");
 ```
 
-The retry returns `committed` at the original version. The file still contains `BC`. After the claim, the previous owner’s file calls fail with `ownership-lost`.
+The retry returns `committed` at the original version, and the file holds `BC`. After the claim, the first owner's file calls fail with `ownership-lost`.
 
-**Retry rules.** Save the original file reference, edit and request before sending. Start each stream at 1. Save the result before advancing the sequence. The sandbox keeps the latest receipt for each of up to 32 streams. Ordinary writes and appends have no receipt.
+**Retry rules.** Save the file reference, the edit and the request before sending. Start each stream at sequence 1, and save the result before advancing it. The sandbox keeps the latest receipt for each of up to 32 streams. Plain writes and appends have no receipt.
 
-|Result|What the host should do|
+|Result|What the host does|
 |---|---|
-|`already-exists` or `not-found`|Check the ID. Creation never replaces a sandbox. Restore never creates one.|
-|`ownership-lost`|Stop using the old owner and its views. Coordinate with the new owner before another restore.|
-|`uncertain`|Stop using the owner. Restore, then retry a guarded edit with the exact original input. Inspect other writes before repeating them.|
-|`mismatch`, `gap` or `retired`|Check the input and sequence. A changed, skipped or retired request cannot recover the old result.|
-|`corrupt`|Check the key and database. Restore refuses a damaged file even if the next operation reads a different one.|
+|`already-exists` or `not-found`|Checks the ID. Creation never replaces a sandbox, and restore never creates one.|
+|`ownership-lost`|Stops using the old owner and its views.|
+|`uncertain`|Stops using the owner, restores, then retries a guarded edit with the exact original input.|
+|`mismatch`, `gap` or `retired`|Checks the input and sequence. A changed, skipped or retired request cannot recover the old result.|
+|`corrupt`|Checks the key and database. Restore refuses a damaged file.|
 
-**SQLite.** Dedicate one local database and one random 32-byte key to each tenant. Keep the key outside the database. It authenticates the contents but does not encrypt them or detect a rollback to a valid older copy. Keep the database open until all owners close.
+**SQLite.** Give each tenant one database and one random 32-byte key, kept outside the database. The key authenticates the contents but does not encrypt them or detect a rollback to an older valid copy. Keep the database open until every owner closes.
 
 |Host|Open the store|
 |---|---|
 |Node.js|Pass a `DatabaseSync` from `node:sqlite` to `sqlite(db, { key })` from `zembed/stores`.|
 |Zig|Link `sqlite3` and call `try sdk.stores.sqlite(path, key)`. Call `store.deinit()` last.|
-|Rust|Enable the `sqlite` feature and call `zembed::sandbox::Store::sqlite(path, &key)?`.|
+|Rust|Enable the `sqlite` feature and call `sandbox::Store::sqlite(path, &key)?`.|
 
-**Example: recover a file in a second process.** Start in the same directory with the same key. Both processes print `ready`.
+**Example: recover a file in a second process.** The first run creates the sandbox and the second restores it. Both print `ready`.
 
-For Node.js, set `STORE_KEY` to the key’s 64 hexadecimal digits. Save the script as `work.mjs`. Run `node work.mjs create` once, then `node work.mjs restore`. For Zig and Rust, supply `key` as 32 bytes and set `create` to true only on the first run.
-
-```js
+```ts
+// Run `node work.ts create` once, then `node work.ts`. STORE_KEY holds 64 hex digits.
 import { DatabaseSync } from 'node:sqlite'
 import { Sandbox } from 'zembed'
 import { sqlite } from 'zembed/stores'
 
 using db = new DatabaseSync('project.db')
-const store = sqlite(db, { key: Buffer.from(process.env.STORE_KEY, 'hex') })
-await using sandbox = process.argv[2] === 'create'
-  ? await Sandbox.create({ files: { '/work/status': 'ready' }, store })
-  : await Sandbox.restore({ store })
+const store = sqlite(db, { key: Buffer.from(process.env.STORE_KEY ?? '', 'hex') })
+await using sandbox =
+  process.argv[2] === 'create'
+    ? await Sandbox.create({ files: { '/work/status': 'ready' }, store })
+    : await Sandbox.restore({ store })
 console.log((await sandbox.fs.readText('status')).text)
 ```
 
 ```zig
+// `key` holds 32 bytes, and `create` is true only on the first run.
 var store = try sdk.stores.sqlite("project.db", key);
 defer store.deinit();
 var sandbox = if (create)
@@ -127,6 +131,7 @@ std.debug.print("{s}\n", .{status.text});
 ```
 
 ```rust
+// `key` holds 32 bytes, and `create` is true only on the first run.
 let store = sandbox::Store::sqlite("project.db", &key)?;
 let sandbox = if create {
     Sandbox::create(sandbox::Create {
@@ -140,8 +145,8 @@ let sandbox = if create {
 println!("{}", sandbox.fs.read_text("status", None)?.text);
 ```
 
-Both stores retain old blocks. Monitor disk usage for long-lived SQLite sandboxes. Use a dedicated connection and run synchronous database calls off the main event loop.
+Both stores keep old blocks, so long-lived SQLite sandboxes need disk monitoring. Run synchronous database calls off the main event loop.
 
 > **What restore covers**
 >
-> JavaScript starts fresh. Save [session snapshots](#snapshots) separately. Follow [recovery](#recovery) for external calls. A file receipt records only a private edit.
+> Restore covers files and edit receipts. Follow [Recovery](#recovery) for calls to external services.

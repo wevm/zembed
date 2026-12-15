@@ -12,8 +12,12 @@ import * as Search from './src/Search.js'
 
 export default defineConfig(() => {
   const index = new MiniSearch<Search.Document>(Search.options)
+  const nav = Object.entries(contents).map(([group, entries]) => ({
+    group,
+    items: entries.map((entry) => (typeof entry === 'string' ? { id: entry } : entry)),
+  }))
   const chapters = Object.entries(contents).flatMap(([group, entries]) =>
-    entries.map((id) => {
+    entries.filter((entry) => typeof entry === 'string').map((id) => {
       const source = fs.readFileSync(`src/content/${id}.md`, 'utf8')
       const match = /^# (.+)\n\n([\s\S]+)\n\n> (.+)\n>\n> (.+)\n?$/.exec(source)
       const [, title, body, heading, note] = match ?? []
@@ -42,7 +46,11 @@ export default defineConfig(() => {
   )
 
   return {
-    define: { __CHAPTERS__: JSON.stringify(chapters), __INDEX__: JSON.stringify(index) },
+    define: {
+      __CHAPTERS__: JSON.stringify(chapters),
+      __INDEX__: JSON.stringify(index),
+      __NAV__: JSON.stringify(nav),
+    },
     plugins: [
       zyzz(),
       cloudflare({ viteEnvironment: { name: 'ssr' } }),

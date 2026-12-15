@@ -1,48 +1,49 @@
 # Create a sandbox
 
-Call `Sandbox.create()` to start with a private `/work` directory and JavaScript. Run one module with `sandbox.js.exec`.
+`Sandbox.create()` returns the owner of a new sandbox. The default sandbox installs JavaScript and a virtual filesystem that starts in `/work`.
 
-`Sandbox.create` returns the owner. Keep it in the application and pass a [view](#permissions) to code that only needs to run a tool. Closing the owner invalidates every view. Revoke an individual view to end access sooner.
+The owner is the only handle that can close the sandbox, start a session or restore a snapshot. Keep it in the application. Pass a [view](#scopes) to code that only needs to run tools.
 
-Only the owner can start a session, restore a checkpoint or shut down the sandbox. Inspect `capabilities` before sharing a view.
+Closing the owner stops active runs and invalidates every view, session and cell. Closing twice is safe. In TypeScript, `await using` closes the sandbox when the block ends. In Zig, `defer sandbox.deinit()` closes and frees it. In Rust, `sandbox.close()` closes it.
 
-`languages` lists interpreters and `tools` lists custom tools. `limits` reports the effective ceilings. In TypeScript, `cwd` and `permissions` appear only when the view includes `fs`.
+`capabilities` reports what a sandbox or view can reach. `languages` lists interpreters, and `tools` lists custom tools in registration order. `limits`, `env` and `net` report the effective grants. `cwd` and `permissions` appear only when the view includes `fs`.
 
-**Example: inspect a worker’s access.**
+**Example: inspect a worker's access.** The owner caps the heap, and a view lowers the fuel ceiling.
 
-```js
-// Inspect the sandbox before sharing it with a worker.
+```ts
+// Read the grants a view inherits before passing it to a worker.
 import { Sandbox } from 'zembed'
 
-await using sandbox = await Sandbox.create({
-  limits: { memoryBytes: 8 << 20 },
-})
+await using sandbox = await Sandbox.create({ limits: { memoryBytes: 8 << 20 } })
 const worker = sandbox.scope({ limits: { fuel: 100_000 } })
-console.log(worker.capabilities.cwd, worker.capabilities.permissions, worker.capabilities.limits)
+console.log(worker.capabilities.cwd, worker.capabilities.limits)
 ```
 
 ```zig
-// Create a sandbox in main, as in Getting started.
+// Read the grants a view inherits before passing it to a worker.
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .limits = .{ .memory_bytes = 8 << 20 },
 });
 defer sandbox.deinit();
 const worker = try sandbox.scope(.{ .limits = .{ .fuel = 100_000 } });
-std.debug.assert(worker.capabilities.tools.len == 0);
-std.debug.print("{s}\n", .{worker.capabilities.languages[0]});
+const limits = worker.capabilities.limits;
+std.debug.print("{s} {d} {d}\n", .{ worker.capabilities.cwd.?, limits.fuel, limits.memory_bytes });
 ```
 
 ```rust
-// Restrict the worker without changing the owner.
+// Read the grants a view inherits before passing it to a worker.
 let sandbox = Sandbox::create(sandbox::Create::default().memory_bytes(8 << 20))?;
 let worker = sandbox.scope(sandbox::Scope::default().fuel(100_000))?;
-assert!(worker.capabilities().tools.is_empty());
+let capabilities = worker.capabilities();
+assert_eq!(capabilities.cwd.as_deref(), Some("/work"));
+assert_eq!(capabilities.limits.fuel, Some(100_000));
+assert_eq!(capabilities.limits.memory_bytes, Some(8 << 20));
 ```
 
-The worker starts in `/work` with read and write access to that private directory. Each run inherits the sandbox’s 8 MiB heap ceiling and the worker’s 100,000 fuel limit.
+The worker starts in `/work`. Each of its runs gets at most 100,000 fuel units and the owner's 8 MiB heap.
 
-`Sandbox.create()` installs JavaScript and a private filesystem. A [store](#stores) keeps `/work` across owners. Configuring [JavaScript](#cells) replaces its default and keeps the filesystem. Guests can use [private text files](#tools) without access to host files.
+Without a [store](#persistence), closing the owner discards the files. To choose exactly which tools a sandbox installs, see [Install tools](#install-tools).
 
-> **Explicit tools**
+> **One owner**
 >
-> To install only the listed tools, use `Sandbox.create` from `zembed/lite`, Zig `Sandbox.createLite` or Rust `Sandbox::create_lite`. An empty tool list on a view or run always disables all tools.
+> Views share the owner's files and tools. Revoking a view ends its access without closing the owner or its siblings.

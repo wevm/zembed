@@ -1,0 +1,55 @@
+# Rust SDK
+
+The Rust SDK runs the sandbox natively and on `wasm32-unknown-unknown`. It needs a toolchain with edition 2024, and Zig 0.17.1 on `PATH`, since the crate builds the engine through Zig.
+
+Add the crate with `cargo add --git https://github.com/wevm/zembed zembed`. Features choose what the build links.
+
+|Feature|Adds|
+|---|---|
+|`web`|The Web library, such as `TextEncoder`|
+|`node`|The Node library, which includes `web`|
+|`intl`|`Intl` and `Temporal`|
+|`sqlite`|`sandbox::Store::sqlite` for [persistence](#persistence)|
+
+List the libraries a sandbox needs in `JavaScriptOptions::lib`. Creation returns `HostError::Unsupported` for one the build does not link.
+
+**Runs and actions.** Every run is a future, so await it on the application's executor. It returns `Ok(Run)` or a `RunError` that keeps the output before the stop.
+
+An action is a closure that returns a future of a JSON `Value`, and cancellation drops the future. An action that waits on I/O needs an executor that wakes it.
+
+**Fewer copies.** `spawn_reusing(source, options, Some(previous))` reuses a finished cell's allocation when its limits match. On a cell or turn, `drain_events()` moves the latest events out of the report. `settle_json(id, raw, failed)` answers a call with a validated `RawValue`, without a second JSON conversion.
+
+**Bare WebAssembly.** On `wasm32-unknown-unknown`, call `WasmHost::install` before opening cells. It supplies `wall_ms`, `monotonic_ms` and `seed`, and lasts for the instance. The host drives timers itself, since it has no timer thread.
+
+**Example: register two actions.** One tool holds both actions, and the script calls them in parallel.
+
+```rust
+// Chain actions on one tool, then await the run.
+use zembed::{Output, Sandbox, json, sandbox};
+
+async fn quote() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::with_tool(
+        sandbox::tool("market")
+            .action("price", |_, _| async { Ok(json!(20)) })
+            .action("fee", |_, _| async { Ok(json!(1)) }),
+    )?;
+    let run = sandbox
+        .js
+        .exec("const [p, f] = await Promise.all([sandbox.market.price(), sandbox.market.fee()]); text(2 * (p + f))")
+        .await?;
+    assert_eq!(run.output, [Output::Text("42".into())]);
+    sandbox.close();
+    Ok(())
+}
+```
+
+The script prints `42`. `sandbox.close()` stops any remaining runs.
+
+```sh
+# Run the sandbox example from the zembed checkout.
+cargo run --example sandbox
+```
+
+> **More programs**
+>
+> The [session example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/session.rs) runs several turns in one realm. The [cell example](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/cell.rs) settles a call by hand.

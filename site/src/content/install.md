@@ -1,19 +1,24 @@
 # Getting started
 
-Create a sandbox and call `sandbox.js.exec` to run a script. The script calls `text` to send a result back to the application.
+Install one SDK, create a sandbox and run a script. The script calls `text` to send its answer back to the application.
 
-For the next task, [register a tool](#tools), [restrict a view](#permissions) or [set resource limits](#fuel). To update an existing application, follow the [migration guide](#migration).
-
-**Example: run JavaScript.** Install the SDK for Node.js 24 or later, or follow the [Zig](#zig) or [Rust](#rust) setup for a native host.
+The three SDKs share one release. TypeScript needs Node.js 23.6 or later, and Node.js 24 for `await using`. The Zig and Rust SDKs build the engine with Zig 0.17.1, so Zig must be on `PATH`.
 
 ```sh
-npm i zembed
+# TypeScript.
+npm install zembed
+
+# Zig. Then import the dependency's `sdk` module into the executable.
+zig fetch --save git+https://github.com/wevm/zembed.git
+
+# Rust.
+cargo add --git https://github.com/wevm/zembed zembed
 ```
 
-Save the JavaScript example as `main.mjs` and run `node main.mjs`.
+**Example: run a script.** Each program creates a sandbox, runs one script and prints its output.
 
-```js
-// Run one module and read its output.
+```ts
+// Save as main.ts and run `node main.ts`.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
@@ -39,7 +44,7 @@ pub fn main(init: std.process.Init) !void {
 // Await the run on the application's executor.
 use zembed::{Sandbox, sandbox};
 
-async fn run() -> Result<(), zembed::RunError> {
+async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
     let result = sandbox.js.exec("text(6 * 7)").await?;
     assert_eq!(result.output, [zembed::Output::Text("42".into())]);
@@ -47,8 +52,12 @@ async fn run() -> Result<(), zembed::RunError> {
 }
 ```
 
-The [result](#errors) reports `ok` with one text item, `42`. Each host releases the sandbox when the example ends.
+The [result](#errors) reports `ok` with one text item, `42`. Each program closes the sandbox when it ends.
 
-> **Host and tool**
+The Zig tabs on later pages run inside this `main`, and the Rust tabs inside this `run` function. Both assume a `sandbox` created as above unless the example creates its own.
+
+Next, [register a custom tool](#custom-tools), [grant permissions](#permissions) or [set resource limits](#limits).
+
+> **Host and guest**
 >
-> The host language and the installed tool are independent choices. The [Zig](#zig), [Rust](#rust) and TypeScript SDKs can all run the same JavaScript source.
+> The application is the host and the script is the guest. All three SDKs run the same guest source.

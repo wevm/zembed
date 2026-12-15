@@ -196,7 +196,7 @@ console.log(result.output)
 
 The sandbox holds a virtual filesystem that the application and its scripts share, starting in `/work`. The application can read and edit files without starting an interpreter.
 
-Scripts use the files through `sandbox.fs`. The [Node library](site/src/content/workspace.md) adds `node:fs`, `fs/promises` and `require('fs')` over the same files. Enable it with `javascript({ lib: ['node'] })` in TypeScript, `-Dlib=node` in Zig or the `node` feature in Rust.
+Scripts use the files through `sandbox.fs`. The [Node library](site/src/content/node-fs.md) adds `node:fs`, `fs/promises` and `require('fs')` over the same files. Enable it with `javascript({ lib: ['node'] })` in TypeScript, `-Dlib=node` in Zig or the `node` feature in Rust.
 
 ```ts
 import { Sandbox } from 'zembed'

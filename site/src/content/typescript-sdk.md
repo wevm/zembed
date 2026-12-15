@@ -1,0 +1,41 @@
+# TypeScript SDK
+
+The TypeScript SDK runs the sandbox on WebAssembly. It has no runtime dependencies and needs Node.js 23.6 or later, or another runtime with WebAssembly and `fetch`.
+
+|Entrypoint|Exports|
+|---|---|
+|`zembed`|`Sandbox`, with JavaScript and the filesystem installed by default, and `Errors`|
+|`zembed/lite`|The same `Sandbox`, which installs only the tools passed in|
+|`zembed/tools`|`javascript()`, `fs()` and `tool()`|
+|`zembed/stores`|`memory()` and `sqlite()`|
+
+**WebAssembly modules.** The package ships one module per library and syntax, and loads only the one a sandbox needs. `javascript()` picks `zembed-cell.wasm`, `zembed-cell-web.wasm` or `zembed-cell-node.wasm` from `lib`.
+
+A `-ts` suffix adds the TypeScript parser, and the default `typescript: true` selects it. `esnext.intl` or `esnext.temporal` selects an `-intl-ts` module of about 7 MB. `fs()` alone uses `zembed-fs.wasm`, and a store uses `zembed-store.wasm`.
+
+**Runtimes without a filesystem.** The SDK reads each module relative to `import.meta.url`, through `node:fs` when available and `fetch` otherwise. A runtime that has neither passes a compiled module instead: `javascript({ module })` or `fs({ module })`.
+
+A bundler that imports `.wasm` files as `WebAssembly.Module`, such as Wrangler, passes the import directly. Only bundled modules accept TypeScript by default, so a supplied `-ts` module also needs `typescript: true`.
+
+**Example: pass a compiled module.** The host compiles the typed default module once and reuses it for every sandbox.
+
+```ts
+// Compile once, then create sandboxes without reading the file again.
+import { readFile } from 'node:fs/promises'
+import { Sandbox } from 'zembed/lite'
+import { javascript } from 'zembed/tools'
+
+const path = new URL(import.meta.resolve('zembed/zembed-cell-ts.wasm'))
+const module = await WebAssembly.compile(await readFile(path))
+await using sandbox = await Sandbox.create({ tools: [javascript({ module, typescript: true })] })
+const result = await sandbox.js.exec('const n: number = 6 * 7; text(n)')
+console.log(result.output, sandbox.capabilities.permissions)
+```
+
+The run prints `42`. The lite sandbox has no filesystem, so `permissions` is `undefined`.
+
+**Releases.** Each verified push to `main` publishes the TypeScript, Zig and Rust SDKs together. The [changelog](https://github.com/wevm/zembed/blob/main/CHANGELOG.md) lists each change with an example.
+
+> **Same engine**
+>
+> The WebAssembly module and the native SDKs run the same engine, so a [snapshot](#snapshots) moves between them. [Portability](#portability) lists what must match.

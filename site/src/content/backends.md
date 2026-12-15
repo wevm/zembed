@@ -1,0 +1,311 @@
+# Backends
+
+A backend keeps the virtual filesystem in host storage instead of the sandbox's in-memory tree. A harness can point an agent at a real project directory, a database or an object store, and every file call reads and writes that storage directly.
+
+Pass the backend to the `fs` tool: `fs({ backend })` in TypeScript, `sdk.fs(.{ .backend = ... })` in Zig and `sandbox::FsOptions { backend }` in Rust. The host API, guest `sandbox.fs` and the [Node library](#node-fs) then read the same bytes. A change the storage makes outside the sandbox reaches the next read, since the sandbox keeps no copy.
+
+A backend answers seven synchronous calls on paths relative to its root, `/work` by default. The sandbox sends `/work/src/a` as `/src/a` and the root as `/`. The root must stat as a directory. The sandbox builds every other operation, such as `cp`, `glob` and guarded edits, from these calls.
+
+|Call|Contract|
+|---|---|
+|`read(path)`|Return a file's bytes.|
+|`write(path, data)`|Create or replace a file. The parent exists.|
+|`list(path)`|Return each entry's name and kind, in any order.|
+|`stat(path)`|Return the kind and size, with size zero for a directory.|
+|`mkdir(path)`|Create one directory. The parent exists.|
+|`remove(path)`|Remove a file or an empty directory.|
+|`rename(path, target)`|Move a path, replacing a file or an empty directory at the target.|
+
+**Root.** Set `root` to show the backend at another absolute path, such as the host's own project path: `fs({ backend, root: '/project' })`, `.root` in Zig and `root` in Rust. The working directory, default permissions, seeds, capabilities and Node's `process.cwd()` follow the root. Only a backend can move the root, so the in-memory tree and stores keep `/work`.
+
+A refusal names its reason. TypeScript throws an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY` or `EACCES`. Zig returns the matching `Failure` error, and Rust the matching `Failure` variant. Any other failure reports `storage`, and the sandbox never retries a failed call.
+
+Versions come from a CRC32 of each file's bytes. An edit whose observation names the same bytes as the file commits, even after a reset to those bytes. Creation rejects a backend together with a [store](#persistence) as `unsupported`, since edits through a backend keep no receipts. [Permissions](#permissions) and `cwd` still apply on top of the backend.
+
+**Example: an in-memory backend.** The backend keeps paths in a map, with a marker for directories. A script writes a report, the host reads it from storage, then the storage changes the file outside the sandbox.
+
+```ts
+// Keep /work in a Map. Each key is a path relative to /work.
+import { Sandbox } from 'zembed'
+import type { Files } from 'zembed'
+import { fs } from 'zembed/tools'
+
+const entries = new Map<string, Uint8Array | 'directory'>([['/', 'directory']])
+const fail = (code: string) => Object.assign(new Error(code), { code })
+const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
+const backend: Files.Backend = {
+  list: (path) =>
+    [...entries]
+      .filter(([key]) => key !== '/' && parent(key) === path)
+      .map(([key, value]) => ({
+        name: key.slice(key.lastIndexOf('/') + 1),
+        type: value === 'directory' ? 'directory' : 'file',
+      })),
+  mkdir(path) {
+    if (entries.has(path)) throw fail('EEXIST')
+    entries.set(path, 'directory')
+  },
+  read(path) {
+    const value = entries.get(path)
+    if (value === undefined) throw fail('ENOENT')
+    if (value === 'directory') throw fail('EISDIR')
+    return value
+  },
+  remove(path) {
+    if (!entries.delete(path)) throw fail('ENOENT')
+  },
+  rename(path, target) {
+    for (const [key, value] of [...entries])
+      if (key === path || key.startsWith(path + '/')) {
+        entries.delete(key)
+        entries.set(target + key.slice(path.length), value)
+      }
+  },
+  stat(path) {
+    const value = entries.get(path)
+    if (value === undefined) throw fail('ENOENT')
+    if (value === 'directory') return { size: 0, type: 'directory' }
+    return { size: value.length, type: 'file' }
+  },
+  write: (path, data) => void entries.set(path, data),
+}
+
+await using sandbox = await Sandbox.create({ tools: [fs({ backend })] })
+await sandbox.js.exec(`
+  await sandbox.fs.mkdir('report')
+  await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
+`)
+const stored = entries.get('/report/total.txt')
+console.log(stored instanceof Uint8Array ? new TextDecoder().decode(stored) : stored)
+entries.set('/report/total.txt', new TextEncoder().encode('43'))
+console.log(await sandbox.fs.readFile('report/total.txt', 'utf8'))
+```
+
+```zig
+// Keep /work in a map. A null value marks a directory, and the root is implicit.
+const Memory = struct {
+    gpa: std.mem.Allocator,
+    files: std.StringArrayHashMapUnmanaged(?[]u8) = .empty,
+    const Failure = sdk.Sandbox.Filesystem.Failure;
+
+    fn deinit(self: *@This()) void {
+        for (self.files.keys(), self.files.values()) |key, value| {
+            self.gpa.free(key);
+            if (value) |data| self.gpa.free(data);
+        }
+        self.files.deinit(self.gpa);
+    }
+
+    fn backend(self: *@This()) sdk.Sandbox.Filesystem.Backend {
+        return .{
+            .context = self,
+            .read = read,
+            .write = write,
+            .list = list,
+            .stat = stat,
+            .mkdir = mkdir,
+            .remove = remove,
+            .rename = rename,
+        };
+    }
+
+    fn from(context: ?*anyopaque) *@This() {
+        return @ptrCast(@alignCast(context.?));
+    }
+
+    fn parent(self: *@This(), path: []const u8) Failure!void {
+        const end = std.mem.findScalarLast(u8, path, '/').?;
+        if (end == 0) return;
+        const entry = self.files.get(path[0..end]) orelse return error.NotFound;
+        if (entry != null) return error.NotDirectory;
+    }
+
+    fn put(self: *@This(), path: []const u8, value: ?[]u8) Failure!void {
+        if (self.files.getPtr(path)) |slot| {
+            if (slot.*) |old| self.gpa.free(old);
+            slot.* = value;
+            return;
+        }
+        const key = self.gpa.dupe(u8, path) catch return error.Storage;
+        self.files.put(self.gpa, key, value) catch return error.Storage;
+    }
+
+    fn read(context: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Failure!void {
+        const entry = from(context).files.get(path) orelse return error.NotFound;
+        const data = entry orelse return error.IsDirectory;
+        out.writeAll(data) catch return error.Storage;
+    }
+
+    fn write(context: ?*anyopaque, path: []const u8, data: []const u8) Failure!void {
+        const self = from(context);
+        try self.parent(path);
+        if (self.files.get(path)) |entry| if (entry == null) return error.IsDirectory;
+        try self.put(path, self.gpa.dupe(u8, data) catch return error.Storage);
+    }
+
+    fn list(
+        context: ?*anyopaque,
+        path: []const u8,
+        entries: *sdk.Sandbox.Filesystem.Entries,
+    ) Failure!void {
+        const self = from(context);
+        const base = if (std.mem.eql(u8, path, "/")) "" else path;
+        for (self.files.keys(), self.files.values()) |key, value| {
+            if (key.len <= base.len + 1 or !std.mem.startsWith(u8, key, base)) continue;
+            if (key[base.len] != '/') continue;
+            const name = key[base.len + 1 ..];
+            if (std.mem.findScalar(u8, name, '/') != null) continue;
+            try entries.add(name, if (value == null) .directory else .file);
+        }
+    }
+
+    fn stat(context: ?*anyopaque, path: []const u8) Failure!sdk.Sandbox.Filesystem.Stat {
+        if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
+        const entry = from(context).files.get(path) orelse return error.NotFound;
+        const data = entry orelse return .{ .kind = .directory };
+        return .{ .kind = .file, .size = data.len };
+    }
+
+    fn mkdir(context: ?*anyopaque, path: []const u8) Failure!void {
+        const self = from(context);
+        if (self.files.contains(path)) return error.Exists;
+        try self.parent(path);
+        try self.put(path, null);
+    }
+
+    fn remove(context: ?*anyopaque, path: []const u8) Failure!void {
+        const self = from(context);
+        for (self.files.keys()) |key| {
+            if (key.len > path.len and std.mem.startsWith(u8, key, path) and key[path.len] == '/')
+                return error.NotEmpty;
+        }
+        const entry = self.files.fetchSwapRemove(path) orelse return error.NotFound;
+        self.gpa.free(entry.key);
+        if (entry.value) |data| self.gpa.free(data);
+    }
+
+    // Move one entry. This example never renames a directory with entries.
+    fn rename(context: ?*anyopaque, source: []const u8, target: []const u8) Failure!void {
+        const self = from(context);
+        const entry = self.files.fetchSwapRemove(source) orelse return error.NotFound;
+        self.gpa.free(entry.key);
+        try self.put(target, entry.value);
+    }
+};
+var memory: Memory = .{ .gpa = init.gpa };
+defer memory.deinit();
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .tools = &.{sdk.fs(.{ .backend = memory.backend() })},
+});
+defer sandbox.deinit();
+var run = try sandbox.js.exec(
+    \\await sandbox.fs.mkdir('report')
+    \\await sandbox.fs.writeFile('report/total.txt', String(2 * 21))
+, .{});
+defer run.deinit();
+std.debug.print("{s}\n", .{memory.files.get("/report/total.txt").?.?});
+try memory.put("/report/total.txt", try init.gpa.dupe(u8, "43"));
+var buf: [8]u8 = undefined;
+std.debug.print("{s}\n", .{try sandbox.fs.readFile(.{ .path = "report/total.txt", .buffer = &buf })});
+```
+
+```rust
+// Keep /work in a map. A None value marks a directory, and the root is implicit.
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
+use zembed::sandbox::files::backend::{Backend, Entry, Failure, Kind, Stat};
+
+#[derive(Default)]
+struct Memory(Mutex<BTreeMap<String, Option<Vec<u8>>>>);
+
+impl Memory {
+    fn map(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Option<Vec<u8>>>> {
+        self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+fn parent(path: &str) -> &str {
+    match path.rfind('/') {
+        Some(0) | None => "/",
+        Some(index) => &path[..index],
+    }
+}
+
+impl Backend for Memory {
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        match self.map().get(path) {
+            Some(Some(data)) => Ok(data.clone()),
+            Some(None) => Err(Failure::IsDirectory),
+            None => Err(Failure::NotFound),
+        }
+    }
+
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        self.map().insert(path.into(), Some(data.to_vec()));
+        Ok(())
+    }
+
+    fn list(&self, path: &str) -> Result<Vec<Entry>, Failure> {
+        Ok(self.map().iter()
+            .filter(|(key, _)| parent(key) == path)
+            .map(|(key, value)| Entry {
+                name: key[key.rfind('/').unwrap_or(0) + 1..].into(),
+                kind: if value.is_some() { Kind::File } else { Kind::Directory },
+            })
+            .collect())
+    }
+
+    fn stat(&self, path: &str) -> Result<Stat, Failure> {
+        if path == "/" {
+            return Ok(Stat { kind: Kind::Directory, size: 0 });
+        }
+        match self.map().get(path) {
+            Some(Some(data)) => Ok(Stat { kind: Kind::File, size: data.len() as u64 }),
+            Some(None) => Ok(Stat { kind: Kind::Directory, size: 0 }),
+            None => Err(Failure::NotFound),
+        }
+    }
+
+    fn mkdir(&self, path: &str) -> Result<(), Failure> {
+        let mut map = self.map();
+        if map.contains_key(path) {
+            return Err(Failure::Exists);
+        }
+        map.insert(path.into(), None);
+        Ok(())
+    }
+
+    fn remove(&self, path: &str) -> Result<(), Failure> {
+        self.map().remove(path).map(|_| ()).ok_or(Failure::NotFound)
+    }
+
+    fn rename(&self, source: &str, target: &str) -> Result<(), Failure> {
+        let mut map = self.map();
+        let prefix = format!("{source}/");
+        let moved: Vec<String> = map.keys()
+            .filter(|key| key.as_str() == source || key.starts_with(&prefix))
+            .cloned()
+            .collect();
+        for key in moved {
+            let value = map.remove(&key).flatten();
+            map.insert(format!("{target}{}", &key[source.len()..]), value);
+        }
+        Ok(())
+    }
+}
+
+let storage = Arc::new(Memory::default());
+let backend: Arc<dyn Backend> = storage.clone();
+let sandbox = Sandbox::with_tool(sandbox::FsOptions { backend: Some(backend), ..Default::default() })?;
+sandbox.js.exec("await sandbox.fs.mkdir('report')
+    await sandbox.fs.writeFile('report/total.txt', String(2 * 21))").await?;
+assert_eq!(storage.map().get("/report/total.txt"), Some(&Some(b"42".to_vec())));
+storage.map().insert("/report/total.txt".into(), Some(b"43".to_vec()));
+assert_eq!(sandbox.fs.read_file_utf8(b"report/total.txt")?, "43");
+```
+
+The storage holds `42` under `/report/total.txt`, with no `/work` prefix. After the storage writes `43` itself, the host's next read returns `43`.
+
+> **Host directories**
+>
+> The sandbox sends only canonical paths below `/`, without `.` or `..` components. A backend over a host directory still checks symlinks before it follows one.
