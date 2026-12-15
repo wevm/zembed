@@ -137,19 +137,24 @@ try {
 }
 ```
 
-#### Delegate to another script
+#### Call sandbox tools from JavaScript
 
-A child script starts with fresh globals and shares the parent’s resource limits. By default, it inherits the parent’s tools.
+Inside a script, `sandbox.js.exec` runs another script and `sandbox.fs` accesses the same private files as the host. The child starts with fresh globals, inherits the parent’s tools by default and shares its resource limits.
 
 ```ts
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 const result = await sandbox.js.exec(`
-  const child = await sandbox.js.exec('text(6 * 7)')
+  // Run a child script that saves a unit price in /work.
+  const child = await sandbox.js.exec(
+    'await sandbox.fs.writeText({ path: "price.txt", text: "21" })'
+  )
+  if (child.status !== 'exited') throw new Error(child.status)
 
-  // Forward the child's first text result to the host.
-  text(child.output[0].text)
+  // Read the child's file and return only the total for two items.
+  const price = await sandbox.fs.readText({ path: 'price.txt' })
+  text(2 * Number(price.text))
 `)
 console.log(result.output)
 ```

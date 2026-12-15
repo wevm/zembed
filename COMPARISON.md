@@ -45,11 +45,57 @@ These results use `0a8d8d0` plus the strided byte reduction. The [29-script comp
 
 ## Filesystem
 
+### TypeScript API
+
+Zembed checks that a script edits the version it read. AgentOS, just-bash, Node VFS and memfs expose more operations for managing directories and moving files.
+
+Each row uses `path = '/work/price.txt'` and awaits each call. The examples assume `/work` exists.
+
+| Filesystem | Read UTF-8 text | Write by path | List and move |
+| :--- | :--- | :--- | :--- |
+| [Zembed](bindings/ts/src/Files.ts) `sandbox.fs` | `readText({ path })` returns `text` and `file` | `writeText({ path, text })` creates only | Neither in `sandbox.fs` |
+| [AgentOS 0.4.9](https://unpkg.com/@rivet-dev/agentos-core@0.4.9/dist/agent-os.d.ts) `os.filesystem` | Decode the bytes from `readFile(path)` | `writeFile(path, text)` creates or replaces | `readdir`, `move` |
+| [just-bash 3.6.4](https://unpkg.com/just-bash@3.6.4/dist/fs/in-memory-fs/in-memory-fs.d.ts) `InMemoryFs` | `readFile(path, 'utf8')` | `writeFile(path, text)` creates or replaces | `readdir`, `mv` |
+| [Node 26.13.1 VFS](https://github.com/nodejs/node/blob/v26.13.1/doc/api/vfs.md) `create().promises` | `readFile(path, 'utf8')` | `writeFile(path, text)` creates or replaces | `readdir`, `rename` |
+| [memfs 4.80.1](https://unpkg.com/memfs@4.80.1/lib/index.d.ts) `memfs().fs.promises` | `readFile(path, 'utf8')` | `writeFile(path, text)` creates or replaces | `readdir`, `rename` |
+
+Node VFS requires `--experimental-vfs`. Both Node VFS and memfs accept `{ flag: 'wx' }` to refuse an existing path with `EEXIST`. That protects creation, not a later edit.
+
+#### What happens if another writer changes the file?
+
+On Node 26.13.1, each reader read `21`. A second writer changed it to `21!` before the reader tried to replace `21` with `24`.
+
+```ts
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create({ files: { '/work/price.txt': '21' } })
+const path = '/work/price.txt'
+const { file } = await sandbox.fs.readText({ path })
+
+// Another writer appends a marker after the read.
+await sandbox.fs.appendFile({ path, data: '!' })
+const edit = await sandbox.fs.edit({ file, oldText: '21', newText: '24' })
+console.log(edit.status, (await sandbox.fs.readText({ path })).text) // conflict 21!
+```
+
+On all four alternatives, `writeFile(path, original.replace('21', '24'))` wrote `24` and lost the marker. That result applies to this read followed by an unconditional write. Applications can serialize writers separately.
+
+**The tradeoff is false conflicts.** Zembed tracks the whole volume. Appending to `/work/log` also caused `conflict` on `price.txt`. Read again and reconsider the edit. For unconditional replacement, use `writeFile({ path, data, mode: 'replace' })`.
+
+### Native APIs
+
+| Read a range | Zembed | Alternative |
+| :--- | :--- | :--- |
+| Zig | [`readFile(.{ .path = path, .offset = at, .buffer = buf })`](src/sdk/root.zig) returns a slice of `buf` | [LatticeDB MemoryVfs](bench/storage/lattice.zig) opens a file, reads with `file.read(at, buf)` and closes it. |
+| Rust | [`read_file(path, Some((offset, len)))`](bindings/rust/src/sandbox/files.rs) returns a `Vec<u8>` | [Wasmer virtual-fs](bench/storage/files.rs) opens a handle, seeks and reads asynchronously into a buffer. |
+
+### Performance
+
 The [benchmarks](bench/README.md#private-filesystem) measure operations by path on a warm in-memory file.
 Reads and appends start with an 8 MiB file. Each table shows median times on one Linux x86-64 core.
 The last column divides the lowest competing median in each row by zembed’s before rounding.
 
-### Zig
+#### Zig
 
 Zig reuses a caller buffer for reads. Each filesystem ran 36 trials.
 
@@ -61,7 +107,7 @@ Zig reuses a caller buffer for reads. Each filesystem ran 36 trials.
 | Replace 64 KiB file | 1.440 µs | 2.253 µs | 1.57× |
 | Replace 8 MiB file | 553 µs | 956 µs | 1.73× |
 
-### Rust
+#### Rust
 
 Rust returns a new vector for each read. Each filesystem ran 42 trials.
 
@@ -73,7 +119,7 @@ Rust returns a new vector for each read. Each filesystem ran 42 trials.
 | Replace 64 KiB file | 1.559 µs | 1.632 µs | 1.05× |
 | Replace 8 MiB file | 619 µs | 896 µs | 1.45× |
 
-### TypeScript (Wasm)
+#### TypeScript (Wasm)
 
 Node.js and Bun each ran seven trials per filesystem and awaited each file replacement.
 N/A means the benchmark has no comparable result for that host.
