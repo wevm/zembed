@@ -9,75 +9,83 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   const slots = new Map()
   let left
   let order
-  // Sandbox cells fill these once. Manual cells leave them unset and import nothing.
+  // The `zembed` imports, built on first use.
   let imports
   let namespace
-  // The `zembed:cell` module and the messages since the last report. One binding keeps prelude
-  // boot to the allocations it had before the module existed.
+  // The `zembed:cell` state and the messages since the last report.
   let cell
   slot[11] = (context) => {
     const data = JSON.parse(context)
     if (data.ordered) {
-      // The host attaches context to this cell only. Children and other cells never see it.
-      // Freeze the parsed tree with an explicit stack. It holds only plain objects and arrays.
-      const stack = [data.context]
-      while (stack.length > 0) {
-        const value = stack.pop()
-        if (value === null || typeof value !== 'object' || Object.isFrozen(value)) continue
-        Object.freeze(value)
-        for (const key of Object.keys(value)) stack.push(value[key])
-      }
-      const module = Object.create(null)
-      // Synchronous tools answer through the host bridge, so their actions return values.
-      cell = { messages: undefined, module, sync: data.sync ?? [] }
-      module.context = data.context
-      module.emit = (name, value) => {
-        if (typeof name !== 'string' || name === '') throw new TypeError('emit expects a non-empty message name')
-        const json = JSON.stringify(value === undefined ? null : value)
-        if (json === undefined)
-          throw new TypeError(`Unable to emit ${JSON.stringify(name)}. Only plain serializable values can be sent.`)
-        slot[5] = true
-        overlap()
-        order.push('m')
-        ;(cell.messages ??= []).push({ data: json, name })
-      }
-      // Each handle holds base64 until its single take. A snapshot after the take omits it.
-      const handles = Object.assign(Object.create(null), data.bytes)
-      const decode = Uint8Array.fromBase64
-      module.bytes = Object.freeze({
-        take(name) {
-          if (typeof name !== 'string' || !(name in handles))
-            throw new TypeError(`No bytes named ${JSON.stringify(String(name))}. Each handle can be taken once.`)
-          const text = handles[name]
-          delete handles[name]
-          return decode(text)
-        },
-      })
-      Object.defineProperty(module, Symbol.toStringTag, { value: 'Module' })
-      Object.freeze(module)
+      // Most cells import neither module, so both wait for their first import.
+      cell = { data, messages: undefined, sync: data.sync ?? [] }
       order = []
       let active
       let selected
       imports = () => {
-        if (slot[13] === undefined) return namespace
+        const all = names()
+        if (slot[13] === undefined) return all
         if (active !== slot[13]) {
           active = slot[13]
           const view = Object.create(null)
-          for (const name of JSON.parse(active)) if (namespace[name]) view[name] = namespace[name]
+          for (const name of JSON.parse(active)) if (all[name]) view[name] = all[name]
           Object.defineProperty(view, Symbol.toStringTag, { value: 'Module' })
           selected = Object.freeze(view)
         }
         return selected
       }
-      namespace = Object.create(null)
-      for (const name of data.grants ?? []) namespace[name] = g.tools[name]
-      Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' })
-      Object.freeze(namespace)
     }
     if (data.all_tools !== undefined) g.ALL_TOOLS = data.all_tools
     left = data.room
     for (const entry of data.stored) values.set(entry.key, entry.value)
     slot[11] = 1
+  }
+  // The proxy reads `namespace` while it fills.
+  const names = () => {
+    if (namespace || !cell?.data) return namespace
+    namespace = Object.create(null)
+    for (const name of cell.data.grants ?? []) namespace[name] = g.tools[name]
+    Object.defineProperty(namespace, Symbol.toStringTag, { value: 'Module' })
+    return Object.freeze(namespace)
+  }
+  const module = () => {
+    if (cell.module) return cell.module
+    const data = cell.data
+    // Freeze the plain context tree with an explicit stack.
+    const stack = [data.context]
+    while (stack.length > 0) {
+      const value = stack.pop()
+      if (value === null || typeof value !== 'object' || Object.isFrozen(value)) continue
+      Object.freeze(value)
+      for (const key of Object.keys(value)) stack.push(value[key])
+    }
+    const exports = Object.create(null)
+    exports.context = data.context
+    exports.emit = (name, value) => {
+      if (typeof name !== 'string' || name === '') throw new TypeError('emit expects a non-empty message name')
+      const json = JSON.stringify(value === undefined ? null : value)
+      if (json === undefined)
+        throw new TypeError(`Unable to emit ${JSON.stringify(name)}. Only plain serializable values can be sent.`)
+      slot[5] = true
+      overlap()
+      order.push('m')
+      ;(cell.messages ??= []).push({ data: json, name })
+    }
+    // A handle holds base64 until its single take. Later snapshots omit it.
+    const handles = Object.assign(Object.create(null), data.bytes)
+    data.bytes = undefined
+    const decode = Uint8Array.fromBase64
+    exports.bytes = Object.freeze({
+      take(name) {
+        if (typeof name !== 'string' || !(name in handles))
+          throw new TypeError(`No bytes named ${JSON.stringify(String(name))}. Each handle can be taken once.`)
+        const text = handles[name]
+        delete handles[name]
+        return decode(text)
+      },
+    })
+    Object.defineProperty(exports, Symbol.toStringTag, { value: 'Module' })
+    return (cell.module = Object.freeze(exports))
   }
   let yielded = false
   const timeouts = new Map()
@@ -212,7 +220,7 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   g.tools = g.sandbox = new Proxy({}, {
     get(_, name) {
       if (typeof name !== 'string' || (order && name === 'then')) return undefined
-      if (namespace?.[name]) return namespace[name]
+      if (names()?.[name]) return namespace[name]
       const invoke = (input) => {
         const id = slot[11]++
         try {
@@ -375,11 +383,11 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
     if (!link) return (async () => {
       id = String(id)
       if (id === 'zembed') return imports?.() ?? missing()
-      if (id === 'zembed:cell') return cell?.module ?? missing()
+      if (id === 'zembed:cell') return cell ? module() : missing()
       if (imageImport) return imageImport(id, name)
       return missing()
     })()
-    const exports = id === 'zembed' ? imports?.() : id === 'zembed:cell' ? cell?.module : imageImport?.link?.(id)
+    const exports = id === 'zembed' ? imports?.() : id === 'zembed:cell' ? cell && module() : imageImport?.link?.(id)
     if (!exports) return missing()
     if (name === null) return exports
     if (name in exports) return exports[name]
