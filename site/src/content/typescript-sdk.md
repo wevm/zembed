@@ -50,4 +50,4 @@ The run prints `42`. The lite sandbox has no filesystem, so `permissions` is `un
 
 > **Same engine**
 >
-> The WebAssembly module and the native SDKs run the same engine, so a [snapshot](#snapshots) moves between them. [Portability](#portability) lists what must match.
+> The WebAssembly module and the native SDKs run the same engine, so a [snapshot](#snapshots) moves between them.

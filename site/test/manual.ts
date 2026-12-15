@@ -17,7 +17,6 @@ test('the HTML, directory and full manual share every chapter in reading order',
   assert.match(full, /sandbox\.market\.price\(\)/)
   assert.match(full, /sandbox\.fs\.writeText\(/)
   assert.match(full, /\w+\.revoke\(\)/)
-  assert.ok(ids.includes('migration'))
   assert.doesNotMatch(full, /(?:Os|Runtime)\.create\(|javascript\(\{\s*tools\b/)
   assert.equal(new Set(ids).size, ids.length)
   // Shiki marks highlighted lines in the HTML, and agents never read the notation.

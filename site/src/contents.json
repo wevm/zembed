@@ -64,12 +64,5 @@
   "Network": [
     { "planned": "Allow hosts" },
     { "planned": "Custom transport" }
-  ],
-  "Reference": [
-    "api",
-    "migration",
-    "cli",
-    "portability",
-    "internals"
   ]
 }

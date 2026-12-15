@@ -10,6 +10,8 @@ A restored paused cell can show empty `events` and `pending`. Call `proceed()` u
 
 **Restore through the view that should own the cell.** A snapshot holds no host authority. The restoring sandbox or scope supplies the file roots, variables and tools. To narrow a restored cell, restore it through `scope({ permissions })`.
 
+**Restore with the release that wrote the snapshot.** A snapshot moves between the TypeScript, Zig and Rust SDKs. Restore refuses a snapshot from another build or image with `invalid-snapshot`, so keep that build until every waiting cell settles.
+
 The TypeScript `restore` takes `limits` and Rust `restore_with_limits` takes `Limits`, to restrict the saved budget or choose the heap size.
 
 **Example: approve a refund after restore.** The original cell closes while it waits, and the restored copy receives the approval.
