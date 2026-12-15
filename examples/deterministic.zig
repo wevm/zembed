@@ -22,9 +22,9 @@ pub fn main(init: std.process.Init) !void {
 fn release(sandbox: sdk.Sandbox, out: []u8) ![]const u8 {
     var cell = try sandbox.js.spawn(
         \\const id = Math.random().toString(36).slice(2, 8)
-        \\const version: string = await tools.version()
+        \\const version = await tools.version()
         \\text(`${version} ${id} ${new Date().toISOString()}`)
-    , .{ .deterministic = .{ .seed = 7, .started_at = 1797292800000 }, .language = .ts });
+    , .{ .deterministic = .{ .seed = 7, .started_at = 1797292800000 } });
     defer cell.deinit();
     const call = cell.state().pending[0];
     try cell.resolve(.{ .id = call.id, .now = 1797327000000, .value = "\"1.4.0\"" });

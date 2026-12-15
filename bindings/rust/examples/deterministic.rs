@@ -1,6 +1,6 @@
 //! Replay a seeded cell with the same answer and get the same release note.
 use std::io::{self, Write};
-use zembed::{Event, Language, Output, Sandbox, SpawnOptions, json};
+use zembed::{Event, Output, Sandbox, SpawnOptions, json};
 
 // The note's time and id come from the seed, not the machine, so a replay repeats them.
 fn release(sandbox: &Sandbox) -> io::Result<Vec<Event>> {
@@ -8,11 +8,9 @@ fn release(sandbox: &Sandbox) -> io::Result<Vec<Event>> {
         .js
         .spawn_with(
             "const id = Math.random().toString(36).slice(2, 8)
-             const version: string = await tools.version()
+             const version = await tools.version()
              text(`${version} ${id} ${new Date().toISOString()}`)",
-            SpawnOptions::default()
-                .language(Language::Ts)
-                .deterministic(7, 1_797_292_800_000.0),
+            SpawnOptions::default().deterministic(7, 1_797_292_800_000.0),
         )
         .map_err(io::Error::other)?;
     let [call] = cell.state().pending.as_slice() else {

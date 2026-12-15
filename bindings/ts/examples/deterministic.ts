@@ -8,11 +8,10 @@ const release = () => {
   const cell = sandbox.js.spawn(
     `
     const id = Math.random().toString(36).slice(2, 8)
-    const version: string = await tools.version()
+    const version = await tools.version()
     text(\`\${version} \${id} \${new Date().toISOString()}\`)`,
     {
       deterministic: { seed: 7, startedAt: Date.UTC(2026, 11, 15) },
-      language: 'ts',
     },
   )
   try {

@@ -129,10 +129,6 @@ assert_eq!(
 
 The guest catches the error, emits `CRM offline` and ends with `ok`. An uncaught rejection fails the cell instead.
 
-> **Arguments**
->
-> A call with no argument has a `null` input and sets `omitted`. A call with an explicit `null` has the same input without that flag.
-
 ## Repeat a cell
 
 **A deterministic cell runs the same way every time it gets the same answers.** Pass `deterministic: { seed, startedAt }` to `spawn`. `Math.random()` and `crypto` then draw from `seed`, and `Date` reads `startedAt` until an answer moves it. `performance.now()` counts from `startedAt`. The sandbox's `clock` and `random` sources no longer apply.
@@ -152,10 +148,9 @@ await using sandbox = await Sandbox.create()
 const release = () => {
   const cell = sandbox.js.spawn(`
     const id = Math.random().toString(36).slice(2, 8)
-    const version: string = await tools.version()
+    const version = await tools.version()
     text(\`\${version} \${id} \${new Date().toISOString()}\`)`, {
     deterministic: { seed: 7, startedAt: Date.UTC(2026, 11, 15) }, // [!code highlight]
-    language: 'ts',
   })
   const call = cell.state.pending[0]!
   const state = cell.resolve({ id: call.id, now: Date.UTC(2026, 11, 15, 9, 30), value: '1.4.0' })
@@ -171,9 +166,9 @@ console.log(release())
 // Run the cell twice with one seed and one answer.
 var cell = try sandbox.js.spawn(
     \\const id = Math.random().toString(36).slice(2, 8)
-    \\const version: string = await tools.version()
+    \\const version = await tools.version()
     \\text(`${version} ${id} ${new Date().toISOString()}`)
-, .{ .deterministic = .{ .seed = 7, .started_at = 1797292800000 }, .language = .ts }); // [!code highlight]
+, .{ .deterministic = .{ .seed = 7, .started_at = 1797292800000 } }); // [!code highlight]
 defer cell.deinit();
 const call = cell.state().pending[0];
 try cell.resolve(.{ .id = call.id, .now = 1797327000000, .value = "\"1.4.0\"" });
@@ -184,11 +179,9 @@ try cell.resolve(.{ .id = call.id, .now = 1797327000000, .value = "\"1.4.0\"" })
 // Run the cell twice with one seed and one answer.
 let mut cell = sandbox.js.spawn_with(
     "const id = Math.random().toString(36).slice(2, 8)
-     const version: string = await tools.version()
+     const version = await tools.version()
      text(`${version} ${id} ${new Date().toISOString()}`)",
-    SpawnOptions::default()
-        .language(Language::Ts)
-        .deterministic(7, 1_797_292_800_000.0), // [!code highlight]
+    SpawnOptions::default().deterministic(7, 1_797_292_800_000.0), // [!code highlight]
 )?;
 let id = cell.state().pending[0].id();
 let state = cell.resolve_at(id, json!("1.4.0"), 1_797_327_000_000.0)?;
@@ -196,3 +189,7 @@ let state = cell.resolve_at(id, json!("1.4.0"), 1_797_327_000_000.0)?;
 ```
 
 Each run prints `1.4.0 tj1ffa 2026-12-15T09:30:00.000Z`. A different seed draws a different id, and a different `now` stamps a different time.
+
+> **Arguments**
+>
+> A call with no argument has a `null` input and sets `omitted`. A call with an explicit `null` has the same input without that flag.
