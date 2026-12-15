@@ -19,7 +19,7 @@ function past(word: string) {
   return new Inflectors(word).toPast()
 }
 
-function bullet(subject: string, body: string) {
+function bullet(subject: string, body = '') {
   const sentence = subject
     .replace(/^[a-z]+/i, (word) => past(word.toLowerCase()))
     .replace(/\band ([a-z]+) (?=\S+ \S+)/g, (phrase, word: string) => {
@@ -28,9 +28,11 @@ function bullet(subject: string, body: string) {
     })
   const summary = `- ${sentence.charAt(0).toUpperCase()}${sentence.slice(1).replace(/[.!]+$/, '')}.`
 
-  // Publish only marked fences. Commit bodies also contain checks and review notes.
-  const examples = /^Release example:\n\n?(```[^\n]*\n[\s\S]*?^```$)/gm
-  const blocks = Array.from(body.matchAll(examples), (match) => match[1]!.replace(/^./gm, '  $&'))
+  // Stop at the first prose so later checks stay out of the notes.
+  const examples = /```[^\n]*\n[\s\S]*?^```$\n*/gmy
+  const blocks = (body.match(examples) ?? []).map((block) =>
+    block.trimEnd().replace(/^./gm, '  $&'),
+  )
   return [summary, ...blocks].join('\n\n')
 }
 
@@ -52,11 +54,12 @@ function plan() {
     const [line = '', ...body] = commit.split('\n')
     if (line.startsWith('Merge ')) continue
     const match = /^([\w-]+)(?:\([^)]+\))?(!)?:\s+(.+)$/.exec(line)
-    const note = bullet(match?.[3] ?? line, body.join('\n'))
-    if (match?.[2]) breaking.push(note)
-    else if (match?.[1] === 'feat' || match?.[1] === 'perf') features.push(note)
-    else if (match?.[1] === 'fix') fixes.push(note)
-    else maintenance.push(note)
+    const subject = match?.[3] ?? line
+    if (match?.[2]) breaking.push(bullet(subject, body.join('\n')))
+    else if (match?.[1] === 'feat' || match?.[1] === 'perf')
+      features.push(bullet(subject, body.join('\n')))
+    else if (match?.[1] === 'fix') fixes.push(bullet(subject))
+    else maintenance.push(bullet(subject))
   }
 
   const [major, minor, patch] = previous.split('.')

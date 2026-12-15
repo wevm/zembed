@@ -50,10 +50,8 @@ test('plans one patch or minor release and never republishes a tagged commit', (
     git('tag', 'v0.4.9')
     expect(plan()).toBe('')
 
-    commit(
-      'feat: add timers!\n\nRelease example:\n```js\nsetTimeout(run, 10)\n```\n\nChecks passed.',
-    )
-    commit('fix(cell): keep pending calls')
+    commit('feat: add timers!\n\n```js\nsetTimeout(run, 10)\n```\n\nChecks passed.')
+    commit('fix(cell): keep pending calls\n\n```sh\nprivate-check\n```')
     const notes = [
       '### Features',
       '- Added timers.',
@@ -63,10 +61,10 @@ test('plans one patch or minor release and never republishes a tagged commit', (
     ].join('\n\n')
     expect(plan()).toBe(`## 0.4.10\n\n${notes}\n`)
 
-    commit('feat(cell)!: drop a flag\n\nRelease example:\n```diff\n-run(true)\n+run()\n```')
+    commit('feat(cell)!: drop a flag\n\n```diff\n-run(true)\n+run()\n```')
     commit(
-      'refactor!: rename a method\n\n```sh\nprivate-check\n```\n\nRelease example:\n\n' +
-        '```ts\n// Before\ncell.run()\n// After\ncell.exec()\n```',
+      'refactor!: rename a method\n\n```ts\n// Before\ncell.run()\n// After\ncell.exec()\n```' +
+        '\n\nChecks:\n```sh\nprivate-check\n```',
     )
     const entry = [
       '## 0.5.0',
