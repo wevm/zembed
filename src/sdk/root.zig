@@ -606,6 +606,7 @@ const CellContext = struct {
         defer run.detach();
         var outcome: Outcome = .{ .arena = .init(runtime.allocator) };
         errdefer outcome.deinit();
+        run.delivered = host;
         steps: while (true) {
             try io.checkCancel();
             const current = cell.state();
@@ -616,8 +617,7 @@ const CellContext = struct {
             // Keep the prefix before a refusal. Dispatch only after the whole report passes.
             for (current.events) |event| {
                 if (event == .call and !run.admit(event.call)) break :steps;
-                if (run.session) |session| session.emit(event);
-                if (host.on_event) |notify| try notify(host.context, event);
+                try run.notify(host, event);
                 switch (event) {
                     .output => |item| if (!try outcome.append(item, run)) {
                         run.stop = .{ .limited = .output_bytes };
@@ -1193,7 +1193,8 @@ pub const Host = struct {
     context: ?*anyopaque = null,
     /// An explicit empty host disables automatic tool dispatch.
     actions: bool = false,
-    /// The control thread delivers each event once. Event slices last through this call.
+    /// Each event arrives once, one at a time. Event slices last through this call. A guest
+    /// child's forwarded messages can arrive from the worker thread that runs the child.
     on_event: ?*const fn (?*anyopaque, Event) Io.Cancelable!void = null,
 };
 
@@ -2645,6 +2646,27 @@ pub const Sandbox = struct {
         stop: ?Outcome.Ending = null,
         node: std.DoublyLinkedList.Node = .{},
         wake: *Io.Event = undefined,
+        /// The host the driver delivers to, set when the run starts. Children forward to it.
+        delivered: Host = .{},
+        /// Serializes this run's events with messages its children forward from workers.
+        events: Io.Mutex = .init,
+
+        fn notify(self: *Job, host: Host, event: Event) Io.Cancelable!void {
+            self.events.lockUncancelable(self.shared.io);
+            defer self.events.unlock(self.shared.io);
+            if (self.session) |session| session.emit(event);
+            if (host.on_event) |hook| try hook(host.context, event);
+        }
+
+        // A child's message reaches the run that dispatched it. The child already charged it.
+        fn forward(context: ?*anyopaque, event: Event) Io.Cancelable!void {
+            const parent: *Job = @ptrCast(@alignCast(context.?));
+            if (event != .message) return;
+            parent.events.lockUncancelable(parent.shared.io);
+            defer parent.events.unlock(parent.shared.io);
+            if (parent.session) |session| session.emit(event);
+            if (parent.delivered.on_event) |hook| try hook(parent.delivered.context, event);
+        }
 
         // Retain under the expiry lock. A callback may return before a delegated run starts.
         fn retainTree(self: *Job) Error!*backend.Cell.Tree {
@@ -2857,7 +2879,7 @@ pub const Sandbox = struct {
             return .{ .value = owned.*.? };
         }
 
-        const Request = struct { source: []const u8, child: Policy };
+        const Request = struct { source: []const u8, child: Policy, context: ?[]const u8 };
 
         fn requestFor(self: *Job, scratch: Allocator, input: []const u8) !Request {
             const request = try std.json.parseFromSliceLeaky(std.json.Value, scratch, input, .{});
@@ -2865,9 +2887,16 @@ pub const Sandbox = struct {
             const source = Adapter.field(request, "source") catch return error.InvalidJson;
             const tools = request.object.get("tools");
             const limits = request.object.get("limits");
-            const count: u32 = 1 + @as(u32, @intFromBool(tools != null));
+            const attached = request.object.get("context");
+            const count: u32 = 1 + @as(u32, @intFromBool(tools != null)) +
+                @intFromBool(attached != null);
             if (request.object.count() != count + @intFromBool(limits != null))
                 return error.InvalidJson;
+            const context: ?[]const u8 = if (attached) |value|
+                try std.json.Stringify.valueAlloc(scratch, value, .{})
+            else
+                null;
+            if (context) |text| if (text.len > max_context) return error.Limit;
             var options: Scope = .{};
             if (tools) |list| {
                 if (list != .array) return error.InvalidJson;
@@ -2899,7 +2928,7 @@ pub const Sandbox = struct {
                 break :child try self.policy.narrow(scratch, options);
             };
             if (child.grants.languages.len == 0) return error.Denied;
-            return .{ .source = source, .child = child };
+            return .{ .source = source, .child = child, .context = context };
         }
 
         fn javascriptCall(self: *Job, scratch: Allocator, input: []const u8) ![]const u8 {
@@ -2911,7 +2940,12 @@ pub const Sandbox = struct {
             child.depth += 1;
             child.meter = self.policy.meter orelse &self.meter;
             child.parent_tree = self.meter.tree.?;
-            var run: Job = .{ .shared = self.shared, .policy = &child };
+            var run: Job = .{
+                .shared = self.shared,
+                .policy = &child,
+                .inputs = .{ .context = request.context },
+                .host = .{ .context = self, .on_event = forward },
+            };
             var outcome = try run.fresh(request.source);
             defer outcome.deinit();
             var encoded = Io.Writer.Allocating.init(self.shared.allocator);

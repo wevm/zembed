@@ -311,7 +311,20 @@ impl Driver {
             }
             self.share(&mut cell.handle)?;
             work.dispatch(&cell.state.pending, self);
-            let (id, reply) = poll_fn(|cx| work.poll(cx)).await?;
+            let (id, reply) = poll_fn(|cx| {
+                let reply = work.poll(cx);
+                // Children run inside this poll. Deliver their messages before the next reply.
+                for event in self.forwarded() {
+                    if let Some(listeners) = listeners.as_deref_mut() {
+                        listeners.emit(&event);
+                    }
+                    if let Some(notify) = &mut options.on_event {
+                        notify(&event);
+                    }
+                }
+                reply
+            })
+            .await?;
             match reply {
                 Ok(value) => cell.settle_json(id, &value, false)?,
                 Err(reason) => cell.reject(id, reason.0)?,

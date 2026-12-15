@@ -72,4 +72,4 @@ The cell reports a `progress` message with `{"user":"Ada","length":3}`, then the
 
 > **Guest children**
 >
-> A script's own `sandbox.js.exec` call passes no context or bytes, and its child's messages go nowhere. Only the host attaches inputs and observes messages.
+> A script's own `sandbox.js.exec(source, { context })` call passes JSON context to its child under the same 1 MiB cap. It passes no bytes. The child's messages reach the host's listeners and hook in order with the parent's own.

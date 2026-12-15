@@ -1148,14 +1148,16 @@ impl Scoped {
         result
     }
 
-    fn child_input<'a>(&self, input: &'a Value) -> Result<(&'a str, Grants), HostError> {
+    fn child_input<'a>(&self, input: &'a Value) -> Result<ChildInput<'a>, HostError> {
         let invalid = HostError::Unsupported;
         let mut source = None;
+        let mut context = None;
         let mut tools = None;
         let mut limits = Limits::default();
         for (key, value) in input.as_object().ok_or(HostError::Unsupported)? {
             match key.as_str() {
                 "source" => source = value.as_str(),
+                "context" => context = Some(value),
                 "tools" => {
                     tools = Some(
                         serde::Deserialize::deserialize(value)
@@ -1178,7 +1180,13 @@ impl Scoped {
                 _ => return Err(invalid),
             }
         }
-        Ok((source.ok_or(invalid)?, self.admit_js(tools, limits)?))
+        let inputs =
+            crate::Inputs::new(context, &crate::Bytes::new()).map_err(HostError::Driver)?;
+        Ok(ChildInput {
+            source: source.ok_or(invalid)?,
+            grants: self.admit_js(tools, limits)?,
+            inputs,
+        })
     }
 
     fn admit_js(&self, tools: Option<Vec<String>>, limits: Limits) -> Result<Grants, HostError> {
@@ -1261,6 +1269,7 @@ impl Scoped {
             view: Arc::new(View::new(Arc::clone(&self.shared), fs, grants)),
             session,
             budget,
+            forwarded: Arc::default(),
             stop: None,
         }
     }
@@ -1332,6 +1341,13 @@ impl Scoped {
         };
         driver.drive(&mut cell, options, None).await
     }
+}
+
+// A guest's `js.exec` request after validation.
+struct ChildInput<'a> {
+    source: &'a str,
+    grants: Grants,
+    inputs: crate::Inputs,
 }
 
 // A fresh run's validated inputs and event hook.
@@ -1426,6 +1442,8 @@ pub(crate) struct Driver {
     view: Arc<View>,
     session: bool,
     budget: Arc<Budget>,
+    /// Messages from guest children, which the run delivers while it waits.
+    forwarded: Arc<Mutex<Vec<crate::Event>>>,
     pub(crate) stop: Option<Stop>,
 }
 
@@ -1436,6 +1454,16 @@ enum Reply {
 }
 
 impl Driver {
+    /// Take the messages guest children sent since the last call. They are already charged.
+    pub(crate) fn forwarded(&self) -> Vec<crate::Event> {
+        std::mem::take(
+            &mut *self
+                .forwarded
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        )
+    }
+
     pub(crate) fn stopped(&self, output: Vec<Output>, stored: crate::Stored) -> RunError {
         match &self.stop {
             Some(Stop::Denied(tool)) => RunError::Denied {
@@ -1556,6 +1584,7 @@ impl Driver {
     ) -> impl Future<Output = Result<Reply, HostError>> + Send + use<> {
         let budget = Arc::clone(&self.budget);
         let view = Arc::clone(&self.view);
+        let forwarded = Arc::clone(&self.forwarded);
         let name = name.to_owned();
         async move {
             let value = if let Some(handler) = view.js.shared.actions.get(&name) {
@@ -1570,12 +1599,20 @@ impl Driver {
                     }
                 }
             } else if name == "js.exec" {
-                let (source, grants) = view.js.child_input(&input)?;
+                let child = view.js.child_input(&input)?;
+                // Forward the child's messages to the run that dispatched it, in order.
                 let fresh = Fresh {
-                    inputs: crate::Inputs::default(),
-                    on_event: None,
+                    inputs: child.inputs,
+                    on_event: Some(Box::new(move |event: &crate::Event| {
+                        if matches!(event, crate::Event::Message { .. }) {
+                            forwarded
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push(event.clone());
+                        }
+                    })),
                 };
-                match view.js.drive(source, grants, fresh, None).await {
+                match view.js.drive(child.source, child.grants, fresh, None).await {
                     Err(RunError::Host(error)) => return Err(error),
                     result => Reply::Wire(wire(&result).ok_or(HostError::Unsupported)??),
                 }

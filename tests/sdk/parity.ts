@@ -290,26 +290,47 @@ process.stdout.write('Differential (3): session grants and two action budget bou
 }
 
 // A fresh run takes context and bytes, and its messages reach only the event hook.
+// A guest child takes context from its parent, and its messages reach the same hook in order.
 {
-  const source = `import * as cell from 'zembed:cell'
-    const data = cell.bytes.take('input')
-    cell.emit('progress', { length: data.length })
-    let again = 'taken'
-    try { cell.bytes.take('input') } catch { again = 'refused' }
-    text([cell.context.n * 2, Array.from(data), again])`
-  let line = ''
-  const result = await os.js.exec(source, {
-    bytes: { input: new Uint8Array([1, 2, 3]) },
-    context: { n: 21 },
-    onEvent: (event) => {
-      if (event.type === 'message') line += `message:${event.name}:${JSON.stringify(event.data)}|`
+  const runs = [
+    {
+      source: `import * as cell from 'zembed:cell'
+        const data = cell.bytes.take('input')
+        cell.emit('progress', { length: data.length })
+        let again = 'taken'
+        try { cell.bytes.take('input') } catch { again = 'refused' }
+        text([cell.context.n * 2, Array.from(data), again])`,
+      expected: 'message:progress:{"length":3}|text:[42,[1,2,3],"refused"]',
     },
-  })
-  for (const item of result.output) if (item.type === 'text') line += `text:${item.text}`
-  assert.equal(line, 'message:progress:{"length":3}|text:[42,[1,2,3],"refused"]')
-  for (const path of [rust, zig])
-    assert.equal(child.execFileSync(path, ['--fresh', source], { encoding: 'utf8', input: '' }), line)
-  process.stdout.write('Differential (3): context, bytes and messages in a fresh run.\n')
+    {
+      source: `import * as cell from 'zembed:cell'
+        cell.emit('a', cell.context.n)
+        const child = await sandbox.js.exec(\`import * as cell from 'zembed:cell'
+          cell.emit('b', cell.context)
+          const grandchild = await sandbox.js.exec("import * as cell from 'zembed:cell'; cell.emit('c')")
+          text([typeof cell.bytes, grandchild.status])\`, { context: { k: 1 } })
+        cell.emit('d', child.output[0].text)
+        text('done')`,
+      expected: 'message:a:21|message:b:{"k":1}|message:c:null|message:d:"[\\"object\\",\\"ok\\"]"|text:done',
+    },
+  ]
+  for (const { source, expected } of runs) {
+    let line = ''
+    const result = await os.js.exec(source, {
+      bytes: { input: new Uint8Array([1, 2, 3]) },
+      context: { n: 21 },
+      onEvent: (event) => {
+        if (event.type === 'message') line += `message:${event.name}:${JSON.stringify(event.data)}|`
+      },
+    })
+    for (const item of result.output) if (item.type === 'text') line += `text:${item.text}`
+    assert.equal(line, expected)
+    for (const path of [rust, zig]) {
+      const answer = child.execFileSync(path, ['--fresh', source], { encoding: 'utf8', input: '' })
+      assert.equal(answer, line, path)
+    }
+  }
+  process.stdout.write('Differential (3): inputs and messages in fresh runs and guest children.\n')
 }
 
 // Read the next hop from the private volume to keep the source size constant.

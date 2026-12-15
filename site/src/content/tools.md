@@ -105,7 +105,7 @@ let nested = sandbox.js.exec("const child = await sandbox.js.exec('text(6 * 7)',
 assert_eq!(nested.output, [zembed::Output::Text("42".into())]);
 ```
 
-The child starts with fresh globals. It shares the caller’s private files if it retains `fs`. Its result goes only to the caller. A failed child does not roll back writes.
+The child starts with fresh globals. It shares the caller’s private files if it retains `fs`. Its result goes only to the caller. A `context` option attaches JSON to the child, and the child's [messages](#inputs) reach the host in order. A failed child does not roll back writes.
 
 Each action or interpreter call adds one level, up to 16. The tree shares 256 calls and 16 MiB of output. A parent that prints a child’s output spends those bytes again.
 

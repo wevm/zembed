@@ -240,7 +240,12 @@ type Caller = {
 const encoder = new TextEncoder()
 function budget(charges = { bytes: 64 << 20, calls: 256, id: 0, output: 0 }) {
   // Each waiting cell lends its own branch. Only the counters span all branches.
-  return { charges, tree: 0, release: undefined as (() => void) | undefined }
+  return {
+    charges,
+    notify: undefined as ((event: Cell.CellEvent) => void) | undefined,
+    release: undefined as (() => void) | undefined,
+    tree: 0,
+  }
 }
 
 function charge(shared: Caller['budget'], value: Json) {
@@ -474,7 +479,14 @@ function routes(
   handlers['js.exec'] = (input, context) => {
     const request = guestRequest(input)
     const parent = { budget: shared, depth, reserved: true, signal: context.signal }
-    return javascript(machine, grants, parent).exec(request.source, request.options)
+    // Forward the child's messages to the run that dispatched it, in emission order.
+    const onEvent = (event: Cell.CellEvent) => {
+      if (event.type === 'message') shared.notify?.(event)
+    }
+    return javascript(machine, grants, parent).exec(request.source, {
+      ...request.options,
+      onEvent,
+    })
   }
   return {
     admit(call) {
@@ -522,7 +534,7 @@ function guestRequest(input: Json) {
     typeof input.source !== 'string'
   )
     throw new HostError('unsupported')
-  keys(input, ['source', 'limits', 'tools'])
+  keys(input, ['context', 'limits', 'source', 'tools'])
   const { source, ...options } = input
   // Restrict validates both optional fields before dispatch.
   return { source, options: options as Exec }

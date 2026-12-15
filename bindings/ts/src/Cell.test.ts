@@ -1018,6 +1018,25 @@ describe('zembed:cell', () => {
     )
   })
 
+  test('passes context to a guest child and forwards its messages in order', async () => {
+    await using sandbox = await Sandbox.create()
+    const session = sandbox.js.session.create()
+    const seen: string[] = []
+    session.on('message', (event) => seen.push(`${event.name}:${JSON.stringify(event.data)}`))
+    try {
+      const turn = await session.exec(`import * as cell from 'zembed:cell'
+        cell.emit('before')
+        const child = await sandbox.js.exec(
+          "import * as cell from 'zembed:cell'; cell.emit('child', cell.context); text('c')",
+          { context: { k: [1] } })
+        cell.emit('after', child.output[0].text)`)
+      expect(turn.output).toStrictEqual([])
+      expect(seen).toStrictEqual(['before:null', 'child:{"k":[1]}', 'after:"c"'])
+    } finally {
+      session.close()
+    }
+  })
+
   test('delivers ordered messages as events and keeps them out of the result', async () => {
     await using sandbox = await Sandbox.create()
     const session = sandbox.js.session.create()

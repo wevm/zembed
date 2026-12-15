@@ -6,6 +6,7 @@ import * as Errors from '../Errors.js'
 import type {
   Call,
   Cell,
+  CellEvent,
   exec as automatic,
   Json,
   Output,
@@ -26,8 +27,12 @@ export type Batch = {
   admit(call: Call): 'denied' | 'invalid' | 'operations' | undefined
   /** Admission adds handlers to this turn's table before dispatch. */
   routes: Record<string, ActionHandler>
-  /** Shared output count and borrowed Wasm budget. */
-  shared: { charges: { output: number }; tree: number }
+  /** Shared output count, borrowed Wasm budget and this run's event hook for its children. */
+  shared: {
+    charges: { output: number }
+    notify?: ((event: CellEvent) => void) | undefined
+    tree: number
+  }
 }
 type Run = automatic.Options & Batch
 
@@ -147,6 +152,8 @@ export async function run(
   options: Run,
 ): Promise<Result> {
   const { limits, signal } = options
+  // A child's messages reach this run's hook. The child already charged them.
+  options.shared.notify = options.onEvent
   const cancelled: Result = { status: 'cancelled', output: [], stored: {} }
   if (signal?.aborted) return cancelled
   const stored = new Map<string, Json>()
