@@ -1,6 +1,6 @@
 //! Resume a TypeScript module from a raw snapshot and supply its tool result.
 use std::io::{self, Write};
-use zembed::{Event, Language, Output, Sandbox, SpawnOptions, Status, json};
+use zembed::{Event, Output, Sandbox, SpawnOptions, Status, json};
 
 fn main() -> io::Result<()> {
     // This example uses a fixed clock and seed. Applications supply their platform sources.
@@ -18,10 +18,7 @@ fn main() -> io::Result<()> {
         .spawn_with(
             "const n: number = await tools[ALL_TOOLS[0]]({path: 'src'});
              let total = 0; for (let i = 1; i <= n; i++) total += i; text(total)",
-            SpawnOptions::default()
-                .language(Language::Ts)
-                .all_tools(&tools)
-                .slice(1001),
+            SpawnOptions::default().all_tools(&tools).slice(1001),
         )
         .map_err(io::Error::other)?;
     let snapshot = cell.snapshot().map_err(io::Error::other)?;

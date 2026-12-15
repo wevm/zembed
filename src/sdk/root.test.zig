@@ -1169,10 +1169,13 @@ test "spawn: validates inputs, limits and storage before the cell starts" {
     var tools = try box.js.spawn("text(await tools[ALL_TOOLS[0]](load('n')))", .{
         .all_tools = "[\"lookup\"]",
         .stored = &.{.{ .key = "n", .value = "41" }},
-        .language = .ts,
     });
     defer tools.deinit();
     try expectEqualStrings("lookup", tools.state().pending[0].tool);
+    // A module that opts out of TypeScript parses as JavaScript, so an annotation fails.
+    var plain = try box.js.spawn("const n: number = 1", .{ .typescript = false });
+    defer plain.deinit();
+    try expectEqual(sdk.Status.failed, plain.state().status);
     try expectEqualStrings("41", tools.state().pending[0].input);
     try tools.resolve(.{ .id = tools.state().pending[0].id, .value = "42" });
     try host.expectEvent(tools.state().events, 0, "42");
@@ -1457,9 +1460,7 @@ test "sessions: keeps a closure and storage across languages, waits and idle che
             .stored = &.{.{ .key = "seed", .value = "40" }},
         });
         defer session.deinit();
-        var setup = try session.spawn("let n: number = load('seed'); globalThis.next = () => ++n", .{
-            .language = .ts,
-        });
+        var setup = try session.spawn("let n: number = load('seed'); globalThis.next = () => ++n", .{});
         try expectEqual(sdk.Status.ok, setup.state().status);
         setup.deinit();
         try expect(session.current() == null);

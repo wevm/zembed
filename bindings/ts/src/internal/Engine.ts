@@ -270,7 +270,7 @@ function validateInput(source: string, options: exec.Options, allowed: readonly 
     Array.isArray(options) ||
     'source' in options ||
     Object.keys(options).some((key) => !allowed.includes(key)) ||
-    (options.language !== undefined && options.language !== 'js' && options.language !== 'ts') ||
+    (options.typescript !== undefined && typeof options.typescript !== 'boolean') ||
     (options.signal !== undefined && !(options.signal instanceof AbortSignal)) ||
     (options.onEvent !== undefined && typeof options.onEvent !== 'function') ||
     (options.limits !== undefined &&
@@ -302,7 +302,7 @@ function deterministic(input: spawn.Options['deterministic']) {
 }
 
 function syntax(wasm: Wasm.Exports, options: spawn.Options) {
-  const start = options.language === 'ts' ? wasm.zcc_start_ts : wasm.zcc_start
+  const start = options.typescript ? wasm.zcc_start_ts : wasm.zcc_start
   if (!start)
     throw new Errors.HostError('unsupported-language', 'TypeScript requires the TypeScript module.')
   return start
@@ -329,7 +329,7 @@ function turn(
   syntax(owner.wasm, input)
   const checks = BigInt(limit(input.limits?.maxChecks ?? maxChecks))
   const slice = BigInt(limit(input.limits?.slice ?? 0))
-  const typed = Number(input.language === 'ts')
+  const typed = Number(input.typescript === true)
   return open(owner, {
     finish,
     shared: options.shared,
@@ -429,7 +429,7 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
     validateInput(
       source,
       input,
-      automatic ? ['language', 'limits', 'tools', 'signal', 'onEvent'] : ['language', 'limits'],
+      automatic ? ['limits', 'onEvent', 'signal', 'tools', 'typescript'] : ['limits', 'typescript'],
     )
     const turn = { ...input, limits: { ...input.limits } }
     if ('memoryBytes' in turn.limits)
@@ -741,10 +741,10 @@ export async function create(defaults: Policy.Defaults): Promise<
           'bytes',
           'context',
           'deterministic',
-          'language',
           'limits',
           'storageBytes',
           'stored',
+          'typescript',
         ])
         const options = Policy.resolve(defaults, input)
         const run = syntax(wasm, options)

@@ -554,7 +554,7 @@ describe('exec', () => {
   test('rejects object-first and duplicate source before execution', async () => {
     await using owner = await Sandbox.create()
     const session = owner.js.session.create()
-    const stale = { source: 'globalThis.ran = true', language: 'js' } as const
+    const stale = { source: 'globalThis.ran = true', typescript: false } as const
     try {
       for (const js of [owner.js, owner.scope({}).js, session]) {
         // @ts-expect-error Untyped callers must pass the source first.

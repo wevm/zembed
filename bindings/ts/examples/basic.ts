@@ -20,7 +20,6 @@ console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
 // Save a waiting cell and answer its original call without dispatching it twice.
 const cell = sandbox.js.spawn(`const n: number = await tools[ALL_TOOLS[0]](); text(n)`, {
   allTools: ['lookup'],
-  language: 'ts',
 })
 
 const snapshot = (() => {
@@ -47,7 +46,7 @@ const session = sandbox.js.session.create()
 const unsubscribe = session.on('text', (event) => console.log(event.text))
 
 try {
-  await session.exec('let n: number = 41; globalThis.next = () => ++n', { language: 'ts' })
+  await session.exec('let n: number = 41; globalThis.next = () => ++n')
   const next = await session.exec('text(next())')
 
   console.log(next.output)

@@ -113,7 +113,7 @@ fn budget(value: u64, limit: u64) -> u64 {
 
 /// Source syntax for a new cell.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum Language {
+pub(crate) enum Language {
     /// Parse a JavaScript module.
     #[default]
     Js,
@@ -226,8 +226,8 @@ pub type Stored = BTreeMap<String, Value>;
 /// Inputs for one module with optional top-level await.
 #[derive(Debug, Clone)]
 pub struct SpawnOptions<'a> {
-    /// JavaScript by default.
-    pub language: Language,
+    /// Erase TypeScript types before the run. `None` follows [`sandbox::JavaScriptOptions`].
+    pub typescript: Option<bool>,
     /// Heap and execution budgets. Fields at their defaults inherit tool limits.
     pub limits: Limits,
     /// Initial values for `load`.
@@ -262,7 +262,7 @@ pub struct Deterministic {
 impl Default for SpawnOptions<'_> {
     fn default() -> Self {
         Self {
-            language: Language::Js,
+            typescript: None,
             limits: Limits::default(),
             stored: Stored::new(),
             all_tools: None,
@@ -289,10 +289,10 @@ impl<'a> SpawnOptions<'a> {
         self
     }
 
-    /// Choose the parser for this module.
+    /// Erase TypeScript types, or parse plain JavaScript with `false`.
     #[must_use]
-    pub const fn language(mut self, language: Language) -> Self {
-        self.language = language;
+    pub const fn typescript(mut self, typescript: bool) -> Self {
+        self.typescript = Some(typescript);
         self
     }
 
@@ -546,7 +546,7 @@ impl sandbox::JavaScript {
         if let Some(seeded) = options.deterministic {
             handle.deterministic(seeded.seed, seeded.started_at)?;
         }
-        let status = handle.spawn(source, options.language, &context)?;
+        let status = handle.spawn(source, self.shared.language(options.typescript), &context)?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.update(status)?;
         Ok(cell)

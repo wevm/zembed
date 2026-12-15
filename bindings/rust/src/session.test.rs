@@ -4,8 +4,8 @@ mod support;
 
 use support::wait;
 use zembed::{
-    Call, Error, Event, ExecOptions, Language, Limits, Output, RunError, Sandbox, SessionOptions,
-    State, Status, TurnLimits, TurnOptions, json, sandbox,
+    Call, Error, Event, ExecOptions, Limits, Output, RunError, Sandbox, SessionOptions, State,
+    Status, TurnLimits, TurnOptions, json, sandbox,
 };
 
 #[test]
@@ -19,19 +19,15 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
         .session()
         .create(SessionOptions::default().stored([("seed".into(), json!(3))].into()))?;
     let mut stores = Vec::new();
-    let first = wait(
-        session.exec_with(
-            "let n: number = await sandbox.market.echo(load('seed'));
+    let first = wait(session.exec_with(
+        "let n: number = await sandbox.market.echo(load('seed'));
                  const bump = () => ++n; store('a', bump())",
-            ExecOptions::default()
-                .language(Language::Ts)
-                .on_event(|event| {
-                    if let Event::Store { key, value } = event {
-                        stores.push((key.clone(), value.clone()));
-                    }
-                }),
-        ),
-    )?;
+        ExecOptions::default().on_event(|event| {
+            if let Event::Store { key, value } = event {
+                stores.push((key.clone(), value.clone()));
+            }
+        }),
+    ))?;
     assert_eq!(stores, [("a".into(), json!(4))]);
     assert_eq!(
         first,

@@ -165,9 +165,10 @@ const wasm: Worker = (scenario, snapshot) => {
   if ('next' in scenario) {
     const session = snapshot ? os.js.session.restore({ snapshot }) : os.js.session.create()
     try {
-      const turn = snapshot ? session.spawn(scenario.next) : session.spawn(scenario.source, {
-        language: 'ts',
-      })
+      // The restored turn opts out of TypeScript, as the other workers do.
+      const turn = snapshot
+        ? session.spawn(scenario.next, { typescript: false })
+        : session.spawn(scenario.source)
       return { bytes: snapshot ? new Uint8Array() : session.snapshot(), line: describe(turn.state) }
     } finally {
       session.close()
@@ -184,7 +185,7 @@ const wasm: Worker = (scenario, snapshot) => {
       bytes: Object.fromEntries(Object.entries(scenario.bytes).map(([name, data]) =>
         [name, new Uint8Array(data)])),
     }),
-    language: 'ts', limits: { slice: scenario.slice },
+    limits: { slice: scenario.slice },
   })
   try {
     let line = describe(cell.state)

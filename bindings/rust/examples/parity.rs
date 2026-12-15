@@ -6,8 +6,8 @@ use std::{
     task::{Context, Poll, Waker},
 };
 use zembed::{
-    Call, Error, Event, ExecOptions, Language, Output, RunError, Sandbox, SpawnOptions, State,
-    Status, TurnLimits, TurnOptions, json, sandbox,
+    Call, Error, Event, ExecOptions, Output, RunError, Sandbox, SpawnOptions, State, Status,
+    TurnLimits, TurnOptions, json, sandbox,
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -83,11 +83,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 &next
             },
             TurnOptions {
-                language: if input.is_empty() {
-                    Language::Ts
-                } else {
-                    Language::Js
-                },
+                typescript: Some(input.is_empty()),
                 limits: TurnLimits {
                     slice: slice.ok_or("missing slice")?.parse()?,
                     max_checks: 0,
@@ -103,9 +99,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if input.is_empty() {
-        let mut options = SpawnOptions::default()
-            .language(Language::Ts)
-            .slice(slice.ok_or("missing slice")?.parse()?);
+        let mut options = SpawnOptions::default().slice(slice.ok_or("missing slice")?.parse()?);
         if let Ok(context) = std::env::var("ZEMBED_CONTEXT") {
             options = options.context(serde_json::from_str(&context)?);
         }

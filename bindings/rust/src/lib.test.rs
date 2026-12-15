@@ -4,8 +4,8 @@ mod support;
 
 use support::wait;
 use zembed::{
-    Call, Deterministic, Error, Event, ExecOptions, Language, Limits, Output, Sandbox,
-    SessionOptions, SpawnOptions, Status, json, sandbox,
+    Call, Deterministic, Error, Event, ExecOptions, Limits, Output, Sandbox, SessionOptions,
+    SpawnOptions, Status, json, sandbox,
 };
 
 #[test]
@@ -97,7 +97,6 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
             const b = tools.b().catch(e => e.message); text([await a, await b]);
         ",
         SpawnOptions {
-            language: Language::Ts,
             stored: [("n".into(), json!(3))].into(),
             ..Default::default()
         },
@@ -385,15 +384,16 @@ fn settlement_and_restore_check_their_preconditions() -> Result<(), Box<dyn std:
 #[test]
 fn spawn_options_select_language_budget_and_heap() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
-    let typed = sandbox.js.spawn_with(
-        "const n: number = 2; text(n)",
-        SpawnOptions::default().language(Language::Ts),
-    )?;
+    // Cells erase types by default, and a module that opts out parses as JavaScript.
+    let typed = sandbox.js.spawn("const n: number = 2; text(n)")?;
     assert_eq!(
         typed.state().events,
         [Event::Output(Output::Text("2".into()))]
     );
-    let plain = sandbox.js.spawn("const n: number = 2; text(n)")?;
+    let plain = sandbox.js.spawn_with(
+        "const n: number = 2; text(n)",
+        SpawnOptions::default().typescript(false),
+    )?;
     assert_eq!(plain.state().status, Status::Failed);
     // One check allows 20,000 fuel, which this loop exceeds.
     let spent = sandbox.js.spawn_with(

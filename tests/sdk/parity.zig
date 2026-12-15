@@ -29,7 +29,7 @@ pub fn main(init: std.process.Init) !void {
             try box.js.session.restore(input);
         defer session.deinit();
         const turn = try session.spawn(if (input.len == 0) args[1] else args[3], .{
-            .language = if (input.len == 0) .ts else .js,
+            .typescript = input.len == 0,
         });
         var buffer: [4096]u8 = undefined;
         var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
@@ -42,7 +42,6 @@ pub fn main(init: std.process.Init) !void {
         .bytes = try handles(arena, init.environ_map.get("ZEMBED_BYTES") orelse ""),
         .context = init.environ_map.get("ZEMBED_CONTEXT"),
         .deterministic = try seeded(init.environ_map.get("ZEMBED_DETERMINISTIC")),
-        .language = .ts,
         .limits = .{ .slice = try std.fmt.parseInt(u64, args[2], 10) },
     }) else try box.js.restore(input);
     defer cell.deinit();

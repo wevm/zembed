@@ -206,7 +206,7 @@ describe('create', () => {
     await using sandbox = await Sandbox.create({
       tools: [javascript({ module: await WebAssembly.compile(bytes) })],
     })
-    const cell = sandbox.js.spawn(`const n:number=await tools.get(); text(n)`, { language: 'ts' })
+    const cell = sandbox.js.spawn(`const n:number=await tools.get(); text(n)`, { typescript: true })
     try {
       expect(await turn(sandbox, { source: `text(load('x'))`, stored: { x: 9 } })).toStrictEqual({
         output: [{ type: 'text', text: '9' }],
@@ -241,6 +241,24 @@ describe('spawn', () => {
       })
     } finally {
       cell.close()
+    }
+  })
+
+  test('erases types by default and parses JavaScript when a cell or turn opts out', async () => {
+    await using sandbox = await Sandbox.create()
+    const source = 'const n: number = 2; text(n)'
+    const typed = sandbox.js.spawn(source)
+    const plain = sandbox.js.spawn(source, { typescript: false })
+    const session = sandbox.js.session.create()
+    try {
+      expect(typed.state.events).toStrictEqual([{ type: 'text', text: '2' }])
+      expect(plain.state.status).toBe('failed')
+      expect((await session.exec(source)).output).toStrictEqual([{ type: 'text', text: '2' }])
+      expect((await session.exec(source, { typescript: false })).status).toBe('failed')
+    } finally {
+      typed.close()
+      plain.close()
+      session.close()
     }
   })
 
@@ -315,7 +333,7 @@ describe('spawn', () => {
     } finally {
       cell.close()
     }
-    expect(() => sandbox.js.spawn('', { language: 'ts' })).toThrow('TypeScript')
+    expect(() => sandbox.js.spawn('', { typescript: true })).toThrow('TypeScript')
     expect(() => sandbox.js.spawn('', { limits: { memoryBytes: 2 ** 32 } })).toThrow('limit')
   })
 })
@@ -518,7 +536,6 @@ describe('exec', () => {
     const events: string[] = []
     expect(
       await turn(sandbox, {
-        language: 'ts',
         onEvent: (event) => events.push(event.type),
         source: `
       const values:number[]=await Promise.all([sandbox.gate.first(),sandbox.gate.second(load('x'))])
@@ -927,9 +944,7 @@ describe('sessions', () => {
     const events: string[] = []
     const snapshot = (() => {
       try {
-        const setup = session.spawn(`let n: number = load('seed'); globalThis.next = () => ++n`, {
-          language: 'ts',
-        })
+        const setup = session.spawn(`let n: number = load('seed'); globalThis.next = () => ++n`)
         expect(setup.state).toStrictEqual({ events: [], pending: [], status: 'ok' })
         setup.close()
         expect(session.current).toBeUndefined()

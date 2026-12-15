@@ -113,9 +113,10 @@ impl Library {
     }
 }
 
-/// Interpreter settings. Manual cells and sessions select their own language.
+/// Interpreter settings.
 pub struct JavaScriptOptions {
-    /// Accept TypeScript syntax in fresh runs. Defaults to true.
+    /// Accept TypeScript syntax in every run, cell and turn that does not opt out. Defaults to
+    /// true.
     pub typescript: bool,
     /// Libraries the guest needs. Creation returns [`HostError::Unsupported`] for a library
     /// this build does not link.
@@ -730,6 +731,15 @@ pub(crate) struct Shared {
 }
 
 impl Shared {
+    /// A module is TypeScript unless the call or the sandbox opts out.
+    pub(crate) fn language(&self, typescript: Option<bool>) -> Language {
+        if typescript.unwrap_or(self.language == Language::Ts) {
+            Language::Ts
+        } else {
+            Language::Js
+        }
+    }
+
     // A view keeps names. Each cell borrows only the matching owner values.
     #[cfg(feature = "web")]
     fn environment(&self, names: &[String]) -> BTreeMap<String, String> {

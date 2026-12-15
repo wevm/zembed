@@ -1,7 +1,7 @@
 //! Keep one realm across turns. A manual turn borrows the session exclusively.
 use crate::{
-    Cell, Error, Event, ExecOptions, Language, Limits, Run, RunError, State, Status, Stored, Value,
-    budget, run, sandbox::JavaScript,
+    Cell, Error, Event, ExecOptions, Limits, Run, RunError, State, Status, Stored, Value, budget,
+    run, sandbox::JavaScript,
 };
 
 /// Initial realm contents and fixed ceilings for all turns.
@@ -69,8 +69,8 @@ pub struct TurnLimits {
 /// A new module in an existing realm.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct TurnOptions {
-    /// JavaScript by default.
-    pub language: Language,
+    /// Erase TypeScript types before the turn. `None` follows the sandbox's setting.
+    pub typescript: Option<bool>,
     /// Optional reductions to the session's per-turn budgets.
     pub limits: TurnLimits,
 }
@@ -277,10 +277,12 @@ impl Session<'_> {
             }
             self.cell.handle.set_host(adapter);
         }
-        let status = self
-            .cell
-            .handle
-            .turn(source, options.language, limits, names)?;
+        let status = self.cell.handle.turn(
+            source,
+            self.runtime.shared.language(options.typescript),
+            limits,
+            names,
+        )?;
         self.cell.update(status)?;
         Ok(())
     }

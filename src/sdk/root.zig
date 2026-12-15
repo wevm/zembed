@@ -272,7 +272,7 @@ const Adapter = struct {
     }
 };
 
-pub const Language = backend.Language;
+const Language = backend.Language;
 /// The stop of a manual cell or turn. `State.limit` names the bound of a `limited` stop.
 pub const Status = enum { waiting, paused, ok, failed, limited };
 /// The bound that stopped a run.
@@ -438,7 +438,8 @@ pub const Options = struct {
     /// Seed the clock and `Math.random` so a replay with the same answers repeats the run.
     /// Null reads the sandbox's clock and random sources.
     deterministic: ?Deterministic = null,
-    language: Language = .js,
+    /// Erase TypeScript types before the run. Null follows `JavaScriptOptions.typescript`.
+    typescript: ?bool = null,
     limits: Limits = .{},
     stored: []const Stored = &.{},
     /// Room for writes in addition to the initial values.
@@ -469,7 +470,8 @@ pub const SessionOptions = struct {
 };
 
 pub const TurnOptions = struct {
-    language: Language = .js,
+    /// Erase TypeScript types before the turn. Null follows `JavaScriptOptions.typescript`.
+    typescript: ?bool = null,
     limits: struct { max_checks: ?u64 = null, slice: ?u64 = null } = .{},
     /// Automatic turns may narrow the available tools. Include js to run the turn.
     tools: ?Sandbox.Names = null,
@@ -493,6 +495,11 @@ const CellContext = struct {
         restore_memory_bytes: ?u64 = null,
     };
 
+    /// A module is TypeScript unless the call or the sandbox opts out.
+    fn language(runtime: CellContext, typescript: ?bool) Language {
+        return if (typescript orelse runtime.shared.typescript) .ts else .js;
+    }
+
     fn check(runtime: CellContext) Error!void {
         if (runtime.shared.closed.isSet()) return error.Closed;
         if (!runtime.shared.has_js) return error.CapabilityDenied;
@@ -514,7 +521,7 @@ const CellContext = struct {
     fn create(
         runtime: CellContext,
         options: SessionOptions,
-        first: ?struct { source: []const u8, language: Language, deterministic: ?Deterministic = null },
+        first: ?struct { source: []const u8, typescript: ?bool, deterministic: ?Deterministic = null },
     ) Error!Cell {
         try runtime.check();
         var scoped = runtime;
@@ -552,7 +559,7 @@ const CellContext = struct {
                 if (!std.math.isFinite(seeded.started_at) or seeded.started_at < 0) return error.Limit;
                 cell.raw.setDeterministic(seeded.seed, seeded.started_at);
             }
-            try cell.update(cell.raw.startWithLanguage(context, turn.source, turn.language));
+            try cell.update(cell.raw.startWithLanguage(context, turn.source, runtime.language(turn.typescript)));
         } else {
             if (cell.raw.initSession(context) != .done) return error.SessionUnavailable;
             cell.current.status = .ok;
@@ -869,7 +876,7 @@ pub const Session = struct {
         defer gpa.free(names);
         const status = cell.raw.turn(
             source,
-            options.language,
+            cell.runtime.language(options.typescript),
             limits.max_checks,
             slice,
             names,
@@ -1759,7 +1766,7 @@ pub const Sandbox = struct {
     pub const Library = enum { esnext, @"esnext.intl", @"esnext.temporal", node, web };
 
     pub const JavaScriptOptions = struct {
-        /// Fresh runs accept erasable types. Manual cells and turns select their language.
+        /// Every run, cell and turn accepts erasable types unless its own `typescript` is false.
         typescript: bool = true,
         /// Libraries the guest needs. The build links one image (`-Dlib`, `-Dintl`), and
         /// create returns `error.Unsupported` for a library it lacks. Node includes Web.
@@ -2707,7 +2714,7 @@ pub const Sandbox = struct {
                 .limits = options.limits,
                 .stored = options.stored,
                 .storage_bytes = options.storage_bytes,
-            }, .{ .source = source, .language = options.language, .deterministic = options.deterministic });
+            }, .{ .source = source, .typescript = options.typescript, .deterministic = options.deterministic });
         }
 
         /// Restore outstanding calls without dispatching them or retaining the bytes.

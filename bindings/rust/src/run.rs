@@ -61,10 +61,10 @@ pub struct ExecOptions<'a> {
 }
 
 impl<'a> ExecOptions<'a> {
-    /// Choose the parser for this turn only.
+    /// Erase TypeScript types for this turn, or parse plain JavaScript with `false`.
     #[must_use]
-    pub const fn language(mut self, language: crate::Language) -> Self {
-        self.spawn.language = language;
+    pub const fn typescript(mut self, typescript: bool) -> Self {
+        self.spawn.typescript = Some(typescript);
         self
     }
 

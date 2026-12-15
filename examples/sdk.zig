@@ -18,7 +18,6 @@ pub fn main(init: std.process.Init) !void {
     {
         var cell = try sandbox.js.spawn("const n: number = await tools[ALL_TOOLS[0]](); text(n)", .{
             .all_tools = "[\"lookup\"]",
-            .language = .ts,
         });
         defer cell.deinit();
         try cell.snapshot(&bytes.writer);
@@ -168,7 +167,7 @@ fn sessions(sandbox: sdk.Sandbox, init: std.process.Init) !void {
             \\globalThis.next = () => ++n
             \\store('first', next())
             \\throw Error('stop')
-        , .{ .language = .ts, .diagnostics = &diag });
+        , .{ .diagnostics = &diag });
         try std.testing.expectError(error.Failed, first);
         try std.testing.expectEqualStrings("Error: stop", diag.failure.?.message);
 

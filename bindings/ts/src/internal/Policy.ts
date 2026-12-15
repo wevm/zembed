@@ -108,6 +108,8 @@ export function resolve(base: Defaults, input: exec.Options): exec.Options {
   )
     deny()
   options.limits = limits
+  // A module is TypeScript unless the call or the sandbox opts out.
+  options.typescript = input.typescript ?? base.typescript === true
   return options
 }
 

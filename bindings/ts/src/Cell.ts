@@ -214,7 +214,7 @@ export type Cells = {
   /** Create or resume a realm for sequential turns. */
   session: {
     /** Allocate a fixed heap and initialize the realm. */
-    create(options?: Omit<spawn.Options, 'language'>): Session
+    create(options?: Omit<spawn.Options, 'typescript'>): Session
     /** Resume a checkpoint without dispatch. Rebind grants from a trusted journal only. */
     restore(options: Restore): Session
   }
@@ -229,7 +229,7 @@ type Restore = {
   snapshot: Uint8Array
 }
 
-type Turn = Pick<spawn.Options, 'language'> & {
+type Turn = Pick<spawn.Options, 'typescript'> & {
   /** Restrict fuel within the session caps. Heap size stays fixed. */
   limits?: Omit<Limits, 'memoryBytes'>
 }
@@ -292,8 +292,11 @@ export declare namespace spawn {
      * bytes draw from `seed`, a nonzero integer. A snapshot keeps the clock and the generator.
      */
     deterministic?: { seed: number | bigint; startedAt: number }
-    /** Source syntax. TypeScript requires the typed wasm module. @default 'js' */
-    language?: 'js' | 'ts'
+    /**
+     * Erase TypeScript types before the run, or parse plain JavaScript with `false`. Defaults to
+     * the sandbox's `javascript({ typescript })`, which is true for the bundled modules.
+     */
+    typescript?: boolean
     /** Heap and instruction limits. */
     limits?: Limits
     /** Room for additional writes. @default 1048576 */
