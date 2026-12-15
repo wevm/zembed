@@ -729,7 +729,12 @@ impl Shared {
             if registration.closed(cx.waker()) {
                 return Poll::Ready(Err(Error::Canceled.into()));
             }
-            future.as_mut().poll(cx)
+            let result = future.as_mut().poll(cx);
+            // A close during the poll fails the turn's settlement. Report it as a fresh run does.
+            if self.lock().closed {
+                return Poll::Ready(Err(Error::Canceled.into()));
+            }
+            result
         })
         .await
     }

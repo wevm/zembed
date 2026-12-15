@@ -28,3 +28,41 @@ required-features = ["web"]
 [[example]]
 name = "store_parity"
 required-features = ["sqlite"]
+
+# Each module keeps its integration tests beside it. Every crate uses only the public API.
+[[test]]
+name = "files"
+path = "src/sandbox/files.test.rs"
+
+[[test]]
+name = "image"
+path = "src/image.test.rs"
+
+[[test]]
+name = "lib"
+path = "src/lib.test.rs"
+
+[[test]]
+name = "listeners"
+path = "src/listeners.test.rs"
+
+[[test]]
+name = "native"
+path = "src/native.test.rs"
+
+[[test]]
+name = "providers"
+path = "src/providers.test.rs"
+required-features = ["web"]
+
+[[test]]
+name = "run"
+path = "src/run.test.rs"
+
+[[test]]
+name = "sandbox"
+path = "src/sandbox.test.rs"
+
+[[test]]
+name = "session"
+path = "src/session.test.rs"

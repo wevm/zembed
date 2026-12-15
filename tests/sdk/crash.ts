@@ -2,6 +2,8 @@
  * Run `node tests/sdk/crash.ts [seed]` after the SDK build. Seed 0 cuts before acknowledgment.
  * Each seed schedules a real process death and a peer write around one Code Mode call.
  * The snapshot records the wait. The host records the reply separately from the append.
+ * Each seed runs for every pair of a dying host and a recovering host, TypeScript or Rust.
+ * The Rust host is the `crash` example, which this script builds with Cargo.
  * @module
  */
 import * as assert from 'node:assert/strict'
@@ -13,6 +15,10 @@ import { Sandbox } from '../../bindings/ts/dist/index.js'
 import { javascript } from '../../bindings/ts/dist/tools/index.js'
 
 const call = { id: 1, input: '42', name: 'append', type: 'tool' } as const
+const rust = path.join(import.meta.dirname, '../../target/debug/examples/crash')
+const hosts = ['ts', 'rust'] as const
+// Rust's standard library has no way to send itself SIGKILL, so its cuts abort.
+const signals = { rust: 'SIGABRT', ts: 'SIGKILL' } as const
 const cuts = ['receipt', 'append', 'intent', 'delivered'] as const
 const peers = ['dead', 'restored', 'before'] as const
 const plans = [
@@ -55,8 +61,12 @@ async function crash(seed: number) {
   process.kill(process.pid, 'SIGKILL')
 }
 
-async function resume(dir: string, seed: number) {
+async function resume(dir: string, seed: number, host: (typeof hosts)[number]) {
   const { peer, policy } = schedule(seed)
+  if (host === 'rust') {
+    const events = child.execFileSync(rust, ['resume', dir, peer, policy], { encoding: 'utf8' })
+    return JSON.parse(events) as unknown[]
+  }
   const file = path.join(dir, 'log')
   await using machine = await Sandbox.create({ tools: [javascript()] })
   const cell = machine.js.restore({ snapshot: fs.readFileSync(path.join(dir, 'snapshot')) })
@@ -93,7 +103,7 @@ async function resume(dir: string, seed: number) {
   }
 }
 
-async function check(seed: number) {
+async function check(seed: number, worker: (typeof hosts)[number], host: (typeof hosts)[number]) {
   const plan = schedule(seed)
   const { cut, peer, policy } = plan
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zembed-crash-'))
@@ -101,20 +111,23 @@ async function check(seed: number) {
   try {
     fs.writeFileSync(file, '')
     if (peer === 'before') append(file, 'B')
-    const run = child.spawnSync(process.execPath, [import.meta.filename, String(seed)], {
+    const [command, args] = worker === 'rust'
+      ? [rust, ['worker', cut]]
+      : [process.execPath, [import.meta.filename, String(seed)]]
+    const run = child.spawnSync(command, args, {
       cwd: dir,
       encoding: 'utf8',
       env: { ...process.env, ZEMBED_CRASH_WORKER: '1' },
       timeout: 10_000,
     })
     assert.ifError(run.error)
-    assert.equal(run.signal, 'SIGKILL', run.stderr)
+    assert.equal(run.signal, signals[worker], run.stderr)
     const prefix = peer === 'before' ? 'B' : ''
     const original = prefix + '42'
     assert.equal(fs.readFileSync(file, 'utf8'), cut === 'intent' ? prefix : original)
     if (peer === 'dead') append(file, 'B')
 
-    const events = await resume(dir, seed)
+    const events = await resume(dir, seed, host)
     const bytes = fs.readFileSync(file, 'utf8')
     const intact = peer === 'before' ? 'B42' : '42B'
     const expected = { overwrite: '42', recover: intact, replay: '42B42' }
@@ -128,15 +141,25 @@ async function check(seed: number) {
     const text = policy === 'replay' ? '42B42' : original
     assert.deepEqual(events, uncertain ? [] : [{ text, type: 'text' }])
     const count = events.length + prior.length
-    process.stdout.write(`${seed} ${cut}/${peer}/${policy}: file=${bytes} outputs=${count}\n`)
+    const line = `${seed} ${worker}->${host} ${cut}/${peer}/${policy}: file=${bytes} outputs=${count}`
+    process.stdout.write(`${line}\n`)
   } catch (cause) {
-    throw new Error(`Seed ${seed}: ${JSON.stringify(plan)}`, { cause })
+    throw new Error(`Seed ${seed} ${worker}->${host}: ${JSON.stringify(plan)}`, { cause })
   } finally {
     fs.rmSync(dir, { force: true, recursive: true })
   }
 }
 
+async function checkHosts(seed: number) {
+  for (const worker of hosts) for (const host of hosts) await check(seed, worker, host)
+}
+
 const seed = process.argv[2]
 if (process.env.ZEMBED_CRASH_WORKER === '1') await crash(Number(seed))
-else if (seed !== undefined) await check(Number(seed))
-else for (const index of plans.keys()) await check(index)
+else {
+  child.execFileSync('cargo', ['build', '--locked', '--example', 'crash'], {
+    stdio: ['ignore', 'ignore', 'inherit'],
+  })
+  if (seed !== undefined) await checkHosts(Number(seed))
+  else for (const index of plans.keys()) await checkHosts(index)
+}

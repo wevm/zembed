@@ -1,0 +1,1176 @@
+//! Drive owners, views, custom tools and shared budgets through the public `Sandbox`.
+#[path = "support.test.rs"]
+mod support;
+
+use std::{
+    future::{Future, pending},
+    task::{Context, Poll, Waker},
+    thread,
+    time::Duration,
+};
+use support::wait;
+use zembed::{
+    Error, ExecOptions, Limits, Output, RunError, Sandbox, SpawnOptions, Status, TurnLimits,
+    TurnOptions, json, sandbox,
+};
+
+#[test]
+fn machine_tool_defaults() -> Result<(), Box<dyn std::error::Error>> {
+    for owner in [
+        Sandbox::new()?,
+        Sandbox::with_tool(sandbox::fs())?,
+        Sandbox::with_tool(sandbox::javascript())?,
+    ] {
+        assert_eq!(owner.capabilities().languages, ["js"]);
+        assert_eq!(owner.capabilities().tools, Vec::<String>::new());
+        assert_eq!(
+            wait(owner.js.exec("const n: number = 42; text(n)"))?.output,
+            [Output::Text("42".into())]
+        );
+        owner
+            .fs
+            .write_file(b"log", b"private", sandbox::files::Mode::Create)?;
+        assert_eq!(owner.fs.read_file(b"log", None)?, b"private");
+    }
+    let plain = Sandbox::with_tool(sandbox::JavaScriptOptions {
+        typescript: false,
+        ..Default::default()
+    })?;
+    assert!(matches!(
+        wait(plain.js.exec("const n: number = 42; text(n)")),
+        Err(RunError::Failed { error, output, .. }) if error.message.starts_with("SyntaxError")
+            && output.is_empty()
+    ));
+    let empty = Sandbox::create_lite(sandbox::Create::default())?;
+    assert_eq!(empty.capabilities().languages, Vec::<String>::new());
+    assert_eq!(
+        empty.fs.read_file(b"log", None),
+        Err(sandbox::HostError::Denied)
+    );
+    Ok(())
+}
+
+#[test]
+fn tool_registration_rejects_ambiguous_routes() {
+    let echo = |_, input| async move { Ok(input) };
+    for tool in [
+        sandbox::tool("market"),
+        sandbox::tool("fs").action("echo", echo),
+        sandbox::tool("invoke").action("echo", echo),
+        sandbox::tool("revoke").action("echo", echo),
+        sandbox::tool("then").action("echo", echo),
+        sandbox::tool("market").action("a.b", echo),
+        sandbox::tool("market").action("constructor", echo),
+        sandbox::tool("market")
+            .action("echo", echo)
+            .action("echo", echo),
+        sandbox::javascript().action("echo", echo),
+    ] {
+        assert!(matches!(
+            Sandbox::with_tool(tool),
+            Err(sandbox::HostError::Unsupported)
+        ));
+    }
+}
+
+#[test]
+fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::with_tool(sandbox::tool("market").action(
+        "read",
+        |call, input| async move {
+            let result = call.sandbox.invoke("fs.readText", input).await;
+            match result {
+                Ok(value) => Ok(value),
+                Err(sandbox::HostError::Denied) => Ok(json!("denied")),
+                Err(error) => Err(error.to_string().into()),
+            }
+        },
+    ))?;
+    let path = json!({"path":"price"});
+    assert_eq!(
+        wait(owner.invoke("fs.writeText", json!({"path":"price","text":"21"})))?,
+        json!({"status":"committed"})
+    );
+    let read = wait(owner.invoke("market.read", path.clone()))?;
+    let version = read
+        .pointer("/file/version")
+        .and_then(zembed::Value::as_str);
+    assert!(version.is_some_and(|value| !value.is_empty()));
+    assert_eq!(
+        read,
+        json!({"file":{"path":"/work/price","startByte":0,"endByte":2,"whole":true,
+            "version":version},"lineCount":1,"startLine":1,"text":"21","truncated":false})
+    );
+    let restricted = owner.scope(sandbox::Scope {
+        permissions: Some(sandbox::files::Permissions {
+            read: Some(vec![]),
+            write: Some(vec![]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        wait(restricted.invoke("market.read", path))?,
+        json!("denied")
+    );
+    assert_eq!(
+        wait(owner.js.exec_with(
+            "import {market} from 'zembed'; text(await market.read({path:'price'}))",
+            sandbox::Exec::default().tools(vec!["market".into(), "js".into()])
+        )),
+        Ok(zembed::Run {
+            output: vec![Output::Text("denied".into())],
+            stored: zembed::Stored::new(),
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn nested_modules_inherit_grants_and_start_fresh() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Sandbox::with_tool(
+        sandbox::tool("market").action("price", |_, _| async { Ok(json!(42)) }),
+    )?;
+    let mut session = owner.js.new_session()?;
+    let source = r"{
+        globalThis.secret = 1;
+        const script = 'text([typeof secret, await sandbox.market.price()])';
+        const ok = await sandbox.js.exec(script);
+        const denied = await sandbox.js.exec(script, {tools:['js']});
+        const failed = await sandbox.js.exec('throw 1');
+        const limited = await sandbox.js.exec('for (;;) {}', {limits:{fuel:10000}});
+        text([ok.status, ok.output[0].type, ok.output[0].text, denied.status, denied.tool,
+            failed.status, failed.error.message, limited.status, limited.limit]);
+    }";
+    let expected = Output::Text(
+        json!([
+            "ok",
+            "text",
+            r#"["undefined",42]"#,
+            "denied",
+            "market.price",
+            "failed",
+            "1",
+            "limited",
+            "fuel"
+        ])
+        .to_string(),
+    );
+    assert_eq!(
+        wait(owner.js.exec(source)),
+        Ok(zembed::Run {
+            output: vec![expected.clone()],
+            stored: zembed::Stored::new(),
+        })
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            wait(session.exec(source)),
+            Ok(zembed::Run {
+                output: vec![expected.clone()],
+                stored: zembed::Stored::new(),
+            })
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::new()?;
+    let source = "await sandbox.fs.writeText({path:'marker',text:'bad'})";
+    for input in [
+        json!({"source":source,"tools":null}),
+        json!({"source":source,"limits":{"fuel":1.1}}),
+        json!({"source":source,"limits":{"unknown":1}}),
+        json!({"source":source,"unknown":true}),
+        json!({"source":false}),
+    ] {
+        assert_eq!(
+            wait(owner.invoke("js.exec", input)),
+            Err(sandbox::HostError::Unsupported)
+        );
+    }
+    assert_eq!(
+        wait(owner.js.exec(
+            "text('before'); await Promise.all([
+                sandbox.fs.writeText({path:'marker',text:'bad'}),
+                sandbox.js.exec('text(42)', {limits:{fuel:0}})
+            ])"
+        )),
+        Err(RunError::Failed {
+            error: zembed::Failure {
+                message: "Invalid js.exec request.".into(),
+                stack: None,
+            },
+            output: vec![Output::Text("before".into())],
+            stored: zembed::Stored::new(),
+        })
+    );
+    assert_eq!(
+        owner.fs.read_text("marker", None),
+        Err(sandbox::HostError::NotFound)
+    );
+    let small = owner.scope(sandbox::Scope {
+        limits: sandbox::Limits {
+            memory_bytes: Some(2 << 20),
+            fuel: Some(100_000),
+        },
+        ..Default::default()
+    })?;
+    assert_eq!(
+        wait(
+            small
+                .js
+                .exec("text((await sandbox.js.exec('text(42)')).limit)")
+        ),
+        Ok(zembed::Run {
+            output: vec![Output::Text("memoryBytes".into())],
+            stored: zembed::Stored::new(),
+        })
+    );
+    Ok(())
+}
+
+#[test]
+fn scoped_js_and_guest_js_each_consume_one_level() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::with_tool(sandbox::tool("market").action(
+        "depth",
+        |call, _| async move {
+            if call.id < 14 {
+                return call
+                    .sandbox
+                    .invoke("market.depth", json!(null))
+                    .await
+                    .map_err(|e| e.to_string().into());
+            }
+            // The handler enters level 15, then the guest enters 16 and attempts 17.
+            let result = call
+                .sandbox
+                .js
+                .exec(
+                    r#"
+                        text((await sandbox.js.exec('text(42)')).output[0].text);
+                        const source = "await sandbox.js.exec('text(0)')";
+                        text((await sandbox.js.exec(source)).limit);
+                    "#,
+                )
+                .await
+                .map_err(|e| e.to_string())?;
+            assert_eq!(
+                result.output,
+                vec![Output::Text("42".into()), Output::Text("operations".into())]
+            );
+            Ok(json!(call.id))
+        },
+    ))?;
+    assert_eq!(wait(owner.invoke("market.depth", json!(null)))?, json!(14));
+    Ok(())
+}
+
+#[test]
+fn handler_files_share_the_call_budget() -> Result<(), sandbox::HostError> {
+    let tool = sandbox::tool("market").action("write", |call, _| async move {
+        // The action itself holds one of the run's 256 calls.
+        for _ in 1..256 {
+            call.sandbox
+                .fs
+                .write_file(b"log", b"x", sandbox::files::Mode::Upsert)
+                .map_err(|e| e.to_string())?;
+        }
+        let refused = call
+            .sandbox
+            .fs
+            .write_file(b"log", b"y", sandbox::files::Mode::Upsert)
+            .err();
+        assert_eq!(refused, Some(sandbox::HostError::Limit));
+        Ok(json!(256))
+    });
+    let owner = Sandbox::create_lite(sandbox::Create::default().tools(vec![
+        tool,
+        sandbox::fs(),
+        sandbox::javascript(),
+    ]))?;
+    assert_eq!(wait(owner.invoke("market.write", json!(null)))?, json!(256));
+    assert_eq!(owner.fs.read_file_utf8(b"log")?, "x");
+    Ok(())
+}
+
+#[test]
+fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
+    let tool = sandbox::tool("market")
+        .action("echo", |_, value| async move { Ok(value) })
+        .action("batch", |call, _| async move {
+            for _ in 1..256 {
+                assert_eq!(
+                    call.sandbox.invoke("market.echo", json!(1)).await,
+                    Ok(json!(1))
+                );
+            }
+            assert_eq!(
+                call.sandbox.invoke("market.echo", json!(1)).await,
+                Err(sandbox::HostError::Limit)
+            );
+            Ok(json!(256))
+        })
+        .action("depth", |call, _| async move {
+            if call.id == 16 {
+                assert_eq!(
+                    call.sandbox.invoke("market.echo", json!(1)).await,
+                    Err(sandbox::HostError::Limit)
+                );
+                return Ok(json!(call.id));
+            }
+            call.sandbox
+                .invoke("market.depth", json!(null))
+                .await
+                .map_err(|e| e.to_string().into())
+        });
+    let owner =
+        Sandbox::create_lite(sandbox::Create::default().tools(vec![tool, sandbox::javascript()]))?;
+    assert_eq!(wait(owner.invoke("market.batch", json!(null)))?, json!(256));
+    assert_eq!(wait(owner.invoke("market.depth", json!(null)))?, json!(16));
+    // One child and its 255 calls leave no room for a sibling in the parent.
+    assert_eq!(
+        wait(owner.js.exec(
+            "const result = await sandbox.js.exec(`
+            for (let i = 0; i < 255; i++) await sandbox.market.echo(i)
+        `);
+        text(result.status); await sandbox.market.echo(256)"
+        )),
+        Err(RunError::Limited {
+            limit: sandbox::Limit::Operations,
+            output: vec![Output::Text("ok".into())],
+            stored: zembed::Stored::new(),
+        })
+    );
+    // The JSON quotes put the input and its echo four bytes over 64 MiB.
+    let large = zembed::Value::String("x".repeat(32 << 20));
+    assert_eq!(
+        wait(owner.invoke("market.echo", large)),
+        Err(sandbox::HostError::Limit)
+    );
+    Ok(())
+}
+
+#[test]
+fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
+    let sandbox = Sandbox::with_tool(sandbox::tool("market").action(
+        "price",
+        |call, input| async move {
+            if input == "missing" {
+                return Err(format!("Unknown item in call {}", call.id).into());
+            }
+            Ok(json!(21))
+        },
+    ))?;
+    let view = sandbox.scope(sandbox::Scope {
+        tools: Some(vec!["js".into(), "market".into()]),
+        ..Default::default()
+    })?;
+    let bare = view.scope(sandbox::Scope::default().tools(vec!["js".into()]))?;
+    assert_eq!(
+        bare.capabilities(),
+        &sandbox::Capabilities {
+            cwd: None,
+            permissions: None,
+            env: vec![],
+            net: vec![],
+            limits: sandbox::Limits {
+                fuel: Some(10_000_000_000),
+                memory_bytes: Some(64 << 20)
+            },
+            languages: vec!["js".into()],
+            tools: vec![],
+        }
+    );
+    assert!(matches!(
+        bare.scope(sandbox::Scope::default().tools(vec!["market".into()])),
+        Err(sandbox::HostError::Denied)
+    ));
+    assert_eq!(
+        wait(view.js.exec_with(
+            "text(42)",
+            sandbox::Exec {
+                tools: Some(vec![]),
+                ..Default::default()
+            }
+        )),
+        Err(RunError::Host(sandbox::HostError::Denied))
+    );
+    assert_eq!(
+        wait(view.js.exec_with(
+            "await sandbox.market.price()",
+            sandbox::Exec::default().tools(vec!["js".into()])
+        )),
+        Err(RunError::Denied {
+            tool: "market.price".into(),
+            output: vec![],
+            stored: zembed::Stored::new(),
+        })
+    );
+    for (source, text) in [
+        (
+            "globalThis.x=1;text(2 * await sandbox.market.price())",
+            "42",
+        ),
+        (
+            "text(await sandbox.market.price('missing').catch(e => e.message))",
+            "Unknown item in call 1",
+        ),
+        (
+            // A fresh run keeps no globals and reads the host clock.
+            "text([typeof x,Date.now()>1.7e12,performance.now()>=0])",
+            "[\"undefined\",true,true]",
+        ),
+    ] {
+        assert_eq!(
+            wait(view.js.exec(source)),
+            Ok(zembed::Run {
+                output: vec![Output::Text(text.into())],
+                stored: zembed::Stored::new(),
+            })
+        );
+    }
+    assert_eq!(
+        wait(bare.js.exec("await sandbox.market.price()")),
+        Err(RunError::Denied {
+            tool: "market.price".into(),
+            output: vec![],
+            stored: zembed::Stored::new(),
+        })
+    );
+    // A net-only scope narrows hosts and keeps file roots. It cannot add a host.
+    let net = |names: &[&str]| sandbox::files::Permissions {
+        net: Some(names.iter().map(|&name| name.into()).collect()),
+        ..Default::default()
+    };
+    let owner = Sandbox::create(sandbox::Create {
+        permissions: Some(net(&["api.example.org", "cdn.example.org"])),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        owner.capabilities().net,
+        ["api.example.org", "cdn.example.org"]
+    );
+    let narrow = owner.scope(sandbox::Scope {
+        permissions: Some(net(&["api.example.org"])),
+        ..Default::default()
+    })?;
+    assert_eq!(narrow.capabilities().net, ["api.example.org"]);
+    assert_eq!(
+        narrow.capabilities().permissions,
+        owner.capabilities().permissions
+    );
+    let wider = narrow.scope(sandbox::Scope {
+        permissions: Some(net(&["cdn.example.org"])),
+        ..Default::default()
+    });
+    assert!(matches!(wider, Err(sandbox::HostError::Denied)));
+    let bad = Sandbox::create(sandbox::Create {
+        permissions: Some(net(&["Bad"])),
+        ..Default::default()
+    });
+    assert!(matches!(bad, Err(sandbox::HostError::Unsupported)));
+    Ok(())
+}
+
+#[test]
+fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
+    let sandbox = Sandbox::new()?;
+    let bare = sandbox.scope(sandbox::Scope {
+        limits: sandbox::Limits {
+            fuel: Some(100_000),
+            memory_bytes: Some(2 << 20),
+        },
+        ..Default::default()
+    })?;
+    for memory in [(2 << 20) - 1, (2 << 20) + 1] {
+        assert_eq!(
+            wait(bare.js.exec_with(
+                "",
+                sandbox::Exec {
+                    limits: sandbox::Limits {
+                        memory_bytes: Some(memory),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                }
+            )),
+            Err(RunError::Host(sandbox::HostError::Limit))
+        );
+    }
+    for (source, error) in [
+        (
+            "throw 'the cell ran past its step budget'",
+            RunError::Failed {
+                error: zembed::Failure {
+                    message: "the cell ran past its step budget".into(),
+                    stack: None,
+                },
+                output: vec![],
+                stored: zembed::Stored::new(),
+            },
+        ),
+        (
+            "for(;;){}",
+            RunError::Limited {
+                limit: sandbox::Limit::Fuel,
+                output: vec![],
+                stored: zembed::Stored::new(),
+            },
+        ),
+        (
+            "let a=[];for(;;)a.push(new Array(1000).fill(100))",
+            RunError::Limited {
+                limit: sandbox::Limit::MemoryBytes,
+                output: vec![],
+                stored: zembed::Stored::new(),
+            },
+        ),
+    ] {
+        assert_eq!(wait(bare.js.exec(source)), Err(error));
+    }
+    Ok(())
+}
+
+#[test]
+fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Error>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let owner = Sandbox::with_tool(
+        sandbox::tool("market")
+            .action("hold", move |_, _| {
+                assert!(tx.try_send(()).is_ok());
+                pending()
+            })
+            .action("price", |_, _| async { Ok(json!(21)) }),
+    )?;
+    let parent = owner.scope(sandbox::Scope {
+        permissions: Some(sandbox::files::Permissions {
+            read: Some(vec!["/work".into()]),
+            write: Some(vec![]),
+            ..Default::default()
+        }),
+        ..sandbox::Scope::default().fuel(100_000)
+    })?;
+    let child = parent.scope(sandbox::Scope::default())?;
+    let sibling = owner.scope(sandbox::Scope::default())?;
+    assert_eq!(
+        child.capabilities(),
+        &sandbox::Capabilities {
+            cwd: Some("/work".into()),
+            env: vec![],
+            net: vec![],
+            permissions: Some(sandbox::files::Roots {
+                read: vec!["/work".into()],
+                write: vec![],
+            }),
+            limits: sandbox::Limits {
+                fuel: Some(100_000),
+                memory_bytes: Some(64 << 20)
+            },
+            languages: vec!["js".into()],
+            tools: vec!["market".into()],
+        }
+    );
+    let delayed = child.invoke("market.price", json!(null));
+    let files = child.fs.clone();
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            assert_eq!(
+                wait(
+                    child
+                        .js
+                        .exec("await sandbox.js.exec('await sandbox.market.hold()')")
+                ),
+                Err(RunError::Cancelled { output: vec![] })
+            );
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(()));
+        parent.revoke();
+        parent.revoke();
+    });
+    assert_eq!(wait(delayed), Err(sandbox::HostError::Closed));
+    assert_eq!(
+        wait(child.js.exec("text(1)")),
+        Err(RunError::Host(sandbox::HostError::Closed))
+    );
+    assert_eq!(
+        files.read_text("price", None),
+        Err(sandbox::HostError::Closed)
+    );
+    assert!(matches!(
+        child.scope(sandbox::Scope::default()),
+        Err(sandbox::HostError::Closed)
+    ));
+    assert_eq!(
+        wait(sibling.invoke("market.price", json!(null)))?,
+        json!(21)
+    );
+    assert_eq!(
+        wait(sibling.js.exec("text(await sandbox.market.price())"))?.output,
+        [Output::Text("21".into())]
+    );
+    Ok(())
+}
+
+#[test]
+fn invocation_expires_on_return_and_drop() -> Result<(), Box<dyn std::error::Error>> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let owner = Sandbox::with_tool(sandbox::tool("market").action("retain", move |call, hold| {
+        assert!(tx.try_send(call.sandbox).is_ok());
+        async move {
+            if hold == true {
+                pending::<()>().await;
+            }
+            Ok(json!(21))
+        }
+    }))?;
+    assert_eq!(
+        wait(owner.js.exec("text(await sandbox.market.retain(false))"))?.output,
+        [Output::Text("21".into())]
+    );
+    let returned = rx.try_recv()?;
+    assert_eq!(
+        wait(returned.invoke("market.retain", json!(false))),
+        Err(sandbox::HostError::Closed)
+    );
+    let mut task = Box::pin(owner.invoke("market.retain", json!(true)));
+    assert_eq!(
+        task.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Pending
+    );
+    let retained = rx.try_recv()?;
+    let child = retained.scope(sandbox::Scope::default())?;
+    let delayed = child.js.exec("text(1)");
+    let mut nested = Box::pin(child.invoke("market.retain", json!(true)));
+    assert_eq!(
+        nested
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Pending
+    );
+    let nested_view = rx.try_recv()?;
+    drop(task);
+    assert_eq!(wait(nested), Err(sandbox::HostError::Closed));
+    assert_eq!(
+        wait(delayed),
+        Err(RunError::Host(sandbox::HostError::Closed))
+    );
+    for files in [&retained.fs, &child.fs, &nested_view.fs] {
+        assert_eq!(
+            files.append_file(b"log", b"late"),
+            Err(sandbox::HostError::Closed)
+        );
+    }
+    assert_eq!(
+        owner.fs.read_text("log", None),
+        Err(sandbox::HostError::NotFound)
+    );
+    Ok(())
+}
+
+#[test]
+fn pending_handlers_hold_owner_slots_until_drop() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::with_tool(
+        sandbox::tool("market")
+            .action("hold", |_, _| pending())
+            .action("price", |_, _| async { Ok(json!(21)) }),
+    )?;
+    let view = owner.scope(sandbox::Scope::default())?;
+    let mut tasks = Vec::new();
+    for _ in 0..256 {
+        let mut task = Box::pin(view.invoke("market.hold", json!(null)));
+        assert_eq!(
+            task.as_mut().poll(&mut Context::from_waker(Waker::noop())),
+            Poll::Pending
+        );
+        tasks.push(task);
+    }
+    view.revoke();
+    assert_eq!(
+        wait(owner.invoke("market.price", json!(null))),
+        Err(sandbox::HostError::Limit)
+    );
+    drop(tasks.pop());
+    for _ in 0..2 {
+        assert_eq!(wait(owner.invoke("market.price", json!(null)))?, json!(21));
+    }
+    for task in tasks {
+        assert_eq!(wait(task), Err(sandbox::HostError::Closed));
+    }
+    Ok(())
+}
+
+#[test]
+fn machine_close_interrupts_a_wait() -> Result<(), sandbox::HostError> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let owner = Sandbox::with_tool(sandbox::tool("market").action("hold", move |_, _| {
+        assert!(tx.try_send(()).is_ok());
+        pending()
+    }))?;
+    let view = owner.scope(sandbox::Scope::default())?;
+    thread::scope(|scope| {
+        scope.spawn(|| {
+            assert_eq!(
+                wait(view.js.exec("await sandbox.market.hold()")),
+                Err(RunError::Cancelled { output: vec![] })
+            );
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(()));
+        owner.close();
+        owner.close();
+    });
+    assert_eq!(
+        wait(view.js.exec("")),
+        Err(RunError::Host(sandbox::HostError::Closed))
+    );
+    Ok(())
+}
+
+#[test]
+fn libraries_match_the_linked_image() -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::Library;
+    let with = |lib: Vec<Library>| {
+        Sandbox::with_tool(sandbox::JavaScriptOptions {
+            lib,
+            ..Default::default()
+        })
+    };
+    let esnext = with(vec![Library::Esnext])?;
+    let probe = "text(typeof Intl + typeof Temporal)";
+    #[cfg(not(feature = "intl"))]
+    {
+        // A build without the feature refuses both names before a cell runs.
+        for name in [Library::EsnextIntl, Library::EsnextTemporal] {
+            assert!(matches!(
+                with(vec![Library::Esnext, name]),
+                Err(sandbox::HostError::Unsupported)
+            ));
+        }
+        let output = wait(esnext.js.exec(probe))?.output;
+        assert_eq!(output, [Output::Text("undefinedundefined".into())]);
+    }
+    #[cfg(feature = "intl")]
+    {
+        // Expected values follow ECMA-402 and the Temporal proposal for the UTC epoch.
+        let intl = with(vec![Library::EsnextTemporal])?;
+        let run = wait(intl.js.exec(
+            "text([new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', dateStyle: 'long' })
+              .format(0), Temporal.PlainDate.from('2026-12-31').add({ days: 1 })].join('|'))",
+        ))?;
+        assert_eq!(
+            run.output,
+            [Output::Text("January 1, 1970|2027-01-01".into())]
+        );
+        let output = wait(esnext.js.exec(probe))?.output;
+        assert_eq!(output, [Output::Text("objectobject".into())]);
+    }
+    #[cfg(not(feature = "node"))]
+    assert!(matches!(
+        with(vec![Library::Node]),
+        Err(sandbox::HostError::Unsupported)
+    ));
+    #[cfg(not(feature = "web"))]
+    assert!(matches!(
+        with(vec![Library::Web]),
+        Err(sandbox::HostError::Unsupported)
+    ));
+    // The node feature links one image with both Node and Web globals.
+    #[cfg(feature = "node")]
+    {
+        let node = with(vec![Library::Node, Library::Web])?;
+        let output = wait(node.js.exec("text(typeof require + typeof fetch)"))?.output;
+        assert_eq!(output, [Output::Text("functionfunction".into())]);
+    }
+    Ok(())
+}
+
+#[test]
+fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::JavaScriptOptions {
+                limits: Limits {
+                    max_checks: 1,
+                    ..Default::default()
+                },
+                storage_bytes: Some(1),
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    })?;
+    let script = "for(let i=0;i<100000;i++){} text(1)";
+    for max_checks in [0, 10, Limits::default().max_checks] {
+        let mut session = sandbox.js.new_session()?;
+        let result = wait(session.exec_with(
+            script,
+            ExecOptions {
+                spawn: TurnOptions {
+                    limits: TurnLimits {
+                        max_checks,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ));
+        assert_eq!(
+            result,
+            Err(RunError::Limited {
+                limit: sandbox::Limit::Fuel,
+                output: vec![],
+                stored: zembed::Stored::new(),
+            })
+        );
+    }
+    let other = Sandbox::new()?;
+    let mut prior = other
+        .js
+        .spawn(format!("await tools.a(); {script}").as_str())?;
+    let mut restored = sandbox.js.restore(&prior.snapshot()?)?;
+    assert_eq!(restored.state().events, []);
+    assert_eq!(
+        restored.resolve(1, json!(null))?.status,
+        Status::Limited(sandbox::Limit::Fuel)
+    );
+    let full = sandbox.js.spawn_with(
+        "store('x', 1)",
+        SpawnOptions {
+            storage_bytes: 200,
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(full.state().status, Status::Failed);
+    assert!(matches!(
+        sandbox.js.spawn_with(
+            "",
+            SpawnOptions {
+                limits: Limits {
+                    memory_bytes: (1 << 20) - 1,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+        ),
+        Err(Error::Open)
+    ));
+    Ok(())
+}
+
+#[test]
+fn fresh_runs_take_context_bytes_and_report_events() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Sandbox::new()?;
+    let mut events = Vec::new();
+    let run = wait(
+        owner.js.exec_with(
+            "import * as cell from 'zembed:cell'
+        cell.emit('seen', cell.context.n)
+        text([cell.context.n, Array.from(cell.bytes.take('b'))])",
+            sandbox::Exec::default()
+                .fuel(1_000_000)
+                .context(json!({"n": 7}))
+                .bytes("b", [1, 2])
+                .on_event(|event| events.push(event.clone())),
+        ),
+    )?;
+    let output = Output::Text("[7,[1,2]]".into());
+    assert_eq!(run.output, std::slice::from_ref(&output));
+    assert_eq!(
+        events,
+        [
+            zembed::Event::Message {
+                name: "seen".into(),
+                data: json!(7)
+            },
+            zembed::Event::Output(output)
+        ]
+    );
+    // Fresh runs share the bounds of manual cells.
+    let over = sandbox::Exec::default().context(json!("x".repeat(1 << 20)));
+    assert_eq!(
+        wait(owner.js.exec_with("", over)),
+        Err(RunError::Host(sandbox::HostError::Driver(Error::Limit)))
+    );
+    Ok(())
+}
+
+#[test]
+fn a_ready_cancel_starts_no_work() -> Result<(), sandbox::HostError> {
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let owner = Sandbox::with_tool(sandbox::tool("log").action("add", move |_, input| {
+        let sent = tx.try_send(input);
+        async move { sent.map(|()| json!(null)).map_err(|_| "full".into()) }
+    }))?;
+    let mut events = Vec::new();
+    let result = wait(
+        owner.js.exec_with(
+            "await sandbox.log.add(1)",
+            sandbox::Exec::default()
+                .on_event(|event| events.push(event.clone()))
+                .cancel(std::future::ready(())),
+        ),
+    );
+    assert_eq!(result, Err(RunError::Cancelled { output: vec![] }));
+    assert_eq!(events, []);
+    assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
+    Ok(())
+}
+
+#[test]
+fn handler_runs_narrow_their_children() -> Result<(), sandbox::HostError> {
+    let tool = sandbox::tool("market")
+        .action("echo", |_, input| async move { Ok(input) })
+        .action("nest", |call, _| async move {
+            let options = sandbox::Exec {
+                tools: Some(vec!["js".into()]),
+                limits: sandbox::Limits {
+                    fuel: Some(1_000_000),
+                    memory_bytes: Some(4 << 20),
+                },
+                ..sandbox::Exec::default().context(json!({"n": 7}))
+            };
+            let result = call
+                .sandbox
+                .js
+                .exec_with(
+                    "import * as cell from 'zembed:cell'
+                    text(cell.context.n); await sandbox.market.echo(1)",
+                    options,
+                )
+                .await;
+            let expected = Err(RunError::Denied {
+                tool: "market.echo".into(),
+                output: vec![Output::Text("7".into())],
+                stored: zembed::Stored::new(),
+            });
+            if result != expected {
+                return Err(format!("{result:?}").into());
+            }
+            Err("plain".into())
+        });
+    let owner = Sandbox::with_tool(tool)?;
+    assert_eq!(
+        wait(
+            owner
+                .js
+                .exec("text(await sandbox.market.nest().catch((e) => e.message))")
+        ),
+        Ok(zembed::Run {
+            output: vec![Output::Text("plain".into())],
+            stored: zembed::Stored::new(),
+        })
+    );
+    assert_eq!(
+        wait(owner.invoke("market.nest", json!(null))),
+        Err(sandbox::HostError::Action("plain".into()))
+    );
+    Ok(())
+}
+
+#[test]
+fn invoked_js_exec_returns_the_guest_wire_form() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Sandbox::new()?;
+    // The key order follows the shared wire contract.
+    assert_eq!(
+        wait(owner.invoke(
+            "js.exec",
+            json!({"source": "text(1); image('data:image/png;base64,AA==')"})
+        ))?,
+        json!({"status": "ok", "output": [{"type": "text", "text": "1"},
+            {"type": "image", "dataUrl": "data:image/png;base64,AA==", "detail": "high"}],
+            "stored": {}})
+    );
+    let limits = "const r = await sandbox.js.exec('text(1)', {limits:{memoryBytes:4194304}});
+        text(r.status)";
+    assert_eq!(
+        wait(owner.js.exec(limits))?.output,
+        [Output::Text("ok".into())]
+    );
+    for memory in ["4294967296", "1"] {
+        let source = format!("await sandbox.js.exec('', {{limits:{{memoryBytes:{memory}}}}})");
+        assert_eq!(
+            wait(owner.js.exec(&source)),
+            Err(RunError::Failed {
+                error: zembed::Failure {
+                    message: "Invalid js.exec request.".into(),
+                    stack: None,
+                },
+                output: vec![],
+                stored: zembed::Stored::new(),
+            })
+        );
+    }
+    assert_eq!(
+        wait(owner.invoke("js.exec", json!(["text(1)"]))),
+        Err(sandbox::HostError::Unsupported)
+    );
+    assert_eq!(
+        wait(owner.invoke("js.exec", json!({"source": "", "limits": []}))),
+        Err(sandbox::HostError::Unsupported)
+    );
+    Ok(())
+}
+
+#[test]
+fn creation_rejects_invalid_grants() -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::{HostError, files::Permissions};
+    let env = |name: &str, value: &str| sandbox::Create {
+        env: [(name.into(), value.into())].into(),
+        ..Default::default()
+    };
+    let net = |names: &[&str]| sandbox::Create {
+        permissions: Some(Permissions {
+            net: Some(names.iter().map(|&name| name.into()).collect()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let unsupported = [
+        env("A=B", "x"),
+        env("", "x"),
+        env("A", "x\0"),
+        net(&["api.example.org", "api.example.org"]),
+        net(&[""]),
+    ];
+    for options in unsupported {
+        assert!(matches!(
+            Sandbox::create(options),
+            Err(HostError::Unsupported)
+        ));
+    }
+    // Lite owners without a filesystem refuse every file option.
+    let lite = |options: sandbox::Create| {
+        Sandbox::create_lite(sandbox::Create {
+            tools: vec![sandbox::javascript()],
+            ..options
+        })
+    };
+    let fileless = [
+        sandbox::Create {
+            cwd: Some("/work".into()),
+            ..Default::default()
+        },
+        sandbox::Create::default().files(vec![("/work/a".into(), vec![])]),
+        sandbox::Create {
+            permissions: Some(Permissions {
+                read: Some(vec!["/work".into()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    ];
+    for options in fileless {
+        assert!(matches!(lite(options), Err(HostError::Unsupported)));
+    }
+    let hosts = lite(net(&["api.example.org"]))?;
+    assert_eq!(hosts.capabilities().net, ["api.example.org"]);
+    assert_eq!(hosts.capabilities().permissions, None);
+    Ok(())
+}
+
+#[test]
+fn creation_and_scopes_reject_invalid_ceilings_and_names() -> Result<(), Box<dyn std::error::Error>>
+{
+    use sandbox::{HostError, files::Permissions};
+    // The heap ceiling spans 2 MiB to 64 MiB, and fuel must leave room for one check.
+    let small = Sandbox::create(sandbox::Create::default().memory_bytes(2 << 20))?;
+    assert_eq!(small.capabilities().limits.memory_bytes, Some(2 << 20));
+    for options in [
+        sandbox::Create::default().memory_bytes((2 << 20) - 1),
+        sandbox::Create::default().memory_bytes((64 << 20) + 1),
+        sandbox::Create {
+            limits: sandbox::Limits {
+                fuel: Some(0),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(Sandbox::create(options), Err(HostError::Limit)));
+    }
+    let starved = Sandbox::create(sandbox::Create {
+        limits: sandbox::Limits {
+            fuel: Some(10_000),
+            ..Default::default()
+        },
+        ..Default::default()
+    })?;
+    assert!(matches!(starved.js.spawn(""), Err(Error::Limit)));
+    assert!(matches!(starved.js.new_session(), Err(Error::Limit)));
+    // A scope keeps a subset of names and refuses an empty or repeated one.
+    let owner = Sandbox::create(sandbox::Create {
+        env: [("KEEP".into(), "yes".into())].into(),
+        ..Default::default()
+    })?;
+    for names in [vec!["KEEP", "KEEP"], vec![""]] {
+        let scope = owner.scope(sandbox::Scope {
+            permissions: Some(Permissions {
+                env: Some(names.into_iter().map(Into::into).collect()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        assert!(matches!(scope, Err(HostError::Unsupported)));
+    }
+    assert!(matches!(
+        owner.scope(sandbox::Scope::default().tools(vec!["js".into(), "js".into()])),
+        Err(HostError::Unsupported)
+    ));
+    Ok(())
+}
+
+#[test]
+fn a_zero_check_ceiling_inherits_the_machine_fuel() -> Result<(), Box<dyn std::error::Error>> {
+    // 100,000 fuel leaves nine checks after the initial 10,000.
+    let owner = Sandbox::create(sandbox::Create {
+        limits: sandbox::Limits {
+            fuel: Some(100_000),
+            ..Default::default()
+        },
+        tools: vec![
+            sandbox::JavaScriptOptions {
+                limits: Limits {
+                    max_checks: 0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    })?;
+    let spent = owner.js.spawn("for (let i = 0; i < 1000000; i++) {}")?;
+    assert_eq!(spent.state().status, Status::Limited(sandbox::Limit::Fuel));
+    let quick = owner.js.spawn("text(1)")?;
+    assert_eq!(quick.state().status, Status::Ok);
+    Ok(())
+}
+
+#[test]
+fn an_invalid_timer_is_a_host_error_at_every_level() -> Result<(), Box<dyn std::error::Error>> {
+    // A delay past 32 bits has no timer, so the driver fails before the guest continues.
+    let source = "setTimeout(() => {}, 4294967296)";
+    let timer = RunError::Host(sandbox::HostError::Driver(Error::TimerLimit));
+    let owner = Sandbox::with_tool(
+        sandbox::tool("market").action("nest", |call, _| async move {
+            let result = call
+                .sandbox
+                .js
+                .exec("setTimeout(() => {}, 4294967296)")
+                .await;
+            Ok(json!(format!("{result:?}")))
+        }),
+    )?;
+    assert_eq!(wait(owner.js.exec(source)), Err(timer));
+    let nested = wait(owner.invoke("market.nest", json!(null)))?;
+    assert_eq!(nested, json!("Err(Host(Driver(TimerLimit)))"));
+    let guest = wait(owner.js.exec(
+        "text(await sandbox.js.exec('setTimeout(() => {}, 4294967296)').catch((e) => e.message))",
+    ))?;
+    assert_eq!(guest.output, [Output::Text("Driver(TimerLimit)".into())]);
+    Ok(())
+}

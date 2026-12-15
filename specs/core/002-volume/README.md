@@ -254,7 +254,7 @@ second dispatch. Each run checks the pending call, terminal output, dispatch log
 revision after a fresh open. The host simulates process death, not disk loss.
 
 The [public acceptance test](../../../tests/sdk/os.ts) runs on the packed SDK without an interpreter.
-[Zig](../../../examples/files.zig) and [Rust](../../../bindings/rust/tests/sandbox.rs) run the same
+[Zig](../../../examples/files.zig) and [Rust](../../../bindings/rust/src/sandbox/files.test.rs) run the same
 transcript, including a stale edit after the bytes revert.
 
 ```sh
