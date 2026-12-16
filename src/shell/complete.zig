@@ -667,14 +667,54 @@ fn generate(sh: *Shell, spec: Spec, word: Bytes, ran: []const Bytes) Error!Match
 fn wordItems(sh: *Shell, list: Bytes, word: Bytes, out: *std.ArrayList(Bytes)) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
-    var it = std.mem.tokenizeAny(u8, list, sh.ifs());
-    while (it.next()) |piece| {
+    for (try splitWords(a, list, sh.ifs())) |piece| {
         for (try expand.braces(a, piece)) |b| {
             const item = try expand.string(sh, a, &.{}, b, .{});
             if (std.mem.startsWith(u8, item, word)) try out.append(a, item);
         }
     }
-    assert(it.index <= list.len);
+    assert(out.items.len <= std.math.maxInt(u32));
+}
+
+/// Splits a `-W` word list at IFS characters outside quotes and substitutions, as bash's
+/// split_at_delims does. A quote left open runs to the end and closes there, a substitution
+/// left open stays open for its expansion to refuse, and a backslash left at the end
+/// outside single quotes is dropped.
+fn splitWords(a: Allocator, list: Bytes, ifs: Bytes) Error![]const Bytes {
+    assert(list.len <= max_len);
+    assert(ifs.len <= max_len);
+    var words: std.ArrayList(Bytes) = .empty;
+    var cur: std.ArrayList(u8) = .empty;
+    var quote: u8 = 0;
+    var depth: u32 = 0;
+    var i: u32 = 0;
+    while (i < list.len) : (i += 1) {
+        const c = list[i];
+        const open = quote != 0 or depth > 0;
+        if (!open and std.mem.findScalar(u8, ifs, c) != null) {
+            if (cur.items.len > 0) try words.append(a, try cur.toOwnedSlice(a));
+            continue;
+        }
+        if (c == '\\' and quote != '\'') {
+            if (i + 1 >= list.len) break;
+            try cur.appendSlice(a, list[i .. i + 2]);
+            i += 1;
+            continue;
+        }
+        try cur.append(a, c);
+        if (quote != 0) {
+            if (c == quote) quote = 0;
+        } else if (c == '\'' or c == '"' or c == '`') {
+            quote = c;
+        } else if (c == '$' and i + 1 < list.len and list[i + 1] == '(') {
+            depth += 1;
+            try cur.append(a, '(');
+            i += 1;
+        } else if (c == ')' and depth > 0) depth -= 1;
+    }
+    if (quote != 0) try cur.append(a, quote);
+    if (cur.items.len > 0) try words.append(a, cur.items);
+    return words.items;
 }
 
 fn filter(sh: *Shell, out: *std.ArrayList(Bytes), raw: Bytes, word: Bytes) Error!void {

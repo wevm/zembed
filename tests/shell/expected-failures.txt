@@ -61,8 +61,7 @@ oils/builtin-bracket/31 files
 oils/builtin-cd/23 stdout
 oils/builtin-completion/25 status,stdout
 oils/builtin-completion/34 stdout
-oils/builtin-completion/40 status,stdout
-oils/builtin-completion/41 stdout
+oils/builtin-completion/40 stdout
 oils/builtin-dirs/16 stdout
 oils/builtin-eval-source/2 stdout
 oils/builtin-eval-source/18 stdout
@@ -201,7 +200,7 @@ oils/whitespace/1 stdout
 oils/whitespace/3 status
 brush/brush/cli/29 status
 brush/brush/cli/32 status
-brush/brush/completion/0 status,stdout
+brush/brush/completion/0 stdout
 brush/brush/completion/1 status,stdout
 brush/brush/external_commands/10 status,stdout
 brush/brush/external_commands/11 stdout
@@ -239,8 +238,7 @@ brush/compat/builtins/compgen/23 stdout
 brush/compat/builtins/compgen/24 stdout
 brush/compat/builtins/compgen/35 stdout
 brush/compat/builtins/compgen/40 status,stdout
-brush/compat/builtins/compgen/54 stdout
-brush/compat/builtins/compgen/55 status,stdout
+brush/compat/builtins/compgen/55 stdout
 brush/compat/builtins/declare/85 stdout
 brush/compat/builtins/declare/98 stdout
 brush/compat/builtins/declare/112 stdout
