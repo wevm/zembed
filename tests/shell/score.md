@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7199/8110 (88.7%). Stderr also matches in 6832.
+Matches bash 5.3: 7212/8110 (88.9%). Stderr also matches in 6848.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7199/8110 (88.7%). Stderr also matches in 6832.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2357 | 2732 | 86.2% | 2177 |
-| brush | 3245 | 3645 | 89.0% | 3091 |
+| oils | 2361 | 2732 | 86.4% | 2183 |
+| brush | 3254 | 3645 | 89.2% | 3101 |
 | agent | 718 | 736 | 97.5% | 716 |
 | utils | 879 | 997 | 88.1% | 848 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7199/8110 (88.7%). Stderr also matches in 6832.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6095 | 6803 | 89.5% | 5799 |
+| language | 6108 | 6803 | 89.7% | 5815 |
 | interactive | 424 | 524 | 80.9% | 375 |
 | process | 286 | 347 | 82.4% | 269 |
 | filesystem | 237 | 272 | 87.1% | 232 |
@@ -32,7 +32,6 @@ Matches bash 5.3: 7199/8110 (88.7%). Stderr also matches in 6832.
 | brush/compat/builtins/trap | 108 | 122 | 88.5% | 107 |
 | brush/compat/here | 74 | 87 | 85.0% | 67 |
 | oils/builtin-completion | 39 | 51 | 76.4% | 36 |
-| brush/compat/builtins/read | 72 | 83 | 86.7% | 68 |
 | brush/compat/nameref | 219 | 230 | 95.2% | 212 |
 | oils/builtin-fc | 3 | 14 | 21.4% | 3 |
 | oils/word-split | 44 | 55 | 80.0% | 44 |
@@ -48,7 +47,6 @@ Matches bash 5.3: 7199/8110 (88.7%). Stderr also matches in 6832.
 | brush/compat/word_expansion/command_substitution | 49 | 58 | 84.4% | 42 |
 | oils/alias | 39 | 48 | 81.2% | 35 |
 | oils/array-assign | 2 | 11 | 18.1% | 2 |
-| oils/builtin-read | 55 | 64 | 85.9% | 51 |
 | oils/builtin-trap-bash | 14 | 23 | 60.8% | 14 |
 | oils/toysh-posix | 14 | 23 | 60.8% | 12 |
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
@@ -99,6 +97,7 @@ Matches bash 5.3: 7199/8110 (88.7%). Stderr also matches in 6832.
 | brush/compat/word_expansion/param_transformation | 7 | 12 | 58.3% | 7 |
 | oils/array | 73 | 78 | 93.5% | 67 |
 | oils/bugs | 23 | 28 | 82.1% | 21 |
+| oils/builtin-read | 59 | 64 | 92.1% | 57 |
 | oils/glob | 34 | 39 | 87.1% | 34 |
 | oils/here-doc | 31 | 36 | 86.1% | 30 |
 | oils/redirect | 34 | 39 | 87.1% | 28 |
@@ -171,6 +170,7 @@ Matches bash 5.3: 7199/8110 (88.7%). Stderr also matches in 6832.
 | brush/compat/builtins/fc | 29 | 31 | 93.5% | 27 |
 | brush/compat/builtins/help | 3 | 5 | 60.0% | 3 |
 | brush/compat/builtins/printf | 81 | 83 | 97.5% | 80 |
+| brush/compat/builtins/read | 81 | 83 | 97.5% | 78 |
 | brush/compat/builtins/return | 15 | 17 | 88.2% | 15 |
 | brush/compat/builtins/shift | 3 | 5 | 60.0% | 3 |
 | brush/compat/builtins/shopt | 5 | 7 | 71.4% | 5 |

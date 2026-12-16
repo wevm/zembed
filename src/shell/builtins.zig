@@ -37,6 +37,7 @@ pub const Tool = *const fn (*Shell, []const Bytes) Error!u8;
 
 const hash = @import("hash.zig").hash;
 const umask = @import("umask.zig").umask;
+const getopts = @import("getopts.zig").getopts;
 
 const table = std.StaticStringMap(Builtin).initComptime(.{
     .{ ":", colon },            .{ "true", colon },           .{ "false", falseFn },
@@ -50,7 +51,7 @@ const table = std.StaticStringMap(Builtin).initComptime(.{
     .{ "test", testFn },        .{ "[", testFn },             .{ "type", typeFn },
     .{ "command", command },    .{ "builtin", builtinFn },    .{ "let", let },
     .{ "trap", trap },          .{ "alias", alias },          .{ "unalias", unalias },
-    .{ "mapfile", mapfile },    .{ "readarray", mapfile },    .{ "getopts", @import("getopts.zig").getopts },
+    .{ "mapfile", mapfile },    .{ "readarray", mapfile },    .{ "getopts", getopts },
     .{ "umask", umask },        .{ "wait", jobs.wait },       .{ "exec", exec },
     .{ "times", times },        .{ "hash", hash },            .{ "jobs", jobs.jobs },
     .{ "kill", kill },          .{ "enable", enableFn },      .{ "caller", caller },
@@ -2074,7 +2075,33 @@ const ReadOptions = struct {
     count: ?u32 = null,
     exact: bool = false,
     fd: u32 = 0,
+    /// A timeout of zero: `read` only tests that input is there.
+    poll: bool = false,
+    /// The status a bad option ends `read` with: 2 for usage, 1 for a bad value.
+    status: u8 = 2,
 };
+
+/// Whether a `-t` value is a timeout bash's uconvert accepts: an optional sign, digits,
+/// and a fraction. Sets `zero` for a timeout of zero. A negative timeout is not valid.
+fn validTimeout(text: Bytes, zero: *bool) bool {
+    assert(text.len <= max_len);
+    const negative = text.len > 0 and text[0] == '-';
+    const body = if (text.len > 0 and (text[0] == '-' or text[0] == '+')) text[1..] else text;
+    assert(body.len <= text.len);
+    var nonzero = false;
+    var point = false;
+    for (body) |c| {
+        if (c == '.' and !point) {
+            point = true;
+            continue;
+        }
+        if (!std.ascii.isDigit(c)) return false;
+        if (c != '0') nonzero = true;
+    }
+    if (negative and nonzero) return false;
+    zero.* = !nonzero;
+    return true;
+}
 
 fn readOptions(sh: *Shell, argv: []const Bytes, o: *ReadOptions) ?u32 {
     assert(sh.frames.items.len <= interp.max_frames);
@@ -2108,12 +2135,26 @@ fn readOptions(sh: *Shell, argv: []const Bytes, o: *ReadOptions) ?u32 {
                 'n', 'N' => {
                     o.count = std.fmt.parseInt(u32, value, 10) catch {
                         fail(sh, "read", "{s}: invalid number", .{value});
+                        o.status = 1;
                         return null;
                     };
                     o.exact = c == 'N';
                 },
-                'p', 't' => {},
-                'u' => o.fd = std.fmt.parseInt(u32, value, 10) catch interp.max_fd,
+                'p' => {},
+                't' => {
+                    var zero = false;
+                    if (!validTimeout(value, &zero)) {
+                        fail(sh, "read", "{s}: invalid timeout specification", .{value});
+                        o.status = 1;
+                        return null;
+                    }
+                    o.poll = zero;
+                },
+                'u' => o.fd = std.fmt.parseInt(u32, value, 10) catch {
+                    fail(sh, "read", "{s}: invalid file descriptor specification", .{value});
+                    o.status = 1;
+                    return null;
+                },
                 else => {
                     fail(sh, "read", "-{c}: invalid option", .{c});
                     return null;
@@ -2147,20 +2188,42 @@ fn readRecord(
         if (c == '\\' and !o.raw) {
             if (in.pos >= data.len) return false;
             assert(in.pos < data.len);
-            const n = data[in.pos];
-            in.pos += 1;
-            if (n == '\n') continue;
-            try bytes.append(a, n);
-            try lit.append(a, true);
+            if (data[in.pos] == '\n') {
+                in.pos += 1;
+                continue;
+            }
+            try appendChar(a, in, bytes, lit, true);
             chars += 1;
             continue;
         }
-        try bytes.append(a, c);
-        try lit.append(a, false);
+        in.pos -= 1;
+        try appendChar(a, in, bytes, lit, false);
         chars += 1;
     }
     if (o.count) |n| return chars >= n and n > 0;
     return false;
+}
+
+/// Moves one character, a whole UTF-8 sequence, from the input to the record, as bash's
+/// -n and -N count characters.
+fn appendChar(
+    a: Allocator,
+    in: *interp.In,
+    bytes: *std.ArrayList(u8),
+    lit: *std.ArrayList(bool),
+    escaped: bool,
+) Error!void {
+    assert(in.pos < in.data.len);
+    assert(bytes.items.len == lit.items.len);
+    const lead = in.data[in.pos];
+    const want = std.unicode.utf8ByteSequenceLength(lead) catch 1;
+    var size: u32 = 1;
+    while (size < want and in.pos + size < in.data.len and in.data[in.pos + size] & 0xc0 == 0x80)
+        size += 1;
+    if (size != want) size = 1;
+    try bytes.appendSlice(a, in.data[in.pos .. in.pos + size]);
+    try lit.appendNTimes(a, escaped, size);
+    in.pos += size;
 }
 
 fn isIfsWhite(ifs: Bytes, c: u8) bool {
@@ -2173,7 +2236,7 @@ fn read(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(index < sh.frames.items.len);
     const a = sh.alloc();
     var o: ReadOptions = .{};
-    const start = readOptions(sh, argv, &o) orelse return 2;
+    const start = readOptions(sh, argv, &o) orelse return o.status;
     const names = argv[start..];
     assert(names.len <= argv.len);
     for (names) |n| if (!syntax.isName(n)) {
@@ -2192,6 +2255,8 @@ fn read(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         fail(sh, "read", "{d}: invalid file descriptor: Bad file descriptor", .{o.fd});
         return 1;
     };
+    // A zero timeout reads nothing: the input is there, or at its end, at once.
+    if (o.poll) return 0;
     var bytes: std.ArrayList(u8) = .empty;
     var lit: std.ArrayList(bool) = .empty;
     const complete = try readRecord(sh, in, o, &bytes, &lit);
@@ -2204,7 +2269,8 @@ fn read(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         try sh.setVar("REPLY", .{ .value = bytes.items });
         return status;
     }
-    const ifs = sh.ifs();
+    // -N assigns the characters as read, without splitting them at IFS.
+    const ifs = if (o.exact) "" else sh.ifs();
     const fields = try splitRead(
         a,
         ifs,
