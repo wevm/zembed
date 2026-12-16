@@ -330,15 +330,11 @@ brush/compat/builtins/jobs/11 stdout
 brush/compat/builtins/jobs/12 status,stdout
 brush/compat/builtins/jobs/14 status,stdout
 brush/compat/builtins/jobs/15 stdout
-brush/compat/builtins/kill/3 status
-brush/compat/builtins/kill/4 status
 brush/compat/builtins/kill/9 stdout
 brush/compat/builtins/kill/11 stdout
 brush/compat/builtins/kill/16 stdout
 brush/compat/builtins/kill/17 stdout
 brush/compat/builtins/kill/18 refused hang
-brush/compat/builtins/kill/28 stdout
-brush/compat/builtins/kill/29 status,stdout
 brush/compat/builtins/let/4 stdout
 brush/compat/builtins/let/5 status,stdout
 brush/compat/builtins/let/6 stdout

@@ -3296,33 +3296,64 @@ fn killList(sh: *Shell, specs: []const Bytes) Error!u8 {
     return status;
 }
 
+/// The options of `kill` up to its first operand, read as kill.def reads them.
+const KillOptions = struct { sig: ?u32 = 15, spec: Bytes = "TERM", listing: bool = false, at: u32 };
+
+fn killOptions(sh: *Shell, argv: []const Bytes) ?KillOptions {
+    assert(argv.len > 0);
+    assert(argv.len <= max_len);
+    var o: KillOptions = .{ .at = 1 };
+    var saw = false;
+    while (o.at < argv.len) {
+        const w = argv[o.at];
+        o.at += 1;
+        if (eql(w, "-l") or eql(w, "-L")) {
+            o.listing = true;
+            continue;
+        }
+        const spec: Bytes = if (eql(w, "-s") or eql(w, "-n")) blk: {
+            if (o.at >= argv.len) {
+                fail(sh, "kill", "{s}: option requires an argument", .{w});
+                return null;
+            }
+            o.at += 1;
+            break :blk argv[o.at - 1];
+        } else if (w.len > 2 and w[0] == '-' and w[1] == 's' and std.ascii.isAlphabetic(w[2]))
+            w[2..]
+        else if (w.len > 2 and w[0] == '-' and w[1] == 'n' and std.ascii.isDigit(w[2]))
+            w[2..]
+        else if (eql(w, "--"))
+            break
+        else if (w.len > 0 and w[0] == '-' and !saw)
+            w[1..]
+        else {
+            o.at -= 1;
+            break;
+        };
+        saw = true;
+        o.spec = spec;
+        o.sig = signalSpec(sh, spec);
+    }
+    assert(o.at <= argv.len);
+    return o;
+}
+
 fn kill(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var sig: u32 = 15;
-    var i: u32 = 1;
-    if (i < argv.len and (eql(argv[i], "-l") or eql(argv[i], "-L"))) {
-        if (i + 1 >= argv.len) {
+    const o = killOptions(sh, argv) orelse return 1;
+    if (o.listing) {
+        if (o.at >= argv.len) {
             try listSignals(sh);
             return 0;
         }
-        return try killList(sh, argv[i + 1 ..]);
+        return try killList(sh, argv[o.at..]);
     }
-    if (i < argv.len and (eql(argv[i], "-s") or eql(argv[i], "-n")) and i + 1 < argv.len) {
-        sig = signalSpec(sh, argv[i + 1]) orelse {
-            fail(sh, "kill", "{s}: invalid signal specification", .{argv[i + 1]});
-            return 1;
-        };
-        i += 2;
-    } else if (i < argv.len and argv[i].len > 1 and argv[i][0] == '-' and !eql(argv[i], "--")) {
-        sig = signalSpec(sh, argv[i][1..]) orelse {
-            fail(sh, "kill", "{s}: invalid signal specification", .{argv[i][1..]});
-            return 1;
-        };
-        i += 1;
-    }
-    if (i < argv.len and eql(argv[i], "--")) i += 1;
-    if (i >= argv.len) {
+    const sig = o.sig orelse {
+        fail(sh, "kill", "{s}: invalid signal specification", .{o.spec});
+        return 1;
+    };
+    if (o.at >= argv.len) {
         sh.usage(
             "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ..." ++
                 " or kill -l [sigspec]",
@@ -3331,7 +3362,7 @@ fn kill(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         return 2;
     }
     var status: u8 = 0;
-    for (argv[i..]) |pid| {
+    for (argv[o.at..]) |pid| {
         if (pid.len == 0 or !try jobs.kill(sh, pid, sig)) status = 1;
     }
     return status;

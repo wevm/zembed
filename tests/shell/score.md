@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7587/8110 (93.5%). Stderr also matches in 7236.
+Matches bash 5.3: 7591/8110 (93.6%). Stderr also matches in 7242.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 7587/8110 (93.5%). Stderr also matches in 7236.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2496 | 2732 | 91.3% | 2316 |
-| brush | 3395 | 3645 | 93.1% | 3247 |
+| brush | 3399 | 3645 | 93.2% | 3253 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
 
@@ -19,7 +19,7 @@ Matches bash 5.3: 7587/8110 (93.5%). Stderr also matches in 7236.
 | --- | ---: | ---: | ---: | ---: |
 | language | 6426 | 6803 | 94.4% | 6149 |
 | interactive | 453 | 524 | 86.4% | 401 |
-| process | 288 | 347 | 82.9% | 271 |
+| process | 292 | 347 | 84.1% | 277 |
 | filesystem | 261 | 272 | 95.9% | 256 |
 | external | 159 | 164 | 96.9% | 159 |
 
@@ -31,7 +31,6 @@ Matches bash 5.3: 7587/8110 (93.5%). Stderr also matches in 7236.
 | oils/builtin-fc | 3 | 14 | 21.4% | 3 |
 | agent/nested-shells | 17 | 26 | 65.3% | 16 |
 | brush/compat/builtins/jobs | 8 | 17 | 47.0% | 8 |
-| brush/compat/builtins/kill | 26 | 35 | 74.2% | 21 |
 | brush/compat/builtins/trap | 113 | 122 | 92.6% | 111 |
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
 | brush/compat/builtins/bind | 1 | 9 | 11.1% | 1 |
@@ -45,6 +44,7 @@ Matches bash 5.3: 7587/8110 (93.5%). Stderr also matches in 7236.
 | brush/compat/arguments | 93 | 98 | 94.8% | 87 |
 | brush/compat/builtins/declare | 151 | 156 | 96.7% | 151 |
 | brush/compat/builtins/exec | 13 | 18 | 72.2% | 11 |
+| brush/compat/builtins/kill | 30 | 35 | 85.7% | 27 |
 | brush/compat/errors | 77 | 82 | 93.9% | 73 |
 | brush/compat/here | 82 | 87 | 94.2% | 67 |
 | oils/array | 73 | 78 | 93.5% | 67 |
