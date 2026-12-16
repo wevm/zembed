@@ -18,6 +18,7 @@
     // and declarations in one module, 1,277,905 bytes packed when it replaced the TypeScript
     // host's separate cell, filesystem, store and declaration modules.
     .core_wasm_bytes = 1_300_000,
-    // The same core with the shell, 2,579,122 bytes packed when it landed.
-    .core_sh_wasm_bytes = 2_620_000,
+    // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
+    // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
+    .core_sh_wasm_bytes = 2_700_000,
 }
