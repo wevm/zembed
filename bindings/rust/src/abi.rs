@@ -73,6 +73,51 @@ pub(crate) mod limit {
     pub(crate) const OUTPUT_BYTES: u32 = 4;
 }
 
+/// Results of a C ABI call, by code.
+pub(crate) mod status {
+    pub(crate) const OK: i32 = 0;
+    pub(crate) const DENIED: i32 = 1;
+    pub(crate) const FAILED: i32 = 2;
+    pub(crate) const LIMITED: i32 = 3;
+    pub(crate) const CANCELED: i32 = 4;
+    pub(crate) const LIMIT: i32 = 5;
+    pub(crate) const CLOSED: i32 = 6;
+    pub(crate) const INVALID_JSON: i32 = 7;
+    pub(crate) const UNSUPPORTED: i32 = 8;
+    pub(crate) const NOT_PAUSED: i32 = 9;
+    pub(crate) const UNKNOWN_CALL: i32 = 10;
+    pub(crate) const UNANSWERED: i32 = 11;
+    pub(crate) const DIVERGED: i32 = 12;
+    pub(crate) const SESSION_UNAVAILABLE: i32 = 13;
+    pub(crate) const INVALID_IMAGE: i32 = 14;
+    pub(crate) const INVALID_SNAPSHOT: i32 = 15;
+    pub(crate) const STALE_SNAPSHOT: i32 = 16;
+    pub(crate) const CAPABILITY_DENIED: i32 = 17;
+    pub(crate) const OUT_OF_MEMORY: i32 = 18;
+    pub(crate) const INVALID_PATH: i32 = 19;
+    pub(crate) const NOT_FOUND: i32 = 20;
+    pub(crate) const EXISTS: i32 = 21;
+    pub(crate) const NOT_DIRECTORY: i32 = 22;
+    pub(crate) const IS_DIRECTORY: i32 = 23;
+    pub(crate) const NOT_EMPTY: i32 = 24;
+    pub(crate) const SYNTAX: i32 = 25;
+    pub(crate) const OTHER: i32 = 26;
+    pub(crate) const INVALID_RANGE: i32 = 27;
+    pub(crate) const INVALID_TEXT: i32 = 28;
+    pub(crate) const LOOP: i32 = 29;
+    pub(crate) const STORAGE: i32 = 30;
+    pub(crate) const ALREADY_EXISTS: i32 = 31;
+    pub(crate) const CORRUPT: i32 = 32;
+    pub(crate) const UNCERTAIN: i32 = 33;
+    pub(crate) const GAP: i32 = 34;
+    pub(crate) const MISMATCH: i32 = 35;
+    pub(crate) const OWNERSHIP_LOST: i32 = 36;
+    pub(crate) const RETIRED: i32 = 37;
+    pub(crate) const TIMER_LIMIT: i32 = 38;
+    pub(crate) const REPORT_LIMIT: i32 = 39;
+    pub(crate) const INVALID_REPORT: i32 = 40;
+}
+
 /// Defaults and bounds.
 pub(crate) mod bounds {
     pub(crate) const MEMORY_BYTES: u64 = 67_108_864;

@@ -16,6 +16,9 @@ pub fn Guest(comptime Files: type) type {
         files: Files,
         scratch: Allocator,
         size: u32,
+        /// A host call reads each commit's path and version, and a write's commit. Guests read
+        /// only the status, as the declarations state.
+        host: bool = false,
 
         pub const Action = enum {
             access,
@@ -82,7 +85,12 @@ pub fn Guest(comptime Files: type) type {
             return self.scratch.print("{x}:{d}", .{ &version.machine, version.revision });
         }
 
-        fn commit(result: Files.Commit, out: *Writer) !void {
+        fn commit(self: Self, result: Files.Commit, out: *Writer) !void {
+            if (self.host and result == .committed) return send(.{
+                .paths = result.committed.paths,
+                .status = "committed",
+                .version = try self.encode(result.committed.version),
+            }, .{}, out);
             try send(.{
                 .status = if (result == .no_match) "no-match" else @tagName(result),
             }, .{}, out);
@@ -130,7 +138,7 @@ pub fn Guest(comptime Files: type) type {
                 .writeText => {
                     const r = try parse(Write, gpa, input, .{});
                     if ((r.path == null) == (r.file == null)) return error.InvalidJson;
-                    return commit(try self.files.writeText(.{
+                    return self.commit(try self.files.writeText(.{
                         .target = if (r.file) |f|
                             .{ .file = f.decode() }
                         else
@@ -140,7 +148,7 @@ pub fn Guest(comptime Files: type) type {
                 },
                 .edit => {
                     const r = try parse(Edit, gpa, input, .{});
-                    return commit(try self.files.edit(.{
+                    return self.commit(try self.files.edit(.{
                         .file = r.file.decode(),
                         .old_text = r.oldText,
                         .new_text = r.newText,
@@ -193,7 +201,8 @@ pub fn Guest(comptime Files: type) type {
                     if (action == .readlink) {
                         const buffer = try gpa.alloc(u8, volume.max_path);
                         const target = try files.readlink(.{ .path = r.path, .buffer = buffer });
-                        return send(try self.utf8(target), .{}, out);
+                        // The host reads the raw target, and a guest reads it as Node decodes it.
+                        return send(if (self.host) target else try self.utf8(target), .{}, out);
                     }
                     return send(try files.realpath(r), .{}, out);
                 },
@@ -225,7 +234,7 @@ pub fn Guest(comptime Files: type) type {
                         return send(data, .{ .emit_strings_as_arrays = true }, out);
                     return send(try self.utf8(data), .{}, out);
                 },
-                .writeFile, .appendFile => try self.write(action, input),
+                .writeFile, .appendFile => return self.write(action, input, out),
             }
             try out.writeAll("null");
         }
@@ -262,7 +271,7 @@ pub fn Guest(comptime Files: type) type {
             try send(stat.birthtime_ms, .{}, out);
         }
 
-        fn write(self: Self, action: Action, input: Bytes) !void {
+        fn write(self: Self, action: Action, input: Bytes, out: *Writer) !void {
             const Flag = enum { a, @"a+", ax, @"ax+", w, @"w+", wx, @"wx+" };
             const Write = struct {
                 path: Bytes,
@@ -273,17 +282,17 @@ pub fn Guest(comptime Files: type) type {
             try strict(self.scratch, input, &.{ "flag", "mode" }, true);
             const r = try parse(Write, self.scratch, input, .{});
             const flag: Flag = r.flag orelse if (action == .appendFile) .a else .w;
-            switch (flag) {
-                .a, .@"a+" => _ = try self.files.appendFile(.{ .path = r.path, .data = r.data }),
-                else => {
-                    const result = try self.files.writeFile(.{
-                        .path = r.path,
-                        .data = r.data,
-                        .mode = if (flag == .w or flag == .@"w+") r.mode else .create,
-                    });
-                    if (result == .conflict) return error.Exists;
-                },
-            }
+            const result = switch (flag) {
+                .a, .@"a+" => try self.files.appendFile(.{ .path = r.path, .data = r.data }),
+                else => try self.files.writeFile(.{
+                    .path = r.path,
+                    .data = r.data,
+                    .mode = if (flag == .w or flag == .@"w+") r.mode else .create,
+                }),
+            };
+            if (self.host) return self.commit(result, out);
+            if (result == .conflict) return error.Exists;
+            try out.writeAll("null");
         }
 
         // The JSON parser reads an integer as an enum's index and `null` as an absent field.

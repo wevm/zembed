@@ -225,9 +225,25 @@ const SpawnJson = struct {
     deterministic: ?struct { seed: u64, startedAt: f64 } = null,
     typescript: ?bool = null,
     limits: CellLimits = .{},
+    stored: ?Value = null,
+    storageBytes: ?u32 = null,
     timers: []const u8 = "auto",
     answers: []const Value = &.{},
 };
+
+/// Initial `load` values cross as one JSON object, kept in its key order.
+fn storedValues(arena: Allocator, value: ?Value) ![]const sdk.Stored {
+    const object = value orelse return &.{};
+    if (object != .object) return error.InvalidJson;
+    const result = try arena.alloc(sdk.Stored, object.object.count());
+    var it = object.object.iterator();
+    for (result) |*entry| {
+        const item = it.next().?;
+        entry.* = .{ .key = item.key_ptr.*, .value = try std.json.Stringify.valueAlloc(arena, item.value_ptr.*, .{}) };
+    }
+    assert(it.next() == null);
+    return result;
+}
 
 /// Parse `zembed_sandbox_spawn` options.
 pub fn parseSpawn(arena: Allocator, text: []const u8) !sdk.Options {
@@ -241,6 +257,8 @@ pub fn parseSpawn(arena: Allocator, text: []const u8) !sdk.Options {
         .deterministic = if (json.deterministic) |d| .{ .seed = d.seed, .started_at = d.startedAt } else null,
         .typescript = json.typescript,
         .limits = .{ .memory_bytes = json.limits.memoryBytes, .max_checks = json.limits.maxChecks, .slice = json.limits.slice },
+        .stored = try storedValues(arena, json.stored),
+        .storage_bytes = json.storageBytes,
         .timers = if (std.mem.eql(u8, json.timers, "manual")) .manual else .auto,
         .answers = answers,
     };
@@ -289,15 +307,33 @@ fn parseAnswer(arena: Allocator, item: Value) !sdk.Cell.Answered {
     return answer;
 }
 
-const SessionJson = struct { context: ?Value = null, bytes: ?Value = null, limits: CellLimits = .{} };
+const RestoreJson = struct { limits: CellLimits = .{} };
+
+/// Parse restore options: the heap size and tighter budgets.
+pub fn parseRestore(arena: Allocator, text: []const u8) !sdk.Limits {
+    const json = try parseOr(RestoreJson, arena, text);
+    return .{ .memory_bytes = json.limits.memoryBytes, .max_checks = json.limits.maxChecks, .slice = json.limits.slice };
+}
+
+const SessionJson = struct {
+    allTools: ?Value = null,
+    context: ?Value = null,
+    bytes: ?Value = null,
+    limits: CellLimits = .{},
+    stored: ?Value = null,
+    storageBytes: ?u32 = null,
+};
 
 /// Parse `zembed_session_create` options.
 pub fn parseSession(arena: Allocator, text: []const u8) !sdk.SessionOptions {
     const json = try parseOr(SessionJson, arena, text);
     return .{
+        .all_tools = try context(arena, json.allTools) orelse "[]",
         .context = try context(arena, json.context),
         .bytes = try handles(arena, json.bytes),
         .limits = .{ .memory_bytes = json.limits.memoryBytes, .max_checks = json.limits.maxChecks, .slice = json.limits.slice },
+        .stored = try storedValues(arena, json.stored),
+        .storage_bytes = json.storageBytes,
     };
 }
 

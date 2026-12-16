@@ -128,6 +128,9 @@
 #define ZEMBED_STATUS_MISMATCH 35
 #define ZEMBED_STATUS_OWNERSHIP_LOST 36
 #define ZEMBED_STATUS_RETIRED 37
+#define ZEMBED_STATUS_TIMER_LIMIT 38
+#define ZEMBED_STATUS_REPORT_LIMIT 39
+#define ZEMBED_STATUS_INVALID_REPORT 40
 
 // Defaults and bounds.
 #define ZEMBED_MEMORY_BYTES 67108864ull
@@ -203,9 +206,9 @@ int32_t zembed_sandbox_sh(zembed_sandbox *view, zembed_str source, zembed_buf *o
 int32_t zembed_sandbox_exec(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);
 int32_t zembed_sandbox_invoke(zembed_sandbox *view, zembed_str name, zembed_str input, zembed_job **out);
 int32_t zembed_sandbox_spawn(zembed_sandbox *sandbox, zembed_str source, zembed_str options, zembed_job **out);
-int32_t zembed_sandbox_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_job **out);
+int32_t zembed_sandbox_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_str options, zembed_job **out);
 int32_t zembed_session_create(zembed_sandbox *sandbox, zembed_str options, zembed_session **out);
-int32_t zembed_session_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_session **out);
+int32_t zembed_session_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_str options, zembed_session **out);
 int32_t zembed_session_exec(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
 int32_t zembed_session_spawn(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
 int32_t zembed_session_snapshot(zembed_session *session, zembed_buf *out);

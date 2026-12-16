@@ -311,9 +311,9 @@ const api =
     \\int32_t zembed_sandbox_exec(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);
     \\int32_t zembed_sandbox_invoke(zembed_sandbox *view, zembed_str name, zembed_str input, zembed_job **out);
     \\int32_t zembed_sandbox_spawn(zembed_sandbox *sandbox, zembed_str source, zembed_str options, zembed_job **out);
-    \\int32_t zembed_sandbox_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_job **out);
+    \\int32_t zembed_sandbox_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_str options, zembed_job **out);
     \\int32_t zembed_session_create(zembed_sandbox *sandbox, zembed_str options, zembed_session **out);
-    \\int32_t zembed_session_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_session **out);
+    \\int32_t zembed_session_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_str options, zembed_session **out);
     \\int32_t zembed_session_exec(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
     \\int32_t zembed_session_spawn(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
     \\int32_t zembed_session_snapshot(zembed_session *session, zembed_buf *out);
@@ -405,6 +405,8 @@ fn writeRust(out: *Writer, c: Contract) Writer.Error!void {
     for (c.states, 0..) |name, i| try out.print("    pub(crate) const {f}: i32 = {d};\n", .{ cased(name, .upper), i });
     try out.writeAll("}\n\n/// The resource that stopped a run.\npub(crate) mod limit {\n");
     for (c.limits, 0..) |name, i| try out.print("    pub(crate) const {f}: u32 = {d};\n", .{ cased(name, .upper), i });
+    try out.writeAll("}\n\n/// Results of a C ABI call, by code.\npub(crate) mod status {\n");
+    for (c.statuses, 0..) |name, i| try out.print("    pub(crate) const {f}: i32 = {d};\n", .{ cased(name, .upper), i });
     try out.writeAll("}\n\n/// Defaults and bounds.\npub(crate) mod bounds {\n");
     for (c.bounds) |b| try out.print("    pub(crate) const {f}: u64 = {f};\n", .{ cased(b.name, .upper), grouped(b.value) });
     try out.writeAll("}\n\n/// The error a private volume or shell status names, or `None` when it succeeds.\n");

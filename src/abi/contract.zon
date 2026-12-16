@@ -68,7 +68,8 @@
         "NotFound",        "Exists",        "NotDirectory",     "IsDirectory",        "NotEmpty",
         "Syntax",          "Other",         "InvalidRange",     "InvalidText",        "Loop",
         "Storage",         "AlreadyExists", "Corrupt",          "Uncertain",          "Gap",
-        "Mismatch",        "OwnershipLost", "Retired",
+        "Mismatch",        "OwnershipLost", "Retired",          "TimerLimit",         "ReportLimit",
+        "InvalidReport",
     },
     // The public API, by concept. `zig build abi-check` requires each SDK to declare every
     // concept in its casing, unless `missing` names it, and fails on a stale `missing`.

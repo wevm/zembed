@@ -785,11 +785,12 @@ const CellContext = struct {
         assert(total <= max_bytes);
     }
 
-    fn thaw(runtime: CellContext, snapshot: []const u8, session: bool) Error!Cell {
+    fn thaw(runtime: CellContext, snapshot: []const u8, session: bool, request: Limits) Error!Cell {
         try runtime.check();
         var limits = try runtime.config.limits.effective(.{
-            .memory_bytes = runtime.config.restore_memory_bytes,
-            .max_checks = 0,
+            .memory_bytes = request.memory_bytes orelse runtime.config.restore_memory_bytes,
+            .max_checks = request.max_checks orelse 0,
+            .slice = request.slice,
         });
         limits.image = runtime.shared.image;
         const raw = if (session)
@@ -998,7 +999,12 @@ pub const Sessions = struct {
     /// The snapshot carries no authority: the restoring sandbox's view supplies it.
     /// Use `current` to settle outstanding calls without dispatching them again.
     pub fn restore(self: Sessions, snapshot: []const u8) Error!Session {
-        return .{ .cell = try self.runtime.thaw(snapshot, true) };
+        return self.restoreWith(snapshot, .{});
+    }
+
+    /// Restore with a heap size and tighter budgets within the runtime's ceilings.
+    pub fn restoreWith(self: Sessions, snapshot: []const u8, limits: Limits) Error!Session {
+        return .{ .cell = try self.runtime.thaw(snapshot, true, limits) };
     }
 };
 
@@ -2988,6 +2994,8 @@ pub const Sandbox = struct {
         child: Policy = undefined,
         handler: Action = undefined,
         invocation: Invocation = undefined,
+        /// The action belongs to a synchronous tool, which the host answers during the call.
+        sync: bool = false,
         acquired: bool = false,
         bound: bool = false,
 
@@ -3024,6 +3032,10 @@ pub const Sandbox = struct {
             var child_view = self.child.borrow();
             child_view.fs.metered = true;
             self.handler = route.custom;
+            const tool_name = call.tool[0 .. std.mem.indexOfScalar(u8, call.tool, '.') orelse 0];
+            self.sync = for (shared.custom) |spec| {
+                if (std.mem.eql(u8, spec.name, tool_name)) break spec.sync;
+            } else false;
             self.invocation = .{
                 .sandbox = child_view,
                 .id = call.id,
@@ -3035,6 +3047,11 @@ pub const Sandbox = struct {
             assert(self.acquired);
             assert(self.bound);
             return self;
+        }
+
+        /// Whether the view that admitted this invoke closed, so its answer can never arrive.
+        pub fn closed(self: *const Invoking) bool {
+            return self.policy.closed();
         }
 
         /// Charge the handler's reply to the call tree. A reply over budget answers `Limit`.
@@ -3335,6 +3352,16 @@ pub const Sandbox = struct {
             var arena = Arena.init(gpa);
             defer arena.deinit();
             const dispatcher: guest = .{ .files = self, .scratch = arena.allocator(), .size = volume.max_file };
+            try dispatcher.dispatch(op, input, out);
+        }
+
+        /// Run one call as `guestCall` does, but write each commit with its paths and version,
+        /// including a write's, in the TypeScript SDK's `Commit` shape.
+        pub fn hostCall(self: Files, gpa: Allocator, name: []const u8, input: []const u8, out: *Io.Writer) !void {
+            const op = std.meta.stringToEnum(guest.Action, name) orelse return error.Unsupported;
+            var arena = Arena.init(gpa);
+            defer arena.deinit();
+            const dispatcher: guest = .{ .files = self, .scratch = arena.allocator(), .size = volume.max_file, .host = true };
             try dispatcher.dispatch(op, input, out);
         }
         pub const File = struct {
@@ -3792,7 +3819,12 @@ pub const Sandbox = struct {
         /// The first wait reports the values the cell stored before the snapshot as store
         /// events, and the cell keeps waiting when nothing is pending, as under manual timers.
         pub fn restore(self: *const JavaScript, snapshot: []const u8) Error!Cell {
-            return self.session.runtime.thaw(snapshot, false);
+            return self.restoreWith(snapshot, .{});
+        }
+
+        /// Restore with a heap size and tighter budgets within the runtime's ceilings.
+        pub fn restoreWith(self: *const JavaScript, snapshot: []const u8, limits: Limits) Error!Cell {
+            return self.session.runtime.thaw(snapshot, false, limits);
         }
     };
 

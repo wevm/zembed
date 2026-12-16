@@ -218,10 +218,16 @@ public struct JavaScript: Sendable {
     return Cell(job: job!, handle: handle)
   }
 
-  /// Restores a cell's snapshot. Outstanding calls stay pending and never run again.
-  public func restore(_ snapshot: [UInt8]) throws -> Cell {
+  /// Restores a cell's snapshot. Outstanding calls stay pending and never run again. The limits
+  /// choose the heap size and narrow the saved budget within the sandbox's ceilings.
+  public func restore(
+    _ snapshot: [UInt8], memoryBytes: UInt64? = nil, maxChecks: UInt64? = nil, slice: UInt64? = nil
+  ) throws -> Cell {
     var job: OpaquePointer?
-    let status = Core.with(snapshot) { zembed_sandbox_restore(handle.raw, $0, &job) }
+    let options = restoreOptions(memoryBytes: memoryBytes, maxChecks: maxChecks, slice: slice)
+    let status = Core.with(snapshot) { bytes in
+      Core.with(options) { zembed_sandbox_restore(handle.raw, bytes, $0, &job) }
+    }
     try Core.check(status)
     return Cell(job: job!, handle: handle)
   }
@@ -335,6 +341,15 @@ public struct TurnOptions: Sendable {
   }
 }
 
+/// Restore options in the core's form.
+func restoreOptions(memoryBytes: UInt64?, maxChecks: UInt64?, slice: UInt64?) -> String {
+  var limits: [String: Json] = [:]
+  if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
+  if let maxChecks { limits["maxChecks"] = .number(Double(maxChecks)) }
+  if let slice { limits["slice"] = .number(Double(slice)) }
+  return Json.object(["limits": .object(limits)]).text
+}
+
 /// Creates and restores sessions.
 public struct Sessions: Sendable {
   let handle: Handle
@@ -349,9 +364,14 @@ public struct Sessions: Sendable {
   }
 
   /// Restores a session under this sandbox's grants. Outstanding calls never run again.
-  public func restore(_ snapshot: [UInt8]) throws -> Session {
+  public func restore(
+    _ snapshot: [UInt8], memoryBytes: UInt64? = nil, maxChecks: UInt64? = nil, slice: UInt64? = nil
+  ) throws -> Session {
     var raw: OpaquePointer?
-    let status = Core.with(snapshot) { zembed_session_restore(handle.raw, $0, &raw) }
+    let options = restoreOptions(memoryBytes: memoryBytes, maxChecks: maxChecks, slice: slice)
+    let status = Core.with(snapshot) { bytes in
+      Core.with(options) { zembed_session_restore(handle.raw, bytes, $0, &raw) }
+    }
     try Core.check(status)
     return Session(raw: raw!, handle: handle)
   }

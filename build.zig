@@ -352,7 +352,8 @@ pub fn build(b: *std.Build) void {
     b.step("rust", "Build the native Rust bridge").dependOn(&b.addInstallArtifact(rust, .{}).step);
 
     // The sandbox core's C ABI (src/abi/exports.zig, include/zembed.h), which the Swift SDK links.
-    const core_lib = coreLibrary(b, target, optimize, realm_stored, abi_module, with_sqlite);
+    // Bare Wasm decompresses its image at start instead of linking the larger stored form.
+    const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite);
     const core_step = b.step("core", "Build the sandbox core's static C library and header");
     core_step.dependOn(&b.addInstallArtifact(core_lib, .{}).step);
     core_step.dependOn(&b.addInstallFile(b.path("include/zembed.h"), "include/zembed.h").step);

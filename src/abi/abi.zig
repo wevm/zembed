@@ -213,4 +213,7 @@ pub const statuses = [_][]const u8{
     "Mismatch",
     "OwnershipLost",
     "Retired",
+    "TimerLimit",
+    "ReportLimit",
+    "InvalidReport",
 };

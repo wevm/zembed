@@ -39,6 +39,9 @@ public enum HostError: Error, Equatable, Sendable {
   case mismatch
   case ownershipLost
   case retired
+  case timerLimit
+  case reportLimit
+  case invalidReport
   /// Image setup failed. The text holds the setup error's name and message.
   case imageSetup(String)
   /// An invoked action failed with this message.
@@ -86,6 +89,9 @@ func hostError(_ status: Int32) -> HostError? {
   case 35: return .mismatch
   case 36: return .ownershipLost
   case 37: return .retired
+  case 38: return .timerLimit
+  case 39: return .reportLimit
+  case 40: return .invalidReport
   default: return .other
   }
 }

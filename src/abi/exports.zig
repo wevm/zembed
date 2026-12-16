@@ -14,7 +14,61 @@ const Io = std.Io;
 const Arena = std.heap.ArenaAllocator;
 const Sandbox = sdk.Sandbox;
 // A single-threaded wasm build has no thread-safe allocator and needs none.
-const gpa = if (builtin.single_threaded) std.heap.wasm_allocator else std.heap.smp_allocator;
+const gpa = if (builtin.single_threaded or freestanding) std.heap.wasm_allocator else std.heap.smp_allocator;
+const freestanding = builtin.os.tag == .freestanding;
+// A freestanding build has no threads, files or clock of its own, so it runs on `Plain`.
+const Runtime = if (freestanding) Plain else Io.Threaded;
+
+/// The `Io` of a freestanding build: one thread, no cancelation, and the embedder's clock and
+/// entropy. The embedder links `zembed_wall_ms`, `zembed_monotonic_ms` and `zembed_seed`.
+const Plain = struct {
+    extern fn zembed_wall_ms() f64;
+    extern fn zembed_monotonic_ms() f64;
+    extern fn zembed_seed() u64;
+
+    const vtable: Io.VTable = vtable: {
+        var table = Io.failing.vtable.*;
+        table.checkCancel = checkCancel;
+        table.recancel = recancel;
+        table.swapCancelProtection = swapCancelProtection;
+        table.random = random;
+        table.now = now;
+        break :vtable table;
+    };
+
+    fn init(_: Allocator, _: Io.Threaded.InitOptions) Plain {
+        return .{};
+    }
+
+    fn deinit(_: *Plain) void {}
+
+    fn io(_: *Plain) Io {
+        return .{ .userdata = null, .vtable = &vtable };
+    }
+
+    fn checkCancel(_: ?*anyopaque) Io.Cancelable!void {}
+
+    fn recancel(_: ?*anyopaque) void {}
+
+    fn swapCancelProtection(_: ?*anyopaque, new: Io.CancelProtection) Io.CancelProtection {
+        return new;
+    }
+
+    fn random(_: ?*anyopaque, buffer: []u8) void {
+        var rest = buffer;
+        while (rest.len != 0) {
+            const word = std.mem.toBytes(zembed_seed());
+            const n = @min(rest.len, word.len);
+            @memcpy(rest[0..n], word[0..n]);
+            rest = rest[n..];
+        }
+    }
+
+    fn now(_: ?*anyopaque, clock: Io.Clock) Io.Timestamp {
+        const ms = if (clock == .real) zembed_wall_ms() else zembed_monotonic_ms();
+        return .{ .nanoseconds = @intFromFloat(@max(0, ms) * std.time.ns_per_ms) };
+    }
+};
 
 /// Bytes the caller lends for one call.
 const Str = extern struct {
@@ -64,7 +118,7 @@ fn index(comptime name: []const u8) i32 {
 
 // One sandbox: its I/O, the parsed options its slices borrow, and the host's callbacks.
 const Box = struct {
-    threaded: Io.Threaded,
+    threaded: Runtime,
     arena: Arena,
     sandbox: Sandbox,
     host: Host,
@@ -132,6 +186,12 @@ fn give(bytes: []u8, out: *Buf) i32 {
 fn written(writer: *Io.Writer.Allocating, out: *Buf) i32 {
     const bytes = writer.toOwnedSlice() catch return comptime index("OutOfMemory");
     return give(bytes, out);
+}
+
+// Every host refuses a snapshot past the shared bound, as the cell process does.
+fn snapshotted(writer: *Io.Writer.Allocating, out: *Buf) i32 {
+    if (writer.written().len > abi.bounds.max_snapshot_bytes) return comptime index("Limit");
+    return written(writer, out);
 }
 
 export fn zembed_free(buf: Buf) void {
@@ -313,7 +373,7 @@ export fn zembed_store_open(path: ?[*:0]const u8, key: ?*const [32]u8, out: *?*s
     out.* = null;
     var secret: [32]u8 = undefined;
     if (key) |k| secret = k.* else {
-        var threaded: Io.Threaded = .init(gpa, .{});
+        var threaded: Runtime = .init(gpa, .{});
         defer threaded.deinit();
         threaded.io().random(&secret);
     }
@@ -335,7 +395,7 @@ export fn zembed_store_open(path: ?[*:0]const u8, key: ?*const [32]u8, out: *?*s
 export fn zembed_store_memory(out: *?*sdk.Sandbox.Store) i32 {
     out.* = null;
     const store = gpa.create(sdk.Sandbox.Store) catch return comptime index("OutOfMemory");
-    var threaded: Io.Threaded = .init(gpa, .{});
+    var threaded: Runtime = .init(gpa, .{});
     defer threaded.deinit();
     store.* = sdk.stores.memory(gpa, threaded.io()) catch {
         gpa.destroy(store);
@@ -376,7 +436,7 @@ export fn zembed_sandbox_declarations(handle: *Handle, out: *Buf) i32 {
 export fn zembed_sandbox_fs(handle: *Handle, action: Str, input: Str, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
-    handle.files().guestCall(gpa, action.slice(), input.slice(), &writer.writer) catch |err|
+    handle.files().hostCall(gpa, action.slice(), input.slice(), &writer.writer) catch |err|
         return status(err);
     return written(&writer, out);
 }
@@ -442,12 +502,16 @@ export fn zembed_sandbox_spawn(handle: *Handle, source: Str, options: Str, out: 
     return 0;
 }
 
-export fn zembed_sandbox_restore(handle: *Handle, snapshot: Str, out: *?*Job) i32 {
+export fn zembed_sandbox_restore(handle: *Handle, snapshot: Str, options: Str, out: *?*Job) i32 {
     out.* = null;
     const box = handle.box;
     if (handle.view != null) return comptime index("Unsupported");
     const job = newJob(box) catch return comptime index("OutOfMemory");
-    const cell = box.sandbox.js.restore(snapshot.slice()) catch |err| {
+    const limits = wire.parseRestore(job.arena.allocator(), options.slice()) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    const cell = box.sandbox.js.restoreWith(snapshot.slice(), limits) catch |err| {
         dropJob(job);
         return status(err);
     };
@@ -470,12 +534,15 @@ export fn zembed_session_create(handle: *Handle, options: Str, out: *?*Session) 
     return 0;
 }
 
-export fn zembed_session_restore(handle: *Handle, snapshot: Str, out: *?*Session) i32 {
+export fn zembed_session_restore(handle: *Handle, snapshot: Str, options: Str, out: *?*Session) i32 {
     out.* = null;
     const box = handle.box;
     if (handle.view != null) return comptime index("Unsupported");
+    var scratch = Arena.init(gpa);
+    defer scratch.deinit();
+    const limits = wire.parseRestore(scratch.allocator(), options.slice()) catch |err| return status(err);
     const session = gpa.create(Session) catch return comptime index("OutOfMemory");
-    session.* = .{ .box = box, .session = box.sandbox.js.session.restore(snapshot.slice()) catch |err| {
+    session.* = .{ .box = box, .session = box.sandbox.js.session.restoreWith(snapshot.slice(), limits) catch |err| {
         gpa.destroy(session);
         return status(err);
     } };
@@ -489,10 +556,14 @@ export fn zembed_session_release(session: *Session) void {
 }
 
 export fn zembed_session_snapshot(session: *Session, out: *Buf) i32 {
+    // The SDK reports every refusal as a failed write, so name the session's state first.
+    const inner = &session.session;
+    if (inner.cell.runtime.shared.closed.isSet()) return comptime index("Closed");
+    if (inner.unavailable) return comptime index("SessionUnavailable");
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
-    session.session.snapshot(&writer.writer) catch return comptime index("NotPaused");
-    return written(&writer, out);
+    inner.snapshot(&writer.writer) catch return comptime index("SessionUnavailable");
+    return snapshotted(&writer, out);
 }
 
 /// Claims the manual turn a restored session holds at a pause or wait, or returns NotPaused.
@@ -561,6 +632,26 @@ export fn zembed_sandbox_invoke(handle: *Handle, name: Str, input: Str, out: *?*
         return status(err);
     };
     job.kind = .{ .invoke = .{ .pending = pending } };
+    // A synchronous action answers during the call, as it does for a guest.
+    if (pending.sync) {
+        const handler = pending.handler;
+        const shared = pending.policy.shared;
+        const answer = handler.run(handler.context, shared.io, pending.invocation) catch {
+            zembed_job_release(job);
+            return comptime index("Canceled");
+        };
+        // The action answers from the sandbox's allocator. The job's arena keeps the copy.
+        switch (answer) {
+            inline else => |reply, tag| {
+                defer shared.allocator.free(reply);
+                const kept = arena.dupe(u8, reply) catch {
+                    zembed_job_release(job);
+                    return comptime index("OutOfMemory");
+                };
+                job.kind.invoke.answer = @unionInit(sdk.Answer, @tagName(tag), kept);
+            },
+        }
+    }
     out.* = job;
     return 0;
 }
@@ -587,6 +678,8 @@ export fn zembed_job_step(job: *Job, out: *Buf) i32 {
 fn stepInvoke(job: *Job, out: *Io.Writer) !void {
     const invoke = &job.kind.invoke;
     const answer = invoke.answer orelse {
+        // A revocation, a close or the expiry of the calling view ends the wait.
+        if (invoke.pending.closed()) return error.Closed;
         try out.writeAll("{\"progress\":\"waiting\",\"work\":[");
         if (!invoke.reported) {
             invoke.reported = true;
@@ -709,12 +802,18 @@ export fn zembed_job_proceed(job: *Job) i32 {
 export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
-    switch (job.kind) {
+    const cell: *sdk.Cell = switch (job.kind) {
         .steps, .invoke => return comptime index("NotPaused"),
-        .cell => |*cell| cell.snapshot(&writer.writer) catch return comptime index("NotPaused"),
-        .turn => |turn| turn.snapshot(&writer.writer) catch return comptime index("NotPaused"),
-    }
-    return written(&writer, out);
+        .cell => |*cell| cell,
+        .turn => |turn| turn.cell() catch return comptime index("SessionUnavailable"),
+    };
+    // The SDK reports every refusal as a failed write, so name the cell's state first.
+    if (cell.runtime.shared.closed.isSet()) return comptime index("Closed");
+    if (cell.loop) |loop| if (loop.broken) return comptime index("Closed");
+    if (cell.current.status != .paused and cell.current.status != .waiting)
+        return comptime index("NotPaused");
+    cell.snapshot(&writer.writer) catch return comptime index("Limit");
+    return snapshotted(&writer, out);
 }
 
 export fn zembed_job_answers(job: *Job, out: *Buf) i32 {
