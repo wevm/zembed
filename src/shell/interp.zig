@@ -387,7 +387,13 @@ const Capture = struct {
     coproc: ?Bytes = null,
 };
 
-const Subshell = struct { saved: Env, fresh: bool = false };
+const Subshell = struct {
+    saved: Env,
+    fresh: bool = false,
+    /// A pipeline stage whose command is itself a subshell, which bash runs in the stage's
+    /// process, so `$BASH_SUBSHELL` counts the two once.
+    uncounted: bool = false,
+};
 
 /// The most `timeout` commands that nest.
 pub const max_timeouts = 8;
@@ -435,6 +441,8 @@ pub const Shell = struct {
     last_bg: ?u32 = null,
     subshell: u32 = 0,
     random: u32 = 12345,
+    /// The state of `$SRANDOM`, a xorshift generator apart from `$RANDOM`.
+    srandom: u32 = 0x2545_f491,
     /// The shell's clock in nanoseconds since the epoch: the volume's clock, advanced by each
     /// write and by `sleep`, so files written in turn have increasing times.
     now: i64 = 0,
@@ -910,6 +918,15 @@ pub const Shell = struct {
             return try one(a, try a.print("{d}", .{(sh.random >> 16) & 0x7fff}));
         }
         if (eql(u8, name, "SECONDS")) return try one(a, "0");
+        if (eql(u8, name, "SHELLOPTS")) return try one(a, try builtins.shellopts(sh, a));
+        if (eql(u8, name, "BASHOPTS")) return try one(a, try builtins.bashopts(sh, a));
+        if (eql(u8, name, "BASH_ARGV0")) return try one(a, sh.env.arg0);
+        if (eql(u8, name, "SRANDOM")) {
+            sh.srandom ^= sh.srandom << 13;
+            sh.srandom ^= sh.srandom >> 17;
+            sh.srandom ^= sh.srandom << 5;
+            return try one(a, try a.print("{d}", .{sh.srandom}));
+        }
         if (eql(u8, name, "EPOCHSECONDS")) {
             return try one(a, try a.print("{d}", .{@divFloor(sh.clockNow(), std.time.ns_per_s)}));
         }
@@ -929,6 +946,7 @@ pub const Shell = struct {
             if (eql(u8, name, "FUNCNAME")) break :blk try sh.stackField(a, 'n');
             if (eql(u8, name, "BASH_SOURCE")) break :blk try sh.stackField(a, 's');
             if (eql(u8, name, "BASH_LINENO")) break :blk try sh.stackField(a, 'l');
+            if (eql(u8, name, "GROUPS")) break :blk &.{"1000"};
             if (eql(u8, name, "PIPESTATUS")) {
                 var l: std.ArrayList(Bytes) = .empty;
                 for (sh.pipestatus.items) |st| try l.append(a, try a.print("{d}", .{st}));
@@ -1321,7 +1339,10 @@ pub const Shell = struct {
                 sh.gpa.destroy(c.out);
                 sh.restore(c.saved);
             },
-            .subshell => |s| sh.restore(s.saved),
+            .subshell => |s| {
+                if (s.uncounted) sh.subshell += 1;
+                sh.restore(s.saved);
+            },
         }
         sh.cond = f.cond;
         sh.temp.end_index = f.mark;
@@ -1715,7 +1736,7 @@ pub const Shell = struct {
 
     /// Runs the EXIT trap a subshell set before the subshell ends. Returns whether it started.
     fn subshellExit(sh: *Shell) Error!bool {
-        assert(sh.subshell > 0);
+        assert(sh.frames.items.len > 0);
         const trap = sh.env.traps[0] orelse return false;
         sh.env.traps[0] = null;
         defer sh.gpa.free(trap);
@@ -2189,7 +2210,9 @@ pub const Shell = struct {
         const in = p.input;
         if (!(last and sh.env.options.lastpipe)) {
             const saved = try sh.enterSubshell();
-            try sh.push(.{ .subshell = .{ .saved = saved } });
+            const uncounted = cmd.kind == .subshell and cmd.redirects.len == 0;
+            if (uncounted) sh.subshell -= 1;
+            try sh.push(.{ .subshell = .{ .saved = saved, .uncounted = uncounted } });
         } else {
             p.saved = sh.env.fds[0..3].*;
         }
@@ -3766,6 +3789,24 @@ pub const Shell = struct {
         try sh.defaults();
     }
 
+    /// Sets SHLVL one past the environment's, exported, and SECONDS as an integer variable,
+    /// so `SECONDS+=N` adds.
+    fn countedVars(sh: *Shell) Error!void {
+        assert(sh.frames.items.len <= max_frames);
+        const old = sh.env.vars.get("SHLVL");
+        const text = if (old) |v| (if (v.value == .scalar) v.value.scalar else "0") else "0";
+        const level = std.fmt.parseInt(i64, std.mem.trim(u8, text, " "), 10) catch 0;
+        const shlvl = try sh.env.vars.ensure("SHLVL");
+        try sh.env.vars.setScalar(shlvl, try sh.alloc().print("{d}", .{@max(level, 0) + 1}));
+        shlvl.attrs.exported = true;
+        if (sh.env.vars.get("SECONDS") == null) {
+            const secs = try sh.env.vars.ensure("SECONDS");
+            secs.attrs.integer = true;
+            secs.attrs.unset = true;
+        }
+        assert(sh.env.vars.get("SHLVL") != null);
+    }
+
     /// The PATH bash sets when its environment has none.
     const bash_path = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:.";
 
@@ -3773,14 +3814,14 @@ pub const Shell = struct {
     pub fn defaults(sh: *Shell) Error!void {
         assert(sh.frames.items.len <= max_frames);
         const table = [_][2]Bytes{
-            .{ "IFS", " \t\n" },            .{ "PS4", "+ " },
-            .{ "OPTIND", "1" },             .{ "BASH_VERSION", "5.3.9(1)-release" },
-            .{ "PS2", "> " },               .{ "HOSTNAME", "zembed" },
-            .{ "SHELL", "/work/bin/bash" }, .{ "BASH", "/work/bin/bash" },
-            .{ "OPTERR", "1" },             .{ "PPID", "" },
-            .{ "UID", "1000" },             .{ "EUID", "1000" },
-            .{ "SHLVL", "1" },              .{ "MACHTYPE", "x86_64-pc-linux-gnu" },
-            .{ "HOSTTYPE", "x86_64" },      .{ "OSTYPE", "linux-gnu" },
+            .{ "IFS", " \t\n" },                        .{ "PS4", "+ " },
+            .{ "OPTIND", "1" },                         .{ "BASH_VERSION", "5.3.9(1)-release" },
+            .{ "PS2", "> " },                           .{ "HOSTNAME", "zembed" },
+            .{ "SHELL", "/bin/sh" },                    .{ "BASH", "/work/bin/bash" },
+            .{ "OPTERR", "1" },                         .{ "PPID", "" },
+            .{ "UID", "1000" },                         .{ "EUID", "1000" },
+            .{ "COMP_WORDBREAKS", " \t\n\"'><=;|&(:" }, .{ "MACHTYPE", "x86_64-pc-linux-gnu" },
+            .{ "HOSTTYPE", "x86_64" },                  .{ "OSTYPE", "linux-gnu" },
             .{ "PATH", bash_path },
         };
         const ppid = try sh.alloc().print("{d}", .{sh.env.ppid});
@@ -3789,6 +3830,7 @@ pub const Shell = struct {
             const v = try sh.env.vars.ensure(t[0]);
             try sh.env.vars.setScalar(v, if (std.mem.eql(u8, t[0], "PPID")) ppid else t[1]);
         }
+        try sh.countedVars();
         const underscore = try sh.env.vars.ensure("_");
         try sh.env.vars.setScalar(underscore, sh.env.arg0);
         const pwd = try sh.env.vars.ensure("PWD");

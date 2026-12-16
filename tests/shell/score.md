@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 6801/8110 (83.8%). Stderr also matches in 6360.
+Matches bash 5.3: 6815/8110 (84.0%). Stderr also matches in 6372.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 6801/8110 (83.8%). Stderr also matches in 6360.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2223 | 2732 | 81.3% | 2008 |
-| brush | 3030 | 3645 | 83.1% | 2838 |
+| oils | 2227 | 2732 | 81.5% | 2010 |
+| brush | 3040 | 3645 | 83.4% | 2848 |
 | agent | 716 | 736 | 97.2% | 714 |
 | utils | 832 | 997 | 83.4% | 800 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 6801/8110 (83.8%). Stderr also matches in 6360.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 5749 | 6803 | 84.5% | 5405 |
+| language | 5763 | 6803 | 84.7% | 5417 |
 | interactive | 412 | 524 | 78.6% | 350 |
 | filesystem | 198 | 272 | 72.7% | 188 |
 | process | 285 | 347 | 82.1% | 266 |
@@ -30,7 +30,6 @@ Matches bash 5.3: 6801/8110 (83.8%). Stderr also matches in 6360.
 | brush/compat/options/extdebug | 3 | 24 | 12.5% | 2 |
 | brush/compat/builtins/command | 26 | 46 | 56.5% | 24 |
 | brush/compat/errors | 62 | 82 | 75.6% | 55 |
-| brush/compat/well_known_vars | 10 | 30 | 33.3% | 10 |
 | oils/builtin-trap-bash | 3 | 23 | 13.0% | 3 |
 | brush/compat/builtins/hash | 3 | 22 | 13.6% | 3 |
 | brush/compat/signals | 33 | 52 | 63.4% | 29 |
@@ -60,6 +59,7 @@ Matches bash 5.3: 6801/8110 (83.8%). Stderr also matches in 6360.
 | oils/word-split | 44 | 55 | 80.0% | 42 |
 | utils/cut/basic | 13 | 24 | 54.1% | 13 |
 | utils/seq/basic | 16 | 27 | 59.2% | 16 |
+| brush/compat/well_known_vars | 20 | 30 | 66.6% | 20 |
 | brush/compat/word_expansion/command_substitution | 48 | 58 | 82.7% | 39 |
 | oils/ble-idioms | 16 | 26 | 61.5% | 16 |
 | oils/builtin-meta-assign | 1 | 11 | 9.0% | 0 |
@@ -94,7 +94,6 @@ Matches bash 5.3: 6801/8110 (83.8%). Stderr also matches in 6360.
 | oils/array-sparse | 33 | 40 | 82.5% | 27 |
 | oils/builtin-type-bash | 24 | 31 | 77.4% | 24 |
 | oils/nameref | 25 | 32 | 78.1% | 24 |
-| oils/sh-options-bash | 2 | 9 | 22.2% | 2 |
 | utils/sed/basic | 35 | 42 | 83.3% | 35 |
 | utils/sed/escapes | 0 | 7 | 0.0% | 0 |
 | utils/sed/exec | 0 | 7 | 0.0% | 0 |
@@ -183,6 +182,7 @@ Matches bash 5.3: 6801/8110 (83.8%). Stderr also matches in 6360.
 | oils/pipeline | 23 | 26 | 88.4% | 22 |
 | oils/redir-order | 2 | 5 | 40.0% | 2 |
 | oils/redirect-command | 20 | 23 | 86.9% | 20 |
+| oils/sh-options-bash | 6 | 9 | 66.6% | 4 |
 | oils/sh-usage | 20 | 23 | 86.9% | 14 |
 | oils/tilde | 11 | 14 | 78.5% | 11 |
 | oils/var-op-strip | 26 | 29 | 89.6% | 26 |

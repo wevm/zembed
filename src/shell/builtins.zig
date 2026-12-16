@@ -1015,6 +1015,10 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
         fail(sh, "unset", "`{s}': not a valid identifier", .{raw});
         return 1;
     }
+    if (eql(name, "BASH_SOURCE") or eql(name, "BASH_LINENO") or eql(name, "BASH_ARGV")) {
+        fail(sh, "unset", "{s}: cannot unset", .{name});
+        return 1;
+    }
     const ref: Shell.Ref = if (nameref) .{ .name = name } else sh.resolveRef(name);
     const n = ref.name;
     if (key == null) key = ref.key;
@@ -1060,8 +1064,27 @@ fn optionOn(sh: *Shell, name: Bytes) bool {
         "errexit", "nounset", "xtrace",   "pipefail",    "noglob",     "noclobber", "allexport",
         "verbose", "noexec",  "posix",    "braceexpand", "hashall",    "errtrace",  "functrace",
         "keyword", "onecmd",  "physical", "notify",      "privileged", "monitor",   "histexpand",
+        "history",
     }) |field| if (eql(name, field)) return @field(o, field);
     return eql(name, "interactive-comments");
+}
+
+/// `$SHELLOPTS`: the `set -o` options that are on, joined with colons.
+pub fn shellopts(sh: *Shell, a: Allocator) Error!Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    var parts: std.ArrayList(Bytes) = .empty;
+    for (set_options) |name| if (optionOn(sh, name)) try parts.append(a, name);
+    assert(parts.items.len <= set_options.len);
+    return std.mem.join(a, ":", parts.items);
+}
+
+/// `$BASHOPTS`: the `shopt` options that are on, joined with colons.
+pub fn bashopts(sh: *Shell, a: Allocator) Error!Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    var parts: std.ArrayList(Bytes) = .empty;
+    for (shopt_names) |name| if (shoptGet(sh, name)) try parts.append(a, name);
+    assert(parts.items.len <= shopt_names.len);
+    return std.mem.join(a, ":", parts.items);
 }
 
 fn listOptions(sh: *Shell, plus: bool) Error!void {
@@ -1763,11 +1786,34 @@ fn printDeclarations(sh: *Shell, builtin: Bytes, at: Attrs) Error!?u8 {
     return 0;
 }
 
+/// Prints a call-stack array the shell computes, as `declare -p` shows it. Returns false for
+/// any other name.
+fn printStack(sh: *Shell, name: Bytes) Error!bool {
+    assert(name.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const stack = eql(name, "FUNCNAME") or eql(name, "BASH_SOURCE") or eql(name, "BASH_LINENO");
+    if (!stack or sh.env.vars.get(name) != null) return false;
+    const a = sh.alloc();
+    const v = try sh.lookupVar(a, name, "@");
+    if (v.list.len == 0) {
+        try sh.print(1, "declare -a {s}{s}\n", .{ name, if (eql(name, "FUNCNAME")) "" else "=()" });
+        return true;
+    }
+    var out: std.ArrayList(u8) = .empty;
+    for (v.list, 0..) |item, k| {
+        if (k > 0) try out.append(a, ' ');
+        try out.print(a, "[{d}]=\"{s}\"", .{ k, item });
+    }
+    try sh.print(1, "declare -a {s}=({s})\n", .{ name, out.items });
+    return true;
+}
+
 fn printNamed(sh: *Shell, builtin: Bytes, names: []const Bytes) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     var status: u8 = 0;
     for (names) |name| {
+        if (try printStack(sh, name)) continue;
         const v = sh.env.vars.get(name) orelse {
             const shown = if (declOf(sh, name)) |d| shown: {
                 const eq = Shell.assignEq(name).?;
