@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 6020/8116 (74.1%). Stderr also matches in 5563.
+Matches bash 5.3: 6084/8116 (74.9%). Stderr also matches in 5626.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,19 +8,19 @@ Matches bash 5.3: 6020/8116 (74.1%). Stderr also matches in 5563.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2151 | 2733 | 78.7% | 1934 |
+| oils | 2152 | 2733 | 78.7% | 1935 |
 | brush | 2807 | 3646 | 76.9% | 2620 |
-| agent | 526 | 736 | 71.4% | 522 |
-| utils | 536 | 1001 | 53.5% | 487 |
+| agent | 550 | 736 | 74.7% | 547 |
+| utils | 575 | 1001 | 57.4% | 524 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 5366 | 6804 | 78.8% | 5000 |
+| language | 5411 | 6804 | 79.5% | 5043 |
 | process | 113 | 347 | 32.5% | 98 |
-| filesystem | 105 | 275 | 38.1% | 95 |
-| interactive | 386 | 526 | 73.3% | 327 |
+| filesystem | 123 | 275 | 44.7% | 114 |
+| interactive | 387 | 526 | 73.5% | 328 |
 | external | 50 | 164 | 30.4% | 43 |
 
 ## Source files by failures
@@ -30,7 +30,6 @@ Matches bash 5.3: 6020/8116 (74.1%). Stderr also matches in 5563.
 | agent/git | 0 | 84 | 0.0% | 0 |
 | brush/compat/compound_cmds/coproc | 1 | 51 | 1.9% | 1 |
 | brush/compat/signals | 12 | 52 | 23.0% | 7 |
-| utils/jq/basic | 5 | 44 | 11.3% | 3 |
 | brush/compat/builtins/declare | 118 | 156 | 75.6% | 117 |
 | utils/rg/basic | 3 | 37 | 8.1% | 1 |
 | utils/fd/basic | 0 | 30 | 0.0% | 0 |
@@ -38,7 +37,6 @@ Matches bash 5.3: 6020/8116 (74.1%). Stderr also matches in 5563.
 | brush/compat/builtins/trap | 94 | 122 | 77.0% | 93 |
 | brush/compat/builtins/ulimit | 9 | 32 | 28.1% | 9 |
 | brush/compat/errors | 59 | 82 | 71.9% | 52 |
-| agent/tools | 53 | 75 | 70.6% | 52 |
 | brush/compat/prompt | 16 | 38 | 42.1% | 16 |
 | agent/top-shapes | 26 | 47 | 55.3% | 25 |
 | brush/compat/builtins/kill | 14 | 35 | 40.0% | 10 |
@@ -83,7 +81,6 @@ Matches bash 5.3: 6020/8116 (74.1%). Stderr also matches in 5563.
 | utils/mktemp/basic | 0 | 12 | 0.0% | 0 |
 | utils/sed/options | 11 | 23 | 47.8% | 11 |
 | agent/nested-shells | 15 | 26 | 57.6% | 14 |
-| agent/text | 42 | 53 | 79.2% | 42 |
 | brush/compat/builtins/getopts | 39 | 50 | 78.0% | 30 |
 | brush/compat/builtins/read | 72 | 83 | 86.7% | 68 |
 | brush/compat/nameref | 219 | 230 | 95.2% | 212 |
@@ -155,6 +152,7 @@ Matches bash 5.3: 6020/8116 (74.1%). Stderr also matches in 5563.
 | utils/paste/basic | 7 | 13 | 53.8% | 6 |
 | utils/rm/basic | 10 | 16 | 62.5% | 7 |
 | utils/tr/basic | 21 | 27 | 77.7% | 21 |
+| agent/tools | 70 | 75 | 93.3% | 70 |
 | agent/view | 57 | 62 | 91.9% | 57 |
 | brush/compat/arguments | 93 | 98 | 94.8% | 87 |
 | brush/compat/builtins/alias | 35 | 40 | 87.5% | 34 |
@@ -171,6 +169,7 @@ Matches bash 5.3: 6020/8116 (74.1%). Stderr also matches in 5563.
 | utils/printenv/basic | 1 | 6 | 16.6% | 1 |
 | utils/tail/basic | 6 | 11 | 54.5% | 5 |
 | utils/uniq/basic | 14 | 19 | 73.6% | 13 |
+| agent/text | 49 | 53 | 92.4% | 49 |
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
 | brush/compat/builtins/history | 63 | 67 | 94.0% | 50 |
 | brush/compat/builtins/return | 13 | 17 | 76.4% | 13 |
@@ -189,7 +188,6 @@ Matches bash 5.3: 6020/8116 (74.1%). Stderr also matches in 5563.
 | oils/errexit-osh | 31 | 35 | 88.5% | 22 |
 | oils/globstar | 1 | 5 | 20.0% | 1 |
 | oils/process-sub | 5 | 9 | 55.5% | 2 |
-| oils/prompt | 29 | 33 | 87.8% | 28 |
 | utils/rmdir/basic | 4 | 8 | 50.0% | 1 |
 | utils/sed/errors | 11 | 15 | 73.3% | 2 |
 | utils/which/basic | 1 | 5 | 20.0% | 1 |
@@ -216,6 +214,7 @@ Matches bash 5.3: 6020/8116 (74.1%). Stderr also matches in 5563.
 | oils/errexit | 33 | 36 | 91.6% | 27 |
 | oils/introspect | 10 | 13 | 76.9% | 10 |
 | oils/pipeline | 23 | 26 | 88.4% | 22 |
+| oils/prompt | 30 | 33 | 90.9% | 29 |
 | oils/redir-order | 2 | 5 | 40.0% | 2 |
 | oils/redirect-command | 20 | 23 | 86.9% | 20 |
 | oils/redirect-multi | 10 | 13 | 76.9% | 9 |
@@ -364,6 +363,7 @@ Matches bash 5.3: 6020/8116 (74.1%). Stderr also matches in 5563.
 | utils/comm/basic | 14 | 14 | 100.0% | 14 |
 | utils/env/basic | 8 | 8 | 100.0% | 7 |
 | utils/env/flags | 4 | 4 | 100.0% | 4 |
+| utils/jq/basic | 44 | 44 | 100.0% | 40 |
 | utils/sleep/basic | 5 | 5 | 100.0% | 5 |
 | utils/tee/basic | 10 | 10 | 100.0% | 10 |
 | utils/timeout/basic | 11 | 11 | 100.0% | 10 |

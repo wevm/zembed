@@ -2701,6 +2701,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "gawk", @import("awk/awk.zig").awk },
     .{ "mawk", @import("awk/awk.zig").awk },
     .{ "nawk", @import("awk/awk.zig").awk },
+    .{ "jq", @import("jq/jq.zig").jq },
     .{
         "mkdir",
         mkdir,
