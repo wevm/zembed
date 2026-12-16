@@ -1303,3 +1303,337 @@ fn makeParents(sh: *Shell, name: Bytes, mode: ?u32, verbose: bool) Error!u8 {
     assert(end <= name.len);
     return 0;
 }
+
+const MktempOptions = struct {
+    dir: bool = false,
+    dry: bool = false,
+    quiet: bool = false,
+    prefix: ?Bytes = null,
+    tmpdir: ?Bytes = null,
+    suffix: Bytes = "",
+};
+
+/// `mktemp [-dqu] [-p DIR] [-t PREFIX] [--suffix=S] [TEMPLATE...]`. A `-t` argument without
+/// X's is BSD's prefix, and several templates make one name each, as BSD does (D016).
+pub fn mktemp(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const a = sh.alloc();
+    var o: MktempOptions = .{};
+    var templates: std.ArrayList(Bytes) = .empty;
+    var i: u32 = 1;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+        if (std.mem.startsWith(u8, arg, "--suffix=")) {
+            o.suffix = arg[9..];
+        } else if (std.mem.startsWith(u8, arg, "--tmpdir=")) {
+            o.tmpdir = arg[9..];
+        } else if (eql(arg, "--tmpdir")) {
+            o.tmpdir = "";
+        } else if (arg.len >= 2 and arg[0] == '-') {
+            for (arg[1..], 1..) |c, k| switch (c) {
+                'd' => o.dir = true,
+                'u' => o.dry = true,
+                'q' => o.quiet = true,
+                'p', 't' => {
+                    const v = if (k + 1 < arg.len) arg[k + 1 ..] else blk: {
+                        i += 1;
+                        if (i >= argv.len) return usage(
+                            sh,
+                            "mktemp",
+                            "option requires an argument -- '{c}'",
+                            .{c},
+                        );
+                        break :blk argv[i];
+                    };
+                    if (c == 'p') o.tmpdir = v else o.prefix = v;
+                    break;
+                },
+                else => return usage(sh, "mktemp", "invalid option -- '{c}'", .{c}),
+            };
+        } else try templates.append(a, arg);
+    }
+    if (o.prefix) |p| try templates.append(a, p);
+    if (templates.items.len == 0) try templates.append(a, "tmp.XXXXXXXXXX");
+    var status: u8 = 0;
+    for (templates.items) |t| status |= try makeTemp(sh, &o, t);
+    return status;
+}
+
+/// `/tmp`, or the first root the shell may write when its grants leave `/tmp` out.
+fn defaultTmp(sh: *Shell) Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    var roots = std.mem.splitScalar(u8, sh.access.write, 0);
+    const first = roots.first();
+    var it = std.mem.splitScalar(u8, sh.access.write, 0);
+    while (it.next()) |r| if (eql(r, "/tmp") or eql(r, "/")) return "/tmp";
+    assert(first.len <= max_len);
+    return if (first.len > 0) first else "/tmp";
+}
+
+/// The directory a name goes in: `-p`, or TMPDIR for `-t` and the default template, else
+/// the working directory (null).
+fn tempDir(sh: *Shell, o: *const MktempOptions, template: Bytes) ?Bytes {
+    assert(template.len <= max_len);
+    const v = sh.env.vars.get("TMPDIR");
+    const set = v != null and v.?.value == .scalar and v.?.value.scalar.len > 0;
+    const env_tmp: Bytes = if (set) v.?.value.scalar else defaultTmp(sh);
+    if (o.tmpdir) |d| return if (d.len == 0) env_tmp else d;
+    const in_tmp = o.prefix != null or eql(template, "tmp.XXXXXXXXXX");
+    assert(env_tmp.len > 0);
+    return if (in_tmp) env_tmp else null;
+}
+
+fn makeTemp(sh: *Shell, o: *const MktempOptions, template: Bytes) Error!u8 {
+    assert(template.len <= max_len);
+    assert(o.suffix.len <= max_len);
+    const a = sh.alloc();
+    const bsd_prefix = o.prefix != null and eql(template, o.prefix.?) and
+        std.mem.find(u8, template, "XXX") == null;
+    const pattern = if (bsd_prefix) try a.print("{s}.XXXXXXXXXX", .{template}) else template;
+    var xs: u32 = 0;
+    while (xs < pattern.len and pattern[pattern.len - 1 - xs] == 'X') xs += 1;
+    if (xs < 3) return fail(
+        sh,
+        "mktemp",
+        1,
+        "too few X's in template \u{2018}{s}\u{2019}",
+        .{template},
+    );
+    const dir = tempDir(sh, o, template);
+    for (0..100) |_| {
+        const name = try a.dupe(u8, pattern);
+        for (name[name.len - xs ..]) |*c| {
+            sh.random = sh.random *% 1103515245 +% 12345;
+            const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+            c.* = chars[(sh.random >> 16) % chars.len];
+        }
+        const path = if (dir) |d| try a.print(
+            "{s}/{s}{s}",
+            .{ std.mem.trimEnd(u8, d, "/"), name, o.suffix },
+        ) else try a.print("{s}{s}", .{ name, o.suffix });
+        if (sh.lstat(a, path) != null) continue;
+        if (!o.dry) {
+            const r: files.Request = if (o.dir) .{ .op = .mkdir, .path = path } else .{
+                .op = .create,
+                .path = path,
+            };
+            _ = builtins.volumeOp(sh, r) catch |e| {
+                if (o.quiet) return 1;
+                const kind = if (o.dir) "directory" else "file";
+                return fail(
+                    sh,
+                    "mktemp",
+                    1,
+                    "failed to create {s} via template \u{2018}{s}\u{2019}: {s}",
+                    .{ kind, template, reason(e) },
+                );
+            };
+            const mode: u32 = if (o.dir) 0o700 else 0o600;
+            _ = try builtins.volumeOp(sh, .{ .op = .chmod, .path = path, .start = mode });
+        }
+        try sh.print(1, "{s}\n", .{path});
+        return 0;
+    }
+    return fail(
+        sh,
+        "mktemp",
+        1,
+        "failed to create file via template \u{2018}{s}\u{2019}: File exists",
+        .{template},
+    );
+}
+
+const DuOptions = struct {
+    all: bool = false,
+    total: bool = false,
+    human: bool = false,
+    apparent: bool = false,
+    bytes: bool = false,
+    links: bool = false,
+    depth: ?u32 = null,
+    exclude: std.ArrayList(Bytes) = .empty,
+};
+
+/// `du [-acbhkls] [-d N] [--apparent-size] [--exclude=PAT] [FILE...]`. Usage counts 4 KiB
+/// blocks per file and directory, apparent sizes count bytes, and BSD's -A is GNU's
+/// `--apparent-size` (D016).
+pub fn du(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const a = sh.alloc();
+    var o: DuOptions = .{};
+    var names: std.ArrayList(Bytes) = .empty;
+    var i: u32 = 1;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+        if (std.mem.startsWith(u8, arg, "--max-depth=")) {
+            o.depth = std.fmt.parseInt(u32, arg[12..], 10) catch 0;
+        } else if (std.mem.startsWith(u8, arg, "--exclude=")) {
+            try o.exclude.append(a, arg[10..]);
+        } else if (eql(arg, "--apparent-size")) {
+            o.apparent = true;
+        } else if (arg.len >= 2 and arg[0] == '-') {
+            for (arg[1..], 1..) |c, k| switch (c) {
+                'a' => o.all = true,
+                'c' => o.total = true,
+                'h' => o.human = true,
+                'k' => {},
+                'l' => o.links = true,
+                's' => o.depth = 0,
+                'A' => o.apparent = true,
+                'b' => {
+                    o.bytes = true;
+                    o.apparent = true;
+                },
+                'd' => {
+                    const v = if (k + 1 < arg.len) arg[k + 1 ..] else blk: {
+                        i += 1;
+                        break :blk if (i < argv.len) argv[i] else "0";
+                    };
+                    o.depth = std.fmt.parseInt(u32, v, 10) catch 0;
+                    break;
+                },
+                else => return usage(sh, "du", "invalid option -- '{c}'", .{c}),
+            };
+        } else try names.append(a, arg);
+    }
+    if (names.items.len == 0) try names.append(a, ".");
+    var seen: std.AutoHashMapUnmanaged(u64, void) = .empty;
+    var status: u8 = 0;
+    var sum: u64 = 0;
+    for (names.items) |name| {
+        if (sh.lstat(a, name) == null) {
+            status = fail(sh, "du", 1, "cannot access '{s}': No such file or directory", .{name});
+            continue;
+        }
+        sum += try duTree(sh, &o, &seen, name);
+    }
+    if (o.total) try duLine(sh, &o, sum, "total");
+    return status;
+}
+
+/// One entry's own usage: blocks or bytes, and zero for a second name of a hard link.
+fn duOwn(
+    sh: *Shell,
+    o: *const DuOptions,
+    seen: *std.AutoHashMapUnmanaged(u64, void),
+    st: files.Reply,
+) Error!u64 {
+    assert(st.meta.mode != 0);
+    if (!st.whole and st.meta.nlink > 1 and !o.links) {
+        const key = std.hash.Wyhash.hash(0, std.mem.asBytes(&st.meta));
+        if ((try seen.getOrPut(sh.alloc(), key)).found_existing) return 0;
+    }
+    if (o.apparent) return if (st.whole) 0 else st.count;
+    assert(!o.apparent);
+    return blocks(if (st.whole) 4096 else st.count) * 512;
+}
+
+/// Walks a tree after its entries, printing each directory, and each file with `-a`, down
+/// to the depth `-d` allows. Returns the tree's total.
+fn duTree(
+    sh: *Shell,
+    o: *const DuOptions,
+    seen: *std.AutoHashMapUnmanaged(u64, void),
+    root: Bytes,
+) Error!u64 {
+    assert(root.len <= max_len);
+    assert(seen.count() <= max_len);
+    const a = sh.alloc();
+    const Frame = struct { path: Bytes, depth: u32, names: []const Bytes, next: u32, sum: u64 };
+    var stack: std.ArrayList(Frame) = .empty;
+    const top = sh.lstat(a, root).?;
+    if (!top.whole) {
+        const own = try duOwn(sh, o, seen, top);
+        try duLine(sh, o, own, root);
+        return own;
+    }
+    try stack.append(
+        a,
+        .{
+            .path = root,
+            .depth = 0,
+            .names = try sh.listDir(a, root),
+            .next = 0,
+            .sum = try duOwn(sh, o, seen, top),
+        },
+    );
+    var steps: u32 = 0;
+    while (stack.items.len > 0) : (steps += 1) {
+        if (steps >= max_steps * 256) return error.Limit;
+        const f = &stack.items[stack.items.len - 1];
+        if (f.next >= f.names.len) {
+            const done = stack.pop().?;
+            if (o.depth == null or done.depth <= o.depth.?) try duLine(sh, o, done.sum, done.path);
+            if (stack.items.len == 0) return done.sum;
+            stack.items[stack.items.len - 1].sum += done.sum;
+            continue;
+        }
+        const name = f.names[f.next];
+        f.next += 1;
+        if (try excluded(a, o, name)) continue;
+        const path = try a.print("{s}/{s}", .{ std.mem.trimEnd(u8, f.path, "/"), name });
+        const st = sh.lstat(a, path) orelse continue;
+        const own = try duOwn(sh, o, seen, st);
+        if (st.whole) {
+            const depth = f.depth + 1;
+            try stack.append(
+                a,
+                .{
+                    .path = path,
+                    .depth = depth,
+                    .names = try sh.listDir(a, path),
+                    .next = 0,
+                    .sum = own,
+                },
+            );
+            continue;
+        }
+        f.sum += own;
+        if (o.all and (o.depth == null or f.depth + 1 <= o.depth.?)) try duLine(sh, o, own, path);
+    }
+    unreachable;
+}
+
+fn excluded(a: Allocator, o: *const DuOptions, name: Bytes) Error!bool {
+    assert(name.len > 0);
+    assert(o.exclude.items.len <= max_len);
+    const glob = @import("glob.zig");
+    for (o.exclude.items) |p| if (try glob.matches(
+        a,
+        try glob.compile(a, p, null, false),
+        name,
+        false,
+    ))
+        return true;
+    return false;
+}
+
+fn duLine(sh: *Shell, o: *const DuOptions, n: u64, name: Bytes) Error!void {
+    assert(name.len <= max_len);
+    assert(n <= std.math.maxInt(u64));
+    const a = sh.alloc();
+    const text = if (o.bytes) try a.print(
+        "{d}",
+        .{n},
+    ) else if (o.human) try humanSize(a, n) else try a.print(
+        "{d}",
+        .{(n + 1023) / 1024},
+    );
+    try sh.print(1, "{s}\t{s}\n", .{ text, name });
+}
+
+/// `-h`: 1024-based units with one decimal below ten, rounded up, as GNU prints them.
+fn humanSize(a: Allocator, n: u64) Error!Bytes {
+    assert(n <= std.math.maxInt(u64) / 16);
+    assert(n / 1024 <= n);
+    if (n < 1024) return a.print("{d}", .{n});
+    const units = "KMGTPE";
+    var unit: u32 = 0;
+    var scale: u64 = 1024;
+    while (n >= scale * 1024 and unit + 1 < units.len) : (unit += 1) scale *= 1024;
+    const tenths = (n * 10 + scale - 1) / scale;
+    if (tenths < 100) return a.print("{d}.{d}{c}", .{ tenths / 10, tenths % 10, units[unit] });
+    return a.print("{d}{c}", .{ (n + scale - 1) / scale, units[unit] });
+}

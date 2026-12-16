@@ -2926,25 +2926,17 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
         rmdir,
     },
     .{ "touch", metadata.touch },
-    .{
-        "cp",
-        cp,
-    },
-    .{
-        "mv",
-        mv,
-    },
+    .{ "cp", @import("copy.zig").cp },
+    .{ "mv", @import("copy.zig").mv },
     .{ "ls", @import("ls.zig").ls },
     .{ "chmod", metadata.chmod },
     .{ "stat", metadata.stat },
+    .{ "du", metadata.du },
     .{ "which", which },
     .{ "realpath", metadata.realpath },
     .{ "readlink", metadata.readlink },
     .{ "ln", metadata.ln },
-    .{
-        "mktemp",
-        mktemp,
-    },
+    .{ "mktemp", metadata.mktemp },
     .{
         "uname",
         uname,
@@ -3074,69 +3066,6 @@ fn rmdir(sh: *Shell, argv: []const Bytes) Error!u8 {
     return status;
 }
 
-fn transferTool(
-    sh: *Shell,
-    argv: []const Bytes,
-    op: @import(
-        "files",
-    ).Operation,
-    name: Bytes,
-) Error!u8 {
-    assert(sh.frames.items.len <= interp.max_frames);
-    assert(sh.timeout_count <= interp.max_timeouts);
-    const f = try flags(sh, argv);
-    const a = sh.alloc();
-    if (f.operands.len < 2) {
-        try sh.print(2, "{s}: missing file operand\n", .{name});
-        return 1;
-    }
-    const dest = f.operands[f.operands.len - 1];
-    const into = sh.isDir(a, dest);
-    var status: u8 = 0;
-    for (f.operands[0 .. f.operands.len - 1]) |src| {
-        const slash = std.mem.findScalarLast(u8, std.mem.trimEnd(u8, src, "/"), '/');
-        const base = if (slash) |k| src[k + 1 ..] else src;
-        const target = if (into) try std.mem.concat(
-            a,
-            u8,
-            &.{
-                dest, "/",
-                std.mem.trimEnd(
-                    u8,
-                    base,
-                    "/",
-                ),
-            },
-        ) else dest;
-        const recursive = f.set.isSet('r') or f.set.isSet('R') or f.set.isSet('a');
-        _ = volumeOp(
-            sh,
-            .{
-                .op = op,
-                .path = src,
-                .a = target,
-                .whole = recursive,
-                .start = if (recursive) 2 else 0,
-            },
-        ) catch |e| {
-            status = toolError(sh, name, src, e);
-        };
-    }
-    return status;
-}
-
-fn cp(sh: *Shell, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len > 0);
-    return transferTool(sh, argv, .copy, "cp");
-}
-
-fn mv(sh: *Shell, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len > 0);
-    return transferTool(sh, argv, .rename, "mv");
-}
-
 /// `chown` and `sync`: the shell keeps one owner and writes through, so they check only that
 /// each operand exists.
 fn chown(sh: *Shell, argv: []const Bytes) Error!u8 {
@@ -3168,19 +3097,6 @@ fn which(sh: *Shell, argv: []const Bytes) Error!u8 {
         if (commandPath(sh, name)) |p| try sh.print(1, "{s}\n", .{p}) else status = 1;
     }
     return status;
-}
-
-fn mktemp(sh: *Shell, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len > 0);
-    const f = try flags(sh, argv);
-    sh.random = sh.random *% 1103515245 +% 12345;
-    const path = try sh.alloc().print("/work/tmp.{x:0>8}", .{sh.random});
-    if (f.set.isSet('d')) {
-        _ = try volumeOp(sh, .{ .op = .mkdir, .path = path });
-    } else _ = try sh.fileOp(.append, path, "");
-    try sh.print(1, "{s}\n", .{path});
-    return 0;
 }
 
 fn uname(sh: *Shell, argv: []const Bytes) Error!u8 {

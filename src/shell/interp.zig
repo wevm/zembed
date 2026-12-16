@@ -2782,6 +2782,10 @@ pub const Shell = struct {
                 sh.report("{s}: Is a directory", .{name});
                 return sh.finish(126);
             }
+            if (sh.stat(a, name)) |st| if (st.meta.mode & 0o111 == 0) {
+                sh.report("{s}: Permission denied", .{name});
+                return sh.finish(126);
+            };
             if (sh.exists(a, name)) {
                 const args = try a.alloc(Bytes, argv.len);
                 assert(args.len == argv.len);

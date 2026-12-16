@@ -1046,6 +1046,11 @@ pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
             var file_out: std.ArrayList(u8) = .empty;
             x.out = &file_out;
             try runStream(&x);
+            // `-i SUFFIX` keeps the original under the name with SUFFIX added.
+            if (o.in_place.?.len > 0) {
+                const backup = try a.print("{s}{s}", .{ f, o.in_place.? });
+                _ = sh.fileOp(.put, backup, data) catch {};
+            }
             _ = sh.fileOp(.put, f, file_out.items) catch {};
             x.out = &out;
         } else try runStream(&x);

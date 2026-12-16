@@ -1578,7 +1578,10 @@ fn pathnames(e: *Expander, f: Field) Error!?[]const Bytes {
         }
         const opts = e.sh.env.options;
         if (comp.len == 0 or !glob.special(comp, q[i..end], opts.extglob)) {
-            for (paths.items) |*p| p.* = try join(a, p.*, comp, !last or comp.len == 0);
+            for (paths.items) |*p| {
+                const ends = p.*.len > 0 and p.*[p.*.len - 1] == '/';
+                p.* = try join(a, p.*, comp, !last or (comp.len == 0 and !ends));
+            }
             check = true;
         } else {
             check = false;

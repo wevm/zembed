@@ -38,7 +38,8 @@ const Bytes = []const u8;
 const Suite = enum { oils, brush, agent, utils };
 const Dialect = enum { gnu, bsd, both };
 
-const CaseFile = struct { path: Bytes, contents: Bytes };
+/// A file a case seeds. brush marks a script it runs by path `executable`.
+const CaseFile = struct { path: Bytes, contents: Bytes, executable: bool = false };
 
 const Case = struct {
     id: Bytes,
@@ -465,8 +466,10 @@ fn caseFiles(arena: Allocator, items: []const Item, dir: Bytes, io: std.Io) ![]c
     for (items) |item| {
         var path: ?Bytes = null;
         var contents: Bytes = "";
+        var executable = false;
         for (item.pairs) |p| {
             if (std.mem.eql(u8, p.key, "path")) path = p.text;
+            if (std.mem.eql(u8, p.key, "executable")) executable = std.mem.eql(u8, p.text, "true");
             if (std.mem.eql(u8, p.key, "contents")) contents = p.text;
             if (std.mem.eql(u8, p.key, "source_path")) {
                 const full = try std.fs.path.join(arena, &.{ dir, p.text });
@@ -474,7 +477,7 @@ fn caseFiles(arena: Allocator, items: []const Item, dir: Bytes, io: std.Io) ![]c
             }
         }
         const name = path orelse return error.FileWithoutPath;
-        try out.append(arena, .{ .path = name, .contents = contents });
+        try out.append(arena, .{ .path = name, .contents = contents, .executable = executable });
         assert(out.items.len > 0);
     }
     return out.items;
@@ -1077,7 +1080,9 @@ fn loadRepo(io: std.Io, arena: Allocator, root: Bytes) ![]const CaseFile {
             const path = try arena.print("{s}/{s}", .{ dir, name });
             const data = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20));
             const target = try arena.print("{s}/spec/{s}/{s}", .{ repo_dir, sub, name });
-            try out.append(arena, .{ .path = target, .contents = data });
+            const st = try std.Io.Dir.cwd().statFile(io, path, .{});
+            const exec = st.permissions.toMode() & 0o100 != 0;
+            try out.append(arena, .{ .path = target, .contents = data, .executable = exec });
             assert(out.items.len > 0);
         }
     }
@@ -1096,16 +1101,26 @@ fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !O
     assert(repo.len <= max_len);
     var volume = files.Volume.init(gpa);
     defer volume.deinit();
+    // A fixed clock keeps runs alike. It sits after the dates the cases set with touch, as
+    // the recording host's clock did, so a file the case writes is the newest.
+    volume.now = case_clock;
     for ([_]Bytes{ case_dir, home_default, bin_dir }) |dir| {
         _ = try volume.apply(access, .{ .op = .mkdir, .path = dir, .whole = true });
     }
     const home = if (c.home_dir) |h| try resolve(arena, h) else home_default;
     if (c.tmp) _ = try volume.apply(access, .{ .op = .mkdir, .path = case_dir ++ "/_tmp" });
     for (c.files) |f| {
-        try seed(&volume, try arena.print("{s}/{s}", .{ case_dir, f.path }), f.contents);
+        const full = try arena.print("{s}/{s}", .{ case_dir, f.path });
+        try seed(&volume, full, f.contents);
+        const chmod: files.Request = .{ .op = .chmod, .path = full, .start = 0o755 };
+        if (f.executable) _ = try volume.apply(access, chmod);
     }
     if (std.mem.find(u8, c.script, "REPO_ROOT") != null) {
-        for (repo) |f| try seed(&volume, f.path, f.contents);
+        for (repo) |f| {
+            try seed(&volume, f.path, f.contents);
+            const chmod: files.Request = .{ .op = .chmod, .path = f.path, .start = 0o755 };
+            if (f.executable) _ = try volume.apply(access, chmod);
+        }
     }
     var result = shell.process(gpa, .{
         .argv = c.args,
@@ -1142,6 +1157,9 @@ fn resolve(arena: Allocator, rel: Bytes) !Bytes {
 
 /// An entry below the case directory. A symbolic link holds its target in `data`.
 /// An unreadable file or a special file is `other`, as the recorder could not read it.
+/// 2026-01-01T00:00:00Z in nanoseconds, the volume's clock when a case starts.
+const case_clock: i64 = 1_767_225_600 * std.time.ns_per_s;
+
 const Found = struct {
     path: Bytes,
     dir: bool,
