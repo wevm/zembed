@@ -1,5 +1,4 @@
 oils/alias/24 status,stdout
-oils/append/8 stdout
 oils/append/11 stdout
 oils/arg-parse/1 stdout
 oils/arg-parse/2 stdout
@@ -166,7 +165,6 @@ oils/sh-options/32 stdout
 oils/sh-options-bash/1 stdout
 oils/sh-options-bash/4 stdout
 oils/sh-options-bash/5 stdout
-oils/sh-usage/5 stdout
 oils/sh-usage/15 stdout
 oils/sh-usage/16 stdout,files
 oils/temp-binding/0 status,stdout
@@ -201,14 +199,8 @@ oils/vars-special/15 stdout
 oils/whitespace/0 status
 oils/whitespace/1 stdout
 oils/whitespace/3 status
-brush/brush/cli/4 stdout
-brush/brush/cli/5 stdout
-brush/brush/cli/16 stdout
-brush/brush/cli/17 status,stdout
 brush/brush/cli/29 status
 brush/brush/cli/32 status
-brush/brush/cli/43 stdout
-brush/brush/cli/44 stdout
 brush/brush/completion/0 status,stdout
 brush/brush/completion/1 status,stdout
 brush/brush/external_commands/10 status,stdout
@@ -341,7 +333,6 @@ brush/compat/extended_tests/15 stdout
 brush/compat/functions/9 status,stdout
 brush/compat/functions/10 status,stdout
 brush/compat/functions/15 status,stdout
-brush/compat/functions/20 stdout
 brush/compat/here/31 stdout
 brush/compat/here/57 stdout
 brush/compat/here/72 status,stdout
@@ -411,10 +402,6 @@ brush/compat/special_parameters/34 stdout
 brush/compat/status/4 stdout
 brush/compat/well_known_vars/1 stdout
 brush/compat/well_known_vars/4 stdout
-brush/compat/well_known_vars/5 stdout
-brush/compat/well_known_vars/7 stdout
-brush/compat/well_known_vars/17 stdout
-brush/compat/well_known_vars/28 stdout
 brush/compat/word_expansion/braces/0 stdout
 brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout

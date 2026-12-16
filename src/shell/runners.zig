@@ -219,6 +219,8 @@ fn envArgs(sh: *Shell, argv: []const Bytes, e: *Env) Error!?u8 {
             e.clear = true;
         } else if (eql(w, "-0") or eql(w, "--null")) {
             e.nul = true;
+        } else if (eql(w, "-v") or eql(w, "--debug")) {
+            // The trace GNU env writes for -v goes to standard error, which is not modeled.
         } else if (w.len > 1 and w[0] == '-') {
             const letter: u8 = if (w[1] == '-') longLetter(w) else w[1];
             if (letter == 0 or std.mem.findScalar(u8, "uCS", letter) == null) {

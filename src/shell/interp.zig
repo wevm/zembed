@@ -65,6 +65,24 @@ const long_options = std.StaticStringMap(void).initComptime(.{
     .{"version"},
 });
 
+/// The machine bash names in MACHTYPE and `--version`: the one the goldens of
+/// tests/shell were recorded on.
+const machine = "aarch64-unknown-linux-gnu";
+
+/// What `bash --version` prints (version.c, show_shell_version).
+const version_text = "GNU bash, version 5.3.9(1)-release (" ++ machine ++ ")\n" ++
+    "Copyright (C) 2025 Free Software Foundation, Inc.\n" ++
+    "License GPLv3+: GNU GPL version 3 or later <http://gnu.org/licenses/gpl.html>\n\n" ++
+    "This is free software; you are free to change and redistribute it.\n" ++
+    "There is NO WARRANTY, to the extent permitted by law.\n";
+
+/// The lines `bash --help` adds after the usage text (shell.c, show_shell_usage).
+const help_tail = "Type `{s} -c \"help set\"' for more information about shell options.\n" ++
+    "Type `{s} -c help' for more information about shell builtin commands.\n" ++
+    "Use the `bashbug' command to report bugs.\n\n" ++
+    "bash home page: <http://www.gnu.org/software/bash>\n" ++
+    "General help using GNU software: <http://www.gnu.org/gethelp/>\n";
+
 /// The usage text bash prints after an invalid invocation option.
 const usage_text =
     "Usage:\t{s} [GNU long option] [option] ...\n" ++
@@ -1063,6 +1081,20 @@ pub const Shell = struct {
         return .{ .list = list, .set = true };
     }
 
+    /// BASH_ALIASES, the associative array of the aliases and their values.
+    fn aliasValues(sh: *Shell, a: Allocator, key: ?Bytes) Error!expand.Val {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.timeout_count <= max_timeouts);
+        const k = key orelse "0";
+        const all = std.mem.eql(u8, k, "@") or std.mem.eql(u8, k, "*");
+        if (!all) return if (sh.env.aliases.get(k)) |v| try one(a, v) else .{};
+        var list: std.ArrayList(Bytes) = .empty;
+        var it = sh.env.aliases.valueIterator();
+        while (it.next()) |v| try list.append(a, v.*);
+        if (list.items.len == 0) return .{};
+        return .{ .list = list.items, .set = true, .array = true, .star = k[0] == '*' };
+    }
+
     /// Variables the shell computes when read.
     fn dynamic(sh: *Shell, a: Allocator, name: Bytes, key: ?Bytes) expand.Error!?expand.Val {
         assert(sh.frames.items.len <= max_frames);
@@ -1104,6 +1136,7 @@ pub const Shell = struct {
             return try one(a, try a.print("{d}", .{if (sh.env.options.history) n else 1}));
         }
         if (eql(u8, name, "BASH_SUBSHELL")) return try one(a, try a.print("{d}", .{sh.subshell}));
+        if (eql(u8, name, "BASH_ALIASES")) return try sh.aliasValues(a, key);
         const list: []const Bytes = blk: {
             if (eql(u8, name, "FUNCNAME")) break :blk try sh.stackField(a, 'n');
             if (eql(u8, name, "BASH_SOURCE")) break :blk try sh.stackField(a, 's');
@@ -1159,7 +1192,9 @@ pub const Shell = struct {
     fn mainFile(sh: *Shell) Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
-        return if (sh.env.script) sh.env.arg0 else "main";
+        // A non-interactive shell names its functions' file `$0` (make_cmd.c,
+        // make_function_def), and an interactive one `main`.
+        return if (sh.env.script or !sh.env.options.interactive) sh.env.arg0 else "main";
     }
 
     /// Returns the file that the innermost function or sourced file came from.
@@ -3530,11 +3565,19 @@ pub const Shell = struct {
             key = try expand.string(sh, a, subs, sub, .{ .mode = sub_mode });
             name = name[0..open];
         }
+        // `NAME+=VALUE` before a command appends to the value outside, as bash's
+        // assign_in_env reads it, with arithmetic for an integer variable.
+        var prev: ?Bytes = null;
+        var integer = false;
         if (mode.local and sh.env.vars.depth > 0 and !sh.env.vars.isLocal(name)) {
-            if (sh.env.vars.get(name)) |old| if (old.attrs.readonly) {
-                sh.report("{s}: readonly variable", .{name});
-                return error.Readonly;
-            };
+            if (sh.env.vars.get(name)) |old| {
+                if (old.attrs.readonly) {
+                    sh.report("{s}: readonly variable", .{name});
+                    return error.Readonly;
+                }
+                integer = old.attrs.integer;
+            }
+            if (append and key == null) prev = try sh.current(a, name, null);
             _ = try sh.env.vars.local(name);
         }
         const value_raw = raw[eq + 1 ..];
@@ -3544,12 +3587,18 @@ pub const Shell = struct {
         if (array) {
             try sh.arrayAssign(subs, name, value_raw[1 .. value_raw.len - 1], append);
         } else {
-            const value = mode.value orelse
+            var value = mode.value orelse
                 try expand.string(sh, a, subs, value_raw, .{ .assign = true });
-            try sh.setVar(
-                name,
-                .{ .key = key, .value = value, .append = append, .direct = mode.direct },
-            );
+            if (prev) |old| value = if (integer)
+                try a.print("{d}", .{(try sh.arith(a, old)) +% (try sh.arith(a, value))})
+            else
+                try std.mem.concat(a, u8, &.{ old, value });
+            try sh.setVar(name, .{
+                .key = key,
+                .value = value,
+                .append = append and prev == null,
+                .direct = mode.direct,
+            });
         }
         if (mode.exported) (try sh.env.vars.ensure(sh.target(name))).attrs.exported = true;
     }
@@ -4407,6 +4456,8 @@ pub const Shell = struct {
         from_stdin: bool = false,
         norc: bool = false,
         rcfile: ?Bytes = null,
+        help: bool = false,
+        version: bool = false,
     };
 
     pub fn launch(sh: *Shell, args: []const Bytes) Error!?Launch {
@@ -4417,12 +4468,27 @@ pub const Shell = struct {
         sh.env.options = .{};
         var i: u32 = 0;
         var f: Flags = .{};
+        var leading = true;
         while (i < args.len) : (i += 1) {
             const arg = args[i];
             if (std.mem.eql(u8, arg, "--") or std.mem.eql(u8, arg, "-")) {
                 i += 1;
                 break;
             }
+            // Leading long options run `--version` and `--help` before any other option,
+            // and the shell then ends (shell.c, parse_long_options).
+            const long = if (arg.len < 2 or arg[0] != '-') "" else if (arg[1] == '-')
+                arg[2..]
+            else
+                arg[1..];
+            const asks = std.mem.eql(u8, long, "version") or std.mem.eql(u8, long, "help");
+            if (leading and asks) {
+                if (long[0] == 'h') f.help = true else f.version = true;
+                continue;
+            }
+            const is_long = std.mem.startsWith(u8, arg, "--");
+            if (leading and !is_long and (f.help or f.version)) return sh.usageLaunch(args, f);
+            leading = leading and is_long;
             const pair = std.mem.eql(u8, arg, "-O") or std.mem.eql(u8, arg, "+O");
             if (pair and i + 1 < args.len) {
                 if (!builtins.shoptKnown(args[i + 1])) {
@@ -4440,6 +4506,7 @@ pub const Shell = struct {
             if (arg.len < 2 or (arg[0] != '-' and arg[0] != '+')) break;
             if (!try sh.shortOptions(args, &i, &f)) return null;
         }
+        if (f.help or f.version) return sh.usageLaunch(args, f);
         if (f.command != null) {
             if (i >= args.len) {
                 sh.report("-c: option requires an argument", .{});
@@ -4449,6 +4516,22 @@ pub const Shell = struct {
             i += 1;
         }
         return sh.launchRest(args, i, f);
+    }
+
+    /// Writes what `bash --version` or `bash --help` prints, and returns a launch that
+    /// runs nothing, as the shell then ends with status 0.
+    fn usageLaunch(sh: *Shell, args: []const Bytes, f: Flags) Error!?Launch {
+        assert(sh.frames.items.len <= max_frames);
+        assert(f.help or f.version);
+        const name = sh.env.arg0;
+        if (f.version) {
+            try sh.write(1, version_text);
+        } else {
+            try sh.print(1, "GNU bash, version 5.3.9(1)-release-(" ++ machine ++ ")\n", .{});
+            try sh.print(1, usage_text, .{ name, name });
+            try sh.print(1, help_tail, .{ name, name });
+        }
+        return sh.launchRest(args, @intCast(args.len), .{ .command = "" });
     }
 
     /// Reads one cluster of short invocation options, such as `-ec`. Returns false after
@@ -4707,14 +4790,14 @@ pub const Shell = struct {
     pub fn defaults(sh: *Shell) Error!void {
         assert(sh.frames.items.len <= max_frames);
         const table = [_][2]Bytes{
-            .{ "IFS", " \t\n" },                        .{ "PS4", "+ " },
-            .{ "OPTIND", "1" },                         .{ "BASH_VERSION", "5.3.9(1)-release" },
-            .{ "PS2", "> " },                           .{ "HOSTNAME", "zembed" },
-            .{ "SHELL", "/bin/sh" },                    .{ "BASH", "/work/bin/bash" },
-            .{ "OPTERR", "1" },                         .{ "PPID", "" },
-            .{ "UID", "1000" },                         .{ "EUID", "1000" },
-            .{ "COMP_WORDBREAKS", " \t\n\"'><=;|&(:" }, .{ "MACHTYPE", "x86_64-pc-linux-gnu" },
-            .{ "HOSTTYPE", "x86_64" },                  .{ "OSTYPE", "linux-gnu" },
+            .{ "IFS", " \t\n" },                         .{ "PS4", "+ " },
+            .{ "OPTIND", "1" },                          .{ "BASH_VERSION", "5.3.9(1)-release" },
+            .{ "PS2", "> " },                            .{ "HOSTNAME", "zembed" },
+            .{ "SHELL", "/bin/sh" },                     .{ "BASH", "/work/bin/bash" },
+            .{ "OPTERR", "1" },                          .{ "PPID", "" },
+            .{ "UID", "1000" },                          .{ "EUID", "1000" },
+            .{ "COMP_WORDBREAKS", " \t\n\"'@><=;|&(:" }, .{ "MACHTYPE", machine },
+            .{ "HOSTTYPE", "aarch64" },                  .{ "OSTYPE", "linux-gnu" },
             .{ "PATH", bash_path },
         };
         const ppid = try sh.alloc().print("{d}", .{sh.env.ppid});
@@ -4741,7 +4824,7 @@ pub const Shell = struct {
         }
         const versinfo = try sh.env.vars.ensure("BASH_VERSINFO");
         if (versinfo.value == .scalar) {
-            for ([_]Bytes{ "5", "3", "9", "1", "release", "x86_64-pc-linux-gnu" }, 0..) |part, k| {
+            for ([_]Bytes{ "5", "3", "9", "1", "release", machine }, 0..) |part, k| {
                 try sh.env.vars.setIndex(versinfo, @intCast(k), part);
             }
             versinfo.attrs.readonly = true;
