@@ -254,6 +254,15 @@ test "guest: refuses reads past the view's memory and malformed requests" {
         \\  results.push(await tools.fs.readFile(input).then(() => 'read', e => e.message))
         \\text(results.join())
     , "Tool failed,Tool failed,Tool failed");
+    // An option is a string as Node names it, never an enum index or a null range, as in the
+    // TypeScript guest route. A null flag selects the default, as TypeScript's `??` does.
+    try host.expectRun(box.js,
+        \\const m = (p) => p.then(() => 'ok', e => e.message)
+        \\text([await m(tools.fs.readFile({ path: 'big', range: null })),
+        \\  await m(tools.fs.readFile({ path: 'big', encoding: 1 })),
+        \\  await m(tools.fs.writeFile({ path: 'n', data: 'x', flag: 5 })),
+        \\  await m(tools.fs.writeFile({ path: 'n', data: 'x', flag: null }))].join())
+    , "Tool failed,Tool failed,Tool failed,ok");
 }
 
 test "node: serves fs and fs/promises from the private volume and follows the turn's grant" {

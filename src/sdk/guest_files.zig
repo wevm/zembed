@@ -218,6 +218,7 @@ pub fn Guest(comptime Files: type) type {
                     return self.list(r.path, if (r.withFileTypes) .typed else .names, out);
                 },
                 .readFile => {
+                    try strict(gpa, input, &.{ "encoding", "range" }, false);
                     const r = try parse(Read, gpa, input, .{});
                     const data = try self.read(r.path, r.range);
                     if (r.encoding == null or r.encoding == .buffer)
@@ -269,6 +270,7 @@ pub fn Guest(comptime Files: type) type {
                 flag: ?Flag = null,
                 mode: @FieldType(Files.Write, "mode") = .upsert,
             };
+            try strict(self.scratch, input, &.{ "flag", "mode" }, true);
             const r = try parse(Write, self.scratch, input, .{});
             const flag: Flag = r.flag orelse if (action == .appendFile) .a else .w;
             switch (flag) {
@@ -282,6 +284,19 @@ pub fn Guest(comptime Files: type) type {
                     if (result == .conflict) return error.Exists;
                 },
             }
+        }
+
+        // The JSON parser reads an integer as an enum's index and `null` as an absent field.
+        // Guests name each option as Node does, so a listed key holds a string or an object,
+        // and holds `null` only where `nullable` allows it.
+        fn strict(gpa: Allocator, input: Bytes, comptime keys: []const []const u8, nullable: bool) !void {
+            const value = try parse(json.Value, gpa, input, .{});
+            if (value != .object) return error.InvalidJson;
+            inline for (keys) |key| if (value.object.get(key)) |item| switch (item) {
+                .string, .object => {},
+                .null => if (!nullable) return error.InvalidJson,
+                else => return error.InvalidJson,
+            };
         }
 
         // Decode maximal invalid subparts as replacement characters like Node's Buffer.
