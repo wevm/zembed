@@ -81,18 +81,30 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
         wait(sandbox.js.exec(source))?.output,
         lines.map(|line| Output::Text(line.into()))
     );
-    let timer = wait(sandbox.js.exec("text(0); setTimeout(() => {}, 1)"));
+    // A fresh run and its nested run fire timers. The run ends once no promise remains pending,
+    // so the 50 ms timer never prints.
+    let timers = wait(sandbox.js.exec(
+        r#"
+            setTimeout(() => text('late'), 50);
+            await new Promise((resolve) => setTimeout(resolve, 1));
+            const child = await tools.js.exec(
+                "await new Promise((resolve) => setTimeout(resolve, 1)); text('nested')");
+            text('fired:' + child.status + ':' + child.output[0].text);
+        "#,
+    ))?;
+    assert_eq!(timers.output, [Output::Text("fired:ok:nested".into())]);
+    let denied = wait(sandbox.js.exec("text(0); await tools.market.price()"));
     assert_eq!(
-        timer,
+        denied,
         Err(RunError::Denied {
-            tool: "setTimeout".into(),
+            tool: "market.price".into(),
             output: vec![Output::Text("0".into())],
             stored: zembed::Stored::new(),
         })
     );
     assert_eq!(
-        timer.map_err(|error| error.to_string()),
-        Err("tool denied: setTimeout".into())
+        denied.map_err(|error| error.to_string()),
+        Err("tool denied: market.price".into())
     );
 
     // Sessions stop a refused child request as fresh runs do.

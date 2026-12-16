@@ -363,7 +363,7 @@ pub const Run = struct {
 pub const Diagnostics = struct {
     /// Set for `error.Failed`: a guest exception or an invalid nested request.
     failure: ?Failure = null,
-    /// Set for `error.Denied`: the ungranted call, such as `fs.readText` or `setTimeout`.
+    /// Set for `error.Denied`: the ungranted call, such as `fs.readText` or `js.exec`.
     tool: ?[]const u8 = null,
     /// Set for `error.Limited`.
     limit: ?Limit = null,
@@ -3785,8 +3785,9 @@ pub const Sandbox = struct {
 
         fn admit(self: *Job, call: Call) bool {
             const route = self.action(call);
-            // A session rejects an unknown tool's promise. A fresh run stops at the call.
-            if (self.session == null and (call.timer_ms != null or route == null)) {
+            // Every run fires timers. A session rejects an unknown tool's promise, and a fresh
+            // run stops at the call.
+            if (self.session == null and call.timer_ms == null and route == null) {
                 self.stop = .{ .denied = call.tool };
                 return false;
             }

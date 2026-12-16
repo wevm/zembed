@@ -786,11 +786,28 @@ describe('exec', () => {
     expect(first[1]).toBeGreaterThanOrEqual(before)
     expect(second[1]).toBeLessThanOrEqual(Date.now())
     expect(first[2]).not.toBe(second[2])
-    expect(await sandbox.js.exec('await new Promise(r=>setTimeout(r,1))')).toStrictEqual({
-      output: [],
-      status: 'denied',
+  })
+
+  test('fires timers in fresh and nested runs, and drops an unfired timer', async () => {
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
+    expect(
+      await sandbox.js.exec(`
+        setTimeout(() => text('late'), 50)
+        await new Promise((resolve) => setTimeout(resolve, 1))
+        text('fired')
+        const child = await tools.js.exec(
+          "await new Promise((resolve) => setTimeout(resolve, 1)); text('nested')",
+        )
+        text(child.status + ':' + child.output[0].text)
+      `),
+    ).toStrictEqual({
+      // The run ends once no promise remains pending, so the 50 ms timer never prints.
+      output: [
+        { text: 'fired', type: 'text' },
+        { text: 'ok:nested', type: 'text' },
+      ],
+      status: 'ok',
       stored: {},
-      tool: 'setTimeout',
     })
   })
 

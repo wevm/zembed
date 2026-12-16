@@ -124,7 +124,7 @@ zig build proofs -Dlean="$(command -v lean)"
 zig build sim
 ```
 
-On Rust's `wasm32-unknown-unknown` target, install [`WasmHost`](../../../bindings/rust/examples/cell.rs) with two clocks and a seed source before a manual cell starts. Drive timers through `sandbox.js.spawn` and `Cell::resolve`. On this target `Session::exec` returns `Error::Timer` for pending timers.
+On Rust's `wasm32-unknown-unknown` target, install [`WasmHost`](../../../bindings/rust/examples/cell.rs) with two clocks and a seed source before a manual cell starts. Drive timers through `sandbox.js.spawn` and `Cell::resolve`. On this target `exec` and `Session::exec` return `Error::Timer` for pending timers.
 
 ## References
 

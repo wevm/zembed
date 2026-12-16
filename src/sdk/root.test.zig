@@ -704,18 +704,28 @@ const Slots = struct {
     }
 };
 
-test "exec: each run starts with fresh globals and stops at an ungranted timer" {
+test "exec: each run starts with fresh globals and fires timers" {
     var box = try Sandbox.create(gpa, io, .{});
     defer box.deinit();
     const source = "text([typeof x, Date.now() > 1.7e12, performance.now() < 1e4]); globalThis.x = 1";
     for (0..2) |_| try host.expectRun(box.js, source, "[\"undefined\",true,true]");
+    // A fresh run and its nested run fire timers. The run ends once no promise remains pending,
+    // so the 50 ms timer never prints. A parent and a child Intl realm exceed their 64 MiB tree.
+    const timers =
+        \\setTimeout(() => text('late'), 50)
+        \\await new Promise((resolve) => setTimeout(resolve, 1))
+        \\const child = await tools.js.exec(
+        \\  "await new Promise((resolve) => setTimeout(resolve, 1)); text('nested')")
+        \\text('fired:' + (child.output[0]?.text ?? child.limit))
+    ;
+    try host.expectRun(box.js, timers, if (config.intl) "fired:memoryBytes" else "fired:nested");
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
     try expectExecError(error.Denied, box.js.exec(
-        "text(1); await new Promise(r => setTimeout(r, 1))",
+        "text(1); await tools.market.price()",
         .{ .diagnostics = &diag },
     ));
-    try expectEqualStrings("setTimeout", diag.tool.?);
+    try expectEqualStrings("market.price", diag.tool.?);
     try host.expectText(diag.output, 0, "1");
     // A later stop replaces the details of an earlier one.
     try expectExecError(error.Failed, box.js.exec("throw new TypeError('bad')", .{

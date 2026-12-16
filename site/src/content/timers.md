@@ -1,8 +1,8 @@
 # Timers
 
-A harness can let guest code wait with `setTimeout` inside a session. A fresh `sandbox.js.exec` run denies timers and stops with `denied`.
+Guest code can wait with `setTimeout` in a fresh `sandbox.js.exec` run, a nested `tools.js.exec` run and a session turn.
 
-The session driver schedules each callback for `session.exec` and resumes the turn at the deadline. A timer alone does not keep a cell alive. The turn ends once no promise remains pending, so await a promise that the callback settles.
+The driver schedules each callback and resumes the run at the deadline. A timer alone does not keep a cell alive. The run ends once no promise remains pending and drops its open timers, so await a promise that the callback settles.
 
 **A host that settles calls by hand schedules timers itself.** A manual cell's [`for await`](#manual) loop fires them instead, unless the cell passes `timers: 'manual'`. A timer arrives in `state.pending` as a call with type `timer`, an `id` and `delayMs`. At the deadline, resolve that call with `null`. If a `timer-cleared` event names the call first, drop the scheduled work.
 

@@ -99,7 +99,7 @@ pub enum RunError {
     },
     /// The guest called a tool outside its grants.
     Denied {
-        /// The call name, such as `fs.readText`, `js.exec` or `setTimeout`.
+        /// The call name, such as `fs.readText` or `js.exec`.
         tool: String,
         /// Output before the call.
         output: Vec<Output>,

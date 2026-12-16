@@ -523,8 +523,8 @@ function routes(
   }
   return {
     admit(call) {
-      // Sessions can use timers and observe unknown tool rejections in the guest.
-      if (call.type === 'timer') return caller ? 'denied' : undefined
+      // Every run fires timers. Only a session observes unknown tool rejections in the guest.
+      if (call.type === 'timer') return undefined
       const files = grants.files
       if (
         files &&

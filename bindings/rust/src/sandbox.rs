@@ -1738,32 +1738,30 @@ impl Driver {
     }
 
     pub(crate) fn admit(&mut self, call: &Call) -> bool {
-        if let Call::Tool { tool, input, .. } = call
-            && (self.session || self.allows(tool))
-        {
-            // Reject the batch before an earlier sibling can change the volume.
-            if tool == "js.exec"
-                && let Err(error) = self.view.js.child_input(input)
-            {
-                self.stop = Some(match error {
-                    HostError::Denied => Stop::Denied(tool.clone()),
-                    _ => Stop::Invalid,
-                });
-                return false;
-            }
-            if self.reserve(input).is_err() {
-                self.stop = Some(Stop::Limited(Limit::Operations));
-                return false;
-            }
+        // Every run fires timers. A session rejects an unknown tool's promise, and a fresh run
+        // stops at the call.
+        let Call::Tool { tool, input, .. } = call else {
             return true;
+        };
+        if !self.session && !self.allows(tool) {
+            self.stop = Some(Stop::Denied(tool.clone()));
+            return false;
         }
-        if !self.session {
-            self.stop = Some(Stop::Denied(match call {
-                Call::Tool { tool, .. } => tool.clone(),
-                Call::Timer { .. } => "setTimeout".into(),
-            }));
+        // Reject the batch before an earlier sibling can change the volume.
+        if tool == "js.exec"
+            && let Err(error) = self.view.js.child_input(input)
+        {
+            self.stop = Some(match error {
+                HostError::Denied => Stop::Denied(tool.clone()),
+                _ => Stop::Invalid,
+            });
+            return false;
         }
-        self.session
+        if self.reserve(input).is_err() {
+            self.stop = Some(Stop::Limited(Limit::Operations));
+            return false;
+        }
+        true
     }
 
     pub(crate) fn dispatch(&self, name: &str, id: u32, input: &Value) -> crate::run::Dispatched {

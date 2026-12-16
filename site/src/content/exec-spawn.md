@@ -169,14 +169,14 @@ The loop yields once, with `approve` and its input. The harness answers `true`, 
 |---|---|---|
 |A supplied tool, synchronous or async|Runs it and returns the value|Runs it inside the loop and returns the value|
 |A tool the sandbox lacks|Stops with `denied` and names it in `tool`|Yields it in `state.pending` for `resolve` or `reject`|
-|`setTimeout`|Stops a fresh run with `denied`|Fires it inside the loop, unless `timers` is `manual`|
+|`setTimeout`|Fires it at the deadline|Fires it inside the loop, unless `timers` is `manual`|
 |A file outside the permissions|Throws an error the guest can catch|Throws an error the guest can catch|
 
 **The loop runs supplied tools, not `resolve`.** A cell driven by hand without `for await` lists supplied calls in `state.pending` too, and the harness answers them itself.
 
 **A view narrows what counts as supplied.** A tool that a [`scope`](#scopes) view or the `tools` option of `exec` leaves out is missing for that run, even when `Sandbox.create` registered it.
 
-**A session turn rejects a missing tool inside the guest.** `session.exec` runs supplied tools like `exec` and also fires [timers](#timers). A missing tool throws an error the guest can catch, and the turn continues.
+**A session turn rejects a missing tool inside the guest.** `session.exec` runs supplied tools and fires [timers](#timers) like `exec`. A missing tool throws an error the guest can catch, and the turn continues.
 
 **Use `exec` when the sandbox owns every tool.** One call returns the result, and a missing tool is a bug the result names. Use `spawn` when the harness keeps its own permission checks, journal or dispatch, or needs a [snapshot](#snapshots) between calls.
 

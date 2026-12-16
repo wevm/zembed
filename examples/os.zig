@@ -267,9 +267,13 @@ fn checkScope(gpa: std.mem.Allocator, view: sdk.Sandbox.View) !void {
     try std.testing.expectError(error.Denied, once);
     try std.testing.expectEqualStrings("market.price", diag.tool.?);
     const bare = try view.scope(.{ .tools = &.{"js"} });
-    const denied = bare.js.exec("text(1); setTimeout(() => {}, 1)", .{ .diagnostics = &diag });
+    // A fresh run fires its timers, then stops at the ungranted call.
+    const denied = bare.js.exec(
+        "await new Promise((r) => setTimeout(r, 1)); text(1); await tools.market.price()",
+        .{ .diagnostics = &diag },
+    );
     try std.testing.expectError(error.Denied, denied);
-    try std.testing.expectEqualStrings("setTimeout", diag.tool.?);
+    try std.testing.expectEqualStrings("market.price", diag.tool.?);
     try std.testing.expectEqualStrings("1", diag.output[0].text);
     if (bare.scope(.{ .tools = &.{"market"} })) |_| {
         return error.Unexpected;

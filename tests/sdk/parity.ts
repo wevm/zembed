@@ -394,6 +394,7 @@ process.stdout.write('Differential (3): session grants and two action budget bou
 
 // A fresh run takes context and bytes, and its messages reach only the event hook.
 // A guest child takes context from its parent, and its messages reach the same hook in order.
+// A fresh run and a guest child fire timers.
 {
   const runs = [
     {
@@ -421,6 +422,15 @@ process.stdout.write('Differential (3): session grants and two action budget bou
       expected:
         'message:a:21|message:b:[{"k":1},[2,3]]|message:c:"refused"|message:d:["ok",[1,2,3]]|text:done',
     },
+    {
+      // Both runs fire timers, and the parent ends without the 50 ms timer.
+      source: `setTimeout(() => text('late'), 50)
+        await new Promise((resolve) => setTimeout(resolve, 1))
+        const child = await tools.js.exec(
+          "await new Promise((resolve) => setTimeout(resolve, 1)); text('nested')")
+        text(child.status + ':' + child.output[0].text)`,
+      expected: 'text:ok:nested',
+    },
   ]
   for (const { source, expected } of runs) {
     let line = ''
@@ -438,7 +448,7 @@ process.stdout.write('Differential (3): session grants and two action budget bou
       assert.equal(answer, line, path)
     }
   }
-  process.stdout.write('Differential (3): inputs and messages in fresh runs and guest children.\n')
+  process.stdout.write('Differential (3): inputs, messages and timers in fresh and child runs.\n')
 }
 
 // Each host builds the same image from the same setup, and every host runs every image.

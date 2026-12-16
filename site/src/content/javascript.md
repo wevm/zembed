@@ -6,7 +6,7 @@ Each call creates a cell, runs it to the end and releases it. The module starts 
 
 The guest calls `text(value)` and `image(dataUrl, detail?)` to produce output. `result.output` lists both kinds in emission order. `text` serializes objects and arrays as JSON. `image` takes a base64 data URL and a detail of `auto`, `low`, `high` or `original`, with `high` as the default.
 
-A fresh run denies timers. A call to `setTimeout` stops it with `denied` and the tool `setTimeout`. Use a [session](#timers) for timers.
+A fresh run fires [timers](#timers). It ends once no promise remains pending and drops a timer that has not fired.
 
 **Example: return a quote with `text`.** The guest passes an object, and `text` serializes it as JSON.
 
