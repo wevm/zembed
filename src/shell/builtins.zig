@@ -3327,6 +3327,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "paste", @import("paste.zig").paste },
     .{ "tr", @import("tr.zig").tr },
     .{ "uniq", @import("uniq.zig").uniq },
+    .{ "wc", @import("wc.zig").wc },
     .{ "nl", @import("nl.zig").nl },
     .{ "head", @import("headtail.zig").head },
     .{ "tail", @import("headtail.zig").tail },

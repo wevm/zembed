@@ -11,7 +11,7 @@ const blank = " \t";
 const max_input = 16 << 20;
 
 pub const names = [_]Str{
-    "sort", "wc", "rev", "tac", "expand", "unexpand", "fold", "column", "fmt",
+    "sort", "rev", "tac", "expand", "unexpand", "fold", "column", "fmt",
 };
 
 fn eq(a: Str, b: Str) bool {
@@ -82,7 +82,6 @@ const commands = blk: {
 // The first string lists switches and the second lists flags that consume a value.
 fn grammar(comptime name: Str) [2]Str {
     if (eq(name, "sort")) return .{ "bfnrsuzC", "kt" };
-    if (eq(name, "wc")) return .{ "clmwL", "" };
     if (eq(name, "expand")) return .{ "i", "t" };
     if (eq(name, "unexpand")) return .{ "a", "t" };
     if (eq(name, "fold")) return .{ "bs", "w" };
@@ -197,9 +196,7 @@ pub fn run(name: Str, ctx: c.Context) c.Error!u8 {
 fn execute(comptime name: Str, ctx: c.Context, o: *const Options) c.Error!u8 {
     assert(ctx.args.len <= max_len);
     if (comptime eq(name, "sort")) return sort(ctx, o);
-    if (comptime eq(name, "wc")) {
-        try counts(ctx, o);
-    } else if (comptime eq(name, "rev")) {
+    if (comptime eq(name, "rev")) {
         try reverse(ctx);
     } else if (comptime eq(name, "tac")) {
         try tac(ctx);
@@ -424,54 +421,6 @@ fn sort(ctx: c.Context, o: *const Options) c.Error!u8 {
         try ctx.out.writeByte(o.end);
     }
     return 0;
-}
-
-fn counts(ctx: c.Context, o: *const Options) c.Error!void {
-    assert(ctx.args.len <= max_len);
-    assert(ctx.stdin.len <= max_len);
-    var n: u32 = 0;
-    for ("lwmcL") |ch| {
-        if (o.flags[ch]) n += 1;
-    }
-    var column: u32 = 0;
-    var longest: u32 = 0;
-    var words: u32 = 0;
-    var inside = false;
-    if (n == 0 or o.flags['w']) for (ctx.stdin) |ch| {
-        const word = !std.ascii.isWhitespace(ch);
-        if (word and !inside) words += 1;
-        inside = word;
-    };
-    if (o.flags['L']) for (ctx.stdin) |ch| {
-        switch (ch) {
-            '\r', '\n', 12 => column = 0,
-            '\t' => column += 8 - column % 8,
-            else => if (std.ascii.isPrint(ch)) {
-                column += 1;
-            },
-        }
-        longest = @max(longest, column);
-    };
-    const chars = if (o.flags['m'])
-        std.unicode.utf8CountCodepoints(ctx.stdin) catch ctx.stdin.len
-    else
-        0;
-    const lines = if (n == 0 or o.flags['l']) mem.countScalar(u8, ctx.stdin, '\n') else 0;
-    const values = [_]u64{ lines, words, chars, ctx.stdin.len, longest };
-    const width = if (n == 1) 1 else if (ctx.input_name != null)
-        std.fmt.count("{d}", .{ctx.stdin.len})
-    else
-        7;
-    var first = true;
-    for ("lwmcL", values) |ch, v| {
-        if (!(if (n == 0) has("lwc", ch) else o.flags[ch])) continue;
-        if (!first) try ctx.out.writeByte(' ');
-        try ctx.out.print("{d:>[1]}", .{ v, width });
-        first = false;
-    }
-    if (ctx.input_name) |path| try ctx.out.print(" {s}", .{path});
-    if (o.count != 0) try ctx.out.writeAll(" -");
-    try ctx.out.writeByte('\n');
 }
 
 fn reverse(ctx: c.Context) c.Error!void {

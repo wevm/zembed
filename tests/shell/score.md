@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7505/8110 (92.5%). Stderr also matches in 7150.
+Matches bash 5.3: 7512/8110 (92.6%). Stderr also matches in 7157.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,20 +8,20 @@ Matches bash 5.3: 7505/8110 (92.5%). Stderr also matches in 7150.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2472 | 2732 | 90.4% | 2293 |
+| oils | 2476 | 2732 | 90.6% | 2297 |
 | brush | 3345 | 3645 | 91.7% | 3192 |
-| agent | 719 | 736 | 97.6% | 717 |
-| utils | 969 | 997 | 97.1% | 948 |
+| agent | 720 | 736 | 97.8% | 718 |
+| utils | 971 | 997 | 97.3% | 950 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6352 | 6803 | 93.3% | 6071 |
+| language | 6357 | 6803 | 93.4% | 6076 |
 | interactive | 453 | 524 | 86.4% | 401 |
-| process | 287 | 347 | 82.7% | 270 |
+| process | 288 | 347 | 82.9% | 271 |
 | filesystem | 255 | 272 | 93.7% | 250 |
-| external | 158 | 164 | 96.3% | 158 |
+| external | 159 | 164 | 96.9% | 159 |
 
 ## Source files by failures
 
@@ -48,10 +48,7 @@ Matches bash 5.3: 7505/8110 (92.5%). Stderr also matches in 7150.
 | brush/compat/compound_cmds/for | 28 | 34 | 82.3% | 28 |
 | brush/compat/well_known_vars | 24 | 30 | 80.0% | 24 |
 | brush/compat/word_expansion/params | 60 | 66 | 90.9% | 58 |
-| oils/assign-extended | 33 | 39 | 84.6% | 33 |
-| oils/builtin-process | 18 | 24 | 75.0% | 17 |
 | oils/builtin-type-bash | 25 | 31 | 80.6% | 25 |
-| oils/parse-errors | 21 | 27 | 77.7% | 17 |
 | oils/vars-special | 34 | 40 | 85.0% | 33 |
 | utils/fd/basic | 24 | 30 | 80.0% | 24 |
 | utils/rg/basic | 31 | 37 | 83.7% | 31 |
@@ -61,12 +58,15 @@ Matches bash 5.3: 7505/8110 (92.5%). Stderr also matches in 7150.
 | brush/compat/errors | 77 | 82 | 93.9% | 73 |
 | brush/compat/functions | 19 | 24 | 79.1% | 19 |
 | oils/array | 73 | 78 | 93.5% | 67 |
+| oils/assign-extended | 34 | 39 | 87.1% | 34 |
 | oils/ble-features | 4 | 9 | 44.4% | 4 |
 | oils/ble-idioms | 21 | 26 | 80.7% | 21 |
 | oils/bugs | 23 | 28 | 82.1% | 21 |
+| oils/builtin-process | 19 | 24 | 79.1% | 18 |
 | oils/builtin-trap-bash | 18 | 23 | 78.2% | 18 |
 | oils/glob | 34 | 39 | 87.1% | 34 |
 | oils/here-doc | 31 | 36 | 86.1% | 30 |
+| oils/parse-errors | 22 | 27 | 81.4% | 18 |
 | oils/redirect | 34 | 39 | 87.1% | 28 |
 | oils/var-op-patsub | 23 | 28 | 82.1% | 23 |
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
@@ -164,8 +164,6 @@ Matches bash 5.3: 7505/8110 (92.5%). Stderr also matches in 7150.
 | oils/var-sub-quote | 39 | 41 | 95.1% | 39 |
 | utils/basename/basic | 7 | 9 | 77.7% | 7 |
 | utils/sum/basic | 19 | 21 | 90.4% | 19 |
-| utils/wc/basic | 9 | 11 | 81.8% | 9 |
-| agent/view | 61 | 62 | 98.3% | 61 |
 | brush/compat/assignments | 8 | 9 | 88.8% | 8 |
 | brush/compat/basic | 16 | 17 | 94.1% | 15 |
 | brush/compat/builtins/alias | 39 | 40 | 97.5% | 39 |
@@ -209,7 +207,6 @@ Matches bash 5.3: 7505/8110 (92.5%). Stderr also matches in 7150.
 | oils/extglob-match | 28 | 29 | 96.5% | 28 |
 | oils/posix | 13 | 14 | 92.8% | 13 |
 | oils/prompt | 32 | 33 | 96.9% | 30 |
-| oils/redirect-command | 22 | 23 | 95.6% | 22 |
 | oils/var-op-len | 8 | 9 | 88.8% | 8 |
 | oils/var-op-slice | 21 | 22 | 95.4% | 21 |
 | oils/var-sub | 5 | 6 | 83.3% | 4 |
@@ -233,6 +230,7 @@ Matches bash 5.3: 7505/8110 (92.5%). Stderr also matches in 7150.
 | agent/tools | 75 | 75 | 100.0% | 75 |
 | agent/top-shapes | 47 | 47 | 100.0% | 47 |
 | agent/vars-quotes | 22 | 22 | 100.0% | 22 |
+| agent/view | 62 | 62 | 100.0% | 62 |
 | brush/brush/brushctl | 8 | 8 | 100.0% | 8 |
 | brush/brush/command_substitution | 17 | 17 | 100.0% | 17 |
 | brush/brush/here_documents | 11 | 11 | 100.0% | 11 |
@@ -309,6 +307,7 @@ Matches bash 5.3: 7505/8110 (92.5%). Stderr also matches in 7150.
 | oils/nul-bytes | 16 | 16 | 100.0% | 16 |
 | oils/osh-bugs | 4 | 4 | 100.0% | 1 |
 | oils/print-source-code | 4 | 4 | 100.0% | 4 |
+| oils/redirect-command | 23 | 23 | 100.0% | 23 |
 | oils/redirect-multi | 13 | 13 | 100.0% | 12 |
 | oils/serialize | 10 | 10 | 100.0% | 10 |
 | oils/sh-func | 12 | 12 | 100.0% | 12 |
@@ -366,6 +365,7 @@ Matches bash 5.3: 7505/8110 (92.5%). Stderr also matches in 7150.
 | utils/touch/basic | 16 | 16 | 100.0% | 16 |
 | utils/tr/basic | 27 | 27 | 100.0% | 27 |
 | utils/uniq/basic | 19 | 19 | 100.0% | 19 |
+| utils/wc/basic | 11 | 11 | 100.0% | 11 |
 | utils/which/basic | 5 | 5 | 100.0% | 5 |
 | utils/xargs/basic | 25 | 25 | 100.0% | 25 |
 

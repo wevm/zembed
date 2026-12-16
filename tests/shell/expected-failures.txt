@@ -27,7 +27,6 @@ oils/assign-extended/5 stdout
 oils/assign-extended/7 stdout
 oils/assign-extended/9 stdout,files
 oils/assign-extended/10 stdout
-oils/assign-extended/21 status,stdout
 oils/background/5 status
 oils/background/13 stdout
 oils/ble-features/0 stdout
@@ -97,7 +96,6 @@ oils/builtin-printf/51 stdout
 oils/builtin-process/5 stdout
 oils/builtin-process/8 stdout
 oils/builtin-process/20 stdout
-oils/builtin-process/21 stdout
 oils/builtin-process/24 stdout
 oils/builtin-process/25 stdout
 oils/builtin-read/45 stdout,files
@@ -176,8 +174,7 @@ oils/nameref/26 status,stdout
 oils/nameref/29 stdout
 oils/paren-ambiguity/1 status,stdout
 oils/paren-ambiguity/8 status,stdout
-oils/parse-errors/0 status,stdout
-oils/parse-errors/1 status,stdout
+oils/parse-errors/1 stdout
 oils/parse-errors/12 status,stdout
 oils/parse-errors/22 stdout
 oils/parse-errors/23 status,stdout
@@ -200,7 +197,6 @@ oils/redirect/27 stdout,files
 oils/redirect/30 files
 oils/redirect/32 status,stdout
 oils/redirect/40 stdout,files
-oils/redirect-command/13 status,stdout
 oils/regex/16 stdout
 oils/regex/31 stdout
 oils/sh-options/9 stdout
@@ -574,7 +570,6 @@ agent/procs/63 stdout
 agent/procs/64 stdout
 agent/text/50 stdout
 agent/text/52 stdout
-agent/view/59 status,stdout
 utils/base64/basic/14 status,stdout,files
 utils/basename/basic/7 stdout
 utils/basename/basic/8 stdout
@@ -601,5 +596,3 @@ utils/sed/regex/15 stdout
 utils/sed/regex/17 stdout
 utils/sum/basic/14 stdout
 utils/sum/basic/15 stdout
-utils/wc/basic/4 status,stdout
-utils/wc/basic/10 stdout
