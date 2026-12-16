@@ -14,66 +14,14 @@ import type {
 import { HostError } from '../Sandbox.js'
 import type { Store } from '../Sandbox.js'
 import type * as Shell from '../Shell.js'
+import * as Abi from './Abi.js'
 import type * as Stored from './Stored.js'
 import * as Wasm from './Wasm.js'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
 const max = 0xffffffff
-// Wire order matches src/files/volume.zig and bridge.zig.
-const op = {
-  scope: 0,
-  seed: 1,
-  read: 2,
-  text: 3,
-  append: 4,
-  create: 5,
-  replace: 6,
-  edit: 7,
-  all: 8,
-  put: 9,
-  overwrite: 10,
-  upsert: 11,
-  stat: 12,
-  list: 13,
-  mkdir: 14,
-  rename: 15,
-  remove: 16,
-  copy: 17,
-  truncate: 18,
-  glob: 19,
-  mkdtemp: 20,
-  chmod: 21,
-  utimes: 22,
-  symlink: 23,
-  readlink: 24,
-  lstat: 25,
-  link: 26,
-  chown: 27,
-} as const
-const errors: Readonly<Record<number, HostError['code']>> = {
-  4: 'denied',
-  5: 'limit',
-  6: 'invalid-path',
-  7: 'invalid-range',
-  8: 'invalid-text',
-  9: 'unsupported',
-  10: 'not-found',
-  11: 'not-directory',
-  12: 'is-directory',
-  13: 'not-empty',
-  14: 'already-exists',
-  15: 'syntax',
-  16: 'loop',
-  32: 'already-exists',
-  33: 'corrupt',
-  34: 'gap',
-  35: 'mismatch',
-  36: 'ownership-lost',
-  37: 'retired',
-  38: 'storage',
-  39: 'uncertain',
-}
+const errors: Readonly<Record<number, HostError['code']>> = Abi.fileErrors
 
 type Exports = {
   memory: WebAssembly.Memory
@@ -225,7 +173,7 @@ function call(machine: Machine, request: Request) {
   const { cwd, read, write } = access
   // Read the clock before the slab holds this request, since a host clock may call back in.
   // A scope stamps nothing, so creation draws no clock reading. A throwing clock reads zero.
-  const now = request.op === op.scope ? undefined : (request.time ?? wall(machine))
+  const now = request.op === Abi.fileOps.scope ? undefined : (request.time ?? wall(machine))
   const path =
     typeof request.path === 'string' && request.path === machine.input?.path
       ? request.path
@@ -254,10 +202,10 @@ function call(machine: Machine, request: Request) {
   const upload =
     typeof a !== 'string' &&
     lengthOf(a) >= 32 << 10 &&
-    (request.op === op.put ||
-      request.op === op.overwrite ||
-      request.op === op.seed ||
-      request.op === op.upsert)
+    (request.op === Abi.fileOps.put ||
+      request.op === Abi.fileOps.overwrite ||
+      request.op === Abi.fileOps.seed ||
+      request.op === Abi.fileOps.upsert)
       ? borrow(a)
       : undefined
   const { handle, wasm } = machine
@@ -446,29 +394,29 @@ function id(value: number) {
 
 function bind(machine: Machine, access: Access): Files {
   function stat(path: string) {
-    return call(machine, { access, op: op.stat, path })
+    return call(machine, { access, op: Abi.fileOps.stat, path })
   }
   return {
     async access(path) {
       stat(path)
     },
     async appendFile(path, a) {
-      const reply = call(machine, { access, op: op.append, path, a })
+      const reply = call(machine, { access, op: Abi.fileOps.append, path, a })
       return written(machine, reply)
     },
     async chmod(path, mode) {
-      call(machine, { access, op: op.chmod, path, start: id(mode) & 0o7777 })
+      call(machine, { access, op: Abi.fileOps.chmod, path, start: id(mode) & 0o7777 })
     },
     async chown(path, uid, gid) {
-      call(machine, { access, op: op.chown, path, start: id(uid), end: id(gid) })
+      call(machine, { access, op: Abi.fileOps.chown, path, start: id(uid), end: id(gid) })
     },
     async copyFile(path, a, options = {}) {
-      call(machine, { access, op: op.copy, path, a, start: options.exclusive ? 1 : 0 })
+      call(machine, { access, op: Abi.fileOps.copy, path, a, start: options.exclusive ? 1 : 0 })
     },
     async cp(path, a, options = {}) {
       call(machine, {
         access,
-        op: op.copy,
+        op: Abi.fileOps.copy,
         path,
         a,
         start: options.force === false ? 3 : 2,
@@ -486,7 +434,7 @@ function bind(machine: Machine, access: Access): Files {
       if (!file || typeof replaceAll !== 'boolean') throw new HostError('unsupported')
       const reply = call(machine, {
         access,
-        op: replaceAll ? op.all : op.edit,
+        op: replaceAll ? Abi.fileOps.all : Abi.fileOps.edit,
         retry: options.request,
         file,
         path: text(file.path),
@@ -498,27 +446,31 @@ function bind(machine: Machine, access: Access): Files {
       return commit(machine, reply)
     },
     async glob(path) {
-      return names(call(machine, { access, op: op.glob, path }))
+      return names(call(machine, { access, op: Abi.fileOps.glob, path }))
     },
     async link(path, a) {
-      call(machine, { access, op: op.link, path, a: text(a) })
+      call(machine, { access, op: Abi.fileOps.link, path, a: text(a) })
     },
     async lstat(path) {
-      return stats(call(machine, { access, op: op.lstat, path }))
+      return stats(call(machine, { access, op: Abi.fileOps.lstat, path }))
     },
     async mkdir(path, options = {}) {
-      call(machine, { access, op: op.mkdir, path, whole: options.recursive ?? false })
+      call(machine, { access, op: Abi.fileOps.mkdir, path, whole: options.recursive ?? false })
     },
     async mkdtemp(path) {
-      return pathOf(call(machine, { access, op: op.mkdtemp, path }))
+      return pathOf(call(machine, { access, op: Abi.fileOps.mkdtemp, path }))
     },
     readdir: (async (path: string, options: { withFileTypes?: boolean } = {}) => {
-      const entries = names(call(machine, { access, op: op.list, path }))
+      const entries = names(call(machine, { access, op: Abi.fileOps.list, path }))
       if (!options.withFileTypes) return entries
       return entries.map((name) => ({
         name,
         type: stats(
-          call(machine, { access, op: op.lstat, path: path === '.' ? name : `${path}/${name}` }),
+          call(machine, {
+            access,
+            op: Abi.fileOps.lstat,
+            path: path === '.' ? name : `${path}/${name}`,
+          }),
         ).type,
       }))
     }) as Files['readdir'],
@@ -532,19 +484,19 @@ function bind(machine: Machine, access: Access): Files {
         throw new HostError('invalid-range')
       const start = offset === undefined ? 0 : Math.min(max, Number(offset))
       const end = range ? index(range.length) : max
-      const reply = call(machine, { access, op: op.read, path, start, end })
+      const reply = call(machine, { access, op: Abi.fileOps.read, path, start, end })
       return options === 'utf8'
         ? new TextDecoder(undefined, { ignoreBOM: true }).decode(data(reply))
         : new Uint8Array(data(reply))
     }) as Files['readFile'],
     async readlink(path) {
-      return decoder.decode(data(call(machine, { access, op: op.readlink, path })))
+      return decoder.decode(data(call(machine, { access, op: Abi.fileOps.readlink, path })))
     },
     async readText(path, options = {}) {
       const { startLine = 1, lineCount = max } = options
       const reply = call(machine, {
         access,
-        op: op.text,
+        op: Abi.fileOps.text,
         path: text(path),
         start: index(startLine),
         end: index(lineCount),
@@ -569,12 +521,12 @@ function bind(machine: Machine, access: Access): Files {
       return pathOf(stat(path))
     },
     async rename(path, a) {
-      call(machine, { access, op: op.rename, path, a })
+      call(machine, { access, op: Abi.fileOps.rename, path, a })
     },
     async rm(path, options = {}) {
       call(machine, {
         access,
-        op: op.remove,
+        op: Abi.fileOps.remove,
         path,
         whole: options.recursive ?? false,
         start: options.force ? 1 : 0,
@@ -584,17 +536,17 @@ function bind(machine: Machine, access: Access): Files {
       return stats(stat(path))
     },
     async symlink(target, path) {
-      call(machine, { access, op: op.symlink, path: text(path), a: text(target) })
+      call(machine, { access, op: Abi.fileOps.symlink, path: text(path), a: text(target) })
     },
     async truncate(path, length = 0) {
-      call(machine, { access, op: op.truncate, path, start: index(length) })
+      call(machine, { access, op: Abi.fileOps.truncate, path, start: index(length) })
     },
     async unlink(path) {
-      call(machine, { access, op: op.remove, path, start: 2 })
+      call(machine, { access, op: Abi.fileOps.remove, path, start: 2 })
     },
     async utimes(path, atime, mtime) {
       const b = times(milliseconds(atime), milliseconds(mtime))
-      call(machine, { access, op: op.utimes, path, b })
+      call(machine, { access, op: Abi.fileOps.utimes, path, b })
     },
     async writeFile(path, data, options) {
       const mode = options?.mode
@@ -602,7 +554,9 @@ function bind(machine: Machine, access: Access): Files {
         throw new HostError('unsupported')
       const reply = call(machine, {
         access,
-        op: mode ? { create: op.put, replace: op.overwrite }[mode] : op.upsert,
+        op: mode
+          ? { create: Abi.fileOps.put, replace: Abi.fileOps.overwrite }[mode]
+          : Abi.fileOps.upsert,
         path,
         a: data,
       })
@@ -614,9 +568,9 @@ function bind(machine: Machine, access: Access): Files {
       if (typeof path !== 'string')
         return commit(
           machine,
-          call(machine, { access, op: op.replace, file: path, path: text(path.path), a }),
+          call(machine, { access, op: Abi.fileOps.replace, file: path, path: text(path.path), a }),
         )
-      return commit(machine, call(machine, { access, op: op.create, path: text(path), a }))
+      return commit(machine, call(machine, { access, op: Abi.fileOps.create, path: text(path), a }))
     },
   }
 }
@@ -642,20 +596,22 @@ function provide(machine: Machine, access: Access, request: FileRequest): Json {
   // Writes stamp the cell's clock, so a deterministic cell repeats its file times.
   const { time } = request
   if ('from' in request) {
-    call(machine, { access, op: op[request.op], path: request.from, a: request.to, time })
+    call(machine, { access, op: Abi.fileOps[request.op], path: request.from, a: request.to, time })
     return {}
   }
   const { path } = request
   if (request.op === 'read') {
     try {
-      const meta = stats(call(machine, { access, op: op.lstat, path }))
+      const meta = stats(call(machine, { access, op: Abi.fileOps.lstat, path }))
       const { size: _, type, ...fields } = meta
       if (type === 'directory') return { kind: 'dir', ...fields }
       if (type === 'symlink') {
-        const target = decoder.decode(data(call(machine, { access, op: op.readlink, path })))
+        const target = decoder.decode(
+          data(call(machine, { access, op: Abi.fileOps.readlink, path })),
+        )
         return { kind: 'link', target, ...fields }
       }
-      const bytes = toBase64(data(call(machine, { access, op: op.read, path })))
+      const bytes = toBase64(data(call(machine, { access, op: Abi.fileOps.read, path })))
       return { kind: 'file', ...fields, data: bytes }
     } catch (error) {
       if (error instanceof HostError && error.code === 'not-found') return { kind: 'none' }
@@ -663,27 +619,42 @@ function provide(machine: Machine, access: Access, request: FileRequest): Json {
     }
   }
   if (request.op === 'list') {
-    const entries = names(call(machine, { access, op: op.list, path }))
+    const entries = names(call(machine, { access, op: Abi.fileOps.list, path }))
     return {
       entries: entries.map((name) => {
-        const entry = stats(call(machine, { access, op: op.lstat, path: `${path}/${name}` }))
+        const entry = stats(
+          call(machine, { access, op: Abi.fileOps.lstat, path: `${path}/${name}` }),
+        )
         return [name, { directory: 'dir', file: 'file', symlink: 'link' }[entry.type]]
       }),
     }
   }
   if (request.op === 'chmod')
-    call(machine, { access, op: op.chmod, path, start: request.mode & 0o7777, time })
+    call(machine, { access, op: Abi.fileOps.chmod, path, start: request.mode & 0o7777, time })
   else if (request.op === 'chown')
-    call(machine, { access, op: op.chown, path, start: request.uid, end: request.gid, time })
+    call(machine, {
+      access,
+      op: Abi.fileOps.chown,
+      path,
+      start: request.uid,
+      end: request.gid,
+      time,
+    })
   else if (request.op === 'utimes')
-    call(machine, { access, op: op.utimes, path, b: times(request.atime, request.mtime), time })
+    call(machine, {
+      access,
+      op: Abi.fileOps.utimes,
+      path,
+      b: times(request.atime, request.mtime),
+      time,
+    })
   else if (request.op === 'symlink')
-    call(machine, { access, op: op.symlink, path, a: request.target, time })
+    call(machine, { access, op: Abi.fileOps.symlink, path, a: request.target, time })
   else if ('data' in request)
     call(machine, {
       access,
       path,
-      op: request.op === 'append' ? op.append : op.upsert,
+      op: request.op === 'append' ? Abi.fileOps.append : Abi.fileOps.upsert,
       a: fromBase64(request.data),
       time,
     })
@@ -692,7 +663,7 @@ function provide(machine: Machine, access: Access, request: FileRequest): Json {
     call(machine, {
       access,
       path,
-      op: request.op === 'mkdir' ? op.mkdir : op.remove,
+      op: request.op === 'mkdir' ? Abi.fileOps.mkdir : Abi.fileOps.remove,
       whole: true,
       time,
     })
@@ -735,7 +706,7 @@ function view(machine: Machine, access: Access): View {
     script: (options) => script(machine, access, options),
     scope(options, revoked) {
       const next = narrow(access, options)
-      call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
+      call(machine, { access, op: Abi.fileOps.scope, path: next.cwd, a: next.read, b: next.write })
       return view(machine, { ...next, revoked })
     },
   }
@@ -818,9 +789,9 @@ function serve(backend: Backend, wasm: Exports, call: number[]): number {
   }
   try {
     const name = decoder.decode(memory(path, pathLength))
-    if (op === 0) reply(backend.read(name))
-    else if (op === 1) backend.write(name, memory(arg, argLength).slice())
-    else if (op === 2) {
+    if (op === Abi.backendOps.read) reply(backend.read(name))
+    else if (op === Abi.backendOps.write) backend.write(name, memory(arg, argLength).slice())
+    else if (op === Abi.backendOps.list) {
       const parts: number[] = []
       for (const entry of backend.list(name)) {
         const bytes = encoder.encode(entry.name)
@@ -828,15 +799,16 @@ function serve(backend: Backend, wasm: Exports, call: number[]): number {
         parts.push(kind(entry.type), ...bytes, 0)
       }
       reply(Uint8Array.from(parts))
-    } else if (op === 3) {
+    } else if (op === Abi.backendOps.stat) {
       const stat = backend.stat(name)
       const bytes = new Uint8Array(9)
       bytes[0] = kind(stat.type)
       new DataView(bytes.buffer).setBigUint64(1, BigInt(stat.size), true)
       reply(bytes)
-    } else if (op === 4) backend.mkdir(name)
-    else if (op === 5) backend.remove(name)
-    else if (op === 6) backend.rename(name, decoder.decode(memory(arg, argLength)))
+    } else if (op === Abi.backendOps.mkdir) backend.mkdir(name)
+    else if (op === Abi.backendOps.remove) backend.remove(name)
+    else if (op === Abi.backendOps.rename)
+      backend.rename(name, decoder.decode(memory(arg, argLength)))
     else return 7
     return 0
   } catch (error) {
@@ -909,7 +881,7 @@ export async function create(
   const access = { cwd: root, read: root, write: root }
   try {
     for (const [path, a] of Object.entries(options.files ?? {}))
-      call(machine, { access, op: op.seed, path, a })
+      call(machine, { access, op: Abi.fileOps.seed, path, a })
     const next = narrow(access, options)
     if (options.store) {
       const { open } = await import('./Stored.js')
@@ -924,7 +896,7 @@ export async function create(
       })
       machine.binding = machine.stored.binding
     }
-    call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
+    call(machine, { access, op: Abi.fileOps.scope, path: next.cwd, a: next.read, b: next.write })
     if (machine.stored) await machine.stored.publish()
     return {
       view: view(machine, next),

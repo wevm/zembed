@@ -1,0 +1,84 @@
+// The only copy of the codes, names and bounds that every SDK shares. `zig build abi` writes
+// include/zembed.h and each SDK's table from it, and `zig build abi-check` fails when one
+// differs. Never renumber a code: snapshots, stores and older hosts read them.
+//
+// A name is PascalCase. Rust and Zig use it as written, Swift in lowerCamelCase, and
+// TypeScript in kebab-case unless the table says camel or the entry sets `ts`.
+.{
+    // Statuses of a private volume or shell call (src/files/bridge.zig). Codes 0 to 3 succeed.
+    .file_errors = .{
+        .{ .code = 4, .name = "Denied" },
+        .{ .code = 5, .name = "Limit" },
+        .{ .code = 6, .name = "InvalidPath" },
+        .{ .code = 7, .name = "InvalidRange" },
+        .{ .code = 8, .name = "InvalidText" },
+        .{ .code = 9, .name = "Unsupported" },
+        .{ .code = 10, .name = "NotFound" },
+        .{ .code = 11, .name = "NotDirectory" },
+        .{ .code = 12, .name = "IsDirectory" },
+        .{ .code = 13, .name = "NotEmpty" },
+        // TypeScript reads an existing entry as `already-exists`, as a stored machine's.
+        .{ .code = 14, .name = "Exists", .ts = "already-exists" },
+        .{ .code = 15, .name = "Syntax" },
+        .{ .code = 16, .name = "Loop" },
+        .{ .code = 32, .name = "AlreadyExists" },
+        .{ .code = 33, .name = "Corrupt" },
+        .{ .code = 34, .name = "Gap" },
+        .{ .code = 35, .name = "Mismatch" },
+        .{ .code = 36, .name = "OwnershipLost" },
+        .{ .code = 37, .name = "Retired" },
+        .{ .code = 38, .name = "Storage" },
+        .{ .code = 39, .name = "Uncertain" },
+    },
+    // Operations of a private volume call, in `Operation` order (src/files/volume.zig).
+    .file_ops = .{
+        "Scope", "Seed",   "Read",    "Text",      "Append",   "Create", "Replace",
+        "Edit",  "All",    "Put",     "Overwrite", "Upsert",   "Stat",   "List",
+        "Mkdir", "Rename", "Remove",  "Copy",      "Truncate", "Glob",   "Mkdtemp",
+        "Chmod", "Utimes", "Symlink", "Readlink",  "Lstat",    "Link",   "Chown",
+    },
+    // Calls to a host fs backend (`Backend` in src/files/volume.zig).
+    .backend_ops = .{ "Read", "Write", "List", "Stat", "Mkdir", "Remove", "Rename" },
+    // Replies of a host fs backend (`Failure` in src/files/volume.zig). Code 0 succeeds.
+    .backend_failures = .{ "Ok", "NotFound", "Exists", "NotDirectory", "IsDirectory", "NotEmpty", "Denied", "Storage" },
+    // A cell's stop after a step (`State` in src/cell/cell.zig).
+    .states = .{ "Waiting", "Ok", "Failed", "Paused" },
+    // The resource that stopped a run. The engine reports codes 1 and 2. TypeScript spells
+    // each in camelCase, as the guest wire does.
+    .limits = .{ "None", "Fuel", "MemoryBytes", "Operations", "OutputBytes" },
+    // Libraries a JavaScript tool selects, by their tsconfig `lib` names.
+    .libraries = .{ "esnext", "esnext.intl", "esnext.temporal", "node", "web" },
+    // Event types in a report, by their TypeScript spelling.
+    .events = .{ "tool", "timer", "timer-cleared", "message", "text", "image", "audio", "store", "log", "notice", "yield" },
+    // Names a custom tool cannot take, since the sandbox or the guest proxy owns them.
+    .reserved_tools = .{ "js", "fs", "sh", "net", "scope", "close", "capabilities", "declarations", "id", "invoke", "revoke" },
+    .reserved_names = .{
+        "then",             "__proto__",        "constructor",          "toString",
+        "valueOf",          "hasOwnProperty",   "propertyIsEnumerable", "isPrototypeOf",
+        "toLocaleString",   "__defineGetter__", "__defineSetter__",     "__lookupGetter__",
+        "__lookupSetter__",
+    },
+    // Defaults and bounds, by their Rust and Zig names.
+    .bounds = .{
+        .{ .name = "memory_bytes", .value = 67108864 },
+        .{ .name = "min_memory_bytes", .value = 2097152 },
+        .{ .name = "max_checks", .value = 1000000 },
+        .{ .name = "fuel", .value = 10000000000 },
+        .{ .name = "fuel_per_check", .value = 10000 },
+        .{ .name = "session_slice", .value = 10000 },
+        .{ .name = "max_pending", .value = 256 },
+        .{ .name = "max_depth", .value = 16 },
+        .{ .name = "max_handlers", .value = 256 },
+        .{ .name = "max_json_bytes", .value = 67108864 },
+        .{ .name = "max_output_bytes", .value = 16777216 },
+        .{ .name = "max_report_bytes", .value = 16777216 },
+        .{ .name = "max_snapshot_bytes", .value = 8388608 },
+        .{ .name = "max_context_bytes", .value = 1048576 },
+        .{ .name = "max_handles", .value = 256 },
+        .{ .name = "max_handle_bytes", .value = 8388608 },
+        .{ .name = "storage_bytes", .value = 1048576 },
+        .{ .name = "max_redirects", .value = 5 },
+        .{ .name = "max_body_bytes", .value = 1048576 },
+        .{ .name = "max_run_name", .value = 255 },
+    },
+}

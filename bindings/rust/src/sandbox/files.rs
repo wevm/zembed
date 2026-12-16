@@ -340,7 +340,7 @@ impl Files {
         };
         for (path, data) in options.files {
             root.call(Request {
-                op: 1,
+                op: crate::abi::op::SEED,
                 path: path.as_bytes(),
                 a: &data,
                 ..Request::default()
@@ -393,7 +393,7 @@ impl Files {
                 child.write = roots(write)?;
             }
             self.call(Request {
-                op: 0,
+                op: crate::abi::op::SCOPE,
                 path: child.cwd.as_bytes(),
                 a: child.read.as_bytes(),
                 b: child.write.as_bytes(),
@@ -466,14 +466,14 @@ impl Files {
     /// Rejects closed views, missing, invalid or denied paths, and a chain of more than 40
     /// links with [`HostError::Loop`].
     pub fn stat(&self, path: &[u8]) -> Result<Stat, HostError> {
-        self.describe(12, path)
+        self.describe(crate::abi::op::STAT, path)
     }
 
     /// Describe a final symbolic link itself instead of its target.
     /// # Errors
     /// Returns the same errors as [`Self::stat`].
     pub fn lstat(&self, path: &[u8]) -> Result<Stat, HostError> {
-        self.describe(25, path)
+        self.describe(crate::abi::op::LSTAT, path)
     }
 
     fn describe(&self, op: u32, path: &[u8]) -> Result<Stat, HostError> {
@@ -507,7 +507,7 @@ impl Files {
     /// Rejects missing or denied paths, and a backend with [`HostError::Unsupported`].
     pub fn chmod(&self, path: &[u8], mode: u32) -> Result<(), HostError> {
         self.call(Request {
-            op: 21,
+            op: crate::abi::op::CHMOD,
             path,
             start: mode & 0o7777,
             ..Request::default()
@@ -520,7 +520,7 @@ impl Files {
     /// Returns the same errors as [`Self::chmod`].
     pub fn chown(&self, path: &[u8], uid: u32, gid: u32) -> Result<(), HostError> {
         self.call(Request {
-            op: 27,
+            op: crate::abi::op::CHOWN,
             path,
             start: uid,
             end: gid,
@@ -539,7 +539,7 @@ impl Files {
         atime.copy_from_slice(&nanoseconds(atime_ms)?.to_le_bytes());
         mtime.copy_from_slice(&nanoseconds(mtime_ms)?.to_le_bytes());
         self.call(Request {
-            op: 22,
+            op: crate::abi::op::UTIMES,
             path,
             b: &times,
             ..Request::default()
@@ -553,7 +553,7 @@ impl Files {
     /// Rejects an existing path, a missing parent and denied writes.
     pub fn symlink(&self, target: &[u8], path: &[u8]) -> Result<(), HostError> {
         self.call(Request {
-            op: 23,
+            op: crate::abi::op::SYMLINK,
             path,
             a: target,
             ..Request::default()
@@ -568,7 +568,7 @@ impl Files {
     pub fn readlink(&self, path: &[u8]) -> Result<Vec<u8>, HostError> {
         Ok(self
             .call(Request {
-                op: 24,
+                op: crate::abi::op::READLINK,
                 path,
                 ..Request::default()
             })?
@@ -580,7 +580,7 @@ impl Files {
     /// Rejects directories, an existing destination and denied paths.
     pub fn link(&self, path: &[u8], dest: &[u8]) -> Result<(), HostError> {
         self.call(Request {
-            op: 26,
+            op: crate::abi::op::LINK,
             path,
             a: dest,
             ..Request::default()
@@ -620,7 +620,7 @@ impl Files {
     /// # Errors
     /// Rejects closed views and absent, non-directory or denied paths.
     pub fn readdir(&self, path: &[u8]) -> Result<Vec<Vec<u8>>, HostError> {
-        self.names(13, path)
+        self.names(crate::abi::op::LIST, path)
     }
 
     /// Inspect each child in directory order. A symbolic link reports itself.
@@ -645,7 +645,7 @@ impl Files {
     /// # Errors
     /// Rejects closed views and invalid or denied patterns.
     pub fn glob(&self, pattern: &[u8]) -> Result<Vec<Vec<u8>>, HostError> {
-        self.names(19, pattern)
+        self.names(crate::abi::op::GLOB, pattern)
     }
 
     /// Create a directory and optionally its missing parents.
@@ -653,7 +653,7 @@ impl Files {
     /// Rejects denied writes, unavailable parents and name collisions.
     pub fn mkdir(&self, path: &[u8], recursive: bool) -> Result<(), HostError> {
         self.call(Request {
-            op: 14,
+            op: crate::abi::op::MKDIR,
             path,
             whole: recursive,
             ..Request::default()
@@ -667,7 +667,7 @@ impl Files {
     pub fn mkdtemp(&self, prefix: &[u8]) -> Result<Vec<u8>, HostError> {
         Ok(self
             .call(Request {
-                op: 20,
+                op: crate::abi::op::MKDTEMP,
                 path: prefix,
                 ..Request::default()
             })?
@@ -679,7 +679,7 @@ impl Files {
     /// Rejects denied paths, unavailable parents and incompatible destinations.
     pub fn rename(&self, path: &[u8], dest: &[u8]) -> Result<(), HostError> {
         self.call(Request {
-            op: 15,
+            op: crate::abi::op::RENAME,
             path,
             a: dest,
             ..Request::default()
@@ -689,7 +689,7 @@ impl Files {
 
     fn remove(&self, path: &[u8], recursive: bool, flags: u32) -> Result<(), HostError> {
         self.call(Request {
-            op: 16,
+            op: crate::abi::op::REMOVE,
             path,
             whole: recursive,
             start: flags,
@@ -724,7 +724,7 @@ impl Files {
     /// Rejects directories, denied paths, missing sources and exclusive collisions.
     pub fn copy_file(&self, path: &[u8], dest: &[u8], exclusive: bool) -> Result<(), HostError> {
         self.call(Request {
-            op: 17,
+            op: crate::abi::op::COPY,
             path,
             a: dest,
             start: u32::from(exclusive),
@@ -744,7 +744,7 @@ impl Files {
         force: bool,
     ) -> Result<(), HostError> {
         self.call(Request {
-            op: 17,
+            op: crate::abi::op::COPY,
             path,
             a: dest,
             start: 2 | u32::from(!force),
@@ -759,7 +759,7 @@ impl Files {
     /// Rejects missing or denied files and exhausted capacity.
     pub fn truncate(&self, path: &[u8], length: u32) -> Result<(), HostError> {
         self.call(Request {
-            op: 18,
+            op: crate::abi::op::TRUNCATE,
             path,
             start: length,
             ..Request::default()
@@ -774,7 +774,7 @@ impl Files {
         let (offset, end) = range.unwrap_or((0, u32::MAX));
         Ok(self
             .call(Request {
-                op: 2,
+                op: crate::abi::op::READ,
                 path,
                 start: u32::try_from(offset).unwrap_or(u32::MAX),
                 end,
@@ -801,7 +801,7 @@ impl Files {
     pub fn read_text(&self, path: &str, lines: Option<(u32, u32)>) -> Result<Text, HostError> {
         let (start, end) = lines.unwrap_or((1, u32::MAX));
         let reply = self.call(Request {
-            op: 3,
+            op: crate::abi::op::TEXT,
             path: path.as_bytes(),
             start,
             end,
@@ -861,7 +861,7 @@ impl Files {
     pub fn append_file(&self, path: &[u8], data: &[u8]) -> Result<Commit, HostError> {
         self.change(
             Request {
-                op: 4,
+                op: crate::abi::op::APPEND,
                 path,
                 a: data,
                 ..Request::default()
@@ -877,9 +877,9 @@ impl Files {
         self.change(
             Request {
                 op: match mode {
-                    Mode::Create => 9,
-                    Mode::Replace => 10,
-                    Mode::Upsert => 11,
+                    Mode::Create => crate::abi::op::PUT,
+                    Mode::Replace => crate::abi::op::OVERWRITE,
+                    Mode::Upsert => crate::abi::op::UPSERT,
                 },
                 path,
                 a: data,

@@ -215,6 +215,8 @@ pub fn build(b: *std.Build) void {
     wasm_step.dependOn(&b.addInstallBinFile(cell_wasm, "zembed-cell.wasm").step);
     const fs_step = b.step("wasm-fs", "Build the standalone private filesystem");
     wasm_step.dependOn(fs_step);
+    // The codes every SDK shares, generated from src/abi/contract.zon.
+    const abi_module = b.createModule(.{ .root_source_file = b.path("src/abi/abi.zig") });
     // The shell image carries the volume and the shell without the store codec.
     inline for (.{ "zembed-fs", "zembed-store", "zembed-sh" }) |name| {
         const stored = comptime std.mem.eql(u8, name, "zembed-store");
@@ -226,6 +228,7 @@ pub fn build(b: *std.Build) void {
         const files = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path("src/files/bridge.zig"),
             .imports = &.{
+                .{ .name = "abi", .module = abi_module },
                 .{ .name = "files", .module = image_volume },
                 .{ .name = "shell", .module = shellModule(b, image_volume) },
             },
@@ -320,6 +323,7 @@ pub fn build(b: *std.Build) void {
     const native_options = b.addOptions();
     native_options.addOption(bool, "sqlite", b.option(bool, "sqlite", "Link the Rust SQLite adapter") orelse false);
     const bridge = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig"), .imports = &.{
+        .{ .name = "abi", .module = abi_module },
         .{ .name = "files", .module = volume },
         .{ .name = "sdk", .module = sdk },
         .{ .name = "shell", .module = shell },
@@ -648,6 +652,21 @@ pub fn build(b: *std.Build) void {
     const tidy = b.step("tidy", "Check layering, banned APIs, prose, and formatting");
     tidy.dependOn(&tidy_run.step);
     tidy.dependOn(&fmt.step);
+
+    // The SDKs' shared codes, names and bounds come from one contract (src/abi/contract.zon).
+    const abi_tool = devTool(b, "abi", "tools/abi.zig", &.{});
+    const abi_write = b.addRunArtifact(abi_tool);
+    abi_write.has_side_effects = true;
+    abi_write.addFileArg(b.path("src/abi/contract.zon"));
+    abi_write.setCwd(b.path("."));
+    abi_write.addArg(".");
+    b.step("abi", "Write each SDK's table from src/abi/contract.zon").dependOn(&abi_write.step);
+    const abi_check = parallel(b.addRunArtifact(abi_tool));
+    abi_check.setCwd(b.path("."));
+    abi_check.addFileArg(b.path("src/abi/contract.zon"));
+    abi_check.addArgs(&.{ ".", "--check" });
+    b.step("abi-check", "Require each SDK's table to match src/abi/contract.zon").dependOn(&abi_check.step);
+    tidy.dependOn(&abi_check.step);
 
     // The two checks Uphill scores in its testing category (.agents/uphill/uphill.yaml).
     const conventions_run = b.addRunArtifact(devTool(b, "conventions", "tools/conventions.zig", &.{}));

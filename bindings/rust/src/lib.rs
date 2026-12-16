@@ -1,5 +1,6 @@
 //! Drive JavaScript and TypeScript cells through the JavaScript tool on [`Sandbox`].
 //! On bare Wasm, install `WasmHost` before starting cells and drive timers through `spawn`.
+mod abi;
 pub mod image;
 mod listeners;
 mod native;

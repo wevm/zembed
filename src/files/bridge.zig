@@ -3,6 +3,7 @@
 //! standalone Wasm module accepts a null input pointer to request a direct byte upload.
 const std = @import("std");
 const assert = std.debug.assert;
+const abi = @import("abi");
 const files = @import("files");
 const storage = files.storage;
 const stores = @import("sdk").stores;
@@ -53,13 +54,13 @@ const Remote = struct {
         else
             self.call.?(self.context, op, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink);
         return switch (status) {
-            0 => {},
-            1 => error.NotFound,
-            2 => error.Exists,
-            3 => error.NotDirectory,
-            4 => error.IsDirectory,
-            5 => error.NotEmpty,
-            6 => error.Denied,
+            abi.backend.ok => {},
+            abi.backend.not_found => error.NotFound,
+            abi.backend.exists => error.Exists,
+            abi.backend.not_directory => error.NotDirectory,
+            abi.backend.is_directory => error.IsDirectory,
+            abi.backend.not_empty => error.NotEmpty,
+            abi.backend.denied => error.Denied,
             else => error.Storage,
         };
     }
@@ -71,20 +72,20 @@ const Remote = struct {
     fn read(context: ?*anyopaque, path: []const u8, out: *std.Io.Writer) files.Failure!void {
         var sink: Sink = .{};
         defer sink.deinit();
-        try from(context).invoke(0, path, "", &sink);
+        try from(context).invoke(abi.backend_op.read, path, "", &sink);
         out.writeAll(sink.bytes.items) catch return error.Storage;
     }
 
     fn write(context: ?*anyopaque, path: []const u8, data: []const u8) files.Failure!void {
         var sink: Sink = .{};
         defer sink.deinit();
-        return from(context).invoke(1, path, data, &sink);
+        return from(context).invoke(abi.backend_op.write, path, data, &sink);
     }
 
     fn list(context: ?*anyopaque, path: []const u8, entries: *files.Entries) files.Failure!void {
         var sink: Sink = .{};
         defer sink.deinit();
-        try from(context).invoke(2, path, "", &sink);
+        try from(context).invoke(abi.backend_op.list, path, "", &sink);
         var rest = sink.bytes.items;
         while (rest.len != 0) {
             if (rest[0] > 1) return error.Storage;
@@ -98,7 +99,7 @@ const Remote = struct {
     fn stat(context: ?*anyopaque, path: []const u8) files.Failure!files.Stat {
         var sink: Sink = .{};
         defer sink.deinit();
-        try from(context).invoke(3, path, "", &sink);
+        try from(context).invoke(abi.backend_op.stat, path, "", &sink);
         const bytes = sink.bytes.items;
         if (bytes.len != 9 or bytes[0] > 1) return error.Storage;
         return .{
@@ -110,19 +111,19 @@ const Remote = struct {
     fn mkdir(context: ?*anyopaque, path: []const u8) files.Failure!void {
         var sink: Sink = .{};
         defer sink.deinit();
-        return from(context).invoke(4, path, "", &sink);
+        return from(context).invoke(abi.backend_op.mkdir, path, "", &sink);
     }
 
     fn remove(context: ?*anyopaque, path: []const u8) files.Failure!void {
         var sink: Sink = .{};
         defer sink.deinit();
-        return from(context).invoke(5, path, "", &sink);
+        return from(context).invoke(abi.backend_op.remove, path, "", &sink);
     }
 
     fn rename(context: ?*anyopaque, source: []const u8, dest: []const u8) files.Failure!void {
         var sink: Sink = .{};
         defer sink.deinit();
-        return from(context).invoke(6, source, dest, &sink);
+        return from(context).invoke(abi.backend_op.rename, source, dest, &sink);
     }
 };
 
@@ -131,7 +132,7 @@ const Handle = struct {
     owner: if (standalone) void else ?*stores.Owner = if (standalone) {} else null,
     image: if (standalone and stored) ?storage.Image else void = if (standalone and stored) null else {},
     input: std.ArrayList(u8) = .empty,
-    reply: Result = .{ .status = 9 },
+    reply: Result = .{ .status = abi.file.unsupported },
     remote: Remote = .{},
     /// The last script's output, which its reply borrows until the next script or close.
     script: if (with_shell) ?shell.Execution else void = if (with_shell) null else {},
@@ -246,13 +247,13 @@ export fn zfs_call(
     now: f64,
 ) *const Result {
     if (op > @backingInt(files.Operation.chown)) {
-        h.reply.status = 9;
+        h.reply.status = abi.file.unsupported;
         return &h.reply;
     }
     // A utimes request carries both times as little-endian nanoseconds in `b`.
     const times = op == @backingInt(files.Operation.utimes);
     if (times and b_len != 16) {
-        h.reply.status = 6;
+        h.reply.status = abi.file.invalid_path;
         return &h.reply;
     }
     const access: files.Access = .{
@@ -324,27 +325,27 @@ fn apply(h: *Handle, access: files.Access, request: files.Request, retry: ?stora
 
 fn code(err: storage.Error) u32 {
     return switch (err) {
-        error.Denied => 4,
-        error.Limit, error.OutOfMemory => 5,
-        error.InvalidPath => 6,
-        error.InvalidRange => 7,
-        error.InvalidText => 8,
-        error.Unsupported => 9,
-        error.NotFound => 10,
-        error.NotDirectory => 11,
-        error.IsDirectory => 12,
-        error.NotEmpty => 13,
-        error.Exists => 14,
-        error.Loop => 16,
-        error.Storage => 38,
+        error.Denied => abi.file.denied,
+        error.Limit, error.OutOfMemory => abi.file.limit,
+        error.InvalidPath => abi.file.invalid_path,
+        error.InvalidRange => abi.file.invalid_range,
+        error.InvalidText => abi.file.invalid_text,
+        error.Unsupported => abi.file.unsupported,
+        error.NotFound => abi.file.not_found,
+        error.NotDirectory => abi.file.not_directory,
+        error.IsDirectory => abi.file.is_directory,
+        error.NotEmpty => abi.file.not_empty,
+        error.Exists => abi.file.exists,
+        error.Loop => abi.file.loop,
+        error.Storage => abi.file.storage,
         else => if (!stored) unreachable else switch (err) {
-            error.AlreadyExists => 32,
-            error.Corrupt => 33,
-            error.Gap => 34,
-            error.Mismatch => 35,
-            error.OwnershipLost => 36,
-            error.Retired => 37,
-            error.Uncertain => 39,
+            error.AlreadyExists => abi.file.already_exists,
+            error.Corrupt => abi.file.corrupt,
+            error.Gap => abi.file.gap,
+            error.Mismatch => abi.file.mismatch,
+            error.OwnershipLost => abi.file.ownership_lost,
+            error.Retired => abi.file.retired,
+            error.Uncertain => abi.file.uncertain,
             else => unreachable,
         },
     };
@@ -539,7 +540,7 @@ fn runScript(h: *Handle, script: Script) *const Result {
     const owned = if (standalone) stored and h.image != null else h.owner != null;
     // A stored volume publishes each commit through its owner, which a script would bypass.
     if (owned) {
-        h.reply = .{ .status = 9 };
+        h.reply = .{ .status = abi.file.unsupported };
         return &h.reply;
     }
     const result = shell.process(gpa, .{
@@ -571,7 +572,7 @@ fn wasmScript(h: *Handle, source: u32, cwd: u32, read: u32, write: u32, files_gr
     const in = h.input.items;
     const total = @as(u64, source) + cwd + read + write;
     if (total > in.len or !(fuel >= 1) or fuel > 9007199254740991) {
-        h.reply = .{ .status = 6 };
+        h.reply = .{ .status = abi.file.invalid_path };
         return &h.reply;
     }
     const a = source;

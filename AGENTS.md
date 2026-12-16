@@ -22,6 +22,7 @@ zig build sim                      # the deterministic simulation over its gate 
 zig build sim -Dseed=N             # replay one seed with its trace
 zig build sim -Dfull               # the full seeds
 zig build tidy                     # layering, purity, banned and deprecated APIs, zig fmt, prose
+zig build abi                      # each SDK's codes, names and bounds from src/abi/contract.zon
 zig build trace                    # every law has an invariant, a mutation, and a test
 zig build wasm                     # cell, private files and store images through wasm-opt -Oz
 zig build wasm-fs                  # volatile and stored private files without a JavaScript image
@@ -308,6 +309,7 @@ Citation keys:
 ## Host APIs
 
 - **One release.** Each verified push to `main` releases all three SDKs. Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other pushes bump the patch. Only the tag carries the version commit.
+- **One table.** Add a shared code, name or bound to `src/abi/contract.zon`, then run `zig build abi`. Never write one by hand in an SDK. `zig build tidy` fails on a stale table.
 - **One contract.** Mirror the Zig, TypeScript and Rust APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
 - **Tool names.** Use established Unix command names (`sh`, `grep`) and Node or Bun API names (`fs`, `readFile`, `readdir`). Match the name to the behavior. Reserve implementation names such as `bash` and `node` for compatible runtimes.
 - **Registration.** Register tools through `tools` and define custom actions with `tool()`. Guests call `tools.name.action()`.

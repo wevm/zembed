@@ -1,0 +1,257 @@
+//! Writes each SDK's copy of `src/abi/contract.zon`: `abi CONTRACT ROOT [--check]`. With
+//! `--check` it writes nothing and fails when a committed file differs from its contract.
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Writer = std.Io.Writer;
+
+const Coded = struct { code: u32, name: []const u8, ts: ?[]const u8 = null };
+const Bound = struct { name: []const u8, value: u64 };
+const Contract = struct {
+    file_errors: []const Coded,
+    file_ops: []const []const u8,
+    backend_ops: []const []const u8,
+    backend_failures: []const []const u8,
+    states: []const []const u8,
+    limits: []const []const u8,
+    libraries: []const []const u8,
+    events: []const []const u8,
+    reserved_tools: []const []const u8,
+    reserved_names: []const []const u8,
+    bounds: []const Bound,
+};
+
+const Output = struct { path: []const u8, write: *const fn (*Writer, Contract) Writer.Error!void };
+const outputs = [_]Output{
+    .{ .path = "include/zembed.h", .write = writeC },
+    .{ .path = "src/abi/abi.zig", .write = writeZig },
+    .{ .path = "bindings/rust/src/abi.rs", .write = writeRust },
+    .{ .path = "bindings/ts/src/internal/Abi.ts", .write = writeTs },
+};
+
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    const check = args.len == 4 and std.mem.eql(u8, args[3], "--check");
+    if (args.len != 3 and !check) {
+        std.debug.print("usage: abi CONTRACT ROOT [--check]\n", .{});
+        std.process.exit(2);
+    }
+    const cwd = std.Io.Dir.cwd();
+    const text = try cwd.readFileAllocOptions(io, args[1], arena, .limited(1 << 20), .of(u8), 0);
+    var diagnostics: std.zon.parse.Diagnostics = undefined;
+    const contract = try std.zon.parse.fromSlice(Contract, .{
+        .gpa = init.gpa,
+        .arena = arena,
+        .source = text,
+        .diagnostics = &diagnostics,
+    });
+    validate(contract);
+    var stale: u32 = 0;
+    for (outputs) |output| {
+        var out: Writer.Allocating = .init(arena);
+        try output.write(&out.writer, contract);
+        const path = try std.fs.path.join(arena, &.{ args[2], output.path });
+        if (check) {
+            const old = cwd.readFileAlloc(io, path, arena, .limited(1 << 20)) catch "";
+            if (!std.mem.eql(u8, old, out.written())) {
+                std.debug.print("{s} differs from {s}: run zig build abi\n", .{ path, args[1] });
+                stale += 1;
+            }
+            continue;
+        }
+        if (std.fs.path.dirname(path)) |dir| try cwd.createDirPath(io, dir);
+        try cwd.writeFile(io, .{ .sub_path = path, .data = out.written() });
+    }
+    if (stale != 0) std.process.exit(1);
+}
+
+// A duplicate code or name would give one value two readings in some SDK.
+fn validate(contract: Contract) void {
+    assert(contract.file_errors.len > 0);
+    assert(contract.bounds.len > 0);
+    for (contract.file_errors, 0..) |a, i| {
+        assert(a.code > 3);
+        for (contract.file_errors[i + 1 ..]) |b| {
+            assert(a.code != b.code);
+            assert(!std.mem.eql(u8, a.name, b.name));
+        }
+    }
+}
+
+const Case = enum { snake, upper, camel, kebab };
+
+/// Writes a PascalCase name in another case. Dots and dashes split words too.
+fn cased(name: []const u8, case: Case) Cased {
+    return .{ .name = name, .case = case };
+}
+
+const Cased = struct {
+    name: []const u8,
+    case: Case,
+
+    pub fn format(self: Cased, out: *Writer) Writer.Error!void {
+        assert(self.name.len > 0);
+        var upper_next = false;
+        for (self.name, 0..) |c, i| {
+            if (c == '.' or c == '-' or c == '_') {
+                switch (self.case) {
+                    .snake, .upper => try out.writeByte('_'),
+                    .kebab => try out.writeByte('-'),
+                    .camel => upper_next = true,
+                }
+                continue;
+            }
+            const boundary = std.ascii.isUpper(c) and i > 0;
+            if (boundary and self.case != .camel) try out.writeByte(if (self.case == .kebab) '-' else '_');
+            const lower = std.ascii.toLower(c);
+            try out.writeByte(switch (self.case) {
+                .upper => std.ascii.toUpper(c),
+                .camel => if (i == 0) lower else if (upper_next) std.ascii.toUpper(c) else c,
+                .snake, .kebab => lower,
+            });
+            upper_next = false;
+        }
+    }
+};
+
+/// Writes a number with `_` between groups of three digits, as clippy and zig fmt read best.
+fn grouped(value: u64) Grouped {
+    return .{ .value = value };
+}
+
+const Grouped = struct {
+    value: u64,
+
+    pub fn format(self: Grouped, out: *Writer) Writer.Error!void {
+        var digits: [24]u8 = undefined;
+        const text = std.fmt.bufPrint(&digits, "{d}", .{self.value}) catch unreachable;
+        assert(text.len > 0);
+        if (text.len < 5) return out.writeAll(text);
+        for (text, 0..) |c, i| {
+            if (i != 0 and (text.len - i) % 3 == 0) try out.writeByte('_');
+            try out.writeByte(c);
+        }
+    }
+};
+
+const banner = "Generated by `zig build abi` from src/abi/contract.zon. Do not edit.";
+
+fn writeC(out: *Writer, c: Contract) Writer.Error!void {
+    try out.print("// {s}\n#ifndef ZEMBED_H\n#define ZEMBED_H\n\n#include <stdint.h>\n\n", .{banner});
+    try out.writeAll("// Statuses of a private volume or shell call. Codes 0 to 3 succeed.\n");
+    for (c.file_errors) |e| try out.print("#define ZEMBED_FILE_{f} {d}u\n", .{ cased(e.name, .upper), e.code });
+    try out.writeAll("\n// Operations of a private volume call.\n");
+    for (c.file_ops, 0..) |name, i| try out.print("#define ZEMBED_OP_{f} {d}u\n", .{ cased(name, .upper), i });
+    try out.writeAll("\n// Calls to a host fs backend.\n");
+    for (c.backend_ops, 0..) |name, i| try out.print("#define ZEMBED_BACKEND_OP_{f} {d}u\n", .{ cased(name, .upper), i });
+    try out.writeAll("\n// Replies of a host fs backend.\n");
+    for (c.backend_failures, 0..) |name, i| try out.print("#define ZEMBED_BACKEND_{f} {d}u\n", .{ cased(name, .upper), i });
+    try out.writeAll("\n// A cell's stop after a step.\n");
+    for (c.states, 0..) |name, i| try out.print("#define ZEMBED_STATE_{f} {d}\n", .{ cased(name, .upper), i });
+    try out.writeAll("\n// The resource that stopped a run.\n");
+    for (c.limits, 0..) |name, i| try out.print("#define ZEMBED_LIMIT_{f} {d}u\n", .{ cased(name, .upper), i });
+    try out.writeAll("\n// Defaults and bounds.\n");
+    for (c.bounds) |b| try out.print("#define ZEMBED_{f} {d}ull\n", .{ cased(b.name, .upper), b.value });
+    try out.writeAll("\n#endif\n");
+}
+
+fn writeZig(out: *Writer, c: Contract) Writer.Error!void {
+    try out.print("//! {s}\n\n", .{banner});
+    try out.writeAll("/// Statuses of a private volume or shell call. Codes 0 to 3 succeed.\npub const file = struct {\n");
+    for (c.file_errors) |e| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(e.name, .snake), e.code });
+    try out.writeAll("};\n\n/// Operations of a private volume call.\npub const op = struct {\n");
+    for (c.file_ops, 0..) |name, i| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(name, .snake), i });
+    try out.writeAll("};\n\n/// Calls to a host fs backend.\npub const backend_op = struct {\n");
+    for (c.backend_ops, 0..) |name, i| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(name, .snake), i });
+    try out.writeAll("};\n\n/// Replies of a host fs backend.\npub const backend = struct {\n");
+    for (c.backend_failures, 0..) |name, i| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(name, .snake), i });
+    try out.writeAll("};\n\n/// A cell's stop after a step.\npub const state = struct {\n");
+    for (c.states, 0..) |name, i| try out.print("    pub const {f}: i32 = {d};\n", .{ cased(name, .snake), i });
+    try out.writeAll("};\n\n/// The resource that stopped a run.\npub const limit = struct {\n");
+    for (c.limits, 0..) |name, i| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(name, .snake), i });
+    try out.writeAll("};\n\n/// Defaults and bounds.\npub const bounds = struct {\n");
+    for (c.bounds) |b| try out.print("    pub const {s}: u64 = {f};\n", .{ b.name, grouped(b.value) });
+    try out.writeAll("};\n\n");
+    try writeZigNames(out, "Libraries a JavaScript tool selects.", "libraries", c.libraries);
+    try writeZigNames(out, "Event types in a report.", "events", c.events);
+    try writeZigNames(out, "Names a custom tool cannot take.", "reserved_tools", c.reserved_tools);
+    try writeZigNames(out, "Names the guest proxy owns.", "reserved_names", c.reserved_names);
+}
+
+fn writeZigNames(out: *Writer, doc: []const u8, name: []const u8, names: []const []const u8) Writer.Error!void {
+    assert(names.len > 0);
+    try out.print("/// {s}\npub const {s} = [_][]const u8{{\n", .{ doc, name });
+    for (names) |item| try out.print("    \"{s}\",\n", .{item});
+    try out.writeAll("};\n");
+}
+
+fn writeRust(out: *Writer, c: Contract) Writer.Error!void {
+    try out.print("//! {s}\n", .{banner});
+    try out.writeAll("#![expect(dead_code, reason = \"Each SDK reads the part of the contract it uses.\")]\n\n");
+    try out.writeAll("/// Operations of a private volume call.\npub(crate) mod op {\n");
+    for (c.file_ops, 0..) |name, i| try out.print("    pub(crate) const {f}: u32 = {d};\n", .{ cased(name, .upper), i });
+    try out.writeAll("}\n\n/// Calls to a host fs backend.\npub(crate) mod backend_op {\n");
+    for (c.backend_ops, 0..) |name, i| try out.print("    pub(crate) const {f}: u32 = {d};\n", .{ cased(name, .upper), i });
+    try out.writeAll("}\n\n/// Replies of a host fs backend.\npub(crate) mod backend {\n");
+    for (c.backend_failures, 0..) |name, i| try out.print("    pub(crate) const {f}: u32 = {d};\n", .{ cased(name, .upper), i });
+    try out.writeAll("}\n\n/// A cell's stop after a step.\npub(crate) mod state {\n");
+    for (c.states, 0..) |name, i| try out.print("    pub(crate) const {f}: i32 = {d};\n", .{ cased(name, .upper), i });
+    try out.writeAll("}\n\n/// The resource that stopped a run.\npub(crate) mod limit {\n");
+    for (c.limits, 0..) |name, i| try out.print("    pub(crate) const {f}: u32 = {d};\n", .{ cased(name, .upper), i });
+    try out.writeAll("}\n\n/// Defaults and bounds.\npub(crate) mod bounds {\n");
+    for (c.bounds) |b| try out.print("    pub(crate) const {f}: u64 = {f};\n", .{ cased(b.name, .upper), grouped(b.value) });
+    try out.writeAll("}\n\n/// The error a private volume or shell status names, or `None` when it succeeds.\n");
+    try out.writeAll("pub(crate) fn file_error(status: u32) -> Option<crate::sandbox::HostError> {\n");
+    try out.writeAll("    use crate::sandbox::HostError;\n    match status {\n        0..=3 => None,\n");
+    // The last arm reads every unknown status as Unsupported, so its own code needs no arm.
+    for (c.file_errors) |e| {
+        if (std.mem.eql(u8, e.name, "Unsupported")) continue;
+        try out.print("        {d} => Some(HostError::{s}),\n", .{ e.code, e.name });
+    }
+    try out.writeAll("        _ => Some(HostError::Unsupported),\n    }\n}\n");
+}
+
+fn writeTs(out: *Writer, c: Contract) Writer.Error!void {
+    try out.print("/** {s} @module */\n\n", .{banner});
+    try out.writeAll("/** Errors of a private volume or shell status. Codes 0 to 3 succeed. */\nexport const fileErrors = {\n");
+    for (c.file_errors) |e| {
+        if (e.ts) |ts| {
+            try out.print("  {d}: '{s}',\n", .{ e.code, ts });
+        } else try out.print("  {d}: '{f}',\n", .{ e.code, cased(e.name, .kebab) });
+    }
+    try out.writeAll("} as const\n\n/** Operations of a private volume call. */\nexport const fileOps = {\n");
+    for (c.file_ops, 0..) |name, i| try out.print("  {f}: {d},\n", .{ cased(name, .camel), i });
+    try out.writeAll("} as const\n\n/** Calls to a host fs backend. */\nexport const backendOps = {\n");
+    for (c.backend_ops, 0..) |name, i| try out.print("  {f}: {d},\n", .{ cased(name, .camel), i });
+    try out.writeAll("} as const\n\n/** Replies of a host fs backend. */\nexport const backendReplies = {\n");
+    for (c.backend_failures, 0..) |name, i| try out.print("  {f}: {d},\n", .{ cased(name, .camel), i });
+    try out.writeAll("} as const\n\n/** A cell's stop after a step. */\nexport const states = {\n");
+    for (c.states, 0..) |name, i| try out.print("  {f}: {d},\n", .{ cased(name, .camel), i });
+    try out.writeAll("} as const\n\n/** The resource that stopped a run, as the guest wire spells it. */\nexport const limits = [");
+    for (c.limits, 0..) |name, i| try out.print("{s}'{f}'", .{ if (i == 0) "" else ", ", cased(name, .camel) });
+    try out.writeAll("] as const\n\n/** Defaults and bounds. */\nexport const bounds = {\n");
+    for (c.bounds) |b| try out.print("  {f}: {d},\n", .{ cased(b.name, .camel), b.value });
+    try out.writeAll("} as const\n\n");
+    try writeTsNames(out, "Libraries a JavaScript tool selects.", "libraries", c.libraries);
+    try writeTsNames(out, "Event types in a report.", "events", c.events);
+    try writeTsNames(out, "Names a custom tool cannot take.", "reservedTools", c.reserved_tools);
+    try writeTsNames(out, "Names the guest proxy owns.", "reservedNames", c.reserved_names);
+}
+
+// Matches the formatter: one line when it fits in 100 columns, otherwise one name per line.
+fn writeTsNames(out: *Writer, doc: []const u8, name: []const u8, names: []const []const u8) Writer.Error!void {
+    assert(names.len > 0);
+    try out.print("/** {s} */\n", .{doc});
+    var width: usize = "export const  = [] as const".len + name.len;
+    for (names) |item| width += item.len + 4;
+    if (width - 2 <= 100) {
+        try out.print("export const {s} = [", .{name});
+        for (names, 0..) |item, i| try out.print("{s}'{s}'", .{ if (i == 0) "" else ", ", item });
+        return out.writeAll("] as const\n");
+    }
+    try out.print("export const {s} = [\n", .{name});
+    for (names) |item| try out.print("  '{s}',\n", .{item});
+    try out.writeAll("] as const\n");
+}

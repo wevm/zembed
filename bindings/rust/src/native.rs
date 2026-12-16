@@ -164,9 +164,9 @@ fn dispatch(
         Kind::Directory => 1,
     };
     match op {
-        0 => put(sink, &backend.read(path)?),
-        1 => backend.write(path, arg),
-        2 => {
+        crate::abi::backend_op::READ => put(sink, &backend.read(path)?),
+        crate::abi::backend_op::WRITE => backend.write(path, arg),
+        crate::abi::backend_op::LIST => {
             let mut bytes = Vec::new();
             for entry in backend.list(path)? {
                 if entry.name.is_empty() || entry.name.contains(['/', '\0']) {
@@ -178,16 +178,16 @@ fn dispatch(
             }
             put(sink, &bytes)
         }
-        3 => {
+        crate::abi::backend_op::STAT => {
             let stat = backend.stat(path)?;
             let mut bytes = [0; 9];
             bytes[0] = byte(stat.kind);
             bytes[1..].copy_from_slice(&stat.size.to_le_bytes());
             put(sink, &bytes)
         }
-        4 => backend.mkdir(path),
-        5 => backend.remove(path),
-        6 => backend.rename(
+        crate::abi::backend_op::MKDIR => backend.mkdir(path),
+        crate::abi::backend_op::REMOVE => backend.remove(path),
+        crate::abi::backend_op::RENAME => backend.rename(
             path,
             std::str::from_utf8(arg).map_err(|_text| Failure::Storage)?,
         ),
@@ -204,54 +204,32 @@ unsafe extern "C" fn serve(
     arg_len: u32,
     sink: *mut c_void,
 ) -> u32 {
+    use crate::abi::backend;
     // SAFETY: The volume owns this box until after zfs_close.
     let backend = unsafe { &*context.cast::<Arc<dyn Backend>>() };
     // SAFETY: Zig lends both slices for the duration of this call.
     let (path, arg) = unsafe { (borrow(path, path_len), borrow(arg, arg_len)) };
     let Ok(path) = std::str::from_utf8(path) else {
-        return 7;
+        return backend::STORAGE;
     };
     // A panic must not unwind into Zig.
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         dispatch(backend.as_ref(), op, path, arg, sink)
     }));
     match result {
-        Ok(Ok(())) => 0,
-        Ok(Err(Failure::NotFound)) => 1,
-        Ok(Err(Failure::Exists)) => 2,
-        Ok(Err(Failure::NotDirectory)) => 3,
-        Ok(Err(Failure::IsDirectory)) => 4,
-        Ok(Err(Failure::NotEmpty)) => 5,
-        Ok(Err(Failure::Denied)) => 6,
-        Ok(Err(Failure::Storage)) | Err(_) => 7,
+        Ok(Ok(())) => backend::OK,
+        Ok(Err(Failure::NotFound)) => backend::NOT_FOUND,
+        Ok(Err(Failure::Exists)) => backend::EXISTS,
+        Ok(Err(Failure::NotDirectory)) => backend::NOT_DIRECTORY,
+        Ok(Err(Failure::IsDirectory)) => backend::IS_DIRECTORY,
+        Ok(Err(Failure::NotEmpty)) => backend::NOT_EMPTY,
+        Ok(Err(Failure::Denied)) => backend::DENIED,
+        Ok(Err(Failure::Storage)) | Err(_) => backend::STORAGE,
     }
 }
 
 fn check(status: u32) -> Result<(), HostError> {
-    Err(match status {
-        0..=3 => return Ok(()),
-        4 => HostError::Denied,
-        5 => HostError::Limit,
-        6 => HostError::InvalidPath,
-        7 => HostError::InvalidRange,
-        8 => HostError::InvalidText,
-        10 => HostError::NotFound,
-        11 => HostError::NotDirectory,
-        12 => HostError::IsDirectory,
-        13 => HostError::NotEmpty,
-        14 => HostError::Exists,
-        15 => HostError::Syntax,
-        16 => HostError::Loop,
-        32 => HostError::AlreadyExists,
-        33 => HostError::Corrupt,
-        34 => HostError::Gap,
-        35 => HostError::Mismatch,
-        36 => HostError::OwnershipLost,
-        37 => HostError::Retired,
-        38 => HostError::Storage,
-        39 => HostError::Uncertain,
-        _ => HostError::Unsupported,
-    })
+    crate::abi::file_error(status).map_or(Ok(()), Err)
 }
 
 struct Storage(*mut c_void);
