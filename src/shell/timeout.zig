@@ -5,6 +5,7 @@
 //! time a `timeout` has left sends that timeout's signal to the shell, which ends the
 //! subshell the timeout runs its command in. The timeout then reports 124.
 const std = @import("std");
+const jobs = @import("jobs.zig");
 const assert = std.debug.assert;
 /// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
 const max_len = std.math.maxInt(u32);
@@ -70,6 +71,7 @@ pub fn sleep(sh: *Shell, argv: []const Bytes) Error!u8 {
     const spent = if (first) |k| live[k].left_ns else total;
     sh.now +|= @intCast(@min(spent, std.math.maxInt(i64)));
     for (live) |*t| t.left_ns -|= spent;
+    jobs.sleep(sh);
     const k = first orelse return 0;
     live[k].fired = true;
     sh.signal = live[k].sig;

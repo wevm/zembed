@@ -217,6 +217,7 @@ pub const mode_type = 0o170000;
 pub const mode_file = 0o100000;
 pub const mode_directory = 0o040000;
 pub const mode_link = 0o120000;
+pub const mode_fifo = 0o010000;
 
 /// Inode metadata. Times count nanoseconds since the Unix epoch on the host's clock.
 pub const Meta = struct {

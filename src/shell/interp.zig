@@ -24,6 +24,8 @@ const builtins = @import("builtins.zig");
 const history = @import("history.zig");
 const prompt = @import("prompt.zig");
 const completion = @import("complete.zig");
+const jobs = @import("jobs.zig");
+const ulimits = @import("ulimit.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Command = syntax.Command;
@@ -43,6 +45,8 @@ pub const Out = struct {
     /// A pipe to a later command. Past `pipe_limit` bytes its writer receives SIGPIPE, as a
     /// reader that stopped reading leaves it, so a writer that never ends still stops.
     pipe: bool = false,
+    /// The write end of a kernel pipe, which the kernel frees.
+    shared: bool = false,
 };
 
 /// The long options bash accepts at invocation.
@@ -71,7 +75,12 @@ const max_refs = 16;
 const pipe_limit = 1 << 20;
 
 /// Bytes a descriptor reads, with a cursor its duplicates share.
-pub const In = struct { data: Bytes, pos: u32 = 0 };
+pub const In = struct {
+    data: Bytes,
+    pos: u32 = 0,
+    /// The read end of a kernel pipe, which the kernel frees and refreshes before a read.
+    shared: bool = false,
+};
 
 pub const Open = union(enum) { out: *Out, in: *In, both: struct { in: *In, out: *Out } };
 
@@ -123,6 +132,23 @@ pub const Options = struct {
 /// A function: its body, its text, and the file that defined it, as `BASH_SOURCE` reports.
 /// The time one write takes on the shell's clock.
 const tick_ns: i64 = 1_000_000;
+/// What a job adds to its parent's `$RANDOM` state, so their sequences differ.
+const child_seed: u32 = 0x9e37_79b9;
+
+/// Whether a descriptor table writes to `out`.
+fn fdsWrite(fds: *const [max_fd]?Open, out: *const Out) bool {
+    assert(fds.len == max_fd);
+    assert(max_fd > 2);
+    for (fds) |slot| {
+        const open = slot orelse continue;
+        switch (open) {
+            .out => |o| if (o == out) return true,
+            .both => |b| if (b.out == out) return true,
+            .in => {},
+        }
+    }
+    return false;
+}
 
 pub const Function = struct {
     body: *const Command,
@@ -158,6 +184,20 @@ pub const Env = struct {
     mode_c: bool = false,
     /// The shell runs a script file, which the call stack names instead of `main`.
     script: bool = false,
+    /// The process's pid (`$BASHPID`), its parent's, and the shell's (`$$`).
+    pid: u32 = jobs.main_pid,
+    ppid: u32 = jobs.parent_pid,
+    top: u32 = jobs.main_pid,
+    /// The pid whose jobs `jobs` lists besides the process's own: a subshell lists its shell's.
+    owner: u32 = jobs.main_pid,
+    /// The process runs one simple command, which a nested shell replaces, keeping the pid.
+    exec: bool = false,
+    /// Signals ignored when the shell started, which `trap` cannot catch: bit N is signal N.
+    ignored: u64 = 0,
+    /// The resource limits `ulimit` reports and sets.
+    limits: ulimits.Limits = .{},
+    /// The traps of the shell a subshell copies, which `trap -p` lists until one changes.
+    inherited: [trap_count]?[]u8 = @splat(null),
 
     fn clone(self: *const Env, gpa: Allocator) Error!Env {
         assert(self.positional.items.len <= max_len);
@@ -170,6 +210,13 @@ pub const Env = struct {
             .arg0 = try gpa.dupe(u8, self.arg0),
             .mode_c = self.mode_c,
             .script = self.script,
+            .pid = self.pid,
+            .ppid = self.ppid,
+            .top = self.top,
+            .owner = self.owner,
+            .exec = self.exec,
+            .ignored = self.ignored,
+            .limits = self.limits,
         };
         var fit = self.functions.iterator();
         while (fit.next()) |e| try out.functions.put(
@@ -185,6 +232,9 @@ pub const Env = struct {
         );
         for (self.positional.items) |p| try out.positional.append(gpa, try gpa.dupe(u8, p));
         for (self.traps, &out.traps) |t, *o| o.* = if (t) |text| try gpa.dupe(u8, text) else null;
+        for (self.inherited, &out.inherited) |t, *o| {
+            o.* = if (t) |text| try gpa.dupe(u8, text) else null;
+        }
         for (self.dirs.items) |d| try out.dirs.append(gpa, try gpa.dupe(u8, d));
         assert(out.positional.items.len == self.positional.items.len);
         return out;
@@ -206,6 +256,7 @@ pub const Env = struct {
         for (self.positional.items) |p| gpa.free(p);
         self.positional.deinit(gpa);
         for (self.traps) |t| if (t) |text| gpa.free(text);
+        for (self.inherited) |t| if (t) |text| gpa.free(text);
         for (self.dirs.items) |d| gpa.free(d);
         self.dirs.deinit(gpa);
         gpa.free(self.cwd);
@@ -382,6 +433,8 @@ pub const Shell = struct {
     now: i64 = 0,
     tree: ?*files.Volume,
     access: files.Access,
+    /// The volume directory that stands for `/tmp`, which `resolve` maps it to.
+    tmp: Bytes = "",
     host: ?Host,
     stdout: *Out,
     stderr: *Out,
@@ -412,6 +465,11 @@ pub const Shell = struct {
     /// The `timeout` commands in progress, innermost last. `sleep` spends their time.
     timeouts: [max_timeouts]Timeout = undefined,
     timeout_count: u32 = 0,
+    /// The processes of this run, and this shell's among them.
+    kernel: ?*jobs.Kernel = null,
+    proc: ?*jobs.Proc = null,
+    /// The untrapped signal that ended the shell.
+    signal_end: u32 = 0,
 
     pub fn alloc(sh: *Shell) Allocator {
         assert(sh.frames.items.len <= max_frames);
@@ -536,7 +594,20 @@ pub const Shell = struct {
             assert(parts.items.len > 0);
         }
         const joined = try std.mem.join(a, "/", parts.items);
+        const tmp = parts.items.len > 0 and std.mem.eql(u8, parts.items[0], "tmp");
+        if (tmp and sh.tmp.len > 0) return std.mem.concat(a, u8, &.{ sh.tmp, joined[3..] });
         return std.mem.concat(a, u8, &.{ "/", joined });
+    }
+
+    /// Returns the path a resolved path names to the script: the directory standing for
+    /// `/tmp` reads as `/tmp`.
+    pub fn logical(sh: *Shell, path: Bytes) Error!Bytes {
+        assert(path.len > 0);
+        assert(sh.frames.items.len <= max_frames);
+        if (sh.tmp.len == 0 or !std.mem.startsWith(u8, path, sh.tmp)) return path;
+        const rest = path[sh.tmp.len..];
+        if (rest.len > 0 and rest[0] != '/') return path;
+        return std.mem.concat(sh.alloc(), u8, &.{ "/tmp", rest });
     }
 
     /// Advances the clock for a write and returns the time the write stamps.
@@ -822,7 +893,7 @@ pub const Shell = struct {
             return try one(a, try a.print("{d}", .{(sh.random >> 16) & 0x7fff}));
         }
         if (eql(u8, name, "SECONDS") or eql(u8, name, "EPOCHSECONDS")) return try one(a, "0");
-        if (eql(u8, name, "BASHPID")) return try one(a, "4242");
+        if (eql(u8, name, "BASHPID")) return try one(a, try a.print("{d}", .{sh.env.pid}));
         if (eql(u8, name, "HISTCMD")) {
             const n = sh.history.base + sh.history.lines.items.len - 1;
             return try one(a, try a.print("{d}", .{if (sh.env.options.history) n else 1}));
@@ -1276,6 +1347,13 @@ pub const Shell = struct {
     fn startCoproc(sh: *Shell, index: u32, cmd: *const syntax.Command) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(cmd.coproc != null);
+        if (sh.kernel != null) {
+            const l = &sh.frames.items[index].kind.list;
+            l.running = false;
+            if (l.exempt) sh.cond -= 1;
+            l.i = l.end;
+            return jobs.coproc(sh, cmd);
+        }
         const o = try sh.gpa.create(Out);
         o.* = .{ .kind = .capture };
         const saved = sh.enterSubshell() catch |e| {
@@ -1296,6 +1374,25 @@ pub const Shell = struct {
         sh.env.fds[1] = .{ .out = o };
         sh.env.fds[0] = null;
         try sh.push(.{ .exec = .{ .cmd = cmd } });
+    }
+
+    /// Binds a coprocess's descriptors in `NAME`, its pid in `NAME_PID` and `$!`.
+    pub fn bindCoproc(sh: *Shell, name: Bytes, reader: Open, writer: Open, pid: u32) Error!void {
+        assert(name.len > 0);
+        assert(pid > jobs.main_pid);
+        var fd: u32 = 63;
+        while (fd > 10 and sh.env.fds[fd] != null) fd -= 1;
+        sh.env.fds[fd] = reader;
+        var wfd: u32 = fd;
+        while (wfd > 10 and sh.env.fds[wfd] != null) wfd -= 1;
+        sh.env.fds[wfd] = writer;
+        const a = sh.alloc();
+        if (sh.env.vars.get(name)) |v| if (!v.attrs.readonly) sh.env.vars.remove(name);
+        try sh.assignKey(name, "0", try a.print("{d}", .{fd}));
+        try sh.assignKey(name, "1", try a.print("{d}", .{wfd}));
+        try sh.setVar(try a.print("{s}_PID", .{name}), .{ .value = try a.print("{d}", .{pid}) });
+        sh.last_bg = pid;
+        sh.status = 0;
     }
 
     fn deliverCoproc(sh: *Shell, name: Bytes, data: []u8) void {
@@ -1342,6 +1439,7 @@ pub const Shell = struct {
     fn freeOut(sh: *Shell, o: *Out) void {
         assert(sh.next_fd >= 10);
         assert(sh.timeout_count <= max_timeouts);
+        if (o.shared) return;
         o.data.deinit(sh.gpa);
         if (o.path.len > 0) sh.gpa.free(o.path);
         sh.gpa.destroy(o);
@@ -1350,6 +1448,7 @@ pub const Shell = struct {
     fn freeIn(sh: *Shell, i: *In) void {
         assert(sh.next_fd >= 10);
         assert(sh.timeout_count <= max_timeouts);
+        if (i.shared) return;
         sh.gpa.free(i.data);
         sh.gpa.destroy(i);
     }
@@ -1357,15 +1456,7 @@ pub const Shell = struct {
     /// Starts a subshell: the current state is saved and the shell runs on a copy.
     pub fn enterSubshell(sh: *Shell) Error!Env {
         assert(sh.frames.items.len <= max_frames);
-        var copy = try sh.env.clone(sh.gpa);
-        for (&copy.traps, 0..) |*t, k| {
-            const text = t.* orelse continue;
-            const kept = text.len == 0 or (k == trap_err and copy.options.errtrace) or
-                ((k == trap_debug or k == trap_return) and copy.options.functrace);
-            if (kept) continue;
-            sh.gpa.free(text);
-            t.* = null;
-        }
+        const copy = try sh.subshellEnv();
         const saved = sh.env;
         sh.env = copy;
         sh.subshell += 1;
@@ -1373,18 +1464,191 @@ pub const Shell = struct {
         return saved;
     }
 
+    /// A copy of the state for a subshell: traps reset as a fork resets them, and a new pid.
+    fn subshellEnv(sh: *Shell) Error!Env {
+        assert(sh.frames.items.len <= max_frames);
+        var copy = try sh.env.clone(sh.gpa);
+        for (&copy.traps, 0..) |*t, k| {
+            const text = t.* orelse continue;
+            const kept = text.len == 0 or (k == trap_err and copy.options.errtrace) or
+                ((k == trap_debug or k == trap_return) and copy.options.functrace);
+            if (kept) continue;
+            if (copy.inherited[k]) |old| sh.gpa.free(old);
+            copy.inherited[k] = text;
+            t.* = null;
+        }
+        if (sh.kernel) |k| copy.pid = k.newPid();
+        copy.ppid = sh.env.pid;
+        copy.exec = false;
+        assert(copy.top == sh.env.top);
+        return copy;
+    }
+
+    /// A process for an asynchronous list: a copy of the state with its own frames and
+    /// scratch, which shares the volume and the descriptors' targets. Standard input reads
+    /// `stdin`, empty, as bash reads `/dev/null` for an asynchronous list.
+    pub fn fork(sh: *Shell, scratch: []u8, stdin: *In) Error!*Shell {
+        assert(scratch.len > 0);
+        const child = try sh.gpa.create(Shell);
+        errdefer sh.gpa.destroy(child);
+        child.* = .{
+            .gpa = sh.gpa,
+            .temp = .init(scratch),
+            .ast = .init(sh.gpa),
+            .env = try sh.subshellEnv(),
+            .tree = sh.tree,
+            .access = sh.access,
+            .tmp = sh.tmp,
+            .host = sh.host,
+            .stdout = sh.stdout,
+            .stderr = sh.stderr,
+            .stdin = stdin,
+            .fuel = sh.fuel,
+            .memory = sh.memory / 2,
+            .now = sh.now,
+            .line = sh.line,
+            .subshell = sh.subshell + 1,
+            .random = sh.random +% child_seed,
+            .next_fd = sh.next_fd,
+            .kernel = sh.kernel,
+        };
+        child.env.owner = child.env.pid;
+        child.env.fds[0] = .{ .in = stdin };
+        errdefer child.release();
+        try child.ownTargets();
+        assert(child.env.pid != sh.env.pid);
+        return child;
+    }
+
+    /// Copies the descriptor targets a frame of the parent owns, files and inputs, so the
+    /// job's descriptors outlive the parent's command. Pipes and substitutions stay shared,
+    /// and the parent waits for the job before it frees one.
+    fn ownTargets(sh: *Shell) Error!void {
+        assert(sh.frames.items.len == 0);
+        for (&sh.env.fds, 0..) |*slot, fd| {
+            const open = slot.* orelse continue;
+            if (fd == 0) continue;
+            const copy: Open = switch (open) {
+                .in => |i| .{ .in = try sh.copyIn(i) },
+                .out => |o| if (o.kind == .capture) continue else .{ .out = try sh.copyOut(o) },
+                .both => |b| .{ .both = .{
+                    .in = try sh.copyIn(b.in),
+                    .out = if (b.out.kind == .capture) b.out else try sh.copyOut(b.out),
+                } },
+            };
+            slot.* = copy;
+        }
+        assert(sh.env.fds[0] != null);
+    }
+
+    fn copyIn(sh: *Shell, i: *In) Error!*In {
+        assert(i.pos <= i.data.len);
+        if (i.shared) return i;
+        const in = try sh.gpa.create(In);
+        errdefer sh.gpa.destroy(in);
+        in.* = .{ .data = try sh.gpa.dupe(u8, i.data[i.pos..]) };
+        errdefer sh.gpa.free(in.data);
+        try sh.persist.append(sh.gpa, .{ .in = in });
+        assert(in.pos == 0);
+        return in;
+    }
+
+    fn copyOut(sh: *Shell, o: *Out) Error!*Out {
+        assert(o.kind != .capture);
+        const out = try sh.gpa.create(Out);
+        errdefer sh.gpa.destroy(out);
+        const path = if (o.path.len > 0) try sh.gpa.dupe(u8, o.path) else "";
+        out.* = .{ .kind = o.kind, .path = path };
+        errdefer if (out.path.len > 0) sh.gpa.free(out.path);
+        try sh.persist.append(sh.gpa, .{ .out = out });
+        assert(out.kind == o.kind);
+        return out;
+    }
+
+    /// Runs `text` as a job's commands, from the line the job starts on.
+    pub fn startJob(sh: *Shell, text: Bytes, line: u32) Error!void {
+        assert(sh.frames.items.len == 0);
+        try sh.pushProgram(text, .main);
+        sh.topFrame().kind.program.parser.lex.line = @max(line, 1);
+        sh.topFrame().kind.program.parser.lex.step = 0;
+        assert(sh.frames.items.len == 1);
+    }
+
+    /// Frees a process that `fork` made. Its shared descriptor targets stay.
+    pub fn release(sh: *Shell) void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.kernel != null);
+        sh.abort();
+        sh.frames.deinit(sh.gpa);
+        for (sh.persist.items) |o| sh.freeOpen(o);
+        sh.persist.deinit(sh.gpa);
+        sh.pipestatus.deinit(sh.gpa);
+        sh.history.deinit(sh.gpa);
+        sh.completion.deinit(sh.gpa);
+        sh.env.deinit(sh.gpa);
+        sh.ast.deinit();
+        const gpa = sh.gpa;
+        gpa.destroy(sh);
+    }
+
+    /// Ends every construct in progress.
+    pub fn abort(sh: *Shell) void {
+        assert(sh.frames.items.len <= max_frames);
+        while (sh.frames.items.len > 0) sh.pop();
+        assert(sh.frames.items.len == 0);
+    }
+
+    /// Whether the process writes to `out` through a descriptor, now or once a subshell ends.
+    pub fn writesTo(sh: *const Shell, out: *const Out) bool {
+        assert(sh.frames.items.len <= max_frames);
+        if (fdsWrite(&sh.env.fds, out)) return true;
+        for (sh.frames.items) |*f| {
+            const saved = switch (f.kind) {
+                .subshell => |*x| &x.saved,
+                .capture => |*x| &x.saved,
+                else => continue,
+            };
+            if (fdsWrite(&saved.fds, out)) return true;
+        }
+        return false;
+    }
+
+    /// Whether a subshell of the process runs while `pid` waits for it to return.
+    pub fn holdsPid(sh: *const Shell, pid: u32) bool {
+        assert(sh.frames.items.len <= max_frames);
+        assert(pid > 0);
+        for (sh.frames.items) |*f| {
+            const saved = switch (f.kind) {
+                .subshell => |*x| &x.saved,
+                .capture => |*x| &x.saved,
+                else => continue,
+            };
+            if (saved.pid == pid) return true;
+        }
+        return false;
+    }
+
+    /// Sends the shell a signal, which its trap or default action handles next.
+    pub fn setSignal(sh: *Shell, sig: u32) void {
+        assert(sig < trap_count);
+        assert(sh.frames.items.len <= max_frames);
+        if (sig != 0) sh.signal = sig;
+    }
+
     fn restore(sh: *Shell, saved: Env) void {
         assert(sh.frames.items.len <= max_frames);
+        sh.signal_end = 0;
         sh.env.deinit(sh.gpa);
         sh.env = saved;
         assert(sh.subshell > 0);
         sh.subshell -= 1;
     }
 
-    /// Runs frames until the stack is empty or fuel runs out.
+    /// Runs frames until the stack is empty, the process blocks, or fuel runs out.
     pub fn run(sh: *Shell) Error!void {
         assert(sh.frames.items.len <= max_frames);
         while (sh.frames.items.len > 0) {
+            if (sh.proc) |p| if (p.state != .run) return;
             if (sh.fuel == 0) return error.Limit;
             assert(sh.fuel != 0);
             sh.fuel -= 1;
@@ -1392,14 +1656,15 @@ pub const Shell = struct {
                 sh.unwindStep();
                 continue;
             }
+            if (!jobs.quiet(sh)) jobs.takePending(sh);
             if (sh.signal != 0) {
                 // The signal's unwind or trap runs before the frame on top takes a step.
                 try sh.deliverSignal();
                 continue;
             }
             try sh.step();
+            jobs.preempt(sh);
         }
-        assert(sh.frames.items.len == 0);
     }
 
     fn step(sh: *Shell) Error!void {
@@ -1412,7 +1677,11 @@ pub const Shell = struct {
             .pipeline => try sh.stepPipeline(@intCast(index)),
             .exec => sh.stepExec(@intCast(index)) catch |e| try sh.failed(e),
             .call => sh.pop(),
-            .capture, .subshell => if (!try sh.subshellExit()) sh.pop(),
+            .capture => |c| {
+                if (jobs.hold(sh, c.out)) return;
+                if (!try sh.subshellExit()) sh.pop();
+            },
+            .subshell => if (!try sh.subshellExit()) sh.pop(),
         }
     }
 
@@ -1684,6 +1953,7 @@ pub const Shell = struct {
             .env = try sh.exported(a),
             .tree = sh.tree,
             .access = access,
+            .tmp = sh.tmp,
             .fuel = sh.fuel,
             .memory = sh.memory / 2,
             .host = sh.host,
@@ -1802,6 +2072,7 @@ pub const Shell = struct {
                 return;
             }
         }
+        if (sh.kernel != null and try sh.startAsync(l)) return;
         const first = &l.cmds[l.i];
         const link = l.cmds[l.end - 1].next;
         l.negate = first.negate;
@@ -1813,11 +2084,33 @@ pub const Shell = struct {
         try sh.push(.{ .exec = .{ .cmd = first } });
     }
 
+    /// Starts the and-or list at `l.i` as a job when `&` ends it. Returns whether it did.
+    fn startAsync(sh: *Shell, l: *List) Error!bool {
+        assert(l.i < l.cmds.len);
+        if (l.i > 0 and l.cmds[l.i - 1].next != .seq and l.cmds[l.i - 1].next != .background) {
+            return false;
+        }
+        var k = l.i;
+        while (k + 1 < l.cmds.len) : (k += 1) switch (l.cmds[k].next) {
+            .pipe, .pipe_both, .and_if, .or_if => {},
+            else => break,
+        };
+        if (l.cmds[k].next != .background) return false;
+        if (l.cmds[l.i].coproc != null) return false;
+        _ = try jobs.spawn(sh, l.cmds[l.i .. k + 1]);
+        sh.status = 0;
+        l.i = k + 1;
+        l.end = l.i;
+        assert(l.i <= l.cmds.len);
+        return true;
+    }
+
     fn stepPipeline(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         var p = &sh.frames.items[index].kind.pipeline;
         if (p.k > 0) {
+            if (p.out) |o| if (jobs.hold(sh, o)) return;
             try p.statuses.append(sh.alloc(), sh.status);
             assert(p.statuses.items.len > 0);
             if (p.input) |i| sh.freeIn(i);
@@ -1892,6 +2185,13 @@ pub const Shell = struct {
                 sh.line = x.cmd.line;
                 for (x.cmd.redirects) |r| try sh.redirect(index, r);
                 x.phase = 3;
+                if (jobs.readBlocks(sh, x.cmd)) return;
+                x.phase = 4;
+                return sh.begin(index);
+            },
+            3 => {
+                if (jobs.readBlocks(sh, x.cmd)) return;
+                x.phase = 4;
                 return sh.begin(index);
             },
             else => return sh.resume_(index),
@@ -1964,6 +2264,11 @@ pub const Shell = struct {
             return e;
         };
         if (raw[0] != '>') sh.env.fds[1] = .{ .out = o };
+        // A process substitution runs asynchronously, so `trap -p` lists none of the traps.
+        if (psub) for (&sh.env.inherited) |*t| {
+            if (t.*) |old| sh.gpa.free(old);
+            t.* = null;
+        };
         try sh.pushProgram(text, .sub);
     }
     fn leaveExec(sh: *Shell, x: *Exec) void {
@@ -1981,7 +2286,7 @@ pub const Shell = struct {
             for (x.owned.items) |o| sh.freeOpen(o);
         } else for (x.owned.items) |o| sh.persist.append(sh.gpa, o) catch sh.freeOpen(o);
         if (x.scoped) sh.env.vars.leave();
-        if (isLoop(x.cmd) and x.phase >= 3) sh.loops -|= 1;
+        if (isLoop(x.cmd) and x.phase >= 4) sh.loops -|= 1;
     }
 
     fn setFd(sh: *Shell, index: u32, fd: u32, open: ?Open) Error!void {
@@ -2191,6 +2496,14 @@ pub const Shell = struct {
         if (path.len == 0) {
             sh.report(": No such file or directory", .{});
             return error.Redirect;
+        }
+        if (try jobs.fifo(sh, path)) |pipe| {
+            if (op == .read) return sh.setFd(index, fd, .{ .in = &pipe.in });
+            pipe.opens += 1;
+            if (op == .read_write) {
+                return sh.setFd(index, fd, .{ .both = .{ .in = &pipe.in, .out = &pipe.out } });
+            }
+            return sh.setFd(index, fd, .{ .out = &pipe.out });
         }
         if (op == .read or op == .read_write) {
             const data = sh.readPath(a, path) catch |e| blk: {
@@ -2939,13 +3252,19 @@ pub const Shell = struct {
             args = args[0 .. args.len - 1];
         } else stdin = sh.takeInput();
         const size = stdin.len * 4 + (1 << 20);
+        // The utility's buffers come from the heap for the call, so a job's small scratch
+        // runs a utility as the shell's does.
+        const out_buf = try sh.gpa.alloc(u8, @min(size, 32 << 20));
+        defer sh.gpa.free(out_buf);
+        const scratch = try sh.gpa.alloc(u8, @min(size * 2 + (4 << 20), 64 << 20));
+        defer sh.gpa.free(scratch);
         const result = utils.runStream(name, .{
             .args = args,
             .stdin = stdin,
             .input_name = input_name,
-            .stdout = try a.alloc(u8, @min(size, 32 << 20)),
+            .stdout = out_buf,
             .stderr = try a.alloc(u8, 64 << 10),
-            .scratch = try a.alloc(u8, @min(size * 2 + (4 << 20), 64 << 20)),
+            .scratch = scratch,
             .files = entries.items,
             .env = try sh.exported(a),
         }) catch |e| {
@@ -3336,6 +3655,11 @@ pub const Shell = struct {
             sh.restore(saved);
             return e;
         };
+        if (saved.exec) {
+            // A job of one command runs the nested shell in its own process.
+            sh.env.pid = saved.pid;
+            sh.env.ppid = saved.ppid;
+        }
         try sh.freshEnv(l.name, l.rest, l.options, l.mode_c);
         sh.env.script = l.script;
         try sh.pushProgram(l.src, .main);
@@ -3365,6 +3689,14 @@ pub const Shell = struct {
         const cwd = try gpa.dupe(u8, sh.env.cwd);
         assert(cwd.len == sh.env.cwd.len);
         const fds = sh.env.fds;
+        const pid = sh.env.pid;
+        const ppid = sh.env.ppid;
+        var ignored = sh.env.ignored;
+        const limits = sh.env.limits;
+        for (sh.env.traps, 0..) |t, n| {
+            const empty = t != null and t.?.len == 0;
+            if (n > 0 and n < 64 and empty) ignored |= @as(u64, 1) << @intCast(n);
+        }
         sh.env.deinit(gpa);
         sh.env = .{
             .vars = store,
@@ -3373,6 +3705,12 @@ pub const Shell = struct {
             .options = options,
             .arg0 = try gpa.dupe(u8, name),
             .mode_c = mode_c,
+            .pid = pid,
+            .ppid = ppid,
+            .top = pid,
+            .owner = pid,
+            .ignored = ignored,
+            .limits = limits,
         };
         for (args) |arg| try sh.env.positional.append(gpa, try gpa.dupe(u8, arg));
         try sh.defaults();
@@ -3389,16 +3727,17 @@ pub const Shell = struct {
             .{ "OPTIND", "1" },             .{ "BASH_VERSION", "5.3.9(1)-release" },
             .{ "PS2", "> " },               .{ "HOSTNAME", "zembed" },
             .{ "SHELL", "/work/bin/bash" }, .{ "BASH", "/work/bin/bash" },
-            .{ "OPTERR", "1" },             .{ "PPID", "4241" },
+            .{ "OPTERR", "1" },             .{ "PPID", "" },
             .{ "UID", "1000" },             .{ "EUID", "1000" },
             .{ "SHLVL", "1" },              .{ "MACHTYPE", "x86_64-pc-linux-gnu" },
             .{ "HOSTTYPE", "x86_64" },      .{ "OSTYPE", "linux-gnu" },
             .{ "PATH", bash_path },
         };
+        const ppid = try sh.alloc().print("{d}", .{sh.env.ppid});
         for (table) |t| {
             if (sh.env.vars.get(t[0]) != null) continue;
             const v = try sh.env.vars.ensure(t[0]);
-            try sh.env.vars.setScalar(v, t[1]);
+            try sh.env.vars.setScalar(v, if (std.mem.eql(u8, t[0], "PPID")) ppid else t[1]);
         }
         const underscore = try sh.env.vars.ensure("_");
         try sh.env.vars.setScalar(underscore, sh.env.arg0);
@@ -3442,16 +3781,33 @@ pub const Shell = struct {
         const sig = sh.signal;
         sh.signal = 0;
         assert(sig < trap_count);
+        if (sh.ignores(sig)) return;
         if (sh.env.traps[sig]) |text| {
             if (text.len == 0) return;
             return sh.pushTrap(text);
         }
-        switch (sig) {
-            17, 18, 19, 20, 21, 22, 23, 28 => return,
-            else => {},
-        }
+        if (ignoredByDefault(sig)) return;
         sh.status = @intCast(128 + sig);
+        sh.signal_end = sig;
         sh.unwind = .{ .kind = .exit };
+    }
+
+    /// Whether the shell started with `sig` ignored, so no trap catches it.
+    pub fn ignores(sh: *const Shell, sig: u32) bool {
+        assert(sig < trap_count);
+        if (sig == 0 or sig >= 64) return false;
+        assert(sig < 64);
+        return sh.env.ignored & (@as(u64, 1) << @intCast(sig)) != 0;
+    }
+
+    /// Whether a signal without a trap leaves the process running.
+    pub fn ignoredByDefault(sig: u32) bool {
+        assert(sig < trap_count);
+        assert(trap_count > 28);
+        return switch (sig) {
+            17, 18, 19, 20, 21, 22, 23, 28 => true,
+            else => false,
+        };
     }
     /// The text of a simple command as `BASH_COMMAND` holds it: its words as written.
     fn commandText(sh: *Shell, cmd: *const Command) Error!Bytes {
@@ -3606,13 +3962,21 @@ pub const Config = struct {
     env: []const utils.Entry,
     tree: ?*files.Volume,
     access: files.Access,
+    /// A volume directory that stands for `/tmp`, or empty.
+    tmp: Bytes = "",
     fuel: u64,
     memory: u32,
     host: ?Host,
 };
 
 /// A finished process. Both streams belong to the caller's allocator.
-pub const Result = struct { stdout: []u8, stderr: []u8, status: u8 };
+pub const Result = struct {
+    stdout: []u8,
+    stderr: []u8,
+    status: u8,
+    /// The untrapped signal that ended the shell after its EXIT trap, or 0.
+    signal: u8 = 0,
+};
 
 /// Runs a shell process to its end.
 pub fn process(gpa: Allocator, config: Config) Error!Result {
@@ -3635,6 +3999,7 @@ pub fn process(gpa: Allocator, config: Config) Error!Result {
         },
         .tree = config.tree,
         .access = config.access,
+        .tmp = config.tmp,
         .host = config.host,
         .stdout = stdout,
         .stderr = stderr,
@@ -3643,6 +4008,14 @@ pub fn process(gpa: Allocator, config: Config) Error!Result {
         .memory = config.memory,
     };
     defer sh.deinit();
+    var kernel: jobs.Kernel = .{ .gpa = gpa };
+    defer kernel.deinit();
+    var main: jobs.Proc = .{ .sh = &sh, .pid = jobs.main_pid, .ppid = jobs.parent_pid };
+    defer main.targets.deinit(gpa);
+    defer if (main.report) |r| gpa.free(r);
+    try kernel.procs.append(gpa, &main);
+    sh.kernel = &kernel;
+    sh.proc = &main;
     sh.env.fds[0] = .{ .in = &stdin };
     sh.env.fds[1] = .{ .out = stdout };
     sh.env.fds[2] = .{ .out = stderr };
@@ -3652,7 +4025,10 @@ pub fn process(gpa: Allocator, config: Config) Error!Result {
         v.attrs.exported = true;
     }
     sh.status = start(&sh, config.argv);
+    const sig = sh.signal_end;
+    const killed = sig > 0 and sig < 128 and sh.status == 128 + sig;
     return .{
+        .signal = if (killed) @intCast(sig) else 0,
         .stdout = try stdout.data.toOwnedSlice(gpa),
         .stderr = try stderr.data.toOwnedSlice(gpa),
         .status = sh.status,
@@ -3677,7 +4053,7 @@ fn start(sh: *Shell, argv: []const Bytes) u8 {
     sh.defaults() catch return 2;
     sh.pushProgram(l.src, .main) catch return 2;
     sh.startInteractive(l) catch return 2;
-    sh.run() catch |e| {
+    jobs.schedule(sh) catch |e| {
         sh.report("{s}", .{switch (e) {
             error.Limit => "resource limit reached",
             error.OutOfMemory => "out of memory",

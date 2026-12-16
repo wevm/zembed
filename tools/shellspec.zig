@@ -947,6 +947,8 @@ const home_default = "/work/home";
 const repo_dir = "/work/repo";
 const bin_dir = "/work/bin";
 const sh_path = "/work/bin/bash";
+/// The directory that stands for `/tmp`, which the case writes as bash did on its host.
+const tmp_dir = "/work/tmp";
 const access: files.Access = .{ .cwd = case_dir, .read = "/work", .write = "/work" };
 
 /// What one run produced, after normalization.
@@ -963,7 +965,7 @@ fn normalize(arena: Allocator, data: Bytes, home: Bytes) !Bytes {
     assert(home.len <= max_len);
     const rules = [_][2]Bytes{
         .{ sh_path, "<sh>" },    .{ case_dir, "<case>" }, .{ home, "<home>" },
-        .{ repo_dir, "<repo>" }, .{ bin_dir, "<bin>" },
+        .{ repo_dir, "<repo>" }, .{ bin_dir, "<bin>" },   .{ tmp_dir, "/tmp" },
     };
     var out: std.ArrayList(u8) = .empty;
     var i: u32 = 0;
@@ -1104,7 +1106,7 @@ fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !O
     // A fixed clock keeps runs alike. It sits after the dates the cases set with touch, as
     // the recording host's clock did, so a file the case writes is the newest.
     volume.now = case_clock;
-    for ([_]Bytes{ case_dir, home_default, bin_dir }) |dir| {
+    for ([_]Bytes{ case_dir, home_default, bin_dir, tmp_dir }) |dir| {
         _ = try volume.apply(access, .{ .op = .mkdir, .path = dir, .whole = true });
     }
     const home = if (c.home_dir) |h| try resolve(arena, h) else home_default;
@@ -1129,6 +1131,7 @@ fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !O
         .env = try environment(arena, c, home),
         .tree = &volume,
         .access = access,
+        .tmp = tmp_dir,
         .fuel = 200_000_000,
         .memory = 256 << 20,
         .host = .{ .command = Helpers.command },
@@ -1140,7 +1143,10 @@ fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !O
     };
     defer result.deinit();
     return .{
-        .status = try arena.print("{d}", .{result.exit_code}),
+        .status = if (result.signal != 0)
+            try arena.print("signal {d}", .{result.signal})
+        else
+            try arena.print("{d}", .{result.exit_code}),
         .stdout = try normalize(arena, result.stdout, home),
         .stderr = try normalize(arena, result.stderr, home),
         .files = try snapshot(arena, &volume, c, home),

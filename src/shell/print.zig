@@ -131,6 +131,55 @@ pub fn function(a: Allocator, name: Bytes, body: *const Command) Allocator.Error
     return p.out.items;
 }
 
+/// Returns an asynchronous list as `jobs` prints it, without its final `&`.
+pub fn job(a: Allocator, cmds: []const Command) Allocator.Error!Bytes {
+    assert(cmds.len > 0);
+    const copy = try a.dupe(Command, cmds);
+    copy[copy.len - 1].next = .end;
+    var p: Printer = .{ .a = a };
+    try p.push(&.{.{ .list = .{ .cmds = copy, .at = 0 } }});
+    try run(&p);
+    assert(p.indentation == 0);
+    if (std.mem.indexOf(u8, p.out.items, "<<") != null) return p.out.items;
+    return flatten(a, p.out.items);
+}
+
+/// Joins printed lines into one, as `jobs` shows a job: a line that ends a command takes
+/// `;` before the next, and one that opens a construct takes a space.
+fn flatten(a: Allocator, text: Bytes) Allocator.Error!Bytes {
+    assert(text.len <= max_len);
+    var out: std.ArrayList(u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    var first = true;
+    // The line after `case WORD in` or after `;;` is a pattern, which a space follows.
+    var pattern = false;
+    var after_pattern = false;
+    while (lines.next()) |raw| {
+        const line = std.mem.trim(u8, raw, " ");
+        if (line.len == 0) continue;
+        if (after_pattern) {
+            try out.append(a, ' ');
+        } else if (!first) {
+            const prev = std.mem.trimEnd(u8, out.items, " ");
+            const ends = [_]Bytes{ ";", "&", "{", "(", "|", " then", " do", " else", " in" };
+            const opens = for (ends) |end| {
+                if (std.mem.endsWith(u8, prev, end)) break true;
+                if (end[0] == ' ' and std.mem.eql(u8, prev, end[1..])) break true;
+            } else false;
+            const closes = std.mem.startsWith(u8, line, ";;");
+            try out.appendSlice(a, if (opens or closes) " " else "; ");
+        }
+        first = false;
+        try out.appendSlice(a, line);
+        after_pattern = pattern and std.mem.endsWith(u8, line, ")");
+        const opens_case = std.mem.startsWith(u8, line, "case ") and
+            std.mem.endsWith(u8, line, " in");
+        pattern = opens_case or std.mem.startsWith(u8, line, ";;");
+    }
+    assert(out.items.len <= text.len * 2);
+    return out.items;
+}
+
 fn run(p: *Printer) Allocator.Error!void {
     assert(p.out.items.len <= max_len);
     assert(p.tasks.items.len <= max_len);

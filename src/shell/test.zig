@@ -14,6 +14,7 @@ const glob = @import("glob.zig");
 const expand = @import("expand.zig");
 const regex = @import("regex.zig");
 const interp = @import("interp.zig");
+const jobs = @import("jobs.zig");
 const files = @import("files");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -84,6 +85,7 @@ pub fn unary(sh: *Shell, op: Bytes, arg: Bytes) Error!bool {
             const l = sh.lstat(a, arg) orelse return false;
             return l.meta.mode & files.mode_type == files.mode_link;
         },
+        'p' => if (jobs.fifo(sh, arg) catch null != null) return true,
         else => {},
     }
     const st = sh.stat(a, arg) orelse return false;

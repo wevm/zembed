@@ -26,6 +26,8 @@ pub const Execution = struct {
     stdout: Bytes,
     stderr: Bytes,
     exit_code: u8,
+    /// The signal that ended the shell, or 0 when it exited.
+    signal: u8 = 0,
     storage: Storage,
 
     pub fn deinit(self: *Execution) void {
@@ -55,6 +57,8 @@ pub const Invocation = struct {
     env: []const Entry = &.{},
     tree: ?*volume.Volume = null,
     access: volume.Access = .{},
+    /// A volume directory that stands for `/tmp`, or empty when `/tmp` is a plain path.
+    tmp: Bytes = "",
     fuel: u64,
     /// The most bytes the process holds at once, its scratch included.
     memory: u32,
@@ -130,6 +134,7 @@ pub fn process(allocator: Allocator, invocation: Invocation) Error!Execution {
         .env = invocation.env,
         .tree = invocation.tree,
         .access = invocation.access,
+        .tmp = invocation.tmp,
         .fuel = invocation.fuel,
         .memory = invocation.memory,
         .host = invocation.host,
@@ -148,6 +153,7 @@ pub fn process(allocator: Allocator, invocation: Invocation) Error!Execution {
         .stdout = bytes[0..result.stdout.len],
         .stderr = bytes[result.stdout.len..total],
         .exit_code = result.status,
+        .signal = result.signal,
         .storage = .{ .allocator = allocator, .bytes = bytes },
     };
 }

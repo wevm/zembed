@@ -1,0 +1,1130 @@
+//! The shell's processes: background jobs and the scheduler that runs them. bash 5.3
+//! Reference Manual, sections 3.2.4 (lists), 3.7.6 (signals) and chapter 7 (job control).
+//!
+//! An asynchronous list runs as a process of its own: a copy of the shell's state with its
+//! own frames, which runs the list's text. Processes share the volume and the descriptors
+//! they inherit. The scheduler runs one process until it blocks in `sleep`, `wait`, or a
+//! substitution whose output a job still writes, then the lowest blocked-free pid. When all
+//! block, virtual time moves to the earliest `sleep` that ends. No host process or thread
+//! takes part, so a run is deterministic: the order of output matches what bash prints when
+//! each job's sleeps order it.
+//!
+//! Signals between processes follow bash's rules: a trapped signal waits for the `sleep`
+//! that a process blocks in and interrupts `wait`, and an untrapped signal ends the process.
+//! A signal to a pid whose process runs a subshell or nested shell waits until it returns.
+const std = @import("std");
+const assert = std.debug.assert;
+const interp = @import("interp.zig");
+const printer = @import("print.zig");
+const syntax = @import("syntax.zig");
+const files = @import("files");
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+const Shell = interp.Shell;
+const Error = interp.Error;
+
+/// The pid of the shell a case starts, and of its parent.
+pub const main_pid: u32 = 4242;
+pub const parent_pid: u32 = 4241;
+/// The most processes the kernel holds at once, finished or not.
+pub const max_procs = 256;
+/// The most signals that wait for a pid's subshell to return.
+const max_pending = 64;
+/// The steps a process takes before another may run, and the virtual time they count as.
+const quantum: u32 = 4096;
+const quantum_ns: i64 = 10_000_000;
+/// The scratch bytes a job's commands use, at most. A utility's buffers come from the heap.
+const job_scratch: u32 = 2 << 20;
+
+/// What a process does now.
+pub const State = union(enum) {
+    run,
+    /// It sleeps until this time, in nanoseconds.
+    sleep: i64,
+    /// It runs `wait`, for `targets` or every child.
+    wait,
+    /// It ends a substitution whose output another process still writes.
+    hold: *interp.Out,
+    /// It reads a pipe that another process still writes.
+    read: *Pipe,
+    done,
+};
+
+/// One process: the main shell or a job.
+pub const Proc = struct {
+    sh: *Shell,
+    pid: u32,
+    /// The pid of the shell that started the job, whose job table lists it.
+    ppid: u32,
+    job: u32 = 0,
+    /// The job's commands as `jobs` prints them, and the text the job runs.
+    text: []u8 = &.{},
+    state: State = .run,
+    status: u8 = 0,
+    /// The untrapped signal that ended the process.
+    sig: u32 = 0,
+    /// When the process ended, for the clock of a shell that waits for it.
+    end_ns: i64 = 0,
+    scratch: []u8 = &.{},
+    stdin: interp.In = .{ .data = "" },
+    /// The pids a `wait` waits for. Empty waits for every child.
+    targets: std.ArrayList(u32) = .empty,
+    /// `wait -n`: the first target that ends.
+    any: bool = false,
+    /// `wait -p NAME`: the variable that takes the pid `wait` reports.
+    report: ?[]u8 = null,
+    /// `jobs` reported the job as done, or `disown` removed it.
+    gone: bool = false,
+    /// The steps since the process last blocked.
+    steps: u32 = 0,
+    /// Every process blocked, so its read takes what the pipe holds.
+    forced: bool = false,
+    /// It reads one line, which returns once the pipe holds a newline.
+    line: bool = false,
+};
+
+/// A pipe between processes: a coprocess's or a named pipe's. Writers append to `out`, and
+/// readers share `in`, whose position marks what they consumed.
+pub const Pipe = struct {
+    out: interp.Out = .{ .kind = .capture, .shared = true },
+    in: interp.In = .{ .data = "", .shared = true },
+    /// The named pipe's absolute path, or empty for a coprocess's pipe.
+    path: []u8 = &.{},
+    /// The times a writer opened the named pipe, and the count a reader last saw.
+    opens: u32 = 0,
+    seen: u32 = 0,
+};
+
+/// The most pipes a run holds.
+const max_pipes = 64;
+
+const Pending = struct { pid: u32, sig: u32 };
+
+/// The status of a child a `wait` reaped, which a later `wait` for its pid returns.
+const Saved = struct { pid: u32, ppid: u32, status: u8 };
+
+/// The processes of one shell run and the signals that wait for them.
+pub const Kernel = struct {
+    gpa: Allocator,
+    procs: std.ArrayList(*Proc) = .empty,
+    next_pid: u32 = main_pid + 1,
+    pending: std.ArrayList(Pending) = .empty,
+    saved: std.ArrayList(Saved) = .empty,
+    pipes: std.ArrayList(*Pipe) = .empty,
+
+    /// Returns a new pid, as a fork takes one.
+    pub fn newPid(k: *Kernel) u32 {
+        assert(k.next_pid > main_pid);
+        k.next_pid += 1;
+        assert(k.next_pid < std.math.maxInt(u32));
+        return k.next_pid - 1;
+    }
+
+    /// Frees every job. The main process belongs to its caller.
+    pub fn deinit(k: *Kernel) void {
+        assert(k.procs.items.len <= max_procs);
+        assert(k.pending.items.len <= max_pending);
+        for (k.procs.items) |p| {
+            if (p.pid == main_pid) continue;
+            free(k, p);
+        }
+        k.procs.deinit(k.gpa);
+        k.pending.deinit(k.gpa);
+        k.saved.deinit(k.gpa);
+        for (k.pipes.items) |pipe| {
+            pipe.out.data.deinit(k.gpa);
+            k.gpa.free(pipe.path);
+            k.gpa.destroy(pipe);
+        }
+        k.pipes.deinit(k.gpa);
+        k.* = undefined;
+    }
+};
+
+fn free(k: *Kernel, p: *Proc) void {
+    assert(p.pid != main_pid);
+    assert(k.procs.items.len > 0);
+    if (p.state == .done) {
+        if (k.saved.items.len >= max_procs) _ = k.saved.orderedRemove(0);
+        k.saved.append(k.gpa, .{ .pid = p.pid, .ppid = p.ppid, .status = p.status }) catch {};
+    }
+    if (p.state != .done) p.sh.release();
+    if (p.report) |r| k.gpa.free(r);
+    p.targets.deinit(k.gpa);
+    k.gpa.free(p.scratch);
+    k.gpa.free(p.text);
+    k.gpa.destroy(p);
+}
+
+/// Whether any process besides `self` has not ended, so blocking can let it run.
+fn others(k: *Kernel, self: *Proc) bool {
+    assert(k.procs.items.len <= max_procs);
+    assert(self.pid >= main_pid);
+    for (k.procs.items) |p| {
+        if (p != self and p.state != .done) return true;
+    }
+    return false;
+}
+
+/// Starts the asynchronous list `cmds` as a job and sets `$!` to its pid.
+pub fn spawn(sh: *Shell, cmds: []const syntax.Command) Error!?*Proc {
+    assert(cmds.len > 0);
+    const k = sh.kernel.?;
+    assert(k.procs.items.len <= max_procs);
+    if (k.procs.items.len >= max_procs) {
+        sh.report("fork: retry: Resource temporarily unavailable", .{});
+        sh.status = 254;
+        return null;
+    }
+    const gpa = sh.gpa;
+    const text = try gpa.dupe(u8, try printer.job(sh.alloc(), cmds));
+    errdefer gpa.free(text);
+    const p = try gpa.create(Proc);
+    errdefer gpa.destroy(p);
+    const scratch = try gpa.alloc(u8, @min(job_scratch, sh.memory / 8));
+    errdefer gpa.free(scratch);
+    p.* = .{ .sh = undefined, .pid = 0, .ppid = sh.env.pid, .text = text, .scratch = scratch };
+    p.sh = try sh.fork(scratch, &p.stdin);
+    errdefer p.sh.release();
+    p.pid = p.sh.env.pid;
+    p.job = nextJob(k, sh.env.pid);
+    p.sh.env.exec = cmds.len == 1 and cmds[0].kind == .simple;
+    if (p.sh.env.exec) {
+        // The job's one command runs in place of the forked shell, which runs no ERR trap.
+        if (p.sh.env.traps[interp.trap_err]) |t| sh.gpa.free(t);
+        p.sh.env.traps[interp.trap_err] = null;
+    }
+    if (!sh.env.options.monitor) {
+        // An asynchronous list ignores SIGINT and SIGQUIT without job control.
+        p.sh.env.ignored |= (1 << 2) | (1 << 3);
+    }
+    p.sh.proc = p;
+    try k.procs.append(gpa, p);
+    errdefer _ = k.procs.pop();
+    try p.sh.startJob(text, cmds[0].line);
+    sh.last_bg = p.pid;
+    assert(p.pid > main_pid);
+    return p;
+}
+
+fn newPipe(k: *Kernel) Error!*Pipe {
+    assert(k.pipes.items.len <= max_pipes);
+    if (k.pipes.items.len >= max_pipes) return error.Limit;
+    const pipe = try k.gpa.create(Pipe);
+    errdefer k.gpa.destroy(pipe);
+    pipe.* = .{};
+    try k.pipes.append(k.gpa, pipe);
+    assert(pipe.out.shared);
+    return pipe;
+}
+
+/// Starts `cmd` as a coprocess: a job whose output and input are pipes the shell holds.
+pub fn coproc(sh: *Shell, cmd: *const syntax.Command) Error!void {
+    assert(cmd.coproc != null);
+    const k = sh.kernel.?;
+    const name = cmd.coproc.?;
+    const out = try newPipe(k);
+    const in = try newPipe(k);
+    var copy = cmd.*;
+    copy.coproc = null;
+    copy.next = .end;
+    const p = try spawn(sh, (&copy)[0..1]) orelse return;
+    p.sh.env.fds[1] = .{ .out = &out.out };
+    p.sh.env.fds[0] = .{ .in = &in.in };
+    try sh.bindCoproc(if (name.len == 0) "COPROC" else name, .{ .in = &out.in }, .{
+        .out = &in.out,
+    }, p.pid);
+    assert(p.pid > main_pid);
+}
+
+/// Returns the named pipe at `path`, or null when the path names none.
+pub fn fifo(sh: *Shell, path: Bytes) Error!?*Pipe {
+    const k = sh.kernel orelse return null;
+    assert(path.len > 0);
+    assert(k.pipes.items.len <= max_pipes);
+    if (k.pipes.items.len == 0) return null;
+    const full = try sh.resolve(sh.alloc(), path);
+    for (k.pipes.items) |pipe| {
+        if (pipe.path.len > 0 and eql(pipe.path, full)) return pipe;
+    }
+    return null;
+}
+
+/// The `mkfifo` utility: a named pipe the shell's processes share, over an empty file.
+pub fn mkfifo(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    const k = sh.kernel orelse return 1;
+    var status: u8 = 0;
+    for (argv[1..]) |arg| {
+        if (arg.len > 1 and arg[0] == '-') continue;
+        if (try fifo(sh, arg) != null or sh.exists(sh.alloc(), arg)) {
+            sh.report("mkfifo: cannot create fifo '{s}': File exists", .{arg});
+            status = 1;
+            continue;
+        }
+        _ = sh.fileOp(.put, arg, "") catch |e| {
+            const why = if (e == error.NotFound)
+                "No such file or directory"
+            else
+                "Permission denied";
+            sh.report("mkfifo: cannot create fifo '{s}': {s}", .{ arg, why });
+            status = 1;
+            continue;
+        };
+        const full = try sh.resolve(sh.alloc(), arg);
+        if (sh.tree) |tree| {
+            const mode = files.mode_fifo | 0o644;
+            const r: files.Request = .{ .op = .chmod, .path = full, .start = mode, .whole = true };
+            _ = tree.apply(sh.access, r) catch {};
+        }
+        const pipe = try newPipe(k);
+        pipe.path = try sh.gpa.dupe(u8, full);
+    }
+    assert(status <= 1);
+    return status;
+}
+
+/// The pipe whose read end `in` is.
+fn pipeOf(in: *interp.In) *Pipe {
+    assert(in.shared);
+    const pipe: *Pipe = @fieldParentPtr("in", in);
+    assert(pipe.out.shared);
+    return pipe;
+}
+
+/// Whether the read end of `pipe` can return: once no other process can write to it, or,
+/// for a line, once it holds a newline. A named pipe also waits for its first writer.
+fn readable(k: *Kernel, self: *Proc, pipe: *Pipe) bool {
+    assert(self.pid >= main_pid);
+    assert(pipe.in.shared);
+    pipe.in.data = pipe.out.data.items;
+    const rest = pipe.in.data[@min(pipe.in.pos, pipe.in.data.len)..];
+    if (self.forced) return true;
+    if (self.line and std.mem.indexOfScalar(u8, rest, '\n') != null) return true;
+    for (k.procs.items) |p| {
+        if (p == self or p.state == .done) continue;
+        if (p.sh.writesTo(&pipe.out)) return false;
+    }
+    if (pipe.path.len == 0) return true;
+    return rest.len > 0 or pipe.opens > pipe.seen;
+}
+
+/// The commands that read standard input, which wait for a pipe's writers.
+const readers = std.StaticStringMap(void).initComptime(.{
+    .{"read"}, .{"mapfile"}, .{"readarray"}, .{"cat"},   .{"head"},  .{"tail"},
+    .{"wc"},   .{"sort"},    .{"uniq"},      .{"grep"},  .{"egrep"}, .{"fgrep"},
+    .{"sed"},  .{"awk"},     .{"tr"},        .{"cut"},   .{"tee"},   .{"xargs"},
+    .{"od"},   .{"base64"},  .{"md5sum"},    .{"paste"}, .{"rev"},   .{"nl"},
+    .{"jq"},   .{"bash"},    .{"sh"},        .{"cksum"}, .{"fold"},  .{"sha256sum"},
+});
+
+/// Blocks `sh` before `cmd` runs while its standard input is a pipe a process still writes.
+pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command) bool {
+    const k = sh.kernel orelse return false;
+    const self = sh.proc.?;
+    assert(self.state == .run);
+    const in = sh.input() orelse return false;
+    if (!in.shared) return false;
+    assert(in.pos <= std.math.maxInt(u32));
+    if (cmd.kind != .simple or cmd.kind.simple.len == 0) return false;
+    const name = cmd.kind.simple[0].raw;
+    if (!readers.has(name)) return false;
+    const pipe = pipeOf(in);
+    self.line = eql(name, "read");
+    if (readable(k, self, pipe)) {
+        self.forced = false;
+        pipe.seen = pipe.opens;
+        return false;
+    }
+    self.state = .{ .read = pipe };
+    return true;
+}
+
+fn nextJob(k: *Kernel, ppid: u32) u32 {
+    assert(k.procs.items.len <= max_procs);
+    var top: u32 = 0;
+    for (k.procs.items) |p| {
+        if (p.ppid == ppid and !p.gone and p.pid != main_pid) top = @max(top, p.job);
+    }
+    assert(top < max_procs + 1);
+    return top + 1;
+}
+
+/// Runs every process until each ends or none can go on. Errors of the main process return.
+pub fn schedule(sh: *Shell) Error!void {
+    const k = sh.kernel.?;
+    var current: *Proc = sh.proc.?;
+    assert(current.pid == main_pid);
+    for (0..std.math.maxInt(u32)) |_| {
+        refresh(k);
+        const p = pick(k, current) orelse {
+            if (wakeEarliest(k) or forceRead(k)) continue;
+            return;
+        };
+        current = p;
+        p.sh.run() catch |e| {
+            if (p.pid == main_pid) return e;
+            const why = if (e == error.Limit) "resource limit reached" else "out of memory";
+            p.sh.report("{s}", .{why});
+            p.sh.abort();
+            p.sh.status = 2;
+        };
+        if (p.sh.frames.items.len == 0) finish(k, p);
+    }
+    assert(k.procs.items.len > 0);
+}
+
+fn pick(k: *Kernel, current: *Proc) ?*Proc {
+    assert(k.procs.items.len > 0);
+    assert(current.pid >= main_pid);
+    if (current.state == .run) return current;
+    for (k.procs.items) |p| {
+        if (p.state == .run) return p;
+    }
+    return null;
+}
+
+fn wakeEarliest(k: *Kernel) bool {
+    assert(k.procs.items.len > 0);
+    var first: ?*Proc = null;
+    for (k.procs.items) |p| {
+        if (p.state != .sleep) continue;
+        if (first == null or p.state.sleep < first.?.state.sleep) first = p;
+    }
+    const p = first orelse return false;
+    p.sh.now = @max(p.sh.now, p.state.sleep);
+    p.state = .run;
+    assert(p.state == .run);
+    return true;
+}
+
+/// Wakes the first process blocked on a pipe when every process blocks, so its read
+/// takes what the pipe holds, as a reader that a writer waits for would.
+fn forceRead(k: *Kernel) bool {
+    assert(k.procs.items.len > 0);
+    assert(k.procs.items.len <= max_procs);
+    for (k.procs.items) |p| {
+        if (p.state != .read) continue;
+        p.forced = true;
+        p.state = .run;
+        return true;
+    }
+    return false;
+}
+
+fn finish(k: *Kernel, p: *Proc) void {
+    assert(p.sh.frames.items.len == 0);
+    assert(p.state != .done);
+    p.status = p.sh.status;
+    p.end_ns = p.sh.now;
+    p.sig = p.sh.signal_end;
+    if (p.pid != main_pid) p.sh.release();
+    p.state = .done;
+    _ = k;
+}
+
+/// Wakes the processes whose `wait` can return and whose substitutions no job holds.
+fn refresh(k: *Kernel) void {
+    assert(k.procs.items.len > 0);
+    for (k.procs.items) |p| {
+        if (p.state == .hold and !held(k, p, p.state.hold)) p.state = .run;
+        if (p.state == .read and readable(k, p, p.state.read)) p.state = .run;
+    }
+    // A wait that returns reaps children, which changes the list, so each pass completes one.
+    outer: for (0..max_procs) |_| {
+        for (k.procs.items) |p| {
+            if (p.state != .wait) continue;
+            const found = ready(k, p) orelse continue;
+            complete(k, p, found);
+            continue :outer;
+        }
+        break;
+    }
+    assert(k.procs.items.len > 0);
+}
+
+const Found = struct { status: u8, pid: ?u32, end_ns: i64 };
+
+/// Returns what `p`'s wait returns once it can, or null while it waits.
+fn ready(k: *Kernel, p: *Proc) ?Found {
+    assert(p.pid >= main_pid);
+    assert(k.procs.items.len > 0);
+    var out: Found = .{ .status = 0, .pid = null, .end_ns = p.sh.now };
+    if (p.targets.items.len == 0) {
+        for (k.procs.items) |c| {
+            if (c.ppid != p.sh.env.pid or c.gone or c == p or c.pid == main_pid) continue;
+            if (c.state != .done) {
+                if (!p.any) return null;
+                continue;
+            }
+            out.end_ns = @max(out.end_ns, c.end_ns);
+            if (p.any) return .{ .status = c.status, .pid = c.pid, .end_ns = c.end_ns };
+        }
+        return if (p.any) null else out;
+    }
+    for (p.targets.items) |pid| {
+        const c = find(k, pid) orelse continue;
+        if (c.state != .done) {
+            if (!p.any) return null;
+            continue;
+        }
+        if (p.any) return .{ .status = c.status, .pid = c.pid, .end_ns = c.end_ns };
+        out = .{ .status = c.status, .pid = c.pid, .end_ns = @max(out.end_ns, c.end_ns) };
+    }
+    return if (p.any) null else out;
+}
+
+fn complete(k: *Kernel, p: *Proc, found: Found) void {
+    assert(p.state == .wait);
+    assert(p.sh.env.pid >= main_pid);
+    p.sh.now = @max(p.sh.now, found.end_ns);
+    p.sh.status = found.status;
+    p.state = .run;
+    if (found.pid) |pid| {
+        if (p.report) |name| setPid(p.sh, name, pid);
+        if (p.any or p.targets.items.len > 0) reapPid(k, pid);
+    }
+    if (!p.any and p.targets.items.len == 0) reapChildren(k, p.sh.env.pid);
+    for (p.targets.items) |pid| reapPid(k, pid);
+    p.targets.clearRetainingCapacity();
+}
+
+fn setPid(sh: *Shell, name: Bytes, pid: u32) void {
+    assert(name.len > 0);
+    assert(pid >= main_pid);
+    const text = sh.alloc().print("{d}", .{pid}) catch return;
+    sh.setVar(name, .{ .value = text }) catch {};
+}
+
+fn find(k: *Kernel, pid: u32) ?*Proc {
+    assert(k.procs.items.len <= max_procs);
+    assert(pid <= std.math.maxInt(u32));
+    for (k.procs.items) |p| {
+        if (p.pid == pid) return p;
+    }
+    return null;
+}
+
+/// Removes a finished child, whose status a `wait` returned.
+fn reapPid(k: *Kernel, pid: u32) void {
+    assert(pid != main_pid);
+    assert(k.procs.items.len > 0);
+    for (k.procs.items, 0..) |p, i| {
+        if (p.pid != pid or p.state != .done) continue;
+        _ = k.procs.orderedRemove(i);
+        free(k, p);
+        return;
+    }
+}
+
+fn reapChildren(k: *Kernel, ppid: u32) void {
+    assert(k.procs.items.len > 0);
+    var i: u32 = 0;
+    while (i < k.procs.items.len) {
+        const p = k.procs.items[i];
+        if (p.ppid == ppid and p.state == .done and p.pid != main_pid) {
+            _ = k.procs.orderedRemove(i);
+            free(k, p);
+        } else i += 1;
+    }
+    assert(i == k.procs.items.len);
+}
+
+/// Whether a process other than `self` writes to `out`, which a substitution then waits for.
+fn held(k: *Kernel, self: *Proc, out: *interp.Out) bool {
+    assert(k.procs.items.len > 0);
+    assert(self.pid >= main_pid);
+    for (k.procs.items) |p| {
+        if (p == self or p.state == .done) continue;
+        if (p.sh.writesTo(out)) return true;
+    }
+    return false;
+}
+
+/// Blocks `sh` while a job writes to `out`. Returns whether it blocked.
+pub fn hold(sh: *Shell, out: *interp.Out) bool {
+    const k = sh.kernel orelse return false;
+    const self = sh.proc.?;
+    assert(self.state == .run);
+    if (!held(k, self, out)) return false;
+    self.state = .{ .hold = out };
+    assert(self.state == .hold);
+    return true;
+}
+
+/// Lets other processes run once `sh` took a quantum of steps without blocking, as a
+/// process that computes shares the processor. The quantum counts as virtual time.
+pub fn preempt(sh: *Shell) void {
+    const p = sh.proc orelse return;
+    if (p.state != .run) return;
+    assert(p.steps < quantum);
+    p.steps += 1;
+    if (p.steps < quantum) return;
+    p.steps = 0;
+    if (!others(sh.kernel.?, p)) return;
+    sh.now +|= quantum_ns;
+    p.state = .{ .sleep = sh.now };
+    assert(p.steps == 0);
+}
+
+/// Blocks `sh` in `sleep` until its clock's time, when another process can run meanwhile.
+pub fn sleep(sh: *Shell) void {
+    const k = sh.kernel orelse return;
+    const self = sh.proc.?;
+    assert(self.state == .run);
+    self.steps = 0;
+    if (!others(k, self)) return;
+    self.state = .{ .sleep = sh.now };
+    assert(self.state == .sleep);
+}
+
+/// Returns the signal a pid's subshell left for it, once the pid runs again.
+pub fn takePending(sh: *Shell) void {
+    const k = sh.kernel orelse return;
+    assert(k.pending.items.len <= max_pending);
+    assert(sh.env.pid >= main_pid);
+    for (k.pending.items, 0..) |p, i| {
+        if (p.pid != sh.env.pid) continue;
+        _ = k.pending.orderedRemove(i);
+        // A shell that waited for a program ignores SIGINT unless the program died of it.
+        const int = p.sig == 2 and sh.env.traps[2] == null and sh.status != 130;
+        if (sh.signal == 0 and !int) sh.signal = p.sig;
+        return;
+    }
+}
+
+/// Whether the shell's state never has a signal waiting.
+pub fn quiet(sh: *const Shell) bool {
+    const k = sh.kernel orelse return true;
+    assert(k.pending.items.len <= max_pending);
+    assert(k.procs.items.len > 0);
+    return k.pending.items.len == 0;
+}
+
+/// Sends `sig` to `pid`. Returns false when no process has the pid.
+pub fn send(sh: *Shell, pid: u32, sig: u32) Error!bool {
+    assert(sig < interp.trap_count);
+    assert(sh.env.pid >= main_pid);
+    if (pid == sh.env.pid) {
+        if (sig != 0) sh.signal = sig;
+        return true;
+    }
+    const k = sh.kernel orelse return false;
+    for (k.procs.items) |p| {
+        if (p.state == .done or p == sh.proc.? or p.sh.env.pid != pid) continue;
+        deliver(p, sig);
+        return true;
+    }
+    for (k.procs.items) |p| {
+        if (p.state == .done or !p.sh.holdsPid(pid)) continue;
+        if (sig == 0) return true;
+        if (k.pending.items.len >= max_pending) return true;
+        for (k.pending.items) |q| if (q.pid == pid and q.sig == sig) return true;
+        try k.pending.append(k.gpa, .{ .pid = pid, .sig = sig });
+        return true;
+    }
+    for (k.procs.items) |p| {
+        if (p.pid == pid and !p.gone) return true;
+    }
+    return false;
+}
+
+/// Sends `sig` to every process, as a signal to the shell's process group reaches them.
+pub fn sendGroup(sh: *Shell, sig: u32) Error!void {
+    const k = sh.kernel orelse return sh.setSignal(sig);
+    assert(sig < interp.trap_count);
+    assert(k.procs.items.len > 0);
+    for (k.procs.items) |p| {
+        if (p.state == .done or p == sh.proc.?) continue;
+        deliver(p, sig);
+    }
+    sh.setSignal(sig);
+}
+
+/// Hands a signal to another process: its trap runs when it next runs, a trapped signal
+/// interrupts its `wait`, and an untrapped one ends it.
+fn deliver(p: *Proc, sig: u32) void {
+    assert(p.state != .done);
+    assert(sig < interp.trap_count);
+    if (sig == 0 or p.sh.ignores(sig)) return;
+    const catchable = sig != 9 and sig != 19;
+    const trap = if (catchable) p.sh.env.traps[sig] else null;
+    if (trap) |t| if (t.len == 0) return;
+    if (trap == null and Shell.ignoredByDefault(sig)) return;
+    p.sh.signal = sig;
+    if (trap == null) {
+        p.sig = sig;
+        p.state = .run;
+        return;
+    }
+    if (p.state == .wait) {
+        p.targets.clearRetainingCapacity();
+        p.sh.status = @intCast(128 + sig);
+        p.state = .run;
+    }
+}
+
+fn report(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype) void {
+    assert(name.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const message = sh.alloc().print(fmt, args) catch return;
+    sh.report("{s}: {s}", .{ name, message });
+}
+
+/// The jobs `sh` lists: its children and, in a subshell, its parent shell's.
+fn children(sh: *Shell, out: *std.ArrayList(*Proc)) Error!void {
+    const k = sh.kernel orelse return;
+    assert(k.procs.items.len <= max_procs);
+    assert(out.items.len == 0);
+    for (k.procs.items) |p| {
+        if (p.gone or p.pid == main_pid) continue;
+        if (p.ppid == sh.env.pid or p.ppid == sh.env.owner) try out.append(sh.alloc(), p);
+    }
+    std.mem.sort(*Proc, out.items, {}, byJob);
+}
+
+fn byJob(_: void, a: *Proc, b: *Proc) bool {
+    assert(b.pid >= main_pid);
+    assert(a.pid >= main_pid);
+    return a.job < b.job;
+}
+
+/// Finds the job a job spec names: `%N`, `%%`, `%+`, `%-`, `%NAME` or `%?TEXT`.
+fn jobSpec(sh: *Shell, spec: Bytes) Error!?*Proc {
+    assert(spec.len > 0);
+    assert(spec[0] == '%');
+    var list: std.ArrayList(*Proc) = .empty;
+    try children(sh, &list);
+    const table = list.items;
+    const rest = spec[1..];
+    if (rest.len == 0 or eql(rest, "%") or eql(rest, "+")) {
+        return if (table.len > 0) table[table.len - 1] else null;
+    }
+    if (eql(rest, "-")) return if (table.len > 1) table[table.len - 2] else null;
+    if (std.fmt.parseInt(u32, rest, 10)) |n| {
+        for (table) |p| if (p.job == n) return p;
+        return null;
+    } else |_| {}
+    var i: u32 = @intCast(table.len);
+    while (i > 0) {
+        i -= 1;
+        const p = table[i];
+        const hit = if (rest[0] == '?')
+            std.mem.indexOf(u8, p.text, rest[1..]) != null
+        else
+            std.mem.startsWith(u8, p.text, rest);
+        if (hit) return p;
+    }
+    return null;
+}
+
+fn eql(a: Bytes, b: Bytes) bool {
+    assert(a.len <= std.math.maxInt(u32));
+    assert(b.len <= std.math.maxInt(u32));
+    return std.mem.eql(u8, a, b);
+}
+
+/// The pid an operand of `wait` or `kill` names, or null after reporting why not.
+fn target(sh: *Shell, name: Bytes, arg: Bytes) Error!?u32 {
+    assert(name.len > 0);
+    if (arg.len > 0 and arg[0] == '%') {
+        const p = try jobSpec(sh, arg) orelse {
+            report(sh, name, "{s}: no such job", .{arg});
+            return null;
+        };
+        return p.pid;
+    }
+    const pid = std.fmt.parseInt(u32, arg, 10) catch {
+        if (eql(name, "wait")) {
+            report(sh, name, "`{s}': not a pid or valid job spec", .{arg});
+        } else report(sh, name, "{s}: arguments must be process or job IDs", .{arg});
+        return null;
+    };
+    assert(pid <= std.math.maxInt(u32));
+    return pid;
+}
+
+const WaitOptions = struct { any: bool = false, report: ?Bytes = null, rest: []const Bytes };
+
+fn waitOptions(sh: *Shell, argv: []const Bytes) ?WaitOptions {
+    assert(argv.len > 0);
+    var o: WaitOptions = .{ .rest = argv[1..] };
+    while (o.rest.len > 0 and o.rest[0].len > 1 and o.rest[0][0] == '-') {
+        const arg = o.rest[0];
+        o.rest = o.rest[1..];
+        if (eql(arg, "--")) break;
+        for (arg[1..], 1..) |c, i| switch (c) {
+            'n' => o.any = true,
+            'f' => {},
+            'p' => {
+                if (i + 1 < arg.len) {
+                    o.report = arg[i + 1 ..];
+                } else if (o.rest.len > 0) {
+                    o.report = o.rest[0];
+                    o.rest = o.rest[1..];
+                } else {
+                    report(sh, "wait", "-p: option requires an argument", .{});
+                    return null;
+                }
+                break;
+            },
+            else => {
+                report(sh, "wait", "-{c}: invalid option", .{c});
+                sh.report("wait: usage: wait [-fn] [-p var] [id ...]", .{});
+                return null;
+            },
+        };
+    }
+    assert(o.rest.len < argv.len);
+    return o;
+}
+
+/// The `wait` builtin. Its status comes later when it blocks, as the scheduler sets it.
+pub fn wait(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
+    assert(index < sh.frames.items.len);
+    assert(argv.len > 0);
+    const o = waitOptions(sh, argv) orelse return 2;
+    const self = sh.proc orelse return 0;
+    const k = sh.kernel.?;
+    self.targets.clearRetainingCapacity();
+    self.any = o.any;
+    if (self.report) |r| sh.gpa.free(r);
+    self.report = if (o.report) |r| try sh.gpa.dupe(u8, r) else null;
+    var status: u8 = 0;
+    for (o.rest) |arg| {
+        const pid = try target(sh, "wait", arg) orelse {
+            status = if (arg.len > 0 and arg[0] == '%') 127 else 2;
+            continue;
+        };
+        const c = find(k, pid);
+        if (c == null or c.?.ppid != sh.env.pid or c.?.gone) {
+            if (savedStatus(k, sh.env.pid, pid)) |st| {
+                if (o.any) return st;
+                status = st;
+                continue;
+            }
+            report(sh, "wait", "pid {d} is not a child of this shell", .{pid});
+            status = 127;
+            continue;
+        }
+        if (o.any and c.?.state == .done) {
+            const st = c.?.status;
+            if (self.report) |name| setPid(sh, name, pid);
+            reapPid(k, pid);
+            return st;
+        }
+        try self.targets.append(sh.gpa, pid);
+        status = 0;
+    }
+    if (o.rest.len > 0 and self.targets.items.len == 0) return status;
+    if (o.any and o.rest.len == 0 and !hasChildren(k, sh.env.pid)) return 127;
+    self.state = .wait;
+    if (ready(k, self)) |found| {
+        complete(k, self, found);
+        return if (status != 0 and !o.any) status else found.status;
+    }
+    return 0;
+}
+
+fn savedStatus(k: *Kernel, ppid: u32, pid: u32) ?u8 {
+    assert(k.saved.items.len <= max_procs);
+    assert(pid > 0);
+    for (k.saved.items) |q| {
+        if (q.pid == pid and q.ppid == ppid) return q.status;
+    }
+    return null;
+}
+
+fn hasChildren(k: *Kernel, ppid: u32) bool {
+    assert(k.procs.items.len <= max_procs);
+    assert(ppid >= main_pid);
+    for (k.procs.items) |p| {
+        if (p.ppid == ppid and !p.gone and p.pid != main_pid) return true;
+    }
+    return false;
+}
+
+/// The state `jobs` prints for a job, padded as bash pads it.
+fn stateText(a: Allocator, p: *Proc) Error!Bytes {
+    assert(p.pid > main_pid);
+    assert(p.job > 0);
+    if (p.state != .done) return "Running";
+    if (p.sig != 0) return switch (p.sig) {
+        1 => "Hangup",
+        2 => "Interrupt",
+        9 => "Killed",
+        10 => "User defined signal 1",
+        12 => "User defined signal 2",
+        13 => "Broken pipe",
+        15 => "Terminated",
+        else => try a.print("Signal {d}", .{p.sig}),
+    };
+    if (p.status == 0) return "Done";
+    return try a.print("Exit {d}", .{p.status});
+}
+
+/// The `jobs` builtin: one line per job, and finished jobs leave the table once listed.
+pub fn jobs(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
+    assert(index < sh.frames.items.len);
+    assert(argv.len > 0);
+    var pids = false;
+    var long = false;
+    var running = false;
+    var stopped = false;
+    for (argv[1..]) |arg| {
+        if (arg.len < 2 or arg[0] != '-') continue;
+        for (arg[1..]) |c| switch (c) {
+            'p' => pids = true,
+            'l' => long = true,
+            'r' => running = true,
+            's' => stopped = true,
+            'n' => {},
+            else => {
+                report(sh, "jobs", "-{c}: invalid option", .{c});
+                sh.report(
+                    "jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]",
+                    .{},
+                );
+                return 2;
+            },
+        };
+    }
+    var list: std.ArrayList(*Proc) = .empty;
+    try children(sh, &list);
+    const a = sh.alloc();
+    for (list.items, 0..) |p, i| {
+        if (stopped or (running and p.state == .done)) continue;
+        if (pids) {
+            try sh.print(1, "{d}\n", .{p.pid});
+            continue;
+        }
+        const mark: u8 = switch (list.items.len - i) {
+            1 => '+',
+            2 => '-',
+            else => ' ',
+        };
+        const pid = if (long) try a.print(" {d}", .{p.pid}) else " ";
+        const tail = if (p.state == .done) "" else " &";
+        const state = try stateText(a, p);
+        try sh.print(1, "[{d}]{c}{s} {s: <24}{s}{s}\n", .{ p.job, mark, pid, state, p.text, tail });
+    }
+    for (list.items) |p| {
+        if (p.state == .done and !pids) p.gone = true;
+    }
+    return 0;
+}
+
+/// The `disown` builtin: the jobs leave the table and run on.
+pub fn disown(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
+    assert(index < sh.frames.items.len);
+    assert(argv.len > 0);
+    var list: std.ArrayList(*Proc) = .empty;
+    try children(sh, &list);
+    var all = false;
+    var status: u8 = 0;
+    var named = false;
+    for (argv[1..]) |arg| {
+        if (eql(arg, "-a")) all = true;
+        if (arg.len > 0 and arg[0] == '-') continue;
+        named = true;
+        const pid = try target(sh, "disown", arg) orelse {
+            status = 1;
+            continue;
+        };
+        for (list.items) |p| {
+            if (p.pid == pid) p.gone = true;
+        }
+    }
+    if (all) {
+        for (list.items) |p| p.gone = true;
+    } else if (!named) {
+        if (list.items.len == 0) {
+            report(sh, "disown", "current: no such job", .{});
+            return 1;
+        }
+        list.items[list.items.len - 1].gone = true;
+    }
+    return status;
+}
+
+/// The `fg` and `bg` builtins. Without job control they fail as bash's do.
+pub fn foreground(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
+    assert(index < sh.frames.items.len);
+    assert(argv.len > 0);
+    const name = argv[0];
+    if (!sh.env.options.monitor) {
+        report(sh, name, "no job control", .{});
+        return 1;
+    }
+    const spec = if (argv.len > 1) argv[1] else "%+";
+    const p = (if (spec[0] == '%') try jobSpec(sh, spec) else null) orelse {
+        const shown = if (argv.len > 1) spec else "current";
+        report(sh, name, "{s}: no such job", .{shown});
+        return 1;
+    };
+    if (eql(name, "bg")) {
+        if (p.state != .done) report(sh, name, "job {d} already in background", .{p.job});
+        return 0;
+    }
+    try sh.print(1, "{s}\n", .{p.text});
+    const self = sh.proc.?;
+    self.targets.clearRetainingCapacity();
+    try self.targets.append(sh.gpa, p.pid);
+    self.any = false;
+    self.state = .wait;
+    if (ready(sh.kernel.?, self)) |found| {
+        complete(sh.kernel.?, self, found);
+        return found.status;
+    }
+    return 0;
+}
+
+/// Sends `sig` to the job or pid `arg` names, as `kill` does. Returns false on failure.
+pub fn kill(sh: *Shell, arg: Bytes, sig: u32) Error!bool {
+    assert(arg.len > 0);
+    assert(sig < interp.trap_count);
+    if (eql(arg, "0") or eql(arg, "-0")) {
+        try sendGroup(sh, sig);
+        return true;
+    }
+    if (arg[0] == '-') {
+        const group = std.fmt.parseInt(u32, arg[1..], 10) catch {
+            report(sh, "kill", "{s}: arguments must be process or job IDs", .{arg});
+            return false;
+        };
+        if (group == main_pid) {
+            try sendGroup(sh, sig);
+            return true;
+        }
+        if (try send(sh, group, sig)) return true;
+        report(sh, "kill", "({s}) - No such process", .{arg});
+        return false;
+    }
+    const pid = try target(sh, "kill", arg) orelse return false;
+    if (try send(sh, pid, sig)) return true;
+    report(sh, "kill", "({d}) - No such process", .{pid});
+    return false;
+}
+
+/// The pids of the processes alive now: each process's own and those its subshells wait in.
+fn alive(sh: *Shell, out: *std.ArrayList(u32)) Error!void {
+    const k = sh.kernel orelse return;
+    assert(out.items.len == 0);
+    for (k.procs.items) |p| {
+        if (p.state == .done) continue;
+        for (p.sh.frames.items) |*f| {
+            const saved = switch (f.kind) {
+                .subshell => |*x| &x.saved,
+                .capture => |*x| &x.saved,
+                else => continue,
+            };
+            try out.append(sh.alloc(), saved.pid);
+        }
+        try out.append(sh.alloc(), p.sh.env.pid);
+    }
+    assert(out.items.len >= 1);
+}
+
+const ps_fields = std.StaticStringMap(Bytes).initComptime(.{
+    .{ "pid", "PID" },      .{ "ppid", "PPID" }, .{ "pgid", "PGID" }, .{ "comm", "COMMAND" },
+    .{ "args", "COMMAND" }, .{ "cmd", "CMD" },   .{ "stat", "STAT" }, .{ "tty", "TT" },
+    .{ "user", "USER" },    .{ "time", "TIME" },
+});
+
+/// The `ps` utility over the shell's own processes: `-p`, `-o` and `-e`.
+pub fn ps(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const a = sh.alloc();
+    var cols: std.ArrayList(Bytes) = .empty;
+    var only: std.ArrayList(u32) = .empty;
+    var picked = false;
+    var i: u32 = 1;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+        const takes = eql(arg, "-o") or eql(arg, "-p");
+        const value = if (takes and i + 1 < argv.len) argv[i + 1] else "";
+        if (takes) i += 1;
+        if (eql(arg, "-o")) {
+            var it = std.mem.splitAny(u8, value, ", ");
+            while (it.next()) |c| if (c.len > 0) try cols.append(a, c);
+        } else if (eql(arg, "-p")) {
+            picked = true;
+            var it = std.mem.splitAny(u8, value, ", ");
+            while (it.next()) |c| try only.append(a, std.fmt.parseInt(u32, c, 10) catch 0);
+        } else if (arg.len > 0 and arg[0] != '-') {
+            picked = true;
+            try only.append(a, std.fmt.parseInt(u32, arg, 10) catch 0);
+        }
+    }
+    var live: std.ArrayList(u32) = .empty;
+    try alive(sh, &live);
+    std.mem.sort(u32, live.items, {}, std.sort.asc(u32));
+    if (cols.items.len == 0) {
+        // The columns procps prints by default, in its widths.
+        try sh.write(1, "    PID TTY          TIME CMD\n");
+        var shown = false;
+        for (live.items) |pid| {
+            if (picked and std.mem.indexOfScalar(u32, only.items, pid) == null) continue;
+            shown = true;
+            try sh.print(1, "{d: >7} ?        00:00:00 bash\n", .{pid});
+        }
+        return @intFromBool(picked and !shown);
+    }
+    var header: std.ArrayList(u8) = .empty;
+    for (cols.items) |c| try psCell(a, &header, c, null);
+    if (std.mem.trim(u8, header.items, " ").len > 0) try sh.print(1, "{s}\n", .{trimEnd(header)});
+    var found = false;
+    for (live.items) |pid| {
+        if (picked and std.mem.indexOfScalar(u32, only.items, pid) == null) continue;
+        found = true;
+        var line: std.ArrayList(u8) = .empty;
+        for (cols.items) |c| try psCell(a, &line, c, pid);
+        try sh.print(1, "{s}\n", .{trimEnd(line)});
+    }
+    return @intFromBool(picked and !found);
+}
+
+fn trimEnd(list: std.ArrayList(u8)) Bytes {
+    assert(list.items.len <= std.math.maxInt(u32));
+    assert(list.capacity >= list.items.len);
+    return std.mem.trimEnd(u8, list.items, " ");
+}
+
+fn psNumber(name: Bytes, pid: u32) u32 {
+    assert(name.len > 0);
+    assert(pid >= main_pid);
+    if (eql(name, "ppid")) return if (pid == main_pid) parent_pid else main_pid;
+    if (eql(name, "pgid")) return main_pid;
+    return pid;
+}
+
+/// Appends one column of `ps`: its header when `pid` is null.
+fn psCell(a: Allocator, line: *std.ArrayList(u8), spec: Bytes, pid: ?u32) Error!void {
+    assert(spec.len > 0);
+    const eq = std.mem.indexOfScalar(u8, spec, '=');
+    const name = spec[0 .. eq orelse spec.len];
+    const label = if (eq) |e| spec[e + 1 ..] else ps_fields.get(name) orelse name;
+    const numeric = eql(name, "pid") or eql(name, "ppid") or eql(name, "pgid");
+    const text: Bytes = if (pid == null) label else if (numeric)
+        try a.print("{d}", .{psNumber(name, pid.?)})
+    else if (eql(name, "stat"))
+        "S"
+    else if (eql(name, "tty") or eql(name, "tt"))
+        "?"
+    else if (eql(name, "time"))
+        "00:00:00"
+    else if (eql(name, "user"))
+        "user"
+    else
+        "bash";
+    if (numeric) {
+        try line.appendNTimes(a, ' ', 7 -| text.len);
+        try line.appendSlice(a, text);
+        try line.append(a, ' ');
+    } else {
+        try line.appendSlice(a, text);
+        try line.appendNTimes(a, ' ', 9 -| text.len);
+    }
+    assert(line.items.len > 0);
+}

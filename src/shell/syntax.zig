@@ -436,6 +436,8 @@ pub const Lexer = struct {
     src: Bytes,
     i: u32 = 0,
     line: u32 = 1,
+    /// What each newline adds to `line`: 0 keeps a job's printed text on its first line.
+    step: u32 = 1,
     arena: Allocator,
     /// Here-documents whose bodies start after the next newline, in order.
     pending: std.ArrayList(*Heredoc) = .empty,
@@ -453,7 +455,7 @@ pub const Lexer = struct {
                 self.i += 1;
             } else if (c == '\\' and self.i + 1 < n and self.src[self.i + 1] == '\n') {
                 self.i += 2;
-                self.line += 1;
+                self.line += self.step;
             } else if (c == '#') {
                 self.i = @intCast(std.mem.findScalarPos(u8, self.src, self.i, '\n') orelse n);
             } else break;
@@ -478,7 +480,7 @@ pub const Lexer = struct {
         if (start >= self.src.len) return .{ .tag = .eof, .text = "", .line = line };
         if (self.src[start] == '\n') {
             self.i += 1;
-            self.line += 1;
+            self.line += self.step;
             try self.bodies();
             return .{ .tag = .newline, .text = "\n", .line = line };
         }
@@ -507,7 +509,8 @@ pub const Lexer = struct {
     fn countLines(self: *Lexer, start: u32, end: u32) void {
         assert(self.i <= self.src.len);
         assert(start <= end);
-        self.line += @intCast(std.mem.countScalar(u8, self.src[start..end], '\n'));
+        const lines: u32 = @intCast(std.mem.countScalar(u8, self.src[start..end], '\n'));
+        self.line += self.step * lines;
     }
 
     /// Reads `N>` or `{name}>` as one redirection token with its descriptor.
@@ -614,7 +617,7 @@ pub const Lexer = struct {
             if (doc.strip and first) text = std.mem.trimStart(u8, text, "\t");
             first = false;
             self.i = if (nl == null) end else end + 1;
-            self.line += 1;
+            self.line += self.step;
             var slashes: u32 = 0;
             while (slashes < text.len and text[text.len - 1 - slashes] == '\\') slashes += 1;
             assert(slashes <= text.len);
@@ -1367,7 +1370,7 @@ pub const Parser = struct {
         for (0..src.len + 1) |_| {
             lex.blank();
             const before = lex.i;
-            while (lex.i < src.len and src[lex.i] == '\n') : (lex.line += 1) lex.i += 1;
+            while (lex.i < src.len and src[lex.i] == '\n') : (lex.line += lex.step) lex.i += 1;
             const newline = lex.i > before;
             lex.blank();
             const i = lex.i;

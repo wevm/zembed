@@ -800,7 +800,7 @@ fn lookup(e: *Expander, name: Bytes, key: ?Bytes) Error!Val {
         '#' => return one(e.a, try e.a.print("{d}", .{sh.env.positional.items.len})),
         '?' => return one(e.a, try e.a.print("{d}", .{sh.status})),
         '-' => return one(e.a, try sh.flags(e.a)),
-        '$' => return one(e.a, "4242"),
+        '$' => return one(e.a, try e.a.print("{d}", .{sh.env.top})),
         '!' => return if (sh.last_bg) |pid| one(e.a, try e.a.print("{d}", .{pid})) else .{},
         else => {},
     };

@@ -20,6 +20,7 @@ pub const mode_type = blocks.mode_type;
 pub const mode_file = blocks.mode_file;
 pub const mode_directory = blocks.mode_directory;
 pub const mode_link = blocks.mode_link;
+pub const mode_fifo = blocks.mode_fifo;
 /// Resolution follows at most this many symbolic links, as Linux does, then fails with `Loop`.
 pub const max_hops = 40;
 pub const Error = blocks.Error || error{
@@ -67,7 +68,8 @@ pub const Operation = enum(u32) {
     truncate,
     glob,
     mkdtemp,
-    /// `start` holds the permission bits.
+    /// `start` holds the permission bits. With `whole`, a regular file becomes the named
+    /// pipe that `start`'s type bits name, as `mkfifo` makes one.
     chmod,
     /// `atime` and `mtime` hold the new times.
     utimes,
@@ -620,7 +622,12 @@ pub const Volume = struct {
         }
         const meta = self.metaOf(name, slot);
         switch (r.op) {
-            .chmod => meta.mode = (meta.mode & mode_type) | (r.start & 0o7777),
+            .chmod => {
+                const fifo = r.whole and r.start & mode_type == mode_fifo and
+                    meta.mode & mode_type == mode_file;
+                const kind = if (fifo) mode_fifo else meta.mode & mode_type;
+                meta.mode = kind | (r.start & 0o7777);
+            },
             .chown => {
                 meta.uid = r.start;
                 meta.gid = r.end;

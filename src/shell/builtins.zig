@@ -17,6 +17,7 @@ const tests = @import("test.zig");
 const history = @import("history.zig");
 const printer = @import("print.zig");
 const metadata = @import("meta.zig");
+const jobs = @import("jobs.zig");
 const completion = @import("complete.zig");
 const compgenFn = completion.compgen;
 const completeFn = completion.complete;
@@ -24,6 +25,7 @@ const compoptFn = completion.compopt;
 const enableFn = completion.enable;
 const historyFn = history.builtin;
 const fcFn = history.fc;
+const ulimitFn = @import("ulimit.zig").ulimit;
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -33,27 +35,27 @@ pub const Builtin = *const fn (*Shell, u32, []const Bytes) Error!?u8;
 pub const Tool = *const fn (*Shell, []const Bytes) Error!u8;
 
 const table = std.StaticStringMap(Builtin).initComptime(.{
-    .{ ":", colon },           .{ "true", colon },        .{ "false", falseFn },
-    .{ "echo", echo },         .{ "printf", printf },     .{ "exit", exit },
-    .{ "return", returnFn },   .{ "break", breakFn },     .{ "continue", continueFn },
-    .{ "shift", shift },       .{ "eval", eval },         .{ "source", source },
-    .{ ".", source },          .{ "cd", cd },             .{ "pwd", pwd },
-    .{ "export", declare },    .{ "readonly", declare },  .{ "declare", declare },
-    .{ "typeset", declare },   .{ "local", declare },     .{ "unset", unset },
-    .{ "set", set },           .{ "shopt", shopt },       .{ "read", read },
-    .{ "test", testFn },       .{ "[", testFn },          .{ "type", typeFn },
-    .{ "command", command },   .{ "builtin", builtinFn }, .{ "let", let },
-    .{ "trap", trap },         .{ "alias", alias },       .{ "unalias", unalias },
-    .{ "mapfile", mapfile },   .{ "readarray", mapfile }, .{ "getopts", getopts },
-    .{ "umask", umask },       .{ "wait", colon },        .{ "exec", exec },
-    .{ "times", times },       .{ "hash", hash },         .{ "jobs", colon },
-    .{ "kill", kill },         .{ "enable", enableFn },   .{ "caller", caller },
-    .{ "dirs", dirs },         .{ "pushd", pushd },       .{ "popd", popd },
-    .{ "help", colon },        .{ "history", historyFn }, .{ "ulimit", ulimit },
-    .{ "disown", colon },      .{ "suspend", colon },     .{ "fc", fcFn },
-    .{ "bind", colon },        .{ "compgen", compgenFn }, .{ "complete", completeFn },
-    .{ "compopt", compoptFn }, .{ "logout", exit },       .{ "fg", colon },
-    .{ "bg", colon },
+    .{ ":", colon },            .{ "true", colon },        .{ "false", falseFn },
+    .{ "echo", echo },          .{ "printf", printf },     .{ "exit", exit },
+    .{ "return", returnFn },    .{ "break", breakFn },     .{ "continue", continueFn },
+    .{ "shift", shift },        .{ "eval", eval },         .{ "source", source },
+    .{ ".", source },           .{ "cd", cd },             .{ "pwd", pwd },
+    .{ "export", declare },     .{ "readonly", declare },  .{ "declare", declare },
+    .{ "typeset", declare },    .{ "local", declare },     .{ "unset", unset },
+    .{ "set", set },            .{ "shopt", shopt },       .{ "read", read },
+    .{ "test", testFn },        .{ "[", testFn },          .{ "type", typeFn },
+    .{ "command", command },    .{ "builtin", builtinFn }, .{ "let", let },
+    .{ "trap", trap },          .{ "alias", alias },       .{ "unalias", unalias },
+    .{ "mapfile", mapfile },    .{ "readarray", mapfile }, .{ "getopts", getopts },
+    .{ "umask", umask },        .{ "wait", jobs.wait },    .{ "exec", exec },
+    .{ "times", times },        .{ "hash", hash },         .{ "jobs", jobs.jobs },
+    .{ "kill", kill },          .{ "enable", enableFn },   .{ "caller", caller },
+    .{ "dirs", dirs },          .{ "pushd", pushd },       .{ "popd", popd },
+    .{ "help", colon },         .{ "history", historyFn }, .{ "ulimit", ulimitFn },
+    .{ "disown", jobs.disown }, .{ "suspend", colon },     .{ "fc", fcFn },
+    .{ "bind", colon },         .{ "compgen", compgenFn }, .{ "complete", completeFn },
+    .{ "compopt", compoptFn },  .{ "logout", exit },       .{ "fg", jobs.foreground },
+    .{ "bg", jobs.foreground },
 });
 
 /// Builtins whose assignment arguments expand as assignments do.
@@ -896,9 +898,10 @@ fn source(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     return null;
 }
 
-fn setPwd(sh: *Shell, dir: Bytes) Error!void {
+fn setPwd(sh: *Shell, resolved: Bytes) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
+    const dir = try sh.logical(resolved);
     const old = try sh.alloc().dupe(u8, sh.env.cwd);
     sh.gpa.free(sh.env.cwd);
     sh.env.cwd = try sh.gpa.dupe(u8, dir);
@@ -2295,7 +2298,8 @@ fn listSignals(sh: *Shell) Error!void {
 fn printTrap(sh: *Shell, n: u32) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
-    const text = sh.env.traps[n] orelse return;
+    const ignored: ?Bytes = if (sh.ignores(n)) "" else null;
+    const text = sh.env.traps[n] orelse sh.env.inherited[n] orelse ignored orelse return;
     const a = sh.alloc();
     try sh.print(1, "trap -- {s} {s}\n", .{ try expand.quote(a, text), try signalName(a, n) });
 }
@@ -2344,6 +2348,11 @@ fn trap(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             status = 1;
             continue;
         };
+        for (&sh.env.inherited) |*t| {
+            if (t.*) |old| sh.gpa.free(old);
+            t.* = null;
+        }
+        if (sh.ignores(n)) continue;
         if (sh.env.traps[n]) |old| sh.gpa.free(old);
         sh.env.traps[n] = if (action) |act| try sh.gpa.dupe(u8, act) else null;
     }
@@ -2748,18 +2757,16 @@ fn kill(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     var status: u8 = 0;
     for (argv[i..]) |pid| {
-        if (eql(pid, "4242") or eql(pid, "0") or eql(pid, "-4242")) {
-            if (sig != 0) sh.signal = sig;
-            continue;
-        }
-        if (pid.len > 0 and pid[0] == '%') {
-            fail(sh, "kill", "{s}: no such job", .{pid});
-        } else if (std.fmt.parseInt(i64, pid, 10)) |_| {
-            fail(sh, "kill", "({s}) - No such process", .{pid});
-        } else |_| fail(sh, "kill", "{s}: arguments must be process or job IDs", .{pid});
-        status = 1;
+        if (pid.len == 0 or !try jobs.kill(sh, pid, sig)) status = 1;
     }
     return status;
+}
+
+/// `/bin/kill`, which signals as the builtin does.
+fn killTool(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len > 0);
+    return try kill(sh, @intCast(sh.frames.items.len - 1), argv) orelse 0;
 }
 
 fn caller(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
@@ -2860,13 +2867,6 @@ fn popd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     return 0;
 }
 
-fn ulimit(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
-    assert(argv.len > 0);
-    assert(index < sh.frames.items.len);
-    try sh.write(1, "unlimited\n");
-    return 0;
-}
-
 /// Runs one round of `select`: the menu, a reply, then the body.
 pub fn selectStep(sh: *Shell, index: u32) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
@@ -2917,6 +2917,9 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "fd", @import("fd.zig").fd },
     .{ "fdfind", @import("fd.zig").fd },
     .{ "mkdir", metadata.mkdir },
+    .{ "mkfifo", jobs.mkfifo },
+    .{ "kill", killTool },
+    .{ "ps", jobs.ps },
     .{
         "rm",
         rm,
