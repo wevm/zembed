@@ -220,10 +220,16 @@ const js_declaration =
     \\      /** A subset of the caller's tools. It needs "js" to run. */
     \\      tools?: string[];
     \\    }): Promise<{
-    \\      output: ({ text: string; type: "text" } | { dataUrl: string; detail: string; type: "image" })[];
+    \\      logs: { level: "debug" | "error" | "info" | "log" | "warn"; text: string }[];
+    \\      output: (
+    \\        | { dataUrl: string; type: "audio" }
+    \\        | { dataUrl: string; detail: string; type: "image" }
+    \\        | { text: string; type: "text" }
+    \\      )[];
     \\      stored: { [key: string]: unknown };
     \\    } & (
-    \\      | { status: "cancelled" | "ok" }
+    \\      | { status: "cancelled" }
+    \\      | { status: "ok"; value?: unknown }
     \\      | { error: { message: string; stack?: string }; status: "failed" }
     \\      | { status: "denied"; tool: string }
     \\      | { limit: "fuel" | "memoryBytes" | "operations" | "outputBytes"; status: "limited" }

@@ -51,6 +51,7 @@ describe('create', () => {
     for (const useTools of [true, false]) {
       const result = await turn(os, { source, ...(useTools ? {} : { tools: ['js'] }) })
       expect(result).toStrictEqual({
+        logs: [],
         output: [{ type: 'text', text: JSON.stringify([useTools ? 'found' : null, 'test']) }],
         stored: {},
         status: 'ok',
@@ -128,6 +129,7 @@ describe('create', () => {
       await using box = await Sandbox.create({ tools: [javascript({ lib })] })
       // The image parses English date patterns once. Parsing them per cell takes over 10M.
       expect(await box.js.exec(source, { limits: { fuel: 1_000_000 } })).toStrictEqual({
+        logs: [],
         output: [{ type: 'text', text: `January 1, 1970|1.234,5|2027-01-01|${tail}` }],
         status: 'ok',
         stored: {},
@@ -209,6 +211,7 @@ describe('create', () => {
     const cell = sandbox.js.spawn(`const n:number=await tools.get(); text(n)`, { typescript: true })
     try {
       expect(await turn(sandbox, { source: `text(load('x'))`, stored: { x: 9 } })).toStrictEqual({
+        logs: [],
         output: [{ type: 'text', text: '9' }],
         status: 'ok',
         stored: {},
@@ -229,6 +232,31 @@ describe('create', () => {
 })
 
 describe('spawn', () => {
+  test('reports a finished value in the state and in the loop result', async () => {
+    await using sandbox = await Sandbox.create({
+      tools: [tool({ name: 'gate', actions: { pass: () => 6 } })],
+    })
+    const done = sandbox.js.spawn('6 * 7')
+    expect(done.state).toStrictEqual({ events: [], pending: [], status: 'ok', value: 42 })
+    done.close()
+    const printed = sandbox.js.spawn('text(42)')
+    expect(printed.state).toStrictEqual({
+      events: [{ text: '42', type: 'text' }],
+      pending: [],
+      status: 'ok',
+    })
+    printed.close()
+    const cell = sandbox.js.spawn(`console.warn('w'); return { n: (await tools.gate.pass()) * 7 }`)
+    for await (const state of cell) throw new Error(`Unexpected ${state.status}`)
+    expect(cell.result).toStrictEqual({
+      logs: [{ level: 'warn', text: 'w' }],
+      output: [],
+      status: 'ok',
+      stored: {},
+      value: { n: 42 },
+    })
+  })
+
   test('leaves nested JavaScript for the manual caller to settle', async () => {
     await using owner = await Sandbox.create()
     const source = `text(await tools.js.exec('text(42)', { tools: ['js'] }))`
@@ -269,6 +297,7 @@ describe('spawn', () => {
     const text = '["timer",7,"B",2,"42"]'
     expect(seen).toStrictEqual([['read']])
     expect(cell.result).toStrictEqual({
+      logs: [],
       output: [{ text, type: 'text' }],
       status: 'ok',
       stored: {},
@@ -662,6 +691,7 @@ text(JSON.stringify([k, r, a, e, f, b, Date.now(), end, tools.music.track('hat')
       ],
     ])
     expect(restored.result).toStrictEqual({
+      logs: [],
       output: [{ type: 'text', text: 'done' }],
       status: 'ok',
       stored: { k: 'kept', n: 2 },
@@ -728,7 +758,12 @@ describe('exec', () => {
       await turn(sandbox, {
         source: `try {await tools.storage.read()} catch(e){text(e.message)}`,
       }),
-    ).toStrictEqual({ output: [{ text: 'Tool failed', type: 'text' }], status: 'ok', stored: {} })
+    ).toStrictEqual({
+      logs: [],
+      output: [{ text: 'Tool failed', type: 'text' }],
+      status: 'ok',
+      stored: {},
+    })
   })
 
   test('refuses an oversized batch before dispatch', async () => {
@@ -741,7 +776,7 @@ describe('exec', () => {
       await Promise.all(requests)
     `,
       }),
-    ).toStrictEqual({ status: 'limited', limit: 'operations', output: [], stored: {} })
+    ).toStrictEqual({ status: 'limited', limit: 'operations', logs: [], output: [], stored: {} })
   })
 
   test('overlaps tools, fires a timer and carries writes across waits', async () => {
@@ -775,6 +810,7 @@ describe('exec', () => {
         stored: { x: 2 },
       }),
     ).toStrictEqual({
+      logs: [],
       output: [
         { type: 'text', text: '[3,2]' },
         { type: 'text', text: 'Unknown tool: toString' },
@@ -789,6 +825,7 @@ describe('exec', () => {
     await using sandbox = await Sandbox.create({ tools: [javascript()] })
     expect(await turn(sandbox, { source: 'await new Promise(()=>{})' })).toStrictEqual({
       error: { message: 'The cell waits without a pending call.' },
+      logs: [],
       output: [],
       status: 'failed',
       stored: {},
@@ -796,6 +833,7 @@ describe('exec', () => {
     expect(await turn(sandbox, { limits: { maxChecks: 1 }, source: 'for(;;){}' })).toStrictEqual({
       status: 'limited',
       limit: 'fuel',
+      logs: [],
       output: [],
       stored: {},
     })
@@ -810,7 +848,12 @@ describe('exec', () => {
       limits: { maxChecks: 1_000 },
     })
     controller.abort('stop')
-    await expect(result).resolves.toStrictEqual({ status: 'cancelled', output: [], stored: {} })
+    await expect(result).resolves.toStrictEqual({
+      status: 'cancelled',
+      logs: [],
+      output: [],
+      stored: {},
+    })
   })
 
   test('aborts a tool that never answers and preserves the reason', async () => {
@@ -832,7 +875,12 @@ describe('exec', () => {
     const result = turn(sandbox, { signal: controller.signal, source: 'await tools.gate.hold()' })
     const signal = await started.promise
     controller.abort('stop')
-    await expect(result).resolves.toStrictEqual({ status: 'cancelled', output: [], stored: {} })
+    await expect(result).resolves.toStrictEqual({
+      status: 'cancelled',
+      logs: [],
+      output: [],
+      stored: {},
+    })
     expect(signal.reason).toBe('stop')
   })
 
@@ -849,6 +897,7 @@ describe('exec', () => {
       `,
     })
     expect(result).toStrictEqual({
+      logs: [],
       output: [{ text: 'done', type: 'text' }],
       status: 'ok',
       stored: {},
@@ -920,6 +969,7 @@ describe('exec', () => {
     const plain = sandbox.scope({ tools: ['js'] })
     expect(plain.capabilities.tools).toStrictEqual([])
     expect(await plain.js.exec(`await fetch('https://api.example.org/price')`)).toStrictEqual({
+      logs: [],
       output: [],
       status: 'denied',
       stored: {},
@@ -987,7 +1037,7 @@ describe('exec', () => {
     // One text of 17 MiB exceeds the 16 MiB report before the driver can count it.
     expect(
       await sandbox.js.exec(`await tools.gate.pass(); text('x'.repeat(17 << 20))`),
-    ).toStrictEqual({ limit: 'outputBytes', output: [], status: 'limited', stored: {} })
+    ).toStrictEqual({ limit: 'outputBytes', logs: [], output: [], status: 'limited', stored: {} })
   })
 
   test('draws numbers from random bytes without a number source', async () => {
@@ -996,6 +1046,7 @@ describe('exec', () => {
       random: { bytes: (n) => Uint8Array.from({ length: n }, (_, i) => (i % 255) + 1) },
     })
     expect(await sandbox.js.exec('text(Math.random())')).toStrictEqual({
+      logs: [],
       output: [{ text: '0.015670895810106167', type: 'text' }],
       status: 'ok',
       stored: {},
@@ -1005,7 +1056,7 @@ describe('exec', () => {
   test('stops a first report past 16 MiB at the same output limit', async () => {
     await using sandbox = await Sandbox.create()
     const source = `text('x'.repeat(17 << 20))`
-    const limited = { limit: 'outputBytes', output: [], status: 'limited', stored: {} }
+    const limited = { limit: 'outputBytes', logs: [], output: [], status: 'limited', stored: {} }
     expect(await sandbox.js.exec(source)).toStrictEqual(limited)
     expect(await sandbox.js.session.create().exec(source)).toStrictEqual(limited)
   })
@@ -1018,6 +1069,7 @@ describe('exec', () => {
       }),
     ).toStrictEqual({
       limit: 'fuel',
+      logs: [],
       output: [
         { text: 'a', type: 'text' },
         { text: 'b', type: 'text' },
@@ -1037,8 +1089,176 @@ describe('exec', () => {
     })
     expect(
       await sandbox.js.exec('text([Date.now(), performance.now(), Math.random()])'),
-    ).toStrictEqual({ output: [{ text: '[0,0,0]', type: 'text' }], status: 'ok', stored: {} })
+    ).toStrictEqual({
+      logs: [],
+      output: [{ text: '[0,0,0]', type: 'text' }],
+      status: 'ok',
+      stored: {},
+    })
   })
+
+  test('returns the top-level value and leaves it out when JSON omits it', async () => {
+    await using sandbox = await Sandbox.create()
+    const ok = { logs: [], output: [], status: 'ok', stored: {} }
+    for (const source of [
+      'return 42',
+      '6 * 7',
+      'const n = 6; n * 7',
+      'if (yes()) { return 42 }; 1',
+    ])
+      expect(await sandbox.js.exec(`function yes() { return true }\n${source}`)).toStrictEqual({
+        ...ok,
+        value: 42,
+      })
+    expect(await sandbox.js.exec('return { a: [1, null], f() {}, s: "é" }')).toStrictEqual({
+      ...ok,
+      value: { a: [1, null], s: 'é' },
+    })
+    expect(await sandbox.js.exec('text(42)')).toStrictEqual({
+      ...ok,
+      output: [{ text: '42', type: 'text' }],
+    })
+    for (const source of ['const n = 42', '() => 42', 'Symbol("x")', 'undefined', 'exit(); 42'])
+      expect(await sandbox.js.exec(source)).toStrictEqual(ok)
+    const refused =
+      'TypeError: Unable to return the value. Only plain serializable values can be returned.'
+    for (const source of ['text(1); 10n', 'const a = {}; a.a = a; return a'])
+      expect(await sandbox.js.exec(source)).toMatchObject({
+        error: { message: refused },
+        logs: [],
+        status: 'failed',
+      })
+  })
+
+  test('collects console lines apart from output and joins their arguments', async () => {
+    await using sandbox = await Sandbox.create()
+    const result = await sandbox.js.exec(`
+      console.log('a', 1, { b: [2] }, 'c d')
+      text('between')
+      console.info(null, undefined, true)
+      console.warn()
+      console.debug(['x'])
+      const error = new Error('boom')
+      console.error(error)
+      text(error.stack)`)
+    // An Error prints its name and message above its frames, as Node's console does.
+    const stack = result.output[1]?.type === 'text' ? result.output[1].text : ''
+    expect(stack).not.toBe('')
+    expect(result).toStrictEqual({
+      logs: [
+        { level: 'log', text: 'a 1 {"b":[2]} c d' },
+        { level: 'info', text: 'null undefined true' },
+        { level: 'warn', text: '' },
+        { level: 'debug', text: '["x"]' },
+        { level: 'error', text: `Error: boom\n${stack.trimEnd()}` },
+      ],
+      output: [
+        { text: 'between', type: 'text' },
+        { text: stack, type: 'text' },
+      ],
+      status: 'ok',
+      stored: {},
+    })
+    // A failed run keeps the lines before the throw.
+    expect(await sandbox.js.exec('console.log("before"); throw 1')).toMatchObject({
+      logs: [{ level: 'log', text: 'before' }],
+      status: 'failed',
+    })
+  })
+
+  test('adds audio and generated images to output and reports notices as events', async () => {
+    await using sandbox = await Sandbox.create()
+    const events: CellEvent[] = []
+    const result = await sandbox.js.exec(
+      `audio('data:audio/wav;base64,UklGRg==')
+      audio({ type: 'audio', data: 'AAAA', mimeType: 'audio/mpeg' })
+      notify({ done: 1 })
+      generatedImage({ image_url: 'data:image/png;base64,QQ==', output_hint: 'a cat' })
+      content([
+        { type: 'text', text: 't' },
+        { type: 'audio', data: 'BBBB', mimeType: 'audio/ogg' },
+      ])`,
+      { onEvent: (event) => events.push(event) },
+    )
+    const output = [
+      { dataUrl: 'data:audio/wav;base64,UklGRg==', type: 'audio' },
+      { dataUrl: 'data:audio/mpeg;base64,AAAA', type: 'audio' },
+      { dataUrl: 'data:image/png;base64,QQ==', detail: 'high', type: 'image' },
+      { text: 'a cat', type: 'text' },
+      { text: 't', type: 'text' },
+      { dataUrl: 'data:audio/ogg;base64,BBBB', type: 'audio' },
+    ]
+    expect(result).toStrictEqual({ logs: [], output, status: 'ok', stored: {} })
+    expect(events).toStrictEqual([
+      output[0],
+      output[1],
+      { text: '{"done":1}', type: 'notice' },
+      ...output.slice(2),
+    ])
+  })
+
+  test('returns a nested run value, its logs and its audio to the parent', async () => {
+    await using sandbox = await Sandbox.create()
+    const child = `console.log("in", 1); audio("data:audio/wav;base64,UklGRg=="); 6 * 7`
+    const result = await sandbox.js.exec(`
+      const child = await tools.js.exec(${JSON.stringify(child)})
+      text(JSON.stringify(child))
+      return child.value`)
+    const receipt = {
+      status: 'ok',
+      output: [{ dataUrl: 'data:audio/wav;base64,UklGRg==', type: 'audio' }],
+      logs: [{ level: 'log', text: 'in 1' }],
+      stored: {},
+      value: 42,
+    }
+    expect(result).toStrictEqual({
+      logs: [],
+      output: [{ text: JSON.stringify(receipt), type: 'text' }],
+      status: 'ok',
+      stored: {},
+      value: 42,
+    })
+    const none = await sandbox.js.exec(`text(JSON.stringify(await tools.js.exec('text(1)')))`)
+    expect(none.output).toStrictEqual([
+      {
+        text: '{"status":"ok","output":[{"text":"1","type":"text"}],"logs":[],"stored":{}}',
+        type: 'text',
+      },
+    ])
+  })
+
+  test('charges logs, notices and the final value to the output budget', async () => {
+    await using sandbox = await Sandbox.create({
+      tools: [tool({ name: 'gate', actions: { pass: () => null } })],
+    })
+    // Two reports fill 16 MiB less 12 bytes, so a 12-byte tail fits and a 13-byte one stops.
+    const fill = (tail: string) => `text('x'.repeat(8 << 20))
+      await tools.gate.pass()
+      text('x'.repeat((8 << 20) - 12))
+      ${tail}`
+    const lengths = (result: Sandbox.Result) => ({
+      ...result,
+      output: result.output.map((item) => (item.type === 'text' ? item.text.length : 0)),
+    })
+    const output = [8 << 20, (8 << 20) - 12]
+    const ok = { logs: [], output, status: 'ok', stored: {} }
+    const limited = { limit: 'outputBytes', logs: [], output, status: 'limited', stored: {} }
+    const cases = [
+      ["return 'abcdefghij'", { ...ok, value: 'abcdefghij' }],
+      ["return 'abcdefghijk'", limited],
+      ["console.log('abcdefghijkl')", { ...ok, logs: [{ level: 'log', text: 'abcdefghijkl' }] }],
+      ["console.log('abcdefghijklm')", limited],
+      ["notify('abcdefghijkl')", ok],
+      ["notify('abcdefghijklm')", limited],
+    ] as const
+    for (const [tail, expected] of cases) {
+      expect(lengths(await sandbox.js.exec(fill(tail)))).toStrictEqual(expected)
+      // A manual cell's loop charges the same payloads.
+      const cell = sandbox.js.spawn(fill(tail))
+      for await (const state of cell) throw new Error(`Unexpected ${state.status}`)
+      expect(lengths(cell.result!)).toStrictEqual(expected)
+    }
+  }, 60_000)
 })
 
 describe('sessions', () => {
@@ -1082,6 +1302,7 @@ describe('sessions', () => {
       for (const entry of cases) {
         const { text, ...options } = entry
         expect(await restored.exec(source, { ...options })).toStrictEqual({
+          logs: [],
           output: [{ text, type: 'text' }],
           status: 'ok',
           stored: {},
@@ -1125,7 +1346,12 @@ describe('sessions', () => {
         await session.exec('text(await tools.market.price(42))', {
           onEvent: (event) => log.push(`turn:${event.type}`),
         }),
-      ).toStrictEqual({ output: [{ text: '42', type: 'text' }], status: 'ok', stored: {} })
+      ).toStrictEqual({
+        logs: [],
+        output: [{ text: '42', type: 'text' }],
+        status: 'ok',
+        stored: {},
+      })
       session.removeEventListener('event', first)
       const detach = session.addEventListener('event', first)
       stop()
@@ -1161,6 +1387,51 @@ describe('sessions', () => {
     expect(() => session.on('text', first)).toThrow('closed')
   })
 
+  test('delivers audio, logs and notices to listeners and returns each turn value', async () => {
+    await using sandbox = await Sandbox.create()
+    const session = sandbox.js.session.create()
+    const seen: string[] = []
+    session.on('audio', (event) => seen.push(`audio:${event.dataUrl}`))
+    session.on('log', (event) => seen.push(`log:${event.level}:${event.text}`))
+    session.on('notice', (event) => seen.push(`notice:${event.text}`))
+    session.on('event', (event) => seen.push(event.type))
+    try {
+      expect(
+        await session.exec(`let n = 41
+          console.info('a', { b: [1] })
+          notify('half')
+          audio({ audio_url: 'data:audio/wav;base64,UklGRg==' })
+          text('c')`),
+      ).toStrictEqual({
+        logs: [{ level: 'info', text: 'a {"b":[1]}' }],
+        output: [
+          { dataUrl: 'data:audio/wav;base64,UklGRg==', type: 'audio' },
+          { text: 'c', type: 'text' },
+        ],
+        status: 'ok',
+        stored: {},
+      })
+      expect(seen).toStrictEqual([
+        'log:info:a {"b":[1]}',
+        'log',
+        'notice:half',
+        'notice',
+        'audio:data:audio/wav;base64,UklGRg==',
+        'audio',
+        'text',
+      ])
+      expect(await session.exec('n + 1')).toStrictEqual({
+        logs: [],
+        output: [],
+        status: 'ok',
+        stored: {},
+        value: 42,
+      })
+    } finally {
+      session.close()
+    }
+  })
+
   test('keeps a closure and storage across languages, waits and idle checkpoints', async () => {
     await using sandbox = await Sandbox.create({
       tools: [
@@ -1192,9 +1463,15 @@ describe('sessions', () => {
             expect(() => restored.close()).toThrow('busy')
           },
         }),
-      ).toStrictEqual({ output: [{ text: '42', type: 'text' }], status: 'ok', stored: { x: 42 } })
+      ).toStrictEqual({
+        logs: [],
+        output: [{ text: '42', type: 'text' }],
+        status: 'ok',
+        stored: { x: 42 },
+      })
       expect(events).toStrictEqual(['tool', 'store', 'text'])
       expect(await restored.exec(`text([next(),load('x'),String(next)])`)).toStrictEqual({
+        logs: [],
         output: [{ text: '[42,42,"() => ++n"]', type: 'text' }],
         status: 'ok',
         stored: {},
@@ -1278,6 +1555,7 @@ describe('sessions', () => {
       for (const bad of ['const =', 'throw new Error("bad")']) {
         expect((await session.exec(bad)).status).toBe('failed')
         expect(await session.exec(source)).toStrictEqual({
+          logs: [],
           output: [{ text: '3', type: 'text' }],
           status: 'ok',
           stored: {},
@@ -1287,6 +1565,7 @@ describe('sessions', () => {
       expect(await session.exec('for(;;){}', { limits: { maxChecks: 1 } })).toStrictEqual({
         status: 'limited',
         limit: 'fuel',
+        logs: [],
         output: [],
         stored: {},
       })
@@ -1295,6 +1574,7 @@ describe('sessions', () => {
       const restored = sandbox.js.session.restore({ snapshot })
       try {
         expect(await restored.exec(source)).toStrictEqual({
+          logs: [],
           output: [{ text: '3', type: 'text' }],
           status: 'ok',
           stored: {},
@@ -1328,7 +1608,12 @@ describe('sessions', () => {
       for (const slice of [0, 501])
         expect(() => session.spawn(source, { limits: { slice } })).toThrow('policy')
       const result = session.exec(source, { signal: controller.signal })
-      await expect(result).resolves.toStrictEqual({ status: 'cancelled', output: [], stored: {} })
+      await expect(result).resolves.toStrictEqual({
+        status: 'cancelled',
+        logs: [],
+        output: [],
+        stored: {},
+      })
       expect(() => session.spawn(source)).toThrow('closed')
     } finally {
       session.close()
@@ -1355,6 +1640,7 @@ describe('sessions', () => {
       // @ts-expect-error A turn cannot register handlers.
       await expect(session.exec(source, { tools: { add: () => 1 } })).rejects.toThrow('policy')
       expect(await session.exec(source)).toStrictEqual({
+        logs: [],
         output: [{ text: '77', type: 'text' }],
         status: 'ok',
         stored: {},
@@ -1451,6 +1737,7 @@ describe('zembed:cell', () => {
         { onEvent: (event) => seen.push(event.type) },
       )
       expect(turn).toStrictEqual({
+        logs: [],
         output: [{ text: 'between', type: 'text' }],
         status: 'ok',
         stored: {},

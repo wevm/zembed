@@ -11,6 +11,7 @@ import type {
   Cells,
   exec,
   Json,
+  Log,
   Output,
   Result,
   Session,
@@ -154,7 +155,7 @@ const maxOutput = 16 << 20
 
 type Ending = Result extends infer R
   ? R extends unknown
-    ? Omit<R, 'output' | 'stored'>
+    ? Omit<R, 'logs' | 'output' | 'stored' | 'value'>
     : never
   : never
 
@@ -391,6 +392,7 @@ function open(
     const batch = options.routes?.()
     const dispatched = new Set<number>()
     const events: CellEvent[] = []
+    const logs: Log[] = []
     const output: Output[] = []
     const stored: Record<string, Json> = {}
     let charged = 0
@@ -405,13 +407,13 @@ function open(
           for (const event of state.events) {
             events.push(event)
             if (event.type === 'store') stored[event.key] = event.value
-            if (event.type !== 'text' && event.type !== 'image') continue
-            charged += Math.max(
-              1,
-              encoder.encode(event.type === 'text' ? event.text : event.dataUrl).length,
-            )
+            // A manual cell's messages reach its host and charge nothing, as in Zig's loop.
+            if (event.type === 'message') continue
+            charged += Driver.charge(event)
             if (charged > maxOutput) return stop({ limit: 'outputBytes', status: 'limited' })
-            output.push(event)
+            if (event.type === 'text' || event.type === 'image' || event.type === 'audio')
+              output.push(event)
+            if (event.type === 'log') logs.push({ level: event.level, text: event.text })
           }
         }
         if (state.status === 'paused') {
@@ -472,13 +474,19 @@ function open(
       work = undefined
       if (!done && !result) close()
     }
-    result = { ...ending(state), output, stored }
+    // A finished run's value shares the output budget, as the report's other payloads do.
+    const value = state.status === 'ok' ? state.value : undefined
+    if (value !== undefined && charged + Driver.chargeValue(value) > maxOutput) {
+      result = { status: 'limited', limit: 'outputBytes', output, logs, stored }
+      return result
+    }
+    result = { ...ending(state), output, logs, stored, ...(value !== undefined && { value }) }
     return result
 
     function stop(end: Ending) {
       done = true
       close()
-      result = { ...end, output, stored }
+      result = { ...end, output, logs, stored }
       return result
     }
   }

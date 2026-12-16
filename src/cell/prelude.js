@@ -125,6 +125,37 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
 
   const imageExpects =
     'image expects a non-empty image URL string, an object with image_url and optional detail, or a raw MCP image block'
+  const audioExpects = 'audio expects a non-empty audio URL string, an object with audio_url, or a raw MCP audio block'
+  // The data URL of a raw MCP image or audio block, with Codex 0.174's messages.
+  const block = (value, kind, expects) => {
+    if (typeof value.type !== 'string') throw new TypeError(expects)
+    if (value.type !== kind) throw new TypeError(`${kind} only accepts MCP ${kind} blocks, got "${value.type}"`)
+    if (typeof value.data !== 'string' || value.data === '') throw new TypeError(`${kind} expected MCP ${kind} data`)
+    const mime = [value.mimeType, value.mime_type].find((m) => typeof m === 'string' && m !== '')
+    return value.data.slice(0, 5).toLowerCase() === 'data:' ? value.data : `data:${mime ?? 'application/octet-stream'};base64,${value.data}`
+  }
+  // Codex also replaces a PCM WAV clip shorter than 25 ms with a notice. That rule shapes model
+  // input, so a harness applies it, and the cell keeps every clip.
+  const audio = (value) => {
+    let url
+    if (typeof value === 'string') url = value
+    else if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
+      if (value.audio_url !== undefined) {
+        if (typeof value.audio_url !== 'string') throw new TypeError(audioExpects)
+        url = value.audio_url
+      } else url = block(value, 'audio', audioExpects)
+    } else throw new TypeError(audioExpects)
+    if (url === '') throw new TypeError(audioExpects)
+    const colon = url.indexOf(':')
+    if (colon < 0 || url.slice(0, colon).toLowerCase() !== 'data')
+      throw new TypeError('Tool call failed: invalid audio output. Pass a base64 data URI instead')
+    emit({ audio_url: url, type: 'audio' })
+  }
+  const emit = (item) => {
+    slot[5] = true
+    if (order) { overlap(); order.push('o') }
+    output.push(item)
+  }
   const detailOf = (value) => {
     if (value === undefined || value === null) return undefined
     if (typeof value !== 'string') throw new TypeError('image detail must be a string when provided')
@@ -141,11 +172,7 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
         url = value.image_url
         detail = detail ?? detailOf(value.detail)
       } else {
-        if (typeof value.type !== 'string') throw new TypeError(imageExpects)
-        if (value.type !== 'image') throw new TypeError(`image only accepts MCP image blocks, got "${value.type}"`)
-        if (typeof value.data !== 'string' || value.data === '') throw new TypeError('image expected MCP image data')
-        const mime = [value.mimeType, value.mime_type].find((m) => typeof m === 'string' && m !== '')
-        url = value.data.slice(0, 5).toLowerCase() === 'data:' ? value.data : `data:${mime ?? 'application/octet-stream'};base64,${value.data}`
+        url = block(value, 'image', imageExpects)
         const meta = value._meta?.['codex/imageDetail']
         detail = detail ?? (['auto', 'low', 'high', 'original'].includes(meta) ? meta : undefined)
       }
@@ -159,10 +186,46 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
     detail = detail === undefined ? 'high' : detail.toLowerCase()
     if (!['auto', 'low', 'high', 'original'].includes(detail))
       throw new TypeError('image detail must be one of: auto, low, high, original')
-    slot[5] = true
-    if (order) { overlap(); order.push('o') }
-    output.push({ detail, image_url: url, type: 'image' })
+    emit({ detail, image_url: url, type: 'image' })
   }
+
+  const generatedImage = (value) => {
+    if (value === null || (typeof value !== 'object' && typeof value !== 'function'))
+      throw new TypeError('generatedImage expects an image generation result object')
+    const hint = value.output_hint
+    if (hint !== undefined && typeof hint !== 'string')
+      throw new TypeError('generatedImage output_hint must be a string when provided')
+    image(value)
+    if (hint !== undefined) emit({ text: hint, type: 'text' })
+  }
+
+  // One MCP content block, or each block of an iterable, as Codex's `content` maps them.
+  const content = (value) => {
+    const one = (item) => {
+      if (item === null || typeof item !== 'object' || Array.isArray(item))
+        throw new TypeError('content expects one MCP ContentBlock')
+      if (item.type === 'text' && typeof item.text === 'string') return emit({ text: item.text, type: 'text' })
+      if (item.type === 'image') return image(item)
+      if (item.type === 'audio') return audio(item)
+      throw new TypeError('content expects one MCP ContentBlock')
+    }
+    if (typeof value === 'string' || typeof value?.[Symbol.iterator] !== 'function') return one(value)
+    for (const item of value) one(item)
+  }
+
+  // Each console line joins its arguments with spaces: strings as written, others as `text` prints them.
+  // An error prints its name and message above its frames, as Node's console does.
+  const logs = []
+  const shown = (a) => (typeof a === 'string' ? a : a instanceof Error ? [String(a), a.stack].filter(Boolean).join('\n').trimEnd() : stringify(a))
+  const log = (level) => (...args) => {
+    slot[5] = true
+    const text = args.map(shown).join(' ')
+    if (order) { overlap(); order.push('l') }
+    logs.push({ level, text })
+  }
+  const notices = []
+  // The value of the run's top function, as JSON text, until the report that ends the run.
+  let returned
 
   Object.defineProperty(g, '__zc', {
     value: Object.freeze({
@@ -181,14 +244,32 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
           report.messages = cell.messages
           cell.messages = undefined
         }
+        if (logs.length > 0) report.logs = logs.splice(0)
+        if (notices.length > 0) report.notices = notices.splice(0)
         if (yielded) report.yield = true
         yielded = false
         if (order) {
           report.order = order.join('')
           order = []
         }
+        if (returned !== undefined) report.value = returned
+        returned = undefined
         slot[5] = false
         return JSON.stringify(report)
+      },
+      // Keeps a finished run's value for its report. A value JSON omits, such as a function,
+      // leaves none, and one it refuses, such as a BigInt or a cycle, fails the run.
+      result(value) {
+        let json
+        try {
+          json = JSON.stringify(value)
+        } catch (error) {
+          if (!(error instanceof TypeError)) throw error
+          throw new TypeError('Unable to return the value. Only plain serializable values can be returned.')
+        }
+        if (json === undefined) return
+        slot[5] = true
+        returned = json
       },
       resolve(id, value, failed) {
         if (slot[0] === id) overlap()
@@ -299,13 +380,26 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   })
   slot[8] = g.tools
   g.ALL_TOOLS = []
-  g.text = (value) => {
-    slot[5] = true
-    const text = stringify(value)
-    if (order) { overlap(); order.push('o') }
-    output.push({ text, type: 'text' })
-  }
+  g.text = (value) => emit({ text: stringify(value), type: 'text' })
   g.image = image
+  g.audio = audio
+  g.generatedImage = generatedImage
+  g.content = content
+  // Codex sends a notice to the model at once. The cell reports it as an event in order.
+  g.notify = (value) => {
+    const text = stringify(value)
+    if (text.trim() === '') throw new TypeError('notify expects non-empty text')
+    slot[5] = true
+    if (order) { overlap(); order.push('n') }
+    notices.push(text)
+  }
+  g.console = Object.freeze({
+    debug: log('debug'),
+    error: log('error'),
+    info: log('info'),
+    log: log('log'),
+    warn: log('warn'),
+  })
   const own = new Map()
   g.store = (key, value) => {
     if (typeof key === 'symbol') throw new TypeError('store key must be a string')

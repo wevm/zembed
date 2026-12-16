@@ -1175,20 +1175,20 @@ test "exec: runs nested guests through the guest wire and validates their option
     defer box.deinit();
     const child = "text(typeof globalThis.outer); text((await tools.fs.readText({path:'a'})).text)";
     const receipt = "{\"status\":\"ok\",\"output\":[{\"type\":\"text\",\"text\":\"undefined\"}," ++
-        "{\"type\":\"text\",\"text\":\"ok\"}],\"stored\":{}}";
+        "{\"type\":\"text\",\"text\":\"ok\"}],\"logs\":[],\"stored\":{}}";
     const source = "globalThis.outer = 1; text(JSON.stringify(await tools.js.exec(" ++
         "\"" ++ child ++ "\")))";
     try host.expectRun(box.js, source, receipt);
     const denied = "{\"status\":\"denied\",\"tool\":\"fs.readText\",\"output\":[{\"type\":" ++
-        "\"text\",\"text\":\"undefined\"}],\"stored\":{}}";
+        "\"text\",\"text\":\"undefined\"}],\"logs\":[],\"stored\":{}}";
     const narrow = "text(JSON.stringify(await tools.js.exec(\"" ++ child ++ "\", {tools: ['js']})))";
     try host.expectRun(box.js, narrow, denied);
     const limited = "text(JSON.stringify(await tools.js.exec('for(;;){}', {limits: {fuel: 1}})))";
-    try host.expectRun(box.js, limited, "{\"status\":\"limited\",\"limit\":\"fuel\",\"output\":[],\"stored\":{}}");
+    try host.expectRun(box.js, limited, "{\"status\":\"limited\",\"limit\":\"fuel\",\"output\":[],\"logs\":[],\"stored\":{}}");
     const memory = "text((await tools.js.exec('text(1)', {limits: {memoryBytes: 2097152}})).status)";
     try host.expectRun(box.js, memory, "ok");
     const failed = "text(JSON.stringify(await tools.js.exec('throw 1')))";
-    try host.expectRun(box.js, failed, "{\"status\":\"failed\",\"error\":{\"message\":\"1\"},\"output\":[],\"stored\":{}}");
+    try host.expectRun(box.js, failed, "{\"status\":\"failed\",\"error\":{\"message\":\"1\"},\"output\":[],\"logs\":[],\"stored\":{}}");
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
     // Each invalid request stops the batch before a sibling runs.
@@ -1301,6 +1301,101 @@ test "exec: bounds output across reports and keeps messages out of the result" {
     const large: [(1 << 20) + 1]u8 = @splat('1');
     try expectExecError(error.Limit, box.js.exec("text(1)", .{ .context = &large }));
     try expectExecError(error.InvalidJson, box.js.exec("text(1)", .{ .context = "{" }));
+}
+
+test "exec: returns a top-level return's value, or else the last expression's" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "t",
+        .actions = &.{.{ .name = "echo", .run = host.echo }},
+    })} });
+    defer box.deinit();
+    // Each value is JSON text written by hand. Null marks a run with no value.
+    const cases = [_]struct { []const u8, ?[]const u8 }{
+        .{ "6 * 7", "42" },
+        .{ "const n = await tools.t.echo(41); n + 1", "42" },
+        .{ "if (true) { return { a: [1, 'b'] } } text('never')", "{\"a\":[1,\"b\"]}" },
+        // Only the last top-level statement counts, and an assignment sets no value.
+        .{ "for (const i of [1, 2]) i * 10", null },
+        .{ "6 * 7; const later = 1", null },
+        .{ "let x; x = 6 * 7", null },
+        .{ "let x; x += 42", null },
+        .{ "let a; [a] = [42]", null },
+        .{ "let x = 0; x = 6, x * 7", "42" },
+        .{ "let x = 42; x === 42", "true" },
+        .{ "x: 42", null },
+        .{ "const p = Promise.resolve(42); p", "42" },
+        .{ "text(1)", null },
+        .{ "globalThis.f = () => 1", null },
+        .{ "exit(); 5", null },
+        .{ "return", null },
+    };
+    for (cases) |case| {
+        var run = try box.js.exec(case[0], .{});
+        defer run.deinit();
+        if (case[1]) |want| try expectEqualStrings(want, run.value.?) else try expect(run.value == null);
+    }
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    // A value JSON refuses fails the run and keeps the output before it.
+    try expectExecError(error.Failed, box.js.exec("text('a'); 10n", .{ .diagnostics = &diag }));
+    try expectEqualStrings(
+        "TypeError: Unable to return the value. Only plain serializable values can be returned.",
+        diag.failure.?.message,
+    );
+    try host.expectText(diag.output, 0, "a");
+    // The value shares the 16 MiB output budget. After 15 MiB of text, a string of n bytes
+    // takes n + 2 for its quotes: 1,048,574 fits exactly and 1,048,575 does not.
+    const fill = "for (let i = 0; i < 15; i++) { text('x'.repeat(1048576)); await tools.t.echo(i) }\n";
+    var fits = try box.js.exec(fill ++ "'x'.repeat(1048574)", .{});
+    defer fits.deinit();
+    try expectEqual(1048576, fits.value.?.len);
+    try expectExecError(error.Limited, box.js.exec(fill ++ "'x'.repeat(1048575)", .{
+        .diagnostics = &diag,
+    }));
+    try expectEqual(sdk.Limit.output_bytes, diag.limit.?);
+    try expectEqual(15, diag.output.len);
+    // A nested run's value reaches its parent as JSON. Two Intl realms exceed the shared tree.
+    if (config.intl) return;
+    try host.expectRun(box.js, "const c = await tools.js.exec('[6 * 7]'); text(c.value[0])", "42");
+}
+
+test "exec: reports Codex's output helpers, notices and console lines in order" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var log: host.Log = .{};
+    var run = try box.js.exec(
+        \\console.log('a', 1, { b: 2 })
+        \\notify('busy')
+        \\audio({ type: 'audio', data: 'AA', mimeType: 'audio/wav' })
+        \\generatedImage({ image_url: 'data:image/png;base64,QQ==', output_hint: 'saved' })
+        \\content([{ type: 'text', text: 't' }, { type: 'audio', data: 'data:audio/wav;base64,AA' }])
+        \\console.error(new TypeError('bad'))
+    , .{ .on_event = host.Log.hook, .event_context = &log });
+    defer run.deinit();
+    try expectEqualStrings("lnaiooal", log.written());
+    try expectEqual(5, run.output.len);
+    try expectEqualStrings("data:audio/wav;base64,AA", run.output[0].audio.data_url);
+    try expectEqualStrings("high", run.output[1].image.detail);
+    try host.expectText(run.output, 2, "saved");
+    try host.expectText(run.output, 3, "t");
+    try expectEqualStrings("data:audio/wav;base64,AA", run.output[4].audio.data_url);
+    try expectEqual(2, run.logs.len);
+    try expectEqual(sdk.Log.Level.log, run.logs[0].level);
+    try expectEqualStrings("a 1 {\"b\":2}", run.logs[0].text);
+    try expectEqual(sdk.Log.Level.@"error", run.logs[1].level);
+    try expectEqualStrings("TypeError: bad\n    at <anonymous> (<cell>:6:19)", run.logs[1].text);
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    const refused = [_][2][]const u8{
+        .{ "audio('https://x')", "TypeError: Tool call failed: invalid audio output. Pass a base64 data URI instead" },
+        .{ "notify('  ')", "TypeError: notify expects non-empty text" },
+        .{ "content({ type: 'resource_link' })", "TypeError: content expects one MCP ContentBlock" },
+        .{ "generatedImage({ image_url: 'data:,', output_hint: 1 })", "TypeError: generatedImage output_hint must be a string when provided" },
+    };
+    for (refused) |case| {
+        try expectExecError(error.Failed, box.js.exec(case[0], .{ .diagnostics = &diag }));
+        try expectEqualStrings(case[1], diag.failure.?.message);
+    }
 }
 
 test "exec: lets the host cancel a CPU-bound guest and a tool that never answers" {
@@ -2129,7 +2224,9 @@ test "sessions: restores outstanding work without replay and retires old handles
     try expectEqualStrings("Session unavailable.", turn.state().@"error".?.message);
     turn.deinit();
     try next.reject(.{ .id = next.state().pending[0].id, .message = "no" });
-    try expectEqual(sdk.Status.ok, next.state().status);
+    // The turn's last expression is the call's promise, so its value awaits the rejection.
+    try expectEqual(sdk.Status.failed, next.state().status);
+    try expectEqualStrings("Error: no", next.state().@"error".?.message);
 }
 
 test "sessions: resumes a paused turn and recovers from guest errors" {

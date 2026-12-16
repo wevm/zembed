@@ -17,7 +17,7 @@ describe('shared volume', () => {
       await fs.writeFile('total',String(2*Number(child.output[0].text)))
       globalThis.saved=1
     `)
-    expect(run).toStrictEqual({ status: 'ok', output: [], stored: {} })
+    expect(run).toStrictEqual({ status: 'ok', logs: [], output: [], stored: {} })
     expect(await box.fs.readFile('total', 'utf8')).toBe('42')
     // A fresh run draws Node's crypto bytes from host entropy, as a session does.
     const bytes = await box.js.exec(`text(require('node:crypto').randomBytes(4).length)`)
@@ -305,6 +305,7 @@ describe('scope', () => {
     expect(() => js.scope({ tools: ['fs'] })).toThrow(denied)
     await expect(js.fs.readFile('x')).rejects.toThrow(denied)
     expect(await js.js.exec('text(typeof globalThis.fs)')).toStrictEqual({
+      logs: [],
       output: [{ text: 'undefined', type: 'text' }],
       status: 'ok',
       stored: {},

@@ -64,8 +64,17 @@ export type Answer =
       sync?: true
     }
 
-/** One call to text or image. */
+/**
+ * One item of content for the model, from `text`, `image`, `audio`, `generatedImage` or
+ * `content`.
+ */
 export type Output =
+  | {
+      /** Audio bytes as a base64 data URL. */
+      dataUrl: string
+      /** Audio output. */
+      type: 'audio'
+    }
   | {
       /** Image bytes as a data URL. */
       dataUrl: string
@@ -81,6 +90,17 @@ export type Output =
       type: 'text'
     }
 
+/**
+ * One `console` call. Its arguments join with spaces: strings as written, errors by stack and
+ * other values as `text` prints them.
+ */
+export type Log = {
+  /** The `console` method the guest called. */
+  level: 'debug' | 'error' | 'info' | 'log' | 'warn'
+  /** The joined arguments. */
+  text: string
+}
+
 /** An effect in the cell's most recent report. */
 export type CellEvent =
   | Call
@@ -92,6 +112,16 @@ export type CellEvent =
       name: string
       /** One-way message in emission order. It never enters `Result.output`. */
       type: 'message'
+    }
+  | (Log & {
+      /** A `console` line. It shares the output budget and enters `Result.logs`. */
+      type: 'log'
+    })
+  | {
+      /** Text from `notify`, as `text` prints the value. */
+      text: string
+      /** A notice for the model. It shares the output budget but never enters a result. */
+      type: 'notice'
     }
   | {
       /** Storage key. */
@@ -153,6 +183,11 @@ export type State = Stop<'ok' | 'paused' | 'waiting'> & {
   readonly events: readonly CellEvent[]
   /** Outstanding calls across reports, excluding cleared timers. */
   readonly pending: readonly Call[]
+  /**
+   * The top-level `return` value, or else the last expression statement's value. Set only when
+   * `status` is `'ok'` and the run produced a value JSON can represent.
+   */
+  readonly value?: Json
 }
 
 /**
@@ -218,7 +253,12 @@ export type ActionHandler = (
  * Host misuse throws `HostError` before the guest starts.
  */
 export type Result = {
-  /** Text and images in emission order, up to the stop. */
+  /**
+   * `console` lines in emission order, up to the stop. They share the output budget and never
+   * enter `output`. Empty after cancellation.
+   */
+  readonly logs: readonly Log[]
+  /** Text, images and audio in emission order, up to the stop. */
   readonly output: readonly Output[]
   /** Only this session turn's writes, with the last value for each key. Empty elsewhere. */
   readonly stored: Readonly<Record<string, Json>>
@@ -226,6 +266,12 @@ export type Result = {
   | {
       /** The guest finished. */
       status: 'ok'
+      /**
+       * The top-level `return` value, or else the last expression statement's value. Absent
+       * when the run produced none, such as `undefined` or a function. Its JSON text shares the
+       * output budget.
+       */
+      value?: Json
     }
   | {
       /** Uncaught guest exception or syntax error. */

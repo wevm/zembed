@@ -13,9 +13,10 @@ await using sandbox = await Sandbox.create({
   ],
 })
 
-const result = await sandbox.js.exec(`text(await welcome.greet('Ada'))`)
+const result = await sandbox.js.exec(`return await tools.welcome.greet('Ada')`)
+if (result.status !== 'ok') throw new Error(`The cell ended ${result.status}.`)
 
-console.log(result.output) // [{ type: 'text', text: 'Hello, Ada!' }]
+console.log(result.value) // 'Hello, Ada!'
 
 // Save a waiting cell and answer its original call without dispatching it twice.
 const cell = sandbox.js.spawn(`const n: number = await tools[ALL_TOOLS[0]](); text(n)`, {
@@ -47,9 +48,10 @@ const unsubscribe = session.on('text', (event) => console.log(event.text))
 
 try {
   await session.exec('let n: number = 41; globalThis.next = () => ++n')
-  const next = await session.exec('text(next())')
+  const next = await session.exec('text(next()); console.log("counted")')
 
-  console.log(next.output)
+  // [{ text: '42', type: 'text' }] [{ level: 'log', text: 'counted' }]
+  console.log(next.output, next.logs)
 } finally {
   unsubscribe()
   session.close()

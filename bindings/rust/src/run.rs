@@ -1,6 +1,6 @@
 //! Executor-independent host loop. Poll concurrent actions and deliver one reply at each wait.
 use crate::{
-    Call, Cell, Error, Event, Failure, Output, Status, Stored, Timers, TurnOptions, Value,
+    Call, Cell, Error, Event, Failure, Log, Output, Status, Stored, Timers, TurnOptions, Value,
     sandbox::{Driver, HostError, Limit, Stop},
 };
 use serde_json::value::RawValue;
@@ -79,10 +79,15 @@ impl<'a> ExecOptions<'a> {
 /// A run that finished normally.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Run {
-    /// Text and images in emission order.
+    /// Text, images and audio in emission order.
     pub output: Vec<Output>,
+    /// `console` lines in order. They share the output budget and never enter `output`.
+    pub logs: Vec<Log>,
     /// Only this turn's writes, with the last value for each key. Empty outside sessions.
     pub stored: Stored,
+    /// The top-level `return` value, or else the last expression statement's. `None` when
+    /// the script produced no value JSON can represent, such as `undefined` or a function.
+    pub value: Option<Value>,
 }
 
 /// A run that did not finish normally. Every guest stop keeps the output emitted before it.
@@ -94,6 +99,8 @@ pub enum RunError {
         error: Failure,
         /// Output before the failure.
         output: Vec<Output>,
+        /// `console` lines before the failure.
+        logs: Vec<Log>,
         /// This session turn's writes before the failure. Empty elsewhere.
         stored: Stored,
     },
@@ -103,6 +110,8 @@ pub enum RunError {
         tool: String,
         /// Output before the call.
         output: Vec<Output>,
+        /// `console` lines before the call.
+        logs: Vec<Log>,
         /// This session turn's writes before the call. Empty elsewhere.
         stored: Stored,
     },
@@ -112,13 +121,17 @@ pub enum RunError {
         limit: Limit,
         /// Output before the stop.
         output: Vec<Output>,
+        /// `console` lines before the stop.
+        logs: Vec<Log>,
         /// This session turn's writes before the stop. Empty elsewhere.
         stored: Stored,
     },
-    /// Caller cancellation, revocation or owner close. The output is always empty.
+    /// Caller cancellation, revocation or owner close. The output and logs are always empty.
     Cancelled {
         /// Empty, since a cancelled run reports no output.
         output: Vec<Output>,
+        /// Empty, since a cancelled run reports no logs.
+        logs: Vec<Log>,
     },
     /// Admission or host failure before or outside the guest.
     Host(HostError),
@@ -131,7 +144,18 @@ impl RunError {
             Self::Failed { output, .. }
             | Self::Denied { output, .. }
             | Self::Limited { output, .. }
-            | Self::Cancelled { output } => output,
+            | Self::Cancelled { output, .. } => output,
+            Self::Host(_) => &[],
+        }
+    }
+
+    /// Borrow the `console` lines emitted before the stop. Host failures have none.
+    pub fn logs(&self) -> &[Log] {
+        match self {
+            Self::Failed { logs, .. }
+            | Self::Denied { logs, .. }
+            | Self::Limited { logs, .. }
+            | Self::Cancelled { logs, .. } => logs,
             Self::Host(_) => &[],
         }
     }
@@ -179,13 +203,92 @@ impl From<HostError> for RunError {
 impl From<Error> for RunError {
     fn from(error: Error) -> Self {
         match error {
-            Error::Canceled => Self::Cancelled { output: vec![] },
+            Error::Canceled => Self::Cancelled {
+                output: vec![],
+                logs: vec![],
+            },
             Error::ReportLimit => Self::Limited {
                 stored: Stored::new(),
                 limit: Limit::OutputBytes,
                 output: vec![],
+                logs: vec![],
             },
             other => Self::Host(HostError::Driver(other)),
+        }
+    }
+}
+
+impl Run {
+    pub(crate) const fn new() -> Self {
+        Self {
+            output: vec![],
+            logs: vec![],
+            stored: Stored::new(),
+            value: None,
+        }
+    }
+
+    /// Charge an event to the output budget, then keep its output, log line or write. False
+    /// when the budget refuses it. Calls, stores, cleared timers and yields charge nothing.
+    fn take(&mut self, driver: &mut Driver, event: Event) -> bool {
+        let size = match &event {
+            Event::Output(Output::Text(text)) | Event::Notice(text) => Some(text.len()),
+            Event::Output(Output::Image { data_url, .. } | Output::Audio { data_url }) => {
+                Some(data_url.len())
+            }
+            Event::Message { name, data } => Some(name.len() + data.to_string().len()),
+            Event::Log(line) => Some(line.text.len()),
+            Event::Call(_) | Event::Store { .. } | Event::Cleared(_) | Event::Yield => None,
+        };
+        if let Some(size) = size
+            && !driver.output(size.max(1) as u64)
+        {
+            driver.stop = Some(Stop::Limited(Limit::OutputBytes));
+            return false;
+        }
+        match event {
+            Event::Output(item) => self.output.push(item),
+            Event::Log(line) => self.logs.push(line),
+            Event::Store { key, value } => {
+                self.stored.insert(key, value);
+            }
+            _ => (),
+        }
+        true
+    }
+
+    /// Keep a finished run's value. It shares the output budget, as the report's other
+    /// payloads do. False when the budget refuses it.
+    fn keep(&mut self, driver: &mut Driver, value: Option<&Value>) -> bool {
+        let Some(value) = value else {
+            return true;
+        };
+        if !driver.output(value.to_string().len() as u64) {
+            driver.stop = Some(Stop::Limited(Limit::OutputBytes));
+            return false;
+        }
+        self.value = Some(value.clone());
+        true
+    }
+
+    /// The stop for a run that ended with this status, or the run when it finished.
+    fn end(self, cell: &mut Cell) -> Result<Self, RunError> {
+        match cell.state.status {
+            Status::Failed => Err(RunError::Failed {
+                error: cell.state.error.take().unwrap_or_else(|| {
+                    Failure::from("The cell failed without a diagnostic.".to_owned())
+                }),
+                output: self.output,
+                logs: self.logs,
+                stored: self.stored,
+            }),
+            Status::Limited(limit) => Err(RunError::Limited {
+                limit,
+                output: self.output,
+                logs: self.logs,
+                stored: self.stored,
+            }),
+            Status::Ok | Status::Waiting | Status::Paused => Ok(self),
         }
     }
 }
@@ -213,10 +316,7 @@ impl Driver {
         mut options: ExecOptions<'_>,
         mut listeners: Option<&mut crate::listeners::Listeners>,
     ) -> Result<Run, RunError> {
-        let mut result = Run {
-            output: vec![],
-            stored: Stored::new(),
-        };
+        let mut result = Run::new();
         let mut work = Work::default();
         loop {
             // Keep the prefix before a refusal. Dispatch only after the whole report passes.
@@ -225,7 +325,7 @@ impl Driver {
                     && cell.state.pending.len() <= 256
                     && !self.admit(call)
                 {
-                    return Err(self.stopped(result.output, result.stored));
+                    return Err(self.stopped(result));
                 }
                 if let Some(listeners) = listeners.as_deref_mut() {
                     listeners.emit(&event);
@@ -233,51 +333,20 @@ impl Driver {
                 if let Some(notify) = &mut options.on_event {
                     notify(&event);
                 }
-                match event {
-                    Event::Output(item) => {
-                        let size = match &item {
-                            Output::Text(text) => text.len(),
-                            Output::Image { data_url, .. } => data_url.len(),
-                        };
-                        if !self.output(size.max(1) as u64) {
-                            self.stop = Some(Stop::Limited(Limit::OutputBytes));
-                            return Err(self.stopped(result.output, result.stored));
-                        }
-                        result.output.push(item);
-                    }
-                    Event::Store { key, value } => {
-                        result.stored.insert(key, value);
-                    }
-                    // Messages share the output budget but never enter the result.
-                    Event::Message { name, data } => {
-                        let size = name.len() + data.to_string().len();
-                        if !self.output(size.max(1) as u64) {
-                            self.stop = Some(Stop::Limited(Limit::OutputBytes));
-                            return Err(self.stopped(result.output, result.stored));
-                        }
-                    }
-                    _ => (),
+                // Messages and notices share the output budget but never enter the result.
+                if !result.take(self, event) {
+                    return Err(self.stopped(result));
                 }
             }
             let status = cell.state.status;
             match status {
-                Status::Ok => return Ok(result),
-                Status::Failed => {
-                    return Err(RunError::Failed {
-                        error: cell.state.error.take().unwrap_or_else(|| {
-                            Failure::from("The cell failed without a diagnostic.".to_owned())
-                        }),
-                        output: result.output,
-                        stored: result.stored,
-                    });
+                Status::Ok => {
+                    if !result.keep(self, cell.state.value.as_ref()) {
+                        return Err(self.stopped(result));
+                    }
+                    return result.end(cell);
                 }
-                Status::Limited(limit) => {
-                    return Err(RunError::Limited {
-                        limit,
-                        output: result.output,
-                        stored: result.stored,
-                    });
-                }
+                Status::Failed | Status::Limited(_) => return result.end(cell),
                 Status::Waiting | Status::Paused => (),
             }
             // Return control between steps even when every action resolves immediately.
@@ -297,7 +366,7 @@ impl Driver {
             }
             if cell.state.pending.len() > 256 {
                 self.stop = Some(Stop::Limited(Limit::Operations));
-                return Err(self.stopped(result.output, result.stored));
+                return Err(self.stopped(result));
             }
             // Bare Wasm has no timer thread. The caller can settle timers through Cell.
             #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
@@ -342,8 +411,7 @@ pub(crate) struct Loop {
     driver: Driver,
     work: Work,
     timers: Timers,
-    output: Vec<Output>,
-    stored: Stored,
+    taken: Run,
     gathered: Vec<Event>,
     seen: u64,
     yielded: Option<u64>,
@@ -357,8 +425,7 @@ impl Loop {
             driver,
             work: Work::default(),
             timers,
-            output: vec![],
-            stored: Stored::new(),
+            taken: Run::new(),
             gathered: vec![],
             seen: 0,
             yielded: None,
@@ -426,24 +493,12 @@ impl Loop {
 
     fn gather(&mut self, cell: &mut Cell) -> bool {
         for event in cell.state.events.drain(..) {
-            match &event {
-                Event::Output(item) => {
-                    let size = match item {
-                        Output::Text(text) => text.len(),
-                        Output::Image { data_url, .. } => data_url.len(),
-                    };
-                    if !self.driver.output(size.max(1) as u64) {
-                        self.driver.stop = Some(Stop::Limited(Limit::OutputBytes));
-                        return false;
-                    }
-                    self.output.push(item.clone());
-                }
-                Event::Store { key, value } => {
-                    self.stored.insert(key.clone(), value.clone());
-                }
-                _ => (),
+            self.gathered.push(event.clone());
+            // A manual cell's messages reach its host and charge nothing.
+            if !matches!(event, Event::Message { .. }) && !self.taken.take(&mut self.driver, event)
+            {
+                return false;
             }
-            self.gathered.push(event);
         }
         true
     }
@@ -451,26 +506,14 @@ impl Loop {
     fn end(&mut self, cell: &mut Cell) -> bool {
         self.ended = true;
         self.gathered.clear();
-        let output = std::mem::take(&mut self.output);
-        let stored = std::mem::take(&mut self.stored);
+        let mut taken = std::mem::replace(&mut self.taken, Run::new());
+        if self.driver.stop.is_none() && cell.state.status == Status::Ok {
+            taken.keep(&mut self.driver, cell.state.value.as_ref());
+        }
         self.result = Some(if self.driver.stop.is_some() {
-            Err(self.driver.stopped(output, stored))
+            Err(self.driver.stopped(taken))
         } else {
-            match cell.state.status {
-                Status::Failed => Err(RunError::Failed {
-                    error: cell.state.error.take().unwrap_or_else(|| {
-                        Failure::from("The cell failed without a diagnostic.".to_owned())
-                    }),
-                    output,
-                    stored,
-                }),
-                Status::Limited(limit) => Err(RunError::Limited {
-                    limit,
-                    output,
-                    stored,
-                }),
-                _ => Ok(Run { output, stored }),
-            }
+            taken.end(cell)
         });
         false
     }

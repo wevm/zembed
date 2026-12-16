@@ -500,6 +500,7 @@ fn oversized_snapshots_and_reports_fail_with_their_limit() -> Result<(), Box<dyn
             limit: sandbox::Limit::OutputBytes,
             output: vec![],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     Ok(())
@@ -860,5 +861,61 @@ fn next_needs_an_answer_each_pass_and_leaves_manual_timers_to_the_host()
     };
     assert_eq!(error.message, "Error: boom");
     assert_eq!(output, [Output::Text("21".into())]);
+    Ok(())
+}
+
+#[test]
+fn a_cell_state_holds_its_value_once_the_run_ends() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let mut cell = sandbox
+        .js
+        .spawn("console.log('wait'); const n = await tools.a(); notify('got'); return { n }")?;
+    assert_eq!(cell.state().status, Status::Waiting);
+    assert_eq!(cell.state().value, None);
+    assert_eq!(
+        cell.state().events,
+        [
+            Event::Log(zembed::Log {
+                level: zembed::LogLevel::Log,
+                text: "wait".into(),
+            }),
+            Event::Call(Call::Tool {
+                id: 1,
+                tool: "a".into(),
+                omitted: true,
+                input: json!(null),
+            }),
+        ]
+    );
+    // A restored cell reports its value after the answer, as the original does.
+    let mut cell = sandbox.js.restore(&cell.snapshot()?)?;
+    let state = cell.resolve(1, json!(7))?;
+    assert_eq!(state.status, Status::Ok);
+    assert_eq!(state.events, [Event::Notice("got".into())]);
+    assert_eq!(state.value, Some(json!({"n": 7})));
+    // A value JSON refuses fails the cell and leaves no value.
+    let cell = sandbox.js.spawn("10n")?;
+    assert_eq!(cell.state().status, Status::Failed);
+    assert_eq!(cell.state().value, None);
+    // The `next` loop returns the logs and the value with its result.
+    let mut cell = sandbox
+        .js
+        .spawn("console.log(await tools.read({ path: 'a' })); 6 * 7")?;
+    while let Some(state) = wait(cell.next())? {
+        let id = state.pending.first().ok_or("no call")?.id();
+        cell.resolve(id, "B")?;
+    }
+    assert_eq!(
+        cell.result().ok_or("no result")??,
+        zembed::Run {
+            output: vec![],
+            logs: vec![zembed::Log {
+                level: zembed::LogLevel::Log,
+                text: "B".into(),
+            }],
+            stored: zembed::Stored::new(),
+            value: Some(json!(42)),
+        }
+    );
     Ok(())
 }

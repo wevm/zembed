@@ -7,10 +7,16 @@ use std::sync::{Arc, Mutex, Weak};
 pub enum EventKind {
     /// Every effect, including calls before dispatch.
     All,
+    /// Audio output.
+    Audio,
     /// Image output.
     Image,
+    /// A `console` line.
+    Log,
     /// One-way message from `cell.emit`.
     Message,
+    /// Text from `notify`.
+    Notice,
     /// Storage write.
     Store,
     /// Text output.
@@ -32,6 +38,9 @@ impl From<&Event> for EventKind {
             Event::Call(Call::Tool { .. }) => Self::Tool,
             Event::Cleared(_) => Self::TimerCleared,
             Event::Message { .. } => Self::Message,
+            Event::Log(_) => Self::Log,
+            Event::Notice(_) => Self::Notice,
+            Event::Output(Output::Audio { .. }) => Self::Audio,
             Event::Output(Output::Image { .. }) => Self::Image,
             Event::Output(Output::Text(_)) => Self::Text,
             Event::Store { .. } => Self::Store,

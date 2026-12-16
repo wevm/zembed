@@ -69,13 +69,19 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
         text(await show('throw 1'));
         const failed = await tools.js.exec('text(1); throw new Error("boom")');
         text([Object.keys(failed), Object.keys(failed.error), failed.error.message]);
+        text(await show("console.warn('w', 1); audio('data:audio/wav;base64,AA=='); 6 * 7"));
+        text(await show("console.log('x'); throw 1"));
+        text(await show("return [1, 'a']"));
     "#;
     let lines = [
-        r#"{"status":"ok","output":[{"type":"text","text":"1"}],"stored":{}}"#,
-        r#"{"status":"denied","tool":"fs.readText","output":[{"type":"text","text":"a"}],"stored":{}}"#,
-        r#"{"status":"limited","limit":"fuel","output":[],"stored":{}}"#,
-        r#"{"status":"failed","error":{"message":"1"},"output":[],"stored":{}}"#,
-        r#"[["status","error","output","stored"],["message","stack"],"Error: boom"]"#,
+        r#"{"status":"ok","output":[{"type":"text","text":"1"}],"logs":[],"stored":{}}"#,
+        r#"{"status":"denied","tool":"fs.readText","output":[{"type":"text","text":"a"}],"logs":[],"stored":{}}"#,
+        r#"{"status":"limited","limit":"fuel","output":[],"logs":[],"stored":{}}"#,
+        r#"{"status":"failed","error":{"message":"1"},"output":[],"logs":[],"stored":{}}"#,
+        r#"[["status","error","output","logs","stored"],["message","stack"],"Error: boom"]"#,
+        r#"{"status":"ok","output":[{"type":"audio","dataUrl":"data:audio/wav;base64,AA=="}],"logs":[{"level":"warn","text":"w 1"}],"stored":{},"value":42}"#,
+        r#"{"status":"failed","error":{"message":"1"},"output":[],"logs":[{"level":"log","text":"x"}],"stored":{}}"#,
+        r#"{"status":"ok","output":[],"logs":[],"stored":{},"value":[1,"a"]}"#,
     ];
     assert_eq!(
         wait(sandbox.js.exec(source))?.output,
@@ -100,6 +106,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
             tool: "market.price".into(),
             output: vec![Output::Text("0".into())],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     assert_eq!(
@@ -122,6 +129,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
             tool: "js.exec".into(),
             output: vec![Output::Text("0".into())],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     let mut session = sandbox.js.new_session()?;
@@ -135,6 +143,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
             },
             output: vec![Output::Text("0".into())],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     assert_eq!(
@@ -189,7 +198,13 @@ fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         },
     ));
-    assert_eq!(result, Err(RunError::Cancelled { output: vec![] }));
+    assert_eq!(
+        result,
+        Err(RunError::Cancelled {
+            output: vec![],
+            logs: vec![],
+        })
+    );
     let mut session = sandbox.js.new_session()?;
     let result = wait(
         session.exec("text(1); for(let i=0;i<257;i++) tools.f(i); await new Promise(()=>{});"),
@@ -200,6 +215,7 @@ fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
             limit: sandbox::Limit::Operations,
             output: vec![Output::Text("1".into())],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     let stalled = sandbox.js.spawn("await new Promise(()=>{})")?;
@@ -284,6 +300,7 @@ fn simultaneous_replies_and_timers_reach_the_guest_in_order()
             limit: sandbox::Limit::Fuel,
             output: vec![],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     Ok(())
@@ -359,9 +376,13 @@ fn run_errors_expose_their_output_writes_and_cause() -> Result<(), Box<dyn std::
             limit: sandbox::Limit::Fuel,
             output: vec![Output::Text("c".into())],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
-    let cancelled = RunError::Cancelled { output: vec![] };
+    let cancelled = RunError::Cancelled {
+        output: vec![],
+        logs: vec![],
+    };
     let host = RunError::Host(sandbox::HostError::Denied);
     for error in [&cancelled, &host] {
         assert_eq!(error.output(), []);
@@ -422,6 +443,7 @@ fn a_heap_below_the_image_is_a_memory_limit() -> Result<(), Box<dyn std::error::
             limit: sandbox::Limit::MemoryBytes,
             output: vec![],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     let run = exec(32 << 20)?;
@@ -432,5 +454,154 @@ fn a_heap_below_the_image_is_a_memory_limit() -> Result<(), Box<dyn std::error::
         text(c.status + ' ' + c.limit)",
     ))?;
     assert_eq!(child.output, [Output::Text("limited memoryBytes".into())]);
+    Ok(())
+}
+
+#[test]
+fn runs_return_their_value_logs_and_notices() -> Result<(), Box<dyn std::error::Error>> {
+    use zembed::{Event, Log, LogLevel};
+    let sandbox = Sandbox::new()?;
+    let value = |source: &str| -> Result<Option<zembed::Value>, RunError> {
+        Ok(wait(sandbox.js.exec(source))?.value)
+    };
+    // A top-level `return` wins over a later expression, and the last expression is the fallback.
+    assert_eq!(value("return 42")?, Some(json!(42)));
+    assert_eq!(value("6 * 7")?, Some(json!(42)));
+    assert_eq!(
+        value("if (true) { return 'early' }\n1")?,
+        Some(json!("early"))
+    );
+    assert_eq!(
+        value("return { a: [1, null] }")?,
+        Some(json!({"a": [1, null]}))
+    );
+    // Output, declarations, `undefined` and values JSON omits produce no value.
+    assert_eq!(value("text(1)")?, None);
+    assert_eq!(value("const x = 1")?, None);
+    assert_eq!(value("undefined")?, None);
+    assert_eq!(value("return () => 1")?, None);
+    let mut session = sandbox.js.new_session()?;
+    assert_eq!(wait(session.exec("1 + 1"))?.value, Some(json!(2)));
+    // A value JSON refuses fails the run with the contract's message.
+    let Err(RunError::Failed { error, output, .. }) = wait(sandbox.js.exec("text('a'); 10n"))
+    else {
+        return Err("expected a failed run".into());
+    };
+    assert_eq!(
+        error.message,
+        "TypeError: Unable to return the value. Only plain serializable values can be returned."
+    );
+    assert_eq!(output, [Output::Text("a".into())]);
+
+    // Each console line joins its arguments with spaces. A notice never enters the output.
+    let mut events = Vec::new();
+    let run = wait(sandbox.js.exec_with(
+        "console.log('a', 1, {b: 2}, [1], null, undefined)
+        const e = new Error('e'); e.stack = 'custom stack'; console.error(e)
+        notify('note'); audio('data:audio/wav;base64,AA=='); console.debug('d')",
+        sandbox::Exec::default().on_event(|event| events.push(event.clone())),
+    ))?;
+    let log = |level, text: &str| Log {
+        level,
+        text: text.into(),
+    };
+    let logs = vec![
+        log(LogLevel::Log, r#"a 1 {"b":2} [1] null undefined"#),
+        // An error prints its `String` form, then its stack on the next line.
+        log(LogLevel::Error, "Error: e\ncustom stack"),
+        log(LogLevel::Debug, "d"),
+    ];
+    let audio = Output::Audio {
+        data_url: "data:audio/wav;base64,AA==".into(),
+    };
+    assert_eq!(
+        run,
+        zembed::Run {
+            output: vec![audio.clone()],
+            logs: logs.clone(),
+            stored: zembed::Stored::new(),
+            value: None,
+        }
+    );
+    let [first, second, third] = logs.try_into().map_err(|_| "three logs")?;
+    assert_eq!(
+        events,
+        [
+            Event::Log(first),
+            Event::Log(second),
+            Event::Notice("note".into()),
+            Event::Output(audio),
+            Event::Log(third),
+        ]
+    );
+    assert_eq!(LogLevel::Warn.name(), "warn");
+
+    // A nested run returns its value and logs to the parent, which reads them as JSON.
+    let nested = wait(sandbox.js.exec(
+        "const child = await tools.js.exec(\"console.info('i'); 6 * 7\")
+        const plain = await tools.js.exec('text(1)')
+        return [child.value, child.logs, 'value' in plain]",
+    ))?;
+    assert_eq!(
+        nested.value,
+        Some(json!([42, [{"level": "info", "text": "i"}], false]))
+    );
+    // A failed run keeps the logs before its failure.
+    let failed = wait(sandbox.js.exec("console.warn('w'); throw 1"));
+    let Err(failed) = failed else {
+        return Err("expected a failure".into());
+    };
+    assert_eq!(failed.logs(), [log(LogLevel::Warn, "w")]);
+    assert_eq!(RunError::Host(sandbox::HostError::Denied).logs(), []);
+    Ok(())
+}
+
+#[test]
+fn logs_notices_and_values_share_the_output_budget() -> Result<(), Box<dyn std::error::Error>> {
+    use zembed::{Log, LogLevel};
+    let sandbox = Sandbox::with_tool(
+        sandbox::tool("market").action("next", |_, _: zembed::Value| async { Ok(json!(null)) }),
+    )?;
+    // The texts leave 8 bytes of the 16 MiB budget, each in its own report.
+    let run = |tail: &str| {
+        wait(sandbox.js.exec(&format!(
+            "const s = 'x'.repeat(1048576)
+            for (let i = 0; i < 16; i++) {{
+              text(i < 15 ? s : s.slice(8)); await tools.market.next()
+            }}
+            {tail}"
+        )))
+    };
+    let summary = |result: Result<zembed::Run, RunError>| match result {
+        Ok(run) => format!("ok {} {:?} {:?}", run.output.len(), run.logs, run.value),
+        Err(RunError::Limited {
+            limit,
+            output,
+            logs,
+            ..
+        }) => {
+            format!("{limit:?} {} {logs:?}", output.len())
+        }
+        Err(other) => format!("{other:?}"),
+    };
+    // The value's JSON text `"abcdef"` takes 8 bytes, and `"abcdefg"` takes 9.
+    assert_eq!(
+        summary(run("return 'abcdef'")),
+        r#"ok 16 [] Some(String("abcdef"))"#
+    );
+    assert_eq!(summary(run("return 'abcdefg'")), "OutputBytes 16 []");
+    // A log line and a notice take their text's bytes.
+    let line = Log {
+        level: LogLevel::Log,
+        text: "abcd".into(),
+    };
+    assert_eq!(
+        summary(run("console.log('abcd'); notify('abcd')")),
+        format!("ok 16 {:?} None", [&line])
+    );
+    assert_eq!(
+        summary(run("console.log('abcd'); notify('abcde')")),
+        format!("OutputBytes 16 {:?}", [&line])
+    );
     Ok(())
 }

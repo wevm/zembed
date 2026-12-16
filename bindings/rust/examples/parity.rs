@@ -392,6 +392,7 @@ fn admission(
         Err(RunError::Limited {
             limit: sandbox::Limit::Operations,
             output: vec![Output::Text("before".into())],
+            logs: vec![],
             stored: zembed::Stored::new(),
         })
     );
@@ -415,12 +416,18 @@ fn describe(state: &State, out: &mut impl Write) -> io::Result<()> {
             }) => write!(out, "{tool}:{id}:{input}|"),
             Event::Call(Call::Timer { id, delay_ms }) => write!(out, "setTimeout:{id}:{delay_ms}|"),
             Event::Output(Output::Text(text)) => write!(out, "text:{text}|"),
+            Event::Output(Output::Audio { data_url }) => write!(out, "audio:{data_url}|"),
             Event::Store { key, value } => write!(out, "{key}={value}|"),
             Event::Cleared(id) => write!(out, "clear:{id}|"),
             Event::Message { name, data } => write!(out, "message:{name}:{data}|"),
+            Event::Log(line) => write!(out, "log:{}:{}|", line.level.name(), line.text),
+            Event::Notice(text) => write!(out, "notice:{text}|"),
             Event::Yield => write!(out, "yield|"),
             Event::Output(Output::Image { .. }) => Err(io::Error::other("unexpected image")),
         }?;
+    }
+    if let Some(value) = &state.value {
+        write!(out, "value:{value}|")?;
     }
     Ok(())
 }

@@ -391,6 +391,16 @@ pub const Compiler = struct {
     /// Whether the top function returns the value of the last expression statement it ran,
     /// as eval code does.
     completion: bool = false,
+    /// Whether a cell's top-level statements set `%completion`: an expression statement sets
+    /// its value unless it assigns, and any other statement clears it, as IPython shows only a
+    /// final expression. Nested statements leave it alone, so a loop's body sets no value.
+    cell_value: bool = false,
+    /// The token that starts the top-level statement being parsed in a cell.
+    top_start: u32 = 0,
+    /// The nesting of a top-level expression statement's operands, and whether its last
+    /// operand at that nesting assigned.
+    top_nesting: u32 = 0,
+    top_assigned: bool = false,
     /// A module's import and export entries, which `compileModule` writes for the linker.
     meta: if (modules) Meta else struct {} = .{},
     /// The names an `export` declaration binds at the module's top level, while it parses.
@@ -2365,6 +2375,9 @@ pub fn compile(
     image_import: bool,
     diag: *Diagnostic,
 ) Error!u32 {
+    // Only cells compile the async kinds. Their top function returns the value of its last
+    // expression statement, or of a top-level `return`, which ECMA-262 refuses in a module.
+    const async_top = kind != .script and kind != .classic_script;
     var c: Compiler = .{
         .gpa = gpa,
         .heap = heap,
@@ -2374,6 +2387,7 @@ pub fn compile(
         .arena = .init(gpa),
         .source = source,
         .image_import = image_import,
+        .cell_value = async_top,
         .is_module = !kind.isScript(),
         .typed = kind == .typescript_module or kind == .typescript_async_script,
         .type_work = if (typescript) @as(u32, @intCast(src.len)) *| 16 +| 256 else 0,
@@ -2386,7 +2400,6 @@ pub fn compile(
     if (!typescript and c.typed) return c.fail(0, "TypeScript unavailable");
     // A turn's closures can outlive the host's input and their source slot. Retain one
     // copy on the heap with the code, as for dynamic functions and linked modules.
-    const async_top = kind != .script and kind != .classic_script;
     if (c.is_script and async_top) {
         c.text_cell = try heap.rawCell(.bytes, @intCast(src.len));
         heap.header(c.text_cell).len = @intCast(src.len);
@@ -2394,12 +2407,23 @@ pub fn compile(
     }
     const top = try openTop(&c, async_top);
     top.non_strict = kind == .classic_script and !useStrict(src);
+    if (async_top) {
+        const d = try c.declare(top.body.?, "%completion", .let, 0);
+        try c.emit(.push_undefined);
+        try c.emitInit(d);
+    }
     while (c.tok.kind != .eof) {
         // Session turns keep script globals but allow imports at the top level.
         c.item = !modules and c.image_import and async_top;
+        c.top_start = c.tok.start;
+        c.top_nesting = 0;
         try statement(p);
+        if (async_top and c.top_nesting == 0) {
+            try c.emit(.push_undefined);
+            try c.emitRef("%completion", .set);
+        }
     }
-    try c.emit(.push_undefined);
+    if (async_top) try c.emitRef("%completion", .get) else try c.emit(.push_undefined);
     try c.emit(.ret);
     try c.closeScope();
     try c.finish(top);
@@ -3423,12 +3447,25 @@ fn exportList(p: Parser) Error!void {
 fn expressionStatement(p: Parser) Error!void {
     // The engine records a location at each expression statement, each identifier read, each
     // call's first argument, each `new`, each binary operator's right side, and each `throw`.
-    try p.c.mark(p.c.tok.loc);
+    const c = p.c;
+    const top = c.cell_value and c.func.parent == null and c.tok.start == c.top_start;
+    if (top) {
+        c.top_nesting = c.nesting + 1;
+        c.top_assigned = false;
+    }
+    try c.mark(c.tok.loc);
     try expression(p);
     // Eval code keeps the value of each expression statement of its top function.
-    if (p.c.completion and p.c.func.parent == null) {
-        try p.c.emitRef("%completion", .set);
-    } else try p.c.emit(.pop);
+    if (c.completion and c.func.parent == null) {
+        try c.emitRef("%completion", .set);
+    } else if (top) {
+        assert(c.top_nesting != 0);
+        if (c.top_assigned) {
+            try c.emit(.pop);
+            try c.emit(.push_undefined);
+        }
+        try c.emitRef("%completion", .set);
+    } else try c.emit(.pop);
     try p.semicolon();
 }
 
@@ -4509,7 +4546,9 @@ pub const async_delegate: u8 = 6;
 fn returnStatement(p: Parser) Error!void {
     const c = p.c;
     // ECMA-262 15.7.1: a static block or field initializer is no function body for `return`.
-    if (c.func.parent == null or c.func.is_initializer) {
+    // A cell's top level accepts one and returns its value, as djs's script bodies do.
+    const cell_top = c.func.parent == null and c.cell_value and c.func.is_async;
+    if ((c.func.parent == null and !cell_top) or c.func.is_initializer) {
         return c.fail(c.tok.start, "return not in a function");
     }
     try p.advance();
@@ -4916,8 +4955,24 @@ fn assignment(p: Parser) Error!void {
         return c.emitU16(.make_closure, k);
     }
     if (c.func.is_generator and p.is("yield")) return yieldExpression(p);
-    if ((p.is("[") or p.is("{")) and patternAhead(p)) return patternAssignment(p);
-    return assignmentRest(p, try conditional(p));
+    const top = c.nesting == c.top_nesting;
+    if ((p.is("[") or p.is("{")) and patternAhead(p)) {
+        if (top) c.top_assigned = true;
+        return patternAssignment(p);
+    }
+    const t = try conditional(p);
+    if (top) c.top_assigned = c.tok.kind == .punct and isAssignOp(p.text());
+    return assignmentRest(p, t);
+}
+
+/// Whether `op` is `=`, a compound assignment, or a logical assignment.
+fn isAssignOp(op: []const u8) bool {
+    assert(op.len > 0);
+    if (op[op.len - 1] != '=' or op.len == 1) return op.len == 1 and op[0] == '=';
+    const comparison = [_][]const u8{ "==", "===", "!=", "!==", "<=", ">=" };
+    for (comparison) |other| if (std.mem.eql(u8, op, other)) return false;
+    assert(op.len >= 2);
+    return true;
 }
 
 /// The rest of an assignment expression after its left side `t`: an assignment operator and

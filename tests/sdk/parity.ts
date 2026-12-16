@@ -107,6 +107,29 @@ const cases = [
     resume: 'waiting[1,]ok[]text:[1765843200000,0,0.8202466665411988,42,1765843200250,250,' +
       '0.9282901565044228]|',
   },
+  {
+    // Logs, notices and audio keep their place among calls, a thaw never repeats them, and only
+    // the report that ends the run carries the returned value.
+    source: `
+      console.log('start', 1)
+      notify('waiting')
+      const n: number = await tools.a(2)
+      audio('data:audio/wav;base64,UklGRg==')
+      console.warn({ n })
+      return { done: true, n }`,
+    slice: 0,
+    start: 'waiting[1,]log:log:start 1|notice:waiting|a:1:2|',
+    resume: 'waiting[1,]ok[]audio:data:audio/wav;base64,UklGRg==|log:warn:{"n":42}|' +
+      'value:{"done":true,"n":42}|',
+  },
+  {
+    // A session turn's last expression is its value, and a later turn reads the closure.
+    source: `let n: number = 40; globalThis.next = () => ++n; n + 1`,
+    next: `next() * 2 + await 0`,
+    slice: 0,
+    start: 'ok[]value:41|',
+    resume: 'ok[]value:82|',
+  },
 ] as const
 
 type Scenario = (typeof cases)[number]
@@ -155,9 +178,13 @@ function describe(state: State) {
       case 'text': line += `text:${event.text}|`; break
       case 'store': line += `${event.key}=${JSON.stringify(event.value)}|`; break
       case 'yield': line += 'yield|'; break
+      case 'log': line += `log:${event.level}:${event.text}|`; break
+      case 'notice': line += `notice:${event.text}|`; break
+      case 'audio': line += `audio:${event.dataUrl}|`; break
       case 'image': assert.fail('Unexpected image.')
     }
   }
+  if (state.value !== undefined) line += `value:${JSON.stringify(state.value)}|`
   return line
 }
 
@@ -237,10 +264,10 @@ process.stdout.write(`Differential (3): ${cases.length} scenarios across all nin
   const source = `
     const t = await new Promise(r => setTimeout(() => r('t'), 1))
     const n = await tools.a(1)
-    const child = await tools.js.exec('text(6 * 7)')
-    text([t, n, child.output[0].text])`
+    const child = await tools.js.exec('6 * 7')
+    text([t, n, child.value, child.logs.length])`
   const start = 'waiting[2,]setTimeout:1:1|a:2:1|'
-  const resume = 'waiting[2,]result:text:["t",42,"42"]|'
+  const resume = 'waiting[2,]result:text:["t",42,42,0]|'
   const run = async (snapshot?: Uint8Array) => {
     const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn(source)
     let line = ''
@@ -314,7 +341,7 @@ const session = os.js.session.create()
 try {
   await assert.rejects(session.exec(source, { tools: [] }), { code: 'denied' })
   assert.deepEqual(await session.exec(source, { tools: ['js'] }), {
-    status: 'ok', output: [{ type: 'text', text: '42' }], stored: {},
+    status: 'ok', output: [{ type: 'text', text: '42' }], logs: [], stored: {},
   })
   // A failed turn still reports the writes the session keeps.
   const failed = await session.exec(stop)
@@ -341,7 +368,8 @@ for (const n of [256, 255]) {
     child.execFileSync(path, ['--admission', source, script], { input: '', timeout: 10000 })
   await using box = await Sandbox.create()
   assert.deepEqual(await box.js.exec(script), {
-    status: 'limited', limit: 'operations', output: [{ type: 'text', text: 'before' }], stored: {},
+    status: 'limited', limit: 'operations', output: [{ type: 'text', text: 'before' }], logs: [],
+    stored: {},
   })
   assert.equal((await box.fs.writeText('partial', 'ok')).status, 'committed')
 }
@@ -622,6 +650,18 @@ const nested = [
     text(child.output[0].text)`,
     expected: 'memoryBytes',
   },
+  {
+    // A child's value and log lines reach the parent as JSON, beside its output.
+    source: `const child = await tools.js.exec("console.log('n', 1); text('t'); return [1, { a: 2 }]")
+    text([child.value, child.logs, child.output[0].text])`,
+    expected: '[[1,{"a":2}],[{"level":"log","text":"n 1"}],"t"]',
+  },
+  {
+    // A child that ends with a call has no value, and its audio keeps the data URL.
+    source: `const child = await tools.js.exec("audio('data:audio/wav;base64,AA'); text('x')")
+    text([child.value === undefined, 'value' in child, child.output[0].type, child.output[0].dataUrl])`,
+    expected: '[true,false,"audio","data:audio/wav;base64,AA"]',
+  },
 ]
 for (const entry of nested) {
   for (const path of [rust, zig]) {
@@ -631,7 +671,7 @@ for (const entry of nested) {
     assert.equal(answer.trimEnd(), entry.expected, `${path}: ${entry.source}`)
   }
   assert.deepEqual(await os.js.exec(entry.source), {
-    status: 'ok', output: [{ text: entry.expected, type: 'text' }], stored: {},
+    status: 'ok', output: [{ text: entry.expected, type: 'text' }], logs: [], stored: {},
   })
 }
 process.stdout.write(`Differential (3): ${nested.length} nested execution cases.\n`)

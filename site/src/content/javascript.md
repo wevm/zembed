@@ -4,52 +4,55 @@
 
 Each call creates a cell, runs it to the end and releases it. The module starts with fresh globals and may use top-level `await`. It reaches [tools](#guest-tools) within the sandbox's [permissions](#permissions) and [limits](#limits).
 
-The guest calls `text(value)` and `image(dataUrl, detail?)` to produce output. `result.output` lists both kinds in emission order. `text` serializes objects and arrays as JSON. `image` takes a base64 data URL and a detail of `auto`, `low`, `high` or `original`, with `high` as the default.
+A top-level `return`, or else the module's last expression statement, sets `result.value`, which crosses as JSON. A promise there is awaited first. A value that `JSON.stringify` omits, such as a function, leaves no value, and one it refuses, such as a BigInt or a cycle, fails the run with a `TypeError`.
+
+The guest calls `text(value)` and `image(dataUrl, detail?)` for content the model reads. `result.output` lists every item in emission order. `text` serializes objects and arrays as JSON. `image` takes a base64 data URL and a detail of `auto`, `low`, `high` or `original`, with `high` as the default. Codex's `audio`, `generatedImage` and `content` add their items too, and `notify(text)` emits a `notice` event.
+
+`console.log`, `info`, `warn`, `error` and `debug` write lines to `result.logs`, apart from the output. Each line joins its arguments with spaces and prints an error with its stack.
 
 A fresh run fires [timers](#timers). It ends once no promise remains pending and drops a timer that has not fired.
 
-**Example: return a quote with `text`.** The guest passes an object, and `text` serializes it as JSON.
+**Example: return a quote.** The module's last expression is an object, and `result.value` holds it.
 
 ```ts
-// Send a quote back to the host as JSON.
+// Return a quote to the host as JSON.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 
 // [!code highlight:3]
 const result = await sandbox.js.exec(
-  'text({ units: 2, total: 2 * 21 })',
+  'console.log("pricing"); ({ units: 2, total: 2 * 21 })',
 )
-console.log(result.status, result.output)
-// ok [{ text: '{"units":2,"total":42}', type: 'text' }]
+console.log(result.status, result.value, result.logs)
+// ok { units: 2, total: 42 } [{ level: 'log', text: 'pricing' }]
 ```
 
 ```zig
-// Send a quote back to the host as JSON.
+// Return a quote to the host as JSON.
 // [!code highlight:4]
 var result = try sandbox.js.exec(
-    "text({ units: 2, total: 2 * 21 })",
+    "console.log('pricing'); ({ units: 2, total: 2 * 21 })",
     .{},
 );
 defer result.deinit();
 
-std.debug.print("{s}\n", .{result.output[0].text});
-// {"units":2,"total":42}
+std.debug.print("{s} {s}\n", .{ result.value.?, result.logs[0].text });
+// {"units":2,"total":42} pricing
 ```
 
 ```rust
-// Send a quote back to the host as JSON.
-// [!code highlight:2]
-let result =
-    sandbox.js.exec("text({ units: 2, total: 2 * 21 })").await?;
+// Return a quote to the host as JSON.
+// [!code highlight:3]
+let result = sandbox.js
+    .exec("console.log('pricing'); ({ units: 2, total: 2 * 21 })")
+    .await?;
 
-assert_eq!(
-    result.output,
-    [zembed::Output::Text(r#"{"units":2,"total":42}"#.into())]
-);
+assert_eq!(result.value, Some(serde_json::json!({ "units": 2, "total": 42 })));
+assert_eq!(result.logs[0].text, "pricing");
 ```
 
-The run ends with `ok` and one text item, `{"units":2,"total":42}`.
+The run ends with `ok`, the value `{"units":2,"total":42}`, one log line and no output items.
 
 **Example: emit a chart with a caption.** The output keeps the image and the text in the order the guest emits them.
 

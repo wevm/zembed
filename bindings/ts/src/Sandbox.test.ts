@@ -50,6 +50,7 @@ describe('create', () => {
       await sandbox.fs.writeText('x', 'private')
       expect((await sandbox.fs.readText('x')).text).toBe('private')
       expect(await sandbox.js.exec(`text(await tools.fs.readFile('x', 'utf8'))`)).toStrictEqual({
+        logs: [],
         output: [{ text: 'private', type: 'text' }],
         status: 'ok',
         stored: {},
@@ -74,6 +75,7 @@ describe('create', () => {
     await using owner = await Sandbox.create()
     await using plain = await Sandbox.create({ tools: [javascript({ typescript: false })] })
     expect(await owner.js.exec(source)).toStrictEqual({
+      logs: [],
       output: [{ type: 'text', text: '42' }],
       status: 'ok',
       stored: {},
@@ -95,11 +97,13 @@ describe('create', () => {
         languages: ['js'],
       })
       expect(await sandbox.js.exec('text(await tools.market.price())')).toStrictEqual({
+        logs: [],
         output: [{ text: '21', type: 'text' }],
         status: 'ok',
         stored: {},
       })
       expect(await sandbox.js.exec('await tools.other()')).toStrictEqual({
+        logs: [],
         output: [],
         status: 'denied',
         stored: {},
@@ -205,6 +209,7 @@ describe('scope', () => {
     const view = box.scope({ permissions: { env: ['B'] } })
     expect(view.capabilities.env).toStrictEqual(['B'])
     expect(await view.js.exec('text(process.env.A + process.env.B)')).toStrictEqual({
+      logs: [],
       output: [{ text: 'undefined2', type: 'text' }],
       status: 'ok',
       stored: {},
@@ -246,7 +251,7 @@ describe('scope', () => {
     parent.revoke()
     release.resolve()
     expect(signal.aborted).toBe(true)
-    expect(await run).toStrictEqual({ output: [], status: 'cancelled', stored: {} })
+    expect(await run).toStrictEqual({ logs: [], output: [], status: 'cancelled', stored: {} })
     expect(await settled.promise).toBe('closed')
     expect(() => child.scope({})).toThrow(new Sandbox.HostError('closed'))
     await expect(child.js.exec('text(0)')).rejects.toMatchObject({ code: 'closed' })
@@ -368,6 +373,7 @@ describe('scope', () => {
         languages: ['js'],
       })
       expect(await view.js.exec('text(2 * await tools.market.price())')).toStrictEqual({
+        logs: [],
         output: [{ text: '42', type: 'text' }],
         status: 'ok',
         stored: {},
@@ -381,6 +387,7 @@ describe('scope', () => {
         languages: ['js'],
       })
       expect(await bare.js.exec('await tools.market.price()')).toStrictEqual({
+        logs: [],
         output: [],
         status: 'denied',
         stored: {},
@@ -389,6 +396,7 @@ describe('scope', () => {
       expect(
         await view.js.exec('await Promise.all([tools.market.price(),tools.market.hidden()])'),
       ).toStrictEqual({
+        logs: [],
         output: [],
         status: 'denied',
         stored: {},
@@ -399,6 +407,7 @@ describe('scope', () => {
         new Sandbox.HostError('denied'),
       )
       expect(await view.js.exec(source, { tools: ['js'] })).toStrictEqual({
+        logs: [],
         output: [],
         status: 'denied',
         stored: {},
@@ -472,6 +481,7 @@ describe('exec', () => {
     `)
     const failed = 'E:Tool failed'
     expect(run).toStrictEqual({
+      logs: [],
       output: [
         {
           text: JSON.stringify([
@@ -534,7 +544,7 @@ describe('exec', () => {
       onEvent: (event) => events.push(event),
       signal: AbortSignal.abort(),
     })
-    expect(result).toStrictEqual({ output: [], status: 'cancelled', stored: {} })
+    expect(result).toStrictEqual({ logs: [], output: [], status: 'cancelled', stored: {} })
     expect(events).toStrictEqual([])
     expect(calls).toStrictEqual([])
   })
@@ -545,6 +555,7 @@ describe('exec', () => {
     expect(
       await box.js.exec(`text('a'); image(${JSON.stringify(url)}, 'low'); text('b')`),
     ).toStrictEqual({
+      logs: [],
       output: [
         { text: 'a', type: 'text' },
         { dataUrl: url, detail: 'low', type: 'image' },
@@ -598,6 +609,7 @@ describe('exec', () => {
         { text: 'undefined', type: 'text' },
         { text: 'ok', type: 'text' },
       ],
+      logs: [],
       stored: {},
     }
     expect(await owner.run.child(child)).toStrictEqual(receipt)
@@ -613,17 +625,24 @@ describe('exec', () => {
       text: JSON.stringify(receipt),
     }))
     expect(await owner.scope({}).js.exec(source)).toStrictEqual({
+      logs: [],
       output,
       status: 'ok',
       stored: {},
     })
     const session = owner.js.session.create()
     try {
-      expect(await session.exec(source)).toStrictEqual({ output, status: 'ok', stored: {} })
+      expect(await session.exec(source)).toStrictEqual({
+        logs: [],
+        output,
+        status: 'ok',
+        stored: {},
+      })
       const denied = {
         status: 'denied',
         tool: 'fs.readText',
         output: [{ text: 'undefined', type: 'text' }],
+        logs: [],
         stored: {},
       }
       const text = JSON.stringify(denied)
@@ -650,6 +669,7 @@ describe('exec', () => {
       await Promise.all(Array.from({length:255}, () => tools.counter.tick()))`
     expect(await owner.js.exec(source)).toStrictEqual({
       limit: 'operations',
+      logs: [],
       output: [{ text: 'ok', type: 'text' }],
       status: 'limited',
       stored: {},
@@ -691,12 +711,12 @@ describe('exec', () => {
     await using owner = await Sandbox.create({ tools: [bridge] })
     expect(await owner.bridge.fill(null)).toStrictEqual({
       i: 16,
-      result: { status: 'limited', limit: 'outputBytes', output: [], stored: {} },
+      result: { status: 'limited', limit: 'outputBytes', logs: [], output: [], stored: {} },
     })
     for (const limit of ['fuel', 'memoryBytes']) {
       const source = `text(await tools.js.exec('text(1)', { limits: {fuel: 1} }))`
       const options = limit === 'fuel' ? {} : { limits: { memoryBytes: 2 << 20 } }
-      const text = JSON.stringify({ status: 'limited', limit, output: [], stored: {} })
+      const text = JSON.stringify({ status: 'limited', limit, output: [], logs: [], stored: {} })
       expect((await owner.js.exec(source, options)).output).toStrictEqual([{ text, type: 'text' }])
     }
   })
@@ -720,7 +740,7 @@ describe('exec', () => {
     const run = branch.js.exec(`await tools.js.exec('await tools.gate.hold()')`)
     const signal = await waiting.promise
     branch.revoke()
-    expect(await run).toStrictEqual({ output: [], status: 'cancelled', stored: {} })
+    expect(await run).toStrictEqual({ logs: [], output: [], status: 'cancelled', stored: {} })
     expect(signal.aborted).toBe(true)
     expect((await owner.js.exec('')).status).toBe('ok')
   })
@@ -742,6 +762,7 @@ describe('exec', () => {
         `)
       expect(result).toStrictEqual({
         limit: 'operations',
+        logs: [],
         output: [{ text: 'before', type: 'text' }],
         status: 'limited',
         stored: {},
@@ -762,6 +783,7 @@ describe('exec', () => {
         ),
       ).toStrictEqual({
         limit: 'operations',
+        logs: [],
         output: [{ text: '1', type: 'text' }],
         status: 'limited',
         stored: {},
@@ -770,7 +792,12 @@ describe('exec', () => {
         await sandbox.js.exec(
           `text(Math.max(...await Promise.all(Array.from({length:256},()=>tools.counter.next()))))`,
         ),
-      ).toStrictEqual({ output: [{ text: '256', type: 'text' }], status: 'ok', stored: {} })
+      ).toStrictEqual({
+        logs: [],
+        output: [{ text: '256', type: 'text' }],
+        status: 'ok',
+        stored: {},
+      })
     } finally {
       await sandbox.close()
     }
@@ -806,6 +833,7 @@ describe('exec', () => {
       `),
     ).toStrictEqual({
       // The run ends once no promise remains pending, so the 50 ms timer never prints.
+      logs: [],
       output: [
         { text: 'fired', type: 'text' },
         { text: 'ok:nested', type: 'text' },
@@ -823,11 +851,21 @@ describe('exec', () => {
     })
     const source = 'text([Date.now(), new Date().getTime(), performance.now(), Math.random()])'
     const output = [{ text: '[111,111,0,0.25]', type: 'text' }]
-    expect(await sandbox.js.exec(source)).toStrictEqual({ output, status: 'ok', stored: {} })
+    expect(await sandbox.js.exec(source)).toStrictEqual({
+      logs: [],
+      output,
+      status: 'ok',
+      stored: {},
+    })
     expect(sandbox.js.spawn(source).state.events).toStrictEqual(output)
     const session = sandbox.js.session.create()
     try {
-      expect(await session.exec(source)).toStrictEqual({ output, status: 'ok', stored: {} })
+      expect(await session.exec(source)).toStrictEqual({
+        logs: [],
+        output,
+        status: 'ok',
+        stored: {},
+      })
     } finally {
       session.close()
     }
@@ -872,6 +910,7 @@ describe('exec', () => {
       ])
         expect(await view.js.exec(source!)).toMatchObject({
           error: { message },
+          logs: [],
           output: [],
           status: 'failed',
           stored: {},
@@ -879,12 +918,13 @@ describe('exec', () => {
       for (const fuel of [1, 21_000])
         expect(await view.js.exec('for(;;){}', { limits: { fuel } })).toStrictEqual({
           limit: 'fuel',
+          logs: [],
           output: [],
           status: 'limited',
           stored: {},
         })
       expect(await view.js.exec('let a=[];for(;;)a.push(new Array(1000).fill(100))')).toStrictEqual(
-        { limit: 'memoryBytes', output: [], status: 'limited', stored: {} },
+        { limit: 'memoryBytes', logs: [], output: [], status: 'limited', stored: {} },
       )
     } finally {
       await sandbox.close()
@@ -1062,6 +1102,7 @@ text(JSON.stringify([window.text, edited.status, written.status, stat, names,
 `
     expect(check(declarations, header + guest)).toBe('ok')
     expect(await sandbox.js.exec(guest)).toStrictEqual({
+      logs: [],
       output: [
         {
           text: JSON.stringify([
@@ -1219,10 +1260,10 @@ describe('close', () => {
       const two = sandbox.js.exec("await tools.gate.hold('two')")
       await started.promise
       controller.abort()
-      expect(await one).toStrictEqual({ output: [], status: 'cancelled', stored: {} })
+      expect(await one).toStrictEqual({ logs: [], output: [], status: 'cancelled', stored: {} })
       expect(aborted()).toStrictEqual([true, false])
       await sandbox.close()
-      expect(await two).toStrictEqual({ output: [], status: 'cancelled', stored: {} })
+      expect(await two).toStrictEqual({ logs: [], output: [], status: 'cancelled', stored: {} })
       expect(aborted()).toStrictEqual([true, true])
       await expect(view.js.exec('')).rejects.toThrow(new Sandbox.HostError('closed'))
       expect(() => view.scope({})).toThrow(new Sandbox.HostError('closed'))

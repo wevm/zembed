@@ -29,7 +29,13 @@ const Vm = js.vm.Vm;
 // tools proxy, last method name and closure, next call id, waiters and turn grants. An empty input slot
 // distinguishes omission from serialized null. The fast call in run.zig costs five fuel units.
 // Reserve ALL_TOOLS in enumeration order even with no tools. Each load returns a fresh copy.
-const source_size = @embedFile("prelude.js").len;
+// `jsimage` stores the prelude without indentation and whole-line comments.
+const source_size = blk: {
+    @setEvalBranchQuota(4_000_000);
+    const file = @embedFile("prelude.js");
+    var out: [file.len]u8 = undefined;
+    break :blk js.compactSource(&out, file);
+};
 const Prelude = struct {
     // The single-threaded wasm host expands this once alongside the realm.
     var decoded: [source_size]u8 = undefined;
@@ -1174,6 +1180,7 @@ pub const Cell = struct {
             .paused => return .paused,
             .waiting, .done => {
                 if (cell.session and outcome == .exited) return cell.fail(.exited);
+                if (st.phase == .done and outcome != .exited) if (cell.keepValue()) |stop| return stop;
                 if (!cell.writeReport(null)) return cell.fail(.memory);
                 return if (st.phase == .done) .done else .waiting;
             },
@@ -1189,6 +1196,27 @@ pub const Cell = struct {
             },
             .idle, .running => unreachable,
         }
+    }
+
+    /// Hands a finished run's value, which its top function's promise holds, to
+    /// `__zc.result` for the final report. Serializing runs guest `toJSON` methods on the run's
+    /// own fuel, so a throw or an exhausted budget stops the run there. Null to go on.
+    fn keepValue(cell: *Cell) ?State {
+        const engine = cell.vm;
+        const root = engine.extra_roots[0];
+        if (!root.isObject() or engine.obj(root).class != .promise) return null;
+        // Only a fulfilled promise holds a value. A run ends at a rejection through `failed`.
+        if (engine.obj(root).b != 1) return null;
+        const value = engine.obj(root).value;
+        assert(engine.extra_roots[1] != .undefined);
+        if (value == .undefined) return null;
+        const f = cell.zcMethod("result") orelse return cell.fail(.memory);
+        return switch (js.call(engine, f, engine.extra_roots[1], &.{value})) {
+            .value => null,
+            .threw => |e| cell.failWith(e),
+            .out_of_fuel => cell.failFuel(),
+            else => cell.fail(.memory),
+        };
     }
 
     /// Continues a paused cell with its next slice, until it finishes, waits, or pauses again.

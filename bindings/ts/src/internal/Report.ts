@@ -3,15 +3,18 @@
  * @module
  */
 import * as Errors from '../Errors.js'
-import type { Call, CellEvent, Output, State } from '../Cell.js'
+import type { Call, CellEvent, Json, Log, Output, State } from '../Cell.js'
 
 type Report = {
   calls?: readonly { id: number; input: string; omitted?: true; timer?: boolean; tool: string }[]
   cleared?: readonly number[]
   error?: string
+  logs?: readonly Log[]
   messages?: readonly { data: string; name: string }[]
+  notices?: readonly string[]
   order?: string
   output?: readonly (
+    | { type: 'audio'; audio_url: string }
     | { type: 'text'; text: string }
     | {
         type: 'image'
@@ -20,7 +23,15 @@ type Report = {
       }
   )[]
   stores?: readonly { key: string; value: string }[]
+  /** JSON text of a finished run's value. */
+  value?: string
   yield?: boolean
+}
+
+function output(item: NonNullable<Report['output']>[number]): Output {
+  if (item.type === 'text') return item
+  if (item.type === 'audio') return { dataUrl: item.audio_url, type: 'audio' }
+  return { dataUrl: item.image_url, detail: item.detail, type: 'image' }
 }
 
 function events(report: Report): CellEvent[] {
@@ -39,9 +50,7 @@ function events(report: Report): CellEvent[] {
         throw new Errors.HostError('timer-limit', 'Invalid timer delay.')
       return { delayMs, id: call.id, type: 'timer' }
     }),
-    o: (report.output ?? []).map((item): Output =>
-      item.type === 'text' ? item : { dataUrl: item.image_url, detail: item.detail, type: 'image' },
-    ),
+    o: (report.output ?? []).map(output),
     s: (report.stores ?? []).map((entry): CellEvent => ({
       key: entry.key,
       type: 'store',
@@ -53,6 +62,12 @@ function events(report: Report): CellEvent[] {
       name: message.name,
       type: 'message',
     })),
+    l: (report.logs ?? []).map((line): CellEvent => ({
+      level: line.level,
+      text: line.text,
+      type: 'log',
+    })),
+    n: (report.notices ?? []).map((text): CellEvent => ({ text, type: 'notice' })),
     y: report.yield ? [{ type: 'yield' } as const] : [],
   }
   if (report.order === undefined) {
@@ -61,13 +76,15 @@ function events(report: Report): CellEvent[] {
       !groups.s.length &&
       !groups.t.length &&
       !groups.m.length &&
+      !groups.l.length &&
+      !groups.n.length &&
       !groups.y.length
     )
       return groups.c
     return Object.values(groups).flat()
   }
 
-  const indices = { c: 0, m: 0, o: 0, s: 0, t: 0, y: 0 }
+  const indices = { c: 0, l: 0, m: 0, n: 0, o: 0, s: 0, t: 0, y: 0 }
   const result: CellEvent[] = []
   for (const code of report.order) {
     if (code === 'y') {
@@ -79,7 +96,7 @@ function events(report: Report): CellEvent[] {
     if (!event) throw new Errors.HostError('invalid-report', 'Invalid event order.')
     result.push(event)
   }
-  for (const key of ['c', 'm', 'o', 's', 't'] as const) {
+  for (const key of ['c', 'l', 'm', 'n', 'o', 's', 't'] as const) {
     if (indices[key] !== groups[key].length)
       throw new Errors.HostError('invalid-report', 'Missing event.')
   }
@@ -100,6 +117,8 @@ export function read(pending: Map<number, Call>, options: { code: number; json: 
   }
   if (status !== 'waiting') pending.clear()
   const state = { events: batch, pending: [...pending.values()] }
+  if (status === 'ok' && report.value !== undefined)
+    return { ...state, status, value: JSON.parse(report.value) as Json }
   if (status !== 'failed') return { ...state, status }
   if (typeof report.error !== 'string')
     throw new Errors.HostError('invalid-report', 'Missing error.')

@@ -34,6 +34,8 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
         zembed::Run {
             output: vec![],
             stored: [("a".into(), json!(4))].into(),
+            logs: vec![],
+            value: None,
         }
     );
     let failed = session.spawn("bump(); throw new Error('oops')")?;
@@ -54,6 +56,8 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
         zembed::Run {
             output: vec![Output::Text("4".into())],
             stored: [("b".into(), json!(6))].into(),
+            logs: vec![],
+            value: None,
         }
     );
     Ok(())
@@ -102,6 +106,7 @@ fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::erro
                 input: json!(1),
                 omitted: false
             }],
+            value: None,
         }
     );
     assert_eq!(current.resolve(2, 42), Err(Error::UnknownCall));
@@ -145,6 +150,7 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
             limit: sandbox::Limit::Fuel,
             output: vec![],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     assert_eq!(session.snapshot(), Err(Error::SessionUnavailable));
@@ -331,7 +337,10 @@ fn owner_close_cancels_a_waiting_turn() -> Result<(), Box<dyn std::error::Error>
         scope.spawn(|| {
             assert_eq!(
                 wait(session.exec("await tools.market.hold()")),
-                Err(RunError::Cancelled { output: vec![] })
+                Err(RunError::Cancelled {
+                    output: vec![],
+                    logs: vec![],
+                })
             );
         });
         assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(5)), Ok(()));

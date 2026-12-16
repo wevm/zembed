@@ -51,7 +51,7 @@ fn session_listeners_detach_and_release_captures() -> Result<(), Box<dyn std::er
 
 /// The turn below emits one event of each kind, in this order, with these ids.
 fn one_event_per_kind() -> Vec<(zembed::EventKind, Event)> {
-    use zembed::{Call, EventKind, Output, json};
+    use zembed::{Call, EventKind, Log, LogLevel, Output, json};
     vec![
         (
             EventKind::Image,
@@ -60,6 +60,20 @@ fn one_event_per_kind() -> Vec<(zembed::EventKind, Event)> {
                 detail: "high".into(),
             }),
         ),
+        (
+            EventKind::Audio,
+            Event::Output(Output::Audio {
+                data_url: "data:audio/wav;base64,AA==".into(),
+            }),
+        ),
+        (
+            EventKind::Log,
+            Event::Log(Log {
+                level: LogLevel::Info,
+                text: "i 1".into(),
+            }),
+        ),
+        (EventKind::Notice, Event::Notice("n".into())),
         (
             EventKind::Store,
             Event::Store {
@@ -103,6 +117,9 @@ fn each_listener_sees_only_its_kind() -> Result<(), Box<dyn std::error::Error>> 
     let seen = Arc::new(Mutex::new(Vec::new()));
     let kinds = [
         EventKind::Image,
+        EventKind::Audio,
+        EventKind::Log,
+        EventKind::Notice,
         EventKind::Message,
         EventKind::Store,
         EventKind::Text,
@@ -124,7 +141,8 @@ fn each_listener_sees_only_its_kind() -> Result<(), Box<dyn std::error::Error>> 
         .collect();
     wait(session.exec(
         "import * as cell from 'zembed:cell'
-        image('data:image/png;base64,AA=='); store('k', 1); cell.emit('m'); yield_control()
+        image('data:image/png;base64,AA=='); audio('data:audio/wav;base64,AA==')
+        console.info('i', 1); notify('n'); store('k', 1); cell.emit('m'); yield_control()
         const t = setTimeout(() => {}, 5); clearTimeout(t)
         text(await tools.market.echo(2))",
     ))?;

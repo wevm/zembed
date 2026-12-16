@@ -499,7 +499,7 @@ impl Call {
     }
 }
 
-/// One `text` or `image` call.
+/// Content for the model, from `text`, `image`, `audio`, `generatedImage` and `content`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Output {
     /// Text after guest serialization.
@@ -511,6 +511,49 @@ pub enum Output {
         /// Requested detail level.
         detail: String,
     },
+    /// An inline audio clip.
+    Audio {
+        /// Data URL including the scheme.
+        data_url: String,
+    },
+}
+
+/// The `console` method of a log line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LogLevel {
+    /// `console.debug`.
+    Debug,
+    /// `console.error`.
+    Error,
+    /// `console.info`.
+    Info,
+    /// `console.log`.
+    Log,
+    /// `console.warn`.
+    Warn,
+}
+
+impl LogLevel {
+    /// Return the method name, as the report and a nested run's reply spell it.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Debug => "debug",
+            Self::Error => "error",
+            Self::Info => "info",
+            Self::Log => "log",
+            Self::Warn => "warn",
+        }
+    }
+}
+
+/// One `console` call: its method and its arguments joined with spaces.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Log {
+    /// The `console` method.
+    pub level: LogLevel,
+    /// Arguments joined with spaces: strings as written, errors by stack, others as `text`
+    /// prints them.
+    pub text: String,
 }
 
 /// One effect in a cell report.
@@ -518,7 +561,7 @@ pub enum Output {
 pub enum Event {
     /// New host request.
     Call(Call),
-    /// Text or image from the module.
+    /// Text, image or audio from the module.
     Output(Output),
     /// Write to persistent storage.
     Store {
@@ -537,6 +580,10 @@ pub enum Event {
         /// JSON value, or null when the guest passed none.
         data: Value,
     },
+    /// A `console` line. It shares the run's output budget and enters `Run::logs`.
+    Log(Log),
+    /// Text from `notify`. It shares the run's output budget but never enters `Run::output`.
+    Notice(String),
     /// Explicit `yield_control` request.
     Yield,
 }
@@ -576,6 +623,9 @@ pub struct State {
     pub pending: Vec<Call>,
     /// Failure diagnostic for a failed module.
     pub error: Option<Failure>,
+    /// Set when the status is `Ok` and the run produced a value: the top-level `return`
+    /// value, or else the last expression statement's.
+    pub value: Option<Value>,
 }
 
 /// Host errors. A script exception instead sets `State::error` and `Status::Failed`.
@@ -898,6 +948,7 @@ impl Cell {
                 events: vec![],
                 pending: vec![],
                 error: None,
+                value: None,
             },
             recover_pending: false,
             waits: Waits::Fail,
@@ -1176,6 +1227,7 @@ impl Cell {
         self.steps += 1;
         self.state.events.clear();
         self.state.error = None;
+        self.state.value = None;
         self.state.status = status;
         if status == Status::Paused {
             return Ok(&self.state);
@@ -1183,7 +1235,7 @@ impl Cell {
         // Never permit a second settlement after a report failed to decode.
         self.state.status = Status::Failed;
         let mut events = std::mem::take(&mut self.state.events);
-        let error = report::decode(self.handle.report(false)?, &mut events)?;
+        let (error, value) = report::decode(self.handle.report(false)?, &mut events)?;
         if status != Status::Waiting {
             self.state.pending.clear();
         } else if self.recover_pending {
@@ -1234,6 +1286,9 @@ impl Cell {
             status
         };
         self.state.events = events;
+        if self.state.status == Status::Ok {
+            self.state.value = value;
+        }
         self.state.error = if stalled {
             Some(Failure::from(
                 "The cell waits without a pending call.".to_owned(),

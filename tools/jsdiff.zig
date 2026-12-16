@@ -397,7 +397,7 @@ fn replay(
     var line = req.written();
     var pending: std.ArrayList([]u8) = .empty;
     for (replies, 0..) |want, round| {
-        const got = try candidate.send(arena, line);
+        const got = withoutValue(try candidate.send(arena, line));
         const waiting = std.mem.startsWith(u8, got, "{\"status\":0");
         if (!replyMatches(case.source, want, got)) {
             const fmt = "FAIL {s} (round {d})\n  want {s}\n  got  {s}\n";
@@ -450,6 +450,24 @@ fn settleLines(
 /// `atan`, `asin`, `acos`, and `atan2` on about 1 in 2,000. Matching them bit for bit would copy
 /// LGPL code.
 const ulp_functions = [_][]const u8{ "Math.cbrt", "Math.atan", "Math.asin", "Math.acos" };
+
+/// The reply without the report's `value`, which the replies recorded from quickjs-ng predate.
+/// A finished cell reports its value as the report's last key, one JSON string, so the reply
+/// ends `"}}` after it. A store entry's `value` never ends the reply. The SDK suites check
+/// values against expectations written by hand.
+fn withoutValue(reply: []u8) []u8 {
+    const key = ",\"value\":\"";
+    const start = std.mem.lastIndexOf(u8, reply, key) orelse return reply;
+    var i = start + key.len;
+    while (i < reply.len and reply[i] != '"') : (i += 1) {
+        if (reply[i] == '\\') i += 1;
+    }
+    if (i >= reply.len or !std.mem.eql(u8, reply[i + 1 ..], "}}")) return reply;
+    reply[start] = '}';
+    reply[start + 1] = '}';
+    assert(start + 2 <= reply.len);
+    return reply[0 .. start + 2];
+}
 
 /// Whether two replies match: equal bytes, or, for a cell whose every `Math.` names one of
 /// `ulp_functions`, equal bytes apart from numbers that differ by at most 1 ulp. A cell that

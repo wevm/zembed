@@ -10,9 +10,10 @@ console.log(await sandbox.market.price()) // 21
 const result = await sandbox.js.exec('const n: number = await tools.market.price(); text(2 * n)')
 console.log(result.output)
 
-// Give the child only JavaScript. Its output stays in its receipt.
+// Give the child only JavaScript. Its value stays in its receipt.
 const nested = await sandbox.js.exec(`
-  const child = await tools.js.exec('text(6 * 7)', { tools: ['js'] })
-  text(child.output[0].text)
+  const child = await tools.js.exec('6 * 7', { tools: ['js'] })
+  return child.value
 `)
-console.log(nested.output)
+if (nested.status !== 'ok') throw new Error(`The cell ended ${nested.status}.`)
+console.log(nested.value) // 42

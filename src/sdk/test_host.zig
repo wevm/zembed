@@ -137,15 +137,22 @@ pub const Log = struct {
         return self.bytes[0..self.len];
     }
 
-    /// The tag of an event: c for a tool, T for a timer, o for text, i for an image,
-    /// s for a store, x for a cleared timer, m for a message and y for a yield.
+    /// The tag of an event: c for a tool, T for a timer, o for text, i for an image, a for
+    /// audio, s for a store, x for a cleared timer, m for a message, l for a log line, n for a
+    /// notice and y for a yield.
     pub fn tag(event: sdk.Event) u8 {
         return switch (event) {
             .call => |call| if (call.timer_ms != null) 'T' else 'c',
-            .output => |item| if (item == .text) 'o' else 'i',
+            .output => |item| switch (item) {
+                .text => 'o',
+                .image => 'i',
+                .audio => 'a',
+            },
             .store => 's',
             .cleared => 'x',
             .message => 'm',
+            .log => 'l',
+            .notice => 'n',
             .yield => 'y',
         };
     }

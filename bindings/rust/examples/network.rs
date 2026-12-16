@@ -12,7 +12,7 @@ use std::{
     thread::{self, Thread},
 };
 use zembed::{
-    Output, Sandbox,
+    Sandbox, json,
     net::Response,
     sandbox::{self, JavaScriptOptions, Library, files::Permissions},
 };
@@ -49,11 +49,11 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Each hop, including every redirect, passes the grant before the transport sees it.
     let job = "const price = await (await fetch('https://api.example.org/price')).text()
-         text(2 * Number(price))";
+         2 * Number(price)";
     let named = || sandbox::Exec::default().id("quote-1");
     let result = block_on(sandbox.js.exec_with(job, named()))?;
-    assert_eq!(result.output, [Output::Text("42".into())]);
-    writeln!(io::stdout(), "{:?}", result.output)?;
+    assert_eq!(result.value, Some(json!(42)));
+    writeln!(io::stdout(), "{:?}", result.value)?;
 
     // A rerun under the same name reads the saved reply from the store.
     block_on(sandbox.js.exec_with(job, named()))?;

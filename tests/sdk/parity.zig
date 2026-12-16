@@ -336,12 +336,19 @@ fn describe(state: sdk.State, out: *std.Io.Writer) !void {
     try out.writeByte(']');
     for (state.events) |event| switch (event) {
         .call => |c| try out.print("{s}:{d}:{s}|", .{ c.tool, c.id, c.input }),
-        .output => |o| try out.print("text:{s}|", .{o.text}),
+        .output => |o| switch (o) {
+            .text => |t| try out.print("text:{s}|", .{t}),
+            .audio => |a| try out.print("audio:{s}|", .{a.data_url}),
+            .image => return error.Unexpected,
+        },
         .store => |s| try out.print("{s}={s}|", .{ s.key, s.value }),
         .cleared => |id| try out.print("clear:{d}|", .{id}),
         .message => |m| try out.print("message:{s}:{s}|", .{ m.name, m.data }),
+        .log => |l| try out.print("log:{s}:{s}|", .{ @tagName(l.level), l.text }),
+        .notice => |n| try out.print("notice:{s}|", .{n}),
         .yield => try out.writeAll("yield|"),
     };
+    if (state.value) |value| try out.print("value:{s}|", .{value});
 }
 
 // Parse `seed:startedAt` into a deterministic cell's options.

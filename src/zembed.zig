@@ -83,6 +83,32 @@ pub const image_magic_stored: u32 = 0x7a6a7373;
 /// instead of copying, on systems with pages up to 16 KiB.
 pub const stored_heap_offset: u32 = 16 << 10;
 pub const image_version: u32 = 13;
+
+/// Copies `src` into `out` without each line's leading spaces and without whole-line `//`
+/// comments, and returns the length. A stored image keeps its prelude in the gap before
+/// `stored_heap_offset`, so `jsimage` compiles and stores this form, and the cell sizes it
+/// the same way at comptime. The source must have no multi-line string or template.
+pub fn compactSource(out: []u8, src: []const u8) u32 {
+    assert(out.len >= src.len);
+    assert(src.len < std.math.maxInt(u32));
+    var n: u32 = 0;
+    var lines = std.mem.splitScalar(u8, src, '\n');
+    var first = true;
+    while (lines.next()) |raw| {
+        const line = std.mem.trimStart(u8, raw, " ");
+        if (std.mem.startsWith(u8, line, "//")) continue;
+        if (!first) {
+            out[n] = '\n';
+            n += 1;
+        }
+        first = false;
+        @memcpy(out[n..][0..line.len], line);
+        n += @intCast(line.len);
+    }
+    assert(n <= src.len);
+    return n;
+}
+
 const realm_fields = @typeInfo(vm.Realm).@"struct";
 const realm_words = realm_fields.field_names.len;
 pub const image_header = 4 * (6 + realm_words);

@@ -43,8 +43,12 @@ pub fn main(init: std.process.Init) !void {
         .regexp = regexp,
     };
     try js.init(engine, gpa, buffers);
-    const script = try std.Io.Dir.cwd().readFileAlloc(io, args[3], gpa, .unlimited);
-    defer gpa.free(script);
+    const file = try std.Io.Dir.cwd().readFileAlloc(io, args[3], gpa, .unlimited);
+    defer gpa.free(file);
+    // The cell compiles and stores the compact form, which `cell.zig` sizes the same way.
+    const compact = try gpa.alloc(u8, file.len);
+    defer gpa.free(compact);
+    const script = compact[0..js.compactSource(compact, file)];
     // Save the factory itself. The cell passes its capabilities as arguments, never globals.
     if (js.evaluate(engine, gpa, script, .script, 1) != .value) return error.ScriptFailed;
     const boot = try engine.key("__zc_boot");

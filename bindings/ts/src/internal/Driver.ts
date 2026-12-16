@@ -9,6 +9,7 @@ import type {
   CellEvent,
   exec as automatic,
   Json,
+  Log,
   Output,
   Result,
   State,
@@ -18,7 +19,7 @@ import type {
 type Reply = { id: number; value: Json } | { id: number; message: string }
 type Stop = Result extends infer R
   ? R extends unknown
-    ? Omit<R, 'output' | 'stored'>
+    ? Omit<R, 'logs' | 'output' | 'stored' | 'value'>
     : never
   : never
 /** Dispatch and resource accounting for one automatic turn and its descendants. */
@@ -38,6 +39,26 @@ type Run = automatic.Options & Batch
 
 const encoder = new TextEncoder()
 const maxOutput = 16 << 20
+
+/**
+ * The output budget an event takes: its payload's UTF-8 bytes, at least one. Calls, stores,
+ * cleared timers and yields take none. Zig's `Event.charge` counts the same bytes.
+ */
+export function charge(event: CellEvent): number {
+  const payload = (() => {
+    if (event.type === 'text' || event.type === 'log' || event.type === 'notice') return event.text
+    if (event.type === 'image' || event.type === 'audio') return event.dataUrl
+    if (event.type === 'message') return event.name + JSON.stringify(event.data)
+    return undefined
+  })()
+  if (payload === undefined) return 0
+  return Math.max(1, encoder.encode(payload).length)
+}
+
+/** The output budget a finished run's value takes: the UTF-8 bytes of its JSON text. */
+export function chargeValue(value: Json): number {
+  return encoder.encode(JSON.stringify(value)).length
+}
 
 async function invoke(
   call: Extract<Call, { type: 'tool' }>,
@@ -186,14 +207,17 @@ export async function run(
   const { limits, signal } = options
   // A child's messages reach this run's hook. The child already charged them.
   options.shared.notify = options.onEvent
-  const cancelled: Result = { status: 'cancelled', output: [], stored: {} }
+  const cancelled: Result = { status: 'cancelled', output: [], logs: [], stored: {} }
   if (signal?.aborted) return cancelled
   const stored = new Map<string, Json>()
   const output: Output[] = []
-  // Every stop keeps the output before it. Only a session turn has stored values.
-  // The wire order is status, its detail, output, then stored, as Rust and Zig write it.
-  function stop(end: Stop): Result {
-    return { ...end, output, stored: Object.fromEntries(stored) } as Result
+  const logs: Log[] = []
+  // Every stop keeps the output and logs before it. Only a session turn has stored values.
+  // The wire order is status, its detail, output, logs, stored, then value, as Rust and Zig
+  // write it.
+  function stop(end: Stop, value?: Json): Result {
+    const kept = value === undefined ? {} : { value }
+    return { ...end, output, logs, stored: Object.fromEntries(stored), ...kept } as Result
   }
   const slice = limits?.slice ?? 0
   // An oversized first report stops the run as one after a wait does.
@@ -223,22 +247,25 @@ export async function run(
             return stop({ status: 'failed', error: { message: `Invalid ${tool} request.` } })
         }
         options.onEvent?.(event)
-        if (event.type === 'text' || event.type === 'image' || event.type === 'message') {
-          const value = (() => {
-            if (event.type === 'text') return event.text
-            if (event.type === 'image') return event.dataUrl
-            return event.name + JSON.stringify(event.data)
-          })()
-          const bytes = Math.max(1, encoder.encode(value).length)
-          if (bytes > maxOutput - options.shared.charges.output)
-            return stop({ status: 'limited', limit: 'outputBytes' })
-          options.shared.charges.output += bytes
-          // Messages share the output budget but never enter the result.
-          if (event.type !== 'message') output.push(event)
-        }
+        const bytes = charge(event)
+        if (bytes > maxOutput - options.shared.charges.output)
+          return stop({ status: 'limited', limit: 'outputBytes' })
+        options.shared.charges.output += bytes
+        // Messages and notices share the output budget but never enter the result.
+        if (event.type === 'text' || event.type === 'image' || event.type === 'audio')
+          output.push(event)
+        if (event.type === 'log') logs.push({ level: event.level, text: event.text })
         if (event.type === 'store') stored.set(event.key, event.value)
       }
-      if (state.status === 'ok') return stop({ status: 'ok' })
+      if (state.status === 'ok') {
+        if (state.value === undefined) return stop({ status: 'ok' })
+        // A finished run's value shares the output budget, as the report's other payloads do.
+        const bytes = chargeValue(state.value)
+        if (bytes > maxOutput - options.shared.charges.output)
+          return stop({ status: 'limited', limit: 'outputBytes' })
+        options.shared.charges.output += bytes
+        return stop({ status: 'ok' }, state.value)
+      }
       if (state.status === 'failed') return stop({ status: 'failed', error: state.error })
       if (state.status === 'limited') return stop({ status: 'limited', limit: state.limit })
       if (pending.length > 256) return stop({ status: 'limited', limit: 'operations' })
@@ -260,7 +287,7 @@ export async function run(
     // Cancellation and an oversized report end the run. Other host failures still throw.
     if (signal?.aborted) return cancelled
     if (error instanceof Errors.HostError && error.code === 'report-limit')
-      return { status: 'limited', limit: 'outputBytes', output: [], stored: {} }
+      return { status: 'limited', limit: 'outputBytes', output: [], logs: [], stored: {} }
     throw error
   } finally {
     work?.close()

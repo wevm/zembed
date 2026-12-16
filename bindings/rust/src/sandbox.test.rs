@@ -172,6 +172,8 @@ fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostE
         Ok(zembed::Run {
             output: vec![Output::Text("denied".into())],
             stored: zembed::Stored::new(),
+            logs: vec![],
+            value: None,
         })
     );
     Ok(())
@@ -212,6 +214,8 @@ fn nested_modules_inherit_grants_and_start_fresh() -> Result<(), Box<dyn std::er
         Ok(zembed::Run {
             output: vec![expected.clone()],
             stored: zembed::Stored::new(),
+            logs: vec![],
+            value: None,
         })
     );
     for _ in 0..2 {
@@ -220,6 +224,8 @@ fn nested_modules_inherit_grants_and_start_fresh() -> Result<(), Box<dyn std::er
             Ok(zembed::Run {
                 output: vec![expected.clone()],
                 stored: zembed::Stored::new(),
+                logs: vec![],
+                value: None,
             })
         );
     }
@@ -256,6 +262,7 @@ fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
             },
             output: vec![Output::Text("before".into())],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     assert_eq!(
@@ -278,6 +285,8 @@ fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
         Ok(zembed::Run {
             output: vec![Output::Text("memoryBytes".into())],
             stored: zembed::Stored::new(),
+            logs: vec![],
+            value: None,
         })
     );
     Ok(())
@@ -393,6 +402,7 @@ fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
             limit: sandbox::Limit::Operations,
             output: vec![Output::Text("ok".into())],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     // The JSON quotes put the input and its echo four bytes over 64 MiB.
@@ -458,6 +468,7 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
             tool: "market.price".into(),
             output: vec![],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     for (source, text) in [
@@ -477,6 +488,8 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
             Ok(zembed::Run {
                 output: vec![Output::Text(text.into())],
                 stored: zembed::Stored::new(),
+                logs: vec![],
+                value: None,
             })
         );
     }
@@ -486,6 +499,7 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
             tool: "market.price".into(),
             output: vec![],
             stored: zembed::Stored::new(),
+            logs: vec![],
         })
     );
     // A net-only scope narrows hosts and keeps file roots. It cannot add a host.
@@ -559,6 +573,7 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
                 },
                 output: vec![],
                 stored: zembed::Stored::new(),
+                logs: vec![],
             },
         ),
         (
@@ -567,6 +582,7 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
                 limit: sandbox::Limit::Fuel,
                 output: vec![],
                 stored: zembed::Stored::new(),
+                logs: vec![],
             },
         ),
         (
@@ -575,6 +591,7 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
                 limit: sandbox::Limit::MemoryBytes,
                 output: vec![],
                 stored: zembed::Stored::new(),
+                logs: vec![],
             },
         ),
     ] {
@@ -632,7 +649,10 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Er
                         .js
                         .exec("await tools.js.exec('await tools.market.hold()')")
                 ),
-                Err(RunError::Cancelled { output: vec![] })
+                Err(RunError::Cancelled {
+                    output: vec![],
+                    logs: vec![],
+                })
             );
         });
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(()));
@@ -769,7 +789,10 @@ fn machine_close_interrupts_a_wait() -> Result<(), sandbox::HostError> {
         scope.spawn(|| {
             assert_eq!(
                 wait(view.js.exec("await tools.market.hold()")),
-                Err(RunError::Cancelled { output: vec![] })
+                Err(RunError::Cancelled {
+                    output: vec![],
+                    logs: vec![],
+                })
             );
         });
         assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(()));
@@ -879,6 +902,7 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
                 limit: sandbox::Limit::Fuel,
                 output: vec![],
                 stored: zembed::Stored::new(),
+                logs: vec![],
             })
         );
     }
@@ -969,7 +993,13 @@ fn a_ready_cancel_starts_no_work() -> Result<(), sandbox::HostError> {
                 .cancel(std::future::ready(())),
         ),
     );
-    assert_eq!(result, Err(RunError::Cancelled { output: vec![] }));
+    assert_eq!(
+        result,
+        Err(RunError::Cancelled {
+            output: vec![],
+            logs: vec![],
+        })
+    );
     assert_eq!(events, []);
     assert_eq!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty));
     Ok(())
@@ -1001,6 +1031,7 @@ fn handler_runs_narrow_their_children() -> Result<(), sandbox::HostError> {
                 tool: "market.echo".into(),
                 output: vec![Output::Text("7".into())],
                 stored: zembed::Stored::new(),
+                logs: vec![],
             });
             if result != expected {
                 return Err(format!("{result:?}").into());
@@ -1017,6 +1048,8 @@ fn handler_runs_narrow_their_children() -> Result<(), sandbox::HostError> {
         Ok(zembed::Run {
             output: vec![Output::Text("plain".into())],
             stored: zembed::Stored::new(),
+            logs: vec![],
+            value: None,
         })
     );
     assert_eq!(
@@ -1037,7 +1070,7 @@ fn invoked_js_exec_returns_the_guest_wire_form() -> Result<(), Box<dyn std::erro
         ))?,
         json!({"status": "ok", "output": [{"type": "text", "text": "1"},
             {"type": "image", "dataUrl": "data:image/png;base64,AA==", "detail": "high"}],
-            "stored": {}})
+            "logs": [], "stored": {}})
     );
     let limits = "const r = await tools.js.exec('text(1)', {limits:{memoryBytes:4194304}});
         text(r.status)";
@@ -1056,6 +1089,7 @@ fn invoked_js_exec_returns_the_guest_wire_form() -> Result<(), Box<dyn std::erro
                 },
                 output: vec![],
                 stored: zembed::Stored::new(),
+                logs: vec![],
             })
         );
     }

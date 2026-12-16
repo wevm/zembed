@@ -19,4 +19,5 @@ for await (const state of cell) {
   }
 }
 
-console.log(cell.result) // { output: [{ text: 'picnic is on', type: 'text' }], status: 'ok', stored: {} }
+// { logs: [], output: [{ text: 'picnic is on', type: 'text' }], status: 'ok', stored: {} }
+console.log(cell.result)

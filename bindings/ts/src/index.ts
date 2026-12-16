@@ -17,6 +17,7 @@ export type {
   Json,
   Limit,
   Limits,
+  Log,
   Output,
   Result,
   Session,

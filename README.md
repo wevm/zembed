@@ -53,10 +53,10 @@ Create a sandbox and run JavaScript. Each `exec` example returns the answer 42.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-
-// The script sends its answer to the host through text().
-const result = await sandbox.js.exec('text(6 * 7)')
-console.log(result.status, result.output)
+// The script's last expression is its value.
+const result = await sandbox.js.exec('6 * 7')
+if (result.status !== 'ok') throw new Error(`The cell ended ${result.status}.`)
+console.log(result.value) // 42
 ```
 
 ### Zig
@@ -69,10 +69,10 @@ pub fn main(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
     defer sandbox.deinit();
 
-    // The script sends its answer to the host through text().
-    var result = try sandbox.js.exec("text(6 * 7)", .{});
+    // The script's last expression is its value, as JSON text.
+    var result = try sandbox.js.exec("6 * 7", .{});
     defer result.deinit();
-    std.debug.print("{s}\n", .{result.output[0].text});
+    std.debug.print("{s}\n", .{result.value.?});
 }
 ```
 
@@ -83,9 +83,9 @@ use zembed::Sandbox;
 
 let sandbox = Sandbox::new()?;
 
-// The script sends its answer to the host through text().
-let result = sandbox.js.exec("text(6 * 7)").await?;
-println!("{:?}", result.output);
+// The script's last expression is its value.
+let result = sandbox.js.exec("6 * 7").await?;
+println!("{:?}", result.value); // Some(Number(42))
 ```
 
 ### Let the harness answer calls

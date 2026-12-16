@@ -2,5 +2,7 @@
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
-const result = await sandbox.js.exec('text(6 * 7)')
-console.log(result.status, result.output)
+// The script's last expression is its value.
+const result = await sandbox.js.exec('6 * 7')
+if (result.status !== 'ok') throw new Error(`The cell ended ${result.status}.`)
+console.log(result.value) // 42

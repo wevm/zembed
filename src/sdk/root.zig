@@ -352,7 +352,12 @@ pub const ExecError = Sandbox.Admission || error{ Failed, Denied, Limited } || I
 /// A fresh run stores nothing. A session turn holds its own writes, the last for each key.
 pub const Run = struct {
     output: []const Output = &.{},
+    /// `console` lines in order. They share the output budget and never enter `output`.
+    logs: []const Log = &.{},
     stored: []const Stored = &.{},
+    /// JSON text of the top-level `return` value, or else of the last expression statement.
+    /// Null when the script produced no value JSON can represent, such as `undefined`.
+    value: ?[]const u8 = null,
     arena: Arena,
 
     pub fn deinit(run: *Run) void {
@@ -373,6 +378,8 @@ pub const Diagnostics = struct {
     limit: ?Limit = null,
     /// Output before the stop. Empty after `error.Canceled`.
     output: []const Output = &.{},
+    /// `console` lines before the stop. Empty after `error.Canceled`.
+    logs: []const Log = &.{},
     /// This session turn's writes before the stop. Empty after `error.Canceled` and elsewhere.
     stored: []const Stored = &.{},
     arena: Arena,
@@ -397,6 +404,12 @@ pub const Diagnostics = struct {
             const items = try gpa.alloc(Output, outcome.output.len);
             for (outcome.output, items) |item, *copy| copy.* = try Outcome.copy(gpa, item);
             diag.output = items;
+            const lines = try gpa.alloc(Log, outcome.logs.len);
+            for (outcome.logs, lines) |line, *copy| copy.* = .{
+                .level = line.level,
+                .text = try gpa.dupe(u8, line.text),
+            };
+            diag.logs = lines;
             const entries = try gpa.alloc(Stored, outcome.stored.len);
             for (outcome.stored, entries) |entry, *copy| copy.* = .{
                 .key = try gpa.dupe(u8, entry.key),
@@ -444,9 +457,31 @@ pub const Call = struct {
     timer_ms: ?u32 = null,
 };
 pub const Image = struct { data_url: []const u8, detail: []const u8 };
-pub const Output = union(enum) { text: []const u8, image: Image };
+pub const Audio = struct { data_url: []const u8 };
+/// Content for the model, from `text`, `image`, `audio`, `generatedImage` and `content`.
+pub const Output = union(enum) { text: []const u8, image: Image, audio: Audio };
+/// One `console` call: its method and its arguments joined with spaces.
+pub const Log = struct {
+    level: Level,
+    text: []const u8,
+
+    pub const Level = enum { debug, @"error", info, log, warn };
+};
 /// Select all session effects or one kind of call, output or state change.
-pub const EventKind = enum { all, image, message, store, text, timer, timer_cleared, tool, yield };
+pub const EventKind = enum {
+    all,
+    audio,
+    image,
+    log,
+    message,
+    notice,
+    store,
+    text,
+    timer,
+    timer_cleared,
+    tool,
+    yield,
+};
 /// A one-way message from `cell.emit`. `data` is JSON text, `null` when the guest passed none.
 pub const Message = struct { name: []const u8, data: []const u8 };
 pub const Event = union(enum) {
@@ -456,20 +491,44 @@ pub const Event = union(enum) {
     cleared: u32,
     /// Shares the output budget of an automatic run but never enters its output.
     message: Message,
+    /// A `console` line. Shares the output budget and enters the run's `logs`.
+    log: Log,
+    /// Text from `notify`, which Codex sends to the model at once. Shares the output budget
+    /// but never enters a run's output.
+    notice: []const u8,
     yield,
 
     fn kind(event: Event) EventKind {
         return switch (event) {
             .call => |call| if (call.timer_ms != null) .timer else .tool,
             .output => |item| switch (item) {
+                .audio => .audio,
                 .image => .image,
                 .text => .text,
             },
             .store => .store,
             .cleared => .timer_cleared,
             .message => .message,
+            .log => .log,
+            .notice => .notice,
             .yield => .yield,
         };
+    }
+
+    /// The output budget an event takes: its payload bytes, at least one. Calls, stores,
+    /// cleared timers and yields take none.
+    fn charge(event: Event) u64 {
+        return @max(1, switch (event) {
+            .output => |item| switch (item) {
+                .text => |text| text.len,
+                .image => |image| image.data_url.len,
+                .audio => |audio| audio.data_url.len,
+            },
+            .message => |message| message.name.len + message.data.len,
+            .log => |line| line.text.len,
+            .notice => |text| text.len,
+            .call, .store, .cleared, .yield => return 0,
+        });
     }
 };
 /// The full diagnostic includes the message and guest frames when the VM supplies them.
@@ -491,6 +550,8 @@ pub const State = struct {
     @"error": ?Failure = null,
     /// Set when the status is `limited`.
     limit: ?Limit = null,
+    /// Set when the status is `ok` and the run produced a value: its JSON text.
+    value: ?[]const u8 = null,
 };
 
 /// A single-use binary input. The guest calls `take(name)` on `bytes` from `zembed:cell` once.
@@ -779,19 +840,9 @@ const CellContext = struct {
             for (current.events) |event| {
                 if (event == .call and !run.admit(event.call)) break :steps;
                 try run.notify(host, event);
-                switch (event) {
-                    .output => |item| if (!try outcome.append(item, run)) {
-                        run.stop = .{ .limited = .output_bytes };
-                        break :steps;
-                    },
-                    .store => |entry| try outcome.store(entry),
-                    .message => |message| if (!run.output(@max(1, message.name.len +
-                        message.data.len)))
-                    {
-                        run.stop = .{ .limited = .output_bytes };
-                        break :steps;
-                    },
-                    else => {},
+                if (!try outcome.take(event, run)) {
+                    run.stop = .{ .limited = .output_bytes };
+                    break :steps;
                 }
             }
             switch (current.status) {
@@ -807,6 +858,7 @@ const CellContext = struct {
                 .ok, .failed, .limited => break,
             }
         }
+        try outcome.keep(cell.state(), run);
         try outcome.end(cell.state(), run.stop);
         return outcome;
     }
@@ -1356,6 +1408,7 @@ pub const Cell = struct {
             return view;
         }
         loop.done = true;
+        try loop.outcome.keep(cell.current, run);
         try loop.outcome.end(cell.current, run.stop);
         return null;
     }
@@ -1428,13 +1481,11 @@ pub const Cell = struct {
             const scratch = loop.arena.allocator();
             for (events) |event| {
                 try loop.events.append(scratch, try copy(scratch, event));
-                switch (event) {
-                    .output => |item| if (!try loop.outcome.append(item, &loop.job)) {
-                        loop.job.stop = .{ .limited = .output_bytes };
-                        return false;
-                    },
-                    .store => |entry| try loop.outcome.store(entry),
-                    else => {},
+                // A manual cell's messages reach its host and charge nothing.
+                if (event == .message) continue;
+                if (!try loop.outcome.take(event, &loop.job)) {
+                    loop.job.stop = .{ .limited = .output_bytes };
+                    return false;
                 }
             }
             assert(loop.events.items.len >= events.len);
@@ -1459,6 +1510,8 @@ pub const Cell = struct {
                     .name = try gpa.dupe(u8, message.name),
                     .data = try gpa.dupe(u8, message.data),
                 } },
+                .log => |line| .{ .log = .{ .level = line.level, .text = try gpa.dupe(u8, line.text) } },
+                .notice => |text| .{ .notice = try gpa.dupe(u8, text) },
                 .cleared, .yield => event,
             };
         }
@@ -1617,6 +1670,7 @@ pub const Cell = struct {
         const report = try cell.readReport();
         cell.current.events = try report.events(cell.scratch.allocator());
         if (report.@"error") |text| cell.current.@"error" = .from(text);
+        if (stop == .done) cell.current.value = report.value;
         // The engine records a hard stop apart from the guest's exception text.
         if (stop == .failed and cell.raw.limit != .none) {
             cell.current.status = .limited;
@@ -1688,8 +1742,12 @@ const Report = struct {
     stores: []const Stored = &.{},
     cleared: []const u32 = &.{},
     messages: []const Message = &.{},
+    logs: []const Log = &.{},
+    notices: []const []const u8 = &.{},
     yield: bool = false,
     order: ?[]const u8 = null,
+    /// JSON text of a finished run's value.
+    value: ?[]const u8 = null,
     @"error": ?[]const u8 = null,
 
     const Request = struct {
@@ -1715,9 +1773,10 @@ const Report = struct {
     };
 
     const Item = struct {
-        type: enum { text, image },
+        type: enum { text, image, audio },
         text: ?[]const u8 = null,
         image_url: ?[]const u8 = null,
+        audio_url: ?[]const u8 = null,
         detail: ?[]const u8 = null,
 
         fn decode(item: Item) Error!Output {
@@ -1727,6 +1786,9 @@ const Report = struct {
                     .data_url = item.image_url orelse return error.InvalidReport,
                     .detail = item.detail orelse return error.InvalidReport,
                 } },
+                .audio => .{ .audio = .{
+                    .data_url = item.audio_url orelse return error.InvalidReport,
+                } },
             };
         }
     };
@@ -1734,13 +1796,14 @@ const Report = struct {
     fn events(report: Report, gpa: Allocator) Error![]const Event {
         const lengths = [_]u32{
             @intCast(report.calls.len),   @intCast(report.output.len),   @intCast(report.stores.len),
-            @intCast(report.cleared.len), @intCast(report.messages.len),
+            @intCast(report.cleared.len), @intCast(report.messages.len), @intCast(report.logs.len),
+            @intCast(report.notices.len),
             if (report.order) |order|
                 @intCast(std.mem.countScalar(u8, order, 'y'))
             else
                 @intFromBool(report.yield),
         };
-        const tags = "costmy";
+        const tags = "costmlny";
         var total: u32 = 0;
         for (lengths) |length| total += length;
         const order = report.order orelse blk: {
@@ -1767,6 +1830,8 @@ const Report = struct {
                 's' => .{ .store = report.stores[i] },
                 't' => .{ .cleared = report.cleared[i] },
                 'm' => .{ .message = report.messages[i] },
+                'l' => .{ .log = report.logs[i] },
+                'n' => .{ .notice = report.notices[i] },
                 'y' => .yield,
                 else => unreachable,
             };
@@ -1826,9 +1891,12 @@ pub const Host = struct {
 const Outcome = struct {
     ending: Ending = .ok,
     output: []const Output = &.{},
+    logs: []const Log = &.{},
     stored: []const Stored = &.{},
+    value: ?[]const u8 = null,
     arena: Arena,
     items: std.ArrayList(Output) = .empty,
+    lines: std.ArrayList(Log) = .empty,
     entries: std.ArrayList(Stored) = .empty,
     keys: std.StringHashMapUnmanaged(u32) = .empty,
 
@@ -1858,19 +1926,39 @@ const Outcome = struct {
                 .data_url = try gpa.dupe(u8, image.data_url),
                 .detail = try gpa.dupe(u8, image.detail),
             } },
+            .audio => |audio| .{ .audio = .{ .data_url = try gpa.dupe(u8, audio.data_url) } },
         };
     }
 
-    fn append(outcome: *Outcome, item: Output, run: *Sandbox.Job) Error!bool {
-        const amount = @max(1, switch (item) {
-            .text => |text| text.len,
-            .image => |image| image.data_url.len,
-        });
-        if (!run.output(amount)) return false;
+    // Charge an event to the output budget, then keep its output, log line or write.
+    // False when the budget refuses it.
+    fn take(outcome: *Outcome, event: Event, run: *Sandbox.Job) Error!bool {
+        const amount = event.charge();
+        if (amount != 0 and !run.output(amount)) return false;
         const gpa = outcome.arena.allocator();
-        try outcome.items.append(gpa, try copy(gpa, item));
-        assert(outcome.items.items.len != 0);
+        switch (event) {
+            .output => |item| try outcome.items.append(gpa, try copy(gpa, item)),
+            .log => |line| try outcome.lines.append(gpa, .{
+                .level = line.level,
+                .text = try gpa.dupe(u8, line.text),
+            }),
+            .store => |entry| try outcome.store(entry),
+            .call, .cleared, .message, .notice, .yield => {},
+        }
+        assert(amount != 0 or event == .call or event == .store or event == .cleared or event == .yield);
         return true;
+    }
+
+    // A finished run's value shares the output budget, as the report's other payloads do.
+    fn keep(outcome: *Outcome, state: State, run: *Sandbox.Job) Error!void {
+        if (run.stop != null or state.status != .ok) return;
+        const value = state.value orelse return;
+        assert(value.len != 0);
+        if (!run.output(value.len)) {
+            run.stop = .{ .limited = .output_bytes };
+            return;
+        }
+        outcome.value = try outcome.arena.allocator().dupe(u8, value);
     }
 
     fn store(outcome: *Outcome, entry: Stored) Error!void {
@@ -1892,6 +1980,7 @@ const Outcome = struct {
     fn end(outcome: *Outcome, state: State, stop: ?Ending) Error!void {
         const gpa = outcome.arena.allocator();
         outcome.output = outcome.items.items;
+        outcome.logs = outcome.lines.items;
         outcome.stored = outcome.entries.items;
         outcome.ending = if (stop) |early| switch (early) {
             .denied => |name| .{ .denied = try gpa.dupe(u8, name) },
@@ -1906,8 +1995,10 @@ const Outcome = struct {
             },
             .paused, .waiting => unreachable,
         };
+        if (outcome.ending != .ok) outcome.value = null;
         if (outcome.ending == .cancelled) {
             outcome.output = &.{};
+            outcome.logs = &.{};
             outcome.stored = &.{};
         }
         assert(outcome.output.len <= outcome.items.items.len);
@@ -1918,7 +2009,9 @@ const Outcome = struct {
     fn finish(outcome: Outcome, diagnostics: ?*Diagnostics) ExecError!Run {
         if (outcome.ending == .ok) return .{
             .output = outcome.output,
+            .logs = outcome.logs,
             .stored = outcome.stored,
+            .value = outcome.value,
             .arena = outcome.arena,
         };
         var owned = outcome;
@@ -1968,14 +2061,25 @@ const Outcome = struct {
                     .dataUrl = image.data_url,
                     .detail = image.detail,
                 }, .{}, out),
+                .audio => |audio| try std.json.Stringify.value(.{
+                    .type = "audio",
+                    .dataUrl = audio.data_url,
+                }, .{}, out),
             }
+        }
+        try out.writeAll("],\"logs\":[");
+        for (outcome.logs, 0..) |line, i| {
+            if (i != 0) try out.writeByte(',');
+            try std.json.Stringify.value(.{ .level = @tagName(line.level), .text = line.text }, .{}, out);
         }
         try out.writeAll("],\"stored\":{");
         for (outcome.stored, 0..) |entry, i| {
             if (i != 0) try out.writeByte(',');
             try out.print("{f}:{s}", .{ std.json.fmt(entry.key, .{}), entry.value });
         }
-        try out.writeAll("}}");
+        try out.writeByte('}');
+        if (outcome.value) |value| try out.print(",\"value\":{s}", .{value});
+        try out.writeByte('}');
     }
 };
 

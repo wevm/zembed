@@ -5,7 +5,8 @@
     // The native cell includes both parsers. macOS arm64 needs 2,400,304 bytes for the same build.
     .cell_bytes = 2_410_000,
     // Both cells carry realm creation and script evaluation. Locale images remain optional.
-    .wasm_bytes = 865_000,
+    // Return values, console and Codex's output helpers took it from 863,759 to 866,976 bytes.
+    .wasm_bytes = 868_000,
     // Only the typed cell builds runtime images (`zcc_image_build`).
     .typed_wasm_bytes = 890_000,
     // The host loads one filesystem image, with the codec only for a stored machine. Both

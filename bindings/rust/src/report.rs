@@ -1,5 +1,5 @@
 //! Decode the prelude's grouped report and restore emission order when present.
-use crate::{Call, Error, Event, Output, Value};
+use crate::{Call, Error, Event, Log, LogLevel, Output, Value};
 use Error::InvalidReport;
 
 // The host exposes one report code for malformed JSON and invalid field shapes.
@@ -47,9 +47,30 @@ fn output(value: &Value) -> Result<Event, Error> {
             data_url: string(&value["image_url"])?.into(),
             detail: string(&value["detail"])?.into(),
         },
+        "audio" => Output::Audio {
+            data_url: string(&value["audio_url"])?.into(),
+        },
         _ => return Err(InvalidReport),
     }))
 }
+
+fn log(value: &Value) -> Result<Event, Error> {
+    let level = match string(&value["level"])? {
+        "debug" => LogLevel::Debug,
+        "error" => LogLevel::Error,
+        "info" => LogLevel::Info,
+        "log" => LogLevel::Log,
+        "warn" => LogLevel::Warn,
+        _ => return Err(InvalidReport),
+    };
+    Ok(Event::Log(Log {
+        level,
+        text: string(&value["text"])?.into(),
+    }))
+}
+
+/// The guest's exception text and a finished run's value, which the report holds as JSON text.
+pub(crate) type Decoded = (Option<String>, Option<Value>);
 
 fn group(value: Option<&Value>) -> Result<std::slice::Iter<'_, Value>, Error> {
     match value {
@@ -59,7 +80,7 @@ fn group(value: Option<&Value>) -> Result<std::slice::Iter<'_, Value>, Error> {
     }
 }
 
-pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<String>, Error> {
+pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Decoded, Error> {
     if bytes.starts_with(b"[") {
         let event = if bytes.get(1) == Some(&b'"') {
             let (key, value) = serde_json::from_slice(bytes)?;
@@ -74,7 +95,7 @@ pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<Str
             })
         };
         events.push(event);
-        return Ok(None);
+        return Ok((None, None));
     }
     let data: Value = serde_json::from_slice(bytes)?;
     let data = data.as_object().ok_or(InvalidReport)?;
@@ -88,6 +109,9 @@ pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<Str
     let mut stores = group(data.get("stores"))?;
     let mut cleared = group(data.get("cleared"))?;
     let mut messages = group(data.get("messages"))?;
+    let mut logs = group(data.get("logs"))?;
+    let mut notices = group(data.get("notices"))?;
+    let value = data.get("value").map(nested).transpose()?;
     let fallback;
     let order = if let Some(order) = data.get("order") {
         string(order)?
@@ -97,6 +121,8 @@ pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<Str
             + &"s".repeat(stores.len())
             + &"t".repeat(cleared.len())
             + &"m".repeat(messages.len())
+            + &"l".repeat(logs.len())
+            + &"n".repeat(notices.len())
             + if data.get("yield").and_then(Value::as_bool) == Some(true) {
                 "y"
             } else {
@@ -123,12 +149,22 @@ pub(crate) fn decode(bytes: &[u8], events: &mut Vec<Event>) -> Result<Option<Str
                     data: nested(&message["data"])?,
                 }
             }
+            b'l' => log(logs.next().ok_or(InvalidReport)?)?,
+            b'n' => Event::Notice(string(notices.next().ok_or(InvalidReport)?)?.into()),
             b'y' => Event::Yield,
             _ => return Err(InvalidReport),
         });
     }
-    if calls.len() + outputs.len() + stores.len() + cleared.len() + messages.len() != 0 {
+    if calls.len()
+        + outputs.len()
+        + stores.len()
+        + cleared.len()
+        + messages.len()
+        + logs.len()
+        + notices.len()
+        != 0
+    {
         return Err(InvalidReport);
     }
-    Ok(error)
+    Ok((error, value))
 }

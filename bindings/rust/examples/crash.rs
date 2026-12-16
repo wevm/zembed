@@ -76,6 +76,7 @@ fn worker(cut: &str) -> Result<(), Box<dyn std::error::Error>> {
         events: vec![Event::Call(call())],
         pending: vec![call()],
         error: None,
+        value: None,
     };
     assert_eq!(cell.state(), &waiting);
     record(Path::new("snapshot"), &cell.snapshot()?)?;
@@ -106,6 +107,7 @@ fn resume(dir: &Path, peer: &str, policy: &str) -> Result<(), Box<dyn std::error
         events: vec![],
         pending: vec![call()],
         error: None,
+        value: None,
     };
     assert_eq!(cell.state(), &restored);
     if peer == "restored" {

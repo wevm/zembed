@@ -8,7 +8,7 @@ use std::{
     task::{Context, Poll, Wake},
     thread::{self, Thread},
 };
-use zembed::{Output, Sandbox, json, sandbox};
+use zembed::{Sandbox, json, sandbox};
 
 fn main() -> Result<(), Box<dyn Error>> {
     block_on(price())
@@ -22,18 +22,18 @@ async fn price() -> Result<(), Box<dyn Error>> {
         sandbox.scope(sandbox::Scope::default().tools(vec!["js".into(), "market".into()]))?;
     assert_eq!(view.capabilities().permissions, None);
 
-    // The script answers through text(). A guest exception or denial returns a RunError.
+    // The last expression is the answer. A guest exception or denial returns a RunError.
     let run = view
         .js
         .exec_with(
             "const n: number = await tools.market.price();
-             const child = await tools.js.exec(`text(2 * ${n})`, {tools: ['js']});
-             text(child.output[0].text)",
+             const child = await tools.js.exec(`2 * ${n}`, {tools: ['js']});
+             child.value",
             sandbox::Exec::default().fuel(100_000),
         )
         .await?;
-    assert_eq!(run.output, [Output::Text("42".into())]);
-    writeln!(io::stdout(), "{:?}", run.output)?;
+    assert_eq!(run.value, Some(json!(42)));
+    writeln!(io::stdout(), "{:?}", run.value)?;
 
     view.revoke();
     assert_eq!(

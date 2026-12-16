@@ -2,7 +2,7 @@
  * Checks event narrowing and the tool boundary.
  * @module
  */
-import type { Cell, CellEvent, Json, Sandbox, Result, Session } from 'zembed'
+import type { Cell, CellEvent, Json, Log, Sandbox, Result, Session } from 'zembed'
 
 // @ts-expect-error Dispatch handlers stay internal to the engine.
 expectTypeOf<import('zembed').Tool>()
@@ -23,6 +23,13 @@ session.on('event', (item) => expectTypeOf(item).toEqualTypeOf<CellEvent>())
 session.on('message', (item) => {
   expectTypeOf(item.name).toEqualTypeOf<string>()
   expectTypeOf(item.data).toEqualTypeOf<Json>()
+})
+session.on('log', (item) => expectTypeOf(item.level).toEqualTypeOf<Log['level']>())
+session.on('notice', (item) => expectTypeOf(item.text).toEqualTypeOf<string>())
+session.on('audio', (item) => {
+  expectTypeOf(item.dataUrl).toEqualTypeOf<string>()
+  // @ts-expect-error Audio has no image detail.
+  void item.detail
 })
 // @ts-expect-error Unknown event names are not cell effects.
 session.on('progress', () => {})
@@ -54,3 +61,9 @@ if (event.type === 'tool') {
 }
 // @ts-expect-error Manual replies must contain a JSON value.
 session.current?.resolve({ id: 1, value: undefined })
+
+declare const result: Result
+expectTypeOf(result.logs).toEqualTypeOf<readonly Log[]>()
+if (result.status === 'ok') expectTypeOf(result.value).toEqualTypeOf<Json | undefined>()
+// @ts-expect-error Only a finished run carries a value.
+if (result.status === 'failed') void result.value

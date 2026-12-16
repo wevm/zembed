@@ -561,7 +561,16 @@ struct Wire<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     limit: Option<&'static str>,
     output: Vec<WireOutput<'a>>,
+    logs: Vec<WireLog<'a>>,
     stored: &'a crate::Stored,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    value: Option<&'a Value>,
+}
+
+#[derive(serde::Serialize)]
+struct WireLog<'a> {
+    level: &'static str,
+    text: &'a str,
 }
 
 #[derive(serde::Serialize)]
@@ -582,6 +591,10 @@ enum WireOutput<'a> {
         data_url: &'a str,
         detail: &'a str,
     },
+    Audio {
+        #[serde(rename = "dataUrl")]
+        data_url: &'a str,
+    },
 }
 
 /// Serialize a guest result. Host failures have no wire form and return `None`.
@@ -594,42 +607,50 @@ fn wire(result: &Result<crate::Run, crate::RunError>) -> Option<Result<Box<RawVa
         tool: None,
         limit: None,
         output: vec![],
+        logs: vec![],
         stored: &empty,
+        value: None,
     };
-    let output = match result {
+    match result {
         Ok(run) => {
             wire.stored = &run.stored;
-            &run.output
+            wire.value = run.value.as_ref();
         }
-        Err(RunError::Failed { error, output, .. }) => {
+        Err(RunError::Failed { error, .. }) => {
             wire.status = "failed";
             wire.error = Some(WireFailure {
                 message: &error.message,
                 stack: error.stack.as_deref(),
             });
-            output
         }
-        Err(RunError::Denied { tool, output, .. }) => {
+        Err(RunError::Denied { tool, .. }) => {
             wire.status = "denied";
             wire.tool = Some(tool);
-            output
         }
-        Err(RunError::Limited { limit, output, .. }) => {
+        Err(RunError::Limited { limit, .. }) => {
             wire.status = "limited";
             wire.limit = Some(limit.name());
-            output
         }
-        Err(RunError::Cancelled { output }) => {
-            wire.status = "cancelled";
-            output
-        }
+        Err(RunError::Cancelled { .. }) => wire.status = "cancelled",
         Err(RunError::Host(_)) => return None,
+    }
+    let (output, logs) = match result {
+        Ok(run) => (run.output.as_slice(), run.logs.as_slice()),
+        Err(error) => (error.output(), error.logs()),
     };
+    wire.logs = logs
+        .iter()
+        .map(|line| WireLog {
+            level: line.level.name(),
+            text: &line.text,
+        })
+        .collect();
     wire.output = output
         .iter()
         .map(|item| match item {
             Output::Text(text) => WireOutput::Text { text },
             Output::Image { data_url, detail } => WireOutput::Image { data_url, detail },
+            Output::Audio { data_url } => WireOutput::Audio { data_url },
         })
         .collect();
     Some(serde_json::value::to_raw_value(&wire).map_err(|_| HostError::Limit))
@@ -1559,7 +1580,12 @@ impl Scoped {
         let mut registration = Registration::start(&self.shared, &self.fs.branch)?;
         let mut future = pin!(self.execute(grants, source, fresh));
         poll_fn(|cx| {
-            let cancelled = || Poll::Ready(Err(RunError::Cancelled { output: vec![] }));
+            let cancelled = || {
+                Poll::Ready(Err(RunError::Cancelled {
+                    output: vec![],
+                    logs: vec![],
+                }))
+            };
             if registration.closed(cx.waker())
                 || cancel
                     .as_mut()
@@ -1650,6 +1676,7 @@ impl Scoped {
                     return Err(RunError::Limited {
                         limit,
                         output: vec![],
+                        logs: vec![],
                         stored: crate::Stored::new(),
                     });
                 }
@@ -1663,6 +1690,7 @@ impl Scoped {
                     return Err(RunError::Limited {
                         limit: Limit::MemoryBytes,
                         output: vec![],
+                        logs: vec![],
                         stored: crate::Stored::new(),
                     });
                 }
@@ -1864,21 +1892,30 @@ impl Driver {
         )
     }
 
-    pub(crate) fn stopped(&self, output: Vec<Output>, stored: crate::Stored) -> RunError {
+    pub(crate) fn stopped(&self, run: Run) -> RunError {
+        let Run {
+            output,
+            logs,
+            stored,
+            ..
+        } = run;
         match &self.stop {
             Some(Stop::Denied(tool)) => RunError::Denied {
                 tool: tool.clone(),
                 output,
+                logs,
                 stored,
             },
             Some(Stop::Limited(limit)) => RunError::Limited {
                 limit: *limit,
                 output,
+                logs,
                 stored,
             },
             Some(Stop::Invalid) | None => RunError::Failed {
                 error: crate::Failure::from("Invalid js.exec request.".to_owned()),
                 output,
+                logs,
                 stored,
             },
         }

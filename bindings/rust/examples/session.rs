@@ -5,7 +5,7 @@ use std::{
     pin::pin,
     task::{Context, Poll, Waker},
 };
-use zembed::{Output, Sandbox, Status};
+use zembed::{Sandbox, Status, json};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
@@ -23,12 +23,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(active);
 
     // This turn needs no host calls or extra slices. Applications await it on their executor.
-    let mut next = pin!(resumed.exec("text(count + 1)"));
+    let mut next = pin!(resumed.exec("count + 1"));
     let Poll::Ready(result) = next.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
         return Err("unexpected pause".into());
     };
     let result = result?;
-    assert_eq!(result.output, [Output::Text("42".into())]);
-    writeln!(io::stdout(), "{:?}", result.output)?;
+    assert_eq!(result.value, Some(json!(42)));
+    writeln!(io::stdout(), "{:?}", result.value)?;
     Ok(())
 }
