@@ -1449,6 +1449,13 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         const real = sh.target(name);
         const v = sh.env.vars.get(real) orelse return if (letter == 'a') one(a, "") else .{};
+        if (letter == 'a' and val.array) {
+            // `${a[@]@a}` repeats the attributes once for each element.
+            const letters = try attrLetters(a, v);
+            const list = try a.alloc(Bytes, val.list.len);
+            for (list) |*item| item.* = letters;
+            return .{ .list = list, .set = true, .array = true, .star = val.star };
+        }
         if (letter == 'a') return one(a, try attrLetters(a, v));
         // Without `[@]` or `[*]` each form describes the one value the name expands to.
         if (!val.array) {

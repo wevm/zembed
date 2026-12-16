@@ -18,7 +18,6 @@ oils/array-assoc/30 stdout
 oils/array-literal/6 stdout
 oils/array-literal/7 stdout
 oils/array-sparse/11 status
-oils/array-sparse/25 stdout
 oils/assign/8 status,stdout
 oils/assign/25 stdout
 oils/assign/45 stdout
@@ -236,9 +235,6 @@ oils/toysh-posix/16 stdout
 oils/toysh-posix/18 stdout
 oils/toysh-posix/21 status,stdout
 oils/var-op-bash/2 stdout
-oils/var-op-bash/17 stdout
-oils/var-op-bash/19 stdout
-oils/var-op-bash/23 stdout
 oils/var-op-bash/26 stdout
 oils/var-op-len/8 stdout
 oils/var-op-patsub/11 stdout
@@ -250,19 +246,11 @@ oils/var-op-slice/20 stdout
 oils/var-op-strip/10 stdout
 oils/var-op-strip/24 stdout
 oils/var-op-strip/26 status,stdout
-oils/var-op-test/15 stdout
 oils/var-op-test/22 stdout
 oils/var-op-test/33 stdout
 oils/var-op-test/35 stdout
-oils/var-ref/2 stdout
-oils/var-ref/3 stdout
-oils/var-ref/4 stdout
-oils/var-ref/10 stdout
 oils/var-ref/19 stdout
 oils/var-ref/26 stdout,files
-oils/var-ref/28 stdout
-oils/var-ref/29 stdout
-oils/var-ref/30 stdout
 oils/var-sub/1 stdout
 oils/var-sub-quote/31 status,stdout
 oils/var-sub-quote/38 status,stdout
@@ -572,7 +560,6 @@ brush/compat/word_expansion/braces/18 stdout
 brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout
-brush/compat/word_expansion/param_transformation/6 stdout
 brush/compat/word_expansion/params/7 stdout
 brush/compat/word_expansion/params/39 stdout
 brush/compat/word_expansion/params/53 stdout

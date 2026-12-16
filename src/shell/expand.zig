@@ -494,8 +494,10 @@ fn simpleParam(e: *Expander, index: u32, name: Bytes) Error!void {
 fn subscripted(e: *Expander, spec: Spec) Error!Bytes {
     assert(spec.name.len <= max_len);
     assert(e.tasks.items.len <= max_tasks);
-    const sub = spec.sub orelse return spec.name;
-    return e.a.print("{s}[{s}]", .{ spec.name, sub });
+    // bash names an indirect reference `!name` in its messages.
+    const bang: Bytes = if (spec.indirect) "!" else "";
+    const sub = spec.sub orelse return e.a.print("{s}{s}", .{ bang, spec.name });
+    return e.a.print("{s}{s}[{s}]", .{ bang, spec.name, sub });
 }
 
 fn checkSet(e: *Expander, name: Bytes, v: Val) Error!void {
@@ -910,7 +912,8 @@ fn resolve(e: *Expander, index: u32) Error!void {
     // An array expanded whole with no elements counts as unset, and like "$@" it then
     // expands to no word at all.
     const whole = p.key orelse spec.name;
-    const none = v.list.len == 0 and isAll(whole);
+    // An indirect `${!ref[@]...}` names its target through the value, not the key.
+    const none = v.list.len == 0 and isAll(whole) and !spec.indirect;
     const empty = !v.set or (colon and isNull(v)) or none;
     switch (kind) {
         '-', '+' => {
@@ -976,6 +979,16 @@ fn finishAssign(e: *Expander, index: u32) Error!void {
         e.sh.report("${s}: cannot assign in this way", .{spec.name});
         return error.Expansion;
     }
+    if (spec.indirect) {
+        // `${!ref:=word}` assigns the variable that ref names.
+        const ref = try lookup(e, spec.name, p.key);
+        const target = try std.mem.join(e.a, " ", ref.list);
+        const end = nameAt(target, 0);
+        assert(end <= target.len);
+        const sub = if (end < target.len) target[end + 1 .. target.len - 1] else null;
+        try e.sh.assignKey(target[0..end], sub, value);
+        return finish(e, index, try one(e.a, value));
+    }
     try e.sh.assignKey(spec.name, p.key, value);
     return finish(e, index, try one(e.a, value));
 }
@@ -1001,7 +1014,8 @@ fn isAll(key: ?Bytes) bool {
 fn indirect(e: *Expander, spec: Spec, key: ?Bytes) Error!Val {
     assert(e.tasks.items.len <= max_tasks);
     assert(e.builders.items.len <= max_len);
-    if (isAll(key)) return e.sh.keys(e.a, spec.name, key.?[0] == '*');
+    // `${!a[@]}` lists keys, and under an operator `a[@]` joins into the name to read.
+    if (isAll(key) and spec.op.len == 0) return e.sh.keys(e.a, spec.name, key.?[0] == '*');
     const named = e.sh.env.vars.get(spec.name);
     if (key == null and named != null and named.?.attrs.nameref and !named.?.attrs.unset) {
         const r = e.sh.resolveRef(spec.name);
@@ -1009,16 +1023,19 @@ fn indirect(e: *Expander, spec: Spec, key: ?Bytes) Error!Val {
         return one(e.a, r.name);
     }
     const ref = try lookup(e, spec.name, key);
+    // An unset reference fails before any operator or `set -u` applies, as bash's
+    // parameter_brace_expand_indir does.
     if (!ref.set or ref.list.len == 0) {
-        if (e.sh.env.options.nounset) {
-            e.sh.report("{s}: unbound variable", .{spec.name});
-            return error.Fatal;
-        }
-        if (spec.op.len > 0) return .{};
-        e.sh.report("{s}: invalid indirect expansion", .{spec.name});
+        // A declared variable without the element expands to nothing.
+        if (named != null) return .{};
+        const shown = if (spec.sub) |sub|
+            try e.a.print("{s}[{s}]", .{ spec.name, sub })
+        else
+            spec.name;
+        e.sh.report("{s}: invalid indirect expansion", .{shown});
         return error.Expansion;
     }
-    const target = ref.list[0];
+    const target = if (isAll(key)) try std.mem.join(e.a, " ", ref.list) else ref.list[0];
     const name_end = nameAt(target, 0);
     if (name_end == 0) {
         e.sh.report("{s}: invalid variable name", .{target});
@@ -1052,7 +1069,7 @@ fn mapList(
 
 fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
     assert(e.tasks.items.len <= max_tasks);
-    _ = key;
+    assert(spec.name.len > 0);
     if (spec.op.len == 2 and spec.op[0] == '!') return e.sh.names(
         e.a,
         spec.name,
@@ -1068,7 +1085,13 @@ fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
     assert(spec.op[0] == '@');
     const letter = spec.arg[0];
     if (letter == 'a' or letter == 'A' or letter == 'K' or letter == 'k') {
-        return e.sh.describe(e.a, spec.name, letter, v);
+        if (!spec.indirect) return e.sh.describe(e.a, spec.name, letter, v);
+        // An indirect form describes the variable the reference names.
+        const ref = try lookup(e, spec.name, key);
+        const target = try std.mem.join(e.a, " ", ref.list);
+        const end = nameAt(target, 0);
+        if (end == 0) return .{};
+        return e.sh.describe(e.a, target[0..end], letter, v);
     }
     if (!v.set) return v;
     return mapList(e, v, transform, letter);
@@ -1385,7 +1408,8 @@ fn arraySubstring(e: *Expander, p: ParamTask, offset: i64, length: ?i64) Error!V
     // bash's assoc_subrange counts a positive offset from 1, so 0 and 1 both start at the
     // first element.
     const stored = e.sh.env.vars.get(e.sh.target(p.spec.name));
-    const assoc = !isAll(p.spec.name) and stored != null and stored.?.value == .assoc;
+    const assoc = !isAll(p.spec.name) and !p.spec.indirect and stored != null and
+        stored.?.value == .assoc;
     if (assoc and offset > 0) off = offset - 1;
     const empty: Val = .{ .array = true, .star = v.star, .set = v.set };
     if (n == 0 or off < 0 or (indexed and off >= top) or (!indexed and off > n)) return empty;
