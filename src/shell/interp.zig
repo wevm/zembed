@@ -22,6 +22,7 @@ const glob = @import("glob.zig");
 const expand = @import("expand.zig");
 const builtins = @import("builtins.zig");
 const metadata = @import("meta.zig");
+const printer = @import("print.zig");
 const history = @import("history.zig");
 const prompt = @import("prompt.zig");
 const completion = @import("complete.zig");
@@ -337,6 +338,10 @@ const Program = struct {
     status: u8 = 0,
     /// A DEBUG trap, which runs no DEBUG trap inside itself.
     debug: bool = false,
+    /// An ERR trap, which runs no ERR trap inside itself.
+    err: bool = false,
+    /// The PIPESTATUS a trap restores when it ends.
+    pipestatus: []const u8 = &.{},
     /// A sourced file's name and the line of the `source` command.
     file: Bytes = "",
     line: u32 = 0,
@@ -506,6 +511,10 @@ pub const Shell = struct {
     getopt: Getopt = .{},
     /// A DEBUG trap runs, so commands inside it run no other.
     in_debug: bool = false,
+    /// An ERR trap runs, so a failure inside it runs no other.
+    in_err: bool = false,
+    /// The trap programs that run, so their commands leave BASH_COMMAND alone.
+    trap_depth: u32 = 0,
     /// The builtin that ran met an error that ends a non-interactive POSIX shell even when
     /// its status is tested, if the builtin is a special one.
     special_error: bool = false,
@@ -1458,10 +1467,19 @@ pub const Shell = struct {
         var captured: ?[]u8 = null;
         switch (f.kind) {
             .program => |p| {
+                // A trap leaves PIPESTATUS as it found it, as bash's run_trap restores it.
+                if (p.kind == .trap) {
+                    sh.pipestatus.clearRetainingCapacity();
+                    sh.pipestatus.appendSlice(sh.gpa, p.pipestatus) catch {};
+                }
                 p.arena.deinit();
                 sh.gpa.destroy(p.arena);
                 if (p.debug) sh.debug_status = sh.status;
-                if (p.kind == .trap and sh.unwind == null) sh.status = p.status;
+                // A trap keeps $? as it found it, also when it leaves a loop with `break`.
+                const looping = if (sh.unwind) |u| u.kind == .brk or u.kind == .cont else false;
+                if (p.kind == .trap and (sh.unwind == null or looping)) sh.status = p.status;
+                if (p.kind == .trap) sh.trap_depth -= 1;
+                if (p.err) sh.in_err = false;
                 if (p.underscore) |last| sh.setVar("_", .{ .value = last }) catch {};
                 if (p.debug) sh.in_debug = false;
                 if (p.kind == .main and sh.topLevel()) history.save(sh) catch {};
@@ -1472,6 +1490,14 @@ pub const Shell = struct {
                 if (p.input) |i| sh.freeIn(i);
             },
             .exec => |*x| {
+                // PIPESTATUS holds the status of the last simple command, which a pipeline
+                // replaces with its list when it ends.
+                const kind = x.cmd.kind;
+                const single = kind == .simple or kind == .arith or kind == .cond;
+                if (single and sh.unwind == null) {
+                    sh.pipestatus.clearRetainingCapacity();
+                    sh.pipestatus.append(sh.gpa, sh.status) catch {};
+                }
                 sh.leaveExec(x);
                 if (x.last) |last| sh.bindLast(last);
                 if (sh.timeout_count > 0 and
@@ -1964,10 +1990,8 @@ pub const Shell = struct {
                     return sh.pop();
                 }
                 sh.unwind = null;
-                if (u.kind == .brk) {
-                    sh.status = 0;
-                    sh.pop();
-                }
+                // The loop ends with the status `break` left, which a trap restores.
+                if (u.kind == .brk) sh.pop();
                 return;
             },
             .call => if (u.kind != .exit and u.kind != .discard) {
@@ -2221,6 +2245,9 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         const copy = try sh.alloc().dupe(u8, text);
         try sh.pushProgram(copy, .trap);
+        sh.trap_depth += 1;
+        const prog = &sh.topFrame().kind.program;
+        prog.pipestatus = try prog.arena.allocator().dupe(u8, sh.pipestatus.items);
         sh.topFrame().kind.program.status = sh.status;
         assert(sh.topFrame().kind == .program);
     }
@@ -2295,11 +2322,15 @@ pub const Shell = struct {
                 sh.last_bg = 4243;
                 sh.status = 0;
             } else if (sh.status != 0 and !l.exempt and sh.cond == 0) {
-                if (sh.env.traps[trap_err]) |trap| {
+                // The ERR trap runs no ERR trap for its own failures (SIG_INPROGRESS).
+                if (sh.env.traps[trap_err]) |trap| if (!sh.in_err) {
                     l.i = l.end;
                     l.exit_after = sh.env.options.errexit;
-                    return sh.pushTrap(trap);
-                }
+                    try sh.pushTrap(trap);
+                    sh.topFrame().kind.program.err = true;
+                    sh.in_err = true;
+                    return;
+                };
                 if (sh.env.options.errexit) {
                     sh.unwind = .{ .kind = .exit };
                     return;
@@ -3025,14 +3056,24 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
+        // Each nonempty expression first runs the DEBUG trap, as bash's eval_arith_for_expr
+        // does: steps 0, 1 and 2 run the trap, and 5, 6 and 7 evaluate.
         switch (x.step) {
             0 => {
-                x.step = 1;
+                x.step = 5;
                 x.mark = @intCast(sh.temp.end_index);
                 sh.status = 0;
+                _ = try sh.debugArith(x.cmd, init);
+            },
+            5 => {
+                x.step = 1;
                 if (std.mem.trim(u8, init, " \t\n").len > 0) _ = try sh.arithText(index, init);
             },
             1 => {
+                x.step = 6;
+                _ = try sh.debugArith(x.cmd, cond);
+            },
+            6 => {
                 if (std.mem.trim(
                     u8,
                     cond,
@@ -3043,12 +3084,16 @@ pub const Shell = struct {
                 sh.execAt(index).step = 2;
                 return sh.push(.{ .list = .{ .cmds = body } });
             },
-            else => {
+            7 => {
                 x.step = 1;
                 const status = sh.status;
                 sh.temp.end_index = x.mark;
                 if (std.mem.trim(u8, step_, " \t\n").len > 0) _ = try sh.arithText(index, step_);
                 sh.status = status;
+            },
+            else => {
+                x.step = 7;
+                _ = try sh.debugArith(x.cmd, step_);
             },
         }
     }
@@ -4275,15 +4320,12 @@ pub const Shell = struct {
             else => false,
         };
     }
-    /// The text of a simple command as `BASH_COMMAND` holds it: its words as written.
+    /// The text of a simple command as `BASH_COMMAND` holds it: its words as written and
+    /// its redirections as bash's make_command_string prints them.
     fn commandText(sh: *Shell, cmd: *const Command) Error!Bytes {
         assert(sh.frames.items.len <= max_frames);
-        const a = sh.alloc();
-        var parts: std.ArrayList(Bytes) = .empty;
-        for (cmd.kind.simple) |w| try parts.append(a, w.raw);
-        for (cmd.redirects) |r| try parts.append(a, r.target.raw);
         assert(cmd.kind == .simple);
-        return std.mem.join(a, " ", parts.items);
+        return printer.job(sh.alloc(), (cmd)[0..1]);
     }
 
     /// Sets `BASH_COMMAND` and runs the DEBUG trap before a simple, arithmetic or conditional
@@ -4297,10 +4339,14 @@ pub const Shell = struct {
             .simple => try sh.commandText(cmd),
             .arith => |e| try std.mem.concat(a, u8, &.{ "((", e, "))" }),
             .cond => |tokens| try condText(a, tokens),
+            .case => |c| try std.mem.concat(a, u8, &.{ "case ", c.word.raw, " in" }),
             else => return false,
         };
-        const v = try sh.env.vars.ensure("BASH_COMMAND");
-        try sh.env.vars.setScalar(v, text);
+        // A trap's own commands leave BASH_COMMAND naming the command that ran the trap.
+        if (sh.trap_depth == 0) {
+            const v = try sh.env.vars.ensure("BASH_COMMAND");
+            try sh.env.vars.setScalar(v, text);
+        }
         sh.line = cmd.line;
         return sh.runDebug();
     }
@@ -4331,6 +4377,22 @@ pub const Shell = struct {
             return .ret;
         }
         return .skip;
+    }
+
+    /// Runs the DEBUG trap before a nonempty expression of an arithmetic `for`. Returns
+    /// whether the trap runs.
+    fn debugArith(sh: *Shell, cmd: *const Command, text: Bytes) Error!bool {
+        assert(cmd.kind == .arith_for);
+        assert(sh.frames.items.len > 0);
+        if (sh.in_debug or sh.env.traps[trap_debug] == null) return false;
+        if (std.mem.trim(u8, text, " \t\n").len == 0) return false;
+        if (sh.trap_depth == 0) {
+            const v = try sh.env.vars.ensure("BASH_COMMAND");
+            const shown = try std.mem.concat(sh.alloc(), u8, &.{ "((", text, "))" });
+            try sh.env.vars.setScalar(v, shown);
+        }
+        sh.line = cmd.line;
+        return sh.runDebug();
     }
 
     /// Runs the DEBUG trap before an iteration of `for`, with the loop's head in
