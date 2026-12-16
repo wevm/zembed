@@ -1316,6 +1316,13 @@ pub const Shell = struct {
         if (std.mem.eql(u8, n, "PATH")) sh.env.hashed.clear(sh.gpa);
         var value = options.value;
         const attrs: vars.Attrs = if (sh.env.vars.get(n)) |old| old.attrs else .{};
+        const assoc = attrs.assoc or (if (sh.env.vars.get(n)) |old| old.value == .assoc else false);
+        // `a[i++]+=x` reads and writes one element, so its subscript runs once.
+        if (options.append and !assoc) if (options.key) |k| {
+            if (!std.mem.eql(u8, k, "@") and !std.mem.eql(u8, k, "*")) {
+                options.key = try a.print("{d}", .{try sh.arith(a, k)});
+            }
+        };
         if (attrs.integer) {
             var number = try sh.arith(a, value);
             if (options.append) number +%= try sh.arith(a, try sh.current(a, n, options.key));
@@ -3348,7 +3355,13 @@ pub const Shell = struct {
         var key: ?Bytes = null;
         if (name[name.len - 1] == ']') {
             const open = std.mem.findScalar(u8, name, '[').?;
-            key = try expand.string(sh, a, subs, name[open + 1 .. name.len - 1], .{});
+            // An indexed subscript expands as in double quotes, so `a['2']` keeps its quotes
+            // for arithmetic to reject, as bash does.
+            const stored = sh.env.vars.get(sh.target(name[0..open]));
+            const assoc = stored != null and stored.?.value == .assoc;
+            const sub_mode: expand.Mode = if (assoc) .string else .arith;
+            const sub = name[open + 1 .. name.len - 1];
+            key = try expand.string(sh, a, subs, sub, .{ .mode = sub_mode });
             name = name[0..open];
         }
         if (mode.local and sh.env.vars.depth > 0 and !sh.env.vars.isLocal(name)) {

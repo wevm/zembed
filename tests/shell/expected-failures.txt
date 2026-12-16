@@ -14,9 +14,6 @@ oils/array/28 stdout
 oils/array/32 stdout
 oils/array/73 status
 oils/array-assign/4 stdout
-oils/array-assign/7 stdout
-oils/array-assign/8 stdout
-oils/array-assoc/21 stdout
 oils/array-assoc/30 stdout
 oils/array-literal/6 stdout
 oils/array-literal/7 stdout
@@ -306,7 +303,6 @@ brush/compat/arguments/94 stdout
 brush/compat/arithmetic/36 stdout
 brush/compat/arithmetic/42 status,stdout
 brush/compat/arrays/46 stdout
-brush/compat/arrays/49 stdout
 brush/compat/arrays/52 stdout
 brush/compat/assignments/6 stdout
 brush/compat/background_jobs/16 status

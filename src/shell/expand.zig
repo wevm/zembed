@@ -1382,8 +1382,14 @@ fn arraySubstring(e: *Expander, p: ParamTask, offset: i64, length: ?i64) Error!V
     const top: i64 = if (!indexed) n else if (keys.len == 0) 0 else keys[keys.len - 1] +% 1;
     var off = offset;
     if (off < 0) off +%= top;
+    // bash's assoc_subrange counts a positive offset from 1, so 0 and 1 both start at the
+    // first element.
+    const stored = e.sh.env.vars.get(e.sh.target(p.spec.name));
+    const assoc = !isAll(p.spec.name) and stored != null and stored.?.value == .assoc;
+    if (assoc and offset > 0) off = offset - 1;
     const empty: Val = .{ .array = true, .star = v.star, .set = v.set };
     if (n == 0 or off < 0 or (indexed and off >= top) or (!indexed and off > n)) return empty;
+    if (assoc and off >= n) return empty;
     var first: u32 = @intCast(@min(off, n));
     if (indexed) first = for (keys, 0..) |k, i| {
         if (k >= off) break @intCast(i);
