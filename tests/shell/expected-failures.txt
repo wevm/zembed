@@ -214,9 +214,6 @@ oils/tilde/11 stdout
 oils/toysh-posix/2 stdout
 oils/toysh-posix/3 stdout
 oils/toysh-posix/4 stdout
-oils/toysh-posix/11 stdout
-oils/toysh-posix/12 stdout
-oils/toysh-posix/18 stdout
 oils/toysh-posix/21 status,stdout
 oils/var-op-bash/2 stdout
 oils/var-op-bash/26 stdout
@@ -247,9 +244,6 @@ oils/vars-special/37 stdout
 oils/whitespace/0 status
 oils/whitespace/1 stdout
 oils/whitespace/3 status
-oils/word-split/48 stdout
-oils/word-split/49 stdout
-oils/word-split/50 stdout
 brush/brush/cli/4 stdout
 brush/brush/cli/5 stdout
 brush/brush/cli/16 stdout
@@ -506,7 +500,6 @@ brush/compat/well_known_vars/7 stdout
 brush/compat/well_known_vars/17 stdout
 brush/compat/well_known_vars/28 stdout
 brush/compat/word_expansion/braces/0 stdout
-brush/compat/word_expansion/braces/18 stdout
 brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout

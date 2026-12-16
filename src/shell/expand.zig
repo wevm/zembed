@@ -530,8 +530,13 @@ fn emit(e: *Expander, index: u32, dq: bool, v: Val) Error!bool {
     if (separate) {
         if (v.list.len == 0) return dq;
         assert(v.list.len != 0);
+        // Unquoted, bash joins the elements with IFS's first character and splits the
+        // result, so a non-blank separator keeps an empty element's field.
+        const ifs = e.sh.ifs();
+        const hard = !dq and ifs.len > 0 and !isWhite(ifs[0]);
         for (v.list, 0..) |s, k| {
-            if (k > 0) try bld(e, index).brk(e.a);
+            if (k > 0 and hard) try bld(e, index).add(e.a, e.sh.ifsJoin(), flag);
+            if (k > 0 and !hard) try bld(e, index).brk(e.a);
             try bld(e, index).add(e.a, s, flag);
             if (dq) try bld(e, index).keep(e.a);
         }
