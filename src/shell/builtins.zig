@@ -3346,10 +3346,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "ps", jobs.ps },
     .{ "date", @import("date.zig").date },
     .{ "rm", @import("rm.zig").rm },
-    .{
-        "rmdir",
-        rmdir,
-    },
+    .{ "rmdir", @import("rm.zig").rmdir },
     .{ "touch", metadata.touch },
     .{ "cp", @import("copy.zig").cp },
     .{ "mv", @import("copy.zig").mv },
@@ -3437,19 +3434,6 @@ pub fn volumeOp(sh: *Shell, r: @import("files").Request) Error!@import("files").
     var acc = sh.access;
     acc.cwd = sh.env.cwd;
     return tree.apply(acc, req);
-}
-
-fn rmdir(sh: *Shell, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len > 0);
-    const f = try flags(sh, argv);
-    var status: u8 = 0;
-    for (f.operands) |path| {
-        _ = volumeOp(sh, .{ .op = .remove, .path = path, .start = 4 }) catch |e| {
-            status = toolError(sh, "rmdir", path, e);
-        };
-    }
-    return status;
 }
 
 /// `chown` and `sync`: the shell keeps one owner and writes through, so they check only that

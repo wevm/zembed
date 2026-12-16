@@ -595,10 +595,6 @@ utils/rg/basic/32 stdout
 utils/rg/basic/34 stdout
 utils/rg/basic/35 stdout
 utils/rg/basic/36 stdout
-utils/rmdir/basic/4 stdout,files
-utils/rmdir/basic/5 status,stdout,files
-utils/rmdir/basic/6 stdout,files
-utils/rmdir/basic/7 stdout
 utils/sed/options/13 stdout,files
 utils/sed/regex/0 stdout
 utils/sed/regex/15 stdout

@@ -225,3 +225,77 @@ fn tree(sh: *Shell, options: Options, path: Bytes) Error!u8 {
     assert(stack.items.len == 0);
     return status;
 }
+
+/// `rmdir [-pv] [--ignore-fail-on-non-empty] DIRECTORY...`, as GNU coreutils 9.7 removes
+/// empty directories ("rmdir invocation"). `-p` removes each parent the operand names after
+/// it, and a parent that fails reports GNU's "failed to remove directory" message.
+pub fn rmdir(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    var parents = false;
+    var verbose = false;
+    var ignore = false;
+    var list: std.ArrayList(Bytes) = .empty;
+    var done = false;
+    for (argv[1..]) |arg| {
+        if (done or arg.len < 2 or arg[0] != '-') {
+            try list.append(sh.alloc(), arg);
+        } else if (std.mem.eql(u8, arg, "--")) {
+            done = true;
+        } else if (std.mem.eql(u8, arg, "--parents")) parents = true else if (std.mem.eql(
+            u8,
+            arg,
+            "--verbose",
+        )) verbose = true else if (std.mem.eql(u8, arg, "--ignore-fail-on-non-empty")) {
+            ignore = true;
+        } else if (arg[1] == '-') {
+            try sh.print(2, "rmdir: unrecognized option '{s}'\n", .{arg});
+            try sh.write(2, "Try 'rmdir --help' for more information.\n");
+            return 1;
+        } else for (arg[1..]) |c| switch (c) {
+            'p' => parents = true,
+            'v' => verbose = true,
+            else => {
+                try sh.print(2, "rmdir: invalid option -- '{c}'\n", .{c});
+                try sh.write(2, "Try 'rmdir --help' for more information.\n");
+                return 1;
+            },
+        };
+    }
+    if (list.items.len == 0) {
+        try sh.write(2, "rmdir: missing operand\nTry 'rmdir --help' for more information.\n");
+        return 1;
+    }
+    var status: u8 = 0;
+    for (list.items) |path| status |= try rmdirOne(sh, path, parents, verbose, ignore);
+    assert(status <= 1);
+    return status;
+}
+
+fn rmdirOne(sh: *Shell, path: Bytes, parents: bool, verbose: bool, ignore: bool) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
+    var current = std.mem.trimEnd(u8, path, "/");
+    if (current.len == 0) current = path;
+    var first = true;
+    var steps: u32 = 0;
+    while (steps < max_entries) : (steps += 1) {
+        if (verbose) try sh.print(1, "rmdir: removing directory, '{s}'\n", .{current});
+        _ = builtins.volumeOp(sh, .{ .op = .remove, .path = current, .start = 4 }) catch |e| {
+            if (ignore and e == error.NotEmpty) return 0;
+            const what = if (first) "" else "directory ";
+            try sh.print(2, "rmdir: failed to remove {s}'{s}': {s}\n", .{
+                what,
+                current,
+                reason(e),
+            });
+            return 1;
+        };
+        first = false;
+        if (!parents) return 0;
+        const slash = std.mem.findScalarLast(u8, current, '/') orelse return 0;
+        current = std.mem.trimEnd(u8, current[0..slash], "/");
+        if (current.len == 0) return 0;
+    }
+    return 1;
+}

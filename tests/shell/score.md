@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7498/8110 (92.4%). Stderr also matches in 7139.
+Matches bash 5.3: 7502/8110 (92.5%). Stderr also matches in 7147.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,16 +8,16 @@ Matches bash 5.3: 7498/8110 (92.4%). Stderr also matches in 7139.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2472 | 2732 | 90.4% | 2292 |
+| oils | 2472 | 2732 | 90.4% | 2293 |
 | brush | 3345 | 3645 | 91.7% | 3192 |
 | agent | 719 | 736 | 97.6% | 717 |
-| utils | 962 | 997 | 96.4% | 938 |
+| utils | 966 | 997 | 96.8% | 945 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6347 | 6803 | 93.2% | 6062 |
+| language | 6351 | 6803 | 93.3% | 6070 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 287 | 347 | 82.7% | 270 |
 | filesystem | 253 | 272 | 93.0% | 248 |
@@ -84,10 +84,9 @@ Matches bash 5.3: 7498/8110 (92.4%). Stderr also matches in 7139.
 | oils/builtin-read | 60 | 64 | 93.7% | 58 |
 | oils/builtin-trap-err | 19 | 23 | 82.6% | 19 |
 | oils/builtin-vars | 37 | 41 | 90.2% | 37 |
-| oils/errexit-osh | 31 | 35 | 88.5% | 25 |
+| oils/errexit-osh | 31 | 35 | 88.5% | 26 |
 | oils/process-sub | 5 | 9 | 55.5% | 5 |
 | oils/word-split | 51 | 55 | 92.7% | 51 |
-| utils/rmdir/basic | 4 | 8 | 50.0% | 1 |
 | brush/compat/builtins/cd | 14 | 17 | 82.3% | 13 |
 | brush/compat/builtins/enable | 4 | 7 | 57.1% | 4 |
 | brush/compat/builtins/exit | 15 | 18 | 83.3% | 14 |
@@ -353,6 +352,7 @@ Matches bash 5.3: 7498/8110 (92.4%). Stderr also matches in 7139.
 | utils/readlink/basic | 11 | 11 | 100.0% | 10 |
 | utils/realpath/basic | 13 | 13 | 100.0% | 13 |
 | utils/rm/basic | 16 | 16 | 100.0% | 16 |
+| utils/rmdir/basic | 8 | 8 | 100.0% | 8 |
 | utils/sed/basic | 42 | 42 | 100.0% | 42 |
 | utils/sed/errors | 15 | 15 | 100.0% | 6 |
 | utils/sed/escapes | 7 | 7 | 100.0% | 7 |
