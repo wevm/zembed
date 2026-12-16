@@ -2430,7 +2430,7 @@ pub const Sandbox = struct {
         fn wakeClosed(self: *Shared) void {
             var node = self.active.first;
             while (node) |n| : (node = n.next) {
-                const run: *Job = @fieldParentPtr("node", n);
+                const run: *Job = @alignCast(@fieldParentPtr("node", n));
                 assert(run.shared == self);
                 if (run.policy.closedLocked()) run.wake.set(self.io);
             }

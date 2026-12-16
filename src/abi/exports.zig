@@ -2,6 +2,7 @@
 //! export translates JSON and handles onto the Zig SDK and never decides a rule itself.
 //! Hosts drive runs, turns and cells by step and settle, so no export blocks on host work.
 const std = @import("std");
+const builtin = @import("builtin");
 const sdk = @import("sdk");
 const abi = @import("abi");
 const wire = @import("wire.zig");
@@ -10,7 +11,8 @@ const Allocator = std.mem.Allocator;
 const Io = std.Io;
 const Arena = std.heap.ArenaAllocator;
 const Sandbox = sdk.Sandbox;
-const gpa = std.heap.smp_allocator;
+// A single-threaded wasm build has no thread-safe allocator and needs none.
+const gpa = if (builtin.single_threaded) std.heap.wasm_allocator else std.heap.smp_allocator;
 
 /// Bytes the caller lends for one call.
 const Str = extern struct {

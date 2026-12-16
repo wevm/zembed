@@ -383,6 +383,17 @@ pub fn build(b: *std.Build) void {
         .install_subdir = "Zembed.xcframework",
     }).step);
 
+    // The sandbox core for JavaScript hosts: the C ABI as a wasm32-wasi reactor.
+    {
+        const wasm_core_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
+        const core_wasm_lib = coreLibrary(b, wasm_core_target, .small, realm_stored, abi_module);
+        const core_wasm = b.addExecutable(.{ .name = "zembed-core", .root_module = core_wasm_lib.root_module });
+        core_wasm.entry = .disabled;
+        core_wasm.rdynamic = true;
+        core_wasm.root_module.single_threaded = true;
+        b.step("core-wasm", "Build the sandbox core's C ABI for wasm32-wasi").dependOn(&b.addInstallArtifact(core_wasm, .{}).step);
+    }
+
     const check = b.step("check", "Compile everything, run nothing");
     // The examples and simulation already compile their own programs in CI.
     const tools = b.step("check-tools", "Compile the cell, test262 runner and labs");
