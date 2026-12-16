@@ -1357,6 +1357,11 @@ fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
         }
         return s;
     }
+    // An empty value is replaced when the pattern matches it, as `${x/*/R}` gives R.
+    if (s.len == 0) {
+        if (try matchesFrom(e.a, pat, s, 0, nocase)) try replacement(e, p, s, &o);
+        return o.items;
+    }
     var i: u32 = 0;
     var done = false;
     while (i < s.len) {

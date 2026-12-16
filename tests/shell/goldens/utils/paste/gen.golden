@@ -1,0 +1,124 @@
+# Goldens for tests/utils/paste/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 40700
+status: 0
+bash-n: 0
+--- stdout
+|é ü,a 10
+|st=0
+|tab	here	a 1	b 2
+\a:b:c	x,y,z	\xc3\xa9 \xc3\xbc	\x08ack	foo bar baz	a 1
+|st=0
+|
+|st=0
+--- file f
+|tab	here
+|a 1
+|b 2
+--- file g
+|b 2
+|a 1
+|
+|é ü
+
+=== 1: utils 40701
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+|
+|  lead
+|a:b:c
+\\x08ack
+|st=0
+--- stderr
+|paste: nope: No such file or directory
+|paste: nope: No such file or directory
+--- file f
+|  lead
+|a 10
+|  lead
+|
+--- file g
+|dup
+
+=== 2: utils 40702
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|1e3
+|st=0
+--- stderr
+|paste: nope: No such file or directory
+--- file f
+|b 2
+|b 2
+|9
+|10
+|dup
+--- file g
+|1e3
+
+=== 3: utils 40703
+status: 0
+bash-n: 0
+--- stdout
+|
+|st=0
+|
+|st=0
+|UPPER lower
+|1e3
+|a 1
+|a 1
+|st=0
+--- file f
+|x,y,z
+|a 10
+|UPPER lower
+|1e3
+|a 10
+--- file g
+|é ü
+|b 2
+
+=== 4: utils 40704
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|
+|st=0
+|
+|st=0
+--- stderr
+|paste: nope: No such file or directory
+--- file f
+|tab	here
+--- file g
+|
+
+=== 5: utils 40705
+status: 0
+bash-n: 0
+--- stdout
+|
+|st=0
+|  lead	foo bar baz	a 1	10		
+|st=0
+--- file f
+|a 1
+|
+|foo bar baz
+|foo bar baz
+--- file g
+|
+|a 1
+|dup
+|
+|dup
+|foo bar baz

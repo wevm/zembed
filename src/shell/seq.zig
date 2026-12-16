@@ -28,6 +28,14 @@ const Decimal = struct {
         const body = word[@intFromBool(negative or word[0] == '+')..];
         assert(body.len <= word.len);
         if (body.len == 0 or std.mem.eql(u8, body, ".")) return null;
+        // An exponent scales the mantissa, as GNU seq reads `1e2` as 100.
+        if (std.mem.findAny(u8, body, "eE")) |e| return exponent(negative, body[0..e], body[e + 1 ..]);
+        return plain(negative, body);
+    }
+
+    fn plain(negative: bool, body: Bytes) ?Decimal {
+        assert(body.len <= 40);
+        if (body.len == 0 or std.mem.eql(u8, body, ".")) return null;
         var point = false;
         var places: u8 = 0;
         var n: i128 = 0;
@@ -47,6 +55,28 @@ const Decimal = struct {
             .coefficient = if (negative) -n else n,
             .places = places,
             .width = @intCast(@max(whole, 1) + @intFromBool(negative)),
+        };
+    }
+
+    fn exponent(negative: bool, mantissa: Bytes, power: Bytes) ?Decimal {
+        assert(mantissa.len <= 40);
+        assert(power.len <= 40);
+        if (mantissa.len == 0 or power.len == 0 or power.len > 3) return null;
+        const exp = std.fmt.parseInt(i8, power, 10) catch return null;
+        const m = plain(false, mantissa) orelse return null;
+        var coefficient = m.coefficient;
+        var places: i32 = @as(i32, m.places) - exp;
+        while (places < 0) : (places += 1) {
+            coefficient = std.math.mul(i128, coefficient, 10) catch return null;
+        }
+        if (places > max_places) return null;
+        var digits: u8 = 1;
+        var rest = @divTrunc(coefficient, std.math.pow(i128, 10, @intCast(places)));
+        while (rest >= 10) : (rest = @divTrunc(rest, 10)) digits += 1;
+        return .{
+            .coefficient = if (negative) -coefficient else coefficient,
+            .places = @intCast(places),
+            .width = digits + @intFromBool(negative),
         };
     }
 

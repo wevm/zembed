@@ -1,0 +1,120 @@
+# Goldens for tests/utils/touch/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 41300
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+--- stderr
+|touch: missing file operand
+|Try 'touch --help' for more information.
+|touch: cannot touch '': No such file or directory
+--- file f
+|a 10
+|  lead
+|  lead
+|10
+|1e3
+|9
+--- file g
+|1e3
+
+=== 1: utils 41301
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+--- stderr
+|touch: missing file operand
+|Try 'touch --help' for more information.
+|bash: line 2: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+--- file f
+|é ü
+|a:b:c
+|
+|b 2
+|dup
+--- file g
+|a 1
+|-5
+|
+|-5
+|é ü
+
+=== 2: utils 41302
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+--- stderr
+|touch: cannot touch 'd/x': No such file or directory
+--- file f
+|foo bar baz
+|a:b:c
+--- file g
+|UPPER lower
+|a 1
+\\x08ack
+|a 1
+|UPPER lower
+|1e3
+
+=== 3: utils 41303
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+|st=1
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+|touch: missing file operand
+|Try 'touch --help' for more information.
+|touch: missing file operand
+|Try 'touch --help' for more information.
+|touch: cannot touch '': No such file or directory
+--- file f
+|UPPER lower
+--- file g
+
+=== 4: utils 41304
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=1
+--- stderr
+|touch: missing file operand
+|Try 'touch --help' for more information.
+--- file f
+|é ü
+|dup
+|tab	here
+|x,y,z
+|foo bar baz
+--- file g
+|dup
+|a:b:c
+|a:b:c
+\\x08ack
+
+=== 5: utils 41305
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+--- file f
+|b 2
+|10
+|x,y,z
+|
+|foo bar baz
+\\x08ack
+--- file g
+|é ü
+--- file new

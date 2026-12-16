@@ -1,0 +1,125 @@
+# Goldens for tests/utils/wc/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 41100
+status: 0
+bash-n: 0
+--- stdout
+| 6  6 23 f
+|st=0
+|st=1
+--- stderr
+|wc: nope: No such file or directory
+--- file f
+|
+|tab	here
+\\x08ack
+|
+|10
+|a 1
+--- file g
+|a 10
+|tab	here
+|1e3
+|foo bar baz
+|-5
+|é ü
+
+=== 1: utils 41101
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+|wc: nope: No such file or directory
+--- file f
+--- file g
+|x,y,z
+|1e3
+
+=== 2: utils 41102
+status: 0
+bash-n: 0
+--- stdout
+|      3 -
+|      0 -
+|      3 total
+|st=0
+| 3  4 11 f
+| 3  4 11 total
+|st=1
+--- stderr
+|wc: nope: No such file or directory
+--- file f
+|1e3
+|a 10
+|9
+--- file g
+|9
+|x,y,z
+|
+|
+|foo bar baz
+\\x08ack
+
+=== 3: utils 41103
+status: 0
+bash-n: 0
+--- stdout
+|      3 -
+|      2 g
+|      3 total
+|st=0
+--- file f
+|b 2
+|x,y,z
+--- file g
+|10
+
+=== 4: utils 41104
+status: 0
+bash-n: 0
+--- stdout
+|      6       9      28
+|st=0
+|      0       0       0
+|st=0
+| 2  1  7 f
+| 4  5 22 g
+| 6  6 29 total
+|st=0
+--- file f
+|
+|a:b:c
+--- file g
+|
+|x,y,z
+|foo bar baz
+|-5
+
+=== 5: utils 41105
+status: 0
+bash-n: 0
+--- stdout
+| 5  7 23 f
+|st=0
+| 5  7 23 f
+|st=0
+|      0       0       0
+|st=0
+--- file f
+|10
+|x,y,z
+|a 1
+|a:b:c
+|a 1
+--- file g
+|
+\\x08ack
+|tab	here
+|9
+|a 10
+|

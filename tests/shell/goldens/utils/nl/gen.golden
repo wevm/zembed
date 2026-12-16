@@ -1,0 +1,156 @@
+# Goldens for tests/utils/nl/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 40600
+status: 0
+bash-n: 0
+--- stdout
+|     1	a 1
+|     2	a:b:c
+|     3	1e3
+|     4	dup
+|     5	a:b:c
+|st=0
+--- file f
+|a 10
+--- file g
+|a 10
+|  lead
+|
+|x,y,z
+|  lead
+|dup
+
+=== 1: utils 40601
+status: 0
+bash-n: 0
+--- stdout
+|1     	  lead
+|2     	dup
+|st=0
+|     1	9
+|     2	dup
+|     3	9
+|     4	  lead
+|     5	10
+|     6	foo bar baz
+|     7	foo bar baz
+|     8	9
+|st=0
+--- file f
+|foo bar baz
+|foo bar baz
+|9
+--- file g
+|9
+|dup
+|9
+|  lead
+|10
+
+=== 2: utils 40602
+status: 0
+bash-n: 0
+--- stdout
+|     1	9
+|       
+|     2	a 10
+|     3	tab	here
+|     4	9
+|       
+|     5	a 10
+|     6	tab	here
+|st=0
+|  1:9
+|    
+|  2:a 10
+|  3:tab	here
+|st=0
+|     1	tab	here
+|     2	UPPER lower
+|     3	a:b:c
+|     4	9
+|       
+|     5	a 10
+|     6	tab	here
+|st=0
+--- file f
+|9
+|
+|a 10
+|tab	here
+--- file g
+|tab	here
+|UPPER lower
+|a:b:c
+
+=== 3: utils 40603
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+--- file f
+|x,y,z
+\\x08ack
+|é ü
+--- file g
+
+=== 4: utils 40604
+status: 0
+bash-n: 0
+--- stdout
+|     1:10
+|     2:a:b:c
+|     3:-5
+|st=0
+|st=0
+|  1	dup
+|  3	é ü
+|  5	1e3
+|  7	foo bar baz
+|  9	é ü
+| 11	10
+|st=0
+--- file f
+|dup
+|9
+|UPPER lower
+--- file g
+|10
+|a:b:c
+|-5
+
+=== 5: utils 40605
+status: 0
+bash-n: 0
+--- stdout
+|1     	dup
+|2     	dup
+|3     	9
+|4     	a 10
+|5     	é ü
+|6     	  lead
+|st=0
+|     1	dup
+|     3	dup
+|     5	9
+|     7	a 10
+|     9	é ü
+|    11	  lead
+|st=0
+|st=0
+--- file f
+|dup
+|dup
+|9
+|a 10
+|é ü
+|  lead
+--- file g
+|a:b:c
+|dup
+|1e3

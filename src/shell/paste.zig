@@ -139,6 +139,7 @@ pub fn paste(sh: *Shell, argv: []const Bytes) Error!u8 {
     if (o.files.items.len > max_files) return error.Limit;
     var stdin: ?*Input = null;
     var inputs: std.ArrayList(*Input) = .empty;
+    var status: u8 = 0;
     for (o.files.items) |path| {
         if (std.mem.eql(u8, path, "-")) {
             if (stdin == null) {
@@ -148,7 +149,12 @@ pub fn paste(sh: *Shell, argv: []const Bytes) Error!u8 {
             try inputs.append(a, stdin.?);
             continue;
         }
-        const data = sh.readPath(a, path) catch |e| return builtins.toolError(sh, "paste", path, e);
+        // GNU paste -s goes on past a file it cannot read, and without -s reads none.
+        const data = sh.readPath(a, path) catch |e| {
+            status = builtins.toolError(sh, "paste", path, e);
+            if (o.serial) continue;
+            return status;
+        };
         const in = try a.create(Input);
         in.* = .{ .data = data };
         try inputs.append(a, in);
@@ -158,7 +164,7 @@ pub fn paste(sh: *Shell, argv: []const Bytes) Error!u8 {
         try parallel(sh, &o, list, inputs.items, &out);
     }
     try sh.write(1, out.items);
-    return 0;
+    return status;
 }
 
 /// Writes each file's lines on one line, the delimiters cycling from the first for each.
@@ -170,7 +176,7 @@ fn serial(
     out: *std.ArrayList(u8),
 ) Error!void {
     assert(list.len > 0);
-    assert(inputs.len > 0);
+    assert(inputs.len <= max_files);
     const a = sh.alloc();
     for (inputs) |in| {
         var k: u32 = 0;

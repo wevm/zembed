@@ -1,0 +1,117 @@
+# Goldens for tests/utils/cut/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 40300
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+--- stderr
+|cut: you must specify a list of bytes, characters, or fields
+|Try 'cut --help' for more information.
+--- file f
+|dup
+|
+|dup
+|dup
+--- file g
+|dup
+|a:b:c
+|
+|9
+|é ü
+|10
+
+=== 1: utils 40301
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+--- file f
+|a 1
+|9
+|9
+|-5
+|dup
+--- file g
+|  lead
+|a 1
+
+=== 2: utils 40302
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=0
+|st=1
+--- stderr
+|cut: you must specify a list of bytes, characters, or fields
+|Try 'cut --help' for more information.
+|cut: you must specify a list of bytes, characters, or fields
+|Try 'cut --help' for more information.
+--- file f
+|
+--- file g
+|1e3
+|a:b:c
+|-5
+
+=== 3: utils 40303
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+--- stderr
+|cut: only one list may be specified
+|Try 'cut --help' for more information.
+|cut: only one list may be specified
+|Try 'cut --help' for more information.
+--- file f
+|dup
+|tab	here
+--- file g
+|é ü
+|é ü
+
+=== 4: utils 40304
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=0
+|st=1
+--- stderr
+|cut: you must specify a list of bytes, characters, or fields
+|Try 'cut --help' for more information.
+--- file f
+|a:b:c
+--- file g
+|é ü
+|x,y,z
+|  lead
+|é ü
+
+=== 5: utils 40305
+status: 0
+bash-n: 0
+--- stdout
+|é ü
+|
+|b
+|dup
+|x,y,z
+|b 2
+|st=0
+|st=1
+--- stderr
+|cut: you must specify a list of bytes, characters, or fields
+|Try 'cut --help' for more information.
+--- file f
+\\x08ack
+|UPPER lower
+|
+--- file g
+|  lead
+|é ü

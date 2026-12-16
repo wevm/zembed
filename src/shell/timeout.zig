@@ -30,7 +30,8 @@ fn duration(text: Bytes) ?u64 {
         'm' => 60,
         'h' => 3600,
         'd' => 86400,
-        else => 1,
+        // Another letter is no unit, as `1x` is no interval.
+        else => if (std.ascii.isAlphabetic(last)) return null else 1,
     };
     const number = if (std.ascii.isAlphabetic(last)) text[0 .. text.len - 1] else text;
     if (number.len == 0 or !(std.ascii.isDigit(number[0]) or number[0] == '.')) return null;
@@ -55,8 +56,11 @@ fn usage(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype, statu
 pub fn sleep(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     if (argv.len == 1) return usage(sh, "sleep", "missing operand", .{}, 1);
+    // A leading `--` ends the options, which sleep otherwise has none of. GNU sleep exits 0
+    // when nothing follows it.
+    const operands = if (std.mem.eql(u8, argv[1], "--")) argv[2..] else argv[1..];
     var total: u64 = 0;
-    for (argv[1..]) |arg| {
+    for (operands) |arg| {
         const ns = duration(arg) orelse
             return usage(sh, "sleep", "invalid time interval \u{2018}{s}\u{2019}", .{arg}, 1);
         total +|= ns;

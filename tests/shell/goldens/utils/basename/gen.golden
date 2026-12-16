@@ -1,0 +1,127 @@
+# Goldens for tests/utils/basename/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 40000
+status: 0
+bash-n: 0
+--- stdout
+|a
+|st=0
+|st=1
+--- stderr
+|basename: missing operand
+|Try 'basename --help' for more information.
+--- file f
+|
+|tab	here
+--- file g
+|a:b:c
+|dup
+|dup
+
+=== 1: utils 40001
+status: 0
+bash-n: 0
+--- stdout
+|b
+|st=0
+|st=1
+|st=1
+--- stderr
+|basename: missing operand
+|Try 'basename --help' for more information.
+|basename: missing operand
+|Try 'basename --help' for more information.
+--- file f
+\\x08ack
+\\x08ack
+|  lead
+--- file g
+|dup
+|
+|  lead
+|b 2
+|
+|dup
+
+=== 2: utils 40002
+status: 0
+bash-n: 0
+--- stdout
+|/
+|x
+|.txt
+|st=0
+--- file f
+|b 2
+|x,y,z
+|dup
+|a 1
+|é ü
+|dup
+--- file g
+|a:b:c
+
+=== 3: utils 40003
+status: 0
+bash-n: 0
+--- stdout
+|a
+|
+|st=0
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+--- file f
+|foo bar baz
+|a 1
+|x,y,z
+|a 1
+|1e3
+|10
+--- file g
+
+=== 4: utils 40004
+status: 0
+bash-n: 0
+--- stdout
+|b.txt
+|st=0
+|x
+|st=0
+|st=1
+--- stderr
+|basename: missing operand
+|Try 'basename --help' for more information.
+--- file f
+|x,y,z
+|b 2
+--- file g
+|UPPER lower
+\\x08ack
+\\x08ack
+|x,y,z
+
+=== 5: utils 40005
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|a
+|st=0
+|st=1
+--- stderr
+|basename: extra operand ‘/’
+|Try 'basename --help' for more information.
+|basename: extra operand ‘.txt’
+|Try 'basename --help' for more information.
+--- file f
+|a 10
+|9
+|  lead
+|UPPER lower
+|9
+--- file g
+|dup
+|dup

@@ -780,6 +780,11 @@ fn touchTime(sh: *Shell, letter: u8, value: Bytes) Error!?i64 {
 fn touchOne(sh: *Shell, o: *const TouchOptions, name: Bytes) Error!u8 {
     assert(name.len <= max_len);
     const a = sh.alloc();
+    // An empty name is no file, though the volume resolves it to the working directory.
+    if (name.len == 0) {
+        if (!o.create) return 0;
+        return fail(sh, "touch", 1, "cannot touch '': No such file or directory", .{});
+    }
     const old = if (o.no_deref) sh.lstat(a, name) else sh.stat(a, name);
     if (old == null) {
         if (!o.create) return 0;
@@ -1259,6 +1264,12 @@ pub fn mkdir(sh: *Shell, argv: []const Bytes) Error!u8 {
     if (names.items.len == 0) return usage(sh, "mkdir", "missing operand", .{});
     var status: u8 = 0;
     for (names.items) |name| {
+        // An empty name is no directory, though the volume resolves it to the working one.
+        if (name.len == 0) {
+            const text = "cannot create directory \u{2018}\u{2019}: No such file or directory";
+            status |= fail(sh, "mkdir", 1, text, .{});
+            continue;
+        }
         status |= if (parents) try makeParents(
             sh,
             name,

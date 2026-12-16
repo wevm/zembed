@@ -1,0 +1,69 @@
+# Goldens for tests/utils/sed/fuzz.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: a backslash that ends the script
+status: 0
+bash-n: 0
+--- stdout
+|1
+|1
+--- stderr
+|sed: -e expression #1, char 1: unterminated address regex
+|sed: -e expression #1, char 9: unterminated address regex
+
+=== 1: no script prints the usage
+status: 0
+bash-n: 0
+--- stdout
+|1
+--- stderr
+|Usage: sed [OPTION]... {script-only-if-no-other-script} [input-file]...
+|
+|  -n, --quiet, --silent
+|                 suppress automatic printing of pattern space
+|      --debug
+|                 annotate program execution
+|  -e script, --expression=script
+|                 add the script to the commands to be executed
+|  -f script-file, --file=script-file
+|                 add the contents of script-file to the commands to be executed
+|  --follow-symlinks
+|                 follow symlinks when processing in place
+|  -i[SUFFIX], --in-place[=SUFFIX]
+|                 edit files in place (makes backup if SUFFIX supplied)
+|  -l N, --line-length=N
+|                 specify the desired line-wrap length for the `l' command
+|  --posix
+|                 disable all GNU extensions.
+|  -E, -r, --regexp-extended
+|                 use extended regular expressions in the script
+|                 (for portability use POSIX -E).
+|  -s, --separate
+|                 consider files as separate rather than as a single,
+|                 continuous long stream.
+|      --sandbox
+|                 operate in sandbox mode (disable e/r/w commands).
+|  -u, --unbuffered
+|                 load minimal amounts of data from the input files and flush
+|                 the output buffers more often
+|  -z, --null-data
+|                 separate lines by NUL characters
+|      --help     display this help and exit
+|      --version  output version information and exit
+|
+|If no -e, --expression, -f, or --file option is given, then the first
+|non-option argument is taken as the sed script to interpret.  All
+|remaining arguments are names of input files; if no input files are
+|specified, then the standard input is read.
+|
+|GNU sed home page: <https://www.gnu.org/software/sed/>.
+|General help using GNU software: <https://www.gnu.org/gethelp/>.
+
+=== 2: a\ followed by an escaped newline
+status: 0
+bash-n: 0
+--- stdout
+|a 10
+|
+|dded

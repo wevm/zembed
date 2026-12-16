@@ -1,0 +1,20 @@
+# Goldens for tests/utils/seq/fuzz.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: numbers with an exponent
+status: 0
+bash-n: 0
+--- stdout
+|100
+|1
+|2
+|1.0
+|1.1
+|1.2
+|1.3
+|08
+|09
+|10
+|1.0
+|2.0

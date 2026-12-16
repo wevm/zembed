@@ -1,0 +1,21 @@
+# Goldens for tests/utils/tac/fuzz.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: -b, -s and a missing file
+status: 0
+bash-n: 0
+--- stdout
+|
+|
+|ba0
+|z
+|y,x,0
+|b
+|a
+|1
+--- stderr
+|tac: failed to open 'nope' for reading: No such file or directory
+--- file f
+|a
+|b

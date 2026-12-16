@@ -1,0 +1,118 @@
+# Goldens for tests/utils/sort/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 40800
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|
+|a:b:c
+|é ü
+|st=0
+--- file f
+|é ü
+--- file g
+|  lead
+|dup
+|UPPER lower
+|x,y,z
+
+=== 1: utils 40801
+status: 0
+bash-n: 0
+--- stdout
+|st=2
+--- stderr
+|sort: cannot read: nope: No such file or directory
+--- file f
+|b 2
+|tab	here
+|a 10
+|a 10
+|tab	here
+--- file g
+|10
+|a 10
+|1e3
+
+=== 2: utils 40802
+status: 0
+bash-n: 0
+--- stdout
+|a 1
+|st=0
+|st=0
+|a 1
+|st=0
+--- file f
+|a 1
+--- file g
+|
+|UPPER lower
+|tab	here
+|é ü
+|9
+|-5
+
+=== 3: utils 40803
+status: 0
+bash-n: 0
+--- stdout
+|UPPER lower
+|UPPER lower
+|dup
+|dup
+|dup
+|foo bar baz
+|st=0
+|x,y,z
+|-5
+|10
+|st=0
+|9
+|st=0
+--- file f
+|10
+|-5
+|x,y,z
+--- file g
+|dup
+
+=== 4: utils 40804
+status: 0
+bash-n: 0
+--- stdout
+|st=2
+--- stderr
+|sort: extra operand '-' not allowed with -c
+--- file f
+|9
+|b 2
+|x,y,z
+|dup
+|dup
+|b 2
+--- file g
+|tab	here
+|1e3
+|  lead
+
+=== 5: utils 40805
+status: 0
+bash-n: 0
+--- stdout
+|st=2
+--- stderr
+|sort: cannot read: nope: No such file or directory
+--- file f
+|  lead
+|UPPER lower
+|b 2
+|10
+--- file g
+|x,y,z
+|b 2
+|dup
+|é ü

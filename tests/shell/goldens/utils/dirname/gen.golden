@@ -1,0 +1,123 @@
+# Goldens for tests/utils/dirname/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 40100
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+--- stderr
+|dirname: missing operand
+|Try 'dirname --help' for more information.
+--- file f
+|10
+--- file g
+|  lead
+|a:b:c
+|a 10
+\\x08ack
+|x,y,z
+|b 2
+
+=== 1: utils 40101
+status: 0
+bash-n: 0
+--- stdout
+|.
+|..
+|st=0
+|/
+|.
+|st=0
+|st=1
+--- stderr
+|dirname: missing operand
+|Try 'dirname --help' for more information.
+--- file f
+|tab	here
+|
+|  lead
+|tab	here
+|9
+|  lead
+--- file g
+|a:b:c
+|
+|a 10
+|foo bar baz
+\\x08ack
+
+=== 2: utils 40102
+status: 0
+bash-n: 0
+--- stdout
+|.
+|st=0
+|st=1
+--- stderr
+|dirname: missing operand
+|Try 'dirname --help' for more information.
+--- file f
+|10
+|dup
+|foo bar baz
+|dup
+|a 10
+--- file g
+|a:b:c
+|10
+
+=== 3: utils 40103
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+--- stderr
+|dirname: missing operand
+|Try 'dirname --help' for more information.
+|dirname: missing operand
+|Try 'dirname --help' for more information.
+--- file f
+|x,y,z
+\\x08ack
+--- file g
+|a:b:c
+|a:b:c
+
+=== 4: utils 40104
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|.
+|.
+|st=0
+\.\x00a\x00st=0
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+|dirname: missing operand
+|Try 'dirname --help' for more information.
+--- file f
+--- file g
+|a 10
+
+=== 5: utils 40105
+status: 0
+bash-n: 0
+--- stdout
+|.
+|st=0
+\.\x00.\x00st=0
+--- file f
+|tab	here
+\\x08ack
+|  lead
+|a:b:c
+|1e3
+--- file g
+|dup
+|
+|a:b:c

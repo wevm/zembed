@@ -14,7 +14,7 @@ zig build shell-case -Dshell-case=oils/quote/3 -j2
 
 ## Provenance
 
-Every file below comes from [earendil-works/psh](https://github.com/earendil-works/psh) at commit `234d9a999dd82bed91046b018feedb2a2016a123`, copied unmodified. psh's shell code is not vendored.
+Every file below comes from [earendil-works/psh](https://github.com/earendil-works/psh) at commit `234d9a999dd82bed91046b018feedb2a2016a123`, copied unmodified, except the differential cases. psh's shell code is not vendored.
 
 | Here | psh path | Origin | License |
 | --- | --- | --- | --- |
@@ -23,6 +23,8 @@ Every file below comes from [earendil-works/psh](https://github.com/earendil-wor
 | `agent/` | `tests/agent/*.test.sh` | psh's agent-shaped cases | MIT or Apache-2.0, `LICENSE-psh-MIT`, `LICENSE-psh-APACHE` |
 | `utils/` | `tests/utils/*/*.test.sh` | psh's utility cases | MIT or Apache-2.0 |
 | `goldens/` | `tests/goldens/{oils,brush,agent,utils,utils-bsd}/` | psh's recordings of GNU bash 5.3.9 in its pinned Debian container, and of macOS for `utils-bsd` | MIT or Apache-2.0 |
+
+`utils/*/fuzz.test.sh` and `utils/*/gen.test.sh` are Zembed's own, from differential runs (see Differential fuzzing). Their goldens come from psh's recorder at the same commit, in the same container.
 
 The expectations inside the Oils and brush files are not the oracle. The goldens are. psh's own ratchets, group file, jq upstream suites, shape corpus, parser snippets and brush's one insta snapshot stay out. Oils' `strict-options` file is absent upstream too, since psh recorded no golden for it.
 
@@ -72,3 +74,14 @@ zig build fuzz-shell -Dshell-fuzz=awk --fuzz=100K
 ```
 
 `fuzz/<target>.txt` holds each corpus. Its seeds come from the commands of the cases above, and the inputs of fixed crashes follow at its end.
+
+## Differential fuzzing
+
+`tools/shellgen.zig` writes seeded cases in this corpus's form: whole scripts (`zig build shellgen -- script SEED COUNT`) or invocations of one utility (`zig build shellgen -- utils SEED COUNT UTILITY`). The cases read no clock, entropy or process id, so bash's output is a fixed function of the script.
+
+1. Build psh's container from `docker/Dockerfile` at the commit above, and `psh-spec` with `cargo build --release -p psh-spec`.
+2. Write the generated file to `tests/utils/<utility>/<name>.test.sh` in a psh checkout.
+3. Record its goldens with `psh-spec --record --shell /usr/local/bin/bash --goldens OUT utils/<utility>/<name>` in the container.
+4. Copy the file and its golden here, and run `zig build test:shell:conformance -Dshell-only=utils/<utility>/<name>`.
+
+`gen.test.sh` keeps generated cases for utilities with few cases. `fuzz.test.sh` keeps each mismatch a run found, cut to its smallest form, whether fixed or open.

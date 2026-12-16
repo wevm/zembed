@@ -1,0 +1,17 @@
+# Goldens for tests/utils/base64/fuzz.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: an extra operand
+status: 0
+bash-n: 0
+--- stdout
+|1
+|1
+--- stderr
+|base64: extra operand ‘g’
+|Try 'base64 --help' for more information.
+|base64: extra operand ‘-’
+|Try 'base64 --help' for more information.
+--- file f
+|a

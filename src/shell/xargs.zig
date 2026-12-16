@@ -275,6 +275,11 @@ fn group(a: Allocator, s: *std.ArrayList(u8), items: []const Item, o: Options) E
             if (o.max_args) |m| if (end - start >= m) break;
             if (o.max_lines) |m| if (lines >= m) break;
             if (size + items[end].text.len + 1 > o.max_chars and end > start) break;
+            // An argument that does not fit even alone ends xargs, as GNU's does.
+            if (size + items[end].text.len + 1 > o.max_chars) {
+                try s.appendSlice(a, "printf '%s\\n' 'xargs: argument line too long' >&2; exit 1\n");
+                return;
+            }
             size += @intCast(items[end].text.len + 1);
             if (items[end].line_end) lines += 1;
         }

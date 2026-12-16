@@ -1,0 +1,126 @@
+# Goldens for tests/utils/tail/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 41400
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=1
+|==> standard input <==
+|st=1
+--- stderr
+|tail: cannot open 'nope' for reading: No such file or directory
+|tail: cannot open 'nope' for reading: No such file or directory
+|tail: cannot open 'nope' for reading: No such file or directory
+--- file f
+|dup
+|tab	here
+|  lead
+|UPPER lower
+|a:b:c
+--- file g
+|tab	here
+
+=== 1: utils 41401
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+--- stderr
+|tail: cannot open 'nope' for reading: No such file or directory
+--- file f
+|  lead
+--- file g
+|dup
+|10
+
+=== 2: utils 41402
+status: 0
+bash-n: 0
+--- stdout
+|foo bar baz
+|st=0
+|st=0
+|st=0
+--- file f
+|10
+|é ü
+|-5
+|a:b:c
+|
+--- file g
+|é ü
+|-5
+
+=== 3: utils 41403
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|e3
+|st=0
+--- file f
+|10
+|
+|b 2
+|9
+|é ü
+--- file g
+|a 1
+|  lead
+|é ü
+|
+|-5
+
+=== 4: utils 41404
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+|==> standard input <==
+|b 2
+|a:b:c
+|é ü
+|UPPER lower
+|st=0
+--- stderr
+|tail: cannot open 'nope' for reading: No such file or directory
+|tail: cannot open 'nope' for reading: No such file or directory
+|tail: option used in invalid context -- 1
+--- file f
+|a 10
+|a 10
+|dup
+|x,y,z
+|
+--- file g
+|
+|  lead
+|
+|dup
+\\x08ack
+
+=== 5: utils 41405
+status: 0
+bash-n: 0
+--- stdout
+|dup
+|st=1
+|up
+|st=0
+|st=1
+--- stderr
+|tail: cannot open 'nope' for reading: No such file or directory
+|bash: line 4: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+|tail: cannot open 'nope' for reading: No such file or directory
+--- file f
+|tab	here
+|1e3
+|a 10
+--- file g
+|é ü
+|dup

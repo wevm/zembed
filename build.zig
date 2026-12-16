@@ -699,6 +699,10 @@ pub fn build(b: *std.Build) void {
         case_run.addArgs(&.{ "--case", "tests/shell" });
         case_run.addArg(b.option([]const u8, "shell-case", "One shell case id for shell-case") orelse "oils/smoke/0");
         b.step("shell-case", "Show one shell case: -Dshell-case=ID").dependOn(&case_run.step);
+        // Seeded cases for differential runs against bash (tests/shell/README.md).
+        const gen_run = b.addRunArtifact(devTool(b, "shellgen", "tools/shellgen.zig", &.{}));
+        gen_run.addPassthruArgs();
+        b.step("shellgen", "Write seeded shell cases: zig build shellgen -- script SEED COUNT").dependOn(&gen_run.step);
     }
 
     // The snapshot reader reads bytes from outside the process, so it is fuzzed past the

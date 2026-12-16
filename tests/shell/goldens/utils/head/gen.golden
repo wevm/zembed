@@ -1,0 +1,122 @@
+# Goldens for tests/utils/head/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 40400
+status: 0
+bash-n: 0
+--- stdout
+|  lead
+|a 10
+|st=0
+--- file f
+|UPPER lower
+|9
+|
+|a 10
+|x,y,z
+--- file g
+\\x08ack
+|1e3
+|UPPER lower
+|-5
+|
+
+=== 1: utils 40401
+status: 0
+bash-n: 0
+--- stdout
+|==> standard input <==
+|
+|==> f <==
+|UPPER lower
+|9
+|st=0
+|==> g <==
+|
+|==> standard input <==
+|tab	here
+|a:b:c
+|10
+|st=0
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+--- file f
+|UPPER lower
+|9
+|a:b:c
+--- file g
+
+=== 2: utils 40402
+status: 0
+bash-n: 0
+--- stdout
+\\x08ack
+|-5
+|st=0
+--- file f
+|10
+--- file g
+\\x08ack
+|-5
+
+=== 3: utils 40403
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|==> g <==
+|dupst=0
+--- file f
+|9
+|1e3
+\\x08ack
+|dup
+|x,y,z
+--- file g
+|dup
+|UPPER lower
+|foo bar baz
+
+=== 4: utils 40404
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+--- file f
+|10
+\\x08ack
+|9
+|x,y,z
+--- file g
+|foo bar baz
+|tab	here
+|1e3
+
+=== 5: utils 40405
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=0
+|==> standard input <==
+|
+|
+|-
+|==> standard input <==
+|5
+|Ust=0
+--- file f
+|a 10
+|9
+|
+|é ü
+|dup
+--- file g
+|dup
+|é ü
+|foo bar baz
+|UPPER lower
+|9
+|a 10

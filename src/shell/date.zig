@@ -745,6 +745,14 @@ fn presetFor(arg: Bytes) ?Preset {
     return null;
 }
 
+/// Reports a second format, as `+FORMAT` with `-I`, `-R` or `--rfc-3339`.
+fn multipleFormats(sh: *Shell) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    sh.write(2, "date: multiple output formats specified\n") catch {};
+    assert(sh.frames.items.len <= interp.max_frames);
+    return 1;
+}
+
 /// Reads the options. Returns a status when they are invalid.
 fn options(sh: *Shell, argv: []const Bytes, o: *Options) ?u8 {
     assert(argv.len > 0);
@@ -754,6 +762,7 @@ fn options(sh: *Shell, argv: []const Bytes, o: *Options) ?u8 {
         const arg = argv[i];
         const next = if (i + 1 < argv.len) argv[i + 1] else null;
         if (arg.len > 1 and arg[0] == '+') {
+            if (o.preset != null) return multipleFormats(sh);
             if (o.format != null) o.extra = o.extra orelse arg else o.format = arg[1..];
         } else if (eql(arg, "-u") or eql(arg, "--utc") or eql(arg, "--universal")) {
             o.utc = true;
@@ -776,6 +785,7 @@ fn options(sh: *Shell, argv: []const Bytes, o: *Options) ?u8 {
         } else if (std.mem.startsWith(u8, arg, "-d") or std.mem.startsWith(u8, arg, "-r")) {
             if (arg[1] == 'd') o.date = arg[2..] else o.reference = arg[2..];
         } else if (presetFor(arg)) |p| {
+            if (o.preset != null or o.format != null) return multipleFormats(sh);
             o.preset = p.fmt orelse return usageError(
                 sh,
                 "invalid argument ‘{s}’ for ‘{s}’",

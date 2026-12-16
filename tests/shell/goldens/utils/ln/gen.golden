@@ -1,0 +1,136 @@
+# Goldens for tests/utils/ln/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 40500
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+|st=0
+--- stderr
+|ln: target 'f': Not a directory
+|ln: missing file operand
+|Try 'ln --help' for more information.
+--- file f
+|a 10
+|dup
+|-5
+|b 2
+--- file g
+|10
+|x,y,z
+--- file l
+|a 10
+|dup
+|-5
+|b 2
+
+=== 1: utils 40501
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=1
+|st=0
+--- stderr
+|ln: missing file operand
+|Try 'ln --help' for more information.
+--- file d
+|  lead
+|
+|  lead
+|x,y,z
+|dup
+|1e3
+--- file f
+|  lead
+|
+|  lead
+|x,y,z
+|dup
+|1e3
+--- file g
+|dup
+|dup
+|10
+--- link l -> f
+
+=== 2: utils 40502
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+--- stderr
+|ln: target 'f': Not a directory
+|ln: missing file operand
+|Try 'ln --help' for more information.
+--- file f
+|tab	here
+|
+|dup
+|  lead
+|  lead
+|10
+--- file g
+|9
+\\x08ack
+\\x08ack
+
+=== 3: utils 40503
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=0
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+|ln: 'f' and 'f' are the same file
+--- file f
+|tab	here
+|1e3
+|1e3
+--- file g
+--- file l
+|tab	here
+|1e3
+|1e3
+
+=== 4: utils 40504
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+|st=1
+--- stderr
+|ln: 'f' and 'f' are the same file
+|ln: missing file operand
+|Try 'ln --help' for more information.
+|ln: missing file operand
+|Try 'ln --help' for more information.
+--- file f
+|tab	here
+|-5
+|é ü
+--- file g
+|a:b:c
+|9
+
+=== 5: utils 40505
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+|ln: failed to access 'nope': No such file or directory
+|ln: target 'd': No such file or directory
+--- file f
+--- file g
+|1e3

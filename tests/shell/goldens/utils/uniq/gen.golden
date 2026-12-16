@@ -1,0 +1,125 @@
+# Goldens for tests/utils/uniq/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 41000
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|é ü
+|
+|a:b:c
+|dup
+|é ü
+|x,y,z
+|st=0
+|st=0
+--- stderr
+|uniq: nope: No such file or directory
+--- file f
+|a:b:c
+|
+|  lead
+|dup
+|1e3
+|foo bar baz
+--- file g
+|x,y,z
+|x,y,z
+
+=== 1: utils 41001
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=1
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+|uniq: printing all duplicated lines and repeat counts is meaningless
+|Try 'uniq --help' for more information.
+--- file f
+--- file g
+|foo bar baz
+|b 2
+|  lead
+
+=== 2: utils 41002
+status: 0
+bash-n: 0
+--- stdout
+|10
+|st=0
+|
+|tab	here
+|st=0
+|st=0
+--- file f
+|  lead
+--- file g
+|a 10
+\\x08ack
+|tab	here
+
+=== 3: utils 41003
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=1
+--- stderr
+|uniq: nope: No such file or directory
+--- file f
+|  lead
+|-5
+--- file g
+|foo bar baz
+|dup
+|a 1
+|  lead
+|a 10
+|1e3
+
+=== 4: utils 41004
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+--- stderr
+|uniq: nope: No such file or directory
+--- file f
+|a 10
+|dup
+|UPPER lower
+|a 1
+--- file g
+|é ü
+\\x08ack
+|  lead
+|a 10
+|a 10
+
+=== 5: utils 41005
+status: 0
+bash-n: 0
+--- stdout
+|a 10
+|-5
+|a 10
+|dup
+|a 10
+|st=0
+--- file f
+|a 10
+|-5
+|a 10
+|dup
+|a 10
+--- file g
+|a 1
+|a 1
+|  lead
+|  lead
+|1e3
+|

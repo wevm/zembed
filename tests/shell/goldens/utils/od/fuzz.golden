@@ -1,0 +1,27 @@
+# Goldens for tests/utils/od/fuzz.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: skips, counts, widths and types
+status: 0
+bash-n: 0
+--- stdout
+|0000001  31020  31276  21770
+|0000007
+|0
+|0000000 026170 026171
+|0000004 005172 050125
+|0000010 042520 020122
+|0000014 067554 062567
+|0000020 005162
+|0000022
+|0
+| 78 2c 79 2c 7a 0a 55 50
+| 50 45 52 20 6c 6f 77 65
+| 72 0a
+|1
+--- stderr
+|od: nope: No such file or directory
+--- file f
+|x,y,z
+|UPPER lower

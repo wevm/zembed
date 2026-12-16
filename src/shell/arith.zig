@@ -282,15 +282,11 @@ const Compiler = struct {
         switch (tok.kind) {
             .number => {
                 const v = number(tok.text) orelse {
-                    const bad = std.mem.findScalar(
-                        u8,
-                        tok.text,
-                        '#',
-                    ) != null and tok.text[0] == '0';
-                    return c.fail(
-                        if (bad) "invalid number" else "value too great for base",
-                        tok.at,
-                    );
+                    // bash names the constant alone, as the text up to its end.
+                    const err = c.fail(numberError(tok.text), tok.at);
+                    c.failure.token = tok.text;
+                    c.failure.expr = c.lex.src[0 .. tok.at + tok.text.len];
+                    return err;
                 };
                 try c.emit(.{ .op = .push, .value = v, .at = tok.at });
                 operand.* = false;
@@ -473,7 +469,8 @@ const Compiler = struct {
         while (c.ops.items.len > 0) {
             const top = c.ops.items[c.ops.items.len - 1];
             if (top.kind == .lparen) {
-                if (prec == 0) return c.fail("missing `)'", top.at);
+                // bash names the last token of the expression, where it found no `)`.
+                if (prec == 0) return c.fail("missing `)'", c.lex.last);
                 assert(prec != 0);
                 return;
             }
@@ -486,7 +483,7 @@ const Compiler = struct {
             }
             if (top.kind == .question and prec == 0) return c.fail(
                 "`:' expected for conditional expression",
-                @intCast(c.lex.src.len),
+                c.lex.last,
             );
             if (top.prec < prec) return;
             try c.reduce();
@@ -526,6 +523,21 @@ const Compiler = struct {
         }
     }
 };
+
+/// The message for a constant `number` rejects, as bash's strlong reports it.
+fn numberError(text: Bytes) Bytes {
+    assert(text.len > 0);
+    assert(text.len <= max_len);
+    const hash = std.mem.findScalar(u8, text, '#') orelse return "value too great for base";
+    if (hash + 1 == text.len) return "invalid integer constant";
+    // A base with a leading zero reads in octal, so `08#1` has a digit too great for base 8.
+    const octal = hash > 1 and text[0] == '0';
+    const base = std.fmt.parseInt(u32, text[0..hash], if (octal) 8 else 10) catch
+        return if (octal) "value too great for base" else "invalid arithmetic base";
+    if (base == 0) return "invalid number";
+    if (base < 2 or base > 64) return "invalid arithmetic base";
+    return "value too great for base";
+}
 
 fn closeBracket(src: Bytes, open: u32) ?u32 {
     assert(src.len <= max_len);
@@ -715,7 +727,12 @@ pub const Machine = struct {
             '-' => return a -% b,
             '*' => return a *% b,
             '/', '%' => {
-                if (b == 0) return m.fail("division by 0", f, inst.at);
+                if (b == 0) {
+                    // bash names the divisor from its first token on.
+                    var at = inst.at;
+                    while (at < f.expr.len and std.ascii.isWhitespace(f.expr[at])) at += 1;
+                    return m.fail("division by 0", f, at);
+                }
                 assert(b != 0);
                 if (a == std.math.minInt(i64) and b == -1) return if (op[0] == '/') a else 0;
                 return if (op[0] == '/') @divTrunc(a, b) else @rem(a, b);

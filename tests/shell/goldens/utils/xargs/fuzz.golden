@@ -1,0 +1,22 @@
+# Goldens for tests/utils/xargs/fuzz.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: an argument that does not fit alone
+status: 0
+bash-n: 0
+--- stdout
+|1
+|a
+|1
+--- stderr
+|xargs: argument line too long
+|xargs: argument line too long
+
+=== 1: -t quotes what it prints
+status: 0
+bash-n: 0
+--- stdout
+|<a><b>
+--- stderr
+|printf '<%s>' a b

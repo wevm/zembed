@@ -1,0 +1,134 @@
+# Goldens for tests/utils/comm/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 40200
+status: 0
+bash-n: 0
+--- stdout
+|	dup
+|	x,y,z
+|	foo bar baz
+|	x,y,z
+|	dup
+|é ü
+|a 10
+|a 10
+|UPPER lower
+|st=1
+|st=1
+|st=1
+--- stderr
+|comm: file 2 is not in sorted order
+|comm: file 1 is not in sorted order
+|comm: input is not in sorted order
+|comm: extra operand ‘g’
+|Try 'comm --help' for more information.
+|comm: missing operand
+|Try 'comm --help' for more information.
+--- file f
+|dup
+|x,y,z
+|foo bar baz
+|x,y,z
+|dup
+--- file g
+|é ü
+|a 10
+|a 10
+|UPPER lower
+
+=== 1: utils 40201
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+|st=1
+--- stderr
+|comm: nope: No such file or directory
+|comm: nope: No such file or directory
+|comm: nope: No such file or directory
+--- file f
+|UPPER lower
+|9
+|tab	here
+--- file g
+|a 1
+
+=== 2: utils 40202
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+--- stderr
+|comm: missing operand
+|Try 'comm --help' for more information.
+--- file f
+|dup
+|b 2
+|
+|9
+|dup
+--- file g
+|
+|9
+
+=== 3: utils 40203
+status: 0
+bash-n: 0
+--- stdout
+|a 1
+|	x,y,z
+|	a 10
+|	foo bar baz
+|st=0
+--- file f
+|a 1
+--- file g
+|10
+
+=== 4: utils 40204
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+--- stderr
+|comm: missing operand
+|Try 'comm --help' for more information.
+--- file f
+|UPPER lower
+--- file g
+|UPPER lower
+|a:b:c
+
+=== 5: utils 40205
+status: 0
+bash-n: 0
+--- stdout
+|	foo bar baz
+|	  lead
+|x,y,z
+|a 1
+|b 2
+|st=1
+|foo bar baz
+|  lead
+|	x,y,z
+|	a 1
+|	b 2
+|st=1
+--- stderr
+|comm: file 2 is not in sorted order
+|comm: file 1 is not in sorted order
+|comm: input is not in sorted order
+|comm: file 1 is not in sorted order
+|comm: file 2 is not in sorted order
+|comm: input is not in sorted order
+--- file f
+|x,y,z
+|a 1
+|b 2
+--- file g
+|foo bar baz
+|  lead

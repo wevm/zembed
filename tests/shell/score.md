@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
+Matches bash 5.3: 7818/8246 (94.8%). Stderr also matches in 7478.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,19 +8,19 @@ Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2540 | 2732 | 92.9% | 2375 |
-| brush | 3456 | 3645 | 94.8% | 3312 |
+| oils | 2540 | 2732 | 92.9% | 2382 |
+| brush | 3456 | 3645 | 94.8% | 3314 |
 | agent | 729 | 736 | 99.0% | 727 |
-| utils | 976 | 997 | 97.8% | 955 |
+| utils | 1093 | 1133 | 96.4% | 1055 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6480 | 6803 | 95.2% | 6231 |
+| language | 6595 | 6937 | 95.0% | 6337 |
 | process | 311 | 347 | 89.6% | 295 |
-| interactive | 490 | 524 | 93.5% | 427 |
-| filesystem | 261 | 272 | 95.9% | 257 |
+| interactive | 490 | 524 | 93.5% | 429 |
+| filesystem | 263 | 274 | 95.9% | 258 |
 | external | 159 | 164 | 96.9% | 159 |
 
 ## Source files by failures
@@ -61,6 +61,7 @@ Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
 | oils/here-doc | 32 | 36 | 88.8% | 31 |
 | oils/redirect | 35 | 39 | 89.7% | 29 |
 | oils/vars-special | 36 | 40 | 90.0% | 35 |
+| utils/shell/fuzz | 9 | 13 | 69.2% | 6 |
 | brush/compat/builtins/cd | 14 | 17 | 82.3% | 13 |
 | brush/compat/builtins/command | 43 | 46 | 93.4% | 42 |
 | brush/compat/builtins/enable | 4 | 7 | 57.1% | 4 |
@@ -76,8 +77,8 @@ Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
 | brush/compat/word_expansion/tilde | 9 | 12 | 75.0% | 9 |
 | oils/arith | 71 | 74 | 95.9% | 67 |
 | oils/assign | 45 | 48 | 93.7% | 44 |
-| oils/builtin-bracket | 49 | 52 | 94.2% | 47 |
-| oils/builtin-completion | 48 | 51 | 94.1% | 43 |
+| oils/builtin-bracket | 49 | 52 | 94.2% | 48 |
+| oils/builtin-completion | 48 | 51 | 94.1% | 45 |
 | oils/dparen | 12 | 15 | 80.0% | 12 |
 | oils/errexit | 33 | 36 | 91.6% | 30 |
 | oils/globstar | 2 | 5 | 40.0% | 2 |
@@ -93,7 +94,7 @@ Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
 | brush/brush/cli | 42 | 44 | 95.4% | 31 |
 | brush/brush/completion | 0 | 2 | 0.0% | 0 |
 | brush/brush/external_commands | 15 | 17 | 88.2% | 13 |
-| brush/compat/arithmetic | 46 | 48 | 95.8% | 43 |
+| brush/compat/arithmetic | 46 | 48 | 95.8% | 45 |
 | brush/compat/arrays | 52 | 54 | 96.2% | 50 |
 | brush/compat/background_jobs | 19 | 21 | 90.4% | 19 |
 | brush/compat/builtins/fc | 29 | 31 | 93.5% | 27 |
@@ -133,13 +134,14 @@ Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
 | oils/paren-ambiguity | 7 | 9 | 77.7% | 5 |
 | oils/pipeline | 24 | 26 | 92.3% | 24 |
 | oils/quote | 33 | 35 | 94.2% | 32 |
-| oils/regex | 35 | 37 | 94.5% | 30 |
+| oils/regex | 35 | 37 | 94.5% | 31 |
 | oils/sh-usage | 21 | 23 | 91.3% | 15 |
 | oils/temp-binding | 2 | 4 | 50.0% | 2 |
 | oils/tilde | 12 | 14 | 85.7% | 12 |
 | oils/var-op-bash | 25 | 27 | 92.5% | 25 |
 | oils/var-ref | 29 | 31 | 93.5% | 28 |
 | oils/var-sub-quote | 39 | 41 | 95.1% | 39 |
+| utils/ln/gen | 4 | 6 | 66.6% | 1 |
 | brush/compat/assignments | 8 | 9 | 88.8% | 8 |
 | brush/compat/basic | 16 | 17 | 94.1% | 15 |
 | brush/compat/builtins/alias | 39 | 40 | 97.5% | 39 |
@@ -194,12 +196,25 @@ Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
 | oils/var-op-len | 8 | 9 | 88.8% | 8 |
 | oils/var-op-slice | 21 | 22 | 95.4% | 21 |
 | oils/var-sub | 5 | 6 | 83.3% | 4 |
+| utils/awk/fuzz | 1 | 2 | 50.0% | 0 |
 | utils/base64/basic | 15 | 16 | 93.7% | 14 |
+| utils/base64/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/diff/basic | 17 | 18 | 94.4% | 17 |
 | utils/diff/dirs | 5 | 6 | 83.3% | 5 |
 | utils/diff/side | 4 | 5 | 80.0% | 4 |
+| utils/expr/gen | 5 | 6 | 83.3% | 0 |
+| utils/fold/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/grep/basic | 34 | 35 | 97.1% | 34 |
+| utils/head/gen | 5 | 6 | 83.3% | 5 |
+| utils/od/fuzz | 0 | 1 | 0.0% | 0 |
+| utils/rev/fuzz | 0 | 1 | 0.0% | 0 |
+| utils/sed/fuzz | 2 | 3 | 66.6% | 0 |
 | utils/sed/options | 22 | 23 | 95.6% | 22 |
+| utils/sort/gen | 5 | 6 | 83.3% | 5 |
+| utils/tac/fuzz | 0 | 1 | 0.0% | 0 |
+| utils/tail/fuzz | 0 | 1 | 0.0% | 0 |
+| utils/tail/gen | 5 | 6 | 83.3% | 5 |
+| utils/tr/gen | 5 | 6 | 83.3% | 4 |
 | agent/cd-chains | 16 | 16 | 100.0% | 16 |
 | agent/control | 25 | 25 | 100.0% | 25 |
 | agent/files | 52 | 52 | 100.0% | 52 |
@@ -290,7 +305,7 @@ Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
 | oils/exit-status | 11 | 11 | 100.0% | 11 |
 | oils/explore-parsing | 5 | 5 | 100.0% | 4 |
 | oils/extglob-files | 23 | 23 | 100.0% | 23 |
-| oils/fatal-errors | 5 | 5 | 100.0% | 2 |
+| oils/fatal-errors | 5 | 5 | 100.0% | 5 |
 | oils/glob-bash | 8 | 8 | 100.0% | 8 |
 | oils/globignore | 18 | 18 | 100.0% | 18 |
 | oils/history-expand | 1 | 1 | 100.0% | 0 |
@@ -324,14 +339,19 @@ Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
 | utils/awk/functions | 16 | 16 | 100.0% | 16 |
 | utils/awk/io | 16 | 16 | 100.0% | 16 |
 | utils/basename/basic | 9 | 9 | 100.0% | 9 |
+| utils/basename/gen | 6 | 6 | 100.0% | 6 |
 | utils/cat/basic | 14 | 14 | 100.0% | 14 |
 | utils/chmod/basic | 14 | 14 | 100.0% | 14 |
 | utils/cmp/basic | 11 | 11 | 100.0% | 11 |
 | utils/comm/basic | 14 | 14 | 100.0% | 14 |
+| utils/comm/gen | 6 | 6 | 100.0% | 6 |
 | utils/cp/basic | 28 | 28 | 100.0% | 28 |
 | utils/cut/basic | 24 | 24 | 100.0% | 24 |
+| utils/cut/gen | 6 | 6 | 100.0% | 6 |
 | utils/date/basic | 17 | 17 | 100.0% | 17 |
+| utils/date/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/dirname/basic | 5 | 5 | 100.0% | 5 |
+| utils/dirname/gen | 6 | 6 | 100.0% | 6 |
 | utils/du/basic | 10 | 10 | 100.0% | 10 |
 | utils/env/basic | 8 | 8 | 100.0% | 7 |
 | utils/env/flags | 4 | 4 | 100.0% | 4 |
@@ -341,21 +361,31 @@ Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
 | utils/ln/basic | 17 | 17 | 100.0% | 16 |
 | utils/ls/basic | 25 | 25 | 100.0% | 25 |
 | utils/mkdir/basic | 13 | 13 | 100.0% | 13 |
+| utils/mkdir/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/mktemp/basic | 12 | 12 | 100.0% | 12 |
 | utils/mv/basic | 19 | 19 | 100.0% | 19 |
 | utils/nl/basic | 14 | 14 | 100.0% | 14 |
+| utils/nl/gen | 6 | 6 | 100.0% | 6 |
 | utils/paste/basic | 13 | 13 | 100.0% | 13 |
+| utils/paste/fuzz | 1 | 1 | 100.0% | 1 |
+| utils/paste/gen | 6 | 6 | 100.0% | 6 |
 | utils/printenv/basic | 6 | 6 | 100.0% | 6 |
+| utils/printf/fuzz | 3 | 3 | 100.0% | 3 |
 | utils/readlink/basic | 11 | 11 | 100.0% | 10 |
 | utils/realpath/basic | 13 | 13 | 100.0% | 13 |
+| utils/rg/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/rm/basic | 16 | 16 | 100.0% | 16 |
+| utils/rm/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/rmdir/basic | 8 | 8 | 100.0% | 8 |
 | utils/sed/basic | 42 | 42 | 100.0% | 42 |
 | utils/sed/errors | 15 | 15 | 100.0% | 6 |
 | utils/sed/escapes | 7 | 7 | 100.0% | 7 |
 | utils/sed/exec | 7 | 7 | 100.0% | 7 |
 | utils/seq/basic | 27 | 27 | 100.0% | 27 |
+| utils/seq/fuzz | 1 | 1 | 100.0% | 1 |
+| utils/seq/gen | 6 | 6 | 100.0% | 6 |
 | utils/sleep/basic | 5 | 5 | 100.0% | 5 |
+| utils/sleep/fuzz | 2 | 2 | 100.0% | 2 |
 | utils/sort/basic | 43 | 43 | 100.0% | 42 |
 | utils/stat/basic | 9 | 9 | 100.0% | 9 |
 | utils/sum/basic | 21 | 21 | 100.0% | 21 |
@@ -363,11 +393,17 @@ Matches bash 5.3: 7701/8110 (94.9%). Stderr also matches in 7369.
 | utils/tee/basic | 10 | 10 | 100.0% | 10 |
 | utils/timeout/basic | 11 | 11 | 100.0% | 10 |
 | utils/touch/basic | 16 | 16 | 100.0% | 16 |
+| utils/touch/fuzz | 1 | 1 | 100.0% | 1 |
+| utils/touch/gen | 6 | 6 | 100.0% | 5 |
 | utils/tr/basic | 27 | 27 | 100.0% | 27 |
 | utils/uniq/basic | 19 | 19 | 100.0% | 19 |
+| utils/uniq/gen | 6 | 6 | 100.0% | 6 |
 | utils/wc/basic | 11 | 11 | 100.0% | 11 |
+| utils/wc/gen | 6 | 6 | 100.0% | 6 |
 | utils/which/basic | 5 | 5 | 100.0% | 5 |
+| utils/which/fuzz | 2 | 2 | 100.0% | 2 |
 | utils/xargs/basic | 25 | 25 | 100.0% | 25 |
+| utils/xargs/fuzz | 2 | 2 | 100.0% | 1 |
 
 ## Skipped cases
 

@@ -342,6 +342,18 @@ const Printf = struct {
     next: u32 = 0,
     status: u8 = 0,
     stop: bool = false,
+    /// Output goes to standard output, so a message follows what the format printed before.
+    flush: bool = false,
+
+    /// Reports an error after writing the output so far, as bash's buffered output appears.
+    fn warn(p: *Printf, comptime fmt: []const u8, args: anytype) void {
+        assert(p.next <= p.args.len);
+        assert(p.o.items.len <= max_len);
+        if (p.flush) {
+            if (p.sh.write(1, p.o.items)) |_| p.o.clearRetainingCapacity() else |_| {}
+        }
+        p.sh.report(fmt, args);
+    }
 
     fn arg(p: *Printf) ?Bytes {
         assert(p.next <= p.args.len);
@@ -381,12 +393,12 @@ const Printf = struct {
                 if (s.len > 1 and s[0] == '0' and s[1] == 'x') break :blk "hex ";
                 break :blk "";
             };
-            p.sh.report("printf: {s}: invalid {s}number", .{ s, what });
+            p.warn("printf: {s}: invalid {s}number", .{ s, what });
             p.status = 1;
         } else if (r.range) {
             // The text goes in as an argument: this format with one argument cost 27 KB of
             // wasm, measured with `zig build wasm-fs`.
-            p.sh.report("printf: {s}: Numerical result {s}", .{ s, "out of range" });
+            p.warn("printf: {s}: Numerical result {s}", .{ s, "out of range" });
             p.status = 1;
         }
         return r.bits;
@@ -469,7 +481,7 @@ const Printf = struct {
         assert(t.len <= s.len);
         const v: f64 = std.fmt.parseFloat(f64, t) catch blk: {
             if (t.len > 0) {
-                p.sh.report("printf: {s}: invalid number", .{s});
+                p.warn("printf: {s}: invalid number", .{s});
                 p.status = 1;
             }
             break :blk @floatFromInt(@as(i64, @bitCast(strtoInt(t, false).bits)));
@@ -511,8 +523,9 @@ const Printf = struct {
             'd', 'i', 'o', 'u', 'x', 'X' => try p.integer(spec, conv),
             'f', 'F', 'e', 'E', 'g', 'G', 'a', 'A' => try p.float(spec, conv),
             'c' => {
+                // An empty or missing argument prints its terminating NUL, as bash's printf does.
                 const s = p.arg() orelse "";
-                try p.text(spec, if (s.len > 0) s[0..1] else "");
+                try p.text(spec, if (s.len > 0) s[0..1] else "\x00");
             },
             's' => try p.text(spec, p.arg() orelse ""),
             'b' => {
@@ -645,14 +658,14 @@ const Printf = struct {
             i = @intCast(@min(close + 1, fmt.len));
         }
         if (i >= fmt.len) {
-            p.sh.report("printf: `{s}': missing format character", .{fmt[at..]});
+            p.warn("printf: `{s}': missing format character", .{fmt[at..]});
             p.status = 1;
             p.stop = true;
             return i;
         }
         const conv = fmt[i];
         if (std.mem.findScalar(u8, "diouxXfFeEgGaAcsbqQT", conv) == null) {
-            p.sh.report("printf: `{c}': invalid format character", .{conv});
+            p.warn("printf: `{c}': invalid format character", .{conv});
             p.status = 1;
             p.stop = true;
             return i + 1;
@@ -793,7 +806,8 @@ fn printf(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             break;
         }
         if (!std.mem.startsWith(u8, args[0], "-v") or (args[0].len == 2 and args.len < 2)) {
-            sh.report("printf: {s}: invalid option", .{args[0]});
+            // bash names the option letter alone, as `-5` of `-5x`.
+            sh.report("printf: {s}: invalid option", .{args[0][0..2]});
             try sh.write(2, "printf: usage: printf [-v var] format [arguments]\n");
             return 2;
         }
@@ -809,7 +823,7 @@ fn printf(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         sh.usage("printf: usage: printf [-v var] format [arguments]", .{});
         return 2;
     }
-    var p: Printf = .{ .sh = sh, .a = sh.alloc(), .args = args[1..] };
+    var p: Printf = .{ .sh = sh, .a = sh.alloc(), .args = args[1..], .flush = target == null };
     for (0..1 << 20) |_| {
         const before = p.next;
         try p.pass(args[0]);
@@ -3631,6 +3645,8 @@ fn which(sh: *Shell, argv: []const Bytes) Error!u8 {
             else => return 2,
         };
     }
+    // Debian's which exits 1 when it has no name to look up.
+    if (first >= argv.len) return 1;
     var status: u8 = 0;
     for (argv[first..]) |name| {
         const found = try whichOne(sh, name, all, silent);

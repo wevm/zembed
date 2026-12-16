@@ -1,0 +1,127 @@
+# Goldens for tests/utils/tr/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 40900
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+--- stderr
+|tr: missing operand
+|Try 'tr --help' for more information.
+|tr: extra operand ‘[:digit:]’
+|Try 'tr --help' for more information.
+--- file f
+|tab	here
+--- file g
+|foo bar baz
+|
+|tab	here
+|foo bar baz
+
+=== 1: utils 40901
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=1
+--- stderr
+|tr: extra operand ‘[:upper:]’
+|Try 'tr --help' for more information.
+--- file f
+|a 10
+--- file g
+|
+|-5
+
+=== 2: utils 40902
+status: 0
+bash-n: 0
+--- stdout
+|lead
+|-5
+|a1
+|
+|tab	here
+|st=0
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+--- file f
+|x,y,z
+--- file g
+
+=== 3: utils 40903
+status: 0
+bash-n: 0
+--- stdout
+|B 2
+|9
+|
+|
+|10
+|X,Y,Z
+|st=0
+|st=1
+--- stderr
+|tr: missing operand
+|Try 'tr --help' for more information.
+--- file f
+|a 1
+|a 10
+--- file g
+|UPPER lower
+|1e3
+|dup
+|  lead
+|9
+
+=== 4: utils 40904
+status: 0
+bash-n: 0
+--- stdout
+|st=1
+|st=1
+|x 1
+|st=0
+--- stderr
+|tr: missing operand
+|Try 'tr --help' for more information.
+|tr: extra operand ‘[:upper:]’
+|Try 'tr --help' for more information.
+--- file f
+|1e3
+|-5
+|é ü
+|1e3
+|1e3
+--- file g
+|a:b:c
+|9
+\\x08ack
+|
+|dup
+|UPPER lower
+
+=== 5: utils 40905
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=0
+|st=1
+--- stderr
+|tr: extra operand ‘-d’
+|Try 'tr --help' for more information.
+--- file f
+|b 2
+|x,y,z
+|dup
+|UPPER lower
+|
+--- file g
+|dup
+|
+|é ü

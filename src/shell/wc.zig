@@ -144,7 +144,7 @@ fn width(o: *const Options, inputs: []const Input) u32 {
     assert(o.total != 0);
     const fields = std.mem.countScalar(bool, &o.shown, true);
     if (fields == 1 and inputs.len == 1) return 1;
-    if (inputs[0].counts == null) return 1;
+    // An input that failed to open takes no part, as wc.c skips a failed fstat.
     var minimum: u32 = 1;
     var total: u64 = 0;
     for (inputs) |in| {

@@ -1,0 +1,118 @@
+# Goldens for tests/utils/expr/gen.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: utils 41200
+status: 0
+bash-n: 0
+--- stdout
+|st=2
+|3
+|st=0
+|st=2
+--- stderr
+|expr: missing operand
+|Try 'expr --help' for more information.
+|expr: missing operand
+|Try 'expr --help' for more information.
+--- file f
+|  lead
+|10
+|-5
+|foo bar baz
+|-5
+--- file g
+|UPPER lower
+|  lead
+|é ü
+|tab	here
+
+=== 1: utils 41201
+status: 0
+bash-n: 0
+--- stdout
+|st=2
+|st=2
+--- stderr
+|expr: division by zero
+|expr: missing operand
+|Try 'expr --help' for more information.
+--- file f
+|dup
+|1e3
+|a 1
+|dup
+|b 2
+--- file g
+|UPPER lower
+|a 1
+|dup
+|tab	here
+|UPPER lower
+
+=== 2: utils 41202
+status: 0
+bash-n: 0
+--- stdout
+|b
+|st=0
+--- file f
+|dup
+|10
+|-5
+--- file g
+|b 2
+
+=== 3: utils 41203
+status: 0
+bash-n: 0
+--- stdout
+|st=2
+--- stderr
+|expr: syntax error: unexpected argument ‘length’
+--- file f
+|UPPER lower
+|tab	here
+|
+|x,y,z
+|é ü
+|foo bar baz
+--- file g
+|a:b:c
+
+=== 4: utils 41204
+status: 0
+bash-n: 0
+--- stdout
+|st=2
+|st=2
+--- stderr
+|expr: missing operand
+|Try 'expr --help' for more information.
+|expr: syntax error: unexpected argument ‘3’
+--- file f
+|dup
+|9
+\\x08ack
+--- file g
+|b 2
+|
+|UPPER lower
+|dup
+|-5
+|é ü
+
+=== 5: utils 41205
+status: 0
+bash-n: 0
+--- stdout
+|st=2
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+|expr: missing operand
+|Try 'expr --help' for more information.
+--- file f
+|1e3
+|b 2
+--- file g

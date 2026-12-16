@@ -1,0 +1,38 @@
+# Goldens for tests/utils/printf/fuzz.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: %c of an empty or missing argument prints a NUL
+status: 0
+bash-n: 0
+--- stdout
+|0000000  \0   |  \0   |          \0  \n
+|0000010
+
+=== 1: output before an invalid number precedes its message
+status: 0
+bash-n: 0
+--- stdout
+|1
+|bash: line 1: printf: x: invalid number
+|0
+|2
+|1.5 a
+|bash: line 2: printf: bad: invalid number
+|0.0 b
+--- file o
+|1.5 a
+|bash: line 2: printf: bad: invalid number
+|0.0 b
+
+=== 2: an invalid option names its letter
+status: 0
+bash-n: 0
+--- stdout
+|2
+|2
+--- stderr
+|bash: line 1: printf: -5: invalid option
+|printf: usage: printf [-v var] format [arguments]
+|bash: line 2: printf: -q: invalid option
+|printf: usage: printf [-v var] format [arguments]

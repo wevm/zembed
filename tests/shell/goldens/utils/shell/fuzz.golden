@@ -1,0 +1,114 @@
+# Goldens for tests/utils/shell/fuzz.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: an empty value matches a pattern that matches the empty string
+status: 0
+bash-n: 0
+--- stdout
+|R|R||R
+
+=== 1: [ and test name themselves in their messages
+status: 0
+bash-n: 0
+--- stdout
+|2
+|2
+|2
+|2
+--- stderr
+|bash: line 1: [: x: integer expected
+|bash: line 2: test: x: integer expected
+|bash: line 3: [: a: unary operator expected
+|bash: line 4: [: a: binary operator expected
+
+=== 2: -a after an operator is an operand
+status: 0
+bash-n: 0
+--- stdout
+|1
+|0
+|0
+
+=== 3: a command name that ends in a slash
+status: 0
+bash-n: 0
+--- stdout
+|127
+--- stderr
+|bash: line 1: x/: No such file or directory
+
+=== 4: division by zero names the divisor
+status: 1
+bash-n: 0
+--- stderr
+|bash: line 1: 5 / 0 : division by 0 (error token is "0 ")
+|bash: line 2: 1 + 5 /  0 * 3 : division by 0 (error token is "0 * 3 ")
+|bash: line 3: x /=  0 : division by 0 (error token is "0 ")
+|bash: line 4: 4 % ~-1 : division by 0 (error token is "~-1 ")
+
+=== 5: a missing ) or : names the last token
+status: 1
+bash-n: 0
+--- stderr
+|bash: line 1: ( 1 + 2 : missing `)' (error token is "2 ")
+|bash: line 1: 1 ? (2 : missing `)' (error token is "2 ")
+|bash: line 1: 1 ?2 : `:' expected for conditional expression (error token is "2 ")
+
+=== 6: a bad constant names only itself
+status: 1
+bash-n: 0
+--- stderr
+|bash: line 1: 1 + 1#1: invalid arithmetic base (error token is "1#1")
+|bash: line 1: 1 + 65#1: invalid arithmetic base (error token is "65#1")
+|bash: line 1: 1 + 2#2: value too great for base (error token is "2#2")
+|bash: line 1: 1 + 00#1: invalid number (error token is "00#1")
+|bash: line 1: 1 + 08#1: value too great for base (error token is "08#1")
+|bash: line 1: 1 + 2#: invalid integer constant (error token is "2#")
+|bash: line 1: 1 + 10#: invalid integer constant (error token is "10#")
+
+=== 7: the exponent operand is named from its last token
+status: 1
+bash-n: 0
+--- stderr
+|bash: line 1: 2 ** -1 : exponent less than 0 (error token is "1 ")
+|bash: line 2: 2 ** (-1) : exponent less than 0 (error token is ") ")
+
+=== 8: an empty subscript in arithmetic is zero
+status: 0
+bash-n: 0
+--- stdout
+|5
+
+=== 9: a variable's value is evaluated before a later assignment fails
+status: 1
+bash-n: 0
+--- stderr
+|bash: line 1: a.b.c: arithmetic syntax error: invalid arithmetic operator (error token is ".b.c")
+
+=== 10: extglob syntax without extglob is a syntax error
+status: 0
+bash-n: 0
+--- stdout
+|2
+--- stderr
+|bash: -c: line 1: syntax error near unexpected token `('
+|bash: -c: line 1: `case x in @(a|x)) echo yes;; esac'
+
+=== 11: a directory as a command
+status: 0
+bash-n: 0
+--- stdout
+|126
+--- stderr
+|bash: line 1: /usr/bin/: Is a directory
+
+=== 12: an inner redirection truncates a file an outer one still writes
+status: 0
+bash-n: 0
+--- stdout
+|0000000   a   b  \n  \0  \0  \0   z  \n
+|0000010
+--- file o
+|ab
+\\x00\x00\x00z

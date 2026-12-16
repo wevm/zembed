@@ -1,0 +1,24 @@
+# Goldens for tests/utils/sleep/fuzz.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (x86_64-pc-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: suffixes and sums
+status: 0
+bash-n: 0
+--- stdout
+|0
+
+=== 1: invalid intervals
+status: 0
+bash-n: 0
+--- stdout
+|1
+|1
+|1
+--- stderr
+|sleep: invalid time interval ‘1x’
+|Try 'sleep --help' for more information.
+|sleep: invalid time interval ‘-1’
+|Try 'sleep --help' for more information.
+|sleep: invalid time interval ‘’
+|Try 'sleep --help' for more information.
