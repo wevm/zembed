@@ -329,12 +329,13 @@ test "node: sees the volume's metadata and stamps the cell's clock" {
     try expectEqual(6, stat.gid);
     try expectEqual(1000, stat.atime_ms);
     try expectEqual(2000, stat.mtime_ms);
-    // A deterministic cell stamps its own clock, which a replay repeats.
+    // A deterministic cell stamps its own clock, which a replay repeats. The clock never reads
+    // earlier than `started_at`, which is past the sandbox clock's 1.7e12.
     var cell = try box.js.spawn("require('fs').writeFileSync('e', 'x')", .{
-        .deterministic = .{ .seed = 1, .started_at = 1000 },
+        .deterministic = .{ .seed = 1, .started_at = 1_800_000_000_000 },
     });
     cell.deinit();
-    try expectEqual(1000, (try box.fs.stat(.{ .path = "e" })).mtime_ms);
+    try expectEqual(1_800_000_000_000, (try box.fs.stat(.{ .path = "e" })).mtime_ms);
 }
 
 test "node: commits synchronous writes to a stored volume" {

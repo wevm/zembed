@@ -3,7 +3,15 @@
  * @module
  */
 import * as Fs from 'node:fs/promises'
-import { type Cell, type CellEvent, type Json, Sandbox, type Session } from 'zembed'
+import {
+  type Answer,
+  type Call,
+  type Cell,
+  type CellEvent,
+  type Json,
+  Sandbox,
+  type Session,
+} from 'zembed'
 import { memory } from 'zembed/stores'
 import { javascript, network, tool } from 'zembed/tools'
 
@@ -516,8 +524,9 @@ describe('restore', () => {
     }
   })
 
-  test('repeats a deterministic cell across a restore and ignores the sandbox sources', async () => {
-    // The sandbox sources would read 41, 9, 0.125 and 0x11 bytes. A deterministic cell reads none.
+  test('repeats a deterministic cell across a restore and keeps its clock floor', async () => {
+    // The sandbox clock reads 41, below `startedAt` and each `now`, so the clock moves only with
+    // `now`. The random source would draw 0.125 and 0x11 bytes, which a deterministic cell skips.
     const clock = { wall: () => 41, monotonic: () => 9 }
     const random = {
       number: () => 0.125,
@@ -566,7 +575,9 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
 
   test('replays a deterministic cell from its answers or reports where it diverged', async () => {
     const tracks: Json[] = []
+    // The clock reads 41, below every `now`, so both runs read the same time.
     await using sandbox = await Sandbox.create({
+      clock: { monotonic: () => 9, wall: () => 41 },
       tools: [
         javascript({ lib: ['web'] }),
         tool({ name: 'math', actions: { price: (input) => Number(input) * 21 } }),
@@ -634,6 +645,7 @@ text(JSON.stringify([k, r, a, e, f, b, Date.now(), end, tools.music.track('hat')
     expect(tracks).toStrictEqual(['kick', '', 'hat', 'hat'])
     expect(again.takeAnswers()).toStrictEqual([
       { call: { id: 4, input: 'end', name: 'ask', type: 'tool' }, value: 'done' },
+      { call: { type: 'clock' }, value: [[41, 1]] },
       { call: { ...kick, input: 'hat' }, sync: true, value: 'hat!' },
     ])
     again.close()
@@ -641,9 +653,10 @@ text(JSON.stringify([k, r, a, e, f, b, Date.now(), end, tools.music.track('hat')
     const changed = [
       stored[0]!,
       stored[1]!,
-      { ...stored[2]!, call: { ...stored[2]!.call, input: 'y' } },
+      { ...stored[2]!, call: { ...(stored[2]!.call as Call), input: 'y' } } as Answer,
     ]
-    const moved = [stored[0]!, { ...stored[1]!, call: { ...stored[1]!.call, id: 2 } }]
+    const price = stored[1] as { call: Call; value: Json }
+    const moved = [stored[0]!, { ...price, call: { ...price.call, id: 2 } }]
     const extra = [
       ...stored,
       { call: { id: 4, input: 'end', name: 'ask', type: 'tool' as const }, value: 1 },
@@ -667,6 +680,81 @@ text(JSON.stringify([k, r, a, e, f, b, Date.now(), end, tools.music.track('hat')
     const plain = sandbox.js.spawn("await tools.ask('x')")
     plain.resolve({ id: 1, value: null })
     expect(plain.takeAnswers()).toStrictEqual([])
+  })
+
+  test('records clock reads in a deterministic cell and replays them in order', async () => {
+    // The clock moves 0.5 ms at each read. The reads return 1000.5, 1001, 1001.5, 1002 and
+    // 1002.5, which floor to 1000, 1001, 1001, 1002 and 1002. The loop ends at 1002.
+    const clock = { reads: 0, time: 1000 }
+    const wall = () => {
+      clock.reads++
+      return (clock.time += 0.5)
+    }
+    await using sandbox = await Sandbox.create({
+      clock: { monotonic: () => 0, wall },
+      tools: [javascript()],
+    })
+    const source = `const t = Date.now()
+while (Date.now() - t < 2) {}
+const p = performance.now()
+const a = await tools.ask('x')
+text(JSON.stringify([t, Date.now(), p, a]))`
+    // A frozen clock would spin the loop until these checks run out.
+    const deterministic = { seed: 3, startedAt: 1000 }
+    const limits = { maxChecks: 1000 }
+    const run: [number, number][] = [
+      [1000, 1],
+      [1001, 2],
+      [1002, 2],
+    ]
+    const cell = sandbox.js.spawn(source, { deterministic, limits })
+    const first = cell.takeAnswers()
+    expect(first).toStrictEqual([{ call: { type: 'clock' }, value: run }])
+    const ask = { call: { id: 1, input: 'x', name: 'ask', type: 'tool' }, value: 7 } as const
+    const output = [{ type: 'text', text: '[1000,1003,2,7]' }]
+    expect(cell.resolve({ id: 1, value: 7 }).events).toStrictEqual(output)
+    expect(cell.takeAnswers()).toStrictEqual([ask, { call: { type: 'clock' }, value: [[1003, 1]] }])
+    expect(clock.reads).toBe(6)
+    cell.close()
+
+    // The replay returns the stored readings without reading the clock.
+    const stored = JSON.parse(JSON.stringify(first)) as typeof first
+    const again = sandbox.js.spawn(source, { answers: stored, deterministic })
+    expect(again.state).toStrictEqual({
+      events: [],
+      pending: [{ id: 1, input: 'x', name: 'ask', type: 'tool' }],
+      status: 'waiting',
+    })
+    expect(clock.reads).toBe(6)
+    expect(again.takeAnswers()).toStrictEqual(first)
+    expect(again.resolve({ id: 1, value: 7 }).events).toStrictEqual(output)
+    again.close()
+
+    // A read the answers lack, one read too few or too many, and an empty reading diverge.
+    const clocked = (value: [number, number][]) => ({ call: { type: 'clock' as const }, value })
+    const fewer = [clocked([run[0]!, run[1]!, [1002, 1]]), ask]
+    const more = [clocked([run[0]!, run[1]!, [1002, 3]])]
+    const empty = [clocked([[1000, 0]])]
+    for (const list of [[ask], fewer, more, empty])
+      expect(() => sandbox.js.spawn(source, { answers: list, deterministic })).toThrow(
+        expect.objectContaining({ code: 'diverged' }),
+      )
+
+    // On the host's real clock, a busy wait ends and adds about one reading per millisecond.
+    await using real = await Sandbox.create({ tools: [javascript()] })
+    const busy = real.js.spawn(
+      'const t = Date.now(); let n = 0; while (Date.now() - t < 20) n++; text(n)',
+      { deterministic },
+    )
+    expect(busy.state.status).toBe('ok')
+    const [reads] = busy.takeAnswers() as unknown as [{ value: [number, number][] }]
+    const span = reads.value.at(-1)![0] - reads.value[0]![0]
+    const total = reads.value.reduce((sum, reading) => sum + reading[1], 0)
+    const [line] = busy.state.events as readonly { text: string }[]
+    expect(span).toBeGreaterThanOrEqual(20)
+    expect(reads.value.length).toBeLessThanOrEqual(span + 1)
+    expect(total).toBe(Number(line!.text) + 2)
+    busy.close()
   })
 
   test('reports values stored before the snapshot and keeps them in the result', async () => {

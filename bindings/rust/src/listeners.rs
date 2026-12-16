@@ -35,7 +35,7 @@ impl From<&Event> for EventKind {
     fn from(event: &Event) -> Self {
         match event {
             Event::Call(Call::Timer { .. }) => Self::Timer,
-            Event::Call(Call::Tool { .. }) => Self::Tool,
+            Event::Call(Call::Tool { .. } | Call::Clock) => Self::Tool,
             Event::Cleared(_) => Self::TimerCleared,
             Event::Message { .. } => Self::Message,
             Event::Log(_) => Self::Log,

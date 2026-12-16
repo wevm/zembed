@@ -8,7 +8,7 @@ Without `number`, each `Math.random()` draws 53 bits from `bytes`. A host with o
 
 Fresh runs, nested runs, manual cells and sessions all read the same sources. `performance.now()` starts at 0 from the monotonic reading at the start of a run, and a restored cell keeps its original origin. The sources belong to the sandbox, so a [view](#scopes) cannot remove them.
 
-For a repeatable recovery, keep each observation in the application's journal and resume from the matching position. A snapshot cannot rewind an external clock. A [deterministic cell](#manual) needs no sources: it seeds its own clock and generator, and each answer moves its clock.
+For a repeatable recovery, keep each observation in the application's journal and resume from the matching position. A snapshot cannot rewind an external clock. A [deterministic cell](#manual) records each clock reading in its answers and draws from its own seed, so a replay from its answers repeats both.
 
 **Example: replay a recorded clock and random source.** The sources return the values a journal recorded on 1 January 2026. The script stamps a receipt with them.
 

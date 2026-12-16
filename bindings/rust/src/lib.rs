@@ -134,15 +134,19 @@ pub struct SpawnOptions<'a> {
     /// Settle these answers from [`Cell::take_answers`] in order before spawn returns, with the
     /// same source, options and `deterministic`. A run that makes another call or ends first
     /// returns [`Error::Diverged`]. A sync answer returns its reply to the guest's synchronous
-    /// tool call, and a changed or missing one returns [`Error::Diverged`]. No tool or timer
-    /// runs during the replay.
+    /// tool call, and a changed or missing one returns [`Error::Diverged`]. A clock run returns
+    /// its readings to the run's clock reads, and a read at another point returns
+    /// [`Error::Diverged`]. No tool or timer runs during the replay.
     pub answers: Vec<Answer>,
 }
 
 /// One settled call of a deterministic cell. Its JSON form matches the TypeScript `Answer`,
 /// so answers move between the TypeScript and Rust SDKs. A synchronous tool call sets `sync`:
 /// its call has id 0 and the name `tool.action`, and a failure records the message
-/// `Tool failed`. Synchronous file reads and crypto bytes are not answers.
+/// `Tool failed`. The clock reads between two other answers form one answer with
+/// [`Call::Clock`], whose value lists `[milliseconds, count]` readings: whole milliseconds since
+/// the Unix epoch and the consecutive reads that returned them. Synchronous file reads and
+/// crypto bytes are not answers.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Answer {
     /// The call as the cell made it.
@@ -172,9 +176,11 @@ pub enum Timers {
     Manual,
 }
 
-/// A repeatable cell. `Date` reads `started_at` until a settled call passes a later `now`,
-/// `performance.now()` counts from `started_at`, and `Math.random` and crypto bytes draw from
-/// `seed`. A snapshot keeps the clock and the generator.
+/// A repeatable cell. `Date` and `performance.now()` read the sandbox's clock in whole
+/// milliseconds, never earlier than `started_at`, a settled call's `now` or an earlier read, and
+/// the cell records each reading in its answers. `performance.now()` counts from `started_at`,
+/// and `Math.random` and crypto bytes draw from `seed`. A snapshot keeps the clock and the
+/// generator.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Deterministic {
     /// A nonzero seed.
@@ -305,6 +311,8 @@ pub enum Call {
         #[serde(rename = "delayMs")]
         delay_ms: u32,
     },
+    /// A run of clock reads in a deterministic cell's [`Answer`], never a pending call or event.
+    Clock,
 }
 
 impl Call {
@@ -312,6 +320,7 @@ impl Call {
     pub fn id(&self) -> u32 {
         match self {
             Self::Tool { id, .. } | Self::Timer { id, .. } => *id,
+            Self::Clock => 0,
         }
     }
 }

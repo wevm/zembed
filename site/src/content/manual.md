@@ -245,98 +245,98 @@ Each program prints `picnic is on` after one pass. The [TypeScript](https://gith
 
 **Pass `timers: 'manual'` to own time.** Each timer then stays in `pending` for the harness to fire with `resolve({ id })`. Zig passes `.timers = .manual`, Rust `SpawnOptions::default().timers(Timers::Manual)` and Swift `SpawnOptions(timers: .manual)`. The default `auto` fires timers inside the loop.
 
-**A deterministic cell runs the same way every time it gets the same answers.** Pass `deterministic: { seed, startedAt }` to `spawn`. `Math.random()` and `crypto` then draw from `seed`, and `Date` reads `startedAt` until an answer moves it. `performance.now()` counts from `startedAt`. The sandbox's `clock` and `random` sources no longer apply.
+**A deterministic cell runs the same way every time it gets the same answers.** Pass `deterministic: { seed, startedAt }` to `spawn`. `Math.random()` and `crypto` then draw from `seed`. `Date` and `performance.now()` read the sandbox's clock in whole milliseconds, and the cell records each reading in its answers. The clock never reads earlier than `startedAt`, an answer's `now` or an earlier reading. `performance.now()` counts from `startedAt`, and the sandbox's `random` source no longer applies.
 
-**Pass `now` with each answer.** `resolve({ id, value, now })` and `reject({ id, message, now })` move the clock to `now` before the guest reads the answer. The clock never runs backwards, so an earlier `now` keeps the current time. A cell without the mode ignores `now`. Rust passes it as the last argument of `resolve_at` and `reject_at`, and Swift as `now:` on `resolve` and `reject`.
+**Pass `now` with each answer.** `resolve({ id, value, now })` and `reject({ id, message, now })` raise the clock to `now` before the guest reads the answer. The clock never runs backwards, so an earlier `now` keeps the current time. A cell without the mode ignores `now`. Rust passes it as the last argument of `resolve_at` and `reject_at`, and Swift as `now:` on `resolve` and `reject`.
 
 A snapshot keeps the clock and the generator, so a restored cell continues the same sequence. The seed must be nonzero, and `startedAt` must be a finite number of milliseconds since the Unix epoch. Otherwise `spawn` fails with `invalid-limit`, `error.Limit` or `Error::Limit`.
 
-**Example: replay a release note.** The note's id and time come from the seed and the answer, so both runs print the same line.
+**Example: replay a release note.** The note's id comes from the seed and its time from the clock. The first run records both in its answers, so the replay publishes the same note.
 
 ```ts
-// Run the cell twice with one seed and one answer.
+// Replay a seeded cell and publish the same note.
 import { Sandbox } from 'zembed'
 
 await using sandbox = await Sandbox.create()
 
-const release = () => {
-  const cell = sandbox.js.spawn(
-    `
-    const id = Math.random().toString(36).slice(2, 8)
-    const version = await tools.version()
-    text(\`\${version} \${id} \${new Date().toISOString()}\`)`,
-    {
-      deterministic: { seed: 7, startedAt: Date.UTC(2026, 11, 15) }, // [!code highlight]
-    },
-  )
-  const call = cell.state.pending[0]!
-  const state = cell.resolve({
-    id: call.id,
-    now: Date.UTC(2026, 11, 15, 9, 30),
-    value: '1.4.0',
-  })
-  cell.close()
-  return state.events[0]
-}
+const source = `
+  const id = Math.random().toString(36).slice(2, 8)
+  const version = await tools.version()
+  await tools.publish(\`\${version} \${id} \${new Date().toISOString()}\`)`
+const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) } // [!code highlight]
 
-console.log(release())
-// { text: '1.4.0 tj1ffa 2026-12-15T09:30:00.000Z', type: 'text' }
+const first = sandbox.js.spawn(source, { deterministic })
+const state = first.resolve({ id: 1, value: '1.4.0' })
+const note = state.pending[0]?.input
+const answers = first.takeAnswers()
+first.close()
+
+const again = sandbox.js.spawn(source, { answers, deterministic })
+console.log(String(note).slice(0, 12)) // 1.4.0 tj1ffa
+console.log(again.state.pending[0]?.input === note) // true
 ```
 
 ```zig
-// Run the cell twice with one seed and one answer.
-// [!code highlight:5]
-var cell = try sandbox.js.spawn(
-    \\const id = Math.random().toString(36).slice(2, 8)
-    \\const version = await tools.version()
-    \\text(`${version} ${id} ${new Date().toISOString()}`)
-, .{ .deterministic = .{ .seed = 7, .started_at = 1797292800000 } });
-defer cell.deinit();
-const call = cell.state().pending[0];
-try cell.resolve(.{ .id = call.id, .now = 1797327000000, .value = "\"1.4.0\"" });
-// 1.4.0 tj1ffa 2026-12-15T09:30:00.000Z
+// Replay a seeded cell and publish the same note.
+// [!code highlight:1]
+const seeded: sdk.Deterministic = .{ .seed = 7, .started_at = 1797292800000 };
+
+var first = try sandbox.js.spawn(source, .{ .deterministic = seeded });
+defer first.deinit();
+try first.resolve(.{ .id = 1, .value = "\"1.4.0\"" });
+const note = first.state().pending[0].input;
+var answers = first.takeAnswers();
+defer answers.deinit();
+
+var again = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items });
+defer again.deinit();
+// again.state().pending[0].input equals note: "1.4.0 tj1ffa ..."
 ```
 
 ```rust
-// Run the cell twice with one seed and one answer.
-let mut cell = sandbox.js.spawn_with(
-    "const id = Math.random().toString(36).slice(2, 8)
-     const version = await tools.version()
-     text(`${version} ${id} ${new Date().toISOString()}`)",
-    SpawnOptions::default().deterministic(7, 1_797_292_800_000.0), // [!code highlight]
-)?;
-let id = cell.state().pending[0].id();
-let state =
-    cell.resolve_at(id, json!("1.4.0"), 1_797_327_000_000.0)?;
-// [Output(Text("1.4.0 tj1ffa 2026-12-15T09:30:00.000Z"))]
+// Replay a seeded cell and publish the same note.
+// [!code highlight:3]
+let seeded = || {
+    SpawnOptions::default().deterministic(7, 1_797_292_800_000.0)
+};
+
+let mut first = sandbox.js.spawn_with(SOURCE, seeded())?;
+let state = first.resolve(1, json!("1.4.0"))?;
+let note = waiting(&state.pending)?;
+let answers = first.take_answers();
+
+let again =
+    sandbox.js.spawn_with(SOURCE, seeded().answers(answers))?;
+assert_eq!(waiting(&again.state().pending)?, note);
+// "1.4.0 tj1ffa ..."
 ```
 
 ```swift
-// Run the cell twice with one seed and one answer.
-let cell = try sandbox.js.spawn(
-  """
-  const id = Math.random().toString(36).slice(2, 8)
-  const version = await tools.version()
-  text(`${version} ${id} ${new Date().toISOString()}`)
-  """,
-  // [!code highlight:2]
-  SpawnOptions(deterministic: Deterministic(
-    seed: 7, startedAt: 1_797_292_800_000))
-)
-let id = cell.state.pending[0].id
-let state = try cell.resolve(id, "1.4.0", now: 1_797_327_000_000)
-precondition(state.events == [
-  .output(.text("1.4.0 tj1ffa 2026-12-15T09:30:00.000Z"))
-])
+// Replay a seeded cell and publish the same note.
+let seeded = Deterministic(seed: 7, startedAt: 1_797_292_800_000) // [!code highlight]
+
+let first = try sandbox.js.spawn(
+  source, SpawnOptions(deterministic: seeded))
+let note = try first.resolve(1, "1.4.0").pending.first
+let answers = try first.takeAnswers()
+
+let again = try sandbox.js.spawn(
+  source, SpawnOptions(deterministic: seeded, answers: answers))
+precondition(again.state.pending.first == note)
+// 1.4.0 tj1ffa ...
 ```
 
-Each run prints `1.4.0 tj1ffa 2026-12-15T09:30:00.000Z`. A different seed draws a different id, and a different `now` stamps a different time.
+Each program checks that the replay publishes the same note and prints `1.4.0 tj1ffa`. A different seed draws a different id. The [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/deterministic.ts), [Zig](https://github.com/wevm/zembed/blob/main/examples/deterministic.zig), [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/deterministic.rs) and [Swift](https://github.com/wevm/zembed/blob/main/bindings/swift/Examples/Deterministic/main.swift) examples run it.
 
 **Rebuild a deterministic cell from its answers.** `cell.takeAnswers()` returns each call the cell settled since the last take, with its value or message and `now`. The loop's answers to supplied tools count too. Store them as JSON, and pass them to `spawn` with the same source and seed as `answers`. The new cell settles them in order and stops where the first run waited. Zig takes them as `.answers` from `Cell.takeAnswers`, Rust as `SpawnOptions::answers` and Swift as `SpawnOptions(answers:)`.
 
 A replay checks each call the run makes against the stored answer. A different name or input, a missing call, or a run that ends first fails with `diverged`, `error.Diverged` or `Error::Diverged`. No tool or timer runs during the replay. Answers without `deterministic` fail with `invalid-limit`.
 
 A [sync tool](#custom-tools) call records an answer with `sync: true`, in order with the others. Its call has id 0 and the name `tool.action`, and a failure records the message `Tool failed`. A replay returns the stored reply without running the tool. Synchronous file reads and crypto bytes record no answer.
+
+**Clock reads record answers too.** The `Date` and `performance.now()` reads between two other answers form one answer with the call `{ type: 'clock' }`. Its value lists `[milliseconds, count]` readings: a reading of the sandbox's clock and the number of reads in a row that returned it. A replay returns the readings to the same reads in order. A read at another point, or another number of reads, fails with `diverged`.
+
+**A busy loop adds about one reading per millisecond.** Reads within one millisecond share a reading, so `while (Date.now() - t < 1500) {}` adds about 1,500 readings, or 30 KB of JSON, however often it reads. Take the answers at each wait to keep each batch small, and bound a run with `maxChecks`.
 
 **Example: resume after a restart.** The first process answers `version` and stores the answers. The next process replays them and waits on `approve` again.
 

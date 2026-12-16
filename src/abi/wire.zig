@@ -282,10 +282,11 @@ fn parseAnswer(arena: Allocator, item: Value) !sdk.Cell.Answered {
     const object = item.object;
     const call = try field(object, "call");
     if (call != .object) return error.InvalidJson;
-    const id = try field(call.object, "id");
-    if (id != .integer) return error.InvalidJson;
     const kind = try field(call.object, "type");
     if (kind != .string) return error.InvalidJson;
+    if (std.mem.eql(u8, kind.string, "clock")) return .{ .clock = try readings(arena, try field(object, "value")) };
+    const id = try field(call.object, "id");
+    if (id != .integer) return error.InvalidJson;
     var answer: sdk.Cell.Answered = .{ .call = if (std.mem.eql(u8, kind.string, "timer")) .{
         .id = @intCast(id.integer),
         .tool = "setTimeout",
@@ -305,6 +306,20 @@ fn parseAnswer(arena: Allocator, item: Value) !sdk.Cell.Answered {
     if (object.get("now")) |now| answer.now = try number(now);
     if (object.get("sync")) |sync| answer.sync = sync == .bool and sync.bool;
     return answer;
+}
+
+// A clock run's readings as `[milliseconds, count]` pairs. The replay rejects a negative reading
+// or a zero count as diverged, as it does in the SDKs that take typed answers.
+fn readings(arena: Allocator, value: Value) ![]const sdk.Cell.Reading {
+    if (value != .array) return error.InvalidJson;
+    const run = try arena.alloc(sdk.Cell.Reading, value.array.items.len);
+    for (value.array.items, run) |item, *reading| {
+        if (item != .array or item.array.items.len != 2) return error.InvalidJson;
+        const count = item.array.items[1];
+        if (count != .integer or count.integer < 0 or count.integer > std.math.maxInt(u32)) return error.InvalidJson;
+        reading.* = .{ .ms = try number(item.array.items[0]), .count = @intCast(count.integer) };
+    }
+    return run;
 }
 
 const RestoreJson = struct { limits: CellLimits = .{} };
@@ -457,6 +472,15 @@ pub fn writeAnswers(out: *Io.Writer, answers: []const sdk.Cell.Answered) Io.Writ
     try out.writeByte('[');
     for (answers, 0..) |answer, i| {
         if (i != 0) try out.writeByte(',');
+        if (answer.clock.len != 0) {
+            try out.writeAll("{\"call\":{\"type\":\"clock\"},\"value\":[");
+            for (answer.clock, 0..) |reading, at| {
+                if (at != 0) try out.writeByte(',');
+                try out.print("[{d},{d}]", .{ reading.ms, reading.count });
+            }
+            try out.writeAll("]}");
+            continue;
+        }
         try out.writeAll("{\"call\":");
         try writeCall(out, answer.call);
         if (answer.message) |message| {

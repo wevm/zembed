@@ -761,7 +761,9 @@ pub const Cell = struct {
         engine.image_script = image_script;
         engine.random_state = if (limits.seed != 0) limits.seed else drawSeed();
         assert(engine.random_state != 0);
-        // A recycled cell starts on the system clocks again until the host asks otherwise.
+        // A recycled cell starts on the system clocks again until the host asks otherwise. A
+        // deterministic cell's clock reader belongs to the host's record of the last run.
+        if (engine.deterministic) engine.journal = null;
         engine.deterministic = false;
         engine.fuel = cell.fuel;
         engine.clock = wallClock;
@@ -1014,9 +1016,9 @@ pub const Cell = struct {
         assert((vm.journal == null) == (sources == null));
     }
 
-    /// Make the run repeatable before it starts: `Date` reads `started_at` until `advance`
-    /// moves it, `performance.now()` counts from it, and `Math.random` and crypto bytes draw
-    /// from `seed`. Host clocks and sources no longer apply, and a snapshot keeps the mode.
+    /// Make the run repeatable before it starts: `Date` reads `started_at` until `advance` or
+    /// a `setClock` reader moves it, `performance.now()` counts from it, and `Math.random` and
+    /// crypto bytes draw from `seed`. Host sources no longer apply, and a snapshot keeps the mode.
     pub fn setDeterministic(cell: *Cell, seed: u64, started_at: f64) void {
         assert(seed != 0);
         assert(std.math.isFinite(started_at));
@@ -1032,6 +1034,19 @@ pub const Cell = struct {
         // The origin restarts from the seeded clock, so `performance.now()` reads 0 first.
         if (!cell.isolated) js.web.start(vm) catch {};
         assert(vm.now() == started_at);
+    }
+
+    /// Read a deterministic cell's clock from `clock`, which the host owns and rebinds after a
+    /// thaw. `Date` and `performance.now()` call it at each read. A host records each reading
+    /// and replays them in order, so a replay repeats the run. The clock never runs backwards.
+    /// Null keeps the clock where `advance` moved it. Other cells ignore it.
+    pub fn setClock(cell: *Cell, clock: ?Sources.Reader, context: ?*anyopaque) void {
+        const vm = cell.vm;
+        if (!vm.deterministic) return;
+        vm.journal = if (clock) |wall| .{ .context = context, .wall = wall } else null;
+        // Only the wall reader applies: `performance.now()` counts from it, and the seed draws.
+        assert(vm.journal == null or vm.journal.?.monotonic == null);
+        assert(vm.journal == null or vm.journal.?.number == null);
     }
 
     /// Move a deterministic cell's clock to `now` before the host settles a call. The clock

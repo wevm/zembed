@@ -362,8 +362,9 @@ pub const Vm = struct {
     /// host rebinds them after restore, as it does `sync_call`. Each reader takes `context`.
     journal: ?Sources = null,
     /// A deterministic cell reads `now_ms` as its only clock, which the host advances with
-    /// each settled call, and draws `Math.random` and crypto bytes from `random_state`. The
-    /// cell sets it after a thaw from its own snapshot header, so it is no snapshot scalar.
+    /// each settled call and each reading of `journal.wall`, and draws `Math.random` and crypto
+    /// bytes from `random_state`. The cell sets it after a thaw from its own snapshot header,
+    /// so it is no snapshot scalar.
     deterministic: bool = false,
     /// Whether `exit()` ran.
     exited: bool = false,
@@ -657,10 +658,18 @@ pub const Vm = struct {
         return n;
     }
 
-    /// The time in milliseconds that `Date` reads.
-    pub fn now(vm: *const Vm) f64 {
+    /// The time in milliseconds that `Date` reads. A deterministic cell reads its host's
+    /// reader, which records or replays each reading, and keeps the latest in `now_ms`.
+    pub fn now(vm: *Vm) f64 {
         if (vm.journal) |*s| {
-            if (s.wall) |f| return s.read(f);
+            if (s.wall) |f| {
+                const t = s.read(f);
+                if (!vm.deterministic) return t;
+                // The clock never runs backwards, even when the host's clock does.
+                if (t > vm.now_ms) vm.now_ms = t;
+                assert(vm.now_ms >= t);
+                return vm.now_ms;
+            }
         }
         const t = if (vm.clock) |c| c() else vm.now_ms;
         assert(!std.math.isNan(t));

@@ -174,7 +174,7 @@ type Owner = {
   narrow(tools?: readonly string[]): void
   close(): void
   exclusive<T>(operation: () => T): T
-  /** Route the cell's synchronous tool requests through `hook`. */
+  /** Route the cell's synchronous tool requests and clock reads through `hook`. */
   hook(hook: Wasm.Hook): void
   live(): number
   wasm: Wasm.Exports
@@ -235,9 +235,15 @@ function open(
   const pending = new Map<number, Call>()
   // Only a deterministic cell records, since only its run repeats from the same answers.
   const answers: Answer[] = []
-  // A replay moves one cursor through the answers. Settles and sync tool calls share it.
-  const tape = { cursor: 0, diverged: false, list: options.answers ?? [] }
-  if (options.record) owner.hook(sync)
+  // A replay moves one cursor through the answers. Settles, sync tool calls and clock reads
+  // share it. `reading` and `used` locate the next replayed read in the clock run at the cursor.
+  const tape = { cursor: 0, diverged: false, list: options.answers ?? [], reading: 0, used: 0 }
+  // The open clock run, the last answer, until another answer or a take.
+  let run: [number, number][] | undefined
+  if (options.record) {
+    owner.hook({ clock, tool: sync })
+    wasm.zcc_clock(handle, 1)
+  }
   let recover = options.restored === 'paused'
   // A session turn owns `finish`. Only a restored cell keeps waiting and recovers its writes.
   const restored = options.restored !== undefined && !options.finish
@@ -306,7 +312,7 @@ function open(
       throw new Errors.HostError('unknown-call', 'No such pending call.')
     const bytes = encoder.encode(serialize(reply.value))
     const call = pending.get(id)
-    if (options.record && call) answers.push(answer(call, reply))
+    if (options.record && call) keep(answer(call, reply))
     pending.delete(id)
     settled++
     if (reply.now !== undefined) wasm.zcc_advance(handle, reply.now)
@@ -331,12 +337,16 @@ function open(
   function replay(list: readonly Answer[]) {
     diverged()
     while (tape.cursor < list.length) {
-      while (state.status === 'paused') {
+      // A slice can read the clock or call a sync tool, which moves the cursor.
+      if (state.status === 'paused') {
         state = step(() => wasm.zcc_proceed(handle))
         diverged()
+        continue
       }
       const index = tape.cursor
       const recorded = list[index]!
+      if (isClock(recorded))
+        throw new Errors.HostError('diverged', `Answer ${index} holds clock reads the run skipped.`)
       const id = recorded.call.id
       const call = state.status === 'waiting' && !recorded.sync ? pending.get(id) : undefined
       if (!call)
@@ -356,7 +366,53 @@ function open(
 
   function diverged() {
     if (tape.diverged)
-      throw new Errors.HostError('diverged', 'A synchronous tool call differs from its answer.')
+      throw new Errors.HostError(
+        'diverged',
+        'A sync tool call or clock read differs from its answer.',
+      )
+  }
+
+  // Another answer closes the open clock run.
+  function keep(recorded: Answer) {
+    run = undefined
+    answers.push(recorded)
+  }
+
+  // Reads in a row that return one millisecond share a reading, so a busy loop adds at most one
+  // reading per millisecond it runs.
+  function clock(read: () => number): number {
+    const ms = (tape.cursor < tape.list.length ? replayed() : undefined) ?? whole(read())
+    const last = run?.at(-1)
+    if (last && last[0] === ms && last[1] < 0xffffffff) last[1]++
+    else if (run) run.push([ms, 1])
+    else {
+      run = [[ms, 1]]
+      answers.push({ call: { type: 'clock' }, value: run })
+    }
+    return ms
+  }
+
+  // A read where the answers hold another kind of answer, or a reading past the clock run,
+  // diverged. It reads the host's clock instead, so a busy loop still ends before spawn throws.
+  function replayed(): number | undefined {
+    if (tape.diverged) return undefined
+    const recorded = tape.list[tape.cursor]
+    const readings = recorded && isClock(recorded) ? recorded.value : undefined
+    const reading = Array.isArray(readings) ? readings[tape.reading] : undefined
+    if (!readings || !valid(reading)) {
+      tape.diverged = true
+      return undefined
+    }
+    tape.used++
+    if (tape.used === reading[1]) {
+      tape.used = 0
+      tape.reading++
+    }
+    if (tape.reading === readings.length) {
+      tape.reading = 0
+      tape.cursor++
+    }
+    return reading[0]
   }
 
   // A replay returns the recorded reply without running the tool. Past the tape, the tool runs.
@@ -374,7 +430,7 @@ function open(
     const reply = recorded ? ('message' in recorded ? null : { value: recorded.value }) : run()
     // The bridge's reply is `{ value }` or `{ failed: true }`, and the guest throws on failure.
     const value = reply && typeof reply === 'object' && 'value' in reply ? reply.value : undefined
-    answers.push({
+    keep({
       call,
       ...(value === undefined ? { message: 'Tool failed' } : { value }),
       sync: true,
@@ -517,7 +573,11 @@ function open(
     get state() {
       return state
     },
-    takeAnswers: () => answers.splice(0),
+    takeAnswers: () => {
+      // The next read opens a new clock run, since the taken one belongs to the caller.
+      run = undefined
+      return answers.splice(0)
+    },
   }
 }
 
@@ -528,7 +588,31 @@ function answer(call: Call, reply: { value: Json; failed: number; now?: number |
   return { call, value: reply.value, ...now }
 }
 
-function same(call: Call, recorded: Call) {
+function isClock(answer: Answer): answer is Extract<Answer, { call: { type: 'clock' } }> {
+  return answer.call.type === 'clock'
+}
+
+// Whole milliseconds, so the reads within one millisecond share a reading.
+function whole(time: number) {
+  const ms = Math.floor(time)
+  return Number.isFinite(ms) && ms >= 0 ? ms : 0
+}
+
+// A stored reading is `[milliseconds, count]`, with a count from 1 to 2^32 - 1.
+function valid(reading: unknown): reading is [number, number] {
+  return (
+    Array.isArray(reading) &&
+    reading.length === 2 &&
+    typeof reading[0] === 'number' &&
+    Number.isFinite(reading[0]) &&
+    reading[0] >= 0 &&
+    Number.isSafeInteger(reading[1]) &&
+    reading[1] >= 1 &&
+    reading[1] <= 0xffffffff
+  )
+}
+
+function same(call: Call, recorded: Answer['call']) {
   if (call.type === 'timer') return recorded.type === 'timer' && call.delayMs === recorded.delayMs
   return (
     recorded.type === 'tool' &&

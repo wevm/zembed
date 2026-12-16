@@ -1432,19 +1432,20 @@ fn node_fs_sees_the_metadata_and_stamps_the_cell_clock() -> Result<(), Box<dyn s
         (stat.mode, stat.uid, stat.gid, stat.atime_ms, stat.mtime_ms),
         (0o100_600, 5, 6, 1000.0, 2000.0)
     );
-    // A deterministic cell stamps its own clock, which a replay repeats.
+    // A deterministic cell stamps its own clock, which a replay repeats. The clock never reads
+    // earlier than `started_at`, which is past the sandbox clock.
     let cell = owner.js.spawn_with(
         "require('fs').writeFileSync('e', 'x')",
         zembed::SpawnOptions {
             deterministic: Some(zembed::Deterministic {
                 seed: 1,
-                started_at: 1000.0,
+                started_at: 1_800_000_000_000.0,
             }),
             ..Default::default()
         },
     )?;
     drop(cell);
-    assert_eq!(owner.fs.stat(b"e")?.mtime_ms, 1000.0);
+    assert_eq!(owner.fs.stat(b"e")?.mtime_ms, 1_800_000_000_000.0);
     Ok(())
 }
 

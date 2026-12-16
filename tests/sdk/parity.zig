@@ -133,6 +133,16 @@ fn parseAnswers(arena: std.mem.Allocator, text: []const u8) ![]const sdk.Cell.An
     for (items, answers) |item, *answer| {
         const object = item.object;
         const call = object.get("call").?.object;
+        if (std.mem.eql(u8, call.get("type").?.string, "clock")) {
+            const pairs = object.get("value").?.array.items;
+            const run = try arena.alloc(sdk.Cell.Reading, pairs.len);
+            for (pairs, run) |pair, *reading| reading.* = .{
+                .ms = @floatFromInt(pair.array.items[0].integer),
+                .count = @intCast(pair.array.items[1].integer),
+            };
+            answer.* = .{ .clock = run };
+            continue;
+        }
         const id: u32 = @intCast(call.get("id").?.integer);
         answer.* = .{ .call = if (std.mem.eql(u8, call.get("type").?.string, "timer")) .{
             .id = id,

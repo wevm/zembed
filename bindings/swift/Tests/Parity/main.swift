@@ -30,6 +30,7 @@ func describe(_ state: State) -> String {
     switch event {
     case .call(.tool(let id, let name, let input, _)): line += "\(name):\(id):\(input.text)|"
     case .call(.timer(let id, let delay)): line += "setTimeout:\(id):\(delay)|"
+    case .call(.clock): line += "clock|"
     case .output(.text(let text)): line += "text:\(text)|"
     case .output(.audio(let dataUrl)): line += "audio:\(dataUrl)|"
     case .output(.image): line += "image|"

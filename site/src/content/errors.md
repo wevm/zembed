@@ -36,7 +36,7 @@ Manual cells and sessions throw `Errors.HostError` for misuse of their own proto
 |`unknown-call`|The ID is not pending. A settled or cleared call takes no answer.|
 |`invalid-snapshot`|The bytes are damaged, or the heap ceiling or phase does not match.|
 |`stale-snapshot`|Another build or image wrote the snapshot. Restore it with that release.|
-|`diverged`|A replay met a call that its answers do not match, or the run ended first.|
+|`diverged`|A replay met a call or a clock read that its answers do not match, or the run ended first.|
 |`invalid-image`|The image came from another engine build or library, or its bytes are damaged.|
 |`image-setup`|A setup script failed. The message starts with the setup error's name.|
 |`invalid-policy`|The library selection, grants or inherited limits are invalid.|

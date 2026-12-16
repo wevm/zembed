@@ -11,6 +11,7 @@ const Sandbox = sdk.Sandbox;
 const expect = testing.expect;
 const expectEqual = testing.expectEqual;
 const expectEqualStrings = testing.expectEqualStrings;
+const expectEqualSlices = testing.expectEqualSlices;
 const expectError = testing.expectError;
 const expectExecError = host.expectExecError;
 
@@ -1570,10 +1571,14 @@ test "spawn: validates inputs, limits and storage before the cell starts" {
     try host.expectEvent(tools.state().events, 0, "42");
 }
 
-test "spawn: a deterministic cell reads only its seeded clock and generator" {
-    var box = try Sandbox.create(gpa, io, .{});
+test "spawn: a deterministic cell keeps its clock floor and draws from its seed" {
+    // The sandbox clock reads 111, so the clock starts at 1000 and moves only with `now`, never
+    // backwards. The random source would draw 0.25, which a deterministic cell never reads.
+    var box = try Sandbox.create(gpa, io, .{
+        .clock = .{ .wall = fixed.wall, .monotonic = fixed.monotonic },
+        .random = .{ .number = fixed.number, .bytes = fixed.bytes },
+    });
     defer box.deinit();
-    // The clock starts at 1000 and moves only with `now`, never backwards.
     const source =
         \\const before = [Date.now(), performance.now(), Math.random()]
         \\await tools.wait()
@@ -1594,6 +1599,7 @@ test "spawn: a deterministic cell reads only its seeded clock and generator" {
     };
     try expect(std.mem.startsWith(u8, straight, "[1000,0,"));
     try expect(std.mem.indexOf(u8, straight, ",2500,1500,2500,") != null);
+    try expect(std.mem.indexOf(u8, straight, "0.25") == null);
     // A restore keeps the clock and the generator, so the second half repeats exactly.
     var bytes: std.Io.Writer.Allocating = .init(gpa);
     defer bytes.deinit();
@@ -1613,12 +1619,116 @@ test "spawn: a deterministic cell reads only its seeded clock and generator" {
     try other.resolve(.{ .id = other.state().pending[0].id, .now = 2500 });
     try other.resolve(.{ .id = other.state().pending[0].id });
     try expect(!std.mem.eql(u8, straight, other.state().events[0].output.text));
-    var live = try box.js.spawn("await tools.wait(); text(Date.now() > 1e12)", .{});
+    var real = try Sandbox.create(gpa, io, .{});
+    defer real.deinit();
+    var live = try real.js.spawn("await tools.wait(); text(Date.now() > 1e12)", .{});
     defer live.deinit();
     try live.resolve(.{ .id = live.state().pending[0].id, .now = 5 });
     try host.expectEvent(live.state().events, 0, "true");
     try expectError(error.Limit, box.js.spawn("", .{ .deterministic = .{ .seed = 0, .started_at = 0 } }));
     try expectError(error.Limit, box.js.spawn("", .{ .deterministic = .{ .seed = 1, .started_at = -1 } }));
+}
+
+// A clock that moves 0.5 ms at each read, so every reading follows from the read count.
+const Stepper = struct {
+    time: f64 = 1000,
+    reads: u32 = 0,
+
+    fn wall(context: ?*anyopaque) f64 {
+        const self: *Stepper = @ptrCast(@alignCast(context.?));
+        self.time += 0.5;
+        self.reads += 1;
+        return self.time;
+    }
+
+    fn monotonic(_: ?*anyopaque) f64 {
+        return 0;
+    }
+};
+
+test "spawn: a deterministic cell records its clock reads and replays them in order" {
+    var clock: Stepper = .{};
+    var box = try Sandbox.create(gpa, io, .{
+        .clock = .{ .context = &clock, .wall = Stepper.wall, .monotonic = Stepper.monotonic },
+    });
+    defer box.deinit();
+    // The reads return 1000.5, 1001, 1001.5, 1002 and 1002.5, which floor to 1000, 1001, 1001,
+    // 1002 and 1002. The loop ends at 1002, and `performance.now()` counts from 1000.
+    const source =
+        \\const t = Date.now()
+        \\while (Date.now() - t < 2) {}
+        \\const p = performance.now()
+        \\const a = await tools.ask('x')
+        \\text(JSON.stringify([t, Date.now(), p, a]))
+    ;
+    const seeded: sdk.Deterministic = .{ .seed = 3, .started_at = 1000 };
+    const run: []const sdk.Cell.Reading = &.{
+        .{ .ms = 1000, .count = 1 },
+        .{ .ms = 1001, .count = 2 },
+        .{ .ms = 1002, .count = 2 },
+    };
+    // A frozen clock would spin the loop until these checks run out.
+    var cell = try box.js.spawn(source, .{ .deterministic = seeded, .limits = .{ .max_checks = 1000 } });
+    defer cell.deinit();
+    try expectEqual(.waiting, cell.state().status);
+    var first = cell.takeAnswers();
+    defer first.deinit();
+    try expectEqual(1, first.items.len);
+    try expectEqualSlices(sdk.Cell.Reading, run, first.items[0].clock);
+    try cell.resolve(.{ .id = 1, .value = "7" });
+    try host.expectEvent(cell.state().events, 0, "[1000,1003,2,7]");
+    var second = cell.takeAnswers();
+    defer second.deinit();
+    try expectEqual(2, second.items.len);
+    try expectEqualStrings("ask", second.items[0].call.tool);
+    try expectEqualSlices(sdk.Cell.Reading, &.{.{ .ms = 1003, .count = 1 }}, second.items[1].clock);
+    try expectEqual(6, clock.reads);
+
+    // The replay returns the readings without reading the clock and stops at the same wait.
+    var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = first.items });
+    defer again.deinit();
+    try expectEqual(.waiting, again.state().status);
+    try expectEqual(6, clock.reads);
+    var replayed = again.takeAnswers();
+    defer replayed.deinit();
+    try expectEqualSlices(sdk.Cell.Reading, run, replayed.items[0].clock);
+    try again.resolve(.{ .id = 1, .value = "7" });
+    try host.expectEvent(again.state().events, 0, "[1000,1003,2,7]");
+
+    // A read the answers lack, one read too few or too many, and an empty reading diverge.
+    const ask = second.items[0];
+    const short = [_]sdk.Cell.Reading{ run[0], run[1], .{ .ms = 1002, .count = 1 } };
+    const long = [_]sdk.Cell.Reading{ run[0], run[1], .{ .ms = 1002, .count = 3 } };
+    const fewer = [_]sdk.Cell.Answered{ .{ .clock = &short }, ask };
+    const more = [_]sdk.Cell.Answered{.{ .clock = &long }};
+    const empty = [_]sdk.Cell.Answered{.{ .clock = &.{.{ .ms = 1000, .count = 0 }} }};
+    for ([_][]const sdk.Cell.Answered{ &.{ask}, &fewer, &more, &empty }) |bad|
+        try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = bad }));
+
+    // On the host's real clock, a busy wait ends and adds about one reading per millisecond.
+    var real = try Sandbox.create(gpa, io, .{});
+    defer real.deinit();
+    const wait =
+        \\const t = Date.now()
+        \\let n = 0
+        \\while (Date.now() - t < 20) n++
+        \\text(n)
+    ;
+    var busy = try real.js.spawn(wait, .{ .deterministic = seeded });
+    defer busy.deinit();
+    try expectEqual(.ok, busy.state().status);
+    var reads = busy.takeAnswers();
+    defer reads.deinit();
+    try expectEqual(1, reads.items.len);
+    const readings = reads.items[0].clock;
+    const span = readings[readings.len - 1].ms - readings[0].ms;
+    try expect(span >= 20);
+    try expect(readings.len >= 2);
+    try expect(readings.len <= @as(usize, @intFromFloat(span)) + 1);
+    var total: u64 = 0;
+    for (readings) |reading| total += reading.count;
+    const n = try std.fmt.parseInt(u64, busy.state().events[0].output.text, 10);
+    try expectEqual(n + 2, total);
 }
 
 test "spawn: next runs supplied tools and timers and returns only the host's calls" {
@@ -1667,10 +1777,14 @@ test "spawn: next runs supplied tools and timers and returns only the host's cal
 }
 
 test "spawn: replays a deterministic cell from its answers or returns Diverged" {
-    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
-        .name = "math",
-        .actions = &.{.{ .name = "price", .run = host.price }},
-    }) } });
+    // The clock reads 111, below every `now`, so both runs read the same time.
+    var box = try Sandbox.create(gpa, io, .{
+        .clock = .{ .wall = fixed.wall, .monotonic = fixed.monotonic },
+        .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
+            .name = "math",
+            .actions = &.{.{ .name = "price", .run = host.price }},
+        }) },
+    });
     defer box.deinit();
     const source =
         \\const r = Math.random()
@@ -1702,12 +1816,14 @@ test "spawn: replays a deterministic cell from its answers or returns Diverged" 
     defer run.deinit();
     // The loop's own answer to the supplied price call is recorded with the host's answers.
     const list = answers.?.items;
-    try expectEqual(3, list.len);
+    try expectEqual(4, list.len);
     try expectEqualStrings("math.price", list[0].call.tool);
     try expectEqualStrings("21", list[0].value);
     try expectEqualStrings("no", list[1].message.?);
     try expectEqualStrings("{\"n\":21}", list[2].call.input);
     try expectEqual(3000, list[2].now.?);
+    // `Date.now()` runs before the last call, so its reading precedes that wait.
+    try expectEqualSlices(sdk.Cell.Reading, &.{.{ .ms = 111, .count = 1 }}, list[3].clock);
     // The replay stops at the call the original run waited on.
     var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = list });
     defer again.deinit();
@@ -1717,7 +1833,7 @@ test "spawn: replays a deterministic cell from its answers or returns Diverged" 
     try expectEqualStrings("\"end\"", again.state().pending[0].input);
     var replayed = again.takeAnswers();
     defer replayed.deinit();
-    try expectEqual(3, replayed.items.len);
+    try expectEqual(4, replayed.items.len);
     try again.resolve(.{ .id = 4, .value = "\"done\"" });
     try host.expectEvent(again.state().events, 0, run.output[0].text);
     // A changed input, a moved id and an answer past the run's end each diverge.
@@ -1725,7 +1841,7 @@ test "spawn: replays a deterministic cell from its answers or returns Diverged" 
     changed[1].call.input = "\"y\"";
     var moved = list[0..1].*;
     moved[0].call.id = 2;
-    const extra = [_]sdk.Cell.Answered{ list[0], list[1], list[2], .{
+    const extra = [_]sdk.Cell.Answered{ list[0], list[1], list[2], list[3], .{
         .call = .{ .id = 4, .tool = "ask", .input = "\"end\"" },
     }, list[0] };
     for ([_][]const sdk.Cell.Answered{ &changed, &moved, &extra }) |bad|

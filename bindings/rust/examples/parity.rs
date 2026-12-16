@@ -424,6 +424,7 @@ fn describe(state: &State, out: &mut impl Write) -> io::Result<()> {
             Event::Notice(text) => write!(out, "notice:{text}|"),
             Event::Yield => write!(out, "yield|"),
             Event::Output(Output::Image { .. }) => Err(io::Error::other("unexpected image")),
+            Event::Call(Call::Clock) => Err(io::Error::other("unexpected clock run")),
         }?;
     }
     if let Some(value) = &state.value {

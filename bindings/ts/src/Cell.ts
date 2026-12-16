@@ -39,8 +39,9 @@ export type Call =
  * One settled call of a deterministic cell, as `takeAnswers` returns it. Store answers as JSON
  * and pass them to `spawn` to rerun the cell to the same stop. A synchronous tool call is an
  * answer with `sync: true`, in order with the others. Its call has id 0 and the name
- * `tool.action`, and a failed one records the message `Tool failed`. Synchronous file reads
- * and crypto bytes are not answers.
+ * `tool.action`, and a failed one records the message `Tool failed`. The `Date` and
+ * `performance.now()` reads between two other answers form one answer with the call type
+ * `clock`. Synchronous file reads and crypto bytes are not answers.
  */
 export type Answer =
   | {
@@ -62,6 +63,17 @@ export type Answer =
       now?: number
       /** Present for a synchronous tool call, which a replay answers without the tool. */
       sync?: true
+    }
+  | {
+      /** A run of clock reads, which a replay returns to the same reads in order. */
+      call: { type: 'clock' }
+      /** Never set on a clock run. */
+      sync?: never
+      /**
+       * Each reading as `[milliseconds, count]`: whole milliseconds since the Unix epoch, and the
+       * consecutive reads that returned it. A busy loop adds about one reading per millisecond.
+       */
+      value: [number, number][]
     }
 
 /**
@@ -375,8 +387,9 @@ export declare namespace spawn {
      * Settle these answers from `takeAnswers` in order before `spawn` returns, with the same
      * source, options and `deterministic`. Throws `diverged` when the run makes another call
      * or ends first. A sync answer returns its reply to the guest's synchronous tool call, and a
-     * changed or missing one throws `diverged`. No tool or timer runs during the replay.
-     * Spawn only.
+     * changed or missing one throws `diverged`. A clock run returns its readings to the run's
+     * clock reads, and a read at another point throws `diverged`. No tool or timer runs during
+     * the replay. Spawn only.
      */
     answers?: readonly Answer[]
     /**
@@ -391,9 +404,11 @@ export declare namespace spawn {
      */
     context?: Json
     /**
-     * Repeat the run from the same answers. `Date` reads `startedAt` until a settled call passes
-     * a later `now`, `performance.now()` counts from `startedAt`, and `Math.random` and crypto
-     * bytes draw from `seed`, a nonzero integer. A snapshot keeps the clock and the generator.
+     * Repeat the run from the same answers. `Date` reads the sandbox's clock in whole
+     * milliseconds, never earlier than `startedAt`, a settled call's `now` or an earlier read.
+     * `performance.now()` counts from `startedAt`. Each read records its reading in the answers,
+     * and a replay returns the recorded readings in order. `Math.random` and crypto bytes draw
+     * from `seed`, a nonzero integer. A snapshot keeps the clock and the generator.
      */
     deterministic?: { seed: number | bigint; startedAt: number }
     /**

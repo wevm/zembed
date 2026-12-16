@@ -78,22 +78,39 @@ pub const Random = struct {
     bytes: *const fn (?*anyopaque, []u8) bool,
 };
 
-// A deterministic cell's answers and its replay cursor. Settles and synchronous tool calls
-// share them, so they live on the heap at an address the adapter keeps across cell moves.
+// A deterministic cell's answers and its replay cursor. Settles, synchronous tool calls and
+// clock reads share them, so they live on the heap at an address the adapter and the engine
+// keep across cell moves.
 const Tape = struct {
     arena: Arena,
     answers: std.ArrayList(Cell.Answered) = .empty,
     /// The answers `spawn` replays, borrowed from its caller until it returns.
     replay: []const Cell.Answered = &.{},
-    /// The next answer to replay. Settles and synchronous calls advance it in the run's order.
+    /// The next answer to replay. Settles, synchronous calls and clock runs advance it in the
+    /// run's order. A clock run advances it after its last reading.
     cursor: u32 = 0,
-    /// A synchronous call differed from the answer at the cursor. The replay fails after the step.
+    /// The reading of the clock run at the cursor that the next clock read replays, and the
+    /// reads of that reading already replayed.
+    reading: u32 = 0,
+    used: u32 = 0,
+    /// A synchronous call or a clock read differed from the answer at the cursor. The replay
+    /// fails after the step.
     diverged: bool = false,
+    /// A clock reading failed to record, so the answers no longer repeat the run.
+    lost: bool = false,
+    /// The readings of the open clock run, the last answer, until another answer or a take.
+    readings: std.ArrayList(Cell.Reading) = .empty,
+    /// The sandbox's clock, or the host's real clock when null.
+    clock: ?Clock,
+    io: Io,
 
     // Copies the answer into the arena, so it never borrows the caller's or the bridge's bytes.
     fn keep(tape: *Tape, answer: Cell.Answered) Allocator.Error!void {
+        assert(answer.clock.len == 0);
         const arena = tape.arena.allocator();
         try tape.answers.ensureUnusedCapacity(arena, 1);
+        // Another answer closes the open clock run.
+        tape.readings = .empty;
         var kept = answer;
         kept.call.tool = try arena.dupe(u8, answer.call.tool);
         kept.call.input = try arena.dupe(u8, answer.call.input);
@@ -101,6 +118,75 @@ const Tape = struct {
         if (answer.message) |message| kept.message = try arena.dupe(u8, message);
         tape.answers.appendAssumeCapacity(kept);
         assert(tape.answers.items.len != 0);
+    }
+
+    // The engine reads a deterministic cell's clock here at each `Date` or `performance.now()`
+    // read. A replay returns the recorded readings in order. Past them, the host's clock runs.
+    fn read(context: ?*anyopaque) callconv(.c) f64 {
+        const tape: *Tape = @ptrCast(@alignCast(context.?));
+        const ms = if (tape.cursor < tape.replay.len) tape.replayed() else tape.now();
+        assert(std.math.isFinite(ms));
+        assert(ms >= 0);
+        tape.record(ms) catch {
+            tape.lost = true;
+        };
+        return ms;
+    }
+
+    // Whole milliseconds, so the reads within one millisecond share a reading.
+    fn now(tape: *const Tape) f64 {
+        const ms = if (tape.clock) |clock| @floor(clock.wall(clock.context)) else ms: {
+            const ns = Io.Clock.real.now(tape.io).nanoseconds;
+            break :ms @as(f64, @floatFromInt(@divFloor(ns, std.time.ns_per_ms)));
+        };
+        return if (std.math.isFinite(ms) and ms >= 0) ms else 0;
+    }
+
+    // A read where the answers hold another kind of answer, or a reading past the clock run,
+    // diverged. It reads the host's clock, so a busy loop still ends before the replay fails.
+    fn replayed(tape: *Tape) f64 {
+        assert(tape.cursor < tape.replay.len);
+        if (tape.diverged) return tape.now();
+        const run = tape.replay[tape.cursor].clock;
+        if (tape.reading >= run.len) {
+            tape.diverged = true;
+            return tape.now();
+        }
+        const reading = run[tape.reading];
+        if (reading.count == 0 or !std.math.isFinite(reading.ms) or reading.ms < 0) {
+            tape.diverged = true;
+            return tape.now();
+        }
+        tape.used += 1;
+        if (tape.used == reading.count) {
+            tape.used = 0;
+            tape.reading += 1;
+        }
+        if (tape.reading == run.len) {
+            tape.reading = 0;
+            tape.cursor += 1;
+        }
+        return reading.ms;
+    }
+
+    // Reads in a row that return one millisecond share a reading, so a busy loop adds at most
+    // one reading per millisecond it runs.
+    fn record(tape: *Tape, ms: f64) Allocator.Error!void {
+        const arena = tape.arena.allocator();
+        const open = tape.readings.items.len != 0;
+        if (open) {
+            const last = &tape.readings.items[tape.readings.items.len - 1];
+            if (last.ms == ms and last.count < std.math.maxInt(u32)) {
+                last.count += 1;
+                return;
+            }
+        } else try tape.answers.ensureUnusedCapacity(arena, 1);
+        try tape.readings.append(arena, .{ .ms = ms, .count = 1 });
+        // The open run is the last answer, and its slice follows the readings as they grow.
+        if (open) {
+            tape.answers.items[tape.answers.items.len - 1].clock = tape.readings.items;
+        } else tape.answers.appendAssumeCapacity(.{ .clock = tape.readings.items });
+        assert(tape.answers.items[tape.answers.items.len - 1].clock.len != 0);
     }
 };
 
@@ -587,14 +673,17 @@ pub const Options = struct {
     /// Settle these answers from `Cell.takeAnswers` in order before `spawn` returns, with the
     /// same source, options and `deterministic`. A run that makes another call or ends first
     /// returns `error.Diverged`. A sync answer returns its reply to the guest's synchronous tool
-    /// call, and a changed or missing one returns `error.Diverged`. No tool or timer runs during
-    /// the replay.
+    /// call, and a changed or missing one returns `error.Diverged`. A clock run returns its
+    /// readings to the run's clock reads, and a read at another point returns `error.Diverged`.
+    /// No tool or timer runs during the replay.
     answers: []const Cell.Answered = &.{},
 };
 
-/// A repeatable cell. `Date` reads `started_at` until a settled call passes a later `now`,
-/// `performance.now()` counts from `started_at`, and `Math.random` and crypto bytes draw from
-/// `seed`. A snapshot keeps the clock and the generator.
+/// A repeatable cell. `Date` and `performance.now()` read the sandbox's clock in whole
+/// milliseconds, never earlier than `started_at`, a settled call's `now` or an earlier read, and
+/// the cell records each reading in its answers. `performance.now()` counts from `started_at`,
+/// and `Math.random` and crypto bytes draw from `seed`. A snapshot keeps the clock and the
+/// generator.
 pub const Deterministic = struct {
     /// A nonzero seed.
     seed: u64,
@@ -1341,18 +1430,27 @@ pub const Cell = struct {
     pub const Resolution = struct { id: u32, value: []const u8 = "null", now: ?f64 = null };
     pub const Rejection = struct { id: u32, message: []const u8, now: ?f64 = null };
 
-    /// One settled call of a deterministic cell, named apart from the action result `Answer`. A rejection sets `message`, and `value` stays
-    /// `null`. `now` is the clock the host passed with the answer. A synchronous tool call sets
-    /// `sync`: its call has id 0 and the name `tool.action`, and a failure records the message
-    /// `Tool failed`. Synchronous file reads and crypto bytes are not answers.
+    /// One settled call of a deterministic cell, named apart from the action result `Answer`.
+    /// A rejection sets `message`, and `value` stays `null`. `now` is the clock the host passed
+    /// with the answer. A synchronous tool call sets `sync`: its call has id 0 and the name
+    /// `tool.action`, and a failure records the message `Tool failed`. A run of clock reads
+    /// between two other answers sets `clock`, and its other fields keep their defaults.
+    /// Synchronous file reads and crypto bytes are not answers.
     pub const Answered = struct {
-        call: Call,
+        call: Call = .{ .id = 0, .tool = "", .input = "null" },
         value: []const u8 = "null",
         message: ?[]const u8 = null,
         now: ?f64 = null,
         /// A replay returns this reply to the guest's synchronous call without running the tool.
         sync: bool = false,
+        /// The readings `Date` and `performance.now()` returned, in order. A replay returns
+        /// them to the same reads, and a read at another point returns `error.Diverged`.
+        clock: []const Reading = &.{},
     };
+
+    /// Consecutive clock reads that returned one reading: whole milliseconds since the Unix
+    /// epoch from the sandbox's clock or the host's. A busy loop adds about one per millisecond.
+    pub const Reading = struct { ms: f64, count: u32 };
 
     /// Answers that `Cell.takeAnswers` moved out of a cell, all in one arena.
     pub const Answers = struct {
@@ -1388,18 +1486,23 @@ pub const Cell = struct {
         const taken: Answers = .{ .arena = tape.arena, .items = tape.answers.items };
         tape.arena = .init(gpa);
         tape.answers = .empty;
+        // The next read opens a new clock run, since the taken one belongs to the caller.
+        tape.readings = .empty;
         assert(tape.answers.items.len == 0);
         return taken;
     }
 
-    // Records the cell's answers from now on. The adapter shares the tape for synchronous calls.
+    // Records the cell's answers from now on. The adapter shares the tape for synchronous calls,
+    // and the engine reads the clock through it.
     fn record(cell: *Cell) Error!*Tape {
         assert(cell.tape == null);
         const gpa = cell.runtime.allocator;
         const tape = try gpa.create(Tape);
-        tape.* = .{ .arena = .init(gpa) };
+        const shared = cell.runtime.shared;
+        tape.* = .{ .arena = .init(gpa), .clock = shared.clock, .io = shared.io };
         cell.tape = tape;
         if (cell.adapter) |adapter| adapter.tape = tape;
+        cell.raw.setClock(Tape.read, tape);
         assert(cell.tape != null);
         return tape;
     }
@@ -1413,13 +1516,17 @@ pub const Cell = struct {
         defer tape.replay = &.{};
         if (tape.diverged) return error.Diverged;
         while (tape.cursor < answers.len) {
-            while (cell.current.status == .paused) {
+            // A slice can read the clock or call a sync tool, which moves the cursor.
+            if (cell.current.status == .paused) {
                 try cell.proceed();
                 if (tape.diverged) return error.Diverged;
+                continue;
             }
             const answer = answers[tape.cursor];
-            // A sync answer at the cursor while the run waits is a call the run never made.
-            if (answer.sync or cell.current.status != .waiting) return error.Diverged;
+            // A sync answer or a clock run at the cursor while the run waits is a call or a read
+            // the run never made.
+            if (answer.sync or answer.clock.len != 0) return error.Diverged;
+            if (cell.current.status != .waiting) return error.Diverged;
             const index = cell.find(answer.call.id) orelse return error.Diverged;
             if (!try sameCall(cell.runtime.allocator, cell.calls.items[index], answer.call))
                 return error.Diverged;
@@ -1433,7 +1540,7 @@ pub const Cell = struct {
         }
         // As after a thaw, the stop reports the pending list, not the replayed effects.
         cell.current.events = &.{};
-        assert(tape.answers.items.len >= answers.len);
+        assert(tape.cursor == answers.len);
     }
 
     fn sameCall(gpa: std.mem.Allocator, call: Call, recorded: Call) Error!bool {
@@ -1743,6 +1850,7 @@ pub const Cell = struct {
     }
 
     fn update(cell: *Cell, stop: backend.State) Error!void {
+        if (cell.tape) |tape| if (tape.lost) return error.OutOfMemory;
         _ = cell.scratch.reset(.retain_capacity);
         cell.steps += 1;
         cell.current = .{ .status = switch (stop) {

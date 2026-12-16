@@ -481,12 +481,13 @@ describe('metadata', () => {
     } finally {
       restored.close()
     }
-    // A deterministic cell stamps its own clock, which a replay repeats.
+    // A deterministic cell stamps its own clock, which a replay repeats. The clock never reads
+    // earlier than `startedAt`, which is past the sandbox clock.
     const cell = box.js.spawn(`require('fs').writeFileSync('e', 'x')`, {
-      deterministic: { seed: 1, startedAt: 1000 },
+      deterministic: { seed: 1, startedAt: 1_800_000_000_000 },
     })
     cell.close()
-    expect((await box.fs.stat('e')).mtimeMs).toBe(1000)
+    expect((await box.fs.stat('e')).mtimeMs).toBe(1_800_000_000_000)
   })
 })
 

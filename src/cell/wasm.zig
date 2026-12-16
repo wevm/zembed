@@ -16,6 +16,8 @@
 //! - `zcc_isolated(memory_bytes, fuel)` opens a fresh cell on the host clock and a drawn seed.
 //! - `zcc_journal(cell, on)` replaces both clocks and `Math.random` with the import
 //!   `zembed.journal(cell, kind)`, where kind 0 is wall time, 1 monotonic time and 2 a number.
+//!   `zcc_clock(cell, on)` reads a deterministic cell's clock from the same import with kind 3,
+//!   which the host records and replays.
 //!   `zcc_limit(cell)` distinguishes fuel (1) and heap (2) from guest failure (0).
 //! - `zcc_child` joins a budget borrowed from a waiting cell via `zcc_share` or owned
 //!   by the host between `zcc_tree` and `zcc_release`. It returns -1 for exhausted fuel.
@@ -202,6 +204,15 @@ export fn zcc_journal(cell: *Cell, on: u32) void {
         .monotonic = journalMonotonic,
         .number = journalNumber,
     });
+}
+
+fn journalClock(context: ?*anyopaque) callconv(.c) f64 {
+    return journal(@intCast(@intFromPtr(context.?)), 3);
+}
+
+/// Read a deterministic cell's clock from the host at each read. Other cells ignore it.
+export fn zcc_clock(cell: *Cell, on: u32) void {
+    cell.setClock(if (on == 0) null else journalClock, cell);
 }
 
 /// Seed a fresh cell's clock and generator before it starts. Returns -1 for a zero seed,

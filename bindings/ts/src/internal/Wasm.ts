@@ -16,6 +16,7 @@ export type Exports = {
   zcc_allocate(len: number): number
   zcc_bind?(cell: number): void
   zcc_child(tree: number, memory: number, fuel: bigint): number
+  zcc_clock(cell: number, on: number): void
   zcc_intl?(): number
   zcc_lib?(): number
   zcc_advance(cell: number, now: number): void
@@ -76,17 +77,22 @@ export function stamp(image: Uint8Array) {
   return { intl: (word & 4) !== 0, lib: word & 3 }
 }
 
-/**
- * Answers one synchronous tool request of a cell in place of its policy. `run` dispatches the
- * request to the policy's tool and returns its reply.
- */
-export type Hook = (input: unknown, run: () => Json) => Json
+/** A deterministic cell's hooks, which record and replay what its run reads from the host. */
+export type Hook = {
+  /** Return the clock reading for one `Date` or `performance.now()` read. `read` reads the host. */
+  clock: (read: () => number) => number
+  /**
+   * Answer one synchronous tool request in place of the policy. `run` dispatches the request to
+   * the policy's tool and returns its reply.
+   */
+  tool: (input: unknown, run: () => Json) => Json
+}
 
 /** Instantiate one WASI reactor per sandbox. */
 export async function load(
   options: CellOptions & Pick<Policy.Defaults, 'clock' | 'random'>,
   cells: {
-    /** Each deterministic cell's hook for its synchronous tool requests. */
+    /** Each deterministic cell's hooks for its synchronous tool requests and clock reads. */
     hooks?: Map<number, Hook>
     /** Each cell's host policy for its synchronous library requests. */
     policies: Map<number, Policy.Bound>
@@ -129,7 +135,7 @@ export async function load(
       // A deterministic cell records and replays its tool requests. Files and bytes pass by.
       const hook = hooks?.get(cell >>> 0)
       const tool = hook && Array.isArray(request) && request[0] === 'tool'
-      const reply = JSON.stringify(tool ? hook(request[1], run) : run())
+      const reply = JSON.stringify(tool ? hook.tool(request[1], run) : run())
       if (!reply || reply.length > capacity) return 0
       const bytes = new Uint8Array(memory.buffer, out >>> 0, capacity)
       const { read, written } = encoder.encodeInto(reply, bytes)
@@ -140,9 +146,12 @@ export async function load(
     }
   }
   // A throwing source reads as zero in the engine, never as a guest exception.
-  function journal(_cell: number, kind: number) {
+  function journal(cell: number, kind: number) {
     try {
-      if (kind === 0) return options.clock ? options.clock.wall() : Date.now()
+      const wall = () => (options.clock ? options.clock.wall() : Date.now())
+      // A deterministic cell records or replays each clock read. Without a hook it reads zero.
+      if (kind === 3) return hooks?.get(cell >>> 0)?.clock(wall) ?? 0
+      if (kind === 0) return wall()
       if (kind === 1) return options.clock ? options.clock.monotonic() : performance.now()
       if (options.random?.number) return options.random.number()
       const bytes = options.random?.bytes(8) ?? crypto.getRandomValues(new Uint8Array(8))

@@ -8,9 +8,17 @@ use std::sync::{
 };
 use support::wait;
 use zembed::{
-    Answer, Call, Deterministic, Error, Event, ExecOptions, Limits, Output, RunError, Sandbox,
-    SessionOptions, SpawnOptions, Status, Timers, Value, json, sandbox,
+    Answer, Call, Clock, Deterministic, Error, Event, ExecOptions, Limits, Output, RunError,
+    Sandbox, SessionOptions, SpawnOptions, Status, Timers, Value, json, sandbox,
 };
+
+// A clock that reads 41, below each test's `startedAt` and every `now`.
+fn low_clock() -> Clock {
+    Clock {
+        wall: Arc::new(|| 41.0),
+        monotonic: Arc::new(|| 9.0),
+    }
+}
 
 #[test]
 fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::error::Error>> {
@@ -193,7 +201,8 @@ fn restore_reports_stored_values_and_keeps_them_in_the_result()
 
 #[test]
 fn deterministic_cells_repeat_across_a_restore() -> Result<(), Box<dyn std::error::Error>> {
-    // The clock starts at 1000 and moves only with `now`, never backwards.
+    // The sandbox clock reads 41, so the clock starts at 1000 and moves only with `now`, never
+    // backwards.
     const SOURCE: &str = "
         const before = [Date.now(), performance.now(), Math.random()]
         await tools.wait()
@@ -207,7 +216,10 @@ fn deterministic_cells_repeat_across_a_restore() -> Result<(), Box<dyn std::erro
         }),
         ..Default::default()
     };
-    let sandbox = Sandbox::new()?;
+    let sandbox = Sandbox::create(sandbox::Create {
+        clock: Some(low_clock()),
+        ..Default::default()
+    })?;
     let mut straight = sandbox.js.spawn_with(SOURCE, seeded())?;
     straight.resolve_at(1, json!(null), 2500.0)?;
     let first = straight.resolve_at(2, json!(null), 500.0)?.events.clone();
@@ -235,6 +247,112 @@ fn deterministic_cells_repeat_across_a_restore() -> Result<(), Box<dyn std::erro
         ..Default::default()
     };
     assert!(matches!(sandbox.js.spawn_with("", zero), Err(Error::Limit)));
+    Ok(())
+}
+
+#[test]
+fn deterministic_cells_record_clock_reads_and_replay_them() -> Result<(), Box<dyn std::error::Error>>
+{
+    // The clock moves 0.5 ms at each read. The reads return 1000.5, 1001, 1001.5, 1002 and
+    // 1002.5, which floor to 1000, 1001, 1001, 1002 and 1002. The loop ends at 1002.
+    let reads = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&reads);
+    let wall: Arc<dyn Fn() -> f64 + Send + Sync> = Arc::new(move || {
+        let n = counted.fetch_add(1, Ordering::SeqCst) + 1;
+        1000.0 + f64::from(n) * 0.5
+    });
+    let sandbox = Sandbox::create(sandbox::Create {
+        clock: Some(Clock {
+            wall,
+            monotonic: Arc::new(|| 0.0),
+        }),
+        ..Default::default()
+    })?;
+    let source = "const t = Date.now()
+while (Date.now() - t < 2) {}
+const p = performance.now()
+const a = await tools.ask('x')
+text(JSON.stringify([t, Date.now(), p, a]))";
+    let seeded = || SpawnOptions::default().deterministic(3, 1000.0);
+    let run = json!([[1000, 1], [1001, 2], [1002, 2]]);
+    // A frozen clock would spin the loop until these checks run out.
+    let limits = Limits {
+        max_checks: 1000,
+        ..Limits::default()
+    };
+    let mut cell = sandbox
+        .js
+        .spawn_with(source, SpawnOptions { limits, ..seeded() })?;
+    let first = cell.take_answers();
+    assert_eq!(
+        serde_json::to_value(&first)?,
+        json!([{ "call": { "type": "clock" }, "value": run }])
+    );
+    let output = vec![Event::Output(Output::Text("[1000,1003,2,7]".into()))];
+    assert_eq!(cell.resolve(1, 7)?.events, output);
+    let second = serde_json::to_value(cell.take_answers())?;
+    let ask =
+        json!({ "call": { "id": 1, "input": "x", "name": "ask", "type": "tool" }, "value": 7 });
+    assert_eq!(
+        second,
+        json!([ask, { "call": { "type": "clock" }, "value": [[1003, 1]] }])
+    );
+    assert_eq!(reads.load(Ordering::SeqCst), 6);
+    // The replay returns the stored readings without reading the clock.
+    let mut again = sandbox
+        .js
+        .spawn_with(source, seeded().answers(first.clone()))?;
+    assert_eq!(again.state().status, Status::Waiting);
+    assert_eq!(reads.load(Ordering::SeqCst), 6);
+    assert_eq!(again.take_answers(), first);
+    assert_eq!(again.resolve(1, 7)?.events, output);
+    // A read the answers lack, one read too few or too many, and an empty reading diverge.
+    let clocked = |value: Value| json!({ "call": { "type": "clock" }, "value": value });
+    for bad in [
+        json!([ask]),
+        json!([clocked(json!([[1000, 1], [1001, 2], [1002, 1]])), ask]),
+        json!([clocked(json!([[1000, 1], [1001, 2], [1002, 3]]))]),
+        json!([clocked(json!([[1000, 0]]))]),
+    ] {
+        let answers: Vec<Answer> = serde_json::from_value(bad)?;
+        let spawned = sandbox.js.spawn_with(source, seeded().answers(answers));
+        assert_eq!(spawned.err(), Some(Error::Diverged));
+    }
+    // On the host's real clock, a busy wait ends and adds about one reading per millisecond.
+    let real = Sandbox::new()?;
+    let mut busy = real.js.spawn_with(
+        "const t = Date.now(); let n = 0; while (Date.now() - t < 20) n++; text(n)",
+        seeded(),
+    )?;
+    assert_eq!(busy.state().status, Status::Ok);
+    let [Event::Output(Output::Text(n))] = busy.state().events.as_slice() else {
+        return Err("expected one text".into());
+    };
+    let n: u64 = n.parse()?;
+    let answers = busy.take_answers();
+    let [
+        Answer {
+            value: Some(Value::Array(readings)),
+            ..
+        },
+    ] = answers.as_slice()
+    else {
+        return Err("expected one clock run".into());
+    };
+    let ms = |at: usize| {
+        readings
+            .get(at)
+            .and_then(|pair| pair.get(0)?.as_u64())
+            .unwrap_or(0)
+    };
+    let span = ms(readings.len() - 1) - ms(0);
+    let total: u64 = readings
+        .iter()
+        .filter_map(|pair| pair.get(1)?.as_u64())
+        .sum();
+    assert!(span >= 20);
+    assert!(u64::try_from(readings.len())? <= span + 1);
+    assert_eq!(total, n + 2);
     Ok(())
 }
 
@@ -592,7 +710,9 @@ fn next_runs_supplied_tools_and_timers_and_returns_only_host_calls()
 #[test]
 fn replay_repeats_a_deterministic_cell_or_reports_divergence()
 -> Result<(), Box<dyn std::error::Error>> {
+    // The clock reads 41, below every `now`, so both runs read the same time.
     let sandbox = Sandbox::create(sandbox::Create {
+        clock: Some(low_clock()),
         tools: vec![
             sandbox::javascript(),
             sandbox::tool("math").action("price", |_, input: Value| async move {
@@ -634,7 +754,9 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
                 "call": { "id": 3, "input": { "n": 42 }, "name": "ask", "type": "tool" },
                 "now": 3000.0,
                 "value": 5
-            }
+            },
+            // `Date.now()` runs before the last call, so its reading precedes that wait.
+            { "call": { "type": "clock" }, "value": [[41, 1]] }
         ])
     );
     let stored: Vec<Answer> = serde_json::from_str(&serde_json::to_string(&answers)?)?;

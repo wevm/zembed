@@ -1,37 +1,38 @@
-//! Replay a seeded cell with the same answer and get the same release note.
+//! Replay a seeded cell from its answers and get the same release note.
 use std::io::{self, Write};
-use zembed::{Event, Output, Sandbox, SpawnOptions, json};
+use zembed::{Call, Sandbox, SpawnOptions, json};
 
-// The note's time and id come from the seed, not the machine, so a replay repeats them.
-fn release(sandbox: &Sandbox) -> io::Result<Vec<Event>> {
-    let mut cell = sandbox
-        .js
-        .spawn_with(
-            "const id = Math.random().toString(36).slice(2, 8)
-             const version = await tools.version()
-             text(`${version} ${id} ${new Date().toISOString()}`)",
-            SpawnOptions::default().deterministic(7, 1_797_292_800_000.0),
-        )
-        .map_err(io::Error::other)?;
-    let [call] = cell.state().pending.as_slice() else {
-        return Err(io::Error::other("expected the version call"));
+// The note's id comes from the seed and its time from the clock, which the answers record.
+const SOURCE: &str = "const id = Math.random().toString(36).slice(2, 8)
+const version = await tools.version()
+await tools.publish(`${version} ${id} ${new Date().toISOString()}`)";
+
+// The input of the call the cell waits on.
+fn waiting(pending: &[Call]) -> io::Result<String> {
+    let [Call::Tool { input, .. }] = pending else {
+        return Err(io::Error::other("expected the publish call"));
     };
-    let id = call.id();
-    let state = cell
-        .resolve_at(id, json!("1.4.0"), 1_797_327_000_000.0)
-        .map_err(io::Error::other)?;
-    Ok(state.events.clone())
+    Ok(input.to_string())
 }
 
 fn main() -> io::Result<()> {
     let sandbox = Sandbox::new().map_err(io::Error::other)?;
-    let events = release(&sandbox)?;
-    assert_eq!(
-        events,
-        [Event::Output(Output::Text(
-            "1.4.0 tj1ffa 2026-12-15T09:30:00.000Z".into()
-        ))]
-    );
-    assert_eq!(release(&sandbox)?, events);
-    writeln!(io::stdout(), "{events:?}")
+    let seeded = || SpawnOptions::default().deterministic(7, 1_797_292_800_000.0);
+
+    let mut first = sandbox
+        .js
+        .spawn_with(SOURCE, seeded())
+        .map_err(io::Error::other)?;
+    let state = first.resolve(1, json!("1.4.0")).map_err(io::Error::other)?;
+    let note = waiting(&state.pending)?;
+    let answers = first.take_answers();
+
+    // The replay reads the recorded clock, so it publishes the same note.
+    let again = sandbox
+        .js
+        .spawn_with(SOURCE, seeded().answers(answers))
+        .map_err(io::Error::other)?;
+    assert_eq!(waiting(&again.state().pending)?, note);
+    assert!(note.starts_with("\"1.4.0 tj1ffa "));
+    writeln!(io::stdout(), "{}", &note[1..13])
 }

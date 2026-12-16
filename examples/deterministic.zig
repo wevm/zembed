@@ -1,34 +1,34 @@
-//! Replay a seeded cell with the same answer and get the same release note.
+//! Replay a seeded cell from its answers and get the same release note.
 const std = @import("std");
 const sdk = @import("sdk");
+
+// The note's id comes from the seed and its time from the clock, which the answers record.
+const source =
+    \\const id = Math.random().toString(36).slice(2, 8)
+    \\const version = await tools.version()
+    \\await tools.publish(`${version} ${id} ${new Date().toISOString()}`)
+;
 
 pub fn main(init: std.process.Init) !void {
     var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{});
     defer sandbox.deinit();
+    const seeded: sdk.Deterministic = .{ .seed = 7, .started_at = 1797292800000 };
 
-    var first: [64]u8 = undefined;
-    const note = try release(sandbox, &first);
-    var second: [64]u8 = undefined;
-    if (!std.mem.eql(u8, note, try release(sandbox, &second))) return error.Unexpected;
-    if (!std.mem.eql(u8, note, "1.4.0 tj1ffa 2026-12-15T09:30:00.000Z")) return error.Unexpected;
+    var first = try sandbox.js.spawn(source, .{ .deterministic = seeded });
+    defer first.deinit();
+    try first.resolve(.{ .id = 1, .value = "\"1.4.0\"" });
+    const note = first.state().pending[0].input;
+    var answers = first.takeAnswers();
+    defer answers.deinit();
+
+    // The replay reads the recorded clock, so it publishes the same note.
+    var again = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items });
+    defer again.deinit();
+    if (!std.mem.eql(u8, again.state().pending[0].input, note)) return error.Unexpected;
+    if (!std.mem.startsWith(u8, note, "\"1.4.0 tj1ffa ")) return error.Unexpected;
 
     var buffer: [256]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
-    try stdout.interface.print("{s}\n", .{note});
+    try stdout.interface.print("{s}\n", .{note[1..13]});
     try stdout.interface.flush();
-}
-
-// The note's time and id come from the seed, not the machine, so a replay repeats them.
-fn release(sandbox: sdk.Sandbox, out: []u8) ![]const u8 {
-    var cell = try sandbox.js.spawn(
-        \\const id = Math.random().toString(36).slice(2, 8)
-        \\const version = await tools.version()
-        \\text(`${version} ${id} ${new Date().toISOString()}`)
-    , .{ .deterministic = .{ .seed = 7, .started_at = 1797292800000 } });
-    defer cell.deinit();
-    const call = cell.state().pending[0];
-    try cell.resolve(.{ .id = call.id, .now = 1797327000000, .value = "\"1.4.0\"" });
-    const text = cell.state().events[0].output.text;
-    @memcpy(out[0..text.len], text);
-    return out[0..text.len];
 }

@@ -130,7 +130,9 @@ public struct Scoped: Sendable {
   }
 }
 
-/// A repeatable cell's seed and start time.
+/// A repeatable cell's seed and start time. The cell's clock reads the sandbox's clock in whole
+/// milliseconds, never earlier than `startedAt` or a settled call's `now`, and records each
+/// reading in its answers. `Math.random` and crypto bytes draw from `seed`.
 public struct Deterministic: Sendable {
   public var seed: UInt64
   /// Milliseconds since the Unix epoch.

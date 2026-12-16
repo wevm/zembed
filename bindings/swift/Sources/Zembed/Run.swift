@@ -31,11 +31,14 @@ public struct Log: Sendable, Equatable {
 public enum Call: Sendable, Equatable {
   case tool(id: UInt32, name: String, input: Json, omitted: Bool)
   case timer(id: UInt32, delayMs: UInt32)
+  /// A run of clock reads in a deterministic cell's `Answer`, never a pending call or event.
+  case clock
 
-  /// The call's id within its cell.
+  /// The call's id within its cell, or 0 for a clock run.
   public var id: UInt32 {
     switch self {
     case .tool(let id, _, _, _), .timer(let id, _): id
+    case .clock: 0
     }
   }
 
@@ -43,6 +46,7 @@ public enum Call: Sendable, Equatable {
     let id = UInt32(json["id"]?.number ?? 0)
     switch json["type"]?.string {
     case "timer": self = .timer(id: id, delayMs: UInt32(json["delayMs"]?.number ?? 0))
+    case "clock": self = .clock
     case "tool":
       self = .tool(
         id: id, name: json["name"]?.string ?? "", input: json["input"] ?? .null,
@@ -58,6 +62,7 @@ public enum Call: Sendable, Equatable {
       omitted
         ? ["type": "tool", "id": .number(Double(id)), "name": .string(name), "input": input, "omitted": true]
         : ["type": "tool", "id": .number(Double(id)), "name": .string(name), "input": input]
+    case .clock: ["type": "clock"]
     }
   }
 }
@@ -179,7 +184,10 @@ public enum RunError: Error, Sendable, Equatable {
 }
 
 /// One settled call of a deterministic cell, which `SpawnOptions.answers` replays. `json` is
-/// the TypeScript SDK's form, so a harness can store answers from any SDK.
+/// the TypeScript SDK's form, so a harness can store answers from any SDK. The clock reads
+/// between two other answers form one answer with the call `.clock`, whose value lists
+/// `[milliseconds, count]` readings: whole milliseconds since the Unix epoch and the
+/// consecutive reads that returned them.
 public struct Answer: Sendable, Equatable {
   public var call: Call
   public var value: Json?

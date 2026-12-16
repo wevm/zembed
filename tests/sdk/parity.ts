@@ -95,16 +95,17 @@ const cases = [
     resume: 'waiting[1,]ok[]text:[42,[1,2,255],"refused",[7]]|',
   },
   {
-    // A seeded cell reads its clock and generator from the snapshot, and moves its clock only
-    // when a call settles with `now`. The expected numbers are xorshift64* from seed 7.
-    deterministic: { now: 1765843200250, seed: 7, startedAt: 1765843200000 },
+    // A seeded cell reads its clock and generator from the snapshot. Its clock never reads
+    // earlier than `startedAt` or a settled call's `now`, both past the hosts' clocks in 2100.
+    // The expected numbers are xorshift64* from seed 7.
+    deterministic: { now: 4102444800250, seed: 7, startedAt: 4102444800000 },
     source: `
       const before = [Date.now(), performance.now(), Math.random()]
       const n: number = await tools.a(1)
       text([...before, n, Date.now(), performance.now(), Math.random()])`,
     slice: 0,
     start: 'waiting[1,]a:1:1|',
-    resume: 'waiting[1,]ok[]text:[1765843200000,0,0.8202466665411988,42,1765843200250,250,' +
+    resume: 'waiting[1,]ok[]text:[4102444800000,0,0.8202466665411988,42,4102444800250,250,' +
       '0.9282901565044228]|',
   },
   {
