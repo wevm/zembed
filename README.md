@@ -118,13 +118,13 @@ The three SDKs share one [release](https://github.com/wevm/zembed/releases). The
 
 ```sh
 # TypeScript.
-npm install zembed
+npm install zembed@0.21.5
 
 # Zig.
-zig fetch --save git+https://github.com/wevm/zembed.git
+zig fetch --save git+https://github.com/wevm/zembed.git#v0.21.5
 
 # Rust.
-cargo add --git https://github.com/wevm/zembed zembed
+cargo add --git https://github.com/wevm/zembed --tag v0.21.5 zembed
 ```
 
 ## Tools
