@@ -783,7 +783,7 @@ fn waitOptions(sh: *Shell, argv: []const Bytes) ?WaitOptions {
             },
             else => {
                 report(sh, "wait", "-{c}: invalid option", .{c});
-                sh.report("wait: usage: wait [-fn] [-p var] [id ...]", .{});
+                sh.usage("wait: usage: wait [-fn] [-p var] [id ...]", .{});
                 return null;
             },
         };
@@ -894,7 +894,7 @@ pub fn jobs(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             'n' => {},
             else => {
                 report(sh, "jobs", "-{c}: invalid option", .{c});
-                sh.report(
+                sh.usage(
                     "jobs: usage: jobs [-lnprs] [jobspec ...] or jobs -x command [args]",
                     .{},
                 );

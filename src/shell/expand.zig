@@ -477,6 +477,14 @@ fn simpleParam(e: *Expander, index: u32, name: Bytes) Error!void {
     if (try emit(e, target, dq, v)) wordAt(e, index).at_empty = true;
 }
 
+/// The parameter as an unbound-variable error names it: with its subscript as written.
+fn subscripted(e: *Expander, spec: Spec) Error!Bytes {
+    assert(spec.name.len <= max_len);
+    assert(e.tasks.items.len <= max_tasks);
+    const sub = spec.sub orelse return spec.name;
+    return e.a.print("{s}[{s}]", .{ spec.name, sub });
+}
+
 fn checkSet(e: *Expander, name: Bytes, v: Val) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(name.len <= max_len);
@@ -865,7 +873,9 @@ fn resolve(e: *Expander, index: u32) Error!void {
         try lookup(e, spec.name, p.key);
     p = paramAt(e, index);
     if (spec.op.len == 0 or spec.op[0] == '@' or spec.op[0] == '!' or spec.length) {
-        if (!(spec.indirect and spec.sub != null and v.array)) try checkSet(e, spec.name, v);
+        if (!(spec.indirect and spec.sub != null and v.array)) {
+            try checkSet(e, try subscripted(e, spec), v);
+        }
         v = try simpleOp(e, spec, v, p.key);
         return finish(e, index, v);
     }
@@ -890,7 +900,7 @@ fn resolve(e: *Expander, index: u32) Error!void {
         },
         else => {},
     }
-    try checkSet(e, spec.name, v);
+    try checkSet(e, try subscripted(e, spec), v);
     return startPattern(e, index);
 }
 
@@ -1334,7 +1344,7 @@ fn substring(e: *Expander, p: ParamTask) Error!Val {
         if (length) |len| {
             if (len < 0) {
                 e.sh.report("{s}: substring expression < 0", .{try textOf(e, p.tmp2)});
-                return error.Expansion;
+                return error.Discard;
             }
             end = @min(n, off + len);
         }
@@ -1352,7 +1362,7 @@ fn substring(e: *Expander, p: ParamTask) Error!Val {
         end = if (len < 0) n + len else @min(n, off + len);
         if (end < off) {
             e.sh.report("{s}: substring expression < 0", .{try textOf(e, p.tmp2)});
-            return error.Expansion;
+            return error.Discard;
         }
     }
     return one(e.a, s[charOffset(s, @intCast(off))..charOffset(s, @intCast(end))]);

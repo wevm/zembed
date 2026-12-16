@@ -77,6 +77,19 @@ pub fn find(name: Bytes) ?Builtin {
     return table.get(name);
 }
 
+/// The builtins POSIX calls special, whose errors end a non-interactive POSIX shell.
+const specials = std.StaticStringMap(void).initComptime(.{
+    .{"break"}, .{":"},      .{"."},        .{"continue"}, .{"eval"}, .{"exec"},
+    .{"exit"},  .{"export"}, .{"readonly"}, .{"return"},   .{"set"},  .{"shift"},
+    .{"times"}, .{"trap"},   .{"unset"},    .{"source"},
+});
+
+pub fn isSpecial(name: Bytes) bool {
+    assert(name.len <= max_len);
+    assert(name.len > 0);
+    return specials.has(name);
+}
+
 pub fn isBuiltin(name: Bytes) bool {
     assert(name.len <= max_len);
     return table.has(name);
@@ -713,7 +726,7 @@ fn printf(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         target = name;
     }
     if (args.len == 0) {
-        sh.report("printf: usage: printf [-v var] format [arguments]", .{});
+        sh.usage("printf: usage: printf [-v var] format [arguments]", .{});
         return 2;
     }
     var p: Printf = .{ .sh = sh, .a = sh.alloc(), .args = args[1..] };
@@ -779,8 +792,12 @@ fn returnFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         fail(sh, "return", "can only `return' from a function or sourced script", .{});
         return 2;
     }
-    sh.status = statusArg(sh, "return", argv) orelse 2;
+    const status = statusArg(sh, "return", argv);
+    sh.status = status orelse 2;
     sh.unwind = .{ .kind = .ret };
+    // A usage error in a special builtin ends a non-interactive POSIX shell.
+    const posix = sh.env.options.posix and !sh.env.options.interactive;
+    if (status == null and posix) sh.unwind = .{ .kind = .exit };
     return null;
 }
 
@@ -792,7 +809,7 @@ fn loopControl(sh: *Shell, argv: []const Bytes, kind: @FieldType(interp.Unwind, 
     if (argv.len > 1) {
         const v = number(argv[1]) orelse {
             fail(sh, name, "{s}: numeric argument required", .{argv[1]});
-            sh.status = 128;
+            sh.status = if (sh.env.options.posix) 2 else 128;
             sh.unwind = .{ .kind = .exit };
             return null;
         };
@@ -803,6 +820,7 @@ fn loopControl(sh: *Shell, argv: []const Bytes, kind: @FieldType(interp.Unwind, 
         count = @intCast(@min(v, 1 << 20));
     }
     if (sh.loops == 0) {
+        if (sh.env.options.posix) return 0;
         fail(sh, name, "only meaningful in a `for', `while', or `until' loop", .{});
         return 0;
     }
@@ -830,7 +848,7 @@ fn shift(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (argv.len > 1) {
         const v = number(argv[1]) orelse {
             fail(sh, "shift", "{s}: numeric argument required", .{argv[1]});
-            return 1;
+            return 2;
         };
         if (v < 0) {
             fail(sh, "shift", "{s}: shift count out of range", .{argv[1]});
@@ -840,7 +858,8 @@ fn shift(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     const pos = &sh.env.positional;
     if (n > pos.items.len) {
-        if (sh.env.options.shift_verbose) fail(sh, "shift", "{d}: shift count out of range", .{n});
+        const verbose = sh.env.options.shift_verbose or sh.env.options.posix;
+        if (verbose) fail(sh, "shift", "{d}: shift count out of range", .{n});
         return 1;
     }
     for (pos.items[0..n]) |p| sh.gpa.free(p);
@@ -868,12 +887,13 @@ fn source(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (args.len > 0 and eql(args[0], "--")) args = args[1..];
     if (args.len == 0) {
         fail(sh, argv[0], "filename argument required", .{});
-        sh.report("{s}: usage: {s} filename [arguments]", .{ argv[0], argv[0] });
+        sh.usage("{s}: usage: {s} filename [arguments]", .{ argv[0], argv[0] });
         return 2;
     }
     const a = sh.alloc();
     const text = sh.readPath(a, args[0]) catch {
         fail(sh, args[0], "No such file or directory", .{});
+        sh.special_error = true;
         return 1;
     };
     sh.status = 0;
@@ -964,7 +984,7 @@ fn pwd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         "-P",
     )) {
         fail(sh, "pwd", "{s}: invalid option", .{arg});
-        sh.report("pwd: usage: pwd [-LP]", .{});
+        sh.usage("pwd: usage: pwd [-LP]", .{});
         return 2;
     };
     try sh.print(1, "{s}\n", .{sh.env.cwd});
@@ -982,10 +1002,17 @@ fn unset(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             break;
         }
         for (argv[i][1..]) |c| switch (c) {
-            'f', 'v', 'n' => mode = c,
+            'f', 'v', 'n' => {
+                const both = (c == 'f' and mode == 'v') or (c == 'v' and mode == 'f');
+                if (both) {
+                    fail(sh, "unset", "cannot simultaneously unset a function and a variable", .{});
+                    return 1;
+                }
+                mode = c;
+            },
             else => {
                 fail(sh, "unset", "-{c}: invalid option", .{c});
-                sh.report("unset: usage: unset [-f] [-v] [-n] [name ...]", .{});
+                sh.usage("unset: usage: unset [-f] [-v] [-n] [name ...]", .{});
                 return 2;
             },
         };
@@ -996,12 +1023,22 @@ fn unset(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             if (sh.env.functions.fetchRemove(name)) |e| sh.gpa.free(e.key);
             continue;
         }
+        // Plain unset falls back to a function, so a name that is no variable name is no error.
+        if (mode == 0 and !validUnsetName(name)) continue;
         status |= try unsetVar(sh, name, mode == 'n');
         if (mode == 0 and sh.env.vars.get(name) == null) {
             if (sh.env.functions.fetchRemove(name)) |e| sh.gpa.free(e.key);
         }
     }
     return status;
+}
+
+/// Whether plain `unset` treats `raw` as a variable: a name, with or without a subscript.
+fn validUnsetName(raw: Bytes) bool {
+    assert(raw.len <= max_len);
+    const open = std.mem.findScalar(u8, raw, '[') orelse return syntax.isName(raw);
+    assert(open < raw.len);
+    return raw[raw.len - 1] == ']' and syntax.isName(raw[0..open]);
 }
 
 fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
@@ -1015,6 +1052,7 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
     };
     if (!syntax.isName(name)) {
         fail(sh, "unset", "`{s}': not a valid identifier", .{raw});
+        sh.special_error = true;
         return 1;
     }
     if (eql(name, "BASH_SOURCE") or eql(name, "BASH_LINENO") or eql(name, "BASH_ARGV")) {
@@ -1028,6 +1066,7 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
     if (nameref and !v.attrs.nameref) return 0;
     if (v.attrs.readonly) {
         fail(sh, "unset", "{s}: cannot unset: readonly variable", .{n});
+        sh.special_error = true;
         return 1;
     }
     if (key) |k| {
@@ -1133,13 +1172,13 @@ fn set(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
                 i += 1;
                 if (!sh.setOption(argv[i], on)) {
                     fail(sh, "set", "{s}: invalid option name", .{argv[i]});
-                    return 1;
+                    return 2;
                 }
                 continue;
             }
             if (!sh.setFlag(c, on)) {
                 fail(sh, "set", "{s}{c}: invalid option", .{ arg[0..1], c });
-                sh.report(
+                sh.usage(
                     "set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]",
                     .{},
                 );
@@ -1373,19 +1412,27 @@ fn shopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     var quiet = false;
     var print = false;
     var o_flag = false;
+    var set_and_unset = false;
     var i: u32 = 1;
     while (i < argv.len and argv[i].len > 1 and argv[i][0] == '-') : (i += 1) {
         for (argv[i][1..]) |c| switch (c) {
-            's', 'u' => mode = c,
+            's', 'u' => {
+                if (mode != 0 and mode != c) set_and_unset = true;
+                mode = c;
+            },
             'q' => quiet = true,
             'p' => print = true,
             'o' => o_flag = true,
             else => {
                 fail(sh, "shopt", "-{c}: invalid option", .{c});
-                sh.report("shopt: usage: shopt [-pqsu] [-o] [optname ...]", .{});
+                sh.usage("shopt: usage: shopt [-pqsu] [-o] [optname ...]", .{});
                 return 2;
             },
         };
+    }
+    if (set_and_unset) {
+        fail(sh, "shopt", "cannot set and unset shell options simultaneously", .{});
+        return 1;
     }
     const names = argv[i..];
     assert(names.len <= argv.len);
@@ -1553,6 +1600,18 @@ fn parseAttrs(sh: *Shell, name: Bytes, args: []const Bytes, out: *Attrs) ?u32 {
     return i;
 }
 
+/// The synopsis bash's usage line shows for each builtin `declare` serves.
+fn declareUsage(name: Bytes) Bytes {
+    assert(name.len > 0);
+    assert(name.len <= max_len);
+    if (eql(name, "export")) return "export [-fn] [name[=value] ...] or export -p [-f]";
+    if (eql(name, "readonly")) return "readonly [-aAf] [name[=value] ...] or readonly -p";
+    if (eql(name, "local")) return "local [option] name[=value] ...";
+    if (eql(name, "typeset")) return "typeset [-aAfFgiIlnrtux] name[=value] ... or " ++
+        "typeset -p [-aAfFilnrtux] [name ...]";
+    return "declare [-aAfFgiIlnrtux] name[=value] ... or declare -p [-aAfFilnrtux] [name ...]";
+}
+
 fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
@@ -1560,8 +1619,12 @@ fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     var at: Attrs = .{};
     if (eql(name, "export")) at.on.exported = true;
     if (eql(name, "readonly")) at.on.readonly = true;
+    if (argv.len > 1 and eql(argv[1], "--help")) {
+        try sh.print(1, "{s}: {s}\n", .{ name, declareUsage(name) });
+        return 2;
+    }
     const start = parseAttrs(sh, name, argv[1..], &at) orelse {
-        sh.report("{s}: usage: {s} [-aAfFgiIlnrtux] [name[=value] ...]", .{ name, name });
+        sh.usage("{s}: usage: {s}", .{ name, declareUsage(name) });
         return 2;
     };
     if (eql(name, "export") and at.on.nameref) {
@@ -1646,6 +1709,7 @@ fn declareOne(
     if (std.mem.findScalar(u8, name, '[')) |open| name = name[0..open];
     if (!syntax.isName(name) or empty_sub) {
         fail(sh, builtin, "`{s}': not a valid identifier", .{arg});
+        sh.special_error = true;
         return 1;
     }
     if (try badReference(sh, builtin, name, arg, at)) return 1;
@@ -1659,7 +1723,11 @@ fn declareOne(
     const target = if (at.on.nameref or at.off.nameref) name else sh.target(name);
     const v = try sh.env.vars.ensure(target);
     if (v.attrs.readonly and (eq != null or at.off.readonly)) {
-        fail(sh, builtin, "{s}: readonly variable", .{name});
+        // bash's `export` and `readonly` report an assignment error as an assignment does.
+        const special = eql(builtin, "export") or eql(builtin, "readonly");
+        if (special) sh.report("{s}: readonly variable", .{name});
+        if (!special) fail(sh, builtin, "{s}: readonly variable", .{name});
+        sh.special_error = true;
         return 1;
     }
     if ((at.off.indexed or at.off.assoc) and v.value != .scalar) {
@@ -2152,7 +2220,7 @@ fn typeFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             'f' => functions = false,
             else => {
                 fail(sh, "type", "-{c}: invalid option", .{c});
-                sh.report("type: usage: type [-afptP] name [name ...]", .{});
+                sh.usage("type: usage: type [-afptP] name [name ...]", .{});
                 return 2;
             },
         };
@@ -2234,7 +2302,7 @@ fn command(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             else => {
                 sh.default_path = false;
                 fail(sh, "command", "-{c}: invalid option", .{c});
-                sh.report("command: usage: command [-pVv] command [arg ...]", .{});
+                sh.usage("command: usage: command [-pVv] command [arg ...]", .{});
                 return 2;
             },
         };
@@ -2286,10 +2354,13 @@ fn let(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         return 1;
     }
     var v: i64 = 0;
-    for (argv[1..]) |expr| v = sh.arith(sh.alloc(), expr) catch |e| switch (e) {
-        error.Discard, error.Expansion => return 1,
-        else => |x| return x,
-    };
+    for (argv[1..]) |expr| {
+        sh.arith_label = "let";
+        v = sh.arith(sh.alloc(), expr) catch |e| switch (e) {
+            error.Discard, error.Expansion => return 1,
+            else => |x| return x,
+        };
+    }
     return @intFromBool(v == 0);
 }
 
@@ -2370,6 +2441,11 @@ fn trap(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (args.len > 0 and eql(args[0], "-p")) {
         print = true;
         args = args[1..];
+    }
+    if (args.len > 0 and args[0].len > 1 and args[0][0] == '-' and !eql(args[0], "--")) {
+        fail(sh, "trap", "-{c}: invalid option", .{args[0][1]});
+        sh.usage("trap: usage: trap [-Plp] [[action] signal_spec ...]", .{});
+        return 2;
     }
     if (args.len > 0 and eql(args[0], "--")) args = args[1..];
     if (args.len == 0 or print) {
@@ -2576,7 +2652,7 @@ fn getopts(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     if (argv.len < 3) {
-        sh.report("getopts: usage: getopts optstring name [arg ...]", .{});
+        sh.usage("getopts: usage: getopts optstring name [arg ...]", .{});
         return 2;
     }
     const spec = argv[1];
@@ -2704,7 +2780,16 @@ fn exec(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             i += 1;
             break;
         }
-        if (eql(argv[i], "-a")) i += 1;
+        if (eql(argv[i], "-a")) {
+            i += 1;
+            continue;
+        }
+        for (argv[i][1..]) |c| if (c != 'c' and c != 'l') {
+            fail(sh, "exec", "-{c}: invalid option", .{c});
+            sh.usage("exec: usage: exec [-cl] [-a name] [command [argument ...]] " ++
+                "[redirection ...]", .{});
+            return 2;
+        };
     }
     if (i >= argv.len) {
         const x = &sh.frames.items[index].kind.exec;
@@ -2784,7 +2869,7 @@ fn kill(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     if (i < argv.len and eql(argv[i], "--")) i += 1;
     if (i >= argv.len) {
-        sh.report(
+        sh.usage(
             "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ..." ++
                 " or kill -l [sigspec]",
             .{},

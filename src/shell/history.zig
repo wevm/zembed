@@ -178,7 +178,7 @@ const Request = struct {
 fn usage(sh: *Shell) void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
-    sh.report(
+    sh.usage(
         "history: usage: history [-c] [-d offset] [n] or history -anrw [filename] or " ++
             "history -ps arg [arg...]",
         .{},
@@ -464,7 +464,7 @@ pub fn fc(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             's' => return rerun(sh, argv[i + 1 ..]),
             else => {
                 sh.report("fc: -{c}: invalid option", .{c});
-                sh.report("fc: usage: fc [-e ename] [-lnr] [first] [last] or " ++
+                sh.usage("fc: usage: fc [-e ename] [-lnr] [first] [last] or " ++
                     "fc -s [pat=rep] [command]", .{});
                 return 2;
             },

@@ -277,7 +277,8 @@ const Compiler = struct {
     fn operandToken(c: *Compiler, tok: Token, operand: *bool) Error!bool {
         assert(c.lex.i <= c.lex.src.len);
         assert(operand.*);
-        c.lex.last = tok.at;
+        // The end keeps the operator before it, which bash names as the error token.
+        if (tok.kind != .end) c.lex.last = tok.at;
         switch (tok.kind) {
             .number => {
                 const v = number(tok.text) orelse {

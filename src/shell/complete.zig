@@ -128,10 +128,10 @@ fn usage(sh: *Shell, name: Bytes) void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     if (std.mem.eql(u8, name, "compgen")) {
-        sh.report("compgen: usage: compgen [-abcdefgjksuv] [-o option] [-A action] " ++
+        sh.usage("compgen: usage: compgen [-abcdefgjksuv] [-o option] [-A action] " ++
             "[-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] " ++
             "[-P prefix] [-S suffix] [word]", .{});
-    } else sh.report("complete: usage: complete [-abcdefgjksuv] [-pr] [-DEI] [-o option] " ++
+    } else sh.usage("complete: usage: complete [-abcdefgjksuv] [-pr] [-DEI] [-o option] " ++
         "[-A action] [-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] " ++
         "[-P prefix] [-S suffix] [name ...]", .{});
 }
@@ -401,7 +401,7 @@ pub fn compopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         }
         if (arg[1] != 'o' or i + 1 >= argv.len) {
             sh.report("compopt: {s}: invalid option", .{arg});
-            sh.report("compopt: usage: compopt [-o|+o option] [-DEI] [name ...]", .{});
+            sh.usage("compopt: usage: compopt [-o|+o option] [-DEI] [name ...]", .{});
             return 2;
         }
         const k = optionIndex(argv[i + 1]) orelse {
@@ -682,7 +682,7 @@ pub fn enable(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             'p', 's' => {},
             else => {
                 sh.report("enable: -{c}: invalid option", .{c});
-                sh.report("enable: usage: enable [-a] [-dnps] [-f filename] [name ...]", .{});
+                sh.usage("enable: usage: enable [-a] [-dnps] [-f filename] [name ...]", .{});
                 return 2;
             },
         };

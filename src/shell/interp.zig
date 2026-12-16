@@ -400,6 +400,8 @@ const Subshell = struct {
     /// A pipeline stage whose command is itself a subshell, which bash runs in the stage's
     /// process, so `$BASH_SUBSHELL` counts the two once.
     uncounted: bool = false,
+    /// The loops around a `( )` subshell, which `break` and `continue` inside it cannot leave.
+    loops: ?u32 = null,
 };
 
 /// The most `timeout` commands that nest.
@@ -474,6 +476,11 @@ pub const Shell = struct {
     getopt_index: u32 = 0,
     /// A DEBUG trap runs, so commands inside it run no other.
     in_debug: bool = false,
+    /// The builtin that ran met an error that ends a non-interactive POSIX shell even when
+    /// its status is tested, if the builtin is a special one.
+    special_error: bool = false,
+    /// The command an arithmetic error names before the expression: `((` or `let`.
+    arith_label: Bytes = "",
     /// The status the last DEBUG trap ended with, which `extdebug` reads to skip a command.
     debug_status: u8 = 0,
     /// A signal `kill` sent the shell itself, which its trap or default action handles next.
@@ -547,9 +554,26 @@ pub const Shell = struct {
             .{ sh.env.arg0, message },
         ) catch return else a.print(
             "{s}: line {d}: {s}\n",
-            .{ sh.env.arg0, sh.line, message },
+            .{ sh.errorName(), sh.line, message },
         ) catch return;
         sh.write(2, text) catch {};
+    }
+
+    /// The name a non-interactive shell's error starts with: the file the running code came
+    /// from, as bash's `get_name_for_error` takes `BASH_SOURCE[0]`, or else `$0`.
+    fn errorName(sh: *Shell) Bytes {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.env.arg0.len <= max_len);
+        const file = sh.currentFile();
+        if (file.len == 0 or std.mem.eql(u8, file, sh.mainFile())) return sh.env.arg0;
+        return file;
+    }
+
+    /// Writes a builtin's usage line, which bash's `builtin_usage` prints with no location.
+    pub fn usage(sh: *Shell, comptime fmt: []const u8, args: anytype) void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(fmt.len > 0);
+        sh.print(2, fmt ++ "\n", args) catch {};
     }
 
     /// Writes a syntax error. `bash -c` names its source `-c` in the error.
@@ -1149,13 +1173,18 @@ pub const Shell = struct {
         var m: arithmetic.Machine = .{ .arena = a, .env = env };
         const expr = std.mem.trimStart(u8, text, " \t\n");
         assert(expr.len <= text.len);
+        const label = sh.arith_label;
+        sh.arith_label = "";
         return m.eval(expr) catch |e| switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.Limit => error.Limit,
             error.Arith => {
                 const f = m.failure;
                 if (f.message.len == 0) return error.Expansion;
-                sh.report("{s}: {s} (error token is \"{s}\")", .{ f.expr, f.message, f.token });
+                const sep = if (label.len > 0) ": " else "";
+                sh.report("{s}{s}{s}: {s} (error token is \"{s}\")", .{
+                    label, sep, f.expr, f.message, f.token,
+                });
                 return error.Discard;
             },
         };
@@ -1401,6 +1430,7 @@ pub const Shell = struct {
             },
             .subshell => |s| {
                 if (s.uncounted) sh.subshell += 1;
+                if (s.loops) |n| sh.loops = n;
                 sh.restore(s.saved);
             },
         }
@@ -1818,15 +1848,38 @@ pub const Shell = struct {
                 const stays = sh.env.options.interactive and sh.topLevel();
                 sh.unwind = .{ .kind = if (stays) .discard else .exit };
             },
-            error.Discard => {
+            // An expansion error drops the rest of the command line, as bash's
+            // `jump_to_top_level (DISCARD)` does, and `set -e` ends the shell after one.
+            error.Discard, error.Expansion => {
                 sh.status = 1;
-                sh.unwind = .{ .kind = .discard };
+                const exits = err == error.Expansion and sh.env.options.errexit and
+                    !sh.env.options.interactive;
+                sh.unwind = .{ .kind = if (exits) .exit else .discard };
             },
             else => {
+                const special = err == error.Redirect and try sh.namesSpecial();
                 sh.status = 1;
                 sh.pop();
+                // POSIX ends a non-interactive shell when a special builtin's redirection fails.
+                if (special) sh.unwind = .{ .kind = .exit };
             },
         }
+    }
+
+    /// Whether the command of the top frame names a special builtin in a non-interactive
+    /// POSIX shell.
+    fn namesSpecial(sh: *Shell) Error!bool {
+        assert(sh.frames.items.len > 0);
+        assert(sh.timeout_count <= max_timeouts);
+        if (!sh.env.options.posix or sh.env.options.interactive) return false;
+        const f = sh.topFrame();
+        if (f.kind != .exec) return false;
+        const x = &f.kind.exec;
+        if (x.cmd.kind != .simple or x.cmd.kind.simple.len == 0) return false;
+        const words = x.cmd.kind.simple[0..1];
+        const fields = expand.fields(sh, sh.alloc(), x.subs.items, words) catch return false;
+        if (fields.len == 0 or fields[0].len == 0) return false;
+        return builtins.isSpecial(fields[0]);
     }
     fn unwindStep(sh: *Shell) void {
         assert(sh.frames.items.len <= max_frames);
@@ -2146,7 +2199,11 @@ pub const Shell = struct {
             sh.unwind = .{ .kind = .exit };
             return;
         }
+        // A syntax error in a sourced file or an eval ends a non-interactive POSIX shell.
+        const posix = sh.env.options.posix and !sh.env.options.interactive;
+        const fatal = posix and (p.kind == .source or p.kind == .eval);
         sh.pop();
+        if (fatal) sh.unwind = .{ .kind = .exit };
     }
 
     fn stepList(sh: *Shell, index: u32) Error!void {
@@ -2605,6 +2662,21 @@ pub const Shell = struct {
         if (move and from != fd) try sh.setFd(index, from, null);
     }
 
+    /// The error bash meets opening a path the volume refuses: a path outside the shell's
+    /// tree exists only as a directory the sandbox shows, so reading it finds nothing, and
+    /// a file created in a missing directory is missing too. A file at `/` stays refused.
+    fn openError(sh: *Shell, path: Bytes, err: Error, writing: bool) Error {
+        assert(path.len > 0);
+        assert(sh.frames.items.len <= max_frames);
+        if (err != error.Denied) return err;
+        const a = sh.alloc();
+        if (!writing) return if (sh.exists(a, path)) err else error.NotFound;
+        const full = sh.resolve(a, path) catch return err;
+        const slash = std.mem.findScalarLast(u8, full, '/') orelse return err;
+        if (slash == 0) return err;
+        return if (sh.isDir(a, full[0..slash])) err else error.NotFound;
+    }
+
     fn openPath(sh: *Shell, index: u32, fd: u32, op: syntax.RedirectOp, path: Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -2641,7 +2713,7 @@ pub const Shell = struct {
         if (op == .read or op == .read_write) {
             const data = sh.readPath(a, path) catch |e| blk: {
                 if (op == .read_write and e == error.NotFound) break :blk "";
-                sh.report("{s}: {s}", .{ path, ioMessage(e) });
+                sh.report("{s}: {s}", .{ path, ioMessage(sh.openError(path, e, false)) });
                 return error.Redirect;
             };
             const in = try sh.newIn(index, data);
@@ -2662,7 +2734,7 @@ pub const Shell = struct {
             }
         }
         _ = sh.fileOp(if (append) .append else .put, path, "") catch |e| {
-            sh.report("{s}: {s}", .{ path, ioMessage(e) });
+            sh.report("{s}: {s}", .{ path, ioMessage(sh.openError(path, e, true)) });
             return error.Redirect;
         };
         const o = try sh.newOut(index, .file, try sh.gpa.dupe(u8, try sh.resolve(a, path)));
@@ -2679,10 +2751,11 @@ pub const Shell = struct {
             .group => |body| return sh.push(.{ .list = .{ .cmds = body } }),
             .subshell => |body| {
                 const saved = try sh.enterSubshell();
-                sh.push(.{ .subshell = .{ .saved = saved } }) catch |e| {
+                sh.push(.{ .subshell = .{ .saved = saved, .loops = sh.loops } }) catch |e| {
                     sh.restore(saved);
                     return e;
                 };
+                sh.loops = 0;
                 return sh.push(.{ .list = .{ .cmds = body } });
             },
             .function => |f| {
@@ -2703,8 +2776,10 @@ pub const Shell = struct {
                     .{ .mode = .arith },
                 );
                 if (sh.env.options.xtrace) try sh.trace(&.{ "((", expanded, "))" });
+                sh.arith_label = "((";
+                // An assignment to a readonly variable fails `(( ))` without dropping the line.
                 const value = sh.arith(sh.alloc(), expanded) catch |e| switch (e) {
-                    error.Discard => {
+                    error.Discard, error.Expansion => {
                         sh.status = 1;
                         return sh.pop();
                     },
@@ -2857,6 +2932,7 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
         const expanded = try expand.string(sh, sh.alloc(), x.subs.items, text, .{ .mode = .arith });
+        sh.arith_label = "((";
         return sh.arith(sh.alloc(), expanded);
     }
 
@@ -3189,16 +3265,31 @@ pub const Shell = struct {
             );
             const on = !completion.disabled(sh, name);
             if (options.builtins and on) if (builtins.find(name)) |b| {
+                sh.special_error = false;
                 const status = try b(sh, index, argv);
                 if (status) |s| {
                     sh.status = s;
                     const frames = sh.frames.items;
                     if (frames.len > index and frames[index].kind == .exec) sh.pop();
+                    if (options.functions) sh.specialFails(name, s);
                 }
                 return;
             };
         }
         return sh.external(index, argv);
+    }
+
+    /// POSIX ends a non-interactive shell when a special builtin fails. bash 5.3 ends it for a
+    /// usage error (status 2) unless the status is tested, and for the errors a builtin marks
+    /// in `special_error`, such as an assignment to a readonly variable.
+    fn specialFails(sh: *Shell, name: Bytes, status: u8) void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(name.len > 0);
+        defer sh.special_error = false;
+        if (!sh.env.options.posix or sh.env.options.interactive) return;
+        if (status == 0 or !builtins.isSpecial(name) or sh.unwind != null) return;
+        if (!sh.special_error and (status != 2 or sh.cond > 0)) return;
+        sh.unwind = .{ .kind = .exit };
     }
 
     /// Runs a command that may push frames: a status ends the command, and null leaves the
