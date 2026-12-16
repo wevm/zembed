@@ -1,0 +1,406 @@
+//! JSON for the C ABI: options in, and events, states, work and answers out, in the
+//! TypeScript SDK's shapes. Parsed slices live in the arena each call passes.
+const std = @import("std");
+const sdk = @import("sdk");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const Sandbox = sdk.Sandbox;
+const Value = std.json.Value;
+const Names = []const []const u8;
+
+const parse_options: std.json.ParseOptions = .{
+    .allocate = .alloc_always,
+    .ignore_unknown_fields = true,
+};
+
+/// One custom action of the host. `Action.run` reaches the host through `owner`.
+pub const Action = struct {
+    owner: ?*anyopaque,
+    /// The `tool.action` name the host's callback receives.
+    qualified: []const u8,
+};
+
+/// The callbacks a parsed sandbox needs from its exporter.
+pub const Hooks = struct {
+    owner: *anyopaque,
+    run: *const fn (?*anyopaque, Io, sdk.Invocation) Io.Cancelable!sdk.Answer,
+    send: *const fn (?*anyopaque, Io, Sandbox.Network.Hop) Io.Cancelable!Sandbox.Network.Reply,
+    on_event: *const fn (?*anyopaque, sdk.Event) Io.Cancelable!void,
+};
+
+pub const Created = struct { create: Sandbox.Create, lite: bool, restore: bool };
+
+const Permissions = struct { read: ?Names = null, write: ?Names = null, env: ?Names = null, net: ?Names = null };
+const ScopeLimits = struct { fuel: ?u64 = null, memoryBytes: ?u32 = null };
+
+const ActionJson = struct { name: []const u8, description: []const u8 = "", schema: ?Value = null };
+const ToolJson = struct {
+    type: []const u8,
+    typescript: bool = true,
+    lib: Names = &.{},
+    image: ?[]const u8 = null,
+    name: []const u8 = "",
+    sync: bool = false,
+    actions: []const ActionJson = &.{},
+    root: []const u8 = "/work",
+};
+const CreateJson = struct {
+    tools: []const ToolJson = &.{},
+    files: []const struct { path: []const u8, data: []const u8 } = &.{},
+    cwd: ?[]const u8 = null,
+    permissions: ?Permissions = null,
+    limits: ScopeLimits = .{},
+    env: []const Sandbox.Variable = &.{},
+    id: ?[]const u8 = null,
+    lite: bool = false,
+    restore: bool = false,
+};
+
+fn decode(arena: Allocator, text: []const u8) error{ InvalidJson, OutOfMemory }![]u8 {
+    const decoder = std.base64.standard.Decoder;
+    const size = decoder.calcSizeForSlice(text) catch return error.InvalidJson;
+    const data = try arena.alloc(u8, size);
+    decoder.decode(data, text) catch return error.InvalidJson;
+    return data;
+}
+
+fn permissions(value: ?Permissions) ?Sandbox.Permissions {
+    const p = value orelse return null;
+    return .{ .read = p.read, .write = p.write, .env = p.env, .net = p.net };
+}
+
+/// Parse `zembed_sandbox_create` options into the Zig SDK's `Create`.
+pub fn parseCreate(arena: Allocator, text: []const u8, hooks: Hooks) !Created {
+    const json = std.json.parseFromSliceLeaky(CreateJson, arena, text, parse_options) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.InvalidJson,
+    };
+    const tools = try arena.alloc(Sandbox.Tool, json.tools.len);
+    for (json.tools, tools) |item, *tool| tool.* = try parseTool(arena, item, hooks);
+    const files = try arena.alloc(Sandbox.Seed, json.files.len);
+    for (json.files, files) |item, *seed| seed.* = .{ .path = item.path, .data = try decode(arena, item.data) };
+    assert(tools.len == json.tools.len);
+    return .{ .lite = json.lite, .restore = json.restore, .create = .{
+        .id = json.id,
+        .tools = tools,
+        .files = files,
+        .cwd = json.cwd,
+        .permissions = permissions(json.permissions),
+        .limits = .{ .fuel = json.limits.fuel, .memory_bytes = json.limits.memoryBytes },
+        .env = json.env,
+    } };
+}
+
+fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
+    const eql = std.mem.eql;
+    if (eql(u8, item.type, "javascript")) {
+        const lib = try arena.alloc(Sandbox.Library, item.lib.len);
+        for (item.lib, lib) |name, *entry| entry.* = std.meta.stringToEnum(Sandbox.Library, name) orelse
+            return error.Unsupported;
+        return sdk.javascript(.{
+            .typescript = item.typescript,
+            .lib = lib,
+            .image = if (item.image) |data| try decode(arena, data) else null,
+            .context = hooks.owner,
+            .on_event = hooks.on_event,
+        });
+    }
+    if (eql(u8, item.type, "fs")) return sdk.fs(.{ .root = item.root });
+    if (eql(u8, item.type, "sh")) return sdk.sh();
+    if (eql(u8, item.type, "network")) return sdk.network(.{ .send = hooks.send });
+    if (!eql(u8, item.type, "tool")) return error.Unsupported;
+    const actions = try arena.alloc(Sandbox.Action, item.actions.len);
+    for (item.actions, actions) |spec, *action| {
+        const owner = try arena.create(Action);
+        owner.* = .{ .owner = hooks.owner, .qualified = try arena.print("{s}.{s}", .{ item.name, spec.name }) };
+        action.* = .{
+            .name = spec.name,
+            .description = spec.description,
+            .schema = if (spec.schema) |schema| try std.json.Stringify.valueAlloc(arena, schema, .{}) else null,
+            .context = owner,
+            .run = hooks.run,
+        };
+    }
+    return sdk.tool(.{ .name = item.name, .actions = actions, .sync = item.sync });
+}
+
+const ScopeJson = struct {
+    cwd: ?[]const u8 = null,
+    permissions: ?Permissions = null,
+    tools: ?Names = null,
+    limits: ScopeLimits = .{},
+};
+
+/// Parse `zembed_sandbox_scope` options.
+pub fn parseScope(arena: Allocator, text: []const u8) !Sandbox.Scope {
+    const json = try parseOr(ScopeJson, arena, text);
+    return .{
+        .cwd = json.cwd,
+        .permissions = permissions(json.permissions),
+        .tools = json.tools,
+        .limits = .{ .fuel = json.limits.fuel, .memory_bytes = json.limits.memoryBytes },
+    };
+}
+
+fn parseOr(comptime T: type, arena: Allocator, text: []const u8) error{ InvalidJson, OutOfMemory }!T {
+    if (text.len == 0) return .{};
+    return std.json.parseFromSliceLeaky(T, arena, text, parse_options) catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.InvalidJson,
+    };
+}
+
+/// Byte handles cross as base64 strings by name.
+fn handles(arena: Allocator, value: ?Value) ![]const sdk.Bytes {
+    const object = (value orelse return &.{});
+    if (object != .object) return error.InvalidJson;
+    const result = try arena.alloc(sdk.Bytes, object.object.count());
+    var it = object.object.iterator();
+    for (result) |*entry| {
+        const item = it.next().?;
+        if (item.value_ptr.* != .string) return error.InvalidJson;
+        entry.* = .{ .name = item.key_ptr.*, .data = try decode(arena, item.value_ptr.string) };
+    }
+    assert(it.next() == null);
+    return result;
+}
+
+fn context(arena: Allocator, value: ?Value) !?[]const u8 {
+    const item = value orelse return null;
+    return try std.json.Stringify.valueAlloc(arena, item, .{});
+}
+
+const ExecJson = struct {
+    id: ?[]const u8 = null,
+    context: ?Value = null,
+    bytes: ?Value = null,
+    tools: ?Names = null,
+    limits: ScopeLimits = .{},
+};
+
+/// Parse `zembed_sandbox_exec` options. The exporter sets the event hook.
+pub fn parseExec(arena: Allocator, text: []const u8) !Sandbox.Exec {
+    const json = try parseOr(ExecJson, arena, text);
+    return .{
+        .id = json.id,
+        .context = try context(arena, json.context),
+        .bytes = try handles(arena, json.bytes),
+        .tools = json.tools,
+        .limits = .{ .fuel = json.limits.fuel, .memory_bytes = json.limits.memoryBytes },
+    };
+}
+
+const CellLimits = struct { memoryBytes: ?u64 = null, maxChecks: ?u64 = null, slice: ?u64 = null };
+const SpawnJson = struct {
+    context: ?Value = null,
+    bytes: ?Value = null,
+    deterministic: ?struct { seed: u64, startedAt: f64 } = null,
+    typescript: ?bool = null,
+    limits: CellLimits = .{},
+    timers: []const u8 = "auto",
+    answers: []const Value = &.{},
+};
+
+/// Parse `zembed_sandbox_spawn` options.
+pub fn parseSpawn(arena: Allocator, text: []const u8) !sdk.Options {
+    const json = try parseOr(SpawnJson, arena, text);
+    const answers = try arena.alloc(sdk.Cell.Answered, json.answers.len);
+    for (json.answers, answers) |item, *answer| answer.* = try parseAnswer(arena, item);
+    return .{
+        .context = try context(arena, json.context),
+        .bytes = try handles(arena, json.bytes),
+        .deterministic = if (json.deterministic) |d| .{ .seed = d.seed, .started_at = d.startedAt } else null,
+        .typescript = json.typescript,
+        .limits = .{ .memory_bytes = json.limits.memoryBytes, .max_checks = json.limits.maxChecks, .slice = json.limits.slice },
+        .timers = if (std.mem.eql(u8, json.timers, "manual")) .manual else .auto,
+        .answers = answers,
+    };
+}
+
+fn field(object: std.json.ObjectMap, key: []const u8) !Value {
+    return object.get(key) orelse error.InvalidJson;
+}
+
+fn number(value: Value) !f64 {
+    return switch (value) {
+        .integer => |n| @floatFromInt(n),
+        .float => |f| f,
+        else => error.InvalidJson,
+    };
+}
+
+// The TypeScript form of an answer, which `writeAnswers` writes.
+fn parseAnswer(arena: Allocator, item: Value) !sdk.Cell.Answered {
+    if (item != .object) return error.InvalidJson;
+    const object = item.object;
+    const call = try field(object, "call");
+    if (call != .object) return error.InvalidJson;
+    const id = try field(call.object, "id");
+    if (id != .integer) return error.InvalidJson;
+    const kind = try field(call.object, "type");
+    if (kind != .string) return error.InvalidJson;
+    var answer: sdk.Cell.Answered = .{ .call = if (std.mem.eql(u8, kind.string, "timer")) .{
+        .id = @intCast(id.integer),
+        .tool = "setTimeout",
+        .input = "null",
+        .timer_ms = @intFromFloat(try number(try field(call.object, "delayMs"))),
+    } else .{
+        .id = @intCast(id.integer),
+        .tool = (try field(call.object, "name")).string,
+        .input = try std.json.Stringify.valueAlloc(arena, try field(call.object, "input"), .{}),
+        .omitted = call.object.get("omitted") != null,
+    } };
+    if (object.get("message")) |message| {
+        if (message != .string) return error.InvalidJson;
+        answer.message = message.string;
+    }
+    if (object.get("value")) |value| answer.value = try std.json.Stringify.valueAlloc(arena, value, .{});
+    if (object.get("now")) |now| answer.now = try number(now);
+    if (object.get("sync")) |sync| answer.sync = sync == .bool and sync.bool;
+    return answer;
+}
+
+const SessionJson = struct { context: ?Value = null, bytes: ?Value = null, limits: CellLimits = .{} };
+
+/// Parse `zembed_session_create` options.
+pub fn parseSession(arena: Allocator, text: []const u8) !sdk.SessionOptions {
+    const json = try parseOr(SessionJson, arena, text);
+    return .{
+        .context = try context(arena, json.context),
+        .bytes = try handles(arena, json.bytes),
+        .limits = .{ .memory_bytes = json.limits.memoryBytes, .max_checks = json.limits.maxChecks, .slice = json.limits.slice },
+    };
+}
+
+const TurnJson = struct {
+    typescript: ?bool = null,
+    tools: ?Names = null,
+    limits: struct { maxChecks: ?u64 = null, slice: ?u64 = null } = .{},
+};
+
+/// Parse a session turn's options.
+pub fn parseTurn(arena: Allocator, text: []const u8) !sdk.TurnOptions {
+    const json = try parseOr(TurnJson, arena, text);
+    return .{
+        .typescript = json.typescript,
+        .tools = json.tools,
+        .limits = .{ .max_checks = json.limits.maxChecks, .slice = json.limits.slice },
+    };
+}
+
+/// Parse the reply to one work item. A response's location and body come from `gpa`, which
+/// the run frees.
+pub fn parseReply(arena: Allocator, gpa: Allocator, text: []const u8) !sdk.WorkReply {
+    const json = std.json.parseFromSliceLeaky(Value, arena, text, parse_options) catch return error.InvalidJson;
+    if (json != .object) return error.InvalidJson;
+    const object = json.object;
+    if (object.get("fired") != null) return .fired;
+    if (object.get("message")) |message| {
+        if (message != .string) return error.InvalidJson;
+        if (object.get("status") != null) return .{ .fetched = .{ .message = message.string } };
+        return .{ .answer = .{ .message = message.string } };
+    }
+    if (object.get("status")) |code| {
+        if (code != .integer or code.integer < 0 or code.integer > 999) return error.InvalidJson;
+        const location = if (object.get("location")) |l| (if (l == .string) l.string else "") else "";
+        const body = if (object.get("body")) |b| (if (b == .string) b.string else "") else "";
+        const decoded = try decode(arena, body);
+        const owned_location = try gpa.dupe(u8, location);
+        errdefer gpa.free(owned_location);
+        return .{ .fetched = .{ .response = .{
+            .status = @intCast(code.integer),
+            .location = owned_location,
+            .body = try gpa.dupe(u8, decoded),
+        } } };
+    }
+    const value = object.get("value") orelse return .{ .answer = .{ .value = "null" } };
+    return .{ .answer = .{ .value = try std.json.Stringify.valueAlloc(arena, value, .{}) } };
+}
+
+fn writeCall(out: *Io.Writer, call: sdk.Call) Io.Writer.Error!void {
+    if (call.timer_ms) |delay| return out.print("{{\"type\":\"timer\",\"id\":{d},\"delayMs\":{d}}}", .{ call.id, delay });
+    try out.print("{{\"type\":\"tool\",\"id\":{d},\"name\":{f},\"input\":{s}", .{
+        call.id,
+        std.json.fmt(call.tool, .{}),
+        call.input,
+    });
+    if (call.omitted) try out.writeAll(",\"omitted\":true");
+    try out.writeByte('}');
+}
+
+/// Write one event in the TypeScript SDK's `CellEvent` shape.
+pub fn writeEvent(out: *Io.Writer, event: sdk.Event) Io.Writer.Error!void {
+    switch (event) {
+        .call => |call| try writeCall(out, call),
+        .output => |item| switch (item) {
+            .text => |text| try std.json.Stringify.value(.{ .type = "text", .text = text }, .{}, out),
+            .image => |image| try std.json.Stringify.value(.{
+                .type = "image",
+                .dataUrl = image.data_url,
+                .detail = image.detail,
+            }, .{}, out),
+            .audio => |audio| try std.json.Stringify.value(.{ .type = "audio", .dataUrl = audio.data_url }, .{}, out),
+        },
+        .store => |entry| try out.print("{{\"type\":\"store\",\"key\":{f},\"value\":{s}}}", .{
+            std.json.fmt(entry.key, .{}),
+            entry.value,
+        }),
+        .cleared => |id| try out.print("{{\"type\":\"timer-cleared\",\"id\":{d}}}", .{id}),
+        .message => |message| try out.print("{{\"type\":\"message\",\"name\":{f},\"data\":{s}}}", .{
+            std.json.fmt(message.name, .{}),
+            if (message.data.len == 0) "null" else message.data,
+        }),
+        .log => |line| try std.json.Stringify.value(.{
+            .type = "log",
+            .level = @tagName(line.level),
+            .text = line.text,
+        }, .{}, out),
+        .notice => |text| try std.json.Stringify.value(.{ .type = "notice", .text = text }, .{}, out),
+        .yield => try out.writeAll("{\"type\":\"yield\"}"),
+    }
+}
+
+/// Write a cell's state in the TypeScript SDK's `State` shape.
+pub fn writeState(out: *Io.Writer, state: sdk.State) Io.Writer.Error!void {
+    try out.print("{{\"status\":\"{t}\",\"pending\":[", .{state.status});
+    for (state.pending, 0..) |call, i| {
+        if (i != 0) try out.writeByte(',');
+        try writeCall(out, call);
+    }
+    try out.writeAll("],\"events\":[");
+    for (state.events, 0..) |event, i| {
+        if (i != 0) try out.writeByte(',');
+        try writeEvent(out, event);
+    }
+    try out.writeByte(']');
+    if (state.value) |value| try out.print(",\"value\":{s}", .{value});
+    if (state.@"error") |failure| {
+        try out.print(",\"error\":{{\"message\":{f}", .{std.json.fmt(failure.message, .{})});
+        if (failure.stack) |stack| try out.print(",\"stack\":{f}", .{std.json.fmt(stack, .{})});
+        try out.writeByte('}');
+    }
+    if (state.limit) |limit| try out.print(",\"limit\":\"{s}\"", .{switch (limit) {
+        .memory_bytes => "memoryBytes",
+        .output_bytes => "outputBytes",
+        .fuel, .operations => @tagName(limit),
+    }});
+    try out.writeByte('}');
+}
+
+/// Write answers in the TypeScript SDK's `Answer` shape, which `parseSpawn` reads back.
+pub fn writeAnswers(out: *Io.Writer, answers: []const sdk.Cell.Answered) Io.Writer.Error!void {
+    try out.writeByte('[');
+    for (answers, 0..) |answer, i| {
+        if (i != 0) try out.writeByte(',');
+        try out.writeAll("{\"call\":");
+        try writeCall(out, answer.call);
+        if (answer.message) |message| {
+            try out.print(",\"message\":{f}", .{std.json.fmt(message, .{})});
+        } else try out.print(",\"value\":{s}", .{answer.value});
+        if (answer.now) |now| try out.print(",\"now\":{d}", .{now});
+        if (answer.sync) try out.writeAll(",\"sync\":true");
+        try out.writeByte('}');
+    }
+    try out.writeByte(']');
+}

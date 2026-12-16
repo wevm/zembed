@@ -1,0 +1,600 @@
+//! The sandbox core's C ABI (specs/core/006-host-abi), declared in include/zembed.h. Each
+//! export translates JSON and handles onto the Zig SDK and never decides a rule itself.
+//! Hosts drive runs, turns and cells by step and settle, so no export blocks on host work.
+const std = @import("std");
+const sdk = @import("sdk");
+const abi = @import("abi");
+const wire = @import("wire.zig");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Io = std.Io;
+const Arena = std.heap.ArenaAllocator;
+const Sandbox = sdk.Sandbox;
+const gpa = std.heap.smp_allocator;
+
+/// Bytes the caller lends for one call.
+const Str = extern struct {
+    ptr: ?[*]const u8,
+    len: usize,
+
+    fn slice(self: Str) []const u8 {
+        const ptr = self.ptr orelse return "";
+        return ptr[0..self.len];
+    }
+
+    fn of(bytes: []const u8) Str {
+        return .{ .ptr = bytes.ptr, .len = bytes.len };
+    }
+};
+
+/// Bytes the core allocated for the caller.
+const Buf = extern struct { ptr: ?[*]u8, len: usize };
+
+const Host = extern struct {
+    size: u32,
+    context: ?*anyopaque,
+    wall: ?*const fn (?*anyopaque) callconv(.c) f64,
+    monotonic: ?*const fn (?*anyopaque) callconv(.c) f64,
+    number: ?*const fn (?*anyopaque) callconv(.c) f64,
+    bytes: ?*const fn (?*anyopaque, [*]u8, usize) callconv(.c) bool,
+    sync_tool: ?*const fn (?*anyopaque, Str, Str, *Str) callconv(.c) i32,
+};
+
+/// The status of an error, by its name in the contract's table.
+fn status(err: anytype) i32 {
+    const name = @errorName(err);
+    inline for (abi.statuses, 0..) |item, code| {
+        if (std.mem.eql(u8, item, name)) return code;
+    }
+    return comptime index("Other");
+}
+
+fn index(comptime name: []const u8) i32 {
+    inline for (abi.statuses, 0..) |item, code| {
+        if (comptime std.mem.eql(u8, item, name)) return code;
+    }
+    @compileError("no status " ++ name);
+}
+
+// One sandbox: its I/O, the parsed options its slices borrow, and the host's callbacks.
+const Box = struct {
+    threaded: Io.Threaded,
+    arena: Arena,
+    sandbox: Sandbox,
+    host: Host,
+    /// The job whose step runs now. Session events reach it through the JavaScript hook.
+    sink: ?*Job = null,
+    /// Live view handles. Each holds the box until released.
+    views: u32 = 0,
+    released: bool = false,
+};
+
+/// A sandbox or one of its views. The owner handle holds the box.
+const Handle = struct {
+    box: *Box,
+    view: ?Sandbox.View,
+
+    fn scoped(self: *const Handle) Sandbox.Scoped {
+        if (self.view) |view| return view.js;
+        return self.box.sandbox.js.scoped;
+    }
+
+    fn files(self: *const Handle) Sandbox.Files {
+        if (self.view) |view| return view.fs;
+        return self.box.sandbox.fs;
+    }
+
+    fn shell(self: *const Handle) Sandbox.Shell {
+        if (self.view) |view| return view.sh;
+        return self.box.sandbox.sh;
+    }
+};
+
+const Session = struct { box: *Box, session: sdk.Session };
+
+// A run, a turn or a cell, with the events its steps gathered for the host.
+const Job = struct {
+    box: *Box,
+    arena: Arena,
+    kind: union(enum) { steps: *sdk.Steps, cell: sdk.Cell, turn: sdk.Turn },
+    events: Io.Writer.Allocating,
+    count: u32 = 0,
+
+    fn cell(job: *Job) sdk.Error!*sdk.Cell {
+        return switch (job.kind) {
+            .steps => error.NotPaused,
+            .cell => |*c| c,
+            .turn => |t| t.cell(),
+        };
+    }
+};
+
+fn give(bytes: []u8, out: *Buf) i32 {
+    out.* = .{ .ptr = bytes.ptr, .len = bytes.len };
+    return 0;
+}
+
+fn written(writer: *Io.Writer.Allocating, out: *Buf) i32 {
+    const bytes = writer.toOwnedSlice() catch return comptime index("OutOfMemory");
+    return give(bytes, out);
+}
+
+export fn zembed_free(buf: Buf) void {
+    const ptr = buf.ptr orelse return;
+    gpa.free(ptr[0..buf.len]);
+}
+
+fn wallOf(context: ?*anyopaque) f64 {
+    const box: *Box = @ptrCast(@alignCast(context.?));
+    return box.host.wall.?(box.host.context);
+}
+
+fn monotonicOf(context: ?*anyopaque) f64 {
+    const box: *Box = @ptrCast(@alignCast(context.?));
+    return box.host.monotonic.?(box.host.context);
+}
+
+fn numberOf(context: ?*anyopaque) f64 {
+    const box: *Box = @ptrCast(@alignCast(context.?));
+    return box.host.number.?(box.host.context);
+}
+
+fn bytesOf(context: ?*anyopaque, out: []u8) bool {
+    const box: *Box = @ptrCast(@alignCast(context.?));
+    return box.host.bytes.?(box.host.context, out.ptr, out.len);
+}
+
+// A synchronous action calls the host during the guest's step. Other actions never run here:
+// the core reports them as work.
+fn runAction(context: ?*anyopaque, _: Io, call: sdk.Invocation) Io.Cancelable!sdk.Answer {
+    const action: *wire.Action = @ptrCast(@alignCast(context.?));
+    const box: *Box = @ptrCast(@alignCast(action.owner.?));
+    const answer = box.host.sync_tool orelse return .{ .message = "Unsupported" };
+    var reply: Str = .{ .ptr = null, .len = 0 };
+    const failed = answer(box.host.context, .of(action.qualified), .of(call.input), &reply);
+    const text = call.allocator.dupe(u8, reply.slice()) catch return .{ .message = "Tool failed" };
+    if (failed != 0) return .{ .message = text };
+    return .{ .value = text };
+}
+
+fn unreachableSend(_: ?*anyopaque, _: Io, _: Sandbox.Network.Hop) Io.Cancelable!Sandbox.Network.Reply {
+    return .{ .message = "Unsupported" };
+}
+
+// The JavaScript hook delivers session events to the job that steps now.
+fn sessionEvent(context: ?*anyopaque, event: sdk.Event) Io.Cancelable!void {
+    const box: *Box = @ptrCast(@alignCast(context.?));
+    const job = box.sink orelse return;
+    record(job, event);
+}
+
+fn runEvent(context: ?*anyopaque, event: sdk.Event) Io.Cancelable!void {
+    record(@ptrCast(@alignCast(context.?)), event);
+}
+
+fn record(job: *Job, event: sdk.Event) void {
+    const out = &job.events.writer;
+    if (job.count != 0) out.writeByte(',') catch return;
+    wire.writeEvent(out, event) catch return;
+    job.count += 1;
+}
+
+export fn zembed_sandbox_create(options: Str, host: ?*const Host, out: *?*Handle) i32 {
+    out.* = null;
+    const box = gpa.create(Box) catch return comptime index("OutOfMemory");
+    box.* = .{
+        .threaded = .init(gpa, .{}),
+        .arena = .init(gpa),
+        .sandbox = undefined,
+        .host = if (host) |h| h.* else std.mem.zeroes(Host),
+    };
+    const created = create(box, options.slice()) catch |err| {
+        box.arena.deinit();
+        box.threaded.deinit();
+        gpa.destroy(box);
+        return status(err);
+    };
+    box.sandbox = created;
+    const handle = gpa.create(Handle) catch {
+        box.sandbox.deinit();
+        box.arena.deinit();
+        box.threaded.deinit();
+        gpa.destroy(box);
+        return comptime index("OutOfMemory");
+    };
+    handle.* = .{ .box = box, .view = null };
+    out.* = handle;
+    return 0;
+}
+
+fn create(box: *Box, text: []const u8) !Sandbox {
+    const arena = box.arena.allocator();
+    const parsed = try wire.parseCreate(arena, text, .{
+        .owner = box,
+        .run = runAction,
+        .send = unreachableSend,
+        .on_event = sessionEvent,
+    });
+    var options = parsed.create;
+    if (box.host.wall != null and box.host.monotonic != null)
+        options.clock = .{ .context = box, .wall = wallOf, .monotonic = monotonicOf };
+    if (box.host.bytes != null) options.random = .{
+        .context = box,
+        .number = if (box.host.number != null) numberOf else null,
+        .bytes = bytesOf,
+    };
+    const io = box.threaded.io();
+    if (parsed.lite) {
+        if (parsed.restore) return Sandbox.restoreLite(gpa, io, options);
+        return Sandbox.createLite(gpa, io, options);
+    }
+    if (parsed.restore) return Sandbox.restore(gpa, io, options);
+    return Sandbox.create(gpa, io, options);
+}
+
+fn retire(box: *Box) void {
+    if (!box.released or box.views != 0) return;
+    box.sandbox.deinit();
+    box.arena.deinit();
+    box.threaded.deinit();
+    gpa.destroy(box);
+}
+
+export fn zembed_sandbox_release(handle: *Handle) void {
+    const box = handle.box;
+    if (handle.view == null) {
+        box.released = true;
+    } else box.views -= 1;
+    gpa.destroy(handle);
+    retire(box);
+}
+
+export fn zembed_sandbox_close(handle: *Handle) void {
+    handle.box.sandbox.close();
+}
+
+export fn zembed_sandbox_revoke(handle: *Handle) void {
+    const view = handle.view orelse return handle.box.sandbox.close();
+    view.revoke();
+}
+
+fn viewHandle(box: *Box, view: Sandbox.View) error{OutOfMemory}!*Handle {
+    const handle = try gpa.create(Handle);
+    handle.* = .{ .box = box, .view = view };
+    box.views += 1;
+    return handle;
+}
+
+export fn zembed_sandbox_scope(handle: *Handle, options: Str, out: *?*Handle) i32 {
+    out.* = null;
+    const box = handle.box;
+    // A scope's slices live as long as the sandbox, as the owner's arena keeps them.
+    const scope = wire.parseScope(box.arena.allocator(), options.slice()) catch |err| return status(err);
+    const view = (if (handle.view) |v| v.scope(scope) else box.sandbox.scope(scope)) catch |err|
+        return status(err);
+    out.* = viewHandle(box, view) catch return comptime index("OutOfMemory");
+    return 0;
+}
+
+export fn zembed_sandbox_declarations(handle: *Handle, out: *Buf) i32 {
+    const text = (if (handle.view) |v| v.declarations(gpa) else handle.box.sandbox.declarations(gpa)) catch
+        return comptime index("OutOfMemory");
+    return give(text, out);
+}
+
+export fn zembed_sandbox_fs(handle: *Handle, action: Str, input: Str, out: *Buf) i32 {
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    handle.files().guestCall(gpa, action.slice(), input.slice(), &writer.writer) catch |err|
+        return status(err);
+    return written(&writer, out);
+}
+
+export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *Buf) i32 {
+    var result = handle.shell().exec(source.slice()) catch |err| return status(err);
+    defer result.deinit();
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    std.json.Stringify.value(.{
+        .exitCode = result.exit_code,
+        .stdout = result.stdout,
+        .stderr = result.stderr,
+    }, .{}, &writer.writer) catch return comptime index("OutOfMemory");
+    return written(&writer, out);
+}
+
+fn newJob(box: *Box) error{OutOfMemory}!*Job {
+    const job = try gpa.create(Job);
+    job.* = .{ .box = box, .arena = .init(gpa), .kind = undefined, .events = .init(gpa) };
+    return job;
+}
+
+fn dropJob(job: *Job) void {
+    job.events.deinit();
+    job.arena.deinit();
+    gpa.destroy(job);
+}
+
+export fn zembed_sandbox_exec(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
+    out.* = null;
+    const job = newJob(handle.box) catch return comptime index("OutOfMemory");
+    var exec = wire.parseExec(job.arena.allocator(), options.slice()) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    exec.on_event = runEvent;
+    exec.event_context = job;
+    const steps = handle.scoped().begin(source.slice(), exec) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    job.kind = .{ .steps = steps };
+    out.* = job;
+    return 0;
+}
+
+export fn zembed_sandbox_spawn(handle: *Handle, source: Str, options: Str, out: *?*Job) i32 {
+    out.* = null;
+    const box = handle.box;
+    if (handle.view != null) return comptime index("Unsupported");
+    const job = newJob(box) catch return comptime index("OutOfMemory");
+    const spawn = wire.parseSpawn(job.arena.allocator(), options.slice()) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    const cell = box.sandbox.js.spawn(source.slice(), spawn) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    job.kind = .{ .cell = cell };
+    out.* = job;
+    return 0;
+}
+
+export fn zembed_sandbox_restore(handle: *Handle, snapshot: Str, out: *?*Job) i32 {
+    out.* = null;
+    const box = handle.box;
+    if (handle.view != null) return comptime index("Unsupported");
+    const job = newJob(box) catch return comptime index("OutOfMemory");
+    const cell = box.sandbox.js.restore(snapshot.slice()) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    job.kind = .{ .cell = cell };
+    out.* = job;
+    return 0;
+}
+
+export fn zembed_session_create(handle: *Handle, options: Str, out: *?*Session) i32 {
+    out.* = null;
+    const box = handle.box;
+    if (handle.view != null) return comptime index("Unsupported");
+    const parsed = wire.parseSession(box.arena.allocator(), options.slice()) catch |err| return status(err);
+    const session = gpa.create(Session) catch return comptime index("OutOfMemory");
+    session.* = .{ .box = box, .session = box.sandbox.js.session.create(parsed) catch |err| {
+        gpa.destroy(session);
+        return status(err);
+    } };
+    out.* = session;
+    return 0;
+}
+
+export fn zembed_session_restore(handle: *Handle, snapshot: Str, out: *?*Session) i32 {
+    out.* = null;
+    const box = handle.box;
+    if (handle.view != null) return comptime index("Unsupported");
+    const session = gpa.create(Session) catch return comptime index("OutOfMemory");
+    session.* = .{ .box = box, .session = box.sandbox.js.session.restore(snapshot.slice()) catch |err| {
+        gpa.destroy(session);
+        return status(err);
+    } };
+    out.* = session;
+    return 0;
+}
+
+export fn zembed_session_release(session: *Session) void {
+    session.session.deinit();
+    gpa.destroy(session);
+}
+
+export fn zembed_session_snapshot(session: *Session, out: *Buf) i32 {
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    session.session.snapshot(&writer.writer) catch return comptime index("NotPaused");
+    return written(&writer, out);
+}
+
+export fn zembed_session_exec(session: *Session, source: Str, options: Str, out: *?*Job) i32 {
+    out.* = null;
+    const job = newJob(session.box) catch return comptime index("OutOfMemory");
+    const turn = wire.parseTurn(job.arena.allocator(), options.slice()) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    session.box.sink = job;
+    defer session.box.sink = null;
+    const steps = session.session.begin(source.slice(), turn) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    job.kind = .{ .steps = steps };
+    out.* = job;
+    return 0;
+}
+
+export fn zembed_session_spawn(session: *Session, source: Str, options: Str, out: *?*Job) i32 {
+    out.* = null;
+    const job = newJob(session.box) catch return comptime index("OutOfMemory");
+    const turn = wire.parseTurn(job.arena.allocator(), options.slice()) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    const spawned = session.session.spawn(source.slice(), turn) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    job.kind = .{ .turn = spawned };
+    out.* = job;
+    return 0;
+}
+
+export fn zembed_job_release(job: *Job) void {
+    switch (job.kind) {
+        .steps => |steps| steps.deinit(),
+        .cell => |*cell| cell.deinit(),
+        .turn => |*turn| turn.deinit(),
+    }
+    dropJob(job);
+}
+
+export fn zembed_job_step(job: *Job, out: *Buf) i32 {
+    job.box.sink = job;
+    defer job.box.sink = null;
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    step(job, &writer.writer) catch |err| return status(err);
+    return written(&writer, out);
+}
+
+fn step(job: *Job, out: *Io.Writer) !void {
+    const progress, const work = switch (job.kind) {
+        .steps => |steps| .{ try steps.step(), steps.work() },
+        else => progress: {
+            const cell = try job.cell();
+            break :progress .{ try cell.advance(), cell.work() };
+        },
+    };
+    try out.print("{{\"progress\":\"{t}\",\"work\":[", .{progress});
+    for (work, 0..) |item, i| {
+        if (i != 0) try out.writeByte(',');
+        try writeWork(job, out, item);
+    }
+    switch (job.kind) {
+        .steps => |steps| steps.take(),
+        else => (try job.cell()).take(),
+    }
+    try out.writeAll("],\"events\":[");
+    try out.writeAll(job.events.written());
+    job.events.clearRetainingCapacity();
+    job.count = 0;
+    try out.writeByte(']');
+    if (progress == .idle and job.kind != .steps) {
+        try out.writeAll(",\"state\":");
+        try wire.writeState(out, (try job.cell()).pass());
+    }
+    if (progress == .done) {
+        try out.writeAll(",\"result\":");
+        switch (job.kind) {
+            .steps => |steps| try steps.writeResult(out),
+            else => try (try job.cell()).writeResult(out),
+        }
+    }
+    try out.writeByte('}');
+}
+
+fn writeWork(job: *Job, out: *Io.Writer, item: Sandbox.Work) !void {
+    try out.print("{{\"token\":{d},", .{item.token});
+    switch (item.kind) {
+        .timer => |delay| try out.print("\"type\":\"timer\",\"delayMs\":{d}}}", .{delay}),
+        .fetch => |url| try out.print("\"type\":\"fetch\",\"url\":{f}}}", .{std.json.fmt(url, .{})}),
+        .tool => |call| {
+            const view = try viewHandle(job.box, call.invocation.sandbox);
+            try out.print("\"type\":\"tool\",\"id\":{d},\"name\":{f},\"input\":{s},", .{
+                call.invocation.id,
+                std.json.fmt(call.invocation.name, .{}),
+                call.invocation.input,
+            });
+            try out.print("\"omitted\":{},\"view\":{d}}}", .{ call.invocation.omitted, @intFromPtr(view) });
+        },
+    }
+}
+
+export fn zembed_job_settle(job: *Job, token: u64, reply: Str) i32 {
+    job.box.sink = job;
+    defer job.box.sink = null;
+    const answer = wire.parseReply(job.arena.allocator(), gpa, reply.slice()) catch |err| return status(err);
+    switch (job.kind) {
+        .steps => |steps| steps.settle(token, answer) catch |err| return status(err),
+        else => {
+            const cell = job.cell() catch |err| return status(err);
+            cell.settleWork(token, answer) catch |err| return status(err);
+        },
+    }
+    return 0;
+}
+
+export fn zembed_job_state(job: *Job, out: *Buf) i32 {
+    const cell = job.cell() catch |err| return status(err);
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    wire.writeState(&writer.writer, cell.state()) catch return comptime index("OutOfMemory");
+    return written(&writer, out);
+}
+
+fn moment(now: f64) ?f64 {
+    return if (std.math.isNan(now)) null else now;
+}
+
+export fn zembed_job_resolve(job: *Job, id: u32, value: Str, now: f64) i32 {
+    const cell = job.cell() catch |err| return status(err);
+    const text = value.slice();
+    cell.resolve(.{ .id = id, .value = if (text.len == 0) "null" else text, .now = moment(now) }) catch |err|
+        return status(err);
+    return 0;
+}
+
+export fn zembed_job_reject(job: *Job, id: u32, message: Str, now: f64) i32 {
+    const cell = job.cell() catch |err| return status(err);
+    cell.reject(.{ .id = id, .message = message.slice(), .now = moment(now) }) catch |err| return status(err);
+    return 0;
+}
+
+export fn zembed_job_proceed(job: *Job) i32 {
+    const cell = job.cell() catch |err| return status(err);
+    cell.proceed() catch |err| return status(err);
+    return 0;
+}
+
+export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    switch (job.kind) {
+        .steps => return comptime index("NotPaused"),
+        .cell => |*cell| cell.snapshot(&writer.writer) catch return comptime index("NotPaused"),
+        .turn => |turn| turn.snapshot(&writer.writer) catch return comptime index("NotPaused"),
+    }
+    return written(&writer, out);
+}
+
+export fn zembed_job_answers(job: *Job, out: *Buf) i32 {
+    const cell = job.cell() catch |err| return status(err);
+    var answers = cell.takeAnswers();
+    defer answers.deinit();
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    wire.writeAnswers(&writer.writer, answers.items) catch return comptime index("OutOfMemory");
+    return written(&writer, out);
+}
+
+export fn zembed_images_build(scripts: Str, out: *Buf) i32 {
+    var arena = Arena.init(gpa);
+    defer arena.deinit();
+    const list = std.json.parseFromSliceLeaky([]const []const u8, arena.allocator(), scripts.slice(), .{}) catch
+        return comptime index("InvalidJson");
+    // A failed build writes the error and the script's message, as the other SDKs report it.
+    var diagnostic = Io.Writer.Allocating.init(gpa);
+    defer diagnostic.deinit();
+    const image = sdk.images.build(gpa, .{ .scripts = list, .diagnostic = &diagnostic.writer }) catch |err| {
+        var message = Io.Writer.Allocating.init(gpa);
+        defer message.deinit();
+        message.writer.print("{t}: {s}", .{ err, diagnostic.written() }) catch return comptime index("OutOfMemory");
+        _ = written(&message, out);
+        return comptime index("Failed");
+    };
+    return give(image, out);
+}
+
+comptime {
+    assert(@sizeOf(Str) == 2 * @sizeOf(usize));
+    assert(@sizeOf(Buf) == 2 * @sizeOf(usize));
+}

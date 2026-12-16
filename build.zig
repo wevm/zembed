@@ -350,11 +350,43 @@ pub fn build(b: *std.Build) void {
     rust.bundle_compiler_rt = true;
     b.step("rust", "Build the native Rust bridge").dependOn(&b.addInstallArtifact(rust, .{}).step);
 
+    // The sandbox core's C ABI (src/abi/exports.zig, include/zembed.h), which the Swift SDK links.
+    const core_lib = coreLibrary(b, target, optimize, realm_stored, abi_module);
+    const core_step = b.step("core", "Build the sandbox core's static C library and header");
+    core_step.dependOn(&b.addInstallArtifact(core_lib, .{}).step);
+    core_step.dependOn(&b.addInstallFile(b.path("include/zembed.h"), "include/zembed.h").step);
+
+    // The Swift SDK's static library for each Apple target, installed as
+    // `zig-out/swift/<target>/libzembedcore.a`. On a Mac the step also packs them with the header
+    // into `zig-out/swift/Zembed.xcframework`, which `bindings/swift` links.
+    const swift_step = b.step("swift", "Build the Swift SDK's static libraries and xcframework");
+    const swift_headers = b.addWriteFiles();
+    _ = swift_headers.addCopyFile(b.path("include/zembed.h"), "zembed.h");
+    _ = swift_headers.add("module.modulemap", "module CZembed {\n  header \"zembed.h\"\n  link \"zembedcore\"\n  export *\n}\n");
+    const swift_xcframework = b.addSystemCommand(&.{ "xcodebuild", "-create-xcframework" });
+    for (swift_targets) |entry| {
+        const swift_lib = coreLibrary(b, b.resolveTargetQuery(entry.query), .safe, realm_stored, abi_module);
+        const install = b.addInstallArtifact(swift_lib, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("swift/{s}", .{entry.name}) } } });
+        swift_step.dependOn(&install.step);
+        swift_xcframework.addArg("-library");
+        swift_xcframework.addFileArg(swift_lib.getEmittedBin());
+        swift_xcframework.addArg("-headers");
+        swift_xcframework.addDirectoryArg(swift_headers.getDirectory());
+    }
+    swift_xcframework.addArg("-output");
+    const xcframework_dir = swift_xcframework.addOutputDirectoryArg("Zembed.xcframework");
+    if (b.graph.host.result.os.tag == .macos) swift_step.dependOn(&b.addInstallDirectory(.{
+        .source_dir = xcframework_dir,
+        .install_dir = .{ .custom = "swift" },
+        .install_subdir = "Zembed.xcframework",
+    }).step);
+
     const check = b.step("check", "Compile everything, run nothing");
     // The examples and simulation already compile their own programs in CI.
     const tools = b.step("check-tools", "Compile the cell, test262 runner and labs");
     check.dependOn(tools);
     tools.dependOn(&zembed_cell.step);
+    tools.dependOn(&core_lib.step);
     const hosts = b.step("test-hosts", "Check migration, wasm fleets and typed cells");
     const native_tests = b.step("test-native", "Run corpora, module graphs and benchmark smoke tests");
     const corpora = b.step("test-corpora", "Run module graphs and the three fuzz corpora");
@@ -1253,6 +1285,59 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
 }
 
 /// The shell on one volume module, with its utilities.
+/// The Apple targets the Swift SDK ships on, each with the slice name of its install directory.
+/// The OS versions are the package's minimums in `bindings/swift/Package.swift`.
+const swift_targets = [_]struct { name: []const u8, query: std.Target.Query }{
+    .{ .name = "macos-arm64", .query = .{ .cpu_arch = .aarch64, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 14, .minor = 0, .patch = 0 } } } },
+    .{ .name = "ios-arm64", .query = .{ .cpu_arch = .aarch64, .os_tag = .ios, .os_version_min = .{ .semver = .{ .major = 17, .minor = 0, .patch = 0 } } } },
+    .{ .name = "ios-arm64-simulator", .query = .{ .cpu_arch = .aarch64, .os_tag = .ios, .abi = .simulator, .os_version_min = .{ .semver = .{ .major = 17, .minor = 0, .patch = 0 } } } },
+};
+
+/// The sandbox core's static C library for `target`, in its own module graph so the engine
+/// compiles for that target.
+fn coreLibrary(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    realm: *std.Build.Module,
+    abi: *std.Build.Module,
+) *std.Build.Step.Compile {
+    const engine = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = target, .optimize = optimize });
+    const backend = b.createModule(.{
+        .root_source_file = b.path("src/cell/cell.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = target.result.os.tag != .linux,
+        .imports = &.{
+            .{ .name = "js", .module = engine },
+            .{ .name = "realm_image", .module = realm },
+            .{ .name = "cellrun", .module = b.createModule(.{ .root_source_file = b.path("src/cell/cellrun.zig"), .target = target, .optimize = optimize }) },
+        },
+    });
+    const volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = target, .optimize = optimize });
+    const sdk = b.createModule(.{
+        .root_source_file = b.path("src/sdk/root.zig"),
+        .target = target,
+        .optimize = optimize,
+        .imports = &.{
+            .{ .name = "backend", .module = backend },
+            .{ .name = "files", .module = volume },
+            .{ .name = "shell", .module = shellModule(b, volume) },
+        },
+    });
+    const lib = b.addLibrary(.{ .name = "zembedcore", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/abi/exports.zig"),
+        .target = target,
+        .optimize = optimize,
+        .pic = true,
+        .strip = optimize != .debug,
+        .imports = &.{ .{ .name = "sdk", .module = sdk }, .{ .name = "abi", .module = abi } },
+    }) });
+    lib.link_function_sections = true;
+    lib.bundle_compiler_rt = true;
+    return lib;
+}
+
 fn shellModule(b: *std.Build, volume: *std.Build.Module) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("src/shell/root.zig"), .imports = &.{
         .{ .name = "files", .module = volume },

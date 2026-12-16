@@ -58,6 +58,16 @@
         "toLocaleString",   "__defineGetter__", "__defineSetter__",     "__lookupGetter__",
         "__lookupSetter__",
     },
+    // Results of a C ABI call, by index. Code 0 succeeds, and `Other` stands for any error
+    // this table lacks. Each SDK raises its own error type for the rest.
+    .statuses = .{
+        "Ok",              "Denied",        "Failed",           "Limited",            "Canceled",
+        "Limit",           "Closed",        "InvalidJson",      "Unsupported",        "NotPaused",
+        "UnknownCall",     "Unanswered",    "Diverged",         "SessionUnavailable", "InvalidImage",
+        "InvalidSnapshot", "StaleSnapshot", "CapabilityDenied", "OutOfMemory",        "InvalidPath",
+        "NotFound",        "Exists",        "NotDirectory",     "IsDirectory",        "NotEmpty",
+        "Syntax",          "Other",
+    },
     // Defaults and bounds, by their Rust and Zig names.
     .bounds = .{
         .{ .name = "memory_bytes", .value = 67108864 },

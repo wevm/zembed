@@ -823,19 +823,165 @@ const CellContext = struct {
         }
         return cell;
     }
+};
 
-    fn drive(cell: *Cell, host: Host, run: *Sandbox.Job) (Error || Io.Cancelable)!Outcome {
-        const shared = run.shared;
-        var machine = try Sandbox.Machine.init(shared, run, cell);
-        defer machine.deinit();
-        // Workers borrow the machine's flights, so the driver stops them first.
-        var driver = try Driver.init(shared.allocator, shared.io);
+/// How far a step took a run: `done` once it ended, `waiting` while host work is out, `idle` when
+/// only the host's own calls remain, and `slice` after a bounded share of work.
+pub const Progress = sdk_progress;
+const sdk_progress = enum { done, waiting, idle, slice };
+
+/// The answer to one work item: an action's answer, a hop's reply whose location and body the
+/// run frees, or a fired timer.
+pub const WorkReply = sdk_reply;
+const sdk_reply = union(enum) { answer: Answer, fetched: Sandbox.Network.Reply, fired };
+
+/// A fresh run or session turn the host drives by step and settle (006-host-abi). After each
+/// step the host runs `work()` however it likes and settles each token once. The caller owns
+/// the steps and frees them with `deinit`, which drops any work still out.
+pub const Steps = struct {
+    shared: *Sandbox.Shared,
+    scratch: Arena,
+    policy: Sandbox.Policy = undefined,
+    job: Sandbox.Job = undefined,
+    /// A fresh run's own cell. A turn borrows its session's.
+    owned: Cell = undefined,
+    cell: ?*Cell = null,
+    session: ?*Session = null,
+    machine: ?Sandbox.Machine = null,
+    outcome: ?Outcome = null,
+    wake: Io.Event = .unset,
+    attached: bool = false,
+    /// A view's run holds one admission and charges its result to the enclosing call.
+    metered: bool = false,
+
+    fn init(shared: *Sandbox.Shared) Error!*Steps {
+        const steps = try shared.allocator.create(Steps);
+        steps.* = .{ .shared = shared, .scratch = .init(shared.allocator) };
+        assert(steps.machine == null);
+        assert(steps.outcome == null);
+        return steps;
+    }
+
+    fn attach(steps: *Steps) Error!void {
+        assert(steps.cell != null);
+        assert(steps.machine == null);
+        steps.machine = try .init(steps.shared, &steps.job, steps.cell.?);
+        steps.job.delivered = steps.job.host;
+        steps.job.attach(&steps.wake);
+        steps.attached = true;
+    }
+
+    fn stop(steps: *Steps, ending: Outcome.Ending) void {
+        assert(steps.outcome == null);
+        steps.outcome = .stopped(steps.shared.allocator, ending);
+    }
+
+    pub fn deinit(steps: *Steps) void {
+        const gpa = steps.shared.allocator;
+        if (steps.attached) steps.job.detach();
+        if (steps.machine) |*m| m.deinit();
+        if (steps.session == null) if (steps.cell) |cell| cell.deinit();
+        if (steps.metered) steps.shared.release();
+        if (steps.outcome) |*outcome| outcome.deinit();
+        steps.scratch.deinit();
+        gpa.destroy(steps);
+    }
+
+    /// Run everything the core can do itself, then return. Close and revocation end the run.
+    pub fn step(steps: *Steps) (Error || Io.Cancelable)!Progress {
+        if (steps.outcome != null) return .done;
+        const m = &steps.machine.?;
+        const progress = m.step() catch |err| return steps.fail(err);
+        if (progress == .done) steps.outcome = m.take();
+        return progress;
+    }
+
+    /// The work reported since the last `take`, including hops a settle started. The host
+    /// copies what it needs, then calls `take` before the next step.
+    pub fn work(steps: *const Steps) []const Sandbox.Work {
+        const m = steps.machine orelse return &.{};
+        return m.work.items;
+    }
+
+    /// Mark the reported work as taken.
+    pub fn take(steps: *Steps) void {
+        if (steps.machine) |*m| m.work.clearRetainingCapacity();
+    }
+
+    /// Settle one token. An unknown or settled token changes nothing.
+    pub fn settle(steps: *Steps, token: u64, reply: WorkReply) (Error || Io.Cancelable)!void {
+        const m = if (steps.machine) |*m| m else return;
+        if (steps.outcome != null) return m.discard(reply);
+        m.settle(token, reply) catch |err| {
+            _ = try steps.fail(err);
+        };
+    }
+
+    /// True while the token's call still waits for its reply.
+    pub fn live(steps: *const Steps, token: u64) bool {
+        if (steps.outcome != null) return false;
+        return steps.machine.?.live(token);
+    }
+
+    fn fail(steps: *Steps, err: (Error || Io.Cancelable)) (Error || Io.Cancelable)!Progress {
+        switch (err) {
+            error.Closed => steps.stop(.cancelled),
+            error.ReportLimit => steps.stop(.{ .limited = .output_bytes }),
+            else => |other| return other,
+        }
+        return .done;
+    }
+
+    // The Zig SDK's driver: actions and hops on Io workers, timers on one deadline wait.
+    fn drive(steps: *Steps) (Error || Io.Cancelable)!void {
+        if (steps.outcome != null) return;
+        const m = &steps.machine.?;
+        var driver = try Driver.init(steps.shared.allocator, steps.shared.io, &steps.wake);
         defer driver.deinit();
-        run.attach(&driver.wake);
-        defer run.detach();
-        run.delivered = host;
-        try driver.run(&machine);
-        return machine.take();
+        while (true) {
+            try driver.io.checkCancel();
+            const progress = try steps.step();
+            if (progress == .done) return;
+            try driver.launch(m);
+            if (progress == .slice) continue;
+            driver.wait(m) catch |err| {
+                if (try steps.fail(err) == .done) return;
+            };
+        }
+    }
+
+    /// The outcome once `step` returns `done`. Call it once.
+    pub fn finish(steps: *Steps, diagnostics: ?*Diagnostics) ExecError!Run {
+        const outcome = try steps.conclude();
+        return outcome.finish(diagnostics);
+    }
+
+    /// Write the outcome once `step` returns `done`, as a guest's `js.exec` reads it. Call it
+    /// once instead of `finish`.
+    pub fn writeResult(steps: *Steps, out: *Io.Writer) ExecError!void {
+        var outcome = try steps.conclude();
+        defer outcome.deinit();
+        outcome.write(out) catch return error.OutOfMemory;
+    }
+
+    fn conclude(steps: *Steps) ExecError!Outcome {
+        var outcome = steps.outcome orelse return error.NotPaused;
+        steps.outcome = null;
+        if (steps.metered and outcome.ending != .cancelled) {
+            var count = Io.Writer.Discarding.init(&.{});
+            outcome.write(&count.writer) catch unreachable;
+            if (!steps.job.charge(count.fullCount(), false)) {
+                outcome.deinit();
+                return error.Limit;
+            }
+        }
+        if (steps.session) |session| {
+            // A driver stop leaves the turn mid-run. A fuel or heap stop fails the session phase.
+            const ended = steps.job.stop == null and steps.machine != null;
+            if (ended and session.cell.raw.run.phase == .done) session.unavailable = false;
+            assert(outcome.ending != .ok or !session.unavailable);
+        }
+        return outcome;
     }
 };
 
@@ -927,55 +1073,57 @@ pub const Session = struct {
     /// A stopped turn returns `Failed`, `Denied`, `Limited` or `Canceled` and fills
     /// `options.diagnostics`. A thrown exception leaves the session usable.
     pub fn exec(self: *Session, source: []const u8, options: TurnOptions) ExecError!Run {
+        const steps = try self.begin(source, options);
+        defer steps.deinit();
+        try steps.drive();
+        return steps.finish(options.diagnostics);
+    }
+
+    /// Start a turn the caller drives by step and settle, as `exec` drives it. The caller owns
+    /// the steps and finishes them once `step` returns `done`.
+    pub fn begin(self: *Session, source: []const u8, options: TurnOptions) ExecError!*Steps {
         const shared = self.cell.runtime.shared;
         try shared.io.checkCancel();
         const host = try self.cell.runtime.scope(options.host);
-        var scratch = Arena.init(shared.allocator);
-        defer scratch.deinit();
-        const policy = try shared.js.scoped.link.snapshot(scratch.allocator(), .{
+        const steps = try Steps.init(shared);
+        errdefer steps.deinit();
+        steps.policy = try shared.js.scoped.link.snapshot(steps.scratch.allocator(), .{
             .tools = options.tools,
         });
-        if (!Sandbox.contains(policy.grants.languages, "js")) return error.Denied;
-        self.begin(source, options, true) catch |err| switch (err) {
+        if (!Sandbox.contains(steps.policy.grants.languages, "js")) return error.Denied;
+        steps.session = self;
+        steps.cell = &self.cell;
+        steps.job = .{
+            .shared = shared,
+            .session = self,
+            .policy = &steps.policy,
+            .actions = host.actions,
+            .host = host,
+        };
+        self.start(source, options, true) catch |err| switch (err) {
             // An oversized first report stops the turn as one after a wait does.
             error.ReportLimit => {
                 self.unavailable = true;
-                return Outcome.stopped(shared.allocator, .{ .limited = .output_bytes })
-                    .finish(options.diagnostics);
+                steps.stop(.{ .limited = .output_bytes });
+                return steps;
             },
             else => |other| return other,
         };
         // The automatic driver owns the session even across host callbacks. On cancellation
         // or a driver failure, only an explicit restore can recover the previous checkpoint.
         self.unavailable = true;
-        var run: Sandbox.Job = .{
-            .shared = shared,
-            .session = self,
-            .policy = &policy,
-            .actions = host.actions,
-        };
-        const outcome = CellContext.drive(&self.cell, host, &run) catch |err| switch (err) {
-            error.Closed => return Outcome.stopped(shared.allocator, .cancelled)
-                .finish(options.diagnostics),
-            error.ReportLimit => return Outcome.stopped(shared.allocator, .{
-                .limited = .output_bytes,
-            }).finish(options.diagnostics),
-            else => |other| return other,
-        };
-        // A driver stop leaves the turn mid-run. A fuel or heap stop fails the session phase.
-        if (run.stop == null and self.cell.raw.run.phase == .done) self.unavailable = false;
-        assert(outcome.ending != .ok or !self.unavailable);
-        return outcome.finish(options.diagnostics);
+        try steps.attach();
+        return steps;
     }
 
     /// The turn borrows the session until the next turn or session deinit.
     pub fn spawn(self: *Session, source: []const u8, options: TurnOptions) Error!Turn {
         _ = try self.cell.runtime.scope(options.host);
-        try self.begin(source, options, false);
+        try self.start(source, options, false);
         return .{ .session = self, .generation = self.generation };
     }
 
-    fn begin(self: *Session, source: []const u8, options: TurnOptions, automatic: bool) Error!void {
+    fn start(self: *Session, source: []const u8, options: TurnOptions, automatic: bool) Error!void {
         const cell = &self.cell;
         try cell.runtime.check();
         if (self.unavailable or cell.raw.run.phase != .done) return error.SessionUnavailable;
@@ -1041,7 +1189,8 @@ pub const Turn = struct {
         self.* = undefined;
     }
 
-    fn cell(self: Turn) Error!*Cell {
+    /// The session's cell while this turn is current, for hosts that step it with `advance`.
+    pub fn cell(self: Turn) Error!*Cell {
         if (self.generation != self.session.generation or self.session.unavailable)
             return error.SessionUnavailable;
         return &self.session.cell;
@@ -1336,10 +1485,6 @@ pub const Cell = struct {
     /// return. The cell owns them until the next `next` or deinit.
     pub fn next(cell: *Cell) NextError!?State {
         const loop = try cell.start();
-        if (loop.broken) return error.Closed;
-        if (loop.done) return null;
-        _ = loop.arena.reset(.retain_capacity);
-        loop.events = .empty;
         const m = &loop.machine;
         // A failed pass can leave supplied calls half done, so the cell closes with it.
         errdefer {
@@ -1348,27 +1493,69 @@ pub const Cell = struct {
         }
         while (true) {
             try loop.driver.io.checkCancel();
-            const status = try m.step();
+            const progress = try cell.advance();
             try loop.driver.launch(m);
-            switch (status) {
-                .done => break,
-                .slice => continue,
-                .waiting => {
-                    try loop.driver.wait(m);
-                    continue;
-                },
-                .idle => {},
+            switch (progress) {
+                .done => return null,
+                .slice => {},
+                .waiting => try loop.driver.wait(m),
+                .idle => return cell.pass(),
             }
-            // Only the host's calls remain. Each pass needs at least one answer.
-            if (loop.yielded == cell.settled) return error.Unanswered;
-            loop.yielded = cell.settled;
-            assert(loop.driver.timers.items.len == 0);
-            var view = cell.current;
-            view.events = loop.events.items;
-            return view;
         }
-        loop.done = true;
-        return null;
+    }
+
+    /// One step of `next` for a host that runs the work itself. After each step it runs
+    /// `work()` and settles each token with `settleWork`. At `idle`, `pass` returns the state
+    /// `next` would return, and at `done`, `result` returns the outcome.
+    pub fn advance(cell: *Cell) NextError!Progress {
+        const loop = try cell.start();
+        if (loop.broken) return error.Closed;
+        if (loop.done) return .done;
+        if (loop.returned) {
+            _ = loop.arena.reset(.retain_capacity);
+            loop.events = .empty;
+            loop.returned = false;
+        }
+        errdefer loop.broken = true;
+        const progress = try loop.machine.step();
+        switch (progress) {
+            .done => loop.done = true,
+            .idle => {
+                // Only the host's calls remain. Each pass needs at least one answer.
+                if (loop.yielded == cell.settled) return error.Unanswered;
+                loop.yielded = cell.settled;
+                loop.returned = true;
+            },
+            .waiting, .slice => {},
+        }
+        return progress;
+    }
+
+    /// The work reported since the last `take`, including hops a settle started.
+    pub fn work(cell: *const Cell) []const Sandbox.Work {
+        const loop = cell.loop orelse return &.{};
+        return loop.machine.work.items;
+    }
+
+    /// Mark the reported work as taken.
+    pub fn take(cell: *Cell) void {
+        if (cell.loop) |loop| loop.machine.work.clearRetainingCapacity();
+    }
+
+    /// Settle one token of `work`. An unknown or settled token changes nothing.
+    pub fn settleWork(cell: *Cell, token: u64, reply: WorkReply) NextError!void {
+        const loop = cell.loop orelse return error.UnknownCall;
+        if (loop.broken) return error.Closed;
+        errdefer loop.broken = true;
+        try loop.machine.settle(token, reply);
+    }
+
+    /// The state of a pass that returned `idle`, with every event since the last pass. The cell
+    /// owns it until the next pass or deinit.
+    pub fn pass(cell: *const Cell) State {
+        var view = cell.current;
+        if (cell.loop) |loop| view.events = loop.events.items;
+        return view;
     }
 
     /// The outcome once `next` returns null, as `exec` returns it. The caller owns the run.
@@ -1381,6 +1568,18 @@ pub const Cell = struct {
         return loop.machine.take().finish(diagnostics);
     }
 
+    /// Write the outcome once `advance` returns `done`, as a guest's `js.exec` reads it. Call
+    /// it once instead of `result`.
+    pub fn writeResult(cell: *Cell, out: *Io.Writer) ExecError!void {
+        const loop = cell.loop orelse return error.NotPaused;
+        if (loop.broken) return error.Closed;
+        if (!loop.done or loop.taken) return error.NotPaused;
+        loop.taken = true;
+        var outcome = loop.machine.take();
+        defer outcome.deinit();
+        outcome.write(out) catch return error.OutOfMemory;
+    }
+
     fn start(cell: *Cell) Error!*Loop {
         if (cell.loop) |loop| return loop;
         try cell.runtime.check();
@@ -1391,14 +1590,15 @@ pub const Cell = struct {
         loop.* = .{
             .job = .{ .shared = shared, .policy = cell.runtime.policy },
             .machine = undefined,
-            .driver = try Driver.init(gpa, shared.io),
+            .driver = undefined,
             .arena = .init(gpa),
             .timers = cell.timers,
         };
+        loop.driver = try Driver.init(gpa, shared.io, &loop.wake);
         errdefer loop.driver.deinit();
         loop.machine = try Sandbox.Machine.init(shared, &loop.job, cell);
         loop.machine.loop = loop;
-        loop.job.attach(&loop.driver.wake);
+        loop.job.attach(&loop.wake);
         cell.loop = loop;
         assert(cell.steps != 0);
         return loop;
@@ -1422,6 +1622,9 @@ pub const Cell = struct {
         job: Sandbox.Job,
         machine: Sandbox.Machine,
         driver: Driver,
+        wake: Io.Event = .unset,
+        /// Set after a pass returns, so the next pass starts with no events.
+        returned: bool = true,
         /// Copies of the events since the last return.
         arena: Arena,
         events: std.ArrayList(Event) = .empty,
@@ -1968,18 +2171,19 @@ const Driver = struct {
     gpa: Allocator,
     io: Io,
     workers: Io.Group = .init,
-    wake: Io.Event = .unset,
+    /// The run's wake event, which close and revocation also set.
+    wake: *Io.Event,
     answers: Io.Queue(Completion),
     buffer: []Completion,
     timers: std.ArrayList(Timer) = .empty,
 
     const Machine = Sandbox.Machine;
     const Timer = struct { token: u64, deadline: Io.Clock.Timestamp };
-    const Completion = struct { token: u64, reply: Io.Cancelable!Machine.Reply };
+    const Completion = struct { token: u64, reply: Io.Cancelable!WorkReply };
 
-    fn init(gpa: Allocator, io: Io) Error!Driver {
+    fn init(gpa: Allocator, io: Io, wake: *Io.Event) Error!Driver {
         const buffer = try gpa.alloc(Completion, max_pending);
-        return .{ .gpa = gpa, .io = io, .answers = .init(buffer), .buffer = buffer };
+        return .{ .gpa = gpa, .io = io, .wake = wake, .answers = .init(buffer), .buffer = buffer };
     }
 
     fn deinit(driver: *Driver) void {
@@ -2043,7 +2247,7 @@ const Driver = struct {
         driver.publish(token, if (reply) |value| .{ .fetched = value } else |err| err);
     }
 
-    fn publish(driver: *Driver, token: u64, reply: Io.Cancelable!Machine.Reply) void {
+    fn publish(driver: *Driver, token: u64, reply: Io.Cancelable!WorkReply) void {
         driver.answers.putOneUncancelable(driver.io, .{ .token = token, .reply = reply }) catch
             unreachable;
         driver.wake.set(driver.io);
@@ -3051,6 +3255,16 @@ pub const Sandbox = struct {
         /// a cell sets the cell's own clock, which a deterministic cell repeats on replay.
         time: ?i64 = null,
         pub const Version = struct { machine: [16]u8, revision: u32 };
+
+        /// Run one call in the guest's JSON form, such as `stat` with `{"path":"a"}`, and write
+        /// the guest's reply. Hosts without Zig types, such as the C ABI, use it.
+        pub fn guestCall(self: Files, gpa: Allocator, name: []const u8, input: []const u8, out: *Io.Writer) !void {
+            const op = std.meta.stringToEnum(guest.Action, name) orelse return error.Unsupported;
+            var arena = Arena.init(gpa);
+            defer arena.deinit();
+            const dispatcher: guest = .{ .files = self, .scratch = arena.allocator(), .size = volume.max_file };
+            try dispatcher.dispatch(op, input, out);
+        }
         pub const File = struct {
             path: []const u8,
             version: Version,
@@ -3506,19 +3720,29 @@ pub const Sandbox = struct {
         /// The caller owns the run. Caller cancellation, revocation and close return
         /// `error.Canceled`. A stop fills `options.diagnostics`.
         pub fn exec(self: Scoped, source: []const u8, options: Exec) ExecError!Run {
+            const steps = try self.begin(source, options);
+            defer steps.deinit();
+            try steps.drive();
+            return steps.finish(options.diagnostics);
+        }
+
+        /// Start a fresh run the caller drives by step and settle, as `exec` drives it. The
+        /// caller owns the steps and finishes them once `step` returns `done`.
+        pub fn begin(self: Scoped, source: []const u8, options: Exec) ExecError!*Steps {
             const shared = self.link.branch().shared;
-            var scratch = Arena.init(shared.allocator);
-            defer scratch.deinit();
-            var child = try self.link.snapshot(scratch.allocator(), .{
+            const steps = try Steps.init(shared);
+            errdefer steps.deinit();
+            steps.policy = try self.link.snapshot(steps.scratch.allocator(), .{
                 .tools = options.tools,
                 .limits = options.limits,
             });
+            const child = &steps.policy;
             if (!contains(child.grants.languages, "js")) return error.Denied;
             try CellContext.validateInputs(shared.allocator, options.context, options.bytes);
             try shared.io.checkCancel();
-            var run: Job = .{
+            steps.job = .{
                 .shared = shared,
-                .policy = &child,
+                .policy = child,
                 .inputs = .{ .context = options.context, .bytes = options.bytes },
                 .host = .{ .context = options.event_context, .on_event = options.on_event },
             };
@@ -3526,36 +3750,35 @@ pub const Sandbox = struct {
             if (options.id) |name| {
                 if (child.meter != null or shared.stored == null or !journal.valid(name))
                     return error.Unsupported;
-                run.meter.run = name;
+                steps.job.meter.run = name;
             }
-            if (child.meter == null) return (try run.fresh(source)).finish(options.diagnostics);
-
-            // A handler's direct call bypasses the guest wire, but pays for the same bytes.
-            var count = Io.Writer.Discarding.init(&.{});
-            const limits = options.limits;
-            const specified = limits.fuel != null or limits.memory_bytes != null;
-            std.json.Stringify.value(.{
-                .source = source,
-                .tools = options.tools,
-                .limits = if (specified) .{
-                    .fuel = limits.fuel,
-                    .memoryBytes = limits.memory_bytes,
-                } else null,
-            }, .{ .emit_null_optional_fields = false }, &count.writer) catch unreachable;
-            // The guest wire carries no bytes or callbacks. Charge the context it would carry.
-            const context: u64 = if (options.context) |text| ",\"context\":".len + text.len else 0;
-            if (!run.charge(count.fullCount() + context, true)) return error.Limit;
-            try shared.acquire(&child);
-            defer shared.release();
-            child.depth += 1;
-            var outcome = try run.fresh(source);
-            count = .init(&.{});
-            outcome.write(&count.writer) catch unreachable;
-            if (outcome.ending != .cancelled and !run.charge(count.fullCount(), false)) {
-                outcome.deinit();
-                return error.Limit;
+            if (child.meter != null) {
+                // A handler's direct call bypasses the guest wire, but pays for the same bytes.
+                var count = Io.Writer.Discarding.init(&.{});
+                const limits = options.limits;
+                const specified = limits.fuel != null or limits.memory_bytes != null;
+                std.json.Stringify.value(.{
+                    .source = source,
+                    .tools = options.tools,
+                    .limits = if (specified) .{
+                        .fuel = limits.fuel,
+                        .memoryBytes = limits.memory_bytes,
+                    } else null,
+                }, .{ .emit_null_optional_fields = false }, &count.writer) catch unreachable;
+                // The guest wire carries no bytes or callbacks. Charge the context it would carry.
+                const context: u64 = if (options.context) |text| ",\"context\":".len + text.len else 0;
+                if (!steps.job.charge(count.fullCount() + context, true)) return error.Limit;
+                try shared.acquire(child);
+                steps.metered = true;
+                child.depth += 1;
             }
-            return outcome.finish(options.diagnostics);
+            if (try steps.job.open(source, &steps.owned)) |ending| {
+                steps.stop(ending);
+                return steps;
+            }
+            steps.cell = &steps.owned;
+            try steps.attach();
+            return steps;
         }
     };
 
@@ -3659,18 +3882,6 @@ pub const Sandbox = struct {
             };
             assert(cell.steps != 0);
             return null;
-        }
-
-        fn fresh(self: *Job, source: []const u8) (Admission || Io.Cancelable)!Outcome {
-            const gpa = self.shared.allocator;
-            var cell: Cell = undefined;
-            if (try self.open(source, &cell)) |ending| return .stopped(gpa, ending);
-            defer cell.deinit();
-            return CellContext.drive(&cell, self.host, self) catch |err| switch (err) {
-                error.Closed => .stopped(gpa, .cancelled),
-                error.ReportLimit => .stopped(gpa, .{ .limited = .output_bytes }),
-                else => |other| return other,
-            };
         }
 
         fn start(self: *Job, cell: *Cell, source: []const u8) Error!void {
@@ -3972,11 +4183,11 @@ pub const Sandbox = struct {
     };
 
     /// Host work the step core leaves to its owner. A token is unique within the sandbox.
-    const Work = struct {
+    pub const Work = struct {
         token: u64,
         kind: Kind,
 
-        const Kind = union(enum) {
+        pub const Kind = union(enum) {
             /// The action runs with the invocation, whose view expires when the token settles.
             tool: struct { action: Action, invocation: Invocation },
             /// The transport sends one checked hop to this URL.
@@ -3997,12 +4208,7 @@ pub const Sandbox = struct {
         /// A `next` loop gathers the root's events and owns its host calls and manual timers.
         loop: ?*Cell.Loop = null,
 
-        /// `slice` returns after a bounded number of rounds so the owner can check cancellation.
-        const Progress = enum { done, waiting, idle, slice };
-
         /// The answer to one work item. The machine frees a response's location and body.
-        const Reply = union(enum) { answer: Answer, fetched: Network.Reply, fired };
-
         const max_rounds = 64;
 
         const Node = struct {
@@ -4122,7 +4328,7 @@ pub const Sandbox = struct {
         }
 
         /// H3: settle a token once. An unknown or dead token changes no job.
-        fn settle(m: *Machine, token: u64, reply: Reply) (Error || Io.Cancelable)!void {
+        fn settle(m: *Machine, token: u64, reply: WorkReply) (Error || Io.Cancelable)!void {
             const index = for (m.flights.items, 0..) |flight, i| {
                 if (flight.token == token) break i;
             } else return m.discard(reply);
@@ -4152,7 +4358,7 @@ pub const Sandbox = struct {
             }
         }
 
-        fn discard(m: *Machine, reply: Reply) void {
+        fn discard(m: *Machine, reply: WorkReply) void {
             if (reply != .fetched or reply.fetched != .response) return;
             const gpa = m.shared.allocator;
             gpa.free(reply.fetched.response.body);
