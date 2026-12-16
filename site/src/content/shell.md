@@ -16,8 +16,8 @@ await using sandbox = await Sandbox.create({
   tools: [sh()],
 })
 
+// [!code highlight:3]
 const result = await sandbox.sh.exec(
-  // [!code highlight:3]
   'grep ERROR app.log | sort > errors.txt; wc -l < errors.txt',
 )
 console.log(result) // { exitCode: 0, stderr: '', stdout: '2\n' }
@@ -34,7 +34,8 @@ var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
 });
 defer sandbox.deinit();
 
-var result = try sandbox.sh.exec( // [!code highlight:3]
+// [!code highlight:3]
+var result = try sandbox.sh.exec(
     "grep ERROR app.log | sort > errors.txt; wc -l < errors.txt",
 );
 defer result.deinit();
@@ -52,17 +53,16 @@ let sandbox = Sandbox::create(
     ),
 )?;
 
-let result = sandbox // [!code highlight:3]
-    .sh
-    .exec("grep ERROR app.log | sort > errors.txt; wc -l < errors.txt")?;
+// [!code highlight:4]
+let result = sandbox.sh.exec(
+    "grep ERROR app.log | sort > errors.txt; wc -l < errors.txt",
+)?;
 assert_eq!(result.stdout, "2\n");
 ```
 
 The script writes `errors.txt` on the private volume, so `sandbox.fs` and later runs read it.
 
-## What a script can do
-
-A script runs to its end and returns its exit code, stdout and stderr. TypeScript and Rust decode both streams as UTF-8 and replace invalid bytes. Zig returns the bytes.
+**What a script can do.** A script runs to its end and returns its exit code, stdout and stderr. TypeScript and Rust decode both streams as UTF-8 and replace invalid bytes. Zig returns the bytes.
 
 |Feature|Support|
 |---|---|
@@ -75,9 +75,7 @@ A script runs to its end and returns its exit code, stdout and stderr. TypeScrip
 |Selection|`grep`, `sed`, `awk` and `jq`|
 |Binary data|`base64`, `xxd`, `od`, `gzip`, `gunzip` and the `sha*sum` family|
 
-## Refusals come before the first command
-
-The shell parses the whole script and checks it before any command runs.
+**Refusals come before the first command.** The shell parses the whole script and checks it before any command runs.
 
 |Script|Refusal|
 |---|---|
@@ -89,10 +87,12 @@ The shell parses the whole script and checks it before any command runs.
 
 A refusal leaves every file unchanged, so `printf A >> log; cargo build` never appends. Zig returns `error.Unsupported`, `error.Denied` or `error.Syntax`, and Rust returns the matching `HostError`. A file operation that fails at run time, such as `cat` on a missing file, ends the script with its error.
 
-## Grants and limits
-
-A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) grants it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`.
+**Grants and limits.** A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) grants it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`.
 
 Each script charges the view's fuel and reserves at most 8 MiB of its memory.
 
 The shell needs a sandbox without a [store](#persistence). Creating one with both fails with `unsupported`.
+
+> **No host programs**
+>
+> Every command is a builtin or one of the shell's own utilities, so a script never starts a process on the host.
