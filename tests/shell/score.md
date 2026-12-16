@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7138/8110 (88.0%). Stderr also matches in 6753.
+Matches bash 5.3: 7148/8110 (88.1%). Stderr also matches in 6764.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7138/8110 (88.0%). Stderr also matches in 6753.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2340 | 2732 | 85.6% | 2152 |
-| brush | 3201 | 3645 | 87.8% | 3037 |
+| oils | 2342 | 2732 | 85.7% | 2154 |
+| brush | 3209 | 3645 | 88.0% | 3046 |
 | agent | 718 | 736 | 97.5% | 716 |
 | utils | 879 | 997 | 88.1% | 848 |
 
@@ -18,7 +18,7 @@ Matches bash 5.3: 7138/8110 (88.0%). Stderr also matches in 6753.
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | language | 6048 | 6803 | 88.9% | 5736 |
-| interactive | 413 | 524 | 78.8% | 363 |
+| interactive | 423 | 524 | 80.7% | 374 |
 | process | 286 | 347 | 82.4% | 269 |
 | filesystem | 234 | 272 | 86.0% | 228 |
 | external | 157 | 164 | 95.7% | 157 |
@@ -28,19 +28,19 @@ Matches bash 5.3: 7138/8110 (88.0%). Stderr also matches in 6753.
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | brush/compat/signals | 33 | 52 | 63.4% | 29 |
-| brush/compat/builtins/compgen | 57 | 74 | 77.0% | 55 |
-| brush/compat/builtins/complete | 34 | 50 | 68.0% | 34 |
+| brush/compat/builtins/complete | 35 | 50 | 70.0% | 35 |
 | brush/compat/builtins/declare | 142 | 156 | 91.0% | 142 |
 | brush/compat/builtins/pushd_popd_dirs | 4 | 18 | 22.2% | 4 |
 | brush/compat/builtins/trap | 108 | 122 | 88.5% | 107 |
-| oils/builtin-completion | 37 | 51 | 72.5% | 34 |
 | brush/compat/here | 74 | 87 | 85.0% | 67 |
+| oils/builtin-completion | 39 | 51 | 76.4% | 36 |
 | brush/compat/builtins/cd | 6 | 17 | 35.2% | 6 |
 | brush/compat/builtins/getopts | 39 | 50 | 78.0% | 30 |
 | brush/compat/builtins/read | 72 | 83 | 86.7% | 68 |
 | brush/compat/nameref | 219 | 230 | 95.2% | 212 |
 | oils/builtin-fc | 3 | 14 | 21.4% | 3 |
 | oils/word-split | 44 | 55 | 80.0% | 44 |
+| brush/compat/builtins/compgen | 64 | 74 | 86.4% | 63 |
 | oils/array-assoc | 32 | 42 | 76.1% | 32 |
 | oils/var-ref | 21 | 31 | 67.7% | 20 |
 | agent/nested-shells | 17 | 26 | 65.3% | 16 |

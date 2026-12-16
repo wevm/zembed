@@ -3,8 +3,10 @@
 //! section 8.6, "Programmable Completion", and bash's `builtins/complete.def`.
 //!
 //! The shell keeps completion specifications per command name, in the order `complete`
-//! defined them. `compgen` generates matches from a specification's actions, glob, and
-//! word list, filters them by the word and `-X`, and adds `-P` and `-S`.
+//! defined them. `compgen` generates matches from a specification's actions, glob, word
+//! list, function and command, filters them by `-X`, and adds `-P` and `-S`. A function or
+//! command runs as a script the shell pushes, which then calls `compgen` again with a
+//! marker word to finish, since a builtin cannot wait for shell code.
 const std = @import("std");
 const assert = std.debug.assert;
 /// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
@@ -99,17 +101,21 @@ pub const State = struct {
 
 fn actionIndex(name: Bytes) ?u5 {
     assert(name.len <= max_len);
+    assert(actions.len <= 32);
     for (actions, 0..) |act, k| if (std.mem.eql(u8, act.name, name)) return @intCast(k);
     return null;
 }
 
 fn letterIndex(c: u8) ?u5 {
+    assert(actions.len <= 32);
+    assert(c != 0);
     for (actions, 0..) |act, k| if (act.letter == c) return @intCast(k);
     return null;
 }
 
 fn optionIndex(name: Bytes) ?u3 {
     assert(name.len <= max_len);
+    assert(option_names.len <= 8);
     for (option_names, 0..) |o, k| if (std.mem.eql(u8, o, name)) return @intCast(k);
     return null;
 }
@@ -137,6 +143,8 @@ fn usage(sh: *Shell, name: Bytes) void {
 }
 
 fn takesArg(c: u8) bool {
+    assert(c != 0);
+    assert(c != '-');
     return std.mem.findScalar(u8, "oAGWFCXPS", c) != null;
 }
 
@@ -188,6 +196,7 @@ fn badOption(sh: *Shell, name: Bytes, c: u8) Parsed {
 
 fn flag(p: *Parsed, c: u8, name: Bytes) bool {
     assert(name.len <= max_len);
+    assert(c != 0);
     const is_complete = std.mem.eql(u8, name, "complete");
     switch (c) {
         'p' => p.print = is_complete,
@@ -233,6 +242,8 @@ fn argOption(sh: *Shell, name: Bytes, spec: *Spec, c: u8, value: Bytes, off: boo
 }
 
 fn specialName(c: u8) Bytes {
+    assert(c != 0);
+    assert(std.mem.findScalar(u8, "DEI", c) != null);
     return switch (c) {
         'D' => "_DefaultCmD_",
         'E' => "_EmptycmD_",
@@ -437,13 +448,32 @@ pub fn compopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 }
 
 /// The `compgen` builtin: prints the matches of a specification for one word.
+/// The first word of the call that finishes a `compgen` whose function or command ran.
+const finish_marker = "\x01";
+/// The variable that holds a `-C` command's output until `compgen` finishes.
+const command_output = "__zembed_compgen";
+const comp_vars = [_]Bytes{
+    "COMP_LINE", "COMP_POINT", "COMP_KEY", "COMP_TYPE", "COMP_CWORD", "COMP_WORDS",
+};
+
 pub fn compgen(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    const p = try parse(sh, "compgen", argv);
+    const finishing = argv.len > 1 and std.mem.startsWith(u8, argv[1], finish_marker);
+    const args = if (finishing) argv[1..] else argv;
+    const p = try parse(sh, "compgen", args);
     if (p.status) |s| return s;
     const word = if (p.rest.len > 0) p.rest[0] else "";
-    const matches = try generate(sh, p.spec, word);
+    const runs = p.spec.function != null or p.spec.command != null;
+    if (runs and !finishing) {
+        try pushRuns(sh, p.spec, args, word);
+        return null;
+    }
+    // The marker carries the function's status, and 124 asks to restart, which compgen
+    // ignores along with the function's matches.
+    const restart = finishing and std.mem.eql(u8, argv[1][1..], "124");
+    const ran = if (finishing) try collected(sh, p.spec, restart) else &.{};
+    const matches = try generate(sh, p.spec, word, ran);
     const a = sh.alloc();
     for (matches.main) |m| {
         const pre = p.spec.prefix orelse "";
@@ -458,7 +488,56 @@ pub fn compgen(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 /// files that `-o plusdirs`, `-o dirnames` and `-o default` add.
 const Matches = struct { main: []const Bytes, extra: []const Bytes };
 
-fn generate(sh: *Shell, spec: Spec, word: Bytes) Error!Matches {
+/// Pushes the script that runs a `-F` function and a `-C` command with the empty line
+/// `compgen` completes, then finishes `compgen` with the same options.
+fn pushRuns(sh: *Shell, spec: Spec, args: []const Bytes, word: Bytes) Error!void {
+    assert(args.len > 0);
+    assert(spec.function != null or spec.command != null);
+    const a = sh.alloc();
+    var s: std.ArrayList(u8) = .empty;
+    try s.appendSlice(a, "COMP_LINE= COMP_POINT=0 COMP_KEY=0 COMP_TYPE=0 COMP_CWORD=-1 " ++
+        "COMP_WORDS=()\n");
+    const call = try a.print(" compgen {s} ''", .{try expand.quote(a, word)});
+    if (spec.function != null) {
+        sh.report("compgen: warning: -F option may not work as you expect", .{});
+    }
+    if (spec.command) |c| {
+        sh.report("compgen: warning: -C option may not work as you expect", .{});
+        try s.print(a, command_output ++ "=$({s}{s})\n", .{ c, call });
+    }
+    // The function runs last, so the finishing call reads its status from $?.
+    if (spec.function) |f| try s.print(a, "{s}{s}\n", .{ try expand.quote(a, f), call });
+    try s.appendSlice(a, "compgen $'\\001'$?");
+    for (args[1..]) |arg| try s.print(a, " {s}", .{try expand.quote(a, arg)});
+    try s.append(a, '\n');
+    assert(s.items.len > 0);
+    try sh.pushProgram(s.items, .eval);
+}
+
+/// The matches a function left in COMPREPLY and a command printed, one per line. Removes
+/// the COMP_ variables and the command's output.
+fn collected(sh: *Shell, spec: Spec, restart: bool) Error![]const Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
+    const a = sh.alloc();
+    var out: std.ArrayList(Bytes) = .empty;
+    if (spec.function != null and !restart) {
+        const v = try sh.lookupVar(a, "COMPREPLY", null);
+        for (v.list) |item| try out.append(a, item);
+    }
+    if (spec.command != null) {
+        const text = try a.dupe(u8, sh.scalar(command_output) orelse "");
+        var it = std.mem.splitScalar(u8, text, '\n');
+        while (it.next()) |line| if (line.len > 0) try out.append(a, line);
+    }
+    for (comp_vars ++ [_]Bytes{command_output}) |name| {
+        if (sh.env.vars.get(name)) |v| if (!v.attrs.readonly) sh.env.vars.remove(name);
+    }
+    assert(out.items.len <= max_len);
+    return out.items;
+}
+
+fn generate(sh: *Shell, spec: Spec, word: Bytes, ran: []const Bytes) Error!Matches {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
@@ -474,6 +553,7 @@ fn generate(sh: *Shell, spec: Spec, word: Bytes) Error!Matches {
     const default = o & (1 << 1) != 0;
     if (spec.glob) |g| try globItems(sh, g, &out);
     if (spec.words) |w| try wordItems(sh, w, word, &out);
+    try out.appendSlice(a, ran);
     if (spec.filter) |f| try filter(sh, &out, f, word);
     var extra: std.ArrayList(Bytes) = .empty;
     if (plusdirs or (dirnames and out.items.len == 0)) {
@@ -548,6 +628,7 @@ fn lessThan(_: void, x: Bytes, y: Bytes) bool {
 fn sorted(list: []Bytes) []const Bytes {
     assert(list.len <= max_len);
     std.mem.sort(Bytes, list, {}, lessThan);
+    assert(list.len <= max_len);
     return list;
 }
 

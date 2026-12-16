@@ -47,7 +47,7 @@ oils/array-literal/6 stdout
 oils/array-literal/7 stdout
 oils/array-sparse/11 status
 oils/array-sparse/25 stdout
-oils/array-sparse/31 status,stdout
+oils/array-sparse/31 stdout
 oils/array-sparse/32 stdout
 oils/assign/8 status,stdout
 oils/assign/25 stdout
@@ -119,7 +119,7 @@ oils/builtin-cd/20 stdout,files
 oils/builtin-cd/21 stdout,files
 oils/builtin-cd/23 stdout
 oils/builtin-completion/3 stdout
-oils/builtin-completion/6 status,stdout
+oils/builtin-completion/6 stdout
 oils/builtin-completion/19 stdout
 oils/builtin-completion/25 status,stdout
 oils/builtin-completion/26 stdout
@@ -128,10 +128,8 @@ oils/builtin-completion/35 status,stdout
 oils/builtin-completion/37 status,stdout
 oils/builtin-completion/40 status,stdout
 oils/builtin-completion/41 stdout
-oils/builtin-completion/47 stdout
 oils/builtin-completion/48 stdout
 oils/builtin-completion/49 stdout
-oils/builtin-completion/50 status,stdout
 oils/builtin-dirs/1 stdout
 oils/builtin-dirs/2 stdout
 oils/builtin-dirs/7 stdout
@@ -463,18 +461,11 @@ brush/compat/builtins/compgen/23 stdout
 brush/compat/builtins/compgen/24 stdout
 brush/compat/builtins/compgen/35 stdout
 brush/compat/builtins/compgen/40 status,stdout,files
-brush/compat/builtins/compgen/45 stdout
-brush/compat/builtins/compgen/46 status,stdout
-brush/compat/builtins/compgen/47 stdout
-brush/compat/builtins/compgen/48 status,stdout
-brush/compat/builtins/compgen/50 stdout
-brush/compat/builtins/compgen/51 stdout
 brush/compat/builtins/compgen/52 status,stdout
 brush/compat/builtins/compgen/53 status,stdout
 brush/compat/builtins/compgen/54 stdout
 brush/compat/builtins/compgen/55 status,stdout
 brush/compat/builtins/compgen/70 stdout
-brush/compat/builtins/compgen/71 stdout
 brush/compat/builtins/compgen/72 stdout
 brush/compat/builtins/complete/5 stdout
 brush/compat/builtins/complete/16 stdout
@@ -483,7 +474,6 @@ brush/compat/builtins/complete/18 stdout
 brush/compat/builtins/complete/19 stdout
 brush/compat/builtins/complete/21 stdout
 brush/compat/builtins/complete/22 stdout
-brush/compat/builtins/complete/28 stdout
 brush/compat/builtins/complete/30 stdout
 brush/compat/builtins/complete/32 status,stdout
 brush/compat/builtins/complete/37 stdout
