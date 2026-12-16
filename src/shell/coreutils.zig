@@ -382,3 +382,141 @@ pub fn cmp(sh: *Shell, argv: []const Bytes) Error!u8 {
     }
     return 1;
 }
+
+/// The display flags of `cat`, as GNU coreutils 9.4 reads them.
+const CatFlags = struct {
+    v: bool = false,
+    e: bool = false,
+    t: bool = false,
+    n: bool = false,
+    b: bool = false,
+    s: bool = false,
+};
+
+const CatState = struct { line: u64 = 0, blanks: u32 = 0, start: bool = true };
+
+/// Applies `cat`'s display flags to one input. `line` and `blank` carry across inputs, as
+/// GNU cat numbers and squeezes the concatenation.
+fn catShow(
+    a: std.mem.Allocator,
+    out: *std.ArrayList(u8),
+    data: Bytes,
+    f: CatFlags,
+    state: *CatState,
+) Error!void {
+    assert(f.v or f.e or f.t or f.n or f.b or f.s);
+    for (data) |c| {
+        if (state.start) {
+            const blank = c == '\n';
+            if (blank) state.blanks += 1 else state.blanks = 0;
+            if (f.s and blank and state.blanks > 1) continue;
+            if (f.n and !(f.b and blank)) {
+                state.line += 1;
+                try out.print(a, "{d: >6}\t", .{state.line});
+            }
+            state.start = false;
+        }
+        if (c == '\n') {
+            if (f.e) try out.append(a, '$');
+            try out.append(a, '\n');
+            state.start = true;
+            continue;
+        }
+        if (c == '\t' and !f.t) {
+            try out.append(a, c);
+            continue;
+        }
+        if (!f.v and c != '\t') {
+            try out.append(a, c);
+            continue;
+        }
+        var b = c;
+        if (b >= 128) {
+            try out.appendSlice(a, "M-");
+            b -= 128;
+        }
+        if (b < 32) {
+            try out.appendSlice(a, &.{ '^', b + 64 });
+        } else if (b == 127) {
+            try out.appendSlice(a, "^?");
+        } else try out.append(a, b);
+    }
+    assert(out.items.len >= 0);
+}
+
+/// Runs `cat`: each operand in order, `-` standard input, with GNU's display flags.
+pub fn cat(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    const a = sh.alloc();
+    var f: CatFlags = .{};
+    var paths: std.ArrayList(Bytes) = .empty;
+    var done = false;
+    for (argv[1..]) |arg| {
+        if (done or arg.len < 2 or arg[0] != '-') {
+            try paths.append(a, arg);
+        } else if (std.mem.eql(u8, arg, "--")) {
+            done = true;
+        } else if (arg[1] == '-') {
+            const long = [_]struct { n: Bytes, c: u8 }{
+                .{ .n = "--show-nonprinting", .c = 'v' }, .{ .n = "--show-ends", .c = 'E' },
+                .{ .n = "--show-tabs", .c = 'T' },        .{ .n = "--number", .c = 'n' },
+                .{ .n = "--number-nonblank", .c = 'b' },  .{ .n = "--squeeze-blank", .c = 's' },
+                .{ .n = "--show-all", .c = 'A' },
+            };
+            const c = for (long) |l| {
+                if (std.mem.eql(u8, l.n, arg)) break l.c;
+            } else return usage(sh, "cat", "unrecognized option '{s}'", .{arg}, 1);
+            if (!catFlag(&f, c)) unreachable;
+        } else for (arg[1..]) |c| {
+            if (!catFlag(&f, c)) return usage(sh, "cat", "invalid option -- '{c}'", .{c}, 1);
+        }
+    }
+    if (paths.items.len == 0) try paths.append(a, "-");
+    const plain = !(f.v or f.e or f.t or f.n or f.b or f.s);
+    var state: CatState = .{};
+    var status: u8 = 0;
+    for (paths.items) |path| {
+        const data = input(sh, "cat", path) orelse {
+            status = 1;
+            continue;
+        };
+        if (plain) {
+            try sh.write(1, data);
+            continue;
+        }
+        var out: std.ArrayList(u8) = .empty;
+        try catShow(a, &out, data, f, &state);
+        try sh.write(1, out.items);
+    }
+    return status;
+}
+
+fn catFlag(f: *CatFlags, c: u8) bool {
+    switch (c) {
+        'v' => f.v = true,
+        'E' => f.e = true,
+        'T' => f.t = true,
+        'e' => {
+            f.v = true;
+            f.e = true;
+        },
+        't' => {
+            f.v = true;
+            f.t = true;
+        },
+        'A' => {
+            f.v = true;
+            f.e = true;
+            f.t = true;
+        },
+        'n' => f.n = true,
+        'b' => {
+            f.n = true;
+            f.b = true;
+        },
+        's' => f.s = true,
+        'u' => {},
+        else => return false,
+    }
+    return true;
+}

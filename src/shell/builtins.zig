@@ -2694,6 +2694,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "sleep", @import("timeout.zig").sleep },
     .{ "yes", @import("coreutils.zig").yes },
     .{ "tee", @import("coreutils.zig").tee },
+    .{ "cat", @import("coreutils.zig").cat },
     .{ "comm", @import("coreutils.zig").comm },
     .{ "cmp", @import("coreutils.zig").cmp },
     .{ "diff", @import("diff.zig").diff },
@@ -2702,6 +2703,9 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "mawk", @import("awk/awk.zig").awk },
     .{ "nawk", @import("awk/awk.zig").awk },
     .{ "jq", @import("jq/jq.zig").jq },
+    .{ "rg", @import("rg.zig").rg },
+    .{ "fd", @import("fd.zig").fd },
+    .{ "fdfind", @import("fd.zig").fd },
     .{
         "mkdir",
         mkdir,

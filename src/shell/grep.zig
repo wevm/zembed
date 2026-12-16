@@ -570,12 +570,13 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
 fn report(r: *Run, label: Bytes, show: bool, count: u64) Error!void {
     const a = r.sh.alloc();
     if (r.o.quiet) return;
+    const end: u8 = if (r.o.null_names) 0 else '\n';
     if (r.o.list == 'l' and count > 0) {
-        try r.out.print(a, "{s}\n", .{label});
+        try r.out.print(a, "{s}{c}", .{ label, end });
     } else if (r.o.list == 'L' and count == 0) {
-        try r.out.print(a, "{s}\n", .{label});
+        try r.out.print(a, "{s}{c}", .{ label, end });
     } else if (r.o.count and r.o.list == 0) {
-        if (show) try r.out.print(a, "{s}:", .{label});
+        if (show) try r.out.print(a, "{s}{c}", .{ label, @as(u8, if (r.o.null_names) 0 else ':') });
         try r.out.print(a, "{d}\n", .{count});
     }
 }

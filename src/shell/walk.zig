@@ -1,0 +1,324 @@
+//! Directory walks with the ignore rules ripgrep 15.2.0 and fd 10.5.1 share through the
+//! `ignore` crate (crates/ignore/src/dir.rs and gitignore.rs): hidden names, `.gitignore`
+//! and `.git/info/exclude` inside a repository, `.ignore`, the tool's own file, the files
+//! of parent directories, and extra files from the command line. A deeper directory's
+//! rules decide before a shallower one's, and within a directory the tool's own file, then
+//! `.ignore`, then `.gitignore`, then the exclude file. The last rule that matches in a
+//! file decides. Globs become the shell's regular expressions, as the `globset` crate
+//! turns them into Rust regexes.
+//!
+//! The walk is a depth-first pass with an explicit stack over names in byte order, so a
+//! directory's entries follow it, as `--sort path` orders them.
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+const interp = @import("interp.zig");
+const regex = @import("regex.zig");
+const Shell = interp.Shell;
+
+pub const Options = struct {
+    hidden: bool = false,
+    /// `.gitignore` and `.git/info/exclude`.
+    vcs: bool = true,
+    /// `.ignore` and the tool's own file.
+    dot: bool = true,
+    parent: bool = true,
+    require_git: bool = true,
+    /// The tool's own ignore file, such as `.rgignore`.
+    own: Bytes = ".rgignore",
+    max_depth: ?u32 = null,
+    /// Ignore files named on the command line, with rules relative to the working directory.
+    extra: []const Bytes = &.{},
+    /// Whether to list directories as entries.
+    dirs: bool = false,
+};
+
+pub const Entry = struct { path: Bytes, dir: bool, depth: u32 };
+
+const Rule = struct { re: regex.Regex, negate: bool, dir_only: bool };
+
+/// The rules of one ignore file and the directory they are relative to.
+const Matcher = struct { base: Bytes, rules: []const Rule };
+
+const Chain = struct { m: Matcher, next: ?*const Chain };
+
+const Frame = struct {
+    abs: Bytes,
+    shown: Bytes,
+    depth: u32,
+    chain: ?*const Chain,
+    git: bool,
+    dir: bool,
+};
+
+/// Appends the regular expression of one glob to `out`: `**` crosses directories, `*` and
+/// `?` do not, and braces become alternatives.
+pub fn globRegex(a: Allocator, out: *std.ArrayList(u8), glob: Bytes) Allocator.Error!void {
+    var i: usize = 0;
+    var braces: u32 = 0;
+    var bracket = false;
+    while (i < glob.len) : (i += 1) {
+        const c = glob[i];
+        if (bracket) {
+            if (c == ']') bracket = false;
+            if (c == '\\' and i + 1 < glob.len) {
+                i += 1;
+                try out.appendSlice(a, &.{ '\\', glob[i] });
+                continue;
+            }
+            try out.append(a, c);
+            continue;
+        }
+        const rest = glob[i..];
+        if (std.mem.startsWith(u8, rest, "**/")) {
+            try out.appendSlice(a, "(.*/)?");
+            i += 2;
+        } else if (std.mem.eql(u8, rest, "/**")) {
+            try out.appendSlice(a, "(/.*)?");
+            i += 2;
+        } else if (std.mem.startsWith(u8, rest, "**")) {
+            try out.appendSlice(a, ".*");
+            i += 1;
+        } else switch (c) {
+            '*' => try out.appendSlice(a, "[^/]*"),
+            '?' => try out.appendSlice(a, "[^/]"),
+            '[' => {
+                bracket = true;
+                try out.append(a, '[');
+                if (i + 1 < glob.len and (glob[i + 1] == '!' or glob[i + 1] == '^')) {
+                    i += 1;
+                    try out.append(a, '^');
+                }
+                if (i + 1 < glob.len and glob[i + 1] == ']') {
+                    i += 1;
+                    try out.append(a, ']');
+                }
+            },
+            '{' => {
+                braces += 1;
+                try out.append(a, '(');
+            },
+            '}' => try out.appendSlice(a, if (braces > 0) ")" else "\\}"),
+            ',' => try out.appendSlice(a, if (braces > 0) "|" else ","),
+            '\\' => if (i + 1 < glob.len) {
+                i += 1;
+                try literal(a, out, glob[i]);
+            },
+            else => try literal(a, out, c),
+        }
+        if (c == '}' and braces > 0) braces -= 1;
+    }
+    assert(out.items.len >= glob.len or glob.len > 0);
+}
+
+fn literal(a: Allocator, out: *std.ArrayList(u8), c: u8) Allocator.Error!void {
+    if (std.mem.findScalar(u8, ".^$+()|{}[]\\*?", c) != null) try out.append(a, '\\');
+    try out.append(a, c);
+}
+
+/// Compiles a glob that matches a whole relative path. A glob without a slash matches the
+/// last name at any depth.
+pub fn compileGlob(a: Allocator, glob: Bytes, fold: bool) regex.Error!regex.Regex {
+    assert(glob.len > 0);
+    var out: std.ArrayList(u8) = .empty;
+    var g = glob;
+    const anchored = std.mem.findScalar(u8, g, '/') != null;
+    if (g.len > 1 and g[0] == '/') g = g[1..];
+    try out.append(a, '^');
+    if (!anchored and !std.mem.startsWith(u8, g, "**")) try out.appendSlice(a, "(.*/)?");
+    try globRegex(a, &out, g);
+    try out.append(a, '$');
+    assert(out.items.len > 2);
+    return regex.compile(a, out.items, fold);
+}
+
+/// Parses the lines of an ignore file. A line that does not compile is skipped.
+fn parseRules(a: Allocator, text: Bytes) Allocator.Error![]const Rule {
+    var rules: std.ArrayList(Rule) = .empty;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |raw| {
+        var line = std.mem.trimEnd(u8, raw, "\r");
+        if (line.len == 0 or line[0] == '#') continue;
+        while (line.len > 1 and line[line.len - 1] == ' ' and line[line.len - 2] != '\\')
+            line = line[0 .. line.len - 1];
+        var rule: Rule = .{ .re = undefined, .negate = false, .dir_only = false };
+        if (line[0] == '!') {
+            rule.negate = true;
+            line = line[1..];
+        } else if (line[0] == '\\' and line.len > 1 and (line[1] == '!' or line[1] == '#')) {
+            line = line[1..];
+        }
+        if (line.len > 1 and line[line.len - 1] == '/') {
+            rule.dir_only = true;
+            line = line[0 .. line.len - 1];
+        }
+        if (line.len == 0) continue;
+        rule.re = compileGlob(a, line, false) catch |e| switch (e) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => continue,
+        };
+        try rules.append(a, rule);
+    }
+    assert(rules.items.len <= text.len);
+    return rules.items;
+}
+
+/// Reports whether the rules ignore an absolute path. Returns null when none matches.
+fn decide(a: Allocator, chain: ?*const Chain, abs: Bytes, dir: bool) regex.Error!?bool {
+    var c = chain;
+    for (0..1 << 16) |_| {
+        const node = c orelse return null;
+        c = node.next;
+        const base = node.m.base;
+        const under = std.mem.startsWith(u8, abs, base) and abs.len > base.len and
+            (base.len == 1 or abs[base.len] == '/');
+        if (!under) continue;
+        const rel = abs[base.len + @intFromBool(base.len > 1) ..];
+        var k = node.m.rules.len;
+        while (k > 0) {
+            k -= 1;
+            const r = node.m.rules[k];
+            if (r.dir_only and !dir) continue;
+            if (try regex.search(a, r.re, rel) != null) return !r.negate;
+        }
+    }
+    return null;
+}
+
+fn join(a: Allocator, dir: Bytes, name: Bytes) Allocator.Error!Bytes {
+    if (dir.len == 0) return a.dupe(u8, name);
+    if (dir[dir.len - 1] == '/') return std.mem.concat(a, u8, &.{ dir, name });
+    return std.mem.concat(a, u8, &.{ dir, "/", name });
+}
+
+fn push(a: Allocator, chain: ?*const Chain, m: Matcher) Allocator.Error!?*const Chain {
+    if (m.rules.len == 0) return chain;
+    const node = try a.create(Chain);
+    node.* = .{ .m = m, .next = chain };
+    return node;
+}
+
+/// Adds the ignore files of one directory to the chain, the strongest last so it is first.
+fn load(
+    sh: *Shell,
+    a: Allocator,
+    chain: ?*const Chain,
+    abs: Bytes,
+    git: bool,
+    o: *const Options,
+) interp.Error!?*const Chain {
+    var c = chain;
+    const read = struct {
+        fn f(s: *Shell, al: Allocator, path: Bytes) ?Bytes {
+            if (s.isDir(al, path)) return null;
+            return s.readPath(al, path) catch null;
+        }
+    }.f;
+    if (o.vcs and git) {
+        const info = try join(a, abs, ".git/info/exclude");
+        if (read(sh, a, info)) |t| c = try push(
+            a,
+            c,
+            .{ .base = abs, .rules = try parseRules(a, t) },
+        );
+        if (read(sh, a, try join(a, abs, ".gitignore"))) |t|
+            c = try push(a, c, .{ .base = abs, .rules = try parseRules(a, t) });
+    }
+    if (o.dot) {
+        if (read(sh, a, try join(a, abs, ".ignore"))) |t|
+            c = try push(a, c, .{ .base = abs, .rules = try parseRules(a, t) });
+        if (read(sh, a, try join(a, abs, o.own))) |t|
+            c = try push(a, c, .{ .base = abs, .rules = try parseRules(a, t) });
+    }
+    return c;
+}
+
+fn isRepo(sh: *Shell, a: Allocator, abs: Bytes) interp.Error!bool {
+    return sh.exists(a, try join(a, abs, ".git"));
+}
+
+/// Returns the chain for a walk's root: the extra files, then the parents' files from the
+/// filesystem root down, and whether the root lies in a repository.
+fn rootChain(
+    sh: *Shell,
+    a: Allocator,
+    abs: Bytes,
+    o: *const Options,
+) interp.Error!struct { chain: ?*const Chain, git: bool } {
+    var chain: ?*const Chain = null;
+    const cwd = try sh.resolve(a, ".");
+    for (o.extra) |path| {
+        const text = sh.readPath(a, path) catch continue;
+        chain = try push(a, chain, .{ .base = cwd, .rules = try parseRules(a, text) });
+    }
+    var ancestors: std.ArrayList(Bytes) = .empty;
+    var dir = abs;
+    var git = !o.require_git;
+    for (0..4096) |_| {
+        if (try isRepo(sh, a, dir)) git = true;
+        try ancestors.append(a, dir);
+        if (dir.len <= 1) break;
+        const slash = std.mem.findScalarLast(u8, dir, '/') orelse break;
+        dir = if (slash == 0) "/" else dir[0..slash];
+    }
+    if (!o.parent) return .{ .chain = chain, .git = git };
+    var k = ancestors.items.len;
+    while (k > 1) {
+        k -= 1;
+        chain = try load(sh, a, chain, ancestors.items[k], git, o);
+    }
+    return .{ .chain = chain, .git = git };
+}
+
+/// Walks one root and appends its entries, the root itself left out. `shown` is the path
+/// the root prints as, empty for the implicit `./`.
+pub fn walk(
+    sh: *Shell,
+    a: Allocator,
+    root: Bytes,
+    shown: Bytes,
+    o: *const Options,
+    out: *std.ArrayList(Entry),
+) interp.Error!void {
+    const abs = try sh.resolve(a, if (root.len == 0) "." else root);
+    const start = try rootChain(sh, a, abs, o);
+    var stack: std.ArrayList(Frame) = .empty;
+    try stack.append(a, .{
+        .abs = abs,
+        .shown = shown,
+        .depth = 0,
+        .chain = start.chain,
+        .git = start.git,
+        .dir = true,
+    });
+    for (0..1 << 22) |_| {
+        const f = stack.pop() orelse return;
+        if (f.depth > 0 and (!f.dir or o.dirs))
+            try out.append(a, .{ .path = f.shown, .dir = f.dir, .depth = f.depth });
+        if (out.items.len > 1 << 20) return error.Limit;
+        const deeper = if (o.max_depth) |m| f.depth < m else true;
+        if (!f.dir or !deeper) continue;
+        const git = f.git or try isRepo(sh, a, f.abs);
+        const chain = try load(sh, a, f.chain, f.abs, git, o);
+        const names = try sh.listDir(a, f.abs);
+        var k = names.len;
+        while (k > 0) {
+            k -= 1;
+            const name = names[k];
+            if (!o.hidden and name[0] == '.') continue;
+            const child = try join(a, f.abs, name);
+            const dir = sh.isDir(a, child);
+            const ignored = decide(a, chain, child, dir) catch null;
+            if (ignored orelse false) continue;
+            try stack.append(a, .{
+                .abs = child,
+                .shown = try join(a, f.shown, name),
+                .depth = f.depth + 1,
+                .chain = chain,
+                .git = git,
+                .dir = dir,
+            });
+        }
+    }
+}

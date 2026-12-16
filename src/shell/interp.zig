@@ -452,6 +452,14 @@ pub const Shell = struct {
         return rest;
     }
 
+    /// Reports whether standard input comes from a pipe, a file or a here-document, as a
+    /// tool that searches it when no path is named checks.
+    pub fn stdinReadable(sh: *Shell) bool {
+        const in = sh.input() orelse return false;
+        assert(in.pos <= in.data.len or in.data.len == 0);
+        return in != sh.stdin or in.data.len > 0;
+    }
+
     pub fn input(sh: *Shell) ?*In {
         const open = sh.env.fds[0] orelse return null;
         return switch (open) {
@@ -1215,7 +1223,11 @@ pub const Shell = struct {
                 sh.unwindStep();
                 continue;
             }
-            if (sh.signal != 0) try sh.deliverSignal();
+            if (sh.signal != 0) {
+                // The signal's unwind or trap runs before the frame on top takes a step.
+                try sh.deliverSignal();
+                continue;
+            }
             try sh.step();
         }
         assert(sh.frames.items.len == 0);
@@ -1824,6 +1836,8 @@ pub const Shell = struct {
     /// Reads a file a command names, including `/dev/null` and `/dev/fd/N`.
     pub fn readPath(sh: *Shell, a: Allocator, path: Bytes) Error!Bytes {
         if (std.mem.eql(u8, path, "/dev/null")) return "";
+        // An endless device reads as its first MiB, which every bounded reader stops within.
+        if (std.mem.eql(u8, path, "/dev/zero")) return a.alloc(u8, 1 << 20) catch |e| e;
         if (devFd(path)) |fd| {
             if (fd >= max_fd) return error.NotFound;
             const open = sh.env.fds[fd] orelse return error.NotFound;
