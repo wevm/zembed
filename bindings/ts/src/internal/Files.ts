@@ -740,30 +740,25 @@ export async function create(
   if (options.root !== undefined && (!backend || typeof options.root !== 'string'))
     throw new HostError('unsupported')
   const binding = crypto.randomUUID() + ':'
-  const instance = await WebAssembly.instantiate(
-    options.module ??
-      (await Wasm.compile(
-        options.shell
-          ? './zembed-sh.wasm'
-          : options.store
-            ? './zembed-store.wasm'
-            : './zembed-fs.wasm',
-      )),
-    {
-      zfs: {
-        copy(dest: number, offset: number, length: number) {
-          const source = machine.upload!
-          // Reservation can grow memory. Capture only the sandbox so close releases it.
-          new Uint8Array(machine.wasm!.memory.buffer, dest, length).set(
-            source.subarray(offset, offset + length),
-          )
-        },
-        backend(_handle: number, ...call: number[]) {
-          return backend ? serve(backend, machine.wasm!, call) : 7
-        },
+  const image = (() => {
+    if (options.shell) return './zembed-sh.wasm'
+    if (options.store) return './zembed-store.wasm'
+    return './zembed-fs.wasm'
+  })()
+  const instance = await WebAssembly.instantiate(options.module ?? (await Wasm.compile(image)), {
+    zfs: {
+      copy(dest: number, offset: number, length: number) {
+        const source = machine.upload!
+        // Reservation can grow memory. Capture only the sandbox so close releases it.
+        new Uint8Array(machine.wasm!.memory.buffer, dest, length).set(
+          source.subarray(offset, offset + length),
+        )
+      },
+      backend(_handle: number, ...call: number[]) {
+        return backend ? serve(backend, machine.wasm!, call) : 7
       },
     },
-  )
+  })
   const wasm = instance.exports as unknown as Exports
   const handle = wasm.zfs_open()
   if (!handle) throw new HostError('limit')

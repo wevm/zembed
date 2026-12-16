@@ -2843,7 +2843,7 @@ pub const Sandbox = struct {
         fn toolNames(self: Policy, gpa: Allocator) Allocator.Error!Names {
             const tools = self.grants.tools;
             // Guests reach JavaScript, not the shell, through `sandbox`.
-            const js: usize = @intFromBool(contains(self.grants.languages, "js"));
+            const js: u32 = @intFromBool(contains(self.grants.languages, "js"));
             const count = js + @intFromBool(self.files) + tools.len;
             const result = try gpa.alloc([]const u8, count);
             if (js != 0) result[0] = "js";

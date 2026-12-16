@@ -1,10 +1,13 @@
-/** Run shell scripts on the private files through the owner and narrower views. @module */
+/**
+ * Run shell scripts on the private files through the owner and narrower views.
+ * @module
+ */
 import { Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
 import { fs, javascript, sh } from 'zembed/tools'
 import { memory } from 'zembed/stores'
 
-describe('sh', () => {
+describe('exec', () => {
   test('runs pipelines and redirections on the private files', async () => {
     await using box = await Sandbox.create({
       files: { '/work/names': 'Zoe\nAda\n' },
@@ -64,7 +67,9 @@ describe('sh', () => {
     narrow.revoke()
     expect(await code(narrow.sh.exec('echo hi'))).toBe('closed')
   })
+})
 
+describe('create', () => {
   test('installs alone and refuses a store', async () => {
     await using box = await Lite.create({ tools: [sh()] })
     expect(box).not.toHaveProperty('fs')

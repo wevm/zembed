@@ -1,4 +1,7 @@
-/** Count the errors in a log with a shell pipeline on the private files. @module */
+/**
+ * Count the errors in a log with a shell pipeline on the private files.
+ * @module
+ */
 import { Sandbox } from 'zembed'
 import { sh } from 'zembed/tools'
 

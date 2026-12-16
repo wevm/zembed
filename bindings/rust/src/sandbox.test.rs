@@ -1412,7 +1412,7 @@ fn shell_refuses_a_whole_script_before_its_first_command() -> Result<(), sandbox
         Some(sandbox::HostError::Denied)
     );
     let files = owner.scope(sandbox::Scope::default().tools(vec!["fs".into()]))?;
-    assert!(files.capabilities().languages.is_empty());
+    assert_eq!(files.capabilities().languages, Vec::<String>::new());
     assert_eq!(refused(&files, "echo hi"), Some(sandbox::HostError::Denied));
     // A revoked view runs nothing.
     narrow.revoke();

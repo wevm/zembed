@@ -1171,15 +1171,14 @@ impl Sandbox {
             },
             active: Mutex::default(),
         });
-        let fs = match files {
-            Some((install, backend)) => install(Arc::clone(&shared), options, restore, backend)?,
-            None => {
-                // Without fs the shell keeps its utilities on a volume it names no file in.
-                if shell {
-                    shared.lock().volume = Some(native::Volume::open()?);
-                }
-                files::Files::disabled(Arc::clone(&shared))
+        let fs = if let Some((install, backend)) = files {
+            install(Arc::clone(&shared), options, restore, backend)?
+        } else {
+            // Without fs the shell keeps its utilities on a volume it names no file in.
+            if shell {
+                shared.lock().volume = Some(native::Volume::open()?);
             }
+            files::Files::disabled(Arc::clone(&shared))
         };
         Ok(Self {
             id,
@@ -1252,7 +1251,11 @@ impl Shell {
             self.files.script(None)?;
             return Err(HostError::Denied);
         }
-        let script = self.files.script(Some((source, self.fuel, self.memory)))?;
+        let script = self.files.script(Some(files::Script {
+            source,
+            fuel: self.fuel,
+            memory: self.memory,
+        }))?;
         let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
         Ok(ShellResult {
             exit_code: script.exit_code,

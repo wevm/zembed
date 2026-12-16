@@ -233,6 +233,14 @@ fn roots(paths: &[String]) -> Result<String, HostError> {
     Ok(joined)
 }
 
+/// One script for [`Files::script`]: its source and the limits it runs under.
+#[derive(Clone, Copy)]
+pub(super) struct Script<'a> {
+    pub(super) source: &'a str,
+    pub(super) fuel: u64,
+    pub(super) memory: u32,
+}
+
 impl Files {
     pub(super) fn disabled(shared: Arc<Shared>) -> Self {
         Self {
@@ -343,15 +351,17 @@ impl Files {
     }
 
     /// Run one script with this view's access, or only check the view when `script` is none.
-    pub(super) fn script(
-        &self,
-        script: Option<(&str, u64, u32)>,
-    ) -> Result<native::Script, HostError> {
+    pub(super) fn script(&self, script: Option<Script<'_>>) -> Result<native::Script, HostError> {
         let mut active = self.shared.lock();
         if active.closed || self.branch.revoked() {
             return Err(HostError::Closed);
         }
-        let Some((source, fuel, memory)) = script else {
+        let Some(Script {
+            source,
+            fuel,
+            memory,
+        }) = script
+        else {
             return Ok(native::Script::default());
         };
         active

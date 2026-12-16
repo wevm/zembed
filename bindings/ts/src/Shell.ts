@@ -1,4 +1,7 @@
-/** Shell scripts on a sandbox's private files. @module */
+/**
+ * Shell scripts on a sandbox's private files.
+ * @module
+ */
 
 /** A finished script: its exit code and both streams. */
 export type Result = {

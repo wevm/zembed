@@ -6,14 +6,12 @@ use std::{
 use zembed::{Sandbox, sandbox};
 
 fn main() -> Result<(), Box<dyn Error>> {
-    let sandbox = Sandbox::create(
-        sandbox::Create::default()
-            .tools(vec![sandbox::sh()])
-            .files(vec![(
-                "/work/app.log".into(),
-                b"ok\nERROR disk\nok\nERROR net\n".to_vec(),
-            )]),
-    )?;
+    let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![sandbox::sh()]).files(
+        vec![(
+            "/work/app.log".into(),
+            b"ok\nERROR disk\nok\nERROR net\n".to_vec(),
+        )],
+    ))?;
 
     // The shell and its utilities run in the sandbox. No command reaches the host.
     let result = sandbox

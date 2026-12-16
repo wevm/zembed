@@ -125,7 +125,10 @@ type Namespaces = {
 }
 
 /** Revoking a view also revokes its descendants, without closing siblings. */
-export type View<name extends Name = Default, custom extends Tool = never> = Surface<name, custom> & {
+export type View<name extends Name = Default, custom extends Tool = never> = Surface<
+  name,
+  custom
+> & {
   /** Cancel runs and refuse new work. Already dispatched effects may still settle. */
   revoke(): void
 }
@@ -951,7 +954,9 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   if (js) machine.engine = await openEngine(machine, js, grants, sources)
   const volume =
     input &&
-    (await (await import('./internal/Files.js')).create({
+    (await (
+      await import('./internal/Files.js')
+    ).create({
       ...input,
       ...fs,
       claim,
