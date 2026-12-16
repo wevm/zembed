@@ -1,0 +1,515 @@
+//! POSIX extended regular expressions for `[[ =~ ]]`, as glibc's `regcomp` reads them
+//! with `REG_EXTENDED`. A shunting-yard pass turns the pattern into postfix, Thompson's
+//! construction turns that into a program, and a Pike VM runs it with captures. The VM keeps
+//! the longest match at the leftmost start, as POSIX requires, so no input backtracks.
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+
+pub const Error = error{ OutOfMemory, Syntax, Limit };
+
+const Set = std.StaticBitSet(256);
+
+/// One instruction. `x` is the next instruction, and `y` the second branch of a split.
+const Inst = struct {
+    op: enum { set, split, save, bol, eol, match },
+    arg: u32 = 0,
+    x: u32 = dangling,
+    y: u32 = dangling,
+};
+
+const dangling = std.math.maxInt(u32);
+
+pub const Regex = struct { code: []const Inst, sets: []const Set, groups: u32 };
+
+pub const Span = struct { start: u32, end: u32 };
+
+const Tok = union(enum) {
+    set: u32,
+    bol,
+    eol,
+    empty,
+    cat,
+    alt,
+    star,
+    plus,
+    quest,
+    repeat: struct { min: u32, max: ?u32 },
+    group: u32,
+};
+
+const max_program = 1 << 14;
+
+fn classHit(name: Bytes, c: u8) ?bool {
+    const eql = std.mem.eql;
+    const a = std.ascii;
+    if (eql(u8, name, "alpha")) return a.isAlphabetic(c);
+    if (eql(u8, name, "digit")) return a.isDigit(c);
+    if (eql(u8, name, "alnum")) return a.isAlphanumeric(c);
+    if (eql(u8, name, "upper")) return a.isUpper(c);
+    if (eql(u8, name, "lower")) return a.isLower(c);
+    if (eql(u8, name, "space")) return a.isWhitespace(c);
+    if (eql(u8, name, "blank")) return c == ' ' or c == '\t';
+    if (eql(u8, name, "punct")) return a.isPrint(c) and !a.isAlphanumeric(c) and c != ' ';
+    if (eql(u8, name, "print")) return a.isPrint(c);
+    if (eql(u8, name, "graph")) return a.isPrint(c) and c != ' ';
+    if (eql(u8, name, "cntrl")) return a.isControl(c);
+    if (eql(u8, name, "xdigit")) return a.isHex(c);
+    return null;
+}
+
+fn classSet(name: Bytes, set: *Set) bool {
+    for (0..256) |i| {
+        const hit = classHit(name, @intCast(i)) orelse return false;
+        if (hit) set.set(i);
+    }
+    assert(set.count() <= 256);
+    return true;
+}
+
+const Parser = struct {
+    a: Allocator,
+    src: Bytes,
+    i: u32 = 0,
+    fold: bool,
+    sets: std.ArrayList(Set) = .empty,
+    out: std.ArrayList(Tok) = .empty,
+    ops: std.ArrayList(Tok) = .empty,
+    groups: u32 = 0,
+    /// The previous token ends an operand, so the next operand concatenates.
+    operand: bool = false,
+
+    fn addSet(p: *Parser, set: Set) Error!Tok {
+        var s = set;
+        if (p.fold) for (0..256) |i| if (set.isSet(i)) {
+            const c: u8 = @intCast(i);
+            s.set(std.ascii.toLower(c));
+            s.set(std.ascii.toUpper(c));
+        };
+        try p.sets.append(p.a, s);
+        return .{ .set = @intCast(p.sets.items.len - 1) };
+    }
+
+    fn single(p: *Parser, c: u8) Error!Tok {
+        var s: Set = .empty;
+        s.set(c);
+        return p.addSet(s);
+    }
+
+    fn prec(t: Tok) u8 {
+        return switch (t) {
+            .alt => 1,
+            .cat => 2,
+            else => 0,
+        };
+    }
+
+    fn pushOp(p: *Parser, op: Tok) Error!void {
+        while (p.ops.items.len > 0) {
+            const last = p.ops.items[p.ops.items.len - 1];
+            if (last == .group or prec(last) < prec(op)) break;
+            try p.out.append(p.a, p.ops.pop().?);
+        }
+        try p.ops.append(p.a, op);
+    }
+
+    fn atom(p: *Parser, t: Tok) Error!void {
+        if (p.operand) try p.pushOp(.cat);
+        try p.out.append(p.a, t);
+        p.operand = true;
+    }
+
+    fn bracket(p: *Parser) Error!Tok {
+        const src = p.src;
+        var set: Set = .empty;
+        var negate = false;
+        if (p.i < src.len and src[p.i] == '^') {
+            negate = true;
+            p.i += 1;
+        }
+        var first = true;
+        while (p.i < src.len and (first or src[p.i] != ']')) {
+            first = false;
+            var c = src[p.i];
+            if (c == '[' and p.i + 1 < src.len and src[p.i + 1] == ':') {
+                const end = std.mem.findPos(u8, src, p.i + 2, ":]") orelse return error.Syntax;
+                if (!classSet(src[p.i + 2 .. end], &set)) return error.Syntax;
+                p.i = @intCast(end + 2);
+                continue;
+            }
+            p.i += 1;
+            if (c == '\\' and p.i < src.len) {
+                c = src[p.i];
+                p.i += 1;
+            }
+            if (p.i + 1 < src.len and src[p.i] == '-' and src[p.i + 1] != ']') {
+                const hi = src[p.i + 1];
+                p.i += 2;
+                if (hi < c) return error.Syntax;
+                for (c..@as(u32, hi) + 1) |k| set.set(k);
+                continue;
+            }
+            set.set(c);
+        }
+        if (p.i >= src.len) return error.Syntax;
+        p.i += 1;
+        if (negate) set.toggleAll();
+        return p.addSet(set);
+    }
+
+    fn escape(p: *Parser) Error!Tok {
+        if (p.i >= p.src.len) return p.single('\\');
+        const c = p.src[p.i];
+        p.i += 1;
+        var set: Set = .empty;
+        switch (c) {
+            'w', 'W' => {
+                _ = classSet("alnum", &set);
+                set.set('_');
+                if (c == 'W') set.toggleAll();
+                return p.addSet(set);
+            },
+            's', 'S' => {
+                _ = classSet("space", &set);
+                if (c == 'S') set.toggleAll();
+                return p.addSet(set);
+            },
+            else => return p.single(c),
+        }
+    }
+
+    fn postfix(p: *Parser, t: Tok) Error!void {
+        if (!p.operand) return error.Syntax;
+        try p.out.append(p.a, t);
+    }
+
+    fn braces(p: *Parser) Error!?Tok {
+        const src = p.src;
+        const close = std.mem.findScalarPos(u8, src, p.i, '}') orelse return null;
+        const body = src[p.i..close];
+        const comma = std.mem.findScalar(u8, body, ',');
+        const lo = std.fmt.parseInt(u32, if (comma) |k| body[0..k] else body, 10) catch return null;
+        var hi: ?u32 = lo;
+        if (comma) |k| hi = if (k + 1 == body.len) null else std.fmt.parseInt(
+            u32,
+            body[k + 1 ..],
+            10,
+        ) catch return null;
+        if (hi != null and hi.? < lo) return error.Syntax;
+        if (lo > 255 or (hi orelse 0) > 255) return error.Limit;
+        p.i = @intCast(close + 1);
+        return .{ .repeat = .{ .min = lo, .max = hi } };
+    }
+
+    fn parse(p: *Parser) Error!void {
+        while (p.i < p.src.len) {
+            const c = p.src[p.i];
+            p.i += 1;
+            switch (c) {
+                '(' => {
+                    if (p.operand) try p.pushOp(.cat);
+                    p.groups += 1;
+                    try p.ops.append(p.a, .{ .group = p.groups });
+                    p.operand = false;
+                },
+                ')' => try p.closeGroup(),
+                '|' => {
+                    if (!p.operand) try p.out.append(p.a, .empty);
+                    try p.pushOp(.alt);
+                    p.operand = false;
+                },
+                '*' => try p.postfix(.star),
+                '+' => try p.postfix(.plus),
+                '?' => try p.postfix(.quest),
+                '{' => if (try p.braces()) |t| try p.postfix(t) else try p.atom(try p.single('{')),
+                '^' => try p.atom(.bol),
+                '$' => try p.atom(.eol),
+                '.' => {
+                    var set: Set = .full;
+                    set.unset('\n');
+                    try p.atom(try p.addSet(set));
+                },
+                '[' => try p.atom(try p.bracket()),
+                '\\' => try p.atom(try p.escape()),
+                else => try p.atom(try p.single(c)),
+            }
+        }
+        if (!p.operand) try p.out.append(p.a, .empty);
+        while (p.ops.pop()) |op| {
+            if (op == .group) return error.Syntax;
+            try p.out.append(p.a, op);
+        }
+    }
+
+    fn closeGroup(p: *Parser) Error!void {
+        if (!p.operand) try p.out.append(p.a, .empty);
+        while (p.ops.pop()) |op| {
+            if (op == .group) {
+                try p.out.append(p.a, op);
+                p.operand = true;
+                return;
+            }
+            try p.out.append(p.a, op);
+        }
+        return error.Syntax;
+    }
+};
+
+const Patch = struct { pc: u32, y: bool };
+
+const Frag = struct { lo: u32, hi: u32, start: u32, outs: std.ArrayList(Patch) };
+
+const Gen = struct {
+    a: Allocator,
+    code: std.ArrayList(Inst) = .empty,
+
+    fn emit(g: *Gen, inst: Inst) Error!u32 {
+        if (g.code.items.len >= max_program) return error.Limit;
+        try g.code.append(g.a, inst);
+        return @intCast(g.code.items.len - 1);
+    }
+
+    fn patch(g: *Gen, outs: []const Patch, target: u32) void {
+        for (outs) |o| {
+            if (o.y) g.code.items[o.pc].y = target else g.code.items[o.pc].x = target;
+        }
+    }
+
+    fn single(g: *Gen, inst: Inst, lo: u32) Error!Frag {
+        const pc = try g.emit(inst);
+        var outs: std.ArrayList(Patch) = .empty;
+        try outs.append(g.a, .{ .pc = pc, .y = false });
+        return .{ .lo = lo, .hi = pc + 1, .start = pc, .outs = outs };
+    }
+
+    fn copy(g: *Gen, f: Frag) Error!Frag {
+        const base: u32 = @intCast(g.code.items.len);
+        const delta = base - f.lo;
+        for (f.lo..f.hi) |pc| {
+            var inst = g.code.items[pc];
+            if (inst.x != dangling) inst.x += delta;
+            if (inst.y != dangling) inst.y += delta;
+            _ = try g.emit(inst);
+        }
+        var outs: std.ArrayList(Patch) = .empty;
+        for (f.outs.items) |o| try outs.append(g.a, .{ .pc = o.pc + delta, .y = o.y });
+        return .{
+            .lo = base,
+            .hi = @intCast(g.code.items.len),
+            .start = f.start + delta,
+            .outs = outs,
+        };
+    }
+
+    fn cat(g: *Gen, f1: Frag, f2: Frag) Frag {
+        g.patch(f1.outs.items, f2.start);
+        return .{ .lo = f1.lo, .hi = f2.hi, .start = f1.start, .outs = f2.outs };
+    }
+
+    fn quest(g: *Gen, f: Frag) Error!Frag {
+        const pc = try g.emit(.{ .op = .split, .x = f.start });
+        var outs = f.outs;
+        try outs.append(g.a, .{ .pc = pc, .y = true });
+        return .{ .lo = f.lo, .hi = pc + 1, .start = pc, .outs = outs };
+    }
+
+    fn star(g: *Gen, f: Frag, plus: bool) Error!Frag {
+        const pc = try g.emit(.{ .op = .split, .x = f.start });
+        g.patch(f.outs.items, pc);
+        var outs: std.ArrayList(Patch) = .empty;
+        try outs.append(g.a, .{ .pc = pc, .y = true });
+        return .{ .lo = f.lo, .hi = pc + 1, .start = if (plus) f.start else pc, .outs = outs };
+    }
+
+    fn repeat(g: *Gen, f: Frag, min: u32, max: ?u32) Error!Frag {
+        const total = if (max) |m| m else min + 1;
+        if (total == 0) return emptyFrag(g);
+        var copies: std.ArrayList(Frag) = .empty;
+        try copies.append(g.a, f);
+        for (1..total) |_| try copies.append(g.a, try g.copy(f));
+        var k: u32 = 0;
+        var result: ?Frag = null;
+        while (k < total) : (k += 1) {
+            var c = copies.items[k];
+            if (k >= min) c = if (max == null) try g.star(c, false) else try g.quest(c);
+            result = if (result) |r| g.cat(r, c) else c;
+        }
+        var r = result.?;
+        r.lo = f.lo;
+        r.hi = @intCast(g.code.items.len);
+        return r;
+    }
+};
+
+fn emptyFrag(g: *Gen) Error!Frag {
+    const pc = try g.emit(.{ .op = .split });
+    g.code.items[pc].y = dangling;
+    var outs: std.ArrayList(Patch) = .empty;
+    try outs.append(g.a, .{ .pc = pc, .y = false });
+    try outs.append(g.a, .{ .pc = pc, .y = true });
+    return .{ .lo = pc, .hi = pc + 1, .start = pc, .outs = outs };
+}
+
+fn generate(g: *Gen, toks: []const Tok) Error!Frag {
+    var stack: std.ArrayList(Frag) = .empty;
+    for (toks) |t| {
+        const lo: u32 = @intCast(g.code.items.len);
+        switch (t) {
+            .set => |s| try stack.append(g.a, try g.single(.{ .op = .set, .arg = s }, lo)),
+            .bol => try stack.append(g.a, try g.single(.{ .op = .bol }, lo)),
+            .eol => try stack.append(g.a, try g.single(.{ .op = .eol }, lo)),
+            .empty => try stack.append(g.a, try emptyFrag(g)),
+            .cat, .alt => {
+                const f2 = stack.pop() orelse return error.Syntax;
+                const f1 = stack.pop() orelse return error.Syntax;
+                if (t == .cat) {
+                    try stack.append(g.a, g.cat(f1, f2));
+                    continue;
+                }
+                const pc = try g.emit(.{ .op = .split, .x = f1.start, .y = f2.start });
+                var outs = f1.outs;
+                try outs.appendSlice(g.a, f2.outs.items);
+                try stack.append(g.a, .{ .lo = f1.lo, .hi = pc + 1, .start = pc, .outs = outs });
+            },
+            .star, .plus, .quest, .repeat => {
+                const f = stack.pop() orelse return error.Syntax;
+                try stack.append(g.a, switch (t) {
+                    .star => try g.star(f, false),
+                    .plus => try g.star(f, true),
+                    .quest => try g.quest(f),
+                    .repeat => |r| try g.repeat(f, r.min, r.max),
+                    else => unreachable,
+                });
+            },
+            .group => |n| {
+                const f = stack.pop() orelse return error.Syntax;
+                const open = try g.emit(.{ .op = .save, .arg = n * 2, .x = f.start });
+                const close = try g.emit(.{ .op = .save, .arg = n * 2 + 1 });
+                g.patch(f.outs.items, close);
+                var outs: std.ArrayList(Patch) = .empty;
+                try outs.append(g.a, .{ .pc = close, .y = false });
+                try stack.append(
+                    g.a,
+                    .{ .lo = f.lo, .hi = close + 1, .start = open, .outs = outs },
+                );
+            },
+        }
+    }
+    if (stack.items.len != 1) return error.Syntax;
+    return stack.items[0];
+}
+
+/// Compiles an extended regular expression. `fold` ignores case.
+pub fn compile(a: Allocator, src: Bytes, fold: bool) Error!Regex {
+    var p: Parser = .{ .a = a, .src = src, .fold = fold };
+    try p.parse();
+    try p.out.append(a, .{ .group = 0 });
+    var g: Gen = .{ .a = a };
+    const f = try generate(&g, p.out.items);
+    const done = try g.emit(.{ .op = .match });
+    g.patch(f.outs.items, done);
+    const entry = try g.emit(.{ .op = .split, .x = f.start, .y = f.start });
+    assert(entry + 1 == g.code.items.len);
+    return .{ .code = g.code.items, .sets = p.sets.items, .groups = p.groups };
+}
+
+const Thread = struct { pc: u32, caps: []i32 };
+
+const Vm = struct {
+    a: Allocator,
+    re: Regex,
+    s: Bytes,
+    marks: []u32,
+    gen: u32 = 0,
+    ncap: u32,
+    best: ?[]i32 = null,
+    best_end: i32 = -1,
+
+    /// Adds `pc` and every instruction it reaches without input, in priority order.
+    fn add(vm: *Vm, list: *std.ArrayList(Thread), pc0: u32, caps0: []i32, pos: u32) Error!void {
+        var stack: std.ArrayList(Thread) = .empty;
+        try stack.append(vm.a, .{ .pc = pc0, .caps = caps0 });
+        for (0..vm.re.code.len * 4 + 4) |_| {
+            const t = stack.pop() orelse return;
+            if (t.pc == dangling or vm.marks[t.pc] == vm.gen) continue;
+            vm.marks[t.pc] = vm.gen;
+            const inst = vm.re.code[t.pc];
+            switch (inst.op) {
+                .split => {
+                    try stack.append(vm.a, .{ .pc = inst.y, .caps = t.caps });
+                    try stack.append(vm.a, .{ .pc = inst.x, .caps = t.caps });
+                },
+                .save => {
+                    const caps = try vm.a.dupe(i32, t.caps);
+                    if (inst.arg < caps.len) caps[inst.arg] = @intCast(pos);
+                    try stack.append(vm.a, .{ .pc = inst.x, .caps = caps });
+                },
+                .bol => if (pos == 0) try stack.append(vm.a, .{ .pc = inst.x, .caps = t.caps }),
+                .eol => if (pos == vm.s.len) try stack.append(
+                    vm.a,
+                    .{ .pc = inst.x, .caps = t.caps },
+                ),
+                .set, .match => try list.append(vm.a, t),
+            }
+        }
+        return error.Limit;
+    }
+
+    fn run(vm: *Vm, start: u32) Error!void {
+        var clist: std.ArrayList(Thread) = .empty;
+        const caps = try vm.a.alloc(i32, vm.ncap);
+        @memset(caps, -1);
+        vm.gen += 1;
+        try vm.add(&clist, @intCast(vm.re.code.len - 1), caps, start);
+        var pos = start;
+        while (clist.items.len > 0) : (pos += 1) {
+            var nlist: std.ArrayList(Thread) = .empty;
+            vm.gen += 1;
+            for (clist.items) |t| {
+                const inst = vm.re.code[t.pc];
+                if (inst.op == .match) {
+                    const end = t.caps[1];
+                    if (end > vm.best_end) {
+                        vm.best_end = end;
+                        vm.best = t.caps;
+                    }
+                    continue;
+                }
+                if (pos < vm.s.len and vm.re.sets[inst.arg].isSet(vm.s[pos])) try vm.add(
+                    &nlist,
+                    inst.x,
+                    t.caps,
+                    pos + 1,
+                );
+            }
+            if (pos >= vm.s.len) break;
+            clist = nlist;
+        }
+    }
+};
+
+/// Finds the leftmost-longest match. Returns each group's span, null for an unset group.
+pub fn search(a: Allocator, re: Regex, s: Bytes) Error!?[]const ?Span {
+    const ncap = (re.groups + 1) * 2;
+    const marks = try a.alloc(u32, re.code.len);
+    @memset(marks, 0);
+    var vm: Vm = .{ .a = a, .re = re, .s = s, .marks = marks, .ncap = ncap };
+    var start: u32 = 0;
+    while (start <= s.len) : (start += 1) {
+        try vm.run(start);
+        if (vm.best) |caps| {
+            const out = try a.alloc(?Span, re.groups + 1);
+            for (out, 0..) |*o, k| {
+                const lo = caps[k * 2];
+                const hi = caps[k * 2 + 1];
+                o.* = if (lo < 0 or hi < 0) null else .{
+                    .start = @intCast(lo),
+                    .end = @intCast(hi),
+                };
+            }
+            return out;
+        }
+    }
+    return null;
+}

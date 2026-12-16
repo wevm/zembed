@@ -1,0 +1,403 @@
+//! Conditional expressions: the `test` and `[` builtins and the `[[ ]]` command. bash 5.3
+//! Reference Manual, sections 3.2.5.2 and 6.4.
+//!
+//! `test` follows POSIX's rules by argument count before its general grammar. `[[ ]]`
+//! expands its operands without splitting or pathnames, matches `==` against a pattern and
+//! `=~` against an extended regular expression. Both evaluate with an explicit operand and
+//! operator stack, as a shunting-yard parser does, so nesting needs no recursion.
+const std = @import("std");
+const assert = std.debug.assert;
+const syntax = @import("syntax.zig");
+const glob = @import("glob.zig");
+const expand = @import("expand.zig");
+const regex = @import("regex.zig");
+const interp = @import("interp.zig");
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+const Shell = interp.Shell;
+
+pub const Error = interp.Error;
+
+fn eql(a: Bytes, b: Bytes) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+const unary_ops = std.StaticStringMap(void).initComptime(.{
+    .{"-a"}, .{"-b"}, .{"-c"}, .{"-d"}, .{"-e"}, .{"-f"}, .{"-g"}, .{"-h"}, .{"-k"}, .{"-p"},
+    .{"-r"}, .{"-s"}, .{"-t"}, .{"-u"}, .{"-w"}, .{"-x"}, .{"-G"}, .{"-L"}, .{"-N"}, .{"-O"},
+    .{"-S"}, .{"-z"}, .{"-n"}, .{"-o"}, .{"-v"}, .{"-R"},
+});
+
+const binary_ops = std.StaticStringMap(void).initComptime(.{
+    .{"="},   .{"=="},  .{"!="},  .{"<"},   .{">"},   .{"-eq"}, .{"-ne"}, .{"-lt"}, .{"-le"},
+    .{"-gt"}, .{"-ge"}, .{"-ef"}, .{"-nt"}, .{"-ot"}, .{"=~"},
+});
+
+pub fn isUnary(op: Bytes) bool {
+    return unary_ops.has(op);
+}
+
+pub fn isBinary(op: Bytes) bool {
+    return binary_ops.has(op);
+}
+
+/// Evaluates a unary file or string test.
+pub fn unary(sh: *Shell, op: Bytes, arg: Bytes) Error!bool {
+    const a = sh.alloc();
+    assert(op.len == 2);
+    switch (op[1]) {
+        'z' => return arg.len == 0,
+        'n' => return arg.len != 0,
+        'o' => return optionSet(sh, arg),
+        'v' => return isSet(sh, arg),
+        'R' => return if (sh.env.vars.get(arg)) |v| v.attrs.nameref else false,
+        't' => return false,
+        'a', 'e' => return sh.exists(a, arg),
+        'f' => return sh.exists(a, arg) and !sh.isDir(a, arg),
+        'd' => return sh.isDir(a, arg),
+        's' => {
+            if (arg.len == 0 or !sh.exists(a, arg)) return false;
+            if (sh.isDir(a, arg)) return true;
+            const data = sh.readPath(a, arg) catch return false;
+            return data.len > 0;
+        },
+        'r', 'w', 'O', 'G', 'N' => return sh.exists(a, arg),
+        'x' => return sh.isDir(a, arg) or (sh.exists(a, arg) and isExecutable(sh, arg)),
+        else => return false,
+    }
+}
+
+fn isExecutable(sh: *Shell, path: Bytes) bool {
+    const data = sh.readPath(sh.alloc(), path) catch return false;
+    return std.mem.startsWith(u8, data, "#!");
+}
+
+fn optionSet(sh: *Shell, name: Bytes) bool {
+    const o = sh.env.options;
+    inline for (.{
+        "errexit", "nounset", "xtrace", "pipefail",    "noglob",  "noclobber", "allexport",
+        "verbose", "noexec",  "posix",  "braceexpand", "hashall", "errtrace",  "functrace",
+    }) |field| if (eql(name, field)) return @field(o, field);
+    return false;
+}
+
+fn isSet(sh: *Shell, raw: Bytes) Error!bool {
+    var name = raw;
+    var key: ?Bytes = null;
+    if (std.mem.findScalar(u8, raw, '[')) |open| if (raw[raw.len - 1] == ']') {
+        name = raw[0..open];
+        key = raw[open + 1 .. raw.len - 1];
+    };
+    if (name.len == 1 or std.ascii.isDigit(name[0])) {
+        if (std.fmt.parseInt(
+            u32,
+            name,
+            10,
+        )) |n| return n == 0 or n <= sh.env.positional.items.len else |_| {}
+    }
+    const v = try sh.lookupVar(sh.alloc(), name, key);
+    if (key) |k| if (eql(k, "@") or eql(k, "*")) return v.list.len > 0;
+    return v.set;
+}
+
+fn integer(sh: *Shell, text: Bytes, arith: bool) Error!i64 {
+    if (arith) return sh.arith(sh.alloc(), text);
+    const t = std.mem.trim(u8, text, " \t\n");
+    return std.fmt.parseInt(i64, t, 10) catch {
+        sh.report("{s}: {s}: integer expected", .{ if (arith) "[[" else "test", text });
+        return error.Bad;
+    };
+}
+
+/// Evaluates a binary test. `arith` evaluates numeric operands as arithmetic, as `[[ ]]` does.
+pub fn binary(sh: *Shell, op: Bytes, l: Bytes, r: Bytes, arith: bool) Error!bool {
+    const a = sh.alloc();
+    if (eql(op, "=") or eql(op, "==")) return eql(l, r);
+    if (eql(op, "!=")) return !eql(l, r);
+    if (eql(op, "<")) return std.mem.order(u8, l, r) == .lt;
+    if (eql(op, ">")) return std.mem.order(u8, l, r) == .gt;
+    if (eql(op, "-ef")) return sh.exists(a, l) and eql(try sh.resolve(a, l), try sh.resolve(a, r));
+    if (eql(op, "-nt") or eql(op, "-ot")) return false;
+    const x = try integer(sh, l, arith);
+    const y = try integer(sh, r, arith);
+    if (eql(op, "-eq")) return x == y;
+    if (eql(op, "-ne")) return x != y;
+    if (eql(op, "-lt")) return x < y;
+    if (eql(op, "-le")) return x <= y;
+    if (eql(op, "-gt")) return x > y;
+    return x >= y;
+}
+
+/// Runs `test ARGS` and returns its status: 0 true, 1 false, 2 for an error.
+pub fn testArgs(sh: *Shell, name: Bytes, argv: []const Bytes) Error!u8 {
+    var args = argv;
+    if (eql(name, "[")) {
+        if (args.len == 0 or !eql(args[args.len - 1], "]")) {
+            sh.report("[: missing `]'", .{});
+            return 2;
+        }
+        args = args[0 .. args.len - 1];
+    }
+    const result = posix(sh, args) catch |e| switch (e) {
+        error.Bad => return 2,
+        else => |x| return x,
+    };
+    return @intFromBool(!result);
+}
+
+fn posix(sh: *Shell, args: []const Bytes) Error!bool {
+    switch (args.len) {
+        0 => return false,
+        1 => return args[0].len > 0,
+        2 => {
+            if (eql(args[0], "!")) return args[1].len == 0;
+            if (isUnary(args[0])) return unary(sh, args[0], args[1]);
+            sh.report("test: {s}: unary operator expected", .{args[0]});
+            return error.Bad;
+        },
+        3 => {
+            if (isBinary(args[1]) and !eql(args[1], "=~")) return binary(
+                sh,
+                args[1],
+                args[0],
+                args[2],
+                false,
+            );
+            if (eql(args[1], "-a")) return args[0].len > 0 and args[2].len > 0;
+            if (eql(args[1], "-o")) return args[0].len > 0 or args[2].len > 0;
+            if (eql(args[0], "!")) return !try posix(sh, args[1..]);
+            if (eql(args[0], "(") and eql(args[2], ")")) return args[1].len > 0;
+        },
+        4 => if (eql(args[0], "!")) {
+            const inner = try general(sh, args[1..]);
+            return !inner;
+        },
+        else => {},
+    }
+    return general(sh, args);
+}
+
+const Op = enum(u8) { not, @"and", @"or", lparen };
+
+fn prec(op: Op) u8 {
+    return switch (op) {
+        .not => 3,
+        .@"and" => 2,
+        .@"or" => 1,
+        .lparen => 0,
+    };
+}
+
+/// A shunting-yard evaluator over boolean operands.
+const Machine = struct {
+    values: [64]bool = undefined,
+    nvalues: u32 = 0,
+    ops: [64]Op = undefined,
+    nops: u32 = 0,
+
+    fn value(m: *Machine, v: bool) Error!void {
+        if (m.nvalues >= m.values.len) return error.Limit;
+        m.values[m.nvalues] = v;
+        m.nvalues += 1;
+    }
+
+    fn apply(m: *Machine, op: Op) Error!void {
+        if (op == .not) {
+            if (m.nvalues < 1) return error.Bad;
+            m.values[m.nvalues - 1] = !m.values[m.nvalues - 1];
+            return;
+        }
+        if (m.nvalues < 2) return error.Bad;
+        const r = m.values[m.nvalues - 1];
+        const l = m.values[m.nvalues - 2];
+        m.nvalues -= 1;
+        m.values[m.nvalues - 1] = if (op == .@"and") l and r else l or r;
+    }
+
+    fn operator(m: *Machine, op: Op) Error!void {
+        if (op != .not and op != .lparen) {
+            while (m.nops > 0 and m.ops[m.nops - 1] != .lparen and prec(
+                m.ops[m.nops - 1],
+            ) >= prec(op)) {
+                m.nops -= 1;
+                try m.apply(m.ops[m.nops]);
+            }
+        }
+        if (m.nops >= m.ops.len) return error.Limit;
+        m.ops[m.nops] = op;
+        m.nops += 1;
+    }
+
+    fn close(m: *Machine) Error!void {
+        while (m.nops > 0 and m.ops[m.nops - 1] != .lparen) {
+            m.nops -= 1;
+            try m.apply(m.ops[m.nops]);
+        }
+        if (m.nops == 0) return error.Bad;
+        m.nops -= 1;
+    }
+
+    fn finish(m: *Machine) Error!bool {
+        while (m.nops > 0) {
+            m.nops -= 1;
+            if (m.ops[m.nops] == .lparen) return error.Bad;
+            try m.apply(m.ops[m.nops]);
+        }
+        if (m.nvalues != 1) return error.Bad;
+        return m.values[0];
+    }
+};
+
+fn general(sh: *Shell, args: []const Bytes) Error!bool {
+    var m: Machine = .{};
+    var i: u32 = 0;
+    while (i < args.len) {
+        const arg = args[i];
+        const rest: u32 = @intCast(args.len - i);
+        if (eql(arg, "!")) {
+            try m.operator(.not);
+            i += 1;
+        } else if (eql(arg, "(")) {
+            try m.operator(.lparen);
+            i += 1;
+        } else if (eql(arg, ")")) {
+            m.close() catch return syntaxError(sh, arg);
+            i += 1;
+        } else if (eql(arg, "-a") and m.nvalues > 0) {
+            try m.operator(.@"and");
+            i += 1;
+        } else if (eql(arg, "-o") and m.nvalues > 0) {
+            try m.operator(.@"or");
+            i += 1;
+        } else if (rest >= 3 and isBinary(args[i + 1]) and !eql(args[i + 1], "=~")) {
+            try m.value(try binary(sh, args[i + 1], arg, args[i + 2], false));
+            i += 3;
+        } else if (rest >= 2 and isUnary(arg)) {
+            try m.value(try unary(sh, arg, args[i + 1]));
+            i += 2;
+        } else {
+            if (rest >= 2 and !eql(
+                args[i + 1],
+                "-a",
+            ) and !eql(args[i + 1], "-o") and !eql(args[i + 1], ")")) {
+                sh.report("test: {s}: binary operator expected", .{args[i + 1]});
+                return error.Bad;
+            }
+            try m.value(arg.len > 0);
+            i += 1;
+        }
+    }
+    return m.finish() catch syntaxError(sh, if (args.len > 0) args[args.len - 1] else "");
+}
+
+fn syntaxError(sh: *Shell, arg: Bytes) Error {
+    sh.report("test: {s}: unexpected argument", .{arg});
+    return error.Bad;
+}
+
+fn condOp(m: *Machine, raw: Bytes) Error!void {
+    if (eql(raw, "!")) return m.operator(.not);
+    if (eql(raw, "(")) return m.operator(.lparen);
+    if (eql(raw, ")")) return m.close();
+    if (eql(raw, "&&")) return m.operator(.@"and");
+    return m.operator(.@"or");
+}
+
+/// Evaluates `[[ ... ]]` and returns its status: 0 true, 1 false, 2 for an error.
+pub fn condition(sh: *Shell, subs: []const interp.Sub, tokens: []const syntax.CondToken) Error!u8 {
+    const a = sh.alloc();
+    var m: Machine = .{};
+    var trace: std.ArrayList(Bytes) = .empty;
+    try trace.append(a, "[[");
+    var i: u32 = 0;
+    while (i < tokens.len) {
+        const t = tokens[i];
+        if (t.op) {
+            condOp(&m, t.word.raw) catch return 2;
+            try trace.append(a, t.word.raw);
+            i += 1;
+            continue;
+        }
+        const raw = t.word.raw;
+        const rest: u32 = @intCast(tokens.len - i);
+        if (rest >= 3 and !tokens[i + 1].op and isBinary(tokens[i + 1].word.raw)) {
+            const op = tokens[i + 1].word.raw;
+            const l = try expand.string(sh, a, subs, raw, .{});
+            const r_raw = tokens[i + 2].word.raw;
+            try trace.appendSlice(a, &.{ l, op });
+            const result = binaryCond(sh, subs, op, l, r_raw, &trace) catch |e| switch (e) {
+                error.Bad => return 2,
+                else => |x| return x,
+            };
+            try m.value(result);
+            i += 3;
+        } else if (rest >= 2 and !tokens[i + 1].op and isUnary(raw)) {
+            const arg = try expand.string(sh, a, subs, tokens[i + 1].word.raw, .{});
+            try trace.appendSlice(a, &.{ raw, arg });
+            try m.value(unary(sh, raw, arg) catch return 2);
+            i += 2;
+        } else {
+            const v = try expand.string(sh, a, subs, raw, .{});
+            try trace.append(a, v);
+            try m.value(v.len > 0);
+            i += 1;
+        }
+    }
+    try trace.append(a, "]]");
+    if (sh.env.options.xtrace) try sh.trace(trace.items);
+    const result = m.finish() catch return 2;
+    return @intFromBool(!result);
+}
+
+fn binaryCond(
+    sh: *Shell,
+    subs: []const interp.Sub,
+    op: Bytes,
+    l: Bytes,
+    r_raw: Bytes,
+    trace: *std.ArrayList(Bytes),
+) Error!bool {
+    const a = sh.alloc();
+    if (eql(op, "==") or eql(op, "=") or eql(op, "!=")) {
+        const f = try expand.field(sh, a, subs, r_raw, .{ .mode = .pattern });
+        try trace.append(a, f.bytes.items);
+        const q = try a.alloc(bool, f.bytes.items.len);
+        for (f.flags.items, q) |flag, *b| b.* = flag & expand.quoted != 0;
+        const pat = try glob.compile(a, f.bytes.items, q, true);
+        const hit = try glob.matches(a, pat, l, sh.env.options.nocasematch);
+        return if (eql(op, "!=")) !hit else hit;
+    }
+    if (eql(op, "=~")) {
+        const f = try expand.field(sh, a, subs, r_raw, .{ .mode = .pattern });
+        try trace.append(a, f.bytes.items);
+        return regexMatch(sh, l, f);
+    }
+    const r = try expand.string(sh, a, subs, r_raw, .{});
+    try trace.append(a, r);
+    return binary(sh, op, l, r, true);
+}
+
+fn regexMatch(sh: *Shell, subject: Bytes, f: expand.Field) Error!bool {
+    const a = sh.alloc();
+    var src: std.ArrayList(u8) = .empty;
+    for (f.bytes.items, f.flags.items) |c, flag| {
+        if (flag & expand.quoted != 0 and std.mem.findScalar(
+            u8,
+            "\\.[]()*+?{}|^$",
+            c,
+        ) != null) try src.append(a, '\\');
+        try src.append(a, c);
+    }
+    const re = regex.compile(a, src.items, sh.env.options.nocasematch) catch |e| switch (e) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.Bad,
+    };
+    const v = try sh.env.vars.ensure("BASH_REMATCH");
+    try sh.env.vars.clearArray(v);
+    const groups = try regex.search(a, re, subject) orelse return false;
+    for (groups, 0..) |g, k| {
+        const text = if (g) |span| subject[span.start..span.end] else "";
+        try sh.env.vars.setIndex(v, @intCast(k), text);
+    }
+    return true;
+}

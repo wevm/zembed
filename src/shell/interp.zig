@@ -1,0 +1,2566 @@
+//! The shell interpreter: its state, descriptors, and a machine of frames that runs commands
+//! one step at a time with no recursion. bash 5.3 Reference Manual, chapters 3 and 4.
+//!
+//! Each frame is one construct in progress: a program read one complete command at a time,
+//! a list, a pipeline, a command with its redirections, a loop, a function call, a command
+//! substitution or a subshell. A step either finishes its frame or pushes another. Control
+//! flow (`break`, `continue`, `return`, `exit` and `set -e`) unwinds frames to the one that
+//! owns it. A subshell copies the state it may change and restores it when it ends.
+//!
+//! Pipeline stages run one after another, each on the output of the one before, since the
+//! shell runs no host processes. Each stage still runs in its own subshell.
+const std = @import("std");
+const assert = std.debug.assert;
+const files = @import("files");
+const utils = @import("utils");
+const syntax = @import("syntax.zig");
+const vars = @import("vars.zig");
+const arithmetic = @import("arith.zig");
+const glob = @import("glob.zig");
+const expand = @import("expand.zig");
+const builtins = @import("builtins.zig");
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+const Command = syntax.Command;
+
+pub const Error = expand.Error;
+
+/// The most open descriptors. Descriptors 10 and above hold `{name}>` and `exec N>`.
+pub const max_fd = 64;
+/// The deepest stack of frames: nested calls, substitutions and compound commands.
+const max_frames = 4096;
+
+/// Where bytes written to a descriptor go.
+pub const Out = struct {
+    kind: enum { capture, file, discard },
+    data: std.ArrayList(u8) = .empty,
+    path: Bytes = "",
+};
+
+/// Bytes a descriptor reads, with a cursor its duplicates share.
+pub const In = struct { data: Bytes, pos: u32 = 0 };
+
+pub const Open = union(enum) { out: *Out, in: *In, both: struct { in: *In, out: *Out } };
+
+pub const Options = struct {
+    errexit: bool = false,
+    nounset: bool = false,
+    xtrace: bool = false,
+    pipefail: bool = false,
+    noglob: bool = false,
+    noclobber: bool = false,
+    allexport: bool = false,
+    verbose: bool = false,
+    noexec: bool = false,
+    posix: bool = false,
+    braceexpand: bool = true,
+    hashall: bool = true,
+    errtrace: bool = false,
+    functrace: bool = false,
+    keyword: bool = false,
+    onecmd: bool = false,
+    physical: bool = false,
+    nullglob: bool = false,
+    failglob: bool = false,
+    extglob: bool = false,
+    dotglob: bool = false,
+    nocaseglob: bool = false,
+    nocasematch: bool = false,
+    globstar: bool = false,
+    lastpipe: bool = false,
+    expand_aliases: bool = false,
+    inherit_errexit: bool = false,
+    xpg_echo: bool = false,
+    globskipdots: bool = true,
+    extquote: bool = true,
+    sourcepath: bool = true,
+    shift_verbose: bool = false,
+    patsub_replacement: bool = true,
+    /// The `shopt` options the shell stores but does not act on, by their index in the
+    /// builtin's table.
+    bits: u64 = 0,
+};
+
+pub const Function = struct { body: *const Command, source: Bytes };
+
+pub const Trap = enum(u8) { exit, err, debug, @"return", other };
+
+/// The state a subshell copies and restores.
+pub const Env = struct {
+    vars: vars.Store,
+    functions: std.StringHashMapUnmanaged(Function) = .empty,
+    aliases: std.StringHashMapUnmanaged([]u8) = .empty,
+    positional: std.ArrayList([]u8) = .empty,
+    options: Options = .{},
+    cwd: []u8,
+    traps: [4]?[]u8 = .{ null, null, null, null },
+    fds: [max_fd]?Open = @splat(null),
+    dirs: std.ArrayList([]u8) = .empty,
+    umask: u32 = 0o022,
+    /// `$0`, which also prefixes the shell's error messages.
+    arg0: []u8,
+    /// The shell runs a `-c` string, which `$-` reports.
+    mode_c: bool = false,
+
+    fn clone(self: *const Env, gpa: Allocator) Error!Env {
+        var out: Env = .{
+            .vars = try self.vars.clone(gpa),
+            .cwd = try gpa.dupe(u8, self.cwd),
+            .options = self.options,
+            .fds = self.fds,
+            .umask = self.umask,
+            .arg0 = try gpa.dupe(u8, self.arg0),
+            .mode_c = self.mode_c,
+        };
+        var fit = self.functions.iterator();
+        while (fit.next()) |e| try out.functions.put(
+            gpa,
+            try gpa.dupe(u8, e.key_ptr.*),
+            e.value_ptr.*,
+        );
+        var ait = self.aliases.iterator();
+        while (ait.next()) |e| try out.aliases.put(
+            gpa,
+            try gpa.dupe(u8, e.key_ptr.*),
+            try gpa.dupe(u8, e.value_ptr.*),
+        );
+        for (self.positional.items) |p| try out.positional.append(gpa, try gpa.dupe(u8, p));
+        for (self.traps, &out.traps) |t, *o| o.* = if (t) |text| try gpa.dupe(u8, text) else null;
+        for (self.dirs.items) |d| try out.dirs.append(gpa, try gpa.dupe(u8, d));
+        assert(out.positional.items.len == self.positional.items.len);
+        return out;
+    }
+
+    fn deinit(self: *Env, gpa: Allocator) void {
+        self.vars.deinit();
+        var fit = self.functions.keyIterator();
+        while (fit.next()) |k| gpa.free(k.*);
+        self.functions.deinit(gpa);
+        var ait = self.aliases.iterator();
+        while (ait.next()) |e| {
+            gpa.free(e.key_ptr.*);
+            gpa.free(e.value_ptr.*);
+        }
+        self.aliases.deinit(gpa);
+        for (self.positional.items) |p| gpa.free(p);
+        self.positional.deinit(gpa);
+        for (self.traps) |t| if (t) |text| gpa.free(text);
+        for (self.dirs.items) |d| gpa.free(d);
+        self.dirs.deinit(gpa);
+        gpa.free(self.cwd);
+        gpa.free(self.arg0);
+        self.* = undefined;
+    }
+};
+
+/// A command substitution's output, found by the address of its text in the word.
+pub const Sub = struct { at: usize, text: Bytes };
+
+/// Control flow that unwinds frames: the kind, and for loops how many levels.
+pub const Unwind = struct { kind: enum { brk, cont, ret, exit, discard }, count: u32 = 1 };
+
+/// The host's answer to commands the shell does not know.
+pub const Host = struct {
+    context: ?*anyopaque = null,
+    command: *const fn (?*anyopaque, HostCall, *std.Io.Writer, *std.Io.Writer) ?u8,
+};
+pub const HostCall = struct { argv: []const Bytes, stdin: Bytes, env: []const utils.Entry };
+
+const Program = struct {
+    arena: *std.heap.ArenaAllocator,
+    parser: syntax.Parser,
+    kind: enum { main, eval, source, sub, trap },
+    started: bool = false,
+    /// The program read its end or ran `exit`, and runs its EXIT trap before it ends.
+    ending: bool = false,
+    /// The status a trap restores when it ends.
+    status: u8 = 0,
+};
+
+const List = struct {
+    cmds: []const Command,
+    i: u32 = 0,
+    end: u32 = 0,
+    running: bool = false,
+    exempt: bool = false,
+    negate: bool = false,
+    /// `set -e` exits after the ERR trap that runs first.
+    exit_after: bool = false,
+};
+
+const Pipeline = struct {
+    cmds: []const Command,
+    k: u32 = 0,
+    out: ?*Out = null,
+    input: ?*In = null,
+    statuses: std.ArrayList(u8) = .empty,
+};
+
+/// Saved state a command restores when it ends: a descriptor or a variable.
+const Saved = union(enum) { fd: struct { fd: u32, open: ?Open }, cond: u32 };
+
+const Exec = struct {
+    cmd: *const Command,
+    phase: u8 = 0,
+    subs: std.ArrayList(Sub) = .empty,
+    pending: []const Bytes = &.{},
+    next_sub: u32 = 0,
+    saved: std.ArrayList(Saved) = .empty,
+    /// Descriptor targets the redirections opened, freed when the command ends.
+    owned: std.ArrayList(Open) = .empty,
+    /// Assignments before the command live in a scope that ends with it.
+    scoped: bool = false,
+    /// `exec CMD` ends the shell when its command ends.
+    exit_after: bool = false,
+    keep_fds: bool = false,
+    /// Loop and conditional progress: the clause, the item or the word index.
+    index: u32 = 0,
+    items: []const Bytes = &.{},
+    step: u8 = 0,
+    /// The scratch mark each loop iteration releases to.
+    mark: usize = 0,
+};
+
+const Call = struct { positional: std.ArrayList([]u8), name: Bytes, loops: u32 };
+
+const Capture = struct { out: *Out, at: usize, requester: u32, saved: Env, psub: bool = false };
+
+const Subshell = struct { saved: Env, fresh: bool = false };
+
+const FrameKind = union(enum) {
+    program: Program,
+    list: List,
+    pipeline: Pipeline,
+    exec: Exec,
+    call: Call,
+    capture: Capture,
+    subshell: Subshell,
+};
+
+/// One construct in progress, with the scratch mark and condition depth it restores.
+const Frame = struct { mark: usize, cond: u32, kind: FrameKind };
+
+fn ioMessage(err: Error) Bytes {
+    return switch (err) {
+        error.NotFound => "No such file or directory",
+        error.IsDirectory => "Is a directory",
+        error.NotDirectory => "Not a directory",
+        error.Denied => "Permission denied",
+        error.Exists => "File exists",
+        error.NotEmpty => "Directory not empty",
+        else => "Input/output error",
+    };
+}
+
+pub const Shell = struct {
+    gpa: Allocator,
+    temp: std.heap.FixedBufferAllocator,
+    ast: std.heap.ArenaAllocator,
+    env: Env,
+    frames: std.ArrayList(Frame) = .empty,
+    unwind: ?Unwind = null,
+    status: u8 = 0,
+    line: u32 = 0,
+    cond: u32 = 0,
+    loops: u32 = 0,
+    last_bg: ?u32 = null,
+    subshell: u32 = 0,
+    random: u32 = 12345,
+    tree: ?*files.Volume,
+    access: files.Access,
+    host: ?Host,
+    stdout: *Out,
+    stderr: *Out,
+    stdin: *In,
+    fuel: u64,
+    pipestatus: std.ArrayList(u8) = .empty,
+    /// Descriptors that `exec N>` and `{name}>` opened, the next one to try.
+    next_fd: u32 = 10,
+    /// The `getopts` position inside a group of option letters, and the OPTIND it belongs to.
+    getopt_char: usize = 0,
+    getopt_index: usize = 0,
+    /// The raw assignment words a declaration builtin receives unexpanded.
+    decl: []const Bytes = &.{},
+    /// Descriptor targets that outlive the command that opened them, as `exec 3>f` does.
+    persist: std.ArrayList(Open) = .empty,
+
+    pub fn alloc(sh: *Shell) Allocator {
+        return sh.temp.allocator();
+    }
+
+    /// Writes `bytes` to descriptor `fd`. Writing to a closed descriptor fails silently.
+    pub fn write(sh: *Shell, fd: u32, bytes: Bytes) Error!void {
+        assert(fd < max_fd);
+        if (bytes.len == 0) return;
+        const open = sh.env.fds[fd] orelse return;
+        const o = switch (open) {
+            .out => |o| o,
+            .both => |b| b.out,
+            .in => return,
+        };
+        assert(o.data.items.len <= std.math.maxInt(u32));
+        switch (o.kind) {
+            .discard => {},
+            .capture => {
+                if (o.data.items.len + bytes.len > 64 << 20) return error.Limit;
+                try o.data.appendSlice(sh.gpa, bytes);
+            },
+            .file => _ = sh.fileOp(.append, o.path, bytes) catch {},
+        }
+    }
+
+    pub fn print(sh: *Shell, fd: u32, comptime fmt: []const u8, args: anytype) Error!void {
+        const text = try sh.alloc().print(fmt, args);
+        try sh.write(fd, text);
+    }
+
+    /// Writes an error in bash's form, `NAME: line N: MESSAGE`, to standard error.
+    pub fn report(sh: *Shell, comptime fmt: []const u8, args: anytype) void {
+        const a = sh.alloc();
+        const message = a.print(fmt, args) catch return;
+        const text = a.print(
+            "{s}: line {d}: {s}\n",
+            .{ sh.env.arg0, sh.line, message },
+        ) catch return;
+        sh.write(2, text) catch {};
+    }
+
+    /// Reads standard input that a command consumes whole.
+    pub fn takeInput(sh: *Shell) Bytes {
+        const open = sh.env.fds[0] orelse return "";
+        const in = switch (open) {
+            .in => |i| i,
+            .both => |b| b.in,
+            .out => return "",
+        };
+        const rest = in.data[@min(in.pos, in.data.len)..];
+        in.pos = @intCast(in.data.len);
+        return rest;
+    }
+
+    pub fn input(sh: *Shell) ?*In {
+        const open = sh.env.fds[0] orelse return null;
+        return switch (open) {
+            .in => |i| i,
+            .both => |b| b.in,
+            .out => null,
+        };
+    }
+
+    /// Returns an absolute, normalized path for `path` relative to the working directory.
+    pub fn resolve(sh: *Shell, a: Allocator, path: Bytes) Error!Bytes {
+        const full = if (path.len > 0 and path[0] == '/')
+            path
+        else
+            try std.mem.concat(a, u8, &.{ sh.env.cwd, "/", path });
+        var parts: std.ArrayList(Bytes) = .empty;
+        var it = std.mem.tokenizeScalar(u8, full, '/');
+        while (it.next()) |part| {
+            if (std.mem.eql(u8, part, ".")) continue;
+            if (std.mem.eql(u8, part, "..")) {
+                _ = parts.pop();
+                continue;
+            }
+            try parts.append(a, part);
+        }
+        const joined = try std.mem.join(a, "/", parts.items);
+        return std.mem.concat(a, u8, &.{ "/", joined });
+    }
+
+    fn access_(sh: *Shell) files.Access {
+        var acc = sh.access;
+        acc.cwd = sh.env.cwd;
+        return acc;
+    }
+
+    /// Applies one volume operation to an absolute path. Returns the reply's data.
+    pub fn fileOp(sh: *Shell, op: files.Operation, path: Bytes, data: Bytes) Error!Bytes {
+        const tree = sh.tree orelse return error.Denied;
+        const full = try sh.resolve(sh.alloc(), path);
+        var req: files.Request = .{ .op = op, .path = full, .a = data };
+        if (op == .read) req.end = 64 << 20;
+        if (op == .mkdir) req.whole = false;
+        const reply = try tree.apply(sh.access_(), req);
+        if (op == .put and reply.status == .conflict) {
+            req.op = .overwrite;
+            _ = try tree.apply(sh.access_(), req);
+        }
+        assert(reply.data.len <= 64 << 20);
+        return reply.data;
+    }
+
+    pub fn readFile(sh: *Shell, a: Allocator, path: Bytes) Error!Bytes {
+        const data = try sh.fileOp(.read, path, "");
+        return a.dupe(u8, data);
+    }
+
+    pub fn stat(sh: *Shell, a: Allocator, path: Bytes) ?files.Reply {
+        const tree = sh.tree orelse return null;
+        const full = sh.resolve(a, path) catch return null;
+        if (std.mem.eql(u8, full, "/") or std.mem.eql(
+            u8,
+            full,
+            "/dev",
+        ) or std.mem.eql(u8, full, "/tmp")) return .{ .whole = true };
+        if (std.mem.eql(u8, full, "/dev/null")) return .{};
+        return tree.apply(sh.access_(), .{ .op = .stat, .path = full }) catch null;
+    }
+
+    pub fn exists(sh: *Shell, a: Allocator, path: Bytes) bool {
+        return sh.stat(a, if (path.len == 0) "." else path) != null;
+    }
+
+    pub fn isDir(sh: *Shell, a: Allocator, path: Bytes) bool {
+        const reply = sh.stat(a, if (path.len == 0) "." else path) orelse return false;
+        return reply.whole;
+    }
+
+    /// Lists the names in a directory, sorted. A missing directory has none.
+    pub fn listDir(sh: *Shell, a: Allocator, dir: Bytes) Error![]const Bytes {
+        const tree = sh.tree orelse return &.{};
+        const full = try sh.resolve(a, if (dir.len == 0) "." else dir);
+        const reply = tree.apply(sh.access_(), .{ .op = .list, .path = full }) catch return &.{};
+        var list: std.ArrayList(Bytes) = .empty;
+        if (reply.count == 0) return &.{};
+        var it = std.mem.splitScalar(u8, reply.data, 0);
+        while (it.next()) |name| if (name.len > 0) try list.append(a, try a.dupe(u8, name));
+        assert(list.items.len <= reply.count + 1);
+        return list.items;
+    }
+    /// Returns a set scalar variable's value.
+    pub fn scalar(sh: *Shell, name: Bytes) ?Bytes {
+        const v = sh.env.vars.get(name) orelse return null;
+        if (v.attrs.unset) return null;
+        return switch (v.value) {
+            .scalar => |s| s,
+            .indexed => |list| {
+                if (list.items.len == 0 or list.items[0].key != 0) return null;
+                return list.items[0].value;
+            },
+            .assoc => null,
+        };
+    }
+
+    /// Follows namerefs from `name` to the variable it names, at most eight steps.
+    pub fn target(sh: *Shell, name: Bytes) Bytes {
+        var n = name;
+        for (0..8) |_| {
+            const v = sh.env.vars.get(n) orelse return n;
+            if (!v.attrs.nameref or v.value != .scalar or v.attrs.unset) return n;
+            if (v.value.scalar.len == 0) return n;
+            n = v.value.scalar;
+        }
+        return n;
+    }
+
+    pub fn ifs(sh: *Shell) Bytes {
+        const v = sh.env.vars.get("IFS") orelse return " \t\n";
+        if (v.attrs.unset) return " \t\n";
+        return if (v.value == .scalar) v.value.scalar else " \t\n";
+    }
+
+    /// The separator `"$*"` joins with: IFS's first byte, a space when unset.
+    pub fn ifsJoin(sh: *Shell) Bytes {
+        const v = sh.env.vars.get("IFS") orelse return " ";
+        if (v.attrs.unset or v.value != .scalar) return " ";
+        const s = v.value.scalar;
+        return if (s.len == 0) "" else s[0..1];
+    }
+
+    pub fn flags(sh: *Shell, a: Allocator) Error!Bytes {
+        const o = sh.env.options;
+        var out: std.ArrayList(u8) = .empty;
+        const table = [_]struct { on: bool, c: u8 }{
+            .{ .on = o.allexport, .c = 'a' },   .{ .on = o.errexit, .c = 'e' },
+            .{ .on = o.noglob, .c = 'f' },      .{ .on = o.hashall, .c = 'h' },
+            .{ .on = o.keyword, .c = 'k' },     .{ .on = o.noexec, .c = 'n' },
+            .{ .on = o.onecmd, .c = 't' },      .{ .on = o.nounset, .c = 'u' },
+            .{ .on = o.verbose, .c = 'v' },     .{ .on = o.xtrace, .c = 'x' },
+            .{ .on = o.braceexpand, .c = 'B' }, .{ .on = o.noclobber, .c = 'C' },
+            .{ .on = o.errtrace, .c = 'E' },    .{ .on = o.physical, .c = 'P' },
+            .{ .on = o.functrace, .c = 'T' },
+        };
+        for (table) |t| if (t.on) try out.append(a, t.c);
+        if (sh.env.mode_c) try out.append(a, 'c') else try out.append(a, 's');
+        assert(out.items.len <= table.len + 1);
+        return out.items;
+    }
+
+    fn elementList(a: Allocator, v: *const vars.Var) Error![]const Bytes {
+        var list: std.ArrayList(Bytes) = .empty;
+        switch (v.value) {
+            .scalar => |s| if (!v.attrs.unset) try list.append(a, s),
+            .indexed => |l| for (l.items) |e| try list.append(a, e.value),
+            .assoc => |l| for (l.items) |p| try list.append(a, p.value),
+        }
+        return list.items;
+    }
+
+    /// Returns a variable's value for expansion, `key` selecting an element or all of them.
+    pub fn lookupVar(sh: *Shell, a: Allocator, name: Bytes, key: ?Bytes) expand.Error!expand.Val {
+        if (try sh.dynamic(a, name, key)) |v| return v;
+        const n = sh.target(name);
+        const v = sh.env.vars.get(n) orelse return .{};
+        const all = key != null and (std.mem.eql(u8, key.?, "@") or std.mem.eql(u8, key.?, "*"));
+        if (all) return .{
+            .list = try elementList(a, v),
+            .set = true,
+            .array = true,
+            .star = key.?[0] == '*',
+        };
+        if (v.attrs.unset and v.value == .scalar) return .{};
+        const found: ?Bytes = switch (v.value) {
+            .scalar => |s| blk: {
+                if (key) |k| if (try sh.arith(a, k) != 0) break :blk null;
+                break :blk s;
+            },
+            .indexed => |l| blk: {
+                var index: i64 = if (key) |k| try sh.arith(a, k) else 0;
+                if (index < 0 and l.items.len > 0) index += l.items[l.items.len - 1].key + 1;
+                for (l.items) |e| if (e.key == index) break :blk e.value;
+                break :blk null;
+            },
+            .assoc => |l| blk: {
+                const k = key orelse "0";
+                for (l.items) |p| if (std.mem.eql(u8, p.key, k)) break :blk p.value;
+                break :blk null;
+            },
+        };
+        const s = found orelse return .{};
+        const list = try a.alloc(Bytes, 1);
+        list[0] = s;
+        return .{ .list = list, .set = true };
+    }
+    fn one(a: Allocator, s: Bytes) Error!expand.Val {
+        const list = try a.alloc(Bytes, 1);
+        list[0] = s;
+        return .{ .list = list, .set = true };
+    }
+
+    /// Variables the shell computes when read.
+    fn dynamic(sh: *Shell, a: Allocator, name: Bytes, key: ?Bytes) expand.Error!?expand.Val {
+        const eql = std.mem.eql;
+        if (sh.env.vars.get(name)) |v| if (!v.attrs.unset and !eql(u8, name, "LINENO")) {
+            if (!eql(u8, name, "FUNCNAME") and !eql(u8, name, "PIPESTATUS")) return null;
+        };
+        if (eql(u8, name, "LINENO")) return try one(a, try a.print("{d}", .{sh.line}));
+        if (eql(u8, name, "RANDOM")) {
+            sh.random = sh.random *% 1103515245 +% 12345;
+            return try one(a, try a.print("{d}", .{(sh.random >> 16) & 0x7fff}));
+        }
+        if (eql(u8, name, "SECONDS") or eql(u8, name, "EPOCHSECONDS")) return try one(a, "0");
+        if (eql(u8, name, "BASHPID")) return try one(a, "4242");
+        if (eql(u8, name, "BASH_SUBSHELL")) return try one(a, try a.print("{d}", .{sh.subshell}));
+        const list: []const Bytes = blk: {
+            if (eql(u8, name, "FUNCNAME")) break :blk try sh.funcnames(a);
+            if (eql(u8, name, "PIPESTATUS")) {
+                var l: std.ArrayList(Bytes) = .empty;
+                for (sh.pipestatus.items) |st| try l.append(a, try a.print("{d}", .{st}));
+                break :blk l.items;
+            }
+            return null;
+        };
+        if (list.len == 0) return .{};
+        if (key) |k| {
+            if (eql(u8, k, "@") or eql(u8, k, "*")) return .{
+                .list = list,
+                .set = true,
+                .array = true,
+                .star = k[0] == '*',
+            };
+            const index = try sh.arith(a, k);
+            if (index < 0 or index >= list.len) return .{};
+            return try one(a, list[@intCast(index)]);
+        }
+        return try one(a, list[0]);
+    }
+
+    fn funcnames(sh: *Shell, a: Allocator) Error![]const Bytes {
+        var l: std.ArrayList(Bytes) = .empty;
+        var k = sh.frames.items.len;
+        while (k > 0) {
+            k -= 1;
+            switch (sh.frames.items[k].kind) {
+                .call => |c| try l.append(a, c.name),
+                .program => |p| if (p.kind == .source) try l.append(a, "source"),
+                else => {},
+            }
+        }
+        if (l.items.len > 0) try l.append(a, "main");
+        return l.items;
+    }
+
+    fn arithGet(ctx: *anyopaque, name: Bytes, key: arithmetic.Key) arithmetic.Error!?Bytes {
+        const sh: *Shell = @ptrCast(@alignCast(ctx));
+        const a = sh.alloc();
+        const k: ?Bytes = switch (key) {
+            .none => null,
+            .index => |i| a.print("{d}", .{i}) catch return error.OutOfMemory,
+            .text => |t| t,
+        };
+        const v = sh.lookupVar(a, name, k) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Arith,
+        };
+        if (!v.set or v.list.len == 0) {
+            if (sh.env.options.nounset) return error.Arith;
+            return null;
+        }
+        return v.list[0];
+    }
+
+    fn arithSet(
+        ctx: *anyopaque,
+        name: Bytes,
+        key: arithmetic.Key,
+        value: i64,
+    ) arithmetic.Error!void {
+        const sh: *Shell = @ptrCast(@alignCast(ctx));
+        const a = sh.alloc();
+        const text = a.print("{d}", .{value}) catch return error.OutOfMemory;
+        const k: ?Bytes = switch (key) {
+            .none => null,
+            .index => |i| a.print("{d}", .{i}) catch return error.OutOfMemory,
+            .text => |t| t,
+        };
+        sh.setVar(name, .{ .key = k, .value = text }) catch |e| return switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Arith,
+        };
+    }
+
+    fn arithAssoc(ctx: *anyopaque, name: Bytes) bool {
+        const sh: *Shell = @ptrCast(@alignCast(ctx));
+        const v = sh.env.vars.get(sh.target(name)) orelse return false;
+        return v.value == .assoc;
+    }
+
+    /// Evaluates arithmetic. A failure reports bash's message and discards the command.
+    pub fn arith(sh: *Shell, a: Allocator, text: Bytes) expand.Error!i64 {
+        const env: arithmetic.Env = .{
+            .context = sh,
+            .get = arithGet,
+            .set = arithSet,
+            .assoc = arithAssoc,
+        };
+        var m: arithmetic.Machine = .{ .arena = a, .env = env };
+        const expr = std.mem.trimStart(u8, text, " \t\n");
+        return m.eval(expr) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Limit => error.Limit,
+            error.Arith => {
+                const f = m.failure;
+                if (f.message.len == 0) return error.Expansion;
+                sh.report("{s}: {s} (error token is \"{s}\")", .{ f.expr, f.message, f.token });
+                return error.Discard;
+            },
+        };
+    }
+    pub const SetOptions = struct { key: ?Bytes = null, value: Bytes, append: bool = false };
+    pub const SetError = Error;
+
+    fn current(sh: *Shell, a: Allocator, name: Bytes, key: ?Bytes) expand.Error!Bytes {
+        const v = try sh.lookupVar(a, name, key);
+        return if (v.list.len > 0) v.list[0] else "";
+    }
+
+    /// Assigns a value, applying the variable's attributes. A readonly variable fails.
+    pub fn setVar(sh: *Shell, name: Bytes, options: SetOptions) SetError!void {
+        const a = sh.alloc();
+        const n = sh.target(name);
+        assert(n.len > 0);
+        if (sh.env.vars.get(n)) |old| if (old.attrs.readonly) {
+            sh.report("{s}: readonly variable", .{n});
+            return error.Readonly;
+        };
+        var value = options.value;
+        const attrs: vars.Attrs = if (sh.env.vars.get(n)) |old| old.attrs else .{};
+        if (attrs.integer) {
+            var number = try sh.arith(a, value);
+            if (options.append) number +%= try sh.arith(a, try sh.current(a, n, options.key));
+            value = try a.print("{d}", .{number});
+        } else if (options.append) {
+            value = try std.mem.concat(a, u8, &.{ try sh.current(a, n, options.key), value });
+        }
+        if (attrs.upper or attrs.lower or attrs.capitalize) {
+            const copy = try a.dupe(u8, value);
+            for (copy, 0..) |*c, i| {
+                const up = attrs.upper or (attrs.capitalize and i == 0);
+                c.* = if (up) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
+            }
+            value = copy;
+        }
+        const v = try sh.env.vars.ensure(n);
+        if (sh.env.options.allexport) v.attrs.exported = true;
+        if (options.key) |k| return sh.setElement(v, n, k, value);
+        switch (v.value) {
+            .indexed => try sh.env.vars.setIndex(v, 0, value),
+            .assoc => try sh.env.vars.setKey(v, "0", value),
+            .scalar => try sh.env.vars.setScalar(v, value),
+        }
+    }
+
+    fn setElement(sh: *Shell, v: *vars.Var, name: Bytes, key: Bytes, value: Bytes) SetError!void {
+        if (v.value == .assoc or v.attrs.assoc) return sh.env.vars.setKey(v, key, value);
+        var index = try sh.arith(sh.alloc(), key);
+        if (index < 0) {
+            const top: i64 = if (v.value == .indexed and v.value.indexed.items.len > 0)
+                v.value.indexed.items[v.value.indexed.items.len - 1].key + 1
+            else
+                0;
+            index += top;
+            if (index < 0) {
+                sh.report("{s}[{s}]: bad array subscript", .{ name, key });
+                return error.Expansion;
+            }
+        }
+        try sh.env.vars.setIndex(v, index, value);
+        assert(v.value == .indexed);
+    }
+
+    pub fn assignKey(sh: *Shell, name: Bytes, key: ?Bytes, value: Bytes) expand.Error!void {
+        sh.setVar(name, .{ .key = key, .value = value }) catch |e| return switch (e) {
+            error.Readonly => error.Expansion,
+            else => |x| x,
+        };
+    }
+
+    /// Returns the subscripts of an array, as `${!a[@]}` expands them.
+    pub fn keys(sh: *Shell, a: Allocator, name: Bytes, star: bool) expand.Error!expand.Val {
+        var list: std.ArrayList(Bytes) = .empty;
+        const v = sh.env.vars.get(sh.target(name)) orelse return .{
+            .array = true,
+            .star = star,
+            .set = true,
+        };
+        switch (v.value) {
+            .scalar => if (!v.attrs.unset) try list.append(a, "0"),
+            .indexed => |l| for (l.items) |e| try list.append(a, try a.print("{d}", .{e.key})),
+            .assoc => |l| for (l.items) |p| try list.append(a, p.key),
+        }
+        return .{ .list = list.items, .set = true, .array = true, .star = star };
+    }
+
+    fn lessThan(_: void, x: Bytes, y: Bytes) bool {
+        return std.mem.lessThan(u8, x, y);
+    }
+
+    /// Returns the names of set variables that start with `prefix`, sorted.
+    pub fn names(sh: *Shell, a: Allocator, prefix: Bytes, star: bool) expand.Error!expand.Val {
+        var list: std.ArrayList(Bytes) = .empty;
+        var it = sh.env.vars.map.iterator();
+        while (it.next()) |e| {
+            if (!std.mem.startsWith(u8, e.key_ptr.*, prefix)) continue;
+            if (e.value_ptr.attrs.unset and e.value_ptr.value == .scalar) continue;
+            try list.append(a, e.key_ptr.*);
+        }
+        std.mem.sort(Bytes, list.items, {}, lessThan);
+        return .{ .list = list.items, .set = true, .array = true, .star = star };
+    }
+
+    /// The attribute letters `declare` prints, in its order.
+    pub fn attrLetters(a: Allocator, v: *const vars.Var) Error!Bytes {
+        var o: std.ArrayList(u8) = .empty;
+        const at = v.attrs;
+        if (v.value == .indexed) try o.append(a, 'a');
+        if (v.value == .assoc) try o.append(a, 'A');
+        const table = [_]struct { on: bool, c: u8 }{
+            .{ .on = at.integer, .c = 'i' },    .{ .on = at.lower, .c = 'l' },
+            .{ .on = at.nameref, .c = 'n' },    .{ .on = at.readonly, .c = 'r' },
+            .{ .on = at.trace, .c = 't' },      .{ .on = at.upper, .c = 'u' },
+            .{ .on = at.capitalize, .c = 'c' }, .{ .on = at.exported, .c = 'x' },
+        };
+        for (table) |t| if (t.on) try o.append(a, t.c);
+        assert(o.items.len <= table.len + 2);
+        return o.items;
+    }
+
+    /// Expands `${x@a}`, `${x@A}`, `${x@K}` and `${x@k}`.
+    pub fn describe(
+        sh: *Shell,
+        a: Allocator,
+        name: Bytes,
+        letter: u8,
+        val: expand.Val,
+    ) expand.Error!expand.Val {
+        const v = sh.env.vars.get(
+            sh.target(name),
+        ) orelse return if (letter == 'a') one(a, "") else .{};
+        switch (letter) {
+            'a' => return one(a, try attrLetters(a, v)),
+            'A' => return one(a, try builtins.declaration(sh, a, name, v)),
+            else => {},
+        }
+        var list: std.ArrayList(Bytes) = .empty;
+        switch (v.value) {
+            .scalar => return one(
+                a,
+                try expand.quote(a, if (val.list.len > 0) val.list[0] else ""),
+            ),
+            .indexed => |l| for (l.items) |e| {
+                try list.append(a, try a.print("{d}", .{e.key}));
+                try list.append(a, if (letter == 'K') try dquote(a, e.value) else e.value);
+            },
+            .assoc => |l| for (l.items) |p| {
+                try list.append(a, if (letter == 'K') try dquote(a, p.key) else p.key);
+                try list.append(a, if (letter == 'K') try dquote(a, p.value) else p.value);
+            },
+        }
+        const joined = try std.mem.join(a, " ", list.items);
+        if (letter == 'K') return one(a, joined);
+        return .{ .list = list.items, .set = true, .array = val.array, .star = val.star };
+    }
+    pub fn push(sh: *Shell, kind: FrameKind) Error!void {
+        if (sh.frames.items.len >= max_frames) {
+            sh.report("maximum nesting level exceeded ({d})", .{max_frames});
+            return error.Limit;
+        }
+        try sh.frames.append(sh.gpa, .{ .mark = sh.temp.end_index, .cond = sh.cond, .kind = kind });
+        assert(sh.frames.items.len <= max_frames);
+    }
+
+    fn topFrame(sh: *Shell) *Frame {
+        assert(sh.frames.items.len > 0);
+        return &sh.frames.items[sh.frames.items.len - 1];
+    }
+
+    /// Ends the top frame: restores what it changed and releases its scratch.
+    pub fn pop(sh: *Shell) void {
+        var f = sh.frames.pop().?;
+        var captured: ?[]u8 = null;
+        switch (f.kind) {
+            .program => |p| {
+                p.arena.deinit();
+                sh.gpa.destroy(p.arena);
+                if (p.kind == .trap and sh.unwind == null) sh.status = p.status;
+            },
+            .list => {},
+            .pipeline => |*p| {
+                if (p.out) |o| sh.freeOut(o);
+                if (p.input) |i| sh.freeIn(i);
+            },
+            .exec => |*x| sh.leaveExec(x),
+            .call => |*c| {
+                sh.env.vars.leave();
+                for (sh.env.positional.items) |s| sh.gpa.free(s);
+                sh.env.positional.deinit(sh.gpa);
+                sh.env.positional = c.positional;
+                sh.loops = c.loops;
+            },
+            .capture => |*c| {
+                captured = c.out.data.toOwnedSlice(sh.gpa) catch null;
+                sh.gpa.destroy(c.out);
+                sh.restore(c.saved);
+            },
+            .subshell => |s| sh.restore(s.saved),
+        }
+        sh.cond = f.cond;
+        sh.temp.end_index = f.mark;
+        if (f.kind == .capture) sh.deliver(f.kind.capture, captured);
+    }
+
+    fn deliver(sh: *Shell, c: Capture, captured: ?[]u8) void {
+        const data = captured orelse return;
+        if (c.psub) return sh.deliverProcess(c, data);
+        defer sh.gpa.free(data);
+        const copy = sh.alloc().dupe(u8, data) catch return;
+        assert(c.requester < sh.frames.items.len);
+        const x = &sh.frames.items[c.requester].kind.exec;
+        x.subs.append(sh.alloc(), .{ .at = c.at, .text = copy }) catch return;
+    }
+
+    /// A process substitution's output becomes a descriptor that `/dev/fd/N` names.
+    fn deliverProcess(sh: *Shell, c: Capture, data: []u8) void {
+        var fd: u32 = 63;
+        while (fd > 10 and sh.env.fds[fd] != null) fd -= 1;
+        const in = sh.gpa.create(In) catch return sh.gpa.free(data);
+        in.* = .{ .data = data };
+        sh.persist.append(sh.gpa, .{ .in = in }) catch {
+            sh.gpa.destroy(in);
+            return sh.gpa.free(data);
+        };
+        sh.env.fds[fd] = .{ .in = in };
+        const name = sh.alloc().print("/dev/fd/{d}", .{fd}) catch return;
+        const x = &sh.frames.items[c.requester].kind.exec;
+        x.subs.append(sh.alloc(), .{ .at = c.at, .text = name }) catch return;
+        assert(fd < max_fd);
+    }
+
+    fn freeOpen(sh: *Shell, open: Open) void {
+        switch (open) {
+            .out => |o| sh.freeOut(o),
+            .in => |i| sh.freeIn(i),
+            .both => |b| {
+                sh.freeOut(b.out);
+                sh.freeIn(b.in);
+            },
+        }
+    }
+
+    fn freeOut(sh: *Shell, o: *Out) void {
+        o.data.deinit(sh.gpa);
+        if (o.path.len > 0) sh.gpa.free(o.path);
+        sh.gpa.destroy(o);
+    }
+
+    fn freeIn(sh: *Shell, i: *In) void {
+        sh.gpa.free(i.data);
+        sh.gpa.destroy(i);
+    }
+
+    /// Starts a subshell: the current state is saved and the shell runs on a copy.
+    pub fn enterSubshell(sh: *Shell) Error!Env {
+        const copy = try sh.env.clone(sh.gpa);
+        const saved = sh.env;
+        sh.env = copy;
+        sh.subshell += 1;
+        assert(sh.subshell > 0);
+        return saved;
+    }
+
+    fn restore(sh: *Shell, saved: Env) void {
+        sh.env.deinit(sh.gpa);
+        sh.env = saved;
+        assert(sh.subshell > 0);
+        sh.subshell -= 1;
+    }
+
+    /// Runs frames until the stack is empty or fuel runs out.
+    pub fn run(sh: *Shell) Error!void {
+        while (sh.frames.items.len > 0) {
+            if (sh.fuel == 0) return error.Limit;
+            sh.fuel -= 1;
+            if (sh.unwind != null) {
+                sh.unwindStep();
+                continue;
+            }
+            try sh.step();
+        }
+        assert(sh.frames.items.len == 0);
+    }
+
+    fn step(sh: *Shell) Error!void {
+        const index = sh.frames.items.len - 1;
+        switch (sh.frames.items[index].kind) {
+            .program => try sh.stepProgram(index),
+            .list => try sh.stepList(index),
+            .pipeline => try sh.stepPipeline(index),
+            .exec => sh.stepExec(index) catch |e| try sh.failed(e),
+            .call, .capture, .subshell => sh.pop(),
+        }
+    }
+
+    /// Handles an expansion or redirection failure of the command on top.
+    fn failed(sh: *Shell, err: Error) Error!void {
+        switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Limit => return error.Limit,
+            error.Fatal => {
+                sh.status = 1;
+                sh.unwind = .{ .kind = .exit };
+            },
+            error.Discard => {
+                sh.status = 1;
+                sh.unwind = .{ .kind = .discard };
+            },
+            else => {
+                sh.status = 1;
+                sh.pop();
+            },
+        }
+    }
+    fn unwindStep(sh: *Shell) void {
+        const u = sh.unwind.?;
+        const f = sh.topFrame();
+        switch (f.kind) {
+            .exec => |*x| if (isLoop(x.cmd) and (u.kind == .brk or u.kind == .cont)) {
+                if (u.count > 1) {
+                    sh.unwind.?.count -= 1;
+                    return sh.pop();
+                }
+                sh.unwind = null;
+                if (u.kind == .brk) {
+                    sh.status = 0;
+                    sh.pop();
+                }
+                return;
+            },
+            .call => if (u.kind != .exit and u.kind != .discard) {
+                sh.unwind = null;
+                return sh.pop();
+            },
+            .program => |*p| {
+                if (u.kind == .ret and p.kind == .source) {
+                    sh.unwind = null;
+                    return sh.pop();
+                }
+                if (u.kind == .discard and p.kind == .main) {
+                    sh.unwind = null;
+                    return;
+                }
+                if (u.kind == .exit and p.kind == .main and sh.env.traps[0] != null and !p.ending) {
+                    sh.unwind = null;
+                    p.ending = true;
+                    return;
+                }
+            },
+            .capture, .subshell => {
+                if (u.kind == .discard) sh.status = 1;
+                sh.unwind = null;
+                return sh.pop();
+            },
+            else => {},
+        }
+        sh.pop();
+    }
+
+    /// Starts a program frame that parses `src` one complete command at a time.
+    pub fn pushProgram(sh: *Shell, src: Bytes, kind: @FieldType(Program, "kind")) Error!void {
+        const arena = try sh.gpa.create(std.heap.ArenaAllocator);
+        arena.* = .init(sh.gpa);
+        var parser = syntax.Parser.init(arena.allocator(), src);
+        if (kind != .main) parser.lex.line = @max(sh.line, 1);
+        sh.push(.{ .program = .{ .arena = arena, .parser = parser, .kind = kind } }) catch |e| {
+            arena.deinit();
+            sh.gpa.destroy(arena);
+            return e;
+        };
+        assert(sh.frames.items.len > 0);
+    }
+
+    fn stepProgram(sh: *Shell, index: usize) Error!void {
+        const p = &sh.frames.items[index].kind.program;
+        if (p.ending) {
+            if (sh.env.traps[0]) |trap| {
+                sh.env.traps[0] = null;
+                defer sh.gpa.free(trap);
+                return sh.pushTrap(trap);
+            }
+            return sh.pop();
+        }
+        if (p.started) {
+            _ = p.arena.reset(.retain_capacity);
+            p.parser.blocks = .empty;
+            p.parser.lex.pending = .empty;
+        }
+        p.started = true;
+        p.parser.extglob = sh.env.options.extglob;
+        p.parser.aliases = if (sh.env.options.expand_aliases) &sh.env.aliases else null;
+        const cmds = p.parser.next() catch |e| switch (e) {
+            error.Syntax => return sh.syntaxError(index),
+            else => |x| return x,
+        };
+        const list = cmds orelse {
+            if (p.kind == .main and sh.env.traps[0] != null) {
+                p.ending = true;
+                return;
+            }
+            return sh.pop();
+        };
+        if (sh.env.options.noexec) return;
+        try sh.push(.{ .list = .{ .cmds = list } });
+    }
+
+    /// Runs a trap's text. The status before it returns when it ends.
+    pub fn pushTrap(sh: *Shell, text: Bytes) Error!void {
+        const copy = try sh.alloc().dupe(u8, text);
+        try sh.pushProgram(copy, .trap);
+        sh.topFrame().kind.program.status = sh.status;
+        assert(sh.topFrame().kind == .program);
+    }
+
+    fn syntaxError(sh: *Shell, index: usize) Error!void {
+        const p = &sh.frames.items[index].kind.program;
+        const f = p.parser.failure;
+        sh.line = f.line;
+        if (f.eof) {
+            if (f.opener.len > 0) {
+                sh.report(
+                    "syntax error: unexpected end of file from `{s}' command on line {d}",
+                    .{ f.opener, f.opened },
+                );
+            } else sh.report("syntax error: unexpected end of file", .{});
+        } else {
+            sh.report("syntax error near unexpected token `{s}'", .{f.token});
+            const src = p.parser.lex.src;
+            const first = if (p.kind == .main) @as(u32, 1) else @max(sh.line, 1);
+            const text = lineOf(src, f.line -| first);
+            sh.report("`{s}'", .{std.mem.trimEnd(u8, text, "\n")});
+        }
+        sh.status = 2;
+        if (p.kind == .main) {
+            sh.unwind = .{ .kind = .exit };
+            return;
+        }
+        sh.pop();
+    }
+
+    fn stepList(sh: *Shell, index: usize) Error!void {
+        const l = &sh.frames.items[index].kind.list;
+        if (l.exit_after) {
+            l.exit_after = false;
+            sh.unwind = .{ .kind = .exit };
+            return;
+        }
+        if (l.running) {
+            l.running = false;
+            if (l.negate) sh.status = @intFromBool(sh.status == 0);
+            if (l.exempt) sh.cond -= 1;
+            const last = l.cmds[l.end - 1];
+            if (last.next == .background) {
+                sh.last_bg = 4243;
+                sh.status = 0;
+            } else if (sh.status != 0 and !l.exempt and sh.cond == 0) {
+                if (sh.env.traps[1]) |trap| {
+                    l.i = l.end;
+                    l.exit_after = sh.env.options.errexit;
+                    return sh.pushTrap(trap);
+                }
+                if (sh.env.options.errexit) {
+                    sh.unwind = .{ .kind = .exit };
+                    return;
+                }
+            }
+            l.i = l.end;
+        }
+        if (l.i >= l.cmds.len) return sh.pop();
+        var j = l.i;
+        while (j + 1 < l.cmds.len and (l.cmds[j].next == .pipe or l.cmds[j].next == .pipe_both)) {
+            j += 1;
+        }
+        l.end = j + 1;
+        if (l.i > 0) {
+            const link = l.cmds[l.i - 1].next;
+            const ok = sh.status == 0;
+            const skip = (link == .and_if and !ok) or (link == .or_if and ok);
+            if (skip) {
+                l.i = l.end;
+                return;
+            }
+        }
+        const first = &l.cmds[l.i];
+        const link = l.cmds[l.end - 1].next;
+        l.negate = first.negate;
+        l.exempt = link == .and_if or link == .or_if or first.negate;
+        if (l.exempt) sh.cond += 1;
+        l.running = true;
+        if (l.end - l.i > 1) return sh.push(.{ .pipeline = .{ .cmds = l.cmds[l.i..l.end] } });
+        try sh.push(.{ .exec = .{ .cmd = first } });
+    }
+
+    fn stepPipeline(sh: *Shell, index: usize) Error!void {
+        var p = &sh.frames.items[index].kind.pipeline;
+        if (p.k > 0) {
+            try p.statuses.append(sh.alloc(), sh.status);
+            if (p.input) |i| sh.freeIn(i);
+            p.input = null;
+            if (p.out) |o| {
+                const data = try o.data.toOwnedSlice(sh.gpa);
+                sh.gpa.destroy(o);
+                p.out = null;
+                const i = try sh.gpa.create(In);
+                i.* = .{ .data = data };
+                p.input = i;
+            }
+        }
+        if (p.k == p.cmds.len) {
+            sh.pipestatus.clearRetainingCapacity();
+            try sh.pipestatus.appendSlice(sh.gpa, p.statuses.items);
+            var status = p.statuses.items[p.statuses.items.len - 1];
+            if (sh.env.options.pipefail) for (p.statuses.items) |st| {
+                if (st != 0) status = st;
+            };
+            sh.status = status;
+            return sh.pop();
+        }
+        const cmd = &p.cmds[p.k];
+        const last = p.k + 1 == p.cmds.len;
+        p.k += 1;
+        if (!last) {
+            const o = try sh.gpa.create(Out);
+            o.* = .{ .kind = .capture };
+            p.out = o;
+        }
+        const out = p.out;
+        const in = p.input;
+        if (!(last and sh.env.options.lastpipe)) {
+            const saved = try sh.enterSubshell();
+            try sh.push(.{ .subshell = .{ .saved = saved } });
+        }
+        p = undefined;
+        if (in) |i| sh.env.fds[0] = .{ .in = i };
+        if (out) |o| {
+            sh.env.fds[1] = .{ .out = o };
+            if (cmd.next == .pipe_both) sh.env.fds[2] = .{ .out = o };
+        }
+        try sh.push(.{ .exec = .{ .cmd = cmd } });
+    }
+    fn execAt(sh: *Shell, index: usize) *Exec {
+        assert(index < sh.frames.items.len);
+        assert(sh.frames.items[index].kind == .exec);
+        return &sh.frames.items[index].kind.exec;
+    }
+
+    fn stepExec(sh: *Shell, index: usize) Error!void {
+        const x = sh.execAt(index);
+        switch (x.phase) {
+            0 => {
+                x.pending = try sh.collect(x.cmd);
+                x.phase = 1;
+            },
+            1 => {
+                if (x.next_sub < x.pending.len) {
+                    const raw = x.pending[x.next_sub];
+                    x.next_sub += 1;
+                    return sh.startCapture(index, raw);
+                }
+                x.phase = 2;
+                sh.line = x.cmd.line;
+                for (x.cmd.redirects) |r| try sh.redirect(index, r);
+                x.phase = 3;
+                return sh.begin(index);
+            },
+            else => return sh.resume_(index),
+        }
+    }
+
+    /// Lists the command substitutions in the words a command expands before it runs.
+    fn collect(sh: *Shell, cmd: *const Command) Error![]const Bytes {
+        const a = sh.alloc();
+        var list: std.ArrayList(Bytes) = .empty;
+        for (cmd.redirects) |r| {
+            try scanSubs(a, r.target.raw, &list, false);
+            if (r.heredoc) |h| if (!h.quoted) try scanSubs(a, h.body, &list, true);
+        }
+        switch (cmd.kind) {
+            .simple => |words| for (words) |w| try scanSubs(a, w.raw, &list, false),
+            .@"for" => |f| if (f.words) |words| for (words) |w| try scanSubs(
+                a,
+                w.raw,
+                &list,
+                false,
+            ),
+            .case => |c| {
+                try scanSubs(a, c.word.raw, &list, false);
+                for (c.items) |item| for (item.patterns) |w| try scanSubs(a, w.raw, &list, false);
+            },
+            .cond => |tokens| for (tokens) |t| if (!t.op) try scanSubs(a, t.word.raw, &list, false),
+            .arith => |text| try scanSubs(a, text, &list, true),
+            .arith_for => |f| for ([_]Bytes{ f.init, f.cond, f.step }) |t| try scanSubs(
+                a,
+                t,
+                &list,
+                true,
+            ),
+            else => {},
+        }
+        return list.items;
+    }
+
+    fn startCapture(sh: *Shell, index: usize, raw: Bytes) Error!void {
+        const a = sh.alloc();
+        const psub = raw[0] == '<' or raw[0] == '>';
+        const text = if (raw[0] == '`') try backtick(
+            a,
+            raw[1 .. raw.len - 1],
+        ) else raw[2 .. raw.len - 1];
+        const o = try sh.gpa.create(Out);
+        o.* = .{ .kind = .capture };
+        const saved = sh.enterSubshell() catch |e| {
+            sh.gpa.destroy(o);
+            return e;
+        };
+        sh.push(
+            .{
+                .capture = .{
+                    .out = o,
+                    .at = @intFromPtr(raw.ptr),
+                    .requester = @intCast(index),
+                    .saved = saved,
+                    .psub = psub,
+                },
+            },
+        ) catch |e| {
+            sh.restore(saved);
+            sh.gpa.destroy(o);
+            return e;
+        };
+        if (raw[0] != '>') sh.env.fds[1] = .{ .out = o };
+        try sh.pushProgram(text, .sub);
+    }
+    fn leaveExec(sh: *Shell, x: *Exec) void {
+        if (!x.keep_fds) {
+            var k = x.saved.items.len;
+            while (k > 0) {
+                k -= 1;
+                switch (x.saved.items[k]) {
+                    .fd => |s| sh.env.fds[s.fd] = s.open,
+                    .cond => {},
+                }
+            }
+            for (x.owned.items) |o| sh.freeOpen(o);
+        } else for (x.owned.items) |o| sh.persist.append(sh.gpa, o) catch sh.freeOpen(o);
+        if (x.scoped) sh.env.vars.leave();
+        if (isLoop(x.cmd) and x.phase >= 3) sh.loops -|= 1;
+    }
+
+    fn setFd(sh: *Shell, index: usize, fd: u32, open: ?Open) Error!void {
+        if (fd >= max_fd) {
+            sh.report("{d}: Bad file descriptor", .{fd});
+            return error.Redirect;
+        }
+        const x = sh.execAt(index);
+        try x.saved.append(sh.alloc(), .{ .fd = .{ .fd = fd, .open = sh.env.fds[fd] } });
+        sh.env.fds[fd] = open;
+    }
+
+    fn own(sh: *Shell, index: usize, open: Open) Error!Open {
+        const x = sh.execAt(index);
+        try x.owned.append(sh.alloc(), open);
+        return open;
+    }
+
+    fn newIn(sh: *Shell, index: usize, data: Bytes) Error!*In {
+        const in = try sh.gpa.create(In);
+        in.* = .{ .data = sh.gpa.dupe(u8, data) catch |e| {
+            sh.gpa.destroy(in);
+            return e;
+        } };
+        _ = try sh.own(index, .{ .in = in });
+        return in;
+    }
+
+    fn newOut(sh: *Shell, index: usize, kind: @FieldType(Out, "kind"), path: Bytes) Error!*Out {
+        const o = try sh.gpa.create(Out);
+        o.* = .{ .kind = kind, .path = path };
+        _ = try sh.own(index, .{ .out = o });
+        return o;
+    }
+
+    /// Returns the descriptor a `/dev` path names, which a redirection duplicates.
+    fn devFd(path: Bytes) ?u32 {
+        if (std.mem.eql(u8, path, "/dev/stdin")) return 0;
+        if (std.mem.eql(u8, path, "/dev/stdout")) return 1;
+        if (std.mem.eql(u8, path, "/dev/stderr")) return 2;
+        if (std.mem.startsWith(
+            u8,
+            path,
+            "/dev/fd/",
+        )) return std.fmt.parseInt(u32, path[8..], 10) catch null;
+        return null;
+    }
+
+    /// Reads a file a command names, including `/dev/null` and `/dev/fd/N`.
+    pub fn readPath(sh: *Shell, a: Allocator, path: Bytes) Error!Bytes {
+        if (std.mem.eql(u8, path, "/dev/null")) return "";
+        if (devFd(path)) |fd| {
+            if (fd >= max_fd) return error.NotFound;
+            const open = sh.env.fds[fd] orelse return error.NotFound;
+            const in = switch (open) {
+                .in => |i| i,
+                .both => |b| b.in,
+                .out => return "",
+            };
+            const rest = in.data[@min(in.pos, in.data.len)..];
+            in.pos = @intCast(in.data.len);
+            return rest;
+        }
+        if (sh.isDir(a, path)) return error.IsDirectory;
+        return sh.readFile(a, path);
+    }
+
+    fn redirectTarget(sh: *Shell, index: usize, r: syntax.Redirect) Error!Bytes {
+        const a = sh.alloc();
+        const x = sh.execAt(index);
+        const subs = x.subs.items;
+        const list = try expand.fields(sh, a, subs, &.{r.target});
+        if (list.len != 1) {
+            sh.report("{s}: ambiguous redirect", .{r.target.raw});
+            return error.Redirect;
+        }
+        return list[0];
+    }
+
+    fn redirect(sh: *Shell, index: usize, r: syntax.Redirect) Error!void {
+        const a = sh.alloc();
+        const reads = switch (r.op) {
+            .read, .dup_in, .heredoc, .herestring, .read_write => true,
+            else => false,
+        };
+        var fd: u32 = r.fd orelse @intFromBool(!reads);
+        if (r.fd_var) |name| {
+            fd = sh.freeFd();
+            const closing = (r.op == .dup_out or r.op == .dup_in) and std.mem.eql(
+                u8,
+                r.target.raw,
+                "-",
+            );
+            if (closing) {
+                const v = sh.scalar(name) orelse "";
+                fd = std.fmt.parseInt(u32, v, 10) catch max_fd;
+            } else try sh.setVar(name, .{ .value = try a.print("{d}", .{fd}) });
+            sh.execAt(index).keep_fds = true;
+        }
+        switch (r.op) {
+            .heredoc => {
+                const h = r.heredoc.?;
+                const x = sh.execAt(index);
+                const body = if (h.quoted) h.body else try expand.string(
+                    sh,
+                    a,
+                    x.subs.items,
+                    h.body,
+                    .{ .mode = .heredoc },
+                );
+                return sh.setFd(index, fd, .{ .in = try sh.newIn(index, body) });
+            },
+            .herestring => {
+                const x = sh.execAt(index);
+                const text = try expand.string(sh, a, x.subs.items, r.target.raw, .{});
+                const body = try std.mem.concat(a, u8, &.{ text, "\n" });
+                return sh.setFd(index, fd, .{ .in = try sh.newIn(index, body) });
+            },
+            .dup_in, .dup_out => return sh.duplicate(index, fd, r),
+            else => {},
+        }
+        const path = try sh.redirectTarget(index, r);
+        return sh.openPath(index, fd, r.op, path);
+    }
+
+    fn freeFd(sh: *Shell) u32 {
+        var fd: u32 = 10;
+        while (fd + 1 < max_fd and sh.env.fds[fd] != null) fd += 1;
+        assert(fd < max_fd);
+        return fd;
+    }
+
+    fn duplicate(sh: *Shell, index: usize, fd: u32, r: syntax.Redirect) Error!void {
+        const word = try sh.redirectTarget(index, r);
+        if (std.mem.eql(u8, word, "-")) return sh.setFd(index, fd, null);
+        const move = word.len > 1 and word[word.len - 1] == '-';
+        const digits = if (move) word[0 .. word.len - 1] else word;
+        const from = std.fmt.parseInt(u32, digits, 10) catch {
+            if (r.op == .dup_out and r.fd == null) return sh.openPath(index, 1, .both, word);
+            sh.report("{s}: ambiguous redirect", .{r.target.raw});
+            return error.Redirect;
+        };
+        if (from >= max_fd or sh.env.fds[from] == null) {
+            sh.report("{s}: Bad file descriptor", .{digits});
+            return error.Redirect;
+        }
+        try sh.setFd(index, fd, sh.env.fds[from]);
+        if (move and from != fd) try sh.setFd(index, from, null);
+    }
+
+    fn openPath(sh: *Shell, index: usize, fd: u32, op: syntax.RedirectOp, path: Bytes) Error!void {
+        const a = sh.alloc();
+        if (devFd(path)) |from| {
+            if (from >= max_fd or sh.env.fds[from] == null) {
+                sh.report("{s}: No such file or directory", .{path});
+                return error.Redirect;
+            }
+            try sh.setFd(index, fd, sh.env.fds[from]);
+            if (op == .both or op == .both_append) try sh.setFd(index, 2, sh.env.fds[from]);
+            return;
+        }
+        if (std.mem.eql(u8, path, "/dev/null") or std.mem.eql(u8, path, "/dev/tty")) {
+            const open: Open = if (op == .read) .{ .in = try sh.newIn(index, "") } else .{
+                .out = try sh.newOut(index, .discard, ""),
+            };
+            try sh.setFd(index, fd, open);
+            if (op == .both or op == .both_append) try sh.setFd(index, 2, open);
+            return;
+        }
+        if (path.len == 0) {
+            sh.report(": No such file or directory", .{});
+            return error.Redirect;
+        }
+        if (op == .read or op == .read_write) {
+            const data = sh.readPath(a, path) catch |e| blk: {
+                if (op == .read_write and e == error.NotFound) break :blk "";
+                sh.report("{s}: {s}", .{ path, ioMessage(e) });
+                return error.Redirect;
+            };
+            const in = try sh.newIn(index, data);
+            if (op == .read) return sh.setFd(index, fd, .{ .in = in });
+            _ = sh.fileOp(.append, path, "") catch {};
+            const o = try sh.newOut(index, .file, try sh.gpa.dupe(u8, path));
+            return sh.setFd(index, fd, .{ .both = .{ .in = in, .out = o } });
+        }
+        if (sh.isDir(a, path)) {
+            sh.report("{s}: Is a directory", .{path});
+            return error.Redirect;
+        }
+        const append = op == .append or op == .both_append;
+        if (op == .write or op == .both) {
+            if (sh.env.options.noclobber and sh.exists(a, path)) {
+                sh.report("{s}: cannot overwrite existing file", .{path});
+                return error.Redirect;
+            }
+        }
+        _ = sh.fileOp(if (append) .append else .put, path, "") catch |e| {
+            sh.report("{s}: {s}", .{ path, ioMessage(e) });
+            return error.Redirect;
+        };
+        const o = try sh.newOut(index, .file, try sh.gpa.dupe(u8, try sh.resolve(a, path)));
+        try sh.setFd(index, fd, .{ .out = o });
+        if (op == .both or op == .both_append) try sh.setFd(index, 2, .{ .out = o });
+    }
+
+    fn begin(sh: *Shell, index: usize) Error!void {
+        const x = sh.execAt(index);
+        switch (x.cmd.kind) {
+            .simple => return sh.simple(index),
+            .group => |body| return sh.push(.{ .list = .{ .cmds = body } }),
+            .subshell => |body| {
+                const saved = try sh.enterSubshell();
+                sh.push(.{ .subshell = .{ .saved = saved } }) catch |e| {
+                    sh.restore(saved);
+                    return e;
+                };
+                return sh.push(.{ .list = .{ .cmds = body } });
+            },
+            .function => |f| {
+                try sh.define(f.name, f.source);
+                sh.status = 0;
+                return sh.pop();
+            },
+            .cond => |tokens| {
+                sh.status = try builtins.condition(sh, x.subs.items, tokens);
+                return sh.pop();
+            },
+            .arith => |text| {
+                const expanded = try expand.string(
+                    sh,
+                    sh.alloc(),
+                    x.subs.items,
+                    text,
+                    .{ .mode = .arith },
+                );
+                if (sh.env.options.xtrace) try sh.trace(&.{ "((", expanded, "))" });
+                const value = sh.arith(sh.alloc(), expanded) catch |e| switch (e) {
+                    error.Discard => {
+                        sh.status = 1;
+                        return sh.pop();
+                    },
+                    else => |err| return err,
+                };
+                sh.status = @intFromBool(value == 0);
+                return sh.pop();
+            },
+            .loop, .@"for", .arith_for => {
+                sh.loops += 1;
+                return sh.resume_(index);
+            },
+            .@"if", .case => return sh.resume_(index),
+        }
+    }
+
+    fn resume_(sh: *Shell, index: usize) Error!void {
+        const x = sh.execAt(index);
+        switch (x.cmd.kind) {
+            .@"if" => |c| return sh.stepIf(index, c.clauses, c.otherwise),
+            .loop => |c| return sh.stepLoop(index, c.until, c.cond, c.body),
+            .@"for" => return sh.stepFor(index),
+            .arith_for => |c| return sh.stepArithFor(index, c.init, c.cond, c.step, c.body),
+            .case => |c| return sh.stepCase(index, c.word, c.items),
+            else => {
+                const exit_after = x.exit_after;
+                sh.pop();
+                if (exit_after) sh.unwind = .{ .kind = .exit };
+            },
+        }
+    }
+
+    fn stepIf(
+        sh: *Shell,
+        index: usize,
+        clauses: []const syntax.Clause,
+        otherwise: ?[]const Command,
+    ) Error!void {
+        const x = sh.execAt(index);
+        switch (x.step) {
+            0 => {
+                assert(x.index < clauses.len);
+                x.step = 1;
+                sh.cond += 1;
+                return sh.push(.{ .list = .{ .cmds = clauses[x.index].cond } });
+            },
+            1 => {
+                sh.cond -= 1;
+                if (sh.status == 0) {
+                    x.step = 2;
+                    return sh.push(.{ .list = .{ .cmds = clauses[x.index].body } });
+                }
+                x.index += 1;
+                x.step = 0;
+                if (x.index < clauses.len) return;
+                if (otherwise) |body| {
+                    x.step = 2;
+                    return sh.push(.{ .list = .{ .cmds = body } });
+                }
+                sh.status = 0;
+                return sh.pop();
+            },
+            else => sh.pop(),
+        }
+    }
+
+    fn stepLoop(
+        sh: *Shell,
+        index: usize,
+        until: bool,
+        cond: []const Command,
+        body: []const Command,
+    ) Error!void {
+        const x = sh.execAt(index);
+        switch (x.step) {
+            0 => {
+                x.step = 1;
+                sh.cond += 1;
+                return sh.push(.{ .list = .{ .cmds = cond } });
+            },
+            1 => {
+                sh.cond -= 1;
+                if ((sh.status == 0) == until) {
+                    sh.status = @intCast(x.index);
+                    return sh.pop();
+                }
+                x.step = 2;
+                return sh.push(.{ .list = .{ .cmds = body } });
+            },
+            else => {
+                x.index = sh.status;
+                x.step = 0;
+            },
+        }
+    }
+
+    fn stepFor(sh: *Shell, index: usize) Error!void {
+        const x = sh.execAt(index);
+        const f = x.cmd.kind.@"for";
+        if (x.step == 0) {
+            x.step = 1;
+            if (f.words) |words| {
+                x.items = try expand.fields(sh, sh.alloc(), x.subs.items, words);
+            } else {
+                const list = try sh.alloc().alloc(Bytes, sh.env.positional.items.len);
+                for (sh.env.positional.items, list) |p, *o| o.* = try sh.alloc().dupe(u8, p);
+                x.items = list;
+            }
+            if (x.items.len == 0) sh.status = 0;
+            x.mark = sh.temp.end_index;
+            if (f.select) return;
+        }
+        if (f.select) return builtins.selectStep(sh, index);
+        const y = sh.execAt(index);
+        sh.temp.end_index = y.mark;
+        if (y.index >= y.items.len) return sh.pop();
+        const item = y.items[y.index];
+        y.index += 1;
+        sh.setVar(f.name, .{ .value = item }) catch |e| switch (e) {
+            error.Readonly => {
+                sh.status = 1;
+                return sh.pop();
+            },
+            else => |err| return err,
+        };
+        try sh.push(.{ .list = .{ .cmds = f.body } });
+    }
+
+    fn arithText(sh: *Shell, index: usize, text: Bytes) Error!i64 {
+        const x = sh.execAt(index);
+        const expanded = try expand.string(sh, sh.alloc(), x.subs.items, text, .{ .mode = .arith });
+        return sh.arith(sh.alloc(), expanded);
+    }
+
+    fn stepArithFor(
+        sh: *Shell,
+        index: usize,
+        init: Bytes,
+        cond: Bytes,
+        step_: Bytes,
+        body: []const Command,
+    ) Error!void {
+        const x = sh.execAt(index);
+        switch (x.step) {
+            0 => {
+                x.step = 1;
+                x.mark = sh.temp.end_index;
+                sh.status = 0;
+                if (std.mem.trim(u8, init, " \t\n").len > 0) _ = try sh.arithText(index, init);
+            },
+            1 => {
+                if (std.mem.trim(
+                    u8,
+                    cond,
+                    " \t\n",
+                ).len > 0 and try sh.arithText(index, cond) == 0) {
+                    return sh.pop();
+                }
+                sh.execAt(index).step = 2;
+                return sh.push(.{ .list = .{ .cmds = body } });
+            },
+            else => {
+                x.step = 1;
+                const status = sh.status;
+                sh.temp.end_index = x.mark;
+                if (std.mem.trim(u8, step_, " \t\n").len > 0) _ = try sh.arithText(index, step_);
+                sh.status = status;
+            },
+        }
+    }
+
+    fn stepCase(
+        sh: *Shell,
+        index: usize,
+        word: syntax.Word,
+        items: []const syntax.CaseItem,
+    ) Error!void {
+        const a = sh.alloc();
+        const x = sh.execAt(index);
+        if (x.step == 0) {
+            const subject = try expand.string(sh, a, x.subs.items, word.raw, .{});
+            const list = try a.alloc(Bytes, 1);
+            list[0] = subject;
+            x.items = list;
+            x.step = 1;
+            sh.status = 0;
+        }
+        if (x.step == 2) {
+            const item = items[x.index];
+            x.index += 1;
+            switch (item.next) {
+                .stop => return sh.pop(),
+                .fall => {
+                    if (x.index >= items.len) return sh.pop();
+                    return sh.push(.{ .list = .{ .cmds = items[x.index].body } });
+                },
+                .retest => x.step = 1,
+            }
+        }
+        const subject = x.items[0];
+        var i = x.index;
+        while (i < items.len) : (i += 1) {
+            for (items[i].patterns) |p| {
+                const pat = try expand.pattern(sh, a, x.subs.items, p.raw);
+                if (!try glob.matches(a, pat, subject, sh.env.options.nocasematch)) continue;
+                const y = sh.execAt(index);
+                y.index = i;
+                y.step = 2;
+                return sh.push(.{ .list = .{ .cmds = items[i].body } });
+            }
+        }
+        sh.pop();
+    }
+    /// Returns the index of the `=` that makes `raw` an assignment, or null.
+    pub fn assignEq(raw: Bytes) ?u32 {
+        var i: u32 = 0;
+        while (i < raw.len and (std.ascii.isAlphanumeric(raw[i]) or raw[i] == '_')) i += 1;
+        if (i == 0 or std.ascii.isDigit(raw[0])) return null;
+        if (i < raw.len and raw[i] == '[') {
+            var depth: u32 = 0;
+            while (i < raw.len) {
+                if (raw[i] == '[') depth += 1;
+                if (raw[i] == ']') {
+                    depth -= 1;
+                    if (depth == 0) break;
+                }
+                i = syntax.skipOne(raw, i, false) catch return null;
+            }
+            if (i >= raw.len) return null;
+            i += 1;
+        }
+        if (i < raw.len and raw[i] == '+') i += 1;
+        if (i < raw.len and raw[i] == '=') return i;
+        return null;
+    }
+
+    pub const AssignMode = struct { local: bool = false, exported: bool = false };
+
+    /// Performs one `name=value`, `name+=value`, `name[key]=value` or `name=(...)`.
+    pub fn assignWord(sh: *Shell, subs: []const Sub, raw: Bytes, mode: AssignMode) Error!void {
+        const a = sh.alloc();
+        const eq = assignEq(raw).?;
+        var name = raw[0..eq];
+        const append = name[name.len - 1] == '+';
+        if (append) name = name[0 .. name.len - 1];
+        var key: ?Bytes = null;
+        if (name[name.len - 1] == ']') {
+            const open = std.mem.findScalar(u8, name, '[').?;
+            key = try expand.string(sh, a, subs, name[open + 1 .. name.len - 1], .{});
+            name = name[0..open];
+        }
+        if (mode.local and sh.env.vars.depth > 0 and !sh.env.vars.isLocal(name)) {
+            if (sh.env.vars.get(name)) |old| if (old.attrs.readonly) {
+                sh.report("{s}: readonly variable", .{name});
+                return error.Readonly;
+            };
+            _ = try sh.env.vars.local(name);
+        }
+        const value_raw = raw[eq + 1 ..];
+        const array = key == null and value_raw.len >= 2 and value_raw[0] == '(' and
+            value_raw[value_raw.len - 1] == ')';
+        if (array) {
+            try sh.arrayAssign(subs, name, value_raw[1 .. value_raw.len - 1], append);
+        } else {
+            const value = try expand.string(sh, a, subs, value_raw, .{ .assign = true });
+            try sh.setVar(name, .{ .key = key, .value = value, .append = append });
+        }
+        if (mode.exported) (try sh.env.vars.ensure(sh.target(name))).attrs.exported = true;
+    }
+
+    fn arrayAssign(
+        sh: *Shell,
+        subs: []const Sub,
+        name_: Bytes,
+        inner: Bytes,
+        append: bool,
+    ) Error!void {
+        const a = sh.alloc();
+        const name = sh.target(name_);
+        if (sh.env.vars.get(name)) |old| if (old.attrs.readonly) {
+            sh.report("{s}: readonly variable", .{name});
+            return error.Readonly;
+        };
+        var raws: std.ArrayList(Bytes) = .empty;
+        var lex: syntax.Lexer = .{ .src = inner, .arena = a };
+        for (0..inner.len + 1) |_| {
+            const tok = try lex.next();
+            if (tok.tag == .eof) break;
+            if (tok.tag == .word) try raws.append(a, tok.text);
+        }
+        const values = try sh.arrayValues(subs, raws.items);
+        const v = try sh.env.vars.ensure(name);
+        if (!append) try sh.env.vars.clearArray(v);
+        if (v.value == .scalar) try sh.env.vars.toIndexed(v);
+        var next: i64 = 0;
+        if (v.value == .indexed and v.value.indexed.items.len > 0)
+            next = v.value.indexed.items[v.value.indexed.items.len - 1].key + 1;
+        var k: u32 = 0;
+        while (k < values.len) : (k += 1) {
+            const item = values[k];
+            if (v.value == .assoc) {
+                const key = item.key orelse blk: {
+                    k += 1;
+                    break :blk item.value;
+                };
+                const value = blk: {
+                    if (item.key != null) break :blk item.value;
+                    break :blk if (k < values.len) values[k].value else "";
+                };
+                try sh.env.vars.setKey(v, key, value);
+                continue;
+            }
+            if (item.key) |key| next = try sh.arith(a, key);
+            const elements = v.value.indexed.items;
+            if (next < 0 and elements.len > 0) next += elements[elements.len - 1].key + 1;
+            const old = if (item.append) try sh.current(
+                a,
+                name,
+                try a.print("{d}", .{next}),
+            ) else "";
+            try sh.env.vars.setIndex(v, next, try std.mem.concat(a, u8, &.{ old, item.value }));
+            next += 1;
+        }
+        if (sh.env.options.allexport) v.attrs.exported = true;
+    }
+
+    const Item = struct { key: ?Bytes, value: Bytes, append: bool = false };
+
+    fn arrayValues(sh: *Shell, subs: []const Sub, raws: []const Bytes) Error![]const Item {
+        const a = sh.alloc();
+        var items: std.ArrayList(Item) = .empty;
+        for (raws) |raw| {
+            if (raw.len > 0 and raw[0] == '[') {
+                if (keyed(raw)) |eq| {
+                    const close = if (raw[eq - 1] == '+') eq - 2 else eq - 1;
+                    const key = try expand.string(sh, a, subs, raw[1..close], .{});
+                    const value = try expand.string(
+                        sh,
+                        a,
+                        subs,
+                        raw[eq + 1 ..],
+                        .{ .assign = true },
+                    );
+                    try items.append(
+                        a,
+                        .{ .key = key, .value = value, .append = raw[eq - 1] == '+' },
+                    );
+                    continue;
+                }
+            }
+            const list = try expand.fields(sh, a, subs, &.{.{ .raw = raw, .line = sh.line }});
+            for (list) |f| try items.append(a, .{ .key = null, .value = f });
+        }
+        return items.items;
+    }
+    fn simple(sh: *Shell, index: usize) Error!void {
+        const a = sh.alloc();
+        const x = sh.execAt(index);
+        const words = x.cmd.kind.simple;
+        var k: u32 = 0;
+        while (k < words.len and assignEq(words[k].raw) != null) k += 1;
+        const assigns = words[0..k];
+        const rest = words[k..];
+        const declaration = rest.len > 0 and builtins.declaration_names.has(rest[0].raw) and
+            !sh.env.functions.contains(rest[0].raw);
+        const argv = if (declaration)
+            try builtins.declarationArgs(sh, x.subs.items, rest)
+        else
+            try expand.fields(sh, a, x.subs.items, rest);
+        if (argv.len == 0) {
+            if (x.pending.len == 0) sh.status = 0;
+            for (assigns) |w| {
+                if (sh.env.options.xtrace) try sh.traceAssign(x.subs.items, w.raw);
+                sh.assignWord(sh.execAt(index).subs.items, w.raw, .{}) catch |e| switch (e) {
+                    error.Readonly => {
+                        sh.status = 1;
+                        return sh.pop();
+                    },
+                    else => |err| return err,
+                };
+            }
+            return sh.pop();
+        }
+        if (sh.env.options.xtrace) {
+            for (assigns) |w| try sh.traceAssign(x.subs.items, w.raw);
+            try sh.trace(argv);
+        }
+        if (assigns.len > 0) {
+            sh.env.vars.enter();
+            sh.execAt(index).scoped = true;
+            for (assigns) |w| try sh.assignWord(
+                sh.execAt(index).subs.items,
+                w.raw,
+                .{ .local = true, .exported = true },
+            );
+        }
+        return sh.dispatch(index, argv, .{});
+    }
+
+    pub const Lookup = struct { functions: bool = true, builtins: bool = true };
+
+    /// Runs a command by name: a function, a builtin, a utility, the host or a script.
+    pub fn dispatch(sh: *Shell, index: usize, argv: []const Bytes, options: Lookup) Error!void {
+        assert(argv.len > 0);
+        const name = argv[0];
+        if (std.mem.findScalar(u8, name, '/') == null) {
+            if (options.functions) if (sh.env.functions.get(name)) |f| return sh.callFunction(
+                index,
+                f,
+                argv,
+            );
+            if (options.builtins) if (builtins.find(name)) |b| {
+                const status = try b(sh, index, argv);
+                if (status) |s| {
+                    sh.status = s;
+                    const frames = sh.frames.items;
+                    if (frames.len > index and frames[index].kind == .exec) sh.pop();
+                }
+                return;
+            };
+        }
+        return sh.external(index, argv);
+    }
+
+    fn finish(sh: *Shell, status: u8) void {
+        sh.status = status;
+        sh.pop();
+    }
+
+    fn isShell(name: Bytes) bool {
+        const base = if (std.mem.findScalarLast(u8, name, '/')) |s| name[s + 1 ..] else name;
+        return std.mem.eql(u8, base, "bash") or std.mem.eql(u8, base, "sh");
+    }
+
+    fn external(sh: *Shell, index: usize, argv: []const Bytes) Error!void {
+        const a = sh.alloc();
+        const name = argv[0];
+        if (isShell(name)) return sh.nestedShell(index, argv[1..]);
+        if (std.mem.findScalar(u8, name, '/') != null) {
+            if (sh.isDir(a, name)) {
+                sh.report("{s}: Is a directory", .{name});
+                return sh.finish(126);
+            }
+            if (sh.exists(a, name)) {
+                const args = try a.alloc(Bytes, argv.len);
+                @memcpy(args, argv);
+                return sh.nestedShell(index, args);
+            }
+            const base = name[(std.mem.findScalarLast(u8, name, '/') orelse 0) + 1 ..];
+            if (!std.mem.startsWith(u8, name, "/work/") and utils.stream(base)) {
+                const copy = try a.alloc(Bytes, argv.len);
+                @memcpy(copy, argv);
+                copy[0] = base;
+                return sh.utility(index, copy);
+            }
+            sh.report("{s}: No such file or directory", .{name});
+            return sh.finish(127);
+        }
+        if (utils.stream(name)) return sh.utility(index, argv);
+        if (builtins.findTool(name)) |tool| return sh.finish(try tool(sh, argv));
+        if (try sh.callHost(index, argv)) return;
+        sh.report("{s}: command not found", .{name});
+        sh.finish(127);
+    }
+
+    /// Exported variables, as a utility or the host receives its environment.
+    pub fn exported(sh: *Shell, a: Allocator) Error![]const utils.Entry {
+        var list: std.ArrayList(utils.Entry) = .empty;
+        var it = sh.env.vars.map.iterator();
+        while (it.next()) |e| {
+            const v = e.value_ptr;
+            if (!v.attrs.exported or v.attrs.unset or v.value != .scalar) continue;
+            try list.append(a, .{ .name = e.key_ptr.*, .value = v.value.scalar });
+        }
+        return list.items;
+    }
+
+    fn callHost(sh: *Shell, index: usize, argv: []const Bytes) Error!bool {
+        const host = sh.host orelse return false;
+        const a = sh.alloc();
+        var out: std.Io.Writer.Allocating = .init(a);
+        var err: std.Io.Writer.Allocating = .init(a);
+        const in = sh.env.fds[0];
+        const pos: u32 = if (sh.input()) |i| i.pos else 0;
+        const call: HostCall = .{
+            .argv = argv,
+            .stdin = sh.takeInput(),
+            .env = try sh.exported(a),
+        };
+        const status = host.command(host.context, call, &out.writer, &err.writer) orelse {
+            if (sh.input()) |i| i.pos = pos;
+            _ = in;
+            return false;
+        };
+        try sh.write(1, out.written());
+        try sh.write(2, err.written());
+        sh.finish(status);
+        assert(sh.frames.items.len <= index);
+        return true;
+    }
+
+    fn utility(sh: *Shell, index: usize, argv: []const Bytes) Error!void {
+        _ = index;
+        const a = sh.alloc();
+        const name = argv[0];
+        var args = argv[1..];
+        var stdin: Bytes = "";
+        var input_name: ?Bytes = null;
+        var entries: std.ArrayList(utils.Entry) = .empty;
+        if (std.mem.eql(u8, name, "cat")) {
+            for (args) |arg| {
+                if (std.mem.eql(u8, arg, "-") or (arg.len > 1 and arg[0] == '-')) continue;
+                const data = sh.readPath(a, arg) catch continue;
+                try entries.append(a, .{ .name = arg, .value = data });
+            }
+            stdin = sh.takeInput();
+        } else if (utils.inputFile(name, args)) |path| {
+            stdin = sh.readPath(a, path) catch |e| {
+                sh.report("{s}: {s}: {s}", .{ name, path, ioMessage(e) });
+                return sh.finish(if (std.mem.eql(u8, name, "grep")) 2 else 1);
+            };
+            input_name = path;
+            args = args[0 .. args.len - 1];
+        } else stdin = sh.takeInput();
+        const size = stdin.len * 4 + (1 << 20);
+        const result = utils.runStream(name, .{
+            .args = args,
+            .stdin = stdin,
+            .input_name = input_name,
+            .stdout = try a.alloc(u8, @min(size, 32 << 20)),
+            .stderr = try a.alloc(u8, 64 << 10),
+            .scratch = try a.alloc(u8, @min(size * 2 + (4 << 20), 64 << 20)),
+            .files = entries.items,
+            .env = try sh.exported(a),
+        }) catch |e| {
+            sh.report("{s}: {s}", .{ name, switch (e) {
+                error.Unsupported => "unsupported arguments",
+                error.Denied => "permission denied",
+                error.Limit => "output limit reached",
+                error.Missing => "command not found",
+            } });
+            return sh.finish(if (e == error.Missing) 127 else 2);
+        };
+        try sh.write(1, result.stdout);
+        try sh.write(2, result.stderr);
+        sh.finish(result.status);
+    }
+
+    fn callFunction(sh: *Shell, index: usize, f: Function, argv: []const Bytes) Error!void {
+        _ = index;
+        var positional: std.ArrayList([]u8) = .empty;
+        errdefer {
+            for (positional.items) |p| sh.gpa.free(p);
+            positional.deinit(sh.gpa);
+        }
+        for (argv[1..]) |arg| try positional.append(sh.gpa, try sh.gpa.dupe(u8, arg));
+        const saved = sh.env.positional;
+        try sh.push(.{ .call = .{ .positional = saved, .name = argv[0], .loops = sh.loops } });
+        sh.env.positional = positional;
+        sh.env.vars.enter();
+        sh.loops = 0;
+        try sh.push(.{ .exec = .{ .cmd = f.body } });
+    }
+
+    /// Defines a function from its source text, parsed again into permanent storage.
+    pub fn define(sh: *Shell, name: Bytes, source: Bytes) Error!void {
+        if (sh.env.functions.get(name)) |old| if (std.mem.eql(u8, old.source, source)) return;
+        const a = sh.ast.allocator();
+        const text = try a.dupe(u8, source);
+        var parser = syntax.Parser.init(a, text);
+        parser.extglob = sh.env.options.extglob;
+        parser.lex.line = sh.line;
+        const cmds = (parser.next() catch return error.Syntax) orelse return error.Syntax;
+        assert(cmds.len > 0);
+        const body = switch (cmds[0].kind) {
+            .function => |f| f.body,
+            else => return error.Syntax,
+        };
+        const entry = try sh.env.functions.getOrPut(sh.gpa, name);
+        if (!entry.found_existing) entry.key_ptr.* = try sh.gpa.dupe(u8, name);
+        entry.value_ptr.* = .{ .body = body, .source = text };
+    }
+
+    fn traceLevel(sh: *Shell) u32 {
+        var n: u32 = 1;
+        for (sh.frames.items) |f| if (f.kind == .capture) {
+            n += 1;
+        };
+        return n;
+    }
+
+    /// Writes an `xtrace` line: PS4, then each word quoted as bash quotes it.
+    pub fn trace(sh: *Shell, argv: []const Bytes) Error!void {
+        const a = sh.alloc();
+        var o: std.ArrayList(u8) = .empty;
+        const ps4 = sh.scalar("PS4") orelse "+ ";
+        const level = sh.traceLevel();
+        if (ps4.len > 0) for (1..level) |_| try o.append(a, ps4[0]);
+        try o.appendSlice(a, ps4);
+        for (argv, 0..) |w, i| {
+            if (i > 0) try o.append(a, ' ');
+            try o.appendSlice(a, try traceWord(a, w));
+        }
+        try o.append(a, '\n');
+        try sh.write(2, o.items);
+    }
+
+    fn traceAssign(sh: *Shell, subs: []const Sub, raw: Bytes) Error!void {
+        const eq = assignEq(raw).?;
+        const value_raw = raw[eq + 1 ..];
+        if (value_raw.len > 0 and value_raw[0] == '(') return sh.trace(&.{raw});
+        const value = try expand.string(sh, sh.alloc(), subs, value_raw, .{ .assign = true });
+        const text = try std.mem.concat(
+            sh.alloc(),
+            u8,
+            &.{ raw[0 .. eq + 1], try traceWord(sh.alloc(), value) },
+        );
+        try sh.traceRaw(text);
+    }
+
+    fn traceRaw(sh: *Shell, text: Bytes) Error!void {
+        const ps4 = sh.scalar("PS4") orelse "+ ";
+        try sh.print(2, "{s}{s}\n", .{ ps4, text });
+    }
+    /// Sets a `set` option by its long name. Returns false for an unknown name.
+    pub fn setOption(sh: *Shell, name: Bytes, on: bool) bool {
+        const o = &sh.env.options;
+        inline for (.{
+            "errexit", "nounset", "xtrace",   "pipefail",    "noglob",  "noclobber", "allexport",
+            "verbose", "noexec",  "posix",    "braceexpand", "hashall", "errtrace",  "functrace",
+            "keyword", "onecmd",  "physical",
+        }) |field| {
+            if (std.mem.eql(u8, name, field)) {
+                @field(o, field) = on;
+                return true;
+            }
+        }
+        if (std.mem.eql(u8, name, "emacs") or std.mem.eql(u8, name, "vi") or
+            std.mem.eql(u8, name, "monitor") or std.mem.eql(u8, name, "history") or
+            std.mem.eql(u8, name, "histexpand") or std.mem.eql(u8, name, "ignoreeof") or
+            std.mem.eql(u8, name, "interactive-comments") or std.mem.eql(u8, name, "notify") or
+            std.mem.eql(u8, name, "nolog") or std.mem.eql(u8, name, "privileged")) return true;
+        return false;
+    }
+
+    /// Sets the option a `set` flag letter names. Returns false for an unknown letter.
+    pub fn setFlag(sh: *Shell, c: u8, on: bool) bool {
+        const name: Bytes = switch (c) {
+            'e' => "errexit",
+            'u' => "nounset",
+            'x' => "xtrace",
+            'f' => "noglob",
+            'C' => "noclobber",
+            'a' => "allexport",
+            'v' => "verbose",
+            'n' => "noexec",
+            'B' => "braceexpand",
+            'h' => "hashall",
+            'E' => "errtrace",
+            'T' => "functrace",
+            'k' => "keyword",
+            't' => "onecmd",
+            'P' => "physical",
+            'm', 'H', 'b', 'p', 'i' => return true,
+            else => return false,
+        };
+        return sh.setOption(name, on);
+    }
+
+    pub const Launch = struct {
+        src: Bytes,
+        name: Bytes,
+        rest: []const Bytes,
+        options: Options,
+        mode_c: bool,
+    };
+
+    /// Reads a shell's arguments as `bash ARGS` takes them. Returns null after an error.
+    pub fn launch(sh: *Shell, args: []const Bytes) Error!?Launch {
+        const saved = sh.env.options;
+        defer sh.env.options = saved;
+        sh.env.options = .{};
+        var i: u32 = 0;
+        var command: ?Bytes = null;
+        while (i < args.len) : (i += 1) {
+            const arg = args[i];
+            if (std.mem.eql(u8, arg, "--") or std.mem.eql(u8, arg, "-")) {
+                i += 1;
+                break;
+            }
+            if ((std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "+o")) and i + 1 < args.len) {
+                _ = sh.setOption(args[i + 1], arg[0] == '-');
+                i += 1;
+                continue;
+            }
+            if (std.mem.eql(u8, arg, "--posix")) sh.env.options.posix = true;
+            if (std.mem.startsWith(u8, arg, "--")) continue;
+            if (arg.len < 2 or (arg[0] != '-' and arg[0] != '+')) break;
+            for (arg[1..]) |c| switch (c) {
+                'c' => command = "",
+                's', 'i', 'l' => {},
+                else => _ = sh.setFlag(c, arg[0] == '-'),
+            };
+        }
+        if (command != null) {
+            if (i >= args.len) {
+                sh.report("-c: option requires an argument", .{});
+                return null;
+            }
+            command = args[i];
+            i += 1;
+        }
+        var out: Launch = .{
+            .src = "",
+            .name = sh.env.arg0,
+            .rest = &.{},
+            .options = sh.env.options,
+            .mode_c = command != null,
+        };
+        if (command) |c| {
+            out.src = c;
+            if (i < args.len) out.name = args[i];
+            out.rest = args[@min(i + 1, args.len)..];
+            return out;
+        }
+        if (i < args.len) {
+            out.name = args[i];
+            out.rest = args[i + 1 ..];
+            out.src = sh.readPath(sh.alloc(), args[i]) catch |e| {
+                sh.report("{s}: {s}", .{ args[i], ioMessage(e) });
+                return null;
+            };
+            return out;
+        }
+        out.src = sh.takeInput();
+        return out;
+    }
+
+    /// Runs `bash ARGS` as a new shell process on a copy of the state, with only exported
+    /// variables.
+    fn nestedShell(sh: *Shell, index: usize, args: []const Bytes) Error!void {
+        _ = index;
+        const l = try sh.launch(args) orelse return sh.finish(
+            if (args.len > 0 and args[0][0] == '-') 2 else 127,
+        );
+        const saved = try sh.enterSubshell();
+        sh.push(.{ .subshell = .{ .saved = saved, .fresh = true } }) catch |e| {
+            sh.restore(saved);
+            return e;
+        };
+        try sh.freshEnv(l.name, l.rest, l.options, l.mode_c);
+        try sh.pushProgram(l.src, .main);
+    }
+
+    /// Replaces the subshell's state with what a new shell process starts with.
+    fn freshEnv(
+        sh: *Shell,
+        name: Bytes,
+        args: []const Bytes,
+        options: Options,
+        mode_c: bool,
+    ) Error!void {
+        const gpa = sh.gpa;
+        var store: vars.Store = .{ .gpa = gpa };
+        var it = sh.env.vars.map.iterator();
+        while (it.next()) |e| {
+            const at = e.value_ptr.attrs;
+            if (!at.exported or e.value_ptr.value != .scalar or at.unset) continue;
+            const v = try store.ensure(e.key_ptr.*);
+            try store.setScalar(v, e.value_ptr.value.scalar);
+            v.attrs.exported = true;
+        }
+        const cwd = try gpa.dupe(u8, sh.env.cwd);
+        const fds = sh.env.fds;
+        sh.env.deinit(gpa);
+        sh.env = .{
+            .vars = store,
+            .cwd = cwd,
+            .fds = fds,
+            .options = options,
+            .arg0 = try gpa.dupe(u8, name),
+            .mode_c = mode_c,
+        };
+        for (args) |arg| try sh.env.positional.append(gpa, try gpa.dupe(u8, arg));
+        try sh.defaults();
+    }
+
+    /// Sets the variables every shell starts with, unless the environment set them.
+    pub fn defaults(sh: *Shell) Error!void {
+        const table = [_][2]Bytes{
+            .{ "IFS", " \t\n" },            .{ "PS4", "+ " },
+            .{ "OPTIND", "1" },             .{ "BASH_VERSION", "5.3.9(1)-release" },
+            .{ "PS2", "> " },               .{ "HOSTNAME", "zembed" },
+            .{ "SHELL", "/work/bin/bash" }, .{ "BASH", "/work/bin/bash" },
+            .{ "OPTERR", "1" },             .{ "PPID", "4241" },
+            .{ "UID", "1000" },             .{ "EUID", "1000" },
+            .{ "SHLVL", "1" },              .{ "MACHTYPE", "x86_64-pc-linux-gnu" },
+            .{ "HOSTTYPE", "x86_64" },      .{ "OSTYPE", "linux-gnu" },
+        };
+        for (table) |t| {
+            if (sh.env.vars.get(t[0]) != null) continue;
+            const v = try sh.env.vars.ensure(t[0]);
+            try sh.env.vars.setScalar(v, t[1]);
+        }
+        const pwd = try sh.env.vars.ensure("PWD");
+        try sh.env.vars.setScalar(pwd, sh.env.cwd);
+        pwd.attrs.exported = true;
+        const versinfo = try sh.env.vars.ensure("BASH_VERSINFO");
+        if (versinfo.value == .scalar) {
+            for ([_]Bytes{ "5", "3", "9", "1", "release", "x86_64-pc-linux-gnu" }, 0..) |part, k| {
+                try sh.env.vars.setIndex(versinfo, @intCast(k), part);
+            }
+            versinfo.attrs.readonly = true;
+        }
+        assert(sh.env.vars.get("IFS") != null);
+    }
+    fn deinit(sh: *Shell) void {
+        while (sh.frames.items.len > 0) sh.pop();
+        sh.frames.deinit(sh.gpa);
+        for (sh.persist.items) |o| sh.freeOpen(o);
+        sh.persist.deinit(sh.gpa);
+        sh.pipestatus.deinit(sh.gpa);
+        sh.env.deinit(sh.gpa);
+        sh.ast.deinit();
+        sh.freeOut(sh.stdout);
+        sh.freeOut(sh.stderr);
+        sh.* = undefined;
+    }
+    pub fn execAtSubs(sh: *Shell, index: usize) []const Sub {
+        if (index >= sh.frames.items.len or sh.frames.items[index].kind != .exec) return &.{};
+        return sh.frames.items[index].kind.exec.subs.items;
+    }
+};
+
+/// Quotes `s` in double quotes, as `declare -p` prints array values.
+pub fn dquote(a: Allocator, s: Bytes) Error!Bytes {
+    var o: std.ArrayList(u8) = .empty;
+    try o.append(a, '"');
+    for (s) |c| {
+        if (c == '"' or c == '\\' or c == '$' or c == '`') try o.append(a, '\\');
+        try o.append(a, c);
+    }
+    try o.append(a, '"');
+    assert(o.items.len >= 2);
+    return o.items;
+}
+
+fn isLoop(cmd: *const Command) bool {
+    return switch (cmd.kind) {
+        .loop, .@"for", .arith_for => true,
+        else => false,
+    };
+}
+
+/// Returns line `n` of `src`, counting from zero.
+fn lineOf(src: Bytes, n: u32) Bytes {
+    var it = std.mem.splitScalar(u8, src, '\n');
+    var k: u32 = 0;
+    while (it.next()) |line| : (k += 1) if (k == n) return line;
+    return "";
+}
+
+/// Removes the backslashes that quote `$`, `` ` `` and `\` inside backquotes.
+fn backtick(a: Allocator, body: Bytes) Error!Bytes {
+    var o: std.ArrayList(u8) = .empty;
+    var i: u32 = 0;
+    while (i < body.len) : (i += 1) {
+        if (body[i] == '\\' and i + 1 < body.len and std.mem.findScalar(
+            u8,
+            "$`\\",
+            body[i + 1],
+        ) != null) {
+            i += 1;
+        }
+        try o.append(a, body[i]);
+    }
+    assert(o.items.len <= body.len);
+    return o.items;
+}
+
+/// Appends each command or process substitution in `raw` that expansion will read.
+fn scanSubs(a: Allocator, raw: Bytes, list: *std.ArrayList(Bytes), heredoc: bool) Error!void {
+    var i: u32 = 0;
+    var dq = false;
+    while (i < raw.len) {
+        const c = raw[i];
+        const n: u8 = if (i + 1 < raw.len) raw[i + 1] else 0;
+        const third: u8 = if (i + 2 < raw.len) raw[i + 2] else 0;
+        if (c == '\\') {
+            i += 2;
+        } else if (c == '\'' and !dq and !heredoc) {
+            i = @intCast(if (std.mem.findScalarPos(u8, raw, i + 1, '\'')) |e| e + 1 else raw.len);
+        } else if (c == '"' and !heredoc) {
+            dq = !dq;
+            i += 1;
+        } else if (c == '`' or (c == '$' and n == '(' and third != '(')) {
+            const end = syntax.skipOne(raw, i, dq or heredoc) catch return;
+            try list.append(a, raw[i..end]);
+            i = end;
+        } else if ((c == '<' or c == '>') and n == '(' and !dq and !heredoc) {
+            const end = syntax.balanced(raw, i + 1) catch return;
+            try list.append(a, raw[i..end]);
+            i = end;
+        } else if (c == '$' and n == '\'' and !dq and !heredoc) {
+            i = syntax.skipOne(raw, i, false) catch return;
+        } else i += 1;
+    }
+    assert(i >= raw.len);
+}
+
+/// Returns the index of `=` in `[key]=value` or `[key]+=value`.
+fn keyed(raw: Bytes) ?u32 {
+    var depth: u32 = 0;
+    var i: u32 = 0;
+    while (i < raw.len) {
+        if (raw[i] == '[') depth += 1;
+        if (raw[i] == ']') {
+            depth -= 1;
+            if (depth == 0) break;
+        }
+        i = syntax.skipOne(raw, i, false) catch return null;
+    }
+    if (i + 1 >= raw.len) return null;
+    if (raw[i + 1] == '=') return i + 1;
+    if (raw[i + 1] == '+' and i + 2 < raw.len and raw[i + 2] == '=') return i + 2;
+    return null;
+}
+
+/// Quotes a word for `xtrace` output, as bash's `sh_single_quote` does when needed.
+pub fn traceWord(a: Allocator, w: Bytes) Error!Bytes {
+    if (w.len == 0) return "''";
+    var plain = true;
+    for (w) |c| {
+        const ok = std.ascii.isAlphanumeric(c) or std.mem.findScalar(u8, "_./-+=:,@%^", c) != null;
+        if (!ok) plain = false;
+    }
+    if (plain) return w;
+    return expand.quote(a, w);
+}
+
+/// One shell process: its arguments after its name, environment, input and files.
+pub const Config = struct {
+    argv: []const Bytes,
+    name: Bytes,
+    stdin: Bytes,
+    env: []const utils.Entry,
+    tree: ?*files.Volume,
+    access: files.Access,
+    fuel: u64,
+    memory: u32,
+    host: ?Host,
+};
+
+/// A finished process. Both streams belong to the caller's allocator.
+pub const Result = struct { stdout: []u8, stderr: []u8, status: u8 };
+
+/// Runs a shell process to its end.
+pub fn process(gpa: Allocator, config: Config) Error!Result {
+    const scratch = try gpa.alloc(u8, @max(config.memory / 2, 64 << 20));
+    defer gpa.free(scratch);
+    const stdout = try gpa.create(Out);
+    stdout.* = .{ .kind = .capture };
+    const stderr = try gpa.create(Out);
+    stderr.* = .{ .kind = .capture };
+    var stdin: In = .{ .data = config.stdin };
+    var sh: Shell = .{
+        .gpa = gpa,
+        .temp = .init(scratch),
+        .ast = .init(gpa),
+        .env = .{
+            .vars = .{ .gpa = gpa },
+            .cwd = try gpa.dupe(u8, config.access.cwd),
+            .arg0 = try gpa.dupe(u8, config.name),
+        },
+        .tree = config.tree,
+        .access = config.access,
+        .host = config.host,
+        .stdout = stdout,
+        .stderr = stderr,
+        .stdin = &stdin,
+        .fuel = config.fuel,
+    };
+    defer sh.deinit();
+    sh.env.fds[0] = .{ .in = &stdin };
+    sh.env.fds[1] = .{ .out = stdout };
+    sh.env.fds[2] = .{ .out = stderr };
+    for (config.env) |e| {
+        const v = try sh.env.vars.ensure(e.name);
+        try sh.env.vars.setScalar(v, e.value);
+        v.attrs.exported = true;
+    }
+    sh.status = start(&sh, config.argv);
+    return .{
+        .stdout = try stdout.data.toOwnedSlice(gpa),
+        .stderr = try stderr.data.toOwnedSlice(gpa),
+        .status = sh.status,
+    };
+}
+
+fn start(sh: *Shell, argv: []const Bytes) u8 {
+    const usage = argv.len > 0 and argv[0][0] == '-';
+    const l = (sh.launch(argv) catch return 2) orelse return if (usage) 2 else 127;
+    sh.env.options = l.options;
+    sh.env.mode_c = l.mode_c;
+    const name = sh.gpa.dupe(u8, l.name) catch return 2;
+    sh.gpa.free(sh.env.arg0);
+    sh.env.arg0 = name;
+    for (l.rest) |arg| {
+        const copy = sh.gpa.dupe(u8, arg) catch return 2;
+        sh.env.positional.append(sh.gpa, copy) catch return 2;
+    }
+    sh.defaults() catch return 2;
+    sh.pushProgram(l.src, .main) catch return 2;
+    sh.run() catch |e| {
+        sh.report("{s}", .{switch (e) {
+            error.Limit => "resource limit reached",
+            error.OutOfMemory => "out of memory",
+            else => "internal error",
+        }});
+        while (sh.frames.items.len > 0) sh.pop();
+        return 2;
+    };
+    return sh.status;
+}

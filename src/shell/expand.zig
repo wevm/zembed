@@ -1,0 +1,1545 @@
+//! Word expansion: braces, tilde, parameters, command substitution (already run),
+//! arithmetic, field splitting, pathnames and quote removal. bash 5.3 Reference Manual,
+//! section 3.5.
+//!
+//! An explicit stack of tasks replaces recursion: a word task scans raw text, and a `${...}`
+//! or `$((...))` inside it pushes a task that expands its own operands into scratch builders
+//! before it appends a result. Each byte carries flags: `quoted` bytes are literal for
+//! patterns and splitting, and `split` bytes came from an unquoted expansion, which IFS
+//! splits. Command substitutions run before expansion starts, so `${x:-$(cmd)}` runs `cmd`
+//! even when `x` is set, where bash runs it only when needed.
+const std = @import("std");
+const assert = std.debug.assert;
+const files = @import("files");
+const syntax = @import("syntax.zig");
+const vars = @import("vars.zig");
+const glob = @import("glob.zig");
+const interp = @import("interp.zig");
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+const Shell = interp.Shell;
+
+/// Every failure a command can meet: expansion, redirection, the volume and assignment.
+pub const Error = files.Error ||
+    error{ OutOfMemory, Limit, Expansion, Fatal, Discard, Syntax, Redirect, Readonly, Bad };
+
+pub const quoted: u8 = 1;
+pub const split: u8 = 2;
+
+/// One field in progress. `kept` marks a field that survives even when empty.
+pub const Field = struct {
+    bytes: std.ArrayList(u8) = .empty,
+    flags: std.ArrayList(u8) = .empty,
+    kept: bool = false,
+};
+
+pub const Builder = struct {
+    fields: std.ArrayList(Field) = .empty,
+
+    fn top(b: *Builder, a: Allocator) Error!*Field {
+        if (b.fields.items.len == 0) try b.fields.append(a, .{});
+        assert(b.fields.items.len > 0);
+        return &b.fields.items[b.fields.items.len - 1];
+    }
+
+    fn add(b: *Builder, a: Allocator, bytes: Bytes, flag: u8) Error!void {
+        const f = try b.top(a);
+        try f.bytes.appendSlice(a, bytes);
+        try f.flags.appendNTimes(a, flag, bytes.len);
+        assert(f.bytes.items.len == f.flags.items.len);
+    }
+
+    fn keep(b: *Builder, a: Allocator) Error!void {
+        const f = try b.top(a);
+        f.kept = true;
+    }
+
+    fn brk(b: *Builder, a: Allocator) Error!void {
+        _ = try b.top(a);
+        try b.fields.append(a, .{});
+        assert(b.fields.items.len >= 2);
+    }
+
+    /// Joins every field with a space, as a word expanded where no splitting happens.
+    fn joined(b: *const Builder, a: Allocator) Error!Field {
+        if (b.fields.items.len == 1) return b.fields.items[0];
+        var out: Field = .{};
+        for (b.fields.items, 0..) |f, k| {
+            if (k > 0) {
+                try out.bytes.append(a, ' ');
+                try out.flags.append(a, quoted);
+            }
+            try out.bytes.appendSlice(a, f.bytes.items);
+            try out.flags.appendSlice(a, f.flags.items);
+            out.kept = out.kept or f.kept;
+        }
+        assert(out.bytes.items.len == out.flags.items.len);
+        return out;
+    }
+};
+
+pub const Mode = enum { fields, string, pattern, heredoc, arith };
+
+/// A parameter's value: one scalar, or the elements of an array or the positional list.
+pub const Val = struct {
+    list: []const Bytes = &.{},
+    set: bool = false,
+    array: bool = false,
+    star: bool = false,
+};
+
+const WordTask = struct {
+    raw: Bytes,
+    i: u32 = 0,
+    dq: bool,
+    base: bool,
+    out: u32,
+    assign: bool = false,
+    heredoc: bool = false,
+    /// A `"$@"` inside the open quotes expanded to nothing, so the quotes keep no field.
+    at_empty: bool = false,
+};
+
+const Spec = struct {
+    length: bool = false,
+    indirect: bool = false,
+    name: Bytes,
+    sub: ?Bytes = null,
+    op: Bytes = "",
+    arg: Bytes = "",
+    arg2: ?Bytes = null,
+    text: Bytes,
+};
+
+const ParamTask = struct {
+    spec: Spec,
+    phase: u8 = 0,
+    out: u32,
+    dq: bool,
+    tmp: u32 = 0,
+    tmp2: u32 = 0,
+    val: Val = .{},
+    key: ?Bytes = null,
+};
+
+const ArithTask = struct {
+    text: Bytes,
+    whole: Bytes,
+    phase: u8 = 0,
+    out: u32,
+    dq: bool,
+    tmp: u32 = 0,
+};
+
+const Task = union(enum) { word: WordTask, param: ParamTask, arith: ArithTask };
+
+/// The most tasks in progress at once: nested `${...}` and `$((...))`.
+const max_tasks = 256;
+
+pub const Expander = struct {
+    sh: *Shell,
+    a: Allocator,
+    subs: []const interp.Sub,
+    builders: std.ArrayList(Builder) = .empty,
+    tasks: std.ArrayList(Task) = .empty,
+    mode: Mode = .fields,
+
+    fn builder(e: *Expander) Error!u32 {
+        try e.builders.append(e.a, .{});
+        assert(e.builders.items.len > 0);
+        return @intCast(e.builders.items.len - 1);
+    }
+
+    fn push(e: *Expander, t: Task) Error!void {
+        if (e.tasks.items.len >= max_tasks) return error.Limit;
+        try e.tasks.append(e.a, t);
+        assert(e.tasks.items.len <= max_tasks);
+    }
+
+    /// Expands `raw` into builder `out`, with every nested task, before it returns.
+    fn run(e: *Expander, w: WordTask) Error!void {
+        const floor = e.tasks.items.len;
+        try e.push(.{ .word = w });
+        for (0..1 << 24) |_| {
+            if (e.tasks.items.len == floor) return;
+            const t = &e.tasks.items[e.tasks.items.len - 1];
+            switch (t.*) {
+                .word => try stepWord(e, e.tasks.items.len - 1),
+                .param => try stepParam(e, e.tasks.items.len - 1),
+                .arith => try stepArith(e, e.tasks.items.len - 1),
+            }
+        }
+        return error.Limit;
+    }
+};
+
+fn isSpecialParam(c: u8) bool {
+    return switch (c) {
+        '@', '*', '#', '?', '-', '$', '!', '0'...'9' => true,
+        else => false,
+    };
+}
+
+fn isNameStart(c: u8) bool {
+    return std.ascii.isAlphabetic(c) or c == '_';
+}
+
+fn isNameChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
+fn nameEnd(raw: Bytes, start: u32) u32 {
+    var j = start;
+    while (j < raw.len and isNameChar(raw[j])) j += 1;
+    return j;
+}
+
+/// The flag of bytes an expansion produces in this context.
+fn expFlag(e: *const Expander, dq: bool) u8 {
+    if (dq) return quoted;
+    return if (e.mode == .fields) split else 0;
+}
+
+fn litFlag(dq: bool) u8 {
+    return if (dq) quoted else 0;
+}
+
+fn wordAt(e: *Expander, index: usize) *WordTask {
+    assert(index < e.tasks.items.len);
+    assert(e.tasks.items[index] == .word);
+    return &e.tasks.items[index].word;
+}
+
+fn stepWord(e: *Expander, index: usize) Error!void {
+    const bound = e.tasks.items[index].word.raw.len + 1;
+    for (0..bound) |_| {
+        const t = wordAt(e, index);
+        if (t.i >= t.raw.len) {
+            _ = e.tasks.pop();
+            return;
+        }
+        if (try wordChar(e, index)) return;
+    }
+    return error.Limit;
+}
+
+fn bld(e: *Expander, index: u32) *Builder {
+    assert(index < e.builders.items.len);
+    return &e.builders.items[index];
+}
+
+/// Handles the construct at the word task's cursor. Returns true when it pushed a task.
+fn wordChar(e: *Expander, index: usize) Error!bool {
+    const t = wordAt(e, index);
+    const raw = t.raw;
+    const i = t.i;
+    const dq = t.base or t.dq;
+    assert(i < raw.len);
+    if (t.heredoc) return heredocChar(e, index);
+    switch (raw[i]) {
+        '\'' => if (!dq) {
+            const end = std.mem.findScalarPos(u8, raw, i + 1, '\'') orelse raw.len;
+            try bld(e, t.out).add(e.a, raw[i + 1 .. end], quoted);
+            try bld(e, t.out).keep(e.a);
+            t.i = @intCast(@min(end + 1, raw.len));
+            return false;
+        },
+        '"' => {
+            if (t.dq and !t.at_empty) try bld(e, t.out).keep(e.a);
+            t.dq = !t.dq;
+            t.at_empty = false;
+            t.i += 1;
+            return false;
+        },
+        '\\' => return backslash(e, t, dq),
+        '$' => return dollar(e, index),
+        '`' => {
+            const end = try syntax.skipOne(raw, i, dq);
+            try emitSub(e, t.out, raw[i..end], dq);
+            t.i = end;
+            return false;
+        },
+        '~' => if (!dq and tildeStart(t)) return tilde(e, t),
+        else => {},
+    }
+    var j = i + 1;
+    while (j < raw.len and !wordSpecial(raw[j], dq)) j += 1;
+    try bld(e, t.out).add(e.a, raw[i..j], litFlag(dq));
+    t.i = j;
+    return false;
+}
+
+fn wordSpecial(c: u8, dq: bool) bool {
+    return switch (c) {
+        '\\', '$', '`', '"' => true,
+        '\'', '~', ':' => !dq,
+        else => false,
+    };
+}
+
+fn backslash(e: *Expander, t: *WordTask, dq: bool) Error!bool {
+    const raw = t.raw;
+    const i = t.i;
+    assert(raw[i] == '\\');
+    if (i + 1 >= raw.len) {
+        try bld(e, t.out).add(e.a, "\\", litFlag(dq));
+        t.i += 1;
+        return false;
+    }
+    const n = raw[i + 1];
+    t.i += 2;
+    if (n == '\n') return false;
+    if (dq and std.mem.findScalar(u8, "$`\"\\", n) == null) {
+        try bld(e, t.out).add(e.a, "\\", quoted);
+        t.i -= 1;
+        return false;
+    }
+    try bld(e, t.out).add(e.a, raw[i + 1 .. i + 2], quoted);
+    assert(t.i <= raw.len);
+    return false;
+}
+
+fn tildeStart(t: *const WordTask) bool {
+    if (t.i == 0) return true;
+    return t.assign and t.raw[t.i - 1] == ':';
+}
+
+fn tilde(e: *Expander, t: *WordTask) Error!bool {
+    const raw = t.raw;
+    assert(raw[t.i] == '~');
+    var j = t.i + 1;
+    while (j < raw.len and raw[j] != '/' and !(t.assign and raw[j] == ':')) : (j += 1) {
+        if (!isNameChar(raw[j]) and raw[j] != '+' and raw[j] != '-' and raw[j] != '.') {
+            try bld(e, t.out).add(e.a, "~", 0);
+            t.i += 1;
+            return false;
+        }
+    }
+    const user = raw[t.i + 1 .. j];
+    const dir: ?Bytes = blk: {
+        if (user.len == 0) break :blk e.sh.scalar("HOME") orelse "/work/home";
+        if (std.mem.eql(u8, user, "+")) break :blk e.sh.scalar("PWD");
+        if (std.mem.eql(u8, user, "-")) break :blk e.sh.scalar("OLDPWD");
+        if (std.mem.eql(u8, user, "root")) break :blk "/root";
+        break :blk null;
+    };
+    try bld(e, t.out).add(e.a, dir orelse raw[t.i..j], quoted);
+    t.i = j;
+    assert(t.i <= raw.len);
+    return false;
+}
+
+fn findSub(e: *const Expander, text: Bytes) Bytes {
+    const at = @intFromPtr(text.ptr);
+    for (e.subs) |s| if (s.at == at) return s.text;
+    return "";
+}
+
+fn emitSub(e: *Expander, index: u32, text: Bytes, dq: bool) Error!void {
+    const value = std.mem.trimEnd(u8, findSub(e, text), "\n");
+    try bld(e, index).add(e.a, value, expFlag(e, dq));
+    assert(index < e.builders.items.len);
+}
+
+fn dollar(e: *Expander, index: usize) Error!bool {
+    const t = wordAt(e, index);
+    const raw = t.raw;
+    const i = t.i;
+    const dq = t.base or t.dq;
+    assert(raw[i] == '$');
+    const n: u8 = if (i + 1 < raw.len) raw[i + 1] else 0;
+    if (n == '\'' and !dq) {
+        const end = try syntax.skipOne(raw, i, false);
+        try bld(e, t.out).add(e.a, try ansi(e.a, raw[i + 2 .. end - 1]), quoted);
+        try bld(e, t.out).keep(e.a);
+        t.i = end;
+        return false;
+    }
+    if (n == '"' and !dq) {
+        t.i += 1;
+        return false;
+    }
+    if (n == '(' or n == '{') return dollarOpen(e, index);
+    if (n == '[') {
+        const close = std.mem.findScalarPos(u8, raw, i, ']') orelse raw.len - 1;
+        try e.push(
+            .{
+                .arith = .{
+                    .text = raw[i + 2 .. close],
+                    .whole = raw[i .. close + 1],
+                    .out = t.out,
+                    .dq = dq,
+                },
+            },
+        );
+        wordAt(e, index).i = @intCast(close + 1);
+        return true;
+    }
+    if (isNameStart(n)) {
+        const j = nameEnd(raw, i + 1);
+        try simpleParam(e, index, raw[i + 1 .. j]);
+        wordAt(e, index).i = j;
+        return false;
+    }
+    if (n != 0 and isSpecialParam(n)) {
+        try simpleParam(e, index, raw[i + 1 .. i + 2]);
+        wordAt(e, index).i = i + 2;
+        return false;
+    }
+    try bld(e, t.out).add(e.a, "$", litFlag(dq));
+    t.i += 1;
+    return false;
+}
+
+fn dollarOpen(e: *Expander, index: usize) Error!bool {
+    const t = wordAt(e, index);
+    const raw = t.raw;
+    const i = t.i;
+    const dq = t.base or t.dq;
+    const end = syntax.skipOne(raw, i, dq) catch return badSub(e, raw[i..]);
+    t.i = end;
+    if (raw[i + 1] == '(') {
+        const is_arith = raw.len > i + 2 and raw[i + 2] == '(' and end >= i + 5 and
+            raw[end - 2] == ')';
+        if (!is_arith) {
+            try emitSub(e, t.out, raw[i..end], dq);
+            return false;
+        }
+        const task: ArithTask = .{
+            .text = raw[i + 3 .. end - 2],
+            .whole = raw[i..end],
+            .out = t.out,
+            .dq = dq,
+        };
+        try e.push(.{ .arith = task });
+        return true;
+    }
+    const inner = raw[i + 2 .. end - 1];
+    const spec = parseSpec(inner) orelse return badSub(e, raw[i..end]);
+    try e.push(.{ .param = .{ .spec = spec, .out = t.out, .dq = dq } });
+    return true;
+}
+
+fn badSub(e: *Expander, text: Bytes) Error {
+    e.sh.report("{s}: bad substitution", .{text});
+    return error.Expansion;
+}
+
+fn simpleParam(e: *Expander, index: usize, name: Bytes) Error!void {
+    const t = wordAt(e, index);
+    const dq = t.base or t.dq;
+    const target = t.out;
+    const v = try lookup(e, name, null);
+    try checkSet(e, name, v);
+    if (try emit(e, target, dq, v)) wordAt(e, index).at_empty = true;
+}
+
+fn checkSet(e: *Expander, name: Bytes, v: Val) Error!void {
+    if (v.set or !e.sh.env.options.nounset) return;
+    if (std.mem.eql(u8, name, "@") or std.mem.eql(u8, name, "*")) return;
+    e.sh.report("{s}: unbound variable", .{name});
+    return error.Fatal;
+}
+
+/// Appends a value. Returns true when `"$@"` produced no fields.
+fn emit(e: *Expander, index: u32, dq: bool, v: Val) Error!bool {
+    const flag = expFlag(e, dq);
+    if (!v.array) {
+        if (v.list.len > 0) try bld(e, index).add(e.a, v.list[0], flag);
+        return false;
+    }
+    const separate = e.mode == .fields and (!dq or !v.star);
+    if (separate) {
+        if (v.list.len == 0) return dq;
+        for (v.list, 0..) |s, k| {
+            if (k > 0) try bld(e, index).brk(e.a);
+            try bld(e, index).add(e.a, s, flag);
+            if (dq) try bld(e, index).keep(e.a);
+        }
+        return false;
+    }
+    const sep: Bytes = if (!v.star) " " else e.sh.ifsJoin();
+    try bld(e, index).add(e.a, try std.mem.join(e.a, sep, v.list), flag);
+    assert(index < e.builders.items.len);
+    return false;
+}
+
+/// A here-document body: `\` quotes only `$`, `` ` ``, `\` and newline, and quotes are bytes.
+fn heredocChar(e: *Expander, index: usize) Error!bool {
+    const t = wordAt(e, index);
+    const raw = t.raw;
+    const i = t.i;
+    switch (raw[i]) {
+        '\\' => {
+            const n: u8 = if (i + 1 < raw.len) raw[i + 1] else 0;
+            if (n == '\n') {
+                t.i += 2;
+            } else if (n == '$' or n == '`' or n == '\\') {
+                try bld(e, t.out).add(e.a, raw[i + 1 .. i + 2], quoted);
+                t.i += 2;
+            } else {
+                try bld(e, t.out).add(e.a, "\\", quoted);
+                t.i += 1;
+            }
+            return false;
+        },
+        '$' => {
+            const n: u8 = if (i + 1 < raw.len) raw[i + 1] else 0;
+            if (n == '\'' or n == '"') {
+                try bld(e, t.out).add(e.a, "$", quoted);
+                t.i += 1;
+                return false;
+            }
+            return dollar(e, index);
+        },
+        '`' => {
+            const end = try syntax.skipOne(raw, i, true);
+            try emitSub(e, t.out, raw[i..end], true);
+            t.i = end;
+            return false;
+        },
+        else => {},
+    }
+    var j = i + 1;
+    while (j < raw.len and std.mem.findScalar(u8, "\\$`", raw[j]) == null) j += 1;
+    try bld(e, t.out).add(e.a, raw[i..j], quoted);
+    t.i = j;
+    assert(t.i <= raw.len);
+    return false;
+}
+
+fn hexValue(c: u8) ?u8 {
+    return std.fmt.charToDigit(c, 16) catch null;
+}
+
+/// Decodes the body of `$'...'`, as bash's `ansicstr` does.
+pub fn ansi(a: Allocator, text: Bytes) Error!Bytes {
+    var o: std.ArrayList(u8) = .empty;
+    var i: u32 = 0;
+    while (i < text.len) {
+        const c = text[i];
+        i += 1;
+        if (c != '\\' or i >= text.len) {
+            try o.append(a, c);
+            continue;
+        }
+        const n = text[i];
+        i += 1;
+        const simple: ?u8 = switch (n) {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'a' => 7,
+            'b' => 8,
+            'e', 'E' => 27,
+            'f' => 12,
+            'v' => 11,
+            '\\', '\'', '"', '?' => n,
+            else => null,
+        };
+        if (simple) |s| {
+            try o.append(a, s);
+            continue;
+        }
+        i = try ansiNumeric(a, &o, text, i, n);
+    }
+    assert(o.items.len <= text.len * 4);
+    return o.items;
+}
+
+fn ansiNumeric(a: Allocator, o: *std.ArrayList(u8), text: Bytes, at: u32, n: u8) Error!u32 {
+    var i = at;
+    switch (n) {
+        '0'...'7' => {
+            var v: u32 = n - '0';
+            var k: u32 = 1;
+            while (k < 3 and i < text.len and text[i] >= '0' and text[i] <= '7') : (k += 1) {
+                v = v * 8 + (text[i] - '0');
+                i += 1;
+            }
+            try o.append(a, @truncate(v));
+        },
+        'x', 'u', 'U' => {
+            const max: u32 = switch (n) {
+                'x' => 2,
+                'u' => 4,
+                else => 8,
+            };
+            var v: u32 = 0;
+            var k: u32 = 0;
+            while (k < max and i < text.len) : (k += 1) {
+                const d = hexValue(text[i]) orelse break;
+                v = v *% 16 +% d;
+                i += 1;
+            }
+            if (k == 0) {
+                try o.appendSlice(a, &.{ '\\', n });
+            } else if (n == 'x') {
+                try o.append(a, @truncate(v));
+            } else try utf8(a, o, v);
+        },
+        'c' => if (i < text.len) {
+            try o.append(a, std.ascii.toUpper(text[i]) ^ 0x40);
+            i += 1;
+        } else try o.appendSlice(a, "\\c"),
+        else => try o.appendSlice(a, &.{ '\\', n }),
+    }
+    assert(i <= text.len);
+    return i;
+}
+
+pub fn utf8(a: Allocator, o: *std.ArrayList(u8), v: u32) Allocator.Error!void {
+    var buf: [4]u8 = undefined;
+    const cp: u21 = if (v > 0x10FFFF) 0xFFFD else @intCast(v);
+    const len = std.unicode.utf8Encode(cp, &buf) catch {
+        try o.appendSlice(a, "\u{FFFD}");
+        return;
+    };
+    try o.appendSlice(a, buf[0..len]);
+    assert(len <= 4);
+}
+
+const operators = [_]Bytes{
+    ":-", ":=", ":?", ":+", "-", "=",  "?", "+",  "##", "#", "%%",
+    "%",  "//", "/#", "/%", "/", "^^", "^", ",,", ",",  "@", ":",
+};
+
+fn nameAt(inner: Bytes, i: u32) u32 {
+    if (i >= inner.len) return i;
+    const c = inner[i];
+    if (isNameStart(c)) return nameEnd(inner, i);
+    if (std.ascii.isDigit(c)) {
+        var j = i;
+        while (j < inner.len and std.ascii.isDigit(inner[j])) j += 1;
+        return j;
+    }
+    return if (isSpecialParam(c)) i + 1 else i;
+}
+
+fn subEnd(inner: Bytes, i: u32) ?u32 {
+    assert(inner[i] == '[');
+    var depth: u32 = 0;
+    var j = i;
+    while (j < inner.len) {
+        switch (inner[j]) {
+            '[' => depth += 1,
+            ']' => {
+                depth -= 1;
+                if (depth == 0) return j + 1;
+            },
+            else => {},
+        }
+        j = syntax.skipOne(inner, j, false) catch return null;
+    }
+    return null;
+}
+
+/// Returns the index of the first `sep` outside quotes and substitutions.
+fn topSplit(arg: Bytes, sep: u8) ?u32 {
+    var j: u32 = 0;
+    while (j < arg.len) {
+        if (arg[j] == sep) return j;
+        j = syntax.skipOne(arg, j, false) catch return null;
+    }
+    return null;
+}
+
+fn parseSpec(inner: Bytes) ?Spec {
+    var s: Spec = .{ .name = "", .text = inner };
+    var i: u32 = 0;
+    if (inner.len == 0) return null;
+    if (inner[0] == '#' and inner.len > 1) {
+        const j = nameAt(inner, 1);
+        var k = j;
+        if (j > 1 and k < inner.len and inner[k] == '[') k = subEnd(inner, k) orelse return null;
+        if (j > 1 and k == inner.len) {
+            s.length = true;
+            i = 1;
+        }
+    } else if (inner[0] == '!' and inner.len > 1 and nameAt(inner, 1) > 1) {
+        s.indirect = true;
+        i = 1;
+    }
+    const j = nameAt(inner, i);
+    if (j == i) return null;
+    s.name = inner[i..j];
+    var k = j;
+    if (k < inner.len and inner[k] == '[') {
+        const end = subEnd(inner, k) orelse return null;
+        s.sub = inner[k + 1 .. end - 1];
+        k = end;
+    }
+    return operator(s, inner[k..]);
+}
+
+fn operator(spec: Spec, rest: Bytes) ?Spec {
+    var s = spec;
+    if (rest.len == 0) return s;
+    if (s.length) return null;
+    if (s.indirect and s.sub == null and (std.mem.eql(
+        u8,
+        rest,
+        "*",
+    ) or std.mem.eql(u8, rest, "@"))) {
+        s.op = if (rest[0] == '*') "!*" else "!@";
+        return s;
+    }
+    for (operators) |op| {
+        if (!std.mem.startsWith(u8, rest, op)) continue;
+        s.op = op;
+        s.arg = rest[op.len..];
+        break;
+    }
+    if (s.op.len == 0) return null;
+    if (s.op[0] == '/') {
+        if (topSplit(s.arg, '/')) |slash| {
+            s.arg2 = s.arg[slash + 1 ..];
+            s.arg = s.arg[0..slash];
+        }
+    } else if (std.mem.eql(u8, s.op, ":")) {
+        if (topSplit(s.arg, ':')) |colon| {
+            s.arg2 = s.arg[colon + 1 ..];
+            s.arg = s.arg[0..colon];
+        }
+    } else if (std.mem.eql(u8, s.op, "@")) {
+        if (s.arg.len != 1 or std.mem.findScalar(u8, "QEPAaUuLKkb", s.arg[0]) == null) return null;
+    }
+    assert(s.op.len > 0);
+    return s;
+}
+
+fn one(a: Allocator, text: Bytes) Error!Val {
+    const list = try a.alloc(Bytes, 1);
+    list[0] = text;
+    return .{ .list = list, .set = true };
+}
+
+fn lookup(e: *Expander, name: Bytes, key: ?Bytes) Error!Val {
+    const sh = e.sh;
+    assert(name.len > 0);
+    if (std.ascii.isDigit(name[0])) {
+        const n = std.fmt.parseInt(u32, name, 10) catch std.math.maxInt(u32);
+        if (n == 0) return one(e.a, sh.env.arg0);
+        const pos = sh.env.positional.items;
+        if (n > pos.len) return .{};
+        return one(e.a, pos[n - 1]);
+    }
+    if (name.len == 1) switch (name[0]) {
+        '@', '*' => return .{
+            .list = sh.env.positional.items,
+            .set = true,
+            .array = true,
+            .star = name[0] == '*',
+        },
+        '#' => return one(e.a, try e.a.print("{d}", .{sh.env.positional.items.len})),
+        '?' => return one(e.a, try e.a.print("{d}", .{sh.status})),
+        '-' => return one(e.a, try sh.flags(e.a)),
+        '$' => return one(e.a, "4242"),
+        '!' => return if (sh.last_bg) |pid| one(e.a, try e.a.print("{d}", .{pid})) else .{},
+        else => {},
+    };
+    return sh.lookupVar(e.a, name, key);
+}
+
+fn paramAt(e: *Expander, index: usize) *ParamTask {
+    assert(index < e.tasks.items.len);
+    assert(e.tasks.items[index] == .param);
+    return &e.tasks.items[index].param;
+}
+
+/// Pushes a word task for an operand. The task may reallocate the task list.
+fn operand(e: *Expander, raw: Bytes, target: u32, dq: bool) Error!void {
+    try e.push(.{ .word = .{ .raw = raw, .dq = false, .base = dq, .out = target } });
+}
+
+fn stepParam(e: *Expander, index: usize) Error!void {
+    const p = paramAt(e, index);
+    switch (p.phase) {
+        0 => {
+            p.phase = 1;
+            const sub = p.spec.sub orelse return;
+            if (std.mem.eql(u8, sub, "@") or std.mem.eql(u8, sub, "*")) {
+                p.key = sub;
+                return;
+            }
+            const tmp = try e.builder();
+            paramAt(e, index).tmp = tmp;
+            return operand(e, sub, tmp, true);
+        },
+        1 => return resolve(e, index),
+        2 => return finishAssign(e, index),
+        3 => return finishError(e, index),
+        4 => return finishPattern(e, index),
+        else => {
+            _ = e.tasks.pop();
+            assert(e.tasks.items.len == index);
+        },
+    }
+}
+
+fn textOf(e: *Expander, index: u32) Error!Bytes {
+    const f = try bld(e, index).joined(e.a);
+    return f.bytes.items;
+}
+
+fn resolve(e: *Expander, index: usize) Error!void {
+    var p = paramAt(e, index);
+    if (p.spec.sub != null and p.key == null) p.key = try textOf(e, p.tmp);
+    const spec = p.spec;
+    var v = if (spec.indirect and !std.mem.startsWith(u8, spec.op, "!"))
+        try indirect(e, spec, p.key)
+    else
+        try lookup(e, spec.name, p.key);
+    p = paramAt(e, index);
+    if (spec.op.len == 0 or spec.op[0] == '@' or spec.op[0] == '!' or spec.length) {
+        if (!(spec.indirect and spec.sub != null and v.array)) try checkSet(e, spec.name, v);
+        v = try simpleOp(e, spec, v, p.key);
+        return finish(e, index, v);
+    }
+    p.val = v;
+    const c = spec.op[0];
+    const colon = c == ':' and spec.op.len == 2;
+    const kind = if (colon) spec.op[1] else c;
+    const empty = !v.set or (colon and isNull(v));
+    switch (kind) {
+        '-', '+' => {
+            const use = if (kind == '-') empty else !empty;
+            if (!use) return finish(e, index, if (kind == '-') v else .{});
+            p.phase = 9;
+            return operand(e, spec.arg, p.out, p.dq);
+        },
+        '=', '?' => {
+            if (!empty) return finish(e, index, v);
+            p.phase = if (kind == '=') 2 else 3;
+            const tmp = try e.builder();
+            paramAt(e, index).tmp = tmp;
+            return operand(e, spec.arg, tmp, true);
+        },
+        else => {},
+    }
+    try checkSet(e, spec.name, v);
+    return startPattern(e, index);
+}
+
+fn isNull(v: Val) bool {
+    if (!v.array) return v.list.len == 0 or v.list[0].len == 0;
+    if (v.list.len == 0) return true;
+    return v.list.len == 1 and v.list[0].len == 0;
+}
+
+fn finish(e: *Expander, index: usize, v: Val) Error!void {
+    const p = paramAt(e, index);
+    const target = p.out;
+    const dq = p.dq;
+    _ = e.tasks.pop();
+    assert(e.tasks.items.len == index);
+    if (try emit(e, target, dq, v)) markAtEmpty(e, target);
+}
+
+fn markAtEmpty(e: *Expander, target: u32) void {
+    var k = e.tasks.items.len;
+    while (k > 0) {
+        k -= 1;
+        switch (e.tasks.items[k]) {
+            .word => |*w| if (w.out == target) {
+                w.at_empty = true;
+                return;
+            },
+            else => {},
+        }
+    }
+}
+
+fn finishAssign(e: *Expander, index: usize) Error!void {
+    const p = paramAt(e, index);
+    const value = try textOf(e, p.tmp);
+    const spec = p.spec;
+    if (std.ascii.isDigit(spec.name[0]) or spec.name.len == 1 and isSpecialParam(spec.name[0])) {
+        e.sh.report("${s}: cannot assign in this way", .{spec.name});
+        return error.Expansion;
+    }
+    try e.sh.assignKey(spec.name, p.key, value);
+    return finish(e, index, try one(e.a, value));
+}
+
+fn finishError(e: *Expander, index: usize) Error!void {
+    const p = paramAt(e, index);
+    const message = try textOf(e, p.tmp);
+    const spec = p.spec;
+    if (message.len == 0) {
+        const what = if (spec.op.len == 2) "parameter null or not set" else "parameter not set";
+        e.sh.report("{s}: {s}", .{ spec.name, what });
+    } else e.sh.report("{s}: {s}", .{ spec.name, message });
+    return error.Fatal;
+}
+
+fn isAll(key: ?Bytes) bool {
+    const k = key orelse return false;
+    return std.mem.eql(u8, k, "@") or std.mem.eql(u8, k, "*");
+}
+
+fn indirect(e: *Expander, spec: Spec, key: ?Bytes) Error!Val {
+    if (isAll(key)) return e.sh.keys(e.a, spec.name, key.?[0] == '*');
+    const ref = try lookup(e, spec.name, key);
+    if (!ref.set or ref.list.len == 0) {
+        if (e.sh.env.options.nounset) {
+            e.sh.report("{s}: unbound variable", .{spec.name});
+            return error.Fatal;
+        }
+        if (spec.op.len > 0) return .{};
+        e.sh.report("{s}: invalid indirect expansion", .{spec.name});
+        return error.Expansion;
+    }
+    const target = ref.list[0];
+    const name_end = nameAt(target, 0);
+    if (name_end == 0) {
+        e.sh.report("{s}: invalid variable name", .{target});
+        return error.Expansion;
+    }
+    if (name_end == target.len) return lookup(e, target, null);
+    if (target[name_end] != '[' or target[target.len - 1] != ']') {
+        e.sh.report("{s}: invalid variable name", .{target});
+        return error.Expansion;
+    }
+    return lookup(e, target[0..name_end], target[name_end + 1 .. target.len - 1]);
+}
+
+fn mapList(
+    e: *Expander,
+    v: Val,
+    f: *const fn (*Expander, Bytes, u8) Error!Bytes,
+    arg: u8,
+) Error!Val {
+    const list = try e.a.alloc(Bytes, v.list.len);
+    for (v.list, list) |s, *o| o.* = try f(e, s, arg);
+    var r = v;
+    r.list = list;
+    assert(r.list.len == v.list.len);
+    return r;
+}
+
+fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
+    _ = key;
+    if (spec.op.len == 2 and spec.op[0] == '!') return e.sh.names(
+        e.a,
+        spec.name,
+        spec.op[1] == '*',
+    );
+    if (spec.length) {
+        if (v.array) return one(e.a, try e.a.print("{d}", .{v.list.len}));
+        const s: Bytes = if (v.list.len > 0) v.list[0] else "";
+        return one(e.a, try e.a.print("{d}", .{chars(s)}));
+    }
+    if (spec.op.len == 0) return v;
+    assert(spec.op[0] == '@');
+    const letter = spec.arg[0];
+    if (letter == 'a' or letter == 'A' or letter == 'K' or letter == 'k') {
+        return e.sh.describe(e.a, spec.name, letter, v);
+    }
+    if (!v.set) return v;
+    return mapList(e, v, transform, letter);
+}
+
+/// Counts the UTF-8 characters of `s`, each invalid byte as one.
+pub fn chars(s: Bytes) u32 {
+    var n: u32 = 0;
+    var i: u32 = 0;
+    while (i < s.len) : (n += 1) {
+        const len = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+        i += if (i + len <= s.len and std.unicode.utf8ValidateSlice(s[i .. i + len])) len else 1;
+    }
+    assert(n <= s.len);
+    return n;
+}
+
+/// Returns the byte offset of character `k` in `s`, or its length.
+fn charOffset(s: Bytes, k: u32) u32 {
+    var n: u32 = 0;
+    var i: u32 = 0;
+    while (i < s.len and n < k) : (n += 1) {
+        const len = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+        i += if (i + len <= s.len and std.unicode.utf8ValidateSlice(s[i .. i + len])) len else 1;
+    }
+    assert(i <= s.len);
+    return i;
+}
+
+fn transform(e: *Expander, s: Bytes, letter: u8) Error!Bytes {
+    switch (letter) {
+        'Q' => return quote(e.a, s),
+        'E' => return ansi(e.a, s),
+        'U', 'L' => {
+            const o = try e.a.dupe(u8, s);
+            for (o) |*c| {
+                c.* = if (letter == 'U') std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
+            }
+            return o;
+        },
+        'u' => {
+            const o = try e.a.dupe(u8, s);
+            if (o.len > 0) o[0] = std.ascii.toUpper(o[0]);
+            return o;
+        },
+        else => return s,
+    }
+}
+
+/// Quotes `s` for reuse as shell input, as bash's `${x@Q}` does.
+pub fn quote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
+    var o: std.ArrayList(u8) = .empty;
+    var control = false;
+    for (s) |c| control = control or c < 0x20 or c == 0x7f;
+    if (control) {
+        try o.appendSlice(a, "$'");
+        for (s) |c| switch (c) {
+            '\n' => try o.appendSlice(a, "\\n"),
+            '\t' => try o.appendSlice(a, "\\t"),
+            '\r' => try o.appendSlice(a, "\\r"),
+            27 => try o.appendSlice(a, "\\E"),
+            '\'' => try o.appendSlice(a, "\\'"),
+            '\\' => try o.appendSlice(a, "\\\\"),
+            else => if (c < 0x20 or c == 0x7f) {
+                try o.print(a, "\\{o:0>3}", .{c});
+            } else try o.append(a, c),
+        };
+        try o.append(a, '\'');
+        return o.items;
+    }
+    try o.append(a, '\'');
+    for (s) |c| if (c == '\'') try o.appendSlice(a, "'\\''") else try o.append(a, c);
+    try o.append(a, '\'');
+    assert(o.items.len >= 2);
+    return o.items;
+}
+
+fn startPattern(e: *Expander, index: usize) Error!void {
+    const p = paramAt(e, index);
+    const spec = p.spec;
+    p.phase = 4;
+    const tmp = try e.builder();
+    const tmp2 = try e.builder();
+    const q = paramAt(e, index);
+    q.tmp = tmp;
+    q.tmp2 = tmp2;
+    const sub = std.mem.eql(u8, spec.op, ":");
+    if (spec.arg2) |r| try operand(e, r, tmp2, sub);
+    try operand(e, spec.arg, tmp, sub);
+}
+
+fn compiled(e: *Expander, index: u32) Error!glob.Pattern {
+    const f = try bld(e, index).joined(e.a);
+    const q = try e.a.alloc(bool, f.bytes.items.len);
+    for (f.flags.items, q) |flag, *b| b.* = flag & quoted != 0;
+    return glob.compile(e.a, f.bytes.items, q, e.sh.env.options.extglob);
+}
+
+fn finishPattern(e: *Expander, index: usize) Error!void {
+    const p = paramAt(e, index).*;
+    const op = p.spec.op;
+    if (std.mem.eql(u8, op, ":")) return finish(e, index, try substring(e, p));
+    const pat = try compiled(e, p.tmp);
+    const list = try e.a.alloc(Bytes, p.val.list.len);
+    const nocase = false;
+    for (p.val.list, list) |s, *o| o.* = switch (op[0]) {
+        '#' => try removePrefix(e.a, pat, s, op.len == 2, nocase),
+        '%' => try removeSuffix(e.a, pat, s, op.len == 2, nocase),
+        '/' => try replace(e, p, pat, s),
+        else => try caseMod(e, p, pat, s),
+    };
+    var v = p.val;
+    v.list = list;
+    return finish(e, index, v);
+}
+
+fn removePrefix(
+    a: Allocator,
+    pat: glob.Pattern,
+    s: Bytes,
+    longest: bool,
+    nocase: bool,
+) Error!Bytes {
+    var ends: std.ArrayList(u32) = .empty;
+    try glob.endsOf(a, pat, s, 0, nocase, &ends);
+    if (ends.items.len == 0) return s;
+    var best = ends.items[0];
+    for (ends.items) |x| best = if (longest) @max(best, x) else @min(best, x);
+    assert(best <= s.len);
+    return s[best..];
+}
+
+fn matchesFrom(a: Allocator, pat: glob.Pattern, s: Bytes, from: u32, nocase: bool) Error!bool {
+    var ends: std.ArrayList(u32) = .empty;
+    try glob.endsOf(a, pat, s, from, nocase, &ends);
+    return std.mem.findScalar(u32, ends.items, @intCast(s.len)) != null;
+}
+
+fn removeSuffix(
+    a: Allocator,
+    pat: glob.Pattern,
+    s: Bytes,
+    longest: bool,
+    nocase: bool,
+) Error!Bytes {
+    const n: u32 = @intCast(s.len);
+    var k: u32 = 0;
+    while (k <= n) : (k += 1) {
+        const from = if (longest) k else n - k;
+        if (try matchesFrom(a, pat, s, from, nocase)) return s[0..from];
+    }
+    return s;
+}
+
+fn longestAt(a: Allocator, pat: glob.Pattern, s: Bytes, from: u32) Error!?u32 {
+    var ends: std.ArrayList(u32) = .empty;
+    try glob.endsOf(a, pat, s, from, false, &ends);
+    if (ends.items.len == 0) return null;
+    var best = ends.items[0];
+    for (ends.items) |x| best = @max(best, x);
+    return best;
+}
+
+fn replacement(e: *Expander, p: ParamTask, matched: Bytes, o: *std.ArrayList(u8)) Error!void {
+    const f = try bld(e, p.tmp2).joined(e.a);
+    for (f.bytes.items, f.flags.items) |c, flag| {
+        if (c == '&' and flag & quoted == 0 and e.sh.env.options.patsub_replacement) {
+            try o.appendSlice(e.a, matched);
+        } else try o.append(e.a, c);
+    }
+}
+
+fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes {
+    const op = p.spec.op;
+    const anchor: u8 = if (op.len == 2) op[1] else 0;
+    var o: std.ArrayList(u8) = .empty;
+    const empty_pat = (try bld(e, p.tmp).joined(e.a)).bytes.items.len == 0;
+    if (empty_pat and anchor != '#' and anchor != '%') return s;
+    if (anchor == '#') {
+        const end = try longestAt(e.a, pat, s, 0) orelse return s;
+        try replacement(e, p, s[0..end], &o);
+        try o.appendSlice(e.a, s[end..]);
+        return o.items;
+    }
+    if (anchor == '%') {
+        var k: u32 = 0;
+        while (k <= s.len) : (k += 1) {
+            if (!try matchesFrom(e.a, pat, s, k, false)) continue;
+            try o.appendSlice(e.a, s[0..k]);
+            try replacement(e, p, s[k..], &o);
+            return o.items;
+        }
+        return s;
+    }
+    var i: u32 = 0;
+    var done = false;
+    while (i < s.len) {
+        const end = if (done) null else try longestAt(e.a, pat, s, i);
+        if (end == null or end.? == i) {
+            try o.append(e.a, s[i]);
+            i += 1;
+            continue;
+        }
+        try replacement(e, p, s[i..end.?], &o);
+        i = end.?;
+        done = anchor != '/';
+    }
+    return o.items;
+}
+
+fn caseMod(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes {
+    const op = p.spec.op;
+    const upper = op[0] == '^';
+    const all = op.len == 2;
+    const any = (try bld(e, p.tmp).joined(e.a)).bytes.items.len == 0;
+    const o = try e.a.dupe(u8, s);
+    for (o, 0..) |*c, k| {
+        if (k > 0 and !all) break;
+        if (!any and !try glob.matches(e.a, pat, o[k .. k + 1], false)) continue;
+        c.* = if (upper) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
+    }
+    assert(o.len == s.len);
+    return o;
+}
+
+fn substring(e: *Expander, p: ParamTask) Error!Val {
+    const offset = try e.sh.arith(e.a, try textOf(e, p.tmp));
+    const length: ?i64 = if (p.spec.arg2 != null) try e.sh.arith(
+        e.a,
+        try textOf(e, p.tmp2),
+    ) else null;
+    var v = p.val;
+    if (v.array) {
+        var list = v.list;
+        var off = offset;
+        const positional = std.mem.eql(u8, p.spec.name, "@") or std.mem.eql(u8, p.spec.name, "*");
+        if (positional) {
+            const all = try e.a.alloc(Bytes, list.len + 1);
+            all[0] = e.sh.env.arg0;
+            @memcpy(all[1..], list);
+            list = all;
+        }
+        const n: i64 = @intCast(list.len);
+        if (off < 0) off += n;
+        if (off < 0 or off > n) return .{ .array = true, .star = v.star, .set = v.set };
+        var end = n;
+        if (length) |len| {
+            if (len < 0) {
+                e.sh.report("{s}: substring expression < 0", .{try textOf(e, p.tmp2)});
+                return error.Expansion;
+            }
+            end = @min(n, off + len);
+        }
+        v.list = list[@intCast(off)..@intCast(end)];
+        return v;
+    }
+    if (v.list.len == 0) return v;
+    const s = v.list[0];
+    const n: i64 = chars(s);
+    var off = offset;
+    if (off < 0) off += n;
+    if (off < 0 or off > n) return one(e.a, "");
+    var end = n;
+    if (length) |len| {
+        end = if (len < 0) n + len else @min(n, off + len);
+        if (end < off) {
+            e.sh.report("{s}: substring expression < 0", .{try textOf(e, p.tmp2)});
+            return error.Expansion;
+        }
+    }
+    return one(e.a, s[charOffset(s, @intCast(off))..charOffset(s, @intCast(end))]);
+}
+
+fn stepArith(e: *Expander, index: usize) Error!void {
+    assert(e.tasks.items[index] == .arith);
+    const t = &e.tasks.items[index].arith;
+    if (t.phase == 0) {
+        t.phase = 1;
+        const tmp = try e.builder();
+        e.tasks.items[index].arith.tmp = tmp;
+        return operand(e, e.tasks.items[index].arith.text, tmp, true);
+    }
+    const task = t.*;
+    _ = e.tasks.pop();
+    const value = try e.sh.arith(e.a, try textOf(e, task.tmp));
+    const s = try e.a.print("{d}", .{value});
+    assert(e.tasks.items.len == index);
+    try bld(e, task.out).add(e.a, s, expFlag(e, task.dq));
+}
+
+/// The most words one brace expansion may produce.
+const max_braces = 1 << 16;
+
+const Group = struct { open: u32, close: u32, commas: std.ArrayList(u32) };
+
+/// Finds the first brace group that expands: one with a comma or a sequence.
+fn braceGroup(a: Allocator, raw: Bytes, from: u32) Error!?Group {
+    var i = from;
+    while (i < raw.len) {
+        if (raw[i] != '{' or (i > 0 and raw[i - 1] == '$')) {
+            i = syntax.skipOne(raw, i, false) catch return null;
+            continue;
+        }
+        var g: Group = .{ .open = i, .close = 0, .commas = .empty };
+        var depth: u32 = 1;
+        var j = i + 1;
+        while (j < raw.len and depth > 0) {
+            switch (raw[j]) {
+                '{' => if (j == 0 or raw[j - 1] != '$') {
+                    depth += 1;
+                },
+                '}' => depth -= 1,
+                ',' => if (depth == 1) try g.commas.append(a, j),
+                else => {},
+            }
+            if (depth == 0) break;
+            j = syntax.skipOne(raw, j, false) catch return null;
+        }
+        if (depth == 0) {
+            g.close = j;
+            if (g.commas.items.len > 0 or sequence(raw[i + 1 .. j]) != null) return g;
+        }
+        i += 1;
+    }
+    return null;
+}
+
+const Seq = struct { first: i64, last: i64, step: i64, width: u32, letters: bool };
+
+fn sequence(body: Bytes) ?Seq {
+    var parts = std.mem.splitSequence(u8, body, "..");
+    const a = parts.next() orelse return null;
+    const b = parts.next() orelse return null;
+    const c = parts.next();
+    if (parts.next() != null) return null;
+    const step: i64 = if (c) |s| std.fmt.parseInt(i64, s, 10) catch return null else 1;
+    const letters = a.len == 1 and b.len == 1 and std.ascii.isAlphabetic(a[0]) and
+        std.ascii.isAlphabetic(b[0]);
+    if (letters) {
+        return .{ .first = a[0], .last = b[0], .step = step, .width = 0, .letters = true };
+    }
+    const x = std.fmt.parseInt(i64, a, 10) catch return null;
+    const y = std.fmt.parseInt(i64, b, 10) catch return null;
+    const pad = (a.len > 1 and (a[0] == '0' or (a[0] == '-' and a[1] == '0'))) or
+        (b.len > 1 and (b[0] == '0' or (b[0] == '-' and b[1] == '0')));
+    const width: u32 = if (pad) @intCast(@max(a.len, b.len)) else 0;
+    return .{ .first = x, .last = y, .step = step, .width = width, .letters = false };
+}
+
+fn seqItems(a: Allocator, s: Seq, items: *std.ArrayList(Bytes)) Error!void {
+    const step: i64 = if (s.step == 0) 1 else @intCast(@abs(s.step));
+    var v = s.first;
+    const up = s.last >= s.first;
+    for (0..max_braces) |_| {
+        if (up and v > s.last or !up and v < s.last) return;
+        if (s.letters) {
+            const c: u8 = @intCast(std.math.clamp(v, 0, 255));
+            try items.append(a, try a.dupe(u8, &.{c}));
+        } else {
+            const digits = try a.print("{d}", .{@abs(v)});
+            const sign: Bytes = if (v < 0) "-" else "";
+            const pad = if (s.width > digits.len + sign.len) s.width - digits.len - sign.len else 0;
+            const zeros = try a.alloc(u8, pad);
+            @memset(zeros, '0');
+            try items.append(a, try std.mem.concat(a, u8, &.{ sign, zeros, digits }));
+        }
+        v = if (up) v + step else v - step;
+    }
+    return error.Limit;
+}
+
+/// Expands every brace group of a word, in order.
+pub fn braces(a: Allocator, raw: Bytes) Error![]const Bytes {
+    var done: std.ArrayList(Bytes) = .empty;
+    var todo: std.ArrayList(Bytes) = .empty;
+    try todo.append(a, raw);
+    for (0..max_braces * 2) |_| {
+        const word = todo.pop() orelse return done.items;
+        const g = try braceGroup(a, word, 0) orelse {
+            try done.append(a, word);
+            continue;
+        };
+        var items: std.ArrayList(Bytes) = .empty;
+        const body = word[g.open + 1 .. g.close];
+        if (g.commas.items.len == 0) {
+            try seqItems(a, sequence(body).?, &items);
+        } else {
+            var start = g.open + 1;
+            for (g.commas.items) |comma| {
+                try items.append(a, word[start..comma]);
+                start = comma + 1;
+            }
+            try items.append(a, word[start..g.close]);
+        }
+        if (done.items.len + todo.items.len + items.items.len > max_braces) return error.Limit;
+        var k = items.items.len;
+        while (k > 0) {
+            k -= 1;
+            const item = items.items[k];
+            try todo.append(
+                a,
+                try std.mem.concat(a, u8, &.{ word[0..g.open], item, word[g.close + 1 ..] }),
+            );
+        }
+    }
+    return error.Limit;
+}
+
+fn isIfs(ifs: Bytes, c: u8, flag: u8) bool {
+    return flag & split != 0 and std.mem.findScalar(u8, ifs, c) != null;
+}
+
+fn isWhite(c: u8) bool {
+    return c == ' ' or c == '\t' or c == '\n';
+}
+
+/// Splits a field on the IFS bytes that came from unquoted expansions.
+fn splitField(a: Allocator, ifs: Bytes, f: Field, o: *std.ArrayList(Field)) Error!void {
+    const bytes = f.bytes.items;
+    const flags = f.flags.items;
+    var cur: Field = .{ .kept = f.kept };
+    var i: u32 = 0;
+    while (i < bytes.len) {
+        if (!isIfs(ifs, bytes[i], flags[i])) {
+            try cur.bytes.append(a, bytes[i]);
+            try cur.flags.append(a, flags[i]);
+            i += 1;
+            continue;
+        }
+        var hard = false;
+        while (i < bytes.len and isIfs(ifs, bytes[i], flags[i]) and isWhite(bytes[i])) i += 1;
+        if (i < bytes.len and isIfs(ifs, bytes[i], flags[i])) {
+            hard = true;
+            i += 1;
+            while (i < bytes.len and isIfs(ifs, bytes[i], flags[i]) and isWhite(bytes[i])) i += 1;
+        }
+        if (cur.bytes.items.len > 0 or cur.kept or hard) try o.append(a, cur);
+        cur = .{};
+    }
+    if (cur.bytes.items.len > 0 or cur.kept) try o.append(a, cur);
+    assert(i == bytes.len);
+}
+
+fn quotedOf(a: Allocator, f: Field) Error![]bool {
+    const q = try a.alloc(bool, f.bytes.items.len);
+    for (f.flags.items, q) |flag, *b| b.* = flag & quoted != 0;
+    return q;
+}
+
+fn lessThan(_: void, x: Bytes, y: Bytes) bool {
+    return std.mem.lessThan(u8, x, y);
+}
+
+/// Expands a pattern against the volume. Returns null when nothing matches.
+fn pathnames(e: *Expander, f: Field) Error!?[]const Bytes {
+    const a = e.a;
+    const bytes = f.bytes.items;
+    const q = try quotedOf(a, f);
+    var paths: std.ArrayList(Bytes) = .empty;
+    try paths.append(a, if (bytes.len > 0 and bytes[0] == '/') "/" else "");
+    var i: u32 = if (bytes.len > 0 and bytes[0] == '/') 1 else 0;
+    var check = false;
+    while (i <= bytes.len) {
+        const end: u32 = @intCast(std.mem.findScalarPos(u8, bytes, i, '/') orelse bytes.len);
+        const comp = bytes[i..end];
+        const last = end == bytes.len;
+        if (comp.len == 0 and !last) {
+            i = end + 1;
+            continue;
+        }
+        const opts = e.sh.env.options;
+        if (comp.len == 0 or !glob.special(comp, q[i..end], opts.extglob)) {
+            for (paths.items) |*p| p.* = try join(a, p.*, comp, !last or comp.len == 0);
+            check = true;
+        } else {
+            check = false;
+            paths = try matchDir(e, paths.items, comp, q[i..end], !last);
+        }
+        if (paths.items.len == 0 or last) break;
+        i = end + 1;
+    }
+    if (check) paths = try existing(e, paths.items);
+    if (paths.items.len == 0) return null;
+    std.mem.sort(Bytes, paths.items, {}, lessThan);
+    return paths.items;
+}
+
+fn join(a: Allocator, base: Bytes, comp: Bytes, slash: bool) Error!Bytes {
+    const sep: Bytes = if (slash) "/" else "";
+    return std.mem.concat(a, u8, &.{ base, comp, sep });
+}
+
+fn existing(e: *Expander, paths: []const Bytes) Error!std.ArrayList(Bytes) {
+    var o: std.ArrayList(Bytes) = .empty;
+    for (paths) |p| if (e.sh.exists(e.a, p)) try o.append(e.a, p);
+    assert(o.items.len <= paths.len);
+    return o;
+}
+
+fn matchDir(
+    e: *Expander,
+    dirs: []const Bytes,
+    comp: Bytes,
+    q: []const bool,
+    dir_only: bool,
+) Error!std.ArrayList(Bytes) {
+    const a = e.a;
+    const opts = e.sh.env.options;
+    var o: std.ArrayList(Bytes) = .empty;
+    const pat = try glob.compile(a, comp, q, opts.extglob);
+    const dot = comp[0] == '.' and !q[0];
+    for (dirs) |dir| {
+        const names = try e.sh.listDir(a, dir);
+        for (names) |name| {
+            if (name[0] == '.' and !dot and !opts.dotglob) continue;
+            if (!try glob.matches(a, pat, name, opts.nocaseglob)) continue;
+            const path = try join(a, dir, name, dir_only);
+            if (dir_only and !e.sh.isDir(a, path)) continue;
+            try o.append(a, path);
+        }
+    }
+    assert(o.items.len >= 0);
+    return o;
+}
+
+/// Runs a word through every expansion that produces fields.
+fn wordFields(e: *Expander, raw: Bytes, o: *std.ArrayList(Bytes)) Error!void {
+    const index = try e.builder();
+    try e.run(.{ .raw = raw, .dq = false, .base = false, .out = index });
+    var pieces: std.ArrayList(Field) = .empty;
+    const ifs = e.sh.ifs();
+    for (bld(e, index).fields.items) |f| try splitField(e.a, ifs, f, &pieces);
+    const opts = e.sh.env.options;
+    for (pieces.items) |f| {
+        const q = try quotedOf(e.a, f);
+        if (opts.noglob or !glob.special(f.bytes.items, q, opts.extglob)) {
+            try o.append(e.a, f.bytes.items);
+            continue;
+        }
+        if (try pathnames(e, f)) |found| {
+            try o.appendSlice(e.a, found);
+        } else if (opts.failglob) {
+            e.sh.report("no match: {s}", .{f.bytes.items});
+            return error.Expansion;
+        } else if (!opts.nullglob) try o.append(e.a, f.bytes.items);
+    }
+}
+
+/// Expands words into fields, as a simple command's arguments.
+pub fn fields(
+    sh: *Shell,
+    a: Allocator,
+    subs: []const interp.Sub,
+    words: []const syntax.Word,
+) Error![]const Bytes {
+    var e: Expander = .{ .sh = sh, .a = a, .subs = subs };
+    var o: std.ArrayList(Bytes) = .empty;
+    for (words) |w| {
+        const list = if (sh.env.options.braceexpand) try braces(a, w.raw) else &[_]Bytes{w.raw};
+        for (list) |raw| try wordFields(&e, raw, &o);
+    }
+    return o.items;
+}
+
+pub const StringOptions = struct { assign: bool = false, mode: Mode = .string };
+
+/// Expands a word into one field with its flags, without splitting or pathnames.
+pub fn field(
+    sh: *Shell,
+    a: Allocator,
+    subs: []const interp.Sub,
+    raw: Bytes,
+    options: StringOptions,
+) Error!Field {
+    var e: Expander = .{ .sh = sh, .a = a, .subs = subs, .mode = options.mode };
+    const index = try e.builder();
+    const heredoc = options.mode == .heredoc;
+    const base = options.mode == .arith;
+    try e.run(
+        .{
+            .raw = raw,
+            .dq = false,
+            .base = base,
+            .out = index,
+            .assign = options.assign,
+            .heredoc = heredoc,
+        },
+    );
+    return bld(&e, index).joined(a);
+}
+
+/// Expands a word into one string, as an assignment's value.
+pub fn string(
+    sh: *Shell,
+    a: Allocator,
+    subs: []const interp.Sub,
+    raw: Bytes,
+    options: StringOptions,
+) Error!Bytes {
+    const f = try field(sh, a, subs, raw, options);
+    return f.bytes.items;
+}
+
+/// Compiles a word as a pattern: quoted bytes match themselves.
+pub fn pattern(sh: *Shell, a: Allocator, subs: []const interp.Sub, raw: Bytes) Error!glob.Pattern {
+    const f = try field(sh, a, subs, raw, .{ .mode = .pattern });
+    return glob.compile(a, f.bytes.items, try quotedOf(a, f), sh.env.options.extglob);
+}

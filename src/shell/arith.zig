@@ -1,0 +1,690 @@
+//! Shell arithmetic: `$(( ))`, `(( ))`, `let`, array subscripts and `declare -i`. bash 5.3
+//! Reference Manual, section 6.5: 64-bit integers that wrap, C operators and precedence,
+//! `base#digits` constants, and variables whose values are themselves expressions.
+//!
+//! A precedence parser compiles an expression to stack code, with jumps for `&&`, `||` and
+//! `?:` so a skipped operand has no effect. A variable whose value is not a number compiles
+//! and runs as a nested expression on an explicit frame stack, never by recursion. Error
+//! messages carry bash's text and its error token, the rest of the expression from the
+//! token where evaluation stopped.
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+
+pub const Error = error{ OutOfMemory, Arith, Limit };
+
+/// The deepest chain of variables that hold expressions, as bash's `MAX_EXPR_RECURSION`.
+const max_nesting = 1024;
+
+/// Why evaluation failed, in bash's words, and the error token.
+pub const Failure = struct { message: Bytes = "", token: Bytes = "", expr: Bytes = "" };
+
+/// An array subscript: arithmetic for an indexed array, text for an associative one.
+pub const Key = union(enum) { none, index: i64, text: Bytes };
+
+/// The shell's variables, as arithmetic reads and writes them.
+pub const Env = struct {
+    context: *anyopaque,
+    /// Returns the variable's value, or null when it is unset.
+    get: *const fn (*anyopaque, Bytes, Key) Error!?Bytes,
+    set: *const fn (*anyopaque, Bytes, Key, i64) Error!void,
+    /// Reports whether `name` is an associative array, whose subscripts are text.
+    assoc: *const fn (*anyopaque, Bytes) bool,
+};
+
+const Op = enum(u8) {
+    push, // a constant
+    load, // a variable's value, evaluated
+    ref, // a variable as the target of an assignment
+    load_elem, // an array element: the subscript is on the stack
+    ref_elem,
+    unary_minus,
+    unary_plus,
+    not,
+    bit_not,
+    pre_inc,
+    pre_dec,
+    post_inc,
+    post_dec,
+    binary, // `arg` names the operator
+    assign, // `arg` names the compound operator, or `=`
+    jump,
+    jump_false, // pops the condition
+    and_test, // keeps 0 and jumps when false
+    or_test, // keeps 1 and jumps when true
+    to_bool,
+    pop,
+};
+
+const Inst = struct {
+    op: Op,
+    value: i64 = 0,
+    name: Bytes = "",
+    /// The operator text of `binary` and `assign`.
+    arg: Bytes = "",
+    /// Where the instruction's operand starts in the expression, for error tokens.
+    at: u32 = 0,
+};
+
+/// A value on the evaluation stack, with the variable it came from when it can be assigned.
+const Slot = struct { value: i64, name: Bytes = "", key: Key = .none, ref: bool = false };
+
+const Token = struct {
+    kind: enum { number, name, op, lparen, rparen, end },
+    text: Bytes,
+    at: u32,
+    value: i64 = 0,
+};
+
+fn isNameStart(c: u8) bool {
+    return std.ascii.isAlphabetic(c) or c == '_';
+}
+
+fn isNameChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
+
+const operators = [_]Bytes{
+    "<<=", ">>=", "**", "++", "--", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "*=", "/=",
+    "%=",  "+=",  "-=", "&=", "^=", "|=", "+",  "-",  "*",  "/",  "%",  "<",  ">",  "&",  "^",
+    "|",   "!",   "~",  "?",  ":",  "=",  ",",
+};
+
+/// Parses a constant: decimal, `0x` hexadecimal, `0` octal or `base#digits`.
+fn number(text: Bytes) ?i64 {
+    if (text.len == 0) return null;
+    if (std.mem.findScalar(u8, text, '#')) |hash| {
+        const base = std.fmt.parseInt(u8, text[0..hash], 10) catch return null;
+        if (base < 2 or base > 64 or text[0] == '0' or hash + 1 >= text.len) return null;
+        return digits(text[hash + 1 ..], base);
+    }
+    if (text.len > 2 and text[0] == '0' and (text[1] == 'x' or text[1] == 'X')) return digits(
+        text[2..],
+        16,
+    );
+    if (text.len > 1 and text[0] == '0') return digits(text[1..], 8);
+    return digits(text, 10);
+}
+
+fn digits(text: Bytes, base: u8) ?i64 {
+    var out: i64 = 0;
+    if (text.len == 0) return null;
+    for (text) |c| {
+        const d: u8 = switch (c) {
+            '0'...'9' => c - '0',
+            'a'...'z' => c - 'a' + 10,
+            'A'...'Z' => if (base <= 36) c - 'A' + 10 else c - 'A' + 36,
+            '@' => 62,
+            '_' => 63,
+            else => return null,
+        };
+        if (d >= base) return null;
+        out = out *% base +% d;
+    }
+    return out;
+}
+
+/// Reports whether `text` reads as a plain number, so a variable holding it needs no
+/// nested evaluation.
+pub fn literal(text: Bytes) ?i64 {
+    const t = std.mem.trim(u8, text, " \t\n");
+    if (t.len == 0) return 0;
+    var body = t;
+    var negative = false;
+    if (body[0] == '-' or body[0] == '+') {
+        negative = body[0] == '-';
+        body = body[1..];
+    }
+    for (body) |c| if (!std.ascii.isDigit(c)) return null;
+    const v = number(body) orelse return null;
+    return if (negative) -%v else v;
+}
+
+const Lexer = struct {
+    src: Bytes,
+    i: u32 = 0,
+    /// Where the token before the current one started.
+    last: u32 = 0,
+
+    fn next(l: *Lexer) Token {
+        while (l.i < l.src.len and std.ascii.isWhitespace(l.src[l.i])) l.i += 1;
+        const at = l.i;
+        if (at >= l.src.len) return .{ .kind = .end, .text = "", .at = at };
+        const c = l.src[at];
+        if (std.ascii.isDigit(c)) {
+            var j = at;
+            while (j < l.src.len and (isNameChar(
+                l.src[j],
+            ) or l.src[j] == '#' or l.src[j] == '@')) j += 1;
+            l.i = j;
+            return .{ .kind = .number, .text = l.src[at..j], .at = at };
+        }
+        if (isNameStart(c)) {
+            var j = at;
+            while (j < l.src.len and isNameChar(l.src[j])) j += 1;
+            l.i = j;
+            return .{ .kind = .name, .text = l.src[at..j], .at = at };
+        }
+        if (c == '(' or c == ')') {
+            l.i += 1;
+            return .{
+                .kind = if (c == '(') .lparen else .rparen,
+                .text = l.src[at .. at + 1],
+                .at = at,
+            };
+        }
+        for (operators) |o| if (std.mem.startsWith(u8, l.src[at..], o)) {
+            l.i += @intCast(o.len);
+            return .{ .kind = .op, .text = o, .at = at };
+        };
+        l.i += 1;
+        return .{ .kind = .op, .text = l.src[at .. at + 1], .at = at };
+    }
+};
+
+fn precedence(op: Bytes) ?struct { prec: u8, right: bool } {
+    const table = [_]struct { Bytes, u8, bool }{
+        .{ ",", 1, false },   .{ "=", 2, true },    .{ "*=", 2, true },  .{ "/=", 2, true },
+        .{ "%=", 2, true },   .{ "+=", 2, true },   .{ "-=", 2, true },  .{ "<<=", 2, true },
+        .{ ">>=", 2, true },  .{ "&=", 2, true },   .{ "^=", 2, true },  .{ "|=", 2, true },
+        .{ "?", 3, true },    .{ "||", 4, false },  .{ "&&", 5, false }, .{ "|", 6, false },
+        .{ "^", 7, false },   .{ "&", 8, false },   .{ "==", 9, false }, .{ "!=", 9, false },
+        .{ "<", 10, false },  .{ "<=", 10, false }, .{ ">", 10, false }, .{ ">=", 10, false },
+        .{ "<<", 11, false }, .{ ">>", 11, false }, .{ "+", 12, false }, .{ "-", 12, false },
+        .{ "*", 13, false },  .{ "/", 13, false },  .{ "%", 13, false }, .{ "**", 14, true },
+    };
+    for (table) |e| if (std.mem.eql(u8, e[0], op)) return .{ .prec = e[1], .right = e[2] };
+    return null;
+}
+
+const Pending = struct {
+    kind: enum { binary, unary, lparen, bracket, question, colon, and_op, or_op, assign },
+    text: Bytes = "",
+    prec: u8 = 0,
+    right: bool = false,
+    /// The instruction a closing operator patches, or the array of a subscript.
+    patch: u32 = 0,
+    name: Bytes = "",
+    at: u32 = 0,
+};
+
+/// Compiles one expression to stack code. Fails with `failure` set.
+const Compiler = struct {
+    arena: Allocator,
+    env: Env,
+    lex: Lexer,
+    code: std.ArrayList(Inst) = .empty,
+    ops: std.ArrayList(Pending) = .empty,
+    failure: *Failure,
+
+    fn fail(c: *Compiler, message: Bytes, at: u32) Error {
+        c.failure.* = .{
+            .message = message,
+            .token = c.lex.src[@min(at, c.lex.src.len)..],
+            .expr = c.lex.src,
+        };
+        return error.Arith;
+    }
+
+    fn emit(c: *Compiler, inst: Inst) Error!void {
+        if (c.code.items.len >= 1 << 16) return error.Limit;
+        try c.code.append(c.arena, inst);
+    }
+
+    fn compile(c: *Compiler) Error![]const Inst {
+        var operand = true;
+        for (0..c.lex.src.len + 2) |_| {
+            const tok = c.lex.next();
+            if (operand) {
+                if (try c.operandToken(tok, &operand)) continue;
+                const at = if (tok.kind == .end) c.lex.last else tok.at;
+                const empty = c.code.items.len == 0 and c.ops.items.len == 0;
+                if (tok.kind == .end and empty) return c.code.items;
+                return c.fail("arithmetic syntax error: operand expected", at);
+            }
+            if (tok.kind == .end) {
+                try c.drain(0);
+                return c.code.items;
+            }
+            try c.operatorToken(tok, &operand);
+            c.lex.last = tok.at;
+        }
+        return error.Limit;
+    }
+
+    /// Handles a token where an operand belongs. Returns false when it is no operand.
+    fn operandToken(c: *Compiler, tok: Token, operand: *bool) Error!bool {
+        assert(operand.*);
+        c.lex.last = tok.at;
+        switch (tok.kind) {
+            .number => {
+                const v = number(tok.text) orelse {
+                    const bad = std.mem.findScalar(
+                        u8,
+                        tok.text,
+                        '#',
+                    ) != null and tok.text[0] == '0';
+                    return c.fail(
+                        if (bad) "invalid number" else "value too great for base",
+                        tok.at,
+                    );
+                };
+                try c.emit(.{ .op = .push, .value = v, .at = tok.at });
+                operand.* = false;
+                return true;
+            },
+            .name => {
+                try c.name(tok);
+                operand.* = false;
+                return true;
+            },
+            .lparen => {
+                try c.ops.append(c.arena, .{ .kind = .lparen, .at = tok.at });
+                return true;
+            },
+            .op => {
+                const t = tok.text;
+                const unary = std.mem.eql(u8, t, "-") or std.mem.eql(u8, t, "+") or
+                    std.mem.eql(u8, t, "!") or std.mem.eql(u8, t, "~") or
+                    std.mem.eql(u8, t, "++") or std.mem.eql(u8, t, "--");
+                if (!unary) return false;
+                try c.ops.append(
+                    c.arena,
+                    .{ .kind = .unary, .text = t, .prec = 15, .right = true, .at = tok.at },
+                );
+                return true;
+            },
+            else => return false,
+        }
+    }
+
+    /// Emits a variable, or opens its subscript.
+    fn name(c: *Compiler, tok: Token) Error!void {
+        const src = c.lex.src;
+        if (c.lex.i >= src.len or src[c.lex.i] != '[') {
+            return c.emit(.{ .op = .load, .name = tok.text, .at = tok.at });
+        }
+        if (c.env.assoc(c.env.context, tok.text)) {
+            const close = closeBracket(src, c.lex.i) orelse return c.fail(
+                "arithmetic syntax error: invalid arithmetic operator",
+                c.lex.i,
+            );
+            const key = std.mem.trim(u8, src[c.lex.i + 1 .. close], " \t");
+            c.lex.i = close + 1;
+            return c.emit(
+                .{ .op = .load_elem, .name = tok.text, .arg = key, .value = 1, .at = tok.at },
+            );
+        }
+        c.lex.i += 1;
+        try c.ops.append(c.arena, .{ .kind = .bracket, .name = tok.text, .at = tok.at });
+    }
+
+    /// Handles a token where an operator belongs.
+    fn operatorToken(c: *Compiler, tok: Token, operand: *bool) Error!void {
+        assert(!operand.*);
+        const t = tok.text;
+        switch (tok.kind) {
+            .number, .name, .lparen => return c.fail(
+                "arithmetic syntax error in expression",
+                tok.at,
+            ),
+            .rparen => {
+                try c.closeGroup(.lparen, tok);
+                return;
+            },
+            .end => unreachable,
+            .op => {},
+        }
+        if (std.mem.eql(u8, t, "]")) return c.closeGroup(.bracket, tok);
+        if (std.mem.eql(u8, t, "++") or std.mem.eql(u8, t, "--")) {
+            try c.lvalue(tok);
+            try c.emit(.{ .op = .load, .at = tok.at });
+            return c.emit(.{ .op = if (t[0] == '+') .post_inc else .post_dec, .at = tok.at });
+        }
+        const p = precedence(t) orelse return c.fail(
+            "arithmetic syntax error: invalid arithmetic operator",
+            tok.at,
+        );
+        const rhs: u32 = c.lex.i;
+        if (std.mem.eql(u8, t, ":")) return c.colon(tok, rhs);
+        try c.drain(if (p.right) p.prec + 1 else p.prec);
+        operand.* = true;
+        if (p.prec == 2) {
+            try c.lvalue(tok);
+            if (!std.mem.eql(u8, t, "=")) try c.emit(.{ .op = .load, .at = tok.at });
+            return c.ops.append(
+                c.arena,
+                .{ .kind = .assign, .text = t, .prec = 2, .right = true, .at = rhs },
+            );
+        }
+        if (std.mem.eql(u8, t, "&&") or std.mem.eql(u8, t, "||")) {
+            const and_op = t[0] == '&';
+            try c.emit(.{ .op = if (and_op) .and_test else .or_test });
+            return c.ops.append(
+                c.arena,
+                .{
+                    .kind = if (and_op) .and_op else .or_op,
+                    .prec = p.prec,
+                    .patch = @intCast(c.code.items.len - 1),
+                },
+            );
+        }
+        if (std.mem.eql(u8, t, "?")) {
+            try c.emit(.{ .op = .jump_false });
+            return c.ops.append(
+                c.arena,
+                .{
+                    .kind = .question,
+                    .prec = 3,
+                    .right = true,
+                    .patch = @intCast(c.code.items.len - 1),
+                    .at = tok.at,
+                },
+            );
+        }
+        try c.ops.append(
+            c.arena,
+            .{ .kind = .binary, .text = t, .prec = p.prec, .right = p.right, .at = rhs },
+        );
+    }
+
+    /// Turns the operand just compiled into an assignable reference.
+    fn lvalue(c: *Compiler, tok: Token) Error!void {
+        const items = c.code.items;
+        if (items.len == 0) return c.fail("attempted assignment to non-variable", tok.at);
+        const last = &items[items.len - 1];
+        switch (last.op) {
+            .load => last.op = .ref,
+            .load_elem => last.op = .ref_elem,
+            else => return c.fail("attempted assignment to non-variable", tok.at),
+        }
+        if (last.name.len == 0) return c.fail("attempted assignment to non-variable", tok.at);
+    }
+
+    fn colon(c: *Compiler, tok: Token, rhs: u32) Error!void {
+        _ = rhs;
+        while (c.ops.items.len > 0) {
+            const top = c.ops.items[c.ops.items.len - 1];
+            if (top.kind == .question) break;
+            if (top.kind == .lparen or top.kind == .bracket) break;
+            try c.reduce();
+        } else return c.fail("arithmetic syntax error in expression", tok.at);
+        const top = &c.ops.items[c.ops.items.len - 1];
+        if (top.kind != .question) return c.fail("arithmetic syntax error in expression", tok.at);
+        try c.emit(.{ .op = .jump });
+        c.code.items[top.patch].value = @intCast(c.code.items.len);
+        top.kind = .colon;
+        top.patch = @intCast(c.code.items.len - 1);
+    }
+
+    fn closeGroup(c: *Compiler, kind: @FieldType(Pending, "kind"), tok: Token) Error!void {
+        while (c.ops.items.len > 0) {
+            const top = c.ops.items[c.ops.items.len - 1];
+            if (top.kind == .lparen or top.kind == .bracket) break;
+            try c.reduce();
+        }
+        if (c.ops.items.len == 0 or c.ops.items[c.ops.items.len - 1].kind != kind) {
+            return c.fail("arithmetic syntax error: invalid arithmetic operator", tok.at);
+        }
+        const open = c.ops.pop().?;
+        if (kind == .bracket) try c.emit(.{ .op = .load_elem, .name = open.name, .at = open.at });
+    }
+
+    /// Reduces pending operators that bind at least as tightly as `prec`.
+    fn drain(c: *Compiler, prec: u8) Error!void {
+        while (c.ops.items.len > 0) {
+            const top = c.ops.items[c.ops.items.len - 1];
+            if (top.kind == .lparen) {
+                if (prec == 0) return c.fail("missing `)'", top.at);
+                return;
+            }
+            if (top.kind == .bracket) {
+                if (prec == 0) return c.fail(
+                    "arithmetic syntax error: invalid arithmetic operator",
+                    top.at,
+                );
+                return;
+            }
+            if (top.kind == .question and prec == 0) return c.fail(
+                "`:' expected for conditional expression",
+                @intCast(c.lex.src.len),
+            );
+            if (top.prec < prec) return;
+            try c.reduce();
+        }
+    }
+
+    fn reduce(c: *Compiler) Error!void {
+        const top = c.ops.pop().?;
+        const here: i64 = @intCast(c.code.items.len);
+        switch (top.kind) {
+            .binary => try c.emit(.{ .op = .binary, .arg = top.text, .at = top.at }),
+            .assign => try c.emit(.{ .op = .assign, .arg = top.text, .at = top.at }),
+            .unary => {
+                const t = top.text;
+                if (std.mem.eql(u8, t, "++") or std.mem.eql(u8, t, "--")) {
+                    try c.lvalue(.{ .kind = .op, .text = t, .at = top.at });
+                    try c.emit(.{ .op = .load, .at = top.at });
+                    return c.emit(.{ .op = if (t[0] == '+') .pre_inc else .pre_dec, .at = top.at });
+                }
+                const op: Op = switch (t[0]) {
+                    '-' => .unary_minus,
+                    '+' => .unary_plus,
+                    '!' => .not,
+                    else => .bit_not,
+                };
+                try c.emit(.{ .op = op, .at = top.at });
+            },
+            .and_op, .or_op => {
+                try c.emit(.{ .op = .to_bool });
+                c.code.items[top.patch].value = here + 1;
+            },
+            .colon => c.code.items[top.patch].value = here,
+            .question => return c.fail("`:' expected for conditional expression", top.at),
+            .lparen, .bracket => unreachable,
+        }
+    }
+};
+
+fn closeBracket(src: Bytes, open: u32) ?u32 {
+    assert(src[open] == '[');
+    var depth: u32 = 0;
+    var i = open;
+    while (i < src.len) : (i += 1) {
+        if (src[i] == '[') depth += 1;
+        if (src[i] == ']') {
+            depth -= 1;
+            if (depth == 0) return i;
+        }
+    }
+    return null;
+}
+
+const Frame = struct { code: []const Inst, pc: u32 = 0, base: u32, expr: Bytes };
+
+/// Evaluates arithmetic on the shell's variables. `arena` holds compiled code until the
+/// caller releases it.
+pub const Machine = struct {
+    arena: Allocator,
+    env: Env,
+    failure: Failure = .{},
+    stack: std.ArrayList(Slot) = .empty,
+    frames: std.ArrayList(Frame) = .empty,
+
+    fn compile(m: *Machine, expr: Bytes) Error![]const Inst {
+        var c: Compiler = .{
+            .arena = m.arena,
+            .env = m.env,
+            .lex = .{ .src = expr },
+            .failure = &m.failure,
+        };
+        return c.compile();
+    }
+
+    fn fail(m: *Machine, message: Bytes, f: Frame, at: u32) Error {
+        m.failure = .{
+            .message = message,
+            .token = f.expr[@min(at, f.expr.len)..],
+            .expr = f.expr,
+        };
+        return error.Arith;
+    }
+
+    /// Evaluates `expr`. An empty expression is zero.
+    pub fn eval(m: *Machine, expr: Bytes) Error!i64 {
+        m.stack.clearRetainingCapacity();
+        m.frames.clearRetainingCapacity();
+        try m.frames.append(m.arena, .{ .code = try m.compile(expr), .base = 0, .expr = expr });
+        for (0..1 << 24) |_| {
+            const f = &m.frames.items[m.frames.items.len - 1];
+            if (f.pc >= f.code.len) {
+                const stack = m.stack.items;
+                const value: i64 = if (stack.len > f.base) stack[stack.len - 1].value else 0;
+                m.stack.shrinkRetainingCapacity(f.base);
+                _ = m.frames.pop();
+                if (m.frames.items.len == 0) return value;
+                try m.stack.append(m.arena, .{ .value = value });
+                continue;
+            }
+            const inst = f.code[f.pc];
+            f.pc += 1;
+            try m.step(f.*, inst);
+        }
+        return error.Limit;
+    }
+
+    fn pop(m: *Machine) Slot {
+        assert(m.stack.items.len > 0);
+        return m.stack.pop().?;
+    }
+
+    fn push(m: *Machine, v: i64) Error!void {
+        try m.stack.append(m.arena, .{ .value = v });
+    }
+
+    /// Pushes the value of a variable, compiling it as a nested expression when needed.
+    fn load(m: *Machine, f: Frame, name: Bytes, key: Key, at: u32) Error!void {
+        const text = try m.env.get(m.env.context, name, key) orelse return m.push(0);
+        if (literal(text)) |v| return m.push(v);
+        if (m.frames.items.len >= max_nesting) return m.fail(
+            "expression recursion level exceeded",
+            f,
+            at,
+        );
+        const code = try m.compile(text);
+        try m.frames.append(
+            m.arena,
+            .{ .code = code, .base = @intCast(m.stack.items.len), .expr = text },
+        );
+    }
+
+    fn step(m: *Machine, f: Frame, inst: Inst) Error!void {
+        switch (inst.op) {
+            .push => try m.push(inst.value),
+            .load => {
+                if (inst.name.len > 0) return m.load(f, inst.name, .none, inst.at);
+                const target = m.stack.items[m.stack.items.len - 1];
+                assert(target.ref);
+                try m.load(f, target.name, target.key, inst.at);
+            },
+            .ref => try m.stack.append(m.arena, .{ .value = 0, .name = inst.name, .ref = true }),
+            .load_elem, .ref_elem => {
+                const key: Key = if (inst.value == 1) .{ .text = inst.arg } else .{
+                    .index = m.pop().value,
+                };
+                if (inst.op == .ref_elem) return m.stack.append(
+                    m.arena,
+                    .{ .value = 0, .name = inst.name, .key = key, .ref = true },
+                );
+                try m.load(f, inst.name, key, inst.at);
+            },
+            .unary_minus => try m.push(-%m.pop().value),
+            .unary_plus => try m.push(m.pop().value),
+            .not => try m.push(@intFromBool(m.pop().value == 0)),
+            .bit_not => try m.push(~m.pop().value),
+            .pre_inc, .pre_dec, .post_inc, .post_dec => {
+                const current = m.pop().value;
+                const target = m.pop();
+                const delta: i64 = if (inst.op == .pre_inc or inst.op == .post_inc) 1 else -1;
+                try m.env.set(m.env.context, target.name, target.key, current +% delta);
+                const post = inst.op == .post_inc or inst.op == .post_dec;
+                try m.push(if (post) current else current +% delta);
+            },
+            .binary => {
+                const b = m.pop().value;
+                const a = m.pop().value;
+                try m.push(try m.binary(f, inst, a, b));
+            },
+            .assign => try m.assign(f, inst),
+            .jump => m.frames.items[m.frames.items.len - 1].pc = @intCast(inst.value),
+            .jump_false => if (m.pop().value == 0) {
+                m.frames.items[m.frames.items.len - 1].pc = @intCast(inst.value);
+            },
+            .and_test, .or_test => {
+                const v = m.stack.items[m.stack.items.len - 1].value;
+                const jump = if (inst.op == .and_test) v == 0 else v != 0;
+                if (!jump) {
+                    _ = m.pop();
+                    return;
+                }
+                m.stack.items[m.stack.items.len - 1] = .{ .value = @intFromBool(v != 0) };
+                m.frames.items[m.frames.items.len - 1].pc = @intCast(inst.value);
+            },
+            .to_bool => try m.push(@intFromBool(m.pop().value != 0)),
+            .pop => _ = m.pop(),
+        }
+    }
+
+    fn assign(m: *Machine, f: Frame, inst: Inst) Error!void {
+        var value = m.pop().value;
+        if (!std.mem.eql(u8, inst.arg, "=")) {
+            const current = m.pop().value;
+            const op = inst.arg[0 .. inst.arg.len - 1];
+            value = try m.binary(f, .{ .op = .binary, .arg = op, .at = inst.at }, current, value);
+        }
+        const target = m.pop();
+        assert(target.ref);
+        try m.env.set(m.env.context, target.name, target.key, value);
+        try m.push(value);
+    }
+
+    fn binary(m: *Machine, f: Frame, inst: Inst, a: i64, b: i64) Error!i64 {
+        const op = inst.arg;
+        if (op.len == 1) switch (op[0]) {
+            '+' => return a +% b,
+            '-' => return a -% b,
+            '*' => return a *% b,
+            '/', '%' => {
+                if (b == 0) return m.fail("division by 0", f, inst.at);
+                if (a == std.math.minInt(i64) and b == -1) return if (op[0] == '/') a else 0;
+                return if (op[0] == '/') @divTrunc(a, b) else @rem(a, b);
+            },
+            '<' => return @intFromBool(a < b),
+            '>' => return @intFromBool(a > b),
+            '&' => return a & b,
+            '|' => return a | b,
+            '^' => return a ^ b,
+            ',' => return b,
+            else => unreachable,
+        };
+        if (std.mem.eql(u8, op, "**")) {
+            if (b < 0) return m.fail("exponent less than 0", f, inst.at);
+            var r: i64 = 1;
+            var base = a;
+            var e: u64 = @intCast(b);
+            while (e > 0) : (e >>= 1) {
+                if (e & 1 == 1) r *%= base;
+                base *%= base;
+            }
+            return r;
+        }
+        if (std.mem.eql(u8, op, "<<")) return a << @intCast(@as(u64, @bitCast(b)) & 63);
+        if (std.mem.eql(u8, op, ">>")) return a >> @intCast(@as(u64, @bitCast(b)) & 63);
+        if (std.mem.eql(u8, op, "<=")) return @intFromBool(a <= b);
+        if (std.mem.eql(u8, op, ">=")) return @intFromBool(a >= b);
+        if (std.mem.eql(u8, op, "==")) return @intFromBool(a == b);
+        if (std.mem.eql(u8, op, "!=")) return @intFromBool(a != b);
+        unreachable;
+    }
+};

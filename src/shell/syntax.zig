@@ -1,0 +1,1149 @@
+//! The shell grammar: tokens, the scanner of nested quotes and substitutions, and a parser
+//! that turns one complete command at a time into a tree of commands. POSIX.1-2024, Shell
+//! Command Language sections 2.3, 2.9 and 2.10, with the bash 5.3 forms the corpus uses:
+//! `[[ ]]`, `(( ))`, `for (( ))`, `function`, `|&`, `&>`, here-strings and `;&`.
+//!
+//! The parser keeps words as raw source text. The expander rescans each word, so a command
+//! substitution is parsed only when it runs, as bash parses it. Parsing returns after each
+//! complete command, so a later syntax error lets earlier commands run, as bash does.
+//! Every loop is bounded by the input length or a fixed nesting depth, with no recursion.
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+
+pub const Error = error{ OutOfMemory, Syntax, Limit };
+
+/// The deepest nesting of quotes, substitutions and compound commands.
+pub const max_depth = 128;
+
+/// A word as written, with its quotes and substitutions.
+pub const Word = struct { raw: Bytes, line: u32 };
+
+pub const RedirectOp = enum {
+    read, // <
+    write, // >
+    append, // >>
+    clobber, // >|
+    read_write, // <>
+    dup_in, // <&
+    dup_out, // >&
+    both, // &>
+    both_append, // &>>
+    heredoc, // << and <<-
+    herestring, // <<<
+};
+
+pub const Heredoc = struct { body: Bytes = "", quoted: bool, strip: bool, delimiter: Bytes };
+
+pub const Redirect = struct {
+    op: RedirectOp,
+    /// The descriptor before the operator, if written.
+    fd: ?u32 = null,
+    /// The variable of a `{name}>` form, which receives a descriptor of 10 or more.
+    fd_var: ?Bytes = null,
+    target: Word,
+    heredoc: ?*Heredoc = null,
+};
+
+pub const Link = enum { end, seq, background, and_if, or_if, pipe, pipe_both };
+
+pub const Clause = struct { cond: []const Command, body: []const Command };
+pub const CaseItem = struct {
+    patterns: []const Word,
+    body: []const Command,
+    /// `;;` ends the case, `;&` runs the next body, `;;&` tests the next patterns.
+    next: enum { stop, fall, retest },
+};
+
+/// One token of a `[[ ]]` expression. Operators are `!`, `(`, `)`, `&&` and `||`.
+pub const CondToken = struct { word: Word, op: bool };
+
+pub const Kind = union(enum) {
+    simple: []const Word,
+    group: []const Command,
+    subshell: []const Command,
+    @"if": struct { clauses: []const Clause, otherwise: ?[]const Command },
+    loop: struct { until: bool, cond: []const Command, body: []const Command },
+    @"for": struct { name: Bytes, words: ?[]const Word, body: []const Command, select: bool },
+    arith_for: struct { init: Bytes, cond: Bytes, step: Bytes, body: []const Command },
+    case: struct { word: Word, items: []const CaseItem },
+    function: struct { name: Bytes, body: *const Command, source: Bytes },
+    cond: []const CondToken,
+    arith: Bytes,
+};
+
+pub const Command = struct {
+    kind: Kind,
+    redirects: []const Redirect = &.{},
+    next: Link = .end,
+    /// `!` before the pipeline this command starts.
+    negate: bool = false,
+    /// `time` before the pipeline this command starts.
+    time: bool = false,
+    line: u32,
+};
+
+/// Where and why parsing stopped: the token bash names, or the end of input.
+pub const Failure = struct {
+    token: Bytes = "",
+    line: u32 = 0,
+    eof: bool = false,
+    /// At the end of input, the keyword of the innermost open construct and its line.
+    opener: Bytes = "",
+    opened: u32 = 0,
+};
+
+fn isMeta(c: u8) bool {
+    return switch (c) {
+        ' ', '\t', '\n', ';', '&', '|', '<', '>', '(', ')' => true,
+        else => false,
+    };
+}
+
+pub fn isName(s: Bytes) bool {
+    if (s.len == 0 or std.ascii.isDigit(s[0])) return false;
+    for (s) |c| if (c != '_' and !std.ascii.isAlphanumeric(c)) return false;
+    return true;
+}
+
+/// The construct a scan sits in. `count` holds open parentheses or `case` keywords.
+const Context = struct {
+    kind: enum { squote, ansi, dquote, backtick, brace, paren, arith, list },
+    count: u32 = 0,
+    cases: u32 = 0,
+    quoted: bool = false,
+};
+
+/// Returns the length of the opener of a nested construct at `src[i]`, or zero.
+fn opener(src: Bytes, i: u32, in_dquote: bool) struct { len: u32, ctx: ?Context } {
+    const c = src[i];
+    const next: u8 = if (i + 1 < src.len) src[i + 1] else 0;
+    const third: u8 = if (i + 2 < src.len) src[i + 2] else 0;
+    if (c == '`') return .{ .len = 1, .ctx = .{ .kind = .backtick } };
+    if (c == '"' and !in_dquote) return .{ .len = 1, .ctx = .{ .kind = .dquote } };
+    if (c == '\'' and !in_dquote) return .{ .len = 1, .ctx = .{ .kind = .squote } };
+    if (c != '$') return .{ .len = 0, .ctx = null };
+    if (next == '(' and third == '(') return .{ .len = 3, .ctx = .{ .kind = .arith } };
+    if (next == '(') return .{ .len = 2, .ctx = .{ .kind = .paren } };
+    if (next == '{') return .{ .len = 2, .ctx = .{ .kind = .brace, .quoted = in_dquote } };
+    if (next == '[') return .{ .len = 2, .ctx = .{ .kind = .list, .count = 0 } };
+    if (next == '\'' and !in_dquote) return .{ .len = 2, .ctx = .{ .kind = .ansi } };
+    if (next == '"' and !in_dquote) return .{ .len = 2, .ctx = .{ .kind = .dquote } };
+    return .{ .len = 0, .ctx = null };
+}
+
+fn keywordAt(src: Bytes, i: u32, word: Bytes) bool {
+    if (!std.mem.startsWith(u8, src[i..], word)) return false;
+    if (i > 0 and !isMeta(src[i - 1])) return false;
+    const end = i + word.len;
+    return end >= src.len or isMeta(src[end]);
+}
+
+/// Scans to the end of the construct that opens at `src[start]` with a context of `first`
+/// and `skip` opener bytes, and returns the index just past its closer.
+pub fn close(src: Bytes, start: u32, first: Context, skip: u32) Error!u32 {
+    var stack: [max_depth]Context = undefined;
+    stack[0] = first;
+    var depth: u32 = 1;
+    var i = start + skip;
+    while (depth > 0) {
+        assert(depth <= max_depth);
+        if (i >= src.len) return error.Syntax;
+        const top = &stack[depth - 1];
+        const step = stepIn(src, i, top);
+        switch (step) {
+            .pop => |n| {
+                depth -= 1;
+                i += n;
+            },
+            .advance => |n| i += n,
+            .push => |p| {
+                if (depth == max_depth) return error.Limit;
+                stack[depth] = p.ctx;
+                depth += 1;
+                i += p.len;
+            },
+        }
+    }
+    return i;
+}
+
+const Step = union(enum) { pop: u32, advance: u32, push: struct { len: u32, ctx: Context } };
+
+fn stepIn(src: Bytes, i: u32, top: *Context) Step {
+    const c = src[i];
+    const next: u8 = if (i + 1 < src.len) src[i + 1] else 0;
+    switch (top.kind) {
+        .squote => return if (c == '\'') .{ .pop = 1 } else .{ .advance = 1 },
+        .ansi => {
+            if (c == '\\') return .{ .advance = @min(2, @as(u32, @intCast(src.len - i))) };
+            return if (c == '\'') .{ .pop = 1 } else .{ .advance = 1 };
+        },
+        .backtick => {
+            if (c == '\\') return .{ .advance = @min(2, @as(u32, @intCast(src.len - i))) };
+            return if (c == '`') .{ .pop = 1 } else .{ .advance = 1 };
+        },
+        else => {},
+    }
+    if (c == '\\') return .{ .advance = @min(2, @as(u32, @intCast(src.len - i))) };
+    const in_dquote = top.kind == .dquote or (top.kind == .brace and top.quoted);
+    if (top.kind == .dquote and c == '"') return .{ .pop = 1 };
+    if (top.kind == .brace and c == '}') return .{ .pop = 1 };
+    if (top.kind == .list and c == ']') return .{ .pop = 1 };
+    const o = opener(src, i, in_dquote);
+    if (o.ctx) |ctx| {
+        var inner = ctx;
+        if (top.kind == .brace and top.quoted and ctx.kind == .brace) inner.quoted = true;
+        return .{ .push = .{ .len = o.len, .ctx = inner } };
+    }
+    if (top.kind == .paren or top.kind == .arith) return parens(src, i, top, next);
+    return .{ .advance = 1 };
+}
+
+/// One byte inside `$(...)` or `$((...))`, which count nested parentheses and, in a command
+/// substitution, `case` keywords whose patterns end in an unmatched `)`.
+fn parens(src: Bytes, i: u32, top: *Context, next: u8) Step {
+    const c = src[i];
+    if (top.kind == .paren) {
+        if (c == '#' and (i == 0 or isMeta(src[i - 1]))) {
+            const nl = std.mem.findScalarPos(u8, src, i, '\n') orelse src.len;
+            return .{ .advance = @intCast(nl - i) };
+        }
+        if (keywordAt(src, i, "case")) top.cases += 1;
+        if (keywordAt(src, i, "esac") and top.cases > 0) top.cases -= 1;
+    }
+    if (c == '(') {
+        top.count += 1;
+        return .{ .advance = 1 };
+    }
+    if (c != ')') return .{ .advance = 1 };
+    if (top.count > 0) {
+        top.count -= 1;
+        return .{ .advance = 1 };
+    }
+    if (top.kind == .arith) return if (next == ')') .{ .pop = 2 } else .{ .advance = 1 };
+    if (top.cases > 0) return .{ .advance = 1 };
+    return .{ .pop = 1 };
+}
+
+/// Returns the index past the construct opening at `src[i]`: a quote, an escape or a
+/// substitution, or `i + 1` for a plain byte.
+pub fn skipOne(src: Bytes, i: u32, in_dquote: bool) Error!u32 {
+    assert(i < src.len);
+    if (src[i] == '\\') return @min(i + 2, @as(u32, @intCast(src.len)));
+    const o = opener(src, i, in_dquote);
+    const ctx = o.ctx orelse return i + 1;
+    if (ctx.kind == .list) return i + 1;
+    return close(src, i, ctx, o.len);
+}
+
+/// Returns the index past a balanced `(...)` that opens at `src[i]`, scanning quotes and
+/// substitutions inside it.
+pub fn balanced(src: Bytes, i: u32) Error!u32 {
+    assert(src[i] == '(');
+    var ctx: Context = .{ .kind = .paren };
+    ctx.count = 0;
+    return close(src, i, ctx, 1);
+}
+
+pub const Tag = enum {
+    word,
+    newline,
+    eof,
+    semi,
+    amp,
+    and_if,
+    or_if,
+    pipe,
+    pipe_amp,
+    dsemi,
+    semi_amp,
+    dsemi_amp,
+    lparen,
+    rparen,
+    redirect,
+};
+
+pub const Token = struct {
+    tag: Tag,
+    text: Bytes,
+    line: u32,
+    start: u32 = 0,
+    op: RedirectOp = .read,
+    fd: ?u32 = null,
+    fd_var: ?Bytes = null,
+    strip: bool = false,
+};
+
+const operators = [_]struct { text: Bytes, tag: Tag, op: RedirectOp = .read, strip: bool = false }{
+    .{ .text = "&>>", .tag = .redirect, .op = .both_append },
+    .{ .text = "<<<", .tag = .redirect, .op = .herestring },
+    .{ .text = "<<-", .tag = .redirect, .op = .heredoc, .strip = true },
+    .{ .text = ";;&", .tag = .dsemi_amp },
+    .{ .text = "&&", .tag = .and_if },
+    .{ .text = "||", .tag = .or_if },
+    .{ .text = "|&", .tag = .pipe_amp },
+    .{ .text = ";;", .tag = .dsemi },
+    .{ .text = ";&", .tag = .semi_amp },
+    .{ .text = "&>", .tag = .redirect, .op = .both },
+    .{ .text = "<<", .tag = .redirect, .op = .heredoc },
+    .{ .text = ">>", .tag = .redirect, .op = .append },
+    .{ .text = ">|", .tag = .redirect, .op = .clobber },
+    .{ .text = "<>", .tag = .redirect, .op = .read_write },
+    .{ .text = "<&", .tag = .redirect, .op = .dup_in },
+    .{ .text = ">&", .tag = .redirect, .op = .dup_out },
+    .{ .text = "<", .tag = .redirect, .op = .read },
+    .{ .text = ">", .tag = .redirect, .op = .write },
+    .{ .text = ";", .tag = .semi },
+    .{ .text = "&", .tag = .amp },
+    .{ .text = "|", .tag = .pipe },
+    .{ .text = "(", .tag = .lparen },
+    .{ .text = ")", .tag = .rparen },
+};
+
+/// Splits source into tokens and reads here-document bodies at each newline.
+pub const Lexer = struct {
+    src: Bytes,
+    i: u32 = 0,
+    line: u32 = 1,
+    arena: Allocator,
+    /// Here-documents whose bodies start after the next newline, in order.
+    pending: std.ArrayList(*Heredoc) = .empty,
+
+    fn blank(self: *Lexer) void {
+        const n: u32 = @intCast(self.src.len);
+        while (self.i < n) {
+            const c = self.src[self.i];
+            if (c == ' ' or c == '\t' or c == '\r') {
+                self.i += 1;
+            } else if (c == '\\' and self.i + 1 < n and self.src[self.i + 1] == '\n') {
+                self.i += 2;
+                self.line += 1;
+            } else if (c == '#') {
+                self.i = @intCast(std.mem.findScalarPos(u8, self.src, self.i, '\n') orelse n);
+            } else break;
+        }
+        assert(self.i <= n);
+    }
+
+    /// Returns the next token. A newline token follows the bodies of pending here-documents.
+    pub fn next(self: *Lexer) Error!Token {
+        self.blank();
+        const start = self.i;
+        const line = self.line;
+        var tok = try self.scan(start, line);
+        tok.start = start;
+        return tok;
+    }
+
+    fn scan(self: *Lexer, start: u32, line: u32) Error!Token {
+        if (start >= self.src.len) return .{ .tag = .eof, .text = "", .line = line };
+        if (self.src[start] == '\n') {
+            self.i += 1;
+            self.line += 1;
+            try self.bodies();
+            return .{ .tag = .newline, .text = "\n", .line = line };
+        }
+        if (try self.redirectPrefix()) |tok| return tok;
+        for (operators) |o| {
+            if (!std.mem.startsWith(u8, self.src[start..], o.text)) continue;
+            if (o.tag == .redirect and (o.op == .read or o.op == .write) and self.process()) break;
+            self.i += @intCast(o.text.len);
+            return .{ .tag = o.tag, .text = o.text, .line = line, .op = o.op, .strip = o.strip };
+        }
+        const end = try self.wordEnd(start);
+        self.countLines(start, end);
+        self.i = end;
+        assert(end > start);
+        return .{ .tag = .word, .text = self.src[start..end], .line = line };
+    }
+
+    /// `<(` and `>(` start a process substitution word.
+    fn process(self: *Lexer) bool {
+        const i = self.i;
+        return i + 1 < self.src.len and self.src[i + 1] == '(';
+    }
+
+    fn countLines(self: *Lexer, start: u32, end: u32) void {
+        assert(start <= end);
+        self.line += @intCast(std.mem.countScalar(u8, self.src[start..end], '\n'));
+    }
+
+    /// Reads `N>` or `{name}>` as one redirection token with its descriptor.
+    fn redirectPrefix(self: *Lexer) Error!?Token {
+        const src = self.src;
+        var j = self.i;
+        var fd_var: ?Bytes = null;
+        if (src[j] == '{') {
+            const close_at = std.mem.findScalarPos(u8, src, j, '}') orelse return null;
+            if (!isName(src[j + 1 .. close_at])) return null;
+            fd_var = src[j + 1 .. close_at];
+            j = @intCast(close_at + 1);
+        } else {
+            while (j < src.len and std.ascii.isDigit(src[j])) j += 1;
+            if (j == self.i) return null;
+        }
+        if (j >= src.len or (src[j] != '<' and src[j] != '>')) return null;
+        if (j + 1 < src.len and src[j + 1] == '(') return null;
+        const digits = src[self.i..j];
+        const saved = self.i;
+        self.i = j;
+        var tok = try self.next();
+        assert(tok.tag == .redirect);
+        if (tok.op == .both or tok.op == .both_append) {
+            self.i = saved;
+            return null;
+        }
+        tok.fd_var = fd_var;
+        if (fd_var == null) tok.fd = std.fmt.parseInt(u32, digits, 10) catch return error.Limit;
+        tok.text = src[saved..self.i];
+        return tok;
+    }
+
+    /// Returns the end of a word at `start`: unquoted metacharacters end it, except the
+    /// parenthesis of an array value, an extended pattern or a process substitution.
+    pub fn wordEnd(self: *Lexer, start: u32) Error!u32 {
+        const src = self.src;
+        var i = start;
+        while (i < src.len) {
+            const c = src[i];
+            if (c == '(' and i > start and std.mem.findScalar(u8, "@!?*+", src[i - 1]) != null) {
+                i = try balanced(src, i);
+                continue;
+            }
+            if (c == '(' and i > start and src[i - 1] == '=' and assignment(src[start..i])) {
+                i = try balanced(src, i);
+                continue;
+            }
+            if ((c == '<' or c == '>') and i == start and i + 1 < src.len and src[i + 1] == '(') {
+                i = try balanced(src, i + 1);
+                continue;
+            }
+            if (isMeta(c)) break;
+            i = try skipOne(src, i, false);
+        }
+        return i;
+    }
+
+    fn bodies(self: *Lexer) Error!void {
+        for (self.pending.items) |doc| {
+            const begin = self.i;
+            var found = false;
+            while (self.i < self.src.len) {
+                const nl = std.mem.findScalarPos(u8, self.src, self.i, '\n');
+                const end: u32 = @intCast(nl orelse self.src.len);
+                var text = self.src[self.i..end];
+                if (doc.strip) text = std.mem.trimStart(u8, text, "\t");
+                const line_start = self.i;
+                self.i = if (nl == null) end else end + 1;
+                self.line += 1;
+                if (std.mem.eql(u8, text, doc.delimiter)) {
+                    found = true;
+                    doc.body = self.src[begin..line_start];
+                    break;
+                }
+            }
+            if (!found) doc.body = self.src[begin..self.i];
+            if (doc.strip) doc.body = try stripTabs(self.arena, doc.body);
+        }
+        self.pending.clearRetainingCapacity();
+    }
+};
+
+/// Reports whether `prefix` is `NAME=`, `NAME+=` or `NAME[...]=`.
+pub fn assignment(prefix: Bytes) bool {
+    if (prefix.len < 2 or prefix[prefix.len - 1] != '=') return false;
+    var name = prefix[0 .. prefix.len - 1];
+    if (name.len > 0 and name[name.len - 1] == '+') name = name[0 .. name.len - 1];
+    if (name.len > 0 and name[name.len - 1] == ']') {
+        const open = std.mem.findScalar(u8, name, '[') orelse return false;
+        name = name[0..open];
+    }
+    return isName(name);
+}
+
+fn stripTabs(arena: Allocator, body: Bytes) Error!Bytes {
+    var out: std.ArrayList(u8) = .empty;
+    var it = std.mem.splitScalar(u8, body, '\n');
+    var first = true;
+    while (it.next()) |line| {
+        if (!first) try out.append(arena, '\n');
+        first = false;
+        try out.appendSlice(arena, std.mem.trimStart(u8, line, "\t"));
+    }
+    return out.items;
+}
+
+const BlockKind = enum {
+    root,
+    group,
+    subshell,
+    if_cond,
+    if_body,
+    else_body,
+    loop_cond,
+    loop_body,
+    for_body,
+    case_items,
+    case_body,
+    function,
+};
+
+/// One open construct of the parser, with the list it collects and its own clauses.
+const Block = struct {
+    kind: BlockKind,
+    line: u32,
+    /// The keyword or operator that opened the block, for errors at the end of input.
+    opener: Bytes = "",
+    list: std.ArrayList(Command) = .empty,
+    /// A complete command that still accepts redirections and then a link.
+    pending: ?Command = null,
+    redirects: std.ArrayList(Redirect) = .empty,
+    /// The words of a simple command under construction.
+    words: std.ArrayList(Word) = .empty,
+    building: bool = false,
+    /// A link operator waits for its right-hand command.
+    need: bool = false,
+    negate: bool = false,
+    time: bool = false,
+    clauses: std.ArrayList(Clause) = .empty,
+    cond: []const Command = &.{},
+    until: bool = false,
+    name: Bytes = "",
+    for_words: ?[]const Word = null,
+    arith: [3]Bytes = .{ "", "", "" },
+    arith_for: bool = false,
+    select: bool = false,
+    word: Word = .{ .raw = "", .line = 0 },
+    items: std.ArrayList(CaseItem) = .empty,
+    patterns: std.ArrayList(Word) = .empty,
+    start: u32 = 0,
+};
+
+/// Parses one complete command at a time from a source that stays alive with the tree.
+pub const Parser = struct {
+    lex: Lexer,
+    arena: Allocator,
+    blocks: std.ArrayList(Block) = .empty,
+    peeked: ?Token = null,
+    failure: Failure = .{},
+    /// `shopt -s extglob` before this command: `@(...)` and friends are words.
+    extglob: bool = true,
+    /// The aliases to expand in command position, when `expand_aliases` is on.
+    aliases: ?*const std.StringHashMapUnmanaged([]u8) = null,
+
+    pub fn init(arena: Allocator, src: Bytes) Parser {
+        return .{ .lex = .{ .src = src, .arena = arena }, .arena = arena };
+    }
+
+    fn take(p: *Parser) Error!Token {
+        if (p.peeked) |t| {
+            p.peeked = null;
+            return t;
+        }
+        return p.lex.next();
+    }
+
+    fn peek(p: *Parser) Error!Token {
+        if (p.peeked == null) p.peeked = try p.lex.next();
+        return p.peeked.?;
+    }
+
+    fn top(p: *Parser) *Block {
+        assert(p.blocks.items.len > 0);
+        return &p.blocks.items[p.blocks.items.len - 1];
+    }
+
+    fn fail(p: *Parser, tok: Token) Error {
+        p.failure = .{ .token = tok.text, .line = tok.line, .eof = tok.tag == .eof };
+        if (tok.tag == .newline) p.failure.token = "newline";
+        if (tok.tag == .eof and p.blocks.items.len > 1) {
+            const b = p.top();
+            p.failure.opener = b.opener;
+            p.failure.opened = b.line;
+        }
+        return error.Syntax;
+    }
+
+    /// Returns the next complete command list, or null at the end of input. On a syntax
+    /// error, `failure` names the token.
+    pub fn next(p: *Parser) Error!?[]const Command {
+        p.blocks.clearRetainingCapacity();
+        try p.blocks.append(p.arena, .{ .kind = .root, .line = p.lex.line });
+        const bound = p.lex.src.len * 4 + 16;
+        for (0..bound) |_| {
+            const tok = try p.take();
+            if (try p.feed(tok)) |done| return done;
+        }
+        return error.Limit;
+    }
+
+    const Done = ?[]const Command;
+
+    /// Feeds one token. Returns the finished list at a top-level newline or the end.
+    fn feed(p: *Parser, tok: Token) Error!?Done {
+        const b = p.top();
+        if (b.building) {
+            if (try p.simple(b, tok)) return null;
+            try p.finishSimple(b);
+        }
+        if (p.top().pending != null) return p.after(tok);
+        return p.start(tok);
+    }
+
+    /// Extends a simple command. Returns false when the token ends it.
+    fn simple(p: *Parser, b: *Block, tok: Token) Error!bool {
+        assert(b.building);
+        switch (tok.tag) {
+            .word => {
+                try b.words.append(p.arena, .{ .raw = tok.text, .line = tok.line });
+                return true;
+            },
+            .redirect => {
+                try p.redirect(b, tok);
+                return true;
+            },
+            .lparen => {
+                if (b.words.items.len != 1 or b.redirects.items.len != 0) {
+                    return p.fail(try p.peek());
+                }
+                const close_tok = try p.take();
+                if (close_tok.tag != .rparen) return p.fail(close_tok);
+                const name = b.words.items[0].raw;
+                b.building = false;
+                b.words.clearRetainingCapacity();
+                try p.openFunction(name, tok.line);
+                return true;
+            },
+            else => return false,
+        }
+    }
+
+    fn redirect(p: *Parser, b: *Block, tok: Token) Error!void {
+        assert(tok.tag == .redirect);
+        const target = try p.take();
+        if (target.tag != .word) return p.fail(target);
+        var r: Redirect = .{
+            .op = tok.op,
+            .fd = tok.fd,
+            .fd_var = tok.fd_var,
+            .target = .{ .raw = target.text, .line = target.line },
+        };
+        if (tok.op == .heredoc) {
+            const doc = try p.arena.create(Heredoc);
+            const quoted = std.mem.findAny(u8, target.text, "'\"\\") != null;
+            doc.* = .{
+                .quoted = quoted,
+                .strip = tok.strip,
+                .delimiter = try unquote(p.arena, target.text),
+            };
+            try p.lex.pending.append(p.arena, doc);
+            r.heredoc = doc;
+        }
+        try b.redirects.append(p.arena, r);
+    }
+
+    fn finishSimple(p: *Parser, b: *Block) Error!void {
+        assert(b.building);
+        b.building = false;
+        const line = blk: {
+            if (b.words.items.len > 0) break :blk b.words.items[0].line;
+            if (b.redirects.items.len > 0) break :blk b.redirects.items[0].target.line;
+            break :blk p.lex.line;
+        };
+        b.pending = .{
+            .kind = .{ .simple = try b.words.toOwnedSlice(p.arena) },
+            .line = line,
+            .negate = b.negate,
+            .time = b.time,
+        };
+        b.negate = false;
+        b.time = false;
+    }
+
+    /// Moves the pending command into the list with `link`.
+    fn commit(p: *Parser, b: *Block, link: Link) Error!void {
+        var cmd = b.pending.?;
+        b.pending = null;
+        cmd.next = link;
+        if (b.redirects.items.len > 0) {
+            cmd.redirects = try std.mem.concat(
+                p.arena,
+                Redirect,
+                &.{ cmd.redirects, b.redirects.items },
+            );
+        }
+        b.redirects.clearRetainingCapacity();
+        try b.list.append(p.arena, cmd);
+        b.need = link == .pipe or link == .pipe_both or link == .and_if or link == .or_if;
+    }
+
+    /// Handles a token after a complete command: redirections, links and separators.
+    fn after(p: *Parser, tok: Token) Error!?Done {
+        const b = p.top();
+        assert(b.pending != null);
+        if (tok.tag == .redirect) {
+            try p.redirect(b, tok);
+            return null;
+        }
+        if (b.kind == .function) {
+            try p.closeFunction();
+            return p.after(tok);
+        }
+        switch (tok.tag) {
+            .pipe => try p.commit(b, .pipe),
+            .pipe_amp => try p.commit(b, .pipe_both),
+            .and_if => try p.commit(b, .and_if),
+            .or_if => try p.commit(b, .or_if),
+            .semi => try p.commit(b, .seq),
+            .amp => try p.commit(b, .background),
+            .newline => {
+                try p.commit(b, .seq);
+                if (b.kind == .root) return try b.list.toOwnedSlice(p.arena);
+            },
+            .word => return p.fail(tok),
+            else => {
+                try p.commit(b, .end);
+                return p.start(tok);
+            },
+        }
+        return null;
+    }
+
+    fn reserved(tok: Token, word: Bytes) bool {
+        return tok.tag == .word and std.mem.eql(u8, tok.text, word);
+    }
+
+    /// Handles a token where a command may start.
+    fn start(p: *Parser, tok: Token) Error!?Done {
+        const b = p.top();
+        assert(b.pending == null);
+        switch (tok.tag) {
+            .newline => {
+                if (b.kind == .root and !b.need) return try b.list.toOwnedSlice(p.arena);
+                return null;
+            },
+            .eof => {
+                if (b.kind == .root and !b.need) {
+                    if (b.list.items.len == 0) return @as(Done, null);
+                    return try b.list.toOwnedSlice(p.arena);
+                }
+                return p.fail(tok);
+            },
+            .word => return p.startWord(b, tok),
+            .redirect => {
+                b.building = true;
+                try p.redirect(b, tok);
+                return null;
+            },
+            .lparen => return p.openParen(b, tok),
+            .rparen => return p.closeBlock(b, tok),
+            .dsemi, .semi_amp, .dsemi_amp => return p.endItem(b, tok),
+            else => return p.fail(tok),
+        }
+    }
+
+    fn push(p: *Parser, kind: BlockKind, tok: Token) Error!void {
+        if (p.blocks.items.len >= max_depth) return error.Limit;
+        try p.blocks.append(
+            p.arena,
+            .{ .kind = kind, .line = tok.line, .opener = tok.text, .start = tok.start },
+        );
+    }
+
+    /// A word at the start of a command: a reserved word or the first word of a simple one.
+    fn startWord(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        assert(tok.tag == .word);
+        const t = tok.text;
+        if (b.kind == .case_items) return p.casePattern(b, tok);
+        if (std.mem.eql(u8, t, "!")) {
+            b.negate = true;
+            return null;
+        }
+        if (std.mem.eql(u8, t, "time")) {
+            b.time = true;
+            return null;
+        }
+        if (isCloser(t)) return p.closeBlock(b, tok);
+        if (b.kind == .function and b.list.items.len == 0 and !opens(t)) return p.fail(tok);
+        if (std.mem.eql(u8, t, "{") or std.mem.eql(u8, t, "if")) {
+            try p.push(if (t[0] == '{') .group else .if_cond, tok);
+            return null;
+        }
+        if (std.mem.eql(u8, t, "while") or std.mem.eql(u8, t, "until")) {
+            try p.push(.loop_cond, tok);
+            p.top().until = t[0] == 'u';
+            return null;
+        }
+        if (std.mem.eql(u8, t, "for") or std.mem.eql(u8, t, "select")) return p.openFor(tok);
+        if (std.mem.eql(u8, t, "case")) return p.openCase(tok);
+        if (std.mem.eql(u8, t, "function")) return p.openKeywordFunction(tok);
+        if (std.mem.eql(u8, t, "[[")) return p.openCond(b, tok);
+        b.building = true;
+        try b.words.append(p.arena, .{ .raw = t, .line = tok.line });
+        return null;
+    }
+
+    fn opens(t: Bytes) bool {
+        for ([_]Bytes{ "{", "if", "while", "until", "for", "select", "case", "[[" }) |w| {
+            if (std.mem.eql(u8, t, w)) return true;
+        }
+        return false;
+    }
+
+    /// Closes the innermost block at a closing keyword or `)`.
+    fn closeBlock(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        if (b.need) return p.fail(tok);
+        const t = tok.text;
+        const empty = b.list.items.len == 0;
+        const list = try b.list.toOwnedSlice(p.arena);
+        const k = b.kind;
+        if (tok.tag == .rparen and k == .subshell and !empty) return p.emit(
+            .{ .subshell = list },
+            b.line,
+        );
+        if (std.mem.eql(u8, t, "}") and k == .group and !empty) return p.emit(
+            .{ .group = list },
+            b.line,
+        );
+        if (std.mem.eql(u8, t, "then") and k == .if_cond and !empty) {
+            b.cond = list;
+            b.kind = .if_body;
+            return null;
+        }
+        if ((std.mem.eql(
+            u8,
+            t,
+            "elif",
+        ) or std.mem.eql(u8, t, "else") or std.mem.eql(u8, t, "fi")) and k == .if_body and !empty) {
+            try b.clauses.append(p.arena, .{ .cond = b.cond, .body = list });
+            if (t[0] == 'f') return p.emit(
+                .{ .@"if" = .{ .clauses = b.clauses.items, .otherwise = null } },
+                b.line,
+            );
+            b.kind = if (t[2] == 'i') .if_cond else .else_body;
+            return null;
+        }
+        if (std.mem.eql(u8, t, "fi") and k == .else_body and !empty) {
+            return p.emit(.{ .@"if" = .{ .clauses = b.clauses.items, .otherwise = list } }, b.line);
+        }
+        if (std.mem.eql(u8, t, "do") and k == .loop_cond and !empty) {
+            b.cond = list;
+            b.kind = .loop_body;
+            return null;
+        }
+        if (std.mem.eql(u8, t, "done") and k == .loop_body and !empty) {
+            return p.emit(.{ .loop = .{ .until = b.until, .cond = b.cond, .body = list } }, b.line);
+        }
+        if (std.mem.eql(u8, t, "done") and k == .for_body and !empty) return p.emitFor(b, list);
+        if (std.mem.eql(u8, t, "esac") and k == .case_body) {
+            try b.items.append(
+                p.arena,
+                .{ .patterns = b.patterns.items, .body = list, .next = .stop },
+            );
+            return p.closeCase();
+        }
+        if (std.mem.eql(u8, t, "esac") and k == .case_items) return p.closeCase();
+        return p.fail(tok);
+    }
+
+    fn isCloser(t: Bytes) bool {
+        for ([_]Bytes{ "}", "then", "elif", "else", "fi", "do", "done", "esac" }) |w| {
+            if (std.mem.eql(u8, t, w)) return true;
+        }
+        return false;
+    }
+
+    fn emitFor(p: *Parser, b: *Block, list: []const Command) Error!?Done {
+        if (b.arith_for) {
+            return p.emit(
+                .{
+                    .arith_for = .{
+                        .init = b.arith[0],
+                        .cond = b.arith[1],
+                        .step = b.arith[2],
+                        .body = list,
+                    },
+                },
+                b.line,
+            );
+        }
+        return p.emit(
+            .{
+                .@"for" = .{
+                    .name = b.name,
+                    .words = b.for_words,
+                    .body = list,
+                    .select = b.select,
+                },
+            },
+            b.line,
+        );
+    }
+
+    /// Pops the innermost block and leaves `kind` pending in its parent.
+    fn emit(p: *Parser, kind: Kind, line: u32) Error!?Done {
+        assert(p.blocks.items.len > 1);
+        _ = p.blocks.pop();
+        const parent = p.top();
+        assert(parent.pending == null);
+        parent.pending = .{
+            .kind = kind,
+            .line = line,
+            .negate = parent.negate,
+            .time = parent.time,
+        };
+        parent.negate = false;
+        parent.time = false;
+        return null;
+    }
+
+    fn closeCase(p: *Parser) Error!?Done {
+        var b = p.top();
+        if (b.kind == .case_body) {
+            _ = p.blocks.pop();
+            b = p.top();
+        }
+        assert(b.kind == .case_items);
+        return p.emit(.{ .case = .{ .word = b.word, .items = b.items.items } }, b.line);
+    }
+
+    fn endItem(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        if (b.kind != .case_body or b.need) return p.fail(tok);
+        const link: @FieldType(CaseItem, "next") = switch (tok.tag) {
+            .dsemi => .stop,
+            .semi_amp => .fall,
+            else => .retest,
+        };
+        const body = try b.list.toOwnedSlice(p.arena);
+        const patterns = b.patterns.items;
+        _ = p.blocks.pop();
+        const items = p.top();
+        assert(items.kind == .case_items);
+        try items.items.append(p.arena, .{ .patterns = patterns, .body = body, .next = link });
+        return null;
+    }
+
+    fn casePattern(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        assert(b.kind == .case_items);
+        if (std.mem.eql(u8, tok.text, "esac")) return p.closeCase();
+        var patterns: std.ArrayList(Word) = .empty;
+        try patterns.append(p.arena, .{ .raw = tok.text, .line = tok.line });
+        for (0..p.lex.src.len + 1) |_| {
+            const t = try p.take();
+            if (t.tag == .rparen) break;
+            if (t.tag != .pipe) return p.fail(t);
+            const w = try p.take();
+            if (w.tag != .word) return p.fail(w);
+            try patterns.append(p.arena, .{ .raw = w.text, .line = w.line });
+        }
+        try p.push(.case_body, tok);
+        p.top().patterns = patterns;
+        return null;
+    }
+
+    fn openCase(p: *Parser, tok: Token) Error!?Done {
+        const word = try p.take();
+        if (word.tag != .word) return p.fail(word);
+        var t = try p.take();
+        while (t.tag == .newline) t = try p.take();
+        if (!reserved(t, "in")) return p.fail(t);
+        try p.push(.case_items, tok);
+        p.top().word = .{ .raw = word.text, .line = word.line };
+        return null;
+    }
+
+    fn openParen(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        if (b.kind == .case_items) return null;
+        const src = p.lex.src;
+        if (tok.start + 1 < src.len and src[tok.start + 1] == '(') {
+            if (close(src, tok.start, .{ .kind = .arith }, 2)) |end| {
+                p.lex.countLines(p.lex.i, end);
+                p.lex.i = end;
+                b.pending = .{
+                    .kind = .{ .arith = src[tok.start + 2 .. end - 2] },
+                    .line = tok.line,
+                    .negate = b.negate,
+                    .time = b.time,
+                };
+                b.negate = false;
+                b.time = false;
+                return null;
+            } else |_| {}
+        }
+        try p.push(.subshell, tok);
+        return null;
+    }
+
+    /// Reads `for NAME [in WORDS]` or `for ((A; B; C))` up to `do`, then opens the body.
+    fn openFor(p: *Parser, tok: Token) Error!?Done {
+        const name = try p.take();
+        var b: Block = .{
+            .kind = .for_body,
+            .line = tok.line,
+            .opener = tok.text,
+            .select = tok.text[0] == 's',
+        };
+        if (name.tag == .lparen and !b.select) {
+            const src = p.lex.src;
+            const end = close(src, name.start, .{ .kind = .arith }, 2) catch return p.fail(name);
+            p.lex.countLines(p.lex.i, end);
+            p.lex.i = end;
+            b.arith_for = true;
+            var parts = std.mem.splitScalar(u8, src[name.start + 2 .. end - 2], ';');
+            for (&b.arith) |*part| part.* = parts.next() orelse return p.fail(name);
+            if (parts.next() != null) return p.fail(name);
+        } else {
+            if (name.tag != .word or !isName(name.text)) return p.fail(name);
+            b.name = name.text;
+        }
+        var t = try p.take();
+        while (t.tag == .newline) t = try p.take();
+        if (!b.arith_for and reserved(t, "in")) {
+            var words: std.ArrayList(Word) = .empty;
+            t = try p.take();
+            while (t.tag == .word) : (t = try p.take()) {
+                try words.append(p.arena, .{ .raw = t.text, .line = t.line });
+            }
+            if (t.tag != .semi and t.tag != .newline) return p.fail(t);
+            b.for_words = words.items;
+            t = try p.take();
+        } else if (t.tag == .semi) t = try p.take();
+        while (t.tag == .newline) t = try p.take();
+        if (!reserved(t, "do")) return p.fail(t);
+        if (p.blocks.items.len >= max_depth) return error.Limit;
+        try p.blocks.append(p.arena, b);
+        return null;
+    }
+
+    fn openKeywordFunction(p: *Parser, tok: Token) Error!?Done {
+        const name = try p.take();
+        if (name.tag != .word) return p.fail(name);
+        if ((try p.peek()).tag == .lparen) {
+            _ = try p.take();
+            const r = try p.take();
+            if (r.tag != .rparen) return p.fail(r);
+        }
+        try p.openFunction(name.text, tok.line);
+        return null;
+    }
+
+    fn openFunction(p: *Parser, name: Bytes, line: u32) Error!void {
+        if (p.blocks.items.len >= max_depth) return error.Limit;
+        try p.blocks.append(
+            p.arena,
+            .{ .kind = .function, .line = line, .name = name, .start = p.lex.i },
+        );
+    }
+
+    /// Ends a function definition after its body and the body's redirections.
+    fn closeFunction(p: *Parser) Error!void {
+        const b = p.top();
+        assert(b.kind == .function);
+        try p.commit(b, .end);
+        const body = try p.arena.create(Command);
+        body.* = b.list.items[0];
+        const end = if (p.peeked) |t| t.start else p.lex.i;
+        const source = std.mem.trim(u8, p.lex.src[b.start..end], " \t\n");
+        _ = try p.emit(
+            .{ .function = .{ .name = b.name, .body = body, .source = source } },
+            b.line,
+        );
+    }
+
+    /// Reads the tokens of `[[ ... ]]` up to the closing `]]`.
+    fn openCond(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        var out: std.ArrayList(CondToken) = .empty;
+        const lex = &p.lex;
+        const src = lex.src;
+        var regex = false;
+        for (0..src.len + 1) |_| {
+            lex.blank();
+            while (lex.i < src.len and src[lex.i] == '\n') : (lex.line += 1) lex.i += 1;
+            lex.blank();
+            const i = lex.i;
+            if (i >= src.len) return p.fail(.{ .tag = .eof, .text = "", .line = lex.line });
+            if (keywordAt(src, i, "]]")) {
+                lex.i += 2;
+                b.pending = .{
+                    .kind = .{ .cond = out.items },
+                    .line = tok.line,
+                    .negate = b.negate,
+                    .time = b.time,
+                };
+                b.negate = false;
+                b.time = false;
+                return null;
+            }
+            const end = try condEnd(src, i, regex);
+            const op = for ([_]Bytes{ "&&", "||", "(", ")", "!" }) |o| {
+                if (std.mem.eql(u8, src[i..end], o)) break true;
+            } else false;
+            const word: Word = .{ .raw = src[i..end], .line = lex.line };
+            lex.countLines(i, end);
+            lex.i = end;
+            regex = !op and std.mem.eql(u8, word.raw, "=~");
+            try out.append(p.arena, .{ .word = word, .op = op });
+        }
+        return error.Limit;
+    }
+};
+
+/// Returns the end of one token inside `[[ ]]`. After `=~`, parentheses and `|` belong to
+/// the regular expression until a blank at depth zero.
+fn condEnd(src: Bytes, start: u32, regex: bool) Error!u32 {
+    if (std.mem.startsWith(
+        u8,
+        src[start..],
+        "&&",
+    ) or std.mem.startsWith(u8, src[start..], "||")) return start + 2;
+    const c = src[start];
+    if (!regex and (c == '(' or c == ')' or c == '<' or c == '>' or c == ';')) return start + 1;
+    var i = start;
+    var depth: u32 = 0;
+    while (i < src.len) {
+        const ch = src[i];
+        if (ch == ' ' or ch == '\t' or ch == '\n') {
+            if (depth == 0) break;
+            i += 1;
+            continue;
+        }
+        if (regex) {
+            if (ch == '(') depth += 1;
+            if (ch == ')') {
+                if (depth == 0) break;
+                depth -= 1;
+            }
+            if (ch == '(' or ch == ')' or ch == '|' or ch == '<' or ch == '>') {
+                i += 1;
+                continue;
+            }
+        } else if (isMeta(ch)) break;
+        i = try skipOne(src, i, false);
+    }
+    return if (i == start) start + 1 else i;
+}
+
+/// Removes quotes and backslashes from a here-document delimiter.
+pub fn unquote(arena: Allocator, raw: Bytes) Error!Bytes {
+    var out: std.ArrayList(u8) = .empty;
+    var quote: u8 = 0;
+    var i: u32 = 0;
+    while (i < raw.len) : (i += 1) {
+        const c = raw[i];
+        if (quote != 0 and c == quote) {
+            quote = 0;
+        } else if (quote == 0 and (c == '\'' or c == '"')) {
+            quote = c;
+        } else if (c == '\\' and quote != '\'' and i + 1 < raw.len) {
+            i += 1;
+            try out.append(arena, raw[i]);
+        } else if (quote == 0 and c == '$' and i + 1 < raw.len and
+            (raw[i + 1] == '\'' or raw[i + 1] == '"'))
+        {
+            continue;
+        } else try out.append(arena, c);
+    }
+    return out.items;
+}

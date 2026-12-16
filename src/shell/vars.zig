@@ -1,0 +1,314 @@
+//! Shell variables: scalars, indexed and associative arrays, their attributes, and the
+//! dynamic scopes of `local`. bash 5.3 Reference Manual, sections 3.4 and 6.7.
+//!
+//! A function's `local` saves the binding it shadows and its return restores it, so a
+//! callee sees its caller's locals, as bash's dynamic scoping does. Values belong to the
+//! store's allocator and are freed when replaced.
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+
+pub const Error = error{OutOfMemory};
+
+pub const Attrs = packed struct(u16) {
+    exported: bool = false,
+    readonly: bool = false,
+    integer: bool = false,
+    lower: bool = false,
+    upper: bool = false,
+    nameref: bool = false,
+    indexed: bool = false,
+    assoc: bool = false,
+    /// Declared without a value, as `local x` or `declare -a x` leave it.
+    unset: bool = false,
+    capitalize: bool = false,
+    trace: bool = false,
+    _: u5 = 0,
+};
+
+pub const Element = struct { key: i64, value: []u8 };
+pub const Pair = struct { key: []u8, value: []u8 };
+
+pub const Value = union(enum) {
+    scalar: []u8,
+    indexed: std.ArrayList(Element),
+    assoc: std.ArrayList(Pair),
+};
+
+pub const Var = struct {
+    value: Value,
+    attrs: Attrs = .{},
+};
+
+const Saved = struct { name: []u8, previous: ?Var, depth: u32 };
+
+pub const Store = struct {
+    gpa: Allocator,
+    map: std.StringHashMapUnmanaged(Var) = .empty,
+    /// Bindings that `local` shadowed, innermost last.
+    saved: std.ArrayList(Saved) = .empty,
+    /// The number of function calls in progress.
+    depth: u32 = 0,
+
+    pub fn get(self: *const Store, name: Bytes) ?*Var {
+        return self.map.getPtr(name);
+    }
+
+    fn freeValue(self: *Store, value: *Value) void {
+        switch (value.*) {
+            .scalar => |s| self.gpa.free(s),
+            .indexed => |*list| {
+                for (list.items) |e| self.gpa.free(e.value);
+                list.deinit(self.gpa);
+            },
+            .assoc => |*list| {
+                for (list.items) |p| {
+                    self.gpa.free(p.key);
+                    self.gpa.free(p.value);
+                }
+                list.deinit(self.gpa);
+            },
+        }
+    }
+
+    /// Returns the variable `name`, created empty and unset when it does not exist.
+    pub fn ensure(self: *Store, name: Bytes) Error!*Var {
+        const entry = try self.map.getOrPut(self.gpa, name);
+        if (!entry.found_existing) {
+            errdefer self.map.removeByPtr(entry.key_ptr);
+            entry.key_ptr.* = try self.gpa.dupe(u8, name);
+            entry.value_ptr.* = .{ .value = .{ .scalar = &.{} }, .attrs = .{ .unset = true } };
+        }
+        assert(entry.key_ptr.len == name.len);
+        return entry.value_ptr;
+    }
+
+    /// Replaces the value of `v` with a copy of `text`, keeping its attributes.
+    pub fn setScalar(self: *Store, v: *Var, text: Bytes) Error!void {
+        const copy = try self.gpa.dupe(u8, text);
+        self.freeValue(&v.value);
+        v.value = .{ .scalar = copy };
+        v.attrs.unset = false;
+        assert(!v.attrs.unset);
+    }
+
+    /// Sets element `key` of an indexed array, converting a scalar into element 0.
+    pub fn setIndex(self: *Store, v: *Var, key: i64, text: Bytes) Error!void {
+        try self.toIndexed(v);
+        const list = &v.value.indexed;
+        const copy = try self.gpa.dupe(u8, text);
+        var i: u32 = 0;
+        while (i < list.items.len and list.items[i].key < key) i += 1;
+        if (i < list.items.len and list.items[i].key == key) {
+            self.gpa.free(list.items[i].value);
+            list.items[i].value = copy;
+        } else {
+            errdefer self.gpa.free(copy);
+            try list.insert(self.gpa, i, .{ .key = key, .value = copy });
+        }
+        v.attrs.unset = false;
+    }
+
+    pub fn toIndexed(self: *Store, v: *Var) Error!void {
+        switch (v.value) {
+            .indexed => return,
+            .assoc => return,
+            .scalar => |s| {
+                var list: std.ArrayList(Element) = .empty;
+                if (!v.attrs.unset) try list.append(
+                    self.gpa,
+                    .{ .key = 0, .value = s },
+                ) else self.gpa.free(s);
+                v.value = .{ .indexed = list };
+                v.attrs.indexed = true;
+            },
+        }
+        assert(v.value == .indexed);
+    }
+
+    pub fn toAssoc(self: *Store, v: *Var) Error!void {
+        if (v.value == .assoc) return;
+        self.freeValue(&v.value);
+        v.value = .{ .assoc = .empty };
+        v.attrs.assoc = true;
+        v.attrs.indexed = false;
+        assert(v.value == .assoc);
+    }
+
+    pub fn setKey(self: *Store, v: *Var, key: Bytes, text: Bytes) Error!void {
+        try self.toAssoc(v);
+        const list = &v.value.assoc;
+        const copy = try self.gpa.dupe(u8, text);
+        for (list.items) |*p| if (std.mem.eql(u8, p.key, key)) {
+            self.gpa.free(p.value);
+            p.value = copy;
+            v.attrs.unset = false;
+            return;
+        };
+        errdefer self.gpa.free(copy);
+        const k = try self.gpa.dupe(u8, key);
+        errdefer self.gpa.free(k);
+        try list.append(self.gpa, .{ .key = k, .value = copy });
+        v.attrs.unset = false;
+    }
+
+    /// Clears the value of `v` to an empty array of its kind.
+    pub fn clearArray(self: *Store, v: *Var) Error!void {
+        const assoc = v.value == .assoc or v.attrs.assoc;
+        self.freeValue(&v.value);
+        v.value = if (assoc) .{ .assoc = .empty } else .{ .indexed = .empty };
+        if (!assoc) v.attrs.indexed = true;
+        v.attrs.unset = false;
+    }
+
+    pub fn unsetIndex(self: *Store, v: *Var, key: i64) void {
+        if (v.value != .indexed) return;
+        const list = &v.value.indexed;
+        for (list.items, 0..) |e, i| if (e.key == key) {
+            self.gpa.free(e.value);
+            _ = list.orderedRemove(i);
+            return;
+        };
+    }
+
+    pub fn unsetKey(self: *Store, v: *Var, key: Bytes) void {
+        if (v.value != .assoc) return;
+        const list = &v.value.assoc;
+        for (list.items, 0..) |p, i| if (std.mem.eql(u8, p.key, key)) {
+            self.gpa.free(p.key);
+            self.gpa.free(p.value);
+            _ = list.orderedRemove(i);
+            return;
+        };
+    }
+
+    /// Removes `name`. A local binding keeps its slot, so the scope still restores it.
+    pub fn remove(self: *Store, name: Bytes) void {
+        const entry = self.map.fetchRemove(name) orelse return;
+        var v = entry.value;
+        self.freeValue(&v.value);
+        if (self.isLocal(name)) {
+            const key = entry.key;
+            self.map.putAssumeCapacity(
+                key,
+                .{ .value = .{ .scalar = &.{} }, .attrs = .{ .unset = true } },
+            );
+            return;
+        }
+        self.gpa.free(entry.key);
+    }
+
+    /// Reports whether `name` is local to the function call in progress.
+    pub fn isLocal(self: *const Store, name: Bytes) bool {
+        if (self.depth == 0) return false;
+        var i = self.saved.items.len;
+        while (i > 0) {
+            i -= 1;
+            const s = self.saved.items[i];
+            if (s.depth < self.depth) return false;
+            if (std.mem.eql(u8, s.name, name)) return true;
+        }
+        return false;
+    }
+
+    /// Makes `name` local to the current call and returns its new, unset binding.
+    pub fn local(self: *Store, name: Bytes) Error!*Var {
+        assert(self.depth > 0);
+        if (self.isLocal(name)) return self.ensure(name);
+        const key = try self.gpa.dupe(u8, name);
+        errdefer self.gpa.free(key);
+        const previous: ?Var = if (self.map.fetchRemove(name)) |e| blk: {
+            self.gpa.free(e.key);
+            break :blk e.value;
+        } else null;
+        try self.saved.append(
+            self.gpa,
+            .{ .name = key, .previous = previous, .depth = self.depth },
+        );
+        const v = try self.ensure(name);
+        if (previous) |p| v.attrs.exported = p.attrs.exported;
+        return v;
+    }
+
+    pub fn enter(self: *Store) void {
+        self.depth += 1;
+        assert(self.depth > 0);
+    }
+
+    /// Ends the innermost call and restores every binding its locals shadowed.
+    pub fn leave(self: *Store) void {
+        assert(self.depth > 0);
+        while (self.saved.items.len > 0) {
+            const s = self.saved.items[self.saved.items.len - 1];
+            if (s.depth < self.depth) break;
+            _ = self.saved.pop();
+            if (self.map.fetchRemove(s.name)) |e| {
+                var v = e.value;
+                self.freeValue(&v.value);
+                self.gpa.free(e.key);
+            }
+            if (s.previous) |p| {
+                self.map.put(self.gpa, s.name, p) catch unreachable;
+            } else self.gpa.free(s.name);
+        }
+        self.depth -= 1;
+    }
+
+    /// Returns a deep copy, as a subshell starts with.
+    pub fn clone(self: *const Store, gpa: Allocator) Error!Store {
+        var out: Store = .{ .gpa = gpa, .depth = self.depth };
+        errdefer out.deinit();
+        var it = self.map.iterator();
+        while (it.next()) |e| {
+            const v = try out.ensure(e.key_ptr.*);
+            v.* = .{ .value = try copyValue(gpa, e.value_ptr.value), .attrs = e.value_ptr.attrs };
+        }
+        for (self.saved.items) |s| {
+            const name = try gpa.dupe(u8, s.name);
+            const prev: ?Var = if (s.previous) |p| .{
+                .value = try copyValue(gpa, p.value),
+                .attrs = p.attrs,
+            } else null;
+            try out.saved.append(gpa, .{ .name = name, .previous = prev, .depth = s.depth });
+        }
+        return out;
+    }
+
+    pub fn deinit(self: *Store) void {
+        var it = self.map.iterator();
+        while (it.next()) |e| {
+            self.freeValue(&e.value_ptr.value);
+            self.gpa.free(e.key_ptr.*);
+        }
+        self.map.deinit(self.gpa);
+        for (self.saved.items) |*s| {
+            if (s.previous) |*p| self.freeValue(&p.value);
+            self.gpa.free(s.name);
+        }
+        self.saved.deinit(self.gpa);
+        self.* = undefined;
+    }
+};
+
+fn copyValue(gpa: Allocator, value: Value) Error!Value {
+    switch (value) {
+        .scalar => |s| return .{ .scalar = try gpa.dupe(u8, s) },
+        .indexed => |list| {
+            var out: std.ArrayList(Element) = .empty;
+            try out.ensureTotalCapacity(gpa, list.items.len);
+            for (list.items) |e| out.appendAssumeCapacity(
+                .{ .key = e.key, .value = try gpa.dupe(u8, e.value) },
+            );
+            return .{ .indexed = out };
+        },
+        .assoc => |list| {
+            var out: std.ArrayList(Pair) = .empty;
+            try out.ensureTotalCapacity(gpa, list.items.len);
+            for (list.items) |p| out.appendAssumeCapacity(
+                .{ .key = try gpa.dupe(u8, p.key), .value = try gpa.dupe(u8, p.value) },
+            );
+            return .{ .assoc = out };
+        },
+    }
+}

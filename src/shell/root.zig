@@ -8,6 +8,7 @@ const grammar = @import("parse.zig");
 const admission = @import("admission.zig");
 const runtime = @import("execute.zig");
 const live = @import("live.zig");
+const interp = @import("interp.zig");
 const assignment = runtime.assignment;
 const contains = runtime.contains;
 const equal = runtime.equal;
@@ -426,13 +427,10 @@ const Scan = struct {
 pub const Entry = utils.Entry;
 
 /// A command the shell does not implement, offered to the host with its exported variables.
-pub const Call = struct { argv: []const Bytes, stdin: Bytes, env: []const Entry };
+pub const Call = interp.HostCall;
 
 /// Answers commands the shell does not know. `command` returns null to report it missing.
-pub const Host = struct {
-    context: ?*anyopaque = null,
-    command: *const fn (?*anyopaque, Call, *std.Io.Writer, *std.Io.Writer) ?u8,
-};
+pub const Host = interp.Host;
 
 /// One shell process: the arguments after its name, as `sh ARGS` takes them, and its
 /// environment, standard input and private files.
@@ -451,17 +449,32 @@ pub const Invocation = struct {
 
 /// Runs a shell process to its end. Returned slices last until deinit.
 pub fn process(allocator: Allocator, invocation: Invocation) Error!Execution {
-    const argv = invocation.argv;
     assert(invocation.fuel > 0);
-    const source = if (argv.len == 0)
-        invocation.stdin
-    else if (argv.len >= 2 and equal(argv[0], "-c")) argv[1] else return error.Unsupported;
-    assert(source.len <= std.math.maxInt(u32));
-    return run(allocator, .{
-        .source = source,
+    const result = interp.process(allocator, .{
+        .argv = invocation.argv,
+        .name = invocation.name,
+        .stdin = invocation.stdin,
+        .env = invocation.env,
         .tree = invocation.tree,
         .access = invocation.access,
         .fuel = invocation.fuel,
         .memory = invocation.memory,
-    }, true);
+        .host = invocation.host,
+    }) catch |e| return switch (e) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Limit,
+    };
+    const total = result.stdout.len + result.stderr.len;
+    const bytes = try allocator.alloc(u8, @max(total, 1));
+    @memcpy(bytes[0..result.stdout.len], result.stdout);
+    @memcpy(bytes[result.stdout.len..total], result.stderr);
+    allocator.free(result.stdout);
+    allocator.free(result.stderr);
+    assert(total <= bytes.len);
+    return .{
+        .stdout = bytes[0..result.stdout.len],
+        .stderr = bytes[result.stdout.len..total],
+        .exit_code = result.status,
+        .storage = .{ .allocator = allocator, .bytes = bytes },
+    };
 }
