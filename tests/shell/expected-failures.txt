@@ -151,8 +151,6 @@ oils/builtin-trap-bash/12 stdout
 oils/builtin-trap-bash/18 stdout
 oils/builtin-trap-bash/19 stdout
 oils/builtin-trap-err/6 stdout
-oils/builtin-trap-err/13 stdout
-oils/builtin-trap-err/14 stdout
 oils/builtin-trap-err/15 stdout
 oils/builtin-trap-err/17 stdout
 oils/builtin-trap-err/18 stdout
@@ -555,11 +553,6 @@ brush/compat/nameref/20 stdout
 brush/compat/nameref/185 stdout
 brush/compat/nameref/227 stdout
 brush/compat/nameref/228 stdout
-brush/compat/options/bash_xtracefd/0 stdout,files
-brush/compat/options/bash_xtracefd/1 stdout,files
-brush/compat/options/bash_xtracefd/2 stdout,files
-brush/compat/options/errtrace/2 stdout
-brush/compat/options/errtrace/5 stdout
 brush/compat/options/extdebug/15 stdout
 brush/compat/options/functrace/10 stdout
 brush/compat/options/functrace/11 stdout

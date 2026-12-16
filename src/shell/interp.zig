@@ -415,6 +415,8 @@ const Call = struct {
     file: Bytes = "",
     /// `source FILE ARGS` sets positional parameters in a frame the call stack leaves out.
     hidden: bool = false,
+    /// The caller's ERR trap, which a function without `set -E` runs without.
+    err_trap: ?[]u8 = null,
 };
 
 /// One entry of the call stack, innermost first, as FUNCNAME and `caller` read it.
@@ -1543,6 +1545,12 @@ pub const Shell = struct {
                 sh.env.positional.deinit(sh.gpa);
                 sh.env.positional = c.positional;
                 sh.loops = c.loops;
+                // bash restores the ERR trap only when the function set none
+                // (`uw_maybe_set_error_trap`).
+                if (c.err_trap) |t| {
+                    if (sh.env.traps[trap_err] != null) sh.gpa.free(t);
+                    if (sh.env.traps[trap_err] == null) sh.env.traps[trap_err] = t;
+                }
             },
             .capture => |*c| captured = sh.endCapture(c),
             .subshell => |s| {
@@ -3867,7 +3875,9 @@ pub const Shell = struct {
             .loops = sh.loops,
             .line = sh.line,
             .file = f.file,
+            .err_trap = if (sh.env.options.errtrace) null else sh.env.traps[trap_err],
         } });
+        if (!sh.env.options.errtrace) sh.env.traps[trap_err] = null;
         sh.env.positional = positional;
         sh.env.vars.enter();
         sh.loops = 0;
@@ -3932,7 +3942,18 @@ pub const Shell = struct {
             try o.appendSlice(a, try traceWord(a, w));
         }
         try o.append(a, '\n');
-        try sh.write(2, o.items);
+        try sh.write(sh.traceFd(), o.items);
+    }
+
+    /// The descriptor `xtrace` writes to: `BASH_XTRACEFD` when it names an open one, else 2.
+    fn traceFd(sh: *Shell) u32 {
+        assert(sh.frames.items.len <= max_frames);
+        const text = sh.scalar("BASH_XTRACEFD") orelse return 2;
+        const fd = std.fmt.parseInt(u32, text, 10) catch return 2;
+        if (fd >= max_fd) return 2;
+        assert(fd < max_fd);
+        if (sh.env.fds[fd] == null) return 2;
+        return fd;
     }
 
     fn traceAssign(sh: *Shell, subs: []const Sub, raw: Bytes) Error!void {
@@ -3954,7 +3975,7 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const ps4 = sh.scalar("PS4") orelse "+ ";
-        try sh.print(2, "{s}{s}\n", .{ ps4, text });
+        try sh.print(sh.traceFd(), "{s}{s}\n", .{ ps4, text });
     }
     /// Sets a `set` option by its long name. Returns false for an unknown name.
     pub fn setOption(sh: *Shell, name: Bytes, on: bool) bool {
