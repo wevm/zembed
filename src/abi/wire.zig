@@ -27,6 +27,8 @@ pub const Hooks = struct {
     run: *const fn (?*anyopaque, Io, sdk.Invocation) Io.Cancelable!sdk.Answer,
     send: *const fn (?*anyopaque, Io, Sandbox.Network.Hop) Io.Cancelable!Sandbox.Network.Reply,
     on_event: *const fn (?*anyopaque, sdk.Event) Io.Cancelable!void,
+    /// The host's file storage, which an fs tool with `backend` uses in place of the tree.
+    backend: ?Sandbox.Filesystem.Backend = null,
 };
 
 pub const Created = struct { create: Sandbox.Create, lite: bool, restore: bool };
@@ -44,6 +46,9 @@ const ToolJson = struct {
     sync: bool = false,
     actions: []const ActionJson = &.{},
     root: []const u8 = "/work",
+    backend: bool = false,
+    limits: CellLimits = .{},
+    storageBytes: ?u32 = null,
 };
 const CreateJson = struct {
     tools: []const ToolJson = &.{},
@@ -114,11 +119,20 @@ fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
             .typescript = item.typescript,
             .lib = lib,
             .image = if (item.image) |data| try decode(arena, data) else null,
+            .limits = .{
+                .memory_bytes = item.limits.memoryBytes,
+                .max_checks = item.limits.maxChecks,
+                .slice = item.limits.slice,
+            },
+            .storage_bytes = item.storageBytes,
             .context = hooks.owner,
             .on_event = hooks.on_event,
         });
     }
-    if (eql(u8, item.type, "fs")) return sdk.fs(.{ .root = item.root });
+    if (eql(u8, item.type, "fs")) return sdk.fs(.{
+        .root = item.root,
+        .backend = if (item.backend) hooks.backend orelse return error.Unsupported else null,
+    });
     if (eql(u8, item.type, "sh")) return sdk.sh();
     if (eql(u8, item.type, "network")) return sdk.network(.{ .send = hooks.send });
     if (!eql(u8, item.type, "tool")) return error.Unsupported;

@@ -166,6 +166,7 @@ typedef struct { uint8_t *ptr; size_t len; } zembed_buf;
 typedef struct zembed_sandbox zembed_sandbox;
 typedef struct zembed_session zembed_session;
 typedef struct zembed_store zembed_store;
+typedef struct zembed_sink zembed_sink;
 // A fresh run, a session turn or a cell, which the host drives by step and settle.
 typedef struct zembed_job zembed_job;
 
@@ -181,11 +182,15 @@ typedef struct {
   // Answers a synchronous action with 0 and a JSON value, or 1 and a message. The reply
   // stays valid until the next call on this context.
   int32_t (*sync_tool)(void *context, zembed_str name, zembed_str input, zembed_str *reply);
+  uint32_t (*backend)(void *context, uint32_t op, const uint8_t *path, uint32_t path_len,
+                      const uint8_t *arg, uint32_t arg_len, zembed_sink *sink);
 } zembed_host;
 
 int32_t zembed_sandbox_create(zembed_str options, const zembed_host *host, zembed_sandbox **out);
 int32_t zembed_sandbox_open(zembed_str options, const zembed_host *host, zembed_store *store, zembed_sandbox **out);
 int32_t zembed_store_memory(zembed_store **out);
+int32_t zembed_store_open(const char *path, const uint8_t *key, zembed_store **out);
+uint8_t *zembed_sink_reserve(zembed_sink *sink, uint32_t len);
 void zembed_store_release(zembed_store *store);
 int32_t zembed_sandbox_capabilities(zembed_sandbox *view, zembed_buf *out);
 int32_t zembed_sandbox_scope(zembed_sandbox *view, zembed_str options, zembed_sandbox **out);
@@ -219,6 +224,7 @@ int32_t zembed_job_snapshot(zembed_job *job, zembed_buf *out);
 int32_t zembed_job_answers(zembed_job *job, zembed_buf *out);
 void zembed_job_release(zembed_job *job);
 int32_t zembed_images_build(zembed_str scripts, zembed_buf *out);
+int32_t zembed_images_check(zembed_str image);
 void zembed_free(zembed_buf buf);
 
 #endif

@@ -6,6 +6,8 @@ const builtin = @import("builtin");
 const sdk = @import("sdk");
 const abi = @import("abi");
 const wire = @import("wire.zig");
+const backend = @import("backend.zig");
+const config = @import("config");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -40,6 +42,8 @@ const Host = extern struct {
     number: ?*const fn (?*anyopaque) callconv(.c) f64,
     bytes: ?*const fn (?*anyopaque, [*]u8, usize) callconv(.c) bool,
     sync_tool: ?*const fn (?*anyopaque, Str, Str, *Str) callconv(.c) i32,
+    /// Serves an fs tool created with `backend`. See `src/abi/backend.zig`.
+    backend: ?backend.Call,
 };
 
 /// The status of an error, by its name in the contract's table.
@@ -64,6 +68,8 @@ const Box = struct {
     arena: Arena,
     sandbox: Sandbox,
     host: Host,
+    /// The host's file storage, which the volume borrows while the box lives.
+    remote: backend.Remote = undefined,
     /// The job whose step runs now. Session events reach it through the JavaScript hook.
     sink: ?*Job = null,
     /// Live view handles. Each holds the box until released.
@@ -224,11 +230,13 @@ export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.San
 
 fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
     const arena = box.arena.allocator();
+    if (box.host.backend) |call| box.remote = .{ .gpa = gpa, .context = box.host.context, .call = call };
     const parsed = try wire.parseCreate(arena, text, .{
         .owner = box,
         .run = runAction,
         .send = unreachableSend,
         .on_event = sessionEvent,
+        .backend = if (box.host.backend != null) box.remote.backend() else null,
     });
     var options = parsed.create;
     options.store = store;
@@ -289,6 +297,37 @@ export fn zembed_sandbox_scope(handle: *Handle, options: Str, out: *?*Handle) i3
     const view = (if (handle.view) |v| v.scope(scope) else box.sandbox.scope(scope)) catch |err|
         return status(err);
     out.* = viewHandle(box, view) catch return comptime index("OutOfMemory");
+    return 0;
+}
+
+/// Grows the reply of the backend call that lent `sink` by `len` bytes for the host to fill.
+/// Returns null when the reply would pass 1 GiB or memory runs out.
+export fn zembed_sink_reserve(sink: *backend.Sink, len: u32) ?[*]u8 {
+    return sink.reserve(len);
+}
+
+/// Opens a store under a 32-byte key. A null path keeps files in this process, and a path
+/// opens SQLite in a core built with `-Dsqlite`. A null key draws one from the clock-free
+/// entropy of a temporary I/O instance.
+export fn zembed_store_open(path: ?[*:0]const u8, key: ?*const [32]u8, out: *?*sdk.Sandbox.Store) i32 {
+    out.* = null;
+    var secret: [32]u8 = undefined;
+    if (key) |k| secret = k.* else {
+        var threaded: Io.Threaded = .init(gpa, .{});
+        defer threaded.deinit();
+        threaded.io().random(&secret);
+    }
+    const opened = if (path) |p| opened: {
+        if (!config.sqlite) return comptime index("Unsupported");
+        break :opened sdk.stores.sqlite(std.mem.span(p), secret);
+    } else sdk.stores.memoryWithKey(gpa, secret);
+    var value = opened catch |err| return status(err);
+    const store = gpa.create(sdk.Sandbox.Store) catch {
+        value.deinit();
+        return comptime index("OutOfMemory");
+    };
+    store.* = value;
+    out.* = store;
     return 0;
 }
 
@@ -688,15 +727,35 @@ export fn zembed_job_answers(job: *Job, out: *Buf) i32 {
     return written(&writer, out);
 }
 
+/// Accepts an image that `zembed_images_build` wrote for this build's realm and library.
+export fn zembed_images_check(image: Str) i32 {
+    sdk.images.validate(image.slice()) catch |err| return status(err);
+    return 0;
+}
+
+const BuildJson = struct { scripts: []const []const u8, memoryBytes: u64 = 64 << 20 };
+
+/// Builds an image from a JSON list of scripts, or from `{"scripts":[...],"memoryBytes":n}`.
 export fn zembed_images_build(scripts: Str, out: *Buf) i32 {
     var arena = Arena.init(gpa);
     defer arena.deinit();
-    const list = std.json.parseFromSliceLeaky([]const []const u8, arena.allocator(), scripts.slice(), .{}) catch
-        return comptime index("InvalidJson");
+    const text = scripts.slice();
+    const options: BuildJson = if (std.mem.startsWith(u8, std.mem.trimStart(u8, text, " \t\r\n"), "["))
+        .{ .scripts = std.json.parseFromSliceLeaky([]const []const u8, arena.allocator(), text, .{}) catch
+            return comptime index("InvalidJson") }
+    else
+        std.json.parseFromSliceLeaky(BuildJson, arena.allocator(), text, .{}) catch
+            return comptime index("InvalidJson");
+    if (options.memoryBytes < 2 << 20 or options.memoryBytes > std.math.maxInt(u32)) return comptime index("Limit");
+    const list = options.scripts;
     // A failed build writes the error and the script's message, as the other SDKs report it.
     var diagnostic = Io.Writer.Allocating.init(gpa);
     defer diagnostic.deinit();
-    const image = sdk.images.build(gpa, .{ .scripts = list, .diagnostic = &diagnostic.writer }) catch |err| {
+    const image = sdk.images.build(gpa, .{
+        .scripts = list,
+        .memory_bytes = options.memoryBytes,
+        .diagnostic = &diagnostic.writer,
+    }) catch |err| {
         var message = Io.Writer.Allocating.init(gpa);
         defer message.deinit();
         message.writer.print("{t}: {s}", .{ err, diagnostic.written() }) catch return comptime index("OutOfMemory");

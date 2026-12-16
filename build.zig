@@ -322,7 +322,8 @@ pub fn build(b: *std.Build) void {
     }
 
     const native_options = b.addOptions();
-    native_options.addOption(bool, "sqlite", b.option(bool, "sqlite", "Link the Rust SQLite adapter") orelse false);
+    const with_sqlite = b.option(bool, "sqlite", "Link the SQLite store adapter") orelse false;
+    native_options.addOption(bool, "sqlite", with_sqlite);
     const bridge = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig"), .imports = &.{
         .{ .name = "abi", .module = abi_module },
         .{ .name = "files", .module = volume },
@@ -351,7 +352,7 @@ pub fn build(b: *std.Build) void {
     b.step("rust", "Build the native Rust bridge").dependOn(&b.addInstallArtifact(rust, .{}).step);
 
     // The sandbox core's C ABI (src/abi/exports.zig, include/zembed.h), which the Swift SDK links.
-    const core_lib = coreLibrary(b, target, optimize, realm_stored, abi_module);
+    const core_lib = coreLibrary(b, target, optimize, realm_stored, abi_module, with_sqlite);
     const core_step = b.step("core", "Build the sandbox core's static C library and header");
     core_step.dependOn(&b.addInstallArtifact(core_lib, .{}).step);
     core_step.dependOn(&b.addInstallFile(b.path("include/zembed.h"), "include/zembed.h").step);
@@ -367,7 +368,7 @@ pub fn build(b: *std.Build) void {
     // The xcframework links the image `-Dlib` selects, as Cargo features select Rust's. Its
     // default esnext image keeps snapshots and images compatible with the other default SDKs.
     for (swift_targets) |entry| {
-        const swift_lib = coreLibrary(b, b.resolveTargetQuery(entry.query), .safe, realm_stored, abi_module);
+        const swift_lib = coreLibrary(b, b.resolveTargetQuery(entry.query), .safe, realm_stored, abi_module, false);
         const install = b.addInstallArtifact(swift_lib, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("swift/{s}", .{entry.name}) } } });
         swift_step.dependOn(&install.step);
         swift_xcframework.addArg("-library");
@@ -386,7 +387,7 @@ pub fn build(b: *std.Build) void {
     // The sandbox core for JavaScript hosts: the C ABI as a wasm32-wasi reactor.
     {
         const wasm_core_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
-        const core_wasm_lib = coreLibrary(b, wasm_core_target, .small, realm_image, abi_module);
+        const core_wasm_lib = coreLibrary(b, wasm_core_target, .small, realm_image, abi_module, false);
         const core_wasm = b.addExecutable(.{ .name = "zembed-core", .root_module = core_wasm_lib.root_module });
         core_wasm.entry = .disabled;
         core_wasm.rdynamic = true;
@@ -1314,6 +1315,7 @@ fn coreLibrary(
     optimize: std.builtin.OptimizeMode,
     realm: *std.Build.Module,
     abi: *std.Build.Module,
+    sqlite: bool,
 ) *std.Build.Step.Compile {
     const engine = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = target, .optimize = optimize });
     const backend = b.createModule(.{
@@ -1346,6 +1348,10 @@ fn coreLibrary(
         .strip = optimize != .debug,
         .imports = &.{ .{ .name = "sdk", .module = sdk }, .{ .name = "abi", .module = abi } },
     }) });
+    // A SQLite store links the host's sqlite3, so only a core built with `-Dsqlite` opens one.
+    const options = b.addOptions();
+    options.addOption(bool, "sqlite", sqlite);
+    lib.root_module.addOptions("config", options);
     lib.link_function_sections = true;
     lib.bundle_compiler_rt = true;
     return lib;
