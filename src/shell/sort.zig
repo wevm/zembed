@@ -5,6 +5,8 @@
 //! Version order is `filevercmp` from gnulib (lib/filevercmp.c).
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice a command holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const interp = @import("interp.zig");
@@ -72,6 +74,8 @@ const Options = struct {
 };
 
 fn usage(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     const text = a.print(
         "sort: " ++ fmt ++ "\nTry 'sort --help' for more information.\n",
@@ -84,17 +88,21 @@ fn usage(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
 
 /// Parses `F[.C][OPTS][,F[.C][OPTS]]`. Returns null for a bad spec.
 fn parseKey(spec: Bytes) ?Key {
+    assert(spec.len <= max_len);
     var k: Key = .{ .sfield = 0 };
     var i: usize = 0;
     const num = struct {
         fn f(s: Bytes, pos: *usize) ?u32 {
+            assert(s.len <= max_len);
             const start = pos.*;
+            assert(start <= s.len);
             while (pos.* < s.len and std.ascii.isDigit(s[pos.*])) pos.* += 1;
             if (pos.* == start) return null;
             return std.fmt.parseInt(u32, s[start..pos.*], 10) catch null;
         }
     }.f;
     k.sfield = num(spec, &i) orelse return null;
+    assert(i > 0);
     if (k.sfield == 0) return null;
     if (i < spec.len and spec[i] == '.') {
         i += 1;
@@ -122,6 +130,8 @@ fn blank(c: u8) bool {
 
 /// Returns the offset where field `f` (1-based) starts.
 fn fieldStart(line: Bytes, f: u32, sep: ?u8) usize {
+    assert(f > 0);
+    assert(line.len <= max_len);
     var i: usize = 0;
     var n: u32 = 1;
     while (n < f and i < line.len) : (n += 1) {
@@ -137,6 +147,8 @@ fn fieldStart(line: Bytes, f: u32, sep: ?u8) usize {
 }
 
 fn fieldEnd(line: Bytes, start: usize, sep: ?u8) usize {
+    assert(start <= line.len);
+    assert(line.len <= max_len);
     if (sep) |s| return std.mem.findScalarPos(u8, line, start, s) orelse line.len;
     var i = start;
     while (i < line.len and blank(line[i])) i += 1;
@@ -146,6 +158,8 @@ fn fieldEnd(line: Bytes, start: usize, sep: ?u8) usize {
 
 /// Returns the bytes a key covers in a line.
 fn keyText(line: Bytes, k: Key, sep: ?u8) Bytes {
+    assert(k.sfield > 0);
+    assert(line.len <= max_len);
     var s = fieldStart(line, k.sfield, sep);
     if (k.order.blanks) while (s < line.len and blank(line[s])) {
         s += 1;
@@ -173,17 +187,21 @@ fn order3(x: anytype, y: @TypeOf(x)) i32 {
 
 /// Parses the number at the start of a key, after blanks, as `-n` reads it.
 fn numeric(s: Bytes) f64 {
+    assert(s.len <= max_len);
     var i: usize = 0;
     while (i < s.len and blank(s[i])) i += 1;
     const start = i;
+    assert(start <= s.len);
     if (i < s.len and s[i] == '-') i += 1;
     while (i < s.len and (std.ascii.isDigit(s[i]) or s[i] == '.')) i += 1;
     return std.fmt.parseFloat(f64, s[start..i]) catch 0;
 }
 
 fn general(s: Bytes) ?f64 {
+    assert(s.len <= max_len);
     const t = std.mem.trim(u8, s, " \t");
     var end = t.len;
+    assert(end <= s.len);
     for (0..t.len + 1) |_| {
         if (end == 0) return null;
         if (std.fmt.parseFloat(f64, t[0..end])) |v| return v else |_| end -= 1;
@@ -192,12 +210,15 @@ fn general(s: Bytes) ?f64 {
 }
 
 fn human(s: Bytes) struct { suffix: i32, value: f64 } {
+    assert(s.len <= max_len);
     var i: usize = 0;
     while (i < s.len and blank(s[i])) i += 1;
     const start = i;
+    assert(start <= s.len);
     if (i < s.len and s[i] == '-') i += 1;
     while (i < s.len and (std.ascii.isDigit(s[i]) or s[i] == '.')) i += 1;
     const v = std.fmt.parseFloat(f64, s[start..i]) catch 0;
+    assert(i >= start);
     const units = "KMGTPEZYRQ";
     const suffix: i32 = if (i < s.len) blk: {
         const c = std.ascii.toUpper(s[i]);
@@ -208,9 +229,11 @@ fn human(s: Bytes) struct { suffix: i32, value: f64 } {
 }
 
 fn month(s: Bytes) u32 {
+    assert(s.len <= max_len);
     const t = std.mem.trimStart(u8, s, " \t");
     if (t.len < 3) return 0;
     const names = "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC";
+    assert(names.len == 36);
     for (0..12) |k| {
         if (std.ascii.eqlIgnoreCase(t[0..3], names[k * 3 ..][0..3])) return @intCast(k + 1);
     }
@@ -227,10 +250,13 @@ fn verOrder(c: ?u8) i32 {
 
 /// Debian's version comparison, which `filevercmp` runs on names without their suffixes.
 fn verrevcmp(a: Bytes, b: Bytes) i32 {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     var i: usize = 0;
     var j: usize = 0;
     const at = struct {
         fn f(s: Bytes, k: usize) ?u8 {
+            assert(s.len <= max_len);
             return if (k < s.len) s[k] else null;
         }
     }.f;
@@ -262,6 +288,7 @@ fn verrevcmp(a: Bytes, b: Bytes) i32 {
 
 /// Returns where a name's suffix, `(\.[A-Za-z~][A-Za-z0-9~]*)*$`, starts.
 fn suffixStart(s: Bytes) usize {
+    assert(s.len <= max_len);
     var pos: usize = s.len;
     var in_suffix = false;
     for (s, 0..) |c, i| {
@@ -279,9 +306,13 @@ fn suffixStart(s: Bytes) usize {
 }
 
 fn filevercmp(a: Bytes, b: Bytes) i32 {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     if (std.mem.eql(u8, a, b)) return 0;
     const pa = a[0..suffixStart(a)];
     const pb = b[0..suffixStart(b)];
+    assert(pa.len <= a.len);
+    assert(pb.len <= b.len);
     const r = if (std.mem.eql(u8, pa, pb)) verrevcmp(a, b) else verrevcmp(pa, pb);
     if (r != 0) return r;
     return switch (std.mem.order(u8, a, b)) {
@@ -293,8 +324,10 @@ fn filevercmp(a: Bytes, b: Bytes) i32 {
 
 /// Drops the bytes `-d` and `-i` ignore and folds case for `-f`.
 fn filtered(a: Allocator, s: Bytes, o: Order) Allocator.Error!Bytes {
+    assert(s.len <= max_len);
     if (!o.dictionary and !o.printable and !o.fold) return s;
     var out: std.ArrayList(u8) = .empty;
+    assert(out.items.len == 0);
     for (s) |c| {
         if (o.dictionary and !(std.ascii.isAlphanumeric(c) or blank(c))) continue;
         if (o.printable and !std.ascii.isPrint(c)) continue;
@@ -304,6 +337,8 @@ fn filtered(a: Allocator, s: Bytes, o: Order) Allocator.Error!Bytes {
 }
 
 fn compareKey(a: Allocator, x: Bytes, y: Bytes, o: Order) Allocator.Error!i32 {
+    assert(x.len <= max_len);
+    assert(y.len <= max_len);
     const r: i32 = blk: {
         if (o.numeric) break :blk order3(numeric(x), numeric(y));
         if (o.general) {
@@ -324,7 +359,9 @@ fn compareKey(a: Allocator, x: Bytes, y: Bytes, o: Order) Allocator.Error!i32 {
         if (o.month) break :blk order3(month(x), month(y));
         if (o.version) break :blk filevercmp(x, y);
         const fx = try filtered(a, x, o);
+        assert(fx.len <= x.len);
         const fy = try filtered(a, y, o);
+        assert(fy.len <= y.len);
         break :blk switch (std.mem.order(u8, fx, fy)) {
             .lt => -1,
             .gt => 1,
@@ -341,10 +378,13 @@ const Ctx = struct {
 
     /// Compares two lines by every key, then, unless `-s` or `-u`, by all their bytes.
     fn compare(c: *Ctx, x: Bytes, y: Bytes) i32 {
+        assert(x.len <= max_len);
+        assert(y.len <= max_len);
         const o = c.o;
         for (o.keys.items) |k0| {
             var k = k0;
             if (!k.order.any()) k.order = o.global;
+            assert(k.sfield > 0);
             const r = compareKey(c.a, keyText(x, k, o.sep), keyText(y, k, o.sep), k.order) catch {
                 c.failed = true;
                 return 0;
@@ -368,14 +408,18 @@ const Ctx = struct {
     }
 
     fn less(c: *Ctx, x: Bytes, y: Bytes) bool {
+        assert(x.len <= max_len);
+        assert(y.len <= max_len);
         return c.compare(x, y) < 0;
     }
 };
 
 fn longOption(sh: *Shell, o: *Options, arg: Bytes) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(arg.len >= 2);
     const eq = std.mem.findScalar(u8, arg, '=');
     const name = arg[2 .. eq orelse arg.len];
+    assert(name.len <= arg.len);
     const v = if (eq) |e| arg[e + 1 ..] else "";
     const eql = std.mem.eql;
     if (eql(u8, name, "sort")) {
@@ -420,7 +464,11 @@ fn longOption(sh: *Shell, o: *Options, arg: Bytes) Error!?u8 {
 }
 
 fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const arg = argv[i.*];
+    assert(arg.len >= 2);
+    assert(arg[0] == '-');
     if (std.mem.startsWith(u8, arg, "--")) return longOption(sh, o, arg);
     var k: usize = 1;
     while (k < arg.len) : (k += 1) {
@@ -474,6 +522,7 @@ fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize)
 
 /// Runs `sort` with its arguments.
 pub fn sort(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     const a = sh.alloc();
     var o: Options = .{};
@@ -510,6 +559,7 @@ pub fn sort(sh: *Shell, argv: []const Bytes) Error!u8 {
         }
     }
     var ctx: Ctx = .{ .a = a, .o = &o };
+    assert(o.files.items.len > 0);
     if (o.check != 0) return check(sh, &ctx, lines.items);
     std.mem.sort(Bytes, lines.items, &ctx, Ctx.less);
     var out: std.ArrayList(u8) = .empty;
@@ -531,10 +581,12 @@ pub fn sort(sh: *Shell, argv: []const Bytes) Error!u8 {
 }
 
 fn check(sh: *Shell, ctx: *Ctx, lines: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(ctx.o.check != 0);
     for (lines, 0..) |line, k| {
         if (k == 0) continue;
         const r = ctx.compare(lines[k - 1], line);
+        assert(k > 0);
         if (r > 0 or (ctx.o.unique and r == 0)) {
             if (ctx.o.check == 'c') {
                 const name = if (std.mem.eql(

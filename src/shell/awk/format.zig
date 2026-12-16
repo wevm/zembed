@@ -3,6 +3,8 @@
 //! its value from the arguments in order, and a missing argument reads as empty.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const value = @import("value.zig");
@@ -52,6 +54,7 @@ pub fn sprintf(
 }
 
 fn takeArg(args: []const Value, next: *usize) Value {
+    assert(args.len <= max_len);
     defer next.* += 1;
     return if (next.* < args.len) args[next.*] else .{};
 }
@@ -65,6 +68,8 @@ fn conversion(
     next: *usize,
     options: Options,
 ) Allocator.Error!usize {
+    assert(fmt.len <= max_len);
+    assert(args.len <= max_len);
     var spec: Spec = .{};
     var i = at + 1;
     while (i < fmt.len) : (i += 1) switch (fmt[i]) {
@@ -109,6 +114,7 @@ fn conversion(
 }
 
 fn digits(fmt: Bytes, from: usize, n: *u32) usize {
+    assert(fmt.len <= max_len);
     var i = from;
     while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1)
         n.* = @min(n.* *% 10 +% (fmt[i] - '0'), 4096);
@@ -142,6 +148,7 @@ fn convert(a: Allocator, spec: Spec, conv: u8, arg: Value, options: Options) All
 
 /// The length of the first `n` UTF-8 characters of `s`.
 fn charPrefix(s: Bytes, n: u32) usize {
+    assert(s.len <= max_len);
     var i: usize = 0;
     var k: u32 = 0;
     while (i < s.len and k < n) : (k += 1) {
@@ -175,6 +182,7 @@ fn integer(a: Allocator, spec: Spec, n: f64) Allocator.Error!Bytes {
 
 /// Pads digits with zeros to the precision. A zero precision prints zero as nothing.
 fn precise(a: Allocator, spec: Spec, text: Bytes) Allocator.Error!Bytes {
+    assert(text.len <= max_len);
     const p = spec.precision orelse return text;
     if (p == 0 and std.mem.eql(u8, text, "0")) return "";
     if (text.len >= p) return text;
@@ -223,6 +231,7 @@ fn pad(
     conv: u8,
     body: Bytes,
 ) Allocator.Error!void {
+    assert(body.len <= max_len);
     const len = if (conv == 's' or conv == 'c')
         std.unicode.utf8CountCodepoints(body) catch body.len
     else

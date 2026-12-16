@@ -34,6 +34,8 @@ pub const List = struct {
 };
 
 fn control(sh: *Shell, word: Bytes) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const value = sh.scalar("HISTCONTROL") orelse return false;
     var it = std.mem.splitScalar(u8, value, ':');
     while (it.next()) |part| {
@@ -46,6 +48,8 @@ fn control(sh: *Shell, word: Bytes) bool {
 }
 
 fn ignored(sh: *Shell, line: Bytes) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const value = sh.scalar("HISTIGNORE") orelse return false;
     var it = std.mem.splitScalar(u8, value, ':');
     while (it.next()) |text| {
@@ -63,6 +67,8 @@ fn ignored(sh: *Shell, line: Bytes) Error!bool {
 
 /// Adds a line the shell read, unless HISTCONTROL or HISTIGNORE leaves it out.
 pub fn record(sh: *Shell, line: Bytes) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const list = &sh.history;
     if (line.len == 0) return;
     if (control(sh, "ignorespace") and line[0] == ' ') return;
@@ -82,6 +88,7 @@ pub fn record(sh: *Shell, line: Bytes) Error!void {
 }
 
 fn add(sh: *Shell, line: Bytes) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
     const list = &sh.history;
     if (list.lines.items.len >= max_entries) {
         sh.gpa.free(list.lines.orderedRemove(0));
@@ -93,6 +100,7 @@ fn add(sh: *Shell, line: Bytes) Error!void {
 
 /// Reads the history file into the list, skipping its timestamp lines.
 pub fn load(sh: *Shell) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
     if (sh.history.lines.items.len > 0) return;
     const path = sh.scalar("HISTFILE") orelse return;
     if (path.len == 0) return;
@@ -112,6 +120,8 @@ pub fn load(sh: *Shell) Error!void {
 
 /// Appends the lines no `history -a` wrote to the history file, as an exiting shell does.
 pub fn save(sh: *Shell) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (!sh.env.options.history) return;
     const path = sh.scalar("HISTFILE") orelse return;
     if (path.len == 0) return;
@@ -119,6 +129,8 @@ pub fn save(sh: *Shell) Error!void {
 }
 
 fn writeAll(sh: *Shell, path: Bytes) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var out: std.ArrayList(u8) = .empty;
     const a = sh.alloc();
     for (sh.history.lines.items) |l| {
@@ -129,6 +141,8 @@ fn writeAll(sh: *Shell, path: Bytes) Error!void {
 }
 
 fn appendNew(sh: *Shell, path: Bytes) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var out: std.ArrayList(u8) = .empty;
     const a = sh.alloc();
     const items = sh.history.lines.items;
@@ -158,6 +172,8 @@ const Request = struct {
 };
 
 fn usage(sh: *Shell) void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     sh.report(
         "history: usage: history [-c] [-d offset] [n] or history -anrw [filename] or " ++
             "history -ps arg [arg...]",
@@ -169,6 +185,7 @@ fn usage(sh: *Shell) void {
 const Parsed = union(enum) { ok: Request, fail: u8 };
 
 fn parse(sh: *Shell, argv: []const Bytes) Parsed {
+    assert(sh.frames.items.len <= interp.max_frames);
     var r: Request = .{};
     var i: u32 = 1;
     while (i < argv.len) : (i += 1) {
@@ -245,6 +262,7 @@ pub fn builtin(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn store(sh: *Shell, rest: []const Bytes, clear: bool) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     if (clear) {
         for (sh.history.lines.items) |l| sh.gpa.free(l);
         sh.history.lines.clearRetainingCapacity();
@@ -259,11 +277,14 @@ fn store(sh: *Shell, rest: []const Bytes, clear: bool) Error!u8 {
 }
 
 fn number(sh: *Shell, text: Bytes) ?i64 {
-    _ = sh;
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     return std.fmt.parseInt(i64, text, 10) catch null;
 }
 
 fn delete(sh: *Shell, offset: Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const items = sh.history.lines.items;
     const base: i64 = sh.history.base;
     const count: i64 = @intCast(items.len);
@@ -283,16 +304,21 @@ fn delete(sh: *Shell, offset: Bytes) Error!u8 {
 }
 
 fn removeAt(sh: *Shell, at: usize) void {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(at < sh.history.lines.items.len);
     sh.gpa.free(sh.history.lines.orderedRemove(at));
 }
 
 fn badOffset(sh: *Shell, offset: Bytes) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     sh.report("history: {s}: history position out of range", .{offset});
     return 1;
 }
 
 fn fileOp(sh: *Shell, r: Request) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const path = if (r.rest.len > 0) r.rest[0] else sh.scalar("HISTFILE") orelse "";
     if (path.len == 0) return 0;
     switch (r.file_op) {
@@ -317,6 +343,7 @@ fn fileOp(sh: *Shell, r: Request) Error!u8 {
 
 /// Drops the oldest lines past HISTSIZE.
 fn trim(sh: *Shell) void {
+    assert(sh.frames.items.len <= interp.max_frames);
     const text = sh.scalar("HISTSIZE") orelse return;
     const size = std.fmt.parseInt(u32, text, 10) catch return;
     const list = &sh.history;
@@ -328,6 +355,8 @@ fn trim(sh: *Shell) void {
 }
 
 fn printList(sh: *Shell, rest: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     trim(sh);
     const items = sh.history.lines.items;
     var from: usize = 0;
@@ -350,6 +379,8 @@ fn printList(sh: *Shell, rest: []const Bytes) Error!u8 {
 
 /// The event a history designator names, or null when none matches.
 fn event(sh: *Shell, spec: Bytes) ?Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const items = sh.history.lines.items;
     if (items.len == 0) return null;
     if (std.mem.eql(u8, spec, "!")) return items[items.len - 1];
@@ -370,6 +401,7 @@ fn event(sh: *Shell, spec: Bytes) ?Bytes {
 /// Expands history designators in a line: `!!`, `!N`, `!-N` and `!PREFIX`. Returns null
 /// when the line has none, and error.Expansion after a failed event.
 pub fn expandLine(sh: *Shell, line: Bytes) Error!?Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
     if (std.mem.findScalar(u8, line, '!') == null) return null;
     const a = sh.alloc();
     var out: std.ArrayList(u8) = .empty;
@@ -435,6 +467,8 @@ pub fn fc(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn fcList(sh: *Shell, rest: []const Bytes, numbers: bool, reverse: bool) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const all = sh.history.lines.items;
     if (all.len < 2) return 0;
     const items = all[0 .. all.len - 1];
@@ -468,6 +502,7 @@ fn fcList(sh: *Shell, rest: []const Bytes, numbers: bool, reverse: bool) Error!u
 /// The index an `fc` operand names among the lines before the current one: a number, an
 /// offset back from the current line, or the newest line that starts with a prefix.
 fn position(sh: *Shell, text: Bytes, count: i64) ?i64 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(count > 0);
     if (std.fmt.parseInt(i64, text, 10)) |n| {
         if (n <= 0) return count + @min(n, -1);
@@ -483,6 +518,8 @@ fn position(sh: *Shell, text: Bytes, count: i64) ?i64 {
 }
 
 fn rerun(sh: *Shell, rest: []const Bytes) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const items = sh.history.lines.items;
     if (items.len < 2) return 1;
     const count: i64 = @intCast(items.len - 1);

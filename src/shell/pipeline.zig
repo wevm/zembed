@@ -168,7 +168,7 @@ pub const Process = struct {
             self.writing = false;
         }
         if (result.stdout.len == 0) self.diagnostic = true;
-        assert(!self.diagnostic or result.stdout.len == 0);
+        if (self.diagnostic) assert(result.stdout.len == 0);
         const bytes = if (self.diagnostic) result.stderr else result.stdout;
         if (bytes.len == 0) return .{ .exit = result.status };
         const dest = if (self.diagnostic) self.err else self.out;

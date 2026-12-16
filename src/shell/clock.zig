@@ -3,6 +3,8 @@
 //! standard's `strftime` in the C locale.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
@@ -48,8 +50,10 @@ pub fn civil(epoch: i64) Civil {
     const y = yoe + era * 400 + @intFromBool(m <= 2);
     const starts = [_]u16{ 0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334 };
     const yday = starts[m - 1] + d - 1 + @as(u16, @intFromBool(m > 2 and leap(y)));
-    assert(m >= 1 and m <= 12);
-    assert(d >= 1 and d <= 31);
+    assert(m >= 1);
+    assert(m <= 12);
+    assert(d >= 1);
+    assert(d <= 31);
     return .{
         .year = y,
         .month = m,
@@ -69,6 +73,7 @@ pub fn strftime(
     fmt: Bytes,
     epoch: i64,
 ) Allocator.Error!void {
+    assert(fmt.len <= max_len);
     const t = civil(epoch);
     var i: usize = 0;
     while (i < fmt.len) : (i += 1) {

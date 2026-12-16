@@ -7,6 +7,8 @@
 //! space, and every loop is bounded by the input and the script's length.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const Allocator = std.mem.Allocator;
@@ -57,6 +59,8 @@ const Options = struct {
 };
 
 fn fail(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const text = sh.alloc().print("sed: " ++ fmt ++ "\n", args) catch return 4;
     sh.write(2, text) catch {};
     return 1;
@@ -73,14 +77,20 @@ const Parser = struct {
     last_re: ?regex.Regex = null,
 
     fn peek(p: *Parser) u8 {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         return if (p.i < p.src.len) p.src[p.i] else 0;
     }
 
     fn skipSpace(p: *Parser) void {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         while (p.i < p.src.len and (p.src[p.i] == ' ' or p.src[p.i] == '\t')) p.i += 1;
     }
 
     fn number(p: *Parser) u64 {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         var n: u64 = 0;
         while (p.i < p.src.len and std.ascii.isDigit(p.src[p.i])) : (p.i += 1) {
             n = n *| 10 +| (p.src[p.i] - '0');
@@ -90,6 +100,8 @@ const Parser = struct {
 
     /// Reads text up to an unescaped delimiter. A newline written `\n` stays escaped.
     fn delimited(p: *Parser, delim: u8) Error!?Bytes {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         const a = p.sh.alloc();
         var out: std.ArrayList(u8) = .empty;
         while (p.i < p.src.len) : (p.i += 1) {
@@ -120,6 +132,8 @@ const Parser = struct {
     }
 
     fn compileRe(p: *Parser, text: Bytes, fold: bool) Error!?regex.Regex {
+        assert(p.i <= p.src.len);
+        assert(text.len <= max_len);
         if (text.len == 0) return null;
         const a = p.sh.alloc();
         const ere = if (p.o.extended) text else try regex.fromBasic(a, text);
@@ -130,6 +144,8 @@ const Parser = struct {
     }
 
     fn address(p: *Parser) Error!?Addr {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         const c = p.peek();
         if (std.ascii.isDigit(c)) {
             const n = p.number();
@@ -160,6 +176,8 @@ const Parser = struct {
 };
 
 fn bracketEnd(src: Bytes, open: usize) usize {
+    assert(src.len <= max_len);
+    assert(src.len <= max_len);
     var i = open + 1;
     if (i < src.len and src[i] == '^') i += 1;
     if (i < src.len and src[i] == ']') i += 1;
@@ -178,6 +196,7 @@ fn bracketEnd(src: Bytes, open: usize) usize {
 
 /// Turns `\n` and `\t` in an expression into the bytes they name.
 fn escapes(a: Allocator, text: Bytes) Error!Bytes {
+    assert(text.len <= max_len);
     if (std.mem.findScalar(u8, text, '\\') == null) return text;
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
@@ -199,6 +218,8 @@ fn escapes(a: Allocator, text: Bytes) Error!Bytes {
 }
 
 fn parseScript(sh: *Shell, o: *const Options) Error!?[]Cmd {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var p: Parser = .{ .sh = sh, .o = o, .src = o.script.items };
     for (0..p.src.len + 1) |_| {
         while (p.i < p.src.len and std.mem.findScalar(u8, " \t\n;", p.src[p.i]) != null) p.i += 1;
@@ -220,6 +241,8 @@ fn parseScript(sh: *Shell, o: *const Options) Error!?[]Cmd {
 }
 
 fn resolveLabels(sh: *Shell, cmds: []Cmd) Error!?void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     for (cmds) |*c| {
         if (c.op != 'b' and c.op != 't' and c.op != 'T') continue;
         if (c.text.len == 0) {
@@ -237,6 +260,8 @@ fn resolveLabels(sh: *Shell, cmds: []Cmd) Error!?void {
 }
 
 fn parseOne(p: *Parser) Error!bool {
+    assert(p.i <= p.src.len);
+    assert(p.src.len <= max_len);
     var cmd: Cmd = .{ .op = 0 };
     cmd.a1 = try p.address();
     if (cmd.a1 != null and p.peek() == ',') {
@@ -261,6 +286,8 @@ fn parseOne(p: *Parser) Error!bool {
 }
 
 fn finishCmd(p: *Parser, cmd: *Cmd) Error!bool {
+    assert(p.i <= p.src.len);
+    assert(p.src.len <= max_len);
     const a = p.sh.alloc();
     switch (cmd.op) {
         '{' => try p.blocks.append(a, @intCast(p.cmds.items.len)),
@@ -298,12 +325,16 @@ fn finishCmd(p: *Parser, cmd: *Cmd) Error!bool {
 }
 
 fn label(p: *Parser) Bytes {
+    assert(p.i <= p.src.len);
+    assert(p.src.len <= max_len);
     const start = p.i;
     while (p.i < p.src.len and p.src[p.i] != '\n' and p.src[p.i] != ';') p.i += 1;
     return std.mem.trim(u8, p.src[start..p.i], " \t");
 }
 
 fn fileArg(p: *Parser) Bytes {
+    assert(p.i <= p.src.len);
+    assert(p.src.len <= max_len);
     p.skipSpace();
     const start = p.i;
     while (p.i < p.src.len and p.src[p.i] != '\n') p.i += 1;
@@ -312,6 +343,8 @@ fn fileArg(p: *Parser) Bytes {
 
 /// Reads the text of `a`, `i` or `c`: GNU's one-line form or the `\` newline form.
 fn textArg(p: *Parser) Error!Bytes {
+    assert(p.i <= p.src.len);
+    assert(p.src.len <= max_len);
     const a = p.sh.alloc();
     p.skipSpace();
     if (p.peek() == '\\') {
@@ -333,6 +366,8 @@ fn textArg(p: *Parser) Error!Bytes {
 }
 
 fn parseSubst(p: *Parser, cmd: *Cmd) Error!bool {
+    assert(p.i <= p.src.len);
+    assert(p.src.len <= max_len);
     const a = p.sh.alloc();
     if (p.i >= p.src.len) return false;
     const delim = p.src[p.i];
@@ -381,6 +416,8 @@ fn parseSubst(p: *Parser, cmd: *Cmd) Error!bool {
 }
 
 fn parseY(p: *Parser, cmd: *Cmd) Error!bool {
+    assert(p.i <= p.src.len);
+    assert(p.src.len <= max_len);
     if (p.i >= p.src.len) return false;
     const delim = p.src[p.i];
     p.i += 1;
@@ -421,10 +458,14 @@ const Exec = struct {
     delim: u8 = '\n',
 
     fn isLast(x: *const Exec) bool {
+        assert(x.sh.frames.items.len <= interp.max_frames);
+        assert(x.pattern.items.len <= max_len);
         return x.pos >= x.input.lines.len;
     }
 
     fn emit(x: *Exec, text: Bytes, newline: bool) Error!void {
+        assert(x.sh.frames.items.len <= interp.max_frames);
+        assert(text.len <= max_len);
         const a = x.sh.alloc();
         try x.out.appendSlice(a, text);
         if (newline) try x.out.append(a, x.delim);
@@ -432,6 +473,8 @@ const Exec = struct {
 
     /// Prints the pattern space, without the newline the last input line lacked.
     fn emitPattern(x: *Exec) Error!void {
+        assert(x.sh.frames.items.len <= interp.max_frames);
+        assert(x.pattern.items.len <= max_len);
         const bare = x.isLast() and x.input.bare_end;
         try x.emit(x.pattern.items, !bare);
     }
@@ -441,6 +484,8 @@ const Exec = struct {
 const Write = struct { path: Bytes, data: std.ArrayList(u8) = .empty };
 
 fn matchAddr(x: *Exec, addr: Addr) Error!bool {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
     return switch (addr) {
         .line => |n| x.lineno == n,
         .last => x.isLast(),
@@ -458,11 +503,15 @@ fn matchAddr(x: *Exec, addr: Addr) Error!bool {
 }
 
 fn selected(x: *Exec, cmd: *Cmd) Error!bool {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
     const hit = try selectRange(x, cmd);
     return hit != cmd.negate;
 }
 
 fn selectRange(x: *Exec, cmd: *Cmd) Error!bool {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
     const a1 = cmd.a1 orelse return true;
     const a2 = cmd.a2 orelse return matchAddr(x, a1);
     if (cmd.active) {
@@ -501,6 +550,8 @@ fn selectRange(x: *Exec, cmd: *Cmd) Error!bool {
 }
 
 fn caseApply(a: Allocator, out: *std.ArrayList(u8), text: Bytes, mode: u8, once: *u8) Error!void {
+    assert(text.len <= max_len);
+    assert(text.len <= max_len);
     for (text) |c| {
         var ch = c;
         const how = if (once.* != 0) once.* else mode;
@@ -517,6 +568,8 @@ fn replacement(
     repl: Bytes,
     caps: []const ?regex.Span,
 ) Error!void {
+    assert(repl.len <= max_len);
+    assert(caps.len <= max_len);
     const a = x.sh.alloc();
     const s = x.pattern.items;
     var mode: u8 = 0;
@@ -553,6 +606,8 @@ fn replacement(
 }
 
 fn substitute(x: *Exec, cmd: *const Cmd) Error!bool {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
     const a = x.sh.alloc();
     const re = cmd.re orelse x.last_re orelse return false;
     x.last_re = re;
@@ -588,12 +643,16 @@ fn substitute(x: *Exec, cmd: *const Cmd) Error!bool {
 }
 
 fn transliterate(x: *Exec, cmd: *const Cmd) void {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
     for (x.pattern.items) |*c| {
         if (std.mem.findScalar(u8, cmd.text, c.*)) |k| c.* = cmd.replacement[k];
     }
 }
 
 fn listLine(x: *Exec) Error!void {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
     const a = x.sh.alloc();
     var line: std.ArrayList(u8) = .empty;
     var width: usize = 0;
@@ -621,6 +680,8 @@ fn listLine(x: *Exec) Error!void {
 }
 
 fn writeTo(x: *Exec, path: Bytes, text: Bytes) Error!void {
+    assert(path.len <= max_len);
+    assert(text.len <= max_len);
     const a = x.sh.alloc();
     if (std.mem.eql(u8, path, "/dev/stdout")) return x.emit(text, true);
     if (std.mem.eql(u8, path, "/dev/stderr")) {
@@ -642,6 +703,8 @@ fn writeTo(x: *Exec, path: Bytes, text: Bytes) Error!void {
 const Flow = enum { next, end_print, end_quiet, restart, quit };
 
 fn step(x: *Exec, pc: *u32) Error!Flow {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
     const cmd = &x.cmds[pc.*];
     if (!try selected(x, cmd)) {
         pc.* = if (cmd.op == '{') cmd.target else pc.* + 1;
@@ -692,6 +755,8 @@ fn step(x: *Exec, pc: *u32) Error!Flow {
 }
 
 fn step2(x: *Exec, cmd: *const Cmd) Error!Flow {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
     const a = x.sh.alloc();
     switch (cmd.op) {
         'l' => try listLine(x),
@@ -741,6 +806,7 @@ fn step2(x: *Exec, cmd: *const Cmd) Error!Flow {
 }
 
 fn readLine(x: *Exec, append: bool) Error!void {
+    assert(x.sh.frames.items.len <= interp.max_frames);
     const a = x.sh.alloc();
     assert(x.pos < x.input.lines.len);
     const line = x.input.lines[x.pos];
@@ -753,12 +819,16 @@ fn readLine(x: *Exec, append: bool) Error!void {
 }
 
 fn flushQueue(x: *Exec) Error!void {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
     try x.out.appendSlice(x.sh.alloc(), x.queue.items);
     x.queue = .empty;
 }
 
 /// Runs the script over one input stream.
 fn runStream(x: *Exec) Error!void {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
     var restart = false;
     const bound = x.cmds.len * 64 + 1024;
     while (restart or !x.isLast()) {
@@ -782,6 +852,8 @@ fn runStream(x: *Exec) Error!void {
 }
 
 fn split(a: Allocator, data: Bytes, delim: u8, name: Bytes) Error!Input {
+    assert(data.len <= max_len);
+    assert(name.len <= max_len);
     var lines: std.ArrayList(Bytes) = .empty;
     if (data.len == 0) return .{ .lines = &.{}, .bare_end = false, .name = name };
     const ends = data[data.len - 1] == delim;
@@ -791,6 +863,8 @@ fn split(a: Allocator, data: Bytes, delim: u8, name: Bytes) Error!Input {
 }
 
 fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var i: u32 = 1;
     var operands = false;
@@ -820,6 +894,8 @@ fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
 }
 
 fn addScript(sh: *Shell, o: *Options, text: Bytes) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     if (o.has_script) try o.script.append(a, '\n');
     try o.script.appendSlice(a, text);
@@ -828,6 +904,8 @@ fn addScript(sh: *Shell, o: *Options, text: Bytes) Error!void {
 
 /// Reads one option. Returns the number of extra arguments it took, or null after an error.
 fn option(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (std.mem.startsWith(u8, arg, "--")) {
         const eq = std.mem.findScalar(u8, arg, '=');
         const name = arg[2 .. eq orelse arg.len];
@@ -891,12 +969,16 @@ fn option(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
 }
 
 fn ignoredLong(name: Bytes) bool {
+    assert(name.len <= max_len);
+    assert(name.len <= max_len);
     const names = [_]Bytes{ "debug", "unbuffered", "sandbox", "follow-symlinks" };
     for (names) |n| if (std.mem.eql(u8, n, name)) return true;
     return false;
 }
 
 fn scriptFile(sh: *Shell, path: Bytes) Error!?Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const stdin = std.mem.eql(u8, path, "-");
     const data = (if (stdin) sh.takeInput() else sh.readPath(sh.alloc(), path)) catch {
         _ = fail(sh, "couldn't open file {s}: No such file or directory", .{path});
@@ -907,6 +989,7 @@ fn scriptFile(sh: *Shell, path: Bytes) Error!?Bytes {
 
 /// The `sed` tool.
 pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     const a = sh.alloc();
     var o: Options = .{};

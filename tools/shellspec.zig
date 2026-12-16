@@ -24,6 +24,8 @@
 //! shellspec --case ROOT ID
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const shell = @import("shell");
 const files = @import("files");
 const Allocator = std.mem.Allocator;
@@ -66,6 +68,7 @@ const Golden = struct {
 
 /// Splits `text` into lines that keep their newline.
 fn lines(arena: Allocator, text: Bytes) ![]Bytes {
+    assert(text.len <= max_len);
     var out: std.ArrayList(Bytes) = .empty;
     var start: u32 = 0;
     var i: u32 = 0;
@@ -97,6 +100,7 @@ fn isWord(c: u8) bool {
 
 /// Matches `## [QUALIFIER SHELLS ]NAME: VALUE` and returns the name and the value.
 fn keyValue(line: Bytes) ?[2]Bytes {
+    assert(line.len <= max_len);
     if (!std.mem.startsWith(u8, line, "##")) return null;
     const rest = line[2..];
     const after = std.mem.trimStart(u8, rest, " \t");
@@ -122,6 +126,7 @@ fn keyValue(line: Bytes) ?[2]Bytes {
 
 /// Returns the length of a leading `[\w-]+` followed by `:`.
 fn key(s: Bytes) ?u32 {
+    assert(s.len <= max_len);
     var n: u32 = 0;
     while (n < s.len and (isWord(s[n]) or s[n] == '-')) n += 1;
     if (n == 0 or n >= s.len or s[n] != ':') return null;
@@ -129,6 +134,7 @@ fn key(s: Bytes) ?u32 {
 }
 
 fn classify(line: Bytes, raw: bool) ?Tok {
+    assert(line.len <= max_len);
     if (!raw and std.mem.trim(u8, line, " \t\r\n").len == 0) return null;
     if (std.mem.startsWith(u8, line, "####")) {
         return .{ .begin = std.mem.trim(u8, line[4..], " \t\r\n") };
@@ -197,6 +203,7 @@ const Tokens = struct {
 /// inside code, and blank lines before the next case belong to the code.
 /// `tmp` reports the file's `## legacy_tmp_dir: yes`, which gives each case a `_tmp` directory.
 fn parseOils(arena: Allocator, text: Bytes, default: Dialect, tmp: *bool) ![]OilsCase {
+    assert(text.len <= max_len);
     var t: Tokens = .{ .lines = try lines(arena, text) };
     t.advance(false);
     while (t.cur == .key) {
@@ -247,6 +254,7 @@ const Yaml = struct {
     i: u32 = 0,
 
     fn init(arena: Allocator, text: Bytes) !Yaml {
+        assert(text.len <= max_len);
         const raw = try lines(arena, text);
         const out = try arena.alloc(Line, raw.len);
         for (raw, out) |r, *line| {
@@ -269,6 +277,7 @@ const Yaml = struct {
 
     /// Reads a scalar whose text starts with `inline` on a line indented by `indent`.
     fn scalar(y: *Yaml, indent: u32, inline_text: Bytes) !Bytes {
+        assert(inline_text.len <= max_len);
         const v = std.mem.trim(u8, inline_text, " ");
         if (v.len > 0 and v[0] == '|') return y.block(indent, v[1..]);
         if (v.len > 0 and (v[0] == '"' or v[0] == '\'')) return quoted(y.arena, v);
@@ -277,6 +286,7 @@ const Yaml = struct {
     }
 
     fn block(y: *Yaml, indent: u32, chomp: Bytes) !Bytes {
+        assert(chomp.len <= max_len);
         var out: std.ArrayList(u8) = .empty;
         var at: ?u32 = null;
         while (y.i < y.lines.len) : (y.i += 1) {
@@ -344,6 +354,7 @@ const Yaml = struct {
     }
 
     fn dash(text: Bytes) bool {
+        assert(text.len <= max_len);
         return std.mem.eql(u8, text, "-") or std.mem.startsWith(u8, text, "- ");
     }
 
@@ -358,6 +369,7 @@ const Yaml = struct {
 };
 
 fn quoted(arena: Allocator, v: Bytes) !Bytes {
+    assert(v.len <= max_len);
     assert(v.len > 0);
     const q = v[0];
     var out: std.ArrayList(u8) = .empty;
@@ -391,6 +403,7 @@ fn quoted(arena: Allocator, v: Bytes) !Bytes {
 
 /// Splits a one-line flow sequence such as `["-c", "echo"]`.
 fn flow(arena: Allocator, v: Bytes) ![]const Bytes {
+    assert(v.len <= max_len);
     assert(v[0] == '[');
     var out: std.ArrayList(Bytes) = .empty;
     var i: u32 = 1;
@@ -416,6 +429,8 @@ fn flow(arena: Allocator, v: Bytes) ![]const Bytes {
 
 /// The files a brush case writes before it runs, from `test_files` or `common_test_files`.
 fn caseFiles(arena: Allocator, items: []const Item, dir: Bytes, io: std.Io) ![]const CaseFile {
+    assert(items.len <= max_len);
+    assert(dir.len <= max_len);
     var out: std.ArrayList(CaseFile) = .empty;
     for (items) |item| {
         var path: ?Bytes = null;
@@ -446,6 +461,8 @@ const BrushCase = struct {
 };
 
 fn parseBrush(arena: Allocator, io: std.Io, text: Bytes, dir: Bytes) ![]BrushCase {
+    assert(text.len <= max_len);
+    assert(dir.len <= max_len);
     var y = try Yaml.init(arena, text);
     var common: []const CaseFile = &.{};
     var out: std.ArrayList(BrushCase) = .empty;
@@ -470,6 +487,7 @@ fn parseBrush(arena: Allocator, io: std.Io, text: Bytes, dir: Bytes) ![]BrushCas
 
 /// Reads one `- name: ...` item of `cases` whose dash sits at `at`.
 fn brushCase(arena: Allocator, io: std.Io, y: *Yaml, at: u32, dir: Bytes) !BrushCase {
+    assert(dir.len <= max_len);
     var c: BrushCase = .{};
     var tags: std.ArrayList(Bytes) = .empty;
     var first = true;
@@ -527,6 +545,7 @@ fn brushCase(arena: Allocator, io: std.Io, y: *Yaml, at: u32, dir: Bytes) !Brush
 /// Returns the length of a key in `key: value`, where a key is any text before `: `, as
 /// psh's YAML reader takes it (`find_key` in `crates/psh-spec/src/yaml.rs`).
 fn looseKey(text: Bytes) ?u32 {
+    assert(text.len <= max_len);
     const colon = std.mem.findScalar(u8, text, ':') orelse return null;
     if (colon + 1 < text.len and text[colon + 1] != ' ') return null;
     return @intCast(colon);
@@ -534,6 +553,7 @@ fn looseKey(text: Bytes) ?u32 {
 
 /// Reads a golden file: `=== N: name`, `status:`, then byte blocks of `|` and `\` lines.
 fn parseGoldens(arena: Allocator, text: Bytes) ![]Golden {
+    assert(text.len <= max_len);
     var out: std.ArrayList(Golden) = .empty;
     var block: ?*std.ArrayList(u8) = null;
     var stdout: std.ArrayList(u8) = .empty;
@@ -592,6 +612,7 @@ fn finish(
 
 /// Appends one block line: `|text`, `\escaped`, or the no-newline marker.
 fn unescape(arena: Allocator, out: *std.ArrayList(u8), line: Bytes) !void {
+    assert(line.len <= max_len);
     if (std.mem.eql(u8, line, "~ no newline at end")) {
         if (out.items.len > 0) out.items.len -= 1;
         return;
@@ -618,6 +639,7 @@ fn unescape(arena: Allocator, out: *std.ArrayList(u8), line: Bytes) !void {
 
 /// Writes bytes as a golden block, as psh's `golden::write_block` does.
 fn writeBlock(arena: Allocator, out: *std.ArrayList(u8), data: Bytes) !void {
+    assert(data.len <= max_len);
     if (data.len == 0) return;
     const ends = data[data.len - 1] == '\n';
     const body = if (ends) data[0 .. data.len - 1] else data;
@@ -641,6 +663,7 @@ fn writeBlock(arena: Allocator, out: *std.ArrayList(u8), data: Bytes) !void {
 
 /// Valid UTF-8 without control characters other than tab.
 fn plain(line: Bytes) bool {
+    assert(line.len <= max_len);
     if (!std.unicode.utf8ValidateSlice(line)) return false;
     var it = std.unicode.Utf8View.initUnchecked(line).iterator();
     while (it.nextCodepoint()) |cp| {
@@ -652,6 +675,8 @@ fn plain(line: Bytes) bool {
 
 /// Lists the files below `dir` that end in `ext`, as sorted ids without the extension.
 fn listIds(io: std.Io, arena: Allocator, dir: Bytes, ext: Bytes) ![]Bytes {
+    assert(dir.len <= max_len);
+    assert(ext.len <= max_len);
     var out: std.ArrayList(Bytes) = .empty;
     var d = try std.Io.Dir.cwd().openDir(io, dir, .{ .iterate = true });
     defer d.close(io);
@@ -666,14 +691,19 @@ fn listIds(io: std.Io, arena: Allocator, dir: Bytes, ext: Bytes) ![]Bytes {
 }
 
 fn eql(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
 fn readAll(io: std.Io, arena: Allocator, path: Bytes) ![]u8 {
+    assert(path.len <= max_len);
     return std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(16 << 20));
 }
 
 fn lessBytes(_: void, a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.lessThan(u8, a, b);
 }
 
@@ -744,6 +774,7 @@ fn appendCases(
     text: Bytes,
     dir: Bytes,
 ) !void {
+    assert(file.len <= max_len);
     const start: u32 = @intCast(out.items.len);
     if (suite == .brush) {
         for (try parseBrush(arena, io, text, dir), 0..) |c, i| try out.append(arena, .{
@@ -792,6 +823,7 @@ const Group = union(enum) { active, skip: Bytes, category: Bytes };
 const Rule = struct { group: Group, pattern: Bytes };
 
 fn parseGroups(arena: Allocator, text: Bytes) ![]Rule {
+    assert(text.len <= max_len);
     var out: std.ArrayList(Rule) = .empty;
     var group: ?Group = null;
     var it = std.mem.splitScalar(u8, text, '\n');
@@ -816,6 +848,8 @@ fn parseGroups(arena: Allocator, text: Bytes) ![]Rule {
 
 /// Matches a case id against a glob: `*` within one part, `**` across parts.
 fn globId(pattern: Bytes, id: Bytes) bool {
+    assert(pattern.len <= max_len);
+    assert(id.len <= max_len);
     var p: u32 = 0;
     var s: u32 = 0;
     var star_p: ?u32 = null;
@@ -845,6 +879,7 @@ fn globId(pattern: Bytes, id: Bytes) bool {
 }
 
 fn groupOf(rules: []const Rule, c: Case) Group {
+    assert(rules.len <= max_len);
     for (rules) |r| {
         const hit = switch (r.pattern[0]) {
             '@' => for (c.tags) |t| {
@@ -878,6 +913,8 @@ const Observed = struct {
 
 /// Replaces each run-specific path with its placeholder, longest path first.
 fn normalize(arena: Allocator, data: Bytes, home: Bytes) !Bytes {
+    assert(data.len <= max_len);
+    assert(home.len <= max_len);
     const rules = [_][2]Bytes{
         .{ sh_path, "<sh>" },    .{ case_dir, "<case>" }, .{ home, "<home>" },
         .{ repo_dir, "<repo>" }, .{ bin_dir, "<bin>" },
@@ -933,6 +970,7 @@ const Helpers = struct {
 
     /// Python 2's `repr` of a byte string.
     fn repr(out: *std.Io.Writer, s: Bytes) !void {
+        assert(s.len <= max_len);
         const has_single = std.mem.findScalar(u8, s, '\'') != null;
         const q: u8 = if (has_single and std.mem.findScalar(u8, s, '"') == null) '"' else '\'';
         try out.writeByte(q);
@@ -953,6 +991,7 @@ const Helpers = struct {
 
 /// The environment of a case, as psh's runner builds it per suite.
 fn environment(arena: Allocator, c: Case, home: Bytes) ![]const shell.Entry {
+    assert(home.len <= max_len);
     var env: std.ArrayList(shell.Entry) = .empty;
     try env.appendSlice(arena, &.{
         .{ .name = "PATH", .value = bin_dir ++ ":/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" },
@@ -983,6 +1022,7 @@ fn environment(arena: Allocator, c: Case, home: Bytes) ![]const shell.Entry {
 
 /// Reads the Oils helpers and test data that `$REPO_ROOT` cases source.
 fn loadRepo(io: std.Io, arena: Allocator, root: Bytes) ![]const CaseFile {
+    assert(root.len <= max_len);
     var out: std.ArrayList(CaseFile) = .empty;
     for ([_]Bytes{ "testdata", "bin" }) |sub| {
         const dir = try arena.print("{s}/oils/spec/{s}", .{ root, sub });
@@ -997,12 +1037,14 @@ fn loadRepo(io: std.Io, arena: Allocator, root: Bytes) ![]const CaseFile {
 }
 
 fn seed(volume: *files.Volume, path: Bytes, contents: Bytes) !void {
+    assert(path.len <= max_len);
     assert(path[0] == '/');
     _ = try volume.apply(access, .{ .op = .seed, .path = path, .a = contents });
 }
 
 /// Runs one case in a fresh volume and returns what it produced, normalized.
 fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !Observed {
+    assert(repo.len <= max_len);
     var volume = files.Volume.init(gpa);
     defer volume.deinit();
     for ([_]Bytes{ case_dir, home_default, bin_dir }) |dir| {
@@ -1043,6 +1085,7 @@ fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !O
 
 /// Joins a case-relative directory to the case directory, as a canonical volume path.
 fn resolve(arena: Allocator, rel: Bytes) !Bytes {
+    assert(rel.len <= max_len);
     if (std.mem.eql(u8, rel, ".")) return case_dir;
     if (rel.len > 0 and rel[0] == '/') return try arena.print("/work{s}", .{rel});
     return try arena.print("{s}/{s}", .{ case_dir, std.mem.trimEnd(u8, rel, "/") });
@@ -1057,6 +1100,7 @@ fn lessFound(_: void, a: Found, b: Found) bool {
 /// Writes what the case created or changed below its directory as golden file blocks. The
 /// case's own unchanged files, and the directories that hold them, stay out.
 fn snapshot(arena: Allocator, volume: *files.Volume, c: Case, home: Bytes) !Bytes {
+    assert(home.len <= max_len);
     var found: std.ArrayList(Found) = .empty;
     var pending: std.ArrayList(Bytes) = .empty;
     try pending.append(arena, case_dir);
@@ -1107,6 +1151,7 @@ fn kept(c: Case, f: Found) bool {
 }
 
 fn fnv(data: Bytes) u64 {
+    assert(data.len <= max_len);
     var h: u64 = 0xcbf29ce484222325;
     for (data) |b| {
         h ^= b;
@@ -1144,6 +1189,8 @@ fn judge(arena: Allocator, c: Case, g: Golden, o: Observed) !Verdict {
 /// Runs each listed case and appends `P` or `F`, the stderr flag and the detail after each,
 /// flushed, so a crash leaves every finished result behind.
 fn worker(io: std.Io, arena: Allocator, root: Bytes, list: Bytes, out: Bytes) !void {
+    assert(root.len <= max_len);
+    assert(list.len <= max_len);
     const corpus = try load(io, arena, root);
     const repo = try loadRepo(io, arena, root);
     const ids = try std.Io.Dir.cwd().readFileAlloc(io, list, arena, .limited(16 << 20));
@@ -1170,6 +1217,8 @@ fn worker(io: std.Io, arena: Allocator, root: Bytes, list: Bytes, out: Bytes) !v
 
 /// Prints one case's script, expected and observed output.
 fn showCase(io: std.Io, arena: Allocator, root: Bytes, id: Bytes) !void {
+    assert(root.len <= max_len);
+    assert(id.len <= max_len);
     const corpus = try load(io, arena, root);
     const repo = try loadRepo(io, arena, root);
     for (corpus.cases, 0..) |c, i| {
@@ -1253,6 +1302,8 @@ fn poll(io: std.Io, s: *Share) ?Bytes {
 
 /// Reads a worker's results. The case after the last reported one crashed or hung.
 fn collect(io: std.Io, arena: Allocator, s: *Share, results: []Result, reason: Bytes) !void {
+    assert(results.len <= max_len);
+    assert(reason.len <= max_len);
     const text = std.Io.Dir.cwd().readFileAlloc(io, s.out, arena, .limited(64 << 20)) catch "";
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |line| {
@@ -1280,6 +1331,7 @@ fn drive(
     corpus: Corpus,
     run: []const bool,
 ) ![]Result {
+    assert(run.len <= max_len);
     const results = try arena.alloc(Result, corpus.cases.len);
     @memset(results, .{});
     const work = try arena.print("/tmp/zembed-shellspec-{d}", .{std.c.getpid()});
@@ -1319,6 +1371,7 @@ fn drive(
 const Tally = struct { name: Bytes, pass: u32 = 0, total: u32 = 0, stderr: u32 = 0 };
 
 fn count(arena: Allocator, list: *std.ArrayList(Tally), name: Bytes, r: Result) !void {
+    assert(name.len <= max_len);
     const t = for (list.items) |*t| {
         if (std.mem.eql(u8, t.name, name)) break t;
     } else blk: {
@@ -1350,6 +1403,8 @@ fn row(arena: Allocator, out: *std.ArrayList(u8), t: Tally) !void {
 /// Writes the score: the headline, then suites, categories, the skipped cases with their
 /// reasons, and the source files by failures.
 fn report(arena: Allocator, corpus: Corpus, groups: []const Group, results: []const Result) !Bytes {
+    assert(groups.len <= max_len);
+    assert(results.len <= max_len);
     var suites: std.ArrayList(Tally) = .empty;
     var categories: std.ArrayList(Tally) = .empty;
     var areas: std.ArrayList(Tally) = .empty;
@@ -1400,6 +1455,8 @@ fn compare(
     run: []const bool,
     results: []const Result,
 ) !bool {
+    assert(run.len <= max_len);
+    assert(results.len <= max_len);
     const text = readAll(io, arena, options.expected) catch "";
     var listed: std.StringHashMapUnmanaged(void) = .empty;
     var it = std.mem.splitScalar(u8, text, '\n');

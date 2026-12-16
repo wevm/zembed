@@ -9,6 +9,8 @@
 //! token where evaluation stopped.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
@@ -93,6 +95,8 @@ const operators = [_]Bytes{
 
 /// Parses a constant: decimal, `0x` hexadecimal, `0` octal or `base#digits`.
 fn number(text: Bytes) ?i64 {
+    assert(text.len <= max_len);
+    assert(text.len <= max_len);
     if (text.len == 0) return null;
     if (std.mem.findScalar(u8, text, '#')) |hash| {
         const base = std.fmt.parseInt(u8, text[0..hash], 10) catch return null;
@@ -108,6 +112,8 @@ fn number(text: Bytes) ?i64 {
 }
 
 fn digits(text: Bytes, base: u8) ?i64 {
+    assert(text.len <= max_len);
+    assert(text.len <= max_len);
     var out: i64 = 0;
     if (text.len == 0) return null;
     for (text) |c| {
@@ -128,6 +134,8 @@ fn digits(text: Bytes, base: u8) ?i64 {
 /// Reports whether `text` reads as a plain number, so a variable holding it needs no
 /// nested evaluation.
 pub fn literal(text: Bytes) ?i64 {
+    assert(text.len <= max_len);
+    assert(text.len <= max_len);
     const t = std.mem.trim(u8, text, " \t\n");
     if (t.len == 0) return 0;
     var body = t;
@@ -184,6 +192,8 @@ const Lexer = struct {
 };
 
 fn precedence(op: Bytes) ?struct { prec: u8, right: bool } {
+    assert(op.len <= max_len);
+    assert(op.len <= max_len);
     const table = [_]struct { Bytes, u8, bool }{
         .{ ",", 1, false },   .{ "=", 2, true },    .{ "*=", 2, true },  .{ "/=", 2, true },
         .{ "%=", 2, true },   .{ "+=", 2, true },   .{ "-=", 2, true },  .{ "<<=", 2, true },
@@ -219,6 +229,8 @@ const Compiler = struct {
     failure: *Failure,
 
     fn fail(c: *Compiler, message: Bytes, at: u32) Error {
+        assert(c.lex.i <= c.lex.src.len);
+        assert(message.len <= max_len);
         c.failure.* = .{
             .message = message,
             .token = c.lex.src[@min(at, c.lex.src.len)..],
@@ -228,11 +240,15 @@ const Compiler = struct {
     }
 
     fn emit(c: *Compiler, inst: Inst) Error!void {
+        assert(c.lex.i <= c.lex.src.len);
+        assert(c.lex.src.len <= max_len);
         if (c.code.items.len >= 1 << 16) return error.Limit;
         try c.code.append(c.arena, inst);
     }
 
     fn compile(c: *Compiler) Error![]const Inst {
+        assert(c.lex.i <= c.lex.src.len);
+        assert(c.lex.src.len <= max_len);
         var operand = true;
         for (0..c.lex.src.len + 2) |_| {
             const tok = c.lex.next();
@@ -255,6 +271,7 @@ const Compiler = struct {
 
     /// Handles a token where an operand belongs. Returns false when it is no operand.
     fn operandToken(c: *Compiler, tok: Token, operand: *bool) Error!bool {
+        assert(c.lex.i <= c.lex.src.len);
         assert(operand.*);
         c.lex.last = tok.at;
         switch (tok.kind) {
@@ -300,6 +317,8 @@ const Compiler = struct {
 
     /// Emits a variable, or opens its subscript and returns true, as an operand follows.
     fn name(c: *Compiler, tok: Token) Error!bool {
+        assert(c.lex.i <= c.lex.src.len);
+        assert(c.lex.src.len <= max_len);
         const src = c.lex.src;
         if (c.lex.i >= src.len or src[c.lex.i] != '[') {
             try c.emit(.{ .op = .load, .name = tok.text, .at = tok.at });
@@ -324,6 +343,7 @@ const Compiler = struct {
 
     /// Handles a token where an operator belongs.
     fn operatorToken(c: *Compiler, tok: Token, operand: *bool) Error!void {
+        assert(c.lex.i <= c.lex.src.len);
         assert(!operand.*);
         const t = tok.text;
         switch (tok.kind) {
@@ -331,10 +351,7 @@ const Compiler = struct {
                 "arithmetic syntax error in expression",
                 tok.at,
             ),
-            .rparen => {
-                try c.closeGroup(.lparen, tok);
-                return;
-            },
+            .rparen => return c.closeGroup(.lparen, tok),
             .end => unreachable,
             .op => {},
         }
@@ -396,6 +413,8 @@ const Compiler = struct {
 
     /// Turns the operand just compiled into an assignable reference.
     fn lvalue(c: *Compiler, tok: Token) Error!void {
+        assert(c.lex.i <= c.lex.src.len);
+        assert(c.lex.src.len <= max_len);
         const items = c.code.items;
         if (items.len == 0) return c.fail("attempted assignment to non-variable", tok.at);
         const last = &items[items.len - 1];
@@ -408,6 +427,8 @@ const Compiler = struct {
     }
 
     fn colon(c: *Compiler, tok: Token, rhs: u32) Error!void {
+        assert(c.lex.i <= c.lex.src.len);
+        assert(c.lex.src.len <= max_len);
         _ = rhs;
         while (c.ops.items.len > 0) {
             const top = c.ops.items[c.ops.items.len - 1];
@@ -424,6 +445,8 @@ const Compiler = struct {
     }
 
     fn closeGroup(c: *Compiler, kind: @FieldType(Pending, "kind"), tok: Token) Error!void {
+        assert(c.lex.i <= c.lex.src.len);
+        assert(c.lex.src.len <= max_len);
         while (c.ops.items.len > 0) {
             const top = c.ops.items[c.ops.items.len - 1];
             if (top.kind == .lparen or top.kind == .bracket) break;
@@ -438,6 +461,8 @@ const Compiler = struct {
 
     /// Reduces pending operators that bind at least as tightly as `prec`.
     fn drain(c: *Compiler, prec: u8) Error!void {
+        assert(c.lex.i <= c.lex.src.len);
+        assert(c.lex.src.len <= max_len);
         while (c.ops.items.len > 0) {
             const top = c.ops.items[c.ops.items.len - 1];
             if (top.kind == .lparen) {
@@ -461,6 +486,8 @@ const Compiler = struct {
     }
 
     fn reduce(c: *Compiler) Error!void {
+        assert(c.lex.i <= c.lex.src.len);
+        assert(c.lex.src.len <= max_len);
         const top = c.ops.pop().?;
         const here: i64 = @intCast(c.code.items.len);
         switch (top.kind) {
@@ -493,6 +520,7 @@ const Compiler = struct {
 };
 
 fn closeBracket(src: Bytes, open: u32) ?u32 {
+    assert(src.len <= max_len);
     assert(src[open] == '[');
     var depth: u32 = 0;
     var i = open;
@@ -518,6 +546,8 @@ pub const Machine = struct {
     frames: std.ArrayList(Frame) = .empty,
 
     fn compile(m: *Machine, expr: Bytes) Error![]const Inst {
+        assert(m.stack.items.len <= max_len);
+        assert(expr.len <= max_len);
         var c: Compiler = .{
             .arena = m.arena,
             .env = m.env,
@@ -528,6 +558,8 @@ pub const Machine = struct {
     }
 
     fn fail(m: *Machine, message: Bytes, f: Frame, at: u32) Error {
+        assert(m.stack.items.len <= max_len);
+        assert(message.len <= max_len);
         m.failure = .{
             .message = message,
             .token = f.expr[@min(at, f.expr.len)..],
@@ -538,6 +570,8 @@ pub const Machine = struct {
 
     /// Evaluates `expr`. An empty expression is zero.
     pub fn eval(m: *Machine, expr: Bytes) Error!i64 {
+        assert(m.stack.items.len <= max_len);
+        assert(expr.len <= max_len);
         m.stack.clearRetainingCapacity();
         m.frames.clearRetainingCapacity();
         try m.frames.append(m.arena, .{ .code = try m.compile(expr), .base = 0, .expr = expr });
@@ -560,16 +594,21 @@ pub const Machine = struct {
     }
 
     fn pop(m: *Machine) Slot {
+        assert(m.stack.items.len <= max_len);
         assert(m.stack.items.len > 0);
         return m.stack.pop().?;
     }
 
     fn push(m: *Machine, v: i64) Error!void {
+        assert(m.stack.items.len <= max_len);
+        assert(m.frames.items.len <= max_len);
         try m.stack.append(m.arena, .{ .value = v });
     }
 
     /// Pushes the value of a variable, compiling it as a nested expression when needed.
     fn load(m: *Machine, f: Frame, name: Bytes, key: Key, at: u32) Error!void {
+        assert(m.stack.items.len <= max_len);
+        assert(name.len <= max_len);
         const text = try m.env.get(m.env.context, name, key) orelse return m.push(0);
         if (literal(text)) |v| return m.push(v);
         if (m.frames.items.len >= max_nesting) return m.fail(
@@ -585,6 +624,7 @@ pub const Machine = struct {
     }
 
     fn step(m: *Machine, f: Frame, inst: Inst) Error!void {
+        assert(m.stack.items.len <= max_len);
         switch (inst.op) {
             .push => try m.push(inst.value),
             .load => {
@@ -642,6 +682,7 @@ pub const Machine = struct {
     }
 
     fn assign(m: *Machine, f: Frame, inst: Inst) Error!void {
+        assert(m.stack.items.len <= max_len);
         var value = m.pop().value;
         if (!std.mem.eql(u8, inst.arg, "=")) {
             const current = m.pop().value;
@@ -655,6 +696,8 @@ pub const Machine = struct {
     }
 
     fn binary(m: *Machine, f: Frame, inst: Inst, a: i64, b: i64) Error!i64 {
+        assert(m.stack.items.len <= max_len);
+        assert(m.frames.items.len <= max_len);
         const op = inst.arg;
         if (op.len == 1) switch (op[0]) {
             '+' => return a +% b,

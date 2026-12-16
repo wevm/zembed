@@ -4,6 +4,8 @@
 //! picks the leftmost-longest match where Oniguruma picks the leftmost-first.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the jq machine holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const json = @import("json.zig");
@@ -19,6 +21,7 @@ const Error = eval.Error;
 
 /// The byte offset of codepoint `k` in `s`.
 pub fn offset(s: Bytes, k: usize) usize {
+    assert(s.len <= max_len);
     var i: usize = 0;
     var c: usize = 0;
     while (i < s.len and c < k) : (c += 1) {
@@ -29,10 +32,13 @@ pub fn offset(s: Bytes, k: usize) usize {
 }
 
 fn count(s: Bytes) usize {
+    assert(s.len <= max_len);
     return std.unicode.utf8CountCodepoints(s) catch s.len;
 }
 
 pub fn split(a: Allocator, s: Bytes, sep: Bytes) Error!Value {
+    assert(s.len <= max_len);
+    assert(sep.len <= max_len);
     var out: std.ArrayList(Value) = .empty;
     if (s.len == 0) return .{ .array = &.{} };
     if (sep.len == 0) {
@@ -50,7 +56,9 @@ pub fn split(a: Allocator, s: Bytes, sep: Bytes) Error!Value {
 }
 
 pub fn reverse(a: Allocator, s: Bytes) Error!Bytes {
+    assert(s.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
+    assert(out.items.len == 0);
     var end = s.len;
     while (end > 0) {
         var start = end - 1;
@@ -66,10 +74,14 @@ fn ok(v: Value, k: ?*const K) Step {
 }
 
 fn raise(m: *Machine, comptime fmt: []const u8, args: anytype) Error!Step {
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     return Machine.raiseStep(.{ .string = try m.a.print(fmt, args) });
 }
 
 fn needString(m: *Machine, name: Bytes, v: Value) Error!?Step {
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     if (v == .string) return null;
     return try raise(
         m,
@@ -79,6 +91,9 @@ fn needString(m: *Machine, name: Bytes, v: Value) Error!?Step {
 }
 
 pub fn call0(m: *Machine, name: Bytes, v: Value, k: ?*const K) Error!Step {
+    assert(name.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     const eql = std.mem.eql;
     if (eql(u8, name, "utf8bytelength")) {
@@ -132,6 +147,9 @@ pub fn call0(m: *Machine, name: Bytes, v: Value, k: ?*const K) Error!Step {
 }
 
 fn call0s(m: *Machine, name: Bytes, v: Value, k: ?*const K) Error!Step {
+    assert(name.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     const eql = std.mem.eql;
     if (eql(u8, name, "explode")) {
@@ -174,6 +192,9 @@ fn call0s(m: *Machine, name: Bytes, v: Value, k: ?*const K) Error!Step {
 }
 
 fn time0(m: *Machine, name: Bytes, v: Value, k: ?*const K) Error!Step {
+    assert(name.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     const eql = std.mem.eql;
     if (eql(u8, name, "gmtime") or eql(u8, name, "localtime")) {
@@ -182,6 +203,7 @@ fn time0(m: *Machine, name: Bytes, v: Value, k: ?*const K) Error!Step {
         const secs = @floor(t);
         const c = clock.civil(@intFromFloat(secs));
         const out = try a.alloc(Value, 8);
+        assert(out.len == 8);
         const fields = [_]f64{
             @floatFromInt(c.year),    @floatFromInt(c.month - 1), @floatFromInt(c.day),
             @floatFromInt(c.hour),    @floatFromInt(c.minute),
@@ -222,6 +244,9 @@ fn daysFromCivil(year: i64, month: i64, day: i64) i64 {
 }
 
 pub fn callN(m: *Machine, name: Bytes, v: Value, args: []const Value, k: ?*const K) Error!Step {
+    assert(args.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     const eql = std.mem.eql;
     if (eql(u8, name, "split") and args.len == 1) {
@@ -283,6 +308,8 @@ pub fn callN(m: *Machine, name: Bytes, v: Value, args: []const Value, k: ?*const
 }
 
 fn indices(m: *Machine, v: Value, i: Value, k: ?*const K) Error!Step {
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     if (v == .null) return ok(.null, k);
     var out: std.ArrayList(Value) = .empty;
@@ -292,6 +319,7 @@ fn indices(m: *Machine, v: Value, i: Value, k: ?*const K) Error!Step {
         while (std.mem.findPos(u8, v.string, at, i.string)) |p| {
             try out.append(a, Value.num(@floatFromInt(count(v.string[0..p]))));
             at = p + 1;
+            assert(at <= v.string.len);
         }
         return ok(.{ .array = out.items }, k);
     }
@@ -311,6 +339,8 @@ fn indices(m: *Machine, v: Value, i: Value, k: ?*const K) Error!Step {
 }
 
 fn strftime(m: *Machine, v: Value, f: Value, k: ?*const K) Error!Step {
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     if (f != .string) return raise(m, "strftime/1 requires a string format", .{});
     const epoch: i64 = switch (v) {
         .number => |n| natives.toInt(@floor(n.f)),
@@ -330,6 +360,8 @@ fn strftime(m: *Machine, v: Value, f: Value, k: ?*const K) Error!Step {
 /// Parses a time with a strptime format of the common conversions into jq's broken-down
 /// time array.
 fn strptime(m: *Machine, v: Value, f: Value, k: ?*const K) Error!Step {
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     if (v != .string or f != .string) return raise(
         m,
         "strptime/1 requires string inputs and arguments",
@@ -338,6 +370,7 @@ fn strptime(m: *Machine, v: Value, f: Value, k: ?*const K) Error!Step {
     var p: [6]i64 = .{ 1900, 0, 1, 0, 0, 0 };
     const s = v.string;
     const fmt = f.string;
+    assert(s.len <= max_len);
     var i: usize = 0;
     var j: usize = 0;
     while (j < fmt.len) : (j += 1) {
@@ -352,6 +385,7 @@ fn strptime(m: *Machine, v: Value, f: Value, k: ?*const K) Error!Step {
         }
         j += 1;
         const width: usize = if (fmt[j] == 'Y') 4 else 2;
+        assert(width >= 2);
         const slot: ?usize = switch (fmt[j]) {
             'Y' => 0,
             'm' => 1,
@@ -393,8 +427,10 @@ fn translate(
     src: Bytes,
     extended: bool,
 ) Error!struct { text: Bytes, names: []const ?Bytes } {
+    assert(src.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
     var names: std.ArrayList(?Bytes) = .empty;
+    assert(names.items.len == 0);
     var i: usize = 0;
     var bracket = false;
     while (i < src.len) : (i += 1) {
@@ -438,6 +474,7 @@ fn translate(
             } else if (src[i + 2] == '<' or src[i + 2] == 'P') {
                 const open = std.mem.findScalarPos(u8, src, i, '<') orelse return error.Limit;
                 const close = std.mem.findScalarPos(u8, src, open, '>') orelse return error.Limit;
+                assert(close > open);
                 try names.append(a, src[open + 1 .. close]);
                 i = close;
             } else try names.append(a, null);
@@ -454,6 +491,9 @@ fn translate(
 }
 
 fn matchImpl(m: *Machine, v: Value, args: []const Value, k: ?*const K) Error!Step {
+    assert(args.len >= 3);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     if (v != .string) return raise(
         m,
@@ -484,6 +524,7 @@ fn matchImpl(m: *Machine, v: Value, args: []const Value, k: ?*const K) Error!Ste
             .{},
         )) orelse break;
         const g0 = groups[0].?;
+        assert(g0.start <= g0.end);
         if (test_mode) return ok(.true, k);
         if (!(skip_empty and g0.start == g0.end)) try matches.append(
             a,
@@ -502,6 +543,8 @@ fn matchObject(
     groups: []const ?regex.Span,
     names: []const ?Bytes,
 ) Error!Value {
+    assert(s.len <= max_len);
+    assert(groups.len <= max_len);
     var caps: std.ArrayList(Value) = .empty;
     for (groups[1..], 0..) |g, k| {
         const name: ?Bytes = if (k < names.len) names[k] else null;
@@ -526,6 +569,7 @@ fn matchObject(
         try caps.append(a, .{ .object = pairs });
     }
     const g0 = groups[0].?;
+    assert(g0.end <= s.len);
     const pairs = try a.alloc(json.Pair, 4);
     pairs[0] = .{ .key = "offset", .value = Value.num(@floatFromInt(count(s[0..g0.start]))) };
     pairs[1] = .{ .key = "length", .value = Value.num(@floatFromInt(count(s[g0.start..g0.end]))) };
@@ -536,6 +580,8 @@ fn matchObject(
 
 /// Applies a `@format` to a value. Returns null for an unknown format.
 pub fn format(a: Allocator, name: Bytes, v: Value) Error!?Value {
+    assert(name.len > 0);
+    assert(name.len <= max_len);
     const eql = std.mem.eql;
     if (eql(u8, name, "text")) return .{ .string = try natives.tostring(a, v) };
     if (eql(u8, name, "json")) return .{ .string = try json.stringify(a, v) };
@@ -577,6 +623,7 @@ pub fn format(a: Allocator, name: Bytes, v: Value) Error!?Value {
 
 fn row(a: Allocator, v: Value, csv: bool) Error!Bytes {
     var out: std.ArrayList(u8) = .empty;
+    assert(out.items.len == 0);
     if (v != .array) return natives.tostring(a, v);
     for (v.array, 0..) |x, k| {
         if (k > 0) try out.append(a, if (csv) ',' else '\t');
@@ -604,6 +651,7 @@ fn row(a: Allocator, v: Value, csv: bool) Error!Bytes {
 
 fn shell(a: Allocator, v: Value) Error!Bytes {
     const items: []const Value = if (v == .array) v.array else &.{v};
+    assert(items.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
     for (items, 0..) |x, k| {
         if (k > 0) try out.append(a, ' ');

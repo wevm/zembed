@@ -6,6 +6,8 @@ const grammar = @import("parse.zig");
 const runtime = @import("execute.zig");
 const pipe = @import("pipeline.zig");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Error = runtime.Error;
 const Fixed = std.heap.FixedBufferAllocator;
 const capacity = 65536;
@@ -32,6 +34,7 @@ pub const Run = struct {
         commands: []const grammar.Command,
         options: runtime.Options,
     ) Error!*Run {
+        assert(commands.len <= max_len);
         const self = try fixed.allocator().create(Run);
         self.* = .{ .fixed = fixed.*, .state = undefined, .commands = commands };
         self.state = try runtime.init(self.fixed.allocator(), options);
@@ -83,6 +86,7 @@ pub const Run = struct {
     }
 
     fn launch(self: *Run, group: []const grammar.Command) Error!*kernel.Job {
+        assert(group.len <= max_len);
         const state = &self.state;
         const gpa = state.gpa;
         self.host = .{

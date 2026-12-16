@@ -1,10 +1,15 @@
 //! Literal arguments and snapshots. Formats support strings and escapes, not numeric coercion.
 const std = @import("std");
+const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const c = @import("context.zig");
 const Bytes = []const u8;
 pub const names = [_]Bytes{ "cat", "echo", "env", "false", "printenv", "printf", "sleep", "true" };
 
 fn eq(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
@@ -20,6 +25,7 @@ fn echoFlags(args: c.Args) ?u32 {
 }
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
+    assert(name.len <= max_len);
     // Only a zero duration needs no clock. The kernel owns positive waits.
     if (eq(name, "sleep")) return @import("duration.zig").parse(args) == 0;
     if (eq(name, "env")) return args.len == 0;
@@ -75,11 +81,14 @@ fn print(ctx: c.Context) c.Error!void {
 }
 
 fn lookup(entries: []const c.Entry, key: Bytes) c.Error!Bytes {
+    assert(entries.len <= max_len);
+    assert(key.len <= max_len);
     for (entries) |entry| if (eq(entry.name, key)) return entry.value;
     return error.Denied;
 }
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
+    assert(name.len <= max_len);
     if (eq(name, "false")) return 1;
     if (eq(name, "true") or eq(name, "sleep")) return 0;
     if (eq(name, "printf")) {

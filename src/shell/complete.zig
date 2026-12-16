@@ -7,6 +7,8 @@
 //! word list, filters them by the word and `-X`, and adds `-P` and `-S`.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
 const glob = @import("glob.zig");
@@ -94,6 +96,7 @@ pub const State = struct {
 };
 
 fn actionIndex(name: Bytes) ?u5 {
+    assert(name.len <= max_len);
     for (actions, 0..) |act, k| if (std.mem.eql(u8, act.name, name)) return @intCast(k);
     return null;
 }
@@ -104,6 +107,7 @@ fn letterIndex(c: u8) ?u5 {
 }
 
 fn optionIndex(name: Bytes) ?u3 {
+    assert(name.len <= max_len);
     for (option_names, 0..) |o, k| if (std.mem.eql(u8, o, name)) return @intCast(k);
     return null;
 }
@@ -119,6 +123,8 @@ const Parsed = struct {
 };
 
 fn usage(sh: *Shell, name: Bytes) void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (std.mem.eql(u8, name, "compgen")) {
         sh.report("compgen: usage: compgen [-abcdefgjksuv] [-o option] [-A action] " ++
             "[-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] " ++
@@ -133,6 +139,8 @@ fn takesArg(c: u8) bool {
 }
 
 fn parse(sh: *Shell, name: Bytes, argv: []const Bytes) Error!Parsed {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var p: Parsed = .{};
     var i: u32 = 1;
     while (i < argv.len) : (i += 1) {
@@ -169,12 +177,15 @@ fn parse(sh: *Shell, name: Bytes, argv: []const Bytes) Error!Parsed {
 }
 
 fn badOption(sh: *Shell, name: Bytes, c: u8) Parsed {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     sh.report("{s}: -{c}: invalid option", .{ name, c });
     usage(sh, name);
     return .{ .status = 2 };
 }
 
 fn flag(p: *Parsed, c: u8, name: Bytes) bool {
+    assert(name.len <= max_len);
     const is_complete = std.mem.eql(u8, name, "complete");
     switch (c) {
         'p' => p.print = is_complete,
@@ -190,6 +201,8 @@ fn flag(p: *Parsed, c: u8, name: Bytes) bool {
 }
 
 fn argOption(sh: *Shell, name: Bytes, spec: *Spec, c: u8, value: Bytes, off: bool) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     switch (c) {
         'o' => {
             const k = optionIndex(value) orelse {
@@ -227,6 +240,8 @@ fn specialName(c: u8) Bytes {
 }
 
 fn find(sh: *Shell, name: Bytes) ?usize {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     for (sh.completion.names.items, 0..) |n, k| if (std.mem.eql(u8, n, name)) return k;
     return null;
 }
@@ -267,6 +282,7 @@ pub fn complete(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn arena(sh: *Shell) Allocator {
+    assert(sh.frames.items.len <= interp.max_frames);
     const state = &sh.completion;
     if (state.arena == null) state.arena = .init(sh.gpa);
     assert(state.arena != null);
@@ -274,6 +290,8 @@ fn arena(sh: *Shell) Allocator {
 }
 
 fn remove(sh: *Shell, names: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (names.len == 0) {
         sh.completion.names.clearRetainingCapacity();
         sh.completion.specs.clearRetainingCapacity();
@@ -293,6 +311,8 @@ fn remove(sh: *Shell, names: []const Bytes) Error!u8 {
 }
 
 fn printSpecs(sh: *Shell, names: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var status: u8 = 0;
     if (names.len == 0) {
         for (sh.completion.names.items, sh.completion.specs.items) |n, spec| {
@@ -314,6 +334,8 @@ fn printSpecs(sh: *Shell, names: []const Bytes) Error!u8 {
 }
 
 fn printSpec(sh: *Shell, name: Bytes, spec: Spec) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, "complete ");
@@ -345,6 +367,7 @@ fn printSpec(sh: *Shell, name: Bytes, spec: Spec) Error!void {
 }
 
 fn single(a: Allocator, s: Bytes) Error!Bytes {
+    assert(s.len <= max_len);
     var o: std.ArrayList(u8) = .empty;
     try o.append(a, '\'');
     for (s) |c| if (c == '\'') try o.appendSlice(a, "'\\''") else try o.append(a, c);
@@ -432,6 +455,8 @@ pub fn compgen(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 const Matches = struct { main: []const Bytes, extra: []const Bytes };
 
 fn generate(sh: *Shell, spec: Spec, word: Bytes) Error!Matches {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var out: std.ArrayList(Bytes) = .empty;
     for (actions, 0..) |act, k| {
@@ -459,6 +484,7 @@ fn generate(sh: *Shell, spec: Spec, word: Bytes) Error!Matches {
 /// Adds the words of a `-W` list that start with the word: split at IFS first, then each
 /// piece expanded, as bash's `split_at_delims` and `expand_words_shellexp` do.
 fn wordItems(sh: *Shell, list: Bytes, word: Bytes, out: *std.ArrayList(Bytes)) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
     var it = std.mem.tokenizeAny(u8, list, sh.ifs());
     while (it.next()) |piece| {
@@ -471,6 +497,7 @@ fn wordItems(sh: *Shell, list: Bytes, word: Bytes, out: *std.ArrayList(Bytes)) E
 }
 
 fn filter(sh: *Shell, out: *std.ArrayList(Bytes), raw: Bytes, word: Bytes) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
     const ext = sh.env.options.extglob and raw.len > 1 and raw[1] == '(';
     const negate = raw.len > 0 and raw[0] == '!' and !ext;
@@ -496,6 +523,8 @@ fn filter(sh: *Shell, out: *std.ArrayList(Bytes), raw: Bytes, word: Bytes) Error
 }
 
 fn globItems(sh: *Shell, pattern_text: Bytes, out: *std.ArrayList(Bytes)) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     const pattern = try glob.compile(a, pattern_text, null, sh.env.options.extglob);
     const names = try sh.listDir(a, ".");
@@ -506,16 +535,21 @@ fn globItems(sh: *Shell, pattern_text: Bytes, out: *std.ArrayList(Bytes)) Error!
 }
 
 fn lessThan(_: void, x: Bytes, y: Bytes) bool {
+    assert(x.len <= max_len);
+    assert(y.len <= max_len);
     return std.mem.lessThan(u8, x, y);
 }
 
 fn sorted(list: []Bytes) []const Bytes {
+    assert(list.len <= max_len);
     std.mem.sort(Bytes, list, {}, lessThan);
     return list;
 }
 
 /// The files that complete a word, or only its directories.
 fn files(sh: *Shell, word: Bytes, dirs_only: bool) Error![]const Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     const slash = std.mem.findScalarLast(u8, word, '/');
     const dir = if (slash) |s| (if (s == 0) "/" else word[0..s]) else ".";
@@ -533,6 +567,8 @@ fn files(sh: *Shell, word: Bytes, dirs_only: bool) Error![]const Bytes {
 }
 
 fn actionItems(sh: *Shell, name: Bytes, word: Bytes) Error![]const Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var out: std.ArrayList(Bytes) = .empty;
     const eql = std.mem.eql;
@@ -576,6 +612,8 @@ fn actionItems(sh: *Shell, name: Bytes, word: Bytes) Error![]const Bytes {
 }
 
 fn variables(sh: *Shell, action: Bytes, out: *std.ArrayList(Bytes)) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var it = sh.env.vars.map.iterator();
     while (it.next()) |e| {
@@ -588,6 +626,8 @@ fn variables(sh: *Shell, action: Bytes, out: *std.ArrayList(Bytes)) Error!void {
 }
 
 fn commands(sh: *Shell, word: Bytes, out: *std.ArrayList(Bytes)) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var names: std.ArrayList(Bytes) = .empty;
     var al = sh.env.aliases.keyIterator();
@@ -615,6 +655,8 @@ fn commands(sh: *Shell, word: Bytes, out: *std.ArrayList(Bytes)) Error!void {
 
 /// Whether `enable -n` turned a builtin off.
 pub fn disabled(sh: *Shell, name: Bytes) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     for (sh.completion.disabled.items) |d| if (std.mem.eql(u8, d, name)) return true;
     return false;
 }
@@ -660,6 +702,8 @@ pub fn enable(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn setDisabled(sh: *Shell, name: Bytes, off: bool) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const list = &sh.completion.disabled;
     for (list.items, 0..) |d, k| if (std.mem.eql(u8, d, name)) {
         if (!off) sh.gpa.free(list.orderedRemove(k));

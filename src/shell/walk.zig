@@ -11,6 +11,8 @@
 //! directory's entries follow it, as `--sort path` orders them.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice a command holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const interp = @import("interp.zig");
@@ -55,6 +57,7 @@ const Frame = struct {
 /// Appends the regular expression of one glob to `out`: `**` crosses directories, `*` and
 /// `?` do not, and braces become alternatives.
 pub fn globRegex(a: Allocator, out: *std.ArrayList(u8), glob: Bytes) Allocator.Error!void {
+    assert(glob.len <= max_len);
     var i: usize = 0;
     var braces: u32 = 0;
     var bracket = false;
@@ -109,12 +112,13 @@ pub fn globRegex(a: Allocator, out: *std.ArrayList(u8), glob: Bytes) Allocator.E
         }
         if (c == '}' and braces > 0) braces -= 1;
     }
-    assert(out.items.len >= glob.len or glob.len > 0);
+    assert(braces <= glob.len);
 }
 
 fn literal(a: Allocator, out: *std.ArrayList(u8), c: u8) Allocator.Error!void {
     if (std.mem.findScalar(u8, ".^$+()|{}[]\\*?", c) != null) try out.append(a, '\\');
     try out.append(a, c);
+    assert(out.items.len > 0);
 }
 
 /// Compiles a glob that matches a whole relative path. A glob without a slash matches the
@@ -135,6 +139,7 @@ pub fn compileGlob(a: Allocator, glob: Bytes, fold: bool) regex.Error!regex.Rege
 
 /// Parses the lines of an ignore file. A line that does not compile is skipped.
 fn parseRules(a: Allocator, text: Bytes) Allocator.Error![]const Rule {
+    assert(text.len <= max_len);
     var rules: std.ArrayList(Rule) = .empty;
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
@@ -166,6 +171,7 @@ fn parseRules(a: Allocator, text: Bytes) Allocator.Error![]const Rule {
 
 /// Reports whether the rules ignore an absolute path. Returns null when none matches.
 fn decide(a: Allocator, chain: ?*const Chain, abs: Bytes, dir: bool) regex.Error!?bool {
+    assert(abs.len <= max_len);
     var c = chain;
     for (0..1 << 16) |_| {
         const node = c orelse return null;
@@ -175,6 +181,7 @@ fn decide(a: Allocator, chain: ?*const Chain, abs: Bytes, dir: bool) regex.Error
             (base.len == 1 or abs[base.len] == '/');
         if (!under) continue;
         const rel = abs[base.len + @intFromBool(base.len > 1) ..];
+        assert(rel.len < abs.len);
         var k = node.m.rules.len;
         while (k > 0) {
             k -= 1;
@@ -187,6 +194,8 @@ fn decide(a: Allocator, chain: ?*const Chain, abs: Bytes, dir: bool) regex.Error
 }
 
 fn join(a: Allocator, dir: Bytes, name: Bytes) Allocator.Error!Bytes {
+    assert(dir.len <= max_len);
+    assert(name.len <= max_len);
     if (dir.len == 0) return a.dupe(u8, name);
     if (dir[dir.len - 1] == '/') return std.mem.concat(a, u8, &.{ dir, name });
     return std.mem.concat(a, u8, &.{ dir, "/", name });
@@ -196,6 +205,8 @@ fn push(a: Allocator, chain: ?*const Chain, m: Matcher) Allocator.Error!?*const 
     if (m.rules.len == 0) return chain;
     const node = try a.create(Chain);
     node.* = .{ .m = m, .next = chain };
+    assert(node.m.rules.len > 0);
+    assert(node.next == chain);
     return node;
 }
 
@@ -208,9 +219,13 @@ fn load(
     git: bool,
     o: *const Options,
 ) interp.Error!?*const Chain {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var c = chain;
     const read = struct {
         fn f(s: *Shell, al: Allocator, path: Bytes) ?Bytes {
+            assert(s.frames.items.len <= interp.max_frames);
+            assert(s.timeout_count <= interp.max_timeouts);
             if (s.isDir(al, path)) return null;
             return s.readPath(al, path) catch null;
         }
@@ -235,6 +250,8 @@ fn load(
 }
 
 fn isRepo(sh: *Shell, a: Allocator, abs: Bytes) interp.Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     return sh.exists(a, try join(a, abs, ".git"));
 }
 
@@ -246,6 +263,8 @@ fn rootChain(
     abs: Bytes,
     o: *const Options,
 ) interp.Error!struct { chain: ?*const Chain, git: bool } {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var chain: ?*const Chain = null;
     const cwd = try sh.resolve(a, ".");
     for (o.extra) |path| {
@@ -264,6 +283,7 @@ fn rootChain(
     }
     if (!o.parent) return .{ .chain = chain, .git = git };
     var k = ancestors.items.len;
+    assert(k > 0);
     while (k > 1) {
         k -= 1;
         chain = try load(sh, a, chain, ancestors.items[k], git, o);
@@ -281,7 +301,10 @@ pub fn walk(
     o: *const Options,
     out: *std.ArrayList(Entry),
 ) interp.Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const abs = try sh.resolve(a, if (root.len == 0) "." else root);
+    assert(abs.len > 0);
     const start = try rootChain(sh, a, abs, o);
     var stack: std.ArrayList(Frame) = .empty;
     try stack.append(a, .{

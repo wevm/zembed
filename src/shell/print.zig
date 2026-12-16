@@ -8,6 +8,8 @@
 //! builds it that way.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const syntax = @import("syntax.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -48,6 +50,7 @@ const Printer = struct {
     deferred_docs: std.ArrayList(*const syntax.Heredoc) = .empty,
 
     fn text(p: *Printer, s: Bytes) Allocator.Error!void {
+        assert(s.len <= max_len);
         try p.out.appendSlice(p.a, s);
     }
 
@@ -57,6 +60,7 @@ const Printer = struct {
     }
 
     fn newline(p: *Printer, s: Bytes) Allocator.Error!void {
+        assert(s.len <= max_len);
         try p.text("\n");
         try p.indent();
         try p.text(s);
@@ -71,6 +75,7 @@ const Printer = struct {
 
     /// Pushes tasks so that the first one given runs first.
     fn push(p: *Printer, tasks: []const Task) Allocator.Error!void {
+        assert(tasks.len <= max_len);
         if (p.tasks.items.len + tasks.len > max_tasks) return error.OutOfMemory;
         var k = tasks.len;
         while (k > 0) {
@@ -82,6 +87,7 @@ const Printer = struct {
 
     /// Prints the bodies of deferred here-documents after `connector`.
     fn deferred(p: *Printer, connector: Bytes) Allocator.Error!void {
+        assert(connector.len <= max_len);
         const shows = connector.len > 0 and (connector[0] != ';' or connector.len > 1);
         if (shows) try p.text(connector);
         if (p.deferred_docs.items.len == 0) return;
@@ -99,6 +105,7 @@ const Printer = struct {
 
 /// Returns a function as `declare -f` prints it, without the final newline.
 pub fn function(a: Allocator, name: Bytes, body: *const Command) Allocator.Error!Bytes {
+    assert(name.len <= max_len);
     var p: Printer = .{ .a = a };
     const plain = syntax.isName(name);
     try p.text(if (plain) "" else "function ");
@@ -147,6 +154,7 @@ fn run(p: *Printer) Allocator.Error!void {
 }
 
 fn list(p: *Printer, cmds: []const Command, at: u32) Allocator.Error!void {
+    assert(cmds.len <= max_len);
     if (cmds.len == 0) return;
     assert(at < cmds.len);
     const last = cmds[cmds.len - 1];
@@ -198,6 +206,8 @@ fn link(p: *Printer, l: syntax.Link, more: bool) Allocator.Error!void {
 }
 
 fn joined(p: *Printer, words: []const syntax.Word, sep: Bytes) Allocator.Error!void {
+    assert(words.len <= max_len);
+    assert(sep.len <= max_len);
     for (words, 0..) |w, k| {
         if (k > 0) try p.text(sep);
         try p.text(w.raw);
@@ -269,6 +279,7 @@ fn command(p: *Printer, c: *const Command) Allocator.Error!void {
 }
 
 fn loopBody(p: *Printer, body: []const Command) Allocator.Error!void {
+    assert(body.len <= max_len);
     assert(p.indentation >= 0);
     try p.push(&.{
         .{ .newline = "do\n" },
@@ -287,6 +298,7 @@ fn ifCommand(
     clauses: []const syntax.Clause,
     otherwise: ?[]const Command,
 ) Allocator.Error!void {
+    assert(clauses.len <= max_len);
     assert(clauses.len > 0);
     const first = clauses[0];
     const rest = clauses[1..];
@@ -294,7 +306,7 @@ fn ifCommand(
     try p.push(&.{ .semicolon, .{ .newline = "fi" } });
     if (has_else) {
         const inner: Task = if (rest.len > 0) blk: {
-            // bash's parser turns `elif` into an `if` inside `else`.
+            // Bash's parser turns `elif` into an `if` inside `else`.
             const nested_if = try p.a.create(Command);
             const kind: syntax.Kind = .{ .@"if" = .{ .clauses = rest, .otherwise = otherwise } };
             nested_if.* = .{ .kind = kind, .line = c.line };
@@ -328,6 +340,7 @@ fn caseCommand(
     word: syntax.Word,
     items: []const syntax.CaseItem,
 ) Allocator.Error!void {
+    assert(items.len <= max_len);
     try p.text("case ");
     try p.text(word.raw);
     try p.text(" in ");
@@ -363,6 +376,7 @@ fn caseCommand(
 
 /// A function defined inside a function, as bash's print_function_def writes it.
 fn nested(p: *Printer, name: Bytes, body: *const Command) Allocator.Error!void {
+    assert(name.len <= max_len);
     assert(name.len > 0);
     try p.text("function ");
     try p.text(name);
@@ -392,6 +406,7 @@ fn fdPrefix(p: *Printer, r: Redirect, default: u32) Allocator.Error!void {
 }
 
 fn isNumber(s: Bytes) bool {
+    assert(s.len <= max_len);
     if (s.len == 0) return false;
     for (s) |ch| if (!std.ascii.isDigit(ch)) return false;
     return true;
@@ -449,6 +464,7 @@ fn redirection(p: *Printer, r: Redirect) Allocator.Error!void {
 }
 
 fn redirects(p: *Printer, list_: []const Redirect) Allocator.Error!void {
+    assert(list_.len <= max_len);
     p.was_heredoc = false;
     var docs: std.ArrayList(*const syntax.Heredoc) = .empty;
     for (list_, 0..) |r, k| {

@@ -4,6 +4,8 @@
 //! every value in one arena that ends with the command.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the jq machine holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const interp = @import("../interp.zig");
@@ -57,6 +59,9 @@ const State = struct {
 };
 
 fn usage(sh: *Shell, text: Bytes) u8 {
+    assert(text.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     sh.write(2, text) catch {};
     sh.write(
         2,
@@ -67,6 +72,9 @@ fn usage(sh: *Shell, text: Bytes) u8 {
 }
 
 fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) !?u8 {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var i: usize = 1;
     var rest_args: u8 = 0;
     var from_file: ?Bytes = null;
@@ -122,17 +130,24 @@ fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) !?u8 {
             }
         }
     }
-    if (from_file) |path| {
-        if (o.filter) |f| try o.files.insert(a, 0, f);
-        o.filter = sh.readPath(a, path) catch {
-            try sh.write(
-                2,
-                try a.print("jq: error: Could not open {s}: No such file or directory\n", .{path}),
-            );
-            return 2;
-        };
-    }
+    if (from_file) |path| if (try readFilter(sh, a, path, o)) |status| return status;
     if (o.filter == null) return usage(sh, "Usage:\tjq [OPTIONS] FILTER [FILES...]\n");
+    return null;
+}
+
+/// Reads the filter of `-f FILE`, the earlier filter word becoming the first input file.
+/// Returns jq's exit status when the file is missing.
+fn readFilter(sh: *Shell, a: Allocator, path: Bytes, o: *Options) !?u8 {
+    assert(path.len <= max_len);
+    assert(o.files.items.len <= max_len);
+    if (o.filter) |f| try o.files.insert(a, 0, f);
+    o.filter = sh.readPath(a, path) catch {
+        try sh.write(
+            2,
+            try a.print("jq: error: Could not open {s}: No such file or directory\n", .{path}),
+        );
+        return 2;
+    };
     return null;
 }
 
@@ -145,6 +160,9 @@ fn long(
     rest_args: *u8,
     from_file: *?Bytes,
 ) !?u8 {
+    assert(i.* < argv.len);
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const arg = argv[i.*];
     const eql = std.mem.eql;
     const flags = .{
@@ -197,12 +215,15 @@ fn long(
         const n = std.fmt.parseInt(i32, argv[i.*], 10) catch -2;
         if (n < -1 or n > 7) return usage(sh, "jq: --indent takes a number between -1 and 7\n");
         o.indent = if (n < 0) 0 else @intCast(n);
+        assert(o.indent <= 7);
         return null;
     }
     return named(sh, a, argv, i, o, arg);
 }
 
 fn named(sh: *Shell, a: Allocator, argv: []const Bytes, i: *usize, o: *Options, arg: Bytes) !?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const eql = std.mem.eql;
     const kinds = [_]Bytes{ "--arg", "--argjson", "--slurpfile", "--rawfile" };
     const k = for (kinds, 0..) |kind, k| {
@@ -215,6 +236,7 @@ fn named(sh: *Shell, a: Allocator, argv: []const Bytes, i: *usize, o: *Options, 
     const name = argv[i.* + 1];
     const text = argv[i.* + 2];
     i.* += 2;
+    assert(i.* < argv.len);
     const v: Value = switch (k) {
         0 => .{ .string = text },
         1 => blk: {
@@ -249,6 +271,7 @@ fn named(sh: *Shell, a: Allocator, argv: []const Bytes, i: *usize, o: *Options, 
 
 /// Runs `jq` with its arguments.
 pub fn jq(sh: *Shell, argv: []const Bytes) interp.Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     var arena: std.heap.ArenaAllocator = .init(sh.gpa);
     defer arena.deinit();
@@ -256,6 +279,7 @@ pub fn jq(sh: *Shell, argv: []const Bytes) interp.Error!u8 {
     var o: Options = .{};
     if (try parseArgs(sh, a, argv, &o)) |status| return status;
     const src = try std.mem.concat(a, u8, &.{ prelude.text, o.filter.? });
+    assert(src.len >= prelude.text.len);
     const tree = parse.parse(a, src) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Syntax => {
@@ -275,6 +299,8 @@ pub fn jq(sh: *Shell, argv: []const Bytes) interp.Error!u8 {
 }
 
 fn run(sh: *Shell, a: Allocator, tree: *const parse.Tree, o: *const Options) interp.Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var st: State = .{ .sh = sh, .a = a, .o = o, .sources = o.files.items };
     var m: eval.Machine = .{
         .a = a,
@@ -290,6 +316,7 @@ fn run(sh: *Shell, a: Allocator, tree: *const parse.Tree, o: *const Options) int
         .env = environment(sh, a) catch return error.OutOfMemory,
     };
     const globals = bindings(&m, o) catch return error.OutOfMemory;
+    assert(globals != null);
     const halted = drive(&m, &st, globals) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Limit => return error.Limit,
@@ -307,6 +334,7 @@ fn run(sh: *Shell, a: Allocator, tree: *const parse.Tree, o: *const Options) int
 
 /// Runs every input. Returns whether the program halted.
 fn drive(m: *eval.Machine, st: *State, globals: ?*const eval.Env) eval.Error!bool {
+    assert(st.next_source <= st.sources.len);
     assert(st.outputs == 0);
     if (st.o.null_input) return runOne(m, st, m.tree.root, .null, globals);
     while (nextInput(st)) |v| {
@@ -323,6 +351,8 @@ fn runOne(
     v: Value,
     env: ?*const eval.Env,
 ) eval.Error!bool {
+    assert(st.next_source <= st.sources.len);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     st.outputs = 0;
     m.run(root, v, env) catch |e| switch (e) {
         error.Halt => return true,
@@ -349,11 +379,15 @@ fn runOne(
 }
 
 fn where(st: *const State) Bytes {
+    assert(st.next_source <= st.sources.len);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     if (st.o.null_input) return "<unknown>";
     return "<stdin>:1";
 }
 
 fn bindings(m: *eval.Machine, o: *const Options) eval.Error!?*const eval.Env {
+    assert(o.positional.items.len <= max_len);
+    assert(o.named.items.len <= max_len);
     var env: ?*const eval.Env = null;
     for (o.named.items) |p| env = try m.bind(
         env,
@@ -366,6 +400,8 @@ fn bindings(m: *eval.Machine, o: *const Options) eval.Error!?*const eval.Env {
 }
 
 fn environment(sh: *Shell, a: Allocator) eval.Error!Value {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const list = sh.exported(a) catch return error.OutOfMemory;
     const pairs = try a.alloc(json.Pair, list.len);
     for (pairs, list) |*p, e| p.* = .{ .key = e.name, .value = .{ .string = e.value } };
@@ -374,6 +410,8 @@ fn environment(sh: *Shell, a: Allocator) eval.Error!Value {
 
 fn output(ctx: *anyopaque, v: Value) eval.Error!void {
     const st: *State = @ptrCast(@alignCast(ctx));
+    assert(st.next_source <= st.sources.len);
+    assert(st.outputs < std.math.maxInt(u32));
     const o = st.o;
     st.outputs += 1;
     st.last = v;
@@ -399,7 +437,9 @@ fn output(ctx: *anyopaque, v: Value) eval.Error!void {
 }
 
 fn message(ctx: *anyopaque, text: Bytes) void {
+    assert(text.len <= max_len);
     const st: *State = @ptrCast(@alignCast(ctx));
+    assert(st.next_source <= st.sources.len);
     st.sh.write(1, st.out.items) catch {};
     st.out.clearRetainingCapacity();
     st.sh.write(2, text) catch {};
@@ -407,11 +447,14 @@ fn message(ctx: *anyopaque, text: Bytes) void {
 
 fn filename(ctx: *anyopaque) Value {
     const st: *State = @ptrCast(@alignCast(ctx));
+    assert(st.next_source <= st.sources.len);
     return st.current;
 }
 
 /// Opens the next source. Returns its text, or null when none is left.
 fn openSource(st: *State) ?Bytes {
+    assert(st.next_source <= st.sources.len);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     for (0..st.sources.len + 2) |_| {
         if (st.sources.len == 0) {
             if (st.stdin_used) return null;
@@ -439,6 +482,8 @@ fn openSource(st: *State) ?Bytes {
 
 /// All the input text, for the slurping modes.
 fn allText(st: *State) Bytes {
+    assert(st.next_source <= st.sources.len);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     var all: std.ArrayList(u8) = .empty;
     while (openSource(st)) |data| all.appendSlice(st.a, data) catch return all.items;
     return all.items;
@@ -446,6 +491,7 @@ fn allText(st: *State) Bytes {
 
 fn nextInput(ctx: *anyopaque) ?Value {
     const st: *State = @ptrCast(@alignCast(ctx));
+    assert(st.next_source <= st.sources.len);
     const o = st.o;
     if (o.raw_input) return rawInput(st);
     if (o.slurp) {
@@ -459,6 +505,8 @@ fn nextInput(ctx: *anyopaque) ?Value {
 }
 
 fn rawInput(st: *State) ?Value {
+    assert(st.next_source <= st.sources.len);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     if (st.o.slurp) {
         if (st.slurped) return null;
         st.slurped = true;
@@ -479,6 +527,8 @@ fn rawInput(st: *State) ?Value {
 }
 
 fn jsonInput(st: *State) ?Value {
+    assert(st.next_source <= st.sources.len);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     if (st.event < st.events.len) {
         st.event += 1;
         return st.events[st.event - 1];
@@ -505,6 +555,7 @@ fn jsonInput(st: *State) ?Value {
 
 /// Converts a value into `--stream` events and returns the first of them.
 fn streamFirst(st: *State, v: Value) ?Value {
+    assert(st.next_source <= st.sources.len);
     st.events = streamEvents(st.a, v) catch return null;
     st.event = 1;
     assert(st.events.len > 0);
@@ -530,6 +581,7 @@ fn streamEvents(a: Allocator, root: Value) Allocator.Error![]const Value {
         return events.items;
     }
     try stack.append(a, .{ .v = root, .path = &.{} });
+    assert(stack.items.len == 1);
     for (0..std.math.maxInt(u32)) |_| {
         const f = &stack.items[stack.items.len - 1];
         const n = if (f.v == .array) f.v.array.len else f.v.object.len;
@@ -562,7 +614,9 @@ fn streamEvents(a: Allocator, root: Value) Allocator.Error![]const Value {
 }
 
 fn pair(a: Allocator, path: []const Value, v: Value) Allocator.Error!Value {
+    assert(path.len <= max_len);
     const two = try a.alloc(Value, 2);
+    assert(two.len == 2);
     two[0] = .{ .array = path };
     two[1] = v;
     return .{ .array = two };

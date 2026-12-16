@@ -4,6 +4,8 @@
 //! memory, not native stack.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the jq machine holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
@@ -30,6 +32,7 @@ pub const Value = union(enum) {
 
     /// The value of a key in an object, or null.
     pub fn get(v: Value, key: Bytes) ?Value {
+        assert(key.len <= max_len);
         assert(v == .object);
         for (v.object) |p| if (std.mem.eql(u8, p.key, key)) return p.value;
         return null;
@@ -65,6 +68,8 @@ pub const Reader = struct {
     consumed: bool = false,
 
     fn skip(r: *Reader) void {
+        assert(r.i <= r.src.len);
+        assert(r.src.len <= max_len);
         while (r.i < r.src.len) : (r.i += 1) switch (r.src[r.i]) {
             ' ', '\t', '\n', '\r' => {},
             else => return,
@@ -72,10 +77,14 @@ pub const Reader = struct {
     }
 
     pub fn line(r: *const Reader) u32 {
+        assert(r.i <= r.src.len);
+        assert(r.src.len <= max_len);
         return @intCast(std.mem.count(u8, r.src[0..@min(r.i, r.src.len)], "\n") + 1);
     }
 
     pub fn column(r: *const Reader) u32 {
+        assert(r.i <= r.src.len);
+        assert(r.src.len <= max_len);
         const start = if (std.mem.findScalarLast(u8, r.src[0..@min(r.i, r.src.len)], '\n')) |k|
             k + 1
         else
@@ -84,6 +93,8 @@ pub const Reader = struct {
     }
 
     fn fail(r: *Reader, msg: Bytes) ParseError {
+        assert(r.i <= r.src.len);
+        assert(r.src.len <= max_len);
         r.message = msg;
         r.i = @min(r.i + 1, r.src.len);
         return error.Invalid;
@@ -91,6 +102,8 @@ pub const Reader = struct {
 
     /// Returns the next value, or null at the end of the input.
     pub fn next(r: *Reader) ParseError!?Value {
+        assert(r.i <= r.src.len);
+        assert(r.src.len <= max_len);
         r.skip();
         if (r.i >= r.src.len) return null;
         var stack: std.ArrayList(Open) = .empty;
@@ -98,6 +111,7 @@ pub const Reader = struct {
             r.skip();
             if (r.i >= r.src.len) return r.fail("Unfinished JSON term at EOF");
             const c = r.src[r.i];
+            assert(r.i < r.src.len);
             const v: Value = blk: {
                 if (stack.items.len > 0) {
                     if (try r.punct(&stack, c)) |done| break :blk done;
@@ -128,8 +142,11 @@ pub const Reader = struct {
 
     /// Handles a separator or closing bracket. Returns a finished container.
     fn punct(r: *Reader, stack: *std.ArrayList(Open), c: u8) ParseError!?Value {
+        assert(r.i <= r.src.len);
+        assert(r.src.len <= max_len);
         r.consumed = false;
         const t = &stack.items[stack.items.len - 1];
+        assert(stack.items.len > 0);
         const close: u8 = if (t.object) '}' else ']';
         switch (t.state) {
             .comma => {
@@ -170,6 +187,8 @@ pub const Reader = struct {
     }
 
     fn place(r: *Reader, t: *Open, v: Value) ParseError!void {
+        assert(r.src.len <= max_len);
+        assert(r.i <= r.src.len);
         if (!t.object) {
             try t.items.append(r.a, v);
             t.state = .comma;
@@ -187,6 +206,9 @@ pub const Reader = struct {
     }
 
     fn scalar(r: *Reader) ParseError!Value {
+        assert(r.i < r.src.len);
+        assert(r.i <= r.src.len);
+        assert(r.src.len <= max_len);
         const c = r.src[r.i];
         if (c == '"') return .{ .string = try r.string() };
         if (c == '-' or std.ascii.isDigit(c)) return r.number();
@@ -210,9 +232,11 @@ pub const Reader = struct {
     }
 
     fn string(r: *Reader) ParseError!Bytes {
+        assert(r.i <= r.src.len);
         assert(r.src[r.i] == '"');
         r.i += 1;
         const start = r.i;
+        assert(start > 0);
         while (r.i < r.src.len and r.src[r.i] != '"' and r.src[r.i] != '\\') r.i += 1;
         if (r.i < r.src.len and r.src[r.i] == '"') {
             r.i += 1;
@@ -247,6 +271,8 @@ pub const Reader = struct {
     }
 
     fn hex4(r: *Reader) ParseError!u21 {
+        assert(r.i <= r.src.len);
+        assert(r.src.len <= max_len);
         if (r.i + 4 > r.src.len) return r.fail("Invalid escape");
         const v = std.fmt.parseInt(
             u16,
@@ -254,10 +280,13 @@ pub const Reader = struct {
             16,
         ) catch return r.fail("Invalid escape");
         r.i += 4;
+        assert(r.i <= r.src.len);
         return v;
     }
 
     fn unicode(r: *Reader, out: *std.ArrayList(u8)) ParseError!void {
+        assert(r.i <= r.src.len);
+        assert(r.src.len <= max_len);
         var cp = try r.hex4();
         if (cp >= 0xd800 and cp < 0xdc00 and std.mem.startsWith(u8, r.src[r.i..], "\\u")) {
             r.i += 2;
@@ -267,12 +296,16 @@ pub const Reader = struct {
             } else cp = 0xfffd;
         } else if (cp >= 0xd800 and cp < 0xe000) cp = 0xfffd;
         var buf: [4]u8 = undefined;
+        assert(cp <= 0x10ffff);
         const n = std.unicode.utf8Encode(cp, &buf) catch return r.fail("Invalid escape");
         try out.appendSlice(r.a, buf[0..n]);
     }
 
     fn number(r: *Reader) ParseError!Value {
+        assert(r.i <= r.src.len);
+        assert(r.src.len <= max_len);
         const start = r.i;
+        assert(start < r.src.len);
         if (r.src[r.i] == '-') r.i += 1;
         const digits = r.i;
         while (r.i < r.src.len and std.ascii.isDigit(r.src[r.i])) r.i += 1;
@@ -296,15 +329,19 @@ pub const Reader = struct {
 
 /// A number from its literal text, keeping decNumber's canonical spelling of it.
 pub fn literal(a: Allocator, text: Bytes) Allocator.Error!Value {
+    assert(text.len <= max_len);
     const f = std.fmt.parseFloat(f64, text) catch 0;
+    assert(text.len > 0);
     return .{ .number = .{ .f = f, .lit = try canonical(a, text) } };
 }
 
 /// Spells a literal as decNumber's to-scientific-string does.
 fn canonical(a: Allocator, text: Bytes) Allocator.Error!Bytes {
+    assert(text.len <= max_len);
     var i: usize = 0;
     const negative = text.len > 0 and text[0] == '-';
     if (negative) i = 1;
+    assert(i <= text.len);
     var coef: std.ArrayList(u8) = .empty;
     var frac: i64 = 0;
     var seen_dot = false;
@@ -351,6 +388,7 @@ pub fn formatNumber(a: Allocator, f: f64) Allocator.Error!Bytes {
     if (x == 0) return if (std.math.signbit(x)) "-0" else "0";
     const sci = try a.print("{e}", .{@abs(x)});
     const e_at = std.mem.findScalar(u8, sci, 'e').?;
+    assert(e_at > 0);
     var digits: std.ArrayList(u8) = .empty;
     for (sci[0..e_at]) |c| if (c != '.') try digits.append(a, c);
     while (digits.items.len > 1 and digits.items[digits.items.len - 1] == '0')
@@ -358,6 +396,7 @@ pub fn formatNumber(a: Allocator, f: f64) Allocator.Error!Bytes {
     const e = std.fmt.parseInt(i32, sci[e_at + 1 ..], 10) catch 0;
     var decpt: i32 = e + 1;
     const nd: i32 = @intCast(digits.items.len);
+    assert(nd > 0);
     var out: std.ArrayList(u8) = .empty;
     if (x < 0) try out.append(a, '-');
     if (decpt <= -4 or decpt > nd + 15) {
@@ -411,7 +450,9 @@ const colors = struct {
 
 /// Appends a string literal with jq's escapes.
 pub fn writeString(a: Allocator, out: *std.ArrayList(u8), s: Bytes, ascii: bool) !void {
+    assert(s.len <= max_len);
     try out.append(a, '"');
+    assert(out.items.len > 0);
     var i: usize = 0;
     while (i < s.len) {
         const c = s[i];
@@ -464,9 +505,11 @@ pub fn write(a: Allocator, out: *std.ArrayList(u8), root: Value, options: PrintO
     const reset = "\x1b[0m";
     const box = "\x1b[" ++ colors.array ++ "m";
     try scalarOrOpen(a, out, &stack, root, options);
+    assert(stack.items.len <= 1);
     while (stack.items.len > 0) {
         const f = &stack.items[stack.items.len - 1];
         const n = if (f.v == .array) f.v.array.len else f.v.object.len;
+        assert(f.k <= n);
         if (f.k >= n) {
             try newline(a, out, stack.items.len - 1, options);
             if (options.color) try out.appendSlice(a, box);
@@ -502,8 +545,10 @@ fn pretty(options: PrintOptions) bool {
 }
 
 fn newline(a: Allocator, out: *std.ArrayList(u8), depth: usize, options: PrintOptions) !void {
+    assert(depth <= max_len);
     if (!pretty(options)) return;
     try out.append(a, '\n');
+    assert(out.items.len > 0);
     if (options.tab) return out.appendNTimes(a, '\t', depth);
     try out.appendNTimes(a, ' ', depth * options.indent);
 }
@@ -515,6 +560,7 @@ fn scalarOrOpen(
     v: Value,
     options: PrintOptions,
 ) !void {
+    assert(stack.items.len <= max_len);
     const col: ?Bytes = if (!options.color) null else switch (v) {
         .null => colors.null_,
         .false => colors.false_,
@@ -542,6 +588,7 @@ fn scalarOrOpen(
                     v.object,
                 ) else null;
                 try stack.append(a, .{ .v = v, .keys = keys });
+                assert(stack.items.len > 0);
                 try newline(a, out, stack.items.len, options);
                 return;
             }
@@ -551,11 +598,15 @@ fn scalarOrOpen(
 }
 
 pub fn sortedKeys(a: Allocator, pairs: []const Pair) ![]const usize {
+    assert(pairs.len <= max_len);
     const idx = try a.alloc(usize, pairs.len);
+    assert(idx.len == pairs.len);
     for (idx, 0..) |*x, k| x.* = k;
     const Ctx = struct {
         pairs: []const Pair,
         fn less(ctx: @This(), p: usize, q: usize) bool {
+            assert(p < ctx.pairs.len);
+            assert(q < ctx.pairs.len);
             return std.mem.order(u8, ctx.pairs[p].key, ctx.pairs[q].key) == .lt;
         }
     };
@@ -567,5 +618,6 @@ pub fn sortedKeys(a: Allocator, pairs: []const Pair) ![]const usize {
 pub fn stringify(a: Allocator, v: Value) ![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try write(a, &out, v, .{ .indent = 0 });
+    assert(out.items.len > 0);
     return out.items;
 }

@@ -6,6 +6,8 @@
 //! since they end statements, and a backslash before a newline joins the lines.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
@@ -355,6 +357,7 @@ fn endsOperand(prev: ?Tag) bool {
 /// Appends the character an escape after a backslash names, and returns how many bytes of
 /// `rest` it used. An unknown escape keeps its backslash, as gawk does with a warning.
 pub fn escape(a: Allocator, out: *std.ArrayList(u8), rest: Bytes) Allocator.Error!usize {
+    assert(rest.len <= max_len);
     assert(rest.len > 0);
     const c = rest[0];
     const simple: ?u8 = switch (c) {
@@ -388,6 +391,7 @@ pub fn escape(a: Allocator, out: *std.ArrayList(u8), rest: Bytes) Allocator.Erro
 
 /// Converts the longest numeric prefix of a string, as strtod does, after leading blanks.
 pub fn prefixNumber(s: Bytes) f64 {
+    assert(s.len <= max_len);
     var i: usize = 0;
     while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\n')) i += 1;
     const start = i;
@@ -414,6 +418,7 @@ pub fn prefixNumber(s: Bytes) f64 {
 /// Whether a whole string, apart from surrounding blanks, reads as a number, so input
 /// that holds it compares as a number.
 pub fn looksNumeric(s: Bytes) bool {
+    assert(s.len <= max_len);
     const t = std.mem.trim(u8, s, " \t\n");
     if (t.len == 0) return false;
     var i: usize = 0;

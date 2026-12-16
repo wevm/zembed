@@ -6,6 +6,8 @@ const Pattern = @import("pattern.zig").Pattern;
 const Match = @import("pattern.zig").Match;
 const wordByte = @import("pattern.zig").isWord;
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Bytes = []const u8;
 const Writer = std.Io.Writer;
 const Value = std.json.Value;
@@ -16,19 +18,24 @@ const grep_names = [_]Bytes{ "grep", "egrep", "fgrep", "rg" };
 pub const names = [_]Bytes{ "jq", "sed" } ++ awk_names ++ grep_names;
 
 fn eq(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
 fn trim(s: Bytes) Bytes {
+    assert(s.len <= max_len);
     return std.mem.trim(u8, s, space);
 }
 
 fn decimal(s: Bytes) ?u32 {
+    assert(s.len <= max_len);
     for (s) |ch| if (!std.ascii.isDigit(ch)) return null;
     return std.fmt.parseUnsigned(u32, s, 10) catch null;
 }
 
 fn literal(s: Bytes) bool {
+    assert(s.len <= max_len);
     return std.mem.findAny(u8, s, "^$.[](){}*+?|\\\n") == null;
 }
 
@@ -42,11 +49,13 @@ const Selector = struct {
     fn from(comptime T: type) Selector {
         const Impl = struct {
             fn parse(name: Bytes, args: c.Args) ?T {
+                assert(name.len <= max_len);
                 if (T == Search) return T.parseArgs(name, args);
                 return T.parseArgs(args);
             }
 
             fn check(name: Bytes, args: c.Args) ?Input {
+                assert(name.len <= max_len);
                 const plan = parse(name, args) orelse return null;
                 // A lone jq operand is a program, even when its syntax is unsupported.
                 if (T == Filter and (!plan.program or plan.null_input)) return .stream;
@@ -55,6 +64,7 @@ const Selector = struct {
             }
 
             fn execute(name: Bytes, ctx: c.Context) c.Error!u8 {
+                assert(name.len <= max_len);
                 const plan = parse(name, ctx.args) orelse return error.Unsupported;
                 if (ctx.stdin.len > 16 << 20) return error.Limit;
                 return plan.apply(ctx);
@@ -65,6 +75,7 @@ const Selector = struct {
 };
 
 fn selector(name: Bytes, args: c.Args) ?Selector {
+    assert(name.len <= max_len);
     if (args.len > 32) return null;
     for (args) |arg| if (arg.len > 4096) return null;
     if (eq(name, "jq")) return Selector.from(Filter);
@@ -75,16 +86,19 @@ fn selector(name: Bytes, args: c.Args) ?Selector {
 }
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
+    assert(name.len <= max_len);
     const s = selector(name, args) orelse return false;
     return s.check(name, args) != null;
 }
 
 pub fn acceptsFile(name: Bytes, args: c.Args) bool {
+    assert(name.len <= max_len);
     const s = selector(name, args) orelse return false;
     return s.check(name, args) == .file_allowed;
 }
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
+    assert(name.len <= max_len);
     const s = selector(name, ctx.args) orelse return error.Unsupported;
     return s.run(name, ctx);
 }
@@ -124,6 +138,7 @@ const Search = struct {
     extended: bool = false,
 
     fn parseArgs(name: Bytes, args: c.Args) ?Search {
+        assert(name.len <= max_len);
         var s = Search{ .rg = eq(name, "rg") };
         var fixed = eq(name, "fgrep");
         var extended = eq(name, "egrep");
@@ -173,6 +188,7 @@ const Search = struct {
     }
 
     fn find(self: Search, line: Bytes, from: u32) ?Match {
+        assert(line.len <= max_len);
         if (self.exact and self.pattern.len != line.len) return null;
         var pos = from;
         while (pos <= line.len) {
@@ -448,6 +464,7 @@ const Print = struct {
         }
 
         fn numeric(field: Bytes) ?f64 {
+            assert(field.len <= max_len);
             const s = std.mem.trim(u8, field, space ++ "\x0b\x0c");
             if (s.len == 0) return null;
             // Follow psh for signed NaN and infinity where GNU awk 5.2 differs.
@@ -465,6 +482,7 @@ const Print = struct {
         }
 
         fn matches(self: Comparison, field: Bytes, count: ?u32) bool {
+            assert(field.len <= max_len);
             if (self.number) |right| {
                 const value: ?f64 = if (count) |n| @floatFromInt(n) else numeric(field);
                 if (value) |left| {
@@ -503,6 +521,7 @@ const Print = struct {
     end: bool = false,
 
     fn column(key: Bytes) ?Column {
+        assert(key.len <= max_len);
         if (eq(key, "NR")) return .nr;
         if (eq(key, "NF")) return .nf;
         if (eq(key, "$NF")) return .last;
@@ -511,6 +530,7 @@ const Print = struct {
     }
 
     fn unescape(value: Bytes) ?Bytes {
+        assert(value.len <= max_len);
         if (eq(value, "\\t")) return "\t";
         if (eq(value, "\\n")) return "\n";
         if (eq(value, "\\r")) return "\r";
@@ -712,6 +732,7 @@ const Filter = struct {
     }
 
     fn compile(f: *Filter, source: Bytes) ?Filter {
+        assert(source.len <= max_len);
         var rest = source;
         var each = false;
         while (true) {
@@ -803,6 +824,7 @@ const Filter = struct {
     // Borrow unescaped scalars. The full decoder handles any other token, including
     // strings with commas, before the filter emits a single value.
     fn simpleScalar(token: Bytes) ?Value {
+        assert(token.len <= max_len);
         if (token.len == 0) return null;
         if (eq(token, "true")) return .{ .bool = true };
         if (eq(token, "false")) return .{ .bool = false };
@@ -820,6 +842,7 @@ const Filter = struct {
     }
 
     fn flatArray(input: Bytes, alloc: std.mem.Allocator) c.Error!?Value {
+        assert(input.len <= max_len);
         if (input.len < 2 or input[0] != '[' or input[input.len - 1] != ']') return null;
         var items: [16]Value = undefined;
         const inner = trim(input[1 .. input.len - 1]);
@@ -936,6 +959,7 @@ const Filter = struct {
     }
 
     fn lookup(root: Value, steps: []const Step, alloc: std.mem.Allocator) EvalError!?Value {
+        assert(steps.len <= max_len);
         var v = root;
         for (steps) |step| {
             switch (step) {
@@ -998,6 +1022,8 @@ const Filter = struct {
     }
 
     fn sameNumber(a: Bytes, b: Bytes) bool {
+        assert(a.len <= max_len);
+        assert(b.len <= max_len);
         const x = std.fmt.parseFloat(f64, a) catch return false;
         const y = std.fmt.parseFloat(f64, b) catch return false;
         return x == y;

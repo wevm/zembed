@@ -4,6 +4,8 @@ const c = @import("context.zig");
 const Bytes = []const u8;
 const Writer = std.Io.Writer;
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const hash = std.crypto.hash;
 const flate = std.compress.flate;
 
@@ -14,11 +16,13 @@ pub const names = [_][]const u8{
 };
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
+    assert(name.len <= max_len);
     _ = dispatch(name, args, null) catch return false;
     return true;
 }
 
 pub fn acceptsFile(name: Bytes, args: c.Args) bool {
+    assert(name.len <= max_len);
     // These file modes need a different output format or can modify another file.
     for ([_]Bytes{ "dd", "md5", "gzip", "gunzip", "xxd" }) |key| if (eq(name, key)) return false;
     if (args.len > 0 and eq(args[args.len - 1], "-")) return false;
@@ -26,15 +30,19 @@ pub fn acceptsFile(name: Bytes, args: c.Args) bool {
 }
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
+    assert(name.len <= max_len);
     if (ctx.stdin.len > std.math.maxInt(u32)) return error.Limit;
     return dispatch(name, ctx.args, ctx);
 }
 
 fn eq(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
 fn dispatch(name: Bytes, argv: c.Args, ctx: ?c.Context) c.Error!u8 {
+    assert(name.len <= max_len);
     var args = Flags{ .args = argv };
     if (eq(name, "dd")) return copy(argv, ctx);
     if (argv.len != 0 and eq(argv[argv.len - 1], "-")) {
@@ -93,6 +101,7 @@ const Flags = struct {
 };
 
 fn number(s: Bytes) c.Error!u32 {
+    assert(s.len <= max_len);
     if (s.len == 0) return error.Unsupported;
     for (s) |ch| if (!std.ascii.isDigit(ch)) return error.Unsupported;
     return std.fmt.parseInt(u32, s, 10) catch error.Unsupported;
@@ -102,6 +111,7 @@ const pad_digit = 0xfe;
 const invalid_digit = 0xff;
 
 fn base(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
+    assert(name.len <= max_len);
     var decode = false;
     var ignore = false;
     var wrap: u32 = 76;
@@ -222,6 +232,8 @@ const algorithms = .{
 };
 
 fn algorithm(name: Bytes, value: Bytes) c.Error!Bytes {
+    assert(name.len <= max_len);
+    assert(value.len <= max_len);
     if (eq(name, "shasum")) {
         if (eq(value, "512224")) return "sha512224sum";
         if (eq(value, "512256")) return "sha512256sum";
@@ -238,6 +250,7 @@ fn algorithm(name: Bytes, value: Bytes) c.Error!Bytes {
 }
 
 fn checksum(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
+    assert(name.len <= max_len);
     const crc = eq(name, "cksum");
     const sha = eq(name, "shasum");
     const md5 = eq(name, "md5");
@@ -295,7 +308,15 @@ fn checksum(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
     return printDigest(ctx, algo, tag, binary, md5, end);
 }
 
-fn printDigest(ctx: c.Context, algo: Bytes, tag: bool, binary: bool, md5: bool, end: u8) c.Error!u8 {
+fn printDigest(
+    ctx: c.Context,
+    algo: Bytes,
+    tag: bool,
+    binary: bool,
+    md5: bool,
+    end: u8,
+) c.Error!u8 {
+    assert(algo.len <= max_len);
     var digest: [64]u8 = undefined;
     var label: Bytes = undefined;
     var size: u32 = undefined;
@@ -386,6 +407,7 @@ fn strings(args: *Flags, context: ?c.Context) c.Error!u8 {
 }
 
 fn ascii(out: *Writer, line: Bytes) c.Error!void {
+    assert(line.len <= max_len);
     for (line) |ch| try out.writeByte(if (std.ascii.isPrint(ch)) ch else '.');
 }
 
@@ -515,6 +537,7 @@ fn words(out: *Writer, row: Bytes, kind: Bytes, od: bool) c.Error!void {
 }
 
 fn canonical(out: *Writer, row: Bytes) c.Error!void {
+    assert(row.len <= max_len);
     try out.writeByte(' ');
     for (0..16) |i| {
         if (i == 8) try out.writeByte(' ');
@@ -592,6 +615,7 @@ fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
 }
 
 fn scale(s: Bytes) c.Error!u32 {
+    assert(s.len <= max_len);
     if (s.len < 2) return number(s);
     const factor: u32 = switch (s[s.len - 1]) {
         'b' => 512,
@@ -653,6 +677,7 @@ fn copy(args: c.Args, context: ?c.Context) c.Error!u8 {
 }
 
 fn gzip(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
+    assert(name.len <= max_len);
     var decode = !eq(name, "gzip");
     var check = false;
     while (try args.next(.{

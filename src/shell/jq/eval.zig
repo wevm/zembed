@@ -8,6 +8,8 @@
 //! path mode carries its path from the input, for `path(f)` and the assignments.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the jq machine holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const json = @import("json.zig");
@@ -18,6 +20,9 @@ const Node = parse.Node;
 const none = parse.none;
 
 pub const Error = error{ OutOfMemory, Limit, Halt, Compile };
+
+/// The most choice points a machine holds before it stops with `error.Limit`.
+pub const max_choices = 1 << 20;
 
 pub const Path = struct { key: Value, prev: ?*const Path, len: u32 };
 
@@ -141,27 +146,37 @@ pub const Machine = struct {
     env: Value = .null,
 
     fn node(m: *const Machine, i: u32) Node {
+        assert(m.choices.items.len <= max_choices);
         assert(i < m.tree.nodes.len);
         return m.tree.nodes[i];
     }
 
     pub fn kont(m: *Machine, k: K) Error!*const K {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const p = try m.a.create(K);
         p.* = k;
+        assert(p.tag == k.tag);
         return p;
     }
 
     fn choice(m: *Machine, c: Choice) Error!void {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         var x = c;
         x.tries = m.tries;
-        if (m.choices.items.len >= 1 << 20) return error.Limit;
+        if (m.choices.items.len >= max_choices) return error.Limit;
         try m.choices.append(m.a, x);
+        assert(m.choices.items.len > 0);
     }
 
     pub fn bind(m: *Machine, env: ?*const Env, b: Env) Error!*const Env {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const p = try m.a.create(Env);
         p.* = b;
         p.next = env;
+        assert(p.next == env);
         return p;
     }
 
@@ -175,10 +190,14 @@ pub const Machine = struct {
 
     /// Runs the program on one input until every output is produced.
     pub fn run(m: *Machine, root: u32, input: Value, env: ?*const Env) Error!void {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         m.choices.clearRetainingCapacity();
         m.tries = null;
         m.failed = null;
         const done = try m.kont(.{ .tag = .done });
+        assert(m.choices.items.len == 0);
+        assert(m.tries == null);
         var step: Step = .{
             .eval = .{
                 .node = root,
@@ -215,6 +234,8 @@ pub const Machine = struct {
     }
 
     pub fn fail(m: *Machine, comptime fmt: []const u8, args: anytype) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         return .{ .raise = .{ .string = try m.a.print(fmt, args) } };
     }
 
@@ -226,8 +247,11 @@ pub const Machine = struct {
     }
 
     fn eval(m: *Machine, i: u32, input: Item, env: ?*const Env, k: ?*const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const n = m.node(i);
         const in = plain(input);
+        assert(in.path == null);
         const full: K = .{ .tag = .done, .node = i, .input = input, .env = env, .next = k };
         switch (n.kind) {
             .identity => return retStep(input, k),
@@ -298,6 +322,8 @@ pub const Machine = struct {
     }
 
     fn variable(m: *Machine, name: Bytes, env: ?*const Env, k: ?*const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         var e = env;
         for (0..1 << 20) |_| {
             const b = e orelse break;
@@ -319,6 +345,8 @@ pub const Machine = struct {
     }
 
     pub fn compileError(m: *Machine, comptime fmt: []const u8, args: anytype) Error {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const text = try m.a.print(
             "jq: error: " ++ fmt ++ " at <top-level>, line 1:\njq: 1 compile error\n",
             args,
@@ -328,12 +356,15 @@ pub const Machine = struct {
     }
 
     fn breakTo(m: *Machine, name: Bytes, env: ?*const Env) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         var e = env;
         const id: u32 = blk: for (0..1 << 20) |_| {
             const b = e orelse return m.compileError("$*label-{s} is not defined", .{name});
             if (b.kind == .label and std.mem.eql(u8, b.name, name)) break :blk b.label;
             e = b.next;
         } else unreachable;
+        assert(id > 0);
         while (m.choices.pop()) |c| {
             if (c.tag == .label_mark and c.id == id) return .back;
         }
@@ -348,8 +379,11 @@ pub const Machine = struct {
         env: ?*const Env,
         k: ?*const K,
     ) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const id = m.next_id;
         m.next_id += 1;
+        assert(m.next_id > id);
         try m.choice(
             .{
                 .tag = .try_mark,
@@ -366,6 +400,7 @@ pub const Machine = struct {
         const list = try m.a.create(TryList);
         list.* = .{ .id = id, .next = outer };
         m.tries = list;
+        assert(m.tries.?.id == id);
         return evalStep(
             body,
             input,
@@ -381,11 +416,14 @@ pub const Machine = struct {
     }
 
     fn alt(m: *Machine, i: u32, input: Item, env: ?*const Env, k: ?*const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const n = m.node(i);
         const cell = try m.a.create(Cell);
         cell.* = .{};
         const id = m.next_id;
         m.next_id += 1;
+        assert(m.next_id > id);
         try m.choice(
             .{
                 .tag = .alt_else,
@@ -401,6 +439,7 @@ pub const Machine = struct {
         const list = try m.a.create(TryList);
         list.* = .{ .id = id, .next = outer };
         m.tries = list;
+        assert(m.tries.?.id == id);
         return evalStep(
             n.a,
             input,
@@ -417,15 +456,21 @@ pub const Machine = struct {
     }
 
     fn collect(m: *Machine, body: u32, input: Item, env: ?*const Env, k: ?*const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const cell = try m.a.create(Cell);
         cell.* = .{};
         try m.choice(.{ .tag = .collect_done, .cell = cell, .k = k });
+        assert(m.choices.items.len > 0);
         if (body == none) return .back;
         return evalStep(body, plain(input), env, try m.kont(.{ .tag = .collect, .cell = cell }));
     }
 
     fn slice(m: *Machine, i: u32, input: Item, env: ?*const Env, k: ?*const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const n = m.node(i);
+        assert(n.kind == .slice);
         const next = try m.kont(
             .{
                 .tag = .slice_from,
@@ -448,7 +493,10 @@ pub const Machine = struct {
         env: ?*const Env,
         k: ?*const K,
     ) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const n = m.node(i);
+        assert(n.kind == .object);
         if (entry >= n.n) return retStep(.{ .v = .{ .object = partial } }, k);
         const key_node = m.tree.lists[n.list + entry * 2];
         return evalStep(key_node, plain(input), env, try m.kont(.{
@@ -471,7 +519,10 @@ pub const Machine = struct {
         env: ?*const Env,
         k: ?*const K,
     ) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const n = m.node(i);
+        assert(n.kind == .interp);
         var acc = text;
         var p = part;
         // Literal parts sit at even positions.
@@ -492,6 +543,8 @@ pub const Machine = struct {
     }
 
     fn backtrack(m: *Machine) Error!?Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         while (m.choices.pop()) |c| {
             m.tries = c.tries;
             switch (c.tag) {
@@ -499,6 +552,7 @@ pub const Machine = struct {
                 .iter => {
                     const v = c.container;
                     const len: u32 = @intCast(if (v == .array) v.array.len else v.object.len);
+                    assert(c.pos < len);
                     if (c.pos + 1 < len) {
                         var again = c;
                         again.pos += 1;
@@ -528,6 +582,8 @@ pub const Machine = struct {
 
     /// The element at position `pos` of an iterated container, with its path.
     fn member(m: *Machine, from: Item, v: Value, pos: u32) Error!Item {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         if (v == .array) return .{
             .v = v.array[pos],
             .path = try m.extend(
@@ -540,18 +596,25 @@ pub const Machine = struct {
             ),
         };
         const p = v.object[pos];
+        assert(v == .object);
         return .{ .v = p.value, .path = try m.extend(from.path, .{ .string = p.key }) };
     }
 
     pub fn extend(m: *Machine, path: ?*const Path, key: Value) Error!?*const Path {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const p = path orelse return null;
         const q = try m.a.create(Path);
         q.* = .{ .key = key, .prev = p, .len = p.len + 1 };
+        assert(q.len > p.len);
         return q;
     }
 
     pub fn pathArray(m: *Machine, path: *const Path) Error!Value {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const out = try m.a.alloc(Value, path.len);
+        assert(out.len == path.len);
         var p: ?*const Path = path;
         var k = path.len;
         while (k > 0) {
@@ -563,6 +626,8 @@ pub const Machine = struct {
     }
 
     fn raise(m: *Machine, err: Value) Error!?Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const target = if (m.tries) |t| t.id else {
             m.failed = err;
             m.choices.clearRetainingCapacity();
@@ -574,6 +639,7 @@ pub const Machine = struct {
                 return evalStep(c.node, c.input, c.env, c.k);
             }
             if (c.tag != .try_mark or c.id != target) continue;
+            assert(c.id == target);
             m.tries = c.tries;
             if (c.node == none) return .back;
             if (err == .object and err.object.len == 1 and std.mem.eql(
@@ -590,6 +656,8 @@ pub const Machine = struct {
     }
 
     fn ret(m: *Machine, item: Item, k: *const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         switch (k.tag) {
             .done => {
                 try m.host.output(m.host.context, item.v);
@@ -647,6 +715,8 @@ pub const Machine = struct {
     }
 
     fn ret2(m: *Machine, item: Item, k: *const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         switch (k.tag) {
             .field => {
                 const name = m.node(k.node).s;
@@ -712,6 +782,8 @@ pub const Machine = struct {
     }
 
     fn ret3(m: *Machine, item: Item, k: *const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         switch (k.tag) {
             .slice_from => {
                 const n = m.node(k.node);
@@ -770,6 +842,8 @@ pub const Machine = struct {
     }
 
     fn ret4(m: *Machine, item: Item, k: *const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const n = if (k.node != none) m.node(k.node) else Node{ .kind = .identity };
         switch (k.tag) {
             .as => {
@@ -827,20 +901,27 @@ pub const Machine = struct {
                 if (n.e == none) return retStep(.{ .v = item.v }, k.next);
                 return evalStep(n.e, .{ .v = item.v }, k.env, k.next);
             },
-            .path_out => {
-                const brief = try natives.brief(m.a, item.v);
-                const why = "Invalid path expression with result {s}";
-                const p = item.path orelse return m.fail(why, .{brief});
-                return retStep(.{ .v = try m.pathArray(p) }, k.next);
-            },
+            .path_out => return m.pathOut(item, k),
             .native_arg => return m.nativeArg(item, k),
             .path_native => return natives.pathNative(m, k.data.string, k.input, item.v, k.next),
             else => unreachable,
         }
     }
 
+    /// Returns the path that reached `item`, as `path(f)` reports it.
+    fn pathOut(m: *Machine, item: Item, k: *const K) Error!Step {
+        assert(k.tag == .path_out);
+        assert(m.choices.items.len <= max_choices);
+        const brief = try natives.brief(m.a, item.v);
+        const why = "Invalid path expression with result {s}";
+        const p = item.path orelse return m.fail(why, .{brief});
+        return retStep(.{ .v = try m.pathArray(p) }, k.next);
+    }
+
     /// Indexes a value, extending its path.
     fn index(m: *Machine, target: Item, key: Value, k: ?*const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const r = try natives.index(m.a, target.v, key);
         return switch (r) {
             .ok => |v| retStep(.{ .v = v, .path = try m.extend(target.path, key) }, k),
@@ -850,6 +931,7 @@ pub const Machine = struct {
 
     /// Finds a function or parameter by name and arity.
     fn lookup(env: ?*const Env, name: Bytes, arity: u32) ?*const Env {
+        assert(name.len <= max_len);
         var e = env;
         for (0..1 << 24) |_| {
             const b = e orelse return null;
@@ -861,7 +943,10 @@ pub const Machine = struct {
     }
 
     fn call(m: *Machine, i: u32, input: Item, env: ?*const Env, k: ?*const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const n = m.node(i);
+        assert(n.kind == .call);
         if (lookup(env, n.s, n.n)) |b| {
             if (b.kind == .closure) return evalStep(b.node, input, b.env, k);
             const def = m.node(b.node);
@@ -881,7 +966,10 @@ pub const Machine = struct {
     }
 
     fn native(m: *Machine, i: u32, input: Item, env: ?*const Env, k: ?*const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const n = m.node(i);
+        assert(n.kind == .call);
         const eql = std.mem.eql;
         if (n.n == 0 and eql(u8, n.s, "empty")) return .back;
         if (n.n == 1 and eql(u8, n.s, "path")) {
@@ -928,9 +1016,12 @@ pub const Machine = struct {
 
     /// Gathers a native's arguments, the last one outermost, as jq's cartesian product.
     fn nativeArg(m: *Machine, item: Item, k: *const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const n = m.node(k.node);
         const got = k.data.array;
         const args = try m.a.alloc(Value, got.len + 1);
+        assert(args.len > got.len);
         args[0] = item.v;
         @memcpy(args[1..], got);
         if (k.idx == 0) return natives.callN(m, n.s, k.input, args, k.next);
@@ -948,6 +1039,8 @@ pub const Machine = struct {
 
     /// Pushes a choice that yields `from`, `from + by`, ... before `to`.
     pub fn range(m: *Machine, from: f64, to: f64, by: f64, k: ?*const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         try m.choice(.{ .tag = .range, .from = from, .to = to, .by = by, .k = k });
         return .back;
     }
@@ -966,6 +1059,8 @@ pub const Machine = struct {
 
     /// Pushes a choice that yields each element of a container in turn.
     pub fn each(m: *Machine, container: Value, k: ?*const K) Error!Step {
+        assert(m.choices.items.len <= max_choices);
+        assert(m.next_id > 0);
         const len = if (container == .array) container.array.len else container.object.len;
         if (len == 0) return .back;
         try m.choice(

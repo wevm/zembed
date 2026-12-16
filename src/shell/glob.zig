@@ -8,6 +8,8 @@
 //! and characters after an unquoted backslash, match only themselves.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
@@ -17,6 +19,7 @@ pub const Error = error{ OutOfMemory, Limit };
 const Char = u32;
 
 fn decode(s: Bytes, i: u32) struct { c: Char, len: u32 } {
+    assert(s.len <= max_len);
     assert(i < s.len);
     const n = std.unicode.utf8ByteSequenceLength(s[i]) catch return .{
         .c = 0x110000 + @as(Char, s[i]),
@@ -54,6 +57,7 @@ pub const Pattern = struct {
 
 /// Reports whether the pattern has an unquoted special character.
 pub fn special(text: Bytes, quoted: ?[]const bool, extglob: bool) bool {
+    assert(text.len <= max_len);
     var i: u32 = 0;
     while (i < text.len) : (i += 1) {
         if (quoted != null and quoted.?[i]) continue;
@@ -86,6 +90,7 @@ fn tokenize(
     extglob: bool,
     classes: *std.ArrayList(Class),
 ) Error![]Tok {
+    assert(text.len <= max_len);
     var out: std.ArrayList(Tok) = .empty;
     var depth: u32 = 0;
     var i: u32 = 0;
@@ -147,6 +152,7 @@ fn bracket(
     quoted: ?[]const bool,
     start: u32,
 ) Error!?struct { class: Class, end: u32 } {
+    assert(text.len <= max_len);
     var i = start + 1;
     var negate = false;
     if (i < text.len and (text[i] == '!' or text[i] == '^') and !(quoted != null and quoted.?[i])) {
@@ -206,6 +212,7 @@ fn inClass(class: Class, c: Char, nocase: bool) bool {
 }
 
 fn namedClass(name: Bytes, c: Char) bool {
+    assert(name.len <= max_len);
     if (c >= 128) return std.mem.eql(u8, name, "alpha") or std.mem.eql(u8, name, "alnum") or
         std.mem.eql(
             u8,
@@ -234,6 +241,7 @@ const Post = union(enum) { tok: Tok, cat, alt, empty, group: u8 };
 
 /// Orders tokens in postfix with explicit concatenation, as Thompson's construction reads.
 fn postfix(arena: Allocator, toks: []const Tok) Error![]Post {
+    assert(toks.len <= max_len);
     const Saved = struct { nalt: u32, natom: u32, op: u8 };
     var out: std.ArrayList(Post) = .empty;
     var stack: std.ArrayList(Saved) = .empty;
@@ -284,6 +292,7 @@ const Frag = struct { start: u32, outs: std.ArrayList(u32) };
 
 /// Compiles a pattern. `quoted` marks characters that match only themselves.
 pub fn compile(arena: Allocator, text: Bytes, quoted: ?[]const bool, extglob: bool) Error!Pattern {
+    assert(text.len <= max_len);
     if (!special(text, quoted, extglob) and std.mem.findScalar(u8, text, '\\') == null) {
         return .{ .states = &.{}, .classes = &.{}, .start = 0, .literal = text };
     }
@@ -312,6 +321,8 @@ pub fn compile(arena: Allocator, text: Bytes, quoted: ?[]const bool, extglob: bo
 
 /// Points each dangling exit at `to`. An exit is a state index times two plus its slot.
 fn patch(states: []State, outs: []const u32, to: u32) void {
+    assert(states.len <= max_len);
+    assert(outs.len <= max_len);
     for (outs) |o| {
         const s = &states[o >> 1];
         switch (s.*) {
@@ -553,6 +564,7 @@ pub fn endsOf(
     nocase: bool,
     out: *std.ArrayList(u32),
 ) Error!void {
+    assert(s.len <= max_len);
     assert(from <= s.len);
     if (p.literal) |lit| {
         const rest = s[from..];
@@ -566,6 +578,7 @@ pub fn endsOf(
 
 /// Reports whether the pattern matches all of `s`.
 pub fn matches(arena: Allocator, p: Pattern, s: Bytes, nocase: bool) Error!bool {
+    assert(s.len <= max_len);
     var out: std.ArrayList(u32) = .empty;
     try endsOf(arena, p, s, 0, nocase, &out);
     return std.mem.findScalar(u32, out.items, @intCast(s.len)) != null;

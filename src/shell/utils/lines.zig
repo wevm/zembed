@@ -1,6 +1,9 @@
 //! SH-012. Finite stdin filters, after GNU coreutils 9.7 and util-linux 2.41.5.
 //! No locale or terminal state. Table layout and paragraph wrapping use byte widths.
 const std = @import("std");
+const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const c = @import("context.zig");
 const mem = std.mem;
 const Str = []const u8;
@@ -389,6 +392,7 @@ fn less(o: *const Options, a: Str, b: Str) bool {
 
 // A column needs 256 buckets. Use radix passes only with at least as many rows.
 fn fixedSort(ctx: c.Context, end: u8, rows: []Str) c.Error!bool {
+    assert(rows.len <= max_len);
     const input = ctx.stdin;
     if (rows.len < 256 or input.len % rows.len != 0) return false;
     const width: u32 = @intCast(input.len / rows.len);

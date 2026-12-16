@@ -7,6 +7,8 @@
 //! parameters become calls and bindings of the prelude here.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the jq machine holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const lex = @import("lex.zig");
@@ -159,60 +161,89 @@ pub const Parser = struct {
     expecting: bool = true,
 
     fn peek(p: *const Parser) Tag {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         return p.toks[p.i].tag;
     }
 
     fn peekAt(p: *const Parser, k: usize) lex.Token {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         return p.toks[@min(p.i + k, p.toks.len - 1)];
     }
 
     fn take(p: *Parser) lex.Token {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const t = p.toks[p.i];
         if (p.i + 1 < p.toks.len) p.i += 1;
+        assert(p.i < p.toks.len);
         return t;
     }
 
     fn expect(p: *Parser, t: Tag) Error!lex.Token {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         if (p.peek() != t) return error.Syntax;
         return p.take();
     }
 
     fn isWord(p: *const Parser, w: Bytes) bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const t = p.toks[p.i];
         return t.tag == .ident and std.mem.eql(u8, t.text, w);
     }
 
     fn node(p: *Parser, n: Node) Error!u32 {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         try p.nodes.append(p.a, n);
+        assert(p.nodes.items.len > 0);
         return @intCast(p.nodes.items.len - 1);
     }
 
     fn list(p: *Parser, items: []const u32) Error!u32 {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const at: u32 = @intCast(p.lists.items.len);
         try p.lists.appendSlice(p.a, items);
+        assert(p.lists.items.len >= items.len);
         return at;
     }
 
     fn operand(p: *Parser, n: u32) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         try p.out.append(p.a, n);
+        assert(p.out.items.len > 0);
         p.expecting = false;
     }
 
     fn popOut(p: *Parser) Error!u32 {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         return p.out.pop() orelse error.Syntax;
     }
 
     fn pushOp(p: *Parser, o: Op) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         if (p.ops.items.len > 4096) return error.Syntax;
         try p.ops.append(p.a, o);
+        assert(p.ops.items.len <= 4097);
     }
 
     fn top(p: *Parser) ?*Op {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         if (p.ops.items.len == 0) return null;
         return &p.ops.items[p.ops.items.len - 1];
     }
 
     fn nearestMarker(p: *Parser) ?*Op {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         var k = p.ops.items.len;
         while (k > 0) {
             k -= 1;
@@ -222,12 +253,17 @@ pub const Parser = struct {
     }
 
     fn call(p: *Parser, name: Bytes, args: []const u32) Error!u32 {
+        assert(name.len > 0);
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         return p.node(
             .{ .kind = .call, .s = name, .list = try p.list(args), .n = @intCast(args.len) },
         );
     }
 
     pub fn parse(p: *Parser) Error!Tree {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         for (0..p.toks.len * 4 + 8) |_| {
             if (p.expecting) {
                 try p.term();
@@ -253,6 +289,7 @@ pub const Parser = struct {
 
     /// Pops and builds the operator on top.
     fn reduce(p: *Parser) Error!void {
+        assert(p.i < p.toks.len);
         var o = p.ops.pop().?;
         assert(!o.marker());
         const rhs = try p.popOut();
@@ -281,6 +318,8 @@ pub const Parser = struct {
     }
 
     fn binary(p: *Parser, tag: Tag, lhs: u32, rhs: u32) Error!u32 {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const simple: ?Kind = switch (tag) {
             .pipe => .pipe,
             .comma => .comma,
@@ -323,6 +362,8 @@ pub const Parser = struct {
     }
 
     fn popAbove(p: *Parser, level: u8, left: bool) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         while (p.top()) |o| {
             if (o.marker()) return;
             if (o.prec < level or (o.prec == level and !left)) return;
@@ -332,6 +373,8 @@ pub const Parser = struct {
 
     /// Reduces every operator above the innermost marker and returns the marker.
     fn toMarker(p: *Parser) Error!*Op {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         while (p.top()) |o| {
             if (o.marker()) return o;
             try p.reduce();
@@ -340,6 +383,8 @@ pub const Parser = struct {
     }
 
     fn term(p: *Parser) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const t = p.take();
         switch (t.tag) {
             .dot => {
@@ -378,10 +423,14 @@ pub const Parser = struct {
     }
 
     fn literalString(p: *Parser, s: Bytes) Error!u32 {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         return p.node(.{ .kind = .literal, .v = .{ .string = s } });
     }
 
     fn variable(p: *Parser, t: lex.Token) Error!u32 {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         if (std.mem.eql(u8, t.text, "__loc__")) {
             const pairs = try p.a.alloc(json.Pair, 2);
             pairs[0] = .{ .key = "file", .value = .{ .string = "<stdin>" } };
@@ -392,18 +441,24 @@ pub const Parser = struct {
     }
 
     fn formatTerm(p: *Parser, name: Bytes) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         if (p.peek() == .string) return p.operand(try p.literalString(p.take().text));
         if (p.peek() == .str_start) return p.openInterp(name, p.take().text, false);
         try p.operand(try p.node(.{ .kind = .format, .s = name }));
     }
 
     fn openInterp(p: *Parser, format: Bytes, text: Bytes, key: bool) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         var o: Op = .{ .kind = .interp, .s = format, .key = key };
         try o.items.append(p.a, try p.literalString(text));
         try p.pushOp(o);
     }
 
     fn word(p: *Parser, t: lex.Token) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const eql = std.mem.eql;
         const w = t.text;
         if (eql(u8, w, "if")) return p.pushOp(.{ .kind = .if_cond });
@@ -435,6 +490,8 @@ pub const Parser = struct {
     }
 
     fn defHead(p: *Parser) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const name = try p.expect(.ident);
         var params: std.ArrayList(Bytes) = .empty;
         if (p.peek() == .lparen) {
@@ -457,6 +514,7 @@ pub const Parser = struct {
 
     /// Closes a definition's body at `;` and opens its scope over the rest.
     fn closeDef(p: *Parser) Error!void {
+        assert(p.i < p.toks.len);
         var body = try p.popOut();
         const def = p.ops.pop().?;
         assert(def.kind == .def_body);
@@ -485,12 +543,16 @@ pub const Parser = struct {
     }
 
     fn pattern(p: *Parser, pat: Pattern) Error!u32 {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         try p.patterns.append(p.a, pat);
         return @intCast(p.patterns.items.len - 1);
     }
 
     /// Handles the token after an operand. Returns false at the end of the expression.
     fn after(p: *Parser) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const t = p.peek();
         switch (t) {
             .field => {
@@ -537,6 +599,8 @@ pub const Parser = struct {
     }
 
     fn keyword(p: *Parser, t: Tag) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         switch (t) {
             .semicolon => return p.semicolon(),
             .rparen => return p.closeParen(),
@@ -564,11 +628,15 @@ pub const Parser = struct {
 
     /// Reduces to the innermost marker and pops the operand on top.
     fn popOutAbove(p: *Parser) Error!u32 {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         _ = try p.toMarker();
         return p.popOut();
     }
 
     fn wordOperator(p: *Parser) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const w = p.toks[p.i].text;
         const eql = std.mem.eql;
         if (eql(u8, w, "and") or eql(u8, w, "or")) {
@@ -596,6 +664,8 @@ pub const Parser = struct {
     }
 
     fn ifWord(p: *Parser, w: Bytes) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const m = try p.toMarker();
         const value = try p.popOut();
         _ = p.take();
@@ -632,6 +702,8 @@ pub const Parser = struct {
     }
 
     fn bracket(p: *Parser) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         _ = p.take();
         const target = try p.popOut();
         if (p.peek() == .rbracket) {
@@ -648,6 +720,8 @@ pub const Parser = struct {
     }
 
     fn closeBracket(p: *Parser) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const m = p.nearestMarker() orelse return false;
         if (m.kind != .index and m.kind != .slice and m.kind != .array) return error.Syntax;
         // In `.[e:]` the bound after the colon is missing.
@@ -668,6 +742,8 @@ pub const Parser = struct {
     }
 
     fn closeParen(p: *Parser) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const m = p.nearestMarker() orelse return false;
         switch (m.kind) {
             .group => {
@@ -702,6 +778,8 @@ pub const Parser = struct {
     }
 
     fn reduceNode(p: *Parser, m: *Op) Error!u32 {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const parts = m.items.items;
         if (m.tag == .star) {
             if (parts.len != 2) return error.Syntax;
@@ -719,6 +797,8 @@ pub const Parser = struct {
     }
 
     fn semicolon(p: *Parser) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const m = p.nearestMarker() orelse return false;
         switch (m.kind) {
             .call, .reduce_args => {
@@ -738,6 +818,8 @@ pub const Parser = struct {
     }
 
     fn binding(p: *Parser) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         _ = p.take();
         const source = try p.popOut();
         const pat = try p.parsePattern();
@@ -808,6 +890,8 @@ pub const Parser = struct {
     }
 
     fn interpPart(p: *Parser, end: bool) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const m = p.nearestMarker() orelse return error.Syntax;
         if (m.kind != .interp) return error.Syntax;
         const text = p.take().text;
@@ -834,6 +918,8 @@ pub const Parser = struct {
     }
 
     fn openObject(p: *Parser) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         if (p.peek() == .rbrace) {
             _ = p.take();
             return p.operand(try p.node(.{ .kind = .literal, .v = .{ .object = &.{} } }));
@@ -844,6 +930,8 @@ pub const Parser = struct {
 
     /// Reads an object key, and either a shorthand entry or the `:` before a value.
     fn keyStart(p: *Parser) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const t = p.take();
         switch (t.tag) {
             .ident => _ = try p.objectKey(try p.literalString(t.text)),
@@ -876,6 +964,7 @@ pub const Parser = struct {
 
     /// Follows a key with `: value`, or makes the shorthand `{key}` entry.
     fn objectKey(p: *Parser, key: u32) Error!bool {
+        assert(p.i < p.toks.len);
         if (p.peek() == .colon) {
             _ = p.take();
             const m = p.nearestMarker().?;
@@ -890,6 +979,7 @@ pub const Parser = struct {
     }
 
     fn shorthand(p: *Parser, key: u32, value: u32) Error!void {
+        assert(p.i < p.toks.len);
         const m = p.nearestMarker().?;
         assert(m.kind == .object);
         try m.items.append(p.a, key);
@@ -900,6 +990,8 @@ pub const Parser = struct {
 
     /// Ends an object entry's value at `,` and reads the next key.
     fn objectValue(p: *Parser) Error!void {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const value = try p.popOutAbove();
         const m = p.nearestMarker().?;
         if (value != none) try m.items.append(p.a, value);
@@ -908,6 +1000,8 @@ pub const Parser = struct {
     }
 
     fn closeBrace(p: *Parser) Error!bool {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const m = p.nearestMarker() orelse return false;
         if (m.kind != .object) return error.Syntax;
         _ = p.take();
@@ -928,6 +1022,8 @@ pub const Parser = struct {
 
     /// Parses a destructuring pattern with an explicit stack of open brackets.
     fn parsePattern(p: *Parser) Error!u32 {
+        assert(p.i < p.toks.len);
+        assert(p.toks.len > 0);
         const Open = struct { array: bool, items: std.ArrayList(u32) = .empty, entry: Entry = .{} };
         var stack: std.ArrayList(Open) = .empty;
         for (0..p.toks.len + 1) |_| {
@@ -1020,6 +1116,7 @@ fn startsTerm(t: Tag) bool {
 }
 
 pub fn parse(a: Allocator, src: Bytes) Error!Tree {
+    assert(src.len <= max_len);
     const toks = try lex.tokenize(a, src);
     var p: Parser = .{ .a = a, .toks = toks };
     const tree = try p.parse();

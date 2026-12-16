@@ -18,6 +18,8 @@ const Allocator = std.mem.Allocator;
 const Word = grammar.Word;
 const Command = grammar.Command;
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 
 pub const Error = runtime.Error || error{Syntax};
 pub const Options = runtime.Options;
@@ -63,6 +65,7 @@ pub fn Result(comptime execute: bool) type {
 }
 
 pub fn registered(name: Bytes) bool {
+    assert(name.len <= max_len);
     // Utility registration alone does not supply targets, snapshots, facts or entropy.
     return contains(&.{ ":", "exit" }, name) or runtime.workspace(name) or utils.stream(name);
 }
@@ -109,7 +112,7 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
             owned.source = source;
             const job = try live.Run.start(&fixed, commands, owned);
             try job.finishAll();
-            assert(job.commands.len == 0 or job.state.stop);
+            if (job.commands.len > 0) assert(job.state.stop);
             return .{
                 .storage = storage,
                 .stdout = job.state.out.buffered(),
@@ -137,12 +140,14 @@ const Scan = struct {
         commands: []const Command,
         comptime execute: bool,
     ) Error!admission.Decision {
+        assert(commands.len <= max_len);
         scan.report = !execute;
         try scan.walk(commands);
         return admission.decide(scan.reasons.items.len == 0, scan.denied, execute);
     }
 
     fn reason(self: *Scan, code: Bytes, offset: u32) Error!void {
+        assert(code.len <= max_len);
         if (equal(code, "denied")) self.denied = true;
         try self.reasons.append(self.gpa, .{ .code = code, .offset = offset });
     }
@@ -239,6 +244,7 @@ const Scan = struct {
     }
 
     fn walk(self: *Scan, commands: []const Command) Error!void {
+        assert(commands.len <= max_len);
         var frames: [34]Frame = undefined;
         frames[0] = .{ .rest = commands, .base = 0, .functions = 0 };
         var depth: u32 = 0;
@@ -310,6 +316,7 @@ const Scan = struct {
     // Unlike psh-classify rules.rs at nano 3bd6e6f9e, inspect login scripts too.
     // Startup files remain unsupported, but a literal script can still contain a denial.
     fn script(args: []const Word) ?Word {
+        assert(args.len <= max_len);
         var code = false;
         var i: u32 = 0;
         while (i < args.len) {
@@ -338,6 +345,7 @@ const Scan = struct {
 
     // Only env consumes assignments, including those after the option terminator.
     fn operand(name: Bytes, args: []const Word) []const Word {
+        assert(name.len <= max_len);
         const env = equal(name, "env");
         const lookup = equal(name, "command");
         var rest = args;

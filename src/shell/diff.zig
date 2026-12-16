@@ -9,6 +9,8 @@
 //! no times, so headers without `--label` carry the epoch.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const glob = @import("glob.zig");
@@ -63,10 +65,13 @@ const Diff = struct {
 };
 
 fn eql(x: Bytes, y: Bytes) bool {
+    assert(x.len <= max_len);
+    assert(y.len <= max_len);
     return std.mem.eql(u8, x, y);
 }
 
 fn fail(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     const text = sh.alloc().print("diff: " ++ fmt ++ "\n", args) catch return 2;
     sh.write(2, text) catch {};
     assert(text.len > 6);
@@ -74,6 +79,8 @@ fn fail(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
 }
 
 fn usage(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     _ = fail(sh, fmt, args);
     sh.write(2, "diff: Try 'diff --help' for more information.\n") catch {};
     return 2;
@@ -137,6 +144,7 @@ fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
 }
 
 fn long(sh: *Shell, o: *Options, argv: []const Bytes, k: *usize) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     const arg = argv[k.*];
     const eq = std.mem.findScalar(u8, arg, '=');
     const name = arg[2 .. eq orelse arg.len];
@@ -157,6 +165,8 @@ fn long(sh: *Shell, o: *Options, argv: []const Bytes, k: *usize) Error!?u8 {
 }
 
 fn option(sh: *Shell, o: *Options, c: u8, value: ?Bytes) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     switch (c) {
         'u' => o.format = .unified,
         'c' => o.format = .context,
@@ -210,6 +220,7 @@ fn option(sh: *Shell, o: *Options, c: u8, value: ?Bytes) Error!?u8 {
 /// Splits a file into lines, and the keys they compare by under the options. A last line
 /// without a newline gets its own key, since GNU diff counts it as different.
 fn load(d: *Diff, data: Bytes) Error!?Text {
+    assert(data.len <= max_len);
     var lines: std.ArrayList(Bytes) = .empty;
     var it = std.mem.splitScalar(u8, data, '\n');
     while (it.next()) |raw| {
@@ -230,6 +241,7 @@ fn load(d: *Diff, data: Bytes) Error!?Text {
 }
 
 fn normalize(d: *Diff, line: Bytes) Error!Bytes {
+    assert(line.len <= max_len);
     const o = d.o;
     if (!o.all_space and !o.space_change and !o.fold) return line;
     var key: std.ArrayList(u8) = .empty;
@@ -251,6 +263,8 @@ fn normalize(d: *Diff, line: Bytes) Error!Bytes {
 
 /// Marks the lines to delete from `x` and insert from `y` along a shortest edit script.
 fn compare(d: *Diff, x: []const Bytes, y: []const Bytes, del: []bool, ins: []bool) Error!void {
+    assert(x.len <= max_len);
+    assert(y.len <= max_len);
     const n: i64 = @intCast(x.len);
     const m: i64 = @intCast(y.len);
     const max: i64 = n + m;
@@ -290,6 +304,8 @@ fn compare(d: *Diff, x: []const Bytes, y: []const Bytes, del: []bool, ins: []boo
 const Path = struct { n: i64, m: i64, max: i64, last: i64 };
 
 fn backtrack(trace: []const []i64, path: Path, del: []bool, ins: []bool) Error!void {
+    assert(trace.len <= max_len);
+    assert(del.len <= max_len);
     const n = path.n;
     const m = path.m;
     const max = path.max;
@@ -303,6 +319,7 @@ fn backtrack(trace: []const []i64, path: Path, del: []bool, ins: []bool) Error!v
         const k = px - py;
         const cell = struct {
             fn at(r: []const i64, b: i64, mx: i64, kk: i64) i64 {
+                assert(r.len <= max_len);
                 return r[@intCast(kk + mx + 1 - b)];
             }
         }.at;
@@ -321,12 +338,14 @@ fn backtrack(trace: []const []i64, path: Path, del: []bool, ins: []bool) Error!v
         px = prev_x;
         py = prev_y;
     }
-    assert(px <= 0 and py <= 0);
+    assert(px <= 0);
+    assert(py <= 0);
 }
 
 /// Slides each run of changed lines toward the end while the line after it equals its
 /// first line, which keeps the script valid and joins runs as GNU diff does.
 fn shift(keys: []const Bytes, changed: []bool) void {
+    assert(keys.len <= max_len);
     var i: usize = 0;
     while (i < changed.len) {
         if (!changed[i]) {
@@ -352,6 +371,7 @@ fn shift(keys: []const Bytes, changed: []bool) void {
 const Change = struct { a0: usize, a1: usize, b0: usize, b1: usize };
 
 fn changes(d: *Diff, x: Text, y: Text) Error![]const Change {
+    assert(x.lines.len <= max_lines);
     const del = try d.a.alloc(bool, x.keys.len);
     const ins = try d.a.alloc(bool, y.keys.len);
     @memset(del, false);
@@ -376,12 +396,15 @@ fn changes(d: *Diff, x: Text, y: Text) Error![]const Change {
         const c: Change = .{ .a0 = c0, .a1 = i, .b0 = d0, .b1 = j };
         if (!try ignored(d, x, y, c)) try list.append(d.a, c);
     }
-    assert(i <= del.len and j <= ins.len);
+    assert(i <= del.len);
+    assert(j <= ins.len);
     return list.items;
 }
 
 /// Whether -B or -I drops a change: every line it touches is blank, or matches.
 fn ignored(d: *Diff, x: Text, y: Text, c: Change) Error!bool {
+    assert(x.lines.len <= max_lines);
+    assert(y.lines.len <= max_lines);
     if (!d.o.blank and d.o.ignore == null) return false;
     for ([2][]const Bytes{ x.lines[c.a0..c.a1], y.lines[c.b0..c.b1] }) |part| {
         for (part) |line| {
@@ -394,6 +417,8 @@ fn ignored(d: *Diff, x: Text, y: Text, c: Change) Error!bool {
 }
 
 fn emitLine(d: *Diff, prefix: Bytes, t: Text, k: usize) Error!void {
+    assert(prefix.len <= max_len);
+    assert(t.lines.len <= max_lines);
     try d.out.appendSlice(d.a, prefix);
     try d.out.appendSlice(d.a, t.lines[k]);
     try d.out.append(d.a, '\n');
@@ -408,6 +433,8 @@ fn range(d: *Diff, lo: usize, hi: usize) Error!void {
 }
 
 fn normal(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
+    assert(x.lines.len <= max_lines);
+    assert(y.lines.len <= max_lines);
     for (list) |c| {
         const kind: u8 = if (c.a0 == c.a1) 'a' else if (c.b0 == c.b1) 'd' else 'c';
         try range(d, c.a0, c.a1);
@@ -422,6 +449,7 @@ fn normal(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
 
 /// The changes that share a hunk: those whose gap is at most twice the context.
 fn hunkEnd(list: []const Change, from: usize, lines: u32) usize {
+    assert(list.len <= max_len);
     assert(from < list.len);
     var end = from + 1;
     while (end < list.len and list[end].a0 - list[end - 1].a1 <= 2 * lines) end += 1;
@@ -430,6 +458,7 @@ fn hunkEnd(list: []const Change, from: usize, lines: u32) usize {
 
 /// Appends the last line before `at` that names a function, cut to 40 bytes.
 fn function(d: *Diff, x: Text, at: usize) Error!void {
+    assert(x.lines.len <= max_lines);
     const re = d.o.func orelse return;
     var k = at;
     while (k > 0) {
@@ -448,6 +477,8 @@ fn unifiedRange(d: *Diff, lo: usize, hi: usize) Error!void {
 }
 
 fn unified(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
+    assert(x.lines.len <= max_lines);
+    assert(y.lines.len <= max_lines);
     const ctx = d.o.context;
     var h: usize = 0;
     while (h < list.len) {
@@ -478,6 +509,8 @@ fn unified(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
 }
 
 fn context(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
+    assert(x.lines.len <= max_lines);
+    assert(y.lines.len <= max_lines);
     const ctx = d.o.context;
     var h: usize = 0;
     while (h < list.len) {
@@ -510,6 +543,8 @@ fn contextSide(
     hi: usize,
     first: bool,
 ) Error!void {
+    assert(t.lines.len <= max_lines);
+    assert(group.len <= max_len);
     var any = false;
     for (group) |c| any = any or (if (first) c.a1 > c.a0 else c.b1 > c.b0);
     if (!any) return;
@@ -541,6 +576,7 @@ fn identical(d: *Diff, names: [2]Bytes) Error!void {
 }
 
 fn binary(data: Bytes) bool {
+    assert(data.len <= max_len);
     return std.mem.findScalar(u8, data[0..@min(data.len, 32768)], 0) != null;
 }
 
@@ -584,6 +620,7 @@ fn files(d: *Diff, names: [2]Bytes, data: [2]Bytes, prefix: ?Bytes) Error!bool {
 
 /// Runs `diff`. Returns 0 when the inputs match, 1 when they differ, 2 on trouble.
 pub fn diff(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     const a = sh.alloc();
     var o: Options = .{};
@@ -620,6 +657,8 @@ pub fn diff(sh: *Shell, argv: []const Bytes) Error!u8 {
 }
 
 fn read(d: *Diff, name: Bytes, other: Bytes) Error!?Bytes {
+    assert(name.len <= max_len);
+    assert(other.len <= max_len);
     if (eql(name, "-")) return d.sh.takeInput();
     return d.sh.readPath(d.a, name) catch |e| {
         if (e == error.NotFound and d.o.new_file and d.sh.exists(d.a, other)) return "";
@@ -631,12 +670,15 @@ fn read(d: *Diff, name: Bytes, other: Bytes) Error!?Bytes {
 const Level = struct { left: Bytes, right: Bytes, names: []const Bytes, at: usize = 0 };
 
 fn excluded(d: *Diff, name: Bytes) Error!bool {
+    assert(name.len <= max_len);
     for (d.o.excludes.items) |p| if (try glob.matches(d.a, p, name, false)) return true;
     return false;
 }
 
 /// The names in either directory, sorted, without excluded ones.
 fn listNames(d: *Diff, left: Bytes, right: Bytes) Error![]const Bytes {
+    assert(left.len <= max_len);
+    assert(right.len <= max_len);
     var all: std.ArrayList(Bytes) = .empty;
     for ([2]Bytes{ left, right }) |dir| {
         for (try d.sh.listDir(d.a, dir)) |name| {
@@ -648,6 +690,8 @@ fn listNames(d: *Diff, left: Bytes, right: Bytes) Error![]const Bytes {
     }
     std.mem.sort(Bytes, all.items, {}, struct {
         fn less(_: void, x: Bytes, y: Bytes) bool {
+            assert(x.len <= max_len);
+            assert(y.len <= max_len);
             return std.mem.lessThan(u8, x, y);
         }
     }.less);
@@ -669,6 +713,7 @@ fn command(d: *Diff) Error!Bytes {
 /// Quotes a word as GNU's quotearg does in its shell style: single quotes around a word with
 /// any byte outside a safe set.
 fn quote(d: *Diff, text: *std.ArrayList(u8), w: Bytes) Error!void {
+    assert(w.len <= max_len);
     var safe = w.len > 0;
     for (w) |c| safe = safe and (std.ascii.isAlphanumeric(c) or
         std.mem.findScalar(u8, "%+,-./:@^_", c) != null);
@@ -718,6 +763,7 @@ fn entry(
     name: Bytes,
     prefix: Bytes,
 ) Error!bool {
+    assert(name.len <= max_len);
     if (in[0] and in[1] and dir[0] != dir[1]) {
         const kinds = [2]Bytes{
             if (dir[0]) "directory" else "regular file",
@@ -737,7 +783,7 @@ fn entry(
     }
     var data: [2]Bytes = undefined;
     for (paths, 0..) |p, k| data[k] = if (in[k]) d.sh.readPath(d.a, p) catch "" else "";
-    assert(in[0] or in[1]);
+    assert(@as(u8, @intFromBool(in[0])) + @intFromBool(in[1]) > 0);
     return files(d, paths, data, prefix);
 }
 
@@ -767,6 +813,7 @@ fn tabTo(d: *Diff, from: u32, to: u32) Error!u32 {
 /// Writes up to `bound` columns of a line starting at column `indent`. Returns the column
 /// it reached.
 fn halfLine(d: *Diff, text: Bytes, indent: u32, bound: u32) Error!u32 {
+    assert(text.len <= max_len);
     var in_pos = indent;
     var out_pos = indent;
     const limit = indent + bound;
@@ -806,6 +853,7 @@ fn sideLine(d: *Diff, left: ?Bytes, sep: u8, right: ?Bytes) Error!void {
 }
 
 fn side(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
+    assert(x.lines.len <= max_lines);
     var i: usize = 0;
     var j: usize = 0;
     for (0..list.len + 1) |n| {

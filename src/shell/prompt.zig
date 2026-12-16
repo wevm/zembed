@@ -7,6 +7,8 @@
 //! expansion that follows leaves those values as they are.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const interp = @import("interp.zig");
@@ -22,6 +24,7 @@ pub const Options = struct {
 
 /// Decodes the escapes of a prompt string. The result lives in `a`.
 pub fn decode(sh: *Shell, a: Allocator, raw: Bytes, options: Options) Allocator.Error!Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < raw.len) : (i += 1) {
@@ -64,6 +67,8 @@ fn escape(
     d: u8,
     options: Options,
 ) Allocator.Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     switch (d) {
         'a' => try out.append(a, 7),
         'e' => try out.append(a, 0x1b),
@@ -94,6 +99,8 @@ fn escape(
 
 /// The text of an escape that names shell state.
 fn value(sh: *Shell, a: Allocator, d: u8) Allocator.Error!Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     switch (d) {
         's' => return std.fs.path.basename(sh.env.arg0),
         'u' => return sh.scalar("USER") orelse "user",
@@ -117,6 +124,7 @@ fn value(sh: *Shell, a: Allocator, d: u8) Allocator.Error!Bytes {
 }
 
 fn quoted(a: Allocator, out: *std.ArrayList(u8), s: Bytes, options: Options) !void {
+    assert(s.len <= max_len);
     for (s) |c| {
         const special = c == '$' or c == '`' or c == '\\' or c == '"';
         if (options.promptvars and special) try out.append(a, '\\');

@@ -11,6 +11,8 @@ const Word = grammar.Word;
 const Command = grammar.Command;
 const Allocator = std.mem.Allocator;
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const capacity = 65536;
 
 pub const Options = struct {
@@ -44,10 +46,12 @@ pub noinline fn equal(a: Bytes, b: Bytes) bool {
 // Nano 3bd6e6f9, bin/nanocode-sim/src/workspacestack.rs:621-680. These commands
 // use the volume namespace, which a stream or a delayed read cannot represent.
 pub fn workspace(name: Bytes) bool {
+    assert(name.len <= max_len);
     return contains(&.{ "cp", "ls", "mv", "rm", "touch", "truncate" }, name);
 }
 
 fn operand(path: Bytes) bool {
+    assert(path.len <= max_len);
     return path.len != 0 and path[0] != '-';
 }
 
@@ -59,6 +63,8 @@ pub noinline fn inputFile(name: Bytes, args: []const Bytes) ?Bytes {
 }
 
 pub fn accepts(name: Bytes, args: []const Bytes) bool {
+    assert(name.len <= max_len);
+    assert(args.len <= max_len);
     if (equal(name, "ls")) return args.len == 0 or (args.len == 1 and
         (equal(args[0], ".") or std.mem.startsWith(u8, args[0], "/")));
     if (equal(name, "rm")) return args.len == 2 and equal(args[0], "-f") and operand(args[1]);
@@ -136,6 +142,7 @@ pub const State = struct {
     }
 
     pub fn assign(self: *State, words: []const Word) Error!void {
+        assert(words.len <= max_len);
         for (words) |w| {
             const key = assignment(w) orelse return error.Unsupported;
             const value = if (w.dynamic) try self.expand(w) else w.text;
@@ -195,6 +202,8 @@ pub const State = struct {
     }
 
     fn file(self: *State, op: files.Operation, path: Bytes, data: Bytes) Error!Bytes {
+        assert(path.len <= max_len);
+        assert(data.len <= max_len);
         const tree = self.options.tree orelse return error.Denied;
         // `rm -f` ignores a missing file and refuses a directory, as unlink does.
         const flags: u32 = if (op == .remove) 1 | 2 else 0;
@@ -211,6 +220,7 @@ pub const State = struct {
     }
 
     pub fn send(self: *State, target: Destination, bytes: Bytes) Error!void {
+        assert(bytes.len <= max_len);
         if (bytes.len == 0) return;
         try self.charge(bytes.len);
         switch (target) {
@@ -222,6 +232,7 @@ pub const State = struct {
 
     // The shell accepts directories only, unlike a direct job's single file operand.
     fn list(self: *State, args: []const Bytes, out: Destination) Error!void {
+        assert(args.len <= max_len);
         const tree = self.options.tree orelse return error.Denied;
         const access = self.options.access;
         const dir = if (args.len == 0 or equal(args[0], ".")) access.cwd else args[0];

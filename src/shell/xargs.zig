@@ -7,6 +7,8 @@
 //! Empty input runs no command, as BSD xargs does and the corpus expects (D1170).
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -39,10 +41,14 @@ fn fail(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
 }
 
 fn eql(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
 fn count(sh: *Shell, text: Bytes, name: Bytes) ?usize {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const n = std.fmt.parseInt(usize, text, 10) catch {
         _ = fail(sh, "invalid number \"{s}\" for -{s} option", .{ text, name });
         return null;
@@ -56,6 +62,7 @@ fn count(sh: *Shell, text: Bytes, name: Bytes) ?usize {
 
 /// The value of an option: the rest of the word, or the next word.
 fn value(argv: []const Bytes, k: *usize, rest: Bytes) ?Bytes {
+    assert(argv.len <= max_len);
     assert(k.* < argv.len);
     if (rest.len > 0) return rest;
     if (k.* + 1 >= argv.len) return null;
@@ -64,6 +71,7 @@ fn value(argv: []const Bytes, k: *usize, rest: Bytes) ?Bytes {
 }
 
 fn unescape(text: Bytes) ?u8 {
+    assert(text.len <= max_len);
     if (text.len == 1) return text[0];
     if (text.len == 2 and text[0] == '\\') return switch (text[1]) {
         't' => '\t',
@@ -117,6 +125,7 @@ fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) ?u8 {
 }
 
 fn option(sh: *Shell, o: *Options, argv: []const Bytes, k: *usize, letter: u8, rest: Bytes) ?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(k.* < argv.len);
     switch (letter) {
         '0' => o.delim = 0,
@@ -148,6 +157,7 @@ fn option(sh: *Shell, o: *Options, argv: []const Bytes, k: *usize, letter: u8, r
 /// Splits input on blanks and newlines, with quotes and backslashes. In line mode only
 /// newlines end an item. Returns null after an unmatched quote.
 fn splitBlanks(sh: *Shell, a: Allocator, data: Bytes, o: Options) Error!?[]Item {
+    assert(sh.frames.items.len <= interp.max_frames);
     var items: std.ArrayList(Item) = .empty;
     var cur: std.ArrayList(u8) = .empty;
     var has = false;
@@ -196,6 +206,7 @@ fn splitBlanks(sh: *Shell, a: Allocator, data: Bytes, o: Options) Error!?[]Item 
 
 /// Splits input on one byte, with no quoting. A final empty item is dropped.
 fn splitDelim(a: Allocator, data: Bytes, delim: u8) Error![]Item {
+    assert(data.len <= max_len);
     var items: std.ArrayList(Item) = .empty;
     var it = std.mem.splitScalar(u8, data, delim);
     while (it.next()) |part| {
@@ -208,6 +219,7 @@ fn splitDelim(a: Allocator, data: Bytes, delim: u8) Error![]Item {
 }
 
 fn quote(a: Allocator, out: *std.ArrayList(u8), text: Bytes) Error!void {
+    assert(text.len <= max_len);
     try out.append(a, '\'');
     for (text) |c| {
         if (c == '\'') try out.appendSlice(a, "'\\''") else try out.append(a, c);
@@ -279,6 +291,7 @@ fn command(
     args: []const Bytes,
     o: Options,
 ) Error!void {
+    assert(cmd.len <= max_len);
     assert(cmd.len > 0);
     if (o.trace) {
         const all = try std.mem.concat(a, Bytes, &.{ cmd, args });

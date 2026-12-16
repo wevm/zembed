@@ -7,6 +7,8 @@
 //! their body ends. Both loops are bounded by the token count.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const lex = @import("lex.zig");
@@ -102,15 +104,20 @@ pub const Compiler = struct {
     expecting: bool = true,
 
     fn peek(c: *const Compiler) Tag {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         return c.toks[c.i].tag;
     }
 
     fn peekAt(c: *const Compiler, k: usize) Tag {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         const j = @min(c.i + k, c.toks.len - 1);
         return c.toks[j].tag;
     }
 
     fn advance(c: *Compiler) lex.Token {
+        assert(c.i <= c.toks.len);
         const t = c.toks[c.i];
         c.line = t.line;
         if (c.i + 1 < c.toks.len) c.i += 1;
@@ -119,15 +126,20 @@ pub const Compiler = struct {
     }
 
     fn expect(c: *Compiler, t: Tag) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         if (c.peek() != t) return error.Syntax;
         _ = c.advance();
     }
 
     fn skipNewlines(c: *Compiler) void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         while (c.peek() == .newline) _ = c.advance();
     }
 
     fn emit(c: *Compiler, op: Op, a: u32, b: u32) Error!u32 {
+        assert(c.i <= c.toks.len);
         const at: u32 = @intCast(c.out.items.len);
         try c.out.append(c.a, .{ .op = op, .a = a, .b = b });
         assert(c.out.items.len == at + 1);
@@ -135,6 +147,8 @@ pub const Compiler = struct {
     }
 
     fn here(c: *const Compiler) u32 {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         return @intCast(c.out.items.len);
     }
 
@@ -145,17 +159,22 @@ pub const Compiler = struct {
     }
 
     fn num(c: *Compiler, v: f64) Error!u32 {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         try c.nums.append(c.a, v);
         return @intCast(c.nums.items.len - 1);
     }
 
     fn str(c: *Compiler, s: Bytes) Error!u32 {
+        assert(c.i <= c.toks.len);
+        assert(s.len <= max_len);
         try c.strs.append(c.a, s);
         return @intCast(c.strs.items.len - 1);
     }
 
     /// Returns the global slot of a name, adding it on first use.
     pub fn global(c: *Compiler, name: Bytes) Error!u32 {
+        assert(name.len <= max_len);
         for (c.globals.items, 0..) |g, k| if (std.mem.eql(u8, g, name)) return @intCast(k);
         try c.globals.append(c.a, name);
         assert(c.globals.items.len > 0);
@@ -163,6 +182,7 @@ pub const Compiler = struct {
     }
 
     fn func(c: *Compiler, name: Bytes) Error!u32 {
+        assert(name.len <= max_len);
         for (c.funcs.items, 0..) |f, k| if (std.mem.eql(u8, f.name, name)) return @intCast(k);
         try c.funcs.append(c.a, .{ .name = name });
         assert(c.funcs.items.len > 0);
@@ -172,6 +192,8 @@ pub const Compiler = struct {
     /// Emits a reference to a variable: a parameter of the function being compiled, or a
     /// global. `elem` names how many subscripts are on the stack for an array element.
     fn variable(c: *Compiler, name: Bytes, elem: ?u32) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(name.len <= max_len);
         for (c.params, 0..) |p, k| if (std.mem.eql(u8, p, name)) {
             if (elem) |n| _ = try c.emit(.elem_local, @intCast(k), n) else _ = try c.emit(
                 .ref_local,
@@ -185,6 +207,8 @@ pub const Compiler = struct {
     }
 
     fn varSlot(c: *Compiler, name: Bytes) Error!struct { slot: u32, local: bool } {
+        assert(c.i <= c.toks.len);
+        assert(name.len <= max_len);
         for (c.params, 0..) |p, k| if (std.mem.eql(u8, p, name)) {
             return .{ .slot = @intCast(k), .local = true };
         };
@@ -192,6 +216,7 @@ pub const Compiler = struct {
     }
 
     pub fn program(c: *Compiler) Error!code.Program {
+        assert(c.i <= c.toks.len);
         for (code.specials) |s| _ = try c.global(s);
         var reads = false;
         for (0..c.toks.len) |_| {
@@ -218,6 +243,8 @@ pub const Compiler = struct {
 
     /// Compiles one item of the program. Returns whether it reads input.
     fn item(c: *Compiler) Error!bool {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         const t = c.peek();
         if (t == .kw_function) {
             try c.function();
@@ -259,6 +286,7 @@ pub const Compiler = struct {
     }
 
     fn function(c: *Compiler) Error!void {
+        assert(c.i <= c.toks.len);
         _ = c.advance();
         const name_tok = c.advance();
         if (name_tok.tag != .name and name_tok.tag != .funcname) return error.Syntax;
@@ -306,6 +334,8 @@ pub const Compiler = struct {
 
     /// Compiles statements until the construct open at depth `base` closes.
     fn statements(c: *Compiler, base: usize) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         for (0..c.toks.len * 2 + 2) |_| {
             while (c.peek() == .newline or c.peek() == .semicolon) {
                 if (c.opens.items.len == base) break;
@@ -336,6 +366,8 @@ pub const Compiler = struct {
 
     /// Closes the constructs a finished statement completes, innermost first.
     fn finished(c: *Compiler, base: usize) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         for (0..c.opens.items.len + 1) |_| {
             if (c.opens.items.len <= base) return;
             const top = &c.opens.items[c.opens.items.len - 1];
@@ -368,6 +400,8 @@ pub const Compiler = struct {
     }
 
     fn endLoop(c: *Compiler, again: u32, fix: u32, breaks: u32) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         _ = try c.emit(.jump, again, 0);
         c.patch(fix, c.here());
         c.resolve(breaks, c.here(), again);
@@ -375,6 +409,8 @@ pub const Compiler = struct {
     }
 
     fn endForIn(c: *Compiler, o: Open) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         _ = try c.emit(.jump, o.again, 0);
         c.patch(o.fix, c.here());
         c.resolve(o.breaks, c.here(), o.again);
@@ -383,6 +419,8 @@ pub const Compiler = struct {
     }
 
     fn endDo(c: *Compiler, o: Open) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         while (c.peek() == .newline or c.peek() == .semicolon) _ = c.advance();
         if (c.peek() != .kw_while) return error.Syntax;
         _ = c.advance();
@@ -396,6 +434,7 @@ pub const Compiler = struct {
 
     /// Points the pending breaks and continues since `from` at their targets.
     fn resolve(c: *Compiler, from: u32, brk: u32, cont: u32) void {
+        assert(c.i <= c.toks.len);
         assert(from <= c.pending.items.len);
         for (c.pending.items[from..], c.pending_at.items[from..]) |p, at|
             c.patch(at, if (p.b == 0) brk else cont);
@@ -404,6 +443,7 @@ pub const Compiler = struct {
     }
 
     fn condition(c: *Compiler) Error!void {
+        assert(c.i <= c.toks.len);
         try c.expect(.lparen);
         try c.expression(.{});
         try c.expect(.rparen);
@@ -412,6 +452,8 @@ pub const Compiler = struct {
 
     /// Compiles the head of a compound statement. Returns false for a simple statement.
     fn opener(c: *Compiler) Error!bool {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         switch (c.peek()) {
             .kw_if => {
                 _ = c.advance();
@@ -443,12 +485,15 @@ pub const Compiler = struct {
     }
 
     fn openLoop(c: *Compiler, kind: @FieldType(Open, "kind"), fix: u32, again: u32) Error!void {
+        assert(c.i <= c.toks.len);
         const breaks: u32 = @intCast(c.pending.items.len);
         try c.opens.append(c.a, .{ .kind = kind, .fix = fix, .again = again, .breaks = breaks });
         assert(c.opens.items.len > 0);
     }
 
     fn forHead(c: *Compiler) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         _ = c.advance();
         try c.expect(.lparen);
         const in_form = c.peek() == .name and c.peekAt(1) == .kw_in and
@@ -489,6 +534,8 @@ pub const Compiler = struct {
     }
 
     fn simpleExpr(c: *Compiler) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         try c.expression(.{});
         _ = try c.emit(.pop, 0, 0);
     }
@@ -496,6 +543,8 @@ pub const Compiler = struct {
     /// Consumes the end of a simple statement: a semicolon or newline, or nothing before
     /// a closing brace or the end.
     fn terminator(c: *Compiler) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         switch (c.peek()) {
             .semicolon, .newline => _ = c.advance(),
             .rbrace, .eof => {},
@@ -504,6 +553,8 @@ pub const Compiler = struct {
     }
 
     fn simple(c: *Compiler) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         const t = c.peek();
         switch (t) {
             .kw_print, .kw_printf => try c.print(t == .kw_printf),
@@ -539,6 +590,8 @@ pub const Compiler = struct {
     }
 
     fn jumpOut(c: *Compiler, cont: bool) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         _ = c.advance();
         var loop = false;
         for (c.opens.items) |o| loop = loop or (o.kind != .block and o.kind != .if_ and
@@ -550,6 +603,8 @@ pub const Compiler = struct {
     }
 
     fn delete(c: *Compiler) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         _ = c.advance();
         if (c.peek() != .name) return error.Syntax;
         if (c.peekAt(1) == .lbracket) {
@@ -562,6 +617,8 @@ pub const Compiler = struct {
     }
 
     fn print(c: *Compiler, formatted: bool) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         _ = c.advance();
         var n: u32 = 0;
         const t = c.peek();
@@ -593,6 +650,7 @@ pub const Compiler = struct {
 
     /// Compiles one expression. It ends at the first token that cannot continue it.
     pub fn expression(c: *Compiler, options: ExprOptions) Error!void {
+        assert(c.i <= c.toks.len);
         const base = c.ops.items.len;
         const start = c.here();
         var want = true;
@@ -612,6 +670,7 @@ pub const Compiler = struct {
 
     /// Pops and emits operators down to `base`. A bracket still open is an error.
     fn unwind(c: *Compiler, base: usize) Error!void {
+        assert(c.i <= c.toks.len);
         while (c.ops.items.len > base) {
             if (c.ops.items[c.ops.items.len - 1].marker()) return error.Syntax;
             try c.reduce();
@@ -621,6 +680,7 @@ pub const Compiler = struct {
 
     /// Emits the operator on top of the stack.
     fn reduce(c: *Compiler) Error!void {
+        assert(c.i <= c.toks.len);
         const e = c.ops.pop().?;
         assert(!e.marker());
         switch (e.kind) {
@@ -642,6 +702,8 @@ pub const Compiler = struct {
 
     /// Pops operators that bind tighter than `p`, or as tight when `left` associates.
     fn popAbove(c: *Compiler, base: usize, p: u8, left: bool) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         while (c.ops.items.len > base) {
             const top = c.ops.items[c.ops.items.len - 1];
             if (top.marker()) return;
@@ -652,11 +714,15 @@ pub const Compiler = struct {
 
     /// Whether the operator stack above `base` holds no open bracket.
     fn topLevel(c: *const Compiler, base: usize) bool {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         for (c.ops.items[base..]) |e| if (e.marker()) return false;
         return true;
     }
 
     fn nearestMarker(c: *const Compiler, base: usize) ?usize {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         var k = c.ops.items.len;
         while (k > base) {
             k -= 1;
@@ -666,11 +732,14 @@ pub const Compiler = struct {
     }
 
     fn push(c: *Compiler, e: Entry) Error!void {
+        assert(c.i <= c.toks.len);
         try c.ops.append(c.a, e);
         assert(c.ops.items.len > 0);
     }
 
     fn operand(c: *Compiler, options: ExprOptions, base: usize, start: u32) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         const t = c.advance();
         c.expecting = false;
         switch (t.tag) {
@@ -712,11 +781,15 @@ pub const Compiler = struct {
     }
 
     fn prefix(c: *Compiler, op: Op, p: u8) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         try c.push(.{ .kind = .prefix, .op = op, .prec = p });
         c.expecting = true;
     }
 
     fn openCall(c: *Compiler, kind: Kind, index: u32) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         try c.expect(.lparen);
         c.skipNewlines();
         if (c.peek() == .rparen) {
@@ -730,6 +803,8 @@ pub const Compiler = struct {
     }
 
     fn builtinOperand(c: *Compiler, t: lex.Token) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         const index = lex.builtinIndex(t.text).?;
         if (c.peek() == .lparen) return c.openCall(.builtin, index);
         // Only `length` may appear without parentheses, meaning `length($0)`.
@@ -738,6 +813,8 @@ pub const Compiler = struct {
     }
 
     fn closeCall(c: *Compiler, kind: Kind, index: u32, n: u32) Error!void {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         if (kind == .call) {
             _ = try c.emit(.call, index, n);
             return;
@@ -754,6 +831,8 @@ pub const Compiler = struct {
 
     /// Compiles the token after an operand. Returns false when the expression ends there.
     fn operator(c: *Compiler, options: ExprOptions, base: usize) Error!bool {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         const t = c.peek();
         c.expecting = true;
         if (binaryOp(t)) |b| {
@@ -801,6 +880,8 @@ pub const Compiler = struct {
     }
 
     fn less(c: *Compiler, base: usize) Error!bool {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         _ = c.advance();
         try c.popAbove(base, prec.getline + 1, true);
         const n = c.ops.items.len;
@@ -816,6 +897,8 @@ pub const Compiler = struct {
     }
 
     fn pipe(c: *Compiler, options: ExprOptions, base: usize) Error!bool {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         if (c.peekAt(1) != .kw_getline) {
             if (options.print and c.topLevel(base)) return false;
             return error.Syntax;
@@ -832,6 +915,8 @@ pub const Compiler = struct {
     }
 
     fn inArray(c: *Compiler, base: usize) Error!bool {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         _ = c.advance();
         try c.popAbove(base, prec.in_, true);
         const arr = c.advance();
@@ -843,6 +928,8 @@ pub const Compiler = struct {
     }
 
     fn ternary(c: *Compiler, base: usize, question: bool) Error!bool {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         if (question) {
             _ = c.advance();
             try c.popAbove(base, prec.tern, false);
@@ -868,6 +955,8 @@ pub const Compiler = struct {
     }
 
     fn comma(c: *Compiler, base: usize) Error!bool {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         const m = c.nearestMarker(base) orelse return false;
         _ = c.advance();
         while (c.ops.items.len > m + 1) try c.reduce();
@@ -877,6 +966,8 @@ pub const Compiler = struct {
     }
 
     fn close(c: *Compiler, options: ExprOptions, base: usize, t: Tag) Error!bool {
+        assert(c.i <= c.toks.len);
+        assert(c.toks.len > 0);
         _ = options;
         const m = c.nearestMarker(base) orelse return false;
         while (c.ops.items.len > m + 1) try c.reduce();
@@ -956,6 +1047,7 @@ fn endsStatement(t: Tag) bool {
 /// Compiles a program's text. Errors carry no position, as the caller reports gawk's
 /// generic message.
 pub fn compile(a: Allocator, src: Bytes) Error!code.Program {
+    assert(src.len <= max_len);
     const toks = try lex.tokenize(a, src);
     var c: Compiler = .{ .a = a, .toks = toks };
     const p = try c.program();

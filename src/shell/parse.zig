@@ -3,6 +3,8 @@
 //! Keep unsupported expansions for inspection instead of evaluating them.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const mem = std.mem;
 
 const Error = error{ OutOfMemory, Limit, Syntax, InvalidText };
@@ -223,6 +225,7 @@ const Parser = struct {
 
     fn peek(p: *const Parser) u8 {
         assert(p.i <= p.source.len);
+        assert(p.i <= p.source.len);
         return if (p.i == p.source.len) 0 else p.source[p.i];
     }
 
@@ -235,6 +238,8 @@ const Parser = struct {
     }
 
     fn blanks(p: *Parser, newline: bool) void {
+        assert(p.i <= p.source.len);
+        assert(p.source.len <= max_len);
         while (p.i < p.source.len) {
             switch (p.peek()) {
                 ' ', '\t' => p.i += 1,
@@ -251,6 +256,8 @@ const Parser = struct {
     }
 
     fn step(p: *Parser, f: *Frame) Error!Step {
+        assert(p.i <= p.source.len);
+        assert(p.source.len <= max_len);
         if (f.word != null) return p.scan(f);
         p.blanks(f.offset == null);
         const c = p.peek();
@@ -303,13 +310,15 @@ const Parser = struct {
     }
 
     fn reserved(p: *const Parser, c: u8) bool {
-        assert(c == '{' or c == '}');
+        assert(std.mem.findScalar(u8, "{}", c) != null);
         if (p.peek() != c) return false;
         assert(p.i < p.source.len);
         return p.i + 1 == p.source.len or boundary(p.source[p.i + 1]);
     }
 
     fn redirect(p: *Parser, f: *Frame) Error!bool {
+        assert(p.i <= p.source.len);
+        assert(p.source.len <= max_len);
         const at = p.i;
         while (std.ascii.isDigit(p.peek())) p.i += 1;
         const fd = p.source[at..p.i];
@@ -377,6 +386,8 @@ const Parser = struct {
     }
 
     fn scan(p: *Parser, f: *Frame) Error!Step {
+        assert(p.i <= p.source.len);
+        assert(p.source.len <= max_len);
         const w = &f.word.?;
         while (p.i < p.source.len) {
             const c = p.peek();
@@ -438,6 +449,8 @@ const Parser = struct {
     }
 
     fn dollar(p: *Parser, w: *Token) Error!void {
+        assert(p.i <= p.source.len);
+        assert(p.source.len <= max_len);
         const c = p.peek();
         if (c == '{') {
             p.i += 1;
@@ -524,6 +537,8 @@ fn nameByte(c: u8) bool {
 }
 
 fn identifier(bytes: []const u8) bool {
+    assert(bytes.len <= max_len);
+    assert(bytes.len <= max_len);
     if (bytes.len == 0 or std.ascii.isDigit(bytes[0])) return false;
     for (bytes) |c| if (!nameByte(c)) return false;
     return true;

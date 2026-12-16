@@ -7,6 +7,8 @@
 //! operator stack, as a shunting-yard parser does, so nesting needs no recursion.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const syntax = @import("syntax.zig");
 const glob = @import("glob.zig");
 const expand = @import("expand.zig");
@@ -19,6 +21,8 @@ const Shell = interp.Shell;
 pub const Error = interp.Error;
 
 fn eql(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
@@ -34,15 +38,18 @@ const binary_ops = std.StaticStringMap(void).initComptime(.{
 });
 
 pub fn isUnary(op: Bytes) bool {
+    assert(op.len <= max_len);
     return unary_ops.has(op);
 }
 
 pub fn isBinary(op: Bytes) bool {
+    assert(op.len <= max_len);
     return binary_ops.has(op);
 }
 
 /// Evaluates a unary file or string test.
 pub fn unary(sh: *Shell, op: Bytes, arg: Bytes) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
     assert(op.len == 2);
     switch (op[1]) {
@@ -78,11 +85,15 @@ pub fn unary(sh: *Shell, op: Bytes, arg: Bytes) Error!bool {
 }
 
 fn isExecutable(sh: *Shell, path: Bytes) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const data = sh.readPath(sh.alloc(), path) catch return false;
     return std.mem.startsWith(u8, data, "#!");
 }
 
 fn optionSet(sh: *Shell, name: Bytes) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const o = sh.env.options;
     inline for (.{
         "errexit", "nounset", "xtrace", "pipefail",    "noglob",  "noclobber", "allexport",
@@ -92,6 +103,8 @@ fn optionSet(sh: *Shell, name: Bytes) bool {
 }
 
 fn isSet(sh: *Shell, raw: Bytes) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var name = raw;
     var key: ?Bytes = null;
     if (std.mem.findScalar(u8, raw, '[')) |open| if (raw[raw.len - 1] == ']') {
@@ -111,6 +124,8 @@ fn isSet(sh: *Shell, raw: Bytes) Error!bool {
 }
 
 fn integer(sh: *Shell, text: Bytes, arith: bool) Error!i64 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (arith) return sh.arith(sh.alloc(), text);
     const t = std.mem.trim(u8, text, " \t\n");
     return std.fmt.parseInt(i64, t, 10) catch {
@@ -121,6 +136,8 @@ fn integer(sh: *Shell, text: Bytes, arith: bool) Error!i64 {
 
 /// Evaluates a binary test. `arith` evaluates numeric operands as arithmetic, as `[[ ]]` does.
 pub fn binary(sh: *Shell, op: Bytes, l: Bytes, r: Bytes, arith: bool) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     if (eql(op, "=") or eql(op, "==")) return eql(l, r);
     if (eql(op, "!=")) return !eql(l, r);
@@ -140,6 +157,8 @@ pub fn binary(sh: *Shell, op: Bytes, l: Bytes, r: Bytes, arith: bool) Error!bool
 
 /// Runs `test ARGS` and returns its status: 0 true, 1 false, 2 for an error.
 pub fn testArgs(sh: *Shell, name: Bytes, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var args = argv;
     if (eql(name, "[")) {
         if (args.len == 0 or !eql(args[args.len - 1], "]")) {
@@ -156,15 +175,12 @@ pub fn testArgs(sh: *Shell, name: Bytes, argv: []const Bytes) Error!u8 {
 }
 
 fn posix(sh: *Shell, args: []const Bytes) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     switch (args.len) {
         0 => return false,
         1 => return args[0].len > 0,
-        2 => {
-            if (eql(args[0], "!")) return args[1].len == 0;
-            if (isUnary(args[0])) return unary(sh, args[0], args[1]);
-            sh.report("test: {s}: unary operator expected", .{args[0]});
-            return error.Bad;
-        },
+        2 => return posix2(sh, args[0], args[1]),
         3 => {
             if (isBinary(args[1]) and !eql(args[1], "=~")) return binary(
                 sh,
@@ -175,7 +191,7 @@ fn posix(sh: *Shell, args: []const Bytes) Error!bool {
             );
             if (eql(args[1], "-a")) return args[0].len > 0 and args[2].len > 0;
             if (eql(args[1], "-o")) return args[0].len > 0 or args[2].len > 0;
-            if (eql(args[0], "!")) return !try posix(sh, args[1..]);
+            if (eql(args[0], "!")) return !try posix2(sh, args[1], args[2]);
             if (eql(args[0], "(") and eql(args[2], ")")) return args[1].len > 0;
         },
         4 => if (eql(args[0], "!")) {
@@ -185,6 +201,16 @@ fn posix(sh: *Shell, args: []const Bytes) Error!bool {
         else => {},
     }
     return general(sh, args);
+}
+
+/// Evaluates a test of two arguments: a negated string or a unary operator and its operand.
+fn posix2(sh: *Shell, first: Bytes, second: Bytes) Error!bool {
+    assert(first.len <= max_len);
+    assert(second.len <= max_len);
+    if (eql(first, "!")) return second.len == 0;
+    if (isUnary(first)) return unary(sh, first, second);
+    sh.report("test: {s}: unary operator expected", .{first});
+    return error.Bad;
 }
 
 const Op = enum(u8) { not, @"and", @"or", lparen };
@@ -259,6 +285,8 @@ const Machine = struct {
 };
 
 fn general(sh: *Shell, args: []const Bytes) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var m: Machine = .{};
     var i: u32 = 0;
     while (i < args.len) {
@@ -301,11 +329,14 @@ fn general(sh: *Shell, args: []const Bytes) Error!bool {
 }
 
 fn syntaxError(sh: *Shell, arg: Bytes) Error {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     sh.report("test: {s}: unexpected argument", .{arg});
     return error.Bad;
 }
 
 fn condOp(m: *Machine, raw: Bytes) Error!void {
+    assert(raw.len <= max_len);
     if (eql(raw, "!")) return m.operator(.not);
     if (eql(raw, "(")) return m.operator(.lparen);
     if (eql(raw, ")")) return m.close();
@@ -315,6 +346,8 @@ fn condOp(m: *Machine, raw: Bytes) Error!void {
 
 /// Evaluates `[[ ... ]]` and returns its status: 0 true, 1 false, 2 for an error.
 pub fn condition(sh: *Shell, subs: []const interp.Sub, tokens: []const syntax.CondToken) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var m: Machine = .{};
     var trace: std.ArrayList(Bytes) = .empty;
@@ -369,6 +402,8 @@ fn binaryCond(
     r_raw: Bytes,
     trace: *std.ArrayList(Bytes),
 ) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     if (eql(op, "==") or eql(op, "=") or eql(op, "!=")) {
         const f = try expand.field(sh, a, subs, r_raw, .{ .mode = .pattern });
@@ -390,6 +425,8 @@ fn binaryCond(
 }
 
 fn regexMatch(sh: *Shell, subject: Bytes, f: expand.Field) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var src: std.ArrayList(u8) = .empty;
     for (f.bytes.items, f.flags.items) |c, flag| {

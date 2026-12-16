@@ -4,6 +4,8 @@
 //! values are walked with explicit stacks.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the jq machine holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const json = @import("json.zig");
@@ -20,13 +22,16 @@ const Error = eval.Error;
 pub const Result = union(enum) { ok: Value, err: Value };
 
 fn err(a: Allocator, comptime fmt: []const u8, args: anytype) Error!Result {
+    assert(fmt.len > 0);
     return .{ .err = .{ .string = try a.print(fmt, args) } };
 }
 
 /// jq's short rendering of a value in an error message, cut at 11 bytes.
 pub fn brief(a: Allocator, v: Value) Error!Bytes {
     const s = try json.stringify(a, v);
+    assert(s.len > 0);
     if (s.len <= 11) return s;
+    assert(s.len > 11);
     return std.mem.concat(a, u8, &.{ s[0..10], "..." });
 }
 
@@ -52,11 +57,13 @@ pub fn compare(a: Allocator, x: Value, y: Value) Error!i32 {
     const Task = union(enum) { pair: [2]Value, lens: [2]usize };
     var stack: std.ArrayList(Task) = .empty;
     try stack.append(a, .{ .pair = .{ x, y } });
+    assert(stack.items.len == 1);
     while (stack.pop()) |t| {
         switch (t) {
             .lens => |l| if (l[0] != l[1]) return if (l[0] < l[1]) -1 else 1,
             .pair => |p| {
                 const tx = typeOrder(p[0]);
+                assert(tx <= 6);
                 const ty = typeOrder(p[1]);
                 if (tx != ty) return if (tx < ty) -1 else 1;
                 switch (p[0]) {
@@ -116,6 +123,8 @@ pub fn withKey(
     key: Bytes,
     v: Value,
 ) Error![]const json.Pair {
+    assert(pairs.len <= max_len);
+    assert(key.len <= max_len);
     for (pairs, 0..) |p, k| if (std.mem.eql(u8, p.key, key)) {
         const out = try a.dupe(json.Pair, pairs);
         out[k].value = v;
@@ -133,6 +142,8 @@ pub fn tostring(a: Allocator, v: Value) Error!Bytes {
 }
 
 pub fn binop(m: *Machine, op: u8, x: Value, y: Value) Error!Result {
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     switch (op) {
         'e', 'n', '<', 'l', '>', 'g' => {
@@ -195,6 +206,8 @@ fn multiply(a: Allocator, x: Value, y: Value) Error!Result {
         const n = if (x == .number) x.number.f else y.number.f;
         if (n <= 0) return .{ .ok = .null };
         const times: usize = @intFromFloat(@min(@ceil(n), 1 << 24));
+        assert(times > 0);
+        assert(times <= 1 << 24);
         var out: std.ArrayList(u8) = .empty;
         for (0..times) |_| try out.appendSlice(a, s);
         return .{ .ok = .{ .string = out.items } };
@@ -207,6 +220,8 @@ fn multiply(a: Allocator, x: Value, y: Value) Error!Result {
 
 /// Merges objects recursively, as `*` does, with an explicit stack of levels.
 fn deepMerge(a: Allocator, x: Value, y: Value) Error!Value {
+    assert(x == .object);
+    assert(y == .object);
     const Level = struct { pairs: []const json.Pair, src: []const json.Pair, k: usize, key: Bytes };
     var stack: std.ArrayList(Level) = .empty;
     try stack.append(a, .{ .pairs = x.object, .src = y.object, .k = 0, .key = "" });
@@ -235,6 +250,7 @@ fn deepMerge(a: Allocator, x: Value, y: Value) Error!Value {
 }
 
 fn divide(a: Allocator, op: u8, x: Value, y: Value) Error!Result {
+    assert(std.mem.findScalar(u8, "/%", op) != null);
     const verb = if (op == '/') "divided" else "divided";
     if (x == .number and y == .number) {
         if (op == '/') {
@@ -245,6 +261,7 @@ fn divide(a: Allocator, op: u8, x: Value, y: Value) Error!Result {
             return .{ .ok = Value.num(x.number.f / y.number.f) };
         }
         const xi = toInt(x.number.f);
+        assert(op == '%');
         const yi = toInt(y.number.f);
         const why = "{s} ({s}) and {s} ({s}) cannot be divided because the divisor is zero";
         if (yi == 0) return err(a, why, .{
@@ -280,7 +297,9 @@ pub fn index(a: Allocator, target: Value, key: Value) Error!Result {
             if (key == .number) {
                 var k = toInt(@floor(key.number.f));
                 if (k < 0) k += @intCast(xs.len);
+                assert(xs.len <= max_len);
                 if (k < 0 or k >= xs.len) return .{ .ok = .null };
+                assert(k >= 0);
                 return .{ .ok = xs[@intCast(k)] };
             }
             if (key == .array) return .{ .ok = try subIndices(a, xs, key.array) };
@@ -296,6 +315,8 @@ pub fn index(a: Allocator, target: Value, key: Value) Error!Result {
 }
 
 fn subIndices(a: Allocator, xs: []const Value, sub: []const Value) Error!Value {
+    assert(xs.len <= max_len);
+    assert(sub.len <= max_len);
     var out: std.ArrayList(Value) = .empty;
     if (sub.len == 0) return .null;
     var k: usize = 0;
@@ -318,6 +339,8 @@ pub fn bounds(len: usize, from: Value, to: Value) [2]usize {
     lo = std.math.clamp(lo, 0, n);
     hi = std.math.clamp(hi, 0, n);
     if (hi < lo) hi = lo;
+    assert(lo <= hi);
+    assert(hi <= n);
     return .{ @intFromFloat(lo), @intFromFloat(hi) };
 }
 
@@ -328,11 +351,13 @@ fn slice(a: Allocator, target: Value, from: Value, to: Value) Error!Result {
         .null => return .{ .ok = .null },
         .array => |xs| {
             const b = bounds(xs.len, from, to);
+            assert(b[1] <= xs.len);
             return .{ .ok = .{ .array = xs[b[0]..b[1]] } };
         },
         .string => |s| {
             const len = std.unicode.utf8CountCodepoints(s) catch s.len;
             const b = bounds(len, from, to);
+            assert(b[0] <= b[1]);
             return .{ .ok = .{ .string = s[strings.offset(s, b[0])..strings.offset(s, b[1])] } };
         },
         else => return err(a, "Cannot index {s} with object", .{json.typeName(target)}),
@@ -355,9 +380,12 @@ fn length(a: Allocator, v: Value) Error!Result {
 
 /// Binds a destructuring pattern to a value. Returns null when the value has the wrong type.
 pub fn destructure(m: *Machine, env: ?*const eval.Env, pat: u32, v: Value) Error!?*const eval.Env {
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const Task = struct { pat: u32, v: Value };
     var stack: std.ArrayList(Task) = .empty;
     try stack.append(m.a, .{ .pat = pat, .v = v });
+    assert(stack.items.len == 1);
     var e = env;
     while (stack.pop()) |t| {
         const p = m.tree.patterns[t.pat];
@@ -393,11 +421,14 @@ pub fn destructure(m: *Machine, env: ?*const eval.Env, pat: u32, v: Value) Error
 }
 
 pub fn environment(m: *Machine) Error!Value {
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     return m.env;
 }
 
 /// Reads the value at a path, null where it is missing.
 pub fn getpath(a: Allocator, v: Value, path: []const Value) Error!Result {
+    assert(path.len <= max_len);
     var cur = v;
     for (path) |key| {
         if (cur == .null) return .{ .ok = .null };
@@ -412,7 +443,9 @@ pub fn getpath(a: Allocator, v: Value, path: []const Value) Error!Result {
 
 /// Returns `v` with the value at `path` replaced, creating containers on the way.
 pub fn setpath(a: Allocator, v: Value, path: []const Value, new: Value) Error!Result {
+    assert(path.len <= max_len);
     const parents = try a.alloc(Value, path.len);
+    assert(parents.len == path.len);
     var cur = v;
     for (path, 0..) |key, k| {
         parents[k] = cur;
@@ -454,16 +487,19 @@ fn put(a: Allocator, container: Value, key: Value, v: Value) Error!Result {
         if (i < 0) i += @intCast(xs.len);
         if (i < 0) return err(a, "Out of bounds negative array index", .{});
         const at: usize = @intCast(i);
+        assert(i >= 0);
         if (at > 1 << 24) return err(a, "Array index too large", .{});
         const out = try a.alloc(Value, @max(xs.len, at + 1));
         @memcpy(out[0..xs.len], xs);
         for (out[xs.len..]) |*x| x.* = .null;
         out[at] = v;
+        assert(out.len > at);
         return .{ .ok = .{ .array = out } };
     }
     if (key == .object and (container == .array or container == .null)) {
         const xs = if (container == .array) container.array else &.{};
         const b = bounds(xs.len, key.object[0].value, key.object[1].value);
+        assert(b[0] <= b[1]);
         if (v != .array) return err(
             a,
             "A slice of an array can only be assigned another array",
@@ -480,7 +516,9 @@ fn put(a: Allocator, container: Value, key: Value, v: Value) Error!Result {
 
 /// Deletes the values at each path, the last in jq's order first.
 pub fn delpaths(a: Allocator, v: Value, paths: []const Value) Error!Result {
+    assert(paths.len <= max_len);
     const sorted = try a.dupe(Value, paths);
+    assert(sorted.len == paths.len);
     const Ctx = struct {
         a: Allocator,
         fn less(ctx: @This(), p: Value, q: Value) bool {
@@ -501,6 +539,7 @@ pub fn delpaths(a: Allocator, v: Value, paths: []const Value) Error!Result {
 }
 
 fn delpath(a: Allocator, v: Value, path: []const Value) Error!Result {
+    assert(path.len <= max_len);
     if (path.len == 0) return .{ .ok = .null };
     const parent_r = try getpath(a, v, path[0 .. path.len - 1]);
     const parent = switch (parent_r) {
@@ -508,6 +547,7 @@ fn delpath(a: Allocator, v: Value, path: []const Value) Error!Result {
         .err => return parent_r,
     };
     const key = path[path.len - 1];
+    assert(path.len > 0);
     const changed: Value = switch (parent) {
         .null => return .{ .ok = v },
         .object => |o| blk: {
@@ -540,11 +580,13 @@ fn keys(a: Allocator, v: Value, sorted: bool) Error!Result {
         .object => |o| {
             const order = if (sorted) try json.sortedKeys(a, o) else null;
             const out = try a.alloc(Value, o.len);
+            assert(out.len == o.len);
             for (out, 0..) |*x, k| x.* = .{ .string = o[if (order) |ord| ord[k] else k].key };
             return .{ .ok = .{ .array = out } };
         },
         .array => |xs| {
             const out = try a.alloc(Value, xs.len);
+            assert(out.len == xs.len);
             for (out, 0..) |*x, k| x.* = Value.num(@floatFromInt(k));
             return .{ .ok = .{ .array = out } };
         },
@@ -552,47 +594,96 @@ fn keys(a: Allocator, v: Value, sorted: bool) Error!Result {
     }
 }
 
-/// Whether `x` contains `y`, as `contains` decides, with an explicit stack.
+/// One check of `contains`: the pairs left to check, and the array whose elements it searches.
+const Containment = struct {
+    tasks: std.ArrayList([2]Value) = .empty,
+    /// The elements of `y` that need a match, and the elements of `x` that may match them.
+    wanted: []const Value = &.{},
+    have: []const Value = &.{},
+    e: usize = 0,
+    c: usize = 0,
+    scanning: bool = false,
+};
+
+const ContainmentStep = union(enum) { again, check: [2]Value, done: Result };
+
+/// Reports whether `x` contains `y` as jq does. Each array element of `y` must be contained in
+/// some element of `x`, and an error inside that search counts as no match.
 fn contains(a: Allocator, x: Value, y: Value) Error!Result {
-    const Task = [2]Value;
-    var stack: std.ArrayList(Task) = .empty;
-    try stack.append(a, .{ x, y });
-    while (stack.pop()) |t| {
-        const p = t[0];
-        const q = t[1];
-        if (typeOrder(
-            p,
-        ) != typeOrder(q) and !(p == .true or p == .false) and !(q == .true or q == .false))
-            return err(a, "{s} ({s}) and {s} ({s}) cannot have their containment checked", .{
-                json.typeName(p), try brief(a, p), json.typeName(q), try brief(a, q),
-            });
-        switch (q) {
-            .object => |qo| {
-                if (p != .object) return .{ .ok = .false };
-                for (qo) |pair| {
-                    const have = p.get(pair.key) orelse return .{ .ok = .false };
-                    try stack.append(a, .{ have, pair.value });
-                }
+    var checks: std.ArrayList(Containment) = .empty;
+    try checks.append(a, .{});
+    try checks.items[0].tasks.append(a, .{ x, y });
+    var found: ?bool = null;
+    for (0..1 << 24) |_| {
+        assert(checks.items.len > 0);
+        assert(checks.items.len <= 1 << 20);
+        const step = try containsStep(a, &checks.items[checks.items.len - 1], found);
+        found = null;
+        switch (step) {
+            .again => {},
+            .check => |pair| {
+                var next: Containment = .{};
+                try next.tasks.append(a, pair);
+                try checks.append(a, next);
             },
-            .array => |qs| {
-                for (qs) |e| {
-                    var found = false;
-                    for (p.array) |c| {
-                        const r = try contains(a, c, e);
-                        if (r == .ok and r.ok == .true) found = true;
-                    }
-                    if (!found) return .{ .ok = .false };
-                }
+            .done => |r| {
+                _ = checks.pop();
+                if (checks.items.len == 0) return r;
+                found = r == .ok and r.ok == .true;
             },
-            .string => |s| if (std.mem.find(u8, p.string, s) == null) return .{ .ok = .false },
-            else => if (!try equal(a, p, q)) return .{ .ok = .false },
         }
     }
-    return .{ .ok = .true };
+    return error.Limit;
+}
+
+/// Advances one check. `found` holds the outcome of the element check it asked for last.
+fn containsStep(a: Allocator, f: *Containment, found: ?bool) Error!ContainmentStep {
+    assert(f.e <= f.wanted.len);
+    assert(f.c <= f.have.len);
+    if (f.scanning) {
+        if (found) |hit| f.c = if (hit) f.have.len + 1 else f.c + 1;
+        if (f.c > f.have.len) {
+            f.e += 1;
+            f.c = 0;
+        } else if (f.c == f.have.len) return .{ .done = .{ .ok = .false } };
+        if (f.e < f.wanted.len) return .{ .check = .{ f.have[f.c], f.wanted[f.e] } };
+        f.scanning = false;
+        return .again;
+    }
+    const t = f.tasks.pop() orelse return .{ .done = .{ .ok = .true } };
+    const p = t[0];
+    const q = t[1];
+    if (typeOrder(
+        p,
+    ) != typeOrder(q) and !(p == .true or p == .false) and !(q == .true or q == .false))
+        return .{ .done = try err(a, "{s} ({s}) and {s} ({s}) cannot have their containment " ++
+            "checked", .{ json.typeName(p), try brief(a, p), json.typeName(q), try brief(a, q) }) };
+    switch (q) {
+        .object => |qo| {
+            if (p != .object) return .{ .done = .{ .ok = .false } };
+            for (qo) |pair| {
+                const have = p.get(pair.key) orelse return .{ .done = .{ .ok = .false } };
+                try f.tasks.append(a, .{ have, pair.value });
+            }
+        },
+        .array => |qs| {
+            if (p != .array) return .{ .done = .{ .ok = .false } };
+            f.* = .{ .tasks = f.tasks, .wanted = qs, .have = p.array, .scanning = qs.len > 0 };
+            if (f.scanning and f.have.len == 0) return .{ .done = .{ .ok = .false } };
+            if (f.scanning) return .{ .check = .{ f.have[0], f.wanted[0] } };
+        },
+        .string => |s| if (std.mem.find(u8, p.string, s) == null) {
+            return .{ .done = .{ .ok = .false } };
+        },
+        else => if (!try equal(a, p, q)) return .{ .done = .{ .ok = .false } },
+    }
+    return .again;
 }
 
 fn sortValues(a: Allocator, xs: []const Value) Error![]Value {
+    assert(xs.len <= max_len);
     const out = try a.dupe(Value, xs);
+    assert(out.len == xs.len);
     const Ctx = struct {
         a: Allocator,
         fn less(ctx: @This(), p: Value, q: Value) bool {
@@ -605,12 +696,18 @@ fn sortValues(a: Allocator, xs: []const Value) Error![]Value {
 
 /// Sorts `xs` by the parallel `ks`, stably.
 fn sortBy(a: Allocator, xs: []const Value, ks: []const Value) Error![]usize {
+    assert(xs.len <= max_len);
+    assert(ks.len <= max_len);
     const idx = try a.alloc(usize, xs.len);
+    assert(idx.len == xs.len);
+    assert(ks.len == xs.len);
     for (idx, 0..) |*x, k| x.* = k;
     const Ctx = struct {
         a: Allocator,
         ks: []const Value,
         fn less(ctx: @This(), p: usize, q: usize) bool {
+            assert(p < ctx.ks.len);
+            assert(q < ctx.ks.len);
             return (compare(ctx.a, ctx.ks[p], ctx.ks[q]) catch 0) < 0;
         }
     };
@@ -638,6 +735,8 @@ const names3: Bytes =
     " range _match_impl" ++ " ";
 
 pub fn known(name: Bytes, n: u32) bool {
+    assert(name.len > 0);
+    assert(name.len <= max_len);
     const list: Bytes = switch (n) {
         1 => names1,
         2 => names2,
@@ -666,6 +765,9 @@ fn num(f: f64) Value {
 
 /// Runs a builtin without arguments.
 pub fn call0(m: *Machine, name: Bytes, input: Item, k: ?*const K) Error!Step {
+    assert(name.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     const v = input.v;
     const eql = std.mem.eql;
@@ -711,6 +813,9 @@ pub fn call0(m: *Machine, name: Bytes, input: Item, k: ?*const K) Error!Step {
 }
 
 fn haltError(m: *Machine, v: Value, code: u8) Error!Step {
+    assert(code > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const text = if (v == .string) v.string else try std.mem.concat(
         m.a,
         u8,
@@ -729,6 +834,9 @@ fn raisef(a: Allocator, comptime fmt: []const u8, v: Value) Error!Step {
 }
 
 fn call0b(m: *Machine, name: Bytes, input: Item, k: ?*const K) Error!Step {
+    assert(name.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     const v = input.v;
     const eql = std.mem.eql;
@@ -754,6 +862,7 @@ fn call0b(m: *Machine, name: Bytes, input: Item, k: ?*const K) Error!Step {
         }
         if (v.array.len == 0) return ok(.null, k);
         var best = v.array[0];
+        assert(v.array.len > 0);
         for (v.array[1..]) |x| {
             const c = try compare(a, x, best);
             if ((name[1] == 'i' and c < 0) or (name[1] == 'a' and c >= 0)) best = x;
@@ -765,6 +874,7 @@ fn call0b(m: *Machine, name: Bytes, input: Item, k: ?*const K) Error!Step {
         if (v == .null) return ok(.{ .array = &.{} }, k);
         if (v != .array) return raisef(a, "Cannot reverse {s} ({s})", v);
         const out = try a.alloc(Value, v.array.len);
+        assert(out.len == v.array.len);
         for (out, 0..) |*x, i| x.* = v.array[v.array.len - 1 - i];
         return ok(.{ .array = out }, k);
     }
@@ -775,6 +885,9 @@ fn call0b(m: *Machine, name: Bytes, input: Item, k: ?*const K) Error!Step {
 }
 
 fn call0c(m: *Machine, name: Bytes, v: Value, k: ?*const K) Error!Step {
+    assert(name.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     const eql = std.mem.eql;
     if (v == .number) if (math(name, v.number.f)) |f| return ok(num(f), k);
@@ -800,6 +913,7 @@ fn call0c(m: *Machine, name: Bytes, v: Value, k: ?*const K) Error!Step {
 
 /// Applies the one-argument math builtin `name`. Returns null for any other name.
 fn math(name: Bytes, x: f64) ?f64 {
+    assert(name.len <= max_len);
     const eql = std.mem.eql;
     assert(name.len > 0);
     if (eql(u8, name, "floor")) return @floor(x);
@@ -823,6 +937,9 @@ fn math(name: Bytes, x: f64) ?f64 {
 
 /// Runs a builtin with argument values, `args[0]` the first.
 pub fn callN(m: *Machine, name: Bytes, input: Item, args: []const Value, k: ?*const K) Error!Step {
+    assert(args.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     const v = input.v;
     const eql = std.mem.eql;
@@ -871,6 +988,7 @@ pub fn callN(m: *Machine, name: Bytes, input: Item, args: []const Value, k: ?*co
     if (eql(u8, name, "contains")) return result(try contains(a, v, args[0]), k);
     if (eql(u8, name, "range")) {
         const nums = try a.alloc(f64, args.len);
+        assert(nums.len == args.len);
         for (args, nums) |x, *f| {
             if (x != .number) return Machine.raiseStep(
                 .{ .string = "Range bounds must be numeric" },
@@ -894,6 +1012,9 @@ fn numOf(v: Value) f64 {
 }
 
 fn callBy(m: *Machine, name: Bytes, v: Value, args: []const Value, k: ?*const K) Error!Step {
+    assert(args.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     const a = m.a;
     const eql = std.mem.eql;
     const by = eql(u8, name, "_sort_by_impl") or eql(u8, name, "_group_by_impl") or
@@ -905,6 +1026,7 @@ fn callBy(m: *Machine, name: Bytes, v: Value, args: []const Value, k: ?*const K)
         );
     const xs = v.array;
     const ks = args[0].array;
+    assert(ks.len == xs.len);
     if (name[1] == 'm') {
         if (xs.len == 0) return ok(.null, k);
         var best: usize = 0;
@@ -915,6 +1037,7 @@ fn callBy(m: *Machine, name: Bytes, v: Value, args: []const Value, k: ?*const K)
         return ok(xs[best], k);
     }
     const idx = try sortBy(a, xs, ks);
+    assert(idx.len == xs.len);
     if (name[1] == 's') {
         const out = try a.alloc(Value, xs.len);
         for (out, idx) |*o, i| o.* = xs[i];
@@ -934,12 +1057,16 @@ fn callBy(m: *Machine, name: Bytes, v: Value, args: []const Value, k: ?*const K)
 }
 
 pub fn format(m: *Machine, name: Bytes, v: Value) Error!?Value {
+    assert(name.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     return strings.format(m.a, name, v);
 }
 
 pub fn pathNative(m: *Machine, name: Bytes, input: Item, v: Value, k: ?*const K) Error!Step {
-    _ = name;
+    assert(name.len > 0);
+    assert(m.choices.items.len <= eval.max_choices);
+    assert(m.next_id > 0);
     _ = input;
-    _ = m;
     return ok(v, k);
 }

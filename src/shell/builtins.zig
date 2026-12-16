@@ -6,6 +6,8 @@
 //! through the shell's descriptors, so redirections apply to them as to any command.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const syntax = @import("syntax.zig");
 const vars = @import("vars.zig");
 const glob = @import("glob.zig");
@@ -66,14 +68,17 @@ const special_names = std.StaticStringMap(void).initComptime(.{
 });
 
 pub fn find(name: Bytes) ?Builtin {
+    assert(name.len <= max_len);
     return table.get(name);
 }
 
 pub fn isBuiltin(name: Bytes) bool {
+    assert(name.len <= max_len);
     return table.has(name);
 }
 
 pub fn findTool(name: Bytes) ?Tool {
+    assert(name.len <= max_len);
     return tools.get(name);
 }
 
@@ -89,11 +94,13 @@ const runners = std.StaticStringMap(Builtin).initComptime(.{
 });
 
 pub fn findRunner(name: Bytes) ?Builtin {
+    assert(name.len <= max_len);
     return runners.get(name);
 }
 
 /// Whether the shell provides a command of this name in its system directories.
 pub fn provided(name: Bytes) bool {
+    assert(name.len <= max_len);
     const utils = @import("utils");
     assert(std.mem.findScalar(u8, name, '/') == null);
     if (name.len == 0) return false;
@@ -102,6 +109,8 @@ pub fn provided(name: Bytes) bool {
 }
 
 fn eql(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
@@ -121,11 +130,14 @@ fn falseFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 
 /// Writes a builtin's error as bash does: `NAME: line N: BUILTIN: MESSAGE`.
 fn fail(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype) void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const message = sh.alloc().print(fmt, args) catch return;
     sh.report("{s}: {s}", .{ name, message });
 }
 
 fn number(text: Bytes) ?i64 {
+    assert(text.len <= max_len);
     const t = std.mem.trim(u8, text, " \t\n");
     if (t.len == 0) return null;
     return std.fmt.parseInt(i64, t, 10) catch null;
@@ -133,6 +145,7 @@ fn number(text: Bytes) ?i64 {
 
 /// Appends the characters `echo -e` and `printf %b` decode. Returns false at `\c`.
 fn escapes(a: Allocator, o: *std.ArrayList(u8), s: Bytes, printf_b: bool) Allocator.Error!bool {
+    assert(s.len <= max_len);
     var i: u32 = 0;
     while (i < s.len) {
         const c = s[i];
@@ -252,6 +265,7 @@ const Printf = struct {
     }
 
     fn toInt(p: *Printf, s: Bytes) i64 {
+        assert(s.len <= max_len);
         if (s.len >= 2 and (s[0] == '\'' or s[0] == '"')) {
             const view = std.unicode.Utf8View.init(s[1..]) catch return s[1];
             var it = view.iterator();
@@ -281,6 +295,7 @@ const Printf = struct {
     }
 
     fn pad(p: *Printf, spec: Spec, body: Bytes, zero_ok: bool) Allocator.Error!void {
+        assert(body.len <= max_len);
         const width = spec.width orelse 0;
         const n: u32 = @intCast(body.len);
         if (n >= width) return p.o.appendSlice(p.a, body);
@@ -375,12 +390,14 @@ const Printf = struct {
     }
 
     fn text(p: *Printf, spec: Spec, s: Bytes) Allocator.Error!void {
+        assert(s.len <= max_len);
         var body = s;
         if (spec.precision) |prec| body = body[0..@min(body.len, prec)];
         try p.pad(spec, body, false);
     }
 
     fn conversion(p: *Printf, spec: Spec, conv: u8, fmt_t: Bytes) Allocator.Error!void {
+        assert(fmt_t.len <= max_len);
         switch (conv) {
             'd', 'i', 'o', 'u', 'x', 'X' => try p.integer(spec, conv),
             'f', 'F', 'e', 'E', 'g', 'G', 'a', 'A' => try p.float(spec, conv),
@@ -417,6 +434,7 @@ const Printf = struct {
 
     /// Writes the format once. Returns how many arguments it consumed.
     fn pass(p: *Printf, fmt: Bytes) Allocator.Error!void {
+        assert(fmt.len <= max_len);
         var i: u32 = 0;
         while (i < fmt.len and !p.stop) {
             const c = fmt[i];
@@ -434,6 +452,7 @@ const Printf = struct {
     }
 
     fn escape(p: *Printf, fmt: Bytes, at: u32) Allocator.Error!u32 {
+        assert(fmt.len <= max_len);
         var i = at + 1;
         if (i >= fmt.len) {
             try p.o.append(p.a, '\\');
@@ -464,6 +483,7 @@ const Printf = struct {
     }
 
     fn directive(p: *Printf, fmt: Bytes, at: u32) Allocator.Error!u32 {
+        assert(fmt.len <= max_len);
         var i = at + 1;
         if (i < fmt.len and fmt[i] == '%') {
             try p.o.append(p.a, '%');
@@ -551,6 +571,7 @@ pub fn formatFloat(a: Allocator, v: f64, conv: u8, prec: u32, alt: bool) Allocat
 }
 
 fn trimZeros(a: Allocator, body: Bytes) Allocator.Error!Bytes {
+    assert(body.len <= max_len);
     const e = std.mem.findAny(u8, body, "eE") orelse body.len;
     const mant = body[0..e];
     if (std.mem.findScalar(u8, mant, '.') == null) return body;
@@ -577,6 +598,7 @@ fn expForm(a: Allocator, v: f64, prec: u32, upper: bool) Allocator.Error!Bytes {
 
 /// Quotes a word with backslashes, as `printf %q` does.
 pub fn shellQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
+    assert(s.len <= max_len);
     if (s.len == 0) return "''";
     var control = false;
     for (s) |c| control = control or c < 0x20 or c == 0x7f;
@@ -596,6 +618,7 @@ pub fn shellQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
 
 /// Quotes a word in single quotes, as printf's `%#q` does.
 fn singleQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
+    assert(s.len <= max_len);
     var o: std.ArrayList(u8) = .empty;
     try o.append(a, '\'');
     for (s) |c| if (c == '\'') try o.appendSlice(a, "'\\''") else try o.append(a, c);
@@ -607,6 +630,7 @@ fn singleQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
 /// Whether a name may receive an assignment: a name, or a name and a nonempty subscript
 /// whose brackets balance as an assignment's do, with quotes and escapes inside.
 fn validTarget(name: Bytes) bool {
+    assert(name.len <= max_len);
     const open = std.mem.findScalar(u8, name, '[') orelse return syntax.isName(name);
     if (!syntax.isName(name[0..open])) return false;
     var depth: u32 = 1;
@@ -682,6 +706,8 @@ fn printf(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn statusArg(sh: *Shell, name: Bytes, argv: []const Bytes) ?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (argv.len < 2) return sh.status;
     const v = number(argv[1]) orelse {
         fail(sh, name, "{s}: numeric argument required", .{argv[1]});
@@ -704,6 +730,8 @@ fn exit(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn inFunction(sh: *Shell) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     for (sh.frames.items) |f| switch (f.kind) {
         .call => return true,
         .program => |p| if (p.kind == .source) return true,
@@ -725,6 +753,8 @@ fn returnFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn loopControl(sh: *Shell, argv: []const Bytes, kind: @FieldType(interp.Unwind, "kind")) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const name = if (kind == .brk) "break" else "continue";
     var count: u32 = 1;
     if (argv.len > 1) {
@@ -839,6 +869,8 @@ fn source(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn setPwd(sh: *Shell, dir: Bytes) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const old = try sh.alloc().dupe(u8, sh.env.cwd);
     sh.gpa.free(sh.env.cwd);
     sh.env.cwd = try sh.gpa.dupe(u8, dir);
@@ -939,6 +971,8 @@ fn unset(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var name = raw;
     var key: ?Bytes = null;
     if (std.mem.findScalar(u8, raw, '[')) |open| if (raw[raw.len - 1] == ']') {
@@ -987,6 +1021,8 @@ pub const set_options = [_]Bytes{
 };
 
 fn optionOn(sh: *Shell, name: Bytes) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const o = sh.env.options;
     inline for (.{
         "errexit", "nounset", "xtrace",   "pipefail",    "noglob",     "noclobber", "allexport",
@@ -997,6 +1033,8 @@ fn optionOn(sh: *Shell, name: Bytes) bool {
 }
 
 fn listOptions(sh: *Shell, plus: bool) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     for (set_options) |name| {
         const on = optionOn(sh, name);
         if (plus) {
@@ -1061,10 +1099,14 @@ fn set(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn lessThan(_: void, x: Bytes, y: Bytes) bool {
+    assert(x.len <= max_len);
+    assert(y.len <= max_len);
     return std.mem.lessThan(u8, x, y);
 }
 
 fn sortedNames(sh: *Shell, a: Allocator) Error![]Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var list: std.ArrayList(Bytes) = .empty;
     var it = sh.env.vars.map.iterator();
     while (it.next()) |e| try list.append(a, e.key_ptr.*);
@@ -1073,6 +1115,8 @@ fn sortedNames(sh: *Shell, a: Allocator) Error![]Bytes {
 }
 
 fn printVariables(sh: *Shell) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     for (try sortedNames(sh, a)) |name| {
         const v = sh.env.vars.get(name).?;
@@ -1087,6 +1131,7 @@ fn printVariables(sh: *Shell) Error!void {
 /// Quotes a value as `set` prints it: bare unless it holds a shell metacharacter, a `#` at
 /// its start, or a `~` at its start or after `=` or `:`, as bash's `sh_contains_shell_metas`.
 fn setQuote(a: Allocator, s: Bytes) interp.Error!Bytes {
+    assert(s.len <= max_len);
     var safe = true;
     for (s, 0..) |c, i| {
         const meta = std.mem.findScalar(u8, " \t\n'\"\\|&;()<>!{}*[]?^$`", c) != null;
@@ -1119,6 +1164,7 @@ fn arrayBody(a: Allocator, v: *const vars.Var) interp.Error!Bytes {
 }
 
 fn assocKey(a: Allocator, k: Bytes) interp.Error!Bytes {
+    assert(k.len <= max_len);
     var safe = k.len > 0;
     for (k) |c| safe = safe and (std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '.');
     if (safe) return k;
@@ -1220,17 +1266,21 @@ const shopt_defaults = [_]Bytes{
 };
 
 fn shoptIndex(name: Bytes) ?u6 {
+    assert(name.len <= max_len);
     for (shopt_names, 0..) |n, i| if (eql(n, name)) return @intCast(i);
     return null;
 }
 
 /// Whether `shopt` knows an option of this name.
 pub fn shoptKnown(name: Bytes) bool {
+    assert(name.len <= max_len);
     inline for (shopt_fields) |f| if (eql(name, f)) return true;
     return shoptIndex(name) != null;
 }
 
 pub fn shoptGet(sh: *Shell, name: Bytes) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     inline for (shopt_fields) |f| if (eql(name, f)) return @field(sh.env.options, f);
     const i = shoptIndex(name) orelse return false;
     const bit = @as(u64, 1) << i;
@@ -1241,6 +1291,8 @@ pub fn shoptGet(sh: *Shell, name: Bytes) bool {
 }
 
 pub fn shoptSet(sh: *Shell, name: Bytes, on: bool) void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     inline for (shopt_fields) |f| if (eql(name, f)) {
         @field(sh.env.options, f) = on;
         return;
@@ -1300,11 +1352,15 @@ fn shopt(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn shoptLine(sh: *Shell, name: Bytes, on: bool, print: bool) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (print) return sh.print(1, "shopt {s} {s}\n", .{ if (on) "-s" else "-u", name });
     try sh.print(1, "{s:<20}\t{s}\n", .{ name, if (on) "on" else "off" });
 }
 
 fn shoptO(sh: *Shell, names: []const Bytes, mode: u8, quiet: bool, print: bool) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var status: u8 = 0;
     if (names.len == 0) {
         try listOptions(sh, print);
@@ -1334,6 +1390,8 @@ pub fn declarationArgs(
     subs: []const interp.Sub,
     words: []const syntax.Word,
 ) Error![]const Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var argv: std.ArrayList(Bytes) = .empty;
     var raws: std.ArrayList(interp.Decl) = .empty;
@@ -1366,16 +1424,21 @@ pub fn declarationArgs(
 
 /// Whether a value is a compound array value, `(...)`.
 fn isCompound(value: Bytes) bool {
+    assert(value.len <= max_len);
     assert(value.len <= std.math.maxInt(u32));
     return value.len >= 2 and value[0] == '(' and value[value.len - 1] == ')';
 }
 
 fn declOf(sh: *Shell, arg: Bytes) ?interp.Decl {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     for (sh.decl) |d| if (d.raw.ptr == arg.ptr and d.raw.len == arg.len) return d;
     return null;
 }
 
 fn isRaw(sh: *Shell, arg: Bytes) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     return declOf(sh, arg) != null;
 }
 
@@ -1388,6 +1451,8 @@ const Attrs = struct {
 };
 
 fn parseAttrs(sh: *Shell, name: Bytes, args: []const Bytes, out: *Attrs) ?u32 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var i: u32 = 0;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
@@ -1469,6 +1534,7 @@ fn declare(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 
 /// Reports a nameref assignment to an invalid name or to the nameref itself.
 fn badReference(sh: *Shell, builtin: Bytes, name: Bytes, arg: Bytes, at: Attrs) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
     const old = sh.env.vars.get(name);
     const is_ref = at.on.nameref or (old != null and old.?.attrs.nameref and !at.off.nameref);
     const eq = (if (isRaw(sh, arg)) Shell.assignEq(arg) else null) orelse return false;
@@ -1494,6 +1560,8 @@ fn declareOne(
     at_: Attrs,
     local: bool,
 ) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var at = at_;
     if (at.on.nameref and (at.on.indexed or at.on.assoc)) at.on.nameref = false;
     const raw = isRaw(sh, arg);
@@ -1519,16 +1587,7 @@ fn declareOne(
         fail(sh, builtin, "{s}: readonly variable", .{name});
         return 1;
     }
-    if (at.on.assoc and v.value == .indexed and v.value.indexed.items.len > 0) {
-        fail(sh, builtin, "{s}: cannot convert indexed to associative array", .{name});
-        return 1;
-    }
-    if (at.on.indexed and v.value == .assoc) {
-        fail(sh, builtin, "{s}: cannot convert associative to indexed array", .{name});
-        return 1;
-    }
-    if (at.on.assoc) try sh.env.vars.toAssoc(v);
-    if (at.on.indexed) try sh.env.vars.toIndexed(v);
+    if (!try convert(sh, builtin, name, v, at)) return 1;
     applyAttrs(v, at);
     const readonly = v.attrs.readonly;
     if (eq != null) {
@@ -1560,6 +1619,24 @@ fn declareOne(
     return 0;
 }
 
+/// Turns a variable into the array kind `-a` or `-A` asks for. Returns false, after reporting,
+/// when bash refuses the conversion.
+fn convert(sh: *Shell, builtin: Bytes, name: Bytes, v: *vars.Var, at: Attrs) Error!bool {
+    assert(name.len > 0);
+    assert(builtin.len > 0);
+    if (at.on.assoc and v.value == .indexed and v.value.indexed.items.len > 0) {
+        fail(sh, builtin, "{s}: cannot convert indexed to associative array", .{name});
+        return false;
+    }
+    if (at.on.indexed and v.value == .assoc) {
+        fail(sh, builtin, "{s}: cannot convert associative to indexed array", .{name});
+        return false;
+    }
+    if (at.on.assoc) try sh.env.vars.toAssoc(v);
+    if (at.on.indexed) try sh.env.vars.toIndexed(v);
+    return true;
+}
+
 fn applyAttrs(v: *vars.Var, at: Attrs) void {
     const on = at.on;
     const off = at.off;
@@ -1582,12 +1659,13 @@ fn applyAttrs(v: *vars.Var, at: Attrs) void {
     if (on.exported) v.attrs.exported = true;
     if (off.exported) v.attrs.exported = false;
     if (on.trace) v.attrs.trace = true;
-    assert(!(v.attrs.lower and v.attrs.upper));
+    if (v.attrs.lower) assert(!v.attrs.upper);
 }
 
 /// Formats a variable as `declare -p` prints it.
 pub fn declaration(sh: *Shell, a: Allocator, name: Bytes, v: *const vars.Var) interp.Error!Bytes {
-    _ = sh;
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var letters = try Shell.attrLetters(a, v);
     if (letters.len == 0) letters = "-";
     const head = try a.print("declare -{s} {s}", .{ letters, name });
@@ -1600,6 +1678,8 @@ pub fn declaration(sh: *Shell, a: Allocator, name: Bytes, v: *const vars.Var) in
 }
 
 fn printDeclarations(sh: *Shell, builtin: Bytes, at: Attrs) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     const want_x = eql(builtin, "export") or at.on.exported;
     const want_r = eql(builtin, "readonly") or at.on.readonly;
@@ -1618,6 +1698,8 @@ fn printDeclarations(sh: *Shell, builtin: Bytes, at: Attrs) Error!?u8 {
 }
 
 fn printNamed(sh: *Shell, builtin: Bytes, names: []const Bytes) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var status: u8 = 0;
     for (names) |name| {
         const v = sh.env.vars.get(name) orelse {
@@ -1636,8 +1718,9 @@ fn printNamed(sh: *Shell, builtin: Bytes, names: []const Bytes) Error!?u8 {
 }
 
 fn declareFunctions(sh: *Shell, names: []const Bytes, mode: u8, print: bool) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
-    assert(mode == 'f' or mode == 'F');
+    assert(std.mem.findScalar(u8, "fF", mode) != null);
     var list: std.ArrayList(Bytes) = .empty;
     if (names.len == 0) {
         var it = sh.env.functions.keyIterator();
@@ -1661,6 +1744,8 @@ fn declareFunctions(sh: *Shell, names: []const Bytes, mode: u8, print: bool) Err
 
 /// Evaluates `[[ ... ]]`.
 pub fn condition(sh: *Shell, subs: []const interp.Sub, tokens: []const syntax.CondToken) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     return tests.condition(sh, subs, tokens);
 }
 
@@ -1680,6 +1765,8 @@ const ReadOptions = struct {
 };
 
 fn readOptions(sh: *Shell, argv: []const Bytes, o: *ReadOptions) ?u32 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var i: u32 = 1;
     while (i < argv.len and argv[i].len > 1 and argv[i][0] == '-') : (i += 1) {
         const arg = argv[i];
@@ -1733,6 +1820,8 @@ fn readRecord(
     bytes: *std.ArrayList(u8),
     lit: *std.ArrayList(bool),
 ) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     const data = in.data;
     var chars: u32 = 0;
@@ -1760,6 +1849,7 @@ fn readRecord(
 }
 
 fn isIfsWhite(ifs: Bytes, c: u8) bool {
+    assert(ifs.len <= max_len);
     return (c == ' ' or c == '\t' or c == '\n') and std.mem.findScalar(u8, ifs, c) != null;
 }
 
@@ -1820,11 +1910,14 @@ fn read(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 
 /// Splits a record into at most `max` fields. The last field keeps the rest of the line.
 fn splitRead(a: Allocator, ifs: Bytes, s: Bytes, lit: []const bool, max: u32) Error![]const Bytes {
+    assert(ifs.len <= max_len);
+    assert(s.len <= max_len);
     var fields: std.ArrayList(Bytes) = .empty;
     var i: u32 = 0;
     const n: u32 = @intCast(s.len);
     const isSep = struct {
         fn f(chars: Bytes, c: u8, l: bool) bool {
+            assert(chars.len <= max_len);
             return !l and std.mem.findScalar(u8, chars, c) != null;
         }
     }.f;
@@ -1875,6 +1968,8 @@ const keywords = std.StaticStringMap(void).initComptime(.{
 const Kind = enum { alias, keyword, function, builtin, file, none };
 
 fn kindOf(sh: *Shell, name: Bytes, functions: bool) Kind {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (name.len == 0) return .none;
     if (sh.env.options.expand_aliases and sh.env.aliases.contains(name)) return .alias;
     if (keywords.has(name)) return .keyword;
@@ -1886,6 +1981,7 @@ fn kindOf(sh: *Shell, name: Bytes, functions: bool) Kind {
 
 /// The path a command found in PATH reports, as `type` and `command -v` print it.
 fn commandPath(sh: *Shell, name: Bytes) ?Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(name.len > 0);
     if (std.mem.findScalar(u8, name, '/') != null) {
         if (sh.exists(sh.alloc(), name)) return name;
@@ -1927,6 +2023,8 @@ fn typeFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn typeOne(sh: *Shell, name: Bytes, mode: u8, all: bool, functions: bool) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     _ = all;
     const kind = if (mode == 'P') (if (commandPath(
         sh,
@@ -2077,6 +2175,8 @@ pub fn signalName(a: Allocator, n: u32) Error!Bytes {
 
 /// Reads a signal or trap name or number, in any case, with or without `SIG`.
 pub fn signalSpec(sh: *Shell, spec: Bytes) ?u32 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (std.fmt.parseInt(u32, spec, 10)) |n| return if (n <= 64) n else null else |_| {}
     var buf: [32]u8 = undefined;
     if (spec.len > buf.len) return null;
@@ -2094,6 +2194,7 @@ pub fn signalSpec(sh: *Shell, spec: Bytes) ?u32 {
 }
 
 fn listSignals(sh: *Shell) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
     var col: u32 = 0;
     for (1..65) |k| {
         if (k == 32 or k == 33) continue;
@@ -2105,6 +2206,8 @@ fn listSignals(sh: *Shell) Error!void {
 }
 
 fn printTrap(sh: *Shell, n: u32) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const text = sh.env.traps[n] orelse return;
     const a = sh.alloc();
     try sh.print(1, "trap -- {s} {s}\n", .{ try expand.quote(a, text), try signalName(a, n) });
@@ -2236,6 +2339,7 @@ fn unalias(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 
 /// Reads the rest of descriptor `fd`, which a builtin consumes whole.
 fn drain(sh: *Shell, fd: u32) Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
     if (fd >= interp.max_fd) return "";
     const open = sh.env.fds[fd] orelse return "";
     const in = switch (open) {
@@ -2384,12 +2488,16 @@ fn getopts(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn setOptind(sh: *Shell, next: usize, status: u8) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     try sh.setVar("OPTIND", .{ .value = try sh.alloc().print("{d}", .{next}) });
     sh.getopt_index = next;
     return status;
 }
 
 fn getoptsEnd(sh: *Shell, name: Bytes, optind: usize) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     try sh.setVar(name, .{ .value = "?" });
     sh.getopt_char = 0;
     _ = try setOptind(sh, optind, 1);
@@ -2598,6 +2706,8 @@ fn dirs(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn tilded(sh: *Shell, dir: Bytes) Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const home = sh.scalar("HOME") orelse return dir;
     if (home.len == 0 or !std.mem.startsWith(u8, dir, home)) return dir;
     if (dir.len > home.len and dir[home.len] != '/') return dir;
@@ -2605,6 +2715,8 @@ fn tilded(sh: *Shell, dir: Bytes) Bytes {
 }
 
 fn printDirs(sh: *Shell, lines: bool) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const sep: Bytes = if (lines) "\n" else " ";
     try sh.write(1, tilded(sh, sh.env.cwd));
     var k = sh.env.dirs.items.len;
@@ -2664,6 +2776,8 @@ fn ulimit(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 
 /// Runs one round of `select`: the menu, a reply, then the body.
 pub fn selectStep(sh: *Shell, index: usize) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     const x = &sh.frames.items[index].kind.exec;
     const f = x.cmd.kind.@"for";
@@ -2780,6 +2894,8 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
 const Flags = struct { set: std.StaticBitSet(128) = .empty, operands: []const Bytes };
 
 fn flags(sh: *Shell, argv: []const Bytes) Error!Flags {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var f: Flags = .{ .operands = &.{} };
     var list: std.ArrayList(Bytes) = .empty;
     var done = false;
@@ -2799,6 +2915,8 @@ fn flags(sh: *Shell, argv: []const Bytes) Error!Flags {
 }
 
 pub fn toolError(sh: *Shell, name: Bytes, path: Bytes, err: Error) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const what = switch (err) {
         error.NotFound => "No such file or directory",
         error.IsDirectory => "Is a directory",
@@ -2813,6 +2931,8 @@ pub fn toolError(sh: *Shell, name: Bytes, path: Bytes, err: Error) u8 {
 }
 
 fn volumeOp(sh: *Shell, r: @import("files").Request) Error!@import("files").Reply {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const tree = sh.tree orelse return error.Denied;
     var req = r;
     req.path = try sh.resolve(sh.alloc(), r.path);
@@ -2911,6 +3031,8 @@ fn transferTool(
     ).Operation,
     name: Bytes,
 ) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const f = try flags(sh, argv);
     const a = sh.alloc();
     if (f.operands.len < 2) {

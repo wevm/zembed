@@ -6,6 +6,8 @@
 //! loop. Fields split lazily, on the first read of a field or of `NF`.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const interp = @import("../interp.zig");
@@ -47,7 +49,7 @@ const Frame = struct { ret: u32, base: u32, stack: u32, iters: u32 };
 const Iter = struct { keys: []const Bytes, pos: u32 };
 
 /// The deepest function recursion, as a bound on the frame stack.
-const max_depth = 4096;
+pub const max_depth = 4096;
 
 pub const Vm = struct {
     a: Allocator,
@@ -75,6 +77,8 @@ pub const Vm = struct {
     rand_state: u64 = 0,
 
     pub fn fatal(vm: *Vm, comptime fmt: []const u8, args: anytype) Error {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         const text = vm.a.print("awk: cmd. line:1: fatal: " ++ fmt ++ "\n", args) catch
             return error.OutOfMemory;
         vm.sh.write(2, text) catch {};
@@ -84,12 +88,15 @@ pub const Vm = struct {
 
     /// The string form of a value, with CONVFMT.
     pub fn toStr(vm: *Vm, v: Value) Error!Bytes {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         if (v.tag != .num) return value.toStr(vm.a, v, "");
         return value.toStr(vm.a, v, try vm.special(slot.convfmt));
     }
 
     /// The string value of a special variable that holds a scalar.
     pub fn special(vm: *Vm, s: u32) Error!Bytes {
+        assert(vm.stack.items.len <= 1 << 20);
         assert(s < code.specials.len);
         const c = vm.globals[s];
         if (c != .val) return "";
@@ -98,34 +105,46 @@ pub const Vm = struct {
     }
 
     pub fn setGlobal(vm: *Vm, s: u32, v: Value) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
         assert(s < vm.globals.len);
         if (s == slot.nf) return vm.setNf(v.toNum());
         vm.globals[s] = .{ .val = v };
     }
 
     pub fn push(vm: *Vm, item: Item) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         if (vm.stack.items.len >= 1 << 20) return vm.fatal("expression stack overflow", .{});
         try vm.stack.append(vm.a, item);
     }
 
     pub fn pushVal(vm: *Vm, v: Value) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         return vm.push(.{ .val = v });
     }
 
     pub fn pop(vm: *Vm) Item {
+        assert(vm.stack.items.len <= 1 << 20);
         assert(vm.stack.items.len > 0);
         return vm.stack.pop().?;
     }
 
     pub fn popVal(vm: *Vm) Error!Value {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         return vm.deref(vm.pop());
     }
 
     pub fn popNum(vm: *Vm) Error!f64 {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         return (try vm.popVal()).toNum();
     }
 
     pub fn deref(vm: *Vm, item: Item) Error!Value {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         return switch (item) {
             .val => |v| v,
             .ref => |r| vm.load(r),
@@ -134,11 +153,15 @@ pub const Vm = struct {
     }
 
     fn matchRecord(vm: *Vm, k: u32) Error!bool {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         const re = try vm.staticRegex(k);
         return vm.matches(re, vm.record);
     }
 
     pub fn matches(vm: *Vm, re: regex.Regex, s: Bytes) Error!bool {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(s.len <= max_len);
         defer _ = vm.search.reset(.retain_capacity);
         const r = regex.search(vm.search.allocator(), re, s) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -149,6 +172,8 @@ pub const Vm = struct {
 
     /// Finds a match at or after `from`. Returns its span in `s`.
     pub fn find(vm: *Vm, re: regex.Regex, s: Bytes, from: usize) Error!?regex.Span {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(s.len <= max_len);
         defer _ = vm.search.reset(.retain_capacity);
         const r = regex.searchAt(vm.search.allocator(), re, s, from) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -160,6 +185,8 @@ pub const Vm = struct {
 
     /// Finds a match and its groups. The groups live in the value arena.
     pub fn findGroups(vm: *Vm, re: regex.Regex, s: Bytes, from: usize) Error!?[]const ?regex.Span {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(s.len <= max_len);
         const r = regex.searchAt(vm.a, re, s, from) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return vm.fatal("regular expression too complex", .{}),
@@ -168,6 +195,7 @@ pub const Vm = struct {
     }
 
     pub fn staticRegex(vm: *Vm, k: u32) Error!regex.Regex {
+        assert(vm.stack.items.len <= 1 << 20);
         assert(k < vm.statics.len);
         if (vm.statics[k]) |re| return re;
         const re = try vm.compileRegex(vm.p.regexes[k]);
@@ -177,6 +205,8 @@ pub const Vm = struct {
 
     /// Compiles a dynamic regular expression, once per distinct text.
     pub fn dynamicRegex(vm: *Vm, src: Bytes) Error!regex.Regex {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(src.len <= max_len);
         if (vm.cache.get(src)) |re| return re;
         const re = try vm.compileRegex(src);
         try vm.cache.put(vm.a, try vm.a.dupe(u8, src), re);
@@ -184,6 +214,8 @@ pub const Vm = struct {
     }
 
     fn compileRegex(vm: *Vm, src: Bytes) Error!regex.Regex {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(src.len <= max_len);
         const text = try translate(vm.a, src);
         const fold = (vm.globals[slot.ignorecase] == .val and
             vm.globals[slot.ignorecase].val.truthy());
@@ -195,6 +227,8 @@ pub const Vm = struct {
 
     /// The regular expression an operand names: a literal, or a string's text.
     pub fn regexOf(vm: *Vm, item: Item) Error!regex.Regex {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         if (item == .re) return vm.staticRegex(item.re);
         return vm.dynamicRegex(try vm.toStr(try vm.deref(item)));
     }
@@ -210,6 +244,8 @@ pub const Vm = struct {
 
     /// Follows a parameter alias to the variable it names.
     fn target(vm: *Vm, loc: Loc) *Cell {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         var c = vm.cellAt(loc);
         for (0..max_depth + 1) |_| switch (c.*) {
             .alias => |l| c = vm.cellAt(l),
@@ -219,6 +255,8 @@ pub const Vm = struct {
     }
 
     pub fn load(vm: *Vm, r: Ref) Error!Value {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         switch (r) {
             .none => return .{},
             .field => |i| return vm.getField(i),
@@ -242,6 +280,8 @@ pub const Vm = struct {
     }
 
     pub fn store(vm: *Vm, r: Ref, v: Value) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         switch (r) {
             .none => {},
             .field => |i| try vm.setField(i, v),
@@ -263,6 +303,8 @@ pub const Vm = struct {
 
     /// The array a reference names. An untyped variable becomes an empty array.
     pub fn arrayOf(vm: *Vm, item: Item) Error!*Array {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         if (item != .ref or item.ref != .loc)
             return vm.fatal("attempt to use scalar as array", .{});
         const l = item.ref.loc;
@@ -283,6 +325,8 @@ pub const Vm = struct {
 
     /// The array a reference names, or null for a scalar or untyped variable.
     pub fn arrayIf(vm: *Vm, item: Item) ?*Array {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         if (item != .ref or item.ref != .loc) return null;
         return switch (vm.target(item.ref.loc).*) {
             .arr => |arr| arr,
@@ -292,10 +336,14 @@ pub const Vm = struct {
 
     /// The subscript text of a value: an integral number prints as an integer.
     pub fn key(vm: *Vm, v: Value) Error!Bytes {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         return vm.toStr(v);
     }
 
     pub fn setRecord(vm: *Vm, s: Bytes) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(s.len <= max_len);
         vm.record = s;
         vm.split_done = false;
         vm.record_fs = try vm.special(slot.fs);
@@ -303,6 +351,7 @@ pub const Vm = struct {
     }
 
     pub fn ensureSplit(vm: *Vm) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
         if (vm.split_done) return;
         vm.split_done = true;
         vm.fields.clearRetainingCapacity();
@@ -314,6 +363,8 @@ pub const Vm = struct {
     }
 
     pub fn getField(vm: *Vm, i: u32) Error!Value {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         if (i == 0) return Value.input(vm.record);
         try vm.ensureSplit();
         if (i > vm.fields.items.len) return .{};
@@ -321,6 +372,8 @@ pub const Vm = struct {
     }
 
     pub fn setField(vm: *Vm, i: u32, v: Value) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         if (i == 0) return vm.setRecord(try vm.toStr(v));
         try vm.ensureSplit();
         while (vm.fields.items.len < i) try vm.fields.append(vm.a, .{});
@@ -329,6 +382,8 @@ pub const Vm = struct {
     }
 
     fn setNf(vm: *Vm, n: f64) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         try vm.ensureSplit();
         if (n < 0 or n > 1 << 20) return vm.fatal("NF set to negative value", .{});
         const count: u32 = @intFromFloat(n);
@@ -339,6 +394,7 @@ pub const Vm = struct {
 
     /// Joins the fields with OFS into a new record.
     fn rebuild(vm: *Vm) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
         const ofs = try vm.special(slot.ofs);
         var out: std.ArrayList(u8) = .empty;
         for (vm.fields.items, 0..) |f, k| {
@@ -350,6 +406,8 @@ pub const Vm = struct {
     }
 
     fn fieldIndex(vm: *Vm, v: Value) Error!u32 {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         const n = v.toNum();
         if (n < 0) return vm.fatal("attempt to access field {d}", .{@as(i64, @intFromFloat(n))});
         if (n > 1 << 20) return vm.fatal("field index too large", .{});
@@ -359,6 +417,8 @@ pub const Vm = struct {
     /// Runs code from `entry` until it ends, a rule asks for the next record, or `exit`.
     /// A pattern's code leaves its value on the stack.
     pub fn run(vm: *Vm, entry: u32) Error!Outcome {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         vm.pc = entry;
         const base = vm.frames.items.len;
         for (0..std.math.maxInt(u64)) |_| {
@@ -378,6 +438,8 @@ pub const Vm = struct {
 
     /// Runs a pattern's code. Returns whether it matched, or null when it left the rule.
     pub fn matched(vm: *Vm, entry: u32) Error!union(enum) { yes: bool, out: Outcome } {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         const out = try vm.run(entry);
         if (out != .done) return .{ .out = out };
         const v = try vm.popVal();
@@ -386,6 +448,7 @@ pub const Vm = struct {
     }
 
     fn unwindTo(vm: *Vm, base: usize) void {
+        assert(vm.stack.items.len <= 1 << 20);
         if (vm.frames.items.len <= base) return;
         const f = vm.frames.items[base];
         vm.locals.shrinkRetainingCapacity(f.base);
@@ -395,6 +458,8 @@ pub const Vm = struct {
     }
 
     fn step(vm: *Vm, inst: code.Inst) Error!?Outcome {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         const k = @backingInt(inst.op);
         if (k <= @backingInt(Op.post_decr)) {
             try vm.stepData(inst);
@@ -408,6 +473,8 @@ pub const Vm = struct {
     }
 
     fn stepData(vm: *Vm, inst: code.Inst) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         switch (inst.op) {
             .push_num => try vm.pushVal(Value.num(vm.p.nums[inst.a])),
             .push_str => try vm.pushVal(Value.str(vm.p.strs[inst.a])),
@@ -448,6 +515,7 @@ pub const Vm = struct {
     }
 
     fn localLoc(vm: *Vm, k: u32) Loc {
+        assert(vm.stack.items.len <= 1 << 20);
         assert(vm.frames.items.len > 0);
         const f = vm.frames.items[vm.frames.items.len - 1];
         return .{ .local = true, .index = f.base + k };
@@ -468,6 +536,8 @@ pub const Vm = struct {
     }
 
     fn element(vm: *Vm, inst: code.Inst) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         const k = try vm.joinSubs(inst.b);
         const loc: Loc = if (inst.op == .elem_local)
             vm.localLoc(inst.a)
@@ -478,6 +548,8 @@ pub const Vm = struct {
     }
 
     fn incr(vm: *Vm, op: Op) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         const r = vm.pop();
         if (r != .ref) return vm.fatal("increment of a non-variable", .{});
         const cur = (try vm.load(r.ref)).toNum();
@@ -488,6 +560,8 @@ pub const Vm = struct {
     }
 
     pub fn arith(vm: *Vm, op: Op, x: f64, y: f64) Error!f64 {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         return switch (op) {
             .add => x + y,
             .sub => x - y,
@@ -500,6 +574,8 @@ pub const Vm = struct {
     }
 
     fn stepArith(vm: *Vm, inst: code.Inst) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         switch (inst.op) {
             .add, .sub, .mul, .div, .mod, .pow => {
                 const y = try vm.popNum();
@@ -543,6 +619,8 @@ pub const Vm = struct {
     }
 
     fn stepFlow(vm: *Vm, inst: code.Inst) Error!?Outcome {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         switch (inst.op) {
             .and_jump, .or_jump => {
                 const v = (try vm.popVal()).truthy();
@@ -581,6 +659,8 @@ pub const Vm = struct {
     }
 
     fn delete(vm: *Vm, op: Op) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         const item = vm.pop();
         if (op == .delete_all) {
             const arr = try vm.arrayOf(item);
@@ -592,6 +672,7 @@ pub const Vm = struct {
     }
 
     fn forIn(vm: *Vm, inst: code.Inst) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
         switch (inst.op) {
             .forin_start => {
                 const arr = try vm.arrayOf(vm.pop());
@@ -617,6 +698,8 @@ pub const Vm = struct {
     }
 
     fn call(vm: *Vm, index: u32, n: u32) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         const f = vm.p.funcs[index];
         if (n > f.params) return vm.fatal(
             "function `{s}' called with more arguments than declared",
@@ -643,6 +726,8 @@ pub const Vm = struct {
     /// The parameter cell for an argument: an array by reference, an untyped variable by
     /// alias, anything else by value.
     fn argCell(vm: *Vm, item: Item) Error!Cell {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         if (item == .ref and item.ref == .loc) {
             const l = item.ref.loc;
             if (!l.local and l.index == slot.nf) return .{ .val = try vm.load(item.ref) };
@@ -658,6 +743,8 @@ pub const Vm = struct {
 
     /// The final location an alias chain names.
     fn locOf(vm: *Vm, loc: Loc) Loc {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         var l = loc;
         for (0..max_depth + 1) |_| switch (vm.cellAt(l).*) {
             .alias => |next| l = next,
@@ -667,6 +754,8 @@ pub const Vm = struct {
     }
 
     fn ret(vm: *Vm, has_value: bool) Error!void {
+        assert(vm.stack.items.len <= 1 << 20);
+        assert(vm.frames.items.len <= max_depth);
         const v: Value = if (has_value) try vm.popVal() else .{};
         const f = vm.frames.pop().?;
         vm.locals.shrinkRetainingCapacity(f.base);
@@ -700,6 +789,7 @@ fn power(x: f64, y: f64) f64 {
 /// character escapes become the character, `\y` a word boundary, and `\/` and `\"` the
 /// plain character.
 pub fn translate(a: Allocator, src: Bytes) Allocator.Error!Bytes {
+    assert(src.len <= max_len);
     if (std.mem.findScalar(u8, src, '\\') == null) return src;
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;

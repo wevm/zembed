@@ -9,6 +9,8 @@
 //! Every loop is bounded by the input length or a fixed nesting depth, with no recursion.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
@@ -104,6 +106,8 @@ fn isMeta(c: u8) bool {
 }
 
 pub fn isName(s: Bytes) bool {
+    assert(s.len <= max_len);
+    assert(s.len <= max_len);
     if (s.len == 0 or std.ascii.isDigit(s[0])) return false;
     for (s) |c| if (c != '_' and !std.ascii.isAlphanumeric(c)) return false;
     return true;
@@ -123,6 +127,8 @@ const Context = struct {
 
 /// Returns the length of the opener of a nested construct at `src[i]`, or zero.
 fn opener(src: Bytes, i: u32, in_dquote: bool) struct { len: u32, ctx: ?Context } {
+    assert(src.len <= max_len);
+    assert(src.len <= max_len);
     const c = src[i];
     const next: u8 = if (i + 1 < src.len) src[i + 1] else 0;
     const third: u8 = if (i + 2 < src.len) src[i + 2] else 0;
@@ -140,6 +146,8 @@ fn opener(src: Bytes, i: u32, in_dquote: bool) struct { len: u32, ctx: ?Context 
 }
 
 fn keywordAt(src: Bytes, i: u32, word: Bytes) bool {
+    assert(src.len <= max_len);
+    assert(word.len <= max_len);
     if (!std.mem.startsWith(u8, src[i..], word)) return false;
     if (i > 0 and !isMeta(src[i - 1])) return false;
     const end = i + word.len;
@@ -149,6 +157,7 @@ fn keywordAt(src: Bytes, i: u32, word: Bytes) bool {
 /// Scans to the end of the construct that opens at `src[start]` with a context of `first`
 /// and `skip` opener bytes, and returns the index just past its closer.
 pub fn close(src: Bytes, start: u32, first: Context, skip: u32) Error!u32 {
+    assert(src.len <= max_len);
     var stack: [max_depth]Context = undefined;
     stack[0] = first;
     var depth: u32 = 1;
@@ -178,6 +187,8 @@ pub fn close(src: Bytes, start: u32, first: Context, skip: u32) Error!u32 {
 const Step = union(enum) { pop: u32, advance: u32, push: struct { len: u32, ctx: Context } };
 
 fn stepIn(src: Bytes, i: u32, top: *Context) Step {
+    assert(src.len <= max_len);
+    assert(src.len <= max_len);
     const c = src[i];
     const next: u8 = if (i + 1 < src.len) src[i + 1] else 0;
     switch (top.kind) {
@@ -214,6 +225,8 @@ fn stepIn(src: Bytes, i: u32, top: *Context) Step {
 /// One byte inside `$(...)` or `$((...))`, which count nested parentheses and, in a command
 /// substitution, `case` keywords whose patterns end in an unmatched `)`.
 fn parens(src: Bytes, i: u32, top: *Context, next: u8) Step {
+    assert(src.len <= max_len);
+    assert(src.len <= max_len);
     const c = src[i];
     if (top.kind == .paren and top.doc_nl != 0 and i == top.doc_nl) {
         const end = top.doc_end;
@@ -285,6 +298,7 @@ fn heredoc(src: Bytes, i: u32, top: *Context) Step {
 /// A here-document delimiter without its quotes and backslashes. Returns null when it does
 /// not fit the buffer.
 fn plainWord(buf: *[256]u8, raw: Bytes) ?Bytes {
+    assert(raw.len <= max_len);
     var n: usize = 0;
     var quote: u8 = 0;
     for (raw, 0..) |c, k| {
@@ -308,6 +322,7 @@ fn plainWord(buf: *[256]u8, raw: Bytes) ?Bytes {
 /// Returns the index past the construct opening at `src[i]`: a quote, an escape or a
 /// substitution, or `i + 1` for a plain byte.
 pub fn skipOne(src: Bytes, i: u32, in_dquote: bool) Error!u32 {
+    assert(src.len <= max_len);
     assert(i < src.len);
     if (src[i] == '\\') return @min(i + 2, @as(u32, @intCast(src.len)));
     const o = opener(src, i, in_dquote);
@@ -319,6 +334,7 @@ pub fn skipOne(src: Bytes, i: u32, in_dquote: bool) Error!u32 {
 /// Returns the index past a balanced `(...)` that opens at `src[i]`, scanning quotes and
 /// substitutions inside it.
 pub fn balanced(src: Bytes, i: u32) Error!u32 {
+    assert(src.len <= max_len);
     assert(src[i] == '(');
     var ctx: Context = .{ .kind = .paren };
     ctx.count = 0;
@@ -390,6 +406,7 @@ pub const Lexer = struct {
     pending: std.ArrayList(*Heredoc) = .empty,
 
     fn blank(self: *Lexer) void {
+        assert(self.i <= self.src.len);
         const n: u32 = @intCast(self.src.len);
         while (self.i < n) {
             const c = self.src[self.i];
@@ -407,6 +424,8 @@ pub const Lexer = struct {
 
     /// Returns the next token. A newline token follows the bodies of pending here-documents.
     pub fn next(self: *Lexer) Error!Token {
+        assert(self.i <= self.src.len);
+        assert(self.line > 0);
         self.blank();
         const start = self.i;
         const line = self.line;
@@ -416,6 +435,7 @@ pub const Lexer = struct {
     }
 
     fn scan(self: *Lexer, start: u32, line: u32) Error!Token {
+        assert(self.i <= self.src.len);
         if (start >= self.src.len) return .{ .tag = .eof, .text = "", .line = line };
         if (self.src[start] == '\n') {
             self.i += 1;
@@ -439,17 +459,21 @@ pub const Lexer = struct {
 
     /// `<(` and `>(` start a process substitution word.
     fn process(self: *Lexer) bool {
+        assert(self.i <= self.src.len);
+        assert(self.line > 0);
         const i = self.i;
         return i + 1 < self.src.len and self.src[i + 1] == '(';
     }
 
     fn countLines(self: *Lexer, start: u32, end: u32) void {
+        assert(self.i <= self.src.len);
         assert(start <= end);
         self.line += @intCast(std.mem.countScalar(u8, self.src[start..end], '\n'));
     }
 
     /// Reads `N>` or `{name}>` as one redirection token with its descriptor.
     fn redirectPrefix(self: *Lexer) Error!?Token {
+        assert(self.i <= self.src.len);
         const src = self.src;
         var j = self.i;
         var fd_var: ?Bytes = null;
@@ -482,6 +506,8 @@ pub const Lexer = struct {
     /// Returns the end of a word at `start`: unquoted metacharacters end it, except the
     /// parenthesis of an array value, an extended pattern or a process substitution.
     pub fn wordEnd(self: *Lexer, start: u32) Error!u32 {
+        assert(self.i <= self.src.len);
+        assert(self.line > 0);
         const src = self.src;
         var i = start;
         while (i < src.len) {
@@ -505,6 +531,8 @@ pub const Lexer = struct {
     }
 
     fn bodies(self: *Lexer) Error!void {
+        assert(self.i <= self.src.len);
+        assert(self.line > 0);
         for (self.pending.items) |doc| {
             var body: std.ArrayList(u8) = .empty;
             while (self.i < self.src.len) {
@@ -522,6 +550,7 @@ pub const Lexer = struct {
     /// Reads one line of a here-document body. An unquoted body joins a line that ends in
     /// an unescaped backslash with the next, and `<<-` strips tabs at the start of a line.
     fn logicalLine(self: *Lexer, doc: *const Heredoc) Error![]const u8 {
+        assert(self.i <= self.src.len);
         var line: std.ArrayList(u8) = .empty;
         var first = true;
         while (self.i < self.src.len) {
@@ -547,6 +576,8 @@ pub const Lexer = struct {
 
 /// Reports whether `prefix` is `NAME=`, `NAME+=` or `NAME[...]=`.
 pub fn assignment(prefix: Bytes) bool {
+    assert(prefix.len <= max_len);
+    assert(prefix.len <= max_len);
     if (prefix.len < 2 or prefix[prefix.len - 1] != '=') return false;
     var name = prefix[0 .. prefix.len - 1];
     if (name.len > 0 and name[name.len - 1] == '+') name = name[0 .. name.len - 1];
@@ -623,10 +654,14 @@ pub const Parser = struct {
     alias_next: bool = false,
 
     pub fn init(arena: Allocator, src: Bytes) Parser {
+        assert(src.len <= max_len);
+        assert(src.len <= max_len);
         return .{ .lex = .{ .src = src, .arena = arena }, .arena = arena };
     }
 
     fn take(p: *Parser) Error!Token {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         if (p.peeked) |t| {
             p.peeked = null;
             return t;
@@ -635,16 +670,21 @@ pub const Parser = struct {
     }
 
     fn peek(p: *Parser) Error!Token {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         if (p.peeked == null) p.peeked = try p.lex.next();
         return p.peeked.?;
     }
 
     fn top(p: *Parser) *Block {
+        assert(p.lex.i <= p.lex.src.len);
         assert(p.blocks.items.len > 0);
         return &p.blocks.items[p.blocks.items.len - 1];
     }
 
     fn fail(p: *Parser, tok: Token) Error {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         p.failure = .{ .token = tok.text, .line = tok.line, .eof = tok.tag == .eof };
         if (tok.tag == .newline) p.failure.token = "newline";
         if (tok.tag == .eof and p.blocks.items.len > 1) {
@@ -658,6 +698,8 @@ pub const Parser = struct {
     /// Returns the next complete command list, or null at the end of input. On a syntax
     /// error, `failure` names the token.
     pub fn next(p: *Parser) Error!?[]const Command {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         p.blocks.clearRetainingCapacity();
         try p.blocks.append(p.arena, .{ .kind = .root, .line = p.lex.line });
         const bound = p.lex.src.len * 4 + 16;
@@ -672,6 +714,8 @@ pub const Parser = struct {
 
     /// Feeds one token. Returns the finished list at a top-level newline or the end.
     fn feed(p: *Parser, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         const b = p.top();
         if (b.building) {
             if (try p.simple(b, tok)) return null;
@@ -683,6 +727,7 @@ pub const Parser = struct {
 
     /// Extends a simple command. Returns false when the token ends it.
     fn simple(p: *Parser, b: *Block, tok: Token) Error!bool {
+        assert(p.lex.i <= p.lex.src.len);
         assert(b.building);
         switch (tok.tag) {
             .word => {
@@ -714,6 +759,7 @@ pub const Parser = struct {
     }
 
     fn redirect(p: *Parser, b: *Block, tok: Token) Error!void {
+        assert(p.lex.i <= p.lex.src.len);
         assert(tok.tag == .redirect);
         const target = try p.take();
         if (target.tag != .word) return p.fail(target);
@@ -738,6 +784,7 @@ pub const Parser = struct {
     }
 
     fn finishSimple(p: *Parser, b: *Block) Error!void {
+        assert(p.lex.i <= p.lex.src.len);
         assert(b.building);
         b.building = false;
         const line = blk: {
@@ -759,6 +806,8 @@ pub const Parser = struct {
 
     /// Moves the pending command into the list with `link`.
     fn commit(p: *Parser, b: *Block, link: Link) Error!void {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         var cmd = b.pending.?;
         b.pending = null;
         cmd.next = link;
@@ -776,6 +825,7 @@ pub const Parser = struct {
 
     /// Handles a token after a complete command: redirections, links and separators.
     fn after(p: *Parser, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
         const b = p.top();
         assert(b.pending != null);
         if (tok.tag == .redirect) {
@@ -807,11 +857,14 @@ pub const Parser = struct {
     }
 
     fn reserved(tok: Token, word: Bytes) bool {
+        assert(word.len <= max_len);
+        assert(word.len <= max_len);
         return tok.tag == .word and std.mem.eql(u8, tok.text, word);
     }
 
     /// Handles a token where a command may start.
     fn start(p: *Parser, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
         const b = p.top();
         assert(b.pending == null);
         switch (tok.tag) {
@@ -840,6 +893,8 @@ pub const Parser = struct {
     }
 
     fn push(p: *Parser, kind: BlockKind, tok: Token) Error!void {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         if (p.blocks.items.len >= max_depth) return error.Limit;
         try p.blocks.append(
             p.arena,
@@ -849,6 +904,7 @@ pub const Parser = struct {
 
     /// A word at the start of a command: a reserved word or the first word of a simple one.
     fn startWord(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
         assert(tok.tag == .word);
         if (b.kind != .case_items and try p.expandAlias(tok)) return null;
         const t = tok.text;
@@ -888,6 +944,7 @@ pub const Parser = struct {
     /// Reads the name after `coproc`: a name followed by a compound command. Otherwise the
     /// coprocess is `COPROC` and the tokens stay for the command.
     fn coprocName(p: *Parser) Error!Bytes {
+        assert(p.lex.i <= p.lex.src.len);
         const save_i = p.lex.i;
         const save_line = p.lex.line;
         const save_peek = p.peeked;
@@ -916,6 +973,7 @@ pub const Parser = struct {
     /// Replaces an alias name in command position with its value in the source, so the
     /// following tokens read the value. Returns false when the word is no alias.
     fn expandAlias(p: *Parser, tok: Token) Error!bool {
+        assert(p.lex.i <= p.lex.src.len);
         const map = p.aliases orelse return false;
         const value = map.get(tok.text) orelse return false;
         for (p.active.items) |a| {
@@ -941,6 +999,8 @@ pub const Parser = struct {
     }
 
     fn opens(t: Bytes) bool {
+        assert(t.len <= max_len);
+        assert(t.len <= max_len);
         for ([_]Bytes{ "{", "if", "while", "until", "for", "select", "case", "[[" }) |w| {
             if (std.mem.eql(u8, t, w)) return true;
         }
@@ -1009,6 +1069,8 @@ pub const Parser = struct {
     }
 
     fn isCloser(t: Bytes) bool {
+        assert(t.len <= max_len);
+        assert(t.len <= max_len);
         for ([_]Bytes{ "}", "then", "elif", "else", "fi", "do", "done", "esac" }) |w| {
             if (std.mem.eql(u8, t, w)) return true;
         }
@@ -1016,6 +1078,8 @@ pub const Parser = struct {
     }
 
     fn emitFor(p: *Parser, b: *Block, list: []const Command) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(list.len <= max_len);
         if (b.arith_for) {
             return p.emit(
                 .{
@@ -1062,6 +1126,7 @@ pub const Parser = struct {
     }
 
     fn closeCase(p: *Parser) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
         var b = p.top();
         if (b.kind == .case_body) {
             _ = p.blocks.pop();
@@ -1072,6 +1137,7 @@ pub const Parser = struct {
     }
 
     fn endItem(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
         if (b.kind != .case_body or b.need) return p.fail(tok);
         const link: @FieldType(CaseItem, "next") = switch (tok.tag) {
             .dsemi => .stop,
@@ -1088,6 +1154,7 @@ pub const Parser = struct {
     }
 
     fn casePattern(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
         assert(b.kind == .case_items);
         if (std.mem.eql(u8, tok.text, "esac")) return p.closeCase();
         var patterns: std.ArrayList(Word) = .empty;
@@ -1106,6 +1173,8 @@ pub const Parser = struct {
     }
 
     fn openCase(p: *Parser, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         const word = try p.take();
         if (word.tag != .word) return p.fail(word);
         var t = try p.take();
@@ -1117,6 +1186,8 @@ pub const Parser = struct {
     }
 
     fn openParen(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         if (b.kind == .case_items) return null;
         const src = p.lex.src;
         if (tok.start + 1 < src.len and src[tok.start + 1] == '(') {
@@ -1142,6 +1213,8 @@ pub const Parser = struct {
 
     /// Reads `for NAME [in WORDS]` or `for ((A; B; C))` up to `do`, then opens the body.
     fn openFor(p: *Parser, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         const name = try p.take();
         var b: Block = .{
             .kind = .for_body,
@@ -1182,6 +1255,8 @@ pub const Parser = struct {
     }
 
     fn openKeywordFunction(p: *Parser, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         const name = try p.take();
         if (name.tag != .word) return p.fail(name);
         if ((try p.peek()).tag == .lparen) {
@@ -1194,6 +1269,8 @@ pub const Parser = struct {
     }
 
     fn openFunction(p: *Parser, name: Bytes, line: u32) Error!void {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(name.len <= max_len);
         if (p.blocks.items.len >= max_depth) return error.Limit;
         const begin_at = if (p.peeked) |t| t.start else p.lex.i;
         try p.blocks.append(
@@ -1204,6 +1281,7 @@ pub const Parser = struct {
 
     /// Ends a function definition after its body and the body's redirections.
     fn closeFunction(p: *Parser) Error!void {
+        assert(p.lex.i <= p.lex.src.len);
         const b = p.top();
         assert(b.kind == .function);
         try p.commit(b, .end);
@@ -1219,6 +1297,8 @@ pub const Parser = struct {
 
     /// Reads the tokens of `[[ ... ]]` up to the closing `]]`.
     fn openCond(p: *Parser, b: *Block, tok: Token) Error!?Done {
+        assert(p.lex.i <= p.lex.src.len);
+        assert(p.lex.line > 0);
         var out: std.ArrayList(CondToken) = .empty;
         var breaks: std.ArrayList(bool) = .empty;
         const lex = &p.lex;
@@ -1280,6 +1360,7 @@ const cond_binary = std.StaticStringMap(void).initComptime(.{
 /// where it fails, the token count when it fails at `]]`, or null when it holds. A newline
 /// may come only where an expression starts.
 fn badCond(tokens: []const CondToken, breaks: []const bool, closing_break: bool) ?usize {
+    assert(tokens.len <= max_len);
     assert(tokens.len == breaks.len);
     const State = enum { start, word, term };
     var state: State = .start;
@@ -1339,6 +1420,8 @@ fn badCond(tokens: []const CondToken, breaks: []const bool, closing_break: bool)
 /// Returns the end of one token inside `[[ ]]`. After `=~`, parentheses and `|` belong to
 /// the regular expression until a blank at depth zero.
 fn condEnd(src: Bytes, start: u32, regex: bool) Error!u32 {
+    assert(src.len <= max_len);
+    assert(src.len <= max_len);
     if (std.mem.startsWith(
         u8,
         src[start..],
@@ -1381,6 +1464,8 @@ fn isGlobOp(c: u8) bool {
 
 /// Removes quotes and backslashes from a here-document delimiter.
 pub fn unquote(arena: Allocator, raw: Bytes) Error!Bytes {
+    assert(raw.len <= max_len);
+    assert(raw.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
     var quote: u8 = 0;
     var i: u32 = 0;

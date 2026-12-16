@@ -7,6 +7,8 @@
 //! as POSIX requires.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice a command holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const glob = @import("glob.zig");
@@ -54,16 +56,22 @@ const Options = struct {
 };
 
 fn usage(sh: *Shell) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     write(sh, 2, "Usage: grep [OPTION]... PATTERNS [FILE]...\n" ++
         "Try 'grep --help' for more information.\n");
     return 2;
 }
 
 fn write(sh: *Shell, fd: u32, text: Bytes) void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     sh.write(fd, text) catch {};
 }
 
 fn number(sh: *Shell, text: Bytes, what: Bytes) ?u32 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     return std.fmt.parseInt(u32, text, 10) catch {
         write(sh, 2, sh.alloc().print("grep: {s}: invalid {s} argument\n", .{ text, what }) catch
             return null);
@@ -73,6 +81,8 @@ fn number(sh: *Shell, text: Bytes, what: Bytes) ?u32 {
 
 /// Reads a long option. Returns false for an unknown one.
 fn long(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes, used: *bool) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const eq = std.mem.findScalar(u8, arg, '=');
     const name = arg[2 .. eq orelse arg.len];
     const value = if (eq) |e| arg[e + 1 ..] else next;
@@ -165,6 +175,8 @@ fn flag(o: *Options, c: u8) bool {
 }
 
 fn valuedFlag(sh: *Shell, o: *Options, c: u8, v: Bytes) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     switch (c) {
         'd' => {
@@ -207,6 +219,8 @@ fn valuedFlag(sh: *Shell, o: *Options, c: u8, v: Bytes) Error!bool {
 }
 
 fn parse(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var i: u32 = 1;
     var operands = false;
@@ -245,6 +259,7 @@ fn parse(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
 /// Reads one cluster of short options. Returns how many extra arguments it took, or null
 /// after an error.
 fn shortCluster(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
+    assert(sh.frames.items.len <= interp.max_frames);
     var k: usize = 1;
     while (k < arg.len) : (k += 1) {
         const c = arg[k];
@@ -288,9 +303,12 @@ const Matcher = struct {
 
     /// The span of the first match in `line` at or after `from`, or null.
     fn find(m: *const Matcher, line: Bytes, from: usize) Error!?regex.Span {
+        assert(line.len <= max_len);
         if (m.none) return null;
         if (m.re) |re| {
+            assert(m.fixed.len == 0);
             if (from > line.len) return null;
+            assert(from <= line.len);
             const caps = (try regex.searchAt(m.a, re, line, from)) orelse return null;
             return caps[m.group];
         }
@@ -298,7 +316,9 @@ const Matcher = struct {
     }
 
     fn findFixed(m: *const Matcher, line: Bytes, from: usize) ?regex.Span {
+        assert(line.len <= max_len);
         var best: ?regex.Span = null;
+        assert(from <= line.len + 1);
         for (m.fixed) |f| {
             var at = from;
             while (at <= line.len) : (at += 1) {
@@ -327,12 +347,16 @@ fn wordChar(c: u8) bool {
 }
 
 fn wordBounded(line: Bytes, span: regex.Span) bool {
+    assert(span.end <= line.len);
+    assert(line.len <= max_len);
     const before = span.start > 0 and wordChar(line[span.start - 1]);
     const after = span.end < line.len and wordChar(line[span.end]);
     return !before and !after;
 }
 
 fn compile(sh: *Shell, o: *const Options) Error!?Matcher {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var m: Matcher = .{ .o = o, .a = a };
     var pats: std.ArrayList(Bytes) = .empty;
@@ -384,11 +408,15 @@ const Run = struct {
 };
 
 fn selects(r: *Run, line: Bytes) Error!bool {
+    assert(r.sh.frames.items.len <= interp.max_frames);
+    assert(r.out.items.len <= max_len);
     const hit = (try r.m.find(line, 0)) != null;
     return hit != r.o.invert;
 }
 
 fn prefix(r: *Run, name: ?Bytes, n: usize, offset: usize, sep: u8) Error!void {
+    assert(r.sh.frames.items.len <= interp.max_frames);
+    assert(r.out.items.len <= max_len);
     const a = r.sh.alloc();
     if (name) |f| try r.out.print(a, "{s}{c}", .{ f, if (r.o.null_names) 0 else sep });
     if (r.o.number) try r.out.print(a, "{d}{c}", .{ n, sep });
@@ -396,10 +424,14 @@ fn prefix(r: *Run, name: ?Bytes, n: usize, offset: usize, sep: u8) Error!void {
 }
 
 fn printOnly(r: *Run, line: Bytes, name: ?Bytes, n: usize, offset: usize) Error!void {
+    assert(r.sh.frames.items.len <= interp.max_frames);
+    assert(r.out.items.len <= max_len);
     const a = r.sh.alloc();
     var from: usize = 0;
     while (from <= line.len) {
         const span = (try r.m.find(line, from)) orelse break;
+        assert(span.start <= span.end);
+        assert(span.end <= line.len);
         if (span.end == span.start) {
             from = span.end + 1;
             continue;
@@ -413,6 +445,8 @@ fn printOnly(r: *Run, line: Bytes, name: ?Bytes, n: usize, offset: usize) Error!
 
 /// Searches one input. Returns the number of selected lines.
 fn search(r: *Run, data: Bytes, name: ?Bytes) Error!u64 {
+    assert(r.sh.frames.items.len <= interp.max_frames);
+    assert(r.out.items.len <= max_len);
     const a = r.sh.alloc();
     const o = r.o;
     const delim: u8 = if (o.null_data) 0 else '\n';
@@ -463,6 +497,8 @@ fn search(r: *Run, data: Bytes, name: ?Bytes) Error!u64 {
 }
 
 fn separator(r: *Run, k: usize, last: ?usize) Error!void {
+    assert(r.sh.frames.items.len <= interp.max_frames);
+    assert(r.out.items.len <= max_len);
     if (!r.o.context) return;
     const sep = r.o.group_separator orelse return;
     const gap = if (last) |l| k > l + 1 else r.printed;
@@ -477,6 +513,8 @@ fn contextLine(
     offset: usize,
     last: *?usize,
 ) Error!void {
+    assert(r.sh.frames.items.len <= interp.max_frames);
+    assert(r.out.items.len <= max_len);
     try separator(r, k, last.*);
     try prefix(r, name, k + 1, offset, '-');
     try r.out.appendSlice(r.sh.alloc(), line);
@@ -485,8 +523,11 @@ fn contextLine(
 }
 
 fn leading(r: *Run, lines: []const Bytes, name: ?Bytes, k: usize, last: *?usize) Error!void {
+    assert(r.sh.frames.items.len <= interp.max_frames);
+    assert(r.out.items.len <= max_len);
     const from = if (k >= r.o.before) k - r.o.before else 0;
     const start = if (last.*) |l| @max(from, l + 1) else from;
+    assert(from <= k);
     try separator(r, if (start < k) start else k, last.*);
     var offset: usize = 0;
     for (lines[0..start]) |l| offset += l.len + 1;
@@ -502,6 +543,8 @@ fn leading(r: *Run, lines: []const Bytes, name: ?Bytes, k: usize, last: *?usize)
 
 /// The files a recursive search reads under a path, in name order.
 fn walk(sh: *Shell, o: *const Options, root: Bytes, out: *std.ArrayList(Bytes)) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var todo: std.ArrayList(Bytes) = .empty;
     try todo.append(a, root);
@@ -532,6 +575,8 @@ fn walk(sh: *Shell, o: *const Options, root: Bytes, out: *std.ArrayList(Bytes)) 
 /// and a file none matches is kept unless the first glob is an include, as GNU grep 3.11's
 /// `excluded_file_name` decides.
 fn wanted(sh: *Shell, o: *const Options, name: Bytes) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     const filters = o.filters.items;
     if (filters.len == 0) return true;
@@ -544,6 +589,8 @@ fn wanted(sh: *Shell, o: *const Options, name: Bytes) Error!bool {
 }
 
 fn skippedDir(sh: *Shell, o: *const Options, name: Bytes) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     for (o.exclude_dir.items) |p| {
         if (try glob.matches(a, try glob.compile(a, p, null, false), name, false)) return true;
@@ -553,6 +600,7 @@ fn skippedDir(sh: *Shell, o: *const Options, name: Bytes) Error!bool {
 
 /// The `grep` tool.
 pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     var o: Options = .{};
     // GNU grep 3.11 still installs egrep and fgrep as `grep -E` and `grep -F`.
@@ -619,6 +667,8 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
 }
 
 fn report(r: *Run, label: Bytes, show: bool, count: u64) Error!void {
+    assert(r.sh.frames.items.len <= interp.max_frames);
+    assert(r.out.items.len <= max_len);
     const a = r.sh.alloc();
     if (r.o.quiet) return;
     const end: u8 = if (r.o.null_names) 0 else '\n';

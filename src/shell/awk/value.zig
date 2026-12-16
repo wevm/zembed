@@ -3,6 +3,8 @@
 //! numeric and so compare as numbers.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const lex = @import("lex.zig");
@@ -20,11 +22,13 @@ pub const Value = struct {
     }
 
     pub fn str(s: Bytes) Value {
+        assert(s.len <= max_len);
         return .{ .tag = .str, .s = s };
     }
 
     /// A string from input: a strnum when it looks numeric.
     pub fn input(s: Bytes) Value {
+        assert(s.len <= max_len);
         if (lex.looksNumeric(s)) return .{ .tag = .strnum, .s = s, .n = lex.prefixNumber(s) };
         return .{ .tag = .str, .s = s };
     }
@@ -55,6 +59,7 @@ pub const Value = struct {
 /// Converts a value to a string. A number with an integral value prints as an integer,
 /// and any other with `fmt` (CONVFMT, or OFMT for output).
 pub fn toStr(a: Allocator, v: Value, fmt: Bytes) Allocator.Error!Bytes {
+    assert(fmt.len <= max_len);
     return switch (v.tag) {
         .uninit => "",
         .str, .strnum => v.s,
@@ -63,6 +68,7 @@ pub fn toStr(a: Allocator, v: Value, fmt: Bytes) Allocator.Error!Bytes {
 }
 
 pub fn numStr(a: Allocator, n: f64, fmt: Bytes) Allocator.Error!Bytes {
+    assert(fmt.len <= max_len);
     if (std.math.isNan(n)) return if (std.math.signbit(n)) "-nan" else "+nan";
     if (std.math.isInf(n)) return if (n < 0) "-inf" else "+inf";
     if (n == @trunc(n)) {
@@ -79,6 +85,7 @@ pub fn numStr(a: Allocator, n: f64, fmt: Bytes) Allocator.Error!Bytes {
 /// Compares two values as awk does: numerically when both are numeric, else as strings
 /// converted with CONVFMT. Returns less than, equal to, or greater than zero.
 pub fn compare(a: Allocator, x: Value, y: Value, convfmt: Bytes) Allocator.Error!i32 {
+    assert(convfmt.len <= max_len);
     if (x.numeric() and y.numeric()) {
         const p = x.toNum();
         const q = y.toNum();

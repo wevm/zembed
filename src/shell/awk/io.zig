@@ -8,6 +8,8 @@
 //! pipe closes, and then the command runs with it as standard input.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Bytes = []const u8;
 const interp = @import("../interp.zig");
 const code = @import("code.zig");
@@ -38,6 +40,7 @@ pub const SplitOptions = struct { fs: Bytes, paragraph: bool = false };
 /// empty FS into characters, another single character on itself, and a longer FS is a
 /// regular expression. In paragraph mode a newline also separates.
 pub fn split(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, options: SplitOptions) Error!void {
+    assert(s.len <= max_len);
     const fs = options.fs;
     if (std.mem.eql(u8, fs, " ")) return blanks(vm, out, s);
     if (s.len == 0) return;
@@ -81,6 +84,7 @@ pub fn split(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, options: SplitOption
 }
 
 fn blanks(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes) Error!void {
+    assert(s.len <= max_len);
     var i: usize = 0;
     while (i < s.len) {
         while (i < s.len and isBlank(s[i])) i += 1;
@@ -98,6 +102,8 @@ fn isBlank(c: u8) bool {
 
 /// Reads the next record of a source as RS separates it, and sets RT.
 pub fn readRecord(vm: *Vm, src: *Source) Error!?Bytes {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(vm.frames.items.len <= vmod.max_depth);
     const rs = try vm.special(slot.rs);
     const data = src.data;
     if (rs.len == 0) return paragraph(vm, src);
@@ -132,6 +138,8 @@ pub fn readRecord(vm: *Vm, src: *Source) Error!?Bytes {
 }
 
 fn paragraph(vm: *Vm, src: *Source) Error!?Bytes {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(vm.frames.items.len <= vmod.max_depth);
     const data = src.data;
     while (src.pos < data.len and data[src.pos] == '\n') src.pos += 1;
     if (src.pos >= data.len) return null;
@@ -151,6 +159,8 @@ fn paragraph(vm: *Vm, src: *Source) Error!?Bytes {
 }
 
 fn argvAt(vm: *Vm, i: u32) Error!?Bytes {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(vm.frames.items.len <= vmod.max_depth);
     const c = vm.globals[slot.argv];
     if (c != .arr) return null;
     const k = try vm.a.print("{d}", .{i});
@@ -160,6 +170,8 @@ fn argvAt(vm: *Vm, i: u32) Error!?Bytes {
 
 /// Applies a `name=value` operand or `-v` assignment. Returns false when `arg` is not one.
 pub fn assignment(vm: *Vm, arg: Bytes) Error!bool {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(arg.len <= max_len);
     const eq = std.mem.findScalar(u8, arg, '=') orelse return false;
     const name = arg[0..eq];
     if (name.len == 0 or !(std.ascii.isAlphabetic(name[0]) or name[0] == '_')) return false;
@@ -184,6 +196,8 @@ pub fn assignment(vm: *Vm, arg: Bytes) Error!bool {
 
 /// Reads the next record of the main input, opening operands in turn. Counts NR and FNR.
 pub fn nextMain(vm: *Vm) Error!?Bytes {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(vm.frames.items.len <= vmod.max_depth);
     for (0..std.math.maxInt(u32)) |_| {
         if (vm.input.src) |*src| {
             if (try readRecord(vm, src)) |rec| {
@@ -199,6 +213,8 @@ pub fn nextMain(vm: *Vm) Error!?Bytes {
 }
 
 fn bump(vm: *Vm, s: u32) Error!void {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(vm.frames.items.len <= vmod.max_depth);
     const c = vm.globals[s];
     const n = if (c == .val) c.val.toNum() else 0;
     vm.globals[s] = .{ .val = Value.num(n + 1) };
@@ -206,6 +222,8 @@ fn bump(vm: *Vm, s: u32) Error!void {
 
 /// Opens the next file operand. Returns false when the input has ended.
 fn openNext(vm: *Vm) Error!bool {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(vm.frames.items.len <= vmod.max_depth);
     const argc = if (vm.globals[slot.argc] == .val) vm.globals[slot.argc].val.toNum() else 0;
     while (@as(f64, @floatFromInt(vm.input.argi)) < argc) {
         const i = vm.input.argi;
@@ -240,6 +258,8 @@ fn openNext(vm: *Vm) Error!bool {
 }
 
 pub fn getline(vm: *Vm, op: code.Op) Error!void {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(vm.frames.items.len <= vmod.max_depth);
     switch (op) {
         .getline_main => {
             const r = vm.pop();
@@ -267,6 +287,8 @@ pub fn getline(vm: *Vm, op: code.Op) Error!void {
 
 /// Stores a record that `getline` read in its variable, or in `$0`, and pushes 1.
 fn deliver(vm: *Vm, r: vmod.Item, rec: Bytes) Error!void {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(rec.len <= max_len);
     if (r == .ref and r.ref != .none) {
         try vm.store(r.ref, Value.input(rec));
     } else try vm.setRecord(rec);
@@ -274,6 +296,8 @@ fn deliver(vm: *Vm, r: vmod.Item, rec: Bytes) Error!void {
 }
 
 fn openRead(vm: *Vm, name: Bytes, command: bool) Error!?*Stream {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(name.len <= max_len);
     if (vm.streams.getPtr(name)) |s| return if (s.kind == .read) s else null;
     var s: Stream = .{ .kind = .read };
     if (command) {
@@ -293,6 +317,8 @@ const Ran = struct { out: Bytes, err: Bytes, status: u8 };
 
 /// Runs a command line in a nested shell on the same volume, to its end.
 pub fn run(vm: *Vm, cmd: Bytes, stdin: Bytes) Error!Ran {
+    assert(cmd.len <= max_len);
+    assert(stdin.len <= max_len);
     const r = vm.sh.runSync(vm.a, cmd, stdin) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Limit => return error.Limit,
@@ -303,6 +329,8 @@ pub fn run(vm: *Vm, cmd: Bytes, stdin: Bytes) Error!Ran {
 
 /// Runs `system(cmd)`: its output goes out in order with the program's own.
 pub fn system(vm: *Vm, cmd: Bytes) Error!f64 {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(cmd.len <= max_len);
     const r = try run(vm, cmd, "");
     vm.sh.write(1, r.out) catch {};
     vm.sh.write(2, r.err) catch {};
@@ -310,6 +338,7 @@ pub fn system(vm: *Vm, cmd: Bytes) Error!f64 {
 }
 
 pub fn print(vm: *Vm, inst: code.Inst) Error!void {
+    assert(vm.stack.items.len <= 1 << 20);
     const redirect: code.Redirect = @fromBackingInt(@intCast(inst.b));
     const dest = if (redirect == .none) "" else try vm.toStr(try vm.popVal());
     const n = inst.a;
@@ -337,6 +366,8 @@ pub fn print(vm: *Vm, inst: code.Inst) Error!void {
 }
 
 fn emit(vm: *Vm, redirect: code.Redirect, dest: Bytes, text: Bytes) Error!void {
+    assert(dest.len <= max_len);
+    assert(text.len <= max_len);
     if (redirect == .none) return vm.sh.write(1, text) catch {};
     if (redirect == .pipe) {
         const g = try vm.streams.getOrPut(vm.a, dest);
@@ -356,6 +387,8 @@ fn emit(vm: *Vm, redirect: code.Redirect, dest: Bytes, text: Bytes) Error!void {
 
 /// Closes a stream. Returns the status of a pipe's command, 0 for a file, -1 for no stream.
 pub fn close(vm: *Vm, name: Bytes) Error!f64 {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(name.len <= max_len);
     const s = vm.streams.get(name) orelse return -1;
     _ = vm.streams.orderedRemove(name);
     return switch (s.kind) {
@@ -372,6 +405,7 @@ pub fn close(vm: *Vm, name: Bytes) Error!f64 {
 
 /// Closes every open stream at the program's end, so each pipe's command runs.
 pub fn closeAll(vm: *Vm) Error!void {
+    assert(vm.stack.items.len <= 1 << 20);
     for (0..vm.streams.count() + 1) |_| {
         if (vm.streams.count() == 0) return;
         _ = try close(vm, vm.streams.keys()[0]);

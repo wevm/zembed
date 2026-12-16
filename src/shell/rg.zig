@@ -9,6 +9,8 @@
 //! searches in path order, as `--sort path` does.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice a command holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const interp = @import("interp.zig");
@@ -96,10 +98,14 @@ const State = struct {
 const Rule = struct { re: regex.Regex, negate: bool, glob: bool };
 
 fn say(sh: *Shell, text: Bytes) void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     sh.write(2, text) catch {};
 }
 
 fn sayf(sh: *Shell, comptime fmt: []const u8, args: anytype) void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const text = sh.alloc().print("rg: " ++ fmt ++ "\n", args) catch return;
     say(sh, text);
 }
@@ -110,6 +116,8 @@ const shorts = "aiIsSFwxvclonNHqzLU0puh.V";
 const short_values = "efgtTCABmrjMEd";
 
 fn number(sh: *Shell, flag_name: Bytes, v: Bytes) ?u64 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     return std.fmt.parseInt(u64, v, 10) catch {
         sayf(sh, "invalid value '{s}' for flag {s}", .{ v, flag_name });
         return null;
@@ -118,6 +126,8 @@ fn number(sh: *Shell, flag_name: Bytes, v: Bytes) ?u64 {
 
 /// Applies a flag without a value. Returns false for an unknown one.
 fn flag(o: *Options, name: Bytes) bool {
+    assert(o.patterns.items.len <= max_len);
+    assert(o.paths.items.len <= max_len);
     const eql = std.mem.eql;
     const Set = struct { n: Bytes, f: []const u8 };
     const bools = [_]Set{
@@ -158,6 +168,8 @@ fn flag(o: *Options, name: Bytes) bool {
 }
 
 fn flag2(o: *Options, name: Bytes) bool {
+    assert(o.patterns.items.len <= max_len);
+    assert(o.paths.items.len <= max_len);
     const eql = std.mem.eql;
     if (eql(u8, name, "ignore-case")) o.case = .insensitive else if (eql(
         u8,
@@ -209,6 +221,8 @@ fn flag2(o: *Options, name: Bytes) bool {
 }
 
 fn unrestrict(o: *Options) void {
+    assert(o.patterns.items.len <= max_len);
+    assert(o.paths.items.len <= max_len);
     o.unrestricted += 1;
     switch (o.unrestricted) {
         1 => {
@@ -267,6 +281,8 @@ fn shortName(c: u8) Bytes {
 /// Applies a flag with a value. Returns null when the value was bad, and false for an
 /// unknown flag.
 fn valued(sh: *Shell, a: Allocator, o: *Options, name: Bytes, v: Bytes) Error!?bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const eql = std.mem.eql;
     if (eql(u8, name, "regexp")) {
         try o.patterns.append(a, v);
@@ -301,6 +317,8 @@ fn valued(sh: *Shell, a: Allocator, o: *Options, name: Bytes, v: Bytes) Error!?b
 }
 
 fn colors(o: *Options, spec: Bytes) void {
+    assert(o.patterns.items.len <= max_len);
+    assert(o.paths.items.len <= max_len);
     const fg = [_]struct { n: Bytes, code: Bytes }{
         .{ .n = "match:fg:blue", .code = "\x1b[0m\x1b[1m\x1b[34m" },
         .{ .n = "match:fg:green", .code = "\x1b[0m\x1b[1m\x1b[32m" },
@@ -315,6 +333,8 @@ fn colors(o: *Options, spec: Bytes) void {
 }
 
 fn valuedNumber(sh: *Shell, o: *Options, name: Bytes, v: Bytes) Error!?bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const eql = std.mem.eql;
     if (eql(u8, name, "color")) {
         o.color = eql(u8, v, "always") or eql(u8, v, "ansi");
@@ -346,6 +366,8 @@ fn valuedNumber(sh: *Shell, o: *Options, name: Bytes, v: Bytes) Error!?bool {
 }
 
 fn takesValue(name: Bytes) bool {
+    assert(name.len > 0);
+    assert(name.len <= max_len);
     const names = [_]Bytes{
         "regexp",            "file",         "glob",        "iglob",          "type",
         "type-not",          "type-add",     "replace",     "context",        "after-context",
@@ -359,6 +381,8 @@ fn takesValue(name: Bytes) bool {
 
 /// Reads the arguments. Returns an exit status when the command ends here.
 fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var positional: std.ArrayList(Bytes) = .empty;
     var i: usize = 0;
     var dashdash = false;
@@ -396,6 +420,7 @@ fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) Error!?
 }
 
 fn longArg(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     const arg = argv[i.*];
     const eq = std.mem.findScalar(u8, arg, '=');
     const name = arg[2 .. eq orelse arg.len];
@@ -430,6 +455,8 @@ fn longArg(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize
 }
 
 fn shortArgs(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const arg = argv[i.*];
     var k: usize = 1;
     while (k < arg.len) : (k += 1) {
@@ -478,6 +505,8 @@ const Translator = struct {
 
     /// Appends the shell's form of one Rust regex. Returns the error ripgrep reports.
     fn add(t: *Translator, src: Bytes) Allocator.Error!?Fail {
+        assert(t.out.items.len <= max_len);
+        assert(t.caps.items.len <= max_len);
         var opens: u32 = 0;
         var i: usize = 0;
         var bracket = false;
@@ -535,6 +564,8 @@ const Translator = struct {
 
     /// Opens a group. Returns false for a bare flag group, which opens nothing.
     fn group(t: *Translator, src: Bytes, i: *usize) Allocator.Error!bool {
+        assert(t.out.items.len <= max_len);
+        assert(t.caps.items.len <= max_len);
         const rest = src[i.* + 1 ..];
         if (rest.len == 0 or rest[0] != '?') {
             try t.caps.append(t.a, .{ .capturing = true });
@@ -565,6 +596,8 @@ const Translator = struct {
     }
 
     fn escape(t: *Translator, src: Bytes, i: *usize, bracket: bool) Allocator.Error!?Fail {
+        assert(t.out.items.len <= max_len);
+        assert(t.caps.items.len <= max_len);
         const at = i.*;
         if (at + 1 >= src.len) return .{
             .msg = "incomplete escape sequence",
@@ -611,11 +644,15 @@ const Translator = struct {
     }
 
     fn literal(t: *Translator, c: u8) Allocator.Error!void {
+        assert(t.out.items.len <= max_len);
+        assert(t.caps.items.len <= max_len);
         if (std.mem.findScalar(u8, ".^$+()|{}[]\\*?", c) != null) try t.out.append(t.a, '\\');
         try t.out.append(t.a, c);
     }
 
     fn property(t: *Translator, src: Bytes, i: *usize) Allocator.Error!?Fail {
+        assert(t.out.items.len <= max_len);
+        assert(t.caps.items.len <= max_len);
         const at = i.* - 1;
         const name = if (at + 2 < src.len and src[at + 2] == '{') blk: {
             const close = std.mem.findScalarPos(u8, src, at, '}') orelse src.len - 1;
@@ -641,6 +678,7 @@ const Translator = struct {
 /// Translates a Perl-style regex, as `grep -P` takes it, into the shell's ERE. Returns
 /// null for a pattern the translation rejects.
 pub fn perlToEre(a: Allocator, src: Bytes) Allocator.Error!?Bytes {
+    assert(src.len <= max_len);
     var t: Translator = .{ .a = a, .multiline = true, .dotall = false };
     if (try t.add(src)) |_| return null;
     assert(t.out.items.len >= 0);
@@ -648,12 +686,15 @@ pub fn perlToEre(a: Allocator, src: Bytes) Allocator.Error!?Bytes {
 }
 
 fn lazy(src: Bytes, i: usize) bool {
+    assert(src.len <= max_len);
     if (i == 0) return false;
+    assert(i <= src.len);
     return std.mem.findScalar(u8, "*+?}", src[i - 1]) != null and
         !(i >= 2 and src[i - 2] == '\\');
 }
 
 fn hasUpper(p: Bytes) bool {
+    assert(p.len <= max_len);
     var i: usize = 0;
     while (i < p.len) : (i += 1) {
         if (p[i] == '\\') {
@@ -666,7 +707,9 @@ fn hasUpper(p: Bytes) bool {
 }
 
 fn quoteFixed(a: Allocator, p: Bytes) Allocator.Error!Bytes {
+    assert(p.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
+    assert(out.items.len == 0);
     for (p) |c| {
         if (std.mem.findScalar(u8, ".^$+()|{}[]\\*?", c) != null) try out.append(a, '\\');
         try out.append(a, c);
@@ -676,6 +719,8 @@ fn quoteFixed(a: Allocator, p: Bytes) Allocator.Error!Bytes {
 
 /// Prints a parse error as ripgrep does, with carets under the span.
 fn parseError(sh: *Shell, a: Allocator, pattern: Bytes, f: Fail) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (std.mem.eql(u8, f.msg, "\\n")) {
         say(sh, "rg: the literal \"\\n\" is not allowed in a regex\n\n" ++
             "Consider enabling multiline mode with the --multiline flag (or -U for short).\n" ++
@@ -708,6 +753,8 @@ fn parseError(sh: *Shell, a: Allocator, pattern: Bytes, f: Fail) Error!u8 {
 
 /// Compiles the patterns into one expression. Returns an exit status on an error.
 fn compile(sh: *Shell, a: Allocator, o: *const Options, s: *Search) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var t: Translator = .{ .a = a, .multiline = o.multiline, .dotall = o.dotall };
     var upper = false;
     for (o.patterns.items, 0..) |p, k| {
@@ -751,6 +798,8 @@ fn compile(sh: *Shell, a: Allocator, o: *const Options, s: *Search) Error!?u8 {
 /// Returns the globs of a file type, or null for an unknown one. Types from `--type-add`
 /// come first, so they extend or override the defaults.
 fn typeGlobs(a: Allocator, o: *const Options, name: Bytes) Allocator.Error!?[]const Bytes {
+    assert(o.patterns.items.len <= max_len);
+    assert(o.paths.items.len <= max_len);
     var globs: std.ArrayList(Bytes) = .empty;
     for (o.added.items) |def| {
         const colon = std.mem.findScalar(u8, def, ':') orelse continue;
@@ -769,6 +818,8 @@ fn typeGlobs(a: Allocator, o: *const Options, name: Bytes) Allocator.Error!?[]co
 
 /// Builds the glob and type rules. Returns an exit status on an error.
 fn rules(sh: *Shell, a: Allocator, o: *const Options, out: *std.ArrayList(Rule)) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     for (o.globs.items) |g| {
         const negate = g.text.len > 0 and g.text[0] == '!';
         const text = if (negate) g.text[1..] else g.text;
@@ -803,6 +854,8 @@ fn rules(sh: *Shell, a: Allocator, o: *const Options, out: *std.ArrayList(Rule))
 /// the search root. The last glob that matches decides, and a file no glob matches passes
 /// only when every glob negates. A selected type must match, and a negated one must not.
 fn allowed(st: *State, rel: Bytes) Error!bool {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     const a = st.scratch.allocator();
     defer _ = st.scratch.reset(.retain_capacity);
     var globbed: ?bool = null;
@@ -824,9 +877,11 @@ fn allowed(st: *State, rel: Bytes) Error!bool {
 }
 
 fn matchPath(a: Allocator, r: Rule, rel: Bytes) Error!bool {
+    assert(rel.len <= max_len);
     if (try regex.search(a, r.re, rel) != null) return true;
     if (!r.negate) return false;
     var end = rel.len;
+    assert(r.negate);
     for (0..rel.len) |_| {
         end = std.mem.findScalarLast(u8, rel[0..end], '/') orelse return false;
         if (try regex.search(a, r.re, rel[0..end]) != null) return true;
@@ -840,6 +895,8 @@ const Target = struct { shown: Bytes, path: ?Bytes, explicit: bool };
 
 /// Lists what to search, in order. Reports a missing path and marks the state errored.
 fn targets(st: *State, out: *std.ArrayList(Target)) Error!void {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     const sh = st.sh;
     const a = st.a;
     const o = st.o;
@@ -874,6 +931,8 @@ fn targets(st: *State, out: *std.ArrayList(Target)) Error!void {
 }
 
 fn walkRoot(st: *State, out: *std.ArrayList(Target), root: Bytes, shown: Bytes) Error!void {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     const a = st.a;
     var entries: std.ArrayList(walk.Entry) = .empty;
     try walk.walk(st.sh, a, root, shown, &st.o.walk, &entries);
@@ -890,6 +949,8 @@ fn walkRoot(st: *State, out: *std.ArrayList(Target), root: Bytes, shown: Bytes) 
 /// Writes the buffered output. Returns false once the reader closed its pipe, which ends
 /// rg with status 0, as ripgrep ignores SIGPIPE and stops at the broken pipe.
 fn flush(st: *State) bool {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     if (st.out.items.len == 0) return true;
     st.sh.write(1, st.out.items) catch return false;
     st.out.clearRetainingCapacity();
@@ -901,10 +962,14 @@ fn flush(st: *State) bool {
 }
 
 fn put(st: *State, text: Bytes) Error!void {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     try st.out.appendSlice(st.a, text);
 }
 
 fn colored(st: *State, code: Bytes, text: Bytes) Error!void {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     if (st.o.color) try put(st, code);
     try put(st, text);
     if (st.o.color) try put(st, "\x1b[0m");
@@ -912,6 +977,8 @@ fn colored(st: *State, code: Bytes, text: Bytes) Error!void {
 
 /// Prints the path, line and column fields before a line.
 fn prefix(st: *State, t: Target, line: u64, col: ?u64, sep: u8) Error!void {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     const o = st.o;
     const name = o.vimgrep or (o.filename orelse st.with_name);
     if (name and !o.heading) {
@@ -930,6 +997,8 @@ fn prefix(st: *State, t: Target, line: u64, col: ?u64, sep: u8) Error!void {
 
 /// Returns every match in a line, after one another.
 fn matches(st: *State, line: Bytes) Error![]const []const ?regex.Span {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     const a = st.scratch.allocator();
     var list: std.ArrayList([]const ?regex.Span) = .empty;
     var from: usize = 0;
@@ -937,6 +1006,8 @@ fn matches(st: *State, line: Bytes) Error![]const []const ?regex.Span {
         if (from > line.len) break;
         const caps = try regex.searchAt(a, st.s.re, line, from) orelse break;
         const m = caps[0].?;
+        assert(m.start <= m.end);
+        assert(m.end <= line.len);
         try list.append(a, caps);
         from = if (m.end > m.start) m.end else m.end + 1;
     }
@@ -945,6 +1016,8 @@ fn matches(st: *State, line: Bytes) Error![]const []const ?regex.Span {
 
 /// Expands `$0`, `$N`, `${N}`, `${name}` and `$$` in the replacement.
 fn expand(st: *State, out: *std.ArrayList(u8), line: Bytes, caps: []const ?regex.Span) Error!void {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     const a = st.scratch.allocator();
     const r = st.o.replace.?;
     var i: usize = 0;
@@ -976,6 +1049,8 @@ fn expand(st: *State, out: *std.ArrayList(u8), line: Bytes, caps: []const ?regex
 
 /// Prints one line, a match when `hit` holds and context otherwise.
 fn printLine(st: *State, t: Target, number_: u64, line: Bytes, hit: bool) Error!void {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     const o = st.o;
     const a = st.scratch.allocator();
     const sep: u8 = if (hit) ':' else '-';
@@ -1049,9 +1124,12 @@ const Lines = struct {
     n: u64 = 0,
 
     fn next(l: *Lines) ?Bytes {
+        assert(l.pos <= l.data.len + 1);
+        assert(l.data.len <= max_len);
         if (l.pos >= l.data.len) return null;
         const end = std.mem.findScalarPos(u8, l.data, l.pos, l.term) orelse l.data.len;
         const line = l.data[l.pos..end];
+        assert(end <= l.data.len);
         l.pos = end + 1;
         l.n += 1;
         return line;
@@ -1060,6 +1138,8 @@ const Lines = struct {
 
 /// Searches one input line by line. Returns the matching lines and matches.
 fn searchLines(st: *State, t: Target, data: Bytes, print: bool) Error!Counts {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     const o = st.o;
     var it: Lines = .{ .data = data, .term = if (o.null_data) 0 else '\n' };
     var lines: u64 = 0;
@@ -1112,6 +1192,8 @@ fn searchLines(st: *State, t: Target, data: Bytes, print: bool) Error!Counts {
 /// Searches the whole input at once for `-U`, printing each line a match touches, or with
 /// `-o` each match.
 fn searchMultiline(st: *State, t: Target, data: Bytes, print: bool) Error!Counts {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     const o = st.o;
     const found = try matches(st, data);
     var shown_to: usize = 0;
@@ -1122,6 +1204,8 @@ fn searchMultiline(st: *State, t: Target, data: Bytes, print: bool) Error!Counts
         const start = if (std.mem.findScalarLast(u8, data[0..m.start], '\n')) |k| k + 1 else 0;
         const last = if (m.end > m.start) m.end - 1 else m.end;
         const end = std.mem.findScalarPos(u8, data, last, '\n') orelse data.len;
+        assert(start <= m.start);
+        assert(end <= data.len);
         const n = std.mem.count(u8, data[0..start], "\n") + 1;
         lines += std.mem.count(u8, data[@max(start, shown_to)..end], "\n") + 1;
         if (!print) continue;
@@ -1156,6 +1240,8 @@ fn searchMultiline(st: *State, t: Target, data: Bytes, print: bool) Error!Counts
 
 /// Reads and searches one target, then prints its count, its name, or its lines.
 fn searchTarget(st: *State, t: Target) Error!void {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     const sh = st.sh;
     const o = st.o;
     const data = if (t.path) |p| sh.readPath(st.a, p) catch return else sh.takeInput();
@@ -1212,6 +1298,7 @@ fn searchTarget(st: *State, t: Target) Error!void {
 /// Joins the continued lines of the type table, one type per line.
 fn typeText(a: Allocator) Allocator.Error!Bytes {
     var out: std.ArrayList(u8) = .empty;
+    assert(types.text.len > 0);
     var it = std.mem.splitScalar(u8, types.text, '\n');
     while (it.next()) |line| {
         if (std.mem.startsWith(u8, line, "  ")) {
@@ -1227,6 +1314,8 @@ fn typeText(a: Allocator) Allocator.Error!Bytes {
 }
 
 fn typeList(st: *State) Error!u8 {
+    assert(st.status <= 2);
+    assert(st.sh.frames.items.len <= interp.max_frames);
     var it = std.mem.splitScalar(u8, try typeText(st.a), '\n');
     while (it.next()) |line| {
         if (line.len == 0) continue;
@@ -1239,6 +1328,8 @@ fn typeList(st: *State) Error!u8 {
 
 /// Prepends the arguments of the file `RIPGREP_CONFIG_PATH` names.
 fn config(sh: *Shell, a: Allocator, argv: []const Bytes) Error![]const Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     for (argv) |arg| if (std.mem.eql(u8, arg, "--no-config")) return argv;
     const path = sh.scalar("RIPGREP_CONFIG_PATH") orelse return argv;
     if (path.len == 0) return argv;
@@ -1264,6 +1355,7 @@ fn config(sh: *Shell, a: Allocator, argv: []const Bytes) Error![]const Bytes {
 
 /// Runs `rg` with its arguments.
 pub fn rg(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     var arena: std.heap.ArenaAllocator = .init(sh.gpa);
     defer arena.deinit();

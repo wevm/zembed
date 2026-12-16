@@ -6,6 +6,8 @@
 //! through `command`, which skips functions as an exec does.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
 const Allocator = std.mem.Allocator;
@@ -14,16 +16,20 @@ const Shell = interp.Shell;
 const Error = interp.Error;
 
 fn eql(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
 fn fail(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype) void {
+    assert(sh.frames.items.len <= interp.max_frames);
     const text = sh.alloc().print("{s}: " ++ fmt ++ "\n", .{name} ++ args) catch return;
     sh.write(2, text) catch {};
     assert(text.len > name.len);
 }
 
 fn tryHelp(sh: *Shell, name: Bytes, status: u8) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(name.len > 0);
     const text = sh.alloc().print("Try '{s} --help' for more information.\n", .{name}) catch
         return status;
@@ -148,6 +154,7 @@ pub fn env(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn printEnv(sh: *Shell, e: Env) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
     var out: std.ArrayList(u8) = .empty;
     const end: u8 = if (e.nul) 0 else '\n';
@@ -178,6 +185,7 @@ fn printEnv(sh: *Shell, e: Env) Error!void {
 
 /// Reads env's options, assignments and command. `-S` words take the place of the option.
 fn envArgs(sh: *Shell, argv: []const Bytes, e: *Env) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     const a = sh.alloc();
     var words: std.ArrayList(Bytes) = .empty;
@@ -227,6 +235,7 @@ fn envArgs(sh: *Shell, argv: []const Bytes, e: *Env) Error!?u8 {
 }
 
 fn longLetter(w: Bytes) u8 {
+    assert(w.len <= max_len);
     assert(w.len > 1);
     if (std.mem.startsWith(u8, w, "--unset")) return 'u';
     if (std.mem.startsWith(u8, w, "--chdir")) return 'C';
@@ -235,12 +244,14 @@ fn longLetter(w: Bytes) u8 {
 }
 
 fn attached(w: Bytes) ?Bytes {
+    assert(w.len <= max_len);
     assert(w.len > 1);
     if (w[1] == '-') return if (std.mem.findScalar(u8, w, '=')) |eq| w[eq + 1 ..] else null;
     return if (w.len > 2) w[2..] else null;
 }
 
 fn assignment(w: Bytes) bool {
+    assert(w.len <= max_len);
     const eq = std.mem.findScalar(u8, w, '=') orelse return false;
     return eq > 0;
 }
@@ -248,6 +259,7 @@ fn assignment(w: Bytes) bool {
 /// Splits an `-S` string into words: blanks separate, quotes group, backslashes escape,
 /// `${NAME}` expands, `#` at a word's start begins a comment, and `\c` ends the string.
 fn splitString(sh: *Shell, text: Bytes) Error![]const Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
     var words: std.ArrayList(Bytes) = .empty;
     var cur: std.ArrayList(u8) = .empty;

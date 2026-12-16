@@ -1,6 +1,8 @@
 //! Jobpipes P1 through P4: a bounded byte FIFO with nonblocking endpoint operations.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 
 pub const Pipe = struct {
     const limit = 4096;
@@ -27,6 +29,7 @@ pub const Pipe = struct {
     }
 
     pub fn write(self: *Pipe, bytes: []const u8) error{ WouldBlock, BrokenPipe }!u32 {
+        assert(bytes.len <= max_len);
         return self.writeFrom(bytes, "");
     }
 
@@ -69,6 +72,7 @@ pub const Pipe = struct {
     }
 
     pub fn read(self: *Pipe, out: []u8) error{WouldBlock}!u32 {
+        assert(out.len <= max_len);
         assert(self.start == null);
         var source: ?u32 = null;
         return self.readSpan(out, &source);

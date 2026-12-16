@@ -1,5 +1,8 @@
 //! Literal utility dispatch. Registration supplies code only, never host resources.
 const std = @import("std");
+const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const c = @import("context.zig");
 // The shell supplies streams and resolved operands, never metadata, targets or host facts.
 const groups = .{
@@ -29,6 +32,7 @@ pub const Result = struct { stdout: []const u8, stderr: []const u8, status: u8 }
 
 /// Reports whether `name` is a registered utility.
 pub fn stream(name: []const u8) bool {
+    assert(name.len <= max_len);
     inline for (groups) |group| {
         for (group.names) |key| if (std.mem.eql(u8, key, name)) return true;
     }
@@ -42,6 +46,7 @@ fn bounded(args: c.Args) bool {
 }
 
 fn accepts(name: []const u8, args: c.Args) bool {
+    assert(name.len <= max_len);
     if (!bounded(args)) return false;
     inline for (groups) |group| {
         for (group.names) |key| {
@@ -53,6 +58,7 @@ fn accepts(name: []const u8, args: c.Args) bool {
 
 /// Returns a single input operand only for unambiguous filter grammars.
 pub fn inputFile(name: []const u8, args: c.Args) ?[]const u8 {
+    assert(name.len <= max_len);
     if (args.len == 0 or args.len > 4096) return null;
     const last = args[args.len - 1];
     if (last.len == 0 or last.len > 4096 or last[0] == '-') return null;
@@ -71,12 +77,14 @@ pub fn inputFile(name: []const u8, args: c.Args) ?[]const u8 {
 
 /// Matches the registry of `runStream`, with operands the shell resolves before execution.
 pub fn supportsStream(name: []const u8, args: c.Args) bool {
+    assert(name.len <= max_len);
     return accepts(name, args) or inputFile(name, args) != null;
 }
 
 /// Runs an admitted utility. The caller resolves its redirections before dispatch.
 /// Output borrows the two caller buffers. Inputs, scratch and outputs must not overlap.
 pub fn runStream(name: []const u8, options: Options) Error!Result {
+    assert(name.len <= max_len);
     return dispatch(groups, name, options);
 }
 
@@ -102,7 +110,8 @@ fn dispatch(comptime registry: anytype, name: []const u8, options: Options) Erro
     for (&table) |group| {
         for (group.names) |key| {
             if (!std.mem.eql(u8, key, name)) continue;
-            if (!bounded(options.args) or !group.accepts(name, options.args)) return error.Unsupported;
+            const accepted = bounded(options.args) and group.accepts(name, options.args);
+            if (!accepted) return error.Unsupported;
             const status = group.run(name, .{
                 .args = options.args,
                 .stdin = options.stdin,

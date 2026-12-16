@@ -2,6 +2,8 @@
 //! Image holds continuation bytes and indices. A driver must bind the same ordered registry.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Pipe = @import("pipe.zig").Pipe;
 pub const Timer = @import("timer.zig").Driver;
 const none = 16;
@@ -109,6 +111,7 @@ const Buffer = struct {
     }
 
     fn set(self: *Buffer, bytes: Bytes) void {
+        assert(bytes.len <= max_len);
         assert(bytes.len <= size);
         self.len = @intCast(bytes.len);
         @memmove(self.bytes[0..self.len], bytes);
@@ -227,6 +230,7 @@ pub const Job = struct {
             request: Request,
             limits: Limits,
         ) Error!*Job {
+            assert(programs.len <= max_len);
             const fresh = self.pool == null;
             if (fresh) self.pool = .init(&self.bytes);
             return create(self.pool.?.allocator(), programs, request, limits, fresh);
@@ -240,16 +244,19 @@ pub const Job = struct {
         request: Request,
         limits: Limits,
     ) Error!*Job {
+        assert(programs.len <= max_len);
         return create(gpa, programs, request, limits, false);
     }
 
     fn validate(programs: []const Program, request: Request, limits: Limits) Error!void {
+        assert(programs.len <= max_len);
         // Reserve the same space on native and Wasm, including the private exchange buffer.
         comptime assert(@sizeOf(Job) <= 4608 << 10);
         if (limits.memory_bytes < 5 << 20 or request.stdin.len > size) return error.Limit;
         if (limits.pipe_bytes == 0 or limits.pipe_bytes > 4096) return error.Invalid;
         if (limits.output_bytes > size or programs.len > 1024) return error.Limit;
-        if (limits.portable and (request.host != null or request.clock != null)) return error.Denied;
+        const hosted = request.host != null or request.clock != null;
+        if (limits.portable and hosted) return error.Denied;
         // A clear bit rules out duplicates. Collisions still require full name equality.
         var seen: std.StaticBitSet(1024) = .empty;
         for (programs, 0..) |program, i| {
@@ -278,6 +285,7 @@ pub const Job = struct {
         limits: Limits,
         fresh: bool,
     ) Error!*Job {
+        assert(programs.len <= max_len);
         try validate(programs, request, limits);
         // Allocator.create poisons every page in safe builds, including all inactive slots.
         const storage = gpa.rawAlloc(@sizeOf(Job), .of(Job), @returnAddress()) orelse
@@ -354,6 +362,7 @@ pub const Job = struct {
     }
 
     fn spawn(self: *Job, parent: u32, stages: []const Stage) Error!void {
+        assert(stages.len <= max_len);
         if (stages.len == 0) return error.Invalid;
         if (stages.len >= none) return error.Limit;
         const image = &self.image;
@@ -463,6 +472,7 @@ pub const Job = struct {
     }
 
     fn write(self: *Job, p: *Process, bytes: Bytes) bool {
+        assert(bytes.len <= max_len);
         const pipe = &self.image.pipes[p.writer];
         const n: u32 = @intCast(@min(bytes.len, pipe.capacity - pipe.len));
         if (!pipe.reader_closed and !self.charge(n)) return true;
@@ -479,6 +489,7 @@ pub const Job = struct {
     }
 
     fn capture(self: *Job, p: *Process, dest: *Buffer, bytes: Bytes) void {
+        assert(bytes.len <= max_len);
         const im = &self.image;
         if (bytes.len > std.math.maxInt(u32)) return self.stop(.limited);
         if (!self.charge(@intCast(bytes.len))) return;
@@ -486,7 +497,8 @@ pub const Job = struct {
         if (im.spans() and dest == &im.stdout) {
             if (im.stdout_prefix) |end| {
                 const n = @min(im.limits.output_bytes - end, p.count);
-                if (n == 0 or (end + n <= im.stdin.len and bytes.ptr == im.stdin.bytes[end..].ptr)) {
+                const fits = end + n <= im.stdin.len;
+                if (n == 0 or (fits and bytes.ptr == im.stdin.bytes[end..].ptr)) {
                     im.stdout_prefix = end + n;
                     im.truncated = im.truncated or n != p.count;
                     return;
@@ -542,38 +554,7 @@ pub const Job = struct {
                 return null;
             }
             self.active = slot;
-            const program = &self.programs[p.program];
-            var start: u32 = 0;
-            for (p.ends[0..p.argc], 0..) |end, i| {
-                self.args[i] = p.argv[start..end];
-                start = end;
-            }
-            return .{
-                .slot = slot,
-                .host = self.host orelse program.context,
-                .clock = driver,
-                .child = &self.child,
-                .child_args = &self.child_args,
-                .name = program.name,
-                .args = self.args[0..p.argc],
-                .state = p.state[0..program.stateBytes(p.argc)],
-                .initial = p.initial,
-                .input = if (im.spans() and p.span != null)
-                    im.stdin.bytes[p.span.?.start..][0..p.span.?.len]
-                else
-                    p.input.view(),
-                .eof = p.eof,
-                .count = p.count,
-                .code = p.code,
-                .broken = p.broken,
-                .allowance = im.limits.fuel - im.fuel,
-                .reply = if (p.response) |tag| switch (tag) {
-                    .ok => .{ .ok = p.pending_bytes.view() },
-                    .denied => .denied,
-                    .missing => .missing,
-                    .uncertain => .uncertain,
-                } else null,
-            };
+            return self.context(slot, p, driver);
         }
         // A wake needs another poll. Never wait if the job cannot pay for it.
         if (earliest != null and im.fuel == im.limits.fuel) {
@@ -582,6 +563,45 @@ pub const Job = struct {
         }
         if (driver) |clock| clock.wake_ns = earliest;
         return null;
+    }
+
+    /// Returns the context of the process in `slot`, which `next` just made active.
+    fn context(self: *Job, slot: u32, p: *Process, driver: ?*Timer) Context {
+        assert(self.active == slot);
+        assert(p.argc <= self.args.len);
+        const im = &self.image;
+        const program = &self.programs[p.program];
+        var start: u32 = 0;
+        for (p.ends[0..p.argc], 0..) |end, i| {
+            self.args[i] = p.argv[start..end];
+            start = end;
+        }
+        return .{
+            .slot = slot,
+            .host = self.host orelse program.context,
+            .clock = driver,
+            .child = &self.child,
+            .child_args = &self.child_args,
+            .name = program.name,
+            .args = self.args[0..p.argc],
+            .state = p.state[0..program.stateBytes(p.argc)],
+            .initial = p.initial,
+            .input = if (im.spans() and p.span != null)
+                im.stdin.bytes[p.span.?.start..][0..p.span.?.len]
+            else
+                p.input.view(),
+            .eof = p.eof,
+            .count = p.count,
+            .code = p.code,
+            .broken = p.broken,
+            .allowance = im.limits.fuel - im.fuel,
+            .reply = if (p.response) |tag| switch (tag) {
+                .ok => .{ .ok = p.pending_bytes.view() },
+                .denied => .denied,
+                .missing => .missing,
+                .uncertain => .uncertain,
+            } else null,
+        };
     }
 
     pub fn submit(self: *Job, action: Action, used: u64) void {
@@ -702,7 +722,12 @@ pub const Job = struct {
         if (slot >= self.slots()) return null;
         const p = &self.image.processes[slot];
         if (p.phase != .file) return null;
-        return .{ .id = p.id.?, .kind = p.kind, .path = p.path[0..p.path_len], .data = p.pending_bytes.view() };
+        return .{
+            .id = p.id.?,
+            .kind = p.kind,
+            .path = p.path[0..p.path_len],
+            .data = p.pending_bytes.view(),
+        };
     }
 
     pub fn complete(self: *Job, slot: u32, id: u32, reply: Reply) bool {

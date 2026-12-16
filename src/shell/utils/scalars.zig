@@ -6,18 +6,24 @@ const std = @import("std");
 const c = @import("context.zig");
 const Bytes = []const u8;
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 
 pub const names = [_][]const u8{ "basename", "dirname", "expr", "factor", "numfmt", "seq" };
 
 fn eq(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
 fn option(s: Bytes) bool {
+    assert(s.len <= max_len);
     return s.len > 1 and s[0] == '-';
 }
 
 fn value(args: *c.Args, prefix: Bytes) ?Bytes {
+    assert(prefix.len <= max_len);
     const arg = args.*[0];
     assert(std.mem.startsWith(u8, arg, prefix));
     args.* = args.*[1..];
@@ -110,6 +116,7 @@ const Decimal = struct {
     width: u8,
 
     fn parse(word: Bytes) ?Decimal {
+        assert(word.len <= max_len);
         if (word.len == 0 or word.len > 32) return null;
         const sign: u8 = @intFromBool(word[0] == '-' or word[0] == '+');
         var point = false;
@@ -209,6 +216,7 @@ const Sequence = struct {
 };
 
 fn natural(word: Bytes) ?u64 {
+    assert(word.len <= max_len);
     if (word.len == 0 or word.len > 21) return null;
     for (word[@intFromBool(word[0] == '+')..]) |ch| if (!std.ascii.isDigit(ch)) return null;
     return std.fmt.parseInt(u64, word, 10) catch null;
@@ -266,6 +274,7 @@ const Factor = struct {
 };
 
 fn integer(s: Bytes) ?i64 {
+    assert(s.len <= max_len);
     if (s.len == 0 or s.len > 20) return null;
     for (s[@intFromBool(s[0] == '-')..]) |ch| if (!std.ascii.isDigit(ch)) return null;
     return std.fmt.parseInt(i64, s, 10) catch null;
@@ -300,6 +309,7 @@ const Operand = union(enum) {
 };
 
 fn precedence(op: Bytes) u8 {
+    assert(op.len <= max_len);
     if (eq(op, "|")) return 1;
     if (eq(op, "&")) return 2;
     for ([_]Bytes{ "<", "<=", "=", "==", "!=", ">=", ">" }) |cmp| if (eq(op, cmp)) return 3;
@@ -309,6 +319,7 @@ fn precedence(op: Bytes) u8 {
 }
 
 fn combine(lhs: Operand, op: Bytes, rhs: Operand) ?Operand {
+    assert(op.len <= max_len);
     assert(precedence(op) != 0);
     if (lhs == .failure) return lhs;
     const zero = Operand{ .number = 0 };
@@ -492,6 +503,7 @@ const Format = struct {
     }
 
     fn amount(f: Format, arg: Bytes) ?i128 {
+        assert(arg.len <= max_len);
         var word = arg;
         if (std.mem.endsWith(u8, word, f.suffix)) word = word[0 .. word.len - f.suffix.len];
         if (word.len == 0 or word[0] == '+') return null;
@@ -539,6 +551,7 @@ const Format = struct {
     }
 
     fn field(f: Format, word: Bytes, out: *std.Io.Writer) c.Error!void {
+        assert(word.len <= max_len);
         var buf: [32]u8 = undefined;
         var w = std.Io.Writer.fixed(&buf);
         try f.render(f.amount(word) orelse return error.Unsupported, &w);
@@ -578,6 +591,7 @@ const Command = union(enum) {
     seq: Sequence,
 
     fn parse(name: Bytes, args: c.Args) ?Command {
+        assert(name.len <= max_len);
         const base = eq(name, "basename");
         if (base or eq(name, "dirname")) {
             return .{ .paths = Paths.parse(args, base) orelse return null };
@@ -591,10 +605,12 @@ const Command = union(enum) {
 };
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
+    assert(name.len <= max_len);
     return Command.parse(name, args) != null;
 }
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
+    assert(name.len <= max_len);
     switch (Command.parse(name, ctx.args) orelse return error.Unsupported) {
         .expr => |v| return v.write(ctx),
         .factor => |f| return f.write(ctx),

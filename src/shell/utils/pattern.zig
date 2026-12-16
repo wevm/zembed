@@ -3,6 +3,8 @@
 const std = @import("std");
 const Bytes = []const u8;
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Mask = u64;
 
 pub const Match = struct { start: u32, end: u32 };
@@ -74,6 +76,7 @@ pub const Pattern = struct {
     }
 
     fn finish(self: *const Pattern, line: Bytes, at: u32, whole: bool, word: bool) Mask {
+        assert(line.len <= max_len);
         assert(at <= line.len);
         if (at == line.len) return self.ends | self.final;
         if (whole or (word and isWord(line[at]))) return 0;
@@ -81,6 +84,7 @@ pub const Pattern = struct {
     }
 
     fn begin(self: *const Pattern, line: Bytes, at: u32, whole: bool, word: bool) Mask {
+        assert(line.len <= max_len);
         assert(at <= line.len);
         if (at == 0) return self.starts | self.anchored;
         if (whole or (word and isWord(line[at - 1]))) return 0;
@@ -89,6 +93,7 @@ pub const Pattern = struct {
 
     // Line selection merges all live starts in one pass. It needs no match offsets.
     pub fn matches(self: *const Pattern, line: Bytes, whole: bool, word: bool) bool {
+        assert(line.len <= max_len);
         var active: Mask = 0;
         var at: u32 = 0;
         const restart = self.close(self.starts);
@@ -110,6 +115,7 @@ pub const Pattern = struct {
         word: bool,
         fuel: *u32,
     ) error{Limit}!?Match {
+        assert(line.len <= max_len);
         assert(from <= line.len);
         var start = from;
         while (start <= line.len) : (start += 1) {

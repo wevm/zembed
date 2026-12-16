@@ -6,6 +6,8 @@
 //! store's allocator and are freed when replaced.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
@@ -52,6 +54,7 @@ pub const Store = struct {
     depth: u32 = 0,
 
     pub fn get(self: *const Store, name: Bytes) ?*Var {
+        assert(name.len <= max_len);
         return self.map.getPtr(name);
     }
 
@@ -74,6 +77,7 @@ pub const Store = struct {
 
     /// Returns the variable `name`, created empty and unset when it does not exist.
     pub fn ensure(self: *Store, name: Bytes) Error!*Var {
+        assert(name.len <= max_len);
         const entry = try self.map.getOrPut(self.gpa, name);
         if (!entry.found_existing) {
             errdefer self.map.removeByPtr(entry.key_ptr);
@@ -86,6 +90,7 @@ pub const Store = struct {
 
     /// Replaces the value of `v` with a copy of `text`, keeping its attributes.
     pub fn setScalar(self: *Store, v: *Var, text: Bytes) Error!void {
+        assert(text.len <= max_len);
         const copy = try self.gpa.dupe(u8, text);
         self.freeValue(&v.value);
         v.value = .{ .scalar = copy };
@@ -95,6 +100,7 @@ pub const Store = struct {
 
     /// Sets element `key` of an indexed array, converting a scalar into element 0.
     pub fn setIndex(self: *Store, v: *Var, key: i64, text: Bytes) Error!void {
+        assert(text.len <= max_len);
         try self.toIndexed(v);
         const list = &v.value.indexed;
         const copy = try self.gpa.dupe(u8, text);
@@ -143,6 +149,8 @@ pub const Store = struct {
     }
 
     pub fn setKey(self: *Store, v: *Var, key: Bytes, text: Bytes) Error!void {
+        assert(key.len <= max_len);
+        assert(text.len <= max_len);
         try self.toAssoc(v);
         const list = &v.value.assoc;
         const copy = try self.gpa.dupe(u8, text);
@@ -179,6 +187,7 @@ pub const Store = struct {
     }
 
     pub fn unsetKey(self: *Store, v: *Var, key: Bytes) void {
+        assert(key.len <= max_len);
         if (v.value != .assoc) return;
         const list = &v.value.assoc;
         for (list.items, 0..) |p, i| if (std.mem.eql(u8, p.key, key)) {
@@ -191,6 +200,7 @@ pub const Store = struct {
 
     /// Removes `name`. A local binding keeps its slot, so the scope still restores it.
     pub fn remove(self: *Store, name: Bytes) void {
+        assert(name.len <= max_len);
         const entry = self.map.fetchRemove(name) orelse return;
         var v = entry.value;
         self.freeValue(&v.value);
@@ -207,6 +217,7 @@ pub const Store = struct {
 
     /// Reports whether `name` is local to the function call in progress.
     pub fn isLocal(self: *const Store, name: Bytes) bool {
+        assert(name.len <= max_len);
         if (self.depth == 0) return false;
         var i = self.saved.items.len;
         while (i > 0) {
@@ -220,6 +231,7 @@ pub const Store = struct {
 
     /// Makes `name` local to the current call and returns its new, unset binding.
     pub fn local(self: *Store, name: Bytes) Error!*Var {
+        assert(name.len <= max_len);
         assert(self.depth > 0);
         if (self.isLocal(name)) return self.ensure(name);
         const key = try self.gpa.dupe(u8, name);

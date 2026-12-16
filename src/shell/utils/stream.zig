@@ -1,5 +1,8 @@
 //! A chunk stays in the process image until the final acknowledgment, including across a cut.
 const std = @import("std");
+const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const cursor = @import("cursor.zig");
 
 pub const Stream = extern struct {
@@ -11,6 +14,7 @@ pub const Stream = extern struct {
     bytes: [16384]u8 = @splat(0),
 
     pub fn append(self: *Stream, bytes: []const u8) error{Limit}!void {
+        assert(bytes.len <= max_len);
         if (self.total > self.bytes.len or bytes.len > self.bytes.len - self.total)
             return error.Limit;
         @memcpy(self.bytes[self.total..][0..bytes.len], bytes);

@@ -4,6 +4,8 @@
 //! the longest match at the leftmost start, as POSIX requires, so no input backtracks.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
@@ -44,6 +46,8 @@ const Tok = union(enum) {
 const max_program = 1 << 14;
 
 fn classHit(name: Bytes, c: u8) ?bool {
+    assert(name.len <= max_len);
+    assert(name.len <= max_len);
     const eql = std.mem.eql;
     const a = std.ascii;
     if (eql(u8, name, "alpha")) return a.isAlphabetic(c);
@@ -62,6 +66,7 @@ fn classHit(name: Bytes, c: u8) ?bool {
 }
 
 fn classSet(name: Bytes, set: *Set) bool {
+    assert(name.len <= max_len);
     for (0..256) |i| {
         const hit = classHit(name, @intCast(i)) orelse return false;
         if (hit) set.set(i);
@@ -83,6 +88,8 @@ const Parser = struct {
     operand: bool = false,
 
     fn addSet(p: *Parser, set: Set) Error!Tok {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         var s = set;
         if (p.fold) for (0..256) |i| if (set.isSet(i)) {
             const c: u8 = @intCast(i);
@@ -94,6 +101,8 @@ const Parser = struct {
     }
 
     fn single(p: *Parser, c: u8) Error!Tok {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         var s: Set = .empty;
         s.set(c);
         return p.addSet(s);
@@ -108,6 +117,8 @@ const Parser = struct {
     }
 
     fn pushOp(p: *Parser, op: Tok) Error!void {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         while (p.ops.items.len > 0) {
             const last = p.ops.items[p.ops.items.len - 1];
             if (last == .group or prec(last) < prec(op)) break;
@@ -117,12 +128,16 @@ const Parser = struct {
     }
 
     fn atom(p: *Parser, t: Tok) Error!void {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         if (p.operand) try p.pushOp(.cat);
         try p.out.append(p.a, t);
         p.operand = true;
     }
 
     fn bracket(p: *Parser) Error!Tok {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         const src = p.src;
         var set: Set = .empty;
         var negate = false;
@@ -161,6 +176,8 @@ const Parser = struct {
     }
 
     fn escape(p: *Parser) Error!Tok {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         if (p.i >= p.src.len) return p.single('\\');
         const c = p.src[p.i];
         p.i += 1;
@@ -186,11 +203,15 @@ const Parser = struct {
     }
 
     fn postfix(p: *Parser, t: Tok) Error!void {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         if (!p.operand) return error.Syntax;
         try p.out.append(p.a, t);
     }
 
     fn braces(p: *Parser) Error!?Tok {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         const src = p.src;
         const close = std.mem.findScalarPos(u8, src, p.i, '}') orelse return null;
         const body = src[p.i..close];
@@ -209,6 +230,8 @@ const Parser = struct {
     }
 
     fn parse(p: *Parser) Error!void {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         while (p.i < p.src.len) {
             const c = p.src[p.i];
             p.i += 1;
@@ -246,6 +269,8 @@ const Parser = struct {
     }
 
     fn closeGroup(p: *Parser) Error!void {
+        assert(p.i <= p.src.len);
+        assert(p.src.len <= max_len);
         if (!p.operand) try p.out.append(p.a, .empty);
         while (p.ops.pop()) |op| {
             if (op == .group) {
@@ -268,18 +293,24 @@ const Gen = struct {
     code: std.ArrayList(Inst) = .empty,
 
     fn emit(g: *Gen, inst: Inst) Error!u32 {
+        assert(g.code.items.len <= max_program);
+        assert(g.code.items.len <= max_len);
         if (g.code.items.len >= max_program) return error.Limit;
         try g.code.append(g.a, inst);
         return @intCast(g.code.items.len - 1);
     }
 
     fn patch(g: *Gen, outs: []const Patch, target: u32) void {
+        assert(g.code.items.len <= max_program);
+        assert(outs.len <= max_len);
         for (outs) |o| {
             if (o.y) g.code.items[o.pc].y = target else g.code.items[o.pc].x = target;
         }
     }
 
     fn single(g: *Gen, inst: Inst, lo: u32) Error!Frag {
+        assert(g.code.items.len <= max_program);
+        assert(g.code.items.len <= max_len);
         const pc = try g.emit(inst);
         var outs: std.ArrayList(Patch) = .empty;
         try outs.append(g.a, .{ .pc = pc, .y = false });
@@ -287,6 +318,8 @@ const Gen = struct {
     }
 
     fn copy(g: *Gen, f: Frag) Error!Frag {
+        assert(g.code.items.len <= max_program);
+        assert(g.code.items.len <= max_len);
         const base: u32 = @intCast(g.code.items.len);
         const delta = base - f.lo;
         for (f.lo..f.hi) |pc| {
@@ -306,11 +339,15 @@ const Gen = struct {
     }
 
     fn cat(g: *Gen, f1: Frag, f2: Frag) Frag {
+        assert(g.code.items.len <= max_program);
+        assert(g.code.items.len <= max_len);
         g.patch(f1.outs.items, f2.start);
         return .{ .lo = f1.lo, .hi = f2.hi, .start = f1.start, .outs = f2.outs };
     }
 
     fn quest(g: *Gen, f: Frag) Error!Frag {
+        assert(g.code.items.len <= max_program);
+        assert(g.code.items.len <= max_len);
         const pc = try g.emit(.{ .op = .split, .x = f.start });
         var outs = f.outs;
         try outs.append(g.a, .{ .pc = pc, .y = true });
@@ -318,6 +355,8 @@ const Gen = struct {
     }
 
     fn star(g: *Gen, f: Frag, plus: bool) Error!Frag {
+        assert(g.code.items.len <= max_program);
+        assert(g.code.items.len <= max_len);
         const pc = try g.emit(.{ .op = .split, .x = f.start });
         g.patch(f.outs.items, pc);
         var outs: std.ArrayList(Patch) = .empty;
@@ -326,6 +365,8 @@ const Gen = struct {
     }
 
     fn repeat(g: *Gen, f: Frag, min: u32, max: ?u32) Error!Frag {
+        assert(g.code.items.len <= max_program);
+        assert(g.code.items.len <= max_len);
         const total = if (max) |m| m else min + 1;
         if (total == 0) return emptyFrag(g);
         var copies: std.ArrayList(Frag) = .empty;
@@ -346,6 +387,8 @@ const Gen = struct {
 };
 
 fn emptyFrag(g: *Gen) Error!Frag {
+    assert(g.code.items.len <= max_program);
+    assert(g.code.items.len <= max_len);
     const pc = try g.emit(.{ .op = .split });
     g.code.items[pc].y = dangling;
     var outs: std.ArrayList(Patch) = .empty;
@@ -355,6 +398,8 @@ fn emptyFrag(g: *Gen) Error!Frag {
 }
 
 fn generate(g: *Gen, toks: []const Tok) Error!Frag {
+    assert(g.code.items.len <= max_program);
+    assert(toks.len <= max_len);
     var stack: std.ArrayList(Frag) = .empty;
     for (toks) |t| {
         const lo: u32 = @intCast(g.code.items.len);
@@ -406,6 +451,7 @@ fn generate(g: *Gen, toks: []const Tok) Error!Frag {
 
 /// Compiles an extended regular expression. `fold` ignores case.
 pub fn compile(a: Allocator, src: Bytes, fold: bool) Error!Regex {
+    assert(src.len <= max_len);
     var p: Parser = .{ .a = a, .src = src, .fold = fold };
     try p.parse();
     try p.out.append(a, .{ .group = 0 });
@@ -432,6 +478,8 @@ const Vm = struct {
 
     /// Adds `pc` and every instruction it reaches without input, in priority order.
     fn add(vm: *Vm, list: *std.ArrayList(Thread), pc0: u32, caps0: []i32, pos: u32) Error!void {
+        assert(caps0.len <= max_len);
+        assert(caps0.len <= max_len);
         var stack: std.ArrayList(Thread) = .empty;
         try stack.append(vm.a, .{ .pc = pc0, .caps = caps0 });
         for (0..vm.re.code.len * 4 + 4) |_| {
@@ -518,6 +566,7 @@ const Vm = struct {
 /// GNU grep's `-G` reads it: `\(`, `\{`, `\|`, `\+` and `\?` are operators, the bare
 /// characters are literals, and `*` at the start of an expression is a literal.
 pub fn fromBasic(a: Allocator, src: Bytes) Error!Bytes {
+    assert(src.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     var start = true;
@@ -557,6 +606,8 @@ pub fn fromBasic(a: Allocator, src: Bytes) Error!Bytes {
 }
 
 fn bracketEnd(src: Bytes, open: usize) usize {
+    assert(src.len <= max_len);
+    assert(src.len <= max_len);
     var i = open + 1;
     if (i < src.len and src[i] == '^') i += 1;
     if (i < src.len and src[i] == ']') i += 1;
@@ -576,12 +627,16 @@ fn bracketEnd(src: Bytes, open: usize) usize {
 
 /// Finds the leftmost-longest match. Returns each group's span, null for an unset group.
 pub fn search(a: Allocator, re: Regex, s: Bytes) Error!?[]const ?Span {
+    assert(s.len <= max_len);
+    assert(s.len <= max_len);
     return searchAt(a, re, s, 0);
 }
 
 /// Finds the leftmost-longest match that starts at or after `from`, with `^` and word
 /// assertions still reading the whole string.
 pub fn searchAt(a: Allocator, re: Regex, s: Bytes, from: usize) Error!?[]const ?Span {
+    assert(s.len <= max_len);
+    assert(s.len <= max_len);
     const ncap = (re.groups + 1) * 2;
     const marks = try a.alloc(u32, re.code.len);
     @memset(marks, 0);

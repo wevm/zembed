@@ -4,6 +4,8 @@
 //! the parentheses of nested interpolations.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the jq machine holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 
@@ -59,8 +61,10 @@ pub const Token = struct { tag: Tag, text: Bytes = "", line: u32 = 1 };
 pub const Error = error{ OutOfMemory, Syntax };
 
 pub fn tokenize(a: Allocator, src: Bytes) Error![]Token {
+    assert(src.len <= max_len);
     var lx: Lexer = .{ .a = a, .src = src };
     var out: std.ArrayList(Token) = .empty;
+    assert(lx.i == 0);
     for (0..src.len + 2) |_| {
         const t = try lx.next();
         try out.append(a, t);
@@ -80,10 +84,13 @@ const Lexer = struct {
     depths: std.ArrayList(u32) = .empty,
 
     fn peekAt(lx: *const Lexer, k: usize) u8 {
+        assert(lx.i <= lx.src.len);
+        assert(lx.line > 0);
         return if (lx.i + k < lx.src.len) lx.src[lx.i + k] else 0;
     }
 
     fn skip(lx: *Lexer) void {
+        assert(lx.i <= lx.src.len);
         while (lx.i < lx.src.len) {
             const c = lx.src[lx.i];
             if (c == '\n') {
@@ -99,6 +106,8 @@ const Lexer = struct {
     }
 
     fn next(lx: *Lexer) Error!Token {
+        assert(lx.i <= lx.src.len);
+        assert(lx.line > 0);
         lx.skip();
         if (lx.i >= lx.src.len) return .{ .tag = .eof, .line = lx.line };
         const c = lx.src[lx.i];
@@ -135,6 +144,8 @@ const Lexer = struct {
     }
 
     fn word(lx: *Lexer) Bytes {
+        assert(lx.i <= lx.src.len);
+        assert(lx.line > 0);
         const start = lx.i;
         while (lx.i < lx.src.len) {
             const ch = lx.src[lx.i];
@@ -148,6 +159,7 @@ const Lexer = struct {
     }
 
     fn number(lx: *Lexer) Token {
+        assert(lx.i <= lx.src.len);
         const start = lx.i;
         while (lx.i < lx.src.len and (std.ascii.isDigit(lx.src[lx.i]) or lx.src[lx.i] == '.'))
             lx.i += 1;
@@ -165,6 +177,8 @@ const Lexer = struct {
 
     /// Reads string text up to its end or the next interpolation.
     fn string(lx: *Lexer, first: bool) Error!Token {
+        assert(lx.i <= lx.src.len);
+        assert(lx.line > 0);
         var out: std.ArrayList(u8) = .empty;
         while (lx.i < lx.src.len) {
             const c = lx.src[lx.i];
@@ -201,6 +215,8 @@ const Lexer = struct {
     }
 
     fn hex4(lx: *Lexer) Error!u21 {
+        assert(lx.i <= lx.src.len);
+        assert(lx.line > 0);
         if (lx.i + 4 > lx.src.len) return error.Syntax;
         const v = std.fmt.parseInt(u16, lx.src[lx.i .. lx.i + 4], 16) catch return error.Syntax;
         lx.i += 4;
@@ -208,6 +224,8 @@ const Lexer = struct {
     }
 
     fn unicode(lx: *Lexer, out: *std.ArrayList(u8)) Error!void {
+        assert(lx.i <= lx.src.len);
+        assert(lx.line > 0);
         var cp = try lx.hex4();
         if (cp >= 0xd800 and cp < 0xdc00 and lx.peekAt(0) == '\\' and lx.peekAt(1) == 'u') {
             lx.i += 2;
@@ -223,6 +241,8 @@ const Lexer = struct {
     }
 
     fn operator(lx: *Lexer) ?Tag {
+        assert(lx.i <= lx.src.len);
+        assert(lx.line > 0);
         const c = lx.src[lx.i];
         const d = lx.peekAt(1);
         const e = lx.peekAt(2);

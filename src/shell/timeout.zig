@@ -6,6 +6,8 @@
 //! subshell the timeout runs its command in. The timeout then reports 124.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
 const Bytes = []const u8;
@@ -17,6 +19,7 @@ const max_ns: f64 = 9.2e18;
 
 /// Reads a duration with an optional `s`, `m`, `h` or `d` suffix. Returns nanoseconds.
 fn duration(text: Bytes) ?u64 {
+    assert(text.len <= max_len);
     if (text.len == 0 or text.len > 64) return null;
     const infinite = std.mem.eql(u8, text, "inf") or std.mem.eql(u8, text, "infinity");
     if (infinite) return @intFromFloat(max_ns);
@@ -37,6 +40,7 @@ fn duration(text: Bytes) ?u64 {
 }
 
 fn usage(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype, status: u8) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
     const text = a.print("{s}: " ++ fmt ++ "\nTry '{s} --help' for more information.\n", .{name} ++
         args ++ .{name}) catch return status;
@@ -120,6 +124,7 @@ pub fn timeout(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 
 /// The value written in the same word as its option, as `-sKILL` or `--signal=KILL`.
 fn attached(arg: Bytes) ?Bytes {
+    assert(arg.len <= max_len);
     assert(arg.len > 1);
     if (std.mem.findScalar(u8, arg, '=')) |e| return arg[e + 1 ..];
     if (arg[1] != '-' and arg.len > 2) return arg[2..];
@@ -128,6 +133,7 @@ fn attached(arg: Bytes) ?Bytes {
 
 /// The letter of a timeout option that takes a value.
 fn option(arg: Bytes) ?u8 {
+    assert(arg.len <= max_len);
     if (std.mem.startsWith(u8, arg, "--signal")) return 's';
     if (std.mem.startsWith(u8, arg, "--kill-after")) return 'k';
     if (arg[1] == 's' or arg[1] == 'k') return arg[1];

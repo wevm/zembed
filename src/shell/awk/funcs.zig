@@ -4,6 +4,8 @@
 //! locale.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const regex = @import("../regex.zig");
@@ -22,6 +24,7 @@ const slot = code.slot;
 
 /// Runs builtin `index` on the `n` arguments on top of the stack and pushes its result.
 pub fn builtin(vm: *Vm, index: u32, n: u32) Error!void {
+    assert(vm.stack.items.len <= 1 << 20);
     assert(vm.stack.items.len >= n);
     const args = try vm.a.dupe(Item, vm.stack.items[vm.stack.items.len - n ..]);
     vm.stack.shrinkRetainingCapacity(vm.stack.items.len - n);
@@ -36,24 +39,33 @@ pub fn builtin(vm: *Vm, index: u32, n: u32) Error!void {
 }
 
 fn arg(vm: *Vm, args: []const Item, k: usize) Error!Value {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     if (k >= args.len) return .{};
     return vm.deref(args[k]);
 }
 
 fn argStr(vm: *Vm, args: []const Item, k: usize) Error!Bytes {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     return vm.toStr(try arg(vm, args, k));
 }
 
 fn argNum(vm: *Vm, args: []const Item, k: usize) Error!f64 {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     return (try arg(vm, args, k)).toNum();
 }
 
 fn count(s: Bytes) usize {
+    assert(s.len <= max_len);
+    assert(s.len <= max_len);
     return std.unicode.utf8CountCodepoints(s) catch s.len;
 }
 
 /// The byte offset of character `k` in `s`.
 fn offset(s: Bytes, k: usize) usize {
+    assert(s.len <= max_len);
     var i: usize = 0;
     var c: usize = 0;
     while (i < s.len and c < k) : (c += 1) {
@@ -68,6 +80,8 @@ fn num(n: f64) Value {
 }
 
 fn strings(vm: *Vm, index: u32, args: []const Item) Error!Value {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     switch (index) {
         code.fun.length => {
             if (args.len == 0) return num(@floatFromInt(count(vm.record)));
@@ -97,6 +111,7 @@ fn strings(vm: *Vm, index: u32, args: []const Item) Error!Value {
 }
 
 fn substr(vm: *Vm, args: []const Item) Error!Bytes {
+    assert(args.len <= max_len);
     const s = try argStr(vm, args, 0);
     const len: f64 = @floatFromInt(count(s));
     const m = roundEven(try argNum(vm, args, 1));
@@ -127,6 +142,8 @@ fn roundEven(x: f64) f64 {
 }
 
 fn splitFn(vm: *Vm, args: []const Item) Error!Value {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     if (args.len < 2) return vm.fatal("split: requires at least two arguments", .{});
     const s = try argStr(vm, args, 0);
     const arr = try vm.arrayOf(args[1]);
@@ -143,6 +160,8 @@ fn splitFn(vm: *Vm, args: []const Item) Error!Value {
 }
 
 fn splitRegex(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, re: regex.Regex) Error!void {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(s.len <= max_len);
     if (s.len == 0) return;
     var start: usize = 0;
     var from: usize = 0;
@@ -160,6 +179,8 @@ fn splitRegex(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, re: regex.Regex) Er
 }
 
 fn substitute(vm: *Vm, args: []const Item, global: bool) Error!Value {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     if (args.len < 3) return vm.fatal("sub: requires two or three arguments", .{});
     const re = try vm.regexOf(args[0]);
     const repl = try argStr(vm, args, 1);
@@ -195,6 +216,8 @@ fn substitute(vm: *Vm, args: []const Item, global: bool) Error!Value {
 
 /// Appends a `sub` replacement: `&` is the match, `\&` a literal `&`, `\\` a backslash.
 fn replacement(a: Allocator, out: *std.ArrayList(u8), repl: Bytes, matched: Bytes) !void {
+    assert(repl.len <= max_len);
+    assert(matched.len <= max_len);
     var i: usize = 0;
     while (i < repl.len) : (i += 1) {
         const c = repl[i];
@@ -208,6 +231,8 @@ fn replacement(a: Allocator, out: *std.ArrayList(u8), repl: Bytes, matched: Byte
 }
 
 fn matchFn(vm: *Vm, args: []const Item) Error!Value {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     if (args.len < 2) return vm.fatal("match: requires two arguments", .{});
     const s = try argStr(vm, args, 0);
     const re = try vm.regexOf(args[1]);
@@ -235,6 +260,8 @@ fn matchFn(vm: *Vm, args: []const Item) Error!Value {
 }
 
 fn math(vm: *Vm, name: Bytes, args: []const Item) Error!Value {
+    assert(name.len <= max_len);
+    assert(args.len <= max_len);
     const eql = std.mem.eql;
     const x = try argNum(vm, args, 0);
     if (eql(u8, name, "sin")) return num(@sin(x));
@@ -262,6 +289,7 @@ fn math(vm: *Vm, name: Bytes, args: []const Item) Error!Value {
 
 /// A uniform value in [0, 1) from a 64-bit linear congruential generator.
 fn rand(vm: *Vm) f64 {
+    assert(vm.stack.items.len <= 1 << 20);
     vm.rand_state = vm.rand_state *% 6364136223846793005 +% 1442695040888963407;
     const top: u64 = vm.rand_state >> 11;
     const r = @as(f64, @floatFromInt(top)) / 9007199254740992.0;
@@ -270,6 +298,8 @@ fn rand(vm: *Vm) f64 {
 }
 
 fn others(vm: *Vm, name: Bytes, args: []const Item) Error!Value {
+    assert(name.len <= max_len);
+    assert(args.len <= max_len);
     const eql = std.mem.eql;
     if (eql(u8, name, "system")) return num(try io.system(vm, try argStr(vm, args, 0)));
     if (eql(u8, name, "close")) return num(try io.close(vm, try argStr(vm, args, 0)));
@@ -289,6 +319,8 @@ fn others(vm: *Vm, name: Bytes, args: []const Item) Error!Value {
 }
 
 fn bits(vm: *Vm, name: Bytes, args: []const Item) Error!Value {
+    assert(name.len <= max_len);
+    assert(args.len <= max_len);
     const eql = std.mem.eql;
     const x = toBits(try argNum(vm, args, 0));
     if (eql(u8, name, "compl")) return num(@floatFromInt(~x & ((1 << 53) - 1)));
@@ -309,6 +341,8 @@ fn toBits(x: f64) u64 {
 }
 
 fn typeOf(vm: *Vm, args: []const Item) Error!Bytes {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     if (args.len == 0) return "untyped";
     if (vm.arrayIf(args[0]) != null) return "array";
     if (args[0] == .re) return "regexp";
@@ -322,6 +356,8 @@ fn typeOf(vm: *Vm, args: []const Item) Error!Bytes {
 }
 
 fn strtonum(s: Bytes) f64 {
+    assert(s.len <= max_len);
+    assert(s.len <= max_len);
     const t = std.mem.trim(u8, s, " \t\n");
     if (t.len > 2 and t[0] == '0' and (t[1] == 'x' or t[1] == 'X')) {
         var end: usize = 2;
@@ -337,6 +373,8 @@ fn strtonum(s: Bytes) f64 {
 }
 
 fn strftime(vm: *Vm, args: []const Item) Error!Value {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     const fmt = if (args.len > 0) try argStr(vm, args, 0) else "%a %b %e %H:%M:%S %Z %Y";
     const t: i64 = if (args.len > 1) @intFromFloat(std.math.clamp(
         @trunc(try argNum(vm, args, 1)),
@@ -349,6 +387,8 @@ fn strftime(vm: *Vm, args: []const Item) Error!Value {
 }
 
 fn mktime(vm: *Vm, spec: Bytes) Error!Value {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(spec.len <= max_len);
     var parts: [6]i64 = .{ 0, 0, 0, 0, 0, 0 };
     var it = std.mem.tokenizeAny(u8, spec, " \t\n");
     var k: usize = 0;
@@ -359,7 +399,6 @@ fn mktime(vm: *Vm, spec: Bytes) Error!Value {
     if (k < 6) return num(-1);
     const days = daysFromCivil(parts[0], parts[1], parts[2]);
     const secs = days * 86400 + parts[3] * 3600 + parts[4] * 60 + parts[5];
-    _ = vm;
     return num(@floatFromInt(secs));
 }
 
@@ -375,6 +414,8 @@ fn daysFromCivil(year: i64, month: i64, day: i64) i64 {
 }
 
 fn gensub(vm: *Vm, args: []const Item) Error!Value {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     if (args.len < 3) return vm.fatal("gensub: requires three or four arguments", .{});
     const re = try vm.regexOf(args[0]);
     const repl = try argStr(vm, args, 1);
@@ -410,6 +451,8 @@ fn genReplace(
     s: Bytes,
     groups: []const ?regex.Span,
 ) !void {
+    assert(repl.len <= max_len);
+    assert(s.len <= max_len);
     var i: usize = 0;
     while (i < repl.len) : (i += 1) {
         const c = repl[i];
@@ -428,6 +471,8 @@ fn genReplace(
 }
 
 fn asort(vm: *Vm, args: []const Item, indices: bool) Error!Value {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(args.len <= max_len);
     if (args.len == 0) return vm.fatal("asort: requires an array", .{});
     const src = try vm.arrayOf(args[0]);
     const dst = if (args.len > 1) try vm.arrayOf(args[1]) else src;
@@ -447,6 +492,8 @@ fn asort(vm: *Vm, args: []const Item, indices: bool) Error!Value {
 
 /// Orders values as asort does: numbers before strings, numbers by value, strings bytewise.
 fn order(vm: *Vm, p: Value, q: Value) i32 {
+    assert(vm.stack.items.len <= 1 << 20);
+    assert(vm.frames.items.len <= vmod.max_depth);
     const pn = p.tag == .num or p.tag == .strnum or p.tag == .uninit;
     const qn = q.tag == .num or q.tag == .strnum or q.tag == .uninit;
     if (pn and !qn) return -1;

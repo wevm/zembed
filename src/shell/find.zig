@@ -9,6 +9,8 @@
 //! where every test the volume decides is already `true` or `false`.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const glob = @import("glob.zig");
@@ -95,6 +97,8 @@ fn fail(f: *Find, comptime fmt: []const u8, args: anytype) u8 {
 }
 
 fn eql(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
@@ -131,6 +135,7 @@ pub fn find(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 fn startsExpression(arg: Bytes) bool {
+    assert(arg.len <= max_len);
     if (arg.len == 0) return false;
     if (eql(arg, "(") or eql(arg, "!") or eql(arg, ")") or eql(arg, ",")) return true;
     return arg[0] == '-' and arg.len > 1;
@@ -240,6 +245,7 @@ fn option(f: *Find, name: Bytes, value: Bytes) Error!?u8 {
 
 /// Reads one word of the expression and the arguments it takes.
 fn word(f: *Find, args: []const Bytes, k: *usize, arg: Bytes) Error!?Token {
+    assert(args.len <= max_len);
     assert(k.* <= args.len);
     if (eql(arg, "(")) return .open;
     if (eql(arg, ")")) return .close;
@@ -284,6 +290,7 @@ fn word(f: *Find, args: []const Bytes, k: *usize, arg: Bytes) Error!?Token {
 }
 
 fn missing(f: *Find, arg: Bytes) ?Token {
+    assert(arg.len <= max_len);
     _ = fail(f, "missing argument to `{s}'", .{arg});
     return null;
 }
@@ -323,6 +330,7 @@ fn leaf(f: *Find, op: Op, arg: Bytes, value: Bytes) Error!?Node {
 }
 
 fn sizeArg(node: *Node, value: Bytes) bool {
+    assert(value.len <= max_len);
     assert(node.op == .size);
     var v = value;
     if (v.len > 0 and (v[0] == '+' or v[0] == '-')) {
@@ -434,6 +442,7 @@ const Entry = struct { file: File, done: bool = false };
 
 /// Walks one start path, depth first, children in sorted order.
 fn walk(f: *Find, start: Bytes) Error!void {
+    assert(start.len <= max_len);
     assert(start.len > 0);
     const st = f.sh.stat(f.a, start) orelse {
         f.status = fail(f, "\u{2018}{s}\u{2019}: No such file or directory", .{start});
@@ -534,6 +543,7 @@ fn evaluate(f: *Find, file: File) Error!bool {
 
 /// The last component of a path, as `-name` and `%f` read it.
 fn baseName(path: Bytes) Bytes {
+    assert(path.len <= max_len);
     var end = path.len;
     while (end > 1 and path[end - 1] == '/') end -= 1;
     const trimmed = path[0..end];
@@ -544,6 +554,7 @@ fn baseName(path: Bytes) Bytes {
 
 /// The directory part of a path, as `%h` prints it: `.` for a path without a slash.
 fn dirName(path: Bytes) Bytes {
+    assert(path.len <= max_len);
     var end = path.len;
     while (end > 1 and path[end - 1] == '/') end -= 1;
     const slash = std.mem.findScalarLast(u8, path[0..end], '/') orelse return ".";
@@ -623,6 +634,7 @@ fn delete(f: *Find, file: File) Error!bool {
 }
 
 fn quote(f: *Find, out: *std.ArrayList(u8), text: Bytes) Error!void {
+    assert(text.len <= max_len);
     try out.append(f.a, '\'');
     for (text) |c| {
         if (c == '\'') try out.appendSlice(f.a, "'\\''") else try out.append(f.a, c);
@@ -708,7 +720,7 @@ fn leafText(f: *Find, node: Node, file: File, s: *std.ArrayList(u8)) Error!void 
 }
 
 fn execTarget(f: *Find, node: Node, file: File) Error!Bytes {
-    assert(node.op == .exec or node.op == .execdir);
+    assert(std.mem.findScalar(Op, &.{ .exec, .execdir }, node.op) != null);
     assert(file.path.len > 0);
     if (node.op == .exec) return file.path;
     return f.a.print("./{s}", .{baseName(file.path)});
@@ -781,6 +793,7 @@ fn directive(f: *Find, file: File, c: u8) Error!?Bytes {
 /// Writes a `-printf` format for one file: directives with flags, widths and precisions,
 /// and backslash escapes.
 fn format(f: *Find, file: File, fmt: Bytes, out: *std.ArrayList(u8)) Error!void {
+    assert(fmt.len <= max_len);
     var i: usize = 0;
     while (i < fmt.len) {
         const c = fmt[i];

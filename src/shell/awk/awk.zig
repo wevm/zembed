@@ -4,6 +4,8 @@
 //! command.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Bytes = []const u8;
 const interp = @import("../interp.zig");
 const code = @import("code.zig");
@@ -26,6 +28,8 @@ const Options = struct {
 };
 
 fn usage(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const text = sh.alloc().print("awk: " ++ fmt ++ "\n", args) catch return 1;
     sh.write(2, text) catch {};
     sh.write(2, "Usage: awk [POSIX or GNU style options] -f progfile [--] file ...\n" ++
@@ -34,6 +38,7 @@ fn usage(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
 }
 
 fn parseArgs(sh: *Shell, a: std.mem.Allocator, argv: []const Bytes, o: *Options) !?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     var i: usize = 1;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
@@ -74,6 +79,7 @@ fn parseArgs(sh: *Shell, a: std.mem.Allocator, argv: []const Bytes, o: *Options)
 
 /// Runs `awk` with its arguments.
 pub fn awk(sh: *Shell, argv: []const Bytes) interp.Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     var arena: std.heap.ArenaAllocator = .init(sh.gpa);
     defer arena.deinit();
@@ -110,6 +116,7 @@ pub fn awk(sh: *Shell, argv: []const Bytes) interp.Error!u8 {
 }
 
 fn firstLine(s: Bytes) Bytes {
+    assert(s.len <= max_len);
     return s[0 .. std.mem.findScalar(u8, s, '\n') orelse s.len];
 }
 
@@ -119,6 +126,8 @@ fn execute(
     p: *const code.Program,
     o: *const Options,
 ) vmod.Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var vm: Vm = .{
         .a = a,
         .sh = sh,
@@ -172,6 +181,7 @@ fn setup(vm: *Vm, o: *const Options) vmod.Error!void {
 /// The FS an `-F` option names, with escapes decoded as in a string. As in gawk outside
 /// POSIX mode, `-Ft` names the letter.
 fn fieldSep(a: std.mem.Allocator, f: Bytes) !Bytes {
+    assert(f.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < f.len) {

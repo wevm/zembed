@@ -2,6 +2,8 @@
 //! and `tee`. GNU coreutils manual, "yes invocation" and "tee invocation".
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
 const Bytes = []const u8;
@@ -61,6 +63,7 @@ pub fn tee(sh: *Shell, argv: []const Bytes) Error!u8 {
 }
 
 fn usage(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype, status: u8) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
     const text = a.print("{s}: " ++ fmt ++ "\nTry '{s} --help' for more information.\n", .{name} ++
         args ++ .{name}) catch return status;
@@ -71,6 +74,7 @@ fn usage(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype, statu
 
 /// Reads a file operand, where `-` is standard input.
 fn input(sh: *Shell, name: Bytes, path: Bytes) ?Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(name.len > 0);
     if (std.mem.eql(u8, path, "-")) return sh.takeInput();
     return sh.readPath(sh.alloc(), path) catch |e| {
@@ -80,6 +84,7 @@ fn input(sh: *Shell, name: Bytes, path: Bytes) ?Bytes {
 }
 
 fn lines(sh: *Shell, data: Bytes, delim: u8) Error![]const Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
     var list: std.ArrayList(Bytes) = .empty;
     var it = std.mem.splitScalar(u8, data, delim);
     while (it.next()) |line| {
@@ -102,6 +107,8 @@ const Comm = struct {
 };
 
 fn order(o: Comm, x: Bytes, y: Bytes) std.math.Order {
+    assert(x.len <= max_len);
+    assert(y.len <= max_len);
     if (!o.fold) return std.mem.order(u8, x, y);
     for (0..@min(x.len, y.len)) |k| {
         const p = std.ascii.toLower(x[k]);
@@ -114,6 +121,7 @@ fn order(o: Comm, x: Bytes, y: Bytes) std.math.Order {
 /// Compares two sorted files line by line and prints three columns: lines only in the
 /// first, lines only in the second, and lines in both.
 pub fn comm(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     var o: Comm = .{};
     if (try commArgs(sh, argv, &o)) |status| return status;
@@ -161,6 +169,7 @@ pub fn comm(sh: *Shell, argv: []const Bytes) Error!u8 {
 }
 
 fn commLine(sh: *Shell, out: *std.ArrayList(u8), o: Comm, col: usize, line: Bytes) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(col < 3);
     if (!o.show[col]) return;
     for (0..col) |c| if (o.show[c]) try out.appendSlice(sh.alloc(), o.delim);
@@ -169,6 +178,7 @@ fn commLine(sh: *Shell, out: *std.ArrayList(u8), o: Comm, col: usize, line: Byte
 }
 
 fn commArgs(sh: *Shell, argv: []const Bytes, o: *Comm) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     var files: std.ArrayList(Bytes) = .empty;
     var done = false;
@@ -228,6 +238,7 @@ fn visible(buf: *[8]u8, c: u8) Bytes {
 
 /// Reads a byte count with an optional suffix: `k`, `K`, `M`, `G`, or `kB` for 1000.
 fn byteCount(text: Bytes) ?u64 {
+    assert(text.len <= max_len);
     var end: usize = 0;
     while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
     if (end == 0) return null;
@@ -254,6 +265,7 @@ const Cmp = struct {
 };
 
 fn cmpArgs(sh: *Shell, argv: []const Bytes, o: *Cmp) ?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     var operands: [4]Bytes = undefined;
     var n: usize = 0;
@@ -305,20 +317,24 @@ fn cmpArgs(sh: *Shell, argv: []const Bytes, o: *Cmp) ?u8 {
 }
 
 fn eql(a: Bytes, b: Bytes) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return std.mem.eql(u8, a, b);
 }
 
 /// Reads `SKIP` or `SKIP1:SKIP2`.
 fn skips(v: Bytes) ?[2]u64 {
+    assert(v.len <= max_len);
     const colon = std.mem.findScalar(u8, v, ':');
     const first = byteCount(v[0 .. colon orelse v.len]) orelse return null;
     const second = if (colon) |c| byteCount(v[c + 1 ..]) orelse return null else first;
-    assert(colon == null or colon.? < v.len);
+    if (colon) |c| assert(c < v.len);
     return .{ first, second };
 }
 
 /// Compares two files byte by byte. Returns 0 when equal, 1 when they differ, 2 on trouble.
 pub fn cmp(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     const a = sh.alloc();
     var o: Cmp = .{};
@@ -404,7 +420,7 @@ fn catShow(
     f: CatFlags,
     state: *CatState,
 ) Error!void {
-    assert(f.v or f.e or f.t or f.n or f.b or f.s);
+    assert(data.len <= max_len);
     for (data) |c| {
         if (state.start) {
             const blank = c == '\n';
@@ -446,6 +462,7 @@ fn catShow(
 
 /// Runs `cat`: each operand in order, `-` standard input, with GNU's display flags.
 pub fn cat(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     const a = sh.alloc();
     var f: CatFlags = .{};

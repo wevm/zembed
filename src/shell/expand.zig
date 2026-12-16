@@ -10,6 +10,8 @@
 //! even when `x` is set, where bash runs it only when needed.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const files = @import("files");
 const syntax = @import("syntax.zig");
 const vars = @import("vars.zig");
@@ -43,6 +45,7 @@ pub const Builder = struct {
     }
 
     fn add(b: *Builder, a: Allocator, bytes: Bytes, flag: u8) Error!void {
+        assert(bytes.len <= max_len);
         const f = try b.top(a);
         try f.bytes.appendSlice(a, bytes);
         try f.flags.appendNTimes(a, flag, bytes.len);
@@ -145,12 +148,14 @@ pub const Expander = struct {
     mode: Mode = .fields,
 
     fn builder(e: *Expander) Error!u32 {
+        assert(e.tasks.items.len <= max_tasks);
         try e.builders.append(e.a, .{});
         assert(e.builders.items.len > 0);
         return @intCast(e.builders.items.len - 1);
     }
 
     fn push(e: *Expander, t: Task) Error!void {
+        assert(e.tasks.items.len <= max_tasks);
         if (e.tasks.items.len >= max_tasks) return error.Limit;
         try e.tasks.append(e.a, t);
         assert(e.tasks.items.len <= max_tasks);
@@ -158,6 +163,8 @@ pub const Expander = struct {
 
     /// Expands `raw` into builder `out`, with every nested task, before it returns.
     fn run(e: *Expander, w: WordTask) Error!void {
+        assert(e.tasks.items.len <= max_tasks);
+        assert(e.builders.items.len <= max_len);
         const floor = e.tasks.items.len;
         try e.push(.{ .word = w });
         for (0..1 << 24) |_| {
@@ -189,6 +196,8 @@ fn isNameChar(c: u8) bool {
 }
 
 fn nameEnd(raw: Bytes, start: u32) u32 {
+    assert(raw.len <= max_len);
+    assert(raw.len <= max_len);
     var j = start;
     while (j < raw.len and isNameChar(raw[j])) j += 1;
     return j;
@@ -196,6 +205,8 @@ fn nameEnd(raw: Bytes, start: u32) u32 {
 
 /// The flag of bytes an expansion produces in this context.
 fn expFlag(e: *const Expander, dq: bool) u8 {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     if (dq) return quoted;
     return if (e.mode == .fields) split else 0;
 }
@@ -211,6 +222,8 @@ fn wordAt(e: *Expander, index: usize) *WordTask {
 }
 
 fn stepWord(e: *Expander, index: usize) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     const bound = e.tasks.items[index].word.raw.len + 1;
     for (0..bound) |_| {
         const t = wordAt(e, index);
@@ -224,12 +237,14 @@ fn stepWord(e: *Expander, index: usize) Error!void {
 }
 
 fn bld(e: *Expander, index: u32) *Builder {
+    assert(e.tasks.items.len <= max_tasks);
     assert(index < e.builders.items.len);
     return &e.builders.items[index];
 }
 
 /// Handles the construct at the word task's cursor. Returns true when it pushed a task.
 fn wordChar(e: *Expander, index: usize) Error!bool {
+    assert(e.tasks.items.len <= max_tasks);
     const t = wordAt(e, index);
     const raw = t.raw;
     const i = t.i;
@@ -336,18 +351,22 @@ fn tilde(e: *Expander, t: *WordTask) Error!bool {
 }
 
 fn findSub(e: *const Expander, text: Bytes) Bytes {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(text.len <= max_len);
     const at = @intFromPtr(text.ptr);
     for (e.subs) |s| if (s.at == at) return s.text;
     return "";
 }
 
 fn emitSub(e: *Expander, index: u32, text: Bytes, dq: bool) Error!void {
+    assert(text.len <= max_len);
     const value = std.mem.trimEnd(u8, findSub(e, text), "\n");
     try bld(e, index).add(e.a, value, expFlag(e, dq));
     assert(index < e.builders.items.len);
 }
 
 fn dollar(e: *Expander, index: usize) Error!bool {
+    assert(e.tasks.items.len <= max_tasks);
     const t = wordAt(e, index);
     const raw = t.raw;
     const i = t.i;
@@ -400,6 +419,8 @@ fn dollar(e: *Expander, index: usize) Error!bool {
 }
 
 fn dollarOpen(e: *Expander, index: usize) Error!bool {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     const t = wordAt(e, index);
     const raw = t.raw;
     const i = t.i;
@@ -429,11 +450,15 @@ fn dollarOpen(e: *Expander, index: usize) Error!bool {
 }
 
 fn badSub(e: *Expander, text: Bytes) Error {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(text.len <= max_len);
     e.sh.report("{s}: bad substitution", .{text});
     return error.Expansion;
 }
 
 fn simpleParam(e: *Expander, index: usize, name: Bytes) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(name.len <= max_len);
     const t = wordAt(e, index);
     const dq = t.base or t.dq;
     const target = t.out;
@@ -443,6 +468,8 @@ fn simpleParam(e: *Expander, index: usize, name: Bytes) Error!void {
 }
 
 fn checkSet(e: *Expander, name: Bytes, v: Val) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(name.len <= max_len);
     if (v.set or !e.sh.env.options.nounset) return;
     if (std.mem.eql(u8, name, "@") or std.mem.eql(u8, name, "*")) return;
     e.sh.report("{s}: unbound variable", .{name});
@@ -451,6 +478,7 @@ fn checkSet(e: *Expander, name: Bytes, v: Val) Error!void {
 
 /// Appends a value. Returns true when `"$@"` produced no fields.
 fn emit(e: *Expander, index: u32, dq: bool, v: Val) Error!bool {
+    assert(e.tasks.items.len <= max_tasks);
     const flag = expFlag(e, dq);
     if (!v.array) {
         if (v.list.len > 0) try bld(e, index).add(e.a, v.list[0], flag);
@@ -474,6 +502,7 @@ fn emit(e: *Expander, index: u32, dq: bool, v: Val) Error!bool {
 
 /// A here-document body: `\` quotes only `$`, `` ` ``, `\` and newline, and quotes are bytes.
 fn heredocChar(e: *Expander, index: usize) Error!bool {
+    assert(e.tasks.items.len <= max_tasks);
     const t = wordAt(e, index);
     const raw = t.raw;
     const i = t.i;
@@ -522,6 +551,7 @@ fn hexValue(c: u8) ?u8 {
 
 /// Decodes the body of `$'...'`, as bash's `ansicstr` does.
 pub fn ansi(a: Allocator, text: Bytes) Error!Bytes {
+    assert(text.len <= max_len);
     var o: std.ArrayList(u8) = .empty;
     var i: u32 = 0;
     while (i < text.len) {
@@ -556,6 +586,7 @@ pub fn ansi(a: Allocator, text: Bytes) Error!Bytes {
 }
 
 fn ansiNumeric(a: Allocator, o: *std.ArrayList(u8), text: Bytes, at: u32, n: u8) Error!u32 {
+    assert(text.len <= max_len);
     var i = at;
     switch (n) {
         '0'...'7' => {
@@ -613,6 +644,8 @@ const operators = [_]Bytes{
 };
 
 fn nameAt(inner: Bytes, i: u32) u32 {
+    assert(inner.len <= max_len);
+    assert(inner.len <= max_len);
     if (i >= inner.len) return i;
     const c = inner[i];
     if (isNameStart(c)) return nameEnd(inner, i);
@@ -625,6 +658,7 @@ fn nameAt(inner: Bytes, i: u32) u32 {
 }
 
 fn subEnd(inner: Bytes, i: u32) ?u32 {
+    assert(inner.len <= max_len);
     assert(inner[i] == '[');
     var depth: u32 = 0;
     var j = i;
@@ -644,6 +678,8 @@ fn subEnd(inner: Bytes, i: u32) ?u32 {
 
 /// Returns the index of the first `sep` outside quotes and substitutions.
 fn topSplit(arg: Bytes, sep: u8) ?u32 {
+    assert(arg.len <= max_len);
+    assert(arg.len <= max_len);
     var j: u32 = 0;
     while (j < arg.len) {
         if (arg[j] == sep) return j;
@@ -653,6 +689,8 @@ fn topSplit(arg: Bytes, sep: u8) ?u32 {
 }
 
 fn parseSpec(inner: Bytes) ?Spec {
+    assert(inner.len <= max_len);
+    assert(inner.len <= max_len);
     var s: Spec = .{ .name = "", .text = inner };
     var i: u32 = 0;
     if (inner.len == 0) return null;
@@ -681,6 +719,7 @@ fn parseSpec(inner: Bytes) ?Spec {
 }
 
 fn operator(spec: Spec, rest: Bytes) ?Spec {
+    assert(rest.len <= max_len);
     var s = spec;
     if (rest.len == 0) return s;
     if (s.length) return null;
@@ -717,12 +756,15 @@ fn operator(spec: Spec, rest: Bytes) ?Spec {
 }
 
 fn one(a: Allocator, text: Bytes) Error!Val {
+    assert(text.len <= max_len);
+    assert(text.len <= max_len);
     const list = try a.alloc(Bytes, 1);
     list[0] = text;
     return .{ .list = list, .set = true };
 }
 
 fn lookup(e: *Expander, name: Bytes, key: ?Bytes) Error!Val {
+    assert(name.len <= max_len);
     const sh = e.sh;
     assert(name.len > 0);
     if (std.ascii.isDigit(name[0])) {
@@ -757,10 +799,13 @@ fn paramAt(e: *Expander, index: usize) *ParamTask {
 
 /// Pushes a word task for an operand. The task may reallocate the task list.
 fn operand(e: *Expander, raw: Bytes, target: u32, dq: bool) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(raw.len <= max_len);
     try e.push(.{ .word = .{ .raw = raw, .dq = false, .base = dq, .out = target } });
 }
 
 fn stepParam(e: *Expander, index: usize) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
     const p = paramAt(e, index);
     switch (p.phase) {
         0 => {
@@ -786,11 +831,15 @@ fn stepParam(e: *Expander, index: usize) Error!void {
 }
 
 fn textOf(e: *Expander, index: u32) Error!Bytes {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     const f = try bld(e, index).joined(e.a);
     return f.bytes.items;
 }
 
 fn resolve(e: *Expander, index: usize) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     var p = paramAt(e, index);
     if (p.spec.sub != null and p.key == null) p.key = try textOf(e, p.tmp);
     const spec = p.spec;
@@ -836,6 +885,7 @@ fn isNull(v: Val) bool {
 }
 
 fn finish(e: *Expander, index: usize, v: Val) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
     const p = paramAt(e, index);
     const target = p.out;
     const dq = p.dq;
@@ -845,6 +895,8 @@ fn finish(e: *Expander, index: usize, v: Val) Error!void {
 }
 
 fn markAtEmpty(e: *Expander, target: u32) void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     var k = e.tasks.items.len;
     while (k > 0) {
         k -= 1;
@@ -859,6 +911,8 @@ fn markAtEmpty(e: *Expander, target: u32) void {
 }
 
 fn finishAssign(e: *Expander, index: usize) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     const p = paramAt(e, index);
     const value = try textOf(e, p.tmp);
     const spec = p.spec;
@@ -871,6 +925,8 @@ fn finishAssign(e: *Expander, index: usize) Error!void {
 }
 
 fn finishError(e: *Expander, index: usize) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     const p = paramAt(e, index);
     const message = try textOf(e, p.tmp);
     const spec = p.spec;
@@ -887,6 +943,8 @@ fn isAll(key: ?Bytes) bool {
 }
 
 fn indirect(e: *Expander, spec: Spec, key: ?Bytes) Error!Val {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     if (isAll(key)) return e.sh.keys(e.a, spec.name, key.?[0] == '*');
     const named = e.sh.env.vars.get(spec.name);
     if (key == null and named != null and named.?.attrs.nameref and !named.?.attrs.unset) {
@@ -924,6 +982,7 @@ fn mapList(
     f: *const fn (*Expander, Bytes, u8) Error!Bytes,
     arg: u8,
 ) Error!Val {
+    assert(e.tasks.items.len <= max_tasks);
     const list = try e.a.alloc(Bytes, v.list.len);
     for (v.list, list) |s, *o| o.* = try f(e, s, arg);
     var r = v;
@@ -933,6 +992,7 @@ fn mapList(
 }
 
 fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
+    assert(e.tasks.items.len <= max_tasks);
     _ = key;
     if (spec.op.len == 2 and spec.op[0] == '!') return e.sh.names(
         e.a,
@@ -956,6 +1016,7 @@ fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
 
 /// Counts the UTF-8 characters of `s`, each invalid byte as one.
 pub fn chars(s: Bytes) u32 {
+    assert(s.len <= max_len);
     var n: u32 = 0;
     var i: u32 = 0;
     while (i < s.len) : (n += 1) {
@@ -968,6 +1029,7 @@ pub fn chars(s: Bytes) u32 {
 
 /// Returns the byte offset of character `k` in `s`, or its length.
 fn charOffset(s: Bytes, k: u32) u32 {
+    assert(s.len <= max_len);
     var n: u32 = 0;
     var i: u32 = 0;
     while (i < s.len and n < k) : (n += 1) {
@@ -979,6 +1041,8 @@ fn charOffset(s: Bytes, k: u32) u32 {
 }
 
 fn transform(e: *Expander, s: Bytes, letter: u8) Error!Bytes {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(s.len <= max_len);
     switch (letter) {
         'Q' => return quote(e.a, s),
         'E' => return ansi(e.a, s),
@@ -1001,6 +1065,7 @@ fn transform(e: *Expander, s: Bytes, letter: u8) Error!Bytes {
 
 /// Quotes `s` in `$'...'`, as bash's `ansic_quote` does for text with control characters.
 pub fn ansiQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
+    assert(s.len <= max_len);
     var o: std.ArrayList(u8) = .empty;
     try o.appendSlice(a, "$'");
     var i: usize = 0;
@@ -1042,6 +1107,7 @@ pub fn ansiQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
 
 /// Quotes `s` for reuse as shell input, as bash's `${x@Q}` does.
 pub fn quote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
+    assert(s.len <= max_len);
     var o: std.ArrayList(u8) = .empty;
     var control = false;
     for (s) |c| control = control or c < 0x20 or c == 0x7f;
@@ -1055,6 +1121,8 @@ pub fn quote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
 }
 
 fn startPattern(e: *Expander, index: usize) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     const p = paramAt(e, index);
     const spec = p.spec;
     p.phase = 4;
@@ -1069,6 +1137,8 @@ fn startPattern(e: *Expander, index: usize) Error!void {
 }
 
 fn compiled(e: *Expander, index: u32) Error!glob.Pattern {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     const f = try bld(e, index).joined(e.a);
     const q = try e.a.alloc(bool, f.bytes.items.len);
     for (f.flags.items, q) |flag, *b| b.* = flag & quoted != 0;
@@ -1076,6 +1146,8 @@ fn compiled(e: *Expander, index: u32) Error!glob.Pattern {
 }
 
 fn finishPattern(e: *Expander, index: usize) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     const p = paramAt(e, index).*;
     const op = p.spec.op;
     if (std.mem.eql(u8, op, ":")) return finish(e, index, try substring(e, p));
@@ -1100,6 +1172,7 @@ fn removePrefix(
     longest: bool,
     nocase: bool,
 ) Error!Bytes {
+    assert(s.len <= max_len);
     var ends: std.ArrayList(u32) = .empty;
     try glob.endsOf(a, pat, s, 0, nocase, &ends);
     if (ends.items.len == 0) return s;
@@ -1110,6 +1183,8 @@ fn removePrefix(
 }
 
 fn matchesFrom(a: Allocator, pat: glob.Pattern, s: Bytes, from: u32, nocase: bool) Error!bool {
+    assert(s.len <= max_len);
+    assert(s.len <= max_len);
     var ends: std.ArrayList(u32) = .empty;
     try glob.endsOf(a, pat, s, from, nocase, &ends);
     return std.mem.findScalar(u32, ends.items, @intCast(s.len)) != null;
@@ -1122,6 +1197,8 @@ fn removeSuffix(
     longest: bool,
     nocase: bool,
 ) Error!Bytes {
+    assert(s.len <= max_len);
+    assert(s.len <= max_len);
     const n: u32 = @intCast(s.len);
     var k: u32 = 0;
     while (k <= n) : (k += 1) {
@@ -1132,6 +1209,8 @@ fn removeSuffix(
 }
 
 fn longestAt(a: Allocator, pat: glob.Pattern, s: Bytes, from: u32) Error!?u32 {
+    assert(s.len <= max_len);
+    assert(s.len <= max_len);
     var ends: std.ArrayList(u32) = .empty;
     try glob.endsOf(a, pat, s, from, false, &ends);
     if (ends.items.len == 0) return null;
@@ -1141,6 +1220,8 @@ fn longestAt(a: Allocator, pat: glob.Pattern, s: Bytes, from: u32) Error!?u32 {
 }
 
 fn replacement(e: *Expander, p: ParamTask, matched: Bytes, o: *std.ArrayList(u8)) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(matched.len <= max_len);
     const f = try bld(e, p.tmp2).joined(e.a);
     for (f.bytes.items, f.flags.items) |c, flag| {
         if (c == '&' and flag & quoted == 0 and e.sh.env.options.patsub_replacement) {
@@ -1150,6 +1231,8 @@ fn replacement(e: *Expander, p: ParamTask, matched: Bytes, o: *std.ArrayList(u8)
 }
 
 fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(s.len <= max_len);
     const op = p.spec.op;
     const anchor: u8 = if (op.len == 2) op[1] else 0;
     var o: std.ArrayList(u8) = .empty;
@@ -1188,6 +1271,7 @@ fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
 }
 
 fn caseMod(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes {
+    assert(s.len <= max_len);
     const op = p.spec.op;
     const upper = op[0] == '^';
     const all = op.len == 2;
@@ -1203,6 +1287,8 @@ fn caseMod(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
 }
 
 fn substring(e: *Expander, p: ParamTask) Error!Val {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     const offset = try e.sh.arith(e.a, try textOf(e, p.tmp));
     const length: ?i64 = if (p.spec.arg2 != null) try e.sh.arith(
         e.a,
@@ -1274,6 +1360,8 @@ const Group = struct { open: u32, close: u32, commas: std.ArrayList(u32) };
 
 /// Finds the first brace group that expands: one with a comma or a sequence.
 fn braceGroup(a: Allocator, raw: Bytes, from: u32) Error!?Group {
+    assert(raw.len <= max_len);
+    assert(raw.len <= max_len);
     var i = from;
     while (i < raw.len) {
         if (raw[i] != '{' or (i > 0 and raw[i - 1] == '$')) {
@@ -1307,6 +1395,8 @@ fn braceGroup(a: Allocator, raw: Bytes, from: u32) Error!?Group {
 const Seq = struct { first: i64, last: i64, step: i64, width: u32, letters: bool };
 
 fn sequence(body: Bytes) ?Seq {
+    assert(body.len <= max_len);
+    assert(body.len <= max_len);
     var parts = std.mem.splitSequence(u8, body, "..");
     const a = parts.next() orelse return null;
     const b = parts.next() orelse return null;
@@ -1353,6 +1443,8 @@ fn seqItems(a: Allocator, s: Seq, items: *std.ArrayList(Bytes)) Error!void {
 
 /// Expands every brace group of a word, in order.
 pub fn braces(a: Allocator, raw: Bytes) Error![]const Bytes {
+    assert(raw.len <= max_len);
+    assert(raw.len <= max_len);
     var done: std.ArrayList(Bytes) = .empty;
     var todo: std.ArrayList(Bytes) = .empty;
     try todo.append(a, raw);
@@ -1389,6 +1481,8 @@ pub fn braces(a: Allocator, raw: Bytes) Error![]const Bytes {
 }
 
 fn isIfs(ifs: Bytes, c: u8, flag: u8) bool {
+    assert(ifs.len <= max_len);
+    assert(ifs.len <= max_len);
     return flag & split != 0 and std.mem.findScalar(u8, ifs, c) != null;
 }
 
@@ -1398,6 +1492,7 @@ fn isWhite(c: u8) bool {
 
 /// Splits a field on the IFS bytes that came from unquoted expansions.
 fn splitField(a: Allocator, ifs: Bytes, f: Field, o: *std.ArrayList(Field)) Error!void {
+    assert(ifs.len <= max_len);
     const bytes = f.bytes.items;
     const flags = f.flags.items;
     var cur: Field = .{ .kept = f.kept };
@@ -1430,11 +1525,15 @@ fn quotedOf(a: Allocator, f: Field) Error![]bool {
 }
 
 fn lessThan(_: void, x: Bytes, y: Bytes) bool {
+    assert(x.len <= max_len);
+    assert(y.len <= max_len);
     return std.mem.lessThan(u8, x, y);
 }
 
 /// Expands a pattern against the volume. Returns null when nothing matches.
 fn pathnames(e: *Expander, f: Field) Error!?[]const Bytes {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
     const a = e.a;
     const bytes = f.bytes.items;
     const q = try quotedOf(a, f);
@@ -1468,11 +1567,14 @@ fn pathnames(e: *Expander, f: Field) Error!?[]const Bytes {
 }
 
 fn join(a: Allocator, base: Bytes, comp: Bytes, slash: bool) Error!Bytes {
+    assert(base.len <= max_len);
+    assert(comp.len <= max_len);
     const sep: Bytes = if (slash) "/" else "";
     return std.mem.concat(a, u8, &.{ base, comp, sep });
 }
 
 fn existing(e: *Expander, paths: []const Bytes) Error!std.ArrayList(Bytes) {
+    assert(paths.len <= max_len);
     var o: std.ArrayList(Bytes) = .empty;
     for (paths) |p| if (e.sh.exists(e.a, p)) try o.append(e.a, p);
     assert(o.items.len <= paths.len);
@@ -1486,6 +1588,7 @@ fn matchDir(
     q: []const bool,
     dir_only: bool,
 ) Error!std.ArrayList(Bytes) {
+    assert(dirs.len <= max_len);
     const a = e.a;
     const opts = e.sh.env.options;
     var o: std.ArrayList(Bytes) = .empty;
@@ -1507,6 +1610,8 @@ fn matchDir(
 
 /// Runs a word through every expansion that produces fields.
 fn wordFields(e: *Expander, raw: Bytes, o: *std.ArrayList(Bytes)) Error!void {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(raw.len <= max_len);
     const index = try e.builder();
     try e.run(.{ .raw = raw, .dq = false, .base = false, .out = index });
     var pieces: std.ArrayList(Field) = .empty;
@@ -1535,6 +1640,8 @@ pub fn fields(
     subs: []const interp.Sub,
     words: []const syntax.Word,
 ) Error![]const Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var e: Expander = .{ .sh = sh, .a = a, .subs = subs };
     var o: std.ArrayList(Bytes) = .empty;
     for (words) |w| {
@@ -1554,6 +1661,8 @@ pub fn field(
     raw: Bytes,
     options: StringOptions,
 ) Error!Field {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var e: Expander = .{ .sh = sh, .a = a, .subs = subs, .mode = options.mode };
     const index = try e.builder();
     const heredoc = options.mode == .heredoc;
@@ -1579,12 +1688,16 @@ pub fn string(
     raw: Bytes,
     options: StringOptions,
 ) Error!Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const f = try field(sh, a, subs, raw, options);
     return f.bytes.items;
 }
 
 /// Compiles a word as a pattern: quoted bytes match themselves.
 pub fn pattern(sh: *Shell, a: Allocator, subs: []const interp.Sub, raw: Bytes) Error!glob.Pattern {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const f = try field(sh, a, subs, raw, .{ .mode = .pattern });
     return glob.compile(a, f.bytes.items, try quotedOf(a, f), sh.env.options.extglob);
 }

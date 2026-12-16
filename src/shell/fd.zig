@@ -5,6 +5,8 @@
 //! executable, link and time filters match nothing.
 const std = @import("std");
 const assert = std.debug.assert;
+/// The longest slice a command holds: its offsets and lengths fit in 32 bits.
+const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const interp = @import("interp.zig");
@@ -50,6 +52,8 @@ const Hit = struct { path: Bytes, dir: bool };
 
 /// Reports a usage error as clap words it. Returns status 2.
 fn clap(sh: *Shell, comptime fmt: []const u8, args: anytype, usage: ?Bytes) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     const head = a.print("error: " ++ fmt ++ "\n\n", args) catch return 2;
     const tail = if (usage) |u| a.print("Usage: {s}\n\n", .{u}) catch "" else "";
@@ -60,12 +64,15 @@ fn clap(sh: *Shell, comptime fmt: []const u8, args: anytype, usage: ?Bytes) u8 {
 }
 
 fn fail(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const text = sh.alloc().print("[fd error]: " ++ fmt ++ "\n", args) catch return 1;
     sh.write(2, text) catch {};
     return 1;
 }
 
 fn sizeArg(text: Bytes) ?Size {
+    assert(text.len <= max_len);
     if (text.len < 2) return null;
     var s: Size = .{ .op = .exactly, .bytes = 0 };
     var t = text;
@@ -77,6 +84,7 @@ fn sizeArg(text: Bytes) ?Size {
     while (k < t.len and std.ascii.isDigit(t[k])) k += 1;
     if (k == 0 or k == t.len) return null;
     const n = std.fmt.parseInt(u64, t[0..k], 10) catch return null;
+    assert(k < t.len);
     const units = [_]struct { u: Bytes, m: u64 }{
         .{ .u = "b", .m = 1 },        .{ .u = "k", .m = 1000 },
         .{ .u = "m", .m = 1000_000 }, .{ .u = "g", .m = 1000_000_000 },
@@ -92,6 +100,8 @@ fn sizeArg(text: Bytes) ?Size {
 
 /// Applies a flag that takes a value. Returns an exit status on a bad value.
 fn valued(sh: *Shell, a: Allocator, o: *Options, name: Bytes, v: Bytes) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const eql = std.mem.eql;
     if (eql(u8, name, "type")) {
         const t: u8 = if (v.len > 0) v[0] else 0;
@@ -148,6 +158,8 @@ fn valued(sh: *Shell, a: Allocator, o: *Options, name: Bytes, v: Bytes) Error!?u
 }
 
 fn flag(o: *Options, name: Bytes) bool {
+    assert(o.patterns.items.len <= max_len);
+    assert(o.paths.items.len <= max_len);
     const eql = std.mem.eql;
     if (eql(u8, name, "hidden")) o.walk.hidden = true else if (eql(u8, name, "no-hidden")) {
         o.walk.hidden = false;
@@ -191,6 +203,8 @@ fn flag(o: *Options, name: Bytes) bool {
 }
 
 fn noIgnore(o: *Options, off: bool) void {
+    assert(o.patterns.items.len <= max_len);
+    assert(o.paths.items.len <= max_len);
     o.walk.vcs = !off;
     o.walk.dot = !off;
     o.walk.parent = !off;
@@ -223,6 +237,8 @@ fn shortName(c: u8) Bytes {
 }
 
 fn takesValue(name: Bytes) bool {
+    assert(name.len > 0);
+    assert(name.len <= max_len);
     const names = [_]Bytes{
         "type",        "extension",      "max-depth",      "min-depth",   "exact-depth",
         "exclude",     "ignore-contain", "size",           "format",      "base-directory",
@@ -236,14 +252,18 @@ fn takesValue(name: Bytes) bool {
 
 /// Reads a command after `-x` or `-X` up to `;` or the end.
 fn command(argv: []const Bytes, i: *usize) []const Bytes {
+    assert(argv.len <= max_len);
     const start = i.* + 1;
     var end = start;
     while (end < argv.len and !std.mem.eql(u8, argv[end], ";")) end += 1;
     i.* = end;
+    assert(end >= start);
     return argv[start..end];
 }
 
 fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var positional: std.ArrayList(Bytes) = .empty;
     var i: usize = 1;
     var dashdash = false;
@@ -279,6 +299,8 @@ fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) Error!?
 }
 
 fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const arg = argv[i.*];
     if (arg[1] != '-') {
         var k: usize = 1;
@@ -304,6 +326,7 @@ fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize)
     }
     const eq = std.mem.findScalar(u8, arg, '=');
     const name = arg[2 .. eq orelse arg.len];
+    assert(name.len + 2 <= arg.len);
     if (std.mem.eql(u8, name, "version")) {
         try sh.write(1, "fd 10.5.1\n");
         return 0;
@@ -330,6 +353,7 @@ fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize)
 }
 
 fn hasUpper(p: Bytes) bool {
+    assert(p.len <= max_len);
     var i: usize = 0;
     while (i < p.len) : (i += 1) {
         if (p[i] == '\\') {
@@ -343,6 +367,9 @@ fn hasUpper(p: Bytes) bool {
 
 /// Compiles one pattern, a regex, a glob or a fixed string.
 fn compile(a: Allocator, o: *const Options, p: Bytes) regex.Error!regex.Regex {
+    assert(p.len <= max_len);
+    assert(o.patterns.items.len <= max_len);
+    assert(o.paths.items.len <= max_len);
     const fold = switch (o.case) {
         .sensitive => false,
         .insensitive => true,
@@ -381,6 +408,8 @@ fn compile(a: Allocator, o: *const Options, p: Bytes) regex.Error!regex.Regex {
 /// Orders paths as fd does, component by component: `/` sorts before every other byte.
 fn pathLess(_: void, x: Hit, y: Hit) bool {
     const n = @min(x.path.len, y.path.len);
+    assert(n <= x.path.len);
+    assert(n <= y.path.len);
     for (x.path[0..n], y.path[0..n]) |p, q| {
         if (p == q) continue;
         if (p == '/') return true;
@@ -393,17 +422,23 @@ fn pathLess(_: void, x: Hit, y: Hit) bool {
 const Compiled = struct { patterns: []const regex.Regex, excludes: []const regex.Regex };
 
 fn basename(p: Bytes) Bytes {
+    assert(p.len <= max_len);
     const t = std.mem.trimEnd(u8, p, "/");
+    assert(t.len <= p.len);
     return if (std.mem.findScalarLast(u8, t, '/')) |k| t[k + 1 ..] else t;
 }
 
 fn dirname(p: Bytes) Bytes {
+    assert(p.len <= max_len);
     const k = std.mem.findScalarLast(u8, p, '/') orelse return ".";
+    assert(k < p.len);
     return if (k == 0) "/" else p[0..k];
 }
 
 fn stem(p: Bytes) Bytes {
+    assert(p.len <= max_len);
     const k = std.mem.findScalarLast(u8, p, '.') orelse return p;
+    assert(k < p.len);
     const slash = std.mem.findScalarLast(u8, p, '/');
     if (slash != null and k < slash.?) return p;
     if (k == 0 or (slash != null and k == slash.? + 1)) return p;
@@ -419,6 +454,8 @@ fn passes(
     e: walk.Entry,
     abs: Bytes,
 ) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (e.depth < o.min_depth) return false;
     const name = basename(e.path);
     if (o.types.items.len > 0) {
@@ -457,6 +494,8 @@ fn passes(
 }
 
 fn excluded(a: Allocator, c: Compiled, rel: Bytes) Error!bool {
+    assert(c.excludes.len <= max_len);
+    assert(rel.len <= max_len);
     for (c.excludes) |re| {
         if (try regex.search(a, re, rel) != null) return true;
         var end = rel.len;
@@ -478,6 +517,8 @@ fn search(
     shown: Bytes,
     out: *std.ArrayList(Hit),
 ) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var entries: std.ArrayList(walk.Entry) = .empty;
     try walk.walk(sh, a, root, shown, &o.walk, &entries);
     const skip = if (shown.len == 0) 0 else shown.len + @intFromBool(shown[shown.len - 1] != '/');
@@ -507,6 +548,8 @@ fn search(
 
 /// Replaces fd's placeholders in one argument. Returns null when it has none.
 fn placeholders(a: Allocator, arg: Bytes, path: Bytes) Allocator.Error!?Bytes {
+    assert(arg.len <= max_len);
+    assert(path.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
     var any = false;
     var i: usize = 0;
@@ -535,7 +578,9 @@ fn placeholders(a: Allocator, arg: Bytes, path: Bytes) Allocator.Error!?Bytes {
 }
 
 fn quote(a: Allocator, out: *std.ArrayList(u8), arg: Bytes) Allocator.Error!void {
+    assert(arg.len <= max_len);
     try out.append(a, '\'');
+    assert(out.items.len > 0);
     for (arg) |ch| {
         if (ch == '\'') try out.appendSlice(a, "'\\''") else try out.append(a, ch);
     }
@@ -544,6 +589,8 @@ fn quote(a: Allocator, out: *std.ArrayList(u8), arg: Bytes) Allocator.Error!void
 
 /// Runs one command line in a nested shell. Returns its status, 1 for a missing command.
 fn run(sh: *Shell, a: Allocator, o: *const Options, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var line: std.ArrayList(u8) = .empty;
     if (o.base) |b| {
         try line.appendSlice(a, "cd ");
@@ -561,6 +608,8 @@ fn run(sh: *Shell, a: Allocator, o: *const Options, argv: []const Bytes) Error!u
 }
 
 fn execEach(sh: *Shell, a: Allocator, o: *const Options, hits: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var status: u8 = 0;
     for (hits) |path| for (o.exec.items) |cmd| {
         var argv: std.ArrayList(Bytes) = .empty;
@@ -578,6 +627,8 @@ fn execEach(sh: *Shell, a: Allocator, o: *const Options, hits: []const Bytes) Er
 }
 
 fn execBatch(sh: *Shell, a: Allocator, o: *const Options, hits: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (hits.len == 0) return 0;
     const cmd = o.batch.?;
     var argv: std.ArrayList(Bytes) = .empty;
@@ -597,6 +648,8 @@ fn execBatch(sh: *Shell, a: Allocator, o: *const Options, hits: []const Bytes) E
 /// Expands a `--format` template: `{{` and `}}` are literal braces, and a placeholder that
 /// a `}` follows stays literal, as fd 10.5.1's template parser leaves it.
 fn formatted(a: Allocator, f: Bytes, path: Bytes) Allocator.Error!Bytes {
+    assert(f.len <= max_len);
+    assert(path.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < f.len) {
@@ -623,6 +676,8 @@ fn formatted(a: Allocator, f: Bytes, path: Bytes) Allocator.Error!Bytes {
 
 /// Returns the text one result prints as.
 fn display(a: Allocator, o: *const Options, h: Hit, implicit: bool) Allocator.Error!Bytes {
+    assert(o.patterns.items.len <= max_len);
+    assert(o.paths.items.len <= max_len);
     var p = h.path;
     if (implicit and (p.len > 0 and p[0] == '-')) p = try std.mem.concat(a, u8, &.{ "./", p });
     const keep = o.strip == false or (o.strip == null and o.print0);
@@ -641,6 +696,8 @@ fn display(a: Allocator, o: *const Options, h: Hit, implicit: bool) Allocator.Er
 }
 
 fn checkPatterns(sh: *Shell, o: *const Options) ?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     for (o.patterns.items) |p| {
         if (!o.full and std.mem.findScalar(u8, p, '/') != null) {
             const text = sh.alloc().print("[fd error]: The search pattern '{s}' contains a " ++
@@ -666,6 +723,8 @@ fn checkPatterns(sh: *Shell, o: *const Options) ?u8 {
 }
 
 fn compileAll(sh: *Shell, a: Allocator, o: *const Options) Error!?Compiled {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     var pats: std.ArrayList(regex.Regex) = .empty;
     for (o.patterns.items) |p| {
         if (p.len == 0) continue;
@@ -696,6 +755,8 @@ fn compileAll(sh: *Shell, a: Allocator, o: *const Options) Error!?Compiled {
 }
 
 fn regexError(sh: *Shell, p: Bytes) void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var depth: usize = 0;
     var first: usize = 0;
@@ -711,6 +772,7 @@ fn regexError(sh: *Shell, p: Bytes) void {
     };
     const what = if (depth > 0) "unclosed group" else "unsupported regex";
     const pad = a.alloc(u8, first) catch return;
+    assert(pad.len == first);
     @memset(pad, ' ');
     const text = a.print("[fd error]: regex parse error:\n    {s}\n    {s}^\nerror: {s}\n\n" ++
         "Note: You can search for literal substrings with '--fixed-strings' or literal strings " ++
@@ -721,6 +783,8 @@ fn regexError(sh: *Shell, p: Bytes) void {
 
 /// Reports options that cannot go together. Returns status 2 for the first conflict.
 fn conflicts(sh: *Shell, o: *const Options) ?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
     if (o.glob and o.fixed) return clap(sh, "the argument '--glob' cannot be used with " ++
         "'--fixed-strings'", .{}, "fd --glob <pattern> [path]...");
     if (o.exact_depth and o.max_depth) return clap(sh, "the argument '--exact-depth <depth>' " ++
@@ -744,6 +808,7 @@ fn conflicts(sh: *Shell, o: *const Options) ?u8 {
 
 /// Runs `fd` with its arguments.
 pub fn fd(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     var arena: std.heap.ArenaAllocator = .init(sh.gpa);
     defer arena.deinit();
@@ -787,6 +852,7 @@ pub fn fd(sh: *Shell, argv: []const Bytes) Error!u8 {
 }
 
 fn finish(sh: *Shell, a: Allocator, o: *const Options, hits: []const Hit, implicit: bool) Error!u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
     assert(o.walk.dirs);
     if (o.quiet) return if (hits.len > 0) 0 else 1;
     if (o.walk.max_depth == 0 or o.before) return 0;
