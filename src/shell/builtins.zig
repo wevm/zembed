@@ -1713,10 +1713,52 @@ fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         return printDeclarations(sh, name, at);
     }
     if (at.print) return printNamed(sh, name, args);
-    var status: u8 = 0;
     const subs = sh.execAtSubs(index);
+    if (try invalidCombination(sh, subs, name, args, at)) |status| return status;
+    var status: u8 = 0;
     for (args) |arg| status |= try declareOne(sh, subs, name, arg, at, local);
     return status;
+}
+
+/// Rejects options that contradict each other, as bash's declare_invalid_opts does. Bash
+/// assigns a compound operand as the words expand, so `-aA` still makes an associative
+/// array of one before it fails.
+fn invalidCombination(
+    sh: *Shell,
+    subs: []const interp.Sub,
+    name: Bytes,
+    args: []const Bytes,
+    at: Attrs,
+) Error!?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(args.len <= max_len);
+    const letter: Bytes = if (at.on.assoc and at.off.assoc)
+        "-A"
+    else if (at.on.indexed and (at.off.indexed or at.on.assoc)) "-a" else return null;
+    if (at.on.assoc and at.on.indexed) {
+        var assoc = at;
+        assoc.on.indexed = false;
+        for (args) |arg| {
+            const compound = isRaw(sh, arg) and std.mem.find(u8, arg, "=(") != null;
+            if (compound) _ = try declareOne(sh, subs, name, arg, assoc, sh.inFunction());
+        }
+    }
+    fail(sh, name, "{s}: invalid option", .{letter});
+    return 2;
+}
+
+/// The offset just past the `]` that closes the subscript opening at `open`.
+fn subscriptEnd(name: Bytes, open: u32) u32 {
+    assert(open < name.len);
+    assert(name[open] == '[');
+    var depth: u32 = 0;
+    var k = open;
+    while (k < name.len) : (k += 1) {
+        if (name[k] == '[') depth += 1;
+        if (name[k] == ']') depth -= 1;
+        if (depth == 0) return k + 1;
+    }
+    return @intCast(name.len + 1);
 }
 
 /// Reports a nameref assignment to an invalid name or to the nameref itself.
@@ -1752,13 +1794,22 @@ fn declareOne(
     var at = at_;
     if (at.on.nameref and (at.on.indexed or at.on.assoc)) at.on.nameref = false;
     const raw = isRaw(sh, arg);
-    const eq = if (raw) Shell.assignEq(arg) else null;
+    // An operand that expanded already, as when `declare` runs under another name, still
+    // assigns its text after the first `=`.
+    const literal: ?u32 = if (std.mem.findScalar(u8, arg, '=')) |k| @intCast(k) else null;
+    const eq = if (raw) Shell.assignEq(arg) else literal;
     var name = if (eq) |e| arg[0..e] else arg;
     if (name.len > 0 and name[name.len - 1] == '+') name = name[0 .. name.len - 1];
     const empty_sub = std.mem.find(u8, arg, "[]") != null and std.mem.findScalar(u8, arg, '[') ==
         std.mem.find(u8, arg, "[]");
-    if (std.mem.findScalar(u8, name, '[')) |open| name = name[0..open];
-    if (!syntax.isName(name) or empty_sub) {
+    const subscripted: ?u32 = if (std.mem.findScalar(u8, name, '[')) |k| @intCast(k) else null;
+    if (subscripted != null and eql(builtin, "export")) {
+        fail(sh, builtin, "`{s}': not a valid identifier", .{name});
+        return 1;
+    }
+    const closed = if (subscripted) |open| subscriptEnd(name, open) == name.len else true;
+    if (subscripted) |open| name = name[0..open];
+    if (!syntax.isName(name) or empty_sub or !closed) {
         fail(sh, builtin, "`{s}': not a valid identifier", .{arg});
         sh.special_error = true;
         return 1;
@@ -1796,10 +1847,13 @@ fn declareOne(
             w.attrs.readonly = readonly;
         };
         const decl = declOf(sh, arg);
-        const value = if (decl) |d| d.value else null;
+        const value = if (decl) |d| d.value else if (raw) null else arg[eq.? + 1 ..];
         const compound = if (decl) |d| d.quoted and isCompound(d.value.?) and
             (v.value != .scalar or at.on.indexed or at.on.assoc) else false;
-        const head = arg[0 .. Shell.assignEq(arg).? + 1];
+        // A compound value given to an element assigns the whole array, as bash does.
+        const full = arg[0 .. Shell.assignEq(arg).? + 1];
+        const element = compound and std.mem.findScalar(u8, full, '[') != null;
+        const head = if (element) try std.mem.concat(sh.alloc(), u8, &.{ name, "=" }) else full;
         assert(head.len <= arg.len);
         const word = if (decl) |d| (if (d.quoted) try std.mem.concat(
             sh.alloc(),
