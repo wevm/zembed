@@ -38,8 +38,8 @@ const actions = [_]struct { name: Bytes, letter: u8 }{
 
 /// The `-o` options in the order `complete -p` prints them.
 const option_names = [_]Bytes{
-    "bashdefault", "default", "dirnames", "filenames", "noquote", "nosort", "nospace",
-    "plusdirs",
+    "bashdefault", "default",  "dirnames", "filenames", "fullquote", "noquote", "nosort",
+    "nospace",     "plusdirs",
 };
 
 /// Every bash builtin, sorted by name.
@@ -53,6 +53,31 @@ pub const builtin_names = [_]Bytes{
     "readarray", "readonly", "return",  "set",     "shift",   "shopt",    "source",
     "suspend",   "test",     "times",   "trap",    "true",    "type",     "typeset",
     "ulimit",    "umask",    "unalias", "unset",   "wait",
+};
+
+/// The topics `help` knows, which `compgen -A helptopic` lists: builtins and keywords.
+const help_topics = [_]Bytes{
+    "!",         "%",         "(( ... ))", ".",       ":",         "[",
+    "[[ ... ]]", "alias",     "bg",        "bind",    "break",     "builtin",
+    "caller",    "case",      "cd",        "command", "compgen",   "complete",
+    "compopt",   "continue",  "coproc",    "declare", "dirs",      "disown",
+    "echo",      "enable",    "eval",      "exec",    "exit",      "export",
+    "false",     "fc",        "fg",        "for",     "for ((",    "function",
+    "getopts",   "hash",      "help",      "history", "if",        "jobs",
+    "kill",      "let",       "local",     "logout",  "mapfile",   "popd",
+    "printf",    "pushd",     "pwd",       "read",    "readarray", "readonly",
+    "return",    "select",    "set",       "shift",   "shopt",     "source",
+    "suspend",   "test",      "time",      "times",   "trap",      "true",
+    "type",      "typeset",   "ulimit",    "umask",   "unalias",   "unset",
+    "until",     "variables", "wait",      "while",   "{ ... }",
+};
+
+/// The order bash's gen_action_completions generates the actions in.
+const generation_order = [_]Bytes{
+    "alias",    "arrayvar",  "binding",   "builtin",  "disabled", "enabled", "export",
+    "function", "helptopic", "hostname",  "job",      "keyword",  "running", "setopt",
+    "shopt",    "signal",    "stopped",   "variable", "command",  "file",    "user",
+    "group",    "service",   "directory",
 };
 
 /// The readline commands `compgen -A binding` lists.
@@ -69,7 +94,7 @@ const bindings = [_]Bytes{
 /// One completion specification, as `complete` stores it.
 pub const Spec = struct {
     actions: u32 = 0,
-    options: u8 = 0,
+    options: u16 = 0,
     glob: ?Bytes = null,
     words: ?Bytes = null,
     prefix: ?Bytes = null,
@@ -77,6 +102,8 @@ pub const Spec = struct {
     filter: ?Bytes = null,
     command: ?Bytes = null,
     function: ?Bytes = null,
+    /// The array `compgen -V` stores the matches in instead of printing them.
+    array: ?Bytes = null,
 };
 
 /// Completion state: the specifications by name and the disabled builtins.
@@ -113,9 +140,9 @@ fn letterIndex(c: u8) ?u5 {
     return null;
 }
 
-fn optionIndex(name: Bytes) ?u3 {
+fn optionIndex(name: Bytes) ?u4 {
     assert(name.len <= max_len);
-    assert(option_names.len <= 8);
+    assert(option_names.len <= 16);
     for (option_names, 0..) |o, k| if (std.mem.eql(u8, o, name)) return @intCast(k);
     return null;
 }
@@ -128,13 +155,16 @@ const Parsed = struct {
     special: u8 = 0,
     rest: []const Bytes = &.{},
     status: ?u8 = null,
+    /// Whether any option came, without which `compgen` succeeds at once.
+    given: bool = false,
 };
 
 fn usage(sh: *Shell, name: Bytes) void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     if (std.mem.eql(u8, name, "compgen")) {
-        sh.usage("compgen: usage: compgen [-abcdefgjksuv] [-o option] [-A action] " ++
+        sh.usage("compgen: usage: compgen [-V varname] [-abcdefgjksuv] [-o option] " ++
+            "[-A action] " ++
             "[-G globpat] [-W wordlist] [-F function] [-C command] [-X filterpat] " ++
             "[-P prefix] [-S suffix] [word]", .{});
     } else sh.usage("complete: usage: complete [-abcdefgjksuv] [-pr] [-DEI] [-o option] " ++
@@ -145,7 +175,7 @@ fn usage(sh: *Shell, name: Bytes) void {
 fn takesArg(c: u8) bool {
     assert(c != 0);
     assert(c != '-');
-    return std.mem.findScalar(u8, "oAGWFCXPS", c) != null;
+    return std.mem.findScalar(u8, "oAGWFCXPSV", c) != null;
 }
 
 fn parse(sh: *Shell, name: Bytes, argv: []const Bytes) Error!Parsed {
@@ -160,6 +190,7 @@ fn parse(sh: *Shell, name: Bytes, argv: []const Bytes) Error!Parsed {
             break;
         }
         if (arg.len < 2 or (arg[0] != '-' and arg[0] != '+')) break;
+        p.given = true;
         var k: u32 = 1;
         while (k < arg.len) : (k += 1) {
             const c = arg[k];
@@ -201,7 +232,7 @@ fn flag(p: *Parsed, c: u8, name: Bytes) bool {
     switch (c) {
         'p' => p.print = is_complete,
         'r' => p.remove = is_complete,
-        'D', 'E', 'I' => p.special = c,
+        'D', 'E', 'I' => p.special = firstSpecial(p.special, c),
         else => {
             const k = letterIndex(c) orelse return false;
             p.spec.actions |= @as(u32, 1) << k;
@@ -220,7 +251,7 @@ fn argOption(sh: *Shell, name: Bytes, spec: *Spec, c: u8, value: Bytes, off: boo
                 sh.report("{s}: {s}: invalid option name", .{ name, value });
                 return 2;
             };
-            if (off) spec.options &= ~(@as(u8, 1) << k) else spec.options |= @as(u8, 1) << k;
+            if (off) spec.options &= ~(@as(u16, 1) << k) else spec.options |= @as(u16, 1) << k;
         },
         'A' => {
             const k = actionIndex(value) orelse {
@@ -231,14 +262,34 @@ fn argOption(sh: *Shell, name: Bytes, spec: *Spec, c: u8, value: Bytes, off: boo
         },
         'G' => spec.glob = value,
         'W' => spec.words = value,
-        'F' => spec.function = value,
+        'F' => {
+            // bash's build_actions rejects a name with a character that breaks words.
+            if (std.mem.findAny(u8, value, "()<>;&| \t\n") != null) {
+                sh.report("{s}: `{s}': not a valid identifier", .{ name, value });
+                return 2;
+            }
+            spec.function = value;
+        },
         'C' => spec.command = value,
         'X' => spec.filter = value,
         'P' => spec.prefix = value,
         'S' => spec.suffix = value,
+        'V' => {
+            if (!std.mem.eql(u8, name, "compgen")) return badOption(sh, name, c).status;
+            spec.array = value;
+        },
         else => unreachable,
     }
     return null;
+}
+
+/// The one of `-D`, `-E` and `-I` that wins when several come: bash checks them in that
+/// order.
+fn firstSpecial(old: u8, c: u8) u8 {
+    assert(std.mem.findScalar(u8, "DEI", c) != null);
+    assert(old == 0 or std.mem.findScalar(u8, "DEI", old) != null);
+    if (old == 0) return c;
+    return @min(old, c);
 }
 
 fn specialName(c: u8) Bytes {
@@ -266,14 +317,9 @@ pub fn complete(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const p = try parse(sh, "complete", argv);
     if (p.status) |s| return s;
     const names: []const Bytes = if (p.special != 0) &.{specialName(p.special)} else p.rest;
-    const bare = p.spec.actions == 0 and p.spec.options == 0 and p.spec.words == null and
-        p.spec.glob == null and p.spec.prefix == null and p.spec.suffix == null and
-        p.spec.filter == null and p.spec.command == null and p.spec.function == null;
+    // As bash's complete_builtin: -p wins, then -r, and no option and no name prints all.
+    if (p.print or (names.len == 0 and !p.given)) return try printSpecs(sh, names);
     if (p.remove) return try remove(sh, names);
-    if (p.print or (bare and names.len == 0) or (bare and p.special == 0 and names.len == 0)) {
-        return try printSpecs(sh, names);
-    }
-    if (bare and names.len > 0 and p.special == 0) return try printSpecs(sh, names);
     if (names.len == 0) {
         usage(sh, "complete");
         return 2;
@@ -314,6 +360,8 @@ fn remove(sh: *Shell, names: []const Bytes) Error!u8 {
     }
     var status: u8 = 0;
     for (names) |name| {
+        // bash's progcomp_remove succeeds while no specification was ever defined.
+        if (sh.completion.arena == null) continue;
         const k = find(sh, name) orelse {
             sh.report("complete: {s}: no completion specification", .{name});
             status = 1;
@@ -355,7 +403,7 @@ fn printSpec(sh: *Shell, name: Bytes, spec: Spec) Error!void {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(a, "complete ");
     for (option_names, 0..) |o, k| {
-        if (spec.options & (@as(u8, 1) << @intCast(k)) != 0) try out.print(a, "-o {s} ", .{o});
+        if (spec.options & (@as(u16, 1) << @intCast(k)) != 0) try out.print(a, "-o {s} ", .{o});
     }
     for (actions, 0..) |act, k| {
         if (spec.actions & (@as(u32, 1) << @intCast(k)) == 0) continue;
@@ -371,14 +419,37 @@ fn printSpec(sh: *Shell, name: Bytes, spec: Spec) Error!void {
         .{ .v = spec.filter, .f = 'X' }, .{ .v = spec.command, .f = 'C' },
     };
     for (quoted) |q| if (q.v) |v| try out.print(a, "-{c} {s} ", .{ q.f, try single(a, v) });
-    if (spec.function) |f| try out.print(a, "-F {s} ", .{f});
-    const shown = if (std.mem.eql(u8, name, "_DefaultCmD_")) "-D" else if (std.mem.eql(
-        u8,
-        name,
-        "_EmptycmD_",
-    )) "-E" else if (std.mem.eql(u8, name, "_InitialWorD_")) "-I" else name;
-    try out.print(a, "{s}\n", .{shown});
+    if (spec.function) |f| try out.print(a, "-F {s} ", .{try metaQuoted(a, f)});
+    try out.print(a, "{s}\n", .{try shownName(a, name)});
     try sh.write(1, out.items);
+}
+
+/// A specification's name as bash's print_cmd_name prints it: `-D`, `-E` or `-I` for the
+/// special ones, and quoted when it holds a shell metacharacter.
+fn shownName(a: Allocator, name: Bytes) Error!Bytes {
+    assert(name.len <= max_len);
+    const special = [_][2]Bytes{
+        .{ "_DefaultCmD_", "-D" }, .{ "_EmptycmD_", "-E" }, .{ "_InitialWorD_", "-I" },
+    };
+    for (special) |p| if (std.mem.eql(u8, name, p[0])) return p[1];
+    if (name.len == 0) return "''";
+    assert(name.len > 0);
+    return metaQuoted(a, name);
+}
+
+/// Quotes `s` when it holds a shell metacharacter, as bash's sh_contains_shell_metas finds
+/// one: a `~` counts at the start or after `=` or `:`, and a `#` only at the start.
+fn metaQuoted(a: Allocator, s: Bytes) Error!Bytes {
+    assert(s.len <= max_len);
+    const metas = " \t\n'\"\\|&;()<>!{}*[?]^$`";
+    for (s, 0..) |c, k| {
+        const prev: u8 = if (k > 0) s[k - 1] else 0;
+        const tilde = c == '~' and (k == 0 or prev == '=' or prev == ':');
+        const hash = c == '#' and k == 0;
+        if (tilde or hash or std.mem.findScalar(u8, metas, c) != null) return single(a, s);
+    }
+    assert(metas.len > 0);
+    return s;
 }
 
 fn single(a: Allocator, s: Bytes) Error!Bytes {
@@ -395,8 +466,8 @@ fn single(a: Allocator, s: Bytes) Error!Bytes {
 pub fn compopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var on: u8 = 0;
-    var off: u8 = 0;
+    var on: u16 = 0;
+    var off: u16 = 0;
     var i: u32 = 1;
     var special: u8 = 0;
     while (i < argv.len and argv[i].len > 1 and (argv[i][0] == '-' or argv[i][0] == '+')) {
@@ -406,28 +477,25 @@ pub fn compopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             break;
         }
         if (arg[1] == 'D' or arg[1] == 'E' or arg[1] == 'I') {
-            special = arg[1];
+            special = firstSpecial(special, arg[1]);
             i += 1;
             continue;
         }
-        if (arg[1] != 'o' or i + 1 >= argv.len) {
+        const attached = arg.len > 2;
+        if (arg[1] != 'o' or (!attached and i + 1 >= argv.len)) {
             sh.report("compopt: {s}: invalid option", .{arg});
             sh.usage("compopt: usage: compopt [-o|+o option] [-DEI] [name ...]", .{});
             return 2;
         }
-        const k = optionIndex(argv[i + 1]) orelse {
-            sh.report("compopt: {s}: invalid option name", .{argv[i + 1]});
+        const value = if (attached) arg[2..] else argv[i + 1];
+        const k = optionIndex(value) orelse {
+            sh.report("compopt: {s}: invalid option name", .{value});
             return 2;
         };
-        const bit = @as(u8, 1) << k;
-        if (arg[0] == '-') {
-            on |= bit;
-            off &= ~bit;
-        } else {
-            off |= bit;
-            on &= ~bit;
-        }
-        i += 2;
+        // Both sets keep each bit, and `+o` wins, as bash's compopt_builtin applies them.
+        const bit = @as(u16, 1) << k;
+        if (arg[0] == '-') on |= bit else off |= bit;
+        i += if (attached) 1 else 2;
     }
     const names: []const Bytes = if (special != 0) &.{specialName(special)} else argv[i..];
     if (names.len == 0) {
@@ -442,9 +510,29 @@ pub fn compopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             continue;
         };
         const spec = &sh.completion.specs.items[k];
+        if (on == 0 and off == 0) {
+            try printOptions(sh, name, spec.options);
+            continue;
+        }
         spec.options = (spec.options | on) & ~off;
     }
     return status;
+}
+
+/// Prints every option of a specification as `compopt` with no option does: `-o` for each
+/// one set and `+o` for each one clear, then the name.
+fn printOptions(sh: *Shell, name: Bytes, options: u16) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(name.len > 0);
+    const a = sh.alloc();
+    var out: std.ArrayList(u8) = .empty;
+    try out.appendSlice(a, "compopt ");
+    for (option_names, 0..) |o, k| {
+        const set = options & (@as(u16, 1) << @intCast(k)) != 0;
+        try out.print(a, "{s} {s} ", .{ if (set) "-o" else "+o", o });
+    }
+    try out.print(a, "{s}\n", .{try shownName(a, name)});
+    try sh.write(1, out.items);
 }
 
 /// The `compgen` builtin: prints the matches of a specification for one word.
@@ -463,6 +551,8 @@ pub fn compgen(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const args = if (finishing) argv[1..] else argv;
     const p = try parse(sh, "compgen", args);
     if (p.status) |s| return s;
+    // bash's build_actions fails without an option, and compgen then succeeds.
+    if (!p.given) return 0;
     const word = if (p.rest.len > 0) p.rest[0] else "";
     const runs = p.spec.function != null or p.spec.command != null;
     if (runs and !finishing) {
@@ -475,13 +565,19 @@ pub fn compgen(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const ran = if (finishing) try collected(sh, p.spec, restart) else &.{};
     const matches = try generate(sh, p.spec, word, ran);
     const a = sh.alloc();
+    var all: std.ArrayList(Bytes) = .empty;
     for (matches.main) |m| {
         const pre = p.spec.prefix orelse "";
         const suf = p.spec.suffix orelse "";
-        try sh.write(1, try a.print("{s}{s}{s}\n", .{ pre, m, suf }));
+        try all.append(a, try a.print("{s}{s}{s}", .{ pre, m, suf }));
     }
-    for (matches.extra) |m| try sh.write(1, try a.print("{s}\n", .{m}));
-    return if (matches.main.len + matches.extra.len == 0) 1 else 0;
+    try all.appendSlice(a, matches.extra);
+    if (p.spec.array) |name| {
+        const v = try sh.env.vars.ensure(sh.target(name));
+        try sh.env.vars.clearArray(v);
+        for (all.items, 0..) |m, k| try sh.env.vars.setIndex(v, @intCast(k), m);
+    } else for (all.items) |m| try sh.write(1, try a.print("{s}\n", .{m}));
+    return if (all.items.len == 0) 1 else 0;
 }
 
 /// The matches of a specification: those `-P` and `-S` decorate, then the directories and
@@ -522,7 +618,7 @@ fn collected(sh: *Shell, spec: Spec, restart: bool) Error![]const Bytes {
     const a = sh.alloc();
     var out: std.ArrayList(Bytes) = .empty;
     if (spec.function != null and !restart) {
-        const v = try sh.lookupVar(a, "COMPREPLY", null);
+        const v = try sh.lookupVar(a, "COMPREPLY", "@");
         for (v.list) |item| try out.append(a, item);
     }
     if (spec.command != null) {
@@ -542,14 +638,15 @@ fn generate(sh: *Shell, spec: Spec, word: Bytes, ran: []const Bytes) Error!Match
     assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
     var out: std.ArrayList(Bytes) = .empty;
-    for (actions, 0..) |act, k| {
-        if (spec.actions & (@as(u32, 1) << @intCast(k)) == 0) continue;
-        const items = try actionItems(sh, act.name, word);
+    for (generation_order) |act| {
+        const k = actionIndex(act).?;
+        if (spec.actions & (@as(u32, 1) << k) == 0) continue;
+        const items = try actionItems(sh, act, word);
         for (items) |item| if (std.mem.startsWith(u8, item, word)) try out.append(a, item);
     }
     const o = spec.options;
     const dirnames = o & (1 << 2) != 0;
-    const plusdirs = o & (1 << 7) != 0;
+    const plusdirs = o & (1 << 8) != 0;
     const default = o & (1 << 1) != 0;
     if (spec.glob) |g| try globItems(sh, g, &out);
     if (spec.words) |w| try wordItems(sh, w, word, &out);
@@ -680,16 +777,18 @@ fn actionItems(sh: *Shell, name: Bytes, word: Bytes) Error![]const Bytes {
     } else if (eql(u8, name, "shopt")) {
         return &builtins.shopt_names;
     } else if (eql(u8, name, "signal")) {
+        try out.append(a, "EXIT");
         for (1..65) |k| {
             if (k == 32 or k == 33) continue;
             try out.append(a, try builtins.signalName(a, @intCast(k)));
             assert(out.items.len > 0);
         }
+        try out.appendSlice(a, &.{ "DEBUG", "ERR", "RETURN" });
         return out.items;
     } else if (eql(u8, name, "binding")) {
         return &bindings;
     } else if (eql(u8, name, "helptopic")) {
-        return &builtin_names;
+        return &help_topics;
     } else if (eql(u8, name, "file") or eql(u8, name, "directory")) {
         return files(sh, word, eql(u8, name, "directory"));
     } else if (eql(u8, name, "command")) {
@@ -735,8 +834,13 @@ fn commands(sh: *Shell, word: Bytes, out: *std.ArrayList(Bytes)) Error!void {
     var it = std.mem.splitScalar(u8, path, ':');
     for (0..path.len + 1) |_| {
         const dir = it.next() orelse break;
-        if (dir.len == 0 or std.mem.eql(u8, dir, "/usr/bin") or std.mem.eql(u8, dir, "/bin"))
+        if (dir.len == 0) continue;
+        if (std.mem.eql(u8, dir, "/usr/bin") or std.mem.eql(u8, dir, "/bin")) {
+            var provided: std.ArrayList(Bytes) = .empty;
+            try builtins.providedNames(a, &provided);
+            for (provided.items) |n| if (sh.provides(n)) try out.append(a, n);
             continue;
+        }
         for (try sh.listDir(a, dir)) |n| try out.append(a, n);
     }
 }

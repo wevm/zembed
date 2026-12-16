@@ -36,6 +36,13 @@ pub fn stream(name: []const u8) bool {
     return false;
 }
 
+/// Appends the name of every registered utility.
+pub fn names(a: std.mem.Allocator, out: *std.ArrayList([]const u8)) error{OutOfMemory}!void {
+    assert(out.items.len <= max_len);
+    inline for (groups) |group| try out.appendSlice(a, &group.names);
+    assert(out.items.len > 0);
+}
+
 fn bounded(args: c.Args) bool {
     assert(args.len <= max_len);
     if (args.len > 4096) return false;

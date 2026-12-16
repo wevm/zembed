@@ -2123,7 +2123,9 @@ pub const Shell = struct {
         p.started = true;
         p.parser.extglob = sh.env.options.extglob;
         p.parser.aliases = if (sh.env.options.expand_aliases) &sh.env.aliases else null;
-        const reads = p.kind == .main and (p.prompts or sh.env.options.history);
+        // A `-c` string runs through parse_and_execute, which records and expands no history.
+        const recorded = sh.env.options.history and !sh.env.mode_c;
+        const reads = p.kind == .main and (p.prompts or recorded);
         if (p.kind == .main and p.prompts and !p.prompted) {
             p.prompted = true;
             const v = try sh.lookupVar(sh.alloc(), "PROMPT_COMMAND", null);
@@ -3708,7 +3710,7 @@ pub const Shell = struct {
     /// Searches PATH as bash does. An empty entry, or an unset PATH, names the current
     /// directory. The shell's own commands live in `/usr/bin` and `/bin`.
     /// Whether the shell runs `name` as a utility in `/bin` and `/usr/bin`.
-    fn provides(sh: *const Shell, name: Bytes) bool {
+    pub fn provides(sh: *const Shell, name: Bytes) bool {
         assert(name.len > 0);
         assert(sh.hidden.len <= max_len);
         for (sh.hidden) |h| if (std.mem.eql(u8, h, name)) return false;

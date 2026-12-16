@@ -119,6 +119,32 @@ pub fn findRunner(name: Bytes) ?Builtin {
     return runners.get(name);
 }
 
+/// Appends every command the shell provides in its system directories, sorted.
+pub fn providedNames(a: Allocator, out: *std.ArrayList(Bytes)) Error!void {
+    assert(out.items.len <= max_len);
+    const start = out.items.len;
+    try out.appendSlice(a, runners.keys());
+    try out.appendSlice(a, tools.keys());
+    try @import("utils").names(a, out);
+    try out.appendSlice(a, &.{ "bash", "sh" });
+    std.mem.sort(Bytes, out.items[start..], {}, lessBytes);
+    // A name both a runner and a utility answer to appears once.
+    var kept = start;
+    for (out.items[start..]) |n| {
+        if (kept > start and eql(out.items[kept - 1], n)) continue;
+        out.items[kept] = n;
+        kept += 1;
+    }
+    out.shrinkRetainingCapacity(kept);
+    assert(out.items.len > start);
+}
+
+fn lessBytes(_: void, x: Bytes, y: Bytes) bool {
+    assert(x.len <= max_len);
+    assert(y.len <= max_len);
+    return std.mem.order(u8, x, y) == .lt;
+}
+
 /// Whether the shell provides a command of this name in its system directories.
 pub fn provided(name: Bytes) bool {
     assert(name.len <= max_len);
