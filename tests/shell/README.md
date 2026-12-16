@@ -1,6 +1,6 @@
 # Shell conformance corpus
 
-These cases measure Zembed's shell against GNU bash 5.3. Each case runs in a fresh private volume through `tools/shellspec.zig`, which compares the exit status, stdout and the files the case left with the case's bash golden. Stderr counts as a separate score.
+These cases measure Zembed's shell against GNU bash 5.3. Each case runs in a fresh private volume through `tools/shellspec.zig`. The runner compares the exit status, stdout and the files the case left with the case's bash golden. Stderr counts as a separate score.
 
 ```sh
 # Run every case and check the outcome against expected-failures.txt.
@@ -24,7 +24,7 @@ Every file below comes from [earendil-works/psh](https://github.com/earendil-wor
 | `utils/` | `tests/utils/*/*.test.sh` | psh's utility cases | MIT or Apache-2.0 |
 | `goldens/` | `tests/goldens/{oils,brush,agent,utils,utils-bsd}/` | psh's recordings of GNU bash 5.3.9 in its pinned Debian container, and of macOS for `utils-bsd` | MIT or Apache-2.0 |
 
-The expectations inside the Oils and brush files are not the oracle. The goldens are. psh's own ratchets, group file, jq upstream suites, shape corpus and parser snippets stay out. Oils' `strict-options` file is absent upstream too, since psh recorded no golden for it.
+The expectations inside the Oils and brush files are not the oracle. The goldens are. psh's own ratchets, group file, jq upstream suites, shape corpus, parser snippets and brush's one insta snapshot stay out. Oils' `strict-options` file is absent upstream too, since psh recorded no golden for it.
 
 ## Cases
 
@@ -33,13 +33,13 @@ The expectations inside the Oils and brush files are not the oracle. The goldens
 | `oils` | 2,745 | The code on stdin of `bash`, with `LC_ALL=C.UTF-8`, `TMP`, `SH` and `REPO_ROOT` |
 | `brush` | 3,687 | The case's `args` and `stdin`, files and `env`, with `LC_ALL=C` |
 | `agent` | 736 | `bash -c CODE`, with an empty stdin |
-| `utils` | 1,001 | `bash -c CODE`, matched with the GNU golden unless the case says `## expect: bsd` |
+| `utils` | 1,001 | `bash -c CODE`, matched with the GNU golden unless the case reads `## expect: bsd` |
 
 The loader requires each file's case count to equal its golden's, so a misread file stops the run.
 
 ## Groups
 
-`groups.txt` names the cases left out of the denominator: 33 that need a pseudo-terminal and 20 whose bash output is not reproducible (process ids, clock times, `$RANDOM`, races). `score.md` lists each one with its reason. Every other case counts toward "matches bash 5.3: N/M".
+`groups.txt` names the cases left out of the denominator. 33 need a pseudo-terminal, and 20 have bash output that is not reproducible (process ids, clock times, `$RANDOM`, races). `score.md` lists each one with its reason. Every other case counts toward "matches bash 5.3: N/M".
 
 The same file labels the counted cases with categories, which the score reports apart:
 
@@ -51,7 +51,9 @@ The same file labels the counted cases with categories, which the score reports 
 
 ## Normalization
 
-The runner applies the rules of psh's `crates/psh-spec/src/normalize.rs` to both sides: the case directory reads `<case>`, the home directory `<home>`, the Oils tree `<repo>`, the helper directory `<bin>` and the shell's path `<sh>`. The shell runs as `bash`, so its messages carry the golden's name. Oils' Python helpers (`argv.py`, `printenv.py`, `stdout_stderr.py`) answer from the runner with Python 2 output, as psh's runner builds them in.
+The runner applies the rules of psh's `crates/psh-spec/src/normalize.rs` to both sides. The case directory reads `<case>`, the home directory `<home>` and the Oils tree `<repo>`. The helper directory reads `<bin>` and the shell's path `<sh>`.
+
+The shell runs as `bash`, so its messages carry the golden's name. Oils' Python helpers (`argv.py`, `printenv.py`, `stdout_stderr.py`) answer from the runner with Python 2 output, as psh's runner builds them in.
 
 ## Files
 

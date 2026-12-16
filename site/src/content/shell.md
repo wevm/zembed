@@ -87,10 +87,12 @@ The shell parses the whole script and checks it before any command runs.
 |A literal path outside the view's grants|`denied`|
 |Malformed source, such as an open quote|`syntax`|
 
-A refusal leaves every file as it was, so `printf A >> log; cargo build` never appends. Zig returns `error.Unsupported`, `error.Denied` or `error.Syntax`, and Rust returns the matching `HostError`. A file operation that fails at run time, such as `cat` on a missing file, ends the script with its error.
+A refusal leaves every file unchanged, so `printf A >> log; cargo build` never appends. Zig returns `error.Unsupported`, `error.Denied` or `error.Syntax`, and Rust returns the matching `HostError`. A file operation that fails at run time, such as `cat` on a missing file, ends the script with its error.
 
 ## Grants and limits
 
-A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) gives it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`. Each script charges the view's fuel and reserves at most 8 MiB of its memory.
+A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) grants it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`.
+
+Each script charges the view's fuel and reserves at most 8 MiB of its memory.
 
 The shell needs a sandbox without a [store](#persistence). Creating one with both fails with `unsupported`.

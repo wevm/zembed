@@ -306,6 +306,8 @@ const result = await sandbox.sh.exec('printf "%s\\n" 21 7 14 | sort -n')
 console.log(result.stdout) // '7\n14\n21\n'
 ```
 
+Guides: [shell](https://zembed.sh/docs/shell)
+
 ### Python
 
 **Planned.** The sandbox will run Python code, without a host Python installation.
