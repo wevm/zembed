@@ -594,13 +594,6 @@ utils/fd/basic/26 stdout
 utils/fd/basic/28 files
 utils/fd/basic/29 stdout
 utils/grep/basic/6 status,stdout
-utils/grep/basic/7 stdout
-utils/grep/basic/21 stdout
-utils/grep/basic/22 stdout
-utils/grep/basic/29 stdout
-utils/grep/basic/30 stdout
-utils/grep/basic/31 stdout
-utils/grep/basic/32 stdout
 utils/head/basic/3 status,stdout
 utils/head/basic/4 status,stdout
 utils/head/basic/5 status,stdout

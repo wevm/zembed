@@ -12,6 +12,7 @@ const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const glob = @import("glob.zig");
+const meta = @import("meta.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -37,6 +38,8 @@ const Options = struct {
     before: u32 = 0,
     after: u32 = 0,
     recursive: bool = false,
+    /// `-R` follows every symbolic link, where `-r` follows only those on the command line.
+    deref: bool = false,
     byte_offset: bool = false,
     null_data: bool = false,
     /// The --include and --exclude globs in order, true for an include.
@@ -53,7 +56,48 @@ const Options = struct {
     group_separator: ?Bytes = "--",
     null_names: bool = false,
     label: Bytes = "(standard input)",
+    /// Whether `--color=always` came, so output carries GREP_COLORS escapes.
+    color: bool = false,
 };
+
+/// The SGR codes GNU grep 3.11 reads from GREP_COLORS, with its defaults. `ne` drops the
+/// erase-to-end-of-line after each code.
+const Colors = struct {
+    ms: Bytes = "01;31",
+    mc: Bytes = "01;31",
+    sl: Bytes = "",
+    cx: Bytes = "",
+    file: Bytes = "35",
+    ln: Bytes = "32",
+    bn: Bytes = "32",
+    se: Bytes = "36",
+    ne: bool = false,
+};
+
+/// Reads GREP_COLORS: `name=code` items and the `ne` flag, separated by colons.
+fn parseColors(text: Bytes) Colors {
+    assert(text.len <= max_len);
+    var c: Colors = .{};
+    var it = std.mem.splitScalar(u8, text, ':');
+    for (0..text.len + 1) |_| {
+        const item = it.next() orelse break;
+        if (std.mem.eql(u8, item, "ne")) c.ne = true;
+        const eq = std.mem.findScalar(u8, item, '=') orelse continue;
+        const key = item[0..eq];
+        const code = item[eq + 1 ..];
+        if (std.mem.eql(u8, key, "mt")) {
+            c.ms = code;
+            c.mc = code;
+        }
+        const fields = .{ "ms", "mc", "sl", "cx", "ln", "bn", "se" };
+        inline for (fields) |f| if (std.mem.eql(u8, key, f)) {
+            @field(c, f) = code;
+        };
+        if (std.mem.eql(u8, key, "fn")) c.file = code;
+    }
+    assert(c.se.len <= max_len);
+    return c;
+}
 
 fn usage(sh: *Shell) u8 {
     assert(sh.frames.items.len <= interp.max_frames);
@@ -102,7 +146,12 @@ fn long(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes, used: *bool) Error!bo
         .{ .n = "perl-regexp", .c = 'P' },
     };
     for (flags) |f| if (std.mem.eql(u8, f.n, name)) return flag(o, f.c);
-    const ignored = [_]Bytes{ "color", "colour", "line-buffered", "binary-files" };
+    if (std.mem.eql(u8, name, "color") or std.mem.eql(u8, name, "colour")) {
+        // Only `always` colors: `auto` finds no terminal, as on a pipe.
+        o.color = eq != null and std.mem.eql(u8, arg[eq.? + 1 ..], "always");
+        return true;
+    }
+    const ignored = [_]Bytes{ "line-buffered", "binary-files" };
     for (ignored) |n| if (std.mem.eql(u8, n, name)) return true;
     if (std.mem.eql(u8, name, "no-group-separator")) {
         o.group_separator = null;
@@ -163,7 +212,10 @@ fn flag(o: *Options, c: u8) bool {
         'o' => o.only = true,
         'q' => o.quiet = true,
         's' => o.silent = true,
-        'r', 'R' => o.recursive = true,
+        'r', 'R' => {
+            o.recursive = true;
+            o.deref = o.deref or c == 'R';
+        },
         'b' => o.byte_offset = true,
         'z' => o.null_data = true,
         'Z' => o.null_names = true,
@@ -249,6 +301,7 @@ fn parse(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
             continue;
         }
         if (try shortCluster(sh, o, arg, next)) |used| {
+            if (used == std.math.maxInt(u32)) return 2;
             i += used;
         } else return usage(sh);
     }
@@ -273,7 +326,8 @@ fn shortCluster(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
                 write(sh, 2, try sh.alloc().print(text, .{c}));
                 return null;
             };
-            _ = valuedFlag(sh, o, c, v) catch return null;
+            // A bad value fails without the usage text.
+            _ = valuedFlag(sh, o, c, v) catch return std.math.maxInt(u32);
             return if (attached) 0 else 1;
         }
         if (std.ascii.isDigit(c)) {
@@ -377,7 +431,17 @@ fn compile(sh: *Shell, o: *const Options) Error!?Matcher {
         return m;
     }
     var src: std.ArrayList(u8) = .empty;
-    for (pats.items, 0..) |p, k| {
+    for (pats.items, 0..) |raw, k| {
+        if (patternError(o.syntax, raw)) |text| {
+            write(sh, 2, try a.print("grep: {s}\n", .{text}));
+            return null;
+        }
+        var p = raw;
+        if (o.syntax == .extended and p.len > 0 and std.mem.findScalar(u8, "*+?", p[0]) != null) {
+            // GNU grep warns and drops a repetition with nothing to repeat.
+            write(sh, 2, try a.print("grep: warning: {c} at start of expression\n", .{p[0]}));
+            p = p[1..];
+        }
         if (k > 0) try src.append(a, '|');
         const ere = switch (o.syntax) {
             .basic => try regex.fromBasic(a, p),
@@ -401,6 +465,62 @@ fn compile(sh: *Shell, o: *const Options) Error!?Matcher {
     return m;
 }
 
+/// The error GNU grep 3.11 reports for a malformed pattern, or null. It checks groups,
+/// a BRE interval and bracket expressions such as `[:space:]` written without the outer
+/// brackets.
+fn patternError(syntax: Syntax, p: Bytes) ?Bytes {
+    assert(p.len <= max_len);
+    if (syntax == .fixed or syntax == .perl) return null;
+    assert(syntax == .basic or syntax == .extended);
+    const basic = syntax == .basic;
+    var groups: u32 = 0;
+    var i: u32 = 0;
+    while (i < p.len) {
+        const c = p[i];
+        const n: u8 = if (i + 1 < p.len) p[i + 1] else 0;
+        if (c == '\\' and basic and n == '{') {
+            const close = std.mem.findPos(u8, p, i + 2, "\\}") orelse return "Unmatched \\{";
+            i = @intCast(close + 2);
+            continue;
+        }
+        const opens = if (basic) c == '\\' and n == '(' else c == '(';
+        const closes = if (basic) c == '\\' and n == ')' else c == ')';
+        if (opens) groups += 1;
+        if (closes and groups > 0) groups -= 1;
+        if (c == '[') {
+            const end = bracketEnd(p, i) orelse return "Unmatched [, [^, [:, [., or [=";
+            const inner = p[i + 1 .. end - 1];
+            const class = inner.len >= 2 and inner[0] == ':' and inner[inner.len - 1] == ':';
+            if (class) return "character class syntax is [[:space:]], not [:space:]";
+            i = end;
+            continue;
+        }
+        i += if (c == '\\') 2 else 1;
+    }
+    if (groups > 0) return "Unmatched ( or \\(";
+    return null;
+}
+
+/// Returns the index past the `]` that closes the bracket expression at `open`, or null.
+fn bracketEnd(p: Bytes, open: u32) ?u32 {
+    assert(open < p.len);
+    assert(p[open] == '[');
+    var j = open + 1;
+    if (j < p.len and p[j] == '^') j += 1;
+    if (j < p.len and p[j] == ']') j += 1;
+    while (j < p.len) {
+        if (p[j] == ']') return j + 1;
+        if (p[j] == '[' and j + 1 < p.len and std.mem.findScalar(u8, ":=.", p[j + 1]) != null) {
+            const close = [_]u8{ p[j + 1], ']' };
+            const end = std.mem.findPos(u8, p, j + 2, &close) orelse return null;
+            j = @intCast(end + 2);
+            continue;
+        }
+        j += 1;
+    }
+    return null;
+}
+
 /// The state of one search over one input.
 const Run = struct {
     sh: *Shell,
@@ -409,7 +529,64 @@ const Run = struct {
     out: std.ArrayList(u8) = .empty,
     /// Whether an earlier input printed a line, so the next group needs a separator.
     printed: bool = false,
+    colors: ?Colors = null,
 };
+
+/// Starts an SGR code, as GNU grep's pr_sgr_start does: nothing for an empty code.
+fn sgrStart(r: *Run, code: Bytes) Error!void {
+    assert(r.out.items.len <= max_len);
+    const c = r.colors orelse return;
+    if (code.len == 0) return;
+    try r.out.print(r.sh.alloc(), "\x1b[{s}m{s}", .{ code, if (c.ne) "" else "\x1b[K" });
+}
+
+fn sgrEnd(r: *Run, code: Bytes) Error!void {
+    assert(r.out.items.len <= max_len);
+    const c = r.colors orelse return;
+    if (code.len == 0) return;
+    try r.out.appendSlice(r.sh.alloc(), if (c.ne) "\x1b[m" else "\x1b[m\x1b[K");
+}
+
+/// Appends `text` in the color `code` names.
+fn paint(r: *Run, code: Bytes, text: Bytes) Error!void {
+    assert(r.out.items.len <= max_len);
+    assert(text.len <= max_len);
+    try sgrStart(r, code);
+    try r.out.appendSlice(r.sh.alloc(), text);
+    try sgrEnd(r, code);
+}
+
+/// Appends a line's text. With color, each match takes the match color and the text around
+/// it the line color, as GNU grep's print_line_middle and print_line_tail do.
+fn lineText(r: *Run, line: Bytes, selected: bool) Error!void {
+    assert(r.out.items.len <= max_len);
+    assert(line.len <= max_len);
+    const a = r.sh.alloc();
+    const c = r.colors orelse return r.out.appendSlice(a, line);
+    const lc = if (selected) c.sl else c.cx;
+    const mc = if (selected) c.ms else c.mc;
+    var cur: u32 = 0;
+    var from: u32 = 0;
+    while (from <= line.len) {
+        const span = (try r.m.find(line, from)) orelse break;
+        if (span.end == span.start) {
+            from = span.end + 1;
+            continue;
+        }
+        try sgrStart(r, lc);
+        try r.out.appendSlice(a, line[cur..span.start]);
+        try paint(r, mc, line[span.start..span.end]);
+        cur = span.end;
+        from = span.end;
+    }
+    if (cur < line.len) try paint(r, lc, line[cur..]);
+}
+
+fn colorOf(r: *Run, comptime field: []const u8) Bytes {
+    assert(r.out.items.len <= max_len);
+    const c = r.colors orelse return "";
+    return @field(c, field);
+}
 
 fn selects(r: *Run, line: Bytes) Error!bool {
     assert(r.sh.frames.items.len <= interp.max_frames);
@@ -422,9 +599,19 @@ fn prefix(r: *Run, name: ?Bytes, n: u32, offset: u32, sep: u8) Error!void {
     assert(r.sh.frames.items.len <= interp.max_frames);
     assert(r.out.items.len <= max_len);
     const a = r.sh.alloc();
-    if (name) |f| try r.out.print(a, "{s}{c}", .{ f, if (r.o.null_names) 0 else sep });
-    if (r.o.number) try r.out.print(a, "{d}{c}", .{ n, sep });
-    if (r.o.byte_offset) try r.out.print(a, "{d}{c}", .{ offset, sep });
+    const se = colorOf(r, "se");
+    if (name) |f| {
+        try paint(r, colorOf(r, "file"), f);
+        if (r.o.null_names) try r.out.append(a, 0) else try paint(r, se, &.{sep});
+    }
+    if (r.o.number) {
+        try paint(r, colorOf(r, "ln"), try a.print("{d}", .{n}));
+        try paint(r, se, &.{sep});
+    }
+    if (r.o.byte_offset) {
+        try paint(r, colorOf(r, "bn"), try a.print("{d}", .{offset}));
+        try paint(r, se, &.{sep});
+    }
 }
 
 fn printOnly(r: *Run, line: Bytes, name: ?Bytes, n: u32, offset: u32) Error!void {
@@ -441,7 +628,7 @@ fn printOnly(r: *Run, line: Bytes, name: ?Bytes, n: u32, offset: u32) Error!void
             continue;
         }
         try prefix(r, name, n, offset + span.start, ':');
-        try r.out.appendSlice(a, line[span.start..span.end]);
+        try paint(r, colorOf(r, "ms"), line[span.start..span.end]);
         try r.out.append(a, if (r.o.null_data) 0 else '\n');
         from = span.end;
     }
@@ -491,8 +678,7 @@ fn search(r: *Run, data: Bytes, name: ?Bytes) Error!u64 {
             try printOnly(r, line, name, k + 1, offset);
         } else {
             try prefix(r, name, k + 1, offset, ':');
-            try r.out.appendSlice(a, line);
-            assert(r.out.items.len >= line.len);
+            try lineText(r, line, true);
             try r.out.append(a, delim);
         }
         last_printed = k;
@@ -508,7 +694,9 @@ fn separator(r: *Run, k: u32, last: ?u32) Error!void {
     if (!r.o.context) return;
     const sep = r.o.group_separator orelse return;
     const gap = if (last) |l| k > l + 1 else r.printed;
-    if (gap) try r.out.print(r.sh.alloc(), "{s}\n", .{sep});
+    if (!gap) return;
+    try paint(r, colorOf(r, "se"), sep);
+    try r.out.append(r.sh.alloc(), '\n');
 }
 
 fn contextLine(
@@ -523,7 +711,7 @@ fn contextLine(
     assert(r.out.items.len <= max_len);
     try separator(r, k, last.*);
     try prefix(r, name, k + 1, offset, '-');
-    try r.out.appendSlice(r.sh.alloc(), line);
+    try lineText(r, line, false);
     try r.out.append(r.sh.alloc(), '\n');
     last.* = k;
 }
@@ -540,7 +728,7 @@ fn leading(r: *Run, lines: []const Bytes, name: ?Bytes, k: u32, last: *?u32) Err
     var j = start;
     while (j < k) : (j += 1) {
         try prefix(r, name, j + 1, offset, '-');
-        try r.out.appendSlice(r.sh.alloc(), lines[j]);
+        try lineText(r, lines[j], false);
         try r.out.append(r.sh.alloc(), '\n');
         offset += @intCast(lines[j].len + 1);
         last.* = j;
@@ -567,6 +755,7 @@ fn walk(sh: *Shell, o: *const Options, root: Bytes, out: *std.ArrayList(Bytes)) 
                 names[k]
             else
                 try a.print("{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), names[k] });
+            if (!o.deref) if (sh.lstat(a, path)) |l| if (meta.isLink(l.meta.mode)) continue;
             if (sh.isDir(a, path)) {
                 if (!try skippedDir(sh, o, names[k])) try subdirs.append(a, path);
             } else if (try wanted(sh, o, names[k])) try found.append(a, path);
@@ -605,6 +794,15 @@ fn skippedDir(sh: *Shell, o: *const Options, name: Bytes) Error!bool {
     return false;
 }
 
+/// Whether no line can match, as with `-f /dev/null` or `-m 0`, where GNU grep 3.11 fails
+/// at once unless -L lists the files.
+fn hopeless(o: *const Options, m: *const Matcher) bool {
+    assert(o.patterns.items.len <= max_len);
+    assert(m.none or o.patterns.items.len > 0);
+    if (o.list == 'L') return false;
+    return o.max == 0 or (m.none and !o.invert and !o.line and !o.word);
+}
+
 /// The `grep` tool.
 pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(sh.frames.items.len <= interp.max_frames);
@@ -615,7 +813,9 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
     if (std.mem.eql(u8, argv[0], "fgrep")) o.syntax = .fixed;
     if (try parse(sh, argv, &o)) |status| return status;
     const m = (try compile(sh, &o)) orelse return 2;
+    if (hopeless(&o, &m)) return 1;
     var r: Run = .{ .sh = sh, .o = &o, .m = &m };
+    if (o.color) r.colors = parseColors(sh.scalar("GREP_COLORS") orelse "");
     const a = sh.alloc();
     var inputs: std.ArrayList(Bytes) = .empty;
     var dirs = o.files.items.len == 0 and o.recursive;
@@ -680,12 +880,15 @@ fn report(r: *Run, label: Bytes, show: bool, count: u64) Error!void {
     const a = r.sh.alloc();
     if (r.o.quiet) return;
     const end: u8 = if (r.o.null_names) 0 else '\n';
-    if (r.o.list == 'l' and count > 0) {
-        try r.out.print(a, "{s}{c}", .{ label, end });
-    } else if (r.o.list == 'L' and count == 0) {
-        try r.out.print(a, "{s}{c}", .{ label, end });
+    const listed = (r.o.list == 'l' and count > 0) or (r.o.list == 'L' and count == 0);
+    if (listed) {
+        try paint(r, colorOf(r, "file"), label);
+        try r.out.append(a, end);
     } else if (r.o.count and r.o.list == 0) {
-        if (show) try r.out.print(a, "{s}{c}", .{ label, @as(u8, if (r.o.null_names) 0 else ':') });
+        if (show) {
+            try paint(r, colorOf(r, "file"), label);
+            if (r.o.null_names) try r.out.append(a, 0) else try paint(r, colorOf(r, "se"), ":");
+        }
         try r.out.print(a, "{d}\n", .{count});
     }
 }
