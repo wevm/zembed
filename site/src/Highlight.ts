@@ -2,6 +2,7 @@
 import json from '@shikijs/langs/json'
 import rust from '@shikijs/langs/rust'
 import shellscript from '@shikijs/langs/shellscript'
+import swift from '@shikijs/langs/swift'
 import typescript from '@shikijs/langs/typescript'
 import zig from '@shikijs/langs/zig'
 import {
@@ -43,13 +44,18 @@ const paper: ThemeRegistration = {
   ],
 }
 
-const languages: Record<string, string> = { rust: 'rust', sh: 'shellscript', ts: 'typescript' }
+const languages: Record<string, string> = {
+  rust: 'rust',
+  sh: 'shellscript',
+  swift: 'swift',
+  ts: 'typescript',
+}
 
 /** Creates the highlighter once per build. */
 export async function create() {
   const highlighter = await createHighlighterCore({
     engine: createJavaScriptRegexEngine(),
-    langs: [json, rust, shellscript, typescript, zig],
+    langs: [json, rust, shellscript, swift, typescript, zig],
     themes: [paper],
   })
   const transformers = [

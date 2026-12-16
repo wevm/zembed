@@ -65,6 +65,16 @@ assert_eq!(
 );
 ```
 
+```swift
+// Read the pending call, then supply its answer.
+let cell = try sandbox.js.spawn(
+  "text(await tools.market.price('ACME') * 2)")
+let id = cell.state.pending[0].id
+
+let state = try cell.resolve(id, 21) // [!code highlight]
+precondition(state.events == [.output(.text("42"))])
+```
+
 The guest doubles the answer and emits `42`. No registered handler ran.
 
 **Example: refuse a lookup.** The guest catches the rejection like any rejected promise.
@@ -127,13 +137,29 @@ assert_eq!(
 );
 ```
 
+```swift
+// Reject the pending call with a message for the guest.
+let cell = try sandbox.js.spawn(
+  """
+  try {
+    await tools.customers.find('Ada')
+  } catch (error) {
+    text(error.message)
+  }
+  """)
+let id = cell.state.pending[0].id
+
+let state = try cell.reject(id, "CRM offline") // [!code highlight]
+precondition(state.events == [.output(.text("CRM offline"))])
+```
+
 The guest catches the error, emits `CRM offline` and ends with `ok`. An uncaught rejection fails the cell instead.
 
-**`for await` runs the sandbox's own tools and returns only the harness's calls.** The loop proceeds through pauses, runs each registered action, file call and nested `tools.js.exec`, and fires timers. It stops only when every pending call belongs to the harness. Zig calls `cell.next()` in a `while` loop, and Rust awaits `cell.next()`.
+**`for await` runs the sandbox's own tools and returns only the harness's calls.** The loop proceeds through pauses, runs each registered action, file call and nested `tools.js.exec`, and fires timers. It stops only when every pending call belongs to the harness. Zig calls `cell.next()` in a `while` loop, and Rust and Swift await `cell.next()`.
 
 **A snapshot in the loop body is always clean.** Supplied calls run only inside the loop, never between passes, so a checkpoint holds no half-done tool. A snapshot taken while a supplied call runs throws `busy`. Zig and Rust return only after the work settles, so their snapshots cannot see it.
 
-**Answer at least one call in each pass.** A pass that answers nothing fails with `unanswered`, `error.Unanswered` or `Error::Unanswered`, and closes the cell. Leaving the loop early also closes it. Once the loop ends, `cell.result` holds the status and output that `exec` returns. Zig reads it with `cell.result(diagnostics)`, and Rust with `cell.result()`.
+**Answer at least one call in each pass.** A pass that answers nothing fails with `unanswered`, `error.Unanswered` or `Error::Unanswered`, and closes the cell. Leaving the loop early also closes it. Once the loop ends, `cell.result` holds the status and output that `exec` returns. Zig reads it with `cell.result(diagnostics)`, and Rust and Swift with `cell.result()`.
 
 **Example: run the weather tool, ask the harness to approve.** The sandbox supplies `weather`, so the loop runs it. Only `approve` reaches the harness.
 
@@ -197,13 +223,31 @@ let run = cell.result().ok_or("no result")??;
 // [Text("picnic is on")]
 ```
 
-Each program prints `picnic is on` after one pass. The [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/loop.ts), [Zig](https://github.com/wevm/zembed/blob/main/examples/loop.zig) and [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/loop.rs) examples run it.
+```swift
+// Answer only the calls the sandbox cannot.
+let cell = try sandbox.js.spawn(
+  """
+  const sky = await tools.weather.today()
+  const ok = await tools.approve({ plan: 'picnic', sky })
+  text(ok ? 'picnic is on' : 'stay in')
+  """)
+// [!code highlight:5]
+while let state = try await cell.next() {
+  for call in state.pending {
+    try cell.resolve(call.id, true)
+  }
+}
+let run = try cell.result()!.get()
+precondition(run.output == [.text("picnic is on")])
+```
 
-**Pass `timers: 'manual'` to own time.** Each timer then stays in `pending` for the harness to fire with `resolve({ id })`. Zig passes `.timers = .manual`, and Rust `SpawnOptions::default().timers(Timers::Manual)`. The default `auto` fires timers inside the loop.
+Each program prints `picnic is on` after one pass. The [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/loop.ts), [Zig](https://github.com/wevm/zembed/blob/main/examples/loop.zig), [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/loop.rs) and [Swift](https://github.com/wevm/zembed/blob/main/bindings/swift/Examples/Loop/main.swift) examples run it.
+
+**Pass `timers: 'manual'` to own time.** Each timer then stays in `pending` for the harness to fire with `resolve({ id })`. Zig passes `.timers = .manual`, Rust `SpawnOptions::default().timers(Timers::Manual)` and Swift `SpawnOptions(timers: .manual)`. The default `auto` fires timers inside the loop.
 
 **A deterministic cell runs the same way every time it gets the same answers.** Pass `deterministic: { seed, startedAt }` to `spawn`. `Math.random()` and `crypto` then draw from `seed`, and `Date` reads `startedAt` until an answer moves it. `performance.now()` counts from `startedAt`. The sandbox's `clock` and `random` sources no longer apply.
 
-**Pass `now` with each answer.** `resolve({ id, value, now })` and `reject({ id, message, now })` move the clock to `now` before the guest reads the answer. The clock never runs backwards, so an earlier `now` keeps the current time. A cell without the mode ignores `now`. Rust passes it as the last argument of `resolve_at` and `reject_at`.
+**Pass `now` with each answer.** `resolve({ id, value, now })` and `reject({ id, message, now })` move the clock to `now` before the guest reads the answer. The clock never runs backwards, so an earlier `now` keeps the current time. A cell without the mode ignores `now`. Rust passes it as the last argument of `resolve_at` and `reject_at`, and Swift as `now:` on `resolve` and `reject`.
 
 A snapshot keeps the clock and the generator, so a restored cell continues the same sequence. The seed must be nonzero, and `startedAt` must be a finite number of milliseconds since the Unix epoch. Otherwise `spawn` fails with `invalid-limit`, `error.Limit` or `Error::Limit`.
 
@@ -267,9 +311,28 @@ let state =
 // [Output(Text("1.4.0 tj1ffa 2026-12-15T09:30:00.000Z"))]
 ```
 
+```swift
+// Run the cell twice with one seed and one answer.
+let cell = try sandbox.js.spawn(
+  """
+  const id = Math.random().toString(36).slice(2, 8)
+  const version = await tools.version()
+  text(`${version} ${id} ${new Date().toISOString()}`)
+  """,
+  // [!code highlight:2]
+  SpawnOptions(deterministic: Deterministic(
+    seed: 7, startedAt: 1_797_292_800_000))
+)
+let id = cell.state.pending[0].id
+let state = try cell.resolve(id, "1.4.0", now: 1_797_327_000_000)
+precondition(state.events == [
+  .output(.text("1.4.0 tj1ffa 2026-12-15T09:30:00.000Z"))
+])
+```
+
 Each run prints `1.4.0 tj1ffa 2026-12-15T09:30:00.000Z`. A different seed draws a different id, and a different `now` stamps a different time.
 
-**Rebuild a deterministic cell from its answers.** `cell.takeAnswers()` returns each call the cell settled since the last take, with its value or message and `now`. The loop's answers to supplied tools count too. Store them as JSON, and pass them to `spawn` with the same source and seed as `answers`. The new cell settles them in order and stops where the first run waited. Zig takes them as `.answers` from `Cell.takeAnswers`, and Rust as `SpawnOptions::answers`.
+**Rebuild a deterministic cell from its answers.** `cell.takeAnswers()` returns each call the cell settled since the last take, with its value or message and `now`. The loop's answers to supplied tools count too. Store them as JSON, and pass them to `spawn` with the same source and seed as `answers`. The new cell settles them in order and stops where the first run waited. Zig takes them as `.answers` from `Cell.takeAnswers`, Rust as `SpawnOptions::answers` and Swift as `SpawnOptions(answers:)`.
 
 A replay checks each call the run makes against the stored answer. A different name or input, a missing call, or a run that ends first fails with `diverged`, `error.Diverged` or `Error::Diverged`. No tool or timer runs during the replay. Answers without `deterministic` fail with `invalid-limit`.
 
@@ -331,7 +394,23 @@ let state = cell.resolve(2, true)?;
 // [Output(Text("ship 1.4.0 tj1ffa"))]
 ```
 
-Each program prints `ship 1.4.0 tj1ffa`. The [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/replay.ts), [Zig](https://github.com/wevm/zembed/blob/main/examples/replay.zig) and [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/replay.rs) examples run it. The TypeScript and Rust JSON forms match, so answers move between them.
+```swift
+// Replay stored answers in a new cell.
+let first = try sandbox.js.spawn(
+  source, SpawnOptions(deterministic: seeded))
+try first.resolve(1, "1.4.0")
+let stored = try Json.array(first.takeAnswers().map(\.json)).text // [!code highlight]
+
+let answers = try (Json(parsing: stored)?.array ?? [])
+  .map(Answer.init(json:))
+// [!code highlight:2]
+let cell = try sandbox.js.spawn(
+  source, SpawnOptions(deterministic: seeded, answers: answers))
+let state = try cell.resolve(2, true)
+precondition(state.events == [.output(.text("ship 1.4.0 tj1ffa"))])
+```
+
+Each program prints `ship 1.4.0 tj1ffa`. The [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/replay.ts), [Zig](https://github.com/wevm/zembed/blob/main/examples/replay.zig), [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/replay.rs) and [Swift](https://github.com/wevm/zembed/blob/main/bindings/swift/Examples/Replay/main.swift) examples run it. The TypeScript, Rust and Swift JSON forms match, so answers move between them.
 
 > **Arguments**
 >

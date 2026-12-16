@@ -2,7 +2,7 @@
 
 Cancellation stops one run from outside while other runs on the sandbox continue. It bounds time, which [fuel](#limits) does not measure.
 
-TypeScript takes an `AbortSignal` in the run's options, and `AbortSignal.timeout(ms)` sets a deadline. Zig cancels the `Io` task that runs the request. Rust takes any future in `Exec::cancel` and cancels the run when it completes.
+TypeScript takes an `AbortSignal` in the run's options, and `AbortSignal.timeout(ms)` sets a deadline. Zig cancels the `Io` task that runs the request. Rust takes any future in `Exec::cancel` and cancels the run when it completes. Swift cancels the run when the task that awaits it is cancelled.
 
 A cancelled run reports `cancelled`, or `error.Canceled` in Zig. Cancellation cannot undo a write that already happened. To stop every run at once, close the owner or [revoke a view](#scopes).
 
@@ -56,6 +56,20 @@ let stuck = sandbox
 let next = sandbox.js.exec("text('ready')").await?;
 assert!(matches!(stuck, Err(zembed::RunError::Cancelled { .. })));
 assert_eq!(next.output, [zembed::Output::Text("ready".into())]);
+```
+
+```swift
+// Cancel a stuck run, then start the next one.
+// A cancelled task stops the run at its first check.
+// [!code highlight:2]
+let stuck = Task { try await sandbox.js.exec("while (true) {}") }
+stuck.cancel()
+
+let next = try await sandbox.js.exec("text('ready')")
+guard case .failure(RunError.cancelled) = await stuck.result else {
+  fatalError("expected a cancelled run")
+}
+precondition(next.output == [.text("ready")])
 ```
 
 The stuck run reports `cancelled`, and the next run prints `ready`.

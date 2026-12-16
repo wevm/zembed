@@ -92,6 +92,26 @@ assert_eq!(
 );
 ```
 
+```swift
+// Write the report, then try to write notes beside it.
+// [!code highlight:4]
+let sandbox = try Sandbox.create(
+  Create(
+    permissions: Permissions(
+      read: ["/work"], write: ["/work/report.txt"])))
+
+let result = try await sandbox.js.exec(
+  """
+  await tools.fs.writeFile('report.txt', 'Sales up 4%')
+  try {
+    await tools.fs.writeFile('notes.txt', 'draft')
+  } catch {
+    text('notes.txt refused')
+  }
+  """)
+precondition(result.output == [.text("notes.txt refused")])
+```
+
 The report write succeeds, and the script catches the refused notes write and prints `notes.txt refused`.
 
 **Example: narrow the allowed hosts.** The owner allows a price API and an image CDN through one transport. A pricing view keeps only the API, so asking for the CDN again fails.
@@ -168,6 +188,25 @@ assert!(matches!(
     }),
     Err(sandbox::HostError::Denied)
 ));
+```
+
+```swift
+// Keep one host on a view. `send` wraps an HTTP client.
+let sandbox = try Sandbox.create(
+  Create(
+    tools: [network(send)],
+    permissions: Permissions(
+      net: ["prices.example.com", "images.example.com"])))
+
+let pricing = try sandbox.scope(
+  Scope(permissions: Permissions(net: ["prices.example.com"])))
+do {
+  // [!code highlight:2]
+  _ = try pricing.scope(
+    Scope(permissions: Permissions(net: ["images.example.com"])))
+} catch {
+  print(error) // denied
+}
 ```
 
 The wider scope fails with `denied`, since the pricing view no longer holds `images.example.com`.

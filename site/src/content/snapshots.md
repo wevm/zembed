@@ -10,7 +10,7 @@ A restored paused cell can show empty `events` and `pending`. Call `proceed()` u
 
 **Restore through the view that should own the cell.** A snapshot holds no host authority. The restoring sandbox or scope supplies the file roots, variables and tools. To narrow a restored cell, restore it through `scope({ permissions })`.
 
-**Restore with the release that wrote the snapshot.** A snapshot moves between the TypeScript, Zig and Rust SDKs. Restore refuses a snapshot from another build or image with `stale-snapshot` (`error.StaleSnapshot`, `Error::StaleSnapshot`), so keep that build until every waiting cell settles. Damaged bytes fail with `invalid-snapshot`. To outlive a release, keep a deterministic cell's [answers](#manual) and replay them.
+**Restore with the release that wrote the snapshot.** A snapshot moves between the TypeScript, Zig, Rust and Swift SDKs. Restore refuses a snapshot from another build or image with `stale-snapshot` (`error.StaleSnapshot`, `Error::StaleSnapshot`, `HostError.staleSnapshot`), so keep that build until every waiting cell settles. Damaged bytes fail with `invalid-snapshot`. To outlive a release, keep a deterministic cell's [answers](#manual) and replay them.
 
 The TypeScript `restore` takes `limits` and Rust `restore_with_limits` takes `Limits`, to restrict the saved budget or choose the heap size.
 
@@ -74,6 +74,20 @@ assert_eq!(
     state.events,
     [Event::Output(Output::Text("approved".into()))]
 );
+```
+
+```swift
+// Save a waiting cell, release it, then answer after restore.
+// [!code highlight:3]
+let bytes = try sandbox.js
+  .spawn("text(await tools.approve('refund 1042'))")
+  .snapshot()
+
+let resumed = try sandbox.js.restore(bytes) // [!code highlight]
+let id = resumed.state.pending[0].id
+
+let state = try resumed.resolve(id, "approved")
+precondition(state.events == [.output(.text("approved"))])
 ```
 
 The restored cell still waits on `approve`. After the answer it emits `approved` and ends with `ok`.

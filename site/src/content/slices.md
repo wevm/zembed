@@ -68,6 +68,24 @@ assert_eq!(
 );
 ```
 
+```swift
+// Sum the integers from 1 through 10,000 in slices of 1,001 fuel.
+let sum = try sandbox.js.spawn(
+  """
+  let total = 0
+  for (let i = 1; i <= 10000; i++) total += i
+  text(total)
+  """,
+  SpawnOptions(maxChecks: 100, slice: 1001) // [!code highlight]
+)
+
+// [!code highlight:3]
+while sum.state.status == .paused {
+  try sum.proceed()
+}
+precondition(sum.state.events == [.output(.text("50005000"))])
+```
+
 After the last slice the cell ends with `ok` and emits `50005000`, the sum of the integers from 1 through 10,000.
 
 > **Scheduling**

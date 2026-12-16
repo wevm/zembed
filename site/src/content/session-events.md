@@ -4,7 +4,7 @@ A harness can observe the effects of every `session.exec` turn without passing a
 
 `session.on(type, listener)` registers a listener for one event type, or for `'event'` to receive every effect. It returns an unsubscribe function. `addEventListener` is an alias for `on`, and `off` and `removeEventListener` remove a matching type and function.
 
-Zig registers with `session.on(kind, context, notify)` and removes by ID with `session.off`. Rust returns a `Subscription` guard that unsubscribes when dropped.
+Zig registers with `session.on(kind, context, notify)` and removes by ID with `session.off`. Rust returns a `Subscription` guard that unsubscribes when dropped. Swift returns a `Subscription` that unsubscribes when released.
 
 Listeners run synchronously in registration order, before the turn's `onEvent` hook and before the driver dispatches a call. They observe and never answer. A tool still needs a handler that returns its result.
 
@@ -99,6 +99,24 @@ let subscription = session.on(EventKind::Tool, |event| {
 session.exec(quote).await?;
 drop(subscription); // [!code highlight]
 session.exec(quote).await?;
+```
+
+```swift
+// Log the tool calls of one turn, then stop listening.
+let sandbox = try Sandbox.with(
+  tool("market").action("price") { _, _ in 21 })
+let session = try sandbox.js.session.create()
+let quote = "text(await tools.market.price())"
+
+// [!code highlight:5]
+var subscription: Subscription? = session.on(.tool) { event in
+  if case .call(.tool(_, let name, _, _)) = event {
+    print("tool \(name)") // tool market.price
+  }
+}
+_ = try await session.exec(quote)
+subscription = nil // [!code highlight]
+_ = try await session.exec(quote)
 ```
 
 The listener logs `tool market.price` once. The second turn quotes the price unobserved.

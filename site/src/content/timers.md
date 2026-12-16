@@ -58,6 +58,20 @@ assert_eq!(
 );
 ```
 
+```swift
+// Back off for 10 ms, then report the retry.
+let session = try sandbox.js.session.create()
+
+// [!code highlight:5]
+let result = try await session.exec(
+  """
+  await new Promise((resolve) => setTimeout(resolve, 10))
+  text('retrying')
+  """)
+
+precondition(result.output == [.text("retrying")])
+```
+
 The turn emits `retrying` once the 10 ms timer fires.
 
 > **Two identifiers**

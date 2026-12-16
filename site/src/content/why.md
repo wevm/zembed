@@ -4,7 +4,7 @@ An agent works best when it writes code. One script can call several actions, fi
 
 **The agent writes the code, and the harness decides what it reaches.** A script calls only the [tools](#tools) the harness installs. [Permissions](#permissions) grant files, environment variables and hosts. A [view](#scopes) narrows them for one task.
 
-**The sandbox runs inside the application.** The TypeScript SDK runs it on WebAssembly. The Zig and Rust SDKs run it natively. The harness creates and closes it like any other object, with no process or service to manage.
+**The sandbox runs inside the application.** The TypeScript SDK runs it on WebAssembly. The Zig, Rust and Swift SDKs run it natively. The harness creates and closes it like any other object, with no process or service to manage.
 
 **Limits hold whatever the code does.** [Fuel and heap ceilings](#limits) stop a runaway loop or allocation. The harness can [cancel](#cancellation) a run from outside at any time.
 
@@ -91,6 +91,23 @@ let quote = sandbox
     )
     .await?;
 assert_eq!(quote.output, [zembed::Output::Text("42".into())]);
+```
+
+```swift
+// The script prices an order and returns only the total.
+let sandbox = try Sandbox.with(
+  tool("shop")
+    .action("price") { _, _ in 40 }
+    .action("taxRate") { _, _ in 0.05 })
+
+// [!code highlight:6]
+let quote = try await sandbox.js.exec(
+  """
+  const price = await tools.shop.price()
+  const taxRate = await tools.shop.taxRate()
+  text(price * (1 + taxRate))
+  """)
+precondition(quote.output == [.text("42")])
 ```
 
 The script prints `42`. The model reads one number instead of two tool results.

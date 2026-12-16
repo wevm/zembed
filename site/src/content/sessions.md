@@ -4,7 +4,7 @@ A session keeps one JavaScript realm across turns, so a harness can build state 
 
 `sandbox.js.session.create(options?)` allocates the realm and runs nothing. `session.exec(source, options?)` drives one turn to the end, dispatches its tool calls and returns a [result](#errors). Each turn has its own output and its own fuel budget. `session.spawn` starts a [manual turn](#manual) instead.
 
-**A session runs one turn at a time.** A second turn while one runs fails with `busy` in TypeScript and `SessionUnavailable` in Zig and Rust. An uncaught guest exception fails the turn and leaves the realm usable.
+**A session runs one turn at a time.** A second turn while one runs fails with `busy` in TypeScript and `SessionUnavailable` in Zig and Rust and `HostError.sessionUnavailable` in Swift. An uncaught guest exception fails the turn and leaves the realm usable.
 
 **Restore a trusted checkpoint after a hard stop.** A fuel stop, a cancellation or an abandoned manual turn leaves the session unavailable. `session.snapshot()` copies the realm while it is idle, paused or waiting. `sandbox.js.session.restore({ snapshot })` resumes the copy in a new session.
 
@@ -58,6 +58,18 @@ assert_eq!(
     receipt.output,
     [zembed::Output::Text("tea + jam".into())]
 );
+```
+
+```swift
+// The second turn reads the cart the first turn built.
+let session = try sandbox.js.session.create()
+
+_ = try await session.exec("globalThis.cart = ['tea']") // [!code highlight]
+// [!code highlight:2]
+let receipt = try await session.exec(
+  "cart.push('jam'); text(cart.join(' + '))")
+
+precondition(receipt.output == [.text("tea + jam")])
 ```
 
 The second turn finds the cart intact and emits `tea + jam`.
@@ -117,6 +129,19 @@ let mut resumed = sandbox.js.session().restore(&bytes)?; // [!code highlight]
 let ticket = resumed.exec("text(nextTicket())").await?;
 
 assert_eq!(ticket.output, [zembed::Output::Text("42".into())]);
+```
+
+```swift
+// Snapshot a closure and its counter, then restore them.
+let session = try sandbox.js.session.create()
+_ = try await session.exec(
+  "let last = 41; globalThis.nextTicket = () => ++last")
+let bytes = try session.snapshot() // [!code highlight]
+
+let resumed = try sandbox.js.session.restore(bytes) // [!code highlight]
+let ticket = try await resumed.exec("text(nextTicket())")
+
+precondition(ticket.output == [.text("42")])
 ```
 
 The restored closure still holds `last`, so the first restored turn emits ticket `42`.

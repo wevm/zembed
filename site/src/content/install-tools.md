@@ -4,9 +4,9 @@ The `tools` list at creation decides which namespaces a sandbox holds. A harness
 
 `Sandbox.create()` installs JavaScript (`js`) and the [virtual filesystem](#files) (`fs`). Each entry in `tools` replaces the default with the same name and keeps the other default. A list with only `javascript({ lib: ['node'] })` therefore keeps `fs`, and a list with only a custom tool keeps both built-ins.
 
-Rust `Sandbox::with_tool` registers one tool and keeps the other defaults. Zig and Rust pass the same list as `tools` on `Create`.
+Rust `Sandbox::with_tool` and Swift `Sandbox.with` register one tool and keep the other defaults. Zig, Rust and Swift pass the same list as `tools` on `Create`.
 
-The lite entry point installs only the listed tools. Use `Sandbox.create` from `zembed/lite`, Zig `Sandbox.createLite` or Rust `Sandbox::create_lite`. An empty lite list grants neither files nor JavaScript. Seeding `files` without `fs` fails creation with `unsupported`.
+The lite entry point installs only the listed tools. Use `Sandbox.create` from `zembed/lite`, Zig `Sandbox.createLite`, Rust `Sandbox::create_lite` or Swift `Sandbox.createLite`. An empty lite list grants neither files nor JavaScript. Seeding `files` without `fs` fails creation with `unsupported`.
 
 |Call|Installs|
 |---|---|
@@ -75,6 +75,17 @@ sandbox.fs.write_text(
 
 assert!(sandbox.capabilities().languages.is_empty());
 assert_eq!(sandbox.fs.read_file(b"todo.txt", None)?, b"ship docs");
+```
+
+```swift
+// Install only the filesystem from the lite entry point.
+// Swift has no capabilities() yet, so it skips the language check.
+let sandbox = try Sandbox.createLite(Create(tools: [fs()])) // [!code highlight]
+
+_ = try sandbox.fs.writeText("todo.txt", "ship docs")
+
+let todo = try sandbox.fs.readFile("todo.txt")
+precondition(todo == Array("ship docs".utf8))
 ```
 
 The sandbox lists no languages and reads back `ship docs`.
@@ -164,8 +175,28 @@ sandbox
 assert_eq!(sandbox.fs.read_file(b"price.txt", None)?, b"21");
 ```
 
+```swift
+// Replace the default JavaScript and add a custom tool.
+// Build the xcframework with -Dlib=node.
+let sandbox = try Sandbox.create(
+  Create(tools: [
+    // [!code highlight:2]
+    javascript(JavaScriptOptions(lib: [.node])),
+    tool("market").action("price") { _, _ in 21 },
+  ]))
+
+_ = try await sandbox.js.exec(
+  """
+  const price = await tools.market.price()
+  require('node:fs').writeFileSync('price.txt', String(price))
+  """)
+
+let price = try sandbox.fs.readFile("price.txt")
+precondition(price == Array("21".utf8))
+```
+
 The host reads `21` from the file the script wrote.
 
 > **Native libraries**
 >
-> A native build links one JavaScript image. Zig selects it with `-Dlib`, and Rust with the `web`, `node` and `intl` features. Creation fails with `unsupported` for a library the build lacks.
+> A native build links one JavaScript image. Zig and the Swift xcframework select it with `-Dlib`, and Rust with the `web`, `node` and `intl` features. Creation fails with `unsupported` for a library the build lacks.

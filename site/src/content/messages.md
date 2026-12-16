@@ -71,6 +71,23 @@ assert_eq!(
 );
 ```
 
+```swift
+// The host reads the message beside the output.
+// [!code highlight:6]
+let cell = try sandbox.js.spawn(
+  """
+  import * as cell from 'zembed:cell'
+  cell.emit('progress', { percent: 50 })
+  text('done')
+  """)
+
+precondition(
+  cell.state.events == [
+    .message(name: "progress", data: ["percent": 50]),
+    .output(.text("done")),
+  ])
+```
+
 The events hold the `progress` message with `{"percent":50}`, then the text `done`.
 
 **Example: listen for progress in a session.** A listener receives each message, and the turn's output keeps only the text.
@@ -155,6 +172,27 @@ assert_eq!(
     [json!(25), json!(50), json!(100)]
 );
 assert_eq!(result.output, [Output::Text("done".into())]);
+```
+
+```swift
+// Record progress messages across a session turn.
+let session = try sandbox.js.session.create()
+
+// [!code highlight:5]
+let subscription = session.on(.message) { event in
+  if case .message(_, let data) = event {
+    print(data) // 25, then 50, then 100
+  }
+}
+let result = try await session.exec(
+  """
+  import * as cell from 'zembed:cell'
+  for (const percent of [25, 50, 100])
+    cell.emit('progress', percent)
+  text('done')
+  """)
+
+precondition(result.output == [.text("done")])
 ```
 
 The listener records `25`, `50` and `100`, and the output holds only `done`.

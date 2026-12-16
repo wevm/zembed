@@ -6,7 +6,7 @@ A harness can format dates, numbers and lists with `Intl` and compute calendar d
 
 **The TypeScript host loads the image only when requested.** It fetches the typed Intl module for a sandbox that names the library and never for any other. A custom `image` or `module` without Intl fails with `Library mismatch.` when `lib` asks for it.
 
-**Native hosts link the image at build time.** Zig builds with `zig build -Dintl=true` and Rust enables the `intl` feature. `JavaScriptOptions.lib` in Zig and `JavaScriptOptions::lib` in Rust name the libraries a sandbox needs. Creation fails with `error.Unsupported` or `HostError::Unsupported` when the build lacks one.
+**Native hosts link the image at build time.** Zig and the Swift xcframework build with `-Dintl=true`, and Rust enables the `intl` feature. `JavaScriptOptions.lib` in Zig and `JavaScriptOptions::lib` in Rust name the libraries a sandbox needs. Swift names them in `JavaScriptOptions(lib:)`. Creation fails with `error.Unsupported`, `HostError::Unsupported` or `HostError.unsupported` when the build lacks one.
 
 **Example: compute and format an invoice due date.** `Temporal` adds 30 days to the issue date, and `Intl` writes the result in US English.
 
@@ -74,6 +74,25 @@ assert_eq!(
     result.output,
     [zembed::Output::Text("January 14, 2027".into())]
 );
+```
+
+```swift
+// Add Intl and Temporal to the Node library.
+// Build with -Dlib=node -Dintl=true, or creation fails.
+let sandbox = try Sandbox.create(
+  Create(tools: [
+    javascript(JavaScriptOptions(lib: [.node, .esnextIntl])) // [!code highlight]
+  ]))
+
+let result = try await sandbox.js.exec(
+  """
+  const issued = Temporal.PlainDate.from('2026-12-15')
+  const due = issued.add({ days: 30 })
+  const style = { dateStyle: 'long' }
+  text(new Intl.DateTimeFormat('en-US', style).format(due))
+  """)
+
+precondition(result.output == [.text("January 14, 2027")])
 ```
 
 The run emits `January 14, 2027`.

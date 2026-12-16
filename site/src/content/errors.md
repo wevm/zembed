@@ -12,9 +12,11 @@ Every run returns one result, whether it is a fresh run, a session turn or a gue
 
 TypeScript returns the status as a field. Rust returns `Ok(Run)` or a `RunError` variant: `Failed`, `Denied`, `Limited`, `Cancelled` or `Host`. Zig returns a `Run` or `error.Failed`, `error.Denied`, `error.Limited` or `error.Canceled`, with the details in an optional `Diagnostics`.
 
-A session turn that stops early still reports the values it stored, since the next turn reads them. TypeScript returns them in `stored`, Rust in `RunError::stored()` and Zig in `Diagnostics.stored`.
+Swift returns a `Run` or throws a `RunError` case: `.failed`, `.denied`, `.limited`, `.cancelled` or `.host`.
 
-A request that cannot start throws instead of returning a result. TypeScript throws `Sandbox.HostError`, Rust returns `HostError` and Zig returns an admission error. The code names the cause.
+A session turn that stops early still reports the values it stored, since the next turn reads them. TypeScript returns them in `stored`, Rust in `RunError::stored()`, Swift in the `stored` of `.failed`, `.denied` and `.limited` and Zig in `Diagnostics.stored`.
+
+A request that cannot start throws instead of returning a result. TypeScript throws `Sandbox.HostError`, Rust returns `HostError`, Swift throws `HostError`, such as `HostError.closed`, and Zig returns an admission error. The code names the cause.
 
 |Host error code|What to check|
 |---|---|
@@ -109,6 +111,21 @@ assert_eq!(
     failure.to_string(),
     "run failed: Error: No price for lamp"
 );
+```
+
+```swift
+// Run a script that reports progress, then throws.
+do {
+  _ = try await sandbox.js.exec(
+    """
+    text('Checked 2 of 3 items')
+    throw Error('No price for lamp')
+    """)
+} catch let RunError.failed(error, output, _, _) {
+  // [!code highlight:2]
+  precondition(output == [.text("Checked 2 of 3 items")])
+  precondition(error.message == "Error: No price for lamp")
+}
 ```
 
 The output holds `Checked 2 of 3 items`, and the message is `Error: No price for lamp`.

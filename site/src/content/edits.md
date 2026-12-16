@@ -15,7 +15,7 @@ A guarded edit changes a file only if it still matches what the caller read. A h
 
 An edit fails with `conflict` when the file changed after the read, through any caller. Writes to other files leave the observation valid. After a `conflict`, read the file again and decide whether the edit still applies.
 
-The host, guest `tools.fs` and every view share one order of commits. Zig and Rust return the same statuses as the tagged unions `Commit` and `files::Commit`.
+The host, guest `tools.fs` and every view share one order of commits. Zig and Rust return the same statuses as the tagged unions `Commit` and `files::Commit`, and Swift as the `Commit` enum.
 
 **Retries with receipts.** With a [store](#persistence), pass `request: { stream, sequence }` to `edit`. A retry with the same observation and request returns the original result instead of applying the edit twice. Zig passes `.request`, and Rust calls `edit_with_request`.
 
@@ -87,6 +87,20 @@ assert!(matches!(
     (first, second),
     (Commit::Committed { .. }, Commit::Conflict)
 ));
+```
+
+```swift
+// An observation stays valid until its own file changes.
+let sandbox = try Sandbox.create()
+let fs = sandbox.fs
+_ = try fs.writeText("price.txt", "21")
+let read = try fs.readText("price.txt")
+_ = try fs.writeText("notes.txt", "unrelated")
+
+// [!code highlight:2]
+let first = try fs.edit(read.file, oldText: "21", newText: "24")
+let second = try fs.edit(read.file, oldText: "24", newText: "30")
+print(first, second) // committed conflict
 ```
 
 The first edit commits and the second reports `conflict`, so the file keeps `24`.

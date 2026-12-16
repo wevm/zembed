@@ -92,7 +92,12 @@ function Page() {
   )
 }
 
-const languages: Record<string, string> = { rust: 'Rust', ts: 'TypeScript', zig: 'Zig' }
+const languages: Record<string, string> = {
+  rust: 'Rust',
+  swift: 'Swift',
+  ts: 'TypeScript',
+  zig: 'Zig',
+}
 
 function Example(props: {
   samples: readonly { language: string; code: string; html: string }[]

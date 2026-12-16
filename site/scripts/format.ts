@@ -1,6 +1,7 @@
 /**
  * Formats the TypeScript, Zig and Rust examples in the manual and the root README with each
- * language's formatter.
+ * language's formatter. Swift examples keep their text, since Linux CI has no Swift formatter, but
+ * their highlights get the same check.
  * Pass `--check` to list unformatted chapters and exit 1 instead of writing.
  * @module
  */
@@ -91,7 +92,7 @@ const files = [
 for (const file of files) {
   const source = fs.readFileSync(file, 'utf8')
   const style = file.endsWith('README.md') ? styles.readme : styles.manual
-  const output = source.replace(/^```(ts|zig|rust)\n([\s\S]*?)\n```$/gm, (fence, language, code) => {
+  const output = source.replace(/^```(ts|zig|rust|swift)\n([\s\S]*?)\n```$/gm, (fence, language, code) => {
     const formatted = format(language, code, style)
     if (formatted === undefined) {
       failures.push(`${path.relative(site, file)}: ${language} example does not parse`)

@@ -69,6 +69,21 @@ let result = sandbox
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 
+```swift
+// Run a child script, then read the file it wrote.
+let sandbox = try Sandbox.create()
+
+// [!code highlight:7]
+let result = try await sandbox.js.exec(
+  """
+  const child = 'await tools.fs.writeFile("price.txt", "21")'
+  await tools.js.exec(child)
+  const price = await tools.fs.readFile('price.txt', 'utf8')
+  text(2 * Number(price))
+  """)
+precondition(result.output == [.text("42")])
+```
+
 The parent prints `42`. The child printed nothing, so only the total crosses back to the host.
 
 **Example: refuse a call outside the grants.** The run keeps only `js`, so the script prints `start` and then calls `market` outside its grants.
@@ -147,6 +162,22 @@ assert_eq!(
         stored: zembed::Stored::new(),
     })
 );
+```
+
+```swift
+// Keep only JavaScript for this run, then call the market tool.
+let sandbox = try Sandbox.with(
+  tool("market").action("price") { _, _ in 21 })
+
+do {
+  // [!code highlight:3]
+  _ = try await sandbox.js.exec(
+    "text('start'); text(await tools.market.price())",
+    Exec(tools: ["js"]))
+} catch let RunError.denied(tool, output, _, _) {
+  precondition(tool == "market.price")
+  precondition(output == [.text("start")])
+}
 ```
 
 The run stops at `market.price` and reports it as the refused call. The output keeps `start`.

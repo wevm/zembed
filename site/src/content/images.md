@@ -71,15 +71,30 @@ let result = sandbox.js.exec("text(money(4200))").await?;
 assert_eq!(result.output, [zembed::Output::Text("$42.00".into())]);
 ```
 
+```swift
+// Setup runs once. Each cell starts from its result.
+// [!code highlight:3]
+let bytes = try Images.build([
+  "globalThis.money = (cents) => '$' + (cents / 100).toFixed(2)"
+])
+
+// [!code highlight:2]
+let sandbox = try Sandbox.create(
+  Create(tools: [javascript(JavaScriptOptions(image: bytes))]))
+let result = try await sandbox.js.exec("text(money(4200))")
+
+precondition(result.output == [.text("$42.00")])
+```
+
 The cell emits `$42.00` from a formatter it never defined.
 
-|Step|TypeScript|Zig|Rust|
-|---|---|---|---|
-|Build|`Image.build({ scripts, lib, memoryBytes })`|`sdk.images.build(gpa, .{ .scripts, .memory_bytes, .diagnostic })`|`image::build(&BuildOptions { scripts, memory_bytes })`|
-|Check|`Image.validate(image)`|`sdk.images.validate(image)`|`image::validate(&image)`|
-|Use|`javascript({ image })`|`sdk.javascript(.{ .image = image })`|`JavaScriptOptions { image: Some(..) }`|
-|Setup failure|`image-setup`|`error.ClockDuringSetup` and the other setup errors|`HostError::ImageSetup(text)`|
-|Rejected image|`invalid-image`|`error.InvalidImage`|`HostError::InvalidImage`|
+|Step|TypeScript|Zig|Rust|Swift|
+|---|---|---|---|---|
+|Build|`Image.build({ scripts, lib, memoryBytes })`|`sdk.images.build(gpa, .{ .scripts, .memory_bytes, .diagnostic })`|`image::build(&BuildOptions { scripts, memory_bytes })`|`Images.build(scripts)`|
+|Check|`Image.validate(image)`|`sdk.images.validate(image)`|`image::validate(&image)`|None yet|
+|Use|`javascript({ image })`|`sdk.javascript(.{ .image = image })`|`JavaScriptOptions { image: Some(..) }`|`JavaScriptOptions(image:)`|
+|Setup failure|`image-setup`|`error.ClockDuringSetup` and the other setup errors|`HostError::ImageSetup(text)`|`HostError.imageSetup(text)`|
+|Rejected image|`invalid-image`|`error.InvalidImage`|`HostError::InvalidImage`|`HostError.invalidImage`|
 
 **Images check their realm.** An image records its library and a hash of the bundled realm it grew from. `validate` and sandbox creation reject an image from another engine build or library, and an image whose heap fails its checksum. The bytes stay the same across hosts, so an image built in Rust runs in TypeScript and Zig.
 
@@ -89,7 +104,7 @@ The cell emits `$42.00` from a formatter it never defined.
 
 **Change the contract ID when tool semantics change.** `-Dimage-contract=ID` names the host operations that snapshots expect. A cell built with another contract refuses those snapshots, so an old checkpoint never resumes against changed tools.
 
-Each host loads a build-time image its own way. TypeScript passes the compiled module as the `module` option of `javascript()`. Zig links the image into the `sdk` module of the same build. Rust reads `ZEMBED_IMAGE_SCRIPTS`, a list of absolute paths, and `ZEMBED_IMAGE_CONTRACT` when its build script runs.
+Each host loads a build-time image its own way. TypeScript passes the compiled module as the `module` option of `javascript()`. Zig links the image into the `sdk` module of the same build. Rust reads `ZEMBED_IMAGE_SCRIPTS`, a list of absolute paths, and `ZEMBED_IMAGE_CONTRACT` when its build script runs. Swift links the image into the xcframework of the same `zig build swift`.
 
 **Example: build a ledger image.** The setup script [`examples/image.js`](https://github.com/wevm/zembed/blob/main/examples/image.js) defines a `ledger` that starts at five. Build it once per host from the zembed source root.
 
@@ -100,6 +115,8 @@ zig build wasm -Dimage-script=examples/image.js -Dimage-contract=ledger-1 -p zig
 zig build -Dimage-script=examples/image.js -Dimage-contract=ledger-1
 # Rust: the crate's build script passes these to zig build.
 ZEMBED_IMAGE_SCRIPTS="$PWD/examples/image.js" ZEMBED_IMAGE_CONTRACT=ledger-1 cargo build
+# Swift: the xcframework that bindings/swift links.
+zig build swift -Dimage-script=examples/image.js -Dimage-contract=ledger-1
 ```
 
 Each program then runs a script that calls the image's `ledger`.
@@ -134,6 +151,13 @@ std.debug.print("{s}\n", .{result.output[0].text}); // 12
 let result = sandbox.js.exec("text(ledger.add(7))").await?; // [!code highlight]
 
 assert_eq!(result.output, [zembed::Output::Text("12".into())]);
+```
+
+```swift
+// An xcframework built with -Dimage-script links the ledger image.
+let result = try await sandbox.js.exec("text(ledger.add(7))") // [!code highlight]
+
+precondition(result.output == [.text("12")])
 ```
 
 The cell adds seven to the starting balance of five and emits `12`. A second cell starts at five again. [`examples/image.zig`](https://github.com/wevm/zembed/blob/main/examples/image.zig) moves a snapshot of the image between processes.

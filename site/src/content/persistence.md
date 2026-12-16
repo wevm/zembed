@@ -117,6 +117,24 @@ assert!(matches!(retry, Commit::Committed { .. }));
 assert_eq!(text, "final (approved)");
 ```
 
+```swift
+// Swift has no stores yet: one owner edits and appends in memory.
+// Without an edit receipt, the repeated edit reports a conflict.
+let sandbox = try Sandbox.create(
+  Create(files: [("/work/status.md", Array("draft".utf8))]))
+
+let file = try sandbox.fs.readText("status.md").file
+_ = try sandbox.fs.edit(file, oldText: "draft", newText: "final")
+
+// [!code highlight:3]
+try sandbox.fs.appendFile("status.md", " (approved)")
+let retry = try sandbox.fs.edit(
+  file, oldText: "draft", newText: "final")
+
+let text = try sandbox.fs.readText("status.md").text
+print(retry, text) // conflict final (approved)
+```
+
 The retry returns `committed` at the original version, and the file holds `final (approved)`. After the claim, the first owner's file calls fail with `ownership-lost`.
 
 **Retry rules.** Save the file reference, the edit and the request before sending. Start each stream at sequence 1, and save the result before advancing it. The sandbox keeps the latest receipt for each of up to 32 streams. Plain writes and appends have no receipt.
@@ -136,6 +154,7 @@ The retry returns `committed` at the original version, and the file holds `final
 |Node.js|Pass a `DatabaseSync` from `node:sqlite` to `sqlite(db, { key })` from `zembed/stores`.|
 |Zig|Link `sqlite3` and call `try sdk.stores.sqlite(path, key)`. Call `store.deinit()` last.|
 |Rust|Enable the `sqlite` feature and call `sandbox::Store::sqlite(path, &key)?`.|
+|Swift|No stores yet. The files last until the owner closes.|
 
 **Example: recover a file in a second process.** The first run creates the sandbox and the second restores it. Both print `ready`.
 
@@ -206,6 +225,15 @@ let sandbox = if create {
 };
 
 println!("{}", sandbox.fs.read_text("status", None)?.text); // ready
+```
+
+```swift
+// Swift has no stores yet, so the files end with the process.
+// [!code highlight:2]
+let sandbox = try Sandbox.create(
+  Create(files: [("/work/status", Array("ready".utf8))]))
+
+print(try sandbox.fs.readText("status").text) // ready
 ```
 
 Both stores keep old blocks, so long-lived SQLite sandboxes need disk monitoring. Run synchronous database calls off the main event loop.

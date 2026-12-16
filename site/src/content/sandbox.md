@@ -4,7 +4,7 @@
 
 The owner is the only handle that can close the sandbox, start a session or restore a snapshot. Keep it in the application. Pass a [view](#scopes) to code that only needs to run tools.
 
-Closing the owner stops active runs and invalidates every view, session and cell. Closing twice is safe. In TypeScript, `await using` closes the sandbox when the block ends. In Zig, `defer sandbox.deinit()` closes and frees it. In Rust, `sandbox.close()` closes it.
+Closing the owner stops active runs and invalidates every view, session and cell. Closing twice is safe. In TypeScript, `await using` closes the sandbox when the block ends. In Zig, `defer sandbox.deinit()` closes and frees it. In Rust and Swift, `sandbox.close()` closes it.
 
 `capabilities` reports what a sandbox or view can reach. `languages` lists interpreters, and `tools` lists custom tools in registration order. `limits`, `env` and `net` report the effective grants. `cwd` and `permissions` appear only when the view includes `fs`.
 
@@ -52,6 +52,19 @@ let worker =
 
 println!("{:?}", worker.capabilities().limits);
 // Limits { fuel: Some(100000), memory_bytes: Some(8388608) }
+```
+
+```swift
+// Read the grants a view inherits before passing it to a worker.
+// Swift has no capabilities() yet: a loop shows the worker's fuel.
+let sandbox = try Sandbox.create(Create(memoryBytes: 8 << 20))
+
+let worker = try sandbox.scope(Scope(fuel: 100_000)) // [!code highlight]
+do {
+  _ = try await worker.js.exec("while (true) {}")
+} catch let RunError.limited(limit, _, _, _) {
+  print(limit) // fuel
+}
 ```
 
 Each of the worker's runs gets at most 100,000 fuel units and the owner's 8 MiB heap.

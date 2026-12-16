@@ -12,19 +12,19 @@ The host API needs no interpreter, so a lite sandbox with only `fs()` edits file
 
 By default the files live in an in-memory tree that the sandbox owns, and they last until it closes. A [store](#persistence) keeps that tree across owners. A [backend](#backends) replaces the tree with host storage, such as a project directory.
 
-|Operation|TypeScript|Zig|Rust|
-|---|---|---|---|
-|Read bytes|`readFile(path)`|`readFile(.{ .path, .buffer })`|`read_file(path, range)`|
-|Read text lines|`readText(path)`|`readText(.{ .path, .buffer })`|`read_text(path, lines)`|
-|Write bytes|`writeFile(path, data)`|`writeFile(.{ .path, .data })`|`write_file(path, data, mode)`|
-|Create or replace text|`writeText(path or file, text)`|`writeText(.{ .target, .text })`|`write_text(target, text)`|
-|Append|`appendFile(path, data)`|`appendFile(.{ .path, .data })`|`append_file(path, data)`|
-|[Guarded edit](#edits)|`edit(file, { oldText, newText })`|`edit(.{ .file, .old_text, .new_text })`|`edit(file, old, new, all)`|
-|Inspect|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|
-|Metadata|`lstat`, `chmod`, `chown`, `utimes`|The same|The same|
-|Links|`symlink`, `readlink`, `link`|The same|The same|
-|List|`readdir`, `glob`|`readdir`, `readdirWithFileTypes`, `glob`|`readdir`, `readdir_with_file_types`, `glob`|
-|Change the tree|`mkdir`, `mkdtemp`, `rename`, `copyFile`, `cp`, `rm`, `unlink`, `truncate`|The same, plus `rmdir`|The same in snake case, plus `rmdir`|
+|Operation|TypeScript|Zig|Rust|Swift|
+|---|---|---|---|---|
+|Read bytes|`readFile(path)`|`readFile(.{ .path, .buffer })`|`read_file(path, range)`|`readFile(path)`|
+|Read text lines|`readText(path)`|`readText(.{ .path, .buffer })`|`read_text(path, lines)`|`readText(path, startLine:, lineCount:)`|
+|Write bytes|`writeFile(path, data)`|`writeFile(.{ .path, .data })`|`write_file(path, data, mode)`|`writeFile(path, text, mode:)`|
+|Create or replace text|`writeText(path or file, text)`|`writeText(.{ .target, .text })`|`write_text(target, text)`|`writeText(path or file, text)`|
+|Append|`appendFile(path, data)`|`appendFile(.{ .path, .data })`|`append_file(path, data)`|`appendFile(path, text)`|
+|[Guarded edit](#edits)|`edit(file, { oldText, newText })`|`edit(.{ .file, .old_text, .new_text })`|`edit(file, old, new, all)`|`edit(file, oldText:, newText:)`|
+|Inspect|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|
+|Metadata|`lstat`, `chmod`, `chown`, `utimes`|The same|The same|The same|
+|Links|`symlink`, `readlink`, `link`|The same|The same|The same|
+|List|`readdir`, `glob`|`readdir`, `readdirWithFileTypes`, `glob`|`readdir`, `readdir_with_file_types`, `glob`|`readdir`, `glob`|
+|Change the tree|`mkdir`, `mkdtemp`, `rename`, `copyFile`, `cp`, `rm`, `unlink`, `truncate`|The same, plus `rmdir`|The same in snake case, plus `rmdir`|The same without `cp`, plus `rmdir`|
 
 `glob` matches paths within the view. A `*` matches characters within one path component and `?` matches one character. A whole-component `**` matches any number of directories, as in `**/*.txt`.
 
@@ -78,6 +78,17 @@ let path = sandbox.fs.realpath(b"todo.txt")?; // [!code highlight]
 
 println!("{} {}", todo.text, String::from_utf8_lossy(&path));
 // ship v2 /work/todo.txt
+```
+
+```swift
+// Relative paths start in /work.
+let sandbox = try Sandbox.create()
+
+_ = try sandbox.fs.writeText("todo.txt", "ship v2") // [!code highlight]
+let todo = try sandbox.fs.readText("todo.txt")
+let path = try sandbox.fs.realpath("todo.txt") // [!code highlight]
+
+print(todo.text, path) // ship v2 /work/todo.txt
 ```
 
 The host reads `ship v2` back from `/work/todo.txt`.
@@ -148,6 +159,23 @@ let total = sandbox.fs.read_file_utf8(&matches[0])?;
 assert_eq!(total, "4200");
 ```
 
+```swift
+// The script and the host share one virtual filesystem.
+let sandbox = try Sandbox.create()
+
+// [!code highlight:6]
+_ = try await sandbox.js.exec(
+  """
+  await tools.fs.mkdir('report')
+  const cents = 1999 + 2201
+  await tools.fs.writeFile('report/total.txt', String(cents))
+  """)
+
+let matches = try sandbox.fs.glob("**/*.txt")
+let total = try sandbox.fs.readFile(matches[0], encoding: "utf8")
+precondition(total == "4200")
+```
+
 `glob` finds `report/total.txt`, and the host reads `4200` from it. The file stays until the sandbox closes, or longer with a [store](#persistence).
 
 ## Metadata
@@ -211,6 +239,21 @@ let link = sandbox.fs.lstat(b"latest")?;
 
 println!("{:o} {} {:?}", stat.mode, stat.mtime_ms, link.kind);
 // 100755 1000 Symlink
+```
+
+```swift
+// chmod, utimes and links change only metadata.
+let sandbox = try Sandbox.create(
+  Create(files: [("/work/run.sh", Array("echo hi".utf8))]))
+
+try sandbox.fs.chmod("run.sh", mode: 0o755) // [!code highlight]
+try sandbox.fs.utimes("run.sh", atime: 0, mtime: 1)
+try sandbox.fs.symlink("run.sh", path: "latest") // [!code highlight]
+let stat = try sandbox.fs.stat("latest")
+let link = try sandbox.fs.lstat("latest")
+
+print(String(stat.mode, radix: 8), Int(stat.mtimeMs), link.type)
+// 100755 1000 symlink
 ```
 
 The link reports the script's mode and time, and `lstat` describes the link itself.

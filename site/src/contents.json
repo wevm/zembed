@@ -19,7 +19,8 @@
     "persistence",
     "typescript-sdk",
     "zig-sdk",
-    "rust-sdk"
+    "rust-sdk",
+    "swift-sdk"
   ],
   "Tools": [
     "tools",

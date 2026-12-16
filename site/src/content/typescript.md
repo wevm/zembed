@@ -4,7 +4,7 @@ A harness can send TypeScript to a cell without a build step. The cell erases th
 
 Every run, manual cell and session turn accepts JavaScript and erasable TypeScript by default. Erasable syntax covers annotations, interfaces and type aliases. Enums and parameter properties need code generation, so the cell rejects them.
 
-Pass `typescript: false` to `sandbox.js.spawn`, `session.spawn` or `session.exec` to parse one module as plain JavaScript. Zig takes `.typescript = false` and Rust takes `.typescript(false)`. Register `javascript({ typescript: false })` from `zembed/tools` to make plain JavaScript the default.
+Pass `typescript: false` to `sandbox.js.spawn`, `session.spawn` or `session.exec` to parse one module as plain JavaScript. Zig takes `.typescript = false`, Rust takes `.typescript(false)`, and Swift takes `typescript: false` on `SpawnOptions` or `TurnOptions`. Register `javascript({ typescript: false })` from `zembed/tools` to make plain JavaScript the default.
 
 The cell never checks types. Run a type checker on the host when the harness needs diagnostics.
 
@@ -44,6 +44,15 @@ let result = sandbox
     .await?;
 
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
+```
+
+```swift
+// Fresh runs accept type annotations by default.
+// [!code highlight:2]
+let result = try await sandbox.js.exec(
+  "const price: number = 21; text(price * 2)")
+
+precondition(result.output == [.text("42")])
 ```
 
 The run emits `42`.
@@ -101,6 +110,19 @@ let next = session
     .await?;
 
 assert_eq!(next.output, [zembed::Output::Text("42".into())]);
+```
+
+```swift
+// Define a typed quote, then call it from a JavaScript turn.
+let session = try sandbox.js.session.create()
+
+// [!code highlight:4]
+_ = try await session.exec(
+  "globalThis.quote = (units: number) => units * 21")
+let next = try await session.exec(
+  "text(quote(2))", TurnOptions(typescript: false))
+
+precondition(next.output == [.text("42")])
 ```
 
 The second turn parses as JavaScript, calls `quote(2)` and emits `42`.

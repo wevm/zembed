@@ -44,12 +44,26 @@ std.debug.print("{s} {s}\n", .{ result.value.?, result.logs[0].text });
 ```rust
 // Return a quote to the host as JSON.
 // [!code highlight:3]
-let result = sandbox.js
+let result = sandbox
+    .js
     .exec("console.log('pricing'); ({ units: 2, total: 2 * 21 })")
     .await?;
 
-assert_eq!(result.value, Some(serde_json::json!({ "units": 2, "total": 42 })));
+assert_eq!(
+    result.value,
+    Some(serde_json::json!({ "units": 2, "total": 42 }))
+);
 assert_eq!(result.logs[0].text, "pricing");
+```
+
+```swift
+// Return a quote to the host as JSON.
+// [!code highlight:2]
+let result = try await sandbox.js.exec(
+  "console.log('pricing'); ({ units: 2, total: 2 * 21 })")
+
+precondition(result.value == ["units": 2, "total": 42])
+precondition(result.logs[0].text == "pricing")
 ```
 
 The run ends with `ok`, the value `{"units":2,"total":42}`, one log line and no output items.
@@ -119,6 +133,23 @@ assert_eq!(
 );
 ```
 
+```swift
+// Emit a chart, then its caption.
+// [!code highlight:5]
+let result = try await sandbox.js.exec(
+  """
+  image('data:image/png;base64,iVBORw0KGgo=', 'low')
+  text('Sales by month')
+  """)
+
+precondition(
+  result.output == [
+    .image(
+      dataUrl: "data:image/png;base64,iVBORw0KGgo=", detail: "low"),
+    .text("Sales by month"),
+  ])
+```
+
 The output holds the chart with detail `low`, then the caption `Sales by month`.
 
 **Example: start each run with fresh globals.** The first run fills a cart, and the second run finds no `cart` global.
@@ -150,6 +181,14 @@ sandbox.js.exec("globalThis.cart = ['tea']").await?;
 let next = sandbox.js.exec("text(typeof cart)").await?; // [!code highlight]
 
 assert_eq!(next.output, [zembed::Output::Text("undefined".into())]);
+```
+
+```swift
+// The second run cannot read the first run's cart.
+_ = try await sandbox.js.exec("globalThis.cart = ['tea']")
+let next = try await sandbox.js.exec("text(typeof cart)") // [!code highlight]
+
+precondition(next.output == [.text("undefined")])
 ```
 
 The second run emits `undefined`. Use a [session](#sessions) to keep globals across turns.

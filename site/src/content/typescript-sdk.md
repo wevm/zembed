@@ -46,7 +46,7 @@ console.log(result.output, sandbox.capabilities.permissions)
 
 The run prints `42`. The lite sandbox has no filesystem, so `permissions` is `undefined`.
 
-**Releases.** Each verified push to `main` publishes the TypeScript, Zig and Rust SDKs together. The [changelog](https://github.com/wevm/zembed/blob/main/CHANGELOG.md) lists each change with an example.
+**Releases.** Each verified push to `main` publishes the TypeScript, Zig and Rust SDKs together. The Swift package builds from the same commit. The [changelog](https://github.com/wevm/zembed/blob/main/CHANGELOG.md) lists each change with an example.
 
 > **Same engine**
 >

@@ -65,6 +65,21 @@ let result = sandbox
 assert_eq!(result.unwrap_err().to_string(), "run limited: fuel");
 ```
 
+```swift
+// Cap one run's fuel and stop a loop that never awaits.
+do {
+  // [!code highlight:6]
+  _ = try await sandbox.js.exec(
+    """
+    let ready = false
+    while (!ready) {}
+    """,
+    Exec(fuel: 100_000))
+} catch let RunError.limited(limit, _, _, _) {
+  print(limit) // fuel
+}
+```
+
 The run stops at its ceiling of 100,000 units and reports `fuel`.
 
 > **Restore**

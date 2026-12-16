@@ -90,6 +90,24 @@ assert_eq!(
 );
 ```
 
+```swift
+// Run a script whose second tool the sandbox lacks.
+let sandbox = try Sandbox.with(
+  tool("weather").action("today") { _, _ in "sunny" })
+
+do {
+  _ = try await sandbox.js.exec(
+    """
+    text(await tools.weather.today())
+    text(await tools.approve({ plan: 'picnic' }))
+    """)
+} catch let RunError.denied(tool, output, _, _) {
+  // [!code highlight:2]
+  precondition(tool == "approve")
+  precondition(output == [.text("sunny")])
+}
+```
+
 The sandbox runs `weather` and prints `sunny`. The run then stops with `denied`, names `approve` in `tool` and keeps the output printed before the stop.
 
 **Example: answer the missing tool with `spawn`.** The same sandbox runs the same script. The loop runs `weather` itself and yields only `approve`.
@@ -159,6 +177,24 @@ while let Some(state) = cell.next().await? {
 }
 let run = cell.result().ok_or("no result")??;
 // [Text("sunny"), Text("true")]
+```
+
+```swift
+// Run the same script and answer the call the sandbox lacks.
+let cell = try sandbox.js.spawn(
+  """
+  text(await tools.weather.today())
+  text(await tools.approve({ plan: 'picnic' }))
+  """)
+
+// [!code highlight:5]
+while let state = try await cell.next() {
+  for call in state.pending {
+    try cell.resolve(call.id, true)
+  }
+}
+let run = try cell.result()!.get()
+precondition(run.output == [.text("sunny"), .text("true")])
 ```
 
 The loop yields once, with `approve` and its input. The harness answers `true`, and the result holds `sunny`, then `true`.

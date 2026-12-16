@@ -2,7 +2,7 @@
 
 The shell runs scripts on the sandbox's [private files](#files) with its own parser and utilities. No command ever reaches a host program.
 
-Register it with `sh()` from `zembed/tools`. Zig passes `sdk.sh()`, and Rust passes `sandbox::sh()`. The tool installs the namespace `sh` and adds `sh` to `capabilities.languages`. Scripts are a host feature: a JavaScript guest cannot reach `sandbox.sh`.
+Register it with `sh()` from `zembed/tools`. Zig passes `sdk.sh()`, Rust passes `sandbox::sh()`, and Swift passes `sh()`. The tool installs the namespace `sh` and adds `sh` to `capabilities.languages`. Scripts are a host feature: a JavaScript guest cannot reach `sandbox.sh`.
 
 **Example: count the errors in a log.** The pipeline keeps the error lines of a log, sorts them into a file and counts them.
 
@@ -58,6 +58,19 @@ let result = sandbox.sh.exec(
     "grep ERROR app.log | sort > errors.txt; wc -l < errors.txt",
 )?;
 assert_eq!(result.stdout, "2\n");
+```
+
+```swift
+// Run a pipeline on the private files.
+let sandbox = try Sandbox.create(
+  Create(tools: [sh()], files: [
+    ("/work/app.log", Array("ok\nERROR disk\nok\nERROR net\n".utf8))
+  ]))
+
+// [!code highlight:2]
+let result = try sandbox.sh.exec(
+  "grep ERROR app.log | sort > errors.txt; wc -l < errors.txt")
+precondition(result.stdout == "2\n")
 ```
 
 The script writes `errors.txt` on the private volume, so `sandbox.fs` and later runs read it.

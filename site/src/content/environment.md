@@ -6,7 +6,7 @@ The host passes environment variables to `Sandbox.create` as values. Scripts tha
 
 `cwd` sets the directory that relative file paths start from. It defaults to `/work`, and a view can move it.
 
-Reading `process.env` needs the Node library. TypeScript selects it with `javascript({ lib: ['node'] })`. A Zig build passes `-Dlib=node` and lists `.node` in `sdk.javascript(.{ .lib = ... })`. Rust enables the `node` feature and lists `Library::Node`.
+Reading `process.env` needs the Node library. TypeScript selects it with `javascript({ lib: ['node'] })`. A Zig build passes `-Dlib=node` and lists `.node` in `sdk.javascript(.{ .lib = ... })`. Rust enables the `node` feature and lists `Library::Node`. Swift builds its xcframework with `-Dlib=node` and lists `.node`.
 
 **Example: hide an API key from a script.** The sandbox holds `REGION` and `API_KEY`. A view keeps only `REGION`, so its script reads no key.
 
@@ -90,6 +90,23 @@ assert_eq!(
     result.output,
     [zembed::Output::Text(r#"["eu-west-1",null]"#.into())]
 );
+```
+
+```swift
+// Keep the region on a view, then read both in a script.
+// Build the xcframework with -Dlib=node.
+let sandbox = try Sandbox.create(
+  Create(
+    tools: [javascript(JavaScriptOptions(lib: [.node]))],
+    env: ["API_KEY": "secret-key", "REGION": "eu-west-1"]))
+
+// [!code highlight:2]
+let view = try sandbox.scope(
+  Scope(permissions: Permissions(env: ["REGION"])))
+let result = try await view.js.exec(
+  "text([process.env.REGION, process.env.API_KEY ?? null])")
+
+precondition(result.output == [.text(#"["eu-west-1",null]"#)])
 ```
 
 The script prints `["eu-west-1",null]`, so the key never reaches it.

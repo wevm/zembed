@@ -2,7 +2,7 @@
 
 The Node library lets scripts written for Node read and write the virtual filesystem. A harness can run model code that imports `node:fs` without rewriting it for `tools.fs`.
 
-Enable the library with `javascript({ lib: ['node'] })` in TypeScript, `-Dlib=node` in Zig or the `node` feature in Rust. One adapter then serves `require('fs')`, static imports and dynamic imports, with or without the `node:` prefix. `fs`, `fs/promises` and the callback API all reach the files that the host and `tools.fs` see.
+Enable the library with `javascript({ lib: ['node'] })` in TypeScript, `-Dlib=node` in Zig and Swift or the `node` feature in Rust. One adapter then serves `require('fs')`, static imports and dynamic imports, with or without the `node:` prefix. `fs`, `fs/promises` and the callback API all reach the files that the host and `tools.fs` see.
 
 The table compares the promise methods with [Node 26.13.1](https://nodejs.org/download/release/v26.13.1/docs/api/fs.html). The synchronous and callback forms of each method behave the same way.
 
@@ -88,6 +88,25 @@ sandbox
     .await?;
 
 assert_eq!(sandbox.fs.read_file(b"total", None)?, b"42");
+```
+
+```swift
+// Build with -Dlib=node, then mix Node calls with the fs tool.
+let sandbox = try Sandbox.create(
+  Create(
+    tools: [javascript(JavaScriptOptions(lib: [.node]))],
+    files: [("/work/price", Array("21".utf8))]))
+
+// [!code highlight:6]
+_ = try await sandbox.js.exec(
+  """
+  import { readFile } from 'node:fs/promises'
+  const price = await readFile('price', 'utf8')
+  await tools.fs.writeFile('total', String(2 * Number(price)))
+  """)
+
+let total = try sandbox.fs.readFile("total")
+precondition(total == Array("42".utf8))
 ```
 
 The host reads `42` from `/work/total`.

@@ -83,6 +83,20 @@ let result = worker
 assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 ```
 
+```swift
+// Each option maps to one term above.
+let sandbox = try Sandbox.create(
+  Create(
+    permissions: Permissions(read: ["/work"], write: ["/work/out"]),
+    fuel: 1_000_000))
+
+let worker = try sandbox.scope(Scope(tools: ["js"])) // [!code highlight]
+let result = try await worker.js.exec(
+  "const prices = [12, 30]; text(prices[0] + prices[1])")
+
+precondition(result.output == [.text("42")])
+```
+
 The worker's run reports `ok` and `42`. The view keeps only the `js` tool, so the worker has no file access.
 
 **Code runs in two ways.** `exec` runs a script to the end. `spawn` lets the harness drive the script with `for await` and answer the calls that the sandbox cannot.

@@ -70,6 +70,22 @@ let state = active.reject(id, "Declined")?; // [!code highlight]
 assert_eq!(state.status, zembed::Status::Failed);
 ```
 
+```swift
+// Save a session at a wait, then answer the restored turn.
+let session = try sandbox.js.session.create()
+let turn = try session.spawn("await tools.refund('order 1042')")
+let id = turn.state.pending[0].id
+let bytes = try turn.snapshot()
+
+let restored = try sandbox.js.session.restore(bytes) // [!code highlight]
+guard let active = try restored.current() else {
+  fatalError("Missing turn")
+}
+
+let state = try active.reject(id, "Declined") // [!code highlight]
+precondition(state.status == .failed)
+```
+
 The guest does not catch the refusal, so the turn ends with `failed`. The example keeps only the call ID as its journal. A durable host also checks the run, the operation and the input against its journal.
 
 > **Application contract**

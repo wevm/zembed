@@ -2,7 +2,7 @@
 
 A library decides which APIs a cell's globals and modules offer. A harness picks the smallest library that covers its scripts.
 
-The TypeScript host takes tsconfig `lib` names in `javascript({ lib })`. Zig and Rust hosts name the same libraries in `JavaScriptOptions.lib` and `JavaScriptOptions::lib`.
+The TypeScript host takes tsconfig `lib` names in `javascript({ lib })`. Zig, Rust and Swift hosts name the same libraries in `JavaScriptOptions.lib`, `JavaScriptOptions::lib` and `JavaScriptOptions(lib:)`.
 
 |Library|What the cell can use|
 |---|---|
@@ -13,7 +13,7 @@ The TypeScript host takes tsconfig `lib` names in `javascript({ lib })`. Zig and
 
 **A library supplies APIs and grants nothing.** Node's `fs` reads and writes the same virtual filesystem as `tools.fs`, within the file roots. `process.env` reads the variables the sandbox passes in `env`, never the host's environment. Guest `fetch` reaches only the hosts in [`permissions.net`](#permissions), through the transport of the [network](#network) tool.
 
-**Native hosts pick the library at build time.** A Zig build links one image, selected with `zig build -Dlib=web` or `-Dlib=node`. A Rust build enables the `web` or `node` feature, and `node` includes `web`. Creation fails with `error.Unsupported` or `HostError::Unsupported` when `lib` names a library the build lacks.
+**Native hosts pick the library at build time.** A Zig build links one image, selected with `zig build -Dlib=web` or `-Dlib=node`. A Rust build enables the `web` or `node` feature, and `node` includes `web`. A Swift xcframework takes `-Dlib` from `zig build swift`. Creation fails with `error.Unsupported`, `HostError::Unsupported` or `HostError.unsupported` when `lib` names a library the build lacks.
 
 **Example: measure UTF-8 text under `web`.** `TextEncoder` comes with the `web` library, which the sandbox names.
 
@@ -63,6 +63,20 @@ let result = sandbox
     .await?;
 
 assert_eq!(result.output, [zembed::Output::Text("5".into())]);
+```
+
+```swift
+// Name the Web library, then measure a string in UTF-8.
+// Build the xcframework with -Dlib=web.
+let sandbox = try Sandbox.create(
+  Create(tools: [
+    javascript(JavaScriptOptions(lib: [.web])) // [!code highlight]
+  ]))
+
+let result = try await sandbox.js.exec(
+  "text(new TextEncoder().encode('café').length)")
+
+precondition(result.output == [.text("5")])
 ```
 
 The run emits `5`, since `é` takes two bytes in UTF-8.
@@ -141,6 +155,25 @@ assert_eq!(
     result.output,
     [zembed::Output::Text(r#"["1.4.2","production"]"#.into())]
 );
+```
+
+```swift
+// Seed a release file and a stage, then read both through Node.
+// Build with -Dlib=node. Relative paths start in /work.
+let sandbox = try Sandbox.create(
+  Create(
+    tools: [javascript(JavaScriptOptions(lib: [.node]))], // [!code highlight]
+    files: [("/work/release.txt", Array("1.4.2".utf8))],
+    env: ["STAGE": "production"]))
+
+let result = try await sandbox.js.exec(
+  """
+  import { readFile } from 'node:fs/promises'
+  const release = await readFile('release.txt', 'utf8')
+  text([release, process.env.STAGE])
+  """)
+
+precondition(result.output == [.text(#"["1.4.2","production"]"#)])
 ```
 
 The run emits `["1.4.2","production"]`. The file comes from the virtual filesystem and the variable from `env`, never from the host process.

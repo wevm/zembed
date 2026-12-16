@@ -82,6 +82,21 @@ assert_eq!(
 );
 ```
 
+```swift
+// Run one script without the market tool.
+let sandbox = try Sandbox.with(
+  tool("market").action("price") { _, _ in 21 })
+
+do {
+  // [!code highlight:3]
+  _ = try await sandbox.js.exec(
+    "text(await tools.market.price())",
+    Exec(tools: ["js"]))
+} catch let RunError.denied(tool, _, _, _) {
+  print(tool) // market.price
+}
+```
+
 The run stops with `denied` and names `market.price`.
 
 **Example: revoke a finished task.** A subtask works on a narrower view made from the task's view. Revoking the task's view expires both.
@@ -124,6 +139,19 @@ assert!(matches!(
     subtask.scope(sandbox::Scope::default()),
     Err(sandbox::HostError::Closed)
 ));
+```
+
+```swift
+// Revoke a task's view, then use its subtask's view.
+let task = try sandbox.scope(Scope(tools: ["js"]))
+let subtask = try task.scope(Scope(fuel: 100_000))
+
+task.revoke() // [!code highlight]
+do {
+  _ = try subtask.scope(Scope())
+} catch {
+  print(error) // closed
+}
 ```
 
 The subtask's view fails with `closed`.

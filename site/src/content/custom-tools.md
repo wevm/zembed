@@ -2,7 +2,7 @@
 
 A custom tool exposes application actions to the host and its scripts. A harness registers each action once, and every granted caller reaches the same handler.
 
-Register a tool with `tool({ name, actions })` from `zembed/tools`. Zig passes `sdk.tool(.{ .name, .actions })`, where each action names a `run` callback and an optional `context`. Rust chains `sandbox::tool(name).action(name, handler)` and installs it with `Sandbox::with_tool` or `Create::tools`.
+Register a tool with `tool({ name, actions })` from `zembed/tools`. Zig passes `sdk.tool(.{ .name, .actions })`, where each action names a `run` callback and an optional `context`. Rust chains `sandbox::tool(name).action(name, handler)` and installs it with `Sandbox::with_tool` or `Create::tools`. Swift chains `tool(name).action(name) { invocation, input in ... }` and installs it with `Sandbox.with` or `Create(tools:)`.
 
 A handler runs with the host's authority, outside the sandbox. Its input is JSON from the caller, often a script the model wrote. Give each action an input type, so the SDK rejects a wrong shape before the handler runs, and return only JSON.
 
@@ -11,6 +11,7 @@ A handler runs with the host's authority, outside the sandbox. Its input is JSON
 |TypeScript|`{ input, run }` with any [Standard Schema](https://standardschema.dev), such as Zod|`input` and an `Invocation` with `id`, `sandbox` and `signal`|`throw new Errors.ActionError(message)`|
 |Zig|`sdk.action(Input, run)`, parsed by `std.json`|`context`, `io`, an `Invocation` and the parsed `Input`|`.{ .message = ... }`|
 |Rust|Any `Deserialize` type, parsed by serde|An `Invocation` with `id` and `sandbox`, then the input|`Err(ActionError)`|
+|Swift|`Json`, read by the handler|An `Invocation` with `id` and `sandbox`, then the input|`throw ToolError(message)`|
 
 A mismatch rejects the call with the parser's message: the schema's issues in TypeScript, `Invalid input: ` and serde's message in Rust, and `Invalid input: ` and the parse error's name in Zig. An untyped handler receives raw JSON: a plain function in TypeScript, `zembed::Value` in Rust, and `Invocation.input` in Zig.
 
@@ -113,6 +114,29 @@ assert_eq!(
         zembed::Output::Text("rejected".into()),
     ]
 );
+```
+
+```swift
+// Parse the input before the handler uses it.
+let sandbox = try Sandbox.with(
+  tool("market").action("quote") { _, input in
+    // [!code highlight:3]
+    guard let units = input.number else {
+      throw ToolError("Invalid input: expected a number")
+    }
+    return .number(units * 21)
+  })
+
+let result = try await sandbox.js.exec(
+  """
+  text(await tools.market.quote(2))
+  try {
+    await tools.market.quote('two')
+  } catch {
+    text('rejected')
+  }
+  """)
+precondition(result.output == [.text("42"), .text("rejected")])
 ```
 
 The script prints `42`, then `rejected`. The handler never sees the string.
@@ -225,6 +249,27 @@ let bundle =
 assert_eq!(bundle, zembed::json!(42));
 ```
 
+```swift
+// Run a nested script through the invocation's view, not the owner.
+// Swift has no invoke yet, so a script calls the bundle action.
+let sandbox = try Sandbox.with(
+  tool("market")
+    .action("price") { _, _ in 21 }
+    .action("bundle") { call, _ in
+      // [!code highlight:2]
+      let run = try await call.sandbox.js.exec(
+        "text(2 * await tools.market.price())")
+      guard case .text(let text)? = run.output.first,
+        let total = Double(text)
+      else { throw ToolError("No text output") }
+      return .number(total)
+    })
+
+let bundle = try await sandbox.js.exec(
+  "await tools.market.bundle()")
+print(bundle.value!) // 42
+```
+
 The host receives the bundle price, `42`. The nested script counts against the same call tree as the action that started it.
 
 **Example: answer without `await`.** A `sync` tool answers during the guest's step, so the script reads each ledger entry number at once. Its handlers take only the input and return a JSON value, not a promise. Sync tools need the `web` or `node` library.
@@ -319,6 +364,38 @@ let result = sandbox
 assert_eq!(result.output, [zembed::Output::Text("0,1".into())]);
 ```
 
+```swift
+// Answer each call during the guest's step, without a promise.
+// Build the xcframework with -Dlib=web or -Dlib=node.
+import Foundation
+
+final class Ledger: @unchecked Sendable {
+  private let lock = NSLock()
+  private var items: [String] = []
+
+  func record(_ item: String) -> Int {
+    lock.withLock {
+      items.append(item)
+      return items.count - 1
+    }
+  }
+}
+let entries = Ledger()
+let sandbox = try Sandbox.with(
+  // [!code highlight:3]
+  tool("ledger").syncAction("record") { item in
+    .number(Double(entries.record(item.string ?? "")))
+  }
+)
+
+let result = try await sandbox.js.exec(
+  """
+  const coffee = tools.ledger.record('coffee')
+  text([coffee, tools.ledger.record('tea')].join())
+  """)
+precondition(result.output == [.text("0,1")])
+```
+
 The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a promise or an invalid value raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells receive them too, and a [deterministic cell](#manual) records each call's answer. A Rust tool cannot mix sync and async actions.
 
 **Example: declare the tools to a model.** `declarations()` returns one TypeScript declaration of the tools a sandbox or view grants, built-ins included. Each action's description becomes a doc comment, and its JSON Schema becomes its input type. TypeScript reads the schema through [Standard JSON Schema](https://standardschema.dev), which Zod 4.2+, ArkType and Valibot implement. Zig and Rust pass JSON Schema text.
@@ -394,6 +471,25 @@ let sandbox =
     ]))?;
 
 println!("{}", sandbox.declarations()?); // [!code highlight]
+```
+
+```swift
+// Declare the market tool from its schema and description.
+let sandbox = try Sandbox.createLite(
+  Create(tools: [
+    tool("market").action(
+      "quote",
+      // [!code highlight:6]
+      description: "Returns the price of `units` units in cents.",
+      schema: """
+        {"type": "object",
+         "properties": {"units": {"type": "integer"}},
+         "required": ["units"]}
+        """
+    ) { _, _ in 42 }
+  ]))
+
+print(try sandbox.declarations()) // [!code highlight]
 ```
 
 Each tab prints the same declaration, since the three SDKs share one renderer:

@@ -31,7 +31,7 @@ test('the HTML, directory and full manual share every chapter in reading order',
   const groups = [...html.matchAll(/role="tablist"(.*?)<\/div>/gs)]
   for (const group of groups) {
     assert.deepEqual([...group[1]!.matchAll(/>(\w+)<\/button>/g)].map((m) => m[1]), [
-      'TypeScript', 'Zig', 'Rust',
+      'TypeScript', 'Zig', 'Rust', 'Swift',
     ])
   }
   const paths = [...index.matchAll(/\]\(([^)]+\.md)\)/g)].map((match) => match[1]!)
@@ -51,12 +51,13 @@ test('the HTML, directory and full manual share every chapter in reading order',
     for (const link of chapter.matchAll(/\]\(([^)]+)\)/g)) {
       if (link[1]!.startsWith(`${origin}/docs/`)) assert.ok(paths.includes(link[1]!), link[1])
     }
-    // Every example has TypeScript, Zig and Rust tabs. Only an SDK's own page shows one language.
+    // Every example has TypeScript, Zig, Rust and Swift tabs. Only an SDK's own page shows one
+    // language.
     const id = /([\w-]+)\.md$/.exec(path)![1]!
     for (const run of examples(chapter)) {
-      if (run.every((language) => !['rust', 'ts', 'zig'].includes(language))) continue
+      if (run.every((language) => !['rust', 'swift', 'ts', 'zig'].includes(language))) continue
       if (id.endsWith('-sdk') && run.length === 1) continue
-      assert.deepEqual(run, ['ts', 'zig', 'rust'], id)
+      assert.deepEqual(run, ['ts', 'zig', 'rust', 'swift'], id)
       tabbed++
     }
     const start = full.indexOf(chapter, offset)

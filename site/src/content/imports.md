@@ -88,6 +88,22 @@ assert_eq!(
 );
 ```
 
+```swift
+// Import the granted tools by name in a script.
+let sandbox = try Sandbox.with(
+  tool("market").action("price") { _, _ in 21 })
+
+// [!code highlight:7]
+let result = try await sandbox.js.exec(
+  """
+  import { fs, market } from 'zembed'
+  await fs.writeFile('price.txt', String(await market.price()))
+  const price = await fs.readFile('price.txt', 'utf8')
+  text([market === tools.market, price])
+  """)
+precondition(result.output == [.text(#"[true,"21"]"#)])
+```
+
 The script prints `[true,"21"]`. The file stays in `/work` for the host and later runs.
 
 > **One object**

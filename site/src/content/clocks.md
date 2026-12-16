@@ -96,6 +96,23 @@ assert_eq!(
 );
 ```
 
+```swift
+// Replay the recorded time and draw, then stamp a receipt.
+let sandbox = try Sandbox.create(
+  Create(
+    // [!code highlight]
+    clock: Clock(wall: { 1_767_225_600_000 }, monotonic: { 0 }),
+    random: Random(number: { 0.25 }) { bytes in
+      for index in bytes.indices { bytes[index] = 0 }
+      return true
+    }))
+
+let result = try await sandbox.js.exec(
+  "text([new Date().toISOString(), Math.random()])")
+precondition(
+  result.output == [.text(#"["2026-01-01T00:00:00.000Z",0.25]"#)])
+```
+
 The script prints `["2026-01-01T00:00:00.000Z",0.25]`. A manual cell, a session turn and a nested `tools.js.exec` print the same.
 
 > **Raw WebAssembly hosts**

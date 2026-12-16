@@ -66,6 +66,21 @@ saved.extend(turn.stored); // [!code highlight]
 println!("{}", json!(saved)); // {"currency":"EUR","invoices":42}
 ```
 
+```swift
+// Seed two keys, change one, and merge the turn's writes.
+// Swift sessions take no stored seed yet, so a turn writes both.
+let session = try sandbox.js.session.create()
+let seed = try await session.exec(
+  "store('currency', 'EUR'); store('invoices', 41)")
+var saved = seed.stored
+
+let turn = try await session.exec(
+  "store('invoices', load('invoices') + 1)")
+
+saved.merge(turn.stored) { _, new in new } // [!code highlight]
+print(Json.object(saved)) // {"currency":"EUR","invoices":42}
+```
+
 The turn writes only `invoices`, so the merged values hold `invoices: 42` and keep `currency: "EUR"`. Zig prints that single write, `invoices=42`. Replacing the store with the turn's writes would lose `currency`.
 
 > **Values and snapshots**
