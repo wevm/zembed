@@ -35,7 +35,35 @@ pub const Out = struct {
     kind: enum { capture, file, discard },
     data: std.ArrayList(u8) = .empty,
     path: Bytes = "",
+    /// A pipe to a later command. Past `pipe_limit` bytes its writer receives SIGPIPE, as a
+    /// reader that stopped reading leaves it, so a writer that never ends still stops.
+    pipe: bool = false,
 };
+
+/// The long options bash accepts at invocation.
+const long_options = std.StaticStringMap(void).initComptime(.{
+    .{"debug"},     .{"debugger"},     .{"dump-po-strings"}, .{"dump-strings"}, .{"help"},
+    .{"init-file"}, .{"login"},        .{"noediting"},       .{"noprofile"},    .{"norc"},
+    .{"posix"},     .{"pretty-print"}, .{"rcfile"},          .{"restricted"},   .{"verbose"},
+    .{"version"},
+});
+
+/// The usage text bash prints after an invalid invocation option.
+const usage_text =
+    "Usage:\t{s} [GNU long option] [option] ...\n" ++
+    "\t{s} [GNU long option] [option] script-file ...\n" ++
+    "GNU long options:\n\t--debug\n\t--debugger\n\t--dump-po-strings\n\t--dump-strings\n" ++
+    "\t--help\n\t--init-file\n\t--login\n\t--noediting\n\t--noprofile\n\t--norc\n" ++
+    "\t--posix\n\t--pretty-print\n\t--rcfile\n\t--restricted\n\t--verbose\n" ++
+    "\t--version\nShell options:\n" ++
+    "\t-ilrsD or -c command or -O shopt_option\t\t(invocation only)\n" ++
+    "\t-abefhkmnptuvxBCEHPT or -o option\n";
+
+/// The longest chain of namerefs a lookup follows.
+const max_refs = 16;
+
+/// The bytes a pipe holds before its writer receives SIGPIPE.
+const pipe_limit = 1 << 20;
 
 /// Bytes a descriptor reads, with a cursor its duplicates share.
 pub const In = struct { data: Bytes, pos: u32 = 0 };
@@ -60,6 +88,10 @@ pub const Options = struct {
     keyword: bool = false,
     onecmd: bool = false,
     physical: bool = false,
+    notify: bool = false,
+    privileged: bool = false,
+    monitor: bool = false,
+    histexpand: bool = false,
     nullglob: bool = false,
     failglob: bool = false,
     extglob: bool = false,
@@ -163,7 +195,12 @@ pub const Env = struct {
 
 /// An assignment operand of a declaration builtin: its word and its expanded value, or null
 /// for an array value, which expands when it is assigned.
-pub const Decl = struct { raw: Bytes, value: ?Bytes };
+pub const Decl = struct {
+    raw: Bytes,
+    value: ?Bytes,
+    /// Whether the assignment came from an expansion, as `declare "$x"` passes it.
+    quoted: bool = false,
+};
 
 /// A command substitution's output, found by the address of its text in the word.
 pub const Sub = struct { at: usize, text: Bytes };
@@ -213,6 +250,8 @@ const Pipeline = struct {
     out: ?*Out = null,
     input: ?*In = null,
     statuses: std.ArrayList(u8) = .empty,
+    /// The descriptors a last command run in the shell itself replaced, as `lastpipe` runs it.
+    saved: ?[3]?Open = null,
 };
 
 /// Saved state a command restores when it ends: a descriptor or a variable.
@@ -314,6 +353,8 @@ pub const Shell = struct {
     in_debug: bool = false,
     /// A signal `kill` sent the shell itself, which its trap or default action handles next.
     signal: u32 = 0,
+    /// Whether PATH searches use bash's default path, as `command -p` asks.
+    default_path: bool = false,
     /// The assignment words a declaration builtin receives, with values expanded up front.
     decl: []const Decl = &.{},
     /// Descriptor targets that outlive the command that opened them, as `exec 3>f` does.
@@ -337,6 +378,10 @@ pub const Shell = struct {
         switch (o.kind) {
             .discard => {},
             .capture => {
+                if (o.pipe and o.data.items.len + bytes.len > pipe_limit) {
+                    if (sh.signal == 0) sh.signal = 13;
+                    return;
+                }
                 if (o.data.items.len + bytes.len > 64 << 20) return error.Limit;
                 try o.data.appendSlice(sh.gpa, bytes);
             },
@@ -478,14 +523,34 @@ pub const Shell = struct {
 
     /// Follows namerefs from `name` to the variable it names, at most eight steps.
     pub fn target(sh: *Shell, name: Bytes) Bytes {
+        return sh.resolveRef(name).name;
+    }
+
+    /// A variable a name refers to through namerefs, with the subscript of an element target.
+    pub const Ref = struct { name: Bytes, key: ?Bytes = null, circular: bool = false };
+
+    /// Follows namerefs from `name`. A chain that returns to a name it passed is circular.
+    pub fn resolveRef(sh: *Shell, name: Bytes) Ref {
         var n = name;
-        for (0..8) |_| {
-            const v = sh.env.vars.get(n) orelse return n;
-            if (!v.attrs.nameref or v.value != .scalar or v.attrs.unset) return n;
-            if (v.value.scalar.len == 0) return n;
-            n = v.value.scalar;
+        var seen: [max_refs]Bytes = undefined;
+        for (0..max_refs) |k| {
+            seen[k] = n;
+            const v = sh.env.vars.get(n) orelse return .{ .name = n };
+            if (!v.attrs.nameref or v.value != .scalar or v.attrs.unset) return .{ .name = n };
+            const next = v.value.scalar;
+            if (next.len == 0) return .{ .name = n };
+            for (seen[0 .. k + 1]) |old| {
+                if (std.mem.eql(u8, old, next)) return .{ .name = n, .circular = true };
+            }
+            if (std.mem.findScalar(u8, next, '[')) |open| {
+                if (next[next.len - 1] == ']' and open > 0) {
+                    return .{ .name = next[0..open], .key = next[open + 1 .. next.len - 1] };
+                }
+            }
+            n = next;
         }
-        return n;
+        assert(n.len > 0);
+        return .{ .name = n, .circular = true };
     }
 
     pub fn ifs(sh: *Shell) Bytes {
@@ -506,17 +571,19 @@ pub const Shell = struct {
         const o = sh.env.options;
         var out: std.ArrayList(u8) = .empty;
         const table = [_]struct { on: bool, c: u8 }{
-            .{ .on = o.allexport, .c = 'a' },   .{ .on = o.errexit, .c = 'e' },
-            .{ .on = o.noglob, .c = 'f' },      .{ .on = o.hashall, .c = 'h' },
-            .{ .on = o.keyword, .c = 'k' },     .{ .on = o.noexec, .c = 'n' },
-            .{ .on = o.onecmd, .c = 't' },      .{ .on = o.nounset, .c = 'u' },
-            .{ .on = o.verbose, .c = 'v' },     .{ .on = o.xtrace, .c = 'x' },
-            .{ .on = o.braceexpand, .c = 'B' }, .{ .on = o.noclobber, .c = 'C' },
-            .{ .on = o.errtrace, .c = 'E' },    .{ .on = o.physical, .c = 'P' },
+            .{ .on = o.allexport, .c = 'a' },  .{ .on = o.notify, .c = 'b' },
+            .{ .on = o.errexit, .c = 'e' },    .{ .on = o.noglob, .c = 'f' },
+            .{ .on = o.hashall, .c = 'h' },    .{ .on = o.keyword, .c = 'k' },
+            .{ .on = o.monitor, .c = 'm' },    .{ .on = o.noexec, .c = 'n' },
+            .{ .on = o.privileged, .c = 'p' }, .{ .on = o.onecmd, .c = 't' },
+            .{ .on = o.nounset, .c = 'u' },    .{ .on = o.verbose, .c = 'v' },
+            .{ .on = o.xtrace, .c = 'x' },     .{ .on = o.braceexpand, .c = 'B' },
+            .{ .on = o.noclobber, .c = 'C' },  .{ .on = o.errtrace, .c = 'E' },
+            .{ .on = o.histexpand, .c = 'H' }, .{ .on = o.physical, .c = 'P' },
             .{ .on = o.functrace, .c = 'T' },
         };
         for (table) |t| if (t.on) try out.append(a, t.c);
-        if (sh.env.mode_c) try out.append(a, 'c') else try out.append(a, 's');
+        if (sh.env.mode_c) try out.append(a, 'c') else if (!sh.env.script) try out.append(a, 's');
         assert(out.items.len <= table.len + 1);
         return out.items;
     }
@@ -533,8 +600,14 @@ pub const Shell = struct {
 
     /// Returns a variable's value for expansion, `key` selecting an element or all of them.
     pub fn lookupVar(sh: *Shell, a: Allocator, name: Bytes, key: ?Bytes) expand.Error!expand.Val {
-        if (try sh.dynamic(a, name, key)) |v| return v;
-        const n = sh.target(name);
+        const ref = sh.resolveRef(name);
+        if (ref.circular) {
+            sh.report("warning: {s}: circular name reference", .{name});
+            return .{};
+        }
+        if (try sh.dynamic(a, ref.name, key orelse ref.key)) |v| return v;
+        const n = ref.name;
+        if (key == null) if (ref.key) |k| return sh.lookupVar(a, n, k);
         const v = sh.env.vars.get(n) orelse return .{};
         const all = key != null and (std.mem.eql(u8, key.?, "@") or std.mem.eql(u8, key.?, "*"));
         if (all) return .{
@@ -734,7 +807,13 @@ pub const Shell = struct {
             },
         };
     }
-    pub const SetOptions = struct { key: ?Bytes = null, value: Bytes, append: bool = false };
+    pub const SetOptions = struct {
+        key: ?Bytes = null,
+        value: Bytes,
+        append: bool = false,
+        /// Whether a nameref itself receives the value instead of the variable it names.
+        direct: bool = false,
+    };
     pub const SetError = Error;
 
     fn current(sh: *Shell, a: Allocator, name: Bytes, key: ?Bytes) expand.Error!Bytes {
@@ -743,9 +822,16 @@ pub const Shell = struct {
     }
 
     /// Assigns a value, applying the variable's attributes. A readonly variable fails.
-    pub fn setVar(sh: *Shell, name: Bytes, options: SetOptions) SetError!void {
+    pub fn setVar(sh: *Shell, name: Bytes, options_: SetOptions) SetError!void {
         const a = sh.alloc();
-        const n = sh.target(name);
+        var options = options_;
+        const ref: Ref = if (options.direct) .{ .name = name } else sh.resolveRef(name);
+        if (ref.circular) {
+            sh.report("warning: {s}: circular name reference", .{name});
+            return error.Readonly;
+        }
+        if (options.key == null) options.key = ref.key;
+        const n = ref.name;
         assert(n.len > 0);
         if (sh.env.vars.get(n)) |old| if (old.attrs.readonly) {
             sh.report("{s}: readonly variable", .{n});
@@ -989,7 +1075,15 @@ pub const Shell = struct {
 
     /// Starts a subshell: the current state is saved and the shell runs on a copy.
     pub fn enterSubshell(sh: *Shell) Error!Env {
-        const copy = try sh.env.clone(sh.gpa);
+        var copy = try sh.env.clone(sh.gpa);
+        for (&copy.traps, 0..) |*t, k| {
+            const text = t.* orelse continue;
+            const kept = text.len == 0 or (k == trap_err and copy.options.errtrace) or
+                ((k == trap_debug or k == trap_return) and copy.options.functrace);
+            if (kept) continue;
+            sh.gpa.free(text);
+            t.* = null;
+        }
         const saved = sh.env;
         sh.env = copy;
         sh.subshell += 1;
@@ -1026,8 +1120,20 @@ pub const Shell = struct {
             .list => try sh.stepList(index),
             .pipeline => try sh.stepPipeline(index),
             .exec => sh.stepExec(index) catch |e| try sh.failed(e),
-            .call, .capture, .subshell => sh.pop(),
+            .call => sh.pop(),
+            .capture, .subshell => if (!try sh.subshellExit()) sh.pop(),
         }
+    }
+
+    /// Runs the EXIT trap a subshell set before the subshell ends. Returns whether it started.
+    fn subshellExit(sh: *Shell) Error!bool {
+        assert(sh.subshell > 0);
+        const trap = sh.env.traps[0] orelse return false;
+        sh.env.traps[0] = null;
+        defer sh.gpa.free(trap);
+        try sh.pushTrap(trap);
+        assert(sh.topFrame().kind == .program);
+        return true;
     }
 
     /// Handles an expansion or redirection failure of the command on top.
@@ -1036,7 +1142,8 @@ pub const Shell = struct {
             error.OutOfMemory => return error.OutOfMemory,
             error.Limit => return error.Limit,
             error.Fatal => {
-                sh.status = 1;
+                // Bash ends a `-c` command with 127 here, and a subshell or a script with 1.
+                sh.status = if (sh.env.mode_c and sh.topLevel()) 127 else 1;
                 sh.unwind = .{ .kind = .exit };
             },
             error.Discard => {
@@ -1087,7 +1194,9 @@ pub const Shell = struct {
             .capture, .subshell => {
                 if (u.kind == .discard) sh.status = 1;
                 sh.unwind = null;
-                return sh.pop();
+                const started = sh.subshellExit() catch false;
+                if (!started) sh.pop();
+                return;
             },
             else => {},
         }
@@ -1247,6 +1356,7 @@ pub const Shell = struct {
             }
         }
         if (p.k == p.cmds.len) {
+            if (p.saved) |fds| @memcpy(sh.env.fds[0..3], &fds);
             sh.pipestatus.clearRetainingCapacity();
             try sh.pipestatus.appendSlice(sh.gpa, p.statuses.items);
             var status = p.statuses.items[p.statuses.items.len - 1];
@@ -1261,7 +1371,7 @@ pub const Shell = struct {
         p.k += 1;
         if (!last) {
             const o = try sh.gpa.create(Out);
-            o.* = .{ .kind = .capture };
+            o.* = .{ .kind = .capture, .pipe = true };
             p.out = o;
         }
         const out = p.out;
@@ -1269,6 +1379,8 @@ pub const Shell = struct {
         if (!(last and sh.env.options.lastpipe)) {
             const saved = try sh.enterSubshell();
             try sh.push(.{ .subshell = .{ .saved = saved } });
+        } else {
+            p.saved = sh.env.fds[0..3].*;
         }
         p = undefined;
         if (in) |i| sh.env.fds[0] = .{ .in = i };
@@ -1742,7 +1854,8 @@ pub const Shell = struct {
         if (y.index >= y.items.len) return sh.pop();
         const item = y.items[y.index];
         y.index += 1;
-        sh.setVar(f.name, .{ .value = item }) catch |e| switch (e) {
+        const ref = if (sh.env.vars.get(f.name)) |v| v.attrs.nameref else false;
+        sh.setVar(f.name, .{ .value = item, .direct = ref }) catch |e| switch (e) {
             error.Readonly => {
                 sh.status = 1;
                 return sh.pop();
@@ -1865,6 +1978,8 @@ pub const Shell = struct {
         exported: bool = false,
         /// The value, already expanded, as a declaration builtin expands all operands first.
         value: ?Bytes = null,
+        /// Whether a nameref itself receives the value, as `declare -n ref=name` sets it.
+        direct: bool = false,
     };
 
     /// Performs one `name=value`, `name+=value`, `name[key]=value` or `name=(...)`.
@@ -1895,7 +2010,10 @@ pub const Shell = struct {
         } else {
             const value = mode.value orelse
                 try expand.string(sh, a, subs, value_raw, .{ .assign = true });
-            try sh.setVar(name, .{ .key = key, .value = value, .append = append });
+            try sh.setVar(
+                name,
+                .{ .key = key, .value = value, .append = append, .direct = mode.direct },
+            );
         }
         if (mode.exported) (try sh.env.vars.ensure(sh.target(name))).attrs.exported = true;
     }
@@ -1939,7 +2057,7 @@ pub const Shell = struct {
                     if (item.key != null) break :blk item.value;
                     break :blk if (k < values.len) values[k].value else "";
                 };
-                try sh.env.vars.setKey(v, key, value);
+                try sh.env.vars.setKey(v, key, try sh.transform(v.attrs, value));
                 continue;
             }
             if (item.key) |key| next = try sh.arith(a, key);
@@ -1950,10 +2068,28 @@ pub const Shell = struct {
                 name,
                 try a.print("{d}", .{next}),
             ) else "";
-            try sh.env.vars.setIndex(v, next, try std.mem.concat(a, u8, &.{ old, item.value }));
+            const joined = if (v.attrs.integer and item.append)
+                try a.print("{d}", .{(try sh.arith(a, old)) +% try sh.arith(a, item.value)})
+            else
+                try std.mem.concat(a, u8, &.{ old, item.value });
+            try sh.env.vars.setIndex(v, next, try sh.transform(v.attrs, joined));
             next += 1;
         }
         if (sh.env.options.allexport) v.attrs.exported = true;
+    }
+
+    /// Applies a variable's integer and case attributes to a value it receives.
+    fn transform(sh: *Shell, attrs: vars.Attrs, value: Bytes) Error!Bytes {
+        const a = sh.alloc();
+        const number = if (attrs.integer) try a.print("{d}", .{try sh.arith(a, value)}) else value;
+        if (!attrs.upper and !attrs.lower and !attrs.capitalize) return number;
+        const copy = try a.dupe(u8, number);
+        for (copy, 0..) |*c, i| {
+            const up = attrs.upper or (attrs.capitalize and i == 0);
+            c.* = if (up) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
+        }
+        assert(copy.len == number.len);
+        return copy;
     }
 
     const Item = struct { key: ?Bytes, value: Bytes, append: bool = false };
@@ -2004,10 +2140,7 @@ pub const Shell = struct {
             for (assigns) |w| {
                 if (sh.env.options.xtrace) try sh.traceAssign(x.subs.items, w.raw);
                 sh.assignWord(sh.execAt(index).subs.items, w.raw, .{}) catch |e| switch (e) {
-                    error.Readonly => {
-                        sh.status = 1;
-                        return sh.pop();
-                    },
+                    error.Readonly => return error.Discard,
                     else => |err| return err,
                 };
             }
@@ -2080,20 +2213,82 @@ pub const Shell = struct {
                 return sh.nestedShell(index, args);
             }
             const base = name[(std.mem.findScalarLast(u8, name, '/') orelse 0) + 1 ..];
-            if (!std.mem.startsWith(u8, name, "/work/") and utils.stream(base)) {
+            if (!std.mem.startsWith(u8, name, "/work/") and builtins.provided(base)) {
                 const copy = try a.alloc(Bytes, argv.len);
                 @memcpy(copy, argv);
                 copy[0] = base;
+                if (builtins.findTool(base)) |tool| return sh.finish(try tool(sh, copy));
                 return sh.utility(index, copy);
             }
             sh.report("{s}: No such file or directory", .{name});
             return sh.finish(127);
         }
-        if (utils.stream(name)) return sh.utility(index, argv);
-        if (builtins.findTool(name)) |tool| return sh.finish(try tool(sh, argv));
+        if (try sh.lookPath(a, name)) |found| {
+            if (found.script) {
+                const args = try a.alloc(Bytes, argv.len);
+                @memcpy(args, argv);
+                args[0] = found.path;
+                return sh.nestedShell(index, args);
+            }
+            if (utils.stream(name)) return sh.utility(index, argv);
+            if (builtins.findTool(name)) |tool| return sh.finish(try tool(sh, argv));
+        }
         if (try sh.callHost(index, argv)) return;
         sh.report("{s}: command not found", .{name});
         sh.finish(127);
+    }
+
+    /// Where PATH finds a command: a script on the volume, or a command the shell provides.
+    pub const Found = struct { path: Bytes, script: bool };
+
+    /// Searches PATH as bash does. An empty entry, or an unset PATH, names the current
+    /// directory. The shell's own commands live in `/usr/bin` and `/bin`.
+    pub fn lookPath(sh: *Shell, a: Allocator, name: Bytes) Error!?Found {
+        assert(name.len > 0);
+        assert(std.mem.findScalar(u8, name, '/') == null);
+        const path = if (sh.default_path) "/bin:/usr/bin" else sh.scalar("PATH") orelse "";
+        var it = std.mem.splitScalar(u8, path, ':');
+        for (0..path.len + 1) |_| {
+            const entry = it.next() orelse break;
+            const dir = if (entry.len == 0) "." else entry;
+            const system = std.mem.eql(u8, dir, "/usr/bin") or std.mem.eql(u8, dir, "/bin");
+            const full = try a.print("{s}/{s}", .{ dir, name });
+            if (system) {
+                if (builtins.provided(name)) return .{ .path = full, .script = false };
+                continue;
+            }
+            if (sh.exists(a, full) and !sh.isDir(a, full)) return .{ .path = full, .script = true };
+        }
+        return null;
+    }
+
+    /// Whether the code runs in a shell process itself, outside any subshell it forked.
+    fn topLevel(sh: *Shell) bool {
+        var k = sh.frames.items.len;
+        assert(k <= std.math.maxInt(u32));
+        while (k > 0) {
+            k -= 1;
+            switch (sh.frames.items[k].kind) {
+                .subshell => |s| return s.fresh,
+                .capture => return false,
+                else => {},
+            }
+        }
+        assert(k == 0);
+        return true;
+    }
+
+    /// Whether a function runs, so `local` and `declare` create locals.
+    pub fn inFunction(sh: *Shell) bool {
+        assert(sh.frames.items.len <= std.math.maxInt(u32));
+        var k = sh.frames.items.len;
+        while (k > 0) {
+            k -= 1;
+            const f = sh.frames.items[k];
+            if (f.kind == .call and !f.kind.call.hidden) return true;
+        }
+        assert(k == 0);
+        return false;
     }
 
     /// Exported variables, as a utility or the host receives its environment.
@@ -2264,9 +2459,11 @@ pub const Shell = struct {
     pub fn setOption(sh: *Shell, name: Bytes, on: bool) bool {
         const o = &sh.env.options;
         inline for (.{
-            "errexit", "nounset", "xtrace",   "pipefail",    "noglob",  "noclobber", "allexport",
-            "verbose", "noexec",  "posix",    "braceexpand", "hashall", "errtrace",  "functrace",
-            "keyword", "onecmd",  "physical",
+            "errexit",     "nounset",   "xtrace",   "pipefail",   "noglob",
+            "noclobber",   "allexport", "verbose",  "noexec",     "posix",
+            "braceexpand", "hashall",   "errtrace", "functrace",  "keyword",
+            "onecmd",      "physical",  "notify",   "privileged", "monitor",
+            "histexpand",
         }) |field| {
             if (std.mem.eql(u8, name, field)) {
                 @field(o, field) = on;
@@ -2274,10 +2471,9 @@ pub const Shell = struct {
             }
         }
         if (std.mem.eql(u8, name, "emacs") or std.mem.eql(u8, name, "vi") or
-            std.mem.eql(u8, name, "monitor") or std.mem.eql(u8, name, "history") or
-            std.mem.eql(u8, name, "histexpand") or std.mem.eql(u8, name, "ignoreeof") or
-            std.mem.eql(u8, name, "interactive-comments") or std.mem.eql(u8, name, "notify") or
-            std.mem.eql(u8, name, "nolog") or std.mem.eql(u8, name, "privileged")) return true;
+            std.mem.eql(u8, name, "history") or std.mem.eql(u8, name, "ignoreeof") or
+            std.mem.eql(u8, name, "interactive-comments") or
+            std.mem.eql(u8, name, "nolog")) return true;
         return false;
     }
 
@@ -2299,7 +2495,11 @@ pub const Shell = struct {
             'k' => "keyword",
             't' => "onecmd",
             'P' => "physical",
-            'm', 'H', 'b', 'p', 'i' => return true,
+            'b' => "notify",
+            'p' => "privileged",
+            'm' => "monitor",
+            'H' => "histexpand",
+            'i' => return true,
             else => return false,
         };
         return sh.setOption(name, on);
@@ -2314,70 +2514,151 @@ pub const Shell = struct {
         script: bool = false,
     };
 
+    /// Reports an invalid invocation option and bash's usage text. Returns no launch.
+    fn badOption(sh: *Shell, arg: Bytes) Error!?Launch {
+        assert(arg.len > 0);
+        const text = try sh.alloc().print("{s}: {s}: invalid option\n", .{ sh.env.arg0, arg });
+        try sh.write(2, text);
+        try sh.write(2, try sh.alloc().print(usage_text, .{ sh.env.arg0, sh.env.arg0 }));
+        return null;
+    }
+
     /// Reads a shell's arguments as `bash ARGS` takes them. Returns null after an error.
+    /// What `launch` reads before the operands: the command of `-c` and whether `-s` came.
+    const Flags = struct { command: ?Bytes = null, from_stdin: bool = false };
+
     pub fn launch(sh: *Shell, args: []const Bytes) Error!?Launch {
         const saved = sh.env.options;
         defer sh.env.options = saved;
         sh.env.options = .{};
         var i: u32 = 0;
-        var command: ?Bytes = null;
+        var f: Flags = .{};
         while (i < args.len) : (i += 1) {
             const arg = args[i];
             if (std.mem.eql(u8, arg, "--") or std.mem.eql(u8, arg, "-")) {
                 i += 1;
                 break;
             }
-            if ((std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "+o")) and i + 1 < args.len) {
-                _ = sh.setOption(args[i + 1], arg[0] == '-');
-                i += 1;
-                continue;
-            }
-            if ((std.mem.eql(u8, arg, "-O") or std.mem.eql(u8, arg, "+O")) and i + 1 < args.len) {
+            const pair = std.mem.eql(u8, arg, "-O") or std.mem.eql(u8, arg, "+O");
+            if (pair and i + 1 < args.len) {
+                if (!builtins.shoptKnown(args[i + 1])) {
+                    sh.report("{s}: invalid shell option name", .{args[i + 1]});
+                    return null;
+                }
                 builtins.shoptSet(sh, args[i + 1], arg[0] == '-');
                 i += 1;
                 continue;
             }
-            if (std.mem.eql(u8, arg, "--posix")) sh.env.options.posix = true;
-            if (std.mem.startsWith(u8, arg, "--")) continue;
+            if (std.mem.startsWith(u8, arg, "--")) {
+                if (!try sh.longOption(args, &i)) return null;
+                continue;
+            }
             if (arg.len < 2 or (arg[0] != '-' and arg[0] != '+')) break;
-            for (arg[1..]) |c| switch (c) {
-                'c' => command = "",
-                's', 'i', 'l' => {},
-                else => _ = sh.setFlag(c, arg[0] == '-'),
-            };
+            if (!try sh.shortOptions(args, &i, &f)) return null;
         }
-        if (command != null) {
+        if (f.command != null) {
             if (i >= args.len) {
                 sh.report("-c: option requires an argument", .{});
                 return null;
             }
-            command = args[i];
+            f.command = args[i];
             i += 1;
+        }
+        return sh.launchRest(args, i, f);
+    }
+
+    /// Reads one cluster of short invocation options, such as `-ec`. Returns false after
+    /// an error.
+    fn shortOptions(sh: *Shell, args: []const Bytes, i: *u32, f: *Flags) Error!bool {
+        const arg = args[i.*];
+        assert(arg.len >= 2);
+        for (arg[1..]) |c| switch (c) {
+            'c' => f.command = "",
+            's' => f.from_stdin = true,
+            'i', 'l', 'D', 'r' => {},
+            'o' => {
+                i.* += 1;
+                const option = if (i.* < args.len) args[i.*] else "";
+                if (!sh.setOption(option, arg[0] == '-')) {
+                    sh.report("{s}: {s}: invalid option name", .{ sh.env.arg0, option });
+                    return false;
+                }
+            },
+            else => if (!sh.setFlag(c, arg[0] == '-')) {
+                _ = try sh.badOption(try sh.alloc().print("{c}{c}", .{ arg[0], c }));
+                return false;
+            },
+        };
+        assert(i.* <= args.len);
+        return true;
+    }
+
+    /// Reads one long invocation option. Returns false after an error.
+    fn longOption(sh: *Shell, args: []const Bytes, i: *u32) Error!bool {
+        const arg = args[i.*];
+        assert(std.mem.startsWith(u8, arg, "--"));
+        const long = arg[2..];
+        if (!long_options.has(long)) {
+            _ = try sh.badOption(arg);
+            return false;
+        }
+        if (std.mem.eql(u8, long, "posix")) sh.env.options.posix = true;
+        const takes = std.mem.eql(u8, long, "rcfile") or std.mem.eql(u8, long, "init-file");
+        if (takes and i.* + 1 >= args.len) {
+            const text = try sh.alloc().print(
+                "{s}: {s}: option requires an argument\n",
+                .{ sh.env.arg0, long },
+            );
+            try sh.write(2, text);
+            return false;
+        }
+        if (takes) i.* += 1;
+        return true;
+    }
+
+    /// Builds a launch from the operands after the options: a command, standard input, or
+    /// a script file.
+    fn launchRest(sh: *Shell, args: []const Bytes, i: u32, f: Flags) Error!?Launch {
+        assert(i <= args.len);
+        if (sh.env.options.monitor) {
+            // A shell without a terminal starts without job control, as bash reports.
+            sh.env.options.monitor = false;
+            const text = try sh.alloc().print(
+                "{s}: cannot set terminal process group (-1): Inappropriate ioctl for device\n" ++
+                    "{s}: no job control in this shell\n",
+                .{ sh.env.arg0, sh.env.arg0 },
+            );
+            try sh.write(2, text);
         }
         var out: Launch = .{
             .src = "",
             .name = sh.env.arg0,
             .rest = &.{},
             .options = sh.env.options,
-            .mode_c = command != null,
+            .mode_c = f.command != null,
         };
-        if (command) |c| {
+        if (f.command) |c| {
             out.src = c;
             if (i < args.len) out.name = args[i];
             out.rest = args[@min(i + 1, args.len)..];
             return out;
         }
-        if (i < args.len) {
-            out.name = args[i];
-            out.rest = args[i + 1 ..];
-            out.script = true;
-            out.src = sh.readPath(sh.alloc(), args[i]) catch |e| {
-                sh.report("{s}: {s}", .{ args[i], ioMessage(e) });
-                return null;
-            };
+        if (f.from_stdin or i >= args.len) {
+            out.rest = args[i..];
+            out.src = sh.takeInput();
             return out;
         }
-        out.src = sh.takeInput();
+        out.name = args[i];
+        out.rest = args[i + 1 ..];
+        out.script = true;
+        out.src = sh.readPath(sh.alloc(), args[i]) catch |e| {
+            const text = try sh.alloc().print(
+                "{s}: {s}: {s}\n",
+                .{ sh.env.arg0, args[i], ioMessage(e) },
+            );
+            try sh.write(2, text);
+            return null;
+        };
         return out;
     }
 
@@ -2431,6 +2712,9 @@ pub const Shell = struct {
         try sh.defaults();
     }
 
+    /// The PATH bash sets when its environment has none.
+    const bash_path = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:.";
+
     /// Sets the variables every shell starts with, unless the environment set them.
     pub fn defaults(sh: *Shell) Error!void {
         const table = [_][2]Bytes{
@@ -2442,6 +2726,7 @@ pub const Shell = struct {
             .{ "UID", "1000" },             .{ "EUID", "1000" },
             .{ "SHLVL", "1" },              .{ "MACHTYPE", "x86_64-pc-linux-gnu" },
             .{ "HOSTTYPE", "x86_64" },      .{ "OSTYPE", "linux-gnu" },
+            .{ "PATH", bash_path },
         };
         for (table) |t| {
             if (sh.env.vars.get(t[0]) != null) continue;

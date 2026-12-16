@@ -366,8 +366,10 @@ fn dollar(e: *Expander, index: usize) Error!bool {
         return false;
     }
     if (n == '(' or n == '{') return dollarOpen(e, index);
-    if (n == '[') {
-        const close = std.mem.findScalarPos(u8, raw, i, ']') orelse raw.len - 1;
+    if (n == '[') close: {
+        const end = syntax.skipOne(raw, @intCast(i), false) catch break :close;
+        if (end <= i + 2 or raw[end - 1] != ']') break :close;
+        const close = end - 1;
         try e.push(
             .{
                 .arith = .{
@@ -886,6 +888,12 @@ fn isAll(key: ?Bytes) bool {
 
 fn indirect(e: *Expander, spec: Spec, key: ?Bytes) Error!Val {
     if (isAll(key)) return e.sh.keys(e.a, spec.name, key.?[0] == '*');
+    const named = e.sh.env.vars.get(spec.name);
+    if (key == null and named != null and named.?.attrs.nameref and !named.?.attrs.unset) {
+        const r = e.sh.resolveRef(spec.name);
+        if (r.key) |k| return one(e.a, try e.a.print("{s}[{s}]", .{ r.name, k }));
+        return one(e.a, r.name);
+    }
     const ref = try lookup(e, spec.name, key);
     if (!ref.set or ref.list.len == 0) {
         if (e.sh.env.options.nounset) {
@@ -1287,6 +1295,7 @@ fn sequence(body: Bytes) ?Seq {
     const c = parts.next();
     if (parts.next() != null) return null;
     const step: i64 = if (c) |s| std.fmt.parseInt(i64, s, 10) catch return null else 1;
+    if (step == std.math.minInt(i64)) return null;
     const letters = a.len == 1 and b.len == 1 and std.ascii.isAlphabetic(a[0]) and
         std.ascii.isAlphabetic(b[0]);
     if (letters) {
@@ -1317,7 +1326,9 @@ fn seqItems(a: Allocator, s: Seq, items: *std.ArrayList(Bytes)) Error!void {
             @memset(zeros, '0');
             try items.append(a, try std.mem.concat(a, u8, &.{ sign, zeros, digits }));
         }
-        v = if (up) v + step else v - step;
+        const moved = if (up) @addWithOverflow(v, step) else @subWithOverflow(v, step);
+        if (moved[1] != 0) return;
+        v = moved[0];
     }
     return error.Limit;
 }

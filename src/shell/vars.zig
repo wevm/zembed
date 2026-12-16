@@ -129,8 +129,14 @@ pub const Store = struct {
 
     pub fn toAssoc(self: *Store, v: *Var) Error!void {
         if (v.value == .assoc) return;
-        self.freeValue(&v.value);
-        v.value = .{ .assoc = .empty };
+        var list: std.ArrayList(Pair) = .empty;
+        if (v.value == .scalar and !v.attrs.unset) {
+            const k = try self.gpa.dupe(u8, "0");
+            errdefer self.gpa.free(k);
+            try list.append(self.gpa, .{ .key = k, .value = v.value.scalar });
+            v.value = .{ .scalar = "" };
+        } else self.freeValue(&v.value);
+        v.value = .{ .assoc = list };
         v.attrs.assoc = true;
         v.attrs.indexed = false;
         assert(v.value == .assoc);

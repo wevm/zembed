@@ -190,7 +190,11 @@ fn stepIn(src: Bytes, i: u32, top: *Context) Step {
     const in_dquote = top.kind == .dquote or (top.kind == .brace and top.quoted);
     if (top.kind == .dquote and c == '"') return .{ .pop = 1 };
     if (top.kind == .brace and c == '}') return .{ .pop = 1 };
-    if (top.kind == .list and c == ']') return .{ .pop = 1 };
+    if (top.kind == .list and c == '[') top.count += 1;
+    if (top.kind == .list and c == ']') {
+        if (top.count == 0) return .{ .pop = 1 };
+        top.count -= 1;
+    }
     const o = opener(src, i, in_dquote);
     if (o.ctx) |ctx| {
         var inner = ctx;
@@ -234,7 +238,7 @@ pub fn skipOne(src: Bytes, i: u32, in_dquote: bool) Error!u32 {
     if (src[i] == '\\') return @min(i + 2, @as(u32, @intCast(src.len)));
     const o = opener(src, i, in_dquote);
     const ctx = o.ctx orelse return i + 1;
-    if (ctx.kind == .list) return i + 1;
+    if (ctx.kind == .list) return close(src, i, ctx, o.len) catch i + 1;
     return close(src, i, ctx, o.len);
 }
 

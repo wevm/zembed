@@ -275,8 +275,7 @@ const Compiler = struct {
                 return true;
             },
             .name => {
-                try c.name(tok);
-                operand.* = false;
+                operand.* = try c.name(tok);
                 return true;
             },
             .lparen => {
@@ -299,11 +298,12 @@ const Compiler = struct {
         }
     }
 
-    /// Emits a variable, or opens its subscript.
-    fn name(c: *Compiler, tok: Token) Error!void {
+    /// Emits a variable, or opens its subscript and returns true, as an operand follows.
+    fn name(c: *Compiler, tok: Token) Error!bool {
         const src = c.lex.src;
         if (c.lex.i >= src.len or src[c.lex.i] != '[') {
-            return c.emit(.{ .op = .load, .name = tok.text, .at = tok.at });
+            try c.emit(.{ .op = .load, .name = tok.text, .at = tok.at });
+            return false;
         }
         if (c.env.assoc(c.env.context, tok.text)) {
             const close = closeBracket(src, c.lex.i) orelse return c.fail(
@@ -312,12 +312,14 @@ const Compiler = struct {
             );
             const key = std.mem.trim(u8, src[c.lex.i + 1 .. close], " \t");
             c.lex.i = close + 1;
-            return c.emit(
+            try c.emit(
                 .{ .op = .load_elem, .name = tok.text, .arg = key, .value = 1, .at = tok.at },
             );
+            return false;
         }
         c.lex.i += 1;
         try c.ops.append(c.arena, .{ .kind = .bracket, .name = tok.text, .at = tok.at });
+        return true;
     }
 
     /// Handles a token where an operator belongs.
@@ -342,12 +344,15 @@ const Compiler = struct {
             try c.emit(.{ .op = .load, .at = tok.at });
             return c.emit(.{ .op = if (t[0] == '+') .post_inc else .post_dec, .at = tok.at });
         }
+        const rhs: u32 = c.lex.i;
+        if (std.mem.eql(u8, t, ":")) {
+            operand.* = true;
+            return c.colon(tok, rhs);
+        }
         const p = precedence(t) orelse return c.fail(
             "arithmetic syntax error: invalid arithmetic operator",
             tok.at,
         );
-        const rhs: u32 = c.lex.i;
-        if (std.mem.eql(u8, t, ":")) return c.colon(tok, rhs);
         try c.drain(if (p.right) p.prec + 1 else p.prec);
         operand.* = true;
         if (p.prec == 2) {

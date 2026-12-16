@@ -1175,10 +1175,11 @@ fn showCase(io: std.Io, arena: Allocator, root: Bytes, id: Bytes) !void {
     for (corpus.cases, 0..) |c, i| {
         if (!std.mem.eql(u8, c.id, id)) continue;
         const g = expected(corpus, @intCast(i));
-        const o = try runCase(std.heap.smp_allocator, arena, c, repo);
-        const v = try judge(arena, c, g, o);
         std.debug.print("=== {s}: {s}\n--- script\n{s}\n", .{ c.id, c.name, c.script });
         for (c.args) |a| std.debug.print("arg: {s}\n", .{a});
+        std.debug.print("--- want status {s}\n{s}\n", .{ g.status, g.stdout });
+        const o = try runCase(std.heap.smp_allocator, arena, c, repo);
+        const v = try judge(arena, c, g, o);
         std.debug.print("--- status: want {s}, got {s}\n", .{ g.status, o.status });
         std.debug.print("--- stdout want\n{s}--- stdout got\n{s}", .{ g.stdout, o.stdout });
         std.debug.print("--- stderr want\n{s}--- stderr got\n{s}", .{ g.stderr, o.stderr });

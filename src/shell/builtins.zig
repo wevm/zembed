@@ -68,6 +68,14 @@ pub fn findTool(name: Bytes) ?Tool {
     return tools.get(name);
 }
 
+/// Whether the shell provides a command of this name in its system directories.
+pub fn provided(name: Bytes) bool {
+    const utils = @import("utils");
+    assert(std.mem.findScalar(u8, name, '/') == null);
+    if (name.len == 0) return false;
+    return utils.stream(name) or tools.has(name) or eql(name, "bash") or eql(name, "sh");
+}
+
 fn eql(a: Bytes, b: Bytes) bool {
     return std.mem.eql(u8, a, b);
 }
@@ -550,6 +558,14 @@ pub fn shellQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
     return o.items;
 }
 
+/// Whether a name may receive an assignment: a name, or a name and a nonempty subscript.
+fn validTarget(name: Bytes) bool {
+    const open = std.mem.findScalar(u8, name, '[') orelse return syntax.isName(name);
+    if (!syntax.isName(name[0..open])) return false;
+    assert(open < name.len);
+    return name.len > open + 2 and name[name.len - 1] == ']';
+}
+
 fn printf(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
@@ -558,7 +574,14 @@ fn printf(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     if (args.len >= 2 and eql(args[0], "-v")) {
         target = args[1];
         args = args[2..];
+    } else if (args.len >= 1 and args[0].len > 2 and std.mem.startsWith(u8, args[0], "-v")) {
+        target = args[0][2..];
+        args = args[1..];
     }
+    if (target) |t| if (!validTarget(t)) {
+        fail(sh, "printf", "`{s}': not a valid identifier", .{t});
+        return 2;
+    };
     if (args.len > 0 and eql(args[0], "--")) args = args[1..];
     if (args.len == 0) {
         sh.report("printf: usage: printf [-v var] format [arguments]", .{});
@@ -571,7 +594,10 @@ fn printf(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
         if (p.stop or p.next >= p.args.len or p.next == before) break;
     }
     if (target) |name| {
-        sh.setVar(name, .{ .value = p.o.items }) catch return 1;
+        const open = std.mem.findScalar(u8, name, '[');
+        const base = if (open) |o| name[0..o] else name;
+        const key = if (open) |o| name[o + 1 .. name.len - 1] else null;
+        sh.setVar(base, .{ .value = p.o.items, .key = key }) catch return 1;
         return p.status;
     }
     try sh.write(1, p.o.items);
@@ -845,8 +871,11 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
         fail(sh, "unset", "`{s}': not a valid identifier", .{raw});
         return 1;
     }
-    const n = if (nameref) name else sh.target(name);
+    const ref: Shell.Ref = if (nameref) .{ .name = name } else sh.resolveRef(name);
+    const n = ref.name;
+    if (key == null) key = ref.key;
     const v = sh.env.vars.get(n) orelse return 0;
+    if (nameref and !v.attrs.nameref) return 0;
     if (v.attrs.readonly) {
         fail(sh, "unset", "{s}: cannot unset: readonly variable", .{n});
         return 1;
@@ -882,9 +911,9 @@ const set_options = [_]Bytes{
 fn optionOn(sh: *Shell, name: Bytes) bool {
     const o = sh.env.options;
     inline for (.{
-        "errexit", "nounset", "xtrace",   "pipefail",    "noglob",  "noclobber", "allexport",
-        "verbose", "noexec",  "posix",    "braceexpand", "hashall", "errtrace",  "functrace",
-        "keyword", "onecmd",  "physical",
+        "errexit", "nounset", "xtrace",   "pipefail",    "noglob",     "noclobber", "allexport",
+        "verbose", "noexec",  "posix",    "braceexpand", "hashall",    "errtrace",  "functrace",
+        "keyword", "onecmd",  "physical", "notify",      "privileged", "monitor",   "histexpand",
     }) |field| if (eql(name, field)) return @field(o, field);
     return eql(name, "interactive-comments");
 }
@@ -917,7 +946,6 @@ fn set(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
         if (eql(arg, "-")) {
             sh.env.options.xtrace = false;
             sh.env.options.verbose = false;
-            replace = true;
             i += 1;
             break;
         }
@@ -978,14 +1006,17 @@ fn printVariables(sh: *Shell) Error!void {
     }
 }
 
-/// Quotes a value as `set` and `declare -p` print it: bare when safe, else in single quotes.
+/// Quotes a value as `set` prints it: bare unless it holds a shell metacharacter, a `#` at
+/// its start, or a `~` at its start or after `=` or `:`, as bash's `sh_contains_shell_metas`.
 fn setQuote(a: Allocator, s: Bytes) interp.Error!Bytes {
-    var safe = s.len > 0;
-    for (s) |c| safe = safe and (std.ascii.isAlphanumeric(c) or std.mem.findScalar(
-        u8,
-        "_./-+=:,@%^",
-        c,
-    ) != null);
+    var safe = true;
+    for (s, 0..) |c, i| {
+        const meta = std.mem.findScalar(u8, " \t\n'\"\\|&;()<>!{}*[]?^$`", c) != null;
+        const tilde = c == '~' and (i == 0 or s[i - 1] == '=' or s[i - 1] == ':');
+        const control = c < 0x20 or c == 0x7f;
+        if (meta or tilde or control or (c == '#' and i == 0)) safe = false;
+    }
+    assert(s.len <= std.math.maxInt(u32));
     if (safe) return s;
     return expand.quote(a, s);
 }
@@ -1115,6 +1146,12 @@ fn shoptIndex(name: Bytes) ?u6 {
     return null;
 }
 
+/// Whether `shopt` knows an option of this name.
+pub fn shoptKnown(name: Bytes) bool {
+    inline for (shopt_fields) |f| if (eql(name, f)) return true;
+    return shoptIndex(name) != null;
+}
+
 pub fn shoptGet(sh: *Shell, name: Bytes) bool {
     inline for (shopt_fields) |f| if (eql(name, f)) return @field(sh.env.options, f);
     const i = shoptIndex(name) orelse return false;
@@ -1235,13 +1272,24 @@ pub fn declarationArgs(
                 v,
                 .{ .assign = true },
             );
-            try raws.append(a, .{ .raw = w.raw, .value = value });
+            const quoted = !array and value != null and isCompound(value.?);
+            try raws.append(a, .{ .raw = w.raw, .value = value, .quoted = quoted });
             continue;
         }
-        try argv.appendSlice(a, try expand.fields(sh, a, subs, &.{w}));
+        const fields = try expand.fields(sh, a, subs, &.{w});
+        for (fields) |f| if (Shell.assignEq(f)) |eq| {
+            try raws.append(a, .{ .raw = f, .value = f[eq + 1 ..], .quoted = true });
+        };
+        try argv.appendSlice(a, fields);
     }
     sh.decl = raws.items;
     return argv.items;
+}
+
+/// Whether a value is a compound array value, `(...)`.
+fn isCompound(value: Bytes) bool {
+    assert(value.len <= std.math.maxInt(u32));
+    return value.len >= 2 and value[0] == '(' and value[value.len - 1] == ')';
 }
 
 fn declOf(sh: *Shell, arg: Bytes) ?interp.Decl {
@@ -1304,11 +1352,15 @@ fn declare(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
         sh.report("{s}: usage: {s} [-aAfFgiIlnrtux] [name[=value] ...]", .{ name, name });
         return 2;
     };
+    if (eql(name, "export") and at.on.nameref) {
+        at.on.nameref = false;
+        at.off.exported = true;
+    }
     if (eql(name, "export") and at.off.exported) {
         at.on.exported = false;
     }
     const args = argv[1 + start ..];
-    const in_func = sh.env.vars.depth > 0;
+    const in_func = sh.inFunction();
     if (eql(name, "local") and !in_func) {
         fail(sh, name, "can only be used in a function", .{});
         return 1;
@@ -1323,7 +1375,7 @@ fn declare(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
         name,
         "typeset",
     )) and in_func and !at.global);
-    if (at.functions != 0) return declareFunctions(sh, args, at.functions);
+    if (at.functions != 0) return declareFunctions(sh, args, at.functions, at.print);
     const plain = (eql(name, "declare") or eql(name, "typeset")) and argv.len == 1;
     if (plain) {
         try printVariables(sh);
@@ -1337,14 +1389,35 @@ fn declare(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return status;
 }
 
+/// Reports a nameref assignment to an invalid name or to the nameref itself.
+fn badReference(sh: *Shell, builtin: Bytes, name: Bytes, arg: Bytes, at: Attrs) Error!bool {
+    const old = sh.env.vars.get(name);
+    const is_ref = at.on.nameref or (old != null and old.?.attrs.nameref and !at.off.nameref);
+    const eq = (if (isRaw(sh, arg)) Shell.assignEq(arg) else null) orelse return false;
+    if (!is_ref) return false;
+    assert(eq < arg.len);
+    const to = if (declOf(sh, arg)) |d| d.value orelse arg[eq + 1 ..] else arg[eq + 1 ..];
+    if (!validTarget(to)) {
+        fail(sh, builtin, "`{s}': invalid variable name for name reference", .{to});
+        return true;
+    }
+    if (std.mem.eql(u8, to, name)) {
+        fail(sh, builtin, "{s}: nameref variable self references not allowed", .{name});
+        return true;
+    }
+    return false;
+}
+
 fn declareOne(
     sh: *Shell,
     subs: []const interp.Sub,
     builtin: Bytes,
     arg: Bytes,
-    at: Attrs,
+    at_: Attrs,
     local: bool,
 ) Error!u8 {
+    var at = at_;
+    if (at.on.nameref and (at.on.indexed or at.on.assoc)) at.on.nameref = false;
     const raw = isRaw(sh, arg);
     const eq = if (raw) Shell.assignEq(arg) else null;
     var name = if (eq) |e| arg[0..e] else arg;
@@ -1354,6 +1427,7 @@ fn declareOne(
         fail(sh, builtin, "`{s}': not a valid identifier", .{arg});
         return 1;
     }
+    if (try badReference(sh, builtin, name, arg, at)) return 1;
     if (local and !sh.env.vars.isLocal(name)) {
         if (sh.env.vars.get(name)) |old| if (old.attrs.readonly) {
             fail(sh, builtin, "{s}: readonly variable", .{name});
@@ -1384,8 +1458,21 @@ fn declareOne(
         defer if (sh.env.vars.get(target)) |w| {
             w.attrs.readonly = readonly;
         };
-        const value = if (declOf(sh, arg)) |d| d.value else null;
-        sh.assignWord(subs, arg, .{ .value = value }) catch |e| switch (e) {
+        const decl = declOf(sh, arg);
+        const value = if (decl) |d| d.value else null;
+        const compound = if (decl) |d| d.quoted and isCompound(d.value.?) and
+            (v.value != .scalar or at.on.indexed or at.on.assoc) else false;
+        const head = arg[0 .. Shell.assignEq(arg).? + 1];
+        const word = if (decl) |d| (if (d.quoted) try std.mem.concat(
+            sh.alloc(),
+            u8,
+            &.{ head, if (compound) d.value.? else "x" },
+        ) else arg) else arg;
+        const mode: Shell.AssignMode = .{
+            .value = if (compound) null else value,
+            .direct = v.attrs.nameref,
+        };
+        sh.assignWord(subs, word, mode) catch |e| switch (e) {
             error.Readonly => return 1,
             else => |err| return err,
         };
@@ -1456,7 +1543,12 @@ fn printNamed(sh: *Shell, builtin: Bytes, names: []const Bytes) Error!?u8 {
     var status: u8 = 0;
     for (names) |name| {
         const v = sh.env.vars.get(name) orelse {
-            fail(sh, builtin, "{s}: not found", .{name});
+            const shown = if (declOf(sh, name)) |d| shown: {
+                const eq = Shell.assignEq(name).?;
+                const value = d.value orelse break :shown name;
+                break :shown try std.mem.concat(sh.alloc(), u8, &.{ name[0 .. eq + 1], value });
+            } else name;
+            fail(sh, builtin, "{s}: not found", .{shown});
             status = 1;
             continue;
         };
@@ -1465,8 +1557,9 @@ fn printNamed(sh: *Shell, builtin: Bytes, names: []const Bytes) Error!?u8 {
     return status;
 }
 
-fn declareFunctions(sh: *Shell, names: []const Bytes, mode: u8) Error!?u8 {
+fn declareFunctions(sh: *Shell, names: []const Bytes, mode: u8, print: bool) Error!?u8 {
     const a = sh.alloc();
+    assert(mode == 'f' or mode == 'F');
     var list: std.ArrayList(Bytes) = .empty;
     if (names.len == 0) {
         var it = sh.env.functions.keyIterator();
@@ -1479,7 +1572,9 @@ fn declareFunctions(sh: *Shell, names: []const Bytes, mode: u8) Error!?u8 {
             status = 1;
             continue;
         };
-        if (mode == 'F') {
+        if (mode == 'F' and names.len > 0 and !print) {
+            try sh.print(1, "{s}\n", .{name});
+        } else if (mode == 'F') {
             try sh.print(1, "declare -f {s}\n", .{name});
         } else try sh.print(1, "{s}\n", .{f.source});
     }
@@ -1705,30 +1800,14 @@ fn kindOf(sh: *Shell, name: Bytes, functions: bool) Kind {
 
 /// The path a command found in PATH reports, as `type` and `command -v` print it.
 fn commandPath(sh: *Shell, name: Bytes) ?Bytes {
-    const utils = @import("utils");
-    if (std.mem.findScalar(
-        u8,
-        name,
-        '/',
-    ) != null) return if (sh.exists(
-        sh.alloc(),
-        name,
-    )) name else null;
-    if (utils.stream(name) or tools.has(name)) return sh.alloc().print(
-        "/usr/bin/{s}",
-        .{name},
-    ) catch null;
-    if (eql(
-        name,
-        "bash",
-    ) or eql(
-        name,
-        "sh",
-    )) return sh.alloc().print(
-        "/usr/bin/{s}",
-        .{name},
-    ) catch null;
-    return null;
+    assert(name.len > 0);
+    if (std.mem.findScalar(u8, name, '/') != null) {
+        if (sh.exists(sh.alloc(), name)) return name;
+        const base = name[std.mem.findScalarLast(u8, name, '/').? + 1 ..];
+        return if (!std.mem.startsWith(u8, name, "/work/") and provided(base)) name else null;
+    }
+    const found = sh.lookPath(sh.alloc(), name) catch return null;
+    return if (found) |f| f.path else null;
 }
 
 fn typeFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
@@ -1828,14 +1907,16 @@ fn command(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
         }
         for (argv[i][1..]) |c| switch (c) {
             'v', 'V' => mode = c,
-            'p' => {},
+            'p' => sh.default_path = true,
             else => {
+                sh.default_path = false;
                 fail(sh, "command", "-{c}: invalid option", .{c});
                 sh.report("command: usage: command [-pVv] command [arg ...]", .{});
                 return 2;
             },
         };
     }
+    defer sh.default_path = false;
     const rest = argv[i..];
     if (rest.len == 0) return 0;
     if (mode == 'v' or mode == 'V') {
@@ -2126,6 +2207,10 @@ fn mapfile(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     const name = if (i < argv.len) argv[i] else "MAPFILE";
     const data = drain(sh, fd);
     const v = try sh.env.vars.ensure(sh.target(name));
+    if (v.value == .assoc or v.attrs.assoc) {
+        fail(sh, argv[0], "{s}: not an indexed array", .{name});
+        return 1;
+    }
     if (!keep) try sh.env.vars.clearArray(v);
     try sh.env.vars.toIndexed(v);
     var k: u64 = 0;
@@ -2165,6 +2250,7 @@ fn getopts(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     const a = sh.alloc();
     if (optind > args.len) return getoptsEnd(sh, name, optind);
     const arg = args[optind - 1];
+    if (sh.getopt_char >= arg.len) sh.getopt_char = 0;
     if (sh.getopt_char == 0) {
         if (arg.len < 2 or arg[0] != '-') return getoptsEnd(sh, name, optind);
         if (eql(arg, "--")) return getoptsEnd(sh, name, optind + 1);
@@ -2313,6 +2399,37 @@ fn hash(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return status;
 }
 
+/// Prints the name of each signal number, or the number of each name, as `kill -l` does.
+fn killList(sh: *Shell, specs: []const Bytes) Error!u8 {
+    assert(specs.len > 0);
+    var status: u8 = 0;
+    for (specs) |spec| {
+        const parsed = std.fmt.parseInt(u32, spec, 10) catch null;
+        const n = if (parsed) |p| (if (p > 128) p - 128 else p) else null;
+        const valid = if (n) |k|
+            k <= 64 and k != 32 and k != 33
+        else
+            signalSpec(sh, spec) != null;
+        if (!valid) {
+            fail(sh, "kill", "{s}: invalid signal specification", .{spec});
+            status = 1;
+            continue;
+        }
+        if (n == null) {
+            try sh.print(1, "{d}\n", .{signalSpec(sh, spec).?});
+            continue;
+        }
+        const name = try signalName(sh.alloc(), n.?);
+        try sh.print(
+            1,
+            "{s}\n",
+            .{if (std.mem.startsWith(u8, name, "SIG")) name[3..] else name},
+        );
+    }
+    assert(status <= 1);
+    return status;
+}
+
 fn kill(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
@@ -2323,20 +2440,7 @@ fn kill(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
             try listSignals(sh);
             return 0;
         }
-        for (argv[i + 1 ..]) |spec| {
-            const n = std.fmt.parseInt(u32, spec, 10) catch {
-                const k = signalSpec(sh, spec) orelse return 1;
-                try sh.print(1, "{d}\n", .{k});
-                continue;
-            };
-            const name = try signalName(sh.alloc(), if (n > 128) n - 128 else @min(n, 64));
-            try sh.print(
-                1,
-                "{s}\n",
-                .{if (std.mem.startsWith(u8, name, "SIG")) name[3..] else name},
-            );
-        }
-        return 0;
+        return try killList(sh, argv[i + 1 ..]);
     }
     if (i < argv.len and (eql(argv[i], "-s") or eql(argv[i], "-n")) and i + 1 < argv.len) {
         sig = signalSpec(sh, argv[i + 1]) orelse {
