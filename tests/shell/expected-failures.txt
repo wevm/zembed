@@ -148,10 +148,6 @@ oils/parse-errors/24 status
 oils/pipeline/10 stdout
 oils/pipeline/22 stdout
 oils/posix/10 stdout
-oils/process-sub/1 stdout
-oils/process-sub/2 stdout
-oils/process-sub/3 stdout,files
-oils/process-sub/4 stdout
 oils/prompt/0 files
 oils/quote/19 stdout
 oils/quote/33 stdout
@@ -388,14 +384,8 @@ brush/compat/pipeline/8 stdout
 brush/compat/process/0 status,stdout
 brush/compat/prompt/10 status,stdout
 brush/compat/prompt/16 stdout
-brush/compat/redirection/14 stdout
-brush/compat/redirection/15 stdout
 brush/compat/redirection/23 status,stdout
 brush/compat/redirection/34 stdout
-brush/compat/redirection/37 stdout
-brush/compat/redirection/44 status,stdout,files
-brush/compat/redirection/45 status,stdout
-brush/compat/redirection/46 status,stdout
 brush/compat/signals/6 stdout
 brush/compat/signals/11 stdout
 brush/compat/signals/12 status,stdout

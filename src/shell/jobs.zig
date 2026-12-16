@@ -81,6 +81,10 @@ pub const Proc = struct {
     forced: bool = false,
     /// It reads one line, which returns once the pipe holds a newline.
     line: bool = false,
+    /// A process substitution's command, which `jobs` does not list and `wait` waits for.
+    psub: bool = false,
+    /// The bytes its standard input reads, which the process owns.
+    input: []u8 = &.{},
 };
 
 /// A pipe between processes: a coprocess's or a named pipe's. Writers append to `out`, and
@@ -153,6 +157,7 @@ fn free(k: *Kernel, p: *Proc) void {
     p.targets.deinit(k.gpa);
     k.gpa.free(p.scratch);
     k.gpa.free(p.text);
+    k.gpa.free(p.input);
     k.gpa.destroy(p);
 }
 
@@ -205,6 +210,40 @@ pub fn spawn(sh: *Shell, cmds: []const syntax.Command) Error!?*Proc {
     sh.last_bg = p.pid;
     assert(p.pid > main_pid);
     return p;
+}
+
+/// Starts the command of a `>(cmd)` process substitution on `input`, which it then owns,
+/// and sets `$!` to its pid. bash's process_substitute forks it the same way.
+pub fn spawnText(sh: *Shell, text: Bytes, input: []u8) Error!void {
+    assert(text.len <= std.math.maxInt(u32));
+    const k = sh.kernel.?;
+    assert(k.procs.items.len <= max_procs);
+    if (k.procs.items.len >= max_procs) return error.Limit;
+    const gpa = sh.gpa;
+    const p = try gpa.create(Proc);
+    errdefer gpa.destroy(p);
+    const owned = try gpa.dupe(u8, text);
+    errdefer gpa.free(owned);
+    const scratch = try gpa.alloc(u8, @min(job_scratch, sh.memory / 8));
+    errdefer gpa.free(scratch);
+    p.* = .{ .sh = undefined, .pid = 0, .ppid = sh.env.pid, .text = owned, .scratch = scratch };
+    p.sh = try sh.fork(scratch, &p.stdin);
+    errdefer p.sh.release();
+    p.pid = p.sh.env.pid;
+    p.psub = true;
+    // A process substitution runs asynchronously, so `trap -p` lists none of the traps.
+    for (&p.sh.env.inherited) |*t| {
+        if (t.*) |old| gpa.free(old);
+        t.* = null;
+    }
+    p.sh.proc = p;
+    try k.procs.append(gpa, p);
+    errdefer _ = k.procs.pop();
+    try p.sh.startJob(owned, 1);
+    p.input = input;
+    p.stdin = .{ .data = input };
+    sh.last_bg = p.pid;
+    assert(p.pid > main_pid);
 }
 
 fn newPipe(k: *Kernel) Error!*Pipe {
@@ -680,7 +719,7 @@ fn children(sh: *Shell, out: *std.ArrayList(*Proc)) Error!void {
     assert(k.procs.items.len <= max_procs);
     assert(out.items.len == 0);
     for (k.procs.items) |p| {
-        if (p.gone or p.pid == main_pid) continue;
+        if (p.gone or p.psub or p.pid == main_pid) continue;
         if (p.ppid == sh.env.pid or p.ppid == sh.env.owner) try out.append(sh.alloc(), p);
     }
     std.mem.sort(*Proc, out.items, {}, byJob);
@@ -698,7 +737,7 @@ pub fn count(sh: *Shell) u32 {
     assert(k.procs.items.len <= max_procs);
     var n: u32 = 0;
     for (k.procs.items) |p| {
-        if (p.gone or p.pid == main_pid) continue;
+        if (p.gone or p.psub or p.pid == main_pid) continue;
         if (p.ppid == sh.env.pid or p.ppid == sh.env.owner) n += 1;
     }
     assert(n < max_procs);

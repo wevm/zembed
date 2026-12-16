@@ -615,6 +615,9 @@ pub const Lexer = struct {
         if (j >= src.len or (src[j] != '<' and src[j] != '>')) return null;
         if (j + 1 < src.len and src[j + 1] == '(') return null;
         const digits = src[self.i..j];
+        // Digits past bash's int range are a word, not a descriptor (parse.y, read_token).
+        const fd: ?u32 = if (fd_var != null) null else std.fmt.parseInt(u31, digits, 10) catch
+            return null;
         const saved = self.i;
         self.i = j;
         var tok = try self.next();
@@ -624,7 +627,7 @@ pub const Lexer = struct {
             return null;
         }
         tok.fd_var = fd_var;
-        if (fd_var == null) tok.fd = std.fmt.parseInt(u32, digits, 10) catch return error.Limit;
+        if (fd) |n| tok.fd = n;
         tok.text = src[saved..self.i];
         return tok;
     }

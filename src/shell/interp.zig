@@ -422,7 +422,12 @@ const Exec = struct {
     /// A simple command's expanded words, which expand before its redirections as bash's
     /// execute_simple_command does, so an expansion error and xtrace reach the old stderr.
     argv: ?[]const Bytes = null,
+    /// The `>(cmd)` substitutions whose commands start when the command ends, each with the
+    /// pipe the command writes.
+    outsubs: std.ArrayList(OutSub) = .empty,
 };
+
+const OutSub = struct { text: Bytes, out: *Out };
 
 const Call = struct {
     positional: std.ArrayList([]u8),
@@ -557,6 +562,8 @@ pub const Shell = struct {
     /// The builtin that ran met an error that ends a non-interactive POSIX shell even when
     /// its status is tested, if the builtin is a special one.
     special_error: bool = false,
+    /// A builtin wrote to a standard output open only for reading.
+    bad_write: bool = false,
     /// The command an arithmetic error names before the expression: `((` or `let`.
     arith_label: Bytes = "",
     /// The status the last DEBUG trap ended with, which `extdebug` reads to skip a command.
@@ -597,7 +604,11 @@ pub const Shell = struct {
         const o = switch (open) {
             .out => |o| o,
             .both => |b| b.out,
-            .in => return,
+            .in => {
+                // A descriptor open only for reading refuses the write with EBADF.
+                if (fd == 1) sh.bad_write = true;
+                return;
+            },
         };
         assert(o.data.items.len <= std.math.maxInt(u32));
         switch (o.kind) {
@@ -1602,6 +1613,7 @@ pub const Shell = struct {
                     sh.pipestatus.append(sh.gpa, sh.status) catch {};
                 }
                 sh.leaveExec(x);
+                for (x.outsubs.items) |o| sh.spawnOutSub(o);
                 if (x.last) |last| sh.bindLast(last);
                 if (sh.timeout_count > 0 and
                     sh.timeouts[sh.timeout_count - 1].frame == sh.frames.items.len) sh.endTimeout();
@@ -2254,7 +2266,10 @@ pub const Shell = struct {
         if (sh.env.options.noexec) return;
         const src = p.parser.lex.src;
         const rest = std.mem.trim(u8, src[@min(p.parser.lex.i, src.len)..], " \t\n");
-        if (p.kind == .sub and from == 0 and rest.len == 0 and readsFile(list)) {
+        // Only `$(< FILE)` reads the file: `<(< FILE)` runs an empty command.
+        const below = if (index > 0) sh.frames.items[index - 1].kind else null;
+        const psub = if (below) |k| k == .capture and k.capture.psub else false;
+        if (p.kind == .sub and from == 0 and rest.len == 0 and !psub and readsFile(list)) {
             return sh.push(.{ .list = .{ .cmds = try fileCat(p.arena.allocator(), list[0]) } });
         }
         try sh.push(.{ .list = .{ .cmds = list } });
@@ -2698,6 +2713,7 @@ pub const Shell = struct {
                 if (x.next_sub < x.pending.len) {
                     const raw = x.pending[x.next_sub];
                     x.next_sub += 1;
+                    if (raw[0] == '>' and sh.kernel != null) return sh.startOutSub(index, raw);
                     return sh.startCapture(index, raw);
                 }
                 x.phase = 2;
@@ -2773,6 +2789,35 @@ pub const Shell = struct {
             return quotedAt(w.raw, @intCast(at - first));
         }
         return false;
+    }
+
+    /// Opens the pipe of `>(cmd)` as `/dev/fd/N` for the command, whose end starts `cmd`
+    /// reading what it wrote, as a process of its own.
+    fn startOutSub(sh: *Shell, index: u32, raw: Bytes) Error!void {
+        assert(raw.len >= 3);
+        assert(sh.kernel != null);
+        var fd: u32 = 63;
+        while (fd > 10 and sh.env.fds[fd] != null) fd -= 1;
+        const o = try sh.gpa.create(Out);
+        o.* = .{ .kind = .capture };
+        const x = sh.execAt(index);
+        x.outsubs.append(sh.alloc(), .{ .text = raw[2 .. raw.len - 1], .out = o }) catch |e| {
+            sh.gpa.destroy(o);
+            return e;
+        };
+        try sh.setFd(index, fd, .{ .out = o });
+        const name = try sh.alloc().print("/dev/fd/{d}", .{fd});
+        try x.subs.append(sh.alloc(), .{ .at = @intFromPtr(raw.ptr), .text = name });
+        assert(fd < max_fd);
+    }
+
+    /// Starts the command of `>(cmd)` on what the command wrote to its pipe.
+    fn spawnOutSub(sh: *Shell, o: OutSub) void {
+        assert(o.text.len <= max_len);
+        assert(sh.kernel != null);
+        defer sh.gpa.destroy(o.out);
+        const data = o.out.data.toOwnedSlice(sh.gpa) catch return o.out.data.deinit(sh.gpa);
+        jobs.spawnText(sh, o.text, data) catch sh.gpa.free(data);
     }
 
     fn startCapture(sh: *Shell, index: u32, raw: Bytes) Error!void {
@@ -3034,7 +3079,11 @@ pub const Shell = struct {
         if (std.mem.eql(u8, word, "-")) return sh.setFd(index, fd, null);
         const move = word.len > 1 and word[word.len - 1] == '-';
         const digits = if (move) word[0 .. word.len - 1] else word;
-        const from = std.fmt.parseInt(u32, digits, 10) catch {
+        const all_digits = digits.len > 0 and for (digits) |c| {
+            if (!std.ascii.isDigit(c)) break false;
+        } else true;
+        // Digits past the int range name no descriptor (redir.c sets the target to -1).
+        const from = std.fmt.parseInt(u32, digits, 10) catch if (all_digits) max_fd else {
             if (r.op == .dup_out and r.fd == null) return sh.openPath(index, 1, .both, word);
             sh.report("{s}: ambiguous redirect", .{r.target.raw});
             return error.Redirect;
@@ -3747,6 +3796,7 @@ pub const Shell = struct {
             const on = !completion.disabled(sh, name);
             if (options.builtins and on) if (builtins.find(name)) |b| {
                 sh.special_error = false;
+                sh.bad_write = false;
                 const status = try b(sh, index, argv);
                 if (status) |s| {
                     sh.status = sh.checkWrite(name, s);
@@ -3769,7 +3819,13 @@ pub const Shell = struct {
         const o = switch (open) {
             .out => |o| o,
             .both => |b| b.out,
-            .in => return status,
+            .in => {
+                if (!sh.bad_write) return status;
+                sh.bad_write = false;
+                if (status != 0) return status;
+                sh.report("{s}: write error: Bad file descriptor", .{name});
+                return 1;
+            },
         };
         if (o.kind != .full or !o.failed) return status;
         o.failed = false;

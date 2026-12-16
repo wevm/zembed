@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7637/8110 (94.1%). Stderr also matches in 7279.
+Matches bash 5.3: 7647/8110 (94.2%). Stderr also matches in 7287.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7637/8110 (94.1%). Stderr also matches in 7279.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2525 | 2732 | 92.4% | 2334 |
-| brush | 3416 | 3645 | 93.7% | 3272 |
+| oils | 2529 | 2732 | 92.5% | 2337 |
+| brush | 3422 | 3645 | 93.8% | 3277 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7637/8110 (94.1%). Stderr also matches in 7279.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6443 | 6803 | 94.7% | 6168 |
+| language | 6453 | 6803 | 94.8% | 6176 |
 | process | 292 | 347 | 84.1% | 277 |
 | interactive | 482 | 524 | 91.9% | 419 |
 | filesystem | 261 | 272 | 95.9% | 256 |
@@ -31,7 +31,6 @@ Matches bash 5.3: 7637/8110 (94.1%). Stderr also matches in 7279.
 | agent/nested-shells | 17 | 26 | 65.3% | 16 |
 | brush/compat/builtins/jobs | 8 | 17 | 47.0% | 8 |
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
-| brush/compat/redirection | 40 | 48 | 83.3% | 38 |
 | brush/compat/builtins/compgen | 68 | 74 | 91.8% | 67 |
 | brush/compat/well_known_vars | 24 | 30 | 80.0% | 24 |
 | utils/fd/basic | 24 | 30 | 80.0% | 24 |
@@ -70,7 +69,6 @@ Matches bash 5.3: 7637/8110 (94.1%). Stderr also matches in 7279.
 | oils/builtin-vars | 37 | 41 | 90.2% | 37 |
 | oils/errexit-osh | 31 | 35 | 88.5% | 26 |
 | oils/here-doc | 32 | 36 | 88.8% | 31 |
-| oils/process-sub | 5 | 9 | 55.5% | 5 |
 | oils/redirect | 35 | 39 | 89.7% | 29 |
 | oils/vars-special | 36 | 40 | 90.0% | 35 |
 | brush/compat/builtins/cd | 14 | 17 | 82.3% | 13 |
@@ -120,6 +118,7 @@ Matches bash 5.3: 7637/8110 (94.1%). Stderr also matches in 7279.
 | brush/compat/options/shopt-login_shell | 1 | 3 | 33.3% | 1 |
 | brush/compat/pipeline | 21 | 23 | 91.3% | 21 |
 | brush/compat/prompt | 35 | 37 | 94.5% | 35 |
+| brush/compat/redirection | 46 | 48 | 95.8% | 43 |
 | brush/compat/special_parameters | 37 | 39 | 94.8% | 37 |
 | brush/compat/word_expansion/params | 64 | 66 | 96.9% | 62 |
 | oils/append | 18 | 20 | 90.0% | 18 |
@@ -303,6 +302,7 @@ Matches bash 5.3: 7637/8110 (94.1%). Stderr also matches in 7279.
 | oils/nul-bytes | 16 | 16 | 100.0% | 16 |
 | oils/osh-bugs | 4 | 4 | 100.0% | 1 |
 | oils/print-source-code | 4 | 4 | 100.0% | 4 |
+| oils/process-sub | 9 | 9 | 100.0% | 8 |
 | oils/redirect-command | 23 | 23 | 100.0% | 23 |
 | oils/redirect-multi | 13 | 13 | 100.0% | 12 |
 | oils/serialize | 10 | 10 | 100.0% | 10 |
