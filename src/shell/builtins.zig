@@ -2194,12 +2194,27 @@ fn commandPath(sh: *Shell, name: Bytes) ?Bytes {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(name.len > 0);
     if (std.mem.findScalar(u8, name, '/') != null) {
-        if (sh.exists(sh.alloc(), name)) return name;
+        // A path names a command only as an executable file, as bash's `file_status` checks.
+        if (sh.stat(sh.alloc(), name)) |st| {
+            if (st.whole or st.meta.mode & 0o111 == 0) return null;
+            return name;
+        }
         const base = name[std.mem.findScalarLast(u8, name, '/').? + 1 ..];
         return if (!std.mem.startsWith(u8, name, "/work/") and provided(base)) name else null;
     }
+    if (sh.env.hashed.get(name)) |e| return e.path;
     const found = sh.lookPath(sh.alloc(), name) catch return null;
     return if (found) |f| f.path else null;
+}
+
+/// The path `type` shows for a command PATH found: absolute, as bash's `sh_makepath`
+/// joins a relative PATH entry with the working directory.
+fn shownPath(sh: *Shell, name: Bytes, path: Bytes) Error!Bytes {
+    assert(name.len > 0);
+    assert(path.len > 0);
+    if (std.mem.findScalar(u8, name, '/') != null or path[0] == '/') return path;
+    const rel = if (std.mem.startsWith(u8, path, "./")) path[2..] else path;
+    return sh.alloc().print("{s}/{s}", .{ sh.env.cwd, rel });
 }
 
 fn typeFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
@@ -2227,15 +2242,16 @@ fn typeFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     var status: u8 = 0;
     for (argv[i..]) |name| {
-        if (!try typeOne(sh, name, mode, all, functions)) status = 1;
+        if (!try typeOne(sh, name, mode, false, functions)) status = 1;
     }
     return status;
 }
 
-fn typeOne(sh: *Shell, name: Bytes, mode: u8, all: bool, functions: bool) Error!bool {
+/// Describes one name for `type`. `absolute` shows a PATH-found path whole, as
+/// `command -V` does with bash's `CDESC_ABSPATH`.
+fn typeOne(sh: *Shell, name: Bytes, mode: u8, absolute: bool, functions: bool) Error!bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
-    _ = all;
     const kind = if (mode == 'P') (if (commandPath(
         sh,
         name,
@@ -2251,11 +2267,18 @@ fn typeOne(sh: *Shell, name: Bytes, mode: u8, all: bool, functions: bool) Error!
         },
         .file => {
             const path = commandPath(sh, name).?;
+            const hashed = mode != 'P' and std.mem.findScalar(u8, name, '/') == null and
+                sh.env.hashed.get(name) != null;
             if (mode == 't') {
                 try sh.print(1, "file\n", .{});
             } else if (mode == 'p' or mode == 'P') {
                 try sh.print(1, "{s}\n", .{path});
-            } else try sh.print(1, "{s} is {s}\n", .{ name, path });
+            } else if (hashed) {
+                try sh.print(1, "{s} is hashed ({s})\n", .{ name, path });
+            } else {
+                const shown = if (absolute) try shownPath(sh, name, path) else path;
+                try sh.print(1, "{s} is {s}\n", .{ name, shown });
+            }
         },
         else => {
             if (mode == 'p') return true;
@@ -2312,26 +2335,43 @@ fn command(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(rest.len <= argv.len);
     if (rest.len == 0) return 0;
     if (mode == 'v' or mode == 'V') {
-        var status: u8 = 0;
+        // bash's `command -v` succeeds when it finds any of the names.
+        var status: u8 = 1;
         for (rest) |name| {
             const kind = kindOf(sh, name, true);
             if (kind == .none) {
                 if (mode == 'V') fail(sh, "command", "{s}: not found", .{name});
-                status = 1;
                 continue;
             }
+            status = 0;
             if (mode == 'V') {
-                _ = try typeOne(sh, name, 0, false, true);
+                _ = try typeOne(sh, name, 0, true, true);
             } else if (kind == .file) {
                 try sh.print(1, "{s}\n", .{commandPath(sh, name).?});
             } else if (kind == .alias) {
-                try sh.print(1, "alias {s}='{s}'\n", .{ name, sh.env.aliases.get(name).? });
+                const value = sh.env.aliases.get(name).?;
+                try sh.print(1, "alias {s}={s}\n", .{ name, try expand.quote(sh.alloc(), value) });
             } else try sh.print(1, "{s}\n", .{name});
         }
         return status;
     }
+    try forwardDecl(sh, rest);
     try sh.dispatch(index, rest, .{ .functions = false });
     return null;
+}
+
+/// Marks the `name=value` operands that `command` or `builtin` passes to a declaration
+/// builtin as assignments, as `declare "$x"` passes them: expanded and split already.
+fn forwardDecl(sh: *Shell, argv: []const Bytes) Error!void {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    if (!declaration_names.has(argv[0])) return;
+    var raws: std.ArrayList(interp.Decl) = .empty;
+    // bash parses `a=(x y)` after `builtin` or `command` as a syntax error, never as an array.
+    for (argv[1..]) |f| if (Shell.assignEq(f)) |eq| if (!isCompound(f[eq + 1 ..])) {
+        try raws.append(sh.alloc(), .{ .raw = f, .value = f[eq + 1 ..], .quoted = true });
+    };
+    sh.decl = raws.items;
 }
 
 fn builtinFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
@@ -2342,6 +2382,7 @@ fn builtinFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         fail(sh, "builtin", "{s}: not a shell builtin", .{argv[1]});
         return 1;
     }
+    try forwardDecl(sh, argv[1..]);
     try sh.dispatch(index, argv[1..], .{ .functions = false });
     return null;
 }
@@ -2420,11 +2461,13 @@ fn listSignals(sh: *Shell) Error!void {
     assert(col > 0);
 }
 
-fn printTrap(sh: *Shell, n: u32) Error!void {
+fn printTrap(sh: *Shell, n: u32, alone: bool) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const ignored: ?Bytes = if (sh.ignores(n)) "" else null;
     const text = sh.env.traps[n] orelse sh.env.inherited[n] orelse ignored orelse return;
+    // `trap -P` prints the action alone, as bash 5.3 does.
+    if (alone) return sh.print(1, "{s}\n", .{text});
     const a = sh.alloc();
     try sh.print(1, "trap -- {s} {s}\n", .{ try expand.quote(a, text), try signalName(a, n) });
 }
@@ -2434,6 +2477,12 @@ fn trap(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(index < sh.frames.items.len);
     var args = argv[1..];
     var print = false;
+    var alone = false;
+    if (args.len > 0 and eql(args[0], "-P")) {
+        alone = true;
+        print = true;
+        args = args[1..];
+    }
     if (args.len > 0 and eql(args[0], "-l")) {
         try listSignals(sh);
         return 0;
@@ -2450,7 +2499,7 @@ fn trap(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (args.len > 0 and eql(args[0], "--")) args = args[1..];
     if (args.len == 0 or print) {
         if (args.len == 0) {
-            for (0..interp.trap_count) |n| try printTrap(sh, @intCast(n));
+            for (0..interp.trap_count) |n| try printTrap(sh, @intCast(n), alone);
             return 0;
         }
         var status: u8 = 0;
@@ -2460,7 +2509,7 @@ fn trap(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
                 status = 1;
                 continue;
             };
-            try printTrap(sh, n);
+            try printTrap(sh, n, alone);
         }
         return status;
     }

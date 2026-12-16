@@ -691,11 +691,10 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         const tree = sh.tree orelse return null;
         const full = sh.resolve(a, path) catch return null;
-        if (std.mem.eql(
-            u8,
-            full,
-            "/dev/null",
-        ) or std.mem.eql(u8, full, "/dev")) return sh.stat(a, full);
+        const system = for ([_]Bytes{ "/", "/dev", "/dev/null", "/tmp" }) |p| {
+            if (std.mem.eql(u8, full, p)) break true;
+        } else false;
+        if (system) return sh.stat(a, full);
         return tree.apply(sh.access_(), .{ .op = .lstat, .path = full }) catch null;
     }
 
