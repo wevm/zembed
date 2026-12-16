@@ -167,7 +167,6 @@ oils/builtin-vars/17 status,stdout
 oils/builtin-vars/24 stdout
 oils/builtin-vars/32 stdout
 oils/command-parsing/0 stdout
-oils/command-sub/15 stdout
 oils/command-sub-ksh/0 stdout
 oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files
@@ -244,8 +243,6 @@ oils/redirect/27 stdout,files
 oils/redirect/30 files
 oils/redirect/32 status,stdout
 oils/redirect/40 stdout,files
-oils/redirect-command/1 stdout
-oils/redirect-command/2 stdout
 oils/redirect-command/13 status,stdout
 oils/redirect-multi/6 status,stdout
 oils/redirect-multi/7 status,stdout
@@ -339,7 +336,6 @@ brush/brush/cli/29 status
 brush/brush/cli/32 status
 brush/brush/cli/43 stdout
 brush/brush/cli/44 stdout
-brush/brush/command_substitution/12 stdout
 brush/brush/completion/0 status,stdout
 brush/brush/completion/1 status,stdout
 brush/brush/external_commands/10 status,stdout
@@ -652,13 +648,7 @@ brush/compat/well_known_vars/7 stdout
 brush/compat/well_known_vars/17 stdout
 brush/compat/well_known_vars/28 stdout
 brush/compat/word_expansion/braces/0 stdout
-brush/compat/word_expansion/braces/6 stdout
 brush/compat/word_expansion/braces/18 stdout
-brush/compat/word_expansion/command_substitution/11 stdout
-brush/compat/word_expansion/command_substitution/12 stdout
-brush/compat/word_expansion/command_substitution/27 stdout
-brush/compat/word_expansion/command_substitution/28 stdout
-brush/compat/word_expansion/command_substitution/29 stdout
 brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout

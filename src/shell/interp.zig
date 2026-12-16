@@ -32,6 +32,7 @@ const hash = @import("hash.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Command = syntax.Command;
+const Word = syntax.Word;
 
 pub const Error = expand.Error;
 
@@ -2093,7 +2094,35 @@ pub const Shell = struct {
         };
         if (p.kind == .main and !sh.env.mode_c) sh.env.commands +|= 1;
         if (sh.env.options.noexec) return;
+        const src = p.parser.lex.src;
+        const rest = std.mem.trim(u8, src[@min(p.parser.lex.i, src.len)..], " \t\n");
+        if (p.kind == .sub and from == 0 and rest.len == 0 and readsFile(list)) {
+            return sh.push(.{ .list = .{ .cmds = try fileCat(p.arena.allocator(), list[0]) } });
+        }
         try sh.push(.{ .list = .{ .cmds = list } });
+    }
+
+    /// Whether a command substitution is `$(< FILE)` alone, which bash's command_substitute
+    /// answers by reading the file itself.
+    fn readsFile(list: []const Command) bool {
+        assert(list.len <= max_len);
+        if (list.len != 1) return false;
+        const c = list[0];
+        if (c.kind != .simple or c.kind.simple.len != 0 or c.redirects.len != 1) return false;
+        return c.redirects[0].op == .read and c.redirects[0].fd == null;
+    }
+
+    /// The command that copies a `$(< FILE)` file to the output: the shell's own `cat`.
+    fn fileCat(a: Allocator, c: Command) Error![]const Command {
+        assert(c.kind == .simple);
+        assert(c.redirects.len == 1);
+        const words = try a.dupe(Word, &.{
+            .{ .raw = "command", .line = c.line },
+            .{ .raw = "cat", .line = c.line },
+        });
+        var copy = c;
+        copy.kind = .{ .simple = words };
+        return a.dupe(Command, &.{copy});
     }
 
     /// Echoes the lines a command took after prompts, and records them in the history.
@@ -2194,7 +2223,7 @@ pub const Shell = struct {
         var subs: std.ArrayList(Sub) = .empty;
         for (list.items) |sub| {
             const body = if (sub[0] == '`')
-                try backtick(a, sub[1 .. sub.len - 1])
+                try backtick(a, sub[1 .. sub.len - 1], false)
             else
                 sub[2 .. sub.len - 1];
             const r = try sh.runSync(a, body, "");
@@ -2525,6 +2554,28 @@ pub const Shell = struct {
         return list.items;
     }
 
+    /// Whether a backquoted substitution stands inside double quotes in a word of the
+    /// command at frame `index`.
+    fn tickQuoted(sh: *Shell, index: u32, raw: Bytes) bool {
+        assert(raw.len > 0);
+        assert(index < sh.frames.items.len);
+        const f = sh.frames.items[index];
+        if (f.kind != .exec) return false;
+        const cmd = f.kind.exec.cmd;
+        const at = @intFromPtr(raw.ptr);
+        const words: []const Word = switch (cmd.kind) {
+            .simple => |w| w,
+            .@"for" => |l| l.words orelse &.{},
+            else => &.{},
+        };
+        for (words) |w| {
+            const first = @intFromPtr(w.raw.ptr);
+            if (at < first or at >= first + w.raw.len) continue;
+            return quotedAt(w.raw, @intCast(at - first));
+        }
+        return false;
+    }
+
     fn startCapture(sh: *Shell, index: u32, raw: Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -2533,6 +2584,7 @@ pub const Shell = struct {
         const text = if (raw[0] == '`') try backtick(
             a,
             raw[1 .. raw.len - 1],
+            sh.tickQuoted(index, raw),
         ) else raw[2 .. raw.len - 1];
         const o = try sh.gpa.create(Out);
         o.* = .{ .kind = .capture };
@@ -4462,16 +4514,22 @@ fn lineOf(src: Bytes, n: u32) Bytes {
 }
 
 /// Removes the backslashes that quote `$`, `` ` `` and `\` inside backquotes.
-fn backtick(a: Allocator, body: Bytes) Error!Bytes {
+/// The command of a backquoted substitution: a backslash before `$`, a backquote or a
+/// backslash drops, one before a newline drops with it, and inside double quotes one before
+/// `"` drops too.
+fn backtick(a: Allocator, body: Bytes, quoted: bool) Error!Bytes {
     assert(body.len <= max_len);
     var o: std.ArrayList(u8) = .empty;
+    const escaped: Bytes = if (quoted) "$`\\\"" else "$`\\";
     var i: u32 = 0;
     while (i < body.len) : (i += 1) {
-        if (body[i] == '\\' and i + 1 < body.len and std.mem.findScalar(
-            u8,
-            "$`\\",
-            body[i + 1],
-        ) != null) {
+        if (body[i] == '\\' and i + 1 < body.len and body[i + 1] == '\n') {
+            i += 1;
+            continue;
+        }
+        if (body[i] == '\\' and i + 1 < body.len and
+            std.mem.findScalar(u8, escaped, body[i + 1]) != null)
+        {
             i += 1;
         }
         try o.append(a, body[i]);
@@ -4479,6 +4537,32 @@ fn backtick(a: Allocator, body: Bytes) Error!Bytes {
     }
     assert(o.items.len <= body.len);
     return o.items;
+}
+
+/// Whether `at` lies inside double quotes of `raw`, read as scanSubs reads a word.
+fn quotedAt(raw: Bytes, at: u32) bool {
+    assert(at <= raw.len);
+    assert(raw.len <= max_len);
+    var i: u32 = 0;
+    var dq = false;
+    while (i < at) {
+        const c = raw[i];
+        const n: u8 = if (i + 1 < raw.len) raw[i + 1] else 0;
+        if (c == '\\') {
+            i += 2;
+        } else if (c == '\'' and !dq) {
+            i = @intCast(if (std.mem.findScalarPos(u8, raw, i + 1, '\'')) |e| e + 1 else raw.len);
+        } else if (c == '"') {
+            dq = !dq;
+            i += 1;
+        } else if (c == '`' or (c == '$' and (n == '(' or n == '{'))) {
+            const end: u32 = @intCast(syntax.skipOne(raw, i, dq) catch return dq);
+            // Inside `${...}` or `$(...)` a backquote reads as outside double quotes.
+            if (end > at) return false;
+            i = end;
+        } else i += 1;
+    }
+    return dq;
 }
 
 /// Appends each command or process substitution in `raw` that expansion will read.

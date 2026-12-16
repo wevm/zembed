@@ -1486,8 +1486,9 @@ fn sequence(body: Bytes) ?Seq {
     }
     const x = std.fmt.parseInt(i64, a, 10) catch return null;
     const y = std.fmt.parseInt(i64, b, 10) catch return null;
-    const pad = (a.len > 1 and (a[0] == '0' or (a[0] == '-' and a[1] == '0'))) or
-        (b.len > 1 and (b[0] == '0' or (b[0] == '-' and b[1] == '0')));
+    // A leading zero pads, and after a minus sign only with a digit after it (braces.c).
+    const pad = (a.len > 1 and a[0] == '0') or (a.len > 2 and a[0] == '-' and a[1] == '0') or
+        (b.len > 1 and b[0] == '0') or (b.len > 2 and b[0] == '-' and b[1] == '0');
     const width: u32 = if (pad) @intCast(@max(a.len, b.len)) else 0;
     return .{ .first = x, .last = y, .step = step, .width = width, .letters = false };
 }
