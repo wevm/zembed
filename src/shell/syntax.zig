@@ -134,6 +134,8 @@ fn opener(src: Bytes, i: u32, in_dquote: bool) struct { len: u32, ctx: ?Context 
     if (c == '"' and !in_dquote) return .{ .len = 1, .ctx = .{ .kind = .dquote } };
     if (c == '\'' and !in_dquote) return .{ .len = 1, .ctx = .{ .kind = .squote } };
     if (c != '$') return .{ .len = 0, .ctx = null };
+    // `$$` is one parameter, so a `{` or `(` after it opens nothing.
+    if (next == '$') return .{ .len = 2, .ctx = null };
     if (next == '(' and third == '(') return .{ .len = 3, .ctx = .{ .kind = .arith } };
     if (next == '(') return .{ .len = 2, .ctx = .{ .kind = .paren } };
     if (next == '{') return .{ .len = 2, .ctx = .{ .kind = .brace, .quoted = in_dquote } };
@@ -253,7 +255,7 @@ fn stepIn(src: Bytes, i: u32, top: *Context) Step {
         return .{ .push = .{ .len = o.len, .ctx = inner } };
     }
     if (top.kind == .paren or top.kind == .arith) return parens(src, i, top, next);
-    return .{ .advance = 1 };
+    return .{ .advance = @max(o.len, 1) };
 }
 
 /// One byte inside `$(...)` or `$((...))`, which count nested parentheses and, in a command
@@ -361,7 +363,7 @@ pub fn skipOne(src: Bytes, i: u32, in_dquote: bool) Error!u32 {
     assert(i < src.len);
     if (src[i] == '\\') return @min(i + 2, @as(u32, @intCast(src.len)));
     const o = opener(src, i, in_dquote);
-    const ctx = o.ctx orelse return i + 1;
+    const ctx = o.ctx orelse return i + @max(o.len, 1);
     if (ctx.kind == .list) return close(src, i, ctx, o.len) catch i + 1;
     return close(src, i, ctx, o.len);
 }

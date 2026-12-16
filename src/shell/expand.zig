@@ -883,11 +883,16 @@ fn resolve(e: *Expander, index: u32) Error!void {
     const c = spec.op[0];
     const colon = c == ':' and spec.op.len == 2;
     const kind = if (colon) spec.op[1] else c;
-    const empty = !v.set or (colon and isNull(v));
+    // An array expanded whole with no elements counts as unset, and like "$@" it then
+    // expands to no word at all.
+    const whole = p.key orelse spec.name;
+    const none = v.list.len == 0 and isAll(whole);
+    const empty = !v.set or (colon and isNull(v)) or none;
     switch (kind) {
         '-', '+' => {
             const use = if (kind == '-') empty else !empty;
-            if (!use) return finish(e, index, if (kind == '-') v else .{});
+            const nothing: Val = .{ .array = true, .star = none and whole[0] == '*' };
+            if (!use) return finish(e, index, if (kind == '-') v else if (none) nothing else .{});
             p.phase = 9;
             return operand(e, spec.arg, p.out, p.dq);
         },
@@ -1238,10 +1243,10 @@ fn removeSuffix(
     return s;
 }
 
-fn longestAt(a: Allocator, pat: glob.Pattern, s: Bytes, from: u32) Error!?u32 {
+fn longestAt(a: Allocator, pat: glob.Pattern, s: Bytes, from: u32, nocase: bool) Error!?u32 {
     assert(s.len <= max_len);
     var ends: std.ArrayList(u32) = .empty;
-    try glob.endsOf(a, pat, s, from, false, &ends);
+    try glob.endsOf(a, pat, s, from, nocase, &ends);
     if (ends.items.len == 0) return null;
     assert(ends.items.len != 0);
     var best = ends.items[0];
@@ -1268,8 +1273,10 @@ fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
     var o: std.ArrayList(u8) = .empty;
     const empty_pat = (try bld(e, p.tmp).joined(e.a)).bytes.items.len == 0;
     if (empty_pat and anchor != '#' and anchor != '%') return s;
+    // bash's pattern substitution honours nocasematch, where # and % do not.
+    const nocase = e.sh.env.options.nocasematch;
     if (anchor == '#') {
-        const end = try longestAt(e.a, pat, s, 0) orelse return s;
+        const end = try longestAt(e.a, pat, s, 0, nocase) orelse return s;
         try replacement(e, p, s[0..end], &o);
         try o.appendSlice(e.a, s[end..]);
         return o.items;
@@ -1277,7 +1284,7 @@ fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
     if (anchor == '%') {
         var k: u32 = 0;
         while (k <= s.len) : (k += 1) {
-            if (!try matchesFrom(e.a, pat, s, k, false)) continue;
+            if (!try matchesFrom(e.a, pat, s, k, nocase)) continue;
             try o.appendSlice(e.a, s[0..k]);
             try replacement(e, p, s[k..], &o);
             return o.items;
@@ -1287,7 +1294,7 @@ fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
     var i: u32 = 0;
     var done = false;
     while (i < s.len) {
-        const end = if (done) null else try longestAt(e.a, pat, s, i);
+        const end = if (done) null else try longestAt(e.a, pat, s, i, nocase);
         if (end == null or end.? == i) {
             try o.append(e.a, s[i]);
             assert(o.items.len > 0);
@@ -1317,6 +1324,56 @@ fn caseMod(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
     return o;
 }
 
+/// Selects elements for `${a[@]:offset:length}`. An indexed array counts offsets in its
+/// indices, so a sparse array starts at the first index at or after the offset. The
+/// positional parameters count `$0` first. bash's `array_subrange` and `parameter_list`.
+fn arraySubstring(e: *Expander, p: ParamTask, offset: i64, length: ?i64) Error!Val {
+    assert(p.val.array);
+    assert(e.tasks.items.len <= max_tasks);
+    var v = p.val;
+    var list = v.list;
+    var keys: []const i64 = &.{};
+    var indexed = false;
+    if (isAll(p.spec.name)) {
+        const all = try e.a.alloc(Bytes, list.len + 1);
+        all[0] = e.sh.env.arg0;
+        @memcpy(all[1..], list);
+        list = all;
+    } else if (e.sh.env.vars.get(e.sh.target(p.spec.name))) |w| if (w.value == .indexed) {
+        const items = w.value.indexed.items;
+        const values = try e.a.alloc(Bytes, items.len);
+        const ks = try e.a.alloc(i64, items.len);
+        for (items, values, ks) |item, *o, *k| {
+            o.* = item.value;
+            k.* = item.key;
+        }
+        list = values;
+        keys = ks;
+        indexed = true;
+    };
+    const n: i64 = @intCast(list.len);
+    // Indices reach maxInt(i64), and the sums wrap as bash's intmax_t arithmetic does.
+    const top: i64 = if (!indexed) n else if (keys.len == 0) 0 else keys[keys.len - 1] +% 1;
+    var off = offset;
+    if (off < 0) off +%= top;
+    const empty: Val = .{ .array = true, .star = v.star, .set = v.set };
+    if (n == 0 or off < 0 or (indexed and off >= top) or (!indexed and off > n)) return empty;
+    var first: u32 = @intCast(@min(off, n));
+    if (indexed) first = for (keys, 0..) |k, i| {
+        if (k >= off) break @intCast(i);
+    } else @intCast(keys.len);
+    var end: u32 = @intCast(list.len);
+    if (length) |len| {
+        if (len < 0) {
+            e.sh.report("{s}: substring expression < 0", .{try textOf(e, p.tmp2)});
+            return error.Discard;
+        }
+        end = @intCast(@min(n, @as(i64, first) +| len));
+    }
+    v.list = list[first..end];
+    return v;
+}
+
 fn substring(e: *Expander, p: ParamTask) Error!Val {
     assert(e.tasks.items.len <= max_tasks);
     assert(e.builders.items.len <= max_len);
@@ -1326,31 +1383,13 @@ fn substring(e: *Expander, p: ParamTask) Error!Val {
         try textOf(e, p.tmp2),
     ) else null;
     var v = p.val;
-    if (v.array) {
-        var list = v.list;
-        var off = offset;
-        const positional = std.mem.eql(u8, p.spec.name, "@") or std.mem.eql(u8, p.spec.name, "*");
-        if (positional) {
-            const all = try e.a.alloc(Bytes, list.len + 1);
-            assert(all.len == list.len + 1);
-            all[0] = e.sh.env.arg0;
-            @memcpy(all[1..], list);
-            list = all;
-        }
-        const n: i64 = @intCast(list.len);
-        if (off < 0) off += n;
-        if (off < 0 or off > n) return .{ .array = true, .star = v.star, .set = v.set };
-        var end = n;
-        if (length) |len| {
-            if (len < 0) {
-                e.sh.report("{s}: substring expression < 0", .{try textOf(e, p.tmp2)});
-                return error.Discard;
-            }
-            end = @min(n, off + len);
-        }
-        v.list = list[@intCast(off)..@intCast(end)];
-        return v;
+    const stored = e.sh.env.vars.get(e.sh.target(p.spec.name));
+    const scalar = if (stored) |w| w.value == .scalar else false;
+    if (v.array and !(scalar and !isAll(p.spec.name))) {
+        return arraySubstring(e, p, offset, length);
     }
+    // A scalar referenced as `s[@]` takes the substring of its value.
+    v.array = false;
     if (v.list.len == 0) return v;
     const s = v.list[0];
     const n: i64 = chars(s);
