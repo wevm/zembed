@@ -358,7 +358,7 @@ fn thaw(memory_bytes: u32, max_checks: u64, bytes: []const u8, session: bool) u3
         };
         cell.* = (if (session) Cell.thawSession(limits, bytes) else Cell.thaw(limits, bytes)) catch |err| {
             gpa.destroy(cell);
-            return if (err == error.StaleSnapshot) stale_thaw else 0;
+            return @intFromBool(err == error.StaleSnapshot) * stale_thaw;
         };
         cell.vm.fuel = @min(cell.vm.fuel, cell.fuel);
         cell.vm.fuel_overdraft = @min(cell.vm.fuel_overdraft, cell.fuel - cell.vm.fuel);

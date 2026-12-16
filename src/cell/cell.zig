@@ -1268,8 +1268,7 @@ pub const Cell = struct {
         const backing = if (comptime linux_host) populate else null;
         js.snapshot.readPopulated(cell.vm, cell.all, bytes[10..], backing) catch |err| switch (err) {
             error.BadSnapshot => return error.InvalidSnapshot,
-            error.StaleSnapshot => return error.StaleSnapshot,
-            error.OutOfMemory => return error.OutOfMemory,
+            else => |other| return other,
         };
         // The bytes come from outside: the cell's stop must be the one the engine stopped at.
         const kind = cell.vm.paused.kind;
