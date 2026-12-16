@@ -2864,6 +2864,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "mawk", @import("awk/awk.zig").awk },
     .{ "nawk", @import("awk/awk.zig").awk },
     .{ "jq", @import("jq/jq.zig").jq },
+    .{ "git", @import("git/git.zig").git },
     .{ "rg", @import("rg.zig").rg },
     .{ "sort", @import("sort.zig").sort },
     .{ "fd", @import("fd.zig").fd },
@@ -2978,7 +2979,7 @@ pub fn toolError(sh: *Shell, name: Bytes, path: Bytes, err: Error) u8 {
     return 1;
 }
 
-fn volumeOp(sh: *Shell, r: @import("files").Request) Error!@import("files").Reply {
+pub fn volumeOp(sh: *Shell, r: @import("files").Request) Error!@import("files").Reply {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const tree = sh.tree orelse return error.Denied;

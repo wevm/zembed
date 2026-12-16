@@ -66,6 +66,8 @@ The script writes `errors.txt` on the private volume, so `sandbox.fs` and later 
 
 The shell implements bash's grammar, expansions, builtins and options, and utilities such as `sort`, `grep`, `sed`, `awk`, `jq`, `find`, `diff`, `rg` and `fd`. The [conformance score](https://github.com/wevm/zembed/blob/main/tests/shell/score.md) counts the cases of the Oils, brush and psh corpora whose output matches bash 5.3.
 
+The shell's `git` writes a real `.git` directory whose object names match git's. It serves the commands agents run, such as `status`, `diff`, `log`, `commit`, and `push` to a repository on the volume.
+
 **Failures follow bash.** A command fails as it fails in bash. An unknown command such as `cargo` prints `sh: line 1: cargo: command not found` and exits 127, and an open quote ends the script with status 2. A path outside the view's grants fails with `Permission denied`, and the script goes on.
 
 **Grants and limits.** A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) grants it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`.

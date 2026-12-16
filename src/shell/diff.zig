@@ -42,6 +42,8 @@ const Options = struct {
     ignore: ?regex.Regex = null,
     /// The lines that name a hunk's function, from -p or -F.
     func: ?regex.Regex = null,
+    /// How many bytes of the function's line a hunk header keeps.
+    func_width: u32 = 40,
     width: u32 = 130,
     suppress_common: bool = false,
     left_column: bool = false,
@@ -465,7 +467,8 @@ fn hunkEnd(list: []const Change, from: u32, lines: u32) u32 {
     return end;
 }
 
-/// Appends the last line before `at` that names a function, cut to 40 bytes.
+/// Appends the last line before `at` that names a function, cut to the option's width.
+/// git trims the blanks that end the cut line, and GNU keeps them.
 fn function(d: *Diff, x: Text, at: u32) Error!void {
     assert(d.out.items.len <= max_len);
     assert(x.lines.len <= max_lines);
@@ -474,8 +477,13 @@ fn function(d: *Diff, x: Text, at: u32) Error!void {
     while (k > 0) {
         k -= 1;
         if ((try regex.search(d.a, re, x.lines[k])) == null) continue;
+        const name = x.lines[k][0..@min(d.o.func_width, x.lines[k].len)];
         try d.out.append(d.a, ' ');
-        try d.out.appendSlice(d.a, x.lines[k][0..@min(40, x.lines[k].len)]);
+        try d.out.appendSlice(d.a, if (d.o.func_width == 40) name else std.mem.trimEnd(
+            u8,
+            name,
+            " \t\r",
+        ));
         return;
     }
 }
@@ -913,4 +921,34 @@ fn side(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
         j = next.b1;
     }
     assert(i == x.lines.len);
+}
+
+/// The hunks of a git diff: the text from the first `@@` line, and the lines each side
+/// lost and gained.
+pub const Hunks = struct { text: Bytes, added: u32, removed: u32 };
+
+/// Compares two texts line by line as `git diff` prints them: three lines of context, and
+/// a hunk's function from the last line before it that starts with a letter, `_` or `$`
+/// (`def_ff` in git's xdiff/xemit.c, cut to 80 bytes).
+pub fn hunks(sh: *Shell, a: Allocator, old: Bytes, new: Bytes, lines: u32) Error!Hunks {
+    assert(old.len <= max_len);
+    assert(new.len <= max_len);
+    const o: Options = .{
+        .format = .unified,
+        .func = try regex.compile(a, "^[[:alpha:]$_]", false),
+        .func_width = 80,
+        .context = lines,
+    };
+    var d: Diff = .{ .sh = sh, .a = a, .o = &o };
+    const x = (try load(&d, old)) orelse return error.Limit;
+    const y = (try load(&d, new)) orelse return error.Limit;
+    const list = try changes(&d, x, y);
+    try unified(&d, x, y, list);
+    var added: u32 = 0;
+    var removed: u32 = 0;
+    for (list) |c| {
+        added += c.b1 - c.b0;
+        removed += c.a1 - c.a0;
+    }
+    return .{ .text = d.out.items, .added = added, .removed = removed };
 }

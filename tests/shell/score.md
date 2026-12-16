@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5785.
+Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -10,7 +10,7 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5785.
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2153 | 2733 | 78.7% | 1940 |
 | brush | 2811 | 3646 | 77.0% | 2626 |
-| agent | 601 | 736 | 81.6% | 598 |
+| agent | 701 | 736 | 95.2% | 699 |
 | utils | 669 | 1001 | 66.8% | 621 |
 
 ## Categories
@@ -21,13 +21,12 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5785.
 | process | 113 | 347 | 32.5% | 98 |
 | filesystem | 123 | 275 | 44.7% | 114 |
 | interactive | 387 | 526 | 73.5% | 330 |
-| external | 56 | 164 | 34.1% | 49 |
+| external | 156 | 164 | 95.1% | 150 |
 
 ## Source files by failures
 
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| agent/git | 0 | 84 | 0.0% | 0 |
 | brush/compat/compound_cmds/coproc | 1 | 51 | 1.9% | 1 |
 | brush/compat/signals | 12 | 52 | 23.0% | 7 |
 | brush/compat/builtins/declare | 118 | 156 | 75.6% | 117 |
@@ -84,7 +83,6 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5785.
 | oils/word-split | 44 | 55 | 80.0% | 42 |
 | utils/cut/basic | 13 | 24 | 54.1% | 13 |
 | utils/seq/basic | 16 | 27 | 59.2% | 16 |
-| agent/top-shapes | 37 | 47 | 78.7% | 36 |
 | brush/compat/builtins/mapfile | 31 | 41 | 75.6% | 31 |
 | brush/compat/extended_tests | 72 | 82 | 87.8% | 56 |
 | brush/compat/options/set-e | 149 | 159 | 93.7% | 142 |
@@ -148,7 +146,6 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5785.
 | utils/rg/basic | 31 | 37 | 83.7% | 31 |
 | utils/rm/basic | 10 | 16 | 62.5% | 7 |
 | utils/tr/basic | 21 | 27 | 77.7% | 21 |
-| agent/tools | 70 | 75 | 93.3% | 70 |
 | brush/compat/arguments | 93 | 98 | 94.8% | 87 |
 | brush/compat/builtins/alias | 35 | 40 | 87.5% | 34 |
 | brush/compat/builtins/unset | 15 | 20 | 75.0% | 14 |
@@ -248,7 +245,6 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5785.
 | utils/basename/basic | 7 | 9 | 77.7% | 7 |
 | utils/wc/basic | 9 | 11 | 81.8% | 9 |
 | agent/pipes | 23 | 24 | 95.8% | 23 |
-| agent/search | 73 | 74 | 98.6% | 73 |
 | brush/brush/command_substitution | 16 | 17 | 94.1% | 16 |
 | brush/brush/pipelines | 23 | 24 | 95.8% | 23 |
 | brush/brush/zsh_hooks | 35 | 36 | 97.2% | 34 |
@@ -290,10 +286,14 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5785.
 | utils/dirname/basic | 4 | 5 | 80.0% | 4 |
 | agent/cd-chains | 16 | 16 | 100.0% | 16 |
 | agent/control | 25 | 25 | 100.0% | 25 |
+| agent/git | 84 | 84 | 100.0% | 84 |
 | agent/globs-status | 20 | 20 | 100.0% | 20 |
 | agent/heredocs | 18 | 18 | 100.0% | 17 |
 | agent/redirects | 19 | 19 | 100.0% | 19 |
 | agent/scripts | 54 | 54 | 100.0% | 54 |
+| agent/search | 74 | 74 | 100.0% | 74 |
+| agent/tools | 75 | 75 | 100.0% | 75 |
+| agent/top-shapes | 47 | 47 | 100.0% | 47 |
 | agent/vars-quotes | 22 | 22 | 100.0% | 22 |
 | brush/brush/brushctl | 8 | 8 | 100.0% | 4 |
 | brush/brush/here_documents | 11 | 11 | 100.0% | 11 |
