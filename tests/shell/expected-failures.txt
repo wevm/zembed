@@ -906,16 +906,6 @@ utils/fd/basic/15 files
 utils/fd/basic/26 stdout
 utils/fd/basic/28 files
 utils/fd/basic/29 stdout
-utils/find/basic/23 stdout
-utils/find/basic/24 stdout
-utils/find/basic/26 stdout
-utils/find/basic/27 stdout
-utils/find/basic/29 stdout
-utils/find/basic/30 stdout
-utils/find/basic/31 stdout
-utils/find/basic/32 stdout
-utils/find/basic/36 stdout
-utils/find/basic/38 stdout
 utils/grep/basic/6 status,stdout
 utils/grep/basic/7 stdout
 utils/grep/basic/21 stdout

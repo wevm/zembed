@@ -3,8 +3,9 @@
 //! Files".
 //!
 //! The expression parses once into a tree with an operator stack, and each file walks the
-//! tree with an explicit stack, so neither step recurses. The volume keeps no modes, times
-//! or links, so tests of them are false and `-type l` matches nothing. An expression with
+//! tree with an explicit stack, so neither step recurses. Tests of modes, times and links
+//! read the volume's metadata, and `-P`, `-H` and `-L` choose which links the walk follows.
+//! The volume keeps no inode numbers, so `-inum` and `-samefile` are false. An expression with
 //! `-exec` or `-execdir` becomes a shell script that runs in a subshell, one line per file,
 //! where every test the volume decides is already `true` or `false`.
 const std = @import("std");
@@ -14,6 +15,9 @@ const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const glob = @import("glob.zig");
+const meta = @import("meta.zig");
+const builtins = @import("builtins.zig");
+const files = @import("files");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -45,6 +49,15 @@ const Op = enum {
     quit,
     exec,
     execdir,
+    time,
+    newer,
+    perm,
+    links,
+    uid,
+    gid,
+    lname,
+    executable,
+    xtype,
 };
 
 const Node = struct {
@@ -61,12 +74,25 @@ const Node = struct {
     sign: u8 = '=',
     /// The index of an `-exec ... +` node's list in `Find.batches`.
     slot: u32 = 0,
+    /// The time a `-newer` test compares with, in nanoseconds.
+    when: i64 = 0,
+    /// The time a test reads: `a`, `c` or `m`.
+    field: u8 = 'm',
 };
 
 const Token = union(enum) { node: u32, open, close, not, binary: Op };
 
-/// One file the walk reaches: the path find prints, and its depth below the start path.
-const File = struct { path: Bytes, start: Bytes, depth: u32, dir: bool, size: u64 };
+/// One file the walk reaches: the path find prints, its depth below the start path, and
+/// its metadata. `link` holds for a symbolic link the walk does not follow.
+const File = struct {
+    path: Bytes,
+    start: Bytes,
+    depth: u32,
+    dir: bool,
+    size: u64,
+    meta: files.Meta = .{},
+    link: bool = false,
+};
 
 const Find = struct {
     sh: *Shell,
@@ -84,6 +110,9 @@ const Find = struct {
     quit: bool = false,
     pruned: bool = false,
     stack: []Frame = &.{},
+    /// Which links the walk follows: `P` none, `H` the start paths, `L` every one.
+    follow: u8 = 'P',
+    now: i64 = 0,
 };
 
 const Frame = struct { n: u32, stage: u8 };
@@ -106,13 +135,13 @@ fn eql(a: Bytes, b: Bytes) bool {
 pub fn find(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var f: Find = .{ .sh = sh, .a = sh.alloc() };
+    var f: Find = .{ .sh = sh, .a = sh.alloc(), .now = sh.clockNow() };
     var k: u32 = 1;
     while (k < argv.len and argv[k].len == 2 and argv[k][0] == '-' and
         std.mem.findScalar(u8, "HLPE", argv[k][1]) != null) : (k += 1)
     {
         // BSD's -E selects extended expressions, as the BSD goldens record.
-        if (argv[k][1] == 'E') f.extended = true;
+        if (argv[k][1] == 'E') f.extended = true else f.follow = argv[k][1];
     }
     var paths: std.ArrayList(Bytes) = .empty;
     while (k < argv.len and !startsExpression(argv[k])) : (k += 1) try paths.append(f.a, argv[k]);
@@ -153,25 +182,25 @@ const options_alone = std.StaticStringMap(void).initComptime(.{
 });
 
 const leaves = std.StaticStringMap(Op).initComptime(.{
-    .{ "-empty", .empty },      .{ "-true", .true },     .{ "-false", .false },
-    .{ "-prune", .prune },      .{ "-print", .print },   .{ "-print0", .print0 },
-    .{ "-delete", .delete },    .{ "-quit", .quit },     .{ "-nouser", .false },
-    .{ "-nogroup", .false },    .{ "-readable", .true }, .{ "-writable", .true },
-    .{ "-executable", .false }, .{ "-ls", .print },
+    .{ "-empty", .empty },           .{ "-true", .true },     .{ "-false", .false },
+    .{ "-prune", .prune },           .{ "-print", .print },   .{ "-print0", .print0 },
+    .{ "-delete", .delete },         .{ "-quit", .quit },     .{ "-nouser", .false },
+    .{ "-nogroup", .false },         .{ "-readable", .true }, .{ "-writable", .true },
+    .{ "-executable", .executable }, .{ "-ls", .print },
 });
 
 const with_value = std.StaticStringMap(Op).initComptime(.{
     .{ "-name", .name },      .{ "-iname", .iname },    .{ "-path", .path },
     .{ "-wholename", .path }, .{ "-ipath", .ipath },    .{ "-iwholename", .ipath },
     .{ "-regex", .regex },    .{ "-iregex", .regex },   .{ "-type", .type },
-    .{ "-xtype", .type },     .{ "-size", .size },      .{ "-printf", .printf },
-    .{ "-newer", .false },    .{ "-anewer", .false },   .{ "-cnewer", .false },
-    .{ "-mtime", .false },    .{ "-mmin", .false },     .{ "-atime", .false },
-    .{ "-amin", .false },     .{ "-ctime", .false },    .{ "-cmin", .false },
-    .{ "-perm", .false },     .{ "-user", .false },     .{ "-group", .false },
-    .{ "-uid", .false },      .{ "-gid", .false },      .{ "-links", .false },
-    .{ "-inum", .false },     .{ "-samefile", .false }, .{ "-lname", .false },
-    .{ "-ilname", .false },   .{ "-used", .false },     .{ "-newermt", .false },
+    .{ "-xtype", .xtype },    .{ "-size", .size },      .{ "-printf", .printf },
+    .{ "-newer", .newer },    .{ "-anewer", .newer },   .{ "-cnewer", .newer },
+    .{ "-mtime", .time },     .{ "-mmin", .time },      .{ "-atime", .time },
+    .{ "-amin", .time },      .{ "-ctime", .time },     .{ "-cmin", .time },
+    .{ "-perm", .perm },      .{ "-user", .uid },       .{ "-group", .gid },
+    .{ "-uid", .uid },        .{ "-gid", .gid },        .{ "-links", .links },
+    .{ "-inum", .false },     .{ "-samefile", .false }, .{ "-lname", .lname },
+    .{ "-ilname", .lname },   .{ "-used", .false },     .{ "-newermt", .false },
 });
 
 /// Parses the expression into `f.nodes`. Returns a status when it is not valid.
@@ -185,6 +214,7 @@ fn parse(f: *Find, args: []const Bytes) Error!?u8 {
         k += 1;
         if (options_alone.has(arg)) {
             if (eql(arg, "-depth") or eql(arg, "-d")) f.depth_first = true;
+            if (eql(arg, "-follow")) f.follow = 'L';
             continue;
         }
         if (options_with_value.has(arg)) {
@@ -304,8 +334,16 @@ fn leaf(f: *Find, op: Op, arg: Bytes, value: Bytes) Error!?Node {
     assert(arg.len > 1);
     var node: Node = .{ .op = op, .text = value };
     switch (op) {
-        .name, .iname, .path, .ipath => node.pattern = glob.compile(f.a, value, null, false) catch
-            return null,
+        .name, .iname, .path, .ipath => node.pattern = glob.compile(
+            f.a,
+            value,
+            null,
+            false,
+        ) catch return null,
+        .lname => {
+            node.pattern = glob.compile(f.a, value, null, false) catch return null;
+            if (eql(arg, "-ilname")) node.field = 'i';
+        },
         .regex => {
             const fold = eql(arg, "-iregex");
             const src = if (f.extended) value else try regex.fromBasic(f.a, value);
@@ -315,7 +353,8 @@ fn leaf(f: *Find, op: Op, arg: Bytes, value: Bytes) Error!?Node {
                 return null;
             };
         },
-        .type => {
+        .time, .links, .uid, .gid, .newer, .perm => return metaArg(f, &node, arg, value),
+        .type, .xtype => {
             var it = std.mem.splitScalar(u8, value, ',');
             while (it.next()) |t| {
                 if (t.len == 1 and std.mem.findScalar(u8, "bcdpflsD", t[0]) != null) continue;
@@ -331,6 +370,55 @@ fn leaf(f: *Find, op: Op, arg: Bytes, value: Bytes) Error!?Node {
     }
     assert(node.op == op);
     return node;
+}
+
+/// Reads the value of a test of metadata: a number with an optional sign, a reference
+/// file, a mode, or an owner. Returns null after an error.
+fn metaArg(f: *Find, node: *Node, arg: Bytes, value: Bytes) Error!?Node {
+    assert(arg.len > 1);
+    assert(node.text.len == value.len);
+    switch (node.op) {
+        .newer => {
+            node.field = if (arg[1] == 'n') 'm' else arg[1];
+            const st = f.sh.stat(f.a, value) orelse {
+                f.status = fail(f, "\u{2018}{s}\u{2019}: No such file or directory", .{value});
+                return null;
+            };
+            node.when = st.meta.mtime;
+            return node.*;
+        },
+        .perm => {
+            const kind = if (value.len > 0) value[0] else '=';
+            node.sign = if (kind == '-' or kind == '/' or kind == '+') kind else '=';
+            const text = if (node.sign == '=') value else value[1..];
+            const mode = meta.parseMode(text, 0, 0, false) orelse {
+                _ = fail(f, "invalid mode \u{2018}{s}\u{2019}", .{value});
+                return null;
+            };
+            node.size = mode;
+            return node.*;
+        },
+        else => {},
+    }
+    var v = value;
+    if (v.len > 0 and (v[0] == '+' or v[0] == '-')) {
+        node.sign = v[0];
+        v = v[1..];
+    }
+    if (node.op == .time) {
+        node.field = arg[1];
+        node.unit = if (std.mem.endsWith(u8, arg, "min")) 60 else 86400;
+    }
+    const owner = eql(arg, "-user") or eql(arg, "-group");
+    if (owner and eql(v, "root")) v = "0";
+    node.size = std.fmt.parseInt(u64, v, 10) catch {
+        if (owner) {
+            const what = if (node.op == .uid) "user" else "group";
+            _ = fail(f, "\u{2018}{s}\u{2019} is not the name of a known {s}", .{ value, what });
+        } else _ = fail(f, "invalid argument `{s}' to `{s}'", .{ value, arg });
+        return null;
+    };
+    return node.*;
 }
 
 fn sizeArg(node: *Node, value: Bytes) bool {
@@ -445,22 +533,35 @@ fn join(f: *Find, dir: Bytes, name: Bytes) Error!Bytes {
 
 const Entry = struct { file: File, done: bool = false };
 
+/// Reads one file's entry: through a link where the walk follows it, and the link itself
+/// where it does not or where the link dangles.
+fn fileAt(f: *Find, path: Bytes, start: Bytes, depth: u32) ?File {
+    assert(path.len > 0);
+    assert(start.len > 0);
+    const follow = f.follow == 'L' or (f.follow == 'H' and depth == 0);
+    const followed = if (follow) f.sh.stat(f.a, path) else null;
+    const st = followed orelse f.sh.lstat(f.a, path) orelse return null;
+    const link = meta.isLink(st.meta.mode) and followed == null;
+    return .{
+        .path = path,
+        .start = start,
+        .depth = depth,
+        .dir = st.whole and !link,
+        .size = st.count,
+        .meta = st.meta,
+        .link = link,
+    };
+}
+
 /// Walks one start path, depth first, children in sorted order.
 fn walk(f: *Find, start: Bytes) Error!void {
     assert(start.len <= max_len);
     assert(start.len > 0);
-    const st = f.sh.stat(f.a, start) orelse {
+    const top = fileAt(f, start, start, 0) orelse {
         f.status = fail(f, "\u{2018}{s}\u{2019}: No such file or directory", .{start});
         return;
     };
     var stack: std.ArrayList(Entry) = .empty;
-    const top: File = .{
-        .path = start,
-        .start = start,
-        .depth = 0,
-        .dir = st.whole,
-        .size = st.count,
-    };
     try stack.append(f.a, .{ .file = top });
     assert(stack.items.len > 0);
     for (0..max_entries) |_| {
@@ -485,17 +586,40 @@ fn walk(f: *Find, start: Bytes) Error!void {
         while (k > 0) {
             k -= 1;
             const path = try join(f, e.file.path, names[k]);
-            const child = f.sh.stat(f.a, path) orelse continue;
-            try stack.append(f.a, .{ .file = .{
-                .path = path,
-                .start = start,
-                .depth = e.file.depth + 1,
-                .dir = child.whole,
-                .size = child.count,
-            } });
+            const child = fileAt(f, path, start, e.file.depth + 1) orelse continue;
+            if (child.dir and f.follow == 'L' and try looped(f, child)) continue;
+            try stack.append(f.a, .{ .file = child });
         }
     }
     return error.Limit;
+}
+
+/// Whether a directory reached through a link is one of its own ancestors, as GNU find
+/// reports a file system loop under `-L`.
+fn looped(f: *Find, file: File) Error!bool {
+    assert(file.dir);
+    assert(file.depth > 0);
+    const l = f.sh.lstat(f.a, file.path) orelse return false;
+    if (!meta.isLink(l.meta.mode)) return false;
+    const real = switch (try meta.canonical(f.sh, file.path, .all, true)) {
+        .path => |p| p,
+        .err => return false,
+    };
+    var up = dirName(file.path);
+    for (0..file.depth) |_| {
+        const r = switch (try meta.canonical(f.sh, up, .all, true)) {
+            .path => |p| p,
+            .err => return false,
+        };
+        if (eql(r, real)) {
+            f.status = fail(f, "File system loop detected; \u{2018}{s}\u{2019} is part of " ++
+                "the same file system loop as \u{2018}{s}\u{2019}.", .{ file.path, up });
+            return true;
+        }
+        if (eql(up, file.start)) break;
+        up = dirName(up);
+    }
+    return false;
 }
 
 fn visit(f: *Find, file: File) Error!void {
@@ -584,7 +708,10 @@ fn test_(f: *Find, node: Node, file: File) Error!bool {
         },
         .path, .ipath => return glob.matches(f.a, node.pattern.?, file.path, node.op == .ipath),
         .regex => return (try regex.search(f.a, node.re.?, file.path)) != null,
-        .type => return std.mem.findScalar(u8, node.text, if (file.dir) 'd' else 'f') != null,
+        .type => return std.mem.findScalar(u8, node.text, typeOf(file)) != null,
+        .time, .newer, .perm, .links, .uid, .gid, .lname, .executable, .xtype => {
+            return metaTest(f, node, file);
+        },
         .empty => {
             if (!file.dir) return file.size == 0;
             return (try f.sh.listDir(f.a, file.path)).len == 0;
@@ -622,6 +749,80 @@ fn test_(f: *Find, node: Node, file: File) Error!bool {
         .@"and", .@"or", .not, .comma => unreachable,
     }
     return true;
+}
+
+/// The letter `-type` and `%y` print for a file.
+fn typeOf(file: File) u8 {
+    assert(file.path.len > 0);
+    assert(!(file.link and file.dir));
+    if (file.link) return 'l';
+    if (file.dir) return 'd';
+    if (file.meta.mode & files.mode_type == files.mode_fifo) return 'p';
+    return 'f';
+}
+
+/// The type of the file a link names, as `-xtype` and `%Y` read it. Null for a link that
+/// dangles.
+fn targetOf(f: *Find, file: File) ?u8 {
+    assert(file.path.len > 0);
+    assert(f.nodes.items.len <= max_len);
+    if (!file.link) return typeOf(file);
+    const st = f.sh.stat(f.a, file.path) orelse return null;
+    return if (st.whole) 'd' else 'f';
+}
+
+fn timeOf(file: File, field: u8) i64 {
+    assert(file.path.len > 0);
+    assert(field != 0);
+    return switch (field) {
+        'a' => file.meta.atime,
+        'c' => file.meta.ctime,
+        else => file.meta.mtime,
+    };
+}
+
+/// Compares a count with a test's value by its sign: more than, less than, or exactly.
+fn compare(node: Node, n: i64) bool {
+    assert(node.sign != 0);
+    assert(node.size <= std.math.maxInt(u64));
+    const want: i64 = @intCast(@min(node.size, std.math.maxInt(i64)));
+    return switch (node.sign) {
+        '+' => n > want,
+        '-' => n < want,
+        else => n == want,
+    };
+}
+
+/// The tests that read a file's metadata.
+fn metaTest(f: *Find, node: Node, file: File) Error!bool {
+    assert(file.path.len > 0);
+    assert(node.op != .name);
+    const mode = file.meta.mode & 0o7777;
+    const want: u32 = @intCast(node.size & 0o7777);
+    switch (node.op) {
+        .time => {
+            const age = f.now -| timeOf(file, node.field);
+            return compare(node, @divFloor(age, @as(i64, @intCast(node.unit)) * std.time.ns_per_s));
+        },
+        .newer => return timeOf(file, node.field) > node.when,
+        .perm => return switch (node.sign) {
+            '-' => mode & want == want,
+            '/', '+' => want == 0 or mode & want != 0,
+            else => mode == want,
+        },
+        .links => return compare(node, file.meta.nlink),
+        .uid => return compare(node, file.meta.uid),
+        .gid => return compare(node, file.meta.gid),
+        .executable => return file.meta.mode & 0o111 != 0,
+        .xtype => return std.mem.findScalar(u8, node.text, targetOf(f, file) orelse 'l') != null,
+        .lname => {
+            if (!file.link) return false;
+            const r = builtins.volumeOp(f.sh, .{ .op = .readlink, .path = file.path }) catch
+                return false;
+            return glob.matches(f.a, node.pattern.?, r.data, node.field == 'i');
+        },
+        else => unreachable,
+    }
 }
 
 fn delete(f: *Find, file: File) Error!bool {
@@ -793,19 +994,52 @@ fn directive(f: *Find, file: File, c: u8) Error!?Bytes {
             @intFromBool(file.start[file.start.len - 1] != '/') ..],
         'H' => file.start,
         'd' => try f.a.print("{d}", .{file.depth}),
-        'y', 'Y' => if (file.dir) "d" else "f",
+        'y' => try f.a.dupe(u8, &.{typeOf(file)}),
+        'Y' => try f.a.dupe(u8, &.{targetOf(f, file) orelse 'N'}),
         's' => try f.a.print("{d}", .{if (file.dir) 4096 else file.size}),
         'k' => try f.a.print("{d}", .{if (file.dir) 4 else (file.size + 1023) / 1024}),
         'b' => try f.a.print("{d}", .{if (file.dir) 8 else (file.size + 511) / 512}),
-        'm' => if (file.dir) "755" else "644",
-        'M' => if (file.dir) "drwxr-xr-x" else "-rw-r--r--",
-        'n' => if (file.dir) "2" else "1",
-        'u', 'g' => "user",
-        'U', 'G' => "1000",
-        'l' => "",
+        'm' => try f.a.print("{o}", .{file.meta.mode & 0o7777}),
+        'M' => try f.a.dupe(u8, &meta.modeString(file.meta.mode)),
+        'n' => try f.a.print("{d}", .{file.meta.nlink}),
+        'u' => if (file.meta.uid == 0) "root" else try f.a.print("{d}", .{file.meta.uid}),
+        'g' => if (file.meta.gid == 0) "root" else try f.a.print("{d}", .{file.meta.gid}),
+        'U' => try f.a.print("{d}", .{file.meta.uid}),
+        'G' => try f.a.print("{d}", .{file.meta.gid}),
+        'l' => if (!file.link) "" else (builtins.volumeOp(
+            f.sh,
+            .{ .op = .readlink, .path = file.path },
+        ) catch return "").data,
         '%' => "%",
         else => null,
     };
+}
+
+/// A time directive of `-printf`: `%a`, `%c` and `%t` as ctime prints the time, and `%A`,
+/// `%C` and `%T` with a strftime letter, `@` for seconds since the epoch, or `+`.
+fn timeText(f: *Find, file: File, d: u8, letter: u8) Error!?Bytes {
+    assert(std.mem.findScalar(u8, "aActT", d) != null);
+    assert(file.path.len > 0);
+    const field = std.ascii.toLower(if (d == 't' or d == 'T') 'm' else d);
+    const ns = timeOf(file, field);
+    const secs = @divFloor(ns, std.time.ns_per_s);
+    const frac: u64 = @intCast(@mod(ns, std.time.ns_per_s));
+    var out: std.ArrayList(u8) = .empty;
+    const clock = @import("clock.zig");
+    const fmt: Bytes = switch (letter) {
+        0 => "%a %b %e %H:%M:%S",
+        '@' => return try f.a.print("{d}.{d:0>10}", .{ secs, frac * 10 }),
+        '+' => "%Y-%m-%d+%H:%M:%S",
+        'S' => "%S",
+        'T' => "%H:%M:%S",
+        else => try f.a.dupe(u8, &.{ '%', letter }),
+    };
+    try clock.strftime(f.a, &out, fmt, secs);
+    const fractional = letter == 0 or letter == '+' or letter == 'S' or letter == 'T';
+    if (fractional) try out.print(f.a, ".{d:0>10}", .{frac * 10});
+    if (letter == 0) try clock.strftime(f.a, &out, " %Y", secs);
+    assert(out.items.len > 0);
+    return out.items;
 }
 
 /// Writes a `-printf` format for one file: directives with flags, widths and precisions,
@@ -843,12 +1077,12 @@ fn format(f: *Find, file: File, fmt: Bytes, out: *std.ArrayList(u8)) Error!void 
         if (i >= fmt.len) break;
         const d = fmt[i];
         i += 1;
-        // Time directives take a second letter, and the volume keeps no times.
-        if (std.mem.findScalar(u8, "aActT", d) != null) {
-            if (d != 'a' and d != 'c' and d != 't' and i < fmt.len) i += 1;
-            continue;
-        }
-        var value = (try directive(f, file, d)) orelse {
+        // Time directives other than %a, %c and %t take a second letter.
+        const timed = std.mem.findScalar(u8, "aActT", d) != null;
+        const second: u8 = if (timed and std.ascii.isUpper(d) and i < fmt.len) fmt[i] else 0;
+        if (second != 0) i += 1;
+        const found = if (timed) try timeText(f, file, d, second) else try directive(f, file, d);
+        var value = found orelse {
             try out.append(f.a, '%');
             try out.append(f.a, d);
             continue;
