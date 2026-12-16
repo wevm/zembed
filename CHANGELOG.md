@@ -1,5 +1,587 @@
 # Changelog
 
+## 0.21.4
+
+### Fixes
+
+- Recorded sync tool answers in deterministic replay.
+
+## 0.21.3
+
+- Opened the network receipts section with a bold sentence.
+- Added the exec and spawned chapter as the second JavaScript page.
+
+## 0.21.2
+
+- Added cells and the exec and spawned comparison to the concepts page.
+- Centered the readme on the sandbox and moved guides to the docs.
+
+## 0.21.1
+
+### Features
+
+- Replayed a deterministic cell from its answers and named stale snapshots.
+
+## 0.21.0
+
+### Fixes
+
+- Restored the djs sandbox.test.ts path in the TypeScript migration check.
+
+### Breaking changes
+
+- Removed the guest sandbox global and keep tools.
+
+## 0.20.1
+
+### Features
+
+- Ran supplied tools in a cell's loop and returned only the host's calls.
+
+## 0.20.0
+
+### Features
+
+- Added deterministic cells that repeat with the same answers.
+
+### Breaking changes
+
+- Replaced language with typescript and erased types by default in cells and turns.
+
+## 0.19.1
+
+### Features
+
+- Kept network receipts in the store and never resend a lost reply.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { memory } from 'zembed/stores'
+  import { javascript, network } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({
+    permissions: { net: ['api.example.org'] },
+    store: memory(),
+    tools: [javascript({ lib: ['web'] }), network({ transport: fetch })],
+  })
+  // A rerun under the same name reads saved replies and never resends a lost one.
+  await sandbox.js.exec(`await fetch('https://api.example.org/price')`, { id: 'quote-1' })
+  ```
+
+### Fixes
+
+- Kept a run's output when its step budget ends under a full heap.
+
+## 0.19.0
+
+### Breaking changes
+
+- Required a registered transport for guest fetch.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { javascript, network } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({
+    permissions: { net: ['api.example.org'] },
+    tools: [javascript({ lib: ['web'] }), network({ transport: fetch })],
+  })
+  await sandbox.js.exec(`text(await (await fetch('https://api.example.org/price')).text())`)
+  ```
+
+## 0.18.1
+
+### Fixes
+
+- Set bold text in IBM Plex Sans Medium.
+
+## 0.18.0
+
+### Fixes
+
+- Agreed on output limits, heap limits, fuel-stop output and guest tool errors.
+
+### Breaking changes
+
+- Typed action inputs with Standard Schema, serde and std.json.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { action, tool } from 'zembed/tools'
+  import { z } from 'zod'
+
+  const quote = action({ input: z.number().int(), run: (units) => units * 21 })
+  await using sandbox = await Sandbox.create({ tools: [tool({ name: 'market', actions: { quote } })] })
+  ```
+
+- Drew Math.random from the random byte source when number is omitted.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+
+  await using sandbox = await Sandbox.create({
+    random: { bytes: (length) => crypto.getRandomValues(new Uint8Array(length)) },
+  })
+  ```
+
+## 0.17.1
+
+### Features
+
+- Built zembed:cell and the zembed namespace on first import.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+
+  await using sandbox = await Sandbox.create()
+  const cell = sandbox.js.spawn(`import * as cell from 'zembed:cell'
+    text(cell.context.root)`, { context: { root: '/' } })
+  ```
+
+## 0.17.0
+
+### Breaking changes
+
+- Built and validated runtime images in every SDK.
+
+  ```ts
+  const image = await Image.build({
+    scripts: [`globalThis.money = (cents) => '$' + (cents / 100).toFixed(2)`],
+  })
+  await using sandbox = await Sandbox.create({ tools: [javascript({ image })] })
+  ```
+
+  ```diff
+  -javascript({ image: customModule })
+  +javascript({ module: customModule })
+  ```
+
+## 0.16.1
+
+### Features
+
+- Let guest js.exec pass bytes to its child.
+
+  ```ts
+  const result = await sandbox.js.exec(`
+    const child = await sandbox.js.exec(
+      "import * as cell from 'zembed:cell'; text(cell.bytes.take('data').length)",
+      { bytes: { data: new Uint8Array([1, 2, 3]) } })
+  `)
+  ```
+
+## 0.16.0
+
+### Features
+
+- Answered synchronous tool actions without await.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { javascript, tool } from 'zembed/tools'
+
+  const bytes = tool({ name: 'bytes', sync: true, actions: { put: () => 0 } })
+  await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'] }), bytes] })
+  await sandbox.js.exec(`text(sandbox.bytes.put('a'))`)
+  ```
+
+- Let guest js.exec pass context and forward child messages.
+
+  ```ts
+  const result = await sandbox.js.exec(`
+    const child = await sandbox.js.exec(
+      "import * as cell from 'zembed:cell'; cell.emit('child', cell.context)",
+      { context: { k: 1 } })
+  `, { onEvent: (event) => console.log(event) })
+  ```
+
+- Showed a storage backend at a chosen root with fs({ backend, root }).
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { fs, javascript } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({
+    tools: [javascript({ lib: ['node'] }), fs({ backend: storage, root: '/project' })],
+  })
+  await sandbox.js.exec(`require('node:fs').writeFileSync('out', process.cwd())`)
+  ```
+
+- Passed context and bytes to fresh js.exec and observed its events.
+
+  ```ts
+  await sandbox.js.exec(`import * as cell from 'zembed:cell'
+    cell.emit('progress', { length: cell.bytes.take('input').length })`, {
+    bytes: { input: new Uint8Array([1, 2, 3]) },
+    onEvent: (event) => console.log(event),
+  })
+  ```
+
+- Passed bounded single-use bytes to one cell.
+
+  ```ts
+  const cell = sandbox.js.spawn(
+    `import * as cell from 'zembed:cell'; text(cell.bytes.take('input').length)`,
+    { bytes: { input: new Uint8Array([1, 2, 3]) } },
+  )
+  ```
+
+- Loaded the Intl and Temporal image through javascript({ lib }).
+
+- Sent ordered one-way messages with cell.emit.
+
+  ```ts
+  const cell = sandbox.js.spawn(`import * as cell from 'zembed:cell'
+    cell.emit('progress', { step: 1 })`)
+  console.log(cell.state.events) // [{ type: 'message', name: 'progress', data: { step: 1 } }]
+  ```
+
+- Entered untrapped proxy targets directly and shared tool action handlers (#16).
+
+- Attached immutable JSON context to one cell through zembed:cell.
+
+  ```ts
+  const cell = sandbox.js.spawn(
+    `import * as cell from 'zembed:cell'
+    text(cell.context.user + ' has ' + cell.context.items.length + ' items')`,
+    { context: { items: [1, 2], user: 'Ada' } },
+  )
+  ```
+
+### Breaking changes
+
+- Removed javascript sandbox providers, exchange and per-cell grants.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { fs, javascript, tool } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({
+    tools: [
+      fs({ backend, root: '/project' }),
+      javascript({ lib: ['node'] }),
+      tool({ name: 'bytes', sync: true, actions: { put: (data) => store(data) } }),
+    ],
+  })
+  ```
+
+- Replaced the private tree with a host storage backend in fs.
+
+  ```ts
+  import { Sandbox } from 'zembed'
+  import { fs, javascript } from 'zembed/tools'
+
+  await using sandbox = await Sandbox.create({
+    tools: [javascript({ lib: ['node'] }), fs({ backend: storage })],
+  })
+  await sandbox.js.exec(`require('node:fs').writeFileSync('total', '42')`)
+  ```
+
+- Moved net.allow to permissions.net and kept file roots on env or net scopes.
+
+  ```ts
+  await using box = await Sandbox.create({
+    permissions: { net: ['api.example.org'] },
+    tools: [javascript({ lib: ['web'] })],
+  })
+  const offline = box.scope({ permissions: { net: [] } })
+  ```
+
+## 0.15.0
+
+### Breaking changes
+
+- Took env values on Sandbox.create and narrowed them with permissions.env.
+
+  ```ts
+  await using box = await Sandbox.create({
+    env: { HOME: '/home/agent', TOKEN: 'secret' },
+    tools: [javascript({ lib: ['node'] })],
+  })
+  const view = box.scope({ permissions: { env: ['HOME'] } })
+  await view.js.exec('text(process.env.TOKEN ?? "hidden")')
+  ```
+
+## 0.14.0
+
+### Breaking changes
+
+- Read clock and random sources in every run.
+
+  ```ts
+  const sandbox = await Sandbox.create({
+    clock: { monotonic: () => 0, wall: () => 1234 },
+    random: { bytes: (n) => new Uint8Array(n), number: () => 0.25 },
+  })
+  ```
+
+## 0.13.1
+
+### Features
+
+- Built sim mutants Debug and reused the ReleaseSafe sim unpatched.
+
+## 0.13.0
+
+### Breaking changes
+
+- Replaced Os with Sandbox, share one filesystem and unified run results (#15).
+
+  ```ts
+  const result = await sandbox.js.exec(`
+    const child = await sandbox.js.exec('await sandbox.fs.writeFile("price.txt", "21")')
+    if (child.status !== 'ok') throw new Error(child.status)
+    text(2 * Number(await sandbox.fs.readFile('price.txt', 'utf8')))
+  `)
+  ```
+
+  ```diff
+  -if (result.status === 'exited') use(result.output)
+  -if (result.status === 'failed') log(result.reason)
+  +if (result.status === 'ok') use(result.output)
+  +if (result.status === 'failed') log(result.error.message)
+  +if (result.status === 'denied') log(result.tool)
+  ```
+
+  ```diff
+  -await sandbox.fs.readText({ path: 'log' })
+  -await sandbox.fs.writeText({ path: 'log', text: 'b' })
+  +await sandbox.fs.readFile('log', 'utf8')
+  +await sandbox.fs.writeFile('log', 'b')
+  ```
+
+## 0.12.1
+
+- Included feature examples and migrations in release notes.
+
+## 0.12.0
+
+### Features
+
+- Compiled tuple reports only for Rust hosts.
+- Reused Rust Wasm modules and defered the guest decoder.
+
+### Breaking changes
+
+- Separated OS permissions from host providers.
+
+## 0.11.1
+
+### Features
+
+- Defered optional image scripts until the cell calls them.
+
+## 0.11.0
+
+### Features
+
+- Merged private file storage with the shared cell budgets.
+- Skipped repeated prefix comparisons in Wasm file edits.
+
+### Breaking changes
+
+- Persisted private files and guarded edits across owners.
+
+## 0.10.0
+
+### Breaking changes
+
+- Expanded script, realm and module support and added Intl and Temporal images.
+
+## 0.9.1
+
+### Features
+
+- Registered tools with ordinary closures.
+
+## 0.9.0
+
+### Breaking changes
+
+- Installed all programs by default, add lite and simplify Rust calls.
+
+## 0.8.0
+
+### Features
+
+- Added named session event listeners across the SDKs.
+- Replaced listen with named session subscriptions.
+- Added session event listeners to the three SDKs.
+
+### Breaking changes
+
+- Added a private filesystem to Os in Zig, Rust and TypeScript.
+
+## 0.7.5
+
+- Added the searchable zembed user manual.
+- Illustrated research and document rejected optimizations.
+
+## 0.7.4
+
+- Recovered register window experiments and researched for 24 chapters.
+- Named the problems and results in 17 research papers.
+
+## 0.7.3
+
+- Ran Verify through native Zig test groups.
+
+## 0.7.2
+
+- Led each research paper with the design and its tradeoffs.
+
+## 0.7.1
+
+- Exercised Code Mode recovery across seeded process kills.
+- Led the Code Mode overview with snapshot recovery.
+- Separated the Code Mode script from harness setup.
+- Removed the filesystem API comparison from the README.
+- Defined the programs and compared the filesystem proposal with agentOS.
+- Bound guarded edits to the file range and volume revision.
+
+## 0.7.0
+
+### Breaking changes
+
+- Made Os the sole SDK entry point for JavaScript.
+
+## 0.6.7
+
+### Features
+
+- Defined the Os contracts and ran scoped JavaScript in Zig, Rust and TypeScript (#12).
+
+## 0.6.6
+
+- Added prior art to the spec template.
+
+## 0.6.5
+
+### Features
+
+- Set native and Wasm wall time and peak RSS targets (#11).
+
+## 0.6.4
+
+### Features
+
+- Tracked peak RSS and walled time for every native and Wasm workload (#10).
+
+## 0.6.3
+
+- Separated PR source checks from Uphill timings (#9).
+
+## 0.6.2
+
+- Built Uphill tools for baseline x86-64 (#8).
+
+## 0.6.1
+
+### Features
+
+- Tracked native and Wasm workloads and bundled sizes in Uphill (#7).
+
+## 0.6.0
+
+### Breaking changes
+
+- Added persistent sessions and rename run and started to exec and spawn (#6).
+
+## 0.5.1
+
+### Fixes
+
+- Validated Unicode hosts and kept Web iterators live.
+- Encoded opaque path spaces and exposed POSIX imports and timer promises.
+
+## 0.5.0
+
+### Breaking changes
+
+- Added web and node images and runtime sandbox grants.
+
+## 0.4.3
+
+### Features
+
+- Exposed native SHA-256 to trusted setup scripts.
+- Supported large host bundles and built-in imports.
+
+## 0.4.2
+
+### Features
+
+- Built custom JavaScript images for native and Wasm cells.
+
+## 0.4.1
+
+### Features
+
+- Accelerated numeric loops in freestanding Wasm cells.
+- Supported bare Wasm in the Rust SDK.
+
+## 0.4.0
+
+### Features
+
+- Reduced array writes and traced leaf cells without a stack entry.
+
+### Fixes
+
+- Trimmed macOS release I/O and exercised computed super in type parity.
+
+### Breaking changes
+
+- Passed the pinned Test262 active suite.
+
+## 0.3.0
+
+### Breaking changes
+
+- Renamed remaining engine references to zembed.
+
+## 0.2.1
+
+- Canceled superseded main checks and serialize SDK releases (#3).
+
+## 0.2.0
+
+### Features
+
+- Reused space before live typed array stores.
+- Refreshed Code Mode measurements and overlaid engine comparisons.
+
+### Breaking changes
+
+- Reported omitted tool arguments directly to SDK hosts.
+
+## 0.1.0
+
+### Breaking changes
+
+- Reused Rust cell buffers and streamline ordered SDK reports.
+
+## 0.0.1
+
+### Features
+
+- Batched byte stores and reused the previous large buffer footprint.
+- Fused strided byte sums within the current fuel slice.
+- Added Zig, TypeScript and Rust cell SDKs.
+- Kept numeric typed array access in fast dispatch.
+- Collected before large buffers and limited growth for rotating objects.
+- Skipped repeated type probes in comparison chains.
+- Batched snapshot hash links in groups of eight.
+- Folded exact series and accelerated byte and JSON array sums.
+- Extended type erasure and gated compiler parity.
+- Compiled erasable TypeScript in opt-in modules.
+- Reused prepared modules across changes to session state.
+- Reused compiled modules and accelerated loops and tool waits.
+
+### Fixes
+
+- Retained the adopted promise across await retries.
+
 ## Initial engine
 
 - Added the JavaScript engine, its cell, and their verification suites.
