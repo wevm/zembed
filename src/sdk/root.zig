@@ -825,47 +825,17 @@ const CellContext = struct {
     }
 
     fn drive(cell: *Cell, host: Host, run: *Sandbox.Job) (Error || Io.Cancelable)!Outcome {
-        const runtime = cell.runtime;
-        const io = run.shared.io;
-        var driver = try Driver.init(runtime, io);
+        const shared = run.shared;
+        var machine = try Sandbox.Machine.init(shared, run, cell);
+        defer machine.deinit();
+        // Workers borrow the machine's flights, so the driver stops them first.
+        var driver = try Driver.init(shared.allocator, shared.io);
         defer driver.deinit();
         run.attach(&driver.wake);
         defer run.detach();
-        var outcome: Outcome = .{ .arena = .init(runtime.allocator) };
-        errdefer outcome.deinit();
         run.delivered = host;
-        steps: while (true) {
-            try io.checkCancel();
-            const current = cell.state();
-            if (run.policy.closed()) {
-                run.stop = .cancelled;
-                break;
-            }
-            // Keep the prefix before a refusal. Dispatch only after the whole report passes.
-            for (current.events) |event| {
-                if (event == .call and !run.admit(event.call)) break :steps;
-                try run.notify(host, event);
-                if (!try outcome.take(event, run)) {
-                    run.stop = .{ .limited = .output_bytes };
-                    break :steps;
-                }
-            }
-            switch (current.status) {
-                .paused => try cell.proceed(),
-                .waiting => {
-                    if (current.pending.len > max_pending) {
-                        run.stop = .{ .limited = .operations };
-                        break;
-                    }
-                    if (run.meter.tree == null) run.meter.tree = try cell.raw.share();
-                    try driver.step(cell, run);
-                },
-                .ok, .failed, .limited => break,
-            }
-        }
-        try outcome.keep(cell.state(), run);
-        try outcome.end(cell.state(), run.stop);
-        return outcome;
+        try driver.run(&machine);
+        return machine.take();
     }
 };
 
@@ -1370,51 +1340,34 @@ pub const Cell = struct {
         if (loop.done) return null;
         _ = loop.arena.reset(.retain_capacity);
         loop.events = .empty;
-        const run = &loop.job;
+        const m = &loop.machine;
         // A failed pass can leave supplied calls half done, so the cell closes with it.
         errdefer {
             loop.broken = true;
             loop.driver.workers.cancel(loop.driver.io);
         }
         while (true) {
-            try run.shared.io.checkCancel();
-            if (run.policy.closed()) {
-                run.stop = .cancelled;
-                break;
-            }
-            if (cell.steps != loop.seen) {
-                loop.seen = cell.steps;
-                if (!try loop.gather(cell.current.events)) break;
-            }
-            switch (cell.current.status) {
-                .paused => {
-                    try cell.proceed();
+            try loop.driver.io.checkCancel();
+            const status = try m.step();
+            try loop.driver.launch(m);
+            switch (status) {
+                .done => break,
+                .slice => continue,
+                .waiting => {
+                    try loop.driver.wait(m);
                     continue;
                 },
-                .waiting => {},
-                .ok, .failed, .limited => break,
-            }
-            if (cell.current.pending.len > max_pending) {
-                run.stop = .{ .limited = .operations };
-                break;
-            }
-            if (!try loop.dispatch(cell)) break;
-            if (loop.dispatched.items.len != 0 or loop.driver.timers.items.len != 0) {
-                try loop.wait(cell);
-                continue;
+                .idle => {},
             }
             // Only the host's calls remain. Each pass needs at least one answer.
             if (loop.yielded == cell.settled) return error.Unanswered;
             loop.yielded = cell.settled;
-            assert(loop.dispatched.items.len == 0);
             assert(loop.driver.timers.items.len == 0);
             var view = cell.current;
             view.events = loop.events.items;
             return view;
         }
         loop.done = true;
-        try loop.outcome.keep(cell.current, run);
-        try loop.outcome.end(cell.current, run.stop);
         return null;
     }
 
@@ -1425,27 +1378,28 @@ pub const Cell = struct {
         if (loop.broken) return error.Closed;
         if (!loop.done or loop.taken) return error.NotPaused;
         loop.taken = true;
-        const outcome = loop.outcome;
-        loop.outcome = .{ .arena = .init(cell.runtime.allocator) };
-        return outcome.finish(diagnostics);
+        return loop.machine.take().finish(diagnostics);
     }
 
     fn start(cell: *Cell) Error!*Loop {
         if (cell.loop) |loop| return loop;
         try cell.runtime.check();
         const gpa = cell.runtime.allocator;
+        const shared = cell.runtime.shared;
         const loop = try gpa.create(Loop);
         errdefer gpa.destroy(loop);
         loop.* = .{
-            .job = .{ .shared = cell.runtime.shared, .policy = cell.runtime.policy },
-            .driver = try Driver.init(cell.runtime, cell.runtime.shared.io),
-            .outcome = .{ .arena = .init(gpa) },
+            .job = .{ .shared = shared, .policy = cell.runtime.policy },
+            .machine = undefined,
+            .driver = try Driver.init(gpa, shared.io),
             .arena = .init(gpa),
             .timers = cell.timers,
         };
+        errdefer loop.driver.deinit();
+        loop.machine = try Sandbox.Machine.init(shared, &loop.job, cell);
+        loop.machine.loop = loop;
         loop.job.attach(&loop.driver.wake);
         cell.loop = loop;
-        assert(loop.seen == 0);
         assert(cell.steps != 0);
         return loop;
     }
@@ -1454,11 +1408,10 @@ pub const Cell = struct {
         const loop = cell.loop orelse return;
         const gpa = cell.runtime.allocator;
         loop.driver.deinit();
+        loop.machine.deinit();
         loop.job.detach();
         if (loop.job.meter.tree) |tree| tree.release();
-        loop.outcome.deinit();
         loop.arena.deinit();
-        loop.dispatched.deinit(gpa);
         gpa.destroy(loop);
         cell.loop = null;
     }
@@ -1467,29 +1420,26 @@ pub const Cell = struct {
     // run takes its own budget from the sandbox's limits, as a direct host call does.
     const Loop = struct {
         job: Sandbox.Job,
+        machine: Sandbox.Machine,
         driver: Driver,
-        outcome: Outcome,
         /// Copies of the events since the last return.
         arena: Arena,
         events: std.ArrayList(Event) = .empty,
-        /// Supplied tool calls in flight. Timers live in the driver.
-        dispatched: std.ArrayList(u32) = .empty,
         timers: Timers,
-        seen: u64 = 0,
         yielded: ?u64 = null,
         done: bool = false,
         taken: bool = false,
         /// Set when a pass fails. Only deinit remains valid.
         broken: bool = false,
 
-        fn gather(loop: *Loop, events: []const Event) Error!bool {
+        fn gather(loop: *Loop, outcome: *Outcome, job: *Sandbox.Job, events: []const Event) Error!bool {
             const scratch = loop.arena.allocator();
             for (events) |event| {
                 try loop.events.append(scratch, try copy(scratch, event));
                 // A manual cell's messages reach its host and charge nothing.
                 if (event == .message) continue;
-                if (!try loop.outcome.take(event, &loop.job)) {
-                    loop.job.stop = .{ .limited = .output_bytes };
+                if (!try outcome.take(event, job)) {
+                    job.stop = .{ .limited = .output_bytes };
                     return false;
                 }
             }
@@ -1519,82 +1469,6 @@ pub const Cell = struct {
                 .notice => |text| .{ .notice = try gpa.dupe(u8, text) },
                 .cleared, .yield => event,
             };
-        }
-
-        // Start each supplied call once. A refusal stops the loop, as it stops `exec`.
-        fn dispatch(loop: *Loop, cell: *Cell) (Error || Io.Cancelable)!bool {
-            const driver = &loop.driver;
-            const gpa = cell.runtime.allocator;
-            var i: u32 = 0;
-            while (i < driver.timers.items.len) {
-                if (cell.find(driver.timers.items[i].id) == null) {
-                    _ = driver.timers.orderedRemove(i);
-                } else i += 1;
-            }
-            for (cell.calls.items) |call| {
-                if (std.mem.indexOfScalar(u32, loop.dispatched.items, call.id) != null) continue;
-                if (call.timer_ms) |delay| {
-                    if (loop.timers == .manual) continue;
-                    if (loop.timer(call.id)) continue;
-                    try driver.timers.append(gpa, .{ .id = call.id, .deadline = .fromNow(
-                        driver.io,
-                        .{ .clock = .awake, .raw = .fromMilliseconds(delay) },
-                    ) });
-                    continue;
-                }
-                if (loop.job.action(call) == null) continue;
-                if (!loop.job.admit(call)) return false;
-                try loop.dispatched.append(gpa, call.id);
-                // Inline fallback can block the control thread on its own cancellation.
-                driver.workers.concurrent(driver.io, Driver.invoke, .{ driver, &loop.job, call }) catch
-                    return error.Limit;
-            }
-            return true;
-        }
-
-        fn timer(loop: *const Loop, id: u32) bool {
-            for (loop.driver.timers.items) |item| if (item.id == id) return true;
-            return false;
-        }
-
-        // Settle one answer or the earliest timer, whichever comes first.
-        fn wait(loop: *Loop, cell: *Cell) (Error || Io.Cancelable)!void {
-            const driver = &loop.driver;
-            var first: ?Driver.Timer = null;
-            for (driver.timers.items) |item| {
-                if (first == null or item.deadline.compare(.lt, first.?.deadline)) first = item;
-            }
-            const timeout: Io.Timeout = if (first) |item| .{ .deadline = item.deadline } else .none;
-            while (true) {
-                // Reset before reading the queue. A worker that races the read sets it again.
-                driver.wake.reset();
-                if (loop.job.policy.closed()) return;
-                var ready: [1]Driver.Completion = undefined;
-                const n = driver.answers.get(driver.io, &ready, 0) catch |err| switch (err) {
-                    error.Canceled => return error.Canceled,
-                    error.Closed => unreachable,
-                };
-                if (n != 0) {
-                    const id = ready[0].id;
-                    defer if (ready[0].owned) |bytes| driver.gpa.free(bytes);
-                    const index = std.mem.indexOfScalar(u32, loop.dispatched.items, id).?;
-                    _ = loop.dispatched.swapRemove(index);
-                    return switch (try ready[0].answer) {
-                        .value => |value| cell.resolve(.{ .id = id, .value = value }),
-                        .message => |message| cell.reject(.{ .id = id, .message = message }),
-                    };
-                }
-                driver.wake.waitTimeout(driver.io, timeout) catch |err| switch (err) {
-                    error.Canceled => return error.Canceled,
-                    error.Timeout => {
-                        for (driver.timers.items, 0..) |item, i| if (item.id == first.?.id) {
-                            _ = driver.timers.orderedRemove(i);
-                            break;
-                        };
-                        return cell.resolve(.{ .id = first.?.id });
-                    },
-                };
-            }
         }
     };
 
@@ -2088,8 +1962,8 @@ const Outcome = struct {
     }
 };
 
-// Workers publish one answer per live tool. Only the control thread touches the cell.
-// Timers share one deadline wait, so a cleared timer never occupies a worker.
+// Runs a machine's work on `Io`: actions and hops on workers, timers on one deadline wait.
+// Only the control thread touches the machine, so workers publish each reply on a queue.
 const Driver = struct {
     gpa: Allocator,
     io: Io,
@@ -2099,102 +1973,120 @@ const Driver = struct {
     buffer: []Completion,
     timers: std.ArrayList(Timer) = .empty,
 
-    const Timer = struct { id: u32, deadline: Io.Clock.Timestamp };
-    const Completion = struct { id: u32, answer: Io.Cancelable!Answer, owned: ?[]const u8 };
+    const Machine = Sandbox.Machine;
+    const Timer = struct { token: u64, deadline: Io.Clock.Timestamp };
+    const Completion = struct { token: u64, reply: Io.Cancelable!Machine.Reply };
 
-    fn init(runtime: CellContext, io: Io) Error!Driver {
-        const buffer = try runtime.allocator.alloc(Completion, max_pending);
-        return .{
-            .gpa = runtime.allocator,
-            .io = io,
-            .answers = .init(buffer),
-            .buffer = buffer,
-        };
+    fn init(gpa: Allocator, io: Io) Error!Driver {
+        const buffer = try gpa.alloc(Completion, max_pending);
+        return .{ .gpa = gpa, .io = io, .answers = .init(buffer), .buffer = buffer };
     }
 
     fn deinit(driver: *Driver) void {
         driver.workers.cancel(driver.io);
         var pending: [1]Completion = undefined;
         while ((driver.answers.getUncancelable(driver.io, &pending, 0) catch unreachable) != 0) {
-            if (pending[0].owned) |bytes| driver.gpa.free(bytes);
+            const reply = pending[0].reply catch continue;
+            if (reply != .fetched or reply.fetched != .response) continue;
+            driver.gpa.free(reply.fetched.response.body);
+            driver.gpa.free(reply.fetched.response.location);
         }
         driver.gpa.free(driver.buffer);
         driver.timers.deinit(driver.gpa);
     }
 
-    fn invoke(driver: *Driver, run: *Sandbox.Job, call: Call) Io.Cancelable!void {
-        assert(call.timer_ms == null);
-        var owned: ?[]const u8 = null;
-        const answer = run.dispatch(call, &owned);
-        driver.answers.putOneUncancelable(driver.io, .{
-            .id = call.id,
-            .answer = answer,
-            .owned = owned,
-        }) catch unreachable;
+    /// Step until the root ends.
+    fn run(driver: *Driver, m: *Machine) (Error || Io.Cancelable)!void {
+        while (true) {
+            try driver.io.checkCancel();
+            const status = try m.step();
+            try driver.launch(m);
+            switch (status) {
+                .done => return,
+                .slice => {},
+                .waiting, .idle => try driver.wait(m),
+            }
+        }
+    }
+
+    // Start each work item once. Inline fallback could block the control thread on its own
+    // cancellation, so workers must run concurrently.
+    fn launch(driver: *Driver, m: *Machine) (Error || Io.Cancelable)!void {
+        defer m.work.clearRetainingCapacity();
+        for (m.work.items) |item| switch (item.kind) {
+            .timer => |delay| try driver.timers.append(driver.gpa, .{
+                .token = item.token,
+                .deadline = .fromNow(driver.io, .{ .clock = .awake, .raw = .fromMilliseconds(delay) }),
+            }),
+            .tool => |call| driver.workers.concurrent(driver.io, runTool, .{
+                driver,
+                item.token,
+                call.action,
+                call.invocation,
+            }) catch return error.Limit,
+            .fetch => |url| driver.workers.concurrent(driver.io, runFetch, .{
+                driver,
+                item.token,
+                m.shared.network.?,
+                url,
+            }) catch return error.Limit,
+        };
+    }
+
+    fn runTool(driver: *Driver, token: u64, handler: Sandbox.Action, call: Invocation) Io.Cancelable!void {
+        const answer = handler.run(handler.context, driver.io, call);
+        driver.publish(token, if (answer) |value| .{ .answer = value } else |err| err);
+    }
+
+    fn runFetch(driver: *Driver, token: u64, transport: Sandbox.Network, url: []const u8) Io.Cancelable!void {
+        const reply = transport.send(transport.context, driver.io, .{ .url = url, .allocator = driver.gpa });
+        driver.publish(token, if (reply) |value| .{ .fetched = value } else |err| err);
+    }
+
+    fn publish(driver: *Driver, token: u64, reply: Io.Cancelable!Machine.Reply) void {
+        driver.answers.putOneUncancelable(driver.io, .{ .token = token, .reply = reply }) catch
+            unreachable;
         driver.wake.set(driver.io);
     }
 
-    fn step(driver: *Driver, cell: *Cell, run: *Sandbox.Job) (Error || Io.Cancelable)!void {
-        assert(cell.current.status == .waiting);
-        assert(cell.calls.items.len != 0);
+    // Settle one reply or the earliest live timer, whichever comes first, or return on close.
+    fn wait(driver: *Driver, m: *Machine) (Error || Io.Cancelable)!void {
         var i: u32 = 0;
         while (i < driver.timers.items.len) {
-            if (cell.find(driver.timers.items[i].id) == null) {
-                _ = driver.timers.orderedRemove(i);
-            } else i += 1;
-        }
-        for (cell.current.events) |event| {
-            if (event != .call) continue;
-            const index = cell.find(event.call.id) orelse continue;
-            const call = cell.calls.items[index];
-            if (call.timer_ms) |delay| {
-                try driver.timers.append(driver.gpa, .{
-                    .id = call.id,
-                    .deadline = .fromNow(driver.io, .{
-                        .clock = .awake,
-                        .raw = .fromMilliseconds(delay),
-                    }),
-                });
-            } else if (run.action(call) != null) {
-                // Inline fallback can block the control thread on its own cancellation.
-                driver.workers.concurrent(driver.io, invoke, .{ driver, run, call }) catch
-                    return error.Limit;
+            const item = driver.timers.items[i];
+            if (m.live(item.token)) {
+                i += 1;
+                continue;
             }
+            _ = driver.timers.orderedRemove(i);
+            try m.settle(item.token, .fired);
         }
-        if (cell.raw.session) {
-            for (cell.current.pending) |call| {
-                if (call.timer_ms != null) continue;
-                if (run.action(call) != null) continue;
-                const message = try driver.gpa.print("Unknown tool: {s}", .{call.tool});
-                defer driver.gpa.free(message);
-                return cell.reject(.{ .id = call.id, .message = message });
-            }
+        var next: ?u32 = null;
+        for (driver.timers.items, 0..) |item, at| {
+            if (next == null or item.deadline.compare(.lt, driver.timers.items[next.?].deadline))
+                next = @intCast(at);
         }
-        var next: ?Timer = null;
-        for (driver.timers.items) |timer| {
-            if (next == null or timer.deadline.compare(.lt, next.?.deadline)) next = timer;
-        }
-        const timeout: Io.Timeout = if (next) |timer| .{ .deadline = timer.deadline } else .none;
+        const timeout: Io.Timeout = if (next) |at|
+            .{ .deadline = driver.timers.items[at].deadline }
+        else
+            .none;
+        const policy = m.root().job.policy;
         while (true) {
             // Reset before reading the queue. A worker that races the read sets it again.
             driver.wake.reset();
-            if (run.policy.closed()) return;
+            if (policy.closed()) return;
             var ready: [1]Completion = undefined;
             const n = driver.answers.get(driver.io, &ready, 0) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
                 error.Closed => unreachable,
             };
-            if (n != 0) {
-                const id = ready[0].id;
-                defer if (ready[0].owned) |bytes| driver.gpa.free(bytes);
-                return switch (try ready[0].answer) {
-                    .value => |value| cell.resolve(.{ .id = id, .value = value }),
-                    .message => |message| cell.reject(.{ .id = id, .message = message }),
-                };
-            }
+            if (n != 0) return m.settle(ready[0].token, try ready[0].reply);
             driver.wake.waitTimeout(driver.io, timeout) catch |err| switch (err) {
                 error.Canceled => return error.Canceled,
-                error.Timeout => return cell.resolve(.{ .id = next.?.id }),
+                error.Timeout => {
+                    const fired = driver.timers.orderedRemove(next.?);
+                    return m.settle(fired.token, .fired);
+                },
             };
         }
     }
@@ -2267,6 +2159,8 @@ pub const Sandbox = struct {
         active: std.DoublyLinkedList = .{},
         pending: u32 = 0,
         slots: [max_pending]?*Branch = @splat(null),
+        /// The last work token any run of this sandbox issued (006-host-abi H3).
+        tokens: u64 = 0,
 
         // The same lock orders file commits, handler admission and revocation.
         fn acquire(self: *Shared, policy: *const Policy) error{ Closed, Limit }!void {
@@ -3687,31 +3581,18 @@ pub const Sandbox = struct {
         /// A fresh run's event hook. Sessions observe events through their own host.
         host: Host = .{},
         meter: Meter = .{},
-        nested: Io.Mutex = .init,
         /// A stop the driver decides before the cell ends. Never `ok`.
         stop: ?Outcome.Ending = null,
         node: std.DoublyLinkedList.Node = .{},
         wake: *Io.Event = undefined,
         /// The host the driver delivers to, set when the run starts. Children forward to it.
         delivered: Host = .{},
-        /// Serializes this run's events with messages its children forward from workers.
-        events: Io.Mutex = .init,
 
-        fn notify(self: *Job, host: Host, event: Event) Io.Cancelable!void {
-            self.events.lockUncancelable(self.shared.io);
-            defer self.events.unlock(self.shared.io);
+        // Only the control thread delivers, so events and forwarded messages never interleave.
+        fn notify(self: *Job, event: Event) Io.Cancelable!void {
             if (self.session) |session| session.emit(event);
+            const host = self.delivered;
             if (host.on_event) |hook| try hook(host.context, event);
-        }
-
-        // A child's message reaches the run that dispatched it. The child already charged it.
-        fn forward(context: ?*anyopaque, event: Event) Io.Cancelable!void {
-            const parent: *Job = @ptrCast(@alignCast(context.?));
-            if (event != .message) return;
-            parent.events.lockUncancelable(parent.shared.io);
-            defer parent.events.unlock(parent.shared.io);
-            if (parent.session) |session| session.emit(event);
-            if (parent.delivered.on_event) |hook| try hook(parent.delivered.context, event);
         }
 
         // Retain under the expiry lock. A callback may return before a delegated run starts.
@@ -3733,7 +3614,12 @@ pub const Sandbox = struct {
             return tree;
         }
 
-        fn fresh(self: *Job, source: []const u8) (Admission || Io.Cancelable)!Outcome {
+        // Open and start a fresh cell in `cell`, or return the stop that prevented it.
+        fn open(
+            self: *Job,
+            source: []const u8,
+            cell: *Cell,
+        ) (Admission || Io.Cancelable)!?Outcome.Ending {
             const shared = self.shared;
             const limits = self.policy.grants.limits;
             // A heap too small for the image stops the run at its heap limit, as a child does.
@@ -3743,8 +3629,8 @@ pub const Sandbox = struct {
                 defer tree.release();
                 const opened = backend.Cell.openChild(tree, limits.memory_bytes, limits.fuel);
                 break :raw opened catch |err| switch (err) {
-                    error.NoFuel => return .stopped(shared.allocator, .{ .limited = .fuel }),
-                    error.OutOfMemory => return .stopped(shared.allocator, heap_limit),
+                    error.NoFuel => return .{ .limited = .fuel },
+                    error.OutOfMemory => return heap_limit,
                     else => |other| return other,
                 };
             } else isolated: {
@@ -3754,24 +3640,40 @@ pub const Sandbox = struct {
                     shared.image,
                 );
                 break :isolated opened catch |err| switch (err) {
-                    error.OutOfMemory => return .stopped(shared.allocator, heap_limit),
+                    error.OutOfMemory => return heap_limit,
                     else => |other| return other,
                 };
             };
-            var cell = try Cell.init(.{
+            cell.* = try Cell.init(.{
                 .allocator = shared.allocator,
                 .shared = shared,
                 .policy = self.policy,
             }, raw);
+            self.start(cell, source) catch |err| {
+                cell.deinit();
+                return switch (err) {
+                    error.Closed => .cancelled,
+                    error.ReportLimit => .{ .limited = .output_bytes },
+                    else => |other| other,
+                };
+            };
+            assert(cell.steps != 0);
+            return null;
+        }
+
+        fn fresh(self: *Job, source: []const u8) (Admission || Io.Cancelable)!Outcome {
+            const gpa = self.shared.allocator;
+            var cell: Cell = undefined;
+            if (try self.open(source, &cell)) |ending| return .stopped(gpa, ending);
             defer cell.deinit();
-            return self.execute(&cell, source) catch |err| switch (err) {
-                error.Closed => .stopped(shared.allocator, .cancelled),
-                error.ReportLimit => .stopped(shared.allocator, .{ .limited = .output_bytes }),
+            return CellContext.drive(&cell, self.host, self) catch |err| switch (err) {
+                error.Closed => .stopped(gpa, .cancelled),
+                error.ReportLimit => .stopped(gpa, .{ .limited = .output_bytes }),
                 else => |other| return other,
             };
         }
 
-        fn execute(self: *Job, cell: *Cell, source: []const u8) (Error || Io.Cancelable)!Outcome {
+        fn start(self: *Job, cell: *Cell, source: []const u8) Error!void {
             const language: Language = if (self.shared.typescript) .ts else .js;
             const gpa = self.shared.allocator;
             const names = try self.policy.toolNames(gpa);
@@ -3785,7 +3687,6 @@ pub const Sandbox = struct {
                 .policy = self.policy,
             }) catch return error.OutOfMemory;
             try cell.update(cell.raw.startWithLanguage(init.written(), source, language));
-            return CellContext.drive(cell, self.host, self);
         }
 
         fn attach(self: *Job, wake: *Io.Event) void {
@@ -3926,32 +3827,6 @@ pub const Sandbox = struct {
             return .{ .message = if (std.mem.eql(u8, name, "Denied")) "Denied" else "Tool failed" };
         }
 
-        fn dispatch(self: *Job, call: Call, owned: *?[]const u8) Io.Cancelable!Answer {
-            const route = self.action(call).?;
-            if (route == .custom) return self.custom(route.custom, call) catch |err| switch (err) {
-                error.Canceled => return error.Canceled,
-                else => return refusal(err),
-            };
-            self.shared.acquire(self.policy) catch |err| return refusal(err);
-            defer self.shared.release();
-            if (route == .net) {
-                const answer = self.fetch(call.input, owned) catch |err| switch (err) {
-                    error.Canceled => return error.Canceled,
-                    else => return refusal(err),
-                };
-                if (answer == .message) return answer;
-            } else owned.* = self.builtin(route, call.input) catch |err| switch (err) {
-                error.Canceled => return error.Canceled,
-                else => return refusal(err),
-            };
-            if (!self.charge(owned.*.?.len, false)) {
-                self.shared.allocator.free(owned.*.?);
-                owned.* = null;
-                return .{ .message = "Limit" };
-            }
-            return .{ .value = owned.*.? };
-        }
-
         const Receipts = struct { store: *stores.Store, machine: []const u8, run: []const u8, sequence: u32 };
 
         // A named run on a stored sandbox numbers its fetch calls across the call tree.
@@ -3965,71 +3840,6 @@ pub const Sandbox = struct {
             defer meter.fetches += 1;
             assert(journal.valid(name));
             return .{ .store = owner.store, .machine = owner.id, .run = name, .sequence = meter.fetches };
-        }
-
-        const Hop = union(enum) { reply: journal.Outcome, refusal: []const u8 };
-
-        // A claimed hop goes out once. Its reply is saved before the guest sees it.
-        fn hop(self: *Job, arena: Allocator, url: []const u8, index: u8, record: ?Receipts) !Hop {
-            const transport = self.shared.network.?;
-            const gpa = self.shared.allocator;
-            const effect: journal.Effect = if (record) |r|
-                .{ .run = r.run, .sequence = r.sequence, .hop = index, .url = url }
-            else
-                undefined;
-            if (record) |r| switch (journal.claim(r.store, r.machine, arena, effect)) {
-                .fresh => {},
-                .saved => |saved| return .{ .reply = saved },
-                .conflict => return .{ .refusal = "Conflict" },
-                .limit => return .{ .refusal = "Limit" },
-                .uncertain => return .{ .refusal = "Uncertain" },
-            };
-            const request: Network.Hop = .{ .url = url, .allocator = gpa };
-            const response = switch (try transport.send(transport.context, self.shared.io, request)) {
-                .message => |text| return .{ .refusal = text },
-                .response => |response| response,
-            };
-            defer gpa.free(response.body);
-            defer gpa.free(response.location);
-            const moved = net.redirect(response.status) and response.location.len != 0;
-            if (!moved and response.body.len > net.max_body) return .{ .refusal = "Limit" };
-            const reply: journal.Outcome = .{
-                .status = response.status,
-                .location = if (moved) try arena.dupe(u8, response.location) else null,
-                .body = if (moved) "" else try arena.dupe(u8, response.body),
-            };
-            if (record) |r| if (!journal.finish(r.store, r.machine, arena, effect, reply))
-                return .{ .refusal = "Uncertain" };
-            return .{ .reply = reply };
-        }
-
-        // Each hop passes the grant before the transport sees it. A refusal is a message.
-        fn fetch(self: *Job, input: []const u8, owned: *?[]const u8) !Answer {
-            const gpa = self.shared.allocator;
-            var arena = Arena.init(gpa);
-            defer arena.deinit();
-            const scratch = arena.allocator();
-            const request = std.json.parseFromSliceLeaky(std.json.Value, scratch, input, .{}) catch
-                return .{ .message = "Denied" };
-            if (request != .object) return .{ .message = "Denied" };
-            const field = request.object.get("url") orelse return .{ .message = "Denied" };
-            if (field != .string) return .{ .message = "Denied" };
-            var url = field.string;
-            const record = self.receipts();
-            for (0..net.max_hops) |index| {
-                if (!net.granted(url, self.policy.grants.net)) return .{ .message = "Denied" };
-                const reply = switch (try self.hop(scratch, url, @intCast(index), record)) {
-                    .refusal => |text| return .{ .message = text },
-                    .reply => |reply| reply,
-                };
-                if (reply.location) |location| {
-                    url = try net.resolve(scratch, url, location);
-                    continue;
-                }
-                owned.* = try net.reply(gpa, reply.status, reply.body);
-                return .{ .value = owned.*.? };
-            }
-            return .{ .message = "Denied" };
         }
 
         const Request = struct {
@@ -4116,46 +3926,19 @@ pub const Sandbox = struct {
             return result;
         }
 
-        fn javascriptCall(self: *Job, scratch: Allocator, input: []const u8) ![]const u8 {
-            // Workers outlive the report arena. Decode against the pending call's owned bytes.
-            const request = try self.requestFor(scratch, input);
-            var child = request.child;
-            // Admission already reserved the call. Only the child advances the depth.
-            assert(child.depth < 16);
-            child.depth += 1;
-            child.meter = self.policy.meter orelse &self.meter;
-            child.parent_tree = self.meter.tree orelse self.policy.parent_tree;
-            var run: Job = .{
-                .shared = self.shared,
-                .policy = &child,
-                .inputs = .{ .context = request.context, .bytes = request.bytes },
-                .host = .{ .context = self, .on_event = forward },
-            };
-            var outcome = try run.fresh(request.source);
-            defer outcome.deinit();
-            var encoded = Io.Writer.Allocating.init(self.shared.allocator);
-            defer encoded.deinit();
-            try outcome.write(&encoded.writer);
-            return encoded.toOwnedSlice();
-        }
-
-        fn builtin(self: *Job, route: Route, input: []const u8) ![]const u8 {
+        // Private file calls run on the control thread, one at a time.
+        fn files(self: *Job, op: guest.Action, input: []const u8) ![]const u8 {
             const gpa = self.shared.allocator;
             var arena = Arena.init(gpa);
             defer arena.deinit();
-            const scratch = arena.allocator();
-            if (route == .exec) return self.javascriptCall(scratch, input);
-            // Serialize large file buffers, never a child that can wait for a sibling.
-            try self.nested.lock(self.shared.io);
-            defer self.nested.unlock(self.shared.io);
-            const files: guest = .{
+            const dispatcher: guest = .{
                 .files = .{ .view = self.policy.branch.? },
-                .scratch = scratch,
+                .scratch = arena.allocator(),
                 .size = @min(volume.max_file, self.policy.grants.limits.memory_bytes),
             };
             var encoded = Io.Writer.Allocating.init(gpa);
             defer encoded.deinit();
-            try files.dispatch(route.files, input, &encoded.writer);
+            try dispatcher.dispatch(op, input, &encoded.writer);
             return encoded.toOwnedSlice();
         }
 
@@ -4184,6 +3967,706 @@ pub const Sandbox = struct {
                 return false;
             }
             assert(self.stop == null);
+            return true;
+        }
+    };
+
+    /// Host work the step core leaves to its owner. A token is unique within the sandbox.
+    const Work = struct {
+        token: u64,
+        kind: Kind,
+
+        const Kind = union(enum) {
+            /// The action runs with the invocation, whose view expires when the token settles.
+            tool: struct { action: Action, invocation: Invocation },
+            /// The transport sends one checked hop to this URL.
+            fetch: []const u8,
+            /// The timer fires after this many milliseconds.
+            timer: u32,
+        };
+    };
+
+    // The step core under every run (006-host-abi): a tree of jobs whose host calls surface at
+    // the root as work. It never blocks or waits. Its owner runs each work item and settles it.
+    const Machine = struct {
+        shared: *Shared,
+        nodes: std.ArrayList(*Node) = .empty,
+        flights: std.ArrayList(Flight) = .empty,
+        /// Work reported since the owner last took it. H1: each host call enters it once.
+        work: std.ArrayList(Work) = .empty,
+        /// A `next` loop gathers the root's events and owns its host calls and manual timers.
+        loop: ?*Cell.Loop = null,
+
+        /// `slice` returns after a bounded number of rounds so the owner can check cancellation.
+        const Progress = enum { done, waiting, idle, slice };
+
+        /// The answer to one work item. The machine frees a response's location and body.
+        const Reply = union(enum) { answer: Answer, fetched: Network.Reply, fired };
+
+        const max_rounds = 64;
+
+        const Node = struct {
+            job: *Job,
+            cell: *Cell,
+            outcome: Outcome,
+            parent: ?*Node = null,
+            /// The parent's `js.exec` call this child answers.
+            call: u32 = 0,
+            seen: u64 = 0,
+            done: bool = false,
+            /// A child that failed inside the core. Its parent's call reads `Tool failed`.
+            broken: bool = false,
+            /// Admitted calls not yet dispatched, in report order.
+            queued: std.ArrayList(u32) = .empty,
+            child: ?*Child = null,
+        };
+
+        // A nested run owns its job, policy, cell and request copies.
+        const Child = struct { arena: Arena, policy: Policy, job: Job, cell: Cell };
+
+        const Flight = struct {
+            token: u64,
+            /// Null once its job ended. The owner can still hold the token, so the flight
+            /// keeps its bytes until it settles or the machine ends.
+            node: ?*Node,
+            id: u32,
+            kind: Kind,
+
+            const Kind = union(enum) { timer, child: *Node, tool: *Grant, fetch: *Fetch };
+        };
+
+        // A custom call's view and its own copies of the call's strings.
+        const Grant = struct {
+            policy: Policy = undefined,
+            tool: []const u8 = "",
+            input: []const u8 = "",
+            live: bool = false,
+        };
+
+        // A fetch call across its hops. It holds one admission until it answers.
+        const Fetch = struct { arena: Arena, url: []const u8 = "", hop: u8 = 0, record: ?Job.Receipts = null };
+
+        fn init(shared: *Shared, job: *Job, cell: *Cell) Error!Machine {
+            const gpa = shared.allocator;
+            var m: Machine = .{ .shared = shared };
+            const node = try gpa.create(Node);
+            errdefer gpa.destroy(node);
+            node.* = .{ .job = job, .cell = cell, .outcome = .{ .arena = .init(gpa) } };
+            try m.nodes.append(gpa, node);
+            assert(m.root() == node);
+            assert(m.flights.items.len == 0);
+            return m;
+        }
+
+        fn deinit(m: *Machine) void {
+            const gpa = m.shared.allocator;
+            for (m.flights.items) |flight| m.free(flight);
+            m.flights.deinit(gpa);
+            m.work.deinit(gpa);
+            var i = m.nodes.items.len;
+            while (i > 0) {
+                i -= 1;
+                m.destroy(m.nodes.items[i]);
+            }
+            m.nodes.deinit(gpa);
+            m.* = undefined;
+        }
+
+        fn root(m: *const Machine) *Node {
+            assert(m.nodes.items.len != 0);
+            return m.nodes.items[0];
+        }
+
+        /// The root's outcome, which the caller then owns.
+        fn take(m: *Machine) Outcome {
+            const node = m.root();
+            assert(node.done);
+            const outcome = node.outcome;
+            node.outcome = .{ .arena = .init(m.shared.allocator) };
+            return outcome;
+        }
+
+        /// True while the token's call still waits for the owner's reply.
+        fn live(m: *const Machine, token: u64) bool {
+            for (m.flights.items) |flight| {
+                if (flight.token == token) return flight.node != null;
+            }
+            return false;
+        }
+
+        fn waiting(m: *const Machine) bool {
+            for (m.flights.items) |flight| {
+                if (flight.node != null and flight.kind != .child) return true;
+            }
+            return false;
+        }
+
+        /// H4: return once the root ended, after `max_rounds`, or when every call that can
+        /// still move needs the owner.
+        fn step(m: *Machine) (Error || Io.Cancelable)!Progress {
+            for (0..max_rounds) |_| {
+                var progress = false;
+                // Children come after their parents, so a child moves before its parent reads
+                // its answer.
+                var i = m.nodes.items.len;
+                while (i > 0) {
+                    i -= 1;
+                    if (try m.advance(m.nodes.items[i])) progress = true;
+                }
+                try m.sweep();
+                if (m.root().done) return .done;
+                if (!progress) return if (m.waiting()) .waiting else .idle;
+            }
+            assert(!m.root().done);
+            return .slice;
+        }
+
+        /// H3: settle a token once. An unknown or dead token changes no job.
+        fn settle(m: *Machine, token: u64, reply: Reply) (Error || Io.Cancelable)!void {
+            const index = for (m.flights.items, 0..) |flight, i| {
+                if (flight.token == token) break i;
+            } else return m.discard(reply);
+            const flight = m.flights.orderedRemove(index);
+            assert(flight.kind != .child);
+            const node = flight.node orelse {
+                m.discard(reply);
+                return m.free(flight);
+            };
+            switch (flight.kind) {
+                .child => unreachable,
+                .timer => try m.answer(node, flight.id, .{ .value = "null" }),
+                .tool => |grant| {
+                    defer m.free(flight);
+                    m.retire(grant);
+                    const job = node.job;
+                    const reply_answer = reply.answer;
+                    const size = switch (reply_answer) {
+                        inline else => |data| data.len,
+                    };
+                    if (job.charge(size, false)) return m.answer(node, flight.id, reply_answer);
+                    // A revoked view's call reads as a failed tool, as other host errors do.
+                    const text = if (job.policy.closed()) "Tool failed" else "Limit";
+                    try m.answer(node, flight.id, .{ .message = text });
+                },
+                .fetch => |state| try m.landed(node, flight.id, state, reply.fetched),
+            }
+        }
+
+        fn discard(m: *Machine, reply: Reply) void {
+            if (reply != .fetched or reply.fetched != .response) return;
+            const gpa = m.shared.allocator;
+            gpa.free(reply.fetched.response.body);
+            gpa.free(reply.fetched.response.location);
+        }
+
+        fn destroy(m: *Machine, node: *Node) void {
+            const gpa = m.shared.allocator;
+            node.queued.deinit(gpa);
+            node.outcome.deinit();
+            if (node.child) |child| {
+                child.cell.deinit();
+                child.arena.deinit();
+                gpa.destroy(child);
+            }
+            gpa.destroy(node);
+        }
+
+        fn free(m: *Machine, flight: Flight) void {
+            const gpa = m.shared.allocator;
+            switch (flight.kind) {
+                .timer, .child => {},
+                .tool => |grant| {
+                    m.retire(grant);
+                    gpa.free(grant.tool);
+                    gpa.free(grant.input);
+                    gpa.destroy(grant);
+                },
+                .fetch => |state| m.drop(state),
+            }
+        }
+
+        fn drop(m: *Machine, state: *Fetch) void {
+            m.shared.release();
+            state.arena.deinit();
+            m.shared.allocator.destroy(state);
+        }
+
+        // Expire the invocation's view and return its admission.
+        fn retire(m: *Machine, grant: *Grant) void {
+            if (!grant.live) return;
+            grant.live = false;
+            const shared = m.shared;
+            {
+                shared.mutex.lockUncancelable(shared.io);
+                defer shared.mutex.unlock(shared.io);
+                const link = grant.policy.branch.?;
+                const b = link.branch();
+                assert(b.generation == link.generation);
+                assert(b.policy != null);
+                b.policy = null;
+                shared.wakeClosed();
+            }
+            shared.release();
+        }
+
+        fn nextToken(m: *Machine) u64 {
+            const shared = m.shared;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            shared.tokens += 1;
+            assert(shared.tokens != 0);
+            return shared.tokens;
+        }
+
+        // H1: a call enters the owner's work with its flight in one step.
+        fn issue(m: *Machine, node: *Node, id: u32, kind: Flight.Kind, work: Work.Kind) Error!void {
+            const gpa = m.shared.allocator;
+            try m.flights.ensureUnusedCapacity(gpa, 1);
+            try m.work.ensureUnusedCapacity(gpa, 1);
+            const token_id = m.nextToken();
+            m.flights.appendAssumeCapacity(.{ .token = token_id, .node = node, .id = id, .kind = kind });
+            m.work.appendAssumeCapacity(.{ .token = token_id, .kind = work });
+            assert(m.flights.items.len >= m.work.items.len or m.work.items.len != 0);
+        }
+
+        // A child's failure answers its parent's call. A root's failure fails the run.
+        fn advance(m: *Machine, node: *Node) (Error || Io.Cancelable)!bool {
+            if (node.done) return false;
+            if (node.parent == null) return m.move(node);
+            return m.move(node) catch |err| switch (err) {
+                error.Canceled => return error.Canceled,
+                else => |other| {
+                    try m.fail(node, other);
+                    return true;
+                },
+            };
+        }
+
+        fn fail(m: *Machine, node: *Node, err: Error) Error!void {
+            assert(node.parent != null);
+            if (node.done) return;
+            node.job.stop = switch (err) {
+                error.Closed => .cancelled,
+                error.ReportLimit => .{ .limited = .output_bytes },
+                else => null,
+            };
+            node.broken = node.job.stop == null;
+            try m.end(node);
+        }
+
+        fn move(m: *Machine, node: *Node) (Error || Io.Cancelable)!bool {
+            const job = node.job;
+            const cell = node.cell;
+            if (job.policy.closed()) {
+                job.stop = .cancelled;
+                try m.end(node);
+                return true;
+            }
+            if (cell.steps == node.seen) return false;
+            node.seen = cell.steps;
+            if (!try m.deliver(node)) {
+                try m.end(node);
+                return true;
+            }
+            switch (cell.current.status) {
+                .paused => {
+                    try cell.proceed();
+                    return true;
+                },
+                .ok, .failed, .limited => {
+                    try m.end(node);
+                    return true;
+                },
+                .waiting => {},
+            }
+            if (cell.current.pending.len > max_pending) {
+                job.stop = .{ .limited = .operations };
+                try m.end(node);
+                return true;
+            }
+            // The next loop never lends the cell's budget, since a lending cell cannot snapshot.
+            const lends = m.loop == null or node.parent != null;
+            if (lends and job.meter.tree == null) job.meter.tree = try cell.raw.share();
+            try m.queue(node);
+            try m.dispatch(node);
+            return true;
+        }
+
+        // Keep the prefix before a refusal. A child's messages reach the root's host.
+        fn deliver(m: *Machine, node: *Node) (Error || Io.Cancelable)!bool {
+            const job = node.job;
+            const events = node.cell.current.events;
+            if (node.parent == null) if (m.loop) |loop| return loop.gather(&node.outcome, job, events);
+            const gpa = m.shared.allocator;
+            for (events) |event| {
+                if (event == .call) {
+                    if (!job.admit(event.call)) return false;
+                    try node.queued.append(gpa, event.call.id);
+                }
+                if (node.parent == null) {
+                    try job.notify(event);
+                } else if (event == .message) try m.root().job.notify(event);
+                if (!try node.outcome.take(event, job)) {
+                    job.stop = .{ .limited = .output_bytes };
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        // A `next` loop's root reads every pending call, since a restored cell reports none.
+        fn queue(m: *Machine, node: *Node) Error!void {
+            const gpa = m.shared.allocator;
+            for (m.flights.items) |*flight| {
+                if (flight.node != node or flight.kind != .timer) continue;
+                if (node.cell.find(flight.id) == null) flight.node = null;
+            }
+            if (node.parent != null or m.loop == null) return;
+            for (node.cell.calls.items) |call| {
+                if (m.flying(node, call.id)) continue;
+                if (std.mem.indexOfScalar(u32, node.queued.items, call.id) != null) continue;
+                try node.queued.append(gpa, call.id);
+            }
+        }
+
+        fn flying(m: *const Machine, node: *const Node, id: u32) bool {
+            for (m.flights.items) |flight| {
+                if (flight.node == node and flight.id == id) return true;
+            }
+            return false;
+        }
+
+        // Start each queued call once. A call the core answers at once ends the pass, since its
+        // answer replaces the cell's report.
+        fn dispatch(m: *Machine, node: *Node) (Error || Io.Cancelable)!void {
+            const job = node.job;
+            const cell = node.cell;
+            const owner = node.parent == null and m.loop != null;
+            while (node.queued.items.len != 0) {
+                const id = node.queued.orderedRemove(0);
+                const index = cell.find(id) orelse continue;
+                const call = cell.calls.items[index];
+                if (call.timer_ms) |delay| {
+                    if (owner and m.loop.?.timers == .manual) continue;
+                    try m.issue(node, id, .timer, .{ .timer = delay });
+                    continue;
+                }
+                const route = job.action(call) orelse {
+                    if (owner or !cell.raw.session) continue;
+                    const gpa = m.shared.allocator;
+                    const message = try gpa.print("Unknown tool: {s}", .{call.tool});
+                    defer gpa.free(message);
+                    return m.answer(node, id, .{ .message = message });
+                };
+                if (owner and !job.admit(call)) return m.end(node);
+                const settled = switch (route) {
+                    .files => |op| try m.files(node, call, op),
+                    .exec => try m.spawn(node, call),
+                    .net => try m.fetch(node, call),
+                    .custom => |handler| try m.tool(node, call, handler),
+                };
+                if (settled) return;
+            }
+        }
+
+        fn answer(m: *Machine, node: *Node, id: u32, reply: Answer) (Error || Io.Cancelable)!void {
+            const result = switch (reply) {
+                .value => |value| node.cell.resolve(.{ .id = id, .value = value }),
+                .message => |message| node.cell.reject(.{ .id = id, .message = message }),
+            };
+            result catch |err| {
+                if (node.parent == null) return err;
+                try m.fail(node, err);
+            };
+        }
+
+        fn files(m: *Machine, node: *Node, call: Call, op: guest.Action) (Error || Io.Cancelable)!bool {
+            const job = node.job;
+            const gpa = m.shared.allocator;
+            var owned: ?[]const u8 = null;
+            defer if (owned) |bytes| gpa.free(bytes);
+            const result: Answer = result: {
+                m.shared.acquire(job.policy) catch |err| break :result Job.refusal(err);
+                defer m.shared.release();
+                const bytes = job.files(op, call.input) catch |err| break :result Job.refusal(err);
+                owned = bytes;
+                if (!job.charge(bytes.len, false)) break :result .{ .message = "Limit" };
+                break :result .{ .value = bytes };
+            };
+            try m.answer(node, call.id, result);
+            return true;
+        }
+
+        fn tool(m: *Machine, node: *Node, call: Call, handler: Action) (Error || Io.Cancelable)!bool {
+            const gpa = m.shared.allocator;
+            const job = node.job;
+            const grant = try gpa.create(Grant);
+            grant.* = .{};
+            const kind: Flight.Kind = .{ .tool = grant };
+            m.shared.acquire(job.policy) catch |err| {
+                m.free(.{ .token = 0, .node = null, .id = 0, .kind = kind });
+                try m.answer(node, call.id, Job.refusal(err));
+                return true;
+            };
+            job.invocation(&grant.policy) catch |err| {
+                m.shared.release();
+                m.free(.{ .token = 0, .node = null, .id = 0, .kind = kind });
+                try m.answer(node, call.id, Job.refusal(err));
+                return true;
+            };
+            grant.live = true;
+            errdefer m.free(.{ .token = 0, .node = null, .id = 0, .kind = kind });
+            grant.tool = try gpa.dupe(u8, call.tool);
+            grant.input = try gpa.dupe(u8, call.input);
+            var view = grant.policy.borrow();
+            view.fs.metered = true;
+            try m.issue(node, call.id, kind, .{ .tool = .{ .action = handler, .invocation = .{
+                .sandbox = view,
+                .id = call.id,
+                .name = grant.tool,
+                .input = grant.input,
+                .omitted = call.omitted,
+                .allocator = gpa,
+            } } });
+            return false;
+        }
+
+        // A nested `js.exec` runs as a child job. Its host calls reach the owner like the root's.
+        fn spawn(m: *Machine, node: *Node, call: Call) (Error || Io.Cancelable)!bool {
+            const gpa = m.shared.allocator;
+            const parent = node.job;
+            var arena = Arena.init(gpa);
+            const request = parent.requestFor(arena.allocator(), call.input) catch |err| {
+                arena.deinit();
+                try m.answer(node, call.id, Job.refusal(err));
+                return true;
+            };
+            const child = gpa.create(Child) catch |err| {
+                arena.deinit();
+                return err;
+            };
+            child.* = .{ .arena = arena, .policy = request.child, .job = undefined, .cell = undefined };
+            // Admission already reserved the call. Only the child advances the depth.
+            assert(child.policy.depth < 16);
+            child.policy.depth += 1;
+            child.policy.meter = parent.policy.meter orelse &parent.meter;
+            child.policy.parent_tree = parent.meter.tree orelse parent.policy.parent_tree;
+            child.job = .{
+                .shared = m.shared,
+                .policy = &child.policy,
+                .inputs = .{ .context = request.context, .bytes = request.bytes },
+            };
+            const ending = child.job.open(request.source, &child.cell) catch |err| {
+                child.arena.deinit();
+                gpa.destroy(child);
+                if (err == error.Canceled) return error.Canceled;
+                try m.answer(node, call.id, Job.refusal(err));
+                return true;
+            };
+            if (ending) |stop| {
+                child.arena.deinit();
+                gpa.destroy(child);
+                var stopped: Outcome = .stopped(gpa, stop);
+                defer stopped.deinit();
+                try m.respond(node, call.id, &stopped);
+                return true;
+            }
+            const kid = gpa.create(Node) catch |err| {
+                child.cell.deinit();
+                child.arena.deinit();
+                gpa.destroy(child);
+                return err;
+            };
+            kid.* = .{
+                .job = &child.job,
+                .cell = &child.cell,
+                .outcome = .{ .arena = .init(gpa) },
+                .parent = node,
+                .call = call.id,
+                .child = child,
+            };
+            m.nodes.append(gpa, kid) catch |err| {
+                m.destroy(kid);
+                return err;
+            };
+            const flight: Flight = .{ .token = m.nextToken(), .node = node, .id = call.id, .kind = .{ .child = kid } };
+            m.flights.append(gpa, flight) catch |err| {
+                _ = m.nodes.pop();
+                m.destroy(kid);
+                return err;
+            };
+            return false;
+        }
+
+        // The parent reads the child's result in JavaScript's spelling, charged as a reply.
+        fn respond(m: *Machine, node: *Node, id: u32, outcome: *const Outcome) (Error || Io.Cancelable)!void {
+            var encoded = Io.Writer.Allocating.init(m.shared.allocator);
+            defer encoded.deinit();
+            outcome.write(&encoded.writer) catch return error.OutOfMemory;
+            const text = encoded.written();
+            assert(text.len != 0);
+            if (!node.job.charge(text.len, false)) return m.answer(node, id, .{ .message = "Limit" });
+            try m.answer(node, id, .{ .value = text });
+        }
+
+        // H4: a job's end ends its open calls, and its children end with it.
+        fn end(m: *Machine, node: *Node) Error!void {
+            assert(!node.done);
+            node.done = true;
+            node.queued.clearRetainingCapacity();
+            for (m.flights.items) |*flight| {
+                if (flight.node != node) continue;
+                flight.node = null;
+                if (flight.kind == .tool) m.retire(flight.kind.tool);
+            }
+            if (node.broken) return;
+            const state = node.cell.state();
+            try node.outcome.keep(state, node.job);
+            try node.outcome.end(state, node.job.stop);
+        }
+
+        // Cancel the children of ended jobs, then answer each live parent and free the child.
+        fn sweep(m: *Machine) (Error || Io.Cancelable)!void {
+            for (m.nodes.items[1..]) |node| {
+                if (node.done or !node.parent.?.done) continue;
+                node.job.stop = .cancelled;
+                try m.end(node);
+            }
+            var i = m.nodes.items.len;
+            while (i > 1) {
+                i -= 1;
+                const node = m.nodes.items[i];
+                if (!node.done) continue;
+                _ = m.nodes.orderedRemove(i);
+                defer m.destroy(node);
+                const at = for (m.flights.items, 0..) |flight, f| {
+                    if (flight.kind == .child and flight.kind.child == node) break f;
+                } else unreachable;
+                _ = m.flights.orderedRemove(at);
+                const parent = node.parent.?;
+                if (parent.done) continue;
+                if (node.broken) {
+                    try m.answer(parent, node.call, .{ .message = "Tool failed" });
+                } else try m.respond(parent, node.call, &node.outcome);
+            }
+        }
+
+        fn fetch(m: *Machine, node: *Node, call: Call) (Error || Io.Cancelable)!bool {
+            const gpa = m.shared.allocator;
+            const job = node.job;
+            m.shared.acquire(job.policy) catch |err| {
+                try m.answer(node, call.id, Job.refusal(err));
+                return true;
+            };
+            const state = gpa.create(Fetch) catch |err| {
+                m.shared.release();
+                return err;
+            };
+            state.* = .{ .arena = .init(gpa) };
+            const scratch = state.arena.allocator();
+            const url: ?[]const u8 = url: {
+                const request = std.json.parseFromSliceLeaky(std.json.Value, scratch, call.input, .{}) catch
+                    break :url null;
+                if (request != .object) break :url null;
+                const field = request.object.get("url") orelse break :url null;
+                if (field != .string) break :url null;
+                break :url field.string;
+            };
+            state.url = url orelse return m.fetched(node, call.id, state, .{ .message = "Denied" });
+            state.record = job.receipts();
+            return m.hop(node, call.id, state);
+        }
+
+        fn effect(state: *const Fetch) journal.Effect {
+            const r = state.record.?;
+            return .{ .run = r.run, .sequence = r.sequence, .hop = state.hop, .url = state.url };
+        }
+
+        // Each hop passes the grant before the transport sees it. A claimed hop goes out once.
+        fn hop(m: *Machine, node: *Node, id: u32, state: *Fetch) (Error || Io.Cancelable)!bool {
+            const scratch = state.arena.allocator();
+            while (state.hop < net.max_hops) {
+                if (!net.granted(state.url, node.job.policy.grants.net))
+                    return m.fetched(node, id, state, .{ .message = "Denied" });
+                const r = state.record orelse {
+                    try m.issue(node, id, .{ .fetch = state }, .{ .fetch = state.url });
+                    return false;
+                };
+                const saved = switch (journal.claim(r.store, r.machine, scratch, effect(state))) {
+                    .fresh => {
+                        try m.issue(node, id, .{ .fetch = state }, .{ .fetch = state.url });
+                        return false;
+                    },
+                    .saved => |saved| saved,
+                    .conflict => return m.fetched(node, id, state, .{ .message = "Conflict" }),
+                    .limit => return m.fetched(node, id, state, .{ .message = "Limit" }),
+                    .uncertain => return m.fetched(node, id, state, .{ .message = "Uncertain" }),
+                };
+                if (try m.follow(state, saved)) |final| return m.fetched(node, id, state, final);
+            }
+            return m.fetched(node, id, state, .{ .message = "Denied" });
+        }
+
+        // A redirect moves to the next hop. Any other reply is the guest's response.
+        fn follow(m: *Machine, state: *Fetch, outcome: journal.Outcome) Error!?Answer {
+            _ = m;
+            const scratch = state.arena.allocator();
+            if (outcome.location) |location| {
+                state.url = net.resolve(scratch, state.url, location) catch |err| return Job.refusal(err);
+                state.hop += 1;
+                return null;
+            }
+            const value = net.reply(scratch, outcome.status, outcome.body) catch |err|
+                return Job.refusal(err);
+            return .{ .value = value };
+        }
+
+        // The reply to a hop is saved before the guest sees it.
+        fn landed(
+            m: *Machine,
+            node: *Node,
+            id: u32,
+            state: *Fetch,
+            reply_fetched: Network.Reply,
+        ) (Error || Io.Cancelable)!void {
+            const gpa = m.shared.allocator;
+            const response = switch (reply_fetched) {
+                .message => |text| {
+                    _ = try m.fetched(node, id, state, .{ .message = text });
+                    return;
+                },
+                .response => |response| response,
+            };
+            defer gpa.free(response.body);
+            defer gpa.free(response.location);
+            const scratch = state.arena.allocator();
+            const moved = net.redirect(response.status) and response.location.len != 0;
+            if (!moved and response.body.len > net.max_body) {
+                _ = try m.fetched(node, id, state, .{ .message = "Limit" });
+                return;
+            }
+            const outcome: journal.Outcome = .{
+                .status = response.status,
+                .location = if (moved) try scratch.dupe(u8, response.location) else null,
+                .body = if (moved) "" else try scratch.dupe(u8, response.body),
+            };
+            if (state.record) |r| if (!journal.finish(r.store, r.machine, scratch, effect(state), outcome)) {
+                _ = try m.fetched(node, id, state, .{ .message = "Uncertain" });
+                return;
+            };
+            if (try m.follow(state, outcome)) |final| {
+                _ = try m.fetched(node, id, state, final);
+                return;
+            }
+            _ = try m.hop(node, id, state);
+        }
+
+        fn fetched(m: *Machine, node: *Node, id: u32, state: *Fetch, reply_answer: Answer) (Error || Io.Cancelable)!bool {
+            defer m.drop(state);
+            var result = reply_answer;
+            if (result == .value and !node.job.charge(result.value.len, false))
+                result = .{ .message = "Limit" };
+            try m.answer(node, id, result);
             return true;
         }
     };
