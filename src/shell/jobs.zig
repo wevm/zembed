@@ -90,6 +90,8 @@ pub const Proc = struct {
     psub: bool = false,
     /// The bytes its standard input reads, which the process owns.
     input: []u8 = &.{},
+    /// A foreground nested shell, whose command counted as a child when it started.
+    foreground: bool = false,
 };
 
 /// A pipe between processes: a coprocess's or a named pipe's. Writers append to `out`, and
@@ -247,6 +249,7 @@ pub fn runForeground(sh: *Shell, cmd: *const syntax.Command, argv: []const Bytes
     p.pid = p.sh.env.pid;
     p.job = nextJob(k, sh.env.pid);
     p.sh.env.exec = true;
+    p.foreground = true;
     if (sh.env.fds[0]) |in| p.sh.env.fds[0] = in;
     p.sh.proc = p;
     try k.procs.append(gpa, p);
@@ -509,7 +512,18 @@ fn finish(k: *Kernel, p: *Proc) void {
     p.sig = p.sh.signal_end;
     if (p.pid != main_pid) p.sh.release();
     p.state = .done;
-    _ = k;
+    if (p.foreground) return;
+    for (k.procs.items) |q| {
+        if (q.state == .done or q.sh.env.pid != p.ppid) continue;
+        q.sh.childEnded();
+        // POSIX mode lets a trapped SIGCHLD end `wait`, with 128 plus the signal.
+        const trapped = q.sh.env.traps[17] != null;
+        if (q.state == .wait and trapped and q.sh.env.options.posix) {
+            q.targets.clearRetainingCapacity();
+            q.sh.status = 128 + 17;
+            q.state = .run;
+        }
+    }
 }
 
 /// Wakes the processes whose `wait` can return and whose substitutions no job holds.

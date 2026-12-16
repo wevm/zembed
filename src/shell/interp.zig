@@ -99,6 +99,9 @@ const max_refs = 16;
 /// The namerefs one lookup follows, bash's NAMEREF_MAX in variables.h.
 const max_nameref_depth = 8;
 
+/// The children a CHLD trap runs for at most, before the oldest merge as signals merge.
+const max_chld = 1024;
+
 /// The bytes a pipe holds before its writer receives SIGPIPE.
 const pipe_limit = 1 << 20;
 
@@ -229,6 +232,9 @@ pub const Env = struct {
     options: Options = .{},
     cwd: []u8,
     traps: [trap_count]?[]u8 = @splat(null),
+    /// The children that ended since the CHLD trap last ran, whose traps run between
+    /// commands.
+    chld: u32 = 0,
     fds: [max_fd]?Open = @splat(null),
     dirs: std.ArrayList([]u8) = .empty,
     umask: u32 = 0o022,
@@ -1671,6 +1677,8 @@ pub const Shell = struct {
                 if (s.loops) |n| sh.loops = n;
                 if (s.level) |n| sh.subshell = n;
                 sh.restore(s.saved);
+                // A nested shell counted as a child when the command started.
+                if (!s.fresh) sh.childEnded();
             },
         }
         sh.cond = f.cond;
@@ -1705,6 +1713,7 @@ pub const Shell = struct {
         sh.gpa.destroy(c.out);
         if (!c.funsub) {
             sh.restore(c.saved);
+            sh.childEnded();
             return captured;
         }
         if (c.reply) {
@@ -1905,6 +1914,7 @@ pub const Shell = struct {
         if (sh.kernel) |k| copy.pid = k.newPid();
         copy.ppid = sh.env.pid;
         copy.exec = false;
+        copy.chld = 0;
         assert(copy.top == sh.env.top);
         return copy;
     }
@@ -2058,6 +2068,31 @@ pub const Shell = struct {
         return false;
     }
 
+    /// Counts a child process that ended, for the CHLD trap, as bash's waitchld does.
+    pub fn childEnded(sh: *Shell) void {
+        assert(sh.frames.items.len <= max_frames);
+        if (sh.env.traps[17] == null) return;
+        if (sh.env.chld < max_chld) sh.env.chld += 1;
+        assert(sh.env.chld <= max_chld);
+    }
+
+    /// Runs the CHLD trap once for a child that ended, between two commands and outside any
+    /// trap, as bash runs pending traps. Returns whether it pushed the trap.
+    fn chldTrap(sh: *Shell) Error!bool {
+        assert(sh.frames.items.len > 0);
+        if (sh.env.chld == 0 or sh.trap_depth > 0) return false;
+        const top = sh.topFrame().kind;
+        if (top != .list and top != .program) return false;
+        sh.env.chld -= 1;
+        const text = sh.env.traps[17] orelse {
+            sh.env.chld = 0;
+            return false;
+        };
+        if (text.len == 0) return false;
+        try sh.pushTrap(text);
+        return true;
+    }
+
     /// Sends the shell a signal, which its trap or default action handles next.
     pub fn setSignal(sh: *Shell, sig: u32) void {
         assert(sig < trap_count);
@@ -2092,6 +2127,7 @@ pub const Shell = struct {
                 try sh.deliverSignal();
                 continue;
             }
+            if (try sh.chldTrap()) continue;
             try sh.step();
             jobs.preempt(sh);
         }
@@ -3996,6 +4032,8 @@ pub const Shell = struct {
     fn external(sh: *Shell, index: u32, argv: []const Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
+        // bash forks for the command before it searches, so even one not found is a child.
+        sh.childEnded();
         const a = sh.alloc();
         const name = argv[0];
         if (name.len == 0) {
