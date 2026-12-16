@@ -190,8 +190,10 @@ impl Host {
                 }
                 true
             }
-            "write" | "append" | "mkdir" | "remove" => writable(path("path")?),
-            "rename" => writable(path("from")?) && writable(path("to")?),
+            "write" | "append" | "mkdir" | "remove" | "chmod" | "chown" | "utimes" | "symlink" => {
+                writable(path("path")?)
+            }
+            "rename" | "link" => writable(path("from")?) && writable(path("to")?),
             _ => false,
         };
         if allowed { fs(input) } else { None }

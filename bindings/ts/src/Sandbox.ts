@@ -391,12 +391,23 @@ function guestFiles(fs: Files, method: keyof Files, input: Json) {
       })
     }
     case 'rename':
+    case 'link':
     case 'cp':
     case 'copyFile': {
       if (typeof dest !== 'string') throw new HostError('unsupported')
-      if (method === 'rename') return fs.rename(path, dest)
+      if (method === 'rename' || method === 'link') return fs[method](path, dest)
       return fs[method](path, dest, args)
     }
+    case 'chmod':
+      return fs.chmod(path, args.mode as number)
+    case 'chown':
+      return fs.chown(path, args.uid as number, args.gid as number)
+    case 'utimes':
+      // Guests send Node's numeric seconds, as the Rust and Zig guest routes read them.
+      return fs.utimes(path, args.atime as number, args.mtime as number)
+    case 'symlink':
+      if (typeof args.target !== 'string') throw new HostError('unsupported')
+      return fs.symlink(args.target, path)
     case 'truncate':
       return fs.truncate(path, args.length as number)
     case 'readdir':
@@ -959,6 +970,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     ).create({
       ...input,
       ...fs,
+      clock: sources.clock?.wall,
       claim,
       id,
       shell: !!sh,
@@ -1145,6 +1157,7 @@ export class HostError extends Error {
     | 'invalid-text'
     | 'is-directory'
     | 'limit'
+    | 'loop'
     | 'mismatch'
     | 'not-directory'
     | 'not-empty'

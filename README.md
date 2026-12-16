@@ -174,6 +174,19 @@ await sandbox.fs.edit(file, { oldText: '21', newText: '24' })
 console.log(await sandbox.fs.readFile('price.txt', 'utf8'))
 ```
 
+Files keep modes, times, owners and links, so `stat`, `ls -l` and `test -x` agree in every SDK, script and shell.
+
+```ts
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create({ files: { '/work/run.sh': 'echo hi' } })
+
+// Mark a script executable and point a link at it.
+await sandbox.fs.chmod('run.sh', 0o755)
+await sandbox.fs.symlink('run.sh', 'latest')
+console.log((await sandbox.fs.stat('latest')).mode.toString(8)) // 100755
+```
+
 Guides: [files](https://zembed.sh/docs/files) · [edits](https://zembed.sh/docs/edits) · [Node `fs`](https://zembed.sh/docs/node-fs) · [backends](https://zembed.sh/docs/backends) · [compared to alternatives](COMPARISON.md#filesystem)
 
 ### Custom tools

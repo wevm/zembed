@@ -74,8 +74,14 @@ The owner holds the only mutable root. With a [store](../005-store/README.md), i
 each edited piece and reuses unchanged digests. A refused publication stops access to the
 private proposal. Restore reconstructs the last committed root and preserves piece boundaries.
 
-The catalog lists every file and its leaf references. Each publication rewrites the catalog,
-even for one byte. Open handles, links, forks and multiple working roots remain proposals.
+The catalog lists every file, its metadata and its leaf references. Each publication rewrites
+the catalog, even for one byte. Open handles, forks and multiple working roots remain proposals.
+
+Each file and directory keeps a mode, an owner, a group and four nanosecond times. A write stamps
+the modification time from the sandbox clock, or from a deterministic cell's own clock. Hard links
+share one file's bytes and metadata. A symbolic link stores its target as bytes. Resolution
+follows at most 40 links, then fails with `ELOOP`. Each link it follows needs the grant for both
+its own path and its target. A backend keeps no metadata and reports defaults.
 
 The [benchmarks](../../../bench/METHOD.md#measure-private-files) compare warm reads and
 writes on 64 KiB and 8 MiB files through the Zig, Rust and TypeScript SDKs.
@@ -94,7 +100,7 @@ Private state, indexed by a tree root and a job:
 The [filesystem tool](../002-volume/README.md#file-surfaces) uses the names from
 [Node’s `fs`](https://nodejs.org/api/fs.html#promises-api): `stat`, `readdir`, `readFile`,
 `writeFile`, `appendFile`, `mkdir`, `rm`, `rename`, `link`, `symlink` and `readlink`.
-Zembed adds `setMetadata` and takes options objects under `sandbox.fs`.
+Zembed adds `chmod`, `chown`, `utimes` and `lstat`, and takes options objects under `sandbox.fs`.
 
 Paths accept bytes or UTF-8 strings.
 Reject NUL. A relative path starts at the view's directory. Never consult the host cwd.

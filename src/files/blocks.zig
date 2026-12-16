@@ -212,8 +212,47 @@ pub fn validText(data: []const u8) bool {
     return std.unicode.utf8ValidateSlice(rest);
 }
 
+/// The `st_mode` type bits of each entry kind.
+pub const mode_type = 0o170000;
+pub const mode_file = 0o100000;
+pub const mode_directory = 0o040000;
+pub const mode_link = 0o120000;
+
+/// Inode metadata. Times count nanoseconds since the Unix epoch on the host's clock.
+pub const Meta = struct {
+    mode: u32 = mode_file | 0o644,
+    uid: u32 = 0,
+    gid: u32 = 0,
+    nlink: u32 = 1,
+    atime: i64 = 0,
+    mtime: i64 = 0,
+    ctime: i64 = 0,
+    birthtime: i64 = 0,
+
+    /// A fresh entry of one kind, with every time at `now`.
+    pub fn fresh(mode: u32, now: i64) Meta {
+        assert(mode & mode_type != 0);
+        assert(mode & ~@as(u32, mode_type | 0o7777) == 0);
+        const nlink: u32 = if (mode & mode_type == mode_directory) 2 else 1;
+        return .{
+            .mode = mode,
+            .nlink = nlink,
+            .atime = now,
+            .mtime = now,
+            .ctime = now,
+            .birthtime = now,
+        };
+    }
+
+    pub fn isLink(self: Meta) bool {
+        return self.mode & mode_type == mode_link;
+    }
+};
+
 pub const File = struct {
     revision: u32 = 0,
+    /// Hard links share one file, and so its metadata.
+    meta: Meta = .{},
     blocks: std.ArrayList(Block) = .empty,
     head: u32 = 0,
     origin: Counts = @splat(0),

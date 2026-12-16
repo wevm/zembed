@@ -4,6 +4,8 @@ const { fs, FileHandle } = (() => {
 const S_IFMT = 0o170000;
 const S_IFDIR = 0o040000;
 const S_IFREG = 0o100000;
+const S_IFLNK = 0o120000;
+const MAX_HOPS = 40;
 const constants = {
   F_OK: 0,
   R_OK: 4,
@@ -22,10 +24,11 @@ const constants = {
   S_IFMT,
   S_IFREG,
   S_IFDIR,
+  S_IFLNK,
   UV_DIRENT_FILE: 1,
   UV_DIRENT_DIR: 2,
 };
-const ERRNO = { ENOENT: -2, EBADF: -9, EEXIST: -17, EXDEV: -18, ENOTDIR: -20, EISDIR: -21, EINVAL: -22, ENOSYS: -38, ENOTEMPTY: -39 };
+const ERRNO = { EPERM: -1, ENOENT: -2, EBADF: -9, EEXIST: -17, EXDEV: -18, ENOTDIR: -20, EISDIR: -21, EINVAL: -22, ENOSYS: -38, ENOTEMPTY: -39, ELOOP: -40 };
 const DESCRIPTIONS = {
   EXDEV: "cross-device link not permitted",
   ENOENT: "no such file or directory",
@@ -36,6 +39,8 @@ const DESCRIPTIONS = {
   EINVAL: "invalid argument",
   ENOSYS: "function not implemented",
   ENOTEMPTY: "directory not empty",
+  ELOOP: "too many symbolic links encountered",
+  EPERM: "operation not permitted",
 };
 
 let inodes = 0;
@@ -53,6 +58,11 @@ function directory(mode = 0o777, time = now()) {
 function file(data, mode = 0o666) {
   const time = now();
   return { kind: "file", data, mode: S_IFREG | (mode & 0o7777 & ~0o022), ino: ++inodes, nlink: 1, atime: time, mtime: time, ctime: time, birthtime: time, made: epoch };
+}
+
+function symlink(target) {
+  const time = now();
+  return { kind: "link", target, mode: S_IFLNK | 0o777, ino: ++inodes, nlink: 1, atime: time, mtime: time, ctime: time, birthtime: time, made: epoch };
 }
 
 let epoch = 0;
@@ -94,14 +104,42 @@ function scoped(fn) {
   };
 }
 
+// A host entry carries the volume's metadata. An entry without it, such as a directory above
+// the grant, keeps the adapter's own.
 function fetchRemote(path) {
   let answer = snapshot?.get(path);
   if (answer === undefined) {
     const raw = ask({ op: "read", path });
-    answer = raw.kind === "file" ? { kind: "file", bytes: new Uint8Array(Buffer.from(raw.data ?? "", "base64")) } : { kind: raw.kind === "dir" ? "dir" : "none" };
+    const kind = raw.kind === "file" || raw.kind === "dir" || raw.kind === "link" ? raw.kind : "none";
+    answer = { kind };
+    if (kind === "file") answer.bytes = new Uint8Array(Buffer.from(raw.data ?? "", "base64"));
+    if (kind === "link") answer.target = String(raw.target);
+    if (typeof raw.mode === "number") {
+      answer.meta = { mode: raw.mode, uid: raw.uid, gid: raw.gid, nlink: raw.nlink, atime: raw.atimeMs, mtime: raw.mtimeMs, ctime: raw.ctimeMs, birthtime: raw.birthtimeMs };
+    }
     snapshot?.set(path, answer);
   }
   return answer;
+}
+
+const metaKeys = ["mode", "uid", "gid", "nlink", "atime", "mtime", "ctime", "birthtime"];
+
+// A live entry reads its metadata from the host. The host stamps its own times on writes.
+function liveMeta(node, path) {
+  node.path = path;
+  for (const key of metaKeys) {
+    const fallback = node[key];
+    delete node[key];
+    Object.defineProperty(node, key, {
+      configurable: true,
+      enumerable: true,
+      get() {
+        return fetchRemote(this.path).meta?.[key] ?? fallback;
+      },
+      set() {},
+    });
+  }
+  return node;
 }
 
 function listRemote(path) {
@@ -114,9 +152,10 @@ function listRemote(path) {
   return entries;
 }
 
+// Every change carries the cell's clock, which the host stamps as the file's times.
 function tell(request) {
   snapshot?.clear();
-  return ask(request);
+  return ask({ ...request, time: now() });
 }
 
 function writeRemote(path, bytes) {
@@ -136,7 +175,7 @@ function appendRemote(path, bytes) {
 function makeLive(node, path) {
   delete node.data;
   node.live = true;
-  node.path = path;
+  liveMeta(node, path);
   Object.defineProperty(node, "data", {
     configurable: true,
     enumerable: true,
@@ -159,7 +198,13 @@ function remoteDirectory(path, seed) {
   const node = directory(0o755);
   node.live = true;
   node.entries = new RemoteEntries(path, seed);
-  return node;
+  return liveMeta(node, path);
+}
+
+function liveLink(path, target) {
+  const node = symlink(target);
+  node.live = true;
+  return liveMeta(node, path);
 }
 
 function fresh(node) {
@@ -181,11 +226,14 @@ class RemoteEntries extends Map {
     const cached = super.get(name);
     if (fresh(cached)) return;
     const path = under(this.path, name);
-    const kind = fetchRemote(path).kind;
+    const answer = fetchRemote(path);
+    const kind = answer.kind;
     if (kind === "file") {
       if (!(cached?.live && cached.kind === "file")) super.set(name, liveFile(path));
     } else if (kind === "dir") {
       if (!(cached?.live && cached.kind === "dir")) super.set(name, remoteDirectory(path));
+    } else if (kind === "link") {
+      if (!(cached?.live && cached.kind === "link" && cached.target === answer.target)) super.set(name, liveLink(path, answer.target));
     } else if (cached !== undefined) super.delete(name);
   }
 
@@ -200,9 +248,11 @@ class RemoteEntries extends Map {
     for (const [name, kind] of listed) {
       if (this.#gone.get(name) === epoch) continue;
       const cached = super.get(name);
-      if (fresh(cached) || (cached?.live && cached.kind === (kind === "dir" ? "dir" : "file"))) continue;
+      const wanted = kind === "dir" || kind === "link" ? kind : "file";
+      if (fresh(cached) || (cached?.live && cached.kind === wanted)) continue;
       const path = under(this.path, name);
-      super.set(name, kind === "dir" ? remoteDirectory(path) : liveFile(path));
+      if (wanted === "link") super.set(name, liveLink(path, fetchRemote(path).target));
+      else super.set(name, wanted === "dir" ? remoteDirectory(path) : liveFile(path));
     }
   }
 
@@ -262,9 +312,8 @@ class RemoteEntries extends Map {
 }
 
 function relocate(node, path) {
-  if (node.kind === "file") {
-    if (node.live) node.path = path;
-  } else if (node.entries instanceof RemoteEntries) node.entries.relocate(path);
+  if (node.live) node.path = path;
+  if (node.entries instanceof RemoteEntries) node.entries.relocate(path);
 }
 
 let attached = false;
@@ -321,18 +370,62 @@ function parts(absolute) {
   return absolute.split("/").filter((part) => part !== "" && part !== ".");
 }
 
-function lookup(path, syscall) {
+// Follow every link before the last component, and the last one when `follow` is set. A
+// target may name `..`, so the walk keeps its stack of directories.
+function walk(names, syscall, shown, follow) {
+  const pending = names.slice().reverse();
+  const stack = [];
+  let node = root;
+  let hops = 0;
+  while (pending.length > 0) {
+    const part = pending.pop();
+    if (part === "..") {
+      stack.pop();
+      node = stack.length > 0 ? stack[stack.length - 1].node : root;
+      continue;
+    }
+    if (node.kind !== "dir") throw fsError("ENOTDIR", syscall, shown);
+    const next = node.entries.get(part);
+    if (next === undefined) throw fsError("ENOENT", syscall, shown);
+    if (next.kind === "link" && (pending.length > 0 || follow)) {
+      if (++hops > MAX_HOPS) throw fsError("ELOOP", syscall, shown);
+      if (next.target.startsWith("/")) {
+        stack.length = 0;
+        node = root;
+      }
+      pending.push(...parts(next.target).reverse());
+      continue;
+    }
+    stack.push({ name: part, node: next });
+    node = next;
+  }
+  return { node, path: "/" + stack.map((entry) => entry.name).join("/") };
+}
+
+function lookup(path, syscall, follow = true) {
   attach();
   const shown = toPath(path);
-  const absolute = resolvePath(shown);
-  let node = root;
-  for (const part of parts(absolute)) {
-    if (node.kind !== "dir") throw fsError("ENOTDIR", syscall, shown);
-    node = node.entries.get(part);
-    if (node === undefined) throw fsError("ENOENT", syscall, shown);
-  }
+  const { node } = walk(parts(resolvePath(shown)), syscall, shown, follow);
   if (node.kind !== "dir" && /\/\.?$/.test(shown)) throw fsError("ENOTDIR", syscall, shown);
   return node;
+}
+
+// The real path of an entry, or of a missing one below an existing directory. Without
+// `follow` a final link names itself.
+function realOf(path, follow = true) {
+  const names = parts(resolvePath(toPath(path)));
+  if (follow) {
+    try {
+      return walk(names, "realpath", path, true).path;
+    } catch {}
+  }
+  const name = names.pop();
+  if (name === undefined) return "/";
+  try {
+    return under(walk(names, "realpath", path, true).path, name);
+  } catch {
+    return resolvePath(toPath(path));
+  }
 }
 
 function find(path) {
@@ -348,12 +441,7 @@ function parentOf(path, syscall) {
   const shown = toPath(path);
   const names = parts(resolvePath(shown));
   const name = names.pop();
-  let node = root;
-  for (const part of names) {
-    if (node.kind !== "dir") throw fsError("ENOTDIR", syscall, shown);
-    node = node.entries.get(part);
-    if (node === undefined) throw fsError("ENOENT", syscall, shown);
-  }
+  const { node } = walk(names, syscall, shown, true);
   if (node.kind !== "dir") throw fsError("ENOTDIR", syscall, shown);
   return { parent: node, name, shown };
 }
@@ -387,12 +475,12 @@ class Stats {
     this.dev = 1;
     this.mode = node.mode;
     this.nlink = node.nlink;
-    this.uid = 0;
-    this.gid = 0;
+    this.uid = node.uid ?? 0;
+    this.gid = node.gid ?? 0;
     this.rdev = 0;
     this.blksize = 4096;
     this.ino = node.ino;
-    this.size = node.kind === "file" ? node.data.length : 4096;
+    this.size = node.kind === "file" ? node.data.length : node.kind === "link" ? Buffer.byteLength(node.target) : 4096;
     this.blocks = Math.ceil(this.size / 512);
     this.atimeMs = node.atime;
     this.mtimeMs = node.mtime;
@@ -413,7 +501,7 @@ class Stats {
   }
 
   isSymbolicLink() {
-    return false;
+    return (this.mode & S_IFMT) === S_IFLNK;
   }
 
   isBlockDevice() {
@@ -450,7 +538,7 @@ class Dirent {
   }
 
   isSymbolicLink() {
-    return false;
+    return this.kind === "link";
   }
 
   isBlockDevice() {
@@ -496,7 +584,7 @@ function statSync(path, options) {
 function lstatSync(path, options) {
   let node;
   try {
-    node = lookup(path, "lstat");
+    node = lookup(path, "lstat", false);
   } catch (error) {
     if (options?.throwIfNoEntry === false && (error.code === "ENOENT" || error.code === "ENOTDIR")) return undefined;
     throw error;
@@ -564,12 +652,16 @@ function flagsOf(flag, fallback) {
 }
 
 function openNode(path, flags, mode, syscall) {
+  // A final link opens its target, which a create makes when it is missing.
+  const first = parentOf(path, syscall);
+  if (first.name !== undefined && first.parent.entries.get(first.name)?.kind === "link") path = realOf(path);
   const { parent, name, shown } = parentOf(path, syscall);
   if (name === undefined) {
     if (flags.write) throw fsError("EISDIR", syscall, shown);
     return root;
   }
   let node = parent.entries.get(name);
+  if (node?.kind === "link") throw fsError("ENOENT", syscall, shown);
   if (node !== undefined) {
     if (flags.create && flags.exclusive) throw fsError("EEXIST", syscall, shown);
     if (node.kind === "dir") {
@@ -834,47 +926,71 @@ function timeOf(value) {
   return value * 1000;
 }
 
-function utimesSync(path, atime, mtime) {
-  const node = lookup(path, "utime");
+// A live entry's metadata belongs to the host, so a change goes there.
+function setTimes(node, atime, mtime) {
+  if (node.live) return void tell({ op: "utimes", path: node.path, atime: timeOf(atime), mtime: timeOf(mtime) });
   node.atime = timeOf(atime);
   node.mtime = timeOf(mtime);
-}
-
-function futimesSync(fd, atime, mtime) {
-  const node = descriptor(fd, "futime").node;
-  node.atime = timeOf(atime);
-  node.mtime = timeOf(mtime);
-}
-
-function chmodSync(path, mode) {
-  const node = lookup(path, "chmod");
-  node.mode = (node.mode & S_IFMT) | ((typeof mode === "string" ? parseInt(mode, 8) : mode) & 0o7777);
   node.ctime = now();
 }
 
-function fchmodSync(fd, mode) {
-  const node = descriptor(fd, "fchmod").node;
-  node.mode = (node.mode & S_IFMT) | ((typeof mode === "string" ? parseInt(mode, 8) : mode) & 0o7777);
+function utimesSync(path, atime, mtime) {
+  setTimes(lookup(path, "utime"), atime, mtime);
 }
 
-function chownSync(path) {
-  lookup(path, "chown");
+function futimesSync(fd, atime, mtime) {
+  setTimes(descriptor(fd, "futime").node, atime, mtime);
+}
+
+function setMode(node, mode) {
+  const bits = (typeof mode === "string" ? parseInt(mode, 8) : mode) & 0o7777;
+  if (node.live) return void tell({ op: "chmod", path: node.path, mode: bits });
+  node.mode = (node.mode & S_IFMT) | bits;
+  node.ctime = now();
+}
+
+function chmodSync(path, mode) {
+  setMode(lookup(path, "chmod"), mode);
+}
+
+function fchmodSync(fd, mode) {
+  setMode(descriptor(fd, "fchmod").node, mode);
+}
+
+function setOwner(node, uid, gid) {
+  if (node.live) return void tell({ op: "chown", path: node.path, uid, gid });
+  node.uid = uid;
+  node.gid = gid;
+  node.ctime = now();
+}
+
+function chownSync(path, uid, gid) {
+  setOwner(lookup(path, "chown"), uid, gid);
 }
 
 function realpathSync(path) {
   lookup(path, "realpath");
-  return resolvePath(toPath(path));
+  return realOf(path);
 }
 realpathSync.native = realpathSync;
 
-function readlinkSync(path) {
-  lookup(path, "readlink");
-  throw fsError("EINVAL", "readlink", toPath(path));
+function readlinkSync(path, options) {
+  const node = lookup(path, "readlink", false);
+  if (node.kind !== "link") throw fsError("EINVAL", "readlink", toPath(path));
+  return encodingOf(options) === "buffer" ? Buffer.from(node.target) : node.target;
+}
+
+function symlinkSync(target, path) {
+  const shownTarget = toPath(target, "target");
+  const { parent, name, shown } = parentOf(path, "symlink");
+  if (name === undefined || parent.entries.has(name)) throw fsError("EEXIST", "symlink", shownTarget, shown);
+  parent.entries.set(name, symlink(shownTarget));
+  touch(parent);
 }
 
 function linkSync(existing, path) {
   sameDevice(existing, path, "link");
-  const node = lookup(existing, "link");
+  const node = lookup(existing, "link", false);
   if (node.kind === "dir") throw Object.assign(fsError("EISDIR", "link", toPath(existing), toPath(path)), { code: "EPERM", errno: -1 });
   const { parent, name, shown } = parentOf(path, "link");
   if (parent.entries.has(name)) throw fsError("EEXIST", "link", toPath(existing), shown);
@@ -978,12 +1094,26 @@ function mirrored(fn, after) {
   };
 }
 
-function mirror(path, deep = false) {
-  const absolute = resolvePath(path);
+function entryAt(absolute) {
+  try {
+    return lookup(absolute, "lstat", false);
+  } catch {
+    return undefined;
+  }
+}
+
+function mirror(path, deep = false, follow = true) {
+  const absolute = realOf(path, follow);
   if (temporary(absolute)) return;
-  const node = find(absolute);
+  const node = entryAt(absolute);
   if (node === undefined) tell({ op: "remove", path: absolute });
-  else if (node.kind === "dir") {
+  else if (node.kind === "link") {
+    if (!(node.live && node.path === absolute)) {
+      tell({ op: "symlink", path: absolute, target: node.target });
+      const { parent, name } = parentOf(absolute, "symlink");
+      parent.entries.set(name, liveLink(absolute, node.target));
+    }
+  } else if (node.kind === "dir") {
     tell({ op: "mkdir", path: absolute });
     liven(absolute);
     if (deep) for (const name of node.entries.keys()) mirror(under(absolute, name), true);
@@ -1009,6 +1139,14 @@ function liven(absolute) {
     }
     node = next;
   }
+}
+
+function linked(existing, path) {
+  const to = realOf(path, false);
+  if (temporary(to)) return;
+  tell({ op: "link", from: realOf(existing, false), to });
+  const { parent, name } = parentOf(to, "link");
+  parent.entries.set(name, liveFile(to));
 }
 
 function renamed(from, to) {
@@ -1038,7 +1176,8 @@ unlinkSync = mirrored(unlinkSync, ([path]) => mirror(toPath(path)));
 renameSync = mirrored(renameSync, ([from, to]) => renamed(from, to));
 copyFileSync = mirrored(copyFileSync, ([, to]) => mirror(toPath(to)));
 cpSync = mirrored(cpSync, ([, to]) => mirror(toPath(to), true));
-linkSync = mirrored(linkSync, ([, path]) => mirror(toPath(path)));
+linkSync = mirrored(linkSync, ([existing, path]) => linked(existing, path));
+symlinkSync = mirrored(symlinkSync, ([, path]) => mirror(toPath(path), false, false));
 existsSync = scoped(existsSync);
 accessSync = scoped(accessSync);
 statSync = scoped(statSync);
@@ -1066,6 +1205,7 @@ chownSync = scoped(chownSync);
 realpathSync = scoped(realpathSync);
 readlinkSync = scoped(readlinkSync);
 linkSync = scoped(linkSync);
+symlinkSync = scoped(symlinkSync);
 openSync = scoped(openSync);
 readSync = scoped(readSync);
 writeSync = scoped(writeSync);
@@ -1103,7 +1243,7 @@ const sync = {
   realpathSync,
   readlinkSync,
   linkSync,
-  symlinkSync: unsupported("symlinkSync"),
+  symlinkSync,
   openSync,
   closeSync,
   fsyncSync,

@@ -20,6 +20,8 @@ A backend answers seven synchronous calls on paths relative to its root, `/work`
 
 A refusal names its reason. TypeScript throws an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY` or `EACCES`. Zig returns the matching `Failure` error, and Rust the matching `Failure` variant. Any other failure reports `storage`, and the sandbox never retries a failed call.
 
+**Metadata.** A backend keeps no [metadata](#files). `stat` and `lstat` report mode `0o100644` for a file and `0o040755` for a directory, owner and group 0, and every time at the sandbox clock. `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`, and `readlink` with `invalid-path`.
+
 Versions come from a CRC32 of each file's bytes. An edit whose observation names the same bytes as the file commits, even after a reset to those bytes. Creation rejects a backend together with a [store](#persistence) as `unsupported`, since edits through a backend keep no receipts. [Permissions](#permissions) and `cwd` still apply on top of the backend.
 
 **Example: keep an invoice report in a map.** The backend keeps paths in a map, with a marker for directories. A script writes a total, the host reads it from storage, and then the storage corrects the file outside the sandbox.

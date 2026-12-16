@@ -1,7 +1,16 @@
 /** Translate SDK calls to the private volume ABI. One synchronous call owns the slab. @module */
 import type { Json } from '../Cell.js'
 import type { FileRequest } from './Policy.js'
-import type { Backend, Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
+import type {
+  Backend,
+  Bytes,
+  Commit,
+  Committed,
+  File,
+  Files,
+  Permissions,
+  Stats,
+} from '../Files.js'
 import { HostError } from '../Sandbox.js'
 import type { Store } from '../Sandbox.js'
 import type * as Shell from '../Shell.js'
@@ -34,6 +43,13 @@ const op = {
   truncate: 18,
   glob: 19,
   mkdtemp: 20,
+  chmod: 21,
+  utimes: 22,
+  symlink: 23,
+  readlink: 24,
+  lstat: 25,
+  link: 26,
+  chown: 27,
 } as const
 const errors: Readonly<Record<number, HostError['code']>> = {
   4: 'denied',
@@ -48,6 +64,7 @@ const errors: Readonly<Record<number, HostError['code']>> = {
   13: 'not-empty',
   14: 'already-exists',
   15: 'syntax',
+  16: 'loop',
   32: 'already-exists',
   33: 'corrupt',
   34: 'gap',
@@ -81,9 +98,13 @@ type Request = {
   retry?: { sequence: number; stream: string } | undefined
   start?: number
   end?: number
+  /** Milliseconds that replace the sandbox's clock, as Node `fs` in a cell sends them. */
+  time?: number | undefined
 }
 type Machine = {
   binding: string
+  /** The sandbox's wall clock in milliseconds. Without one, file times read the host's. */
+  clock?: (() => number) | undefined
   handle: number
   input?: Input | undefined
   name?: Uint8Array | undefined
@@ -193,6 +214,8 @@ function borrow(data: Uint8Array) {
 function call(machine: Machine, request: Request) {
   const { access, file } = request
   const { cwd, read, write } = access
+  // Read the clock before the slab holds this request, since a host clock may call back in.
+  const now = request.time ?? machine.clock?.() ?? Date.now()
   const path =
     typeof request.path === 'string' && request.path === machine.input?.path
       ? request.path
@@ -263,9 +286,10 @@ function call(machine: Machine, request: Request) {
         stream ? ptr + stop : 0,
         stream?.length ?? 0,
         retry?.sequence ?? 0,
+        typeof now === 'number' ? now : Number.NaN,
       ) >>> 0
     if (!machine.reply?.length || machine.reply.byteOffset !== reply)
-      machine.reply = new Uint32Array(wasm.memory.buffer, reply, 9)
+      machine.reply = new Uint32Array(wasm.memory.buffer, reply, 14)
   } finally {
     if (upload) machine.upload = undefined
   }
@@ -357,8 +381,57 @@ function names(reply: Uint32Array) {
   return reply[5] ? decoder.decode(data(reply)).split('\0') : []
 }
 
-function kind(reply: Uint32Array) {
-  return reply[4] ? 'directory' : 'file'
+// The reply's mode, links and owners follow its nine words, then four nanosecond times.
+function stats(reply: Uint32Array): Stats {
+  const times = new BigInt64Array(reply.buffer, reply.byteOffset + 56, 4)
+  const ms = (at: number) => {
+    const ns = times[at]!
+    return Number(ns / 1_000_000n) + Number(ns % 1_000_000n) / 1e6
+  }
+  const mode = reply[9]!
+  return {
+    atimeMs: ms(0),
+    birthtimeMs: ms(3),
+    ctimeMs: ms(2),
+    gid: reply[12]!,
+    mode,
+    mtimeMs: ms(1),
+    nlink: reply[10]!,
+    size: reply[3]!,
+    type: typeOf(mode),
+    uid: reply[11]!,
+  }
+}
+
+function typeOf(mode: number): Stats['type'] {
+  if ((mode & 0o170000) === 0o040000) return 'directory'
+  return (mode & 0o170000) === 0o120000 ? 'symlink' : 'file'
+}
+
+// Node reads a number as seconds.
+function milliseconds(time: number | Date) {
+  if (time instanceof Date) return time.getTime()
+  return typeof time === 'number' ? time * 1000 : Number.NaN
+}
+
+// The bridge reads both times as little-endian nanoseconds. Whole milliseconds stay exact.
+function times(atimeMs: number, mtimeMs: number) {
+  const b = new Uint8Array(16)
+  const view = new DataView(b.buffer)
+  for (const [at, ms] of [
+    [0, atimeMs],
+    [8, mtimeMs],
+  ] as const) {
+    if (!Number.isFinite(ms) || Math.abs(ms) > 9.2e12) throw new HostError('invalid-range')
+    const whole = Math.trunc(ms)
+    view.setBigInt64(at, BigInt(whole) * 1_000_000n + BigInt(Math.round((ms - whole) * 1e6)), true)
+  }
+  return b
+}
+
+function id(value: number) {
+  if (!Number.isInteger(value) || value < 0 || value > max) throw new HostError('invalid-range')
+  return value
 }
 
 function bind(machine: Machine, access: Access): Files {
@@ -372,6 +445,12 @@ function bind(machine: Machine, access: Access): Files {
     async appendFile(path, a) {
       const reply = call(machine, { access, op: op.append, path, a })
       return written(machine, reply)
+    },
+    async chmod(path, mode) {
+      call(machine, { access, op: op.chmod, path, start: id(mode) & 0o7777 })
+    },
+    async chown(path, uid, gid) {
+      call(machine, { access, op: op.chown, path, start: id(uid), end: id(gid) })
     },
     async copyFile(path, a, options = {}) {
       call(machine, { access, op: op.copy, path, a, start: options.exclusive ? 1 : 0 })
@@ -411,6 +490,12 @@ function bind(machine: Machine, access: Access): Files {
     async glob(path) {
       return names(call(machine, { access, op: op.glob, path }))
     },
+    async link(path, a) {
+      call(machine, { access, op: op.link, path, a: text(a) })
+    },
+    async lstat(path) {
+      return stats(call(machine, { access, op: op.lstat, path }))
+    },
     async mkdir(path, options = {}) {
       call(machine, { access, op: op.mkdir, path, whole: options.recursive ?? false })
     },
@@ -422,7 +507,9 @@ function bind(machine: Machine, access: Access): Files {
       if (!options.withFileTypes) return entries
       return entries.map((name) => ({
         name,
-        type: kind(stat(path === '.' ? name : `${path}/${name}`)),
+        type: stats(
+          call(machine, { access, op: op.lstat, path: path === '.' ? name : `${path}/${name}` }),
+        ).type,
       }))
     }) as Files['readdir'],
     readFile: (async (
@@ -440,6 +527,9 @@ function bind(machine: Machine, access: Access): Files {
         ? new TextDecoder(undefined, { ignoreBOM: true }).decode(data(reply))
         : new Uint8Array(data(reply))
     }) as Files['readFile'],
+    async readlink(path) {
+      return decoder.decode(data(call(machine, { access, op: op.readlink, path })))
+    },
     async readText(path, options = {}) {
       const { startLine = 1, lineCount = max } = options
       const reply = call(machine, {
@@ -481,14 +571,20 @@ function bind(machine: Machine, access: Access): Files {
       })
     },
     async stat(path) {
-      const reply = stat(path)
-      return { size: reply[3]!, type: kind(reply) }
+      return stats(stat(path))
+    },
+    async symlink(target, path) {
+      call(machine, { access, op: op.symlink, path: text(path), a: text(target) })
     },
     async truncate(path, length = 0) {
       call(machine, { access, op: op.truncate, path, start: index(length) })
     },
     async unlink(path) {
       call(machine, { access, op: op.remove, path, start: 2 })
+    },
+    async utimes(path, atime, mtime) {
+      const b = times(milliseconds(atime), milliseconds(mtime))
+      call(machine, { access, op: op.utimes, path, b })
     },
     async writeFile(path, data, options) {
       const mode = options?.mode
@@ -533,15 +629,24 @@ function fromBase64(text: string) {
 // Node runs inside the cell import. Only the independent volatile volume can answer synchronously.
 function provide(machine: Machine, access: Access, request: FileRequest): Json {
   if (machine.stored) throw new HostError('unsupported')
-  if (request.op === 'rename') {
-    call(machine, { access, op: op.rename, path: request.from, a: request.to })
+  // Writes stamp the cell's clock, so a deterministic cell repeats its file times.
+  const { time } = request
+  if ('from' in request) {
+    call(machine, { access, op: op[request.op], path: request.from, a: request.to, time })
     return {}
   }
   const { path } = request
   if (request.op === 'read') {
     try {
-      if (call(machine, { access, op: op.stat, path })[4]) return { kind: 'dir' }
-      return { kind: 'file', data: toBase64(data(call(machine, { access, op: op.read, path }))) }
+      const meta = stats(call(machine, { access, op: op.lstat, path }))
+      const { size: _, type, ...fields } = meta
+      if (type === 'directory') return { kind: 'dir', ...fields }
+      if (type === 'symlink') {
+        const target = decoder.decode(data(call(machine, { access, op: op.readlink, path })))
+        return { kind: 'link', target, ...fields }
+      }
+      const bytes = toBase64(data(call(machine, { access, op: op.read, path })))
+      return { kind: 'file', ...fields, data: bytes }
     } catch (error) {
       if (error instanceof HostError && error.code === 'not-found') return { kind: 'none' }
       throw error
@@ -551,21 +656,36 @@ function provide(machine: Machine, access: Access, request: FileRequest): Json {
     const entries = names(call(machine, { access, op: op.list, path }))
     return {
       entries: entries.map((name) => {
-        const entry = call(machine, { access, op: op.stat, path: `${path}/${name}` })
-        return [name, entry[4] ? 'dir' : 'file']
+        const entry = stats(call(machine, { access, op: op.lstat, path: `${path}/${name}` }))
+        return [name, { directory: 'dir', file: 'file', symlink: 'link' }[entry.type]]
       }),
     }
   }
-  if ('data' in request)
+  if (request.op === 'chmod')
+    call(machine, { access, op: op.chmod, path, start: request.mode & 0o7777, time })
+  else if (request.op === 'chown')
+    call(machine, { access, op: op.chown, path, start: request.uid, end: request.gid, time })
+  else if (request.op === 'utimes')
+    call(machine, { access, op: op.utimes, path, b: times(request.atime, request.mtime), time })
+  else if (request.op === 'symlink')
+    call(machine, { access, op: op.symlink, path, a: request.target, time })
+  else if ('data' in request)
     call(machine, {
       access,
       path,
       op: request.op === 'append' ? op.append : op.upsert,
       a: fromBase64(request.data),
+      time,
     })
   // The Node adapter checks recursion and existence before publishing the tree operation.
   else
-    call(machine, { access, path, op: request.op === 'mkdir' ? op.mkdir : op.remove, whole: true })
+    call(machine, {
+      access,
+      path,
+      op: request.op === 'mkdir' ? op.mkdir : op.remove,
+      whole: true,
+      time,
+    })
   return {}
 }
 
@@ -719,6 +839,8 @@ function serve(backend: Backend, wasm: Exports, call: number[]): number {
 export async function create(
   options: Options & {
     backend?: Backend | undefined
+    /** The sandbox's wall clock in milliseconds, which file times read. */
+    clock?: (() => number) | undefined
     root?: string | undefined
     files?: Readonly<Record<string, Bytes>>
     module?: WebAssembly.Module
@@ -762,7 +884,7 @@ export async function create(
   const wasm = instance.exports as unknown as Exports
   const handle = wasm.zfs_open()
   if (!handle) throw new HostError('limit')
-  const machine: Machine = { binding, handle, wasm }
+  const machine: Machine = { binding, clock: options.clock, handle, wasm }
   const root = encoder.encode(options.root ?? '/work')
   if (backend) {
     const at = wasm.zfs_input(handle, root.length)

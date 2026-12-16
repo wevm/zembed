@@ -147,6 +147,13 @@ const Result = extern struct {
     path_len: u32 = 0,
     data: [*]const u8 = "",
     path: [*]const u8 = "",
+    /// `stat` and `lstat` metadata. The times are nanoseconds: access, modification,
+    /// change and birth.
+    mode: u32 = 0,
+    nlink: u32 = 0,
+    uid: u32 = 0,
+    gid: u32 = 0,
+    times: [4]i64 = @splat(0),
 };
 
 export fn zfs_open() ?*Handle {
@@ -235,9 +242,17 @@ export fn zfs_call(
     stream: ?[*]const u8,
     stream_len: u32,
     sequence: u32,
+    /// The host clock in milliseconds since the Unix epoch, or NaN to keep the last one.
+    now: f64,
 ) *const Result {
-    if (op > @backingInt(files.Operation.mkdtemp)) {
+    if (op > @backingInt(files.Operation.chown)) {
         h.reply.status = 9;
+        return &h.reply;
+    }
+    // A utimes request carries both times as little-endian nanoseconds in `b`.
+    const times = op == @backingInt(files.Operation.utimes);
+    if (times and b_len != 16) {
+        h.reply.status = 6;
         return &h.reply;
     }
     const access: files.Access = .{
@@ -259,6 +274,9 @@ export fn zfs_call(
         else
             null,
         .output = if (standalone) .borrow else .{ .reserve = reserve },
+        .time = clock(now),
+        .atime = if (times) std.mem.readInt(i64, b[0..8], .little) else 0,
+        .mtime = if (times) std.mem.readInt(i64, b[8..16], .little) else 0,
     };
     const retry: ?storage.Request = if (stored and stream != null)
         .{ .stream = stream.?[0..stream_len], .sequence = sequence }
@@ -279,8 +297,19 @@ export fn zfs_call(
         .data = result.data.ptr,
         .path_len = @intCast(result.path.len),
         .path = result.path.ptr,
+        .mode = result.meta.mode,
+        .nlink = result.meta.nlink,
+        .uid = result.meta.uid,
+        .gid = result.meta.gid,
+        .times = .{ result.meta.atime, result.meta.mtime, result.meta.ctime, result.meta.birthtime },
     };
     return &h.reply;
+}
+
+// Milliseconds past the year 2262 do not fit in nanoseconds. Such a clock is ignored.
+fn clock(ms: f64) ?i64 {
+    if (!(ms >= -9.2e12 and ms <= 9.2e12)) return null;
+    return files.nanoseconds(ms);
 }
 
 fn apply(h: *Handle, access: files.Access, request: files.Request, retry: ?storage.Request) storage.Error!files.Reply {
@@ -306,6 +335,7 @@ fn code(err: storage.Error) u32 {
         error.IsDirectory => 12,
         error.NotEmpty => 13,
         error.Exists => 14,
+        error.Loop => 16,
         error.Storage => 38,
         else => if (!stored) unreachable else switch (err) {
             error.AlreadyExists => 32,

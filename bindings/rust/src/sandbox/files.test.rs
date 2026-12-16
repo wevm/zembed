@@ -61,13 +61,14 @@ fn private_namespace_and_guest_edits() -> Result<(), Box<dyn std::error::Error>>
         await fs.copyFile('copy/b','binary');
         await fs.truncate('copy/b',2);
         const names = await fs.readdir('copy',{withFileTypes:true});
+        const s = await fs.stat('copy/b');
         text([first.status,stale.status,whole.text,reset.status,await fs.readFile('copy/b','utf8'),
-            names,Array.from(await fs.readFile('binary')),await fs.stat('copy/b')]);
+            names,Array.from(await fs.readFile('binary')),[s.mode,s.nlink,s.size,s.type,s.uid]]);
     ",
     ))?;
     let expected = json!(["committed","conflict","a\nB","committed","ok",
         [{"name":"b","type":"file"},{"name":"docs","type":"directory"}],
-        [111,107,0,255],{"size":2,"type":"file"}]);
+        [111,107,0,255],[0o100_644,1,2,"file",0]]);
     assert_eq!(result.output, vec![Output::Text(expected.to_string())]);
     assert_eq!(
         fs.glob(b"copy/*")?,
@@ -273,13 +274,14 @@ fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>>
         await fs.copyFile('copy/b','binary');
         await fs.truncate('copy/b',2);
         const names = await fs.readdir('copy',{withFileTypes:true});
+        const s = await fs.stat('copy/b');
         text([first.status,stale.status,whole.text,reset.status,await fs.readFile('copy/b','utf8'),
-            names,Array.from(await fs.readFile('binary')),await fs.stat('copy/b')]);
+            names,Array.from(await fs.readFile('binary')),[s.mode,s.nlink,s.size,s.type,s.uid]]);
     ",
     ))?;
     let expected = json!(["committed","conflict","a\nB","committed","ok",
         [{"name":"b","type":"file"},{"name":"docs","type":"directory"}],
-        [111,107,0,255],{"size":2,"type":"file"}]);
+        [111,107,0,255],[0o100_644,1,2,"file",0]]);
     assert_eq!(result.output, vec![Output::Text(expected.to_string())]);
     // The guest's writes live in the backend under paths relative to /work.
     assert_eq!(memory.get("/src/a"), Some(Some(b"ok".to_vec())));
@@ -562,7 +564,7 @@ fn guest_file_requests_are_validated_before_the_volume() -> Result<(), Box<dyn s
         await r(() => fs.mkdir('e/f', { recursive: true }))
         await r(() => fs.readdir('.'))
         await r(() => fs.rm('e', { recursive: true }))
-        await r(() => fs.stat('b'))
+        await r(() => fs.stat('b').then((stat) => [stat.mode, stat.size, stat.type]))
         const { file } = await fs.readText('c')
         await r(() => fs.writeText(file, 'bye').then((commit) => commit.status))
         text(JSON.stringify(seen))
@@ -571,9 +573,32 @@ fn guest_file_requests_are_validated_before_the_volume() -> Result<(), Box<dyn s
     // Only a denial keeps its name. Every other failure, parse errors included, reads alike.
     let failed = "E:Tool failed";
     let expected = json!([
-        failed, failed, failed, failed, failed, "ell", [111], failed, failed, null, failed,
-        failed, failed, failed, null, null, failed, null, null, null, "y", null,
-        ["a", "b", "c", "d", "e"], null, {"size": 3, "type": "file"}, "committed"
+        failed,
+        failed,
+        failed,
+        failed,
+        failed,
+        "ell",
+        [111],
+        failed,
+        failed,
+        null,
+        failed,
+        failed,
+        failed,
+        failed,
+        null,
+        null,
+        failed,
+        null,
+        null,
+        null,
+        "y",
+        null,
+        ["a", "b", "c", "d", "e"],
+        null,
+        [0o100_644, 3, "file"],
+        "committed"
     ]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
     assert_eq!(owner.fs.read_file_utf8(b"b")?, "yo!");
@@ -1187,5 +1212,229 @@ fn node_requests_outside_the_protocol_are_denied() -> Result<(), Box<dyn std::er
     let denied = vec!["Host operation denied"; 16];
     assert_eq!(run.output, [Output::Text(json!(denied).to_string())]);
     assert_eq!(owner.fs.readdir(b".")?, [b"f".to_vec()]);
+    Ok(())
+}
+
+/// A fixed sandbox clock: 2023-11-14T22:13:20Z.
+const NOW: f64 = 1_700_000_000_000.0;
+
+fn fixed_clock() -> zembed::Clock {
+    zembed::Clock {
+        wall: Arc::new(|| NOW),
+        monotonic: Arc::new(|| 5.0),
+    }
+}
+
+#[test]
+fn metadata_stamps_the_clock_and_links_stay_inside_grants() -> Result<(), sandbox::HostError> {
+    use sandbox::{
+        HostError,
+        files::{Dirent, FileType, Mode, Permissions, Stat},
+    };
+    let owner = Sandbox::create(sandbox::Create {
+        clock: Some(fixed_clock()),
+        files: vec![("/work/secret/key".into(), b"k".to_vec())],
+        ..Default::default()
+    })?;
+    let fs = &owner.fs;
+    fs.write_file(b"a", b"hi", Mode::Upsert)?;
+    let fresh = Stat {
+        path: b"/work/a".to_vec(),
+        size: 2,
+        kind: FileType::File,
+        mode: 0o100_644,
+        nlink: 1,
+        uid: 0,
+        gid: 0,
+        atime_ms: NOW,
+        mtime_ms: NOW,
+        ctime_ms: NOW,
+        birthtime_ms: NOW,
+    };
+    assert_eq!(fs.stat(b"a")?, fresh);
+    fs.chmod(b"a", 0o755)?;
+    fs.chown(b"a", 1000, 100)?;
+    fs.utimes(b"a", 1000.0, 1_234_567_890_123.0)?;
+    let changed = Stat {
+        mode: 0o100_755,
+        uid: 1000,
+        gid: 100,
+        atime_ms: 1000.0,
+        mtime_ms: 1_234_567_890_123.0,
+        ..fresh
+    };
+    assert_eq!(fs.stat(b"a")?, changed);
+    // A read follows the link, and lstat describes the link itself.
+    fs.symlink(b"a", b"l")?;
+    assert_eq!(fs.read_file_utf8(b"l")?, "hi");
+    assert_eq!(fs.stat(b"l")?.mode, 0o100_755);
+    let link = fs.lstat(b"l")?;
+    assert_eq!(
+        (link.kind, link.mode, link.size),
+        (FileType::Symlink, 0o120_777, 1)
+    );
+    assert_eq!(fs.readlink(b"l")?, b"a");
+    assert_eq!(fs.readlink(b"a"), Err(HostError::InvalidPath));
+    fs.symlink(b"y", b"x")?;
+    fs.symlink(b"/work/x", b"y")?;
+    assert_eq!(fs.read_file(b"x", None), Err(HostError::Loop));
+    // Both names share the bytes and count two links until one goes.
+    fs.link(b"a", b"b")?;
+    fs.append_file(b"b", b"!")?;
+    assert_eq!(fs.read_file_utf8(b"a")?, "hi!");
+    assert_eq!(fs.stat(b"a")?.nlink, 2);
+    fs.unlink(b"b")?;
+    assert_eq!(fs.stat(b"a")?.nlink, 1);
+    fs.mkdir(b"pub/sub", true)?;
+    fs.symlink(b"/work/secret/key", b"pub/key")?;
+    fs.symlink(b"../../etc/passwd", b"pub/etc")?;
+    fs.symlink(b"sub", b"pub/dir")?;
+    // A link never reaches past the view's grant or the volume's root.
+    let view = owner.scope(sandbox::Scope {
+        permissions: Some(Permissions {
+            read: Some(vec!["/work/pub".into()]),
+            write: Some(vec!["/work/pub".into()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        view.fs.read_file(b"/work/pub/key", None),
+        Err(HostError::Denied)
+    );
+    assert_eq!(
+        view.fs
+            .write_file(b"/work/pub/key", b"x", Mode::Upsert)
+            .err(),
+        Some(HostError::Denied)
+    );
+    assert_eq!(
+        view.fs.stat(b"/work/pub/etc").err(),
+        Some(HostError::Denied)
+    );
+    assert_eq!(view.fs.lstat(b"/work/pub/key")?.kind, FileType::Symlink);
+    view.fs.write_file(b"/work/pub/dir/n", b"N", Mode::Upsert)?;
+    assert_eq!(fs.read_file_utf8(b"pub/sub/n")?, "N");
+    let entry = |name: &[u8], kind| Dirent {
+        name: name.to_vec(),
+        kind,
+    };
+    assert_eq!(
+        view.fs.readdir_with_file_types(b"/work/pub")?,
+        [
+            entry(b"dir", FileType::Symlink),
+            entry(b"etc", FileType::Symlink),
+            entry(b"key", FileType::Symlink),
+            entry(b"sub", FileType::Directory),
+        ]
+    );
+    Ok(())
+}
+
+#[test]
+fn metadata_survives_a_store() -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::files::{Commit, FileType, Mode, Target};
+    let store = sandbox::Store::memory()?;
+    let options = || sandbox::Create {
+        clock: Some(fixed_clock()),
+        store: Some(store.clone()),
+        ..Default::default()
+    };
+    {
+        let owner = Sandbox::create(options())?;
+        let fs = &owner.fs;
+        fs.write_file(b"run.sh", b"echo one\n", Mode::Upsert)?;
+        fs.chmod(b"run.sh", 0o700)?;
+        fs.utimes(b"run.sh", 5.0, 6.0)?;
+        fs.mkdir(b"bin", false)?;
+        fs.chmod(b"bin", 0o750)?;
+        fs.symlink(b"../run.sh", b"bin/run")?;
+        fs.link(b"run.sh", b"bin/hard")?;
+        fs.chown(b"bin/hard", 7, 8)?;
+    }
+    let next = Sandbox::restore(options())?;
+    let fs = &next.fs;
+    let stat = fs.stat(b"bin/run")?;
+    assert_eq!(
+        (
+            stat.mode,
+            stat.nlink,
+            stat.uid,
+            stat.gid,
+            stat.atime_ms,
+            stat.mtime_ms,
+            stat.size
+        ),
+        (0o100_700, 2, 7, 8, 5.0, 6.0, 9)
+    );
+    assert_eq!(stat.birthtime_ms, NOW);
+    assert_eq!(fs.stat(b"bin")?.mode, 0o040_750);
+    assert_eq!(fs.lstat(b"bin/run")?.kind, FileType::Symlink);
+    assert_eq!(fs.readlink(b"bin/run")?, b"../run.sh");
+    // An observation through the link names the target, which a guarded edit then changes.
+    let text = fs.read_text("bin/run", None)?;
+    assert_eq!(text.file.path, "/work/run.sh");
+    let commit = fs.write_text(Target::File(&text.file), "echo two\n")?;
+    assert!(matches!(commit, Commit::Committed { .. }));
+    assert_eq!(fs.read_file_utf8(b"bin/hard")?, "echo two\n");
+    assert_eq!(fs.stat(b"run.sh")?.mtime_ms, NOW);
+    Ok(())
+}
+
+#[cfg(feature = "node")]
+#[test]
+fn node_fs_sees_the_metadata_and_stamps_the_cell_clock() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Sandbox::create(sandbox::Create {
+        clock: Some(fixed_clock()),
+        files: vec![("/work/a".into(), b"hi".to_vec())],
+        ..Default::default()
+    })?;
+    owner.fs.chmod(b"a", 0o755)?;
+    owner.fs.symlink(b"a", b"l")?;
+    owner.fs.link(b"a", b"b")?;
+    let run = wait(owner.js.exec(
+        r"
+        const fs = require('node:fs');
+        const s = fs.statSync('l'), l = fs.lstatSync('l');
+        fs.symlinkSync('b', 'm'); fs.chmodSync('b', 0o600); fs.utimesSync('a', 1, 2);
+        fs.chownSync('a', 5, 6); fs.writeFileSync('c', 'x'); fs.linkSync('c', 'd');
+        fs.symlinkSync('p', 'q'); fs.symlinkSync('q', 'p');
+        const loop = (() => { try { fs.readFileSync('p') } catch (e) { return e.code } })();
+        text([s.mode, s.nlink, s.mtimeMs, s.isSymbolicLink(), l.mode, l.isSymbolicLink(),
+            fs.readlinkSync('l'), fs.readFileSync('m', 'utf8'), loop, fs.statSync('d').nlink]);
+    ",
+    ))?;
+    let expected = json!([
+        0o100_755,
+        2,
+        1_700_000_000_000_u64,
+        false,
+        0o120_777,
+        true,
+        "a",
+        "hi",
+        "ELOOP",
+        2
+    ]);
+    assert_eq!(run.output, [Output::Text(expected.to_string())]);
+    assert_eq!(owner.fs.readlink(b"m")?, b"b");
+    let stat = owner.fs.stat(b"b")?;
+    assert_eq!(
+        (stat.mode, stat.uid, stat.gid, stat.atime_ms, stat.mtime_ms),
+        (0o100_600, 5, 6, 1000.0, 2000.0)
+    );
+    // A deterministic cell stamps its own clock, which a replay repeats.
+    let cell = owner.js.spawn_with(
+        "require('fs').writeFileSync('e', 'x')",
+        zembed::SpawnOptions {
+            deterministic: Some(zembed::Deterministic {
+                seed: 1,
+                started_at: 1000.0,
+            }),
+            ..Default::default()
+        },
+    )?;
+    drop(cell);
+    assert_eq!(owner.fs.stat(b"e")?.mtime_ms, 1000.0);
     Ok(())
 }

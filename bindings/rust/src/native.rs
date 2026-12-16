@@ -27,6 +27,11 @@ struct RawReply {
     path_len: u32,
     data: *const u8,
     path: *const u8,
+    mode: u32,
+    nlink: u32,
+    uid: u32,
+    gid: u32,
+    times: [i64; 4],
 }
 
 #[repr(C)]
@@ -115,6 +120,7 @@ unsafe extern "C" {
         stream: *const u8,
         stream_len: u32,
         sequence: u32,
+        now: f64,
     ) -> *const RawReply;
 }
 
@@ -235,6 +241,7 @@ fn check(status: u32) -> Result<(), HostError> {
         13 => HostError::NotEmpty,
         14 => HostError::Exists,
         15 => HostError::Syntax,
+        16 => HostError::Loop,
         32 => HostError::AlreadyExists,
         33 => HostError::Corrupt,
         34 => HostError::Gap,
@@ -430,6 +437,12 @@ pub(crate) struct Reply {
     pub whole: bool,
     pub data: Vec<u8>,
     pub path: Vec<u8>,
+    pub mode: u32,
+    pub nlink: u32,
+    pub uid: u32,
+    pub gid: u32,
+    /// Access, modification, change and birth, in nanoseconds since the Unix epoch.
+    pub times: [i64; 4],
 }
 
 impl Volume {
@@ -520,6 +533,7 @@ impl Volume {
                 r.retry.map_or(ptr::null(), |x| x.stream.as_ptr()),
                 len(r.retry.map_or(&[], |x| x.stream.as_bytes()))?,
                 r.retry.map_or(0, |x| x.sequence),
+                r.time.unwrap_or(f64::NAN),
             )
         };
         check(raw.status)?;
@@ -546,6 +560,11 @@ impl Volume {
             whole: raw.whole != 0,
             data,
             path,
+            mode: raw.mode,
+            nlink: raw.nlink,
+            uid: raw.uid,
+            gid: raw.gid,
+            times: raw.times,
         })
     }
 }

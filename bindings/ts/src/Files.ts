@@ -5,7 +5,9 @@
  * Paths are absolute and relative to the root (`/work` by default), so `/work/src/a` arrives
  * as `/src/a` and the root as `/`. Every call is synchronous. Throw an error whose `code` is
  * `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY` or `EACCES`. Any other throw reports
- * `storage`.
+ * `storage`. A backend stores no metadata: `stat` reports mode `0o100644` or `0o040755`, owner
+ * 0 and every time at the sandbox's clock, and `chmod`, `chown`, `utimes`, `symlink` and
+ * `link` throw `unsupported`.
  */
 export type Backend = {
   /** List a directory. Order does not matter. */
@@ -56,12 +58,20 @@ export type File = {
   readonly version: string
 } & ({ readonly whole: false } | { readonly whole: true })
 
-/** Direct operations on /work. The owner serializes commits across all views. */
+/**
+ * Direct operations on /work. The owner serializes commits across all views. Paths follow
+ * symbolic links, at most 40 of them, and a longer chain throws `loop`. Both a link and its
+ * target must pass the grants, and a target outside the volume throws `denied`.
+ */
 export type Files = {
   /** Check that a readable path exists. */
   access(path: string): Promise<void>
   /** Append a suffix, creating a missing file under an existing directory. */
   appendFile(path: Bytes, data: Bytes): Promise<Committed<Uint8Array>>
+  /** Replace the permission bits, such as `0o755`, and keep the type bits. */
+  chmod(path: string, mode: number): Promise<void>
+  /** Store the owner and group. The volume enforces no ownership. */
+  chown(path: string, uid: number, gid: number): Promise<void>
   /** Copy one file. Set exclusive to refuse replacement. */
   copyFile(path: string, dest: string, options?: { exclusive?: boolean }): Promise<void>
   /** Copy a file or, with recursive, a directory tree. */
@@ -80,6 +90,10 @@ export type Files = {
   ): Promise<Commit | { status: 'ambiguous' | 'no-match' }>
   /** List matching paths within the view. */
   glob(pattern: string): Promise<string[]>
+  /** Add the name `dest` for the file at `path`. Both names share bytes and metadata. */
+  link(path: string, dest: string): Promise<void>
+  /** Describe a final symbolic link itself instead of its target. */
+  lstat(path: string): Promise<Stats>
   /** Create a directory and optionally its missing parents. */
   mkdir(path: string, options?: { recursive?: boolean }): Promise<void>
   /** Create a unique directory and return its absolute path. */
@@ -88,7 +102,7 @@ export type Files = {
   readdir<T extends boolean = false>(
     path: string,
     options?: { withFileTypes?: T },
-  ): Promise<T extends true ? { name: string; type: 'file' | 'directory' }[] : string[]>
+  ): Promise<T extends true ? { name: string; type: 'directory' | 'file' | 'symlink' }[] : string[]>
   /** Copy bytes up to EOF or decode the entire file as UTF-8. */
   readFile<
     T extends 'utf8' | { range?: { length: number; offset: bigint } } | undefined = undefined,
@@ -96,6 +110,8 @@ export type Files = {
     path: Bytes,
     options?: T,
   ): Promise<T extends 'utf8' ? string : Uint8Array>
+  /** Return the target a symbolic link stores. */
+  readlink(path: string): Promise<string>
   /** Read complete UTF-8 lines, including their line endings. Line numbers start at one. */
   readText(path: string, options?: { lineCount?: number; startLine?: number }): Promise<Text>
   /** Resolve an existing virtual path. */
@@ -104,12 +120,16 @@ export type Files = {
   rename(path: string, dest: string): Promise<void>
   /** Remove a file or, with recursive, a tree. Force tolerates a missing path. */
   rm(path: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>
-  /** Inspect kind and byte size. */
-  stat(path: string): Promise<{ size: number; type: 'file' | 'directory' }>
+  /** Inspect an entry, following every symbolic link. */
+  stat(path: string): Promise<Stats>
+  /** Create a symbolic link at `path` that points to `target`, as Node's argument order has it. */
+  symlink(target: string, path: string): Promise<void>
   /** Resize a file, filling new bytes with zeros. */
   truncate(path: string, length?: number): Promise<void>
   /** Remove a file, never a directory. */
   unlink(path: string): Promise<void>
+  /** Set access and modification times, as seconds since the Unix epoch or as dates. */
+  utimes(path: string, atime: number | Date, mtime: number | Date): Promise<void>
   /** Create or overwrite. An explicit mode requires absence or presence respectively. */
   writeFile(
     path: Bytes,
@@ -130,6 +150,33 @@ export type Permissions = {
   read?: readonly string[]
   /** Modify files at or under each path. Guarded operations require read access too. */
   write?: readonly string[]
+}
+
+/**
+ * Node's `Stats` fields as plain data. Writes stamp the sandbox's clock, or the host's without
+ * one. Reads leave `atimeMs` unchanged.
+ */
+export type Stats = {
+  /** Last access in milliseconds since the Unix epoch. */
+  atimeMs: number
+  /** Creation in milliseconds since the Unix epoch. */
+  birthtimeMs: number
+  /** Last change of bytes or metadata in milliseconds since the Unix epoch. */
+  ctimeMs: number
+  /** Group id. @default 0 */
+  gid: number
+  /** Type and permission bits, such as `0o100644` for a new file. */
+  mode: number
+  /** Last change of bytes in milliseconds since the Unix epoch. */
+  mtimeMs: number
+  /** Names of a file, or 2 plus the subdirectories of a directory. */
+  nlink: number
+  /** Bytes of a file, or of a link's target. Directories report 0. */
+  size: number
+  /** Kind of entry. Only `lstat` reports `symlink`. */
+  type: 'directory' | 'file' | 'symlink'
+  /** User id. @default 0 */
+  uid: number
 }
 
 /** A line window. A partial request can succeed without truncation. */

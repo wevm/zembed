@@ -697,6 +697,8 @@ pub enum HostError {
     NotEmpty,
     /// An exclusive operation found an existing entry.
     Exists,
+    /// A path follows more than 40 symbolic links.
+    Loop,
     /// Zero, too small or expanded resource limit.
     Limit,
     /// Malformed shell source.

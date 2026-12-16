@@ -297,7 +297,7 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
   let named
   let actions
   // `tools` names every tool. A tool is callable for a flat name, as in
-  // `tools.exec_command(input)`, and its properties call actions, as in `tools.fs.readFile(path)`.
+  // `tools.exec_command(input)`. Its properties call actions, as in `tools.fs.readFile(path)`.
   g.tools = new Proxy({}, {
     get(_, name) {
       if (typeof name !== 'string' || (order && name === 'then')) return undefined
@@ -362,12 +362,12 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
                 const data = value instanceof Uint8Array ? Array.from(value) : value
                 return call({ path, data, ...options })
               }
-              case 'copyFile':
-              case 'cp':
-              case 'rename': return call({ path, dest: value, ...options })
-              case 'truncate': return call({ path, length: value })
-              default: return call({ path, ...value })
+              case 'symlink': return call({ path: value, target: path })
             }
+            const [a, b] = ({ __proto__: null, chmod: 'mode', chown: 'uid gid', copyFile: 'dest',
+              cp: 'dest', link: 'dest', rename: 'dest', truncate: 'length', utimes: 'atime mtime',
+            }[action] ?? '').split(' ')
+            return call(a ? { path, [a]: value, ...(b ? { [b]: options } : options) } : { path, ...value })
           }
         },
       }

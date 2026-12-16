@@ -21,6 +21,8 @@ By default the files live in an in-memory tree that the sandbox owns, and they l
 |Append|`appendFile(path, data)`|`appendFile(.{ .path, .data })`|`append_file(path, data)`|
 |[Guarded edit](#edits)|`edit(file, { oldText, newText })`|`edit(.{ .file, .old_text, .new_text })`|`edit(file, old, new, all)`|
 |Inspect|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|
+|Metadata|`lstat`, `chmod`, `chown`, `utimes`|The same|The same|
+|Links|`symlink`, `readlink`, `link`|The same|The same|
 |List|`readdir`, `glob`|`readdir`, `readdirWithFileTypes`, `glob`|`readdir`, `readdir_with_file_types`, `glob`|
 |Change the tree|`mkdir`, `mkdtemp`, `rename`, `copyFile`, `cp`, `rm`, `unlink`, `truncate`|The same, plus `rmdir`|The same in snake case, plus `rmdir`|
 
@@ -147,6 +149,71 @@ assert_eq!(total, "4200");
 ```
 
 `glob` finds `report/total.txt`, and the host reads `4200` from it. The file stays until the sandbox closes, or longer with a [store](#persistence).
+
+## Metadata
+
+Each file and directory keeps Node's `Stats` fields: `mode`, `nlink`, `uid`, `gid`, `atimeMs`, `mtimeMs`, `ctimeMs` and `birthtimeMs`. The [shell](#shell), `tools.fs` and Node `fs` read the same values, so `ls -l`, `test -x` and `stat` agree.
+
+A write stamps `mtimeMs` and `ctimeMs` from the sandbox's [clock](#clocks). A deterministic cell stamps its own clock, so a replay writes the same times. Reads leave `atimeMs` unchanged. `chown` stores the ids and enforces no ownership.
+
+`symlink(target, path)` stores the target as bytes. Every call except `lstat`, `readlink`, `unlink` and `rename` follows links, at most 40 in a row, and then fails with `loop`. Each link followed needs the read or write grant for its target too, so a link never leaves a grant or `/work`. `link(path, dest)` adds a second name for the same bytes and metadata.
+
+A [store](#persistence) and a snapshot keep all of it. A [backend](#backends) keeps no metadata and reports defaults.
+
+**Example: mark a script executable and link to it.**
+
+```ts
+// chmod, utimes and links change only metadata.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create({
+  files: { '/work/run.sh': 'echo hi' },
+})
+
+await sandbox.fs.chmod('run.sh', 0o755) // [!code highlight]
+await sandbox.fs.utimes('run.sh', new Date(0), new Date(1_000))
+await sandbox.fs.symlink('run.sh', 'latest') // [!code highlight]
+const { mode, mtimeMs } = await sandbox.fs.stat('latest')
+const { type } = await sandbox.fs.lstat('latest')
+
+console.log(mode.toString(8), mtimeMs, type) // 100755 1000 symlink
+```
+
+```zig
+// chmod, utimes and links change only metadata.
+var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
+    .files = &.{.{ .path = "/work/run.sh", .data = "echo hi" }},
+});
+defer sandbox.deinit();
+
+try sandbox.fs.chmod(.{ .path = "run.sh", .mode = 0o755 }); // [!code highlight]
+try sandbox.fs.utimes(.{ .path = "run.sh", .atime_ms = 0, .mtime_ms = 1000 });
+try sandbox.fs.symlink(.{ .target = "run.sh", .path = "latest" }); // [!code highlight]
+const stat = try sandbox.fs.stat(.{ .path = "latest" });
+const link = try sandbox.fs.lstat(.{ .path = "latest" });
+
+std.debug.print("{o} {d} {t}\n", .{ stat.mode, stat.mtime_ms, link.type });
+// 100755 1000 symlink
+```
+
+```rust
+// chmod, utimes and links change only metadata.
+let sandbox = Sandbox::create(
+    sandbox::Create::default()
+        .files(vec![("/work/run.sh".into(), b"echo hi".to_vec())]),
+)?;
+
+sandbox.fs.chmod(b"run.sh", 0o755)?; // [!code highlight]
+sandbox.fs.utimes(b"run.sh", 0.0, 1000.0)?;
+sandbox.fs.symlink(b"run.sh", b"latest")?; // [!code highlight]
+let stat = sandbox.fs.stat(b"latest")?;
+let link = sandbox.fs.lstat(b"latest")?;
+
+println!("{:o} {} {:?}", stat.mode, stat.mtime_ms, link.kind);
+// 100755 1000 Symlink
+```
+
+The link reports the script's mode and time, and `lstat` describes the link itself.
 
 > **Bounds**
 >

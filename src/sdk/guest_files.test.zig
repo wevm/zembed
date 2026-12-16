@@ -31,7 +31,8 @@ test "guest: lists, copies, moves and removes private files" {
         \\const exclusive = await fs.copyFile({ path: 'dir/sub/x.txt', dest: tmp + '/y', mode: 1 })
         \\  .then(() => 'copied', e => e.message)
         \\await fs.truncate({ path: tmp + '/y', length: 2 })
-        \\const stat = await fs.stat({ path: tmp + '/y' })
+        \\const { size, type } = await fs.stat({ path: tmp + '/y' })
+        \\const stat = { size, type }
         \\const real = await fs.realpath({ path: 'dir' })
         \\await fs.unlink({ path: tmp + '/y' })
         \\await fs.rmdir({ path: tmp })
@@ -42,6 +43,129 @@ test "guest: lists, copies, moves and removes private files" {
     , "[[\"copy/sub/x.txt\",\"dir/sub/x.txt\"],[\"y.txt\"]," ++
         "[{\"name\":\"sub\",\"type\":\"directory\"}],\"Tool failed\",{\"size\":2,\"type\":\"file\"}," ++
         "\"/work/dir\",\"Tool failed\"]");
+}
+
+// A fixed sandbox clock: 2023-11-14T22:13:20Z.
+const clock = struct {
+    const now = 1_700_000_000_000;
+
+    fn wall(_: ?*anyopaque) f64 {
+        return now;
+    }
+
+    fn monotonic(_: ?*anyopaque) f64 {
+        return 5;
+    }
+};
+
+test "metadata: stamps the sandbox clock and stores modes, owners, times and links" {
+    var box = try Sandbox.create(gpa, io, .{
+        .clock = .{ .wall = clock.wall, .monotonic = clock.monotonic },
+        .files = &.{.{ .path = "/work/secret/key", .data = "k" }},
+    });
+    defer box.deinit();
+    const fs = box.fs;
+    _ = try fs.writeFile(.{ .path = "a", .data = "hi" });
+    var stat = try fs.stat(.{ .path = "a" });
+    try expectEqual(0o100644, stat.mode);
+    try expectEqual(1, stat.nlink);
+    try expectEqual(clock.now, stat.mtime_ms);
+    try expectEqual(clock.now, stat.birthtime_ms);
+    try fs.chmod(.{ .path = "a", .mode = 0o755 });
+    try fs.chown(.{ .path = "a", .uid = 1000, .gid = 100 });
+    try fs.utimes(.{ .path = "a", .atime_ms = 1_000, .mtime_ms = 1_234_567_890_123 });
+    stat = try fs.stat(.{ .path = "a" });
+    try expectEqual(0o100755, stat.mode);
+    try expectEqual(1000, stat.uid);
+    try expectEqual(100, stat.gid);
+    try expectEqual(1_000, stat.atime_ms);
+    try expectEqual(1_234_567_890_123, stat.mtime_ms);
+    try expectEqual(clock.now, stat.ctime_ms);
+    // A read follows the link and lstat describes the link itself.
+    try fs.symlink(.{ .target = "a", .path = "l" });
+    var buf: [8]u8 = undefined;
+    try expectEqualStrings("hi", try fs.readFile(.{ .path = "l", .buffer = &buf }));
+    try expectEqual(.file, (try fs.stat(.{ .path = "l" })).type);
+    const link = try fs.lstat(.{ .path = "l" });
+    try expectEqual(.symlink, link.type);
+    try expectEqual(0o120777, link.mode);
+    try expectEqual(1, link.size);
+    try expectEqualStrings("a", try fs.readlink(.{ .path = "l", .buffer = &buf }));
+    try expectError(error.InvalidPath, fs.readlink(.{ .path = "a", .buffer = &buf }));
+    try fs.symlink(.{ .target = "y", .path = "x" });
+    try fs.symlink(.{ .target = "/work/x", .path = "y" });
+    try expectError(error.Loop, fs.readFile(.{ .path = "x", .buffer = &buf }));
+    // Both names share the bytes, and a write through either stamps the clock again.
+    try fs.link(.{ .path = "a", .dest = "b" });
+    _ = try fs.appendFile(.{ .path = "b", .data = "!" });
+    try expectEqualStrings("hi!", try fs.readFile(.{ .path = "a", .buffer = &buf }));
+    stat = try fs.stat(.{ .path = "a" });
+    try expectEqual(2, stat.nlink);
+    try expectEqual(clock.now, stat.mtime_ms);
+    try fs.rm(.{ .path = "b" });
+    try expectEqual(1, (try fs.stat(.{ .path = "a" })).nlink);
+    try fs.mkdir(.{ .path = "pub/sub", .recursive = true });
+    try expectEqual(3, (try fs.stat(.{ .path = "pub" })).nlink);
+    try fs.symlink(.{ .target = "/work/secret/key", .path = "pub/key" });
+    try fs.symlink(.{ .target = "../../etc/passwd", .path = "pub/etc" });
+    try fs.symlink(.{ .target = "sub", .path = "pub/dir" });
+    // A link never reaches past the view's grant or the volume's root.
+    const view = try box.scope(.{
+        .permissions = .{ .read = &.{"/work/pub"}, .write = &.{"/work/pub"} },
+    });
+    try expectError(error.Denied, view.fs.readFile(.{ .path = "/work/pub/key", .buffer = &buf }));
+    try expectError(error.Denied, view.fs.writeFile(.{ .path = "/work/pub/key", .data = "x" }));
+    try expectError(error.Denied, view.fs.stat(.{ .path = "/work/pub/etc" }));
+    try expectEqual(.symlink, (try view.fs.lstat(.{ .path = "/work/pub/key" })).type);
+    _ = try view.fs.writeFile(.{ .path = "/work/pub/dir/n", .data = "N" });
+    try expectEqualStrings("N", try fs.readFile(.{ .path = "pub/sub/n", .buffer = &buf }));
+    var names: [64]u8 = undefined;
+    var it = try view.fs.readdirWithFileTypes(.{ .path = "/work/pub", .buffer = &names });
+    try expectEqual(.symlink, (try it.next()).?.type);
+}
+
+test "metadata: survives a store and keeps guarded edits working" {
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    {
+        var box = try Sandbox.create(gpa, io, .{
+            .clock = .{ .wall = clock.wall, .monotonic = clock.monotonic },
+            .files = &.{.{ .path = "/work/run.sh", .data = "echo one\n" }},
+            .store = &store,
+        });
+        defer box.deinit();
+        try box.fs.chmod(.{ .path = "run.sh", .mode = 0o700 });
+        try box.fs.utimes(.{ .path = "run.sh", .atime_ms = 5, .mtime_ms = 6 });
+        try box.fs.mkdir(.{ .path = "bin" });
+        try box.fs.chmod(.{ .path = "bin", .mode = 0o750 });
+        try box.fs.symlink(.{ .target = "../run.sh", .path = "bin/run" });
+        try box.fs.link(.{ .path = "run.sh", .dest = "bin/hard" });
+        try box.fs.chown(.{ .path = "bin/hard", .uid = 7, .gid = 8 });
+    }
+    var next = try Sandbox.restore(gpa, io, .{
+        .clock = .{ .wall = clock.wall, .monotonic = clock.monotonic },
+        .store = &store,
+    });
+    defer next.deinit();
+    const fs = next.fs;
+    const stat = try fs.stat(.{ .path = "bin/run" });
+    try expectEqual(0o100700, stat.mode);
+    try expectEqual(5, stat.atime_ms);
+    try expectEqual(6, stat.mtime_ms);
+    try expectEqual(2, stat.nlink);
+    try expectEqual(7, stat.uid);
+    try expectEqual(8, stat.gid);
+    try expectEqual(0o040750, (try fs.stat(.{ .path = "bin" })).mode);
+    try expectEqual(0o120777, (try fs.lstat(.{ .path = "bin/run" })).mode);
+    var buf: [16]u8 = undefined;
+    try expectEqualStrings("../run.sh", try fs.readlink(.{ .path = "bin/run", .buffer = &buf }));
+    // An observation through the link names the target, which a guarded edit then changes.
+    const text = try fs.readText(.{ .path = "bin/run", .buffer = &buf });
+    try expectEqualStrings("/work/run.sh", text.file.path);
+    try expect(try fs.edit(.{ .file = text.file, .old_text = "one", .new_text = "two" }) ==
+        .committed);
+    try expectEqualStrings("echo two\n", try fs.readFile(.{ .path = "bin/hard", .buffer = &buf }));
+    try expectEqual(clock.now, (try fs.stat(.{ .path = "run.sh" })).mtime_ms);
 }
 
 test "guest: reads and writes with flags, encodings, ranges and observations" {
@@ -160,6 +284,44 @@ test "node: serves fs and fs/promises from the private volume and follows the tu
     cell.deinit();
     var buf: [4]u8 = undefined;
     try expectEqualStrings("AC", try box.fs.readFile(.{ .path = "x", .buffer = &buf }));
+}
+
+test "node: sees the volume's metadata and stamps the cell's clock" {
+    if (!config.node) return error.SkipZigTest;
+    var box = try Sandbox.create(gpa, io, .{
+        .clock = .{ .wall = clock.wall, .monotonic = clock.monotonic },
+        .files = &.{.{ .path = "/work/a", .data = "hi" }},
+    });
+    defer box.deinit();
+    try box.fs.chmod(.{ .path = "a", .mode = 0o755 });
+    try box.fs.symlink(.{ .target = "a", .path = "l" });
+    try box.fs.link(.{ .path = "a", .dest = "b" });
+    // 0o100755 and 0o120777 are 33261 and 41471, and the sandbox clock reads 1.7e12.
+    try host.expectRun(box.js,
+        \\const fs = require('node:fs')
+        \\const s = fs.statSync('l'), l = fs.lstatSync('l')
+        \\fs.symlinkSync('b', 'm'); fs.chmodSync('b', 0o600); fs.utimesSync('a', 1, 2)
+        \\fs.chownSync('a', 5, 6); fs.writeFileSync('c', 'x'); fs.linkSync('c', 'd')
+        \\fs.symlinkSync('p', 'q'); fs.symlinkSync('q', 'p')
+        \\const loop = (() => { try { fs.readFileSync('p') } catch (e) { return e.code } })()
+        \\text(JSON.stringify([s.mode, s.nlink, s.mtimeMs, s.isSymbolicLink(), l.mode,
+        \\  l.isSymbolicLink(), fs.readlinkSync('l'), fs.readFileSync('m', 'utf8'), loop,
+        \\  fs.statSync('d').nlink]))
+    , "[33261,2,1700000000000,false,41471,true,\"a\",\"hi\",\"ELOOP\",2]");
+    var buf: [8]u8 = undefined;
+    try expectEqualStrings("b", try box.fs.readlink(.{ .path = "m", .buffer = &buf }));
+    const stat = try box.fs.stat(.{ .path = "b" });
+    try expectEqual(0o100600, stat.mode);
+    try expectEqual(5, stat.uid);
+    try expectEqual(6, stat.gid);
+    try expectEqual(1000, stat.atime_ms);
+    try expectEqual(2000, stat.mtime_ms);
+    // A deterministic cell stamps its own clock, which a replay repeats.
+    var cell = try box.js.spawn("require('fs').writeFileSync('e', 'x')", .{
+        .deterministic = .{ .seed = 1, .started_at = 1000 },
+    });
+    cell.deinit();
+    try expectEqual(1000, (try box.fs.stat(.{ .path = "e" })).mtime_ms);
 }
 
 test "node: commits synchronous writes to a stored volume" {

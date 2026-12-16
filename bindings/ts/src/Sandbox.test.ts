@@ -474,7 +474,7 @@ describe('exec', () => {
       await r(() => fs.mkdir('e/f', { recursive: true }))
       await r(() => fs.readdir('.'))
       await r(() => fs.rm('e', { recursive: true }))
-      await r(() => fs.stat('b'))
+      await r(() => fs.stat('b').then((stat) => [stat.mode, stat.size, stat.type]))
       const { file } = await fs.readText('c')
       await r(() => fs.writeText(file, 'bye').then((commit) => commit.status))
       text(JSON.stringify(seen))
@@ -510,7 +510,7 @@ describe('exec', () => {
             null,
             ['a', 'b', 'c', 'd', 'e', 'n'],
             null,
-            { size: 3, type: 'file' },
+            [0o100644, 3, 'file'],
             'committed',
           ]),
           type: 'text',
@@ -1083,13 +1083,16 @@ await tools.fs.cp('report/c.txt', 'report/d.txt')
 await tools.fs.rename('report/d.txt', 'report/e.txt')
 await tools.fs.truncate('report/e.txt', 0)
 await tools.fs.access('report/a.txt')
-const stat = await tools.fs.stat('report/a.txt')
+await tools.fs.chmod('report/a.txt', 0o755)
+const { mode, nlink, size, type } = await tools.fs.stat('report/a.txt')
 const names: string[] = await tools.fs.readdir('report')
 const typed = await tools.fs.readdir('report', { withFileTypes: true })
 const bytes: Uint8Array = await tools.fs.readFile('report/a.txt')
 const content: string = await tools.fs.readFile('report/a.txt', 'utf8')
 const found: string[] = await tools.fs.glob('report/*.txt')
 const real: string = await tools.fs.realpath('report')
+await tools.fs.symlink('a.txt', 'report/l')
+const target: string = await tools.fs.readlink('report/l')
 await tools.fs.unlink('report/e.txt')
 const temporary = await tools.fs.mkdtemp('tmp-')
 await tools.fs.rm(temporary, { recursive: true })
@@ -1097,8 +1100,9 @@ await tools.fs.rm('report', { recursive: true })
 const run = await tools.js.exec('text(6 * 7)', { tools: ['fs', 'js'] })
 const answer = run.status === 'ok' && run.output[0]?.type === 'text' ? run.output[0].text : ''
 const quote = await tools.market.quote({ units: 2 })
-text(JSON.stringify([window.text, edited.status, written.status, stat, names,
-  typed.map((entry) => entry.type), bytes.length, content, found.length, real, answer, quote]))
+text(JSON.stringify([window.text, edited.status, written.status, { mode, nlink, size, type },
+  names, typed.map((entry) => entry.type), bytes.length, content, found.length, real, answer,
+  quote, target]))
 `
     expect(check(declarations, header + guest)).toBe('ok')
     expect(await sandbox.js.exec(guest)).toStrictEqual({
@@ -1109,7 +1113,7 @@ text(JSON.stringify([window.text, edited.status, written.status, stat, names,
             'two\n3',
             'committed',
             'committed',
-            { size: 9, type: 'file' },
+            { mode: 0o100755, nlink: 1, size: 9, type: 'file' },
             ['a.txt', 'b.txt', 'c.txt', 'e.txt'],
             ['file', 'file', 'file', 'file'],
             9,
@@ -1118,6 +1122,7 @@ text(JSON.stringify([window.text, edited.status, written.status, stat, names,
             '/work/report',
             '42',
             42,
+            'a.txt',
           ]),
           type: 'text',
         },

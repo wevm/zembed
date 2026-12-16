@@ -9,9 +9,8 @@ The table compares the promise methods with [Node 26.13.1](https://nodejs.org/do
 |`fs/promises` methods|Behavior on the virtual filesystem|
 |---|---|
 |`access`, `appendFile`, `copyFile`, `cp`, `mkdir`, `mkdtemp`, `open`, `readFile`, `readdir`, `realpath`, `rename`, `rm`, `rmdir`, `stat`, `truncate`, `unlink`, `writeFile`|Read and change the shared files and directories. A handle from `open` belongs to the run that opened it. The synchronous bridge limits each message to 1 MiB.|
-|`chmod`, `lchmod`, `utimes`, `lutimes`, `lstat`|Metadata lives in the adapter, and a fresh run starts from defaults again. The virtual filesystem keeps no permissions or timestamps.|
-|`chown`, `lchown`|Accept the call and keep no ownership.|
-|`link`, `readlink`, `symlink`|No links. `readlink` reports `EINVAL`, `symlink` reports `ENOSYS`, and `link` throws.|
+|`chmod`, `chown`, `utimes`, `lstat`, `link`, `readlink`, `symlink`|Read and change the [metadata](#files) that the host and the shell see. A loop of links reports `ELOOP`, and `readlink` on a file reports `EINVAL`.|
+|`lchmod`, `lchown`, `lutimes`|Follow the link and change its target, since a link keeps no metadata of its own.|
 |`glob`, `opendir`, `statfs`, `watch`, `mkdtempDisposable`|Absent. Call `tools.fs.glob` for pattern matches.|
 
 Paths follow the [virtual filesystem](#files) rules: relative paths start at `cwd`, and nothing outside `/work` exists. In TypeScript, a sandbox with a [store](#persistence) refuses Node file calls, so scripts there use `tools.fs`.
@@ -95,4 +94,4 @@ The host reads `42` from `/work/total`.
 
 > **Fresh globals**
 >
-> Each fresh run loads the adapter again, so file handles and metadata end with the run. File contents persist in the virtual filesystem until the sandbox closes.
+> Each fresh run loads the adapter again, so file handles end with the run. File contents and metadata persist in the virtual filesystem until the sandbox closes.

@@ -245,6 +245,9 @@ const fs_declaration =
     \\    /** Resolves when `path` exists and the read roots grant it. */
     \\    access(path: string): Promise<void>;
     \\    appendFile(path: string, data: string | Uint8Array): Promise<void>;
+    \\    /** Replaces the permission bits, such as `0o755`. */
+    \\    chmod(path: string, mode: number): Promise<void>;
+    \\    chown(path: string, uid: number, gid: number): Promise<void>;
     \\    copyFile(path: string, dest: string, options?: { exclusive?: boolean }): Promise<void>;
     \\    cp(path: string, dest: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>;
     \\    /** Replaces `oldText` in the version of the file that `readText` returned. */
@@ -255,12 +258,28 @@ const fs_declaration =
     \\    }): Promise<{ status: "ambiguous" | "committed" | "conflict" | "no-match" }>;
     \\    /** Lists the paths that match `pattern`. */
     \\    glob(pattern: string): Promise<string[]>;
+    \\    /** Adds the name `dest` for the file at `path`. */
+    \\    link(path: string, dest: string): Promise<void>;
+    \\    /** Describes a final symbolic link itself. */
+    \\    lstat(path: string): Promise<{
+    \\      atimeMs: number;
+    \\      birthtimeMs: number;
+    \\      ctimeMs: number;
+    \\      gid: number;
+    \\      mode: number;
+    \\      mtimeMs: number;
+    \\      nlink: number;
+    \\      size: number;
+    \\      type: "directory" | "file" | "symlink";
+    \\      uid: number;
+    \\    }>;
     \\    mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;
     \\    mkdtemp(prefix: string): Promise<string>;
     \\    readdir(path: string): Promise<string[]>;
-    \\    readdir(path: string, options: { withFileTypes: true }): Promise<{ name: string; type: "directory" | "file" }[]>;
+    \\    readdir(path: string, options: { withFileTypes: true }): Promise<{ name: string; type: "directory" | "file" | "symlink" }[]>;
     \\    readFile(path: string, encoding: "utf-8" | "utf8"): Promise<string>;
     \\    readFile(path: string, encoding?: "buffer"): Promise<Uint8Array>;
+    \\    readlink(path: string): Promise<string>;
     \\    /** Reads lines from `startLine`, counting from 1, with the file's version for `edit`. */
     \\    readText(path: string, options?: { lineCount?: number; startLine?: number }): Promise<{
     \\      file: { endByte: number; path: string; startByte: number; version: string; whole: boolean };
@@ -272,9 +291,25 @@ const fs_declaration =
     \\    realpath(path: string): Promise<string>;
     \\    rename(path: string, dest: string): Promise<void>;
     \\    rm(path: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>;
-    \\    stat(path: string): Promise<{ size: number; type: "directory" | "file" }>;
+    \\    /** Follows every symbolic link. Times count milliseconds since the Unix epoch. */
+    \\    stat(path: string): Promise<{
+    \\      atimeMs: number;
+    \\      birthtimeMs: number;
+    \\      ctimeMs: number;
+    \\      gid: number;
+    \\      mode: number;
+    \\      mtimeMs: number;
+    \\      nlink: number;
+    \\      size: number;
+    \\      type: "directory" | "file" | "symlink";
+    \\      uid: number;
+    \\    }>;
+    \\    /** Creates a symbolic link at `path` that points to `target`. */
+    \\    symlink(target: string, path: string): Promise<void>;
     \\    truncate(path: string, length?: number): Promise<void>;
     \\    unlink(path: string): Promise<void>;
+    \\    /** Sets the access and modification times in seconds since the Unix epoch. */
+    \\    utimes(path: string, atime: number, mtime: number): Promise<void>;
     \\    writeFile(path: string, data: string | Uint8Array, options?: {
     \\      flag?: "a" | "a+" | "ax" | "ax+" | "w" | "w+" | "wx" | "wx+";
     \\      mode?: "create" | "replace" | "upsert";

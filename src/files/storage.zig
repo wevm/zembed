@@ -30,6 +30,43 @@ const magic = "ZFS1";
 const Ref = [40]u8;
 const Page = struct { ref: Ref, address: [*]const u8 };
 const Leaf = struct { ref: Ref, end: u32 };
+const directory_mark = std.math.maxInt(u32);
+const link_mark = std.math.maxInt(u32) - 1;
+const meta_size = 3 * 4 + 4 * 8;
+
+fn encodeMeta(meta: fs.Meta) [meta_size]u8 {
+    var out: [meta_size]u8 = undefined;
+    std.mem.writeInt(u32, out[0..4], meta.mode, .little);
+    std.mem.writeInt(u32, out[4..8], meta.uid, .little);
+    std.mem.writeInt(u32, out[8..12], meta.gid, .little);
+    std.mem.writeInt(i64, out[12..20], meta.atime, .little);
+    std.mem.writeInt(i64, out[20..28], meta.mtime, .little);
+    std.mem.writeInt(i64, out[28..36], meta.ctime, .little);
+    std.mem.writeInt(i64, out[36..44], meta.birthtime, .little);
+    return out;
+}
+
+// Link counts come from the names. A mode must name the kind the catalog stores.
+fn decodeMeta(r: *Reader, kind: u32) Error!fs.Meta {
+    const bytes = try r.read(meta_size);
+    const mode = std.mem.readInt(u32, bytes[0..4], .little);
+    if (mode & ~@as(u32, fs.mode_type | 0o7777) != 0) return error.Corrupt;
+    const directory = kind == fs.mode_directory;
+    if (directory != (mode & fs.mode_type == fs.mode_directory)) return error.Corrupt;
+    if (!directory and mode & fs.mode_type != fs.mode_file and mode & fs.mode_type != fs.mode_link)
+        return error.Corrupt;
+    return .{
+        .mode = mode,
+        .uid = std.mem.readInt(u32, bytes[4..8], .little),
+        .gid = std.mem.readInt(u32, bytes[8..12], .little),
+        .nlink = if (directory) 2 else 1,
+        .atime = std.mem.readInt(i64, bytes[12..20], .little),
+        .mtime = std.mem.readInt(i64, bytes[20..28], .little),
+        .ctime = std.mem.readInt(i64, bytes[28..36], .little),
+        .birthtime = std.mem.readInt(i64, bytes[36..44], .little),
+    };
+}
+
 const Slot = struct { stream: Digest, input: Digest, sequence: u32, status: fs.Status, revision: u32 };
 const Index = struct {
     path: Bytes,
@@ -166,13 +203,15 @@ pub const Image = struct {
     fn directory(self: *Image, tree: *fs.Volume) Error!void {
         const buf = &self.catalog;
         buf.clearRetainingCapacity();
-        try buf.appendSlice(self.gpa, "DIR3");
+        try buf.appendSlice(self.gpa, "DIR4");
+        try buf.appendSlice(self.gpa, &encodeMeta(tree.root_meta));
         for (self.indexes.items, tree.files.items) |index, file| {
             try buf.appendSlice(self.gpa, &le(@intCast(index.path.len)));
             try buf.appendSlice(self.gpa, index.path);
             try buf.appendSlice(self.gpa, &le(@intCast(index.leaves.items.len)));
             for (index.leaves.items) |leaf| try buf.appendSlice(self.gpa, &leaf.ref);
             try buf.appendSlice(self.gpa, &le(file.revision));
+            try buf.appendSlice(self.gpa, &encodeMeta(file.meta));
         }
         // A directory has no page index. The reserved count distinguishes an empty file.
         var it = tree.names.iterator();
@@ -181,7 +220,20 @@ pub const Image = struct {
             const path = entry.key_ptr.*;
             try buf.appendSlice(self.gpa, &le(@intCast(path.len)));
             try buf.appendSlice(self.gpa, path);
-            try buf.appendSlice(self.gpa, &le(std.math.maxInt(u32)));
+            try buf.appendSlice(self.gpa, &le(directory_mark));
+            try buf.appendSlice(self.gpa, &encodeMeta(tree.dirs.get(path).?));
+        }
+        // Hard links follow every directory, and each names the index of its file.
+        it = tree.names.iterator();
+        while (it.next()) |entry| {
+            const slot = entry.value_ptr.*;
+            if (slot >= self.indexes.items.len) continue;
+            const path = entry.key_ptr.*;
+            if (path.ptr == self.indexes.items[slot].path.ptr) continue;
+            try buf.appendSlice(self.gpa, &le(@intCast(path.len)));
+            try buf.appendSlice(self.gpa, path);
+            try buf.appendSlice(self.gpa, &le(link_mark));
+            try buf.appendSlice(self.gpa, &le(slot));
         }
         self.root = try self.add(buf.items);
     }
@@ -318,17 +370,27 @@ pub const Image = struct {
         var r: Reader = .{ .rest = data };
         const tag = try r.read(4);
         const legacy = std.mem.eql(u8, &tag, "DIR1");
-        if (!legacy and !std.mem.eql(u8, &tag, "DIR3")) return error.Corrupt;
+        // DIR3 predates metadata. Its entries keep the defaults of a fresh volume.
+        const metadata = std.mem.eql(u8, &tag, "DIR4");
+        if (!legacy and !metadata and !std.mem.eql(u8, &tag, "DIR3")) return error.Corrupt;
         if (self.target_revision == 0) return error.Corrupt;
+        if (metadata) tree.root_meta = try decodeMeta(&r, fs.mode_directory);
         var total: u32 = 0;
         while (r.rest.len > 0) {
             const name = try r.take(try r.int());
             const count = try r.int();
             // One recursive change can introduce multiple names at one revision.
             if (!legacy) tree.revision = 1;
-            if (!legacy and count == std.math.maxInt(u32)) {
+            if (!legacy and count == directory_mark) {
                 if (!std.mem.startsWith(u8, name, "/work/")) return error.Corrupt;
                 _ = try tree.apply(.{}, .{ .op = .mkdir, .path = name, .whole = true });
+                if (metadata) try tree.restoreMeta(name, try decodeMeta(&r, fs.mode_directory));
+                continue;
+            }
+            if (metadata and count == link_mark) {
+                const index = try r.int();
+                if (index >= self.indexes.items.len) return error.Corrupt;
+                try tree.restoreLink(name, index);
                 continue;
             }
             const reply = try tree.apply(.{}, .{ .op = .seed, .path = name });
@@ -341,7 +403,9 @@ pub const Image = struct {
             const revision = if (legacy) self.target_revision else try r.int();
             if (revision < 2 or revision > self.target_revision) return error.Corrupt;
             tree.files.items[self.indexes.items.len - 1].revision = revision;
+            if (metadata) try tree.restoreMeta(reply.path, try decodeMeta(&r, fs.mode_file));
         }
+        tree.countLinks();
         if (tree.revision > self.target_revision) return error.Corrupt;
         tree.revision = self.target_revision;
         self.reading_catalog = false;
@@ -460,7 +524,12 @@ pub const Image = struct {
                 try self.create(tree);
                 return result;
             }
-            if (r.op != .mkdir and r.op != .mkdtemp) {
+            // Metadata and a new name for a file change only the catalog.
+            const catalog = switch (r.op) {
+                .mkdir, .mkdtemp, .chmod, .chown, .utimes, .link => true,
+                else => false,
+            };
+            if (!catalog) {
                 const slot = tree.names.get(result.path).?;
                 if (slot == self.indexes.items.len) try self.indexes.append(self.gpa, .{ .path = result.path });
                 const file = tree.files.items[slot];

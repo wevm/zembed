@@ -15,6 +15,13 @@ pub const max_path = 4096;
 pub const max_roots = 8192;
 pub const max_file = blocks.max_file;
 pub const Reserve = blocks.Reserve;
+pub const Meta = blocks.Meta;
+pub const mode_type = blocks.mode_type;
+pub const mode_file = blocks.mode_file;
+pub const mode_directory = blocks.mode_directory;
+pub const mode_link = blocks.mode_link;
+/// Resolution follows at most this many symbolic links, as Linux does, then fails with `Loop`.
+pub const max_hops = 40;
 pub const Error = blocks.Error || error{
     Storage,
     Denied,
@@ -25,6 +32,7 @@ pub const Error = blocks.Error || error{
     IsDirectory,
     NotEmpty,
     Exists,
+    Loop,
 };
 
 /// Canonical roots separated by NUL. An empty list grants nothing.
@@ -59,6 +67,18 @@ pub const Operation = enum(u32) {
     truncate,
     glob,
     mkdtemp,
+    /// `start` holds the permission bits.
+    chmod,
+    /// `atime` and `mtime` hold the new times.
+    utimes,
+    /// `path` names the new link and `a` holds its target.
+    symlink,
+    readlink,
+    lstat,
+    /// `path` names the existing file and `a` the new name.
+    link,
+    /// `start` holds the user id and `end` the group id.
+    chown,
 };
 pub const Request = struct {
     op: Operation,
@@ -70,6 +90,11 @@ pub const Request = struct {
     end: u32 = 0,
     whole: bool = false,
     output: blocks.Output = .borrow,
+    /// The host's clock in nanoseconds since the Unix epoch. Writes stamp it as the
+    /// modification time. Null keeps the clock of the previous request.
+    time: ?i64 = null,
+    atime: i64 = 0,
+    mtime: i64 = 0,
     // Native hosts lend slices directly. Keep their requests free of the Wasm callback.
     upload: if (wasm) ?blocks.Upload else void = if (wasm) null else {},
 
@@ -130,7 +155,30 @@ pub const Reply = struct {
     start: u32 = 0,
     count: u32 = 0,
     whole: bool = false,
+    /// `stat` and `lstat` describe the entry here.
+    meta: Meta = .{},
 };
+
+/// Milliseconds as nanoseconds, exact for whole milliseconds. Times past the year 2262
+/// saturate, and NaN reads as 0.
+pub fn nanoseconds(ms: f64) i64 {
+    if (std.math.isNan(ms)) return 0;
+    const clamped = std.math.clamp(ms, -9.2e12, 9.2e12);
+    const whole = @trunc(clamped);
+    const ns = @as(i64, @intFromFloat(whole)) * std.time.ns_per_ms +
+        @as(i64, @intFromFloat(@round((clamped - whole) * std.time.ns_per_ms)));
+    assert(@abs(ns) <= 9.3e18);
+    return ns;
+}
+
+/// Nanoseconds as milliseconds, exact for whole milliseconds.
+pub fn milliseconds(ns: i64) f64 {
+    const whole: f64 = @floatFromInt(@divTrunc(ns, std.time.ns_per_ms));
+    const part: f64 = @floatFromInt(@rem(ns, std.time.ns_per_ms));
+    const ms = whole + part / std.time.ns_per_ms;
+    assert(!std.math.isNan(ms));
+    return ms;
+}
 
 fn below(base: Bytes, path: Bytes) bool {
     return path.len > base.len and path[base.len] == '/' and std.mem.startsWith(u8, path, base);
@@ -225,7 +273,7 @@ fn subset(root: Bytes, roots: Bytes, child: Bytes) Error!void {
 
 // Avoid wide integer multiplication helpers in the freestanding module. The hash is
 // only a bucket selector. File identity always requires exact byte equality.
-const Names = std.HashMapUnmanaged(Bytes, u32, struct {
+const NameContext = struct {
     pub fn hash(_: @This(), name: Bytes) u64 {
         return std.hash.Fnv1a_64.hash(name);
     }
@@ -233,7 +281,10 @@ const Names = std.HashMapUnmanaged(Bytes, u32, struct {
     pub fn eql(_: @This(), a: Bytes, b: Bytes) bool {
         return std.mem.eql(u8, a, b);
     }
-}, std.hash_map.default_max_load_percentage);
+};
+const Names = std.HashMapUnmanaged(Bytes, u32, NameContext, std.hash_map.default_max_load_percentage);
+// Every directory below the root has one entry, keyed by the slice its name owns.
+const Metas = std.HashMapUnmanaged(Bytes, Meta, NameContext, std.hash_map.default_max_load_percentage);
 
 pub const Volume = struct {
     // Borrowed names outlive removal. Charge them to the owner's name budget.
@@ -252,6 +303,14 @@ pub const Volume = struct {
     remote_path: std.ArrayList(u8) = .empty,
     /// Absolute guest path of the namespace. Only a backend can move it from /work.
     root: Bytes = default_root,
+    dirs: Metas = .empty,
+    root_meta: Meta = .fresh(mode_directory | 0o755, 0),
+    /// The host clock of the latest request that carried one.
+    now: i64 = 0,
+    /// Symbolic links in the tree. Paths skip resolution while there are none.
+    symlinks: u32 = 0,
+    // Resolution writes the source and the destination of one request here.
+    resolved: [2][max_path]u8 = undefined,
 
     pub fn init(gpa: Allocator) Volume {
         return .{ .space = .{ .gpa = gpa } };
@@ -264,6 +323,7 @@ pub const Volume = struct {
         for (self.retired.items) |name| gpa.free(name);
         self.retired.deinit(gpa);
         self.names.deinit(gpa);
+        self.dirs.deinit(gpa);
         for (self.files.items) |*file| file.blocks.deinit(gpa);
         self.files.deinit(gpa);
         self.remote_path.deinit(gpa);
@@ -306,10 +366,141 @@ pub const Volume = struct {
             at = @intCast(i + 1);
             if (self.isDir(parent)) continue;
             if (self.names.contains(parent)) return error.InvalidPath;
-            const name = try self.reserveName(parent);
-            self.names.putAssumeCapacityNoClobber(name, directory);
-            self.name_bytes += @intCast(name.len);
+            try self.addDirectory(parent);
         }
+    }
+
+    // Count a new directory in its parent's links and stamp both.
+    fn addDirectory(self: *Volume, path: Bytes) Error!void {
+        try self.dirs.ensureUnusedCapacity(self.space.gpa, 1);
+        const name = try self.reserveName(path);
+        self.names.putAssumeCapacityNoClobber(name, directory);
+        self.dirs.putAssumeCapacityNoClobber(name, .fresh(mode_directory | 0o755, self.now));
+        self.name_bytes += @intCast(name.len);
+        const parent = self.dirMeta(name[0..std.mem.findScalarLast(u8, name, '/').?]);
+        parent.nlink += 1;
+        parent.mtime = self.now;
+        parent.ctime = self.now;
+    }
+
+    fn dropDirectory(self: *Volume, path: Bytes) void {
+        const removed = self.names.fetchRemove(path).?;
+        assert(removed.value == directory);
+        const meta = self.dirs.fetchRemove(path).?;
+        assert(meta.value.nlink == 2);
+        self.dirMeta(path[0..std.mem.findScalarLast(u8, path, '/').?]).nlink -= 1;
+        self.name_bytes -= @intCast(path.len);
+        self.space.gpa.free(removed.key);
+    }
+
+    /// The metadata of an existing directory, which the volume owns.
+    fn dirMeta(self: *Volume, path: Bytes) *Meta {
+        if (path.len == self.root.len) return &self.root_meta;
+        const meta = self.dirs.getPtr(path).?;
+        assert(meta.mode & mode_type == mode_directory);
+        return meta;
+    }
+
+    fn metaOf(self: *Volume, name: Bytes, slot: u32) *Meta {
+        if (slot == directory) return self.dirMeta(name);
+        assert(slot < self.files.items.len);
+        return &self.files.items[slot].meta;
+    }
+
+    // A new or removed name changes its parent directory.
+    fn touchParent(self: *Volume, path: Bytes) void {
+        const at = std.mem.findScalarLast(u8, path, '/') orelse return;
+        const parent = path[0..at];
+        if (!self.isDir(parent)) return;
+        const meta = self.dirMeta(parent);
+        meta.mtime = self.now;
+        meta.ctime = self.now;
+    }
+
+    // A read observes the literal path and the target. A write changes the target through it.
+    fn readsPath(op: Operation) bool {
+        return switch (op) {
+            .read, .text, .stat, .list, .glob, .copy, .lstat, .readlink => true,
+            .edit, .all, .replace, .rename, .link => true,
+            else => false,
+        };
+    }
+
+    fn writesPath(op: Operation) bool {
+        return switch (op) {
+            .read, .text, .stat, .list, .glob, .copy, .lstat, .readlink => false,
+            else => true,
+        };
+    }
+
+    // These operations act on a final link itself, never on its target.
+    fn followsLast(op: Operation) bool {
+        return switch (op) {
+            .lstat, .readlink, .remove, .rename, .symlink, .link, .mkdir => false,
+            else => true,
+        };
+    }
+
+    // Both the literal path and its target must pass the grants, so a link never widens one.
+    fn follow(self: *Volume, access: Access, r: Request, path: Bytes) Error!Bytes {
+        assert(self.symlinks > 0);
+        assert(self.backend == null);
+        try canonical(self.root, path);
+        if (readsPath(r.op) and !allows(access.read, path)) return error.Denied;
+        if (writesPath(r.op) and !allows(access.write, path)) return error.Denied;
+        return self.resolve(path, followsLast(r.op), &self.resolved[0]);
+    }
+
+    /// Follow every symbolic link in `path`, and its last component only when `last` is set.
+    /// The result lives in `out` and may leave the root, which `canonical` then refuses.
+    fn resolve(self: *Volume, path: Bytes, last: bool, out: *[max_path]u8) Error!Bytes {
+        assert(path.len > 0);
+        assert(path[0] == '/');
+        var pending: [max_path]u8 = undefined;
+        var rest: Bytes = path[1..];
+        var len: u32 = 0;
+        var hops: u32 = 0;
+        // Each pass consumes one component or replaces one of at most `max_hops` links.
+        while (rest.len != 0) {
+            const cut = std.mem.findScalar(u8, rest, '/') orelse rest.len;
+            const part = rest[0..cut];
+            rest = rest[@min(cut + 1, rest.len)..];
+            if (part.len == 0 or std.mem.eql(u8, part, ".")) continue;
+            if (std.mem.eql(u8, part, "..")) {
+                len = @intCast(std.mem.findScalarLast(u8, out[0..len], '/') orelse 0);
+                continue;
+            }
+            if (len + 1 + part.len > max_path) return error.Limit;
+            out[len] = '/';
+            @memcpy(out[len + 1 ..][0..part.len], part);
+            const end: u32 = @intCast(len + 1 + part.len);
+            const slot = self.names.get(out[0..end]) orelse directory;
+            const link = slot != directory and self.files.items[slot].meta.isLink();
+            if (!link or (rest.len == 0 and !last)) {
+                len = end;
+                continue;
+            }
+            hops += 1;
+            if (hops > max_hops) return error.Loop;
+            const file = &self.files.items[slot];
+            const target = try file.range(&self.space, 0, file.size(), .borrow);
+            if (target.len == 0) return error.NotFound;
+            const tail: u32 = if (rest.len == 0) 0 else @intCast(rest.len + 1);
+            if (target.len + tail > max_path) return error.Limit;
+            if (tail != 0) {
+                @memmove(pending[target.len + 1 ..][0..rest.len], rest);
+                pending[target.len] = '/';
+            }
+            @memcpy(pending[0..target.len], target);
+            rest = pending[0 .. target.len + tail];
+            if (target[0] == '/') len = 0;
+        }
+        assert(len <= max_path);
+        if (len == 0) {
+            out[0] = '/';
+            return out[0..1];
+        }
+        return out[0..len];
     }
 
     fn missing(self: *const Volume, path: Bytes) Error {
@@ -325,10 +516,9 @@ pub const Volume = struct {
     fn namespace(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
         if (r.op == .mkdtemp) return self.temporary(access, path);
         try canonical(self.root, path);
-        const reading = r.op == .stat or r.op == .list or r.op == .glob or r.op == .copy;
-        if (!allows(if (reading) access.read else access.write, path)) return error.Denied;
-        // A rename can expose bytes under a different read grant.
-        if (r.op == .rename and !allows(access.read, path)) return error.Denied;
+        // A rename or a hard link can expose bytes under a different read grant.
+        if (readsPath(r.op) and !allows(access.read, path)) return error.Denied;
+        if (writesPath(r.op) and !allows(access.write, path)) return error.Denied;
         if (r.op == .glob) {
             if (path.len == self.root.len) return .{};
             return self.enumerate(access, r, path);
@@ -340,16 +530,30 @@ pub const Volume = struct {
             }
             return self.enumerate(access, r, path);
         }
-        if (r.op == .stat) {
-            if (path.len == self.root.len) return .{ .path = self.root, .whole = true };
+        if (r.op == .stat or r.op == .lstat or r.op == .readlink) {
+            if (path.len == self.root.len) {
+                if (r.op == .readlink) return error.InvalidPath;
+                return .{ .path = self.root, .whole = true, .meta = self.root_meta };
+            }
             const e = self.names.getEntry(path) orelse return self.missing(path);
-            if (e.value_ptr.* == directory) return .{ .path = e.key_ptr.*, .whole = true };
-            const file = self.files.items[e.value_ptr.*];
-            return .{ .path = e.key_ptr.*, .count = file.size(), .revision = file.revision };
+            const name = e.key_ptr.*;
+            const slot = e.value_ptr.*;
+            const meta = self.metaOf(name, slot).*;
+            if (r.op == .readlink) {
+                if (!meta.isLink()) return error.InvalidPath;
+                const file = &self.files.items[slot];
+                return .{ .data = try file.range(&self.space, 0, file.size(), r.output) };
+            }
+            if (slot == directory) return .{ .path = name, .whole = true, .meta = meta };
+            const file = self.files.items[slot];
+            return .{ .path = name, .count = file.size(), .revision = file.revision, .meta = meta };
         }
         if (self.revision == std.math.maxInt(u32)) return error.Limit;
         if (r.op == .mkdir) return self.makeDirectory(access, path, r.whole);
+        if (r.op == .chmod or r.op == .chown or r.op == .utimes) return self.setMeta(r, path);
         if (path.len == self.root.len) return error.Denied;
+        if (r.op == .symlink) return self.makeSymlink(r, path);
+        if (r.op == .link) return self.hardLink(access, r, path);
         if (r.op != .copy and (std.mem.eql(u8, path, access.anchor) or below(path, access.anchor)))
             return error.Denied;
         return self.transfer(access, r, path);
@@ -393,20 +597,82 @@ pub const Volume = struct {
         var at = first;
         errdefer while (at > first) {
             at = std.mem.findScalarLast(u8, path[0..at], '/').?;
-            const removed = self.names.fetchRemove(path[0..at]).?;
-            self.name_bytes -= @intCast(at);
-            self.space.gpa.free(removed.key);
+            self.dropDirectory(path[0..at]);
         };
         while (true) {
-            const name = try self.reserveName(path[0..at]);
-            self.names.putAssumeCapacityNoClobber(name, directory);
-            self.name_bytes += @intCast(at);
+            try self.addDirectory(path[0..at]);
             if (at == path.len) {
                 self.revision += 1;
-                return .{ .path = name, .revision = self.revision };
+                return .{ .path = self.names.getKey(path).?, .revision = self.revision };
             }
             at = std.mem.findScalarPos(u8, path, at + 1, '/') orelse path.len;
         }
+    }
+
+    fn setMeta(self: *Volume, r: Request, path: Bytes) Error!Reply {
+        assert(r.op == .chmod or r.op == .chown or r.op == .utimes);
+        var name = self.root;
+        var slot: u32 = directory;
+        if (path.len != self.root.len) {
+            const e = self.names.getEntry(path) orelse return self.missing(path);
+            name = e.key_ptr.*;
+            slot = e.value_ptr.*;
+        }
+        const meta = self.metaOf(name, slot);
+        switch (r.op) {
+            .chmod => meta.mode = (meta.mode & mode_type) | (r.start & 0o7777),
+            .chown => {
+                meta.uid = r.start;
+                meta.gid = r.end;
+            },
+            else => {
+                meta.atime = r.atime;
+                meta.mtime = r.mtime;
+            },
+        }
+        // Metadata changes publish a volume revision but keep every file observation valid.
+        meta.ctime = self.now;
+        self.revision += 1;
+        return .{ .path = name, .revision = self.revision };
+    }
+
+    fn makeSymlink(self: *Volume, r: Request, path: Bytes) Error!Reply {
+        assert(r.op == .symlink);
+        if (self.names.contains(path)) return error.Exists;
+        if (r.a.len == 0 or r.a.len > max_path) return error.InvalidPath;
+        if (std.mem.findScalar(u8, r.a, 0) != null) return error.InvalidPath;
+        const name = try self.insert(path, .{ .bytes = r.a });
+        const file = &self.files.items[self.names.get(name).?];
+        file.meta = .fresh(mode_link | 0o777, self.now);
+        self.symlinks += 1;
+        self.revision += 1;
+        return .{ .path = name, .revision = self.revision };
+    }
+
+    fn hardLink(self: *Volume, access: Access, r: Request, source: Bytes) Error!Reply {
+        assert(r.op == .link);
+        const slot = self.names.get(source) orelse return self.missing(source);
+        if (slot == directory) return error.IsDirectory;
+        if (r.a.len == 0) return error.InvalidPath;
+        var buf: [max_path]u8 = undefined;
+        var dest = if (r.a[0] == '/') r.a else try join(&buf, access.cwd, r.a);
+        try canonical(self.root, dest);
+        if (!allows(access.write, dest)) return error.Denied;
+        if (self.symlinks > 0) dest = try self.resolve(dest, false, &self.resolved[1]);
+        try canonical(self.root, dest);
+        if (!allows(access.write, dest) or dest.len == self.root.len) return error.Denied;
+        if (self.names.contains(dest)) return error.Exists;
+        if (!self.isDir(dest[0..std.mem.findScalarLast(u8, dest, '/').?]))
+            return self.missing(dest);
+        const name = try self.reserveName(dest);
+        self.names.putAssumeCapacityNoClobber(name, slot);
+        self.name_bytes += @intCast(name.len);
+        const meta = &self.files.items[slot].meta;
+        meta.nlink += 1;
+        meta.ctime = self.now;
+        self.touchParent(name);
+        self.revision += 1;
+        return .{ .path = name, .revision = self.revision };
     }
 
     fn enumerate(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
@@ -466,7 +732,12 @@ pub const Volume = struct {
             const path = if (r.a[0] == '/') r.a else try join(&buf, access.cwd, r.a);
             try canonical(self.root, path);
             if (!allows(access.write, path) or path.len == self.root.len) return error.Denied;
-            break :blk path;
+            if (self.symlinks == 0) break :blk path;
+            // A copy writes through a final link. A rename replaces the link itself.
+            const target = try self.resolve(path, r.op == .copy, &self.resolved[1]);
+            try canonical(self.root, target);
+            if (!allows(access.write, target) or target.len == self.root.len) return error.Denied;
+            break :blk target;
         };
         const slot = self.names.get(source) orelse {
             const err = self.missing(source);
@@ -509,6 +780,8 @@ pub const Volume = struct {
             while (keys.next()) |key| if (!self.names.contains(key.*)) gpa.free(key.*);
             next.deinit(gpa);
         }
+        var dirs = try self.dirs.clone(gpa);
+        errdefer dirs.deinit(gpa);
         var bytes = self.name_bytes;
         var retired: u32 = 0;
         var credit: u32 = 0;
@@ -517,42 +790,65 @@ pub const Volume = struct {
         while (it.next()) |entry| {
             const name = entry.key_ptr.*;
             if (!std.mem.eql(u8, source, name) and !below(source, name)) continue;
+            const slot = entry.value_ptr.*;
             if (r.op != .copy) {
                 const removed = next.remove(name);
                 assert(removed);
+                if (slot == directory) {
+                    const gone = dirs.remove(name);
+                    assert(gone);
+                }
                 retired += 1;
             }
             if (r.op == .remove) continue;
-            const slot = entry.value_ptr.*;
             const suffix = name[source.len..];
             if (suffix.len > max_path - dest.len) return error.Limit;
             const target = buf[0 .. dest.len + suffix.len];
             @memcpy(target[0..dest.len], dest);
             @memcpy(target[dest.len..], suffix);
             const value = if (r.op == .copy and slot != directory) slot + copied else slot;
-            if (next.getPtr(target)) |existing| {
+            const key = if (next.getEntry(target)) |existing| found: {
+                const old = existing.value_ptr.*;
                 if (r.op == .copy and r.start & 1 != 0) return error.Exists;
-                if (existing.* == directory and slot != directory) return error.IsDirectory;
-                if (existing.* != directory and slot == directory) return error.NotDirectory;
-                if (existing.* != directory)
-                    credit += @intCast(self.files.items[existing.*].live().len);
-                existing.* = value;
-            } else {
+                if (old == directory and slot != directory) return error.IsDirectory;
+                if (old != directory and slot == directory) return error.NotDirectory;
+                // Pages of a file with another name stay live.
+                if (old != directory and self.files.items[old].meta.nlink == 1)
+                    credit += @intCast(self.files.items[old].live().len);
+                existing.value_ptr.* = value;
+                break :found existing.key_ptr.*;
+            } else added: {
                 if (next.count() >= max_entries or target.len > (4 << 20) - bytes)
                     return error.Limit;
                 try next.ensureUnusedCapacity(gpa, 1);
-                next.putAssumeCapacityNoClobber(try gpa.dupe(u8, target), value);
+                const copy = try gpa.dupe(u8, target);
+                next.putAssumeCapacityNoClobber(copy, value);
                 bytes += @intCast(target.len);
+                break :added copy;
+            };
+            if (slot == directory) {
+                const meta = self.dirs.get(name).?;
+                // A copy is a new entry with the source's permissions and ownership.
+                var moved = if (r.op == .copy) Meta.fresh(meta.mode, self.now) else meta;
+                moved.uid = meta.uid;
+                moved.gid = meta.gid;
+                try dirs.put(gpa, key, moved);
             }
         }
         try self.retired.ensureUnusedCapacity(gpa, retired);
-        try self.publish(next, credit);
+        try self.publish(next, dirs, credit);
         self.name_bytes = bytes;
+        if (r.op != .copy) self.touchParent(source);
+        if (r.op != .remove) self.touchParent(dest);
         return .{ .revision = self.revision };
     }
 
-    fn publish(self: *Volume, next: Names, credit: u32) Error!void {
+    fn publish(self: *Volume, next: Names, dirs: Metas, credit: u32) Error!void {
         const gpa = self.space.gpa;
+        // Hard links share a slot, so each old slot moves once.
+        const moved = try gpa.alloc(u32, self.files.items.len);
+        defer gpa.free(moved);
+        @memset(moved, directory);
         var files: std.ArrayList(blocks.File) = .empty;
         try files.ensureTotalCapacity(gpa, next.count());
         // Replaced pages count against the old tree, not the new one.
@@ -569,7 +865,10 @@ pub const Volume = struct {
             const src = self.files.items[slot - copied];
             entry.value_ptr.* = @intCast(files.items.len + copied);
             const file = files.addOneAssumeCapacity();
-            file.* = .{ .revision = self.revision + 1 };
+            var meta = Meta.fresh(src.meta.mode, self.now);
+            meta.uid = src.meta.uid;
+            meta.gid = src.meta.gid;
+            file.* = .{ .revision = self.revision + 1, .meta = meta };
             for (0..src.live().len) |i| try file.restorePiece(&self.space, src.bytes(@intCast(i)));
         }
         self.space.live += credit;
@@ -582,11 +881,15 @@ pub const Volume = struct {
                 entry.value_ptr.* -= copied;
                 continue;
             }
-            const file = &self.files.items[slot];
-            if (self.names.get(entry.key_ptr.*) != slot) file.revision = self.revision;
-            entry.value_ptr.* = @intCast(files.items.len);
-            files.appendAssumeCapacity(file.*);
-            file.* = .{};
+            const renamed = self.names.get(entry.key_ptr.*) != slot;
+            if (moved[slot] == directory) {
+                const file = &self.files.items[slot];
+                moved[slot] = @intCast(files.items.len);
+                files.appendAssumeCapacity(file.*);
+                file.* = .{};
+            }
+            if (renamed) files.items[moved[slot]].revision = self.revision;
+            entry.value_ptr.* = moved[slot];
         }
         for (self.files.items) |*file| file.discard(&self.space);
         self.files.deinit(gpa);
@@ -597,8 +900,35 @@ pub const Volume = struct {
         }
         self.names.deinit(gpa);
         self.names = next;
+        self.dirs.deinit(gpa);
+        self.dirs = dirs;
         self.last = .{ .name = "", .slot = 0 };
+        self.countLinks();
         assert(self.space.live <= blocks.max_pages);
+    }
+
+    // Recount names per file, subdirectories per directory and symbolic links after a tree
+    // operation, which can add or drop any number of each.
+    pub fn countLinks(self: *Volume) void {
+        for (self.files.items) |*file| file.meta.nlink = 0;
+        var values = self.dirs.valueIterator();
+        while (values.next()) |meta| meta.nlink = 2;
+        self.root_meta.nlink = 2;
+        var it = self.names.iterator();
+        while (it.next()) |entry| {
+            const slot = entry.value_ptr.*;
+            if (slot != directory) {
+                self.files.items[slot].meta.nlink += 1;
+                continue;
+            }
+            const name = entry.key_ptr.*;
+            self.dirMeta(name[0..std.mem.findScalarLast(u8, name, '/').?]).nlink += 1;
+        }
+        self.symlinks = 0;
+        for (self.files.items) |file| {
+            assert(file.meta.nlink > 0);
+            self.symlinks += @intFromBool(file.meta.isLink());
+        }
     }
 
     fn insert(self: *Volume, path: Bytes, input: blocks.Input) Error!Bytes {
@@ -608,12 +938,16 @@ pub const Volume = struct {
         const name = try self.reserveName(path);
         errdefer gpa.free(name);
         try self.files.ensureUnusedCapacity(gpa, 1);
-        var file: blocks.File = .{ .revision = self.revision + 1 };
+        var file: blocks.File = .{
+            .revision = self.revision + 1,
+            .meta = .fresh(mode_file | 0o644, self.now),
+        };
         errdefer file.blocks.deinit(gpa);
         try file.overwrite(&self.space, input);
         self.names.putAssumeCapacityNoClobber(name, @intCast(self.files.items.len));
         self.name_bytes += @intCast(name.len);
         self.files.appendAssumeCapacity(file);
+        self.touchParent(name);
         assert(self.files.items.len <= self.names.count());
         return name;
     }
@@ -629,6 +963,7 @@ pub const Volume = struct {
 
     /// Reply data lasts until the next call. Names remain valid until volume teardown.
     pub fn apply(self: *Volume, access: Access, r: Request) Error!Reply {
+        if (r.time) |time| self.now = time;
         if (r.op == .scope) {
             try subset(self.root, access.read, r.a);
             try subset(self.root, access.write, r.b);
@@ -640,7 +975,8 @@ pub const Volume = struct {
         }
         const cwd = access.cwd;
         if (r.path.len == 0) return error.InvalidPath;
-        if ((r.op == .list or r.op == .stat) and std.mem.eql(u8, r.path, ".")) {
+        const here = r.op == .list or r.op == .stat or r.op == .lstat;
+        if (here and std.mem.eql(u8, r.path, ".")) {
             if (self.backend != null) return self.remoteNamespace(access, r, cwd);
             return self.namespace(access, r, cwd);
         }
@@ -663,8 +999,12 @@ pub const Volume = struct {
         return self.applyPath(access, r, path);
     }
 
-    fn applyPath(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
-        if (self.backend != null) return self.remotePath(access, r, path);
+    fn applyPath(self: *Volume, access: Access, r: Request, literal: Bytes) Error!Reply {
+        if (self.backend != null) return self.remotePath(access, r, literal);
+        // A seed restores names and a pattern or a prefix names no entry yet.
+        const resolving = self.symlinks != 0 and r.op != .seed and r.op != .glob and
+            r.op != .mkdtemp;
+        const path = if (resolving) try self.follow(access, r, literal) else literal;
         if (@backingInt(r.op) >= @backingInt(Operation.stat) and r.op != .truncate)
             return self.namespace(access, r, path);
         const guarded = r.op == .edit or r.op == .all or r.op == .replace;
@@ -710,6 +1050,8 @@ pub const Volume = struct {
             const status = try self.change(file, r, false);
             if (status != .ok) return .{ .status = status };
             file.revision = self.revision + 1;
+            file.meta.mtime = self.now;
+            file.meta.ctime = self.now;
             break :existing e.name;
         } else missing: {
             if (guarded) return .{ .status = .conflict };
@@ -1002,9 +1344,13 @@ pub const Volume = struct {
     fn remoteNamespace(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
         if (r.op == .mkdtemp) return self.remoteTemporary(access, path);
         try canonical(self.root, path);
-        const reading = r.op == .stat or r.op == .list or r.op == .glob or r.op == .copy;
-        if (!allows(if (reading) access.read else access.write, path)) return error.Denied;
-        if (r.op == .rename and !allows(access.read, path)) return error.Denied;
+        if (readsPath(r.op) and !allows(access.read, path)) return error.Denied;
+        if (writesPath(r.op) and !allows(access.write, path)) return error.Denied;
+        // A backend stores bytes and names only, so it holds no link and no changed metadata.
+        switch (r.op) {
+            .chmod, .chown, .utimes, .symlink, .link => return error.Unsupported,
+            else => {},
+        }
         if (r.op == .glob) {
             if (path.len == self.root.len) return .{};
             return self.remoteGlob(access, r, path);
@@ -1014,14 +1360,24 @@ pub const Volume = struct {
             if (st.kind != .directory) return error.NotDirectory;
             return self.remoteEnumerate(path, r.output);
         }
-        if (r.op == .stat) {
-            if (path.len == self.root.len) return .{ .path = self.root, .whole = true };
+        if (r.op == .stat or r.op == .lstat or r.op == .readlink) {
+            const dir = Meta.fresh(mode_directory | 0o755, self.now);
+            if (path.len == self.root.len) {
+                if (r.op == .readlink) return error.InvalidPath;
+                return .{ .path = self.root, .whole = true, .meta = dir };
+            }
             const st = try self.remoteStat(path) orelse return self.remoteMissing(path);
+            if (r.op == .readlink) return error.InvalidPath;
             const name = try self.remoteName(path);
-            if (st.kind == .directory) return .{ .path = name, .whole = true };
+            if (st.kind == .directory) return .{ .path = name, .whole = true, .meta = dir };
             const data = try self.remoteRead(path);
             defer self.space.gpa.free(data);
-            return .{ .path = name, .count = @intCast(data.len), .revision = checksum(data) };
+            return .{
+                .path = name,
+                .count = @intCast(data.len),
+                .revision = checksum(data),
+                .meta = .fresh(mode_file | 0o644, self.now),
+            };
         }
         if (r.op == .mkdir) return self.remoteDirectory(access, path, r.whole);
         if (path.len == self.root.len) return error.Denied;
@@ -1253,6 +1609,30 @@ pub const Volume = struct {
         };
     }
 
+    /// Set the stored metadata of an existing entry. `countLinks` recounts links afterwards.
+    pub fn restoreMeta(self: *Volume, path: Bytes, meta: Meta) Error!void {
+        assert(self.backend == null);
+        const e = self.names.getEntry(path) orelse return error.NotFound;
+        const slot = e.value_ptr.*;
+        const kept = self.metaOf(e.key_ptr.*, slot);
+        if ((slot == directory) != (meta.mode & mode_type == mode_directory)) return error.Storage;
+        var next = meta;
+        next.nlink = kept.nlink;
+        kept.* = next;
+    }
+
+    /// Add another name for a stored file. `countLinks` recounts links afterwards.
+    pub fn restoreLink(self: *Volume, path: Bytes, slot: u32) Error!void {
+        assert(self.backend == null);
+        if (slot >= self.files.items.len) return error.Storage;
+        try canonical(self.root, path);
+        if (path.len == self.root.len or self.names.contains(path)) return error.Storage;
+        if (!self.isDir(path[0..std.mem.findScalarLast(u8, path, '/').?])) return error.Storage;
+        const name = try self.reserveName(path);
+        self.names.putAssumeCapacityNoClobber(name, slot);
+        self.name_bytes += @intCast(name.len);
+    }
+
     // A receipt is not a grant. Check both rights even when the reference is stale.
     pub fn authorizeEdit(access: Access, path: Bytes) Error!void {
         // Receipts exist only for stored machines, which keep the private /work tree.
@@ -1277,12 +1657,16 @@ pub const Volume = struct {
         const entry = self.names.getEntry(name) orelse return .{ .status = .conflict };
         if (entry.value_ptr.* == directory) return .{ .status = .conflict };
         const file = &self.files.items[entry.value_ptr.*];
+        // An observation always names a target. Editing a link would rewrite where it points.
+        if (file.meta.isLink()) return .{ .status = .conflict };
         if (r.revision != file.revision) return .{ .status = .conflict };
         if (self.revision == std.math.maxInt(u32)) return error.Limit;
         const status = try self.change(file, r, true);
         if (status != .ok) return .{ .status = status };
         self.revision += 1;
         file.revision = self.revision;
+        file.meta.mtime = self.now;
+        file.meta.ctime = self.now;
         return .{ .path = entry.key_ptr.*, .revision = self.revision };
     }
 

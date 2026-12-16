@@ -19,22 +19,29 @@ pub fn Guest(comptime Files: type) type {
         pub const Action = enum {
             access,
             appendFile,
+            chmod,
+            chown,
             copyFile,
             cp,
             edit,
             glob,
+            link,
+            lstat,
             mkdir,
             mkdtemp,
             readdir,
             readFile,
+            readlink,
             readText,
             realpath,
             rename,
             rm,
             rmdir,
             stat,
+            symlink,
             truncate,
             unlink,
+            utimes,
             writeFile,
             writeText,
         };
@@ -176,11 +183,31 @@ pub fn Guest(comptime Files: type) type {
                 .rmdir => try files.rmdir(try parse(Files.Directory, gpa, input, .{})),
                 .truncate => try files.truncate(try parse(Files.Truncate, gpa, input, .{})),
                 .unlink => try files.unlink(try parse(Files.Path, gpa, input, .{})),
-                .stat, .mkdtemp, .realpath => {
+                .stat, .lstat, .mkdtemp, .realpath, .readlink => {
                     const r = try parse(Files.Path, gpa, input, .{});
-                    if (action == .stat) return send(try files.stat(r), .{}, out);
+                    if (action == .stat) return stats(try files.stat(r), out);
+                    if (action == .lstat) return stats(try files.lstat(r), out);
                     if (action == .mkdtemp) return send(try files.mkdtemp(r), .{}, out);
+                    if (action == .readlink) {
+                        const buffer = try gpa.alloc(u8, volume.max_path);
+                        const target = try files.readlink(.{ .path = r.path, .buffer = buffer });
+                        return send(try self.utf8(target), .{}, out);
+                    }
                     return send(try files.realpath(r), .{}, out);
+                },
+                .chmod => try files.chmod(try parse(Files.Chmod, gpa, input, .{})),
+                .chown => try files.chown(try parse(Files.Chown, gpa, input, .{})),
+                .link => try files.link(try parse(Files.HardLink, gpa, input, .{})),
+                .symlink => try files.symlink(try parse(Files.Symlink, gpa, input, .{})),
+                .utimes => {
+                    // Node's numeric times count seconds.
+                    const Times = struct { path: Bytes, atime: f64, mtime: f64 };
+                    const r = try parse(Times, gpa, input, .{});
+                    try files.utimes(.{
+                        .path = r.path,
+                        .atime_ms = r.atime * 1000,
+                        .mtime_ms = r.mtime * 1000,
+                    });
                 },
                 .glob, .readdir => {
                     const r = try parse(List, gpa, input, .{});
@@ -197,6 +224,38 @@ pub fn Guest(comptime Files: type) type {
                 .writeFile, .appendFile => try self.write(action, input),
             }
             try out.writeAll("null");
+        }
+
+        // Guests read Node's `Stats` names, which every host writes in this order.
+        fn stats(stat: Files.Stat, out: *Writer) !void {
+            try send(.{
+                .atimeMs = stat.atime_ms,
+                .birthtimeMs = stat.birthtime_ms,
+                .ctimeMs = stat.ctime_ms,
+                .gid = stat.gid,
+                .mode = stat.mode,
+                .mtimeMs = stat.mtime_ms,
+                .nlink = stat.nlink,
+                .size = stat.size,
+                .type = @tagName(stat.type),
+                .uid = stat.uid,
+            }, .{}, out);
+        }
+
+        // The Node adapter keeps `Stats` beside each entry it reads.
+        fn metadata(stat: Files.Stat, out: *Writer) !void {
+            try out.print(
+                ",\"mode\":{d},\"uid\":{d},\"gid\":{d},\"nlink\":{d}",
+                .{ stat.mode, stat.uid, stat.gid, stat.nlink },
+            );
+            try out.writeAll(",\"atimeMs\":");
+            try send(stat.atime_ms, .{}, out);
+            try out.writeAll(",\"mtimeMs\":");
+            try send(stat.mtime_ms, .{}, out);
+            try out.writeAll(",\"ctimeMs\":");
+            try send(stat.ctime_ms, .{}, out);
+            try out.writeAll(",\"birthtimeMs\":");
+            try send(stat.birthtime_ms, .{}, out);
         }
 
         fn write(self: Self, action: Action, input: Bytes) !void {
@@ -288,7 +347,11 @@ pub fn Guest(comptime Files: type) type {
                     if (comma) try out.writeByte(',');
                     comma = true;
                     if (format == .workspace) {
-                        const label: Bytes = if (entry.type == .directory) "dir" else "file";
+                        const label: Bytes = switch (entry.type) {
+                            .directory => "dir",
+                            .symlink => "link",
+                            .file => "file",
+                        };
                         try send(.{ entry.name, label }, .{}, out);
                     } else try send(entry, .{}, out);
                 }
@@ -296,13 +359,21 @@ pub fn Guest(comptime Files: type) type {
             try out.writeByte(']');
         }
 
-        pub fn workspace(files: Files, gpa: Allocator, input: json.Value, out: *Writer) !void {
+        pub fn workspace(view: Files, gpa: Allocator, input: json.Value, out: *Writer) !void {
             const op = input.object.get("op").?.string;
-            if (std.mem.eql(u8, op, "rename")) {
-                try files.rename(.{
-                    .path = input.object.get("from").?.string,
-                    .dest = input.object.get("to").?.string,
-                });
+            var files = view;
+            // Writes stamp the cell's clock, so a deterministic cell repeats its file times.
+            if (input.object.get("time")) |time| {
+                const ms = try numeric(time);
+                if (!(@abs(ms) <= 9.2e12)) return error.InvalidJson;
+                files.time = volume.nanoseconds(ms);
+            }
+            if (std.mem.eql(u8, op, "rename") or std.mem.eql(u8, op, "link")) {
+                const from = input.object.get("from").?.string;
+                const to = input.object.get("to").?.string;
+                if (op[0] == 'r') {
+                    try files.rename(.{ .path = from, .dest = to });
+                } else try files.link(.{ .path = from, .dest = to });
                 return out.writeAll("null");
             }
             const path = input.object.get("path").?.string;
@@ -316,20 +387,23 @@ pub fn Guest(comptime Files: type) type {
                 try self.list(path, .workspace, out);
                 return out.writeByte('}');
             }
-            if (std.mem.eql(u8, op, "read")) {
-                const data = self.read(path, null) catch |err| switch (err) {
-                    error.NotFound, error.NotDirectory => return out.writeAll("{\"kind\":\"none\"}"),
-                    error.IsDirectory => return out.writeAll("{\"kind\":\"dir\"}"),
-                    else => return err,
-                };
-                try out.writeAll("{\"kind\":\"file\",\"data\":\"");
-                const encoder = std.base64.standard.Encoder;
-                if (encoder.calcSize(data.len) + 2 > out.unusedCapacityLen()) return error.Limit;
-                const dest = try out.writableSlice(encoder.calcSize(data.len));
-                _ = encoder.encode(dest, data);
-                return out.writeAll("\"}");
-            }
-            if (std.mem.eql(u8, op, "mkdir")) {
+            if (std.mem.eql(u8, op, "read")) return self.describe(path, out);
+            if (std.mem.eql(u8, op, "chmod")) {
+                const mode = try numeric(input.object.get("mode") orelse return error.InvalidJson);
+                try files.chmod(.{ .path = path, .mode = try integer(mode) });
+            } else if (std.mem.eql(u8, op, "chown")) {
+                const uid = try numeric(input.object.get("uid") orelse return error.InvalidJson);
+                const gid = try numeric(input.object.get("gid") orelse return error.InvalidJson);
+                try files.chown(.{ .path = path, .uid = try integer(uid), .gid = try integer(gid) });
+            } else if (std.mem.eql(u8, op, "utimes")) {
+                const atime = try numeric(input.object.get("atime") orelse return error.InvalidJson);
+                const mtime = try numeric(input.object.get("mtime") orelse return error.InvalidJson);
+                try files.utimes(.{ .path = path, .atime_ms = atime, .mtime_ms = mtime });
+            } else if (std.mem.eql(u8, op, "symlink")) {
+                const target = input.object.get("target") orelse return error.InvalidJson;
+                if (target != .string) return error.InvalidJson;
+                try files.symlink(.{ .target = target.string, .path = path });
+            } else if (std.mem.eql(u8, op, "mkdir")) {
                 try files.mkdir(.{ .path = path, .recursive = true });
             } else if (std.mem.eql(u8, op, "remove")) {
                 try files.rm(.{ .path = path, .recursive = true, .force = true });
@@ -346,6 +420,51 @@ pub fn Guest(comptime Files: type) type {
                 }
             }
             try out.writeAll("null");
+        }
+
+        // Describe a path without following a final link: its kind, its metadata, and a
+        // file's bytes or a link's target.
+        fn describe(self: Self, path: Bytes, out: *Writer) !void {
+            const stat = self.files.lstat(.{ .path = path }) catch |err| switch (err) {
+                error.NotFound, error.NotDirectory => return out.writeAll("{\"kind\":\"none\"}"),
+                else => return err,
+            };
+            if (stat.type == .directory) {
+                try out.writeAll("{\"kind\":\"dir\"");
+                try metadata(stat, out);
+                return out.writeByte('}');
+            }
+            if (stat.type == .symlink) {
+                const buffer = try self.scratch.alloc(u8, volume.max_path);
+                const target = try self.files.readlink(.{ .path = path, .buffer = buffer });
+                try out.writeAll("{\"kind\":\"link\",\"target\":");
+                try send(try self.utf8(target), .{}, out);
+                try metadata(stat, out);
+                return out.writeByte('}');
+            }
+            const data = try self.read(path, null);
+            try out.writeAll("{\"kind\":\"file\"");
+            try metadata(stat, out);
+            try out.writeAll(",\"data\":\"");
+            const encoder = std.base64.standard.Encoder;
+            if (encoder.calcSize(data.len) + 2 > out.unusedCapacityLen()) return error.Limit;
+            const dest = try out.writableSlice(encoder.calcSize(data.len));
+            _ = encoder.encode(dest, data);
+            return out.writeAll("\"}");
+        }
+
+        fn numeric(value: json.Value) !f64 {
+            return switch (value) {
+                .integer => |n| @floatFromInt(n),
+                .float => |f| f,
+                else => error.InvalidJson,
+            };
+        }
+
+        fn integer(value: f64) !u32 {
+            if (!(value >= 0 and value <= std.math.maxInt(u32))) return error.InvalidJson;
+            if (@trunc(value) != value) return error.InvalidJson;
+            return @intFromFloat(value);
         }
     };
 }

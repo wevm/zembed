@@ -26,11 +26,18 @@ export type Defaults = CellOptions & {
   routes(options: exec.Options): Batch
 }
 
-/** One request from the Node image's synchronous filesystem adapter. Payloads use base64. */
+/**
+ * One request from the Node image's synchronous filesystem adapter. Payloads use base64, and
+ * `time` carries the cell's clock in milliseconds.
+ */
 export type FileRequest =
-  | { op: 'list' | 'mkdir' | 'read' | 'remove'; path: string }
-  | { data: string; op: 'append' | 'write'; path: string }
-  | { from: string; op: 'rename'; to: string }
+  | { op: 'list' | 'mkdir' | 'read' | 'remove'; path: string; time?: number | undefined }
+  | { data: string; op: 'append' | 'write'; path: string; time?: number | undefined }
+  | { from: string; op: 'link' | 'rename'; time?: number | undefined; to: string }
+  | { mode: number; op: 'chmod'; path: string; time?: number | undefined }
+  | { gid: number; op: 'chown'; path: string; time?: number | undefined; uid: number }
+  | { atime: number; mtime: number; op: 'utimes'; path: string; time?: number | undefined }
+  | { op: 'symlink'; path: string; target: string; time?: number | undefined }
 
 /** The private volume's provider for Node `fs`, confined to its read and write roots. */
 export type Workspace = {
@@ -199,14 +206,27 @@ export function network(
   }
 }
 
+function number(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) deny()
+  return value
+}
+
+function id(value: unknown): number {
+  const n = number(value)
+  if (!Number.isInteger(n) || n < 0 || n > 0xffffffff) deny()
+  return n
+}
+
 function file(fs: Workspace, input: unknown): Json {
   if (!input || typeof input !== 'object' || !('op' in input)) deny()
   const op = input.op
-  if (op === 'rename' && 'from' in input && 'to' in input) {
+  const time = 'time' in input && input.time !== undefined ? number(input.time) : undefined
+  const at = time === undefined ? {} : { time }
+  if ((op === 'rename' || op === 'link') && 'from' in input && 'to' in input) {
     const from = path(input.from)
     const to = path(input.to)
     if (!inside(from, fs.write) || !inside(to, fs.write)) deny()
-    return fs.provider({ op, from, to })
+    return fs.provider({ op, from, to, ...at })
   }
   if (!('path' in input)) deny()
   const name = path(input.path)
@@ -222,9 +242,23 @@ function file(fs: Workspace, input: unknown): Json {
     return fs.provider({ op, path: name })
   }
   if (!inside(name, fs.write)) deny()
-  if (op === 'remove' || op === 'mkdir') return fs.provider({ op, path: name })
+  if (op === 'remove' || op === 'mkdir') return fs.provider({ op, path: name, ...at })
   if ((op === 'write' || op === 'append') && 'data' in input && typeof input.data === 'string')
-    return fs.provider({ op, path: name, data: input.data })
+    return fs.provider({ op, path: name, data: input.data, ...at })
+  if (op === 'chmod' && 'mode' in input)
+    return fs.provider({ op, path: name, mode: id(input.mode), ...at })
+  if (op === 'chown' && 'uid' in input && 'gid' in input)
+    return fs.provider({ op, path: name, uid: id(input.uid), gid: id(input.gid), ...at })
+  if (op === 'utimes' && 'atime' in input && 'mtime' in input)
+    return fs.provider({
+      op,
+      path: name,
+      atime: number(input.atime),
+      mtime: number(input.mtime),
+      ...at,
+    })
+  if (op === 'symlink' && 'target' in input && typeof input.target === 'string')
+    return fs.provider({ op, path: name, target: input.target, ...at })
   return deny()
 }
 

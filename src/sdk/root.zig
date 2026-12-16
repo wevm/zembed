@@ -277,7 +277,8 @@ const Adapter = struct {
         const files = self.files orelse return error.Denied;
         if (!self.enabled) return error.Denied;
         const op = try field(input, "op");
-        const rename = eql(op, "rename");
+        // A rename and a hard link name two paths. Both need the write grant.
+        const rename = eql(op, "rename") or eql(op, "link");
         const path = try field(input, if (rename) "from" else "path");
         if (eql(op, "read") or eql(op, "list")) {
             if (!allowed(s.read, path)) {
@@ -288,8 +289,12 @@ const Adapter = struct {
                 return out.writeAll("{\"kind\":\"none\",\"entries\":[]}");
             }
         } else {
-            if (!rename and !eql(op, "write") and !eql(op, "append") and
-                !eql(op, "mkdir") and !eql(op, "remove")) return error.Denied;
+            const known = for ([_][]const u8{
+                "write", "append", "mkdir", "remove", "chmod", "chown", "utimes", "symlink",
+            }) |name| {
+                if (eql(op, name)) break true;
+            } else false;
+            if (!rename and !known) return error.Denied;
             if (!allowed(s.write, path)) return error.Denied;
             if (rename and !allowed(s.write, try field(input, "to"))) return error.Denied;
         }
@@ -1170,7 +1175,7 @@ pub const Cell = struct {
         };
         if (private) {
             const permissions = policy.grants.permissions.?;
-            adapter.files = .{ .link = policy.branch.? };
+            adapter.files = .{ .view = policy.branch.? };
             adapter.workspace = .{
                 .cwd = policy.grants.cwd,
                 .read = permissions.read,
@@ -2284,6 +2289,14 @@ pub const Sandbox = struct {
             };
         }
 
+        // File times read the sandbox's clock, so a replay with the same clock repeats them.
+        fn fileTime(self: *Shared) i64 {
+            if (self.clock) |clock| return volume.nanoseconds(clock.wall(clock.context));
+            const now: i64 = @intCast(Io.Clock.real.now(self.io).nanoseconds);
+            assert(now > 0);
+            return now;
+        }
+
         fn wall(context: ?*anyopaque) callconv(.c) f64 {
             const self: *Shared = @ptrCast(@alignCast(context.?));
             const clock = self.clock.?;
@@ -2685,6 +2698,7 @@ pub const Sandbox = struct {
                 .op = .seed,
                 .path = seed.path,
                 .a = seed.data,
+                .time = shared.fileTime(),
             });
             if (options.store) |store| {
                 var read: [volume.max_roots]u8 = undefined;
@@ -3065,7 +3079,7 @@ pub const Sandbox = struct {
         fn borrow(child: *const Policy) View {
             return .{
                 .js = .{ .link = child.branch.? },
-                .fs = .{ .link = child.branch.? },
+                .fs = .{ .view = child.branch.? },
                 .sh = .{ .link = child.branch.? },
                 .capabilities = child.grants,
             };
@@ -3140,9 +3154,12 @@ pub const Sandbox = struct {
 
     /// Paths borrow from the owner until deinit. Read bytes borrow from the caller's buffer.
     pub const Files = struct {
-        link: Link,
+        view: Link,
         /// Charges each operation to the enclosing run's calls. Only a handler's view sets it.
         metered: bool = false,
+        /// Nanoseconds that replace the sandbox's clock for this view's writes. Node `fs` in
+        /// a cell sets the cell's own clock, which a deterministic cell repeats on replay.
+        time: ?i64 = null,
         pub const Version = struct { machine: [16]u8, revision: u32 };
         pub const File = struct {
             path: []const u8,
@@ -3189,11 +3206,11 @@ pub const Sandbox = struct {
         };
 
         fn call(self: *const Files, request: volume.Request, retry: ?volume.storage.Request) Admission!volume.Reply {
-            const b = self.link.branch();
+            const b = self.view.branch();
             const owner = b.shared;
             owner.mutex.lockUncancelable(owner.io);
             defer owner.mutex.unlock(owner.io);
-            if (!self.link.valid()) return error.Closed;
+            if (!self.view.valid()) return error.Closed;
             const p = b.policy.?;
             if (p.closedLocked()) return error.Closed;
             if (!p.files) return error.Denied;
@@ -3204,9 +3221,11 @@ pub const Sandbox = struct {
                 meter.calls += 1;
                 assert(meter.calls <= max_pending);
             }
-            if (owner.stored) |store| return store.apply(&owner.tree.?, p.access, request, retry);
+            var stamped = request;
+            stamped.time = self.time orelse owner.fileTime();
+            if (owner.stored) |store| return store.apply(&owner.tree.?, p.access, stamped, retry);
             if (retry != null) return error.Unsupported;
-            return owner.tree.?.apply(p.access, request);
+            return owner.tree.?.apply(p.access, stamped);
         }
 
         /// Read at most buffer.len bytes. A range past EOF returns an empty slice.
@@ -3234,7 +3253,7 @@ pub const Sandbox = struct {
                 .file = .{
                     .path = reply.path,
                     .version = .{
-                        .machine = self.link.branch().shared.identity,
+                        .machine = self.view.branch().shared.identity,
                         .revision = reply.revision,
                     },
                     .start_byte = reply.start,
@@ -3248,7 +3267,7 @@ pub const Sandbox = struct {
         }
 
         fn change(self: *const Files, input: volume.Request, file: ?File, retry: ?volume.storage.Request) Admission!Commit {
-            const identity = self.link.branch().shared.identity;
+            const identity = self.view.branch().shared.identity;
             var request = input;
             if (file) |f| {
                 if (std.mem.eql(u8, &identity, &f.version.machine))
@@ -3286,7 +3305,28 @@ pub const Sandbox = struct {
         }
 
         pub const Path = struct { path: []const u8 };
-        pub const Stat = struct { size: u32, type: enum { file, directory } };
+        /// Node's `Stats` fields. Times are milliseconds since the Unix epoch.
+        pub const Stat = struct {
+            size: u32,
+            type: enum { file, directory, symlink },
+            /// The `st_mode` type and permission bits, such as `0o100644`.
+            mode: u32,
+            nlink: u32,
+            uid: u32,
+            gid: u32,
+            atime_ms: f64,
+            mtime_ms: f64,
+            ctime_ms: f64,
+            birthtime_ms: f64,
+        };
+        pub const Chmod = struct { path: []const u8, mode: u32 };
+        pub const Chown = struct { path: []const u8, uid: u32, gid: u32 };
+        pub const Utimes = struct { path: []const u8, atime_ms: f64, mtime_ms: f64 };
+        /// Node's `symlink(target, path)`: `path` names the new link.
+        pub const Symlink = struct { target: []const u8, path: []const u8 };
+        pub const Readlink = struct { path: []const u8, buffer: []u8 };
+        /// Node's `link(existingPath, newPath)`: `dest` names the new hard link.
+        pub const HardLink = struct { path: []const u8, dest: []const u8 };
         pub const List = struct { path: []const u8, buffer: []u8 };
         pub const NamesIterator = std.mem.TokenIterator(u8, .scalar);
         pub const Directory = struct { path: []const u8, recursive: bool = false };
@@ -3305,9 +3345,75 @@ pub const Sandbox = struct {
         };
         pub const Truncate = struct { path: []const u8, length: u32 = 0 };
 
+        /// Follow every symbolic link in the path.
         pub fn stat(self: *const Files, options: Path) Admission!Stat {
-            const reply = try self.call(.{ .op = .stat, .path = options.path }, null);
-            return .{ .size = reply.count, .type = if (reply.whole) .directory else .file };
+            return statOf(try self.call(.{ .op = .stat, .path = options.path }, null));
+        }
+
+        /// Describe a final symbolic link itself.
+        pub fn lstat(self: *const Files, options: Path) Admission!Stat {
+            return statOf(try self.call(.{ .op = .lstat, .path = options.path }, null));
+        }
+
+        fn statOf(reply: volume.Reply) Stat {
+            const kind = reply.meta.mode & volume.mode_type;
+            assert(kind != 0);
+            assert(reply.whole == (kind == volume.mode_directory));
+            return .{
+                .size = reply.count,
+                .type = if (reply.whole) .directory else if (kind == volume.mode_link) .symlink else .file,
+                .mode = reply.meta.mode,
+                .nlink = reply.meta.nlink,
+                .uid = reply.meta.uid,
+                .gid = reply.meta.gid,
+                .atime_ms = volume.milliseconds(reply.meta.atime),
+                .mtime_ms = volume.milliseconds(reply.meta.mtime),
+                .ctime_ms = volume.milliseconds(reply.meta.ctime),
+                .birthtime_ms = volume.milliseconds(reply.meta.birthtime),
+            };
+        }
+
+        /// Replace the permission bits and keep the type bits.
+        pub fn chmod(self: *const Files, options: Chmod) Admission!void {
+            _ = try self.call(.{ .op = .chmod, .path = options.path, .start = options.mode }, null);
+        }
+
+        /// Store the owner and group. The volume enforces no ownership.
+        pub fn chown(self: *const Files, options: Chown) Admission!void {
+            _ = try self.call(.{
+                .op = .chown,
+                .path = options.path,
+                .start = options.uid,
+                .end = options.gid,
+            }, null);
+        }
+
+        pub fn utimes(self: *const Files, options: Utimes) Admission!void {
+            _ = try self.call(.{
+                .op = .utimes,
+                .path = options.path,
+                .atime = volume.nanoseconds(options.atime_ms),
+                .mtime = volume.nanoseconds(options.mtime_ms),
+            }, null);
+        }
+
+        /// Resolution checks the grants of the target, never those of the link.
+        pub fn symlink(self: *const Files, options: Symlink) Admission!void {
+            _ = try self.call(.{ .op = .symlink, .path = options.path, .a = options.target }, null);
+        }
+
+        /// Copy the link's target into the caller's buffer.
+        pub fn readlink(self: *const Files, options: Readlink) Admission![]const u8 {
+            return (try self.call(.{
+                .op = .readlink,
+                .path = options.path,
+                .output = .{ .buffer = options.buffer },
+            }, null)).data;
+        }
+
+        /// Both names share the file's bytes and metadata.
+        pub fn link(self: *const Files, options: HardLink) Admission!void {
+            _ = try self.call(.{ .op = .link, .path = options.path, .a = options.dest }, null);
         }
 
         pub fn access(self: *const Files, options: Path) Admission!void {
@@ -3344,7 +3450,7 @@ pub const Sandbox = struct {
                     "{s}/{s}",
                     .{ self.path, name },
                 ) catch return error.Limit;
-                const info = try self.files.stat(.{ .path = child });
+                const info = try self.files.lstat(.{ .path = child });
                 return .{ .name = name, .type = info.type };
             }
         };
@@ -4047,7 +4153,7 @@ pub const Sandbox = struct {
             try self.nested.lock(self.shared.io);
             defer self.nested.unlock(self.shared.io);
             const files: guest = .{
-                .files = .{ .link = self.policy.branch.? },
+                .files = .{ .view = self.policy.branch.? },
                 .scratch = scratch,
                 .size = @min(volume.max_file, self.policy.grants.limits.memory_bytes),
             };

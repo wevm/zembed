@@ -1,5 +1,5 @@
 //! Translate automatic guest file requests into the same guarded operations as the Rust API.
-use super::{Commit, EditRequest, File, Files, HostError, Mode, Target, Version};
+use super::{Commit, EditRequest, File, Files, HostError, Mode, Stat, Target, Version};
 use crate::{Value, json};
 use serde::Deserialize;
 use std::{hash::BuildHasher, sync::Arc};
@@ -29,6 +29,22 @@ fn option<'a, T: Deserialize<'a>>(input: &'a Value, key: &str, default: T) -> Re
 
 fn name(bytes: Vec<u8>) -> Result<String, HostError> {
     String::from_utf8(bytes).map_err(|_| HostError::InvalidPath)
+}
+
+// Guests read Node's `Stats` names, which every host writes in this order.
+fn stats(stat: &Stat) -> Value {
+    json!({
+        "atimeMs": stat.atime_ms,
+        "birthtimeMs": stat.birthtime_ms,
+        "ctimeMs": stat.ctime_ms,
+        "gid": stat.gid,
+        "mode": stat.mode,
+        "mtimeMs": stat.mtime_ms,
+        "nlink": stat.nlink,
+        "size": stat.size,
+        "type": stat.kind,
+        "uid": stat.uid,
+    })
 }
 
 fn names(bytes: Vec<Vec<u8>>) -> Result<Value, HostError> {
@@ -63,6 +79,13 @@ impl Files {
                 | "fs.cp"
                 | "fs.rename"
                 | "fs.truncate"
+                | "fs.chmod"
+                | "fs.chown"
+                | "fs.link"
+                | "fs.lstat"
+                | "fs.readlink"
+                | "fs.symlink"
+                | "fs.utimes"
         )
     }
 
@@ -209,10 +232,19 @@ impl Files {
                 };
             }
             "fs.writeFile" | "fs.appendFile" => return self.write_data(action, path, input),
-            "fs.stat" => {
-                let stat = self.stat(path)?;
-                return Ok(json!({"size":stat.size,"type":stat.kind}));
-            }
+            "fs.stat" => return Ok(stats(&self.stat(path)?)),
+            "fs.lstat" => return Ok(stats(&self.lstat(path)?)),
+            "fs.readlink" => return Ok(Value::String(Self::decode(self.readlink(path)?))),
+            "fs.chmod" => self.chmod(path, field(input, "mode")?)?,
+            "fs.chown" => self.chown(path, field(input, "uid")?, field(input, "gid")?)?,
+            "fs.link" => self.link(path, dest()?)?,
+            "fs.symlink" => self.symlink(field::<&str>(input, "target")?.as_bytes(), path)?,
+            // Node's numeric times count seconds.
+            "fs.utimes" => self.utimes(
+                path,
+                field::<f64>(input, "atime")? * 1000.0,
+                field::<f64>(input, "mtime")? * 1000.0,
+            )?,
             "fs.readdir" if option(input, "withFileTypes", false)? => {
                 let mut entries = Vec::new();
                 for entry in self.readdir_with_file_types(path)? {

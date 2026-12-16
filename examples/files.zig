@@ -16,6 +16,7 @@ pub fn main(init: std.process.Init) !void {
     try checkRoot(init);
     try checkReserved(init);
     try checkReplacement(init);
+    try checkMetadata(init);
     try std.Io.File.stdout().writeStreamingAll(init.io, "A -> AB -> XB -> A, lines: A / X\n");
 }
 
@@ -285,6 +286,26 @@ fn namespace(box: sdk.Sandbox, reader: sdk.Sandbox.View) !void {
     try expect(std.mem.startsWith(u8, temp, "/work/cache-"));
     try expect((try reader.fs.stat(.{ .path = temp })).type == .directory);
     try box.fs.rmdir(.{ .path = temp });
+}
+
+// The volume keeps modes, times and links, as `ls -l` and `test -x` read them.
+fn checkMetadata(init: std.process.Init) !void {
+    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .files = &.{.{ .path = "/work/price.txt", .data = "21" }},
+        .tools = &.{sdk.fs(.{})},
+    });
+    defer box.deinit();
+    try box.fs.chmod(.{ .path = "price.txt", .mode = 0o600 });
+    try box.fs.utimes(.{ .path = "price.txt", .atime_ms = 0, .mtime_ms = 1000 });
+    try box.fs.symlink(.{ .target = "price.txt", .path = "latest" });
+    try box.fs.link(.{ .path = "price.txt", .dest = "copy.txt" });
+    const stat = try box.fs.stat(.{ .path = "latest" });
+    try expect(stat.mode == 0o100600);
+    try expect(stat.mtime_ms == 1000);
+    try expect(stat.nlink == 2);
+    try expect((try box.fs.lstat(.{ .path = "latest" })).type == .symlink);
+    var buf: [16]u8 = undefined;
+    try equal("price.txt", try box.fs.readlink(.{ .path = "latest", .buffer = &buf }));
 }
 
 // Refuse every new allocation after seeding. A crossing range must go straight into

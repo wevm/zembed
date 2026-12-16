@@ -151,17 +151,64 @@ pub enum FileType {
     File,
     /// A directory.
     Directory,
+    /// A symbolic link, which only [`Files::lstat`] and directory listings report.
+    Symlink,
 }
 
-/// Metadata for one canonical byte path.
-#[derive(Debug, PartialEq, Eq)]
+/// Metadata for one canonical byte path, with Node's `Stats` fields. Times are milliseconds
+/// since the Unix epoch. Writes stamp the sandbox's clock, or the host's without one.
+#[derive(Debug, PartialEq)]
 pub struct Stat {
     /// Absolute path.
     pub path: Vec<u8>,
-    /// File length in bytes.
+    /// Bytes of a file or of a link's target. Directories report 0.
     pub size: u32,
     /// Kind of entry.
     pub kind: FileType,
+    /// The `st_mode` type and permission bits, such as `0o100644`.
+    pub mode: u32,
+    /// Names of a file, or 2 plus the subdirectories of a directory.
+    pub nlink: u32,
+    /// User id.
+    pub uid: u32,
+    /// Group id.
+    pub gid: u32,
+    /// Last access. Reads leave it unchanged.
+    pub atime_ms: f64,
+    /// Last change of the bytes.
+    pub mtime_ms: f64,
+    /// Last change of the bytes or the metadata.
+    pub ctime_ms: f64,
+    /// Creation.
+    pub birthtime_ms: f64,
+}
+
+/// Milliseconds as nanoseconds, exact for whole milliseconds, as the volume stores times.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "the clamp bounds both parts to i64, and the fraction is below one million"
+)]
+fn nanoseconds(ms: f64) -> Result<i64, HostError> {
+    if !ms.is_finite() || ms.abs() > 9.2e12 {
+        return Err(HostError::InvalidRange);
+    }
+    let whole = ms.trunc();
+    Ok(whole as i64 * 1_000_000 + ((ms - whole) * 1e6).round() as i64)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "whole milliseconds below 2^53 convert exactly"
+)]
+fn milliseconds(ns: i64) -> f64 {
+    (ns / 1_000_000) as f64 + (ns % 1_000_000) as f64 / 1e6
+}
+
+/// The current time of the host's wall clock in milliseconds.
+fn system_ms() -> f64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0)
 }
 
 /// A child name and type from a directory listing.
@@ -200,6 +247,8 @@ pub(crate) struct Request<'a> {
     pub path: &'a [u8],
     pub a: &'a [u8],
     pub b: &'a [u8],
+    /// Milliseconds since the Unix epoch that writes stamp.
+    pub time: Option<f64>,
 }
 
 /// Direct access to the owner's private volume. Dropping the owner closes this view.
@@ -211,6 +260,8 @@ pub struct Files {
     incarnation: Option<[u8; 16]>,
     /// Charges each operation of a handler's view to its run's shared call budget.
     pub(super) meter: Option<Meter>,
+    /// Milliseconds that replace the sandbox's clock. Node `fs` in a cell sends its own.
+    pub(super) time: Option<f64>,
 }
 
 /// Admits one file operation against a shared budget.
@@ -249,6 +300,7 @@ impl Files {
             access: None,
             incarnation: None,
             meter: None,
+            time: None,
         }
     }
 
@@ -272,6 +324,7 @@ impl Files {
             branch: super::Branch::default(),
             incarnation: None,
             meter: None,
+            time: None,
             access: Some(Arc::new(Access {
                 cwd: top.clone(),
                 read: top.clone(),
@@ -347,6 +400,7 @@ impl Files {
             incarnation: self.incarnation,
             access: if enabled { access } else { None },
             meter: self.meter.clone(),
+            time: self.time,
         })
     }
 
@@ -371,7 +425,17 @@ impl Files {
             .script(self.access.as_deref(), source, fuel, memory)
     }
 
-    fn call(&self, r: Request<'_>) -> Result<native::Reply, HostError> {
+    fn call(&self, mut r: Request<'_>) -> Result<native::Reply, HostError> {
+        // Read the clock before the lock, since a host clock may call back into the sandbox.
+        if r.time.is_none() {
+            r.time = Some(self.time.unwrap_or_else(|| {
+                self.shared
+                    .journal
+                    .as_ref()
+                    .and_then(|journal| journal.clock.as_ref())
+                    .map_or_else(system_ms, |clock| (clock.wall)())
+            }));
+        }
         let mut active = self.shared.lock();
         if active.closed || self.branch.revoked() {
             return Err(HostError::Closed);
@@ -390,24 +454,131 @@ impl Files {
             .call(access, r)
     }
 
-    /// Inspect a file or directory without reading its contents.
+    /// Inspect a file or directory without reading its contents, following every link.
     /// # Errors
-    /// Rejects closed views and missing, invalid or denied paths.
+    /// Rejects closed views, missing, invalid or denied paths, and a chain of more than 40
+    /// links with [`HostError::Loop`].
     pub fn stat(&self, path: &[u8]) -> Result<Stat, HostError> {
+        self.describe(12, path)
+    }
+
+    /// Describe a final symbolic link itself instead of its target.
+    /// # Errors
+    /// Returns the same errors as [`Self::stat`].
+    pub fn lstat(&self, path: &[u8]) -> Result<Stat, HostError> {
+        self.describe(25, path)
+    }
+
+    fn describe(&self, op: u32, path: &[u8]) -> Result<Stat, HostError> {
         let r = self.call(Request {
-            op: 12,
+            op,
             path,
             ..Request::default()
         })?;
+        let [atime, mtime, ctime, birthtime] = r.times;
         Ok(Stat {
             path: r.path,
             size: r.count,
-            kind: if r.whole {
-                FileType::Directory
-            } else {
-                FileType::File
+            kind: match r.mode & 0o170_000 {
+                0o040_000 => FileType::Directory,
+                0o120_000 => FileType::Symlink,
+                _ => FileType::File,
             },
+            mode: r.mode,
+            nlink: r.nlink,
+            uid: r.uid,
+            gid: r.gid,
+            atime_ms: milliseconds(atime),
+            mtime_ms: milliseconds(mtime),
+            ctime_ms: milliseconds(ctime),
+            birthtime_ms: milliseconds(birthtime),
         })
+    }
+
+    /// Replace the permission bits, such as `0o755`, and keep the type bits.
+    /// # Errors
+    /// Rejects missing or denied paths, and a backend with [`HostError::Unsupported`].
+    pub fn chmod(&self, path: &[u8], mode: u32) -> Result<(), HostError> {
+        self.call(Request {
+            op: 21,
+            path,
+            start: mode & 0o7777,
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    /// Store the owner and group. The volume enforces no ownership.
+    /// # Errors
+    /// Returns the same errors as [`Self::chmod`].
+    pub fn chown(&self, path: &[u8], uid: u32, gid: u32) -> Result<(), HostError> {
+        self.call(Request {
+            op: 27,
+            path,
+            start: uid,
+            end: gid,
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    /// Set the access and modification times in milliseconds since the Unix epoch.
+    /// # Errors
+    /// Returns the same errors as [`Self::chmod`], and rejects a time that is not finite or
+    /// lies past the year 2262 with [`HostError::InvalidRange`].
+    pub fn utimes(&self, path: &[u8], atime_ms: f64, mtime_ms: f64) -> Result<(), HostError> {
+        let mut times = [0; 16];
+        let (atime, mtime) = times.split_at_mut(8);
+        atime.copy_from_slice(&nanoseconds(atime_ms)?.to_le_bytes());
+        mtime.copy_from_slice(&nanoseconds(mtime_ms)?.to_le_bytes());
+        self.call(Request {
+            op: 22,
+            path,
+            b: &times,
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    /// Create a symbolic link at `path` that points to `target`, in Node's argument order.
+    /// Resolution checks the grants of the target, never those of the link.
+    /// # Errors
+    /// Rejects an existing path, a missing parent and denied writes.
+    pub fn symlink(&self, target: &[u8], path: &[u8]) -> Result<(), HostError> {
+        self.call(Request {
+            op: 23,
+            path,
+            a: target,
+            ..Request::default()
+        })?;
+        Ok(())
+    }
+
+    /// Return the target a symbolic link stores.
+    /// # Errors
+    /// Rejects missing or denied paths, and an entry that is not a link with
+    /// [`HostError::InvalidPath`].
+    pub fn readlink(&self, path: &[u8]) -> Result<Vec<u8>, HostError> {
+        Ok(self
+            .call(Request {
+                op: 24,
+                path,
+                ..Request::default()
+            })?
+            .data)
+    }
+
+    /// Add the name `dest` for the file at `path`. Both names share bytes and metadata.
+    /// # Errors
+    /// Rejects directories, an existing destination and denied paths.
+    pub fn link(&self, path: &[u8], dest: &[u8]) -> Result<(), HostError> {
+        self.call(Request {
+            op: 26,
+            path,
+            a: dest,
+            ..Request::default()
+        })?;
+        Ok(())
     }
 
     /// Check whether the view can inspect this path.
@@ -445,7 +616,7 @@ impl Files {
         self.names(13, path)
     }
 
-    /// Inspect each child in directory order.
+    /// Inspect each child in directory order. A symbolic link reports itself.
     /// # Errors
     /// Returns listing errors or a lookup error if a child disappears.
     pub fn readdir_with_file_types(&self, path: &[u8]) -> Result<Vec<Dirent>, HostError> {
@@ -457,7 +628,7 @@ impl Files {
             .map(|name| {
                 parent.truncate(start);
                 parent.extend_from_slice(&name);
-                let kind = self.stat(&parent)?.kind;
+                let kind = self.lstat(&parent)?.kind;
                 Ok(Dirent { name, kind })
             })
             .collect()

@@ -112,6 +112,7 @@ describe('shared volume', () => {
       Sandbox.create({ store: memory(), tools: [fs({ backend })] }),
     ).rejects.toMatchObject({ code: 'unsupported' })
     await using box = await Sandbox.create({
+      clock,
       files: { '/work/seed': 'S' },
       tools: [fs({ backend }), javascript({ lib: ['node'] })],
     })
@@ -130,6 +131,29 @@ describe('shared volume', () => {
     expect(new TextDecoder().decode(entries.get('/src/b') as Uint8Array)).toBe('guest+node')
     entries.set('/seed', new TextEncoder().encode('outside'))
     expect(await box.fs.readFile('seed', 'utf8')).toBe('outside')
+    // A backend keeps no metadata, so stat reports defaults at the sandbox clock.
+    expect(await box.fs.stat('seed')).toStrictEqual({
+      atimeMs: now,
+      birthtimeMs: now,
+      ctimeMs: now,
+      gid: 0,
+      mode: 0o100644,
+      mtimeMs: now,
+      nlink: 1,
+      size: 7,
+      type: 'file',
+      uid: 0,
+    })
+    expect((await box.fs.lstat('src')).mode).toBe(0o040755)
+    for (const call of [
+      () => box.fs.chmod('seed', 0o755),
+      () => box.fs.chown('seed', 1, 1),
+      () => box.fs.utimes('seed', 1, 1),
+      () => box.fs.symlink('seed', 'l'),
+      () => box.fs.link('seed', 'h'),
+    ])
+      await expect(call()).rejects.toMatchObject({ code: 'unsupported' })
+    await expect(box.fs.readlink('seed')).rejects.toMatchObject({ code: 'invalid-path' })
     await box.fs.rm('src', { recursive: true })
     expect([...entries.keys()]).toStrictEqual(['/seed'])
     await expect(box.fs.access('src')).rejects.toMatchObject({ code: 'not-found' })
@@ -241,13 +265,217 @@ describe('shared volume', () => {
     await box.fs.copyFile('dir/sub/x.txt', `${tmp}/y`)
     await box.fs.truncate(`${tmp}/y`, 2)
     expect(await box.fs.readFile(`${tmp}/y`, 'utf8')).toBe('he')
-    expect(await box.fs.stat(`${tmp}/y`)).toStrictEqual({ size: 2, type: 'file' })
+    const { size, type } = await box.fs.stat(`${tmp}/y`)
+    expect({ size, type }).toStrictEqual({ size: 2, type: 'file' })
     expect(await box.fs.realpath('dir')).toBe('/work/dir')
     expect(await box.fs.readdir(tmp, { withFileTypes: true })).toStrictEqual([
       { name: 'y', type: 'file' },
     ])
     await box.fs.rm(tmp, { recursive: true })
     await expect(box.fs.access(tmp)).rejects.toMatchObject({ code: 'not-found' })
+  })
+})
+
+// A fixed sandbox clock: 2023-11-14T22:13:20Z.
+const now = 1_700_000_000_000
+const clock = { monotonic: () => 5, wall: () => now }
+
+describe('metadata', () => {
+  test('stamps the sandbox clock and stores modes, owners, times and links', async () => {
+    await using box = await Sandbox.create({
+      clock,
+      files: { '/work/secret/key': 'k' },
+      tools: [fs()],
+    })
+    await box.fs.writeFile('a', 'hi')
+    const fresh = { atimeMs: now, birthtimeMs: now, ctimeMs: now, gid: 0, mtimeMs: now, uid: 0 }
+    expect(await box.fs.stat('a')).toStrictEqual({
+      ...fresh,
+      mode: 0o100644,
+      nlink: 1,
+      size: 2,
+      type: 'file',
+    })
+    await box.fs.chmod('a', 0o755)
+    await box.fs.chown('a', 1000, 100)
+    // Node reads a number as seconds and a date as milliseconds.
+    await box.fs.utimes('a', 1, new Date(1_234_567_890_123))
+    expect(await box.fs.stat('a')).toStrictEqual({
+      ...fresh,
+      atimeMs: 1000,
+      gid: 100,
+      mode: 0o100755,
+      mtimeMs: 1_234_567_890_123,
+      nlink: 1,
+      size: 2,
+      type: 'file',
+      uid: 1000,
+    })
+    // A read follows the link and lstat describes the link itself.
+    await box.fs.symlink('a', 'l')
+    expect(await box.fs.readFile('l', 'utf8')).toBe('hi')
+    expect((await box.fs.stat('l')).mode).toBe(0o100755)
+    expect(await box.fs.lstat('l')).toStrictEqual({
+      ...fresh,
+      mode: 0o120777,
+      nlink: 1,
+      size: 1,
+      type: 'symlink',
+    })
+    expect(await box.fs.readlink('l')).toBe('a')
+    await expect(box.fs.readlink('a')).rejects.toThrow(new Sandbox.HostError('invalid-path'))
+    await box.fs.symlink('y', 'x')
+    await box.fs.symlink('/work/x', 'y')
+    await expect(box.fs.readFile('x')).rejects.toThrow(new Sandbox.HostError('loop'))
+    // Both names share the bytes, and a write through either stamps the clock again.
+    await box.fs.link('a', 'b')
+    await box.fs.appendFile('b', '!')
+    expect(await box.fs.readFile('a', 'utf8')).toBe('hi!')
+    const { mtimeMs, nlink } = await box.fs.stat('a')
+    expect({ mtimeMs, nlink }).toStrictEqual({ mtimeMs: now, nlink: 2 })
+    await box.fs.rm('b')
+    expect((await box.fs.stat('a')).nlink).toBe(1)
+    await box.fs.mkdir('pub/sub', { recursive: true })
+    expect((await box.fs.stat('pub')).nlink).toBe(3)
+    await box.fs.symlink('/work/secret/key', 'pub/key')
+    await box.fs.symlink('../../etc/passwd', 'pub/etc')
+    await box.fs.symlink('sub', 'pub/dir')
+    // A link never reaches past the view's grant or the volume's root.
+    const view = box.scope({ permissions: { read: ['/work/pub'], write: ['/work/pub'] } })
+    await expect(view.fs.readFile('/work/pub/key')).rejects.toThrow(denied)
+    await expect(view.fs.writeFile('/work/pub/key', 'x')).rejects.toThrow(denied)
+    await expect(view.fs.stat('/work/pub/etc')).rejects.toThrow(denied)
+    expect((await view.fs.lstat('/work/pub/key')).type).toBe('symlink')
+    await view.fs.writeFile('/work/pub/dir/n', 'N')
+    expect(await box.fs.readFile('pub/sub/n', 'utf8')).toBe('N')
+    expect(await view.fs.readdir('/work/pub', { withFileTypes: true })).toStrictEqual([
+      { name: 'dir', type: 'symlink' },
+      { name: 'etc', type: 'symlink' },
+      { name: 'key', type: 'symlink' },
+      { name: 'sub', type: 'directory' },
+    ])
+  })
+
+  test('survives a store and keeps guarded edits working', async () => {
+    const store = memory()
+    {
+      await using box = await Sandbox.create({
+        clock,
+        files: { '/work/run.sh': 'echo one\n' },
+        store,
+        tools: [fs()],
+      })
+      await box.fs.chmod('run.sh', 0o700)
+      await box.fs.utimes('run.sh', new Date(5), new Date(6))
+      await box.fs.mkdir('bin')
+      await box.fs.chmod('bin', 0o750)
+      await box.fs.symlink('../run.sh', 'bin/run')
+      await box.fs.link('run.sh', 'bin/hard')
+      await box.fs.chown('bin/hard', 7, 8)
+    }
+    await using next = await Sandbox.restore({ clock, store, tools: [fs()] })
+    expect(await next.fs.stat('bin/run')).toStrictEqual({
+      atimeMs: 5,
+      birthtimeMs: now,
+      ctimeMs: now,
+      gid: 8,
+      mode: 0o100700,
+      mtimeMs: 6,
+      nlink: 2,
+      size: 9,
+      type: 'file',
+      uid: 7,
+    })
+    expect((await next.fs.stat('bin')).mode).toBe(0o040750)
+    expect((await next.fs.lstat('bin/run')).mode).toBe(0o120777)
+    expect(await next.fs.readlink('bin/run')).toBe('../run.sh')
+    // An observation through the link names the target, which a guarded edit then changes.
+    const { file } = await next.fs.readText('bin/run')
+    expect(file.path).toBe('/work/run.sh')
+    expect(await next.fs.edit(file, { oldText: 'one', newText: 'two' })).toMatchObject({
+      status: 'committed',
+    })
+    expect(await next.fs.readFile('bin/hard', 'utf8')).toBe('echo two\n')
+    expect((await next.fs.stat('run.sh')).mtimeMs).toBe(now)
+  })
+
+  test('shows Node fs in a cell the same metadata and stamps the cell clock', async () => {
+    await using box = await Sandbox.create({
+      clock,
+      files: { '/work/a': 'hi' },
+      tools: [fs(), javascript({ lib: ['node'] })],
+    })
+    await box.fs.chmod('a', 0o755)
+    await box.fs.symlink('a', 'l')
+    await box.fs.link('a', 'b')
+    const run = await box.js.exec(`
+      const fs = require('node:fs')
+      const s = fs.statSync('l')
+      const l = fs.lstatSync('l')
+      fs.symlinkSync('b', 'm')
+      fs.chmodSync('b', 0o600)
+      fs.utimesSync('a', 1, 2)
+      fs.chownSync('a', 5, 6)
+      fs.writeFileSync('c', 'x')
+      fs.linkSync('c', 'd')
+      fs.symlinkSync('p', 'q')
+      fs.symlinkSync('q', 'p')
+      const loop = (() => { try { fs.readFileSync('p') } catch (e) { return e.code } })()
+      text(JSON.stringify([s.mode, s.nlink, s.mtimeMs, s.isSymbolicLink(), l.mode,
+        l.isSymbolicLink(), fs.readlinkSync('l'), fs.readFileSync('m', 'utf8'), loop,
+        fs.statSync('d').nlink, fs.readdirSync('.', { withFileTypes: true })
+          .filter(e => e.isSymbolicLink()).map(e => e.name)]))
+    `)
+    expect(run.output).toStrictEqual([
+      {
+        text: JSON.stringify([
+          0o100755,
+          2,
+          now,
+          false,
+          0o120777,
+          true,
+          'a',
+          'hi',
+          'ELOOP',
+          2,
+          ['l', 'm', 'p', 'q'],
+        ]),
+        type: 'text',
+      },
+    ])
+    // The host reads what the cell changed.
+    expect(await box.fs.readlink('m')).toBe('b')
+    const { atimeMs, gid, mode, mtimeMs, uid } = await box.fs.stat('b')
+    expect({ atimeMs, gid, mode, mtimeMs, uid }).toStrictEqual({
+      atimeMs: 1000,
+      gid: 6,
+      mode: 0o100600,
+      mtimeMs: 2000,
+      uid: 5,
+    })
+    expect((await box.fs.stat('d')).nlink).toBe(2)
+    // A restored session reads the volume's current metadata, not the adapter's saved copy.
+    const session = box.js.session.create()
+    await session.exec(`globalThis.node = require('node:fs'); text(node.statSync('l').mode)`)
+    const snapshot = session.snapshot()
+    session.close()
+    await box.fs.chmod('a', 0o700)
+    const restored = box.js.session.restore({ snapshot })
+    try {
+      const again = await restored.exec(
+        `text(JSON.stringify([node.statSync('l').mode, node.lstatSync('l').mode]))`,
+      )
+      expect(again.output).toStrictEqual([{ text: '[33216,41471]', type: 'text' }])
+    } finally {
+      restored.close()
+    }
+    // A deterministic cell stamps its own clock, which a replay repeats.
+    const cell = box.js.spawn(`require('fs').writeFileSync('e', 'x')`, {
+      deterministic: { seed: 1, startedAt: 1000 },
+    })
+    cell.close()
+    expect((await box.fs.stat('e')).mtimeMs).toBe(1000)
   })
 })
 

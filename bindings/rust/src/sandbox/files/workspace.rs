@@ -63,46 +63,92 @@ impl Files {
 
     fn answer(&self, input: &Value) -> Option<Value> {
         let path = |key: &str| input.get(key)?.as_str().map(str::as_bytes);
+        let number = |key: &str| input.get(key)?.as_f64();
+        let id = |key: &str| u32::try_from(input.get(key)?.as_u64()?).ok();
         let op = input.get("op")?.as_str()?;
-        if op == "rename" {
-            self.rename(path("from")?, path("to")?).ok()?;
+        // Writes stamp the cell's clock, so a deterministic cell repeats its file times.
+        let mut files = self.clone();
+        if let Some(time) = input.get("time") {
+            files.time = Some(time.as_f64()?);
+        }
+        if op == "rename" || op == "link" {
+            if op == "link" {
+                files.link(path("from")?, path("to")?).ok()?;
+            } else {
+                files.rename(path("from")?, path("to")?).ok()?;
+            }
             return Some(Value::Null);
         }
         let path = path("path")?;
         match op {
-            "read" => match self.read_file(path, None) {
-                Err(HostError::NotFound | HostError::NotDirectory) => {
-                    return Some(json!({"kind":"none"}));
-                }
-                Err(HostError::IsDirectory) => return Some(json!({"kind":"dir"})),
-                Ok(bytes) => return Some(json!({"kind":"file","data":encode(&bytes)?})),
-                Err(_) => return None,
-            },
+            "read" => return files.entry(path),
             "list" => {
                 let mut entries = Vec::new();
-                for entry in self.readdir_with_file_types(path).ok()? {
-                    let kind = if entry.kind == FileType::Directory {
-                        "dir"
-                    } else {
-                        "file"
+                for entry in files.readdir_with_file_types(path).ok()? {
+                    let kind = match entry.kind {
+                        FileType::Directory => "dir",
+                        FileType::Symlink => "link",
+                        FileType::File => "file",
                     };
                     entries.push((String::from_utf8(entry.name).ok()?, kind));
                 }
                 return Some(json!({"entries":entries}));
             }
+            "chmod" => files.chmod(path, id("mode")?).ok()?,
+            "chown" => files.chown(path, id("uid")?, id("gid")?).ok()?,
+            "utimes" => files
+                .utimes(path, number("atime")?, number("mtime")?)
+                .ok()?,
+            "symlink" => files
+                .symlink(input.get("target")?.as_str()?.as_bytes(), path)
+                .ok()?,
             "write" | "append" => {
                 let bytes = decode(input.get("data")?.as_str()?)?;
                 if op == "append" {
-                    self.append_file(path, &bytes).ok()?;
+                    files.append_file(path, &bytes).ok()?;
                 } else {
-                    self.write_file(path, &bytes, Mode::Upsert).ok()?;
+                    files.write_file(path, &bytes, Mode::Upsert).ok()?;
                 }
             }
-            "mkdir" => self.mkdir(path, true).ok()?,
-            "remove" => self.rm(path, true, true).ok()?,
+            "mkdir" => files.mkdir(path, true).ok()?,
+            "remove" => files.rm(path, true, true).ok()?,
             _ => return None,
         }
         Some(Value::Null)
+    }
+
+    // Describe a path without following a final link: its kind, its metadata, and a file's
+    // bytes or a link's target.
+    fn entry(&self, path: &[u8]) -> Option<Value> {
+        let stat = match self.lstat(path) {
+            Err(HostError::NotFound | HostError::NotDirectory) => {
+                return Some(json!({"kind":"none"}));
+            }
+            Err(_) => return None,
+            Ok(stat) => stat,
+        };
+        let mut reply = json!({
+            "mode": stat.mode, "uid": stat.uid, "gid": stat.gid, "nlink": stat.nlink,
+            "atimeMs": stat.atime_ms, "mtimeMs": stat.mtime_ms, "ctimeMs": stat.ctime_ms,
+            "birthtimeMs": stat.birthtime_ms,
+        });
+        let fields = reply.as_object_mut()?;
+        match stat.kind {
+            FileType::Directory => {
+                fields.insert("kind".into(), json!("dir"));
+            }
+            FileType::Symlink => {
+                let target = String::from_utf8(self.readlink(path).ok()?).ok()?;
+                fields.insert("kind".into(), json!("link"));
+                fields.insert("target".into(), json!(target));
+            }
+            FileType::File => {
+                let bytes = self.read_file(path, None).ok()?;
+                fields.insert("kind".into(), json!("file"));
+                fields.insert("data".into(), json!(encode(&bytes)?));
+            }
+        }
+        Some(reply)
     }
 }
 
