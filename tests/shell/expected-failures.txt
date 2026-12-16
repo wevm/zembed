@@ -493,7 +493,6 @@ brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout
 brush/compat/word_expansion/params/39 stdout
-brush/compat/word_expansion/params/59 status,stdout
 brush/compat/word_expansion/params/65 stdout
 brush/compat/word_expansion/tilde/3 stdout
 brush/compat/word_expansion/tilde/6 stdout

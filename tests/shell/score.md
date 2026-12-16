@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7573/8110 (93.3%). Stderr also matches in 7222.
+Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 7573/8110 (93.3%). Stderr also matches in 7222.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2490 | 2732 | 91.1% | 2310 |
-| brush | 3387 | 3645 | 92.9% | 3239 |
+| brush | 3388 | 3645 | 92.9% | 3240 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7573/8110 (93.3%). Stderr also matches in 7222.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6417 | 6803 | 94.3% | 6140 |
+| language | 6418 | 6803 | 94.3% | 6141 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 288 | 347 | 82.9% | 271 |
 | filesystem | 256 | 272 | 94.1% | 251 |
@@ -92,7 +92,6 @@ Matches bash 5.3: 7573/8110 (93.3%). Stderr also matches in 7222.
 | brush/compat/options/set-e | 156 | 159 | 98.1% | 151 |
 | brush/compat/simple_commands | 7 | 10 | 70.0% | 7 |
 | brush/compat/word_expansion/command_substitution | 55 | 58 | 94.8% | 49 |
-| brush/compat/word_expansion/params | 63 | 66 | 95.4% | 61 |
 | brush/compat/word_expansion/tilde | 9 | 12 | 75.0% | 9 |
 | oils/arith | 71 | 74 | 95.9% | 65 |
 | oils/assign | 45 | 48 | 93.7% | 44 |
@@ -131,6 +130,7 @@ Matches bash 5.3: 7573/8110 (93.3%). Stderr also matches in 7222.
 | brush/compat/pipeline | 21 | 23 | 91.3% | 21 |
 | brush/compat/prompt | 35 | 37 | 94.5% | 35 |
 | brush/compat/special_parameters | 37 | 39 | 94.8% | 37 |
+| brush/compat/word_expansion/params | 64 | 66 | 96.9% | 62 |
 | oils/append | 18 | 20 | 90.0% | 18 |
 | oils/arg-parse | 1 | 3 | 33.3% | 1 |
 | oils/arith-context | 14 | 16 | 87.5% | 14 |

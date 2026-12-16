@@ -701,8 +701,9 @@ pub fn utf8(a: Allocator, o: *std.ArrayList(u8), v: u32) Allocator.Error!void {
 }
 
 const operators = [_]Bytes{
-    ":-", ":=", ":?", ":+", "-", "=",  "?", "+",  "##", "#", "%%",
-    "%",  "//", "/#", "/%", "/", "^^", "^", ",,", ",",  "@", ":",
+    ":-", ":=", ":?", ":+", "-", "=",  "?", "+",  "##", "#",  "%%",
+    "%",  "//", "/#", "/%", "/", "^^", "^", ",,", ",",  "~~", "~",
+    "@",  ":",
 };
 
 fn nameAt(inner: Bytes, i: u32) u32 {
@@ -1376,14 +1377,17 @@ fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
 fn caseMod(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes {
     assert(s.len <= max_len);
     const op = p.spec.op;
+    // `~` and `~~` toggle the case, as bash's undocumented CASE_TOGGLE operators do.
     const upper = op[0] == '^';
+    const toggle = op[0] == '~';
     const all = op.len == 2;
     const any = (try bld(e, p.tmp).joined(e.a)).bytes.items.len == 0;
     const o = try e.a.dupe(u8, s);
     for (o, 0..) |*c, k| {
         if (k > 0 and !all) break;
         if (!any and !try glob.matches(e.a, pat, o[k .. k + 1], false)) continue;
-        c.* = if (upper) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
+        const flip = if (std.ascii.isUpper(c.*)) std.ascii.toLower(c.*) else std.ascii.toUpper(c.*);
+        c.* = if (toggle) flip else if (upper) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
     }
     assert(o.len == s.len);
     return o;
