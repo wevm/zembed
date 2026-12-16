@@ -156,7 +156,6 @@ oils/globstar/2 stdout
 oils/globstar/3 stdout
 oils/here-doc/3 status,stdout
 oils/here-doc/4 status,stdout
-oils/here-doc/25 stdout
 oils/here-doc/32 stdout
 oils/here-doc/33 stdout
 oils/interactive/10 status,stdout,files

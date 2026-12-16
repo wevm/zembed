@@ -20,8 +20,8 @@
     .declarations_wasm_bytes = 40_000,
     // The shell image replaces the filesystem image when a sandbox installs `sh`. Its stream
     // utilities, such as `jq`, `sed`, `awk`, `git` and the checksums, hold most of its bytes.
-    // Function substitution took it to 1,400,734 bytes, with room for the climb to bash 5.3.
-    .sh_wasm_bytes = 1_460_000,
+    // Here-documents on function definitions took it to 1,460,326 bytes, with room to climb.
+    .sh_wasm_bytes = 1_520_000,
     // The typed esnext module with Intl and Temporal, which a host loads only on request.
     // Its realm holds 50 MiB of heap, with the English date patterns already parsed. Return
     // values, console and file metadata in the realm took it to 7,051,486 bytes.

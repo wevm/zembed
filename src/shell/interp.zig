@@ -3045,7 +3045,7 @@ pub const Shell = struct {
                 return sh.push(.{ .list = .{ .cmds = body } });
             },
             .function => |f| {
-                try sh.define(f.name, f.source);
+                try sh.define(f.name, try sh.withDocs(f.body, f.source));
                 sh.status = 0;
                 return sh.pop();
             },
@@ -4027,6 +4027,26 @@ pub const Shell = struct {
         try sh.push(.{ .exec = .{ .cmd = f.body } });
         // bash runs the DEBUG trap as a function starts, before the body's first command.
         if (!sh.in_debug) _ = try sh.runDebug();
+    }
+
+    /// Appends the bodies of a function's here-documents to its source, since the parser reads
+    /// them after the definition's line and a reparse of the source alone finds none.
+    fn withDocs(sh: *Shell, body: *const syntax.Command, source: Bytes) Error!Bytes {
+        assert(source.len <= max_len);
+        assert(body.redirects.len <= max_len);
+        var docs: u32 = 0;
+        for (body.redirects) |r| docs += @intFromBool(r.heredoc != null);
+        if (docs == 0) return source;
+        var out: std.ArrayList(u8) = .empty;
+        try out.appendSlice(sh.alloc(), source);
+        for (body.redirects) |r| {
+            const doc = r.heredoc orelse continue;
+            try out.append(sh.alloc(), '\n');
+            try out.appendSlice(sh.alloc(), doc.body);
+            try out.appendSlice(sh.alloc(), doc.delimiter);
+        }
+        assert(out.items.len > source.len);
+        return out.items;
     }
 
     /// Defines a function from its source text, parsed again into permanent storage.

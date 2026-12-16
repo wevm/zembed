@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7586/8110 (93.5%). Stderr also matches in 7235.
+Matches bash 5.3: 7587/8110 (93.5%). Stderr also matches in 7236.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 7586/8110 (93.5%). Stderr also matches in 7235.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2495 | 2732 | 91.3% | 2315 |
+| oils | 2496 | 2732 | 91.3% | 2316 |
 | brush | 3395 | 3645 | 93.1% | 3247 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
@@ -17,7 +17,7 @@ Matches bash 5.3: 7586/8110 (93.5%). Stderr also matches in 7235.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6425 | 6803 | 94.4% | 6148 |
+| language | 6426 | 6803 | 94.4% | 6149 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 288 | 347 | 82.9% | 271 |
 | filesystem | 261 | 272 | 95.9% | 256 |
@@ -55,7 +55,6 @@ Matches bash 5.3: 7586/8110 (93.5%). Stderr also matches in 7235.
 | oils/builtin-process | 19 | 24 | 79.1% | 18 |
 | oils/builtin-trap-bash | 18 | 23 | 78.2% | 18 |
 | oils/glob | 34 | 39 | 87.1% | 34 |
-| oils/here-doc | 31 | 36 | 86.1% | 30 |
 | oils/parse-errors | 22 | 27 | 81.4% | 18 |
 | oils/var-op-patsub | 23 | 28 | 82.1% | 23 |
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
@@ -76,6 +75,7 @@ Matches bash 5.3: 7586/8110 (93.5%). Stderr also matches in 7235.
 | oils/builtin-type-bash | 27 | 31 | 87.0% | 27 |
 | oils/builtin-vars | 37 | 41 | 90.2% | 37 |
 | oils/errexit-osh | 31 | 35 | 88.5% | 26 |
+| oils/here-doc | 32 | 36 | 88.8% | 31 |
 | oils/process-sub | 5 | 9 | 55.5% | 5 |
 | oils/redirect | 35 | 39 | 89.7% | 29 |
 | oils/vars-special | 36 | 40 | 90.0% | 35 |
