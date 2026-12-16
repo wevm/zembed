@@ -386,7 +386,7 @@ pub fn build(b: *std.Build) void {
     // The sandbox core for JavaScript hosts: the C ABI as a wasm32-wasi reactor.
     {
         const wasm_core_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
-        const core_wasm_lib = coreLibrary(b, wasm_core_target, .small, realm_stored, abi_module);
+        const core_wasm_lib = coreLibrary(b, wasm_core_target, .small, realm_image, abi_module);
         const core_wasm = b.addExecutable(.{ .name = "zembed-core", .root_module = core_wasm_lib.root_module });
         core_wasm.entry = .disabled;
         core_wasm.rdynamic = true;
