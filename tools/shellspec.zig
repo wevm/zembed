@@ -1278,43 +1278,6 @@ fn worker(io: std.Io, arena: Allocator, root: Bytes, list: Bytes, out: Bytes) !v
     }
 }
 
-/// Runs every active case that the expected list does not name, in this process, for kcov,
-/// which does not follow `exec` into workers. Those cases neither hang nor crash. Fails when
-/// one of them no longer passes.
-fn cover(io: std.Io, arena: Allocator, root: Bytes, expected_path: Bytes) !void {
-    assert(root.len <= max_len);
-    assert(expected_path.len <= max_len);
-    const corpus = try load(io, arena, root);
-    const rules = try parseGroups(arena, try readAll(io, arena, try std.fs.path.join(arena, &.{
-        root, "groups.txt",
-    })));
-    const listed = try readAll(io, arena, expected_path);
-    var ids: std.ArrayList(u8) = .empty;
-    var total: u32 = 0;
-    for (corpus.cases, 0..) |c, i| {
-        if (groupOf(rules, c) == .skip) continue;
-        const line = try arena.print("{s} ", .{c.id});
-        if (std.mem.startsWith(u8, listed, line) or
-            std.mem.find(u8, listed, try arena.print("\n{s}", .{line})) != null) continue;
-        try ids.print(arena, "{d}\n", .{i});
-        total += 1;
-    }
-    if (total == 0) return error.NoCases;
-    assert(total > 0);
-    const work = try arena.print("/tmp/zembed-shellcover-{d}", .{std.c.getpid()});
-    try std.Io.Dir.cwd().createDir(io, work, .default_dir);
-    defer std.Io.Dir.cwd().deleteTree(io, work) catch {};
-    const list = try arena.print("{s}/list", .{work});
-    const out = try arena.print("{s}/out", .{work});
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = list, .data = ids.items });
-    try worker(io, arena, root, list, out);
-    const verdicts = try readAll(io, arena, out);
-    const first = @intFromBool(std.mem.startsWith(u8, verdicts, "F\t"));
-    const failed = std.mem.count(u8, verdicts, "\nF\t") + first;
-    std.debug.print("shellspec cover: {d} cases, {d} failed\n", .{ total, failed });
-    if (failed != 0) std.process.exit(1);
-}
-
 /// Prints one case's script, expected and observed output.
 fn showCase(io: std.Io, arena: Allocator, root: Bytes, id: Bytes) !void {
     assert(root.len <= max_len);
@@ -1633,7 +1596,6 @@ pub fn main(init: std.process.Init) !void {
         return worker(io, arena, args[2], args[3], args[4]);
     }
     if (args.len == 4 and eql(args[1], "--case")) return showCase(io, arena, args[2], args[3]);
-    if (args.len == 4 and eql(args[1], "--cover")) return cover(io, arena, args[2], args[3]);
     if (args.len < 3) {
         std.debug.print("usage: shellspec ROOT EXPECTED [--update] [--only P] [--jobs N] [--kcov D]\n", .{});
         std.process.exit(2);

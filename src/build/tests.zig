@@ -174,15 +174,12 @@ pub const Coverage = struct {
     suites: []const *Step.Compile = &.{},
     sim: ?*Step.Compile = null,
     jsmod: ?*Step.Compile = null,
-    /// The shell conformance runner, which runs every passing case in one process.
-    shell: ?*Step.Compile = null,
     /// The merged report of a test262 run under kcov, unless shards supply theirs.
     test262: ?Build.LazyPath = null,
 };
 
 /// The Zig SDK suite runs once per image. Coverage merges it with the simulation, module
-/// graphs, the shell corpus and test262 under kcov, then checks one floor for
-/// `src/sdk` and one for `src`.
+/// graphs and test262 under kcov, then checks one floor for `src/sdk` and one for `src`.
 pub fn coverage(b: *Build, inputs: Coverage, check: *Step.Compile) void {
     const kcov = b.option([]const u8, "kcov", "kcov for test:zig:coverage") orelse "kcov";
     const sdk_min = b.option([]const u8, "coverage-sdk-min", "Line floor of src/sdk in percent");
@@ -204,9 +201,6 @@ pub fn coverage(b: *Build, inputs: Coverage, check: *Step.Compile) void {
     if (inputs.jsmod) |jsmod| {
         merge.addDirectoryArg(traced(b, kcov, jsmod, &.{"tests/js/modules.txt"}));
     }
-    if (inputs.shell) |shell| merge.addDirectoryArg(traced(b, kcov, shell, &.{
-        "--cover", "tests/shell", "tests/shell/expected-failures.txt",
-    }));
     if (shards) |dirs| {
         for (dirs) |dir| merge.addArg(dir);
     } else if (inputs.test262) |dir| merge.addDirectoryArg(dir);

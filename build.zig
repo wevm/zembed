@@ -596,7 +596,6 @@ pub fn build(b: *std.Build) void {
         });
         spec_exe.root_module.link_libc = true;
         tools.dependOn(&spec_exe.step);
-        coverage.shell = spec_exe;
         const spec_run = b.addRunArtifact(spec_exe);
         spec_run.setCwd(b.path("."));
         spec_run.has_side_effects = true;
