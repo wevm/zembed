@@ -2496,7 +2496,7 @@ fn commandPath(sh: *Shell, name: Bytes) ?Bytes {
         const base = name[std.mem.findScalarLast(u8, name, '/').? + 1 ..];
         return if (!std.mem.startsWith(u8, name, "/work/") and provided(base)) name else null;
     }
-    if (sh.env.hashed.get(name)) |e| return e.path;
+    if (@import("hash.zig").search(sh, name) catch null) |path| return path;
     const found = sh.lookPath(sh.alloc(), name) catch return null;
     return if (found) |f| f.path else null;
 }

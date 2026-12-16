@@ -3745,15 +3745,15 @@ pub const Shell = struct {
             }
             return sh.runPath(index, argv);
         }
-        if (sh.env.hashed.get(name)) |e| {
-            e.hits += 1;
+        if (try hash.search(sh, name)) |path| {
+            sh.env.hashed.get(name).?.hits += 1;
             const copy = try a.alloc(Bytes, argv.len);
             @memcpy(copy, argv);
-            copy[0] = try a.dupe(u8, e.path);
+            copy[0] = try a.dupe(u8, path);
             return sh.runPath(index, copy);
         }
         if (try sh.lookPath(a, name)) |found| {
-            try hash.record(sh, name, found.path);
+            try hash.record(sh, name, found);
             if (found.script) {
                 const args = try a.alloc(Bytes, argv.len);
                 @memcpy(args, argv);
@@ -3770,7 +3770,20 @@ pub const Shell = struct {
     }
 
     /// Where PATH finds a command: a script on the volume, or a command the shell provides.
-    pub const Found = struct { path: Bytes, script: bool };
+    /// `dot` holds when a PATH entry before it named the working directory.
+    pub const Found = struct { path: Bytes, script: bool, dot: bool = false };
+
+    /// Whether `dir` names the working directory, as bash's same_file compares them.
+    pub fn sameDir(sh: *Shell, dir: Bytes) bool {
+        assert(dir.len <= max_len);
+        assert(sh.env.cwd.len > 0);
+        const meta = @import("meta.zig");
+        const here = meta.canonical(sh, ".", .all, true) catch return false;
+        const there = meta.canonical(sh, if (dir.len == 0) "." else dir, .all, true) catch
+            return false;
+        if (here != .path or there != .path) return false;
+        return std.mem.eql(u8, here.path, there.path);
+    }
 
     /// Searches PATH as bash does. An empty entry, or an unset PATH, names the current
     /// directory. The shell's own commands live in `/usr/bin` and `/bin`.
@@ -3785,18 +3798,27 @@ pub const Shell = struct {
     pub fn lookPath(sh: *Shell, a: Allocator, name: Bytes) Error!?Found {
         assert(name.len > 0);
         assert(std.mem.findScalar(u8, name, '/') == null);
-        const path = if (sh.default_path) "/bin:/usr/bin" else sh.scalar("PATH") orelse "";
+        const value = if (sh.default_path) "/bin:/usr/bin" else sh.scalar("PATH");
+        // Without PATH, bash's find_user_command_in_path runs a file here by its own name.
+        const path = value orelse return if (sh.exists(a, name) and !sh.isDir(a, name))
+            .{ .path = name, .script = true, .dot = true }
+        else
+            null;
+        var dot = false;
         var it = std.mem.splitScalar(u8, path, ':');
         for (0..path.len + 1) |_| {
             const entry = it.next() orelse break;
             const dir = if (entry.len == 0) "." else entry;
+            if (!dot and dir[0] == '.') dot = sh.sameDir(dir);
             const system = std.mem.eql(u8, dir, "/usr/bin") or std.mem.eql(u8, dir, "/bin");
-            const full = try a.print("{s}/{s}", .{ dir, name });
+            const sep: Bytes = if (dir[dir.len - 1] == '/') "" else "/";
+            const full = try a.print("{s}{s}{s}", .{ dir, sep, name });
             if (system) {
-                if (sh.provides(name)) return .{ .path = full, .script = false };
+                if (sh.provides(name)) return .{ .path = full, .script = false, .dot = dot };
                 continue;
             }
-            if (sh.exists(a, full) and !sh.isDir(a, full)) return .{ .path = full, .script = true };
+            if (sh.exists(a, full) and !sh.isDir(a, full))
+                return .{ .path = full, .script = true, .dot = dot };
         }
         return null;
     }

@@ -473,12 +473,6 @@ brush/compat/options/shopt-failglob/6 status,stdout
 brush/compat/options/shopt-login_shell/0 status
 brush/compat/options/shopt-login_shell/2 status
 brush/compat/path_search/3 status,stdout,files
-brush/compat/path_search/7 stdout
-brush/compat/path_search/8 stdout
-brush/compat/path_search/9 stdout
-brush/compat/path_search/10 stdout
-brush/compat/path_search/12 stdout
-brush/compat/path_search/13 stdout
 brush/compat/patterns/filename_expansion/18 status,stdout
 brush/compat/patterns/filename_expansion/34 stdout
 brush/compat/patterns/filename_expansion/37 stdout

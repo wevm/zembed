@@ -17,7 +17,9 @@ const Error = interp.Error;
 /// The most names the table holds. A new name past it replaces nothing and is not kept.
 pub const max_entries = 1024;
 
-const Entry = struct { name: []u8, path: []u8, hits: u32 };
+/// A recorded path. `dot` marks a path found after a PATH entry naming the working directory,
+/// bash's HASH_CHKDOT, so a later run checks `./name` first.
+const Entry = struct { name: []u8, path: []u8, hits: u32, dot: bool = false };
 
 /// The recorded paths, in the order the names entered the table.
 pub const Table = struct {
@@ -27,7 +29,10 @@ pub const Table = struct {
         assert(t.items.items.len <= max_entries);
         var out: Table = .{};
         errdefer out.deinit(gpa);
-        for (t.items.items) |e| try out.put(gpa, e.name, e.path, e.hits);
+        for (t.items.items) |e| {
+            try out.put(gpa, e.name, e.path, e.hits);
+            out.items.items[out.items.items.len - 1].dot = e.dot;
+        }
         assert(out.items.items.len == t.items.items.len);
         return out;
     }
@@ -91,14 +96,42 @@ pub const Table = struct {
     }
 };
 
-/// Counts a run of `name` that a PATH search found at `path`.
-pub fn record(sh: *Shell, name: Bytes, path: Bytes) Error!void {
+/// Counts a run of `name` that a PATH search found.
+pub fn record(sh: *Shell, name: Bytes, found: Shell.Found) Error!void {
     assert(name.len > 0);
-    assert(path.len > 0);
+    assert(found.path.len > 0);
     if (!sh.env.options.hashall) return;
     const t = &sh.env.hashed;
     const hits: u32 = if (t.get(name)) |e| e.hits + 1 else 1;
-    try t.put(sh.gpa, name, path, hits);
+    try t.put(sh.gpa, name, found.path, hits);
+    if (t.get(name)) |e| e.dot = found.dot;
+}
+
+fn executable(sh: *Shell, path: Bytes) bool {
+    assert(path.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const st = sh.stat(sh.alloc(), path) orelse return false;
+    return !st.whole and st.meta.mode & 0o111 != 0;
+}
+
+/// The path a hashed name runs by, as bash's phash_search finds it. A relative path, or one
+/// found after the working directory in PATH, runs as `./PATH` or `./NAME` when that file
+/// is executable. Returns null when the name must be searched for again.
+pub fn search(sh: *Shell, name: Bytes) Error!?Bytes {
+    assert(name.len > 0);
+    assert(sh.env.hashed.items.items.len <= max_entries);
+    const e = sh.env.hashed.get(name) orelse return null;
+    const relative = e.path.len == 0 or e.path[0] != '/';
+    if (!e.dot and !relative) return e.path;
+    const tail = if (relative) e.path else name;
+    const dotted = if (std.mem.startsWith(u8, tail, "./")) tail else try sh.alloc().print(
+        "./{s}",
+        .{tail},
+    );
+    if (executable(sh, dotted)) return dotted;
+    if (e.path.len == 0 or e.path[0] != '.') return e.path;
+    const slash = std.mem.findScalarLast(u8, e.path, '/') orelse return e.path;
+    return if (sh.sameDir(e.path[0..slash])) null else e.path;
 }
 
 fn fail(sh: *Shell, comptime fmt: Bytes, args: anytype) void {
@@ -191,19 +224,24 @@ pub fn hash(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
                 status = 1;
                 continue;
             };
-            try show(sh, e, o.reuse, o.names.len > 1);
+            try show(sh, e, (try search(sh, name)) orelse e.path, .{
+                .reuse = o.reuse,
+                .named = o.names.len > 1,
+            });
         } else if (!try learn(sh, name)) status = 1;
     }
     return status;
 }
 
-fn show(sh: *Shell, e: *const Entry, reuse: bool, named: bool) Error!void {
+const Show = struct { reuse: bool, named: bool };
+
+fn show(sh: *Shell, e: *const Entry, path: Bytes, options: Show) Error!void {
     assert(e.name.len > 0);
-    assert(sh.frames.items.len <= interp.max_frames);
+    assert(path.len > 0);
     // bash quotes the path in the full listing, not for `-t -l`.
-    if (reuse) return sh.print(1, "builtin hash -p {s} {s}\n", .{ e.path, e.name });
-    if (named) return sh.print(1, "{s}\t{s}\n", .{ e.name, e.path });
-    try sh.print(1, "{s}\n", .{e.path});
+    if (options.reuse) return sh.print(1, "builtin hash -p {s} {s}\n", .{ path, e.name });
+    if (options.named) return sh.print(1, "{s}\t{s}\n", .{ e.name, path });
+    try sh.print(1, "{s}\n", .{path});
 }
 
 /// Looks a name up in PATH and records it with no hits. A name with a slash is a path.
@@ -220,6 +258,7 @@ fn learn(sh: *Shell, name: Bytes) Error!bool {
         if (st.meta.mode & 0o111 == 0) return missing(sh, name);
     }
     try sh.env.hashed.put(sh.gpa, name, found.path, 0);
+    if (sh.env.hashed.get(name)) |e| e.dot = found.dot;
     assert(found.path.len > 0);
     return true;
 }
