@@ -272,7 +272,6 @@ oils/toysh-posix/21 status,stdout
 oils/var-op-bash/2 stdout
 oils/var-op-bash/17 stdout
 oils/var-op-bash/19 stdout
-oils/var-op-bash/20 stdout
 oils/var-op-bash/23 stdout
 oils/var-op-bash/26 stdout
 oils/var-op-len/8 stdout
@@ -650,11 +649,7 @@ brush/compat/word_expansion/braces/18 stdout
 brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout
-brush/compat/word_expansion/param_transformation/2 stdout
-brush/compat/word_expansion/param_transformation/3 stdout
-brush/compat/word_expansion/param_transformation/5 stdout
 brush/compat/word_expansion/param_transformation/6 stdout
-brush/compat/word_expansion/param_transformation/9 stdout
 brush/compat/word_expansion/params/7 stdout
 brush/compat/word_expansion/params/39 stdout
 brush/compat/word_expansion/params/53 stdout

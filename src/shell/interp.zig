@@ -1421,33 +1421,60 @@ pub const Shell = struct {
     ) expand.Error!expand.Val {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
-        const v = sh.env.vars.get(
-            sh.target(name),
-        ) orelse return if (letter == 'a') one(a, "") else .{};
-        switch (letter) {
-            'a' => return one(a, try attrLetters(a, v)),
-            'A' => return one(a, try builtins.declaration(sh, a, name, v)),
-            else => {},
+        const real = sh.target(name);
+        const v = sh.env.vars.get(real) orelse return if (letter == 'a') one(a, "") else .{};
+        if (letter == 'a') return one(a, try attrLetters(a, v));
+        // Without `[@]` or `[*]` each form describes the one value the name expands to.
+        if (!val.array) {
+            const value = if (val.list.len > 0) try expand.quote(a, val.list[0]) else null;
+            if (letter != 'A') return if (value) |q| one(a, q) else .{};
+            const attrs = try attrLetters(a, v);
+            if (attrs.len == 0 and value != null) {
+                return one(a, try a.print("{s}={s}", .{ real, value.? }));
+            }
+            const letters = if (attrs.len == 0) "-" else attrs;
+            if (value) |q| {
+                return one(a, try a.print("declare -{s} {s}={s}", .{ letters, real, q }));
+            }
+            return one(a, try a.print("declare -{s} {s}", .{ letters, real }));
         }
+        if (letter == 'A') return one(a, try builtins.declaration(sh, a, real, v));
+        return sh.keyValues(a, v, letter, val);
+    }
+
+    /// The keys and values `@K` and `@k` expand an array to. `@K` joins them, with each
+    /// value in double quotes, and an associative array's text ends in a space.
+    fn keyValues(
+        sh: *Shell,
+        a: Allocator,
+        v: *const vars.Var,
+        letter: u8,
+        val: expand.Val,
+    ) expand.Error!expand.Val {
+        assert(sh.frames.items.len <= max_frames);
+        assert(letter == 'K' or letter == 'k');
         var list: std.ArrayList(Bytes) = .empty;
         switch (v.value) {
-            .scalar => return one(
-                a,
-                try expand.quote(a, if (val.list.len > 0) val.list[0] else ""),
-            ),
+            .scalar => |text| if (!v.attrs.unset) {
+                try list.append(a, "0");
+                try list.append(a, if (letter == 'K') try dquote(a, text) else text);
+            },
             .indexed => |l| for (l.items) |e| {
                 try list.append(a, try a.print("{d}", .{e.key}));
                 assert(list.items.len > 0);
                 try list.append(a, if (letter == 'K') try dquote(a, e.value) else e.value);
             },
             .assoc => |l| for (l.items) |p| {
-                try list.append(a, if (letter == 'K') try dquote(a, p.key) else p.key);
+                try list.append(a, p.key);
                 try list.append(a, if (letter == 'K') try dquote(a, p.value) else p.value);
             },
         }
+        if (letter == 'k') {
+            return .{ .list = list.items, .set = true, .array = true, .star = val.star };
+        }
         const joined = try std.mem.join(a, " ", list.items);
-        if (letter == 'K') return one(a, joined);
-        return .{ .list = list.items, .set = true, .array = val.array, .star = val.star };
+        const tail: Bytes = if (v.value == .assoc and list.items.len > 0) " " else "";
+        return one(a, try std.mem.concat(a, u8, &.{ joined, tail }));
     }
     pub fn push(sh: *Shell, kind: FrameKind) Error!void {
         assert(sh.frames.items.len <= max_frames);

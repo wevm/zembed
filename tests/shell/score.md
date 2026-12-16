@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7341/8110 (90.5%). Stderr also matches in 6973.
+Matches bash 5.3: 7346/8110 (90.5%). Stderr also matches in 6978.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7341/8110 (90.5%). Stderr also matches in 6973.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2404 | 2732 | 87.9% | 2225 |
-| brush | 3307 | 3645 | 90.7% | 3151 |
+| oils | 2405 | 2732 | 88.0% | 2226 |
+| brush | 3311 | 3645 | 90.8% | 3155 |
 | agent | 718 | 736 | 97.5% | 716 |
 | utils | 912 | 997 | 91.4% | 881 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7341/8110 (90.5%). Stderr also matches in 6973.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6222 | 6803 | 91.4% | 5925 |
+| language | 6227 | 6803 | 91.5% | 5930 |
 | interactive | 426 | 524 | 81.2% | 377 |
 | process | 287 | 347 | 82.7% | 270 |
 | filesystem | 248 | 272 | 91.1% | 243 |
@@ -63,7 +63,6 @@ Matches bash 5.3: 7341/8110 (90.5%). Stderr also matches in 6973.
 | oils/builtin-trap-err | 17 | 23 | 73.9% | 17 |
 | oils/builtin-type-bash | 25 | 31 | 80.6% | 25 |
 | oils/parse-errors | 21 | 27 | 77.7% | 17 |
-| oils/var-op-bash | 21 | 27 | 77.7% | 20 |
 | oils/var-sub-quote | 35 | 41 | 85.3% | 35 |
 | oils/vars-special | 34 | 40 | 85.0% | 33 |
 | utils/fd/basic | 24 | 30 | 80.0% | 24 |
@@ -76,13 +75,13 @@ Matches bash 5.3: 7341/8110 (90.5%). Stderr also matches in 6973.
 | brush/compat/builtins/exec | 13 | 18 | 72.2% | 11 |
 | brush/compat/errors | 77 | 82 | 93.9% | 73 |
 | brush/compat/functions | 19 | 24 | 79.1% | 19 |
-| brush/compat/word_expansion/param_transformation | 7 | 12 | 58.3% | 7 |
 | oils/array | 73 | 78 | 93.5% | 67 |
 | oils/bugs | 23 | 28 | 82.1% | 21 |
 | oils/builtin-trap-bash | 18 | 23 | 78.2% | 18 |
 | oils/glob | 34 | 39 | 87.1% | 34 |
 | oils/here-doc | 31 | 36 | 86.1% | 30 |
 | oils/redirect | 34 | 39 | 87.1% | 28 |
+| oils/var-op-bash | 22 | 27 | 81.4% | 21 |
 | oils/var-op-patsub | 23 | 28 | 82.1% | 23 |
 | utils/head/basic | 8 | 13 | 61.5% | 7 |
 | utils/nl/basic | 9 | 14 | 64.2% | 8 |
@@ -210,6 +209,7 @@ Matches bash 5.3: 7341/8110 (90.5%). Stderr also matches in 6973.
 | brush/compat/patterns/patterns | 17 | 18 | 94.4% | 17 |
 | brush/compat/process | 0 | 1 | 0.0% | 0 |
 | brush/compat/status | 11 | 12 | 91.6% | 9 |
+| brush/compat/word_expansion/param_transformation | 11 | 12 | 91.6% | 11 |
 | oils/alias | 47 | 48 | 97.9% | 43 |
 | oils/array-basic | 4 | 5 | 80.0% | 4 |
 | oils/assign-deferred | 8 | 9 | 88.8% | 8 |
