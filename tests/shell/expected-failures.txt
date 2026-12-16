@@ -190,7 +190,6 @@ oils/builtin-read/45 stdout,files
 oils/builtin-read/48 stdout
 oils/builtin-read/61 stdout
 oils/builtin-read/63 stdout
-oils/builtin-set/12 files
 oils/builtin-set/16 stdout
 oils/builtin-set/17 stdout
 oils/builtin-special/10 stdout
@@ -510,7 +509,6 @@ brush/compat/builtins/declare/76 stdout
 brush/compat/builtins/declare/77 stdout
 brush/compat/builtins/declare/85 stdout
 brush/compat/builtins/declare/98 stdout
-brush/compat/builtins/declare/103 stdout
 brush/compat/builtins/declare/112 stdout
 brush/compat/builtins/declare/118 stdout
 brush/compat/builtins/declare/126 stdout
@@ -816,18 +814,7 @@ brush/compat/signals/51 status,stdout,files
 brush/compat/simple_commands/5 status
 brush/compat/simple_commands/7 stdout
 brush/compat/simple_commands/9 stdout
-brush/compat/special_parameters/5 stdout
 brush/compat/special_parameters/8 status,stdout
-brush/compat/special_parameters/9 stdout
-brush/compat/special_parameters/10 stdout
-brush/compat/special_parameters/11 stdout
-brush/compat/special_parameters/13 stdout
-brush/compat/special_parameters/14 stdout
-brush/compat/special_parameters/25 stdout
-brush/compat/special_parameters/26 stdout
-brush/compat/special_parameters/29 status,stdout
-brush/compat/special_parameters/30 stdout
-brush/compat/special_parameters/31 status,stdout
 brush/compat/special_parameters/34 stdout
 brush/compat/special_parameters/35 stdout
 brush/compat/special_parameters/36 stdout

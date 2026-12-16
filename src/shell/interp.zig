@@ -367,6 +367,8 @@ const Exec = struct {
     mark: u32 = 0,
     /// A DEBUG trap ran before the command, so `extdebug` may skip it.
     debugged: bool = false,
+    /// The value `$_` takes when the command ends: its last argument.
+    last: ?Bytes = null,
 };
 
 const Call = struct {
@@ -1415,6 +1417,7 @@ pub const Shell = struct {
             },
             .exec => |*x| {
                 sh.leaveExec(x);
+                if (x.last) |last| sh.bindLast(last);
                 if (sh.timeout_count > 0 and
                     sh.timeouts[sh.timeout_count - 1].frame == sh.frames.items.len) sh.endTimeout();
             },
@@ -3168,6 +3171,29 @@ pub const Shell = struct {
         if (sh.env.options.allexport) v.attrs.exported = true;
     }
 
+    /// Sets `$_` to a command's last argument after the command, as bash's bind_lastarg
+    /// does. The update drops the export attribute.
+    fn bindLast(sh: *Shell, value: Bytes) void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(value.len <= std.math.maxInt(u32));
+        sh.setVar("_", .{ .value = value }) catch return;
+        if (sh.env.vars.get("_")) |v| v.attrs.exported = false;
+    }
+
+    /// The last argument of a declaration command as `$_` reads it: an assignment's value
+    /// expanded, and a word without one as it stands.
+    fn declarationLast(sh: *Shell, subs: []const Sub, raw: Bytes) Error!Bytes {
+        assert(sh.frames.items.len <= max_frames);
+        assert(raw.len <= std.math.maxInt(u32));
+        const eq = assignEq(raw) orelse return raw;
+        const value = raw[eq + 1 ..];
+        const plain = std.mem.findAny(u8, value, "`(") == null;
+        if (!plain) return raw;
+        const a = sh.alloc();
+        const text = try expand.string(sh, a, subs, value, .{ .assign = true });
+        return std.mem.concat(a, u8, &.{ raw[0 .. eq + 1], text });
+    }
+
     /// Applies a variable's integer and case attributes to a value it receives.
     fn transform(sh: *Shell, attrs: vars.Attrs, value: Bytes) Error!Bytes {
         assert(sh.frames.items.len <= max_frames);
@@ -3243,13 +3269,17 @@ pub const Shell = struct {
                 };
             }
             if (pending == 0) sh.status = 0;
+            sh.execAt(index).last = "";
             return sh.pop();
         }
         if (sh.env.options.xtrace) {
             for (assigns) |w| try sh.traceAssign(x.subs.items, w.raw);
             try sh.trace(argv);
         }
-        try sh.setVar("_", .{ .value = argv[argv.len - 1] });
+        sh.execAt(index).last = if (declaration)
+            try sh.declarationLast(x.subs.items, rest[rest.len - 1].raw)
+        else
+            argv[argv.len - 1];
         if (assigns.len > 0) {
             sh.env.vars.enter();
             sh.execAt(index).scoped = true;
