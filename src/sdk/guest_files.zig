@@ -4,6 +4,7 @@ const std = @import("std");
 const volume = @import("files");
 const Bytes = []const u8;
 const Allocator = std.mem.Allocator;
+const assert = std.debug.assert;
 const Writer = std.Io.Writer;
 const json = std.json;
 const send = json.Stringify.value;
@@ -108,7 +109,7 @@ pub fn Guest(comptime Files: type) type {
                         .path = r.path,
                         .start_line = r.startLine,
                         .line_count = r.lineCount,
-                        .buffer = try gpa.alloc(u8, self.size),
+                        .buffer = try self.reply(self.size),
                     });
                     const file = window.file;
                     return send(.{
@@ -311,14 +312,26 @@ pub fn Guest(comptime Files: type) type {
 
         const Range = struct { offset: u64, length: u32 };
 
+        // A reply buffer spans the whole limit, up to 16 MiB, and the volume returns only the
+        // bytes it wrote. rawAlloc skips the fill that alloc writes in the safe modes, which
+        // touched every page of the buffer on each call.
+        fn reply(self: Self, size: usize) ![]u8 {
+            assert(size > 0);
+            const bytes = self.scratch.rawAlloc(size, .@"1", @returnAddress()) orelse
+                return error.OutOfMemory;
+            return bytes[0..size];
+        }
+
         // One extra byte distinguishes a complete read from a truncated prefix.
         fn read(self: Self, path: Bytes, range: ?Range) !Bytes {
             const len = if (range) |r| @min(r.length, volume.max_file) else volume.max_file;
+            const size = @min(self.size + 1, len);
             const data = try self.files.readFile(.{
                 .path = path,
                 .offset = if (range) |r| r.offset else 0,
-                .buffer = try self.scratch.alloc(u8, @min(self.size + 1, len)),
+                .buffer = try self.reply(size),
             });
+            assert(data.len <= size);
             if (data.len > self.size) return error.Limit;
             return data;
         }
@@ -328,7 +341,7 @@ pub fn Guest(comptime Files: type) type {
         fn list(self: Self, path: Bytes, format: Format, out: *Writer) !void {
             const r: Files.List = .{
                 .path = path,
-                .buffer = try self.scratch.alloc(u8, self.size),
+                .buffer = try self.reply(self.size),
             };
             try out.writeByte('[');
             var comma = false;
