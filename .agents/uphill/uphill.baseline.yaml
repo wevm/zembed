@@ -285,5 +285,5 @@ benchmarks:
     stream-search: { target: 70MB }
 
 wasm:
-  js-bytes: { baseline: 863836B, target: 780000B }
-  ts-bytes: { baseline: 883410B, target: 796000B }
+  js-bytes: { baseline: 867314B, target: 780000B }
+  ts-bytes: { baseline: 886956B, target: 796000B }
