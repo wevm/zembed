@@ -340,6 +340,55 @@ fn heredoc(src: Bytes, i: u32, top: *Context) Step {
     return .{ .advance = j - i };
 }
 
+/// A here-document that a command substitution opens, with its body after the line the
+/// substitution ends on: the substitution's `)`, the newline after the operator, and the
+/// end of the body's delimiter line.
+const Move = struct { at: u32, nl: u32, end: u32 };
+
+/// Finds the first here-document in the word `src[start..end]` whose command substitution
+/// closes before the body, as bash reads `$(cat <<EOF)` with the body on the next lines.
+fn strandedDoc(src: Bytes, start: u32, end: u32) ?Move {
+    assert(start <= end);
+    assert(end <= src.len);
+    var stack: [max_depth]Context = undefined;
+    var depth: u32 = 0;
+    var i = start;
+    while (i < src.len and (depth > 0 or i < end)) {
+        if (depth == 0) {
+            if (src[i] == '\\') {
+                i += 2;
+                continue;
+            }
+            const o = opener(src, i, false);
+            stack[0] = o.ctx orelse {
+                i += @max(o.len, 1);
+                continue;
+            };
+            depth = 1;
+            i += o.len;
+            continue;
+        }
+        const top = &stack[depth - 1];
+        switch (stepIn(src, i, top)) {
+            .pop => |n| {
+                if (top.kind == .paren and top.doc_nl > i) {
+                    return .{ .at = i, .nl = top.doc_nl, .end = top.doc_end };
+                }
+                depth -= 1;
+                i += n;
+            },
+            .advance => |n| i += n,
+            .push => |p| {
+                if (depth == max_depth) return null;
+                stack[depth] = p.ctx;
+                depth += 1;
+                i += p.len;
+            },
+        }
+    }
+    return null;
+}
+
 /// A here-document delimiter without its quotes and backslashes. Returns null when it does
 /// not fit the buffer.
 fn plainWord(buf: *[256]u8, raw: Bytes) ?Bytes {
@@ -505,11 +554,31 @@ pub const Lexer = struct {
             self.i += @intCast(o.text.len);
             return .{ .tag = o.tag, .text = o.text, .line = line, .op = o.op, .strip = o.strip };
         }
-        const end = try self.wordEnd(start);
+        var end = try self.wordEnd(start);
+        var moves: u32 = 0;
+        while (moves < max_depth) : (moves += 1) {
+            const m = strandedDoc(self.src, start, end) orelse break;
+            try self.moveDoc(m);
+            end = try self.wordEnd(start);
+        }
         self.countLines(start, end);
         self.i = end;
         assert(end > start);
         return .{ .tag = .word, .text = self.src[start..end], .line = line };
+    }
+
+    /// Moves a here-document body from the lines after a command substitution into it,
+    /// before its `)`, so the substitution's own parse reads the body.
+    fn moveDoc(self: *Lexer, m: Move) Error!void {
+        assert(m.at < m.nl);
+        assert(m.nl < m.end);
+        const src = self.src;
+        const body = src[m.nl + 1 .. m.end];
+        const nl: Bytes = if (body.len > 0 and body[body.len - 1] == '\n') "" else "\n";
+        self.src = try std.mem.concat(self.arena, u8, &.{
+            src[0..m.at], "\n", body, nl, src[m.at .. m.nl + 1], src[m.end..],
+        });
+        assert(self.src.len >= src.len);
     }
 
     /// `<(` and `>(` start a process substitution word.

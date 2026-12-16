@@ -428,14 +428,6 @@ brush/compat/functions/20 stdout
 brush/compat/functions/21 stdout
 brush/compat/here/31 stdout
 brush/compat/here/57 stdout
-brush/compat/here/64 stdout
-brush/compat/here/65 status,stdout
-brush/compat/here/66 stdout
-brush/compat/here/67 status,stdout
-brush/compat/here/68 status,stdout
-brush/compat/here/69 status,stdout
-brush/compat/here/70 stdout
-brush/compat/here/71 stdout
 brush/compat/here/72 status,stdout
 brush/compat/here/82 stdout
 brush/compat/here/84 stdout
