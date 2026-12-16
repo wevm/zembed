@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7559/8110 (93.2%). Stderr also matches in 7201.
+Matches bash 5.3: 7563/8110 (93.2%). Stderr also matches in 7212.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7559/8110 (93.2%). Stderr also matches in 7201.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2486 | 2732 | 90.9% | 2307 |
-| brush | 3377 | 3645 | 92.6% | 3221 |
+| oils | 2489 | 2732 | 91.1% | 2309 |
+| brush | 3378 | 3645 | 92.6% | 3230 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7559/8110 (93.2%). Stderr also matches in 7201.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6403 | 6803 | 94.1% | 6119 |
+| language | 6407 | 6803 | 94.1% | 6130 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 288 | 347 | 82.9% | 271 |
 | filesystem | 256 | 272 | 94.1% | 251 |
@@ -51,7 +51,6 @@ Matches bash 5.3: 7559/8110 (93.2%). Stderr also matches in 7201.
 | brush/compat/builtins/declare | 151 | 156 | 96.7% | 151 |
 | brush/compat/builtins/exec | 13 | 18 | 72.2% | 11 |
 | brush/compat/errors | 77 | 82 | 93.9% | 73 |
-| brush/compat/functions | 19 | 24 | 79.1% | 19 |
 | brush/compat/here | 82 | 87 | 94.2% | 67 |
 | oils/array | 73 | 78 | 93.5% | 67 |
 | oils/assign-extended | 34 | 39 | 87.1% | 34 |
@@ -69,8 +68,9 @@ Matches bash 5.3: 7559/8110 (93.2%). Stderr also matches in 7201.
 | brush/compat/builtins/command | 42 | 46 | 91.3% | 41 |
 | brush/compat/builtins/getopts | 46 | 50 | 92.0% | 46 |
 | brush/compat/callstack | 45 | 49 | 91.8% | 44 |
+| brush/compat/functions | 20 | 24 | 83.3% | 20 |
 | brush/compat/interactive | 8 | 12 | 66.6% | 8 |
-| brush/compat/nameref | 226 | 230 | 98.2% | 217 |
+| brush/compat/nameref | 226 | 230 | 98.2% | 224 |
 | brush/compat/patterns/filename_expansion | 42 | 46 | 91.3% | 42 |
 | oils/ble-unset | 1 | 5 | 20.0% | 1 |
 | oils/blog2 | 4 | 8 | 50.0% | 3 |
@@ -82,7 +82,6 @@ Matches bash 5.3: 7559/8110 (93.2%). Stderr also matches in 7201.
 | oils/errexit-osh | 31 | 35 | 88.5% | 26 |
 | oils/process-sub | 5 | 9 | 55.5% | 5 |
 | oils/redirect | 35 | 39 | 89.7% | 29 |
-| oils/toysh-posix | 19 | 23 | 82.6% | 17 |
 | brush/compat/builtins/cd | 14 | 17 | 82.3% | 13 |
 | brush/compat/builtins/enable | 4 | 7 | 57.1% | 4 |
 | brush/compat/builtins/exit | 15 | 18 | 83.3% | 14 |
@@ -168,7 +167,7 @@ Matches bash 5.3: 7559/8110 (93.2%). Stderr also matches in 7201.
 | brush/compat/builtins/local | 3 | 4 | 75.0% | 3 |
 | brush/compat/builtins/printf | 82 | 83 | 98.7% | 81 |
 | brush/compat/builtins/pushd_popd_dirs | 17 | 18 | 94.4% | 17 |
-| brush/compat/builtins/readonly | 8 | 9 | 88.8% | 7 |
+| brush/compat/builtins/readonly | 8 | 9 | 88.8% | 8 |
 | brush/compat/builtins/test | 47 | 48 | 97.9% | 45 |
 | brush/compat/builtins/times | 2 | 3 | 66.6% | 2 |
 | brush/compat/builtins/wait | 16 | 17 | 94.1% | 16 |
@@ -203,6 +202,7 @@ Matches bash 5.3: 7559/8110 (93.2%). Stderr also matches in 7201.
 | oils/extglob-match | 28 | 29 | 96.5% | 28 |
 | oils/posix | 13 | 14 | 92.8% | 13 |
 | oils/prompt | 32 | 33 | 96.9% | 30 |
+| oils/toysh-posix | 22 | 23 | 95.6% | 19 |
 | oils/var-op-len | 8 | 9 | 88.8% | 8 |
 | oils/var-op-slice | 21 | 22 | 95.4% | 21 |
 | oils/var-sub | 5 | 6 | 83.3% | 4 |

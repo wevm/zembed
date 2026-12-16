@@ -3554,9 +3554,29 @@ pub const Shell = struct {
         else
             try expand.fields(sh, sh.alloc(), x.subs.items, rest);
         sh.execAt(index).argv = argv;
-        if (argv.len == 0 or !sh.env.options.xtrace) return;
+        // Without a command, the assignments happen before the redirections, so a failed
+        // redirection keeps them and an expansion error stops before opening a file.
+        if (argv.len == 0) return sh.assignOnly(index, words[0..k]);
+        if (!sh.env.options.xtrace) return;
         for (words[0..k]) |w| try sh.traceAssign(x.subs.items, w.raw);
         try sh.trace(argv);
+    }
+
+    fn assignOnly(sh: *Shell, index: u32, assigns: []const syntax.Word) Error!void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(index < sh.frames.items.len);
+        // The values read the previous status. Then a command substitution's status
+        // stays, and a plain assignment sets 0.
+        const pending = sh.execAt(index).pending.len;
+        for (assigns) |w| {
+            const subs = sh.execAt(index).subs.items;
+            if (sh.env.options.xtrace) try sh.traceAssign(subs, w.raw);
+            sh.assignWord(subs, w.raw, .{}) catch |e| switch (e) {
+                error.Readonly => return error.Discard,
+                else => |err| return err,
+            };
+        }
+        if (pending == 0) sh.status = 0;
     }
 
     fn simple(sh: *Shell, index: u32) Error!void {
@@ -3574,17 +3594,6 @@ pub const Shell = struct {
             !sh.env.functions.contains(rest[0].raw);
         const argv = x.argv.?;
         if (argv.len == 0) {
-            // The values read the previous status. Then a command substitution's status
-            // stays, and a plain assignment sets 0.
-            const pending = x.pending.len;
-            for (assigns) |w| {
-                if (sh.env.options.xtrace) try sh.traceAssign(x.subs.items, w.raw);
-                sh.assignWord(sh.execAt(index).subs.items, w.raw, .{}) catch |e| switch (e) {
-                    error.Readonly => return error.Discard,
-                    else => |err| return err,
-                };
-            }
-            if (pending == 0) sh.status = 0;
             sh.execAt(index).last = "";
             return sh.pop();
         }
@@ -3603,11 +3612,12 @@ pub const Shell = struct {
                     sh.report("`{s}': not a valid identifier", .{shown});
                     continue;
                 }
-                try sh.assignWord(
+                // Outside POSIX mode, bash reports a readonly name and runs the command.
+                sh.assignWord(
                     sh.execAt(index).subs.items,
                     w.raw,
                     .{ .local = true, .exported = true },
-                );
+                ) catch |e| if (e != error.Readonly or sh.env.options.posix) return e;
             }
         }
         return sh.dispatch(index, argv, .{});

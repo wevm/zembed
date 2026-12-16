@@ -211,9 +211,6 @@ oils/temp-binding/0 status,stdout
 oils/temp-binding/1 stdout
 oils/tilde/3 stdout
 oils/tilde/11 stdout
-oils/toysh-posix/2 stdout
-oils/toysh-posix/3 stdout
-oils/toysh-posix/4 stdout
 oils/toysh-posix/21 status,stdout
 oils/var-op-bash/2 stdout
 oils/var-op-bash/26 stdout
@@ -416,7 +413,6 @@ brush/compat/functions/9 status,stdout
 brush/compat/functions/10 status,stdout
 brush/compat/functions/15 status,stdout
 brush/compat/functions/20 stdout
-brush/compat/functions/21 stdout
 brush/compat/here/31 stdout
 brush/compat/here/57 stdout
 brush/compat/here/72 status,stdout
