@@ -506,6 +506,168 @@ test "declarations: declares only granted tools and refuses schemas that are not
     })} }));
 }
 
+test "declarations: renders each JSON Schema keyword as Codex renders a tool's arguments" {
+    var arena_state: std.heap.ArenaAllocator = .init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const Case = struct { schema: []const u8, want: []const u8 };
+    // The first four come from json_schema_types_tests.rs at openai/codex rust-v0.174.0. The
+    // rest follow its rules by hand: properties in name order, one ref path expanded twice.
+    const cases = [_]Case{
+        .{
+            .schema =
+            \\{"$ref":"#/$defs/Label","enum":["A"],"$defs":{"Label":{"type":"string"}}}
+            ,
+            .want = "(string) & (\"A\")",
+        },
+        .{
+            .schema =
+            \\{"$ref":"#/$defs/Foo%20Bar","$defs":{"Foo Bar":{"type":"string"}}}
+            ,
+            .want = "string",
+        },
+        .{
+            .schema =
+            \\{"allOf":[{"$ref":"#/$defs/Choice"},{"type":"object","properties":{"value":
+            \\{"type":"string"}}}],"$defs":{"Choice":{"oneOf":[{"type":"string"},
+            \\{"type":"number"}]}}}
+            ,
+            .want = "(string | number) & { value?: string; }",
+        },
+        .{
+            .schema =
+            \\{"$defs":{"Choice":{"type":"string"}},"type":"object","properties":{"nested":
+            \\{"$id":"urn:nested","$defs":{"Choice":{"type":"number"}},"type":"object",
+            \\"properties":{"value":{"$ref":"#/$defs/Choice"}}}}}
+            ,
+            .want = "{ nested?: { value?: unknown; }; }",
+        },
+        .{ .schema = "{\"const\":{\"a\":[1.50,true,null,\"x\\n\\u0001\"]}}", .want =
+        \\{"a":[1.50,true,null,"x\n\u0001"]}
+        },
+        .{ .schema = "{\"type\":[\"string\",\"null\",3]}", .want = "string | null" },
+        .{
+            .schema = "{\"prefixItems\":[{\"type\":\"boolean\"},{\"type\":\"integer\"}]}",
+            .want = "[boolean, number]",
+        },
+        .{ .schema = "{\"type\":\"array\"}", .want = "unknown[]" },
+        .{ .schema = "{\"items\":{\"type\":\"string\"}}", .want = "Array<string>" },
+        .{
+            .schema = "{\"type\":\"object\",\"additionalProperties\":{\"type\":\"number\"}}",
+            .want = "{ [key: string]: number; }",
+        },
+        .{ .schema = "{\"type\":\"object\"}", .want = "{ [key: string]: unknown; }" },
+        .{ .schema = "{\"type\":\"object\",\"additionalProperties\":false}", .want = "{}" },
+        .{
+            .schema =
+            \\{"type":"object","properties":{"b c":{"type":"string"},"a":true,"z":false,
+            \\"a":{"type":"boolean"}},"required":["z"],"additionalProperties":true}
+            ,
+            .want = "{ a?: boolean; \"b c\"?: string; z: never; [key: string]: unknown; }",
+        },
+        .{
+            .schema = "{\"anyOf\":[{\"const\":1},{\"enum\":[\"x\",null]}]}",
+            .want = "1 | \"x\" | null",
+        },
+        .{ .schema = "{\"$ref\":\"#/$defs/missing\"}", .want = "unknown" },
+        .{ .schema = "{\"$ref\":\"other.json\"}", .want = "unknown" },
+        .{ .schema = "{\"$ref\":\"#%zz\"}", .want = "unknown" },
+        .{ .schema = "true", .want = "unknown" },
+        .{ .schema = "false", .want = "never" },
+        .{ .schema = "{\"type\":\"weird\"}", .want = "unknown" },
+        .{ .schema = "{\"title\":\"no keyword\"}", .want = "unknown" },
+        .{
+            .schema =
+            \\{"$defs":{"n":{"type":"object","properties":{"next":{"$ref":"#/$defs/n"}}}},
+            \\"$ref":"#/$defs/n"}
+            ,
+            .want = "{ next?: { next?: unknown; }; }",
+        },
+        .{
+            .schema = "{\"$ref\":\"#/$defs/a~1b~0c\",\"$defs\":{\"a/b~c\":{\"type\":\"null\"}}}",
+            .want = "null",
+        },
+        .{
+            .schema =
+            \\{"$ref":"#/prefixItems/1","prefixItems":[{"type":"string"},{"type":"number"}]}
+            ,
+            .want = "(number) & ([string, number])",
+        },
+        // RFC 6901 refuses a leading zero, so `01` names no item.
+        .{
+            .schema =
+            \\{"$ref":"#/$defs/list/01","$defs":{"list":[{"type":"string"},{"type":"number"}]}}
+            ,
+            .want = "unknown",
+        },
+        .{
+            .schema =
+            \\{"$ref":"#/$defs/list/1","$defs":{"list":[{"type":"string"},{"type":"number"}]}}
+            ,
+            .want = "number",
+        },
+        .{
+            .schema =
+            \\{"type":"object","properties":{"a":{"type":"string","description":
+            \\"  first \n\n second "},"b":{"enum":[2]}},"required":["b"]}
+            ,
+            .want = "{\n  // first\n  // second\n  a?: string;\n  b: 2;\n}",
+        },
+    };
+    for (cases) |case| {
+        const got = try sdk.declarations.typeOf(arena, case.schema);
+        try expectEqualStrings(case.want, got);
+    }
+    // A type past 16,000 bytes renders as unknown (Codex's hard size cap).
+    const description = try arena.alloc(u8, 16_000);
+    @memset(description, 'x');
+    const capped = try std.mem.concat(arena, u8, &.{
+        "{\"type\":\"object\",\"properties\":{\"value\":{\"type\":\"string\",\"description\":\"",
+        description,
+        "\"}}}",
+    });
+    try expectEqualStrings("unknown", try sdk.declarations.typeOf(arena, capped));
+    for ([_][]const u8{ "{", "{} x", "[1,]", "{\"a\" 1}" }) |schema| {
+        try expectError(error.InvalidSchema, sdk.declarations.typeOf(arena, schema));
+    }
+
+    // The TypeScript and Rust hosts send their grants as JSON.
+    const document =
+        \\{"js":false,"fs":false,"net":[],"tools":[{"name":"music","sync":true,"actions":
+        \\[{"name":"track","description":"Plays.\n\nLoud.","schema":null}]}]}
+    ;
+    try expectEqualStrings(
+        \\declare const tools: {
+        \\  music: {
+        \\    /**
+        \\     * Plays.
+        \\     *
+        \\     * Loud.
+        \\     */
+        \\    track(input?: unknown): unknown;
+        \\  };
+        \\};
+        \\/** Reaches no host over HTTPS. */
+        \\declare function fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
+        \\
+    , try sdk.declarations.writeJson(arena, document));
+    try expectEqualStrings(
+        "declare const tools: {};\n",
+        try sdk.declarations.writeJson(arena, "{\"net\":null}"),
+    );
+    for ([_][]const u8{
+        "[]",
+        "{\"js\":1}",
+        "{\"net\":[\"\"]}",
+        "{\"net\":{}}",
+        "{\"tools\":[{\"actions\":[{\"name\":\"a\"}]}]}",
+        "{\"tools\":[{\"name\":\"t\",\"actions\":[]}]}",
+        "{\"tools\":[{\"name\":\"t\",\"actions\":[{\"name\":\"a\",\"schema\":{}}]}]}",
+        "{\"tools\":[{\"name\":\"t\",\"actions\":[{\"name\":\"a\",\"schema\":\"{\"}]}]}",
+        "{\"tools\":{}}",
+    }) |bad| try expectError(error.InvalidSchema, sdk.declarations.writeJson(arena, bad));
+}
+
 test "scope: revokes descendants during a wait without affecting a sibling" {
     var gate: host.Gate = .{};
     var owner = try Sandbox.create(gpa, io, .{
