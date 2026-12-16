@@ -216,11 +216,9 @@ oils/builtin-kill/15 stdout
 oils/builtin-kill/16 stdout
 oils/builtin-kill/17 stdout
 oils/builtin-kill/18 stdout
-oils/builtin-meta/0 refused crash
 oils/builtin-meta/2 stdout
 oils/builtin-meta/3 stdout
 oils/builtin-meta/4 stdout
-oils/builtin-meta/5 stdout
 oils/builtin-meta/16 stdout
 oils/builtin-meta-assign/1 stdout
 oils/builtin-meta-assign/2 stdout
@@ -244,7 +242,6 @@ oils/builtin-printf/60 stdout
 oils/builtin-printf/61 stdout
 oils/builtin-process/5 stdout
 oils/builtin-process/8 stdout
-oils/builtin-process/10 stdout
 oils/builtin-process/11 stdout
 oils/builtin-process/12 stdout
 oils/builtin-process/13 stdout
@@ -313,7 +310,6 @@ oils/builtin-type/2 status,stdout
 oils/builtin-type-bash/8 status,stdout
 oils/builtin-type-bash/9 stdout
 oils/builtin-type-bash/16 status,stdout
-oils/builtin-type-bash/17 stdout
 oils/builtin-type-bash/24 stdout
 oils/builtin-type-bash/25 stdout
 oils/builtin-type-bash/26 stdout
@@ -370,7 +366,6 @@ oils/errexit-osh/11 stdout
 oils/errexit-osh/15 status,stdout
 oils/errexit-osh/17 stdout
 oils/exit-status/2 stdout,files
-oils/exit-status/4 refused crash
 oils/extglob-match/21 stdout
 oils/for-expr/2 status,stdout
 oils/for-expr/6 status,stdout
@@ -459,9 +454,6 @@ oils/pipeline/8 stdout
 oils/pipeline/10 stdout
 oils/pipeline/22 stdout
 oils/posix/10 stdout
-oils/print-source-code/0 status
-oils/print-source-code/1 status
-oils/print-source-code/3 status
 oils/process-sub/1 stdout
 oils/process-sub/2 stdout
 oils/process-sub/3 stdout,files
@@ -697,13 +689,11 @@ brush/compat/builtins/command/10 status,stdout
 brush/compat/builtins/command/11 status,stdout
 brush/compat/builtins/command/16 status,stdout
 brush/compat/builtins/command/17 status,stdout
-brush/compat/builtins/command/20 stdout
 brush/compat/builtins/command/21 stdout
 brush/compat/builtins/command/22 stdout
 brush/compat/builtins/command/27 stdout
 brush/compat/builtins/command/28 stdout
 brush/compat/builtins/command/30 stdout
-brush/compat/builtins/command/31 refused crash
 brush/compat/builtins/command/33 stdout
 brush/compat/builtins/command/35 stdout
 brush/compat/builtins/command/37 stdout
@@ -747,10 +737,6 @@ brush/compat/builtins/complete/41 stdout
 brush/compat/builtins/complete/44 stdout
 brush/compat/builtins/complete/48 stdout
 brush/compat/builtins/declare/26 stdout
-brush/compat/builtins/declare/29 stdout
-brush/compat/builtins/declare/30 stdout
-brush/compat/builtins/declare/31 stdout
-brush/compat/builtins/declare/32 stdout
 brush/compat/builtins/declare/76 stdout
 brush/compat/builtins/declare/77 stdout
 brush/compat/builtins/declare/85 stdout
@@ -1001,7 +987,6 @@ brush/compat/builtins/trap/113 stdout
 brush/compat/builtins/trap/115 stdout
 brush/compat/builtins/trap/123 stdout
 brush/compat/builtins/type/7 stdout
-brush/compat/builtins/type/16 stdout
 brush/compat/builtins/type/17 stdout
 brush/compat/builtins/type/18 stdout
 brush/compat/builtins/type/19 stdout
@@ -1234,7 +1219,6 @@ brush/compat/options/functrace/2 stdout
 brush/compat/options/functrace/10 stdout
 brush/compat/options/functrace/11 stdout
 brush/compat/options/functrace/13 stdout
-brush/compat/options/functrace/14 stdout
 brush/compat/options/functrace/15 stdout
 brush/compat/options/functrace/16 stdout
 brush/compat/options/functrace/19 stdout
@@ -1483,10 +1467,6 @@ agent/files/34 status,stdout,files
 agent/files/35 status,stdout,files
 agent/files/36 status,stdout,files
 agent/files/44 status,stdout,files
-agent/files/48 stdout
-agent/files/49 stdout
-agent/files/50 stdout
-agent/files/51 stdout
 agent/git/0 stdout
 agent/git/1 status,stdout
 agent/git/2 status,stdout
@@ -1636,18 +1616,12 @@ agent/text/18 status,stdout
 agent/text/19 status,stdout
 agent/text/20 status,stdout
 agent/text/22 stdout
-agent/text/30 stdout
-agent/text/31 stdout
-agent/text/32 stdout
-agent/text/33 stdout
 agent/text/37 status,stdout
 agent/text/38 status,stdout
 agent/text/39 status,stdout
 agent/text/40 status,stdout
 agent/text/41 status,stdout
 agent/text/43 status,stdout
-agent/text/48 status,stdout
-agent/text/49 stdout
 agent/text/50 stdout
 agent/text/51 status,stdout
 agent/text/52 stdout
@@ -1872,35 +1846,9 @@ utils/date/basic/13 status,stdout
 utils/date/basic/14 stdout
 utils/date/basic/15 status,stdout
 utils/date/basic/16 stdout
-utils/diff/basic/0 stdout
-utils/diff/basic/1 status,stdout
-utils/diff/basic/2 status,stdout
-utils/diff/basic/3 status,stdout
-utils/diff/basic/4 stdout
-utils/diff/basic/5 status,stdout
-utils/diff/basic/6 status,stdout
-utils/diff/basic/7 status,stdout,files
-utils/diff/basic/8 status,stdout
-utils/diff/basic/9 status,stdout
-utils/diff/basic/10 stdout
-utils/diff/basic/11 stdout
-utils/diff/basic/12 status,stdout
-utils/diff/basic/13 status,stdout
-utils/diff/basic/14 stdout
-utils/diff/basic/15 status,stdout
-utils/diff/basic/16 stdout
-utils/diff/basic/17 stdout
-utils/diff/dirs/0 stdout
-utils/diff/dirs/1 stdout
-utils/diff/dirs/2 status,stdout,files
-utils/diff/dirs/3 status,stdout
-utils/diff/dirs/4 stdout
-utils/diff/dirs/5 stdout
-utils/diff/side/0 status,stdout
-utils/diff/side/1 status,stdout
-utils/diff/side/2 status,stdout
-utils/diff/side/3 status,stdout
-utils/diff/side/4 status,stdout
+utils/diff/basic/7 stdout,files
+utils/diff/dirs/2 stdout,files
+utils/diff/side/3 stdout
 utils/dirname/basic/4 stdout
 utils/du/basic/0 status,stdout
 utils/du/basic/1 status,stdout

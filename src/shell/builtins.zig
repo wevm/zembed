@@ -13,6 +13,7 @@ const expand = @import("expand.zig");
 const interp = @import("interp.zig");
 const tests = @import("test.zig");
 const history = @import("history.zig");
+const printer = @import("print.zig");
 const completion = @import("complete.zig");
 const compgenFn = completion.compgen;
 const completeFn = completion.complete;
@@ -1653,7 +1654,7 @@ fn declareFunctions(sh: *Shell, names: []const Bytes, mode: u8, print: bool) Err
             try sh.print(1, "{s}\n", .{name});
         } else if (mode == 'F') {
             try sh.print(1, "declare -f {s}\n", .{name});
-        } else try sh.print(1, "{s}\n", .{f.source});
+        } else try sh.print(1, "{s}\n", .{try printer.function(a, name, f.body)});
     }
     return status;
 }
@@ -1964,14 +1965,11 @@ fn typeOne(sh: *Shell, name: Bytes, mode: u8, all: bool, functions: bool) Error!
                     },
                 ),
                 .keyword => try sh.print(1, "{s} is a shell keyword\n", .{name}),
-                .function => try sh.print(
-                    1,
-                    "{s} is a function\n{s}\n",
-                    .{
-                        name,
-                        sh.env.functions.get(name).?.source,
-                    },
-                ),
+                .function => {
+                    const body = sh.env.functions.get(name).?.body;
+                    const text = try printer.function(sh.alloc(), name, body);
+                    try sh.print(1, "{s} is a function\n{s}\n", .{ name, text });
+                },
                 .builtin => try sh.print(1, "{s} is a shell builtin\n", .{name}),
                 else => {},
             }
@@ -2696,6 +2694,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "tee", @import("coreutils.zig").tee },
     .{ "comm", @import("coreutils.zig").comm },
     .{ "cmp", @import("coreutils.zig").cmp },
+    .{ "diff", @import("diff.zig").diff },
     .{
         "mkdir",
         mkdir,
