@@ -62,7 +62,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if source.as_deref() == Some("--nested") {
-        let run = drive(sandbox.js.exec(&slice.ok_or("missing source")?))??;
+        let run = block(sandbox.js.exec(&slice.ok_or("missing source")?))?;
         let Some(Output::Text(text)) = run.output.first() else {
             return Err("expected a successful text result".into());
         };
@@ -190,7 +190,7 @@ fn library(
         Err(sandbox::HostError::Unsupported) => return Ok(write!(out, "unsupported")?),
         other => other?,
     };
-    let run = drive(machine.js.exec("text(typeof Intl)"))??;
+    let run = block(machine.js.exec("text(typeof Intl)"))?;
     let Some(Output::Text(text)) = run.output.first() else {
         return Err("expected a successful text result".into());
     };
@@ -224,7 +224,7 @@ fn run_image(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::erro
         Err(sandbox::HostError::InvalidImage) => return Ok(write!(out, "invalid")?),
         other => other?,
     };
-    let run = drive(machine.js.exec(source))??;
+    let run = block(machine.js.exec(source))?;
     let Some(Output::Text(text)) = run.output.first() else {
         return Err("expected a successful text result".into());
     };
@@ -252,13 +252,13 @@ fn sources(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error:
         Some(Output::Text(text)) => Ok(text.clone()),
         _ => Err("expected text"),
     };
-    let fresh = drive(sandbox.js.exec(source))??;
+    let fresh = block(sandbox.js.exec(source))?;
     let cell = sandbox.js.spawn(source)?;
     let Some(Event::Output(manual)) = cell.state().events.first() else {
         return Err("expected manual output".into());
     };
     let mut session = sandbox.js.new_session()?;
-    let turn = drive(session.exec(source))??;
+    let turn = block(session.exec(source))?;
     write!(
         out,
         "{}|{}|{}",
@@ -331,7 +331,7 @@ fn replayed(
     Ok(())
 }
 
-// Wait for wakes, so a timer's alarm thread can finish the pass.
+// Wait for wakes, so a timer's alarm thread can finish a pass or a fresh run.
 fn block<F: Future>(future: F) -> F::Output {
     struct Parker(std::thread::Thread);
     impl std::task::Wake for Parker {
@@ -349,43 +349,33 @@ fn block<F: Future>(future: F) -> F::Output {
     }
 }
 
-fn drive<F: Future>(future: F) -> io::Result<F::Output> {
-    let mut run = pin!(future);
-    for _ in 0..1024 {
-        if let Poll::Ready(result) = run.as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-            return Ok(result);
-        }
-    }
-    Err(io::Error::other("too many steps"))
-}
-
 fn admission(
     sandbox: &Sandbox,
     source: &str,
     script: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut session = sandbox.js.new_session()?;
-    let denied = drive(session.exec_with(
+    let denied = block(session.exec_with(
         source,
         ExecOptions {
             tools: Some(vec![]),
             ..ExecOptions::default()
         },
-    ))?;
+    ));
     assert_eq!(
         denied,
         Err(RunError::Host(sandbox::HostError::Driver(Error::Denied)))
     );
-    let allowed = drive(session.exec_with(
+    let allowed = block(session.exec_with(
         source,
         ExecOptions {
             tools: Some(vec!["js".into()]),
             ..ExecOptions::default()
         },
-    ))??;
+    ))?;
     assert_eq!(allowed.output, [Output::Text("42".into())]);
     // A failed turn still reports the writes the session keeps.
-    let failed = drive(session.exec("store('checkpoint', 42); throw new Error('oops')"))?;
+    let failed = block(session.exec("store('checkpoint', 42); throw new Error('oops')"));
     let Err(failed @ RunError::Failed { .. }) = failed else {
         return Err(format!("expected a failed turn: {failed:?}").into());
     };
@@ -393,10 +383,10 @@ fn admission(
         failed.stored(),
         &[("checkpoint".into(), zembed::json!(42))].into()
     );
-    let after = drive(session.exec("text(load('checkpoint'))"))??;
+    let after = block(session.exec("text(load('checkpoint'))"))?;
     assert_eq!(after.output, [Output::Text("42".into())]);
 
-    let result = drive(sandbox.js.exec(script))?;
+    let result = block(sandbox.js.exec(script));
     assert_eq!(
         result,
         Err(RunError::Limited {
