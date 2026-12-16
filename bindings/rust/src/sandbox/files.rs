@@ -205,10 +205,17 @@ fn milliseconds(ns: i64) -> f64 {
 }
 
 /// The current time of the host's wall clock in milliseconds.
+#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 fn system_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |elapsed| elapsed.as_secs_f64() * 1000.0)
+}
+
+/// The installed `WasmHost` clock, since `SystemTime::now` traps on bare Wasm.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+fn system_ms() -> f64 {
+    crate::native::wall_ms()
 }
 
 /// A child name and type from a directory listing.

@@ -1438,3 +1438,56 @@ fn node_fs_sees_the_metadata_and_stamps_the_cell_clock() -> Result<(), Box<dyn s
     assert_eq!(owner.fs.stat(b"e")?.mtime_ms, 1000.0);
     Ok(())
 }
+
+#[test]
+fn guest_metadata_actions_and_node_refusals() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Sandbox::new()?;
+    // The guest's utimes reads seconds, and 0o100755 and 0o120777 are 33261 and 41471.
+    let run = wait(owner.js.exec(
+        r"
+        await tools.fs.writeFile('meta', 'hi')
+        await tools.fs.chmod('meta', 0o755)
+        await tools.fs.chown('meta', 5, 6)
+        await tools.fs.utimes('meta', 1, 2)
+        await tools.fs.symlink('meta', 'meta-link')
+        await tools.fs.link('meta', 'meta-hard')
+        const s = await tools.fs.stat('meta-link')
+        const l = await tools.fs.lstat('meta-link')
+        const fs = require('node:fs')
+        const refused = (f) => { try { f(); return 'ok' } catch { return 'refused' } }
+        text([s.mode, s.nlink, s.uid, s.gid, s.atimeMs, s.mtimeMs, l.mode, l.type,
+            await tools.fs.readlink('meta-link'),
+            fs.readdirSync('.', { withFileTypes: true }).map((d) => d.isSymbolicLink()),
+            refused(() => fs.utimesSync('missing', 1, 2)),
+            refused(() => fs.symlinkSync('meta', 'meta-link')),
+            refused(() => fs.chmodSync('missing', 0o600)),
+            refused(() => fs.chownSync('missing', 1, 1)),
+            refused(() => fs.linkSync('missing', 'hard')),
+            refused(() => fs.renameSync('missing', 'moved')),
+            refused(() => fs.appendFileSync('.', 'x')),
+            refused(() => fs.writeFileSync('meta-link/x', 'x'))])
+    ",
+    ))?;
+    let expected = json!([
+        33261,
+        2,
+        5,
+        6,
+        1000,
+        2000,
+        41471,
+        "symlink",
+        "meta",
+        [false, false, true],
+        "refused",
+        "refused",
+        "refused",
+        "refused",
+        "refused",
+        "refused",
+        "refused",
+        "refused"
+    ]);
+    assert_eq!(run.output, [Output::Text(expected.to_string())]);
+    Ok(())
+}

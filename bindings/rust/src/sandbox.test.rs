@@ -293,6 +293,28 @@ fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
 }
 
 #[test]
+fn guest_js_passes_bytes_of_every_padding_to_its_child() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Sandbox::new()?;
+    // Lengths 3, 4 and 5 encode with no padding, two `=` and one `=`.
+    let run = wait(owner.js.exec(
+        r"
+        const child = await tools.js.exec(`import * as cell from 'zembed:cell'
+          text(JSON.stringify(['a', 'b', 'c', 'd'].map((n) => Array.from(cell.bytes.take(n)))))`,
+          { bytes: { a: new Uint8Array(0), b: new Uint8Array([0, 128, 255]),
+            c: new Uint8Array([62, 63, 250, 251]), d: new Uint8Array([1, 2, 3, 4, 5]) } })
+        text(child.output[0].text)
+    ",
+    ))?;
+    assert_eq!(
+        run.output,
+        [Output::Text(
+            "[[],[0,128,255],[62,63,250,251],[1,2,3,4,5]]".into()
+        )]
+    );
+    Ok(())
+}
+
+#[test]
 fn scoped_js_and_guest_js_each_consume_one_level() -> Result<(), sandbox::HostError> {
     let owner = Sandbox::with_tool(sandbox::tool("market").action(
         "depth",

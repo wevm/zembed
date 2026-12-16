@@ -653,6 +653,12 @@ impl WasmHost {
 // SAFETY: The private Zig bridge declares this unique symbol with the same scalar ABI.
 #[unsafe(no_mangle)]
 extern "C" fn zembed_wall_ms() -> f64 {
+    wall_ms()
+}
+
+/// The installed host's wall clock in milliseconds, or 0 before `WasmHost::install`.
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub(crate) fn wall_ms() -> f64 {
     HOST.get().map_or(0.0, |host| (host.wall_ms)())
 }
 

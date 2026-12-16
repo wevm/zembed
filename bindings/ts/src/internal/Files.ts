@@ -211,11 +211,21 @@ function borrow(data: Uint8Array) {
   )
 }
 
+function wall(machine: Machine) {
+  if (!machine.clock) return Date.now()
+  try {
+    return machine.clock()
+  } catch {
+    return 0
+  }
+}
+
 function call(machine: Machine, request: Request) {
   const { access, file } = request
   const { cwd, read, write } = access
   // Read the clock before the slab holds this request, since a host clock may call back in.
-  const now = request.time ?? machine.clock?.() ?? Date.now()
+  // A scope stamps nothing, so creation draws no clock reading. A throwing clock reads zero.
+  const now = request.op === op.scope ? undefined : (request.time ?? wall(machine))
   const path =
     typeof request.path === 'string' && request.path === machine.input?.path
       ? request.path

@@ -32,6 +32,7 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
         .request = .{ .stream = "a", .sequence = 1 },
     });
     // The store transfers ownership of each allocation. ZFS1 places the root at byte 72.
+    // DIR4 holds the tag, 44 bytes of root metadata, then /work/log's path, count and leaf.
     const v = store.vtable;
     const ctx = store.context;
     const head = (try v.load(ctx, gpa, "default")).?;
@@ -39,15 +40,15 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
     const bytes = @constCast(head.bytes);
     const dir = try v.readBlock(ctx, gpa, "default", bytes[72..104].*);
     defer gpa.free(dir);
-    const leaf = try v.readBlock(ctx, gpa, "default", dir[21..53].*);
+    const leaf = try v.readBlock(ctx, gpa, "default", dir[65..97].*);
     defer gpa.free(leaf);
     var input: [3]u8 = undefined;
     smith.bytes(&input);
     const level = input[0] % 4;
     const change = input[1..3].*;
     const index = if (level == 2) damage(@constCast(leaf), change) else leaf;
-    Sha.hash(index, @constCast(dir[21..53]), .{});
-    const index_key = dir[21..53].*;
+    Sha.hash(index, @constCast(dir[65..97]), .{});
+    const index_key = dir[65..97].*;
     const catalog = if (level == 1) damage(@constCast(dir), change) else dir;
     Sha.hash(catalog, bytes[72..104], .{});
     const catalog_key = bytes[72..104].*;
@@ -78,6 +79,6 @@ fn exercise(_: void, smith: *testing.Smith) anyerror!void { // tidy: vtable
 test "fuzz: claim only after verification of stored private files" {
     // Invalid tag, cut receipt, catalog count, cut leaf, piece size and newline count.
     try testing.fuzz({}, exercise, .{ .corpus = &.{
-        "\x03", "\x00\x91\x00", "\x01\x12\xff", "\x02\x10\x00", "\x02\x24\x01", "\x02\x28\x01",
+        "\x03", "\x00\x91\x00", "\x01\x3e\xff", "\x02\x10\x00", "\x02\x24\x01", "\x02\x28\x01",
     } });
 }

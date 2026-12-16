@@ -24,7 +24,10 @@ fn main() -> Result<(), sandbox::HostError> {
     sandbox.fs.symlink(b"price.txt", b"latest")?;
     sandbox.fs.link(b"price.txt", b"copy.txt")?;
     let stat = sandbox.fs.stat(b"latest")?;
-    assert_eq!((stat.mode, stat.mtime_ms, stat.nlink), (0o100_600, 1000.0, 2));
+    assert_eq!(
+        (stat.mode, stat.mtime_ms, stat.nlink),
+        (0o100_600, 1000.0, 2)
+    );
     let link = sandbox.fs.lstat(b"latest")?;
     assert_eq!(link.kind, sandbox::files::FileType::Symlink);
     Ok(())
