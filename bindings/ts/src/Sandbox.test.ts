@@ -1193,15 +1193,17 @@ describe('close', () => {
 
   test('cancel interrupts one wait, close interrupts the other and revokes all views', async () => {
     const started = Promise.withResolvers<void>()
-    const signals: AbortSignal[] = []
+    // The two runs reach the tool in either order, so each keys its signal by name.
+    const signals: Record<string, AbortSignal> = {}
+    const aborted = () => [signals.one?.aborted, signals.two?.aborted]
     const sandbox = await Sandbox.create({
       tools: [
         tool({
           name: 'gate',
           actions: {
-            hold: (_, options) => {
-              signals.push(options.signal)
-              if (signals.length === 2) started.resolve()
+            hold: (name, options) => {
+              signals[String(name)] = options.signal
+              if (Object.keys(signals).length === 2) started.resolve()
               return new Promise<null>((resolve) =>
                 options.signal.addEventListener('abort', () => resolve(null)),
               )
@@ -1213,15 +1215,15 @@ describe('close', () => {
     const view = sandbox.scope({})
     const controller = new AbortController()
     try {
-      const one = view.js.exec('await tools.gate.hold()', { signal: controller.signal })
-      const two = sandbox.js.exec('await tools.gate.hold()')
+      const one = view.js.exec("await tools.gate.hold('one')", { signal: controller.signal })
+      const two = sandbox.js.exec("await tools.gate.hold('two')")
       await started.promise
       controller.abort()
       expect(await one).toStrictEqual({ output: [], status: 'cancelled', stored: {} })
-      expect(signals.map((signal) => signal.aborted)).toStrictEqual([true, false])
+      expect(aborted()).toStrictEqual([true, false])
       await sandbox.close()
       expect(await two).toStrictEqual({ output: [], status: 'cancelled', stored: {} })
-      expect(signals.map((signal) => signal.aborted)).toStrictEqual([true, true])
+      expect(aborted()).toStrictEqual([true, true])
       await expect(view.js.exec('')).rejects.toThrow(new Sandbox.HostError('closed'))
       expect(() => view.scope({})).toThrow(new Sandbox.HostError('closed'))
     } finally {
