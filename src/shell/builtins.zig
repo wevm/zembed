@@ -34,6 +34,8 @@ const Error = interp.Error;
 pub const Builtin = *const fn (*Shell, u32, []const Bytes) Error!?u8;
 pub const Tool = *const fn (*Shell, []const Bytes) Error!u8;
 
+const hash = @import("hash.zig").hash;
+
 const table = std.StaticStringMap(Builtin).initComptime(.{
     .{ ":", colon },            .{ "true", colon },        .{ "false", falseFn },
     .{ "echo", echo },          .{ "printf", printf },     .{ "exit", exit },
@@ -2716,24 +2718,6 @@ fn times(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(index < sh.frames.items.len);
     try sh.write(1, "0m0.000s 0m0.000s\n0m0.000s 0m0.000s\n");
     return 0;
-}
-
-fn hash(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
-    assert(argv.len > 0);
-    assert(index < sh.frames.items.len);
-    if (argv.len == 1) {
-        try sh.write(1, "hash: hash table empty\n");
-        return 0;
-    }
-    var status: u8 = 0;
-    for (argv[1..]) |name| {
-        if (name.len > 0 and name[0] == '-') continue;
-        if (commandPath(sh, name) == null and !isBuiltin(name)) {
-            fail(sh, "hash", "{s}: not found", .{name});
-            status = 1;
-        }
-    }
-    return status;
 }
 
 /// Prints the name of each signal number, or the number of each name, as `kill -l` does.

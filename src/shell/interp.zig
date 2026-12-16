@@ -26,6 +26,7 @@ const prompt = @import("prompt.zig");
 const completion = @import("complete.zig");
 const jobs = @import("jobs.zig");
 const ulimits = @import("ulimit.zig");
+const hash = @import("hash.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Command = syntax.Command;
@@ -200,6 +201,8 @@ pub const Env = struct {
     limits: ulimits.Limits = .{},
     /// The traps of the shell a subshell copies, which `trap -p` lists until one changes.
     inherited: [trap_count]?[]u8 = @splat(null),
+    /// The command paths `hash` reports, which a PATH search records.
+    hashed: hash.Table = .{},
 
     fn clone(self: *const Env, gpa: Allocator) Error!Env {
         assert(self.positional.items.len <= max_len);
@@ -221,6 +224,7 @@ pub const Env = struct {
             .limits = self.limits,
             .commands = self.commands,
         };
+        out.hashed = try self.hashed.clone(gpa);
         var fit = self.functions.iterator();
         while (fit.next()) |e| try out.functions.put(
             gpa,
@@ -262,6 +266,7 @@ pub const Env = struct {
         for (self.inherited) |t| if (t) |text| gpa.free(text);
         for (self.dirs.items) |d| gpa.free(d);
         self.dirs.deinit(gpa);
+        self.hashed.deinit(gpa);
         gpa.free(self.cwd);
         gpa.free(self.arg0);
         self.* = undefined;
@@ -1135,6 +1140,7 @@ pub const Shell = struct {
             sh.report("{s}: readonly variable", .{n});
             return error.Readonly;
         };
+        if (std.mem.eql(u8, n, "PATH")) sh.env.hashed.clear(sh.gpa);
         var value = options.value;
         const attrs: vars.Attrs = if (sh.env.vars.get(n)) |old| old.attrs else .{};
         if (attrs.integer) {
@@ -3145,6 +3151,39 @@ pub const Shell = struct {
         return std.mem.eql(u8, base, "bash") or std.mem.eql(u8, base, "sh");
     }
 
+    /// Runs a command named by a path: a script on the volume or a utility in a system directory.
+    fn runPath(sh: *Shell, index: u32, argv: []const Bytes) Error!void {
+        assert(argv.len > 0);
+        assert(std.mem.findScalar(u8, argv[0], '/') != null);
+        const a = sh.alloc();
+        const name = argv[0];
+        if (sh.isDir(a, name)) {
+            sh.report("{s}: Is a directory", .{name});
+            return sh.finish(126);
+        }
+        if (sh.stat(a, name)) |st| if (st.meta.mode & 0o111 == 0) {
+            sh.report("{s}: Permission denied", .{name});
+            return sh.finish(126);
+        };
+        if (sh.exists(a, name)) {
+            const args = try a.alloc(Bytes, argv.len);
+            assert(args.len == argv.len);
+            @memcpy(args, argv);
+            return sh.nestedShell(index, args);
+        }
+        const base = name[(std.mem.findScalarLast(u8, name, '/') orelse 0) + 1 ..];
+        if (!std.mem.startsWith(u8, name, "/work/") and sh.provides(base)) {
+            const copy = try a.alloc(Bytes, argv.len);
+            @memcpy(copy, argv);
+            copy[0] = base;
+            if (builtins.findRunner(base)) |r| return sh.runner(index, r, copy);
+            if (builtins.findTool(base)) |tool| return sh.finish(try tool(sh, copy));
+            return sh.utility(index, copy);
+        }
+        sh.report("{s}: No such file or directory", .{name});
+        return sh.finish(127);
+    }
+
     fn external(sh: *Shell, index: u32, argv: []const Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -3155,34 +3194,16 @@ pub const Shell = struct {
             return sh.finish(127);
         }
         if (isShell(name)) return sh.nestedShell(index, argv[1..]);
-        if (std.mem.findScalar(u8, name, '/') != null) {
-            if (sh.isDir(a, name)) {
-                sh.report("{s}: Is a directory", .{name});
-                return sh.finish(126);
-            }
-            if (sh.stat(a, name)) |st| if (st.meta.mode & 0o111 == 0) {
-                sh.report("{s}: Permission denied", .{name});
-                return sh.finish(126);
-            };
-            if (sh.exists(a, name)) {
-                const args = try a.alloc(Bytes, argv.len);
-                assert(args.len == argv.len);
-                @memcpy(args, argv);
-                return sh.nestedShell(index, args);
-            }
-            const base = name[(std.mem.findScalarLast(u8, name, '/') orelse 0) + 1 ..];
-            if (!std.mem.startsWith(u8, name, "/work/") and sh.provides(base)) {
-                const copy = try a.alloc(Bytes, argv.len);
-                @memcpy(copy, argv);
-                copy[0] = base;
-                if (builtins.findRunner(base)) |r| return sh.runner(index, r, copy);
-                if (builtins.findTool(base)) |tool| return sh.finish(try tool(sh, copy));
-                return sh.utility(index, copy);
-            }
-            sh.report("{s}: No such file or directory", .{name});
-            return sh.finish(127);
+        if (std.mem.findScalar(u8, name, '/') != null) return sh.runPath(index, argv);
+        if (sh.env.hashed.get(name)) |e| {
+            e.hits += 1;
+            const copy = try a.alloc(Bytes, argv.len);
+            @memcpy(copy, argv);
+            copy[0] = try a.dupe(u8, e.path);
+            return sh.runPath(index, copy);
         }
         if (try sh.lookPath(a, name)) |found| {
+            try hash.record(sh, name, found.path);
             if (found.script) {
                 const args = try a.alloc(Bytes, argv.len);
                 @memcpy(args, argv);
