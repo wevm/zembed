@@ -167,10 +167,8 @@ oils/builtin-vars/17 status,stdout
 oils/builtin-vars/24 stdout
 oils/builtin-vars/32 stdout
 oils/command-parsing/0 stdout
-oils/command-sub-ksh/0 stdout
 oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files
-oils/command-sub-ksh/3 stdout
 oils/command_/3 status
 oils/command_/11 stdout
 oils/dbracket/45 stdout,files
@@ -652,7 +650,6 @@ brush/compat/word_expansion/braces/18 stdout
 brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout
-brush/compat/word_expansion/command_substitution/57 stdout
 brush/compat/word_expansion/param_transformation/2 stdout
 brush/compat/word_expansion/param_transformation/3 stdout
 brush/compat/word_expansion/param_transformation/5 stdout

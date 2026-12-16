@@ -105,6 +105,15 @@ fn isMeta(c: u8) bool {
     };
 }
 
+/// Whether `src[i..]` opens bash 5.3's `${ cmd; }` or `${| cmd; }`: a blank, a newline or
+/// a `|` after `${`.
+pub fn funsub(src: Bytes, i: u32) bool {
+    assert(i < src.len);
+    assert(src[i] == '$');
+    if (i + 2 >= src.len or src[i + 1] != '{') return false;
+    return std.mem.findScalar(u8, " \t\n|", src[i + 2]) != null;
+}
+
 pub fn isName(s: Bytes) bool {
     assert(s.len <= max_len);
     if (s.len == 0 or std.ascii.isDigit(s[0])) return false;

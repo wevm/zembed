@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7338/8110 (90.4%). Stderr also matches in 6970.
+Matches bash 5.3: 7341/8110 (90.5%). Stderr also matches in 6973.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7338/8110 (90.4%). Stderr also matches in 6970.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2402 | 2732 | 87.9% | 2223 |
-| brush | 3306 | 3645 | 90.6% | 3150 |
+| oils | 2404 | 2732 | 87.9% | 2225 |
+| brush | 3307 | 3645 | 90.7% | 3151 |
 | agent | 718 | 736 | 97.5% | 716 |
 | utils | 912 | 997 | 91.4% | 881 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7338/8110 (90.4%). Stderr also matches in 6970.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6219 | 6803 | 91.4% | 5922 |
+| language | 6222 | 6803 | 91.4% | 5925 |
 | interactive | 426 | 524 | 81.2% | 377 |
 | process | 287 | 347 | 82.7% | 270 |
 | filesystem | 248 | 272 | 91.1% | 243 |
@@ -100,13 +100,11 @@ Matches bash 5.3: 7338/8110 (90.4%). Stderr also matches in 6970.
 | brush/compat/nameref | 226 | 230 | 98.2% | 217 |
 | brush/compat/patterns/filename_expansion | 42 | 46 | 91.3% | 42 |
 | brush/compat/special_parameters | 35 | 39 | 89.7% | 34 |
-| brush/compat/word_expansion/command_substitution | 54 | 58 | 93.1% | 48 |
 | oils/ble-unset | 1 | 5 | 20.0% | 1 |
 | oils/blog2 | 4 | 8 | 50.0% | 3 |
 | oils/builtin-eval-source | 19 | 23 | 82.6% | 15 |
 | oils/builtin-read | 60 | 64 | 93.7% | 58 |
 | oils/builtin-vars | 37 | 41 | 90.2% | 37 |
-| oils/command-sub-ksh | 0 | 4 | 0.0% | 0 |
 | oils/dparen | 11 | 15 | 73.3% | 11 |
 | oils/errexit-osh | 31 | 35 | 88.5% | 25 |
 | oils/process-sub | 5 | 9 | 55.5% | 5 |
@@ -124,6 +122,7 @@ Matches bash 5.3: 7338/8110 (90.4%). Stderr also matches in 6970.
 | brush/compat/options/inherit-errexit | 7 | 10 | 70.0% | 7 |
 | brush/compat/options/set-e | 156 | 159 | 98.1% | 151 |
 | brush/compat/simple_commands | 7 | 10 | 70.0% | 7 |
+| brush/compat/word_expansion/command_substitution | 55 | 58 | 94.8% | 49 |
 | brush/compat/word_expansion/tilde | 9 | 12 | 75.0% | 9 |
 | oils/arith | 71 | 74 | 95.9% | 65 |
 | oils/array-literal | 16 | 19 | 84.2% | 15 |
@@ -174,6 +173,7 @@ Matches bash 5.3: 7338/8110 (90.4%). Stderr also matches in 6970.
 | oils/background | 22 | 24 | 91.6% | 22 |
 | oils/builtin-bash | 11 | 13 | 84.6% | 11 |
 | oils/builtin-history | 15 | 17 | 88.2% | 7 |
+| oils/command-sub-ksh | 2 | 4 | 50.0% | 2 |
 | oils/command_ | 14 | 16 | 87.5% | 14 |
 | oils/divergence | 2 | 4 | 50.0% | 2 |
 | oils/for-expr | 7 | 9 | 77.7% | 7 |

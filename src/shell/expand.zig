@@ -452,6 +452,13 @@ fn dollarOpen(e: *Expander, index: u32) Error!bool {
         try e.push(.{ .arith = task });
         return true;
     }
+    if (syntax.funsub(raw, i)) {
+        // `${| cmd; }` yields REPLY as it stands, and `${ cmd; }` its output less newlines.
+        if (raw[i + 2] != '|') try emitSub(e, t.out, raw[i..end], dq) else {
+            try bld(e, t.out).add(e.a, findSub(e, raw[i..end]), expFlag(e, dq));
+        }
+        return false;
+    }
     const inner = raw[i + 2 .. end - 1];
     assert(inner.len <= raw.len);
     const spec = parseSpec(inner) orelse return badSub(e, raw[i..end]);

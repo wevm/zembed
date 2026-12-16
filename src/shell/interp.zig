@@ -429,6 +429,12 @@ const Capture = struct {
     psub: bool = false,
     /// The name of the coprocess whose output this captures.
     coproc: ?Bytes = null,
+    /// A `${ cmd; }` that runs in the shell itself, so `saved` only names its state, and
+    /// `${| cmd; }` that yields REPLY instead of the output.
+    funsub: bool = false,
+    reply: bool = false,
+    /// The standard output a `${ cmd; }` puts back.
+    fd1: ?Open = null,
 };
 
 const Subshell = struct {
@@ -1511,11 +1517,7 @@ pub const Shell = struct {
                 sh.env.positional = c.positional;
                 sh.loops = c.loops;
             },
-            .capture => |*c| {
-                captured = c.out.data.toOwnedSlice(sh.gpa) catch null;
-                sh.gpa.destroy(c.out);
-                sh.restore(c.saved);
-            },
+            .capture => |*c| captured = sh.endCapture(c),
             .subshell => |s| {
                 if (s.uncounted) sh.subshell += 1;
                 if (s.loops) |n| sh.loops = n;
@@ -1525,6 +1527,26 @@ pub const Shell = struct {
         sh.cond = f.cond;
         sh.temp.end_index = f.mark;
         if (f.kind == .capture) sh.deliver(f.kind.capture, captured);
+    }
+
+    /// Ends a substitution's capture and returns what it yields: the output, or REPLY for
+    /// `${| cmd; }`. A `${ cmd; }` leaves its scope, and a subshell's state returns.
+    fn endCapture(sh: *Shell, c: *Capture) ?[]u8 {
+        assert(sh.frames.items.len <= max_frames);
+        assert(c.requester <= max_frames);
+        var captured = c.out.data.toOwnedSlice(sh.gpa) catch null;
+        sh.gpa.destroy(c.out);
+        if (!c.funsub) {
+            sh.restore(c.saved);
+            return captured;
+        }
+        if (c.reply) {
+            if (captured) |old| sh.gpa.free(old);
+            captured = sh.gpa.dupe(u8, sh.scalar("REPLY") orelse "") catch null;
+        }
+        sh.env.vars.leave();
+        if (!c.reply) sh.env.fds[1] = c.fd1;
+        return captured;
     }
 
     /// Ends the innermost `timeout`. A command it stopped ends with 124, or with the signal's
@@ -1916,6 +1938,7 @@ pub const Shell = struct {
             .call => sh.pop(),
             .capture => |c| {
                 if (jobs.hold(sh, c.out)) return;
+                if (c.funsub) return sh.pop();
                 if (!try sh.subshellExit()) sh.pop();
             },
             .subshell => if (!try sh.subshellExit()) sh.pop(),
@@ -2580,6 +2603,7 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const a = sh.alloc();
+        if (raw[0] == '$' and raw[1] == '{') return sh.startFunsub(index, raw);
         const psub = raw[0] == '<' or raw[0] == '>';
         const text = if (raw[0] == '`') try backtick(
             a,
@@ -2615,6 +2639,35 @@ pub const Shell = struct {
         };
         try sh.pushProgram(text, .sub);
     }
+    /// Starts `${ cmd; }` or `${| cmd; }` in the shell itself, with a function's scope for
+    /// `local` and, for the second, a local REPLY (bash 5.3's function_substitute).
+    fn startFunsub(sh: *Shell, index: u32, raw: Bytes) Error!void {
+        assert(raw.len >= 4);
+        assert(index < sh.frames.items.len);
+        const reply = raw[2] == '|';
+        const text = raw[if (reply) 3 else 2 .. raw.len - 1];
+        const o = try sh.gpa.create(Out);
+        o.* = .{ .kind = .capture };
+        const capture: Capture = .{
+            .out = o,
+            .at = @intFromPtr(raw.ptr),
+            .requester = @intCast(index),
+            .saved = sh.env,
+            .funsub = true,
+            .reply = reply,
+            .fd1 = sh.env.fds[1],
+        };
+        sh.push(.{ .capture = capture }) catch |e| {
+            sh.gpa.destroy(o);
+            return e;
+        };
+        sh.env.vars.enter();
+        if (reply) {
+            _ = try sh.env.vars.local("REPLY");
+        } else sh.env.fds[1] = .{ .out = o };
+        try sh.pushProgram(text, .sub);
+    }
+
     fn leaveExec(sh: *Shell, x: *Exec) void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -4581,7 +4634,9 @@ fn scanSubs(a: Allocator, raw: Bytes, list: *std.ArrayList(Bytes), heredoc: bool
         } else if (c == '"' and !heredoc) {
             dq = !dq;
             i += 1;
-        } else if (c == '`' or (c == '$' and n == '(' and third != '(')) {
+        } else if (c == '`' or (c == '$' and n == '(' and third != '(') or
+            (c == '$' and n == '{' and syntax.funsub(raw, i)))
+        {
             const end = syntax.skipOne(raw, i, dq or heredoc) catch return;
             try list.append(a, raw[i..end]);
             assert(list.items.len > 0);
