@@ -589,11 +589,6 @@ utils/fd/basic/26 stdout
 utils/fd/basic/28 files
 utils/fd/basic/29 stdout
 utils/grep/basic/6 status,stdout
-utils/nl/basic/7 status,stdout
-utils/nl/basic/8 status,stdout
-utils/nl/basic/9 status,stdout
-utils/nl/basic/11 status,stdout
-utils/nl/basic/12 stdout
 utils/rg/basic/26 stdout
 utils/rg/basic/31 files
 utils/rg/basic/32 stdout

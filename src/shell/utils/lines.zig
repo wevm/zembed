@@ -11,7 +11,7 @@ const blank = " \t";
 const max_input = 16 << 20;
 
 pub const names = [_]Str{
-    "sort", "wc", "rev", "tac", "nl", "expand", "unexpand", "fold", "column", "fmt",
+    "sort", "wc", "rev", "tac", "expand", "unexpand", "fold", "column", "fmt",
 };
 
 fn eq(a: Str, b: Str) bool {
@@ -83,7 +83,6 @@ const commands = blk: {
 fn grammar(comptime name: Str) [2]Str {
     if (eq(name, "sort")) return .{ "bfnrsuzC", "kt" };
     if (eq(name, "wc")) return .{ "clmwL", "" };
-    if (eq(name, "nl")) return .{ "", "bnisvw" };
     if (eq(name, "expand")) return .{ "i", "t" };
     if (eq(name, "unexpand")) return .{ "a", "t" };
     if (eq(name, "fold")) return .{ "bs", "w" };
@@ -162,13 +161,6 @@ fn validate(comptime name: Str, o: *Options) bool {
         return true;
     } else if (comptime eq(name, "column")) {
         return o.flags['t'] and o.value('s', " ").len > 0;
-    } else if (comptime eq(name, "nl")) {
-        const style = o.value('b', "t");
-        if (style.len != 1 or !has("atn", style[0])) return false;
-        const format = o.value('n', "rn");
-        if (!eq(format, "rn") and !eq(format, "ln") and !eq(format, "rz")) return false;
-        for ("iv") |ch| if (number(o.value(ch, "1")) == null) return false;
-        o.width = number(o.value('w', "6")) orelse return false;
     } else if (comptime eq(name, "expand") or eq(name, "unexpand")) {
         o.width = number(o.value('t', "8")) orelse return false;
     } else if (comptime eq(name, "fold") or eq(name, "fmt")) {
@@ -211,8 +203,6 @@ fn execute(comptime name: Str, ctx: c.Context, o: *const Options) c.Error!u8 {
         try reverse(ctx);
     } else if (comptime eq(name, "tac")) {
         try tac(ctx);
-    } else if (comptime eq(name, "nl")) {
-        try numbered(ctx, o);
     } else if (comptime eq(name, "expand") or eq(name, "unexpand")) {
         try tabs(ctx, o, comptime eq(name, "expand"));
     } else if (comptime eq(name, "fold")) {
@@ -526,39 +516,6 @@ fn tac(ctx: c.Context) c.Error!void {
         const start = if (index) |i| i + 1 else 0;
         try ctx.out.writeAll(rest[start..]);
         rest = rest[0..start];
-    }
-}
-
-fn numbered(ctx: c.Context, o: *const Options) c.Error!void {
-    assert(ctx.args.len <= max_len);
-    assert(ctx.stdin.len <= max_len);
-    const style = o.value('b', "t")[0];
-    const sep = o.value('s', "\t");
-    const format = o.value('n', "rn");
-    const step = number(o.value('i', "1")).?;
-    const start = number(o.value('v', "1")).?;
-    var current: u64 = start;
-    var body = true;
-    var it = Lines{ .rest = ctx.stdin };
-    while (it.next()) |line| {
-        if (eq(line, "\\:") or eq(line, "\\:\\:") or eq(line, "\\:\\:\\:")) {
-            body = line.len == 4;
-            if (line.len == 6) current = start;
-            try ctx.out.writeByte('\n');
-            continue;
-        }
-        if (body and (style == 'a' or (style == 't' and line.len != 0))) {
-            var buf: [20]u8 = undefined;
-            const text = std.fmt.bufPrint(&buf, "{d}", .{current}) catch unreachable;
-            const pad = o.width -| text.len;
-            if (format[0] == 'r') try ctx.out.splatByteAll(if (format[1] == 'z') '0' else ' ', pad);
-            try ctx.out.writeAll(text);
-            if (format[0] == 'l') try ctx.out.splatByteAll(' ', pad);
-            try ctx.out.writeAll(sep);
-            current += step;
-        } else try ctx.out.splatByteAll(' ', o.width + sep.len);
-        try ctx.out.writeAll(line);
-        try ctx.out.writeByte('\n');
     }
 }
 
