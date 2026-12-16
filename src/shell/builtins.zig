@@ -19,6 +19,7 @@ const printer = @import("print.zig");
 const metadata = @import("meta.zig");
 const jobs = @import("jobs.zig");
 const completion = @import("complete.zig");
+const dirstack = @import("dirstack.zig");
 const compgenFn = completion.compgen;
 const completeFn = completion.complete;
 const compoptFn = completion.compopt;
@@ -38,26 +39,26 @@ const hash = @import("hash.zig").hash;
 const umask = @import("umask.zig").umask;
 
 const table = std.StaticStringMap(Builtin).initComptime(.{
-    .{ ":", colon },            .{ "true", colon },        .{ "false", falseFn },
-    .{ "echo", echo },          .{ "printf", printf },     .{ "exit", exit },
-    .{ "return", returnFn },    .{ "break", breakFn },     .{ "continue", continueFn },
-    .{ "shift", shift },        .{ "eval", eval },         .{ "source", source },
-    .{ ".", source },           .{ "cd", cd },             .{ "pwd", pwd },
-    .{ "export", declare },     .{ "readonly", declare },  .{ "declare", declare },
-    .{ "typeset", declare },    .{ "local", declare },     .{ "unset", unset },
-    .{ "set", set },            .{ "shopt", shopt },       .{ "read", read },
-    .{ "test", testFn },        .{ "[", testFn },          .{ "type", typeFn },
-    .{ "command", command },    .{ "builtin", builtinFn }, .{ "let", let },
-    .{ "trap", trap },          .{ "alias", alias },       .{ "unalias", unalias },
-    .{ "mapfile", mapfile },    .{ "readarray", mapfile }, .{ "getopts", getopts },
-    .{ "umask", umask },        .{ "wait", jobs.wait },    .{ "exec", exec },
-    .{ "times", times },        .{ "hash", hash },         .{ "jobs", jobs.jobs },
-    .{ "kill", kill },          .{ "enable", enableFn },   .{ "caller", caller },
-    .{ "dirs", dirs },          .{ "pushd", pushd },       .{ "popd", popd },
-    .{ "help", colon },         .{ "history", historyFn }, .{ "ulimit", ulimitFn },
-    .{ "disown", jobs.disown }, .{ "suspend", colon },     .{ "fc", fcFn },
-    .{ "bind", colon },         .{ "compgen", compgenFn }, .{ "complete", completeFn },
-    .{ "compopt", compoptFn },  .{ "logout", exit },       .{ "fg", jobs.foreground },
+    .{ ":", colon },            .{ "true", colon },           .{ "false", falseFn },
+    .{ "echo", echo },          .{ "printf", printf },        .{ "exit", exit },
+    .{ "return", returnFn },    .{ "break", breakFn },        .{ "continue", continueFn },
+    .{ "shift", shift },        .{ "eval", eval },            .{ "source", source },
+    .{ ".", source },           .{ "cd", cd },                .{ "pwd", pwd },
+    .{ "export", declare },     .{ "readonly", declare },     .{ "declare", declare },
+    .{ "typeset", declare },    .{ "local", declare },        .{ "unset", unset },
+    .{ "set", set },            .{ "shopt", shopt },          .{ "read", read },
+    .{ "test", testFn },        .{ "[", testFn },             .{ "type", typeFn },
+    .{ "command", command },    .{ "builtin", builtinFn },    .{ "let", let },
+    .{ "trap", trap },          .{ "alias", alias },          .{ "unalias", unalias },
+    .{ "mapfile", mapfile },    .{ "readarray", mapfile },    .{ "getopts", getopts },
+    .{ "umask", umask },        .{ "wait", jobs.wait },       .{ "exec", exec },
+    .{ "times", times },        .{ "hash", hash },            .{ "jobs", jobs.jobs },
+    .{ "kill", kill },          .{ "enable", enableFn },      .{ "caller", caller },
+    .{ "dirs", dirstack.dirs }, .{ "pushd", dirstack.pushd }, .{ "popd", dirstack.popd },
+    .{ "help", colon },         .{ "history", historyFn },    .{ "ulimit", ulimitFn },
+    .{ "disown", jobs.disown }, .{ "suspend", colon },        .{ "fc", fcFn },
+    .{ "bind", colon },         .{ "compgen", compgenFn },    .{ "complete", completeFn },
+    .{ "compopt", compoptFn },  .{ "logout", exit },          .{ "fg", jobs.foreground },
     .{ "bg", jobs.foreground },
 });
 
@@ -146,7 +147,7 @@ fn falseFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 }
 
 /// Writes a builtin's error as bash does: `NAME: line N: BUILTIN: MESSAGE`.
-fn fail(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype) void {
+pub fn fail(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype) void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const message = sh.alloc().print(fmt, args) catch return;
@@ -921,7 +922,7 @@ fn source(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     return null;
 }
 
-fn setPwd(sh: *Shell, resolved: Bytes) Error!void {
+pub fn setPwd(sh: *Shell, resolved: Bytes) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const dir = try sh.logical(resolved);
@@ -3024,88 +3025,6 @@ fn caller(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (argv.len > 1) {
         try sh.print(1, "{d} {s} {s}\n", .{ stack[n].line, stack[n + 1].name, stack[n + 1].file });
     } else try sh.print(1, "{d} {s}\n", .{ stack[n].line, stack[n + 1].file });
-    return 0;
-}
-
-fn dirs(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
-    assert(argv.len > 0);
-    assert(index < sh.frames.items.len);
-    var clear = false;
-    var lines = false;
-    for (argv[1..]) |arg| {
-        if (eql(arg, "-c")) clear = true;
-        if (eql(arg, "-p") or eql(arg, "-v")) lines = true;
-    }
-    if (clear) {
-        for (sh.env.dirs.items) |d| sh.gpa.free(d);
-        sh.env.dirs.clearRetainingCapacity();
-        assert(sh.env.dirs.items.len == 0);
-        return 0;
-    }
-    try printDirs(sh, lines);
-    return 0;
-}
-
-fn tilded(sh: *Shell, dir: Bytes) Bytes {
-    assert(sh.frames.items.len <= interp.max_frames);
-    assert(sh.timeout_count <= interp.max_timeouts);
-    const home = sh.scalar("HOME") orelse return dir;
-    if (home.len == 0 or !std.mem.startsWith(u8, dir, home)) return dir;
-    if (dir.len > home.len and dir[home.len] != '/') return dir;
-    return std.mem.concat(sh.alloc(), u8, &.{ "~", dir[home.len..] }) catch dir;
-}
-
-fn printDirs(sh: *Shell, lines: bool) Error!void {
-    assert(sh.frames.items.len <= interp.max_frames);
-    assert(sh.timeout_count <= interp.max_timeouts);
-    const sep: Bytes = if (lines) "\n" else " ";
-    try sh.write(1, tilded(sh, sh.env.cwd));
-    var k = sh.env.dirs.items.len;
-    while (k > 0) {
-        k -= 1;
-        try sh.write(1, sep);
-        try sh.write(1, tilded(sh, sh.env.dirs.items[k]));
-    }
-    try sh.write(1, "\n");
-}
-
-fn pushd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
-    assert(argv.len > 0);
-    assert(index < sh.frames.items.len);
-    const a = sh.alloc();
-    if (argv.len < 2) {
-        const top = sh.env.dirs.pop() orelse {
-            fail(sh, "pushd", "no other directory", .{});
-            return 1;
-        };
-        defer sh.gpa.free(top);
-        try sh.env.dirs.append(sh.gpa, try sh.gpa.dupe(u8, sh.env.cwd));
-        assert(sh.env.dirs.items.len > 0);
-        try setPwd(sh, top);
-        try printDirs(sh, false);
-        return 0;
-    }
-    const full = try sh.resolve(a, argv[1]);
-    if (!sh.isDir(a, full)) {
-        fail(sh, "pushd", "{s}: No such file or directory", .{argv[1]});
-        return 1;
-    }
-    try sh.env.dirs.append(sh.gpa, try sh.gpa.dupe(u8, sh.env.cwd));
-    try setPwd(sh, full);
-    try printDirs(sh, false);
-    return 0;
-}
-
-fn popd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
-    assert(argv.len > 0);
-    assert(index < sh.frames.items.len);
-    const top = sh.env.dirs.pop() orelse {
-        fail(sh, "popd", "directory stack empty", .{});
-        return 1;
-    };
-    defer sh.gpa.free(top);
-    try setPwd(sh, top);
-    try printDirs(sh, false);
     return 0;
 }
 
