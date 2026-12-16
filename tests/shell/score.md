@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7512/8110 (92.6%). Stderr also matches in 7157.
+Matches bash 5.3: 7515/8110 (92.6%). Stderr also matches in 7160.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,13 +11,13 @@ Matches bash 5.3: 7512/8110 (92.6%). Stderr also matches in 7157.
 | oils | 2476 | 2732 | 90.6% | 2297 |
 | brush | 3345 | 3645 | 91.7% | 3192 |
 | agent | 720 | 736 | 97.8% | 718 |
-| utils | 971 | 997 | 97.3% | 950 |
+| utils | 974 | 997 | 97.6% | 953 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6357 | 6803 | 93.4% | 6076 |
+| language | 6360 | 6803 | 93.4% | 6079 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 288 | 347 | 82.9% | 271 |
 | filesystem | 255 | 272 | 93.7% | 250 |
@@ -162,7 +162,6 @@ Matches bash 5.3: 7512/8110 (92.6%). Stderr also matches in 7157.
 | oils/var-op-bash | 25 | 27 | 92.5% | 24 |
 | oils/var-ref | 29 | 31 | 93.5% | 28 |
 | oils/var-sub-quote | 39 | 41 | 95.1% | 39 |
-| utils/basename/basic | 7 | 9 | 77.7% | 7 |
 | utils/sum/basic | 19 | 21 | 90.4% | 19 |
 | brush/compat/assignments | 8 | 9 | 88.8% | 8 |
 | brush/compat/basic | 16 | 17 | 94.1% | 15 |
@@ -214,7 +213,6 @@ Matches bash 5.3: 7512/8110 (92.6%). Stderr also matches in 7157.
 | utils/diff/basic | 17 | 18 | 94.4% | 17 |
 | utils/diff/dirs | 5 | 6 | 83.3% | 5 |
 | utils/diff/side | 4 | 5 | 80.0% | 4 |
-| utils/dirname/basic | 4 | 5 | 80.0% | 4 |
 | utils/grep/basic | 34 | 35 | 97.1% | 34 |
 | utils/sed/options | 22 | 23 | 95.6% | 22 |
 | agent/cd-chains | 16 | 16 | 100.0% | 16 |
@@ -326,6 +324,7 @@ Matches bash 5.3: 7512/8110 (92.6%). Stderr also matches in 7157.
 | utils/awk/errors | 4 | 4 | 100.0% | 2 |
 | utils/awk/functions | 16 | 16 | 100.0% | 16 |
 | utils/awk/io | 16 | 16 | 100.0% | 16 |
+| utils/basename/basic | 9 | 9 | 100.0% | 9 |
 | utils/cat/basic | 14 | 14 | 100.0% | 14 |
 | utils/chmod/basic | 14 | 14 | 100.0% | 14 |
 | utils/cmp/basic | 11 | 11 | 100.0% | 11 |
@@ -333,6 +332,7 @@ Matches bash 5.3: 7512/8110 (92.6%). Stderr also matches in 7157.
 | utils/cp/basic | 28 | 28 | 100.0% | 28 |
 | utils/cut/basic | 24 | 24 | 100.0% | 24 |
 | utils/date/basic | 17 | 17 | 100.0% | 17 |
+| utils/dirname/basic | 5 | 5 | 100.0% | 5 |
 | utils/du/basic | 10 | 10 | 100.0% | 10 |
 | utils/env/basic | 8 | 8 | 100.0% | 7 |
 | utils/env/flags | 4 | 4 | 100.0% | 4 |

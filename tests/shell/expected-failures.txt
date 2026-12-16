@@ -571,12 +571,9 @@ agent/procs/64 stdout
 agent/text/50 stdout
 agent/text/52 stdout
 utils/base64/basic/14 status,stdout,files
-utils/basename/basic/7 stdout
-utils/basename/basic/8 stdout
 utils/diff/basic/7 stdout
 utils/diff/dirs/2 stdout
 utils/diff/side/3 stdout
-utils/dirname/basic/4 stdout
 utils/fd/basic/10 stdout
 utils/fd/basic/11 stdout
 utils/fd/basic/15 files

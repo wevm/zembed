@@ -42,6 +42,9 @@ const Paths = struct {
     base: bool,
     suffix: Bytes = "",
     end: u8 = '\n',
+    /// GNU's usage error, which prints in place of the names: the extra operand, or empty
+    /// for a missing one.
+    usage: ?Bytes = null,
 
     fn parse(input: c.Args, base: bool) ?Paths {
         assert(input.len <= max_len);
@@ -82,8 +85,15 @@ const Paths = struct {
                 else => return null,
             };
         }
-        if (p.args.len == 0) return null;
-        if (!multi and p.args.len > 2) return null;
+        assert(p.args.len <= input.len);
+        if (p.args.len == 0) {
+            p.usage = "";
+            return p;
+        }
+        if (!multi and p.args.len > 2) {
+            p.usage = p.args[2];
+            return p;
+        }
         if (!multi and p.args.len == 2) {
             p.suffix = p.args[1];
             p.args = p.args[0..1];
@@ -95,7 +105,18 @@ const Paths = struct {
         return p;
     }
 
-    fn write(p: Paths, out: *std.Io.Writer) c.Error!u8 {
+    fn write(p: Paths, ctx: c.Context) c.Error!u8 {
+        assert(p.end == 0 or p.end == '\n');
+        assert(p.args.len <= max_len);
+        const out = ctx.out;
+        if (p.usage) |extra| {
+            const name: Bytes = if (p.base) "basename" else "dirname";
+            if (extra.len == 0) {
+                try ctx.err.print("{s}: missing operand\n", .{name});
+            } else try ctx.err.print("{s}: extra operand \u{2018}{s}\u{2019}\n", .{ name, extra });
+            try ctx.err.print("Try '{s} --help' for more information.\n", .{name});
+            return 1;
+        }
         assert(p.args.len > 0);
         for (p.args) |arg| {
             const path = std.mem.trimEnd(u8, arg, "/");
@@ -565,6 +586,6 @@ pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
         .expr => |v| return v.write(ctx),
         .factor => |f| return f.write(ctx),
         .numfmt => |f| return f.write(ctx),
-        .paths => |p| return p.write(ctx.out),
+        .paths => |p| return p.write(ctx),
     }
 }
