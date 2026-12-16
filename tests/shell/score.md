@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
+Matches bash 5.3: 7584/8110 (93.5%). Stderr also matches in 7233.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2490 | 2732 | 91.1% | 2310 |
-| brush | 3388 | 3645 | 92.9% | 3240 |
+| oils | 2493 | 2732 | 91.2% | 2313 |
+| brush | 3395 | 3645 | 93.1% | 3247 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
 
@@ -17,10 +17,10 @@ Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6418 | 6803 | 94.3% | 6141 |
+| language | 6423 | 6803 | 94.4% | 6146 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 288 | 347 | 82.9% | 271 |
-| filesystem | 256 | 272 | 94.1% | 251 |
+| filesystem | 261 | 272 | 95.9% | 256 |
 | external | 159 | 164 | 96.9% | 159 |
 
 ## Source files by failures
@@ -38,9 +38,7 @@ Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
 | brush/compat/redirection | 40 | 48 | 83.3% | 38 |
 | oils/builtin-bind | 1 | 9 | 11.1% | 0 |
 | brush/compat/builtins/compgen | 68 | 74 | 91.8% | 67 |
-| brush/compat/builtins/type | 21 | 27 | 77.7% | 21 |
 | brush/compat/well_known_vars | 24 | 30 | 80.0% | 24 |
-| oils/builtin-type-bash | 25 | 31 | 80.6% | 25 |
 | oils/vars-special | 34 | 40 | 85.0% | 33 |
 | utils/fd/basic | 24 | 30 | 80.0% | 24 |
 | utils/rg/basic | 31 | 37 | 83.7% | 31 |
@@ -76,6 +74,7 @@ Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
 | oils/builtin-eval-source | 19 | 23 | 82.6% | 15 |
 | oils/builtin-read | 60 | 64 | 93.7% | 58 |
 | oils/builtin-trap-err | 19 | 23 | 82.6% | 19 |
+| oils/builtin-type-bash | 27 | 31 | 87.0% | 27 |
 | oils/builtin-vars | 37 | 41 | 90.2% | 37 |
 | oils/errexit-osh | 31 | 35 | 88.5% | 26 |
 | oils/process-sub | 5 | 9 | 55.5% | 5 |
@@ -90,7 +89,6 @@ Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
 | brush/compat/options/functrace | 21 | 24 | 87.5% | 20 |
 | brush/compat/options/inherit-errexit | 7 | 10 | 70.0% | 7 |
 | brush/compat/options/set-e | 156 | 159 | 98.1% | 151 |
-| brush/compat/simple_commands | 7 | 10 | 70.0% | 7 |
 | brush/compat/word_expansion/command_substitution | 55 | 58 | 94.8% | 49 |
 | brush/compat/word_expansion/tilde | 9 | 12 | 75.0% | 9 |
 | oils/arith | 71 | 74 | 95.9% | 65 |
@@ -139,7 +137,6 @@ Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
 | oils/builtin-bash | 11 | 13 | 84.6% | 11 |
 | oils/builtin-history | 15 | 17 | 88.2% | 7 |
 | oils/command-sub-ksh | 2 | 4 | 50.0% | 2 |
-| oils/command_ | 14 | 16 | 87.5% | 14 |
 | oils/divergence | 2 | 4 | 50.0% | 2 |
 | oils/for-expr | 7 | 9 | 77.7% | 7 |
 | oils/func-parsing | 13 | 15 | 86.6% | 11 |
@@ -169,6 +166,7 @@ Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
 | brush/compat/builtins/readonly | 8 | 9 | 88.8% | 8 |
 | brush/compat/builtins/test | 47 | 48 | 97.9% | 45 |
 | brush/compat/builtins/times | 2 | 3 | 66.6% | 2 |
+| brush/compat/builtins/type | 26 | 27 | 96.2% | 26 |
 | brush/compat/builtins/wait | 16 | 17 | 94.1% | 16 |
 | brush/compat/compound_cmds/subshell | 8 | 9 | 88.8% | 8 |
 | brush/compat/ifs | 96 | 97 | 98.9% | 96 |
@@ -180,6 +178,7 @@ Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
 | brush/compat/path_search | 15 | 16 | 93.7% | 15 |
 | brush/compat/patterns/patterns | 17 | 18 | 94.4% | 17 |
 | brush/compat/process | 0 | 1 | 0.0% | 0 |
+| brush/compat/simple_commands | 9 | 10 | 90.0% | 9 |
 | brush/compat/status | 11 | 12 | 91.6% | 9 |
 | brush/compat/word_expansion/braces | 29 | 30 | 96.6% | 29 |
 | oils/alias | 47 | 48 | 97.9% | 43 |
@@ -196,6 +195,7 @@ Matches bash 5.3: 7574/8110 (93.3%). Stderr also matches in 7223.
 | oils/builtin-printf | 62 | 63 | 98.4% | 62 |
 | oils/builtin-special | 11 | 12 | 91.6% | 9 |
 | oils/command-parsing | 4 | 5 | 80.0% | 4 |
+| oils/command_ | 15 | 16 | 93.7% | 15 |
 | oils/dbracket | 48 | 49 | 97.9% | 39 |
 | oils/exit-status | 10 | 11 | 90.9% | 10 |
 | oils/extglob-match | 28 | 29 | 96.5% | 28 |

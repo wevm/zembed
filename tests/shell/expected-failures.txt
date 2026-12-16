@@ -116,8 +116,6 @@ oils/builtin-trap-err/15 stdout
 oils/builtin-trap-err/17 stdout
 oils/builtin-trap-err/18 stdout
 oils/builtin-type-bash/9 stdout
-oils/builtin-type-bash/24 stdout
-oils/builtin-type-bash/25 stdout
 oils/builtin-type-bash/26 stdout
 oils/builtin-type-bash/27 stdout
 oils/builtin-type-bash/28 stdout
@@ -129,7 +127,6 @@ oils/command-parsing/0 stdout
 oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files
 oils/command_/3 status
-oils/command_/11 stdout
 oils/dbracket/45 stdout,files
 oils/divergence/1 stdout
 oils/divergence/3 stdout
@@ -375,12 +372,7 @@ brush/compat/builtins/trap/109 stdout
 brush/compat/builtins/trap/112 stdout
 brush/compat/builtins/trap/113 stdout
 brush/compat/builtins/trap/115 stdout
-brush/compat/builtins/type/7 stdout
-brush/compat/builtins/type/18 stdout
 brush/compat/builtins/type/20 stdout
-brush/compat/builtins/type/21 stdout
-brush/compat/builtins/type/25 stdout
-brush/compat/builtins/type/26 stdout
 brush/compat/builtins/unset/11 stdout
 brush/compat/builtins/unset/15 stdout
 brush/compat/builtins/unset/18 status,stdout
@@ -477,8 +469,6 @@ brush/compat/signals/49 status,stdout,files
 brush/compat/signals/50 status,stdout,files
 brush/compat/signals/51 status,stdout,files
 brush/compat/simple_commands/5 status
-brush/compat/simple_commands/7 stdout
-brush/compat/simple_commands/9 stdout
 brush/compat/special_parameters/8 status,stdout
 brush/compat/special_parameters/34 stdout
 brush/compat/status/4 stdout

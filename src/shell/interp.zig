@@ -3765,6 +3765,12 @@ pub const Shell = struct {
         if (try sh.lookPath(a, name)) |found| {
             try hash.record(sh, name, found);
             if (found.script) {
+                // A file PATH found without an execute bit runs as bash's does: denied.
+                const st = sh.stat(a, found.path);
+                if (st != null and st.?.meta.mode & 0o111 == 0) {
+                    sh.report("{s}: Permission denied", .{found.path});
+                    return sh.finish(126);
+                }
                 const args = try a.alloc(Bytes, argv.len);
                 @memcpy(args, argv);
                 args[0] = found.path;
@@ -3797,6 +3803,34 @@ pub const Shell = struct {
 
     /// Searches PATH as bash does. An empty entry, or an unset PATH, names the current
     /// directory. The shell's own commands live in `/usr/bin` and `/bin`.
+    /// Every executable file PATH holds for `name`, in order, as bash's user_command_matches
+    /// lists them for `type -a`.
+    pub fn lookPaths(sh: *Shell, a: Allocator, name: Bytes) Error![]const Bytes {
+        assert(name.len > 0);
+        assert(sh.frames.items.len <= max_frames);
+        var list: std.ArrayList(Bytes) = .empty;
+        if (std.mem.findScalar(u8, name, '/') != null) {
+            const st = sh.stat(a, name) orelse return list.items;
+            if (!st.whole and st.meta.mode & 0o111 != 0) try list.append(a, name);
+            return list.items;
+        }
+        const path = sh.scalar("PATH") orelse return list.items;
+        var it = std.mem.splitScalar(u8, path, ':');
+        for (0..path.len + 1) |_| {
+            const entry = it.next() orelse break;
+            const dir = if (entry.len == 0) "." else entry;
+            const sep: Bytes = if (dir[dir.len - 1] == '/') "" else "/";
+            const full = try a.print("{s}{s}{s}", .{ dir, sep, name });
+            if (std.mem.eql(u8, dir, "/usr/bin") or std.mem.eql(u8, dir, "/bin")) {
+                if (sh.provides(name)) try list.append(a, full);
+                continue;
+            }
+            const st = sh.stat(a, full) orelse continue;
+            if (!st.whole and st.meta.mode & 0o111 != 0) try list.append(a, full);
+        }
+        return list.items;
+    }
+
     /// Whether the shell runs `name` as a utility in `/bin` and `/usr/bin`.
     pub fn provides(sh: *const Shell, name: Bytes) bool {
         assert(name.len > 0);
@@ -3815,6 +3849,8 @@ pub const Shell = struct {
         else
             null;
         var dot = false;
+        // bash's FS_EXEC_PREFERRED: the first executable file, or else the first file.
+        var fallback: ?Found = null;
         var it = std.mem.splitScalar(u8, path, ':');
         for (0..path.len + 1) |_| {
             const entry = it.next() orelse break;
@@ -3827,9 +3863,13 @@ pub const Shell = struct {
                 if (sh.provides(name)) return .{ .path = full, .script = false, .dot = dot };
                 continue;
             }
-            if (sh.exists(a, full) and !sh.isDir(a, full))
-                return .{ .path = full, .script = true, .dot = dot };
+            const st = sh.stat(a, full) orelse continue;
+            if (st.whole) continue;
+            const found: Found = .{ .path = full, .script = true, .dot = dot };
+            if (st.meta.mode & 0o111 != 0) return found;
+            if (fallback == null) fallback = found;
         }
+        if (fallback) |f| return f;
         return null;
     }
 

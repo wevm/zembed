@@ -2579,9 +2579,45 @@ fn typeFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     var status: u8 = 0;
     for (argv[i..]) |name| {
-        if (!try typeOne(sh, name, mode, false, functions)) status = 1;
+        const found = if (all)
+            try typeAll(sh, name, mode, functions)
+        else
+            try typeOne(sh, name, mode, false, functions);
+        if (!found) status = 1;
     }
     return status;
+}
+
+/// Describes every command a name can run, as `type -a` does: its alias, keyword, function
+/// and builtin, then each executable file in PATH, without the hash table.
+fn typeAll(sh: *Shell, name: Bytes, mode: u8, functions: bool) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
+    var found = false;
+    if (name.len == 0) return false;
+    const kinds = [_]Kind{ .alias, .keyword, .function, .builtin };
+    const present = [_]bool{
+        sh.env.options.expand_aliases and sh.env.aliases.contains(name),
+        keywords.has(name),
+        functions and sh.env.functions.contains(name),
+        isBuiltin(name),
+    };
+    for (kinds, present) |kind, here| if (here and mode != 'P') {
+        found = true;
+        if (mode == 't') try sh.print(1, "{s}\n", .{@tagName(kind)});
+        if (mode == 0) try describe(sh, name, kind);
+    };
+    const paths = try sh.lookPaths(sh.alloc(), name);
+    for (paths) |path| {
+        found = true;
+        switch (mode) {
+            't' => try sh.print(1, "file\n", .{}),
+            'p', 'P' => try sh.print(1, "{s}\n", .{path}),
+            else => try sh.print(1, "{s} is {s}\n", .{ name, path }),
+        }
+    }
+    if (!found and mode == 0) fail(sh, "type", "{s}: not found", .{name});
+    return found;
 }
 
 /// Describes one name for `type`. `absolute` shows a PATH-found path whole, as
@@ -2623,27 +2659,30 @@ fn typeOne(sh: *Shell, name: Bytes, mode: u8, absolute: bool, functions: bool) E
                 try sh.print(1, "{s}\n", .{@tagName(kind)});
                 return true;
             }
-            switch (kind) {
-                .alias => try sh.print(
-                    1,
-                    "{s} is aliased to `{s}'\n",
-                    .{
-                        name,
-                        sh.env.aliases.get(name).?,
-                    },
-                ),
-                .keyword => try sh.print(1, "{s} is a shell keyword\n", .{name}),
-                .function => {
-                    const body = sh.env.functions.get(name).?.body;
-                    const text = try printer.function(sh.alloc(), name, body);
-                    try sh.print(1, "{s} is a function\n{s}\n", .{ name, text });
-                },
-                .builtin => try sh.print(1, "{s} is a shell builtin\n", .{name}),
-                else => {},
-            }
+            try describe(sh, name, kind);
         },
     }
     return true;
+}
+
+/// Prints `type`'s line for an alias, keyword, function or builtin.
+fn describe(sh: *Shell, name: Bytes, kind: Kind) Error!void {
+    assert(name.len > 0);
+    assert(kind != .none);
+    switch (kind) {
+        .alias => try sh.print(1, "{s} is aliased to `{s}'\n", .{
+            name,
+            sh.env.aliases.get(name).?,
+        }),
+        .keyword => try sh.print(1, "{s} is a shell keyword\n", .{name}),
+        .function => {
+            const body = sh.env.functions.get(name).?.body;
+            const text = try printer.function(sh.alloc(), name, body);
+            try sh.print(1, "{s} is a function\n{s}\n", .{ name, text });
+        },
+        .builtin => try sh.print(1, "{s} is a shell builtin\n", .{name}),
+        else => {},
+    }
 }
 
 fn command(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
