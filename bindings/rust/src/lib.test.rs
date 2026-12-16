@@ -628,7 +628,7 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
     assert_eq!(
         serde_json::to_value(&answers)?,
         json!([
-            { "call": { "id": 1, "input": 2, "name": "math.price", "type": "tool" }, "value": 42.0 },
+            { "call": { "id": 1, "input": 2, "name": "math.price", "type": "tool" }, "value": 42 },
             { "call": { "id": 2, "input": "x", "name": "ask", "type": "tool" }, "message": "no" },
             {
                 "call": { "id": 3, "input": { "n": 42 }, "name": "ask", "type": "tool" },

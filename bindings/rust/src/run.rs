@@ -1,14 +1,18 @@
-//! Executor-independent host loop. Poll concurrent actions and deliver one reply at each wait.
+//! Executor-independent host loop over a core job. The core runs everything it can, and each
+//! work item it reports runs here as a future whose reply settles its token.
 use crate::{
-    Call, Cell, Error, Event, Failure, Log, Output, Status, Stored, Timers, TurnOptions, Value,
-    sandbox::{Driver, HostError, Limit, Stop},
+    Error, Event, Failure, Log, LogLevel, Output, Stored, TurnOptions, Value,
+    native::Job,
+    sandbox::{HostError, Invocation, Limit, Shared},
 };
-use serde_json::value::RawValue;
 use std::{
     collections::{BTreeMap, VecDeque},
     future::{Future, poll_fn},
-    pin::{Pin, pin},
-    sync::mpsc::{RecvTimeoutError, SyncSender, TrySendError, sync_channel},
+    pin::Pin,
+    sync::{
+        Arc,
+        mpsc::{RecvTimeoutError, SyncSender, TrySendError, sync_channel},
+    },
     task::{Context, Poll, Waker},
     thread,
     time::{Duration, Instant},
@@ -40,9 +44,6 @@ impl std::error::Error for ActionError {}
 
 /// An action resolves with JSON or rejects with a message. Cancellation drops the future.
 pub(crate) type ActionFuture = Pin<Box<dyn Future<Output = Result<Value, ActionError>> + Send>>;
-/// A dispatched call replies with serialized JSON, which keeps the key order of a nested run.
-pub(crate) type Dispatched =
-    Pin<Box<dyn Future<Output = Result<Box<RawValue>, ActionError>> + Send>>;
 /// A synchronous callback for one effect.
 pub type EventHandler<'a> = Box<dyn FnMut(&Event) + Send + 'a>;
 
@@ -218,417 +219,302 @@ impl From<Error> for RunError {
     }
 }
 
-impl Run {
-    pub(crate) const fn new() -> Self {
-        Self {
+fn text(value: Option<&Value>) -> String {
+    value.and_then(Value::as_str).unwrap_or_default().to_owned()
+}
+
+/// Reads one output item in the core's JSON form.
+pub(crate) fn output(item: &Value) -> Option<Output> {
+    Some(match item.get("type")?.as_str()? {
+        "text" => Output::Text(text(item.get("text"))),
+        "image" => Output::Image {
+            data_url: text(item.get("dataUrl")),
+            detail: item
+                .get("detail")
+                .and_then(Value::as_str)
+                .unwrap_or("auto")
+                .to_owned(),
+        },
+        "audio" => Output::Audio {
+            data_url: text(item.get("dataUrl")),
+        },
+        _ => return None,
+    })
+}
+
+/// Reads one `console` line in the core's JSON form.
+pub(crate) fn log(item: &Value) -> Log {
+    let level = match item.get("level").and_then(Value::as_str) {
+        Some("debug") => LogLevel::Debug,
+        Some("error") => LogLevel::Error,
+        Some("info") => LogLevel::Info,
+        Some("warn") => LogLevel::Warn,
+        _ => LogLevel::Log,
+    };
+    Log {
+        level,
+        text: text(item.get("text")),
+    }
+}
+
+/// Reads a guest exception in the core's JSON form.
+pub(crate) fn failure(item: Option<&Value>) -> Failure {
+    Failure {
+        message: text(item.and_then(|e| e.get("message"))),
+        stack: item
+            .and_then(|e| e.get("stack"))
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    }
+}
+
+/// Reads the resource name the core reports.
+pub(crate) fn limit(name: Option<&Value>) -> Limit {
+    match name.and_then(Value::as_str) {
+        Some("memoryBytes") => Limit::MemoryBytes,
+        Some("operations") => Limit::Operations,
+        Some("outputBytes") => Limit::OutputBytes,
+        _ => Limit::Fuel,
+    }
+}
+
+fn list<T>(value: Option<&Value>, read: impl Fn(&Value) -> Option<T>) -> Vec<T> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| items.iter().filter_map(read).collect())
+        .unwrap_or_default()
+}
+
+/// Splits the core's result into a run or its stop.
+pub(crate) fn outcome(result: &Value) -> Result<Run, RunError> {
+    let output = list(result.get("output"), self::output);
+    let logs = list(result.get("logs"), |item| Some(log(item)));
+    let stored: Stored = result
+        .get("stored")
+        .and_then(Value::as_object)
+        .map(|fields| fields.clone().into_iter().collect())
+        .unwrap_or_default();
+    match result.get("status").and_then(Value::as_str) {
+        Some("ok") => Ok(Run {
+            output,
+            logs,
+            stored,
+            value: result.get("value").cloned(),
+        }),
+        Some("failed") => Err(RunError::Failed {
+            error: failure(result.get("error")),
+            output,
+            logs,
+            stored,
+        }),
+        Some("denied") => Err(RunError::Denied {
+            tool: text(result.get("tool")),
+            output,
+            logs,
+            stored,
+        }),
+        Some("limited") => Err(RunError::Limited {
+            limit: limit(result.get("limit")),
+            output,
+            logs,
+            stored,
+        }),
+        _ => Err(RunError::Cancelled {
             output: vec![],
             logs: vec![],
-            stored: Stored::new(),
-            value: None,
-        }
-    }
-
-    /// Charge an event to the output budget, then keep its output, log line or write. False
-    /// when the budget refuses it. Calls, stores, cleared timers and yields charge nothing.
-    fn take(&mut self, driver: &mut Driver, event: Event) -> bool {
-        let size = match &event {
-            Event::Output(Output::Text(text)) | Event::Notice(text) => Some(text.len()),
-            Event::Output(Output::Image { data_url, .. } | Output::Audio { data_url }) => {
-                Some(data_url.len())
-            }
-            Event::Message { name, data } => Some(name.len() + data.to_string().len()),
-            Event::Log(line) => Some(line.text.len()),
-            Event::Call(_) | Event::Store { .. } | Event::Cleared(_) | Event::Yield => None,
-        };
-        if let Some(size) = size
-            && !driver.output(size.max(1) as u64)
-        {
-            driver.stop = Some(Stop::Limited(Limit::OutputBytes));
-            return false;
-        }
-        match event {
-            Event::Output(item) => self.output.push(item),
-            Event::Log(line) => self.logs.push(line),
-            Event::Store { key, value } => {
-                self.stored.insert(key, value);
-            }
-            _ => (),
-        }
-        true
-    }
-
-    /// Keep a finished run's value. It shares the output budget, as the report's other
-    /// payloads do. False when the budget refuses it.
-    fn keep(&mut self, driver: &mut Driver, value: Option<&Value>) -> bool {
-        let Some(value) = value else {
-            return true;
-        };
-        if !driver.output(value.to_string().len() as u64) {
-            driver.stop = Some(Stop::Limited(Limit::OutputBytes));
-            return false;
-        }
-        self.value = Some(value.clone());
-        true
-    }
-
-    /// The stop for a run that ended with this status, or the run when it finished.
-    fn end(self, cell: &mut Cell) -> Result<Self, RunError> {
-        match cell.state.status {
-            Status::Failed => Err(RunError::Failed {
-                error: cell.state.error.take().unwrap_or_else(|| {
-                    Failure::from("The cell failed without a diagnostic.".to_owned())
-                }),
-                output: self.output,
-                logs: self.logs,
-                stored: self.stored,
-            }),
-            Status::Limited(limit) => Err(RunError::Limited {
-                limit,
-                output: self.output,
-                logs: self.logs,
-                stored: self.stored,
-            }),
-            Status::Ok | Status::Waiting | Status::Paused => Ok(self),
-        }
+        }),
     }
 }
 
-pub(crate) async fn interrupt(
-    mut cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>>,
-    future: impl Future<Output = Result<Run, RunError>>,
-) -> Result<Run, RunError> {
-    let mut run = pin!(future);
-    poll_fn(|cx| {
-        if let Some(signal) = &mut cancel {
-            if signal.as_mut().poll(cx).is_ready() {
-                return Poll::Ready(Err(Error::Canceled.into()));
-            }
-        }
-        run.as_mut().poll(cx)
-    })
-    .await
+/// Where a drive stopped.
+pub(crate) enum Stop {
+    /// The job ended with this result.
+    Done(Value),
+    /// Only the host's own calls remain, with the cell's state.
+    Idle(Value),
 }
 
-impl Driver {
-    pub(crate) async fn drive(
-        &mut self,
-        cell: &mut Cell,
-        mut options: ExecOptions<'_>,
-        mut listeners: Option<&mut crate::listeners::Listeners>,
-    ) -> Result<Run, RunError> {
-        let mut result = Run::new();
-        let mut work = Work::default();
-        loop {
-            // Keep the prefix before a refusal. Dispatch only after the whole report passes.
-            for event in cell.state.events.drain(..) {
-                if let Event::Call(call) = &event
-                    && cell.state.pending.len() <= 256
-                    && !self.admit(call)
-                {
-                    return Err(self.stopped(result));
-                }
-                if let Some(listeners) = listeners.as_deref_mut() {
-                    listeners.emit(&event);
-                }
-                if let Some(notify) = &mut options.on_event {
-                    notify(&event);
-                }
-                // Messages and notices share the output budget but never enter the result.
-                if !result.take(self, event) {
-                    return Err(self.stopped(result));
-                }
-            }
-            let status = cell.state.status;
-            match status {
-                Status::Ok => {
-                    if !result.keep(self, cell.state.value.as_ref()) {
-                        return Err(self.stopped(result));
-                    }
-                    return result.end(cell);
-                }
-                Status::Failed | Status::Limited(_) => return result.end(cell),
-                Status::Waiting | Status::Paused => (),
-            }
-            // Return control between steps even when every action resolves immediately.
-            let mut yielded = false;
-            poll_fn(|cx| {
-                if yielded {
-                    return Poll::Ready(());
-                }
-                yielded = true;
-                cx.waker().wake_by_ref();
-                Poll::Pending
-            })
-            .await;
-            if status == Status::Paused {
-                cell.proceed()?;
-                continue;
-            }
-            if cell.state.pending.len() > 256 {
-                self.stop = Some(Stop::Limited(Limit::Operations));
-                return Err(self.stopped(result));
-            }
-            // Bare Wasm has no timer thread. The caller can settle timers through Cell.
-            #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-            if cell
-                .state
-                .pending
-                .iter()
-                .any(|call| matches!(call, Call::Timer { .. }))
-            {
-                return Err(Error::Timer.into());
-            }
-            self.share(&mut cell.handle)?;
-            work.dispatch(&cell.state.pending, self);
-            let (id, reply) = poll_fn(|cx| {
-                let reply = work.poll(cx);
-                // Children run inside this poll. Deliver their messages before the next reply.
-                for event in self.forwarded() {
-                    if let Some(listeners) = listeners.as_deref_mut() {
-                        listeners.emit(&event);
-                    }
-                    if let Some(notify) = &mut options.on_event {
-                        notify(&event);
-                    }
-                }
-                reply
-            })
-            .await?;
-            match reply {
-                Ok(value) => cell.settle_json(id, &value, false)?,
-                Err(reason) => cell.reject(id, reason.0)?,
-            };
-        }
-    }
-}
+type Reply = Pin<Box<dyn Future<Output = String> + Send>>;
 
-type Reply = (u32, Result<Box<RawValue>, ActionError>);
-
-/// A manual cell's `next` loop. Supplied calls run only inside a pass, so each return leaves
-/// nothing in flight. The loop never lends the cell's budget, since a lending cell cannot
-/// snapshot. A nested run takes its own budget from the sandbox's limits.
-pub(crate) struct Loop {
-    driver: Driver,
-    work: Work,
-    timers: Timers,
-    taken: Run,
-    gathered: Vec<Event>,
-    seen: u64,
-    yielded: Option<u64>,
-    ended: bool,
-    pub(crate) result: Option<Result<Run, RunError>>,
-}
-
-impl Loop {
-    pub(crate) fn new(driver: Driver, timers: Timers) -> Box<Self> {
-        Box::new(Self {
-            driver,
-            work: Work::default(),
-            timers,
-            taken: Run::new(),
-            gathered: vec![],
-            seen: 0,
-            yielded: None,
-            ended: false,
-            result: None,
-        })
-    }
-
-    /// Run supplied work until only the host's calls remain. False once the cell ends.
-    pub(crate) async fn pass(&mut self, cell: &mut Cell) -> Result<bool, Error> {
-        if self.ended {
-            return Ok(false);
-        }
-        loop {
-            if let Some(owner) = &cell.owner {
-                owner.check()?;
-            }
-            if cell.steps != self.seen {
-                self.seen = cell.steps;
-                if !self.gather(cell) {
-                    return Ok(self.end(cell));
-                }
-            }
-            match cell.state.status {
-                Status::Paused => {
-                    cell.advance()?;
-                    continue;
-                }
-                Status::Waiting => (),
-                Status::Ok | Status::Failed | Status::Limited(_) => return Ok(self.end(cell)),
-            }
-            if cell.state.pending.len() > 256 {
-                self.driver.stop = Some(Stop::Limited(Limit::Operations));
-                return Ok(self.end(cell));
-            }
-            if !self
-                .work
-                .supply(&cell.state.pending, &mut self.driver, self.timers)
-            {
-                return Ok(self.end(cell));
-            }
-            if self.work.busy() {
-                let (id, reply) = poll_fn(|cx| self.work.poll(cx)).await?;
-                // Children's messages reach no listener here, so drop them.
-                drop(self.driver.forwarded());
-                match reply {
-                    Ok(value) => cell.settle_inner(id, value.get(), false, None)?,
-                    Err(reason) => {
-                        let message = Value::from(reason.0).to_string();
-                        cell.settle_inner(id, &message, true, None)?
-                    }
-                };
-                continue;
-            }
-            // Only the host's calls remain. Each pass needs at least one answer.
-            if self.yielded == Some(cell.settled) {
-                return Err(Error::Unanswered);
-            }
-            self.yielded = Some(cell.settled);
-            debug_assert!(!self.work.busy());
-            cell.state.events = std::mem::take(&mut self.gathered);
-            return Ok(true);
-        }
-    }
-
-    fn gather(&mut self, cell: &mut Cell) -> bool {
-        for event in cell.state.events.drain(..) {
-            self.gathered.push(event.clone());
-            // A manual cell's messages reach its host and charge nothing.
-            if !matches!(event, Event::Message { .. }) && !self.taken.take(&mut self.driver, event)
-            {
-                return false;
-            }
-        }
-        true
-    }
-
-    fn end(&mut self, cell: &mut Cell) -> bool {
-        self.ended = true;
-        self.gathered.clear();
-        let mut taken = std::mem::replace(&mut self.taken, Run::new());
-        if self.driver.stop.is_none() && cell.state.status == Status::Ok {
-            taken.keep(&mut self.driver, cell.state.value.as_ref());
-        }
-        self.result = Some(if self.driver.stop.is_some() {
-            Err(self.driver.stopped(taken))
-        } else {
-            taken.end(cell)
-        });
-        false
-    }
-}
-
+/// The work a job reported and has not settled.
 #[derive(Default)]
 struct Work {
-    actions: BTreeMap<u32, Dispatched>,
-    ready: VecDeque<Reply>,
-    timers: BTreeMap<u32, Instant>,
+    replies: BTreeMap<u64, Reply>,
+    timers: BTreeMap<u64, Instant>,
+    ready: VecDeque<(u64, String)>,
     alarm: Option<SyncSender<(Instant, Waker)>>,
 }
 
 impl Work {
-    /// Start each supplied call once and schedule automatic timers. False on a refusal.
-    fn supply(&mut self, pending: &[Call], run: &mut Driver, timers: Timers) -> bool {
-        self.timers
-            .retain(|id, _| pending.iter().any(|call| call.id() == *id));
-        let now = std::cell::LazyCell::new(Instant::now);
-        for call in pending {
-            match call {
-                Call::Tool {
-                    id,
-                    tool: name,
-                    input,
-                    ..
-                } => {
-                    if self.actions.contains_key(id)
-                        || self.ready.iter().any(|(done, _)| done == id)
-                        || !run.allows(name)
-                    {
-                        continue;
-                    }
-                    if !run.admit(call) {
-                        return false;
-                    }
-                    self.actions.insert(*id, run.dispatch(name, *id, input));
-                }
-                Call::Timer { id, delay_ms } if timers == Timers::Auto => {
-                    let delay = Duration::from_millis(u64::from(*delay_ms));
-                    self.timers.entry(*id).or_insert(*now + delay);
-                }
-                Call::Timer { .. } => (),
+    fn start(&mut self, item: &Value, shared: &Arc<Shared>, owner: &Arc<crate::native::Owner>) {
+        let token = item
+            .get("token")
+            .and_then(Value::as_u64)
+            .unwrap_or_default();
+        match item.get("type").and_then(Value::as_str) {
+            Some("timer") => {
+                let delay = item
+                    .get("delayMs")
+                    .and_then(Value::as_u64)
+                    .unwrap_or_default();
+                self.timers
+                    .insert(token, Instant::now() + Duration::from_millis(delay));
             }
-        }
-        true
-    }
-
-    fn busy(&self) -> bool {
-        !self.actions.is_empty() || !self.ready.is_empty() || !self.timers.is_empty()
-    }
-
-    fn dispatch(&mut self, pending: &[Call], run: &Driver) {
-        self.timers
-            .retain(|id, _| pending.iter().any(|call| call.id() == *id));
-        let now = std::cell::LazyCell::new(Instant::now);
-        for call in pending {
-            match call {
-                Call::Tool {
-                    id,
-                    tool: name,
-                    input,
-                    ..
-                } => {
-                    if self.ready.iter().any(|(completed, _)| completed == id) {
-                        continue;
-                    }
-                    self.actions
-                        .entry(*id)
-                        .or_insert_with(|| run.dispatch(name, *id, input));
-                }
-                Call::Timer { id, delay_ms } => {
-                    let delay = Duration::from_millis(u64::from(*delay_ms));
-                    self.timers.entry(*id).or_insert(*now + delay);
-                }
+            Some("fetch") => {
+                let url = text(item.get("url"));
+                self.replies.insert(token, fetch(shared, url));
+            }
+            _ => {
+                let reply = match Invocation::adopt(item, shared, owner) {
+                    Some((name, invocation, input)) => shared.run(&name, invocation, input),
+                    None => Box::pin(std::future::ready(
+                        serde_json::json!({ "message": "Tool failed" }).to_string(),
+                    )),
+                };
+                self.replies.insert(token, reply);
             }
         }
     }
 
-    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<Reply, Error>> {
-        // Start the entire batch even if the first future immediately returns a value.
-        self.actions
-            .retain(|&id, action| match action.as_mut().poll(cx) {
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(u64, String), Error>> {
+        // Poll the whole batch even when the first reply is ready, so every call starts.
+        self.replies
+            .retain(|&token, reply| match reply.as_mut().poll(cx) {
                 Poll::Pending => true,
-                Poll::Ready(reply) => {
-                    self.ready.push_back((id, reply));
+                Poll::Ready(text) => {
+                    self.ready.push_back((token, text));
                     false
                 }
             });
         if let Some(reply) = self.ready.pop_front() {
             return Poll::Ready(Ok(reply));
         }
-        if let Some((&id, &due)) = self.timers.iter().min_by_key(|entry| entry.1) {
-            if due <= Instant::now() {
-                self.timers.remove(&id);
-                return Poll::Ready(Ok((id, Ok(RawValue::NULL.to_owned()))));
-            }
-            if self.alarm.is_none() {
-                let Ok(sender) = alarm() else {
-                    return Poll::Ready(Err(Error::Timer));
-                };
-                self.alarm = Some(sender);
-            }
-            let sender = self.alarm.as_ref().ok_or(Error::Timer)?;
-            match sender.try_send((due, cx.waker().clone())) {
-                Ok(()) => (),
-                Err(TrySendError::Full(_)) => cx.waker().wake_by_ref(),
-                Err(TrySendError::Disconnected(_)) => return Poll::Ready(Err(Error::Timer)),
-            }
+        let Some((&token, &due)) = self.timers.iter().min_by_key(|entry| entry.1) else {
+            return Poll::Pending;
+        };
+        if due <= Instant::now() {
+            self.timers.remove(&token);
+            return Poll::Ready(Ok((token, "{\"fired\":true}".to_owned())));
         }
-        Poll::Pending
+        if self.alarm.is_none() {
+            let Ok(sender) = alarm() else {
+                return Poll::Ready(Err(Error::Timer));
+            };
+            self.alarm = Some(sender);
+        }
+        let Some(sender) = &self.alarm else {
+            return Poll::Ready(Err(Error::Timer));
+        };
+        match sender.try_send((due, cx.waker().clone())) {
+            Ok(()) => Poll::Pending,
+            Err(TrySendError::Full(_)) => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+            Err(TrySendError::Disconnected(_)) => Poll::Ready(Err(Error::Timer)),
+        }
     }
 }
 
-/// One lazy sleeper per run, not one thread per timeout. Drop the sender to interrupt sleep.
+fn fetch(shared: &Shared, url: String) -> Reply {
+    let Some(transport) = shared.transport() else {
+        return Box::pin(std::future::ready(
+            serde_json::json!({ "status": 0, "message": "Unsupported" }).to_string(),
+        ));
+    };
+    let sending = transport(crate::net::Request { url });
+    Box::pin(async move {
+        match sending.await {
+            Ok(response) => serde_json::json!({
+                "status": response.status,
+                "location": response.location.unwrap_or_default(),
+                "body": crate::base64(&response.body),
+            })
+            .to_string(),
+            Err(error) => serde_json::json!({ "status": 0, "message": error.0 }).to_string(),
+        }
+    })
+}
+
+/// Drives a job until it ends or, with `idle`, until only the host's calls remain. Events
+/// reach `on_event` in order. Close and revocation wake the wait, and the next step ends the
+/// job. Completing `cancel` drops the work in flight.
+pub(crate) async fn drive(
+    job: &Job,
+    shared: &Arc<Shared>,
+    mut on_event: impl FnMut(Event),
+    mut cancel: Option<Pin<Box<dyn Future<Output = ()> + Send + '_>>>,
+) -> Result<Stop, RunError> {
+    let mut work = Work::default();
+    let mut seen = shared.generation();
+    // A signal that is already complete stops the job before it emits an event or starts work.
+    if let Some(signal) = &mut cancel
+        && signal
+            .as_mut()
+            .poll(&mut Context::from_waker(Waker::noop()))
+            .is_ready()
+    {
+        return Err(Error::Canceled.into());
+    }
+    loop {
+        let step = job.step()?;
+        for event in step
+            .get("events")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(event) = crate::event(event) {
+                on_event(event);
+            }
+        }
+        for item in step
+            .get("work")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            work.start(item, shared, &job.owner);
+        }
+        match step.get("progress").and_then(Value::as_str) {
+            Some("done") => return Ok(Stop::Done(step.get("result").cloned().unwrap_or_default())),
+            Some("idle") if step.get("state").is_some() => {
+                return Ok(Stop::Idle(step.get("state").cloned().unwrap_or_default()));
+            }
+            _ => (),
+        }
+        // Return control between steps, so a slice loop never starves the executor.
+        let slice = step.get("progress").and_then(Value::as_str) == Some("slice");
+        let mut yielded = false;
+        let next = poll_fn(|cx| {
+            if let Some(signal) = &mut cancel
+                && signal.as_mut().poll(cx).is_ready()
+            {
+                return Poll::Ready(Err(Error::Canceled));
+            }
+            if slice {
+                if yielded {
+                    return Poll::Ready(Ok(None));
+                }
+                yielded = true;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            // A close or revocation wakes the wait, so the next step reports the end.
+            if shared.watch(cx.waker()) != seen {
+                return Poll::Ready(Ok(None));
+            }
+            work.poll(cx).map(|reply| reply.map(Some))
+        })
+        .await?;
+        seen = shared.generation();
+        if let Some((token, reply)) = next {
+            job.settle(token, &reply)?;
+        }
+    }
+}
+
+/// One lazy sleeper per run, not one thread per timeout. Drop the sender to stop it.
 fn alarm() -> std::io::Result<SyncSender<(Instant, Waker)>> {
     let (tx, rx) = sync_channel::<(Instant, Waker)>(1);
     thread::Builder::new().spawn(move || {

@@ -1,6 +1,6 @@
 //! Builds runtime images from trusted setup scripts and checks them before a sandbox runs one.
+use crate::native;
 use crate::sandbox::HostError;
-use crate::{Error, native};
 
 /// Options for [`build`].
 #[derive(Debug, Clone)]
@@ -31,12 +31,7 @@ pub fn build(options: &BuildOptions) -> Result<Vec<u8>, HostError> {
         return Err(HostError::Limit);
     }
     let scripts: Vec<&str> = options.scripts.iter().map(String::as_str).collect();
-    match native::build_image(options.memory_bytes, &scripts) {
-        Ok(Ok(image)) => Ok(image),
-        Ok(Err(message)) => Err(HostError::ImageSetup(message)),
-        Err(Error::Limit) => Err(HostError::Limit),
-        Err(error) => Err(HostError::Driver(error)),
-    }
+    native::build_image(options.memory_bytes, &scripts)?.map_err(HostError::ImageSetup)
 }
 
 /// Accept an image that [`build`] wrote for this build's realm and library.
@@ -45,9 +40,5 @@ pub fn build(options: &BuildOptions) -> Result<Vec<u8>, HostError> {
 /// Returns [`HostError::InvalidImage`] for an image of another build or library, and for
 /// damaged or truncated bytes.
 pub fn validate(image: &[u8]) -> Result<(), HostError> {
-    match native::check_image(image) {
-        Ok(true) => Ok(()),
-        Ok(false) => Err(HostError::InvalidImage),
-        Err(error) => Err(HostError::Driver(error)),
-    }
+    native::check_image(image)
 }

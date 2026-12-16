@@ -2,7 +2,7 @@
 
 Follow the [host contract](../../AGENTS.md#host-apis) and the [Rust pack rules](../../.agents/uphill/rules.md).
 
-- **Boundary.** Keep raw handles and foreign calls in `src/native.rs` behind safe operations. Match `bridge.zig` widths, ownership and status codes. Document each necessary unsafe block with `// SAFETY:` and the lifetime, bounds and aliasing guarantees that justify it.
+- **Boundary.** Keep raw handles and foreign calls in `src/native.rs` behind safe operations. Match `include/zembed.h` widths, ownership and status codes. Document each necessary unsafe block with `// SAFETY:` and the lifetime, bounds and aliasing guarantees that justify it.
 - **Ownership.** Give each native handle one owner and release it through `Drop`. Tie borrowed reports to the cell borrow. Copy snapshots into independent storage. Check lengths before conversion. Return typed errors on invalid input.
 - **Layout.** Keep each module's integration tests beside it in `src/<module>.test.rs`, as TypeScript keeps `Sandbox.test.ts`. Register each file as a `[[test]]` crate in `Cargo.toml`. Use only the public crate, never a `mod` in `lib.rs` or `#[cfg(test)]`. Share helpers through `src/support.test.rs`.
 - **Tests.** Drive real native cells through the public crate. Compare the complete result with `assert_eq!` or reviewed inline snapshots. Match specific error variants. Include restoration with outstanding calls.

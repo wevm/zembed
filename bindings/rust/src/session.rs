@@ -1,8 +1,10 @@
 //! Keep one realm across turns. A manual turn borrows the session exclusively.
 use crate::{
-    Cell, Error, Event, ExecOptions, Limits, Run, RunError, State, Status, Stored, Value, budget,
-    run, sandbox::JavaScript,
+    Cell, Error, Event, ExecOptions, Limits, Run, RunError, State, Stored, Value, native,
+    run::{self, Stop},
+    sandbox::{self, HostError, JavaScript},
 };
+use std::{marker::PhantomData, sync::Arc};
 
 /// Initial realm contents and fixed ceilings for all turns.
 #[derive(Debug, Clone)]
@@ -99,21 +101,24 @@ impl<'r> Sessions<'r> {
     /// # Errors
     /// Returns an error if allocation or realm initialization fails.
     pub fn create(&self, options: SessionOptions<'_>) -> Result<Session<'r>, Error> {
-        let limits = options
-            .limits
-            .restricted(self.0.limits)
-            .ok_or(Error::Open)?;
-        let (mut handle, context) = self.0.allocate(options, None, true)?;
-        handle.init_session(&context)?;
-        Ok(Session {
-            #[cfg(feature = "web")]
-            host: handle.host(),
-            runtime: self.0,
-            limits,
-            cell: Cell::new(handle, Some(self.0.shared.clone())),
-            listeners: crate::listeners::Listeners::default(),
-            phase: Phase::Idle,
-        })
+        let mut json = crate::json!({
+            "bytes": sandbox::handles(&options.bytes),
+            "limits": sandbox::cell_limits(options.limits),
+            "stored": options.stored,
+            "storageBytes": options.storage_bytes,
+        });
+        if let Some(tools) = options.all_tools {
+            crate::set(
+                &mut json,
+                "allTools",
+                serde_json::from_str::<Value>(tools.get()).unwrap_or_default(),
+            );
+        }
+        if let Some(context) = options.context {
+            crate::set(&mut json, "context", context);
+        }
+        let raw = self.0.view.handle.session(&json.to_string())?;
+        Ok(Session::new(self.0, raw))
     }
 
     /// Restore an idle or active realm. Claim any unfinished turn with [`Session::current`].
@@ -125,51 +130,55 @@ impl<'r> Sessions<'r> {
         self.restore_with_limits(snapshot, Limits::default())
     }
 
-    /// Restore under limits from the host journal, within the runtime ceilings.
+    /// Restore with a heap size and tighter budgets within the tool's ceilings.
     ///
     /// # Errors
-    /// Returns an error for invalid snapshots, reports or insufficient memory.
+    /// Returns an error for invalid snapshots or insufficient memory.
     pub fn restore_with_limits(
         &self,
         snapshot: &[u8],
         limits: Limits,
     ) -> Result<Session<'r>, Error> {
-        let cell = self.0.thaw(snapshot, limits, true)?;
-        let phase = match cell.state.status {
-            Status::Ok => Phase::Idle,
-            Status::Waiting | Status::Paused => Phase::Restored,
-            Status::Failed | Status::Limited(_) => return Err(Error::Restore),
-        };
-        Ok(Session {
-            runtime: self.0,
-            limits: limits.restricted(self.0.limits).ok_or(Error::Open)?,
-            #[cfg(feature = "web")]
-            host: cell.handle.host(),
-            cell,
-            listeners: crate::listeners::Listeners::default(),
-            phase,
-        })
+        let options = crate::json!({ "limits": sandbox::cell_limits(limits) }).to_string();
+        let raw = self.0.view.handle.restore_session(snapshot, &options)?;
+        Ok(Session::new(self.0, raw))
     }
-}
-
-enum Phase {
-    Idle,
-    Restored,
-    Unavailable,
 }
 
 /// One realm. After a hard failure or abandonment, restore an earlier snapshot explicitly.
 pub struct Session<'r> {
-    #[cfg(feature = "web")]
-    host: std::sync::Arc<crate::providers::Adapter>,
     runtime: &'r JavaScript,
-    limits: Limits,
-    cell: Cell,
+    raw: native::Session,
     listeners: crate::listeners::Listeners,
-    phase: Phase,
 }
 
-impl Session<'_> {
+fn turn_json(options: TurnOptions, tools: Option<&Vec<String>>) -> String {
+    let mut limits = serde_json::Map::new();
+    if options.limits.max_checks != 0 {
+        limits.insert("maxChecks".into(), options.limits.max_checks.into());
+    }
+    if options.limits.slice != 0 {
+        limits.insert("slice".into(), options.limits.slice.into());
+    }
+    let mut json = crate::json!({ "limits": limits });
+    if let Some(typescript) = options.typescript {
+        crate::set(&mut json, "typescript", typescript);
+    }
+    if let Some(tools) = tools {
+        crate::set(&mut json, "tools", crate::json!(tools));
+    }
+    json.to_string()
+}
+
+impl<'r> Session<'r> {
+    fn new(runtime: &'r JavaScript, raw: native::Session) -> Self {
+        Self {
+            runtime,
+            raw,
+            listeners: crate::listeners::Listeners::default(),
+        }
+    }
+
     /// Observe exec events in registration order before the turn hook and tools.
     /// Drop the guard to detach. Snapshots omit listeners and the session owns their captures.
     pub fn on(
@@ -196,95 +205,28 @@ impl Session<'_> {
     pub async fn exec_with(
         &mut self,
         source: &str,
-        mut options: ExecOptions<'_>,
+        options: ExecOptions<'_>,
     ) -> Result<Run, RunError> {
-        run::interrupt(options.cancel.take(), async {
-            if options.spawn.limits.slice == 0 && self.limits.slice == 0 {
-                options.spawn.limits.slice = 10_000;
-            }
-            let limits = self.turn_limits(options.spawn);
-            let names = options
-                .tools
-                .as_ref()
-                .map(|tools| crate::json!(tools).to_string());
-            let mut driver = self.runtime.session_driver(
-                options.tools.take(),
-                limits,
-                #[cfg(feature = "node")]
-                self.host.clone(),
-            )?;
-            self.begin(
-                source,
-                options.spawn,
-                driver.files_enabled(),
-                names.as_deref().unwrap_or_default(),
-            )?;
-            let shared = &self.runtime.shared;
-            let result = shared
-                .drive_session(driver.drive(&mut self.cell, options, Some(&mut self.listeners)))
-                .await;
-            // A driver stop or a host failure leaves the turn open in the engine.
-            if driver.stop.is_none()
-                && !matches!(result, Err(RunError::Host(_) | RunError::Cancelled { .. }))
-                && self.cell.handle.idle()
-            {
-                self.phase = Phase::Idle;
-            }
-            result
-        })
-        .await
-    }
-
-    fn turn_limits(&self, options: TurnOptions) -> Limits {
-        Limits {
-            max_checks: budget(options.limits.max_checks, self.limits.max_checks),
-            slice: budget(options.limits.slice, self.limits.slice),
-            ..self.limits
+        let json = turn_json(options.spawn, options.tools.as_ref());
+        let job = self.raw.exec(source, &json)?;
+        let mut on_event = options.on_event;
+        let listeners = &mut self.listeners;
+        let stop = run::drive(
+            &job,
+            &self.runtime.view.shared,
+            |event| {
+                listeners.emit(&event);
+                if let Some(notify) = &mut on_event {
+                    notify(&event);
+                }
+            },
+            options.cancel,
+        )
+        .await?;
+        match stop {
+            Stop::Done(result) => run::outcome(&result),
+            Stop::Idle(_) => Err(RunError::Host(HostError::Driver(Error::NotPaused))),
         }
-    }
-
-    fn begin(
-        &mut self,
-        source: &str,
-        options: TurnOptions,
-        files: bool,
-        names: &str,
-    ) -> Result<(), Error> {
-        self.runtime.check()?;
-        if !matches!(self.phase, Phase::Idle) {
-            return Err(Error::SessionUnavailable);
-        }
-        let limits = self.turn_limits(options);
-        // Only a terminal engine stop can release the session, even if a future never returns.
-        self.phase = Phase::Unavailable;
-        self.cell.recover_pending = false;
-        #[cfg(not(feature = "node"))]
-        let _ = files;
-        #[cfg(feature = "web")]
-        {
-            let mut adapter = self.host.clone();
-            #[cfg(feature = "node")]
-            if adapter.private && !files {
-                // The realm caches its connection status across turns, not its grants.
-                let host = &mut std::sync::Arc::make_mut(&mut adapter).host;
-                host.read.clear();
-                host.write.clear();
-            }
-            // A turn that names its tools keeps only those synchronous tools.
-            if let Ok(kept) = serde_json::from_str::<Vec<String>>(names) {
-                let tools = &mut std::sync::Arc::make_mut(&mut adapter).tools;
-                std::sync::Arc::make_mut(tools).retain(|name, _| kept.contains(name));
-            }
-            self.cell.handle.set_host(adapter);
-        }
-        let status = self.cell.handle.turn(
-            source,
-            self.runtime.shared.language(options.typescript),
-            limits,
-            names,
-        )?;
-        self.cell.update(status)?;
-        Ok(())
     }
 
     /// Borrow the session until the manual turn ends. Drop a finished turn before the next.
@@ -300,24 +242,21 @@ impl Session<'_> {
     /// # Errors
     /// Returns an error on an unavailable session or invalid report.
     pub fn spawn_with(&mut self, source: &str, options: TurnOptions) -> Result<Turn<'_>, Error> {
-        self.begin(source, options, true, "")?;
-        self.cell.supplied = self.runtime.supplied(crate::Timers::Auto);
+        let job = self.raw.spawn(source, &turn_json(options, None))?;
+        self.turn(job)
+    }
+
+    fn turn(&mut self, job: native::Job) -> Result<Turn<'_>, Error> {
         Ok(Turn {
-            cell: &mut self.cell,
-            phase: &mut self.phase,
+            cell: Cell::new(job, Arc::clone(&self.runtime.view.shared))?,
+            session: PhantomData,
         })
     }
 
     /// Claim an active turn once after restore. Its pending calls emit no new events.
     pub fn current(&mut self) -> Option<Turn<'_>> {
-        if !matches!(self.phase, Phase::Restored) {
-            return None;
-        }
-        self.phase = Phase::Unavailable;
-        Some(Turn {
-            cell: &mut self.cell,
-            phase: &mut self.phase,
-        })
+        let job = self.raw.current()?;
+        self.turn(job).ok()
     }
 
     /// Copy a portable snapshot between turns or before claiming a restored turn.
@@ -325,36 +264,19 @@ impl Session<'_> {
     /// # Errors
     /// Returns an error if the session cannot resume or exceeds the snapshot limit.
     pub fn snapshot(&mut self) -> Result<Vec<u8>, Error> {
-        self.runtime.check()?;
-        if matches!(self.phase, Phase::Unavailable) {
-            return Err(Error::SessionUnavailable);
-        }
-        self.cell.handle.snapshot()
+        self.raw.snapshot()
     }
 }
 
 /// Exclusive access to one turn. Dropping a paused or waiting turn abandons the session.
-/// Never expose a mutable `Cell` reference: a caller could swap it into the recycle pool.
 pub struct Turn<'s> {
-    cell: &'s mut Cell,
-    phase: &'s mut Phase,
-}
-
-impl Drop for Turn<'_> {
-    fn drop(&mut self) {
-        let state = self.cell.state();
-        if (matches!(state.status, Status::Ok | Status::Limited(_))
-            || (state.status == Status::Failed && state.error.is_some()))
-            && self.cell.handle.idle()
-        {
-            *self.phase = Phase::Idle;
-        }
-    }
+    cell: Cell,
+    session: PhantomData<&'s mut ()>,
 }
 
 impl Turn<'_> {
     /// Borrow the last stop.
-    pub fn state(&self) -> &State {
+    pub const fn state(&self) -> &State {
         self.cell.state()
     }
 

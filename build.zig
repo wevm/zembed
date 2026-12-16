@@ -321,37 +321,10 @@ pub fn build(b: *std.Build) void {
         }
     }
 
-    const native_options = b.addOptions();
     const with_sqlite = b.option(bool, "sqlite", "Link the SQLite store adapter") orelse false;
-    native_options.addOption(bool, "sqlite", with_sqlite);
-    const bridge = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig"), .imports = &.{
-        .{ .name = "abi", .module = abi_module },
-        .{ .name = "files", .module = volume },
-        .{ .name = "sdk", .module = sdk },
-        .{ .name = "shell", .module = shell },
-    } });
-    bridge.addOptions("config", native_options);
-    const rust = b.addLibrary(.{
-        .name = "zembed",
-        .root_module = b.createModule(.{
-            .root_source_file = b.path("bindings/rust/bridge.zig"),
-            .target = target,
-            .optimize = optimize,
-            .pic = !bare_wasm,
-            .strip = strip,
-            .imports = &.{
-                .{ .name = "backend", .module = cell },
-                .{ .name = "fs_bridge", .module = bridge },
-                .{ .name = "sdk", .module = sdk },
-            },
-        }),
-    });
-    rust.link_function_sections = true;
-    if (strip and target.result.os.tag == .linux) rust.root_module.unwind_tables = .none;
-    rust.bundle_compiler_rt = true;
-    b.step("rust", "Build the native Rust bridge").dependOn(&b.addInstallArtifact(rust, .{}).step);
 
-    // The sandbox core's C ABI (src/abi/exports.zig, include/zembed.h), which the Swift SDK links.
+    // The sandbox core's C ABI (src/abi/exports.zig, include/zembed.h), which the Rust and Swift
+    // SDKs link.
     // Bare Wasm decompresses its image at start instead of linking the larger stored form.
     const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite);
     const core_step = b.step("core", "Build the sandbox core's static C library and header");

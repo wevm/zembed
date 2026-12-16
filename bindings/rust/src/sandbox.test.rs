@@ -126,31 +126,31 @@ fn declarations_cover_granted_tools_and_refuse_bad_schemas() -> Result<(), sandb
 
 #[test]
 fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostError> {
+    // A handler reads through its invocation view, which keeps the caller's roots and grants.
     let owner = Sandbox::with_tool(sandbox::tool("market").action(
         "read",
-        |call, input| async move {
-            let result = call.sandbox.invoke("fs.readText", input).await;
-            match result {
-                Ok(value) => Ok(value),
+        |call, input: zembed::Value| async move {
+            let path = input
+                .get("path")
+                .and_then(zembed::Value::as_str)
+                .unwrap_or_default();
+            match call.sandbox.fs.read_text(path, None) {
+                Ok(read) => Ok(json!(read.text)),
                 Err(sandbox::HostError::Denied) => Ok(json!("denied")),
                 Err(error) => Err(error.to_string().into()),
             }
         },
     ))?;
     let path = json!({"path":"price"});
+    assert!(matches!(
+        owner
+            .fs
+            .write_text(sandbox::files::Target::Path("price"), "21")?,
+        sandbox::files::Commit::Committed { .. }
+    ));
     assert_eq!(
-        wait(owner.invoke("fs.writeText", json!({"path":"price","text":"21"})))?,
-        json!({"status":"committed"})
-    );
-    let read = wait(owner.invoke("market.read", path.clone()))?;
-    let version = read
-        .pointer("/file/version")
-        .and_then(zembed::Value::as_str);
-    assert!(version.is_some_and(|value| !value.is_empty()));
-    assert_eq!(
-        read,
-        json!({"file":{"path":"/work/price","startByte":0,"endByte":2,"whole":true,
-            "version":version},"lineCount":1,"startLine":1,"text":"21","truncated":false})
+        wait(owner.invoke("market.read", path.clone()))?,
+        json!("21")
     );
     let restricted = owner.scope(sandbox::Scope {
         permissions: Some(sandbox::files::Permissions {
@@ -243,9 +243,10 @@ fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
         json!({"source":source,"unknown":true}),
         json!({"source":false}),
     ] {
+        // Host invoke runs custom actions only, as in the Zig SDK.
         assert_eq!(
             wait(owner.invoke("js.exec", input)),
-            Err(sandbox::HostError::Unsupported)
+            Err(sandbox::HostError::Denied)
         );
     }
     assert_eq!(
@@ -318,11 +319,12 @@ fn guest_js_passes_bytes_of_every_padding_to_its_child() -> Result<(), Box<dyn s
 fn scoped_js_and_guest_js_each_consume_one_level() -> Result<(), sandbox::HostError> {
     let owner = Sandbox::with_tool(sandbox::tool("market").action(
         "depth",
-        |call, _: zembed::Value| async move {
-            if call.id < 14 {
+        |call, level: zembed::Value| async move {
+            let level = level.as_u64().unwrap_or(1);
+            if level < 14 {
                 return call
                     .sandbox
-                    .invoke("market.depth", json!(null))
+                    .invoke("market.depth", json!(level + 1))
                     .await
                     .map_err(|e| e.to_string().into());
             }
@@ -343,10 +345,10 @@ fn scoped_js_and_guest_js_each_consume_one_level() -> Result<(), sandbox::HostEr
                 result.output,
                 vec![Output::Text("42".into()), Output::Text("operations".into())]
             );
-            Ok(json!(call.id))
+            Ok(json!(level))
         },
     ))?;
-    assert_eq!(wait(owner.invoke("market.depth", json!(null)))?, json!(14));
+    assert_eq!(wait(owner.invoke("market.depth", json!(1)))?, json!(14));
     Ok(())
 }
 
@@ -395,23 +397,25 @@ fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
             );
             Ok(json!(256))
         })
-        .action("depth", |call, _: zembed::Value| async move {
-            if call.id == 16 {
+        .action("depth", |call, level: zembed::Value| async move {
+            // Each invoke enters one level, and the sixteenth refuses another.
+            let level = level.as_u64().unwrap_or(1);
+            if level == 16 {
                 assert_eq!(
                     call.sandbox.invoke("market.echo", json!(1)).await,
                     Err(sandbox::HostError::Limit)
                 );
-                return Ok(json!(call.id));
+                return Ok(json!(level));
             }
             call.sandbox
-                .invoke("market.depth", json!(null))
+                .invoke("market.depth", json!(level + 1))
                 .await
                 .map_err(|e| e.to_string().into())
         });
     let owner =
         Sandbox::create_lite(sandbox::Create::default().tools(vec![tool, sandbox::javascript()]))?;
     assert_eq!(wait(owner.invoke("market.batch", json!(null)))?, json!(256));
-    assert_eq!(wait(owner.invoke("market.depth", json!(null)))?, json!(16));
+    assert_eq!(wait(owner.invoke("market.depth", json!(1)))?, json!(16));
     // One child and its 255 calls leave no room for a sibling in the parent.
     assert_eq!(
         wait(owner.js.exec(
@@ -990,11 +994,11 @@ fn fresh_runs_take_context_bytes_and_report_events() -> Result<(), Box<dyn std::
             zembed::Event::Output(output)
         ]
     );
-    // Fresh runs share the bounds of manual cells.
+    // Fresh runs share the bounds of manual cells, and admission refuses with the host's limit.
     let over = sandbox::Exec::default().context(json!("x".repeat(1 << 20)));
     assert_eq!(
         wait(owner.js.exec_with("", over)),
-        Err(RunError::Host(sandbox::HostError::Driver(Error::Limit)))
+        Err(RunError::Host(sandbox::HostError::Limit))
     );
     Ok(())
 }
@@ -1082,14 +1086,16 @@ fn handler_runs_narrow_their_children() -> Result<(), sandbox::HostError> {
 }
 
 #[test]
-fn invoked_js_exec_returns_the_guest_wire_form() -> Result<(), Box<dyn std::error::Error>> {
+fn guest_js_exec_returns_the_wire_form() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::new()?;
-    // The key order follows the shared wire contract.
+    let nested = wait(owner.js.exec(
+        "text(JSON.stringify(await tools.js.exec(\"text(1); image('data:image/png;base64,AA==')\")))",
+    ))?;
+    let [Output::Text(nested)] = nested.output.as_slice() else {
+        return Err("no output".into());
+    };
     assert_eq!(
-        wait(owner.invoke(
-            "js.exec",
-            json!({"source": "text(1); image('data:image/png;base64,AA==')"})
-        ))?,
+        serde_json::from_str::<zembed::Value>(nested)?,
         json!({"status": "ok", "output": [{"type": "text", "text": "1"},
             {"type": "image", "dataUrl": "data:image/png;base64,AA==", "detail": "high"}],
             "logs": [], "stored": {}})
@@ -1117,11 +1123,7 @@ fn invoked_js_exec_returns_the_guest_wire_form() -> Result<(), Box<dyn std::erro
     }
     assert_eq!(
         wait(owner.invoke("js.exec", json!(["text(1)"]))),
-        Err(sandbox::HostError::Unsupported)
-    );
-    assert_eq!(
-        wait(owner.invoke("js.exec", json!({"source": "", "limits": []}))),
-        Err(sandbox::HostError::Unsupported)
+        Err(sandbox::HostError::Denied)
     );
     Ok(())
 }
@@ -1323,13 +1325,12 @@ fn guest_tool_failures_name_only_a_denial() -> Result<(), Box<dyn std::error::Er
     let expected = json!([failed, failed, failed, "NotFound: kept verbatim", "ok"]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
     // The host keeps each kind that the guest reads as one message.
-    let truncate = json!({"path": "m", "length": 16_777_217});
     assert_eq!(
-        wait(owner.invoke("fs.truncate", truncate)),
+        owner.fs.truncate(b"m", 16_777_217),
         Err(sandbox::HostError::Limit)
     );
     assert_eq!(
-        wait(owner.invoke("fs.readFile", json!({"path": "missing"}))),
+        owner.fs.read_file(b"missing", None),
         Err(sandbox::HostError::NotFound)
     );
     let reader = owner.scope(sandbox::Scope {

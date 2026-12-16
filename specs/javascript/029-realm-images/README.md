@@ -42,7 +42,7 @@ Pass `-Dimage-script` once per trusted JavaScript file, in execution order. The 
 
 For Rust, set `ZEMBED_IMAGE_SCRIPTS` to absolute paths separated by the platform path separator and `ZEMBED_IMAGE_CONTRACT` to the host contract ID. For TypeScript, run `zig build wasm` with the same flags and register the compiled module with `Sandbox.create({ tools: [javascript({ image })] })`.
 
-For a Rust library that owns the image, enable `external-image` on `zembed`. This skips the default link step. The library's `build.rs` must run `zig build rust` in `DEP_ZEMBED_ROOT` with the image flags and link the resulting static library. Only one crate can supply the image per binary.
+For a Rust library that owns the image, enable `external-image` on `zembed`. This skips the default link step. The library's `build.rs` must run `zig build core` in `DEP_ZEMBED_ROOT` with the image flags and link the resulting `zembedcore` static library. Only one crate can supply the image per binary.
 
 Keep setup synchronous and deterministic. Setup shares 10 million fuel units and a 16 MiB heap, with at most 4 MiB per script. The builder rejects queued jobs, clock reads and calls to `Math.random`. Supply time, entropy and session data at run time.
 

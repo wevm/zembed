@@ -1,4 +1,4 @@
-//! Compile the native cell and its private bridge from the same checkout.
+//! Compile the sandbox core's static C library from the same checkout.
 use std::{
     env,
     io::{self, Write},
@@ -13,7 +13,7 @@ fn main() -> io::Result<()> {
         return writeln!(io::stdout(), "cargo:root={}", root.display());
     }
     let mut zig = Command::new("zig");
-    zig.current_dir("../..").args(["build", "rust"]);
+    zig.current_dir("../..").args(["build", "core"]);
     if cfg!(feature = "sqlite") {
         zig.arg("-Dsqlite");
         writeln!(io::stdout(), "cargo:rustc-link-lib=sqlite3")?;
@@ -61,8 +61,8 @@ fn main() -> io::Result<()> {
         zig.arg(format!("-Dimage-contract={contract}"));
     }
     for path in [
-        "bridge.zig",
         "../../src",
+        "../../include/zembed.h",
         "../../build.zig",
         "../../build.zig.zon",
         "../../tools/jsimage.zig",
@@ -70,11 +70,11 @@ fn main() -> io::Result<()> {
         writeln!(stdout, "cargo:rerun-if-changed={path}")?;
     }
     let status = zig.arg("--prefix").arg(&out).status()?;
-    assert!(status.success(), "zig build rust failed");
+    assert!(status.success(), "zig build core failed");
     writeln!(
         stdout,
         "cargo:rustc-link-search=native={}",
         out.join("lib").display()
     )?;
-    writeln!(stdout, "cargo:rustc-link-lib=static=zembed")
+    writeln!(stdout, "cargo:rustc-link-lib=static=zembedcore")
 }

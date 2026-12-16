@@ -5,9 +5,6 @@ pub mod image;
 mod listeners;
 mod native;
 pub mod net;
-#[cfg(feature = "web")]
-mod providers;
-mod report;
 mod run;
 pub mod sandbox;
 mod session;
@@ -19,11 +16,7 @@ pub use run::{ActionError, EventHandler, ExecOptions, Run, RunError};
 pub use sandbox::Sandbox;
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
-use std::{
-    collections::BTreeMap,
-    fmt,
-    sync::{Arc, Mutex},
-};
+use std::{collections::BTreeMap, fmt, sync::Arc};
 
 /// Replaces `Date` and `performance.now()` in every run, for example with a replay journal.
 #[derive(Clone)]
@@ -85,90 +78,11 @@ impl Default for Limits {
     }
 }
 
-impl Limits {
-    fn restricted(self, cap: Self) -> Option<Self> {
-        // The backend rounds smaller heaps up. Never silently exceed a requested ceiling.
-        if self.memory_bytes < 1 << 20 || cap.memory_bytes < 1 << 20 {
-            return None;
-        }
-        let default = Self::default();
-        Some(Self {
-            memory_bytes: if self.memory_bytes == default.memory_bytes {
-                cap.memory_bytes
-            } else {
-                self.memory_bytes.min(cap.memory_bytes)
-            },
-            max_checks: if self.max_checks == default.max_checks {
-                cap.max_checks
-            } else {
-                budget(self.max_checks, cap.max_checks)
-            },
-            slice: budget(self.slice, cap.slice),
-        })
-    }
-}
-
-fn budget(value: u64, limit: u64) -> u64 {
-    match (value, limit) {
-        (0, _) => limit,
-        (_, 0) => value,
-        _ => value.min(limit),
-    }
-}
-
-/// Source syntax for a new cell.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Language {
-    /// Parse a JavaScript module.
-    #[default]
-    Js,
-    /// Erase types without type checking.
-    Ts,
-}
-
-/// The largest serialized context one cell accepts, in bytes.
-const MAX_CONTEXT: usize = 1 << 20;
-/// The most byte handles one cell accepts, and their names and data together, in bytes.
-const MAX_HANDLES: usize = 256;
-const MAX_BYTES: usize = 8 << 20;
-
 /// Single-use binary inputs by name.
 pub type Bytes = BTreeMap<String, Vec<u8>>;
 
-/// One cell's validated context and base64 byte handles, ready for its init JSON.
-/// Fresh runs, manual cells and sessions share these bounds.
-#[derive(Default)]
-pub(crate) struct Inputs {
-    pub(crate) context: Option<Box<serde_json::value::RawValue>>,
-    pub(crate) bytes: BTreeMap<String, String>,
-}
-
-impl Inputs {
-    pub(crate) fn new(context: Option<&Value>, bytes: &Bytes) -> Result<Self, Error> {
-        let context = context.map(serde_json::value::to_raw_value).transpose()?;
-        if context
-            .as_ref()
-            .is_some_and(|raw| raw.get().len() > MAX_CONTEXT)
-        {
-            return Err(Error::Limit);
-        }
-        let total: usize = bytes
-            .iter()
-            .map(|(name, data)| name.len() + data.len())
-            .sum();
-        if bytes.len() > MAX_HANDLES || total > MAX_BYTES {
-            return Err(Error::Limit);
-        }
-        let bytes = bytes
-            .iter()
-            .map(|(name, data)| (name.clone(), base64(data)))
-            .collect();
-        Ok(Self { context, bytes })
-    }
-}
-
 // Standard base64 with padding, which the guest's `Uint8Array.fromBase64` decodes.
-fn base64(data: &[u8]) -> String {
+pub(crate) fn base64(data: &[u8]) -> String {
     const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut text = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
@@ -187,42 +101,6 @@ fn base64(data: &[u8]) -> String {
         }
     }
     text
-}
-
-// Decodes the padded standard base64 that a guest's `toBase64` writes, or rejects it.
-pub(crate) fn unbase64(text: &str) -> Option<Vec<u8>> {
-    let chunks = text.as_bytes().chunks_exact(4);
-    if !chunks.remainder().is_empty() {
-        return None;
-    }
-    let last = chunks.len().checked_sub(1);
-    let mut data = Vec::with_capacity(text.len() / 4 * 3);
-    for (index, chunk) in chunks.enumerate() {
-        let mut word = 0_u32;
-        let mut pad = 0_u8;
-        for &symbol in chunk {
-            let digit = match symbol {
-                b'=' if Some(index) == last => {
-                    pad += 1;
-                    0
-                }
-                _ if pad > 0 => return None,
-                b'A'..=b'Z' => symbol - b'A',
-                b'a'..=b'z' => symbol - b'a' + 26,
-                b'0'..=b'9' => symbol - b'0' + 52,
-                b'+' => 62,
-                b'/' => 63,
-                _ => return None,
-            };
-            word = word << 6 | u32::from(digit);
-        }
-        if pad > 2 {
-            return None;
-        }
-        let [_, a, b, c] = word.to_be_bytes();
-        data.extend([a, b, c].into_iter().take(usize::from(3 - pad)));
-    }
-    Some(data)
 }
 
 /// Persistent JSON values by key.
@@ -281,68 +159,6 @@ pub struct Answer {
     /// A replay returns this reply to the guest's synchronous call without running the tool.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub sync: bool,
-}
-
-/// A deterministic cell's answers and its replay cursor. Settles and synchronous tool calls
-/// share them, so the cell and its adapter hold one tape.
-#[derive(Default)]
-pub(crate) struct Tape {
-    answers: Vec<Answer>,
-    /// The answers `spawn` replays, until it returns.
-    replay: Vec<Answer>,
-    /// The next answer to replay. Settles and synchronous calls advance it in the run's order.
-    cursor: usize,
-    /// A synchronous call differed from the answer at the cursor. The replay fails after the step.
-    diverged: bool,
-}
-
-impl Tape {
-    /// The recorded reply to a synchronous call during a replay, or `None` past the tape's end.
-    #[cfg(feature = "web")]
-    pub(crate) fn replayed(&mut self, call: &Call) -> Option<Value> {
-        let recorded = self.replay.get(self.cursor)?;
-        if !recorded.sync || recorded.call != *call {
-            self.diverged = true;
-            return Some(json!({ "failed": true }));
-        }
-        let recorded = recorded.clone();
-        self.cursor += 1;
-        let reply = match &recorded.message {
-            Some(_) => json!({ "failed": true }),
-            None => json!({ "value": recorded.value.clone().unwrap_or(Value::Null) }),
-        };
-        self.answers.push(recorded);
-        Some(reply)
-    }
-
-    /// Record a synchronous call the tool answered.
-    #[cfg(feature = "web")]
-    pub(crate) fn keep(&mut self, call: Call, value: Option<Value>) {
-        let message = value.is_none().then(|| "Tool failed".to_owned());
-        self.answers.push(Answer {
-            call,
-            value,
-            message,
-            now: None,
-            sync: true,
-        });
-    }
-}
-
-// Record a deterministic cell's answers. The adapter shares the tape for synchronous calls.
-fn record(handle: &mut native::Handle, replay: Vec<Answer>) -> Arc<Mutex<Tape>> {
-    let tape = Arc::new(Mutex::new(Tape {
-        replay,
-        ..Tape::default()
-    }));
-    #[cfg(feature = "web")]
-    handle.set_host(Arc::new(providers::Adapter {
-        tape: Some(Arc::clone(&tape)),
-        ..(*handle.host()).clone()
-    }));
-    #[cfg(not(feature = "web"))]
-    let _ = handle;
-    tape
 }
 
 /// Who fires a cell's timers inside [`Cell::next`].
@@ -694,6 +510,105 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Reads one event in the core's JSON form.
+pub(crate) fn event(item: &Value) -> Option<Event> {
+    let text = |key: &str| {
+        item.get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned()
+    };
+    Some(match item.get("type")?.as_str()? {
+        "tool" | "timer" => Event::Call(serde_json::from_value(item.clone()).ok()?),
+        "text" | "image" | "audio" => Event::Output(run::output(item)?),
+        "store" => Event::Store {
+            key: text("key"),
+            value: item.get("value").cloned().unwrap_or_default(),
+        },
+        "timer-cleared" => Event::Cleared(u32::try_from(item.get("id")?.as_u64()?).ok()?),
+        "message" => Event::Message {
+            name: text("name"),
+            data: item.get("data").cloned().unwrap_or_default(),
+        },
+        "log" => Event::Log(run::log(item)),
+        "notice" => Event::Notice(text("text")),
+        "yield" => Event::Yield,
+        _ => return None,
+    })
+}
+
+impl State {
+    // Reads a cell's state in the core's JSON form.
+    fn parse(json: &Value) -> Self {
+        let status = match json.get("status").and_then(Value::as_str) {
+            Some("waiting") => Status::Waiting,
+            Some("paused") => Status::Paused,
+            Some("ok") => Status::Ok,
+            _ if json.get("limit").is_some() => Status::Limited(run::limit(json.get("limit"))),
+            _ => Status::Failed,
+        };
+        let list = |key: &str| {
+            json.get(key)
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default()
+        };
+        Self {
+            status,
+            events: list("events").iter().filter_map(event).collect(),
+            pending: list("pending")
+                .into_iter()
+                .filter_map(|call| serde_json::from_value(call).ok())
+                .collect(),
+            error: json.get("error").map(|error| run::failure(Some(error))),
+            value: json.get("value").cloned(),
+        }
+    }
+}
+
+/// Sets one field of a JSON object. Other values stay unchanged.
+pub(crate) fn set(json: &mut Value, key: &str, value: impl Into<Value>) {
+    if let Some(fields) = json.as_object_mut() {
+        fields.insert(key.to_owned(), value.into());
+    }
+}
+
+/// Cell options in the core's form.
+fn spawn_json(options: SpawnOptions<'_>) -> Value {
+    let mut json = json!({
+        "bytes": sandbox::handles(&options.bytes),
+        "limits": sandbox::cell_limits(options.limits),
+        "stored": options.stored,
+        "storageBytes": options.storage_bytes,
+        "timers": match options.timers {
+            Timers::Auto => "auto",
+            Timers::Manual => "manual",
+        },
+        "answers": options.answers,
+    });
+    if let Some(tools) = options.all_tools {
+        crate::set(
+            &mut json,
+            "allTools",
+            serde_json::from_str::<Value>(tools.get()).unwrap_or_default(),
+        );
+    }
+    if let Some(context) = options.context {
+        crate::set(&mut json, "context", context);
+    }
+    if let Some(typescript) = options.typescript {
+        crate::set(&mut json, "typescript", typescript);
+    }
+    if let Some(seeded) = options.deterministic {
+        crate::set(
+            &mut json,
+            "deterministic",
+            json!({ "seed": seeded.seed, "startedAt": seeded.started_at }),
+        );
+    }
+    json
+}
+
 impl sandbox::JavaScript {
     /// Run a module to the first pause, wait or end. The cell owns a copy of its source.
     ///
@@ -708,10 +623,14 @@ impl sandbox::JavaScript {
     /// # Errors
     /// Returns an error on allocation or report decoding failure.
     pub fn spawn_with(&self, source: &str, options: SpawnOptions<'_>) -> Result<Cell, Error> {
-        self.spawn_reusing(source, options, None)
+        let job = self
+            .view
+            .handle
+            .spawn(source, &spawn_json(options).to_string())?;
+        Cell::new(job, Arc::clone(&self.view.shared))
     }
 
-    /// Discard a previous cell and reuse its allocation when the limits match.
+    /// Discard a previous cell, then spawn a new one. The core gives each cell fresh memory.
     ///
     /// # Errors
     /// Returns an error on allocation or report decoding failure.
@@ -721,100 +640,8 @@ impl sandbox::JavaScript {
         options: SpawnOptions<'_>,
         previous: Option<Cell>,
     ) -> Result<Cell, Error> {
-        let options_for_cell = SessionOptions {
-            limits: options.limits,
-            stored: options.stored,
-            all_tools: options.all_tools,
-            bytes: options.bytes,
-            context: options.context,
-            storage_bytes: options.storage_bytes,
-        };
-        if !options.answers.is_empty() && options.deterministic.is_none() {
-            return Err(Error::Limit);
-        }
-        let (mut handle, context) = self.allocate(options_for_cell, previous, false)?;
-        let replaying = !options.answers.is_empty();
-        let mut tape = None;
-        if let Some(seeded) = options.deterministic {
-            handle.deterministic(seeded.seed, seeded.started_at)?;
-            // The tape replays before the first step, which can make synchronous calls.
-            tape = Some(record(&mut handle, options.answers));
-        }
-        let status = handle.spawn(source, self.shared.language(options.typescript), &context)?;
-        let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
-        cell.supplied = self.supplied(options.timers);
-        cell.tape = tape;
-        if options.timers == Timers::Manual {
-            cell.waits = Waits::Host;
-        }
-        cell.update(status)?;
-        if replaying {
-            cell.replay()?;
-        }
-        Ok(cell)
-    }
-
-    fn allocate(
-        &self,
-        options: SessionOptions<'_>,
-        previous: Option<Cell>,
-        session: bool,
-    ) -> Result<(native::Handle, String), Error> {
-        #[derive(serde::Serialize)]
-        struct Entry {
-            key: String,
-            value: String,
-        }
-        #[derive(serde::Serialize)]
-        struct Init<'a> {
-            stored: Vec<Entry>,
-            room: u32,
-            ordered: bool,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            grants: Option<Vec<&'a str>>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            sync: Option<Vec<&'a str>>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            all_tools: Option<&'a serde_json::value::RawValue>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            context: Option<&'a serde_json::value::RawValue>,
-            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-            bytes: &'a BTreeMap<String, String>,
-        }
-        self.check()?;
-        let inputs = Inputs::new(options.context.as_ref(), &options.bytes)?;
-        let context = serde_json::to_string(&Init {
-            stored: options
-                .stored
-                .into_iter()
-                .map(|(key, value)| Entry {
-                    key,
-                    value: value.to_string(),
-                })
-                .collect(),
-            room: match self.storage_bytes {
-                Some(cap) if options.storage_bytes == 1 << 20 => cap,
-                Some(cap) => cap.min(options.storage_bytes),
-                None => options.storage_bytes,
-            },
-            ordered: true,
-            grants: session.then(|| self.names()),
-            // Manual cells take the granted synchronous tools too, as in the other SDKs.
-            sync: Some(self.sync_names()),
-            all_tools: options.all_tools,
-            context: inputs.context.as_deref(),
-            bytes: &inputs.bytes,
-        })?;
-        let handle = native::Handle::open(
-            previous.map(|cell| cell.handle),
-            options.limits.restricted(self.limits).ok_or(Error::Open)?,
-            self.shared.image.clone(),
-            #[cfg(feature = "web")]
-            self.providers(),
-        )?;
-        let mut handle = handle;
-        handle.journal(self.shared.journal.as_ref());
-        Ok((handle, context))
+        drop(previous);
+        self.spawn_with(source, options)
     }
 
     /// Restore under the machine's limits and grants. No outstanding call runs again.
@@ -825,203 +652,55 @@ impl sandbox::JavaScript {
     /// # Errors
     /// Returns an error for invalid snapshots or insufficient heap space.
     pub fn restore(&self, snapshot: &[u8]) -> Result<Cell, Error> {
-        self.restore_with_limits(
-            snapshot,
-            Limits {
-                max_checks: 0,
-                ..Limits::default()
-            },
-        )
+        self.restore_with_limits(snapshot, Limits::default())
     }
 
-    /// Select a larger heap for snapshots whose live data exceeds the default heap.
-    /// The snapshot carries no authority. This tool's grants apply to the restored cell.
+    /// Restore with a heap size and tighter budgets within the tool's ceilings. Fields at their
+    /// defaults inherit the tool's.
     ///
     /// # Errors
     /// Returns an error for invalid snapshots or insufficient heap space.
     pub fn restore_with_limits(&self, snapshot: &[u8], limits: Limits) -> Result<Cell, Error> {
-        self.thaw(snapshot, limits, false)
+        let options = json!({ "limits": sandbox::cell_limits(limits) }).to_string();
+        let job = self.view.handle.restore(snapshot, &options)?;
+        Cell::new(job, Arc::clone(&self.view.shared))
     }
-
-    fn thaw(&self, snapshot: &[u8], limits: Limits, session: bool) -> Result<Cell, Error> {
-        self.check()?;
-        let (handle, status) = native::Handle::restore(
-            snapshot,
-            limits.restricted(self.limits).ok_or(Error::Restore)?,
-            self.shared.image.clone(),
-            session,
-            #[cfg(feature = "web")]
-            self.providers(),
-        )?;
-        let mut handle = handle;
-        handle.journal(self.shared.journal.as_ref());
-        // A thawed deterministic cell keeps recording. Bit 0x40 beside the phase marks it.
-        let tape = snapshot
-            .get(8)
-            .is_some_and(|byte| byte & 0x40 != 0)
-            .then(|| record(&mut handle, Vec::new()));
-        let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
-        cell.supplied = self.supplied(Timers::Auto);
-        cell.tape = tape;
-        // A session turn reports only its own writes, so only a cell recovers its stores.
-        if !session {
-            cell.waits = Waits::Restored;
-        }
-        if status != Status::Ok {
-            cell.recover_pending = status == Status::Paused;
-            cell.update(status)?;
-            // The pending list carries the calls. Only the stored values remain events.
-            let restored = cell.waits == Waits::Restored;
-            cell.state
-                .events
-                .retain(|event| restored && matches!(event, Event::Store { .. }));
-        }
-        Ok(cell)
-    }
-}
-
-// An answer records the call it settled, so a replay can check the run made the same call.
-fn answer(
-    pending: &[Call],
-    index: usize,
-    value: &str,
-    failed: bool,
-    now: Option<f64>,
-) -> Result<Answer, Error> {
-    let call = pending.get(index).ok_or(Error::UnknownCall)?.clone();
-    // Every settle path passes JSON its caller already validated or encoded.
-    let value: Value = serde_json::from_str(value).map_err(|_| Error::InvalidReport)?;
-    let (value, message) = if failed {
-        let message = match value {
-            Value::String(text) => text,
-            other => other.to_string(),
-        };
-        (None, Some(message))
-    } else {
-        (Some(value), None)
-    };
-    Ok(Answer {
-        call,
-        value,
-        message,
-        now,
-        sync: false,
-    })
-}
-
-/// Who decides how long a cell with nothing pending waits.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Waits {
-    /// The cell fails, since automatic timers leave nothing to settle it.
-    Fail,
-    /// A host that owns time keeps it waiting.
-    Host,
-    /// A restored cell keeps waiting, and its first wait reports its earlier stores.
-    Restored,
 }
 
 /// An independent cell. Dropping the cell releases all native memory, even at a pause.
 pub struct Cell {
-    handle: native::Handle,
-    owner: Option<Arc<sandbox::Shared>>,
+    job: native::Job,
+    shared: Arc<sandbox::Shared>,
     state: State,
-    recover_pending: bool,
-    /// Whether a cell with nothing pending keeps waiting, and whether it recovers its stores.
-    waits: Waits,
-    /// The [`Cell::next`] loop, absent while a pass runs and after a pass fails.
-    supplied: Option<Box<run::Loop>>,
-    /// Set while a pass runs. A pass dropped or failed midway leaves it set and closes the cell.
-    passing: bool,
-    /// Counts reports and settlements, so the loop reads each report once and needs an answer.
-    steps: u64,
-    settled: u64,
-    /// Only a deterministic cell records, since only its run repeats from the same answers.
-    tape: Option<Arc<Mutex<Tape>>>,
+    outcome: Option<Result<Run, RunError>>,
+    ended: bool,
 }
 
 impl Cell {
-    fn new(handle: native::Handle, owner: Option<Arc<sandbox::Shared>>) -> Self {
-        Self {
-            handle,
-            owner,
-            state: State {
-                status: Status::Ok,
-                events: vec![],
-                pending: vec![],
-                error: None,
-                value: None,
-            },
-            recover_pending: false,
-            waits: Waits::Fail,
-            supplied: None,
-            passing: false,
-            steps: 0,
-            settled: 0,
-            tape: None,
-        }
+    fn new(job: native::Job, shared: Arc<sandbox::Shared>) -> Result<Self, Error> {
+        let state = State::parse(&job.state()?);
+        Ok(Self {
+            job,
+            shared,
+            state,
+            outcome: None,
+            ended: false,
+        })
+    }
+
+    fn refresh(&mut self) -> Result<&State, Error> {
+        self.state = State::parse(&self.job.state()?);
+        Ok(&self.state)
     }
 
     /// Move out the answers settled since the last take, oldest first, including the loop's and
     /// those a replay settled. Empty unless the cell is deterministic.
     pub fn take_answers(&mut self) -> Vec<Answer> {
-        self.tape
-            .as_ref()
-            .and_then(|tape| {
-                tape.lock()
-                    .ok()
-                    .map(|mut tape| std::mem::take(&mut tape.answers))
-            })
-            .unwrap_or_default()
-    }
-
-    // Each answer must settle the call the run makes at that point, or the run diverged. The
-    // guest's synchronous calls take sync answers from the tape during the steps.
-    fn replay(&mut self) -> Result<(), Error> {
-        let tape = Arc::clone(self.tape.as_ref().ok_or(Error::Diverged)?);
-        let lock = || tape.lock().map_err(|_poison| Error::Diverged);
-        loop {
-            // The guard ends before each step, which can make synchronous calls.
-            let answer = {
-                let held = lock()?;
-                if held.diverged {
-                    return Err(Error::Diverged);
-                }
-                let Some(answer) = held.replay.get(held.cursor).cloned() else {
-                    break;
-                };
-                answer
-            };
-            if self.state.status == Status::Paused {
-                self.advance()?;
-                continue;
-            }
-            // A sync answer at the cursor while the run waits is a call it never made.
-            if answer.sync || self.state.status != Status::Waiting {
-                return Err(Error::Diverged);
-            }
-            let id = answer.call.id();
-            let call = self.state.pending.iter().find(|call| call.id() == id);
-            if call != Some(&answer.call) {
-                return Err(Error::Diverged);
-            }
-            lock()?.cursor += 1;
-            let (value, failed) = match (&answer.value, &answer.message) {
-                (_, Some(message)) => (Value::String(message.clone()), true),
-                (Some(value), None) => (value.clone(), false),
-                (None, None) => (Value::Null, false),
-            };
-            self.settle_inner(id, &value.to_string(), failed, answer.now)?;
-        }
-        let mut held = lock()?;
-        held.replay = Vec::new();
-        held.cursor = 0;
-        // As after a thaw, the stop reports the pending list, not the replayed effects.
-        self.state.events.clear();
-        Ok(())
+        serde_json::from_value(self.job.answers()).unwrap_or_default()
     }
 
     /// Borrow the last stop until the next step.
-    pub fn state(&self) -> &State {
+    pub const fn state(&self) -> &State {
         &self.state
     }
 
@@ -1035,7 +714,7 @@ impl Cell {
     /// # Errors
     /// Returns an error for an unknown call or invalid report.
     pub fn resolve(&mut self, id: u32, value: impl Into<Value>) -> Result<&State, Error> {
-        self.settle(id, &value.into().to_string(), false)
+        self.settle_at(id, &value.into().to_string(), false, None)
     }
 
     /// Reject a tool promise with an error inside the cell.
@@ -1043,7 +722,7 @@ impl Cell {
     /// # Errors
     /// Returns an error for an unknown call or invalid report.
     pub fn reject(&mut self, id: u32, reason: impl Into<Value>) -> Result<&State, Error> {
-        self.settle(id, &reason.into().to_string(), true)
+        self.settle_at(id, &reason.into().to_string(), true, None)
     }
 
     /// Move a deterministic cell's clock to `now`, in milliseconds since the Unix epoch, then
@@ -1097,13 +776,11 @@ impl Cell {
         value: &serde_json::value::RawValue,
         failed: bool,
     ) -> Result<&State, Error> {
-        self.settle(id, value.get(), failed)
+        self.settle_at(id, value.get(), failed, None)
     }
 
-    fn settle(&mut self, id: u32, value: &str, failed: bool) -> Result<&State, Error> {
-        self.settle_at(id, value, failed, None)
-    }
-
+    // A rejection's reason reaches the guest as its message: a string as written, other JSON
+    // as its text.
     fn settle_at(
         &mut self,
         id: u32,
@@ -1111,54 +788,16 @@ impl Cell {
         failed: bool,
         now: Option<f64>,
     ) -> Result<&State, Error> {
-        self.usable()?;
-        self.settle_inner(id, value, failed, now)
-    }
-
-    // The `next` loop settles here while its pass holds the cell.
-    fn settle_inner(
-        &mut self,
-        id: u32,
-        value: &str,
-        failed: bool,
-        now: Option<f64>,
-    ) -> Result<&State, Error> {
-        if let Some(owner) = &self.owner {
-            owner.check()?;
+        if failed {
+            let message = match serde_json::from_str::<Value>(value) {
+                Ok(Value::String(text)) => text,
+                _ => value.to_owned(),
+            };
+            self.job.reject(id, &message, now)?;
+        } else {
+            self.job.resolve(id, value, now)?;
         }
-        if self.state.status != Status::Waiting {
-            return Err(Error::UnknownCall);
-        }
-        let index = self
-            .state
-            .pending
-            .iter()
-            .position(|call| call.id() == id)
-            .ok_or(Error::UnknownCall)?;
-        // The answer enters the tape before the step, whose synchronous calls follow it.
-        let kept = match &self.tape {
-            Some(tape) => {
-                let kept = answer(&self.state.pending, index, value, failed, now)?;
-                let mut held = tape.lock().map_err(|_poison| Error::InvalidReport)?;
-                held.answers.push(kept);
-                Some(held.answers.len() - 1)
-            }
-            None => None,
-        };
-        if let Some(time) = now {
-            self.handle.advance(time);
-        }
-        let status = self.handle.settle(id, value, failed);
-        if let (Err(_), Some(at), Some(tape)) = (&status, kept, &self.tape) {
-            // A failed settle records nothing.
-            if let Ok(mut held) = tape.lock() {
-                held.answers.remove(at);
-            }
-        }
-        let status = status?;
-        self.state.pending.remove(index);
-        self.settled += 1;
-        self.update(status)
+        self.refresh()
     }
 
     /// Resume execution for one slice.
@@ -1166,17 +805,8 @@ impl Cell {
     /// # Errors
     /// Returns an error outside a pause or on an invalid report.
     pub fn proceed(&mut self) -> Result<&State, Error> {
-        self.usable()?;
-        self.advance()
-    }
-
-    // The `next` loop proceeds here while its pass holds the cell.
-    fn advance(&mut self) -> Result<&State, Error> {
-        if self.state.status != Status::Paused {
-            return Err(Error::NotPaused);
-        }
-        let status = self.handle.proceed()?;
-        self.update(status)
+        self.job.proceed()?;
+        self.refresh()
     }
 
     /// Return the raw portable snapshot of a waiting or paused cell.
@@ -1184,119 +814,39 @@ impl Cell {
     /// # Errors
     /// Returns an error after termination or when the snapshot exceeds 8 MiB.
     pub fn snapshot(&mut self) -> Result<Vec<u8>, Error> {
-        self.usable()?;
-        if !matches!(self.state.status, Status::Waiting | Status::Paused) {
-            return Err(Error::Snapshot);
-        }
-        self.handle.snapshot()
+        self.job.snapshot()
     }
 
     /// Run the sandbox's tools and timers until every pending call is the host's, then borrow
     /// the state, or return `None` once the cell ends. No supplied call runs between returns, so
     /// a snapshot after `next` holds none. Settle at least one call before the next `next`, or
     /// it returns [`Error::Unanswered`]. The events gather every report since the last return.
-    /// A pass that fails or that the caller drops midway closes the cell.
     ///
     /// # Errors
     /// Returns an error on close, an unanswered pass or an invalid report.
     pub async fn next(&mut self) -> Result<Option<&State>, Error> {
-        self.usable()?;
-        let mut supplied = self.supplied.take().ok_or(Error::Denied)?;
-        self.passing = true;
-        let more = supplied.pass(self).await?;
-        self.passing = false;
-        self.supplied = Some(supplied);
-        Ok(more.then_some(&self.state))
+        if self.ended {
+            return Ok(None);
+        }
+        let stop = run::drive(&self.job, &self.shared, |_| (), None).await;
+        match stop {
+            Ok(run::Stop::Idle(state)) => {
+                self.state = State::parse(&state);
+                Ok(Some(&self.state))
+            }
+            Ok(run::Stop::Done(result)) => {
+                self.ended = true;
+                self.outcome = Some(run::outcome(&result));
+                Ok(None)
+            }
+            Err(RunError::Host(sandbox::HostError::Driver(error))) => Err(error),
+            Err(RunError::Cancelled { .. }) => Err(Error::Canceled),
+            Err(_) => Err(Error::Closed),
+        }
     }
 
     /// Take the outcome once [`Cell::next`] returns `None`, as an automatic run returns it.
     pub fn result(&mut self) -> Option<Result<Run, RunError>> {
-        self.supplied.as_mut()?.result.take()
-    }
-
-    fn usable(&self) -> Result<(), Error> {
-        if let Some(owner) = &self.owner {
-            owner.check()?;
-        }
-        if self.passing {
-            return Err(Error::Closed);
-        }
-        Ok(())
-    }
-
-    fn update(&mut self, status: Status) -> Result<&State, Error> {
-        self.steps += 1;
-        self.state.events.clear();
-        self.state.error = None;
-        self.state.value = None;
-        self.state.status = status;
-        if status == Status::Paused {
-            return Ok(&self.state);
-        }
-        // Never permit a second settlement after a report failed to decode.
-        self.state.status = Status::Failed;
-        let mut events = std::mem::take(&mut self.state.events);
-        let (error, value) = report::decode(self.handle.report(false)?, &mut events)?;
-        if status != Status::Waiting {
-            self.state.pending.clear();
-        } else if self.recover_pending {
-            // A pause inside a settlement can hide other calls from before the snapshot.
-            let mut waiting = Vec::new();
-            report::decode(self.handle.report(true)?, &mut waiting)?;
-            // A key the report writes again keeps only the report's later events.
-            let written: Vec<String> = events
-                .iter()
-                .filter_map(|event| match event {
-                    Event::Store { key, .. } => Some(key.clone()),
-                    _ => None,
-                })
-                .collect();
-            let mut stores = Vec::new();
-            self.state.pending.clear();
-            for event in waiting {
-                match event {
-                    Event::Call(call) => self.state.pending.push(call),
-                    Event::Store { ref key, .. }
-                        if self.waits == Waits::Restored && !written.contains(key) =>
-                    {
-                        stores.push(event);
-                    }
-                    _ => (),
-                }
-            }
-            stores.append(&mut events);
-            events = stores;
-            self.recover_pending = false;
-        } else {
-            for event in &events {
-                match event {
-                    Event::Call(call) => self.state.pending.push(call.clone()),
-                    Event::Cleared(id) => self.state.pending.retain(|call| call.id() != *id),
-                    _ => (),
-                }
-            }
-        }
-        // A host that owns time, or a restored cell's host, decides how long an idle cell waits.
-        let stalled =
-            status == Status::Waiting && self.state.pending.is_empty() && self.waits == Waits::Fail;
-        self.state.status = if stalled {
-            Status::Failed
-        } else if status == Status::Failed {
-            self.handle.limit()?.map_or(Status::Failed, Status::Limited)
-        } else {
-            status
-        };
-        self.state.events = events;
-        if self.state.status == Status::Ok {
-            self.state.value = value;
-        }
-        self.state.error = if stalled {
-            Some(Failure::from(
-                "The cell waits without a pending call.".to_owned(),
-            ))
-        } else {
-            error.map(Failure::from)
-        };
-        Ok(&self.state)
+        self.outcome.take()
     }
 }

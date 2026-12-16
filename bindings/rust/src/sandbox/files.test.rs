@@ -435,7 +435,7 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
         fresh,
         Commit::Committed {
             paths: [b"/work/log".to_vec()],
-            version: current.file.version.clone()
+            version: current.file.version
         }
     );
     let reset = sandbox.fs.write_text(Target::File(&current.file), "A")?;
@@ -781,8 +781,9 @@ fn observations_check_machine_freshness_range_and_coverage() -> Result<(), sandb
     ));
     assert_eq!(os.fs.read_file_utf8(b"a")?, "ybba");
     assert_eq!(os.fs.write_text(Target::Path("a"), "x")?, Commit::Conflict);
-    // Without a store an observation names one live machine and has no stored form.
-    assert_eq!(after.file.version.stored(), None);
+    // Every observation names the volume's incarnation, so it has a stored form even without a
+    // store.
+    assert!(after.file.version.stored().is_some());
     Ok(())
 }
 
@@ -1191,7 +1192,8 @@ fn guest_file_errors_hide_all_but_a_denial() -> Result<(), Box<dyn std::error::E
 fn node_requests_outside_the_protocol_are_denied() -> Result<(), Box<dyn std::error::Error>> {
     let owner =
         Sandbox::create(sandbox::Create::default().files(vec![("/work/f".into(), b"x".to_vec())]))?;
-    // The bridge throws one message for every request the volume or the policy declines.
+    // The bridge throws one message for every request the volume or the policy declines. A read
+    // outside the grants answers that nothing is there, so `existsSync` returns false.
     let run = wait(owner.js.exec(
         r"
         const requests = [
@@ -1209,7 +1211,10 @@ fn node_requests_outside_the_protocol_are_denied() -> Result<(), Box<dyn std::er
         }))
     ",
     ))?;
-    let denied = vec!["Host operation denied"; 16];
+    let mut denied = vec!["Host operation denied"; 16];
+    if let Some(read) = denied.get_mut(5) {
+        *read = "answered";
+    }
     assert_eq!(run.output, [Output::Text(json!(denied).to_string())]);
     assert_eq!(owner.fs.readdir(b".")?, [b"f".to_vec()]);
     Ok(())
