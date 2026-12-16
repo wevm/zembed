@@ -638,6 +638,7 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
         value: Some(json!(1)),
         message: None,
         now: None,
+        sync: false,
     });
     extra.extend(stored.first().cloned());
     for bad in [changed, moved, extra] {
@@ -652,6 +653,103 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
     let mut plain = sandbox.js.spawn("await tools.ask('x')")?;
     plain.resolve(1, Value::Null)?;
     assert_eq!(plain.take_answers(), [] as [Answer; 0]);
+    // Only the web feature's bridge carries synchronous tools.
+    #[cfg(feature = "web")]
+    replay_sync(seeded)?;
+    Ok(())
+}
+
+// Sync tool calls record in order with the others, in the first step and after a settle. A
+// replay answers them from the tape, and the action runs only past its end.
+#[cfg(feature = "web")]
+fn replay_sync(
+    seeded: impl Fn() -> SpawnOptions<'static>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let tracks = Arc::new(AtomicU32::new(0));
+    let counted = Arc::clone(&tracks);
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::tool("music").sync_action("track", move |input: String| {
+                counted.fetch_add(1, Ordering::SeqCst);
+                if input.is_empty() {
+                    return Err("empty".into());
+                }
+                Ok(json!(format!("{input}!")))
+            }),
+        ],
+        ..Default::default()
+    })?;
+    let source = "const k = tools.music.track('kick')
+const a = await tools.ask(k)
+let f = ''
+try { tools.music.track('') } catch (error) { f = error.message }
+const b = await tools.ask('end')
+text(JSON.stringify([k, a, f, b, tools.music.track('hat')]))";
+    let text = |events: &[Event]| {
+        events.iter().find_map(|event| match event {
+            Event::Output(Output::Text(text)) => Some(text.clone()),
+            _ => None,
+        })
+    };
+    let ended = Some(r#"["kick!",1,"Tool failed",2,"hat!"]"#.to_owned());
+    let mut cell = sandbox.js.spawn_with(source, seeded())?;
+    cell.resolve(1, 1)?;
+    let answers = cell.take_answers();
+    assert_eq!(text(&cell.resolve(2, 2)?.events), ended);
+    assert_eq!(tracks.load(Ordering::SeqCst), 3);
+    let kick = json!({ "id": 0, "input": "kick", "name": "music.track", "type": "tool" });
+    assert_eq!(
+        serde_json::to_value(&answers)?,
+        json!([
+            { "call": kick, "sync": true, "value": "kick!" },
+            { "call": { "id": 1, "input": "kick!", "name": "ask", "type": "tool" }, "value": 1 },
+            {
+                "call": { "id": 0, "input": "", "name": "music.track", "type": "tool" },
+                "message": "Tool failed",
+                "sync": true
+            }
+        ])
+    );
+    let stored: Vec<Answer> = serde_json::from_str(&serde_json::to_string(&answers)?)?;
+    let mut again = sandbox
+        .js
+        .spawn_with(source, seeded().answers(stored.clone()))?;
+    assert_eq!(again.state().pending.first().map(Call::id), Some(2));
+    assert_eq!(tracks.load(Ordering::SeqCst), 3);
+    assert_eq!(again.take_answers(), answers);
+    assert_eq!(text(&again.resolve(2, 2)?.events), ended);
+    assert_eq!(tracks.load(Ordering::SeqCst), 4);
+    // A changed sync input, a sync call the answers lack and a sync answer the run never asks
+    // for each diverge, in the first step and after a settle.
+    let mut snare = stored.clone();
+    if let Some(Answer {
+        call: Call::Tool { input, .. },
+        ..
+    }) = snare.first_mut()
+    {
+        *input = json!("snare");
+    }
+    let end = Answer {
+        call: Call::Tool {
+            id: 2,
+            tool: "ask".into(),
+            input: json!("end"),
+            omitted: false,
+        },
+        value: Some(Value::Null),
+        message: None,
+        now: None,
+        sync: false,
+    };
+    let [kick, asked, _] = <[Answer; 3]>::try_from(stored.clone()).map_err(|_| "3 answers")?;
+    let missing = vec![asked.clone(), stored.last().cloned().ok_or("no answer")?];
+    let unasked = vec![kick.clone(), kick.clone(), asked.clone()];
+    let late = vec![kick, asked, end];
+    for bad in [snare, missing, unasked, late] {
+        let spawned = sandbox.js.spawn_with(source, seeded().answers(bad));
+        assert_eq!(spawned.err(), Some(Error::Diverged));
+    }
+    assert_eq!(tracks.load(Ordering::SeqCst), 4);
     Ok(())
 }
 

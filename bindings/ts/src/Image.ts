@@ -30,7 +30,7 @@ export async function build(options: build.Options): Promise<Uint8Array> {
   const wasm = await Wasm.load(
     // Only modules with both parsers carry the builder. Their images restore in either.
     { ...(lib ? { lib } : {}), ...(module ? { module } : {}), typescript: true },
-    new Map(),
+    { policies: new Map() },
   )
   if (!wasm.zcc_image_build) throw new Errors.HostError('invalid-image', 'No image builder.')
   const parts = scripts.map((script) => new TextEncoder().encode(script))
@@ -85,7 +85,7 @@ export declare namespace build {
 export async function validate(image: Uint8Array, options: validate.Options = {}): Promise<void> {
   if (!(image instanceof Uint8Array)) throw new TypeError('Expected image bytes.')
   const { module } = options
-  await Wasm.load({ image, ...(module ? { module } : {}) }, new Map())
+  await Wasm.load({ image, ...(module ? { module } : {}) }, { policies: new Map() })
 }
 
 /** Image validation options. */

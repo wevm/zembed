@@ -840,6 +840,7 @@ impl JavaScript {
             random: self.shared.journal.as_ref().and_then(|j| j.random.clone()),
             private: false,
             tools: self.shared.sync_tools(&self.grants.capabilities.tools),
+            tape: None,
         };
         #[cfg(feature = "node")]
         let host = self.fs.workspace(host);
@@ -1009,6 +1010,7 @@ impl Sandbox {
                 random: options.random.clone(),
                 private: false,
                 tools: Arc::default(),
+                tape: None,
             }),
             budget: None,
             depth: 0,

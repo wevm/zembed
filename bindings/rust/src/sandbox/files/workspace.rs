@@ -20,6 +20,7 @@ impl Files {
             env: source.env.clone(),
             random: None,
             tools: std::sync::Arc::default(),
+            tape: None,
             host: Host {
                 cwd: source.host.cwd.clone(),
                 ..Host::default()

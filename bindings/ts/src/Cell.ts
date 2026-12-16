@@ -37,7 +37,10 @@ export type Call =
 
 /**
  * One settled call of a deterministic cell, as `takeAnswers` returns it. Store answers as JSON
- * and pass them to `spawn` to rerun the cell to the same stop.
+ * and pass them to `spawn` to rerun the cell to the same stop. A synchronous tool call is an
+ * answer with `sync: true`, in order with the others. Its call has id 0 and the name
+ * `tool.action`, and a failed one records the message `Tool failed`. Synchronous file reads
+ * and crypto bytes are not answers.
  */
 export type Answer =
   | {
@@ -45,6 +48,8 @@ export type Answer =
       call: Call
       /** Clock the host passed with the answer, if any. */
       now?: number
+      /** Present for a synchronous tool call, which a replay answers without the tool. */
+      sync?: true
       /** Value the call resolved with. Null for a timer. */
       value: Json
     }
@@ -55,6 +60,8 @@ export type Answer =
       message: string
       /** Clock the host passed with the answer, if any. */
       now?: number
+      /** Present for a synchronous tool call, which a replay answers without the tool. */
+      sync?: true
     }
 
 /** One call to text or image. */
@@ -317,7 +324,9 @@ export declare namespace spawn {
     /**
      * Settle these answers from `takeAnswers` in order before `spawn` returns, with the same
      * source, options and `deterministic`. Throws `diverged` when the run makes another call
-     * or ends first. Sync tools run again, and no async tool or timer runs. Spawn only.
+     * or ends first. A sync answer returns its reply to the guest's synchronous tool call, and a
+     * changed or missing one throws `diverged`. No tool or timer runs during the replay.
+     * Spawn only.
      */
     answers?: readonly Answer[]
     /**

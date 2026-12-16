@@ -74,6 +74,32 @@ pub const Random = struct {
     bytes: *const fn (?*anyopaque, []u8) bool,
 };
 
+// A deterministic cell's answers and its replay cursor. Settles and synchronous tool calls
+// share them, so they live on the heap at an address the adapter keeps across cell moves.
+const Tape = struct {
+    arena: Arena,
+    answers: std.ArrayList(Cell.Answered) = .empty,
+    /// The answers `spawn` replays, borrowed from its caller until it returns.
+    replay: []const Cell.Answered = &.{},
+    /// The next answer to replay. Settles and synchronous calls advance it in the run's order.
+    cursor: u32 = 0,
+    /// A synchronous call differed from the answer at the cursor. The replay fails after the step.
+    diverged: bool = false,
+
+    // Copies the answer into the arena, so it never borrows the caller's or the bridge's bytes.
+    fn keep(tape: *Tape, answer: Cell.Answered) Allocator.Error!void {
+        const arena = tape.arena.allocator();
+        try tape.answers.ensureUnusedCapacity(arena, 1);
+        var kept = answer;
+        kept.call.tool = try arena.dupe(u8, answer.call.tool);
+        kept.call.input = try arena.dupe(u8, answer.call.input);
+        kept.value = try arena.dupe(u8, answer.value);
+        if (answer.message) |message| kept.message = try arena.dupe(u8, message);
+        tape.answers.appendAssumeCapacity(kept);
+        assert(tape.answers.items.len != 0);
+    }
+};
+
 // The VM keeps this address across moves of the SDK cell. Only JSON crosses the bridge.
 const Adapter = struct {
     allocator: Allocator,
@@ -89,6 +115,8 @@ const Adapter = struct {
     policy: ?*const Sandbox.Policy = null,
     /// Synchronous tools this session turn keeps, by index into the owner's tools.
     kept: ?[]bool = null,
+    /// The deterministic cell's answers, which record and replay its synchronous tool calls.
+    tape: ?*Tape = null,
 
     // A session turn that names its tools keeps only those synchronous tools.
     fn keep(self: *Adapter, gpa: Allocator, tools: ?Sandbox.Names) Allocator.Error!void {
@@ -184,24 +212,60 @@ const Adapter = struct {
         for (spec.actions) |handler| {
             if (!eql(handler.name, method.string)) continue;
             const json = try std.json.Stringify.valueAlloc(gpa, input.array.items[2], .{});
-            const reply = handler.run(handler.context, self.io, .{
-                .sandbox = policy.borrow(),
+            const made: Call = .{
                 .id = 0,
-                .name = try gpa.print("{s}.{s}", .{ spec.name, handler.name }),
+                .tool = try gpa.print("{s}.{s}", .{ spec.name, handler.name }),
                 .input = json,
-                .omitted = false,
-                .allocator = gpa,
-            }) catch return out.writeAll("{\"failed\":true}");
-            switch (reply) {
-                .value => |value| {
-                    if (!(std.json.validate(gpa, value) catch false))
-                        return out.writeAll("{\"failed\":true}");
-                    return out.print("{{\"value\":{s}}}", .{value});
-                },
-                .message => return out.writeAll("{\"failed\":true}"),
+            };
+            const tape = self.tape orelse return self.run(handler, made, gpa, out);
+            // A replay returns the recorded reply without running the action.
+            if (tape.cursor < tape.replay.len) {
+                const recorded = tape.replay[tape.cursor];
+                const same = recorded.sync and eql(recorded.call.tool, made.tool) and
+                    (Cell.jsonEqual(gpa, recorded.call.input, made.input) catch false);
+                if (!same) {
+                    tape.diverged = true;
+                    return out.writeAll("{\"failed\":true}");
+                }
+                tape.cursor += 1;
+                try tape.keep(recorded);
+                if (recorded.message != null) return out.writeAll("{\"failed\":true}");
+                return out.print("{{\"value\":{s}}}", .{recorded.value});
             }
+            const start = out.end;
+            try self.run(handler, made, gpa, out);
+            const reply = out.buffered()[start..];
+            assert(reply.len != 0);
+            const failed = std.mem.eql(u8, reply, "{\"failed\":true}");
+            try tape.keep(.{
+                .call = made,
+                .sync = true,
+                .value = if (failed) "null" else reply["{\"value\":".len .. reply.len - 1],
+                .message = if (failed) "Tool failed" else null,
+            });
+            return;
         }
         return error.Denied;
+    }
+
+    fn run(self: Adapter, handler: Sandbox.Action, made: Call, gpa: Allocator, out: *Io.Writer) !void {
+        assert(made.id == 0);
+        const reply = handler.run(handler.context, self.io, .{
+            .sandbox = self.policy.?.borrow(),
+            .id = made.id,
+            .name = made.tool,
+            .input = made.input,
+            .omitted = false,
+            .allocator = gpa,
+        }) catch return out.writeAll("{\"failed\":true}");
+        switch (reply) {
+            .value => |value| {
+                if (!(std.json.validate(gpa, value) catch false))
+                    return out.writeAll("{\"failed\":true}");
+                return out.print("{{\"value\":{s}}}", .{value});
+            },
+            .message => return out.writeAll("{\"failed\":true}"),
+        }
     }
 
     fn fileOp(self: Adapter, gpa: Allocator, input: std.json.Value, out: *Io.Writer) !void {
@@ -450,7 +514,9 @@ pub const Options = struct {
     timers: Cell.Timers = .auto,
     /// Settle these answers from `Cell.takeAnswers` in order before `spawn` returns, with the
     /// same source, options and `deterministic`. A run that makes another call or ends first
-    /// returns `error.Diverged`. Sync tools run again, and no async tool or timer runs.
+    /// returns `error.Diverged`. A sync answer returns its reply to the guest's synchronous tool
+    /// call, and a changed or missing one returns `error.Diverged`. No tool or timer runs during
+    /// the replay.
     answers: []const Cell.Answered = &.{},
 };
 
@@ -529,7 +595,12 @@ const CellContext = struct {
     fn create(
         runtime: CellContext,
         options: SessionOptions,
-        first: ?struct { source: []const u8, typescript: ?bool, deterministic: ?Deterministic = null },
+        first: ?struct {
+            source: []const u8,
+            typescript: ?bool,
+            deterministic: ?Deterministic = null,
+            answers: []const Cell.Answered = &.{},
+        },
     ) Error!Cell {
         try runtime.check();
         var scoped = runtime;
@@ -566,7 +637,8 @@ const CellContext = struct {
                 if (seeded.seed == 0) return error.Limit;
                 if (!std.math.isFinite(seeded.started_at) or seeded.started_at < 0) return error.Limit;
                 cell.raw.setDeterministic(seeded.seed, seeded.started_at);
-                cell.record = true;
+                // The tape replays before the first step, which can make synchronous calls.
+                (try cell.record()).replay = turn.answers;
             }
             try cell.update(cell.raw.startWithLanguage(context, turn.source, runtime.language(turn.typescript)));
         } else {
@@ -1000,20 +1072,17 @@ pub const Cell = struct {
     settled: u64 = 0,
     timers: Timers = .auto,
     /// Only a deterministic cell records, since only its run repeats from the same answers.
-    record: bool = false,
-    recorded: Arena,
-    answers: std.ArrayList(Answered) = .empty,
+    tape: ?*Tape = null,
 
     fn init(runtime: CellContext, raw: backend.Cell) Error!Cell {
         var cell: Cell = .{
             .runtime = runtime,
             .raw = raw,
             .scratch = .init(runtime.allocator),
-            .recorded = .init(runtime.allocator),
-            // A thawed deterministic cell keeps recording. `create` sets it for a fresh one.
-            .record = raw.vm.deterministic,
         };
         errdefer cell.deinit();
+        // A thawed deterministic cell keeps recording. `create` records for a fresh one.
+        if (raw.vm.deterministic) _ = try cell.record();
         cell.raw.setSources(runtime.shared.sources());
         // Only the Node image supplies a module loader before the prelude starts.
         const policy = runtime.policy;
@@ -1028,6 +1097,7 @@ pub const Cell = struct {
             .env = runtime.shared.env,
             .names = policy.grants.env,
             .policy = policy,
+            .tape = cell.tape,
         };
         if (private) {
             const permissions = policy.grants.permissions.?;
@@ -1049,7 +1119,10 @@ pub const Cell = struct {
         while (cell.calls.items.len != 0) cell.remove(@intCast(cell.calls.items.len - 1));
         cell.calls.deinit(cell.runtime.allocator);
         cell.scratch.deinit();
-        cell.recorded.deinit();
+        if (cell.tape) |tape| {
+            tape.arena.deinit();
+            cell.runtime.allocator.destroy(tape);
+        }
         cell.raw.close();
         if (cell.adapter) |adapter| {
             if (adapter.kept) |kept| cell.runtime.allocator.free(kept);
@@ -1069,12 +1142,16 @@ pub const Cell = struct {
     pub const Rejection = struct { id: u32, message: []const u8, now: ?f64 = null };
 
     /// One settled call of a deterministic cell, named apart from the action result `Answer`. A rejection sets `message`, and `value` stays
-    /// `null`. `now` is the clock the host passed with the answer.
+    /// `null`. `now` is the clock the host passed with the answer. A synchronous tool call sets
+    /// `sync`: its call has id 0 and the name `tool.action`, and a failure records the message
+    /// `Tool failed`. Synchronous file reads and crypto bytes are not answers.
     pub const Answered = struct {
         call: Call,
         value: []const u8 = "null",
         message: ?[]const u8 = null,
         now: ?f64 = null,
+        /// A replay returns this reply to the guest's synchronous call without running the tool.
+        sync: bool = false,
     };
 
     /// Answers that `Cell.takeAnswers` moved out of a cell, all in one arena.
@@ -1106,31 +1183,57 @@ pub const Cell = struct {
     /// Moves out the answers settled since the last take, oldest first, including the loop's
     /// and those a replay settled. Empty unless the cell is deterministic.
     pub fn takeAnswers(cell: *Cell) Answers {
-        const taken: Answers = .{ .arena = cell.recorded, .items = cell.answers.items };
-        cell.recorded = .init(cell.runtime.allocator);
-        cell.answers = .empty;
-        assert(cell.answers.items.len == 0);
+        const gpa = cell.runtime.allocator;
+        const tape = cell.tape orelse return .{ .arena = .init(gpa), .items = &.{} };
+        const taken: Answers = .{ .arena = tape.arena, .items = tape.answers.items };
+        tape.arena = .init(gpa);
+        tape.answers = .empty;
+        assert(tape.answers.items.len == 0);
         return taken;
     }
 
-    /// Each answer must settle the call the run makes at that point, or the run diverged.
-    fn replay(cell: *Cell, answers: []const Answered) Error!void {
-        assert(cell.record);
-        for (answers) |answer| {
-            while (cell.current.status == .paused) try cell.proceed();
-            if (cell.current.status != .waiting) return error.Diverged;
+    // Records the cell's answers from now on. The adapter shares the tape for synchronous calls.
+    fn record(cell: *Cell) Error!*Tape {
+        assert(cell.tape == null);
+        const gpa = cell.runtime.allocator;
+        const tape = try gpa.create(Tape);
+        tape.* = .{ .arena = .init(gpa) };
+        cell.tape = tape;
+        if (cell.adapter) |adapter| adapter.tape = tape;
+        assert(cell.tape != null);
+        return tape;
+    }
+
+    /// Each answer must settle the call the run makes at that point, or the run diverged. The
+    /// guest's synchronous calls take sync answers from the tape during the steps.
+    fn replay(cell: *Cell) Error!void {
+        const tape = cell.tape.?;
+        const answers = tape.replay;
+        assert(answers.len != 0);
+        defer tape.replay = &.{};
+        if (tape.diverged) return error.Diverged;
+        while (tape.cursor < answers.len) {
+            while (cell.current.status == .paused) {
+                try cell.proceed();
+                if (tape.diverged) return error.Diverged;
+            }
+            const answer = answers[tape.cursor];
+            // A sync answer at the cursor while the run waits is a call the run never made.
+            if (answer.sync or cell.current.status != .waiting) return error.Diverged;
             const index = cell.find(answer.call.id) orelse return error.Diverged;
             if (!try sameCall(cell.runtime.allocator, cell.calls.items[index], answer.call))
                 return error.Diverged;
+            tape.cursor += 1;
             if (answer.message) |message| {
                 try cell.reject(.{ .id = answer.call.id, .message = message, .now = answer.now });
             } else {
                 try cell.resolve(.{ .id = answer.call.id, .value = answer.value, .now = answer.now });
             }
+            if (tape.diverged) return error.Diverged;
         }
         // As after a thaw, the stop reports the pending list, not the replayed effects.
         cell.current.events = &.{};
-        assert(cell.answers.items.len >= answers.len);
+        assert(tape.answers.items.len >= answers.len);
     }
 
     fn sameCall(gpa: std.mem.Allocator, call: Call, recorded: Call) Error!bool {
@@ -1424,10 +1527,12 @@ pub const Cell = struct {
         if (cell.closed()) return error.Closed;
         if (cell.current.status != .waiting) return error.UnknownCall;
         const index = cell.find(id) orelse return error.UnknownCall;
-        // The answer is copied before the engine reads it, so a failed copy settles nothing.
-        if (cell.record) try cell.keep(cell.calls.items[index], .{ .value = value, .failed = failed, .now = now });
-        errdefer if (cell.record) {
-            _ = cell.answers.pop();
+        // The answer is copied before the engine reads it, so a failed copy settles nothing. It
+        // enters the tape before the step, whose synchronous calls follow it.
+        const at = if (cell.tape) |tape| tape.answers.items.len else 0;
+        if (cell.tape) |tape| try keepReply(tape, cell.calls.items[index], .{ .value = value, .failed = failed, .now = now });
+        errdefer if (cell.tape) |tape| {
+            _ = tape.answers.orderedRemove(at);
         };
         if (now) |time| cell.raw.advance(time);
         const status = try cell.raw.resolve(id, value, failed);
@@ -1438,24 +1543,15 @@ pub const Cell = struct {
 
     const Reply = struct { value: []const u8, failed: bool, now: ?f64 };
 
-    fn keep(cell: *Cell, call: Call, reply: Reply) Error!void {
-        const arena = cell.recorded.allocator();
-        try cell.answers.ensureUnusedCapacity(arena, 1);
-        var kept: Answered = .{ .call = .{
-            .id = call.id,
-            .tool = try arena.dupe(u8, call.tool),
-            .input = try arena.dupe(u8, call.input),
-            .omitted = call.omitted,
-            .timer_ms = call.timer_ms,
-        }, .now = reply.now };
+    fn keepReply(tape: *Tape, call: Call, reply: Reply) Error!void {
+        var kept: Answered = .{ .call = call, .now = reply.now };
         if (reply.failed) {
             // The caller frees `reply.value`, so the message never borrows it.
-            kept.message = std.json.parseFromSliceLeaky([]const u8, arena, reply.value, .{
+            kept.message = std.json.parseFromSliceLeaky([]const u8, tape.arena.allocator(), reply.value, .{
                 .allocate = .alloc_always,
             }) catch return error.InvalidJson;
-        } else kept.value = try arena.dupe(u8, reply.value);
-        cell.answers.appendAssumeCapacity(kept);
-        assert(cell.answers.items.len != 0);
+        } else kept.value = reply.value;
+        try tape.keep(kept);
     }
 
     fn find(cell: *const Cell, id: u32) ?u32 {
@@ -3102,6 +3198,11 @@ pub const Sandbox = struct {
 
         /// The caller owns the manual cell. The machine and grants must outlive it.
         pub fn spawn(self: *const JavaScript, source: []const u8, options: Options) Error!Cell {
+            if (options.answers.len != 0 and options.deterministic == null) return error.Limit;
+            // A sync answer's value reaches the guest as is, so it must be JSON.
+            for (options.answers) |answer| if (answer.sync) {
+                if (!try std.json.validate(self.session.runtime.allocator, answer.value)) return error.InvalidJson;
+            };
             var cell = try self.session.runtime.create(.{
                 .all_tools = options.all_tools,
                 .bytes = options.bytes,
@@ -3109,13 +3210,15 @@ pub const Sandbox = struct {
                 .limits = options.limits,
                 .stored = options.stored,
                 .storage_bytes = options.storage_bytes,
-            }, .{ .source = source, .typescript = options.typescript, .deterministic = options.deterministic });
+            }, .{
+                .source = source,
+                .typescript = options.typescript,
+                .deterministic = options.deterministic,
+                .answers = options.answers,
+            });
             errdefer cell.deinit();
             cell.timers = options.timers;
-            if (options.answers.len != 0) {
-                if (options.deterministic == null) return error.Limit;
-                try cell.replay(options.answers);
-            }
+            if (options.answers.len != 0) try cell.replay();
             return cell;
         }
 

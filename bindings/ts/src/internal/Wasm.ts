@@ -3,7 +3,7 @@
  * @module
  */
 import type * as Fs from 'node:fs/promises'
-import type { CellOptions } from '../Cell.js'
+import type { CellOptions, Json } from '../Cell.js'
 import * as Errors from '../Errors.js'
 import * as Policy from './Policy.js'
 
@@ -76,11 +76,23 @@ export function stamp(image: Uint8Array) {
   return { intl: (word & 4) !== 0, lib: word & 3 }
 }
 
+/**
+ * Answers one synchronous tool request of a cell in place of its policy. `run` dispatches the
+ * request to the policy's tool and returns its reply.
+ */
+export type Hook = (input: unknown, run: () => Json) => Json
+
 /** Instantiate one WASI reactor per sandbox. */
 export async function load(
   options: CellOptions & Pick<Policy.Defaults, 'clock' | 'random'>,
-  policies: Map<number, Policy.Bound>,
+  cells: {
+    /** Each deterministic cell's hook for its synchronous tool requests. */
+    hooks?: Map<number, Hook>
+    /** Each cell's host policy for its synchronous library requests. */
+    policies: Map<number, Policy.Bound>
+  },
 ): Promise<Exports> {
+  const { hooks, policies } = cells
   let lib = 0
   let intl = false
   for (const name of options.lib ?? []) {
@@ -112,7 +124,12 @@ export async function load(
     if (!policy) return 0
     try {
       const json = decoder.decode(new Uint8Array(memory.buffer, ptr >>> 0, len))
-      const reply = JSON.stringify(Policy.dispatch(policy, JSON.parse(json)))
+      const request: unknown = JSON.parse(json)
+      const run = () => Policy.dispatch(policy, request)
+      // A deterministic cell records and replays its tool requests. Files and bytes pass by.
+      const hook = hooks?.get(cell >>> 0)
+      const tool = hook && Array.isArray(request) && request[0] === 'tool'
+      const reply = JSON.stringify(tool ? hook(request[1], run) : run())
       if (!reply || reply.length > capacity) return 0
       const bytes = new Uint8Array(memory.buffer, out >>> 0, capacity)
       const { read, written } = encoder.encodeInto(reply, bytes)

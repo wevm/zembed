@@ -524,15 +524,35 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
   })
 
   test('replays a deterministic cell from its answers or reports where it diverged', async () => {
+    const tracks: Json[] = []
     await using sandbox = await Sandbox.create({
-      tools: [tool({ name: 'math', actions: { price: (input) => Number(input) * 21 } })],
+      tools: [
+        javascript({ lib: ['web'] }),
+        tool({ name: 'math', actions: { price: (input) => Number(input) * 21 } }),
+        tool({
+          actions: {
+            track(input) {
+              tracks.push(input)
+              if (!input) throw new Error('empty')
+              return `${input}!`
+            },
+          },
+          name: 'music',
+          sync: true,
+        }),
+      ],
     })
-    const source = `const r = Math.random()
+    // The first sync call runs in the first step, the failed one after a settle.
+    const source = `const k = tools.music.track('kick')
+const r = Math.random()
 const a = await tools.math.price(2)
 let e = ''
 try { await tools.ask('x') } catch (error) { e = error.message }
+let f = ''
+try { tools.music.track('') } catch (error) { f = error.message }
 const b = await tools.ask({ n: a })
-text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))`
+const end = await tools.ask('end')
+text(JSON.stringify([k, r, a, e, f, b, Date.now(), end, tools.music.track('hat')]))`
     const deterministic = { seed: 7, startedAt: 1000 }
     const cell = sandbox.js.spawn(source, { deterministic })
     let answers: ReturnType<Cell['takeAnswers']> = []
@@ -547,12 +567,17 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))`
       cell.resolve({ id, value: 'done' })
     }
     const output = cell.result?.output
-    // The loop's own answer to the supplied price call is recorded with the host's answers.
+    // The loop's own answer to the supplied price call is recorded with the host's answers, and
+    // each sync tool call in the order the guest made it.
+    const kick = { id: 0, input: 'kick', name: 'music.track', type: 'tool' } as const
     expect(answers).toStrictEqual([
+      { call: kick, sync: true, value: 'kick!' },
       { call: { id: 1, input: 2, name: 'math.price', type: 'tool' }, value: 42 },
       { call: { id: 2, input: 'x', name: 'ask', type: 'tool' }, message: 'no' },
+      { call: { ...kick, input: '' }, message: 'Tool failed', sync: true },
       { call: { id: 3, input: { n: 42 }, name: 'ask', type: 'tool' }, now: 3000, value: 5 },
     ])
+    expect(tracks).toStrictEqual(['kick', '', 'hat'])
     // The answers survive JSON, and the replay stops at the call the original run waited on.
     const stored = JSON.parse(JSON.stringify(answers)) as typeof answers
     const again = sandbox.js.spawn(source, { answers: stored, deterministic })
@@ -562,23 +587,41 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))`
       status: 'waiting',
     })
     expect(again.takeAnswers()).toStrictEqual(answers)
+    // The replay answers the sync calls from the tape. Past its end, the tool runs again.
+    expect(tracks).toStrictEqual(['kick', '', 'hat'])
     expect(again.resolve({ id: 4, value: 'done' }).events).toStrictEqual(output)
+    expect(tracks).toStrictEqual(['kick', '', 'hat', 'hat'])
+    expect(again.takeAnswers()).toStrictEqual([
+      { call: { id: 4, input: 'end', name: 'ask', type: 'tool' }, value: 'done' },
+      { call: { ...kick, input: 'hat' }, sync: true, value: 'hat!' },
+    ])
     again.close()
 
-    const changed = [stored[0]!, { ...stored[1]!, call: { ...stored[1]!.call, input: 'y' } }]
-    const moved = [{ ...stored[0]!, call: { ...stored[0]!.call, id: 2 } }]
+    const changed = [
+      stored[0]!,
+      stored[1]!,
+      { ...stored[2]!, call: { ...stored[2]!.call, input: 'y' } },
+    ]
+    const moved = [stored[0]!, { ...stored[1]!, call: { ...stored[1]!.call, id: 2 } }]
     const extra = [
       ...stored,
       { call: { id: 4, input: 'end', name: 'ask', type: 'tool' as const }, value: 1 },
       stored[0]!,
     ]
-    for (const list of [changed, moved, extra])
+    // A changed sync input, a sync call the answers lack and a sync answer the run never asks
+    // for each diverge, in the first step and after a settle.
+    const snare = [{ ...stored[0]!, call: { ...kick, input: 'snare' } }, ...stored.slice(1)]
+    const missing = stored.slice(1)
+    const unasked = [stored[0]!, stored[0]!, ...stored.slice(1)]
+    const late = [...stored.slice(0, 3), ...stored.slice(4)]
+    for (const list of [changed, moved, extra, snare, missing, unasked, late])
       expect(() => sandbox.js.spawn(source, { answers: list, deterministic })).toThrow(
         expect.objectContaining({ code: 'diverged' }),
       )
     expect(() => sandbox.js.spawn(source, { answers: stored })).toThrow(
       expect.objectContaining({ code: 'invalid-limit' }),
     )
+    expect(tracks).toStrictEqual(['kick', '', 'hat', 'hat'])
     // A cell without a seed records nothing.
     const plain = sandbox.js.spawn("await tools.ask('x')")
     plain.resolve({ id: 1, value: null })

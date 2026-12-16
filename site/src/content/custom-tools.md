@@ -319,7 +319,7 @@ let result = sandbox
 assert_eq!(result.output, [zembed::Output::Text("0,1".into())]);
 ```
 
-The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a promise or an invalid value raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells receive none, though their `for await` loop runs async actions. A Rust tool cannot mix sync and async actions.
+The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a promise or an invalid value raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells receive them too, and a [deterministic cell](#manual) records each call's answer. A Rust tool cannot mix sync and async actions.
 
 **Handler limits.** A sandbox shares 256 handler slots across all its views. A direct call reports `limit` while every slot is busy. In TypeScript, a handler that ignores its `signal` keeps its slot until it returns.
 

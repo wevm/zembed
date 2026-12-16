@@ -1349,6 +1349,85 @@ test "spawn: replays a deterministic cell from its answers or returns Diverged" 
     var none = plain.takeAnswers();
     defer none.deinit();
     try expectEqual(0, none.items.len);
+    // Only the Node image carries the bridge that synchronous tools need.
+    if (config.node) try replaySync(seeded);
+}
+
+const Music = struct {
+    tracks: u32 = 0,
+
+    // Count each run, so a replay that runs the action again shows in the count.
+    fn track(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Music = @ptrCast(@alignCast(ctx.?));
+        self.tracks += 1;
+        if (std.mem.eql(u8, call.input, "\"\"")) return .{ .message = "empty" };
+        if (std.mem.eql(u8, call.input, "\"kick\"")) return .{ .value = "\"kick!\"" };
+        return .{ .value = "\"hat!\"" };
+    }
+};
+
+// Sync tool calls record in order with the others, in the first step and after a settle. A
+// replay answers them from the tape, and the action runs only past its end.
+fn replaySync(seeded: sdk.Deterministic) !void {
+    var music: Music = .{};
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "music",
+        .sync = true,
+        .actions = &.{.{ .name = "track", .run = Music.track, .context = &music }},
+    })} });
+    defer box.deinit();
+    const source =
+        \\const k = tools.music.track('kick')
+        \\const a = await tools.ask(k)
+        \\let f = ''
+        \\try { tools.music.track('') } catch (error) { f = error.message }
+        \\const b = await tools.ask('end')
+        \\text(JSON.stringify([k, a, f, b, tools.music.track('hat')]))
+    ;
+    var cell = try box.js.spawn(source, .{ .deterministic = seeded });
+    defer cell.deinit();
+    try cell.resolve(.{ .id = 1, .value = "1" });
+    var answers = cell.takeAnswers();
+    defer answers.deinit();
+    try cell.resolve(.{ .id = 2, .value = "2" });
+    try host.expectEvent(cell.state().events, 0, "[\"kick!\",1,\"Tool failed\",2,\"hat!\"]");
+    try expectEqual(3, music.tracks);
+    const list = answers.items;
+    try expectEqual(3, list.len);
+    try expect(list[0].sync);
+    try expectEqual(0, list[0].call.id);
+    try expectEqualStrings("music.track", list[0].call.tool);
+    try expectEqualStrings("\"kick\"", list[0].call.input);
+    try expectEqualStrings("\"kick!\"", list[0].value);
+    try expect(!list[1].sync);
+    try expectEqualStrings("\"kick!\"", list[1].call.input);
+    try expect(list[2].sync);
+    try expectEqualStrings("\"\"", list[2].call.input);
+    try expectEqualStrings("Tool failed", list[2].message.?);
+
+    var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = list });
+    defer again.deinit();
+    try expectEqual(2, again.state().pending[0].id);
+    try expectEqual(3, music.tracks);
+    var replayed = again.takeAnswers();
+    defer replayed.deinit();
+    try expectEqual(3, replayed.items.len);
+    try expect(replayed.items[2].sync);
+    try again.resolve(.{ .id = 2, .value = "2" });
+    try host.expectEvent(again.state().events, 0, "[\"kick!\",1,\"Tool failed\",2,\"hat!\"]");
+    try expectEqual(4, music.tracks);
+
+    // A changed sync input, a sync call the answers lack and a sync answer the run never asks
+    // for each diverge, in the first step and after a settle.
+    var snare = list[0..3].*;
+    snare[0].call.input = "\"snare\"";
+    const end: sdk.Cell.Answered = .{ .call = .{ .id = 2, .tool = "ask", .input = "\"end\"" } };
+    const bad = [_][]const sdk.Cell.Answered{
+        &snare, list[1..], &.{ list[0], list[0], list[1] }, &.{ list[0], list[1], end },
+    };
+    for (bad) |answered|
+        try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = answered }));
+    try expectEqual(4, music.tracks);
 }
 
 test "spawn: next needs an answer each pass, and manual timers stay with the host" {

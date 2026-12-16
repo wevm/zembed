@@ -1,6 +1,9 @@
 //! Restrict synchronous library requests to a cell's explicit host capabilities.
-use crate::{Random, Value, json};
-use std::{collections::BTreeMap, sync::Arc};
+use crate::{Call, Random, Tape, Value, json};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
 
 /// The private volume's answer to one virtual filesystem request, in base64 payloads.
 pub(crate) type Workspace = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
@@ -71,6 +74,8 @@ pub(crate) struct Adapter {
     pub(crate) private: bool,
     /// Granted synchronous tools. A session turn that names its tools keeps only those.
     pub(crate) tools: Arc<crate::sandbox::SyncTools>,
+    /// The deterministic cell's answers, which record and replay its synchronous tool calls.
+    pub(crate) tape: Option<Arc<Mutex<Tape>>>,
 }
 
 impl Adapter {
@@ -91,14 +96,32 @@ impl Adapter {
             return None;
         }
         let value = parts.pop()?;
-        let handler = self
-            .tools
-            .get(parts.first()?.as_str()?)?
-            .get(parts.get(1)?.as_str()?)?;
-        Some(match handler(value) {
-            Ok(value) => json!({ "value": value }),
-            Err(_) => json!({ "failed": true }),
-        })
+        let (tool, action) = (parts.first()?.as_str()?, parts.get(1)?.as_str()?);
+        let handler = self.tools.get(tool)?.get(action)?;
+        let Some(tape) = &self.tape else {
+            return Some(match handler(value) {
+                Ok(value) => json!({ "value": value }),
+                Err(_) => json!({ "failed": true }),
+            });
+        };
+        let call = Call::Tool {
+            id: 0,
+            tool: format!("{tool}.{action}"),
+            input: value.clone(),
+            omitted: false,
+        };
+        // A replay returns the recorded reply without running the action.
+        if let Some(reply) = tape.lock().ok()?.replayed(&call) {
+            return Some(reply);
+        }
+        // The action runs without the lock, and its answer follows any it recorded first.
+        let answered = handler(value).ok();
+        let reply = match &answered {
+            Some(value) => json!({ "value": value }),
+            None => json!({ "failed": true }),
+        };
+        tape.lock().ok()?.keep(call, answered);
+        Some(reply)
     }
 
     pub(crate) fn answer(&self, request: &[u8], capacity: u32) -> Option<Vec<u8>> {

@@ -173,6 +173,8 @@ type Owner = {
   narrow(tools?: readonly string[]): void
   close(): void
   exclusive<T>(operation: () => T): T
+  /** Route the cell's synchronous tool requests through `hook`. */
+  hook(hook: Wasm.Hook): void
   live(): number
   wasm: Wasm.Exports
 }
@@ -214,6 +216,9 @@ function open(
   const pending = new Map<number, Call>()
   // Only a deterministic cell records, since only its run repeats from the same answers.
   const answers: Answer[] = []
+  // A replay moves one cursor through the answers. Settles and sync tool calls share it.
+  const tape = { cursor: 0, diverged: false, list: options.answers ?? [] }
+  if (options.record) owner.hook(sync)
   let recover = options.restored === 'paused'
   // The loop owns supplied calls while it waits on them, so a snapshot never sees them.
   let work: ReturnType<typeof Driver.queue> | undefined
@@ -298,23 +303,60 @@ function open(
     state = { ...state, events: [] }
   }
 
-  // Each answer must settle the call the run makes at that point, or the run diverged.
+  // Each answer must settle the call the run makes at that point, or the run diverged. Sync
+  // answers leave the tape during the steps, since the guest's synchronous calls read them.
   function replay(list: readonly Answer[]) {
-    for (const [index, recorded] of list.entries()) {
-      while (state.status === 'paused') state = step(() => wasm.zcc_proceed(handle))
+    diverged()
+    while (tape.cursor < list.length) {
+      while (state.status === 'paused') {
+        state = step(() => wasm.zcc_proceed(handle))
+        diverged()
+      }
+      const index = tape.cursor
+      const recorded = list[index]!
       const id = recorded.call.id
-      const call = state.status === 'waiting' ? pending.get(id) : undefined
+      const call = state.status === 'waiting' && !recorded.sync ? pending.get(id) : undefined
       if (!call)
         throw new Errors.HostError('diverged', `Answer ${index} finds no pending call ${id}.`)
       if (!same(call, recorded.call))
         throw new Errors.HostError('diverged', `Answer ${index} differs from call ${id}.`)
+      tape.cursor++
       settle(
         id,
         'message' in recorded
           ? { failed: 1, now: recorded.now, value: recorded.message }
           : { failed: 0, now: recorded.now, value: recorded.value },
       )
+      diverged()
     }
+  }
+
+  function diverged() {
+    if (tape.diverged)
+      throw new Errors.HostError('diverged', 'A synchronous tool call differs from its answer.')
+  }
+
+  // A replay returns the recorded reply without running the tool. Past the tape, the tool runs.
+  function sync(input: unknown, run: () => Json): Json {
+    if (!Array.isArray(input) || input.length !== 3) return run()
+    const [name, action, given] = input as [unknown, unknown, Json]
+    if (typeof name !== 'string' || typeof action !== 'string') return run()
+    const call: Call = { id: 0, input: given, name: `${name}.${action}`, type: 'tool' }
+    const recorded = tape.list[tape.cursor]
+    if (recorded && (!recorded.sync || !same(call, recorded.call))) {
+      tape.diverged = true
+      return { failed: true }
+    }
+    if (recorded) tape.cursor++
+    const reply = recorded ? ('message' in recorded ? null : { value: recorded.value }) : run()
+    // The bridge's reply is `{ value }` or `{ failed: true }`, and the guest throws on failure.
+    const value = reply && typeof reply === 'object' && 'value' in reply ? reply.value : undefined
+    answers.push({
+      call,
+      ...(value === undefined ? { message: 'Tool failed' } : { value }),
+      sync: true,
+    })
+    return value === undefined ? { failed: true } : { value }
   }
 
   // Supplied calls and timers run only here. Each yield leaves nothing of Zembed's in flight,
@@ -697,13 +739,16 @@ function session(handle: Owner, options: { defaults: Policy.Defaults; phase?: nu
 
 async function reactor(defaults: Policy.Defaults) {
   const policies = new Map<number, Policy.Bound>()
-  const wasm = await Wasm.load(defaults, policies)
+  // A policy entry changes with each session turn's tools, so hooks keep their own map.
+  const hooks = new Map<number, Wasm.Hook>()
+  const wasm = await Wasm.load(defaults, { hooks, policies })
   let entered = false
   // A synchronous provider can close its owner from a wasm import. Free only after return.
   function release() {
     if (entered) return
     for (const handle of policies.keys()) wasm.zcc_close(handle)
     policies.clear()
+    hooks.clear()
   }
   defaults.signal.addEventListener('abort', release, { once: true })
   function exclusive<T>(operation: () => T): T {
@@ -739,10 +784,14 @@ async function reactor(defaults: Policy.Defaults) {
       },
       close() {
         if (!handle) return
+        hooks.delete(handle >>> 0)
         if (!sandbox || policies.delete(handle >>> 0)) wasm.zcc_close(handle)
         handle = 0
       },
       exclusive,
+      hook(hook) {
+        if (handle) hooks.set(handle >>> 0, hook)
+      },
       live() {
         if (!handle || (sandbox && defaults.signal.aborted))
           throw new Errors.HostError('closed', 'Cell is closed.')

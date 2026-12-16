@@ -18,7 +18,11 @@ pub use run::{ActionError, EventHandler, ExecOptions, Run, RunError};
 pub use sandbox::Sandbox;
 pub use serde_json::{Value, json};
 pub use session::{Session, SessionOptions, Sessions, Turn, TurnLimits, TurnOptions};
-use std::{collections::BTreeMap, fmt, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fmt,
+    sync::{Arc, Mutex},
+};
 
 /// Replaces `Date` and `performance.now()` in every run, for example with a replay journal.
 #[derive(Clone)]
@@ -250,12 +254,16 @@ pub struct SpawnOptions<'a> {
     pub timers: Timers,
     /// Settle these answers from [`Cell::take_answers`] in order before spawn returns, with the
     /// same source, options and `deterministic`. A run that makes another call or ends first
-    /// returns [`Error::Diverged`]. Sync tools run again, and no async tool or timer runs.
+    /// returns [`Error::Diverged`]. A sync answer returns its reply to the guest's synchronous
+    /// tool call, and a changed or missing one returns [`Error::Diverged`]. No tool or timer
+    /// runs during the replay.
     pub answers: Vec<Answer>,
 }
 
 /// One settled call of a deterministic cell. Its JSON form matches the TypeScript `Answer`,
-/// so answers move between the TypeScript and Rust SDKs.
+/// so answers move between the TypeScript and Rust SDKs. A synchronous tool call sets `sync`:
+/// its call has id 0 and the name `tool.action`, and a failure records the message
+/// `Tool failed`. Synchronous file reads and crypto bytes are not answers.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Answer {
     /// The call as the cell made it.
@@ -269,6 +277,71 @@ pub struct Answer {
     /// The clock the host passed with the answer, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub now: Option<f64>,
+    /// A replay returns this reply to the guest's synchronous call without running the tool.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sync: bool,
+}
+
+/// A deterministic cell's answers and its replay cursor. Settles and synchronous tool calls
+/// share them, so the cell and its adapter hold one tape.
+#[derive(Default)]
+pub(crate) struct Tape {
+    answers: Vec<Answer>,
+    /// The answers `spawn` replays, until it returns.
+    replay: Vec<Answer>,
+    /// The next answer to replay. Settles and synchronous calls advance it in the run's order.
+    cursor: usize,
+    /// A synchronous call differed from the answer at the cursor. The replay fails after the step.
+    diverged: bool,
+}
+
+impl Tape {
+    /// The recorded reply to a synchronous call during a replay, or `None` past the tape's end.
+    #[cfg(feature = "web")]
+    pub(crate) fn replayed(&mut self, call: &Call) -> Option<Value> {
+        let recorded = self.replay.get(self.cursor)?;
+        if !recorded.sync || recorded.call != *call {
+            self.diverged = true;
+            return Some(json!({ "failed": true }));
+        }
+        let recorded = recorded.clone();
+        self.cursor += 1;
+        let reply = match &recorded.message {
+            Some(_) => json!({ "failed": true }),
+            None => json!({ "value": recorded.value.clone().unwrap_or(Value::Null) }),
+        };
+        self.answers.push(recorded);
+        Some(reply)
+    }
+
+    /// Record a synchronous call the tool answered.
+    #[cfg(feature = "web")]
+    pub(crate) fn keep(&mut self, call: Call, value: Option<Value>) {
+        let message = value.is_none().then(|| "Tool failed".to_owned());
+        self.answers.push(Answer {
+            call,
+            value,
+            message,
+            now: None,
+            sync: true,
+        });
+    }
+}
+
+// Record a deterministic cell's answers. The adapter shares the tape for synchronous calls.
+fn record(handle: &mut native::Handle, replay: Vec<Answer>) -> Arc<Mutex<Tape>> {
+    let tape = Arc::new(Mutex::new(Tape {
+        replay,
+        ..Tape::default()
+    }));
+    #[cfg(feature = "web")]
+    handle.set_host(Arc::new(providers::Adapter {
+        tape: Some(Arc::clone(&tape)),
+        ..(*handle.host()).clone()
+    }));
+    #[cfg(not(feature = "web"))]
+    let _ = handle;
+    tape
 }
 
 /// Who fires a cell's timers inside [`Cell::next`].
@@ -608,16 +681,20 @@ impl sandbox::JavaScript {
             return Err(Error::Limit);
         }
         let (mut handle, context) = self.allocate(options_for_cell, previous, false)?;
+        let replaying = !options.answers.is_empty();
+        let mut tape = None;
         if let Some(seeded) = options.deterministic {
             handle.deterministic(seeded.seed, seeded.started_at)?;
+            // The tape replays before the first step, which can make synchronous calls.
+            tape = Some(record(&mut handle, options.answers));
         }
         let status = handle.spawn(source, self.shared.language(options.typescript), &context)?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.supplied = self.supplied(options.timers);
-        cell.record = options.deterministic.is_some();
+        cell.tape = tape;
         cell.update(status)?;
-        if !options.answers.is_empty() {
-            cell.replay(&options.answers)?;
+        if replaying {
+            cell.replay()?;
         }
         Ok(cell)
     }
@@ -667,7 +744,8 @@ impl sandbox::JavaScript {
             },
             ordered: true,
             grants: session.then(|| self.names()),
-            sync: session.then(|| self.sync_names()),
+            // Manual cells take the granted synchronous tools too, as in the other SDKs.
+            sync: Some(self.sync_names()),
             all_tools: options.all_tools,
             context: inputs.context.as_deref(),
             bytes: &inputs.bytes,
@@ -720,10 +798,14 @@ impl sandbox::JavaScript {
         )?;
         let mut handle = handle;
         handle.journal(self.shared.journal.as_ref());
+        // A thawed deterministic cell keeps recording. Bit 0x40 beside the phase marks it.
+        let tape = snapshot
+            .get(8)
+            .is_some_and(|byte| byte & 0x40 != 0)
+            .then(|| record(&mut handle, Vec::new()));
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.supplied = self.supplied(Timers::Auto);
-        // A thawed deterministic cell keeps recording. Bit 0x40 beside the phase marks it.
-        cell.record = snapshot.get(8).is_some_and(|byte| byte & 0x40 != 0);
+        cell.tape = tape;
         if status != Status::Ok {
             cell.recover_pending = status == Status::Paused;
             cell.update(status)?;
@@ -758,6 +840,7 @@ fn answer(
         value,
         message,
         now,
+        sync: false,
     })
 }
 
@@ -775,8 +858,7 @@ pub struct Cell {
     steps: u64,
     settled: u64,
     /// Only a deterministic cell records, since only its run repeats from the same answers.
-    record: bool,
-    answers: Vec<Answer>,
+    tape: Option<Arc<Mutex<Tape>>>,
 }
 
 impl Cell {
@@ -795,24 +877,46 @@ impl Cell {
             passing: false,
             steps: 0,
             settled: 0,
-            record: false,
-            answers: Vec::new(),
+            tape: None,
         }
     }
 
     /// Move out the answers settled since the last take, oldest first, including the loop's and
     /// those a replay settled. Empty unless the cell is deterministic.
     pub fn take_answers(&mut self) -> Vec<Answer> {
-        std::mem::take(&mut self.answers)
+        self.tape
+            .as_ref()
+            .and_then(|tape| {
+                tape.lock()
+                    .ok()
+                    .map(|mut tape| std::mem::take(&mut tape.answers))
+            })
+            .unwrap_or_default()
     }
 
-    // Each answer must settle the call the run makes at that point, or the run diverged.
-    fn replay(&mut self, answers: &[Answer]) -> Result<(), Error> {
-        for answer in answers {
-            while self.state.status == Status::Paused {
+    // Each answer must settle the call the run makes at that point, or the run diverged. The
+    // guest's synchronous calls take sync answers from the tape during the steps.
+    fn replay(&mut self) -> Result<(), Error> {
+        let tape = Arc::clone(self.tape.as_ref().ok_or(Error::Diverged)?);
+        let lock = || tape.lock().map_err(|_poison| Error::Diverged);
+        loop {
+            // The guard ends before each step, which can make synchronous calls.
+            let answer = {
+                let held = lock()?;
+                if held.diverged {
+                    return Err(Error::Diverged);
+                }
+                let Some(answer) = held.replay.get(held.cursor).cloned() else {
+                    break;
+                };
+                answer
+            };
+            if self.state.status == Status::Paused {
                 self.advance()?;
+                continue;
             }
-            if self.state.status != Status::Waiting {
+            // A sync answer at the cursor while the run waits is a call it never made.
+            if answer.sync || self.state.status != Status::Waiting {
                 return Err(Error::Diverged);
             }
             let id = answer.call.id();
@@ -820,6 +924,7 @@ impl Cell {
             if call != Some(&answer.call) {
                 return Err(Error::Diverged);
             }
+            lock()?.cursor += 1;
             let (value, failed) = match (&answer.value, &answer.message) {
                 (_, Some(message)) => (Value::String(message.clone()), true),
                 (Some(value), None) => (value.clone(), false),
@@ -827,6 +932,9 @@ impl Cell {
             };
             self.settle_inner(id, &value.to_string(), failed, answer.now)?;
         }
+        let mut held = lock()?;
+        held.replay = Vec::new();
+        held.cursor = 0;
         // As after a thaw, the stop reports the pending list, not the replayed effects.
         self.state.events.clear();
         Ok(())
@@ -947,16 +1055,27 @@ impl Cell {
             .iter()
             .position(|call| call.id() == id)
             .ok_or(Error::UnknownCall)?;
-        let kept = if self.record {
-            Some(answer(&self.state.pending, index, value, failed, now)?)
-        } else {
-            None
+        // The answer enters the tape before the step, whose synchronous calls follow it.
+        let kept = match &self.tape {
+            Some(tape) => {
+                let kept = answer(&self.state.pending, index, value, failed, now)?;
+                let mut held = tape.lock().map_err(|_poison| Error::InvalidReport)?;
+                held.answers.push(kept);
+                Some(held.answers.len() - 1)
+            }
+            None => None,
         };
         if let Some(time) = now {
             self.handle.advance(time);
         }
-        let status = self.handle.settle(id, value, failed)?;
-        self.answers.extend(kept);
+        let status = self.handle.settle(id, value, failed);
+        if let (Err(_), Some(at), Some(tape)) = (&status, kept, &self.tape) {
+            // A failed settle records nothing.
+            if let Ok(mut held) = tape.lock() {
+                held.answers.remove(at);
+            }
+        }
+        let status = status?;
         self.state.pending.remove(index);
         self.settled += 1;
         self.update(status)

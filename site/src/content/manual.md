@@ -271,7 +271,9 @@ Each run prints `1.4.0 tj1ffa 2026-12-15T09:30:00.000Z`. A different seed draws 
 
 **Rebuild a deterministic cell from its answers.** `cell.takeAnswers()` returns each call the cell settled since the last take, with its value or message and `now`. The loop's answers to supplied tools count too. Store them as JSON, and pass them to `spawn` with the same source and seed as `answers`. The new cell settles them in order and stops where the first run waited. Zig takes them as `.answers` from `Cell.takeAnswers`, and Rust as `SpawnOptions::answers`.
 
-A replay checks each call the run makes against the stored answer. A different name or input, a missing call, or a run that ends first fails with `diverged`, `error.Diverged` or `Error::Diverged`. Synchronous tools run again, and no async tool or timer runs. Answers without `deterministic` fail with `invalid-limit`.
+A replay checks each call the run makes against the stored answer. A different name or input, a missing call, or a run that ends first fails with `diverged`, `error.Diverged` or `Error::Diverged`. No tool or timer runs during the replay. Answers without `deterministic` fail with `invalid-limit`.
+
+A [sync tool](#custom-tools) call records an answer with `sync: true`, in order with the others. Its call has id 0 and the name `tool.action`, and a failure records the message `Tool failed`. A replay returns the stored reply without running the tool. Synchronous file reads and crypto bytes record no answer.
 
 **Example: resume after a restart.** The first process answers `version` and stores the answers. The next process replays them and waits on `approve` again.
 
