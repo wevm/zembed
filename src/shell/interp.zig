@@ -701,7 +701,7 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         const tree = sh.tree orelse return null;
         const full = sh.resolve(a, path) catch return null;
-        const system = for ([_]Bytes{ "/", "/dev", "/dev/null", "/tmp" }) |p| {
+        const system = for ([_]Bytes{ "/", "/dev", "/dev/null", "/tmp", "/usr" }) |p| {
             if (std.mem.eql(u8, full, p)) break true;
         } else false;
         if (system) return sh.stat(a, full);
@@ -756,11 +756,11 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         const tree = sh.tree orelse return null;
         const full = sh.resolve(a, path) catch return null;
-        if (std.mem.eql(u8, full, "/") or std.mem.eql(
-            u8,
-            full,
-            "/dev",
-        ) or std.mem.eql(u8, full, "/tmp")) return .{ .whole = true };
+        // The system directories exist outside the volume, as on the machine bash ran on.
+        for ([_]Bytes{ "/", "/dev", "/tmp", "/usr" }) |dir| if (std.mem.eql(u8, full, dir)) {
+            const sticky: u32 = if (std.mem.eql(u8, dir, "/tmp")) 0o1777 else 0o755;
+            return .{ .whole = true, .meta = .{ .mode = files.mode_directory | sticky, .nlink = 2 } };
+        };
         if (std.mem.eql(u8, full, "/dev/null")) return .{};
         return tree.apply(sh.access_(), .{ .op = .stat, .path = full }) catch null;
     }
