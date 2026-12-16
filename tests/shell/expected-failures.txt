@@ -54,8 +54,6 @@ oils/assign/25 stdout
 oils/assign/45 stdout
 oils/assign-deferred/3 stdout
 oils/assign-deferred/4 stdout
-oils/assign-deferred/7 status,stdout
-oils/assign-deferred/8 status,stdout
 oils/assign-extended/4 stdout
 oils/assign-extended/5 stdout
 oils/assign-extended/7 stdout
@@ -154,7 +152,6 @@ oils/builtin-getopts/19 stdout
 oils/builtin-history/13 stdout,files
 oils/builtin-history/16 stdout,files
 oils/builtin-meta/16 stdout
-oils/builtin-meta-assign/0 stdout
 oils/builtin-misc/1 stdout
 oils/builtin-printf/42 stdout
 oils/builtin-printf/44 stdout
@@ -415,7 +412,6 @@ brush/compat/arrays/46 stdout
 brush/compat/arrays/49 stdout
 brush/compat/arrays/52 stdout
 brush/compat/assignments/6 stdout
-brush/compat/assignments/8 status,stdout
 brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang
 brush/compat/basic/6 stdout

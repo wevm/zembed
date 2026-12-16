@@ -634,6 +634,27 @@ pub const Lexer = struct {
     }
 };
 
+/// Whether a word may hold an array value, as bash's parser allows: before the command
+/// name, or after an assignment builtin, `eval` or `let` named as written (PST_ASSIGNOK).
+fn compoundAllowed(before: []const Word, text: Bytes) bool {
+    assert(text.len <= max_len);
+    assert(before.len <= max_len);
+    const open = std.mem.find(u8, text, "=(") orelse return true;
+    if (!assignment(text[0 .. open + 1])) return true;
+    for (before) |w| {
+        const eq = std.mem.findScalar(u8, w.raw, '=') orelse w.raw.len;
+        if (eq < w.raw.len and assignment(w.raw[0 .. eq + 1])) continue;
+        const names = [_]Bytes{
+            "declare", "typeset", "local", "export", "readonly", "alias", "eval", "let",
+        };
+        for (names) |name| {
+            if (std.mem.eql(u8, w.raw, name)) return true;
+        }
+        return false;
+    }
+    return true;
+}
+
 /// Reports whether `prefix` is `NAME=`, `NAME+=` or `NAME[...]=`.
 pub fn assignment(prefix: Bytes) bool {
     assert(prefix.len <= max_len);
@@ -792,6 +813,9 @@ pub const Parser = struct {
                 if (p.alias_next) {
                     p.alias_next = false;
                     if (try p.expandAlias(tok)) return true;
+                }
+                if (!compoundAllowed(b.words.items, tok.text)) {
+                    return p.fail(.{ .tag = .lparen, .text = "(", .line = tok.line });
                 }
                 try b.words.append(p.arena, .{ .raw = tok.text, .line = tok.line });
                 assert(b.words.items.len > 0);
