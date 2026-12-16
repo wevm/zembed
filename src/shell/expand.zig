@@ -33,6 +33,9 @@ pub const Field = struct {
     bytes: std.ArrayList(u8) = .empty,
     flags: std.ArrayList(u8) = .empty,
     kept: bool = false,
+    /// The offsets of quoted empty strings, ascending. Each acts as bash's CTLNUL: a
+    /// character that splitting keeps in its field and quote removal then drops.
+    marks: std.ArrayList(u32) = .empty,
 };
 
 pub const Builder = struct {
@@ -57,6 +60,7 @@ pub const Builder = struct {
         assert(b.fields.items.len <= max_len);
         const f = try b.top(a);
         f.kept = true;
+        try f.marks.append(a, @intCast(f.bytes.items.len));
     }
 
     fn brk(b: *Builder, a: Allocator) Error!void {
@@ -77,6 +81,8 @@ pub const Builder = struct {
                 try out.bytes.append(a, ' ');
                 try out.flags.append(a, quoted);
             }
+            const base: u32 = @intCast(out.bytes.items.len);
+            for (f.marks.items) |mark| try out.marks.append(a, base + mark);
             try out.bytes.appendSlice(a, f.bytes.items);
             try out.flags.appendSlice(a, f.flags.items);
             out.kept = out.kept or f.kept;
@@ -1632,11 +1638,16 @@ fn ifsAt(ifs: Bytes, f: Field, i: u32) u32 {
 /// Splits a field on the IFS bytes that came from unquoted expansions.
 fn splitField(a: Allocator, ifs: Bytes, f: Field, o: *std.ArrayList(Field)) Error!void {
     assert(ifs.len <= max_len);
+    assert(f.bytes.items.len == f.flags.items.len);
     const bytes = f.bytes.items;
     const flags = f.flags.items;
-    var cur: Field = .{ .kept = f.kept };
+    const marks = f.marks.items;
+    // A field kept without offsets keeps each of its pieces.
+    var cur: Field = .{ .kept = f.kept and marks.len == 0 };
+    var m: u32 = 0;
     var i: u32 = 0;
     while (i < bytes.len) {
+        while (m < marks.len and marks[m] <= i) : (m += 1) cur.kept = true;
         if (ifsAt(ifs, f, i) == 0) {
             try cur.bytes.append(a, bytes[i]);
             assert(cur.bytes.items.len > 0);
@@ -1644,18 +1655,33 @@ fn splitField(a: Allocator, ifs: Bytes, f: Field, o: *std.ArrayList(Field)) Erro
             i += 1;
             continue;
         }
+        const mark: u32 = if (m < marks.len) marks[m] else max_len;
         var hard = false;
-        while (i < bytes.len and isWhite(bytes[i]) and ifsAt(ifs, f, i) > 0) i += 1;
-        if (i < bytes.len and ifsAt(ifs, f, i) > 0) {
+        i = blanks(ifs, f, i, mark);
+        if (i < bytes.len and i != mark and ifsAt(ifs, f, i) > 0) {
             hard = true;
             i += ifsAt(ifs, f, i);
-            while (i < bytes.len and isWhite(bytes[i]) and ifsAt(ifs, f, i) > 0) i += 1;
+            if (i != mark) i = blanks(ifs, f, i, mark);
         }
         if (cur.bytes.items.len > 0 or cur.kept or hard) try o.append(a, cur);
         cur = .{};
     }
+    while (m < marks.len) : (m += 1) cur.kept = true;
     if (cur.bytes.items.len > 0 or cur.kept) try o.append(a, cur);
     assert(i == bytes.len);
+}
+
+/// The offset past the IFS whitespace at `i`, which stops at a quoted empty string's mark.
+fn blanks(ifs: Bytes, f: Field, start: u32, mark: u32) u32 {
+    assert(start <= f.bytes.items.len);
+    assert(ifs.len <= max_len);
+    const bytes = f.bytes.items;
+    var i = start;
+    while (i < bytes.len and isWhite(bytes[i]) and ifsAt(ifs, f, i) > 0) {
+        i += 1;
+        if (i == mark) break;
+    }
+    return i;
 }
 
 fn quotedOf(a: Allocator, f: Field) Error![]bool {

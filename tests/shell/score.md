@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7549/8110 (93.0%). Stderr also matches in 7191.
+Matches bash 5.3: 7552/8110 (93.1%). Stderr also matches in 7194.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 7549/8110 (93.0%). Stderr also matches in 7191.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2477 | 2732 | 90.6% | 2298 |
+| oils | 2480 | 2732 | 90.7% | 2301 |
 | brush | 3376 | 3645 | 92.6% | 3220 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
@@ -17,7 +17,7 @@ Matches bash 5.3: 7549/8110 (93.0%). Stderr also matches in 7191.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6393 | 6803 | 93.9% | 6109 |
+| language | 6396 | 6803 | 94.0% | 6112 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 288 | 347 | 82.9% | 271 |
 | filesystem | 256 | 272 | 94.1% | 251 |
@@ -33,11 +33,11 @@ Matches bash 5.3: 7549/8110 (93.0%). Stderr also matches in 7191.
 | brush/compat/builtins/jobs | 8 | 17 | 47.0% | 8 |
 | brush/compat/builtins/kill | 26 | 35 | 74.2% | 21 |
 | brush/compat/builtins/trap | 113 | 122 | 92.6% | 111 |
-| oils/toysh-posix | 14 | 23 | 60.8% | 12 |
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
 | brush/compat/builtins/bind | 1 | 9 | 11.1% | 1 |
 | brush/compat/redirection | 40 | 48 | 83.3% | 38 |
 | oils/builtin-bind | 1 | 9 | 11.1% | 0 |
+| oils/toysh-posix | 16 | 23 | 69.5% | 14 |
 | brush/compat/builtins/compgen | 68 | 74 | 91.8% | 67 |
 | brush/compat/builtins/type | 21 | 27 | 77.7% | 21 |
 | brush/compat/compound_cmds/for | 28 | 34 | 82.3% | 28 |
@@ -83,7 +83,6 @@ Matches bash 5.3: 7549/8110 (93.0%). Stderr also matches in 7191.
 | oils/errexit-osh | 31 | 35 | 88.5% | 26 |
 | oils/process-sub | 5 | 9 | 55.5% | 5 |
 | oils/redirect | 35 | 39 | 89.7% | 29 |
-| oils/word-split | 51 | 55 | 92.7% | 51 |
 | brush/compat/builtins/cd | 14 | 17 | 82.3% | 13 |
 | brush/compat/builtins/enable | 4 | 7 | 57.1% | 4 |
 | brush/compat/builtins/exit | 15 | 18 | 83.3% | 14 |
@@ -113,6 +112,7 @@ Matches bash 5.3: 7549/8110 (93.0%). Stderr also matches in 7191.
 | oils/var-op-strip | 26 | 29 | 89.6% | 26 |
 | oils/var-op-test | 34 | 37 | 91.8% | 33 |
 | oils/whitespace | 2 | 5 | 40.0% | 2 |
+| oils/word-split | 52 | 55 | 94.5% | 52 |
 | utils/sed/regex | 15 | 18 | 83.3% | 15 |
 | agent/text | 51 | 53 | 96.2% | 51 |
 | brush/brush/completion | 0 | 2 | 0.0% | 0 |

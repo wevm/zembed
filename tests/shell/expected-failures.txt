@@ -216,8 +216,6 @@ oils/toysh-posix/3 stdout
 oils/toysh-posix/4 stdout
 oils/toysh-posix/11 stdout
 oils/toysh-posix/12 stdout
-oils/toysh-posix/15 stdout
-oils/toysh-posix/16 stdout
 oils/toysh-posix/18 stdout
 oils/toysh-posix/21 status,stdout
 oils/var-op-bash/2 stdout
@@ -252,7 +250,6 @@ oils/whitespace/3 status
 oils/word-split/48 stdout
 oils/word-split/49 stdout
 oils/word-split/50 stdout
-oils/word-split/51 stdout
 brush/brush/cli/4 stdout
 brush/brush/cli/5 stdout
 brush/brush/cli/16 stdout
