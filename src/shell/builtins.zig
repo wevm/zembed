@@ -3052,6 +3052,8 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "git", @import("git/git.zig").git },
     .{ "rg", @import("rg.zig").rg },
     .{ "sort", @import("sort.zig").sort },
+    .{ "seq", @import("seq.zig").seq },
+    .{ "cut", @import("cut.zig").cut },
     .{ "md5sum", @import("sums.zig").sums },
     .{ "sha1sum", @import("sums.zig").sums },
     .{ "sha224sum", @import("sums.zig").sums },

@@ -11,8 +11,9 @@ const blank = " \t";
 const max_input = 16 << 20;
 
 pub const names = [_]Str{
-    "sort", "uniq", "wc",    "head",   "tail",     "cut",  "tr",     "rev",
-    "tac",  "nl",   "paste", "expand", "unexpand", "fold", "column", "fmt",
+    "sort", "uniq", "wc",    "head",   "tail",     "tr",   "rev",
+    "tac",  "nl",   "paste", "expand", "unexpand", "fold", "column",
+    "fmt",
 };
 
 fn eq(a: Str, b: Str) bool {
@@ -86,7 +87,6 @@ fn grammar(comptime name: Str) [2]Str {
     if (eq(name, "uniq")) return .{ "cdiuz", "fsw" };
     if (eq(name, "wc")) return .{ "clmwL", "" };
     if (eq(name, "head") or eq(name, "tail")) return .{ "qz", "nc" };
-    if (eq(name, "cut")) return .{ "sz", "bcdf" };
     if (eq(name, "tr")) return .{ "cCdst", "" };
     if (eq(name, "nl")) return .{ "", "bnisvw" };
     if (eq(name, "paste")) return .{ "sz", "d" };
@@ -207,9 +207,6 @@ fn validate(comptime name: Str, o: *Options) bool {
     } else if (comptime eq(name, "uniq")) {
         for ("fsw") |ch| if (number(o.value(ch, "0")) == null) return false;
         return true;
-    } else if (comptime eq(name, "cut")) {
-        var ranges: Ranges = .{};
-        return ranges.parseList(o);
     } else if (comptime eq(name, "tr")) {
         var map: Translation = .{};
         return map.prepare(o);
@@ -267,8 +264,6 @@ fn execute(comptime name: Str, ctx: c.Context, o: *const Options) c.Error!u8 {
         try counts(ctx, o);
     } else if (comptime eq(name, "head") or eq(name, "tail")) {
         try sliceEnds(ctx, o, comptime eq(name, "tail"));
-    } else if (comptime eq(name, "cut")) {
-        try cut(ctx, o);
     } else if (comptime eq(name, "tr")) {
         try translate(ctx, o);
     } else if (comptime eq(name, "rev")) {
@@ -614,68 +609,6 @@ fn counts(ctx: c.Context, o: *const Options) c.Error!void {
     if (ctx.input_name) |path| try ctx.out.print(" {s}", .{path});
     if (o.count != 0) try ctx.out.writeAll(" -");
     try ctx.out.writeByte('\n');
-}
-
-const Ranges = struct {
-    spans: [64][2]u32 = undefined,
-    len: u32 = 0,
-
-    fn parseList(r: *Ranges, o: *const Options) bool {
-        assert(r.len <= r.spans.len);
-        assert(o.key.start >= 1);
-        if (o.flags['f']) {
-            if (o.flags['b'] or o.flags['c'] or o.value('d', "\t").len != 1) return false;
-        } else if (o.flags['b'] == o.flags['c'] or o.flags['s'] or o.flags['d']) return false;
-        const list = o.value('f', o.value('c', o.value('b', "")));
-        var it = mem.splitScalar(u8, list, ',');
-        while (it.next()) |span| {
-            if (r.len == r.spans.len or eq(span, "-")) return false;
-            const left, const right = mem.cutScalar(u8, span, '-') orelse .{ span, span };
-            if (span.len == 0) return false;
-            assert(span.len != 0);
-            const lo = if (left.len == 0) 1 else number(left) orelse return false;
-            const hi = if (right.len == 0) 0xffffffff else number(right) orelse return false;
-            if (lo == 0 or lo > hi) return false;
-            r.spans[r.len] = .{ lo, hi };
-            r.len += 1;
-        }
-        return true;
-    }
-
-    fn selected(r: *const Ranges, index: u32) bool {
-        assert(r.len <= r.spans.len);
-        for (r.spans[0..r.len]) |span| if (span[0] <= index and index <= span[1]) return true;
-        return false;
-    }
-};
-
-fn cut(ctx: c.Context, o: *const Options) c.Error!void {
-    assert(ctx.args.len <= max_len);
-    assert(ctx.stdin.len <= max_len);
-    var ranges: Ranges = .{};
-    if (!ranges.parseList(o)) return error.Unsupported;
-    const delimiter = o.value('d', "\t")[0];
-    var it = Lines{ .rest = ctx.stdin, .end = o.end };
-    while (it.next()) |line| {
-        if (!o.flags['f']) {
-            for (line, 1..) |ch, i| if (ranges.selected(@intCast(i))) try ctx.out.writeByte(ch);
-        } else if (!has(line, delimiter)) {
-            if (o.flags['s']) continue;
-            try ctx.out.writeAll(line);
-        } else {
-            var fields = mem.splitScalar(u8, line, delimiter);
-            var index: u32 = 0;
-            var first = true;
-            while (fields.next()) |field| {
-                index += 1;
-                if (!ranges.selected(index)) continue;
-                if (!first) try ctx.out.writeByte(delimiter);
-                first = false;
-                try ctx.out.writeAll(field);
-            }
-        }
-        try ctx.out.writeByte(o.end);
-    }
 }
 
 const Set = struct {

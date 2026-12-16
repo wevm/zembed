@@ -1,7 +1,6 @@
 //! Lexical paths and bounded scalar operators, after GNU coreutils 9.7 and psh-utils
-//! at 3bd6e6f (basename, dirname, seq, small and lines). Use fixed decimals instead
+//! at 3bd6e6f (basename, dirname, small and lines). Use fixed decimals instead
 //! of floating point, and cap trial division instead of searching without a budget.
-//! An exact zero in seq has no minus sign even where GNU rounds a negative residue.
 const std = @import("std");
 const c = @import("context.zig");
 const Bytes = []const u8;
@@ -9,7 +8,7 @@ const assert = std.debug.assert;
 /// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
 const max_len = std.math.maxInt(u32);
 
-pub const names = [_][]const u8{ "basename", "dirname", "expr", "factor", "numfmt", "seq" };
+pub const names = [_][]const u8{ "basename", "dirname", "expr", "factor", "numfmt" };
 
 fn eq(a: Bytes, b: Bytes) bool {
     assert(a.len <= max_len);
@@ -148,79 +147,6 @@ const Decimal = struct {
             .places = places,
             .width = @intCast(@max(whole, 1) + @as(u8, @intFromBool(negative))),
         };
-    }
-
-    fn scaled(d: Decimal, places: u8) i128 {
-        assert(places >= d.places);
-        assert(places <= 9);
-        return d.coefficient * std.math.pow(i128, 10, places - d.places);
-    }
-};
-
-const Sequence = struct {
-    first: i128,
-    step: i128,
-    count: u128,
-    places: u8,
-    width: u8,
-    separator: Bytes,
-
-    fn parse(input: c.Args) ?Sequence {
-        assert(input.len <= max_len);
-        var args = input;
-        var equal = false;
-        var sep: Bytes = "\n";
-        while (args.len != 0) {
-            const a = args[0];
-            if (eq(a, "-w") or eq(a, "--equal-width")) {
-                equal = true;
-                args = args[1..];
-            } else if (std.mem.startsWith(u8, a, "-s")) {
-                sep = value(&args, "-s") orelse return null;
-            } else if (std.mem.startsWith(u8, a, "--separator")) {
-                sep = value(&args, "--separator") orelse return null;
-            } else {
-                if (eq(a, "--")) args = args[1..];
-                break;
-            }
-        }
-        if (args.len == 0 or args.len > 3) return null;
-        const first = Decimal.parse(if (args.len > 1) args[0] else "1") orelse return null;
-        const step = Decimal.parse(if (args.len == 3) args[1] else "1") orelse return null;
-        const last = Decimal.parse(args[args.len - 1]) orelse return null;
-        if (step.coefficient == 0) return null;
-        assert(step.coefficient != 0);
-        assert(step.coefficient != 0);
-        const places = @max(first.places, step.places);
-        const common = @max(places, last.places);
-        const distance = last.scaled(common) - first.scaled(common);
-        const empty = if (step.coefficient > 0) distance < 0 else distance > 0;
-        return .{
-            .first = first.scaled(places),
-            .step = step.scaled(places),
-            .count = if (empty) 0 else @abs(distance) / @abs(step.scaled(common)) + 1,
-            .places = places,
-            .width = if (equal) @max(first.width, last.width) else 0,
-            .separator = sep,
-        };
-    }
-
-    fn write(s: Sequence, out: *std.Io.Writer) c.Error!u8 {
-        assert(s.step != 0);
-        assert(s.places <= 9);
-        if (s.count > 1_000_000) return error.Limit;
-        const scale = std.math.pow(u128, 10, s.places);
-        var n = s.first;
-        for (0..@as(u32, @intCast(s.count))) |i| {
-            if (i > 0) try out.writeAll(s.separator);
-            if (n < 0) try out.writeByte('-');
-            const sign: u8 = @intFromBool(n < 0);
-            try out.print("{d:0>[1]}", .{ @abs(n) / scale, s.width -| sign });
-            if (s.places > 0) try out.print(".{d:0>[1]}", .{ @abs(n) % scale, s.places });
-            n += s.step;
-        }
-        if (s.count > 0) try out.writeByte('\n');
-        return 0;
     }
 };
 
@@ -611,7 +537,6 @@ const Command = union(enum) {
     factor: Factor,
     numfmt: Format,
     paths: Paths,
-    seq: Sequence,
 
     fn parse(name: Bytes, args: c.Args) ?Command {
         assert(args.len <= max_len);
@@ -623,7 +548,6 @@ const Command = union(enum) {
         if (eq(name, "expr")) return .{ .expr = expression(args) orelse return null };
         if (eq(name, "factor")) return .{ .factor = Factor.parse(args) orelse return null };
         if (eq(name, "numfmt")) return .{ .numfmt = Format.parse(args) orelse return null };
-        if (eq(name, "seq")) return .{ .seq = Sequence.parse(args) orelse return null };
         return null;
     }
 };
@@ -642,6 +566,5 @@ pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
         .factor => |f| return f.write(ctx),
         .numfmt => |f| return f.write(ctx),
         .paths => |p| return p.write(ctx.out),
-        .seq => |s| return s.write(ctx.out),
     }
 }

@@ -526,6 +526,9 @@ pub const Shell = struct {
             .discard => {},
             .capture => {
                 if (o.pipe and o.data.items.len + bytes.len > pipe_limit) {
+                    // The reader takes what the pipe holds, and the rest raises SIGPIPE.
+                    const room = pipe_limit -| o.data.items.len;
+                    try o.data.appendSlice(sh.gpa, bytes[0..@min(room, bytes.len)]);
                     if (sh.signal == 0) sh.signal = 13;
                     return;
                 }
