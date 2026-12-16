@@ -32,7 +32,6 @@ oils/array-assoc/32 stdout
 oils/array-assoc/33 stdout
 oils/array-assoc/37 stdout
 oils/array-assoc/40 stdout
-oils/array-basic/4 stdout
 oils/array-literal/1 stdout
 oils/array-literal/6 stdout
 oils/array-literal/7 stdout
@@ -289,10 +288,6 @@ oils/var-ref/28 stdout
 oils/var-ref/29 stdout
 oils/var-ref/30 stdout
 oils/var-sub/1 stdout
-oils/var-sub-quote/10 stdout
-oils/var-sub-quote/16 stdout
-oils/var-sub-quote/18 stdout
-oils/var-sub-quote/26 stdout
 oils/var-sub-quote/31 status,stdout
 oils/var-sub-quote/38 status,stdout
 oils/vars-special/2 stdout,files
@@ -304,17 +299,10 @@ oils/vars-special/37 stdout
 oils/whitespace/0 status
 oils/whitespace/1 stdout
 oils/whitespace/3 status
-oils/word-split/21 stdout
-oils/word-split/22 stdout
-oils/word-split/23 stdout
-oils/word-split/39 stdout
-oils/word-split/40 stdout
-oils/word-split/45 stdout
 oils/word-split/48 stdout
 oils/word-split/49 stdout
 oils/word-split/50 stdout
 oils/word-split/51 stdout
-oils/word-split/54 stdout
 brush/brush/cli/4 stdout
 brush/brush/cli/5 stdout
 brush/brush/cli/16 stdout
@@ -512,9 +500,7 @@ brush/compat/here/71 stdout
 brush/compat/here/72 status,stdout
 brush/compat/here/82 stdout
 brush/compat/here/84 stdout
-brush/compat/ifs/34 stdout
 brush/compat/ifs/60 stdout
-brush/compat/ifs/95 stdout
 brush/compat/interactive/10 stdout
 brush/compat/interactive/11 stdout
 brush/compat/interactive/12 status,stdout
@@ -537,7 +523,6 @@ brush/compat/options/set-e/19 status,stdout
 brush/compat/options/set-e/58 status,stdout
 brush/compat/options/set-e/109 stdout
 brush/compat/options/set-t/0 stdout
-brush/compat/options/set-u/50 stdout
 brush/compat/options/set-u/56 status,stdout
 brush/compat/options/shopt-failglob/6 status,stdout
 brush/compat/options/shopt-login_shell/0 status

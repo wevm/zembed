@@ -94,6 +94,9 @@ pub const Val = struct {
     set: bool = false,
     array: bool = false,
     star: bool = false,
+    /// What an unquoted star form joins with when IFS is null: `${!a[*]}` and `${!p*}`
+    /// stay one word there, unlike `$*`.
+    null_join: ?Bytes = null,
 };
 
 const WordTask = struct {
@@ -106,6 +109,8 @@ const WordTask = struct {
     heredoc: bool = false,
     /// A `"$@"` inside the open quotes expanded to nothing, so the quotes keep no field.
     at_empty: bool = false,
+    /// The operand of an unquoted `${x-word}`, whose unquoted literal bytes IFS splits.
+    operand: bool = false,
 };
 
 const Spec = struct {
@@ -292,7 +297,8 @@ fn wordChar(e: *Expander, index: u32) Error!bool {
     var j = i + 1;
     while (j < raw.len and !wordSpecial(raw[j], dq)) j += 1;
     assert(j <= raw.len);
-    try bld(e, t.out).add(e.a, raw[i..j], litFlag(dq));
+    const flag: u8 = if (t.operand and !dq) split else litFlag(dq);
+    try bld(e, t.out).add(e.a, raw[i..j], flag);
     t.i = j;
     return false;
 }
@@ -511,7 +517,8 @@ fn emit(e: *Expander, index: u32, dq: bool, v: Val) Error!bool {
         if (v.list.len > 0) try bld(e, index).add(e.a, v.list[0], flag);
         return false;
     }
-    const separate = e.mode == .fields and (!dq or !v.star);
+    const joins = v.star and v.null_join != null and e.sh.ifs().len == 0;
+    const separate = e.mode == .fields and (!dq or !v.star) and !(joins and !dq);
     if (separate) {
         if (v.list.len == 0) return dq;
         assert(v.list.len != 0);
@@ -522,7 +529,11 @@ fn emit(e: *Expander, index: u32, dq: bool, v: Val) Error!bool {
         }
         return false;
     }
-    const sep: Bytes = if (!v.star) " " else e.sh.ifsJoin();
+    const sep: Bytes = blk: {
+        if (!v.star) break :blk " ";
+        if (joins and !dq) break :blk v.null_join.?;
+        break :blk e.sh.ifsJoin();
+    };
     try bld(e, index).add(e.a, try std.mem.join(e.a, sep, v.list), flag);
     assert(index < e.builders.items.len);
     return false;
@@ -836,7 +847,8 @@ fn paramAt(e: *Expander, index: u32) *ParamTask {
 fn operand(e: *Expander, raw: Bytes, target: u32, dq: bool) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(raw.len <= max_len);
-    try e.push(.{ .word = .{ .raw = raw, .dq = false, .base = dq, .out = target } });
+    const task: WordTask = .{ .raw = raw, .dq = false, .base = dq, .out = target, .operand = !dq };
+    try e.push(.{ .word = task });
 }
 
 fn stepParam(e: *Expander, index: u32) Error!void {
@@ -1566,13 +1578,22 @@ pub fn braces(a: Allocator, raw: Bytes) Error![]const Bytes {
     return error.Limit;
 }
 
-fn isIfs(ifs: Bytes, c: u8, flag: u8) bool {
-    assert(ifs.len <= max_len);
-    return flag & split != 0 and std.mem.findScalar(u8, ifs, c) != null;
-}
-
 fn isWhite(c: u8) bool {
     return c == ' ' or c == '\t' or c == '\n';
+}
+
+/// The length of the IFS character at `i` that an unquoted expansion produced, or 0. A
+/// multibyte IFS character matches whole, as bash splits in a UTF-8 locale.
+fn ifsAt(ifs: Bytes, f: Field, i: u32) u32 {
+    assert(ifs.len <= max_len);
+    assert(i < f.bytes.items.len);
+    if (f.flags.items[i] & split == 0) return 0;
+    const bytes = f.bytes.items;
+    const n = std.unicode.utf8ByteSequenceLength(bytes[i]) catch 1;
+    if (n > 1 and i + n <= bytes.len and std.unicode.utf8ValidateSlice(bytes[i .. i + n])) {
+        return if (std.mem.find(u8, ifs, bytes[i .. i + n]) != null) n else 0;
+    }
+    return @intFromBool(std.mem.findScalar(u8, ifs, bytes[i]) != null);
 }
 
 /// Splits a field on the IFS bytes that came from unquoted expansions.
@@ -1583,7 +1604,7 @@ fn splitField(a: Allocator, ifs: Bytes, f: Field, o: *std.ArrayList(Field)) Erro
     var cur: Field = .{ .kept = f.kept };
     var i: u32 = 0;
     while (i < bytes.len) {
-        if (!isIfs(ifs, bytes[i], flags[i])) {
+        if (ifsAt(ifs, f, i) == 0) {
             try cur.bytes.append(a, bytes[i]);
             assert(cur.bytes.items.len > 0);
             try cur.flags.append(a, flags[i]);
@@ -1591,11 +1612,11 @@ fn splitField(a: Allocator, ifs: Bytes, f: Field, o: *std.ArrayList(Field)) Erro
             continue;
         }
         var hard = false;
-        while (i < bytes.len and isIfs(ifs, bytes[i], flags[i]) and isWhite(bytes[i])) i += 1;
-        if (i < bytes.len and isIfs(ifs, bytes[i], flags[i])) {
+        while (i < bytes.len and isWhite(bytes[i]) and ifsAt(ifs, f, i) > 0) i += 1;
+        if (i < bytes.len and ifsAt(ifs, f, i) > 0) {
             hard = true;
-            i += 1;
-            while (i < bytes.len and isIfs(ifs, bytes[i], flags[i]) and isWhite(bytes[i])) i += 1;
+            i += ifsAt(ifs, f, i);
+            while (i < bytes.len and isWhite(bytes[i]) and ifsAt(ifs, f, i) > 0) i += 1;
         }
         if (cur.bytes.items.len > 0 or cur.kept or hard) try o.append(a, cur);
         cur = .{};

@@ -908,14 +908,17 @@ pub const Shell = struct {
         return if (v.value == .scalar) v.value.scalar else " \t\n";
     }
 
-    /// The separator `"$*"` joins with: IFS's first byte, a space when unset.
+    /// The separator `"$*"` joins with: IFS's first character, a space when unset.
     pub fn ifsJoin(sh: *Shell) Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const v = sh.env.vars.get("IFS") orelse return " ";
         if (v.attrs.unset or v.value != .scalar) return " ";
         const s = v.value.scalar;
-        return if (s.len == 0) "" else s[0..1];
+        if (s.len == 0) return "";
+        const n = std.unicode.utf8ByteSequenceLength(s[0]) catch 1;
+        if (n > s.len or !std.unicode.utf8ValidateSlice(s[0..n])) return s[0..1];
+        return s[0..n];
     }
 
     pub fn flags(sh: *Shell, a: Allocator) Error!Bytes {
@@ -1372,7 +1375,7 @@ pub const Shell = struct {
             .indexed => |l| for (l.items) |e| try list.append(a, try a.print("{d}", .{e.key})),
             .assoc => |l| for (l.items) |p| try list.append(a, p.key),
         }
-        return .{ .list = list.items, .set = true, .array = true, .star = star };
+        return .{ .list = list.items, .set = true, .array = true, .star = star, .null_join = " " };
     }
 
     fn lessThan(_: void, x: Bytes, y: Bytes) bool {
@@ -1393,7 +1396,7 @@ pub const Shell = struct {
             try list.append(a, e.key_ptr.*);
         }
         std.mem.sort(Bytes, list.items, {}, lessThan);
-        return .{ .list = list.items, .set = true, .array = true, .star = star };
+        return .{ .list = list.items, .set = true, .array = true, .star = star, .null_join = "" };
     }
 
     /// The attribute letters `declare` prints, in its order.
