@@ -469,10 +469,43 @@ jobs:
           path: zig-out/coverage/shell
           retention-days: 1
 
+  # The Zig SDK suites, the simulation and module graphs under kcov, beside the other shards.
+  zig-coverage:
+    name: Zig coverage traces
+    needs: changes
+    if: needs.changes.outputs.changed == 'true'
+    concurrency:
+      cancel-in-progress: true
+      group: verify-zig-coverage-${{ github.ref }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: coverage
+
+      - name: Install kcov
+        uses: ./.github/actions/kcov
+
+      - name: Trace programs
+        run: '"$ZIG" build coverage-zig -j4 --error-style minimal'
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: zig-coverage
+          path: zig-out/coverage/zig
+          retention-days: 1
+
   # Line coverage of src from the Zig SDK suites, the simulation, module graphs, test262 and the shell corpus.
   coverage:
     name: Zig coverage
-    needs: [changes, shell, test262]
+    needs: [changes, shell, test262, zig-coverage]
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
@@ -504,13 +537,20 @@ jobs:
           path: ${{ runner.temp }}/shell
           pattern: shell-coverage-*
 
+      - name: Download Zig coverage
+        uses: actions/download-artifact@v4
+        with:
+          name: zig-coverage
+          path: ${{ runner.temp }}/zig
+
       - name: Check coverage
         run: |
           shards=()
           for dir in "$RUNNER_TEMP"/test262/*/ "$RUNNER_TEMP"/shell/*/; do
             shards+=("-Dtest262-coverage=$dir")
           done
-          "$ZIG" build test:zig:coverage -j4 "${shards[@]}" --error-style minimal
+          "$ZIG" build test:zig:coverage -j4 "${shards[@]}" -Dzig-coverage="$RUNNER_TEMP/zig" \
+            --error-style minimal
 
   verify:
     name: ${{ matrix.name }}

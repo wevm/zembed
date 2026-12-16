@@ -185,22 +185,35 @@ pub fn coverage(b: *Build, inputs: Coverage, check: *Step.Compile) void {
     const sdk_min = b.option([]const u8, "coverage-sdk-min", "Line floor of src/sdk in percent");
     const src_min = b.option([]const u8, "coverage-src-min", "Line floor of src in percent");
     const shards = b.option([]const []const u8, "test262-coverage", "Merged test262 reports");
+    const zig_report = b.option([]const u8, "zig-coverage", "The coverage-zig report to merge");
     const run = b.step("test:zig:sdk", "Run the Zig SDK suite on the default and Node images");
-    const merge = b.addSystemCommand(&.{ kcov, "--merge" });
-    merge.has_side_effects = true;
-    merge.expectExitCode(0);
-    const merged = merge.addOutputDirectoryArg("merged");
+    // CI traces the Zig programs beside the test262 and shell shards, then merges every report.
+    const traces = b.addSystemCommand(&.{ kcov, "--merge" });
+    traces.has_side_effects = true;
+    traces.expectExitCode(0);
+    const zig = traces.addOutputDirectoryArg("zig");
     for (inputs.suites) |suite| {
         const plain = b.addRunArtifact(suite);
         plain.has_side_effects = true;
         run.dependOn(&plain.step);
-        merge.addDirectoryArg(traced(b, kcov, suite, &.{}));
+        traces.addDirectoryArg(traced(b, kcov, suite, &.{}));
     }
     // The gate seeds walk generated cells and every case of tests/js.
-    if (inputs.sim) |sim| merge.addDirectoryArg(traced(b, kcov, sim, &.{ "0", "400" }));
+    if (inputs.sim) |sim| traces.addDirectoryArg(traced(b, kcov, sim, &.{ "0", "400" }));
     if (inputs.jsmod) |jsmod| {
-        merge.addDirectoryArg(traced(b, kcov, jsmod, &.{"tests/js/modules.txt"}));
+        traces.addDirectoryArg(traced(b, kcov, jsmod, &.{"tests/js/modules.txt"}));
     }
+    b.step("coverage-zig", "Trace the Zig SDK suites, simulation and module graphs under kcov")
+        .dependOn(&b.addInstallDirectory(.{
+        .source_dir = zig,
+        .install_dir = .prefix,
+        .install_subdir = "coverage/zig",
+    }).step);
+    const merge = b.addSystemCommand(&.{ kcov, "--merge" });
+    merge.has_side_effects = true;
+    merge.expectExitCode(0);
+    const merged = merge.addOutputDirectoryArg("merged");
+    if (zig_report) |dir| merge.addArg(dir) else merge.addDirectoryArg(zig);
     if (shards) |dirs| {
         for (dirs) |dir| merge.addArg(dir);
     } else if (inputs.test262) |dir| merge.addDirectoryArg(dir);
