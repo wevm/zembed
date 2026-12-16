@@ -455,11 +455,12 @@ jobs:
         if: needs.changes.outputs.changed == 'true'
         uses: ./.github/actions/kcov
 
+      # Each worker runs under its own kcov, one per core of the runner.
       - name: Run tests
         if: needs.changes.outputs.changed == 'true'
         run: |
           "$ZIG" build test:shell:conformance -Dshell-kcov -Dshell-only=${{ matrix.suite }}/ \
-            -Dshell-jobs=2 --error-style minimal
+            -Dshell-jobs=4 --error-style minimal
 
       - name: Upload coverage
         if: needs.changes.outputs.changed == 'true'
