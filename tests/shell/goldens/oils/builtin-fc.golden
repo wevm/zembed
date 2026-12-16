@@ -1,0 +1,318 @@
+# Goldens for tests/oils/spec/builtin-fc.test.sh (layer oils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (aarch64-unknown-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: fc -l lists history commands
+status: 0
+bash-n: 0
+--- stdout
+|1	 history -r
+|2	 echo 1
+|3	 echo 2
+|4	 echo 3
+--- stderr
+|bash: cannot set terminal process group (9477): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -l
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 3
+|fc -l
+
+=== 1: fc -ln lists history commands without numbers
+status: 0
+bash-n: 0
+--- stdout
+|	 history -r
+|	 echo 1
+|	 echo 2
+|	 echo 3
+--- stderr
+|bash: cannot set terminal process group (9485): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -ln
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 3
+|fc -ln
+
+=== 2: fc -lr lists history commands in reverse order
+status: 0
+bash-n: 0
+--- stdout
+|4	 echo 3
+|3	 echo 2
+|2	 echo 1
+|1	 history -r
+--- stderr
+|bash: cannot set terminal process group (9476): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -lr
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 3
+|fc -lr
+
+=== 3: fc -lnr lists history commands without numbers in reverse order
+status: 0
+bash-n: 0
+--- stdout
+|	 echo 3
+|	 echo 2
+|	 echo 1
+|	 history -r
+--- stderr
+|bash: cannot set terminal process group (9508): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -lnr
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 3
+|fc -lnr
+
+=== 4: fc -l lists history commands with default page size
+status: 0
+bash-n: 0
+--- stdout
+|2	 echo 1
+|3	 echo 2
+|4	 echo 3
+|5	 echo 4
+|6	 echo 5
+|7	 echo 6
+|8	 echo 7
+|9	 echo 8
+|10	 echo 9
+|11	 echo 10
+|12	 echo 11
+|13	 echo 12
+|14	 echo 13
+|15	 echo 14
+|16	 echo 15
+|17	 echo 16
+--- stderr
+|bash: cannot set terminal process group (9519): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -l
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 4
+|echo 5
+|echo 6
+|echo 7
+|echo 8
+|echo 9
+|echo 10
+|echo 11
+|echo 12
+|echo 13
+|echo 14
+|echo 15
+|echo 16
+|echo 16
+|fc -l
+
+=== 5: fc -l [first] where first is an index
+status: 0
+bash-n: 0
+--- stdout
+|2	 echo 1
+|3	 echo 2
+|4	 echo 3
+--- stderr
+|bash: cannot set terminal process group (9510): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -l 2
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 3
+|fc -l 2
+
+=== 6: fc -l [first] where first is an offset from current command
+status: 0
+bash-n: 0
+--- stdout
+|2	 echo 1
+|3	 echo 2
+|4	 echo 3
+--- stderr
+|bash: cannot set terminal process group (9545): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -l -3
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 3
+|fc -l -3
+
+=== 7: fc -l [first] [last] where first and last are indexes
+status: 0
+bash-n: 0
+--- stdout
+|2	 echo 1
+|3	 echo 2
+--- stderr
+|bash: cannot set terminal process group (9516): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -l 2 3
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 3
+|fc -l 2 3
+
+=== 8: fc -l [first] [last] where first and last are offsets from current command
+status: 0
+bash-n: 0
+--- stdout
+|2	 echo 1
+|3	 echo 2
+--- stderr
+|bash: cannot set terminal process group (9552): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -l -3 -2
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 3
+|fc -l -3 -2
+
+=== 9: fc -l [first] [last] where first and last are reversed indexes
+status: 0
+bash-n: 0
+--- stdout
+|3	 echo 2
+|2	 echo 1
+--- stderr
+|bash: cannot set terminal process group (9553): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -l 3 2
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 3
+|fc -l 3 2
+
+=== 10: fc -lr [first] [last] where first and last are reversed indexes does not undo reverse
+status: 0
+bash-n: 0
+--- stdout
+|3	 echo 2
+|2	 echo 1
+--- stderr
+|bash: cannot set terminal process group (9554): Inappropriate ioctl for device
+|bash: no job control in this shell
+|bash-5.3$ 
+|bash-5.3$ HISTFILE=tmp
+|bash-5.3$ history -c
+|bash-5.3$ history -r
+|bash-5.3$ 
+|bash-5.3$ fc -lr 3 2
+|bash-5.3$ 
+|bash-5.3$ exit
+--- file tmp
+|echo 1
+|echo 2
+|echo 3
+|echo 3
+|fc -lr 3 2
+
+=== 11: fc ignores too many args
+status: 0
+bash-n: 0
+
+=== 12: fc errors out on too many args with strict_arg_parse
+status: 0
+bash-n: 0
+--- stderr
+|bash: line 1: shopt: strict_arg_parse: invalid shell option name
+
+=== 13: fc -l when no history is present
+status: 0
+bash-n: 0

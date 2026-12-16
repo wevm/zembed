@@ -4,6 +4,7 @@ import type { FileRequest } from './Policy.js'
 import type { Backend, Bytes, Commit, Committed, File, Files, Permissions } from '../Files.js'
 import { HostError } from '../Sandbox.js'
 import type { Store } from '../Sandbox.js'
+import type * as Shell from '../Shell.js'
 import type * as Stored from './Stored.js'
 import * as Wasm from './Wasm.js'
 
@@ -46,6 +47,7 @@ const errors: Readonly<Record<number, HostError['code']>> = {
   12: 'is-directory',
   13: 'not-empty',
   14: 'already-exists',
+  15: 'syntax',
   32: 'already-exists',
   33: 'corrupt',
   34: 'gap',
@@ -64,6 +66,8 @@ type Exports = {
   zfs_close(handle: number): void
   zfs_input(handle: number, size: number): number
   zfs_open(): number
+  /** Present only in zembed-sh.wasm. */
+  zsh_exec?(...args: number[]): number
 }
 type Access = { cwd: Uint8Array; read: Uint8Array; write: Uint8Array; revoked?: AbortSignal }
 type Request = {
@@ -107,6 +111,15 @@ export type View = {
   during(signal: AbortSignal): Files
   provider(request: FileRequest): Json
   scope(options: Options, revoked: AbortSignal): View
+  /** Run a shell script on this view's files. Only the shell image serves it. */
+  script(options: Script): Shell.Result
+}
+type Script = {
+  /** Without file access the script names no file. */
+  files: boolean
+  fuel: number
+  memoryBytes: number
+  source: string
 }
 
 function text(input: string) {
@@ -589,11 +602,55 @@ function view(machine: Machine, access: Access): View {
     fs: files(access),
     provider: (request) => provide(machine, access, request),
     during: (revoked) => files({ ...access, revoked }),
+    script: (options) => script(machine, access, options),
     scope(options, revoked) {
       const next = narrow(access, options)
       call(machine, { access, op: op.scope, path: next.cwd, a: next.read, b: next.write })
       return view(machine, { ...next, revoked })
     },
+  }
+}
+
+const lossy = new TextDecoder()
+
+// The bridge reads the source and the three grant lists from one slab, in that order.
+function script(machine: Machine, access: Access, options: Script): Shell.Result {
+  const { handle, wasm } = machine
+  if (!wasm || access.revoked?.aborted) throw new HostError('closed')
+  if (!wasm.zsh_exec || machine.stored) throw new HostError('unsupported')
+  const source = encoder.encode(text(options.source))
+  if (source.length > 65536) throw new HostError('limit')
+  const { cwd, read, write } = access
+  const size = source.length + cwd.length + read.length + write.length
+  const ptr = wasm.zfs_input(handle, size) >>> 0
+  if (!ptr) throw new HostError('limit')
+  // The script overwrites the slab that cached grants and paths borrow.
+  machine.input = undefined
+  const slab = new Uint8Array(wasm.memory.buffer, ptr, size)
+  slab.set(source)
+  slab.set(cwd, source.length)
+  slab.set(read, source.length + cwd.length)
+  slab.set(write, source.length + cwd.length + read.length)
+  const reply =
+    wasm.zsh_exec(
+      handle,
+      source.length,
+      cwd.length,
+      read.length,
+      write.length,
+      Number(options.files),
+      options.fuel,
+      options.memoryBytes,
+    ) >>> 0
+  const words = new Uint32Array(wasm.memory.buffer, reply, 9)
+  const status = words[0]!
+  if (status !== 0) throw new HostError(errors[status] ?? 'unsupported')
+  const stream = (at: number, length: number) =>
+    lossy.decode(new Uint8Array(wasm.memory.buffer, at, length))
+  return {
+    exitCode: words[3]!,
+    stderr: stream(words[8]!, words[6]!),
+    stdout: stream(words[7]!, words[5]!),
   }
 }
 
@@ -665,6 +722,8 @@ export async function create(
     root?: string | undefined
     files?: Readonly<Record<string, Bytes>>
     module?: WebAssembly.Module
+    /** Load the image that also runs shell scripts. */
+    shell?: boolean | undefined
     claim: boolean
     id: string | undefined
     store: Store | undefined
@@ -683,7 +742,13 @@ export async function create(
   const binding = crypto.randomUUID() + ':'
   const instance = await WebAssembly.instantiate(
     options.module ??
-      (await Wasm.compile(options.store ? './zembed-store.wasm' : './zembed-fs.wasm')),
+      (await Wasm.compile(
+        options.shell
+          ? './zembed-sh.wasm'
+          : options.store
+            ? './zembed-store.wasm'
+            : './zembed-fs.wasm',
+      )),
     {
       zfs: {
         copy(dest: number, offset: number, length: number) {

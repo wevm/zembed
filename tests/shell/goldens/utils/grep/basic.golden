@@ -1,0 +1,611 @@
+# Goldens for tests/utils/grep/basic.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (aarch64-unknown-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: lines, line numbers, file names
+status: 0
+bash-n: 0
+--- stdout
+|alpha
+|alphabet
+|1:alpha
+|3:alphabet
+|f:alpha
+|f:alphabet
+|f:beta
+|g:beta
+|beta
+|beta
+--- file f
+|alpha
+|beta
+|alphabet
+--- file g
+|alpha
+|beta
+|alphabet
+
+=== 1: -c, -l, -L, -q and the exit status
+status: 0
+bash-n: 0
+--- stdout
+|f:2
+|g:0
+|f
+|g
+|L=0
+|q=0
+|q=1
+|none=1
+--- file f
+|a
+|b
+|a
+--- file g
+|x
+
+=== 2: -v, -i, -w, -x
+status: 0
+bash-n: 0
+--- stdout
+|FOO
+|--
+|foo bar
+|foobar
+|FOO
+|foo_x
+|x foo
+|--
+|foo bar
+|x foo
+|--
+|FOO
+|FOO
+--- file f
+|foo bar
+|foobar
+|FOO
+|foo_x
+|x foo
+
+=== 3: -E, -F and the BRE operators
+status: 0
+bash-n: 0
+--- stdout
+|ab
+|aab
+|--
+|a+b
+|--
+|ab
+|aab
+|--
+|a|b
+|--
+|ab
+|(a)
+|--
+|ab
+|aab
+|a+b
+|a|b
+|(a)
+--- file f
+|ab
+|aab
+|a+b
+|a|b
+|(a)
+
+=== 4: egrep and fgrep
+status: 0
+bash-n: 0
+--- stdout
+|ab
+|a.b
+|a.b
+--- file f
+|ab
+|a.b
+
+=== 5: brackets, classes and anchors
+status: 0
+bash-n: 0
+--- stdout
+|a1
+|b 2
+|1
+|C
+|1
+|C
+--- file f
+|a1
+|b 2
+|C
+|
+
+=== 6: back-references
+status: 0
+bash-n: 0
+--- stdout
+|abab
+|xyzzy
+|zz
+--- file f
+|abab
+|abcd
+|xyzzy
+
+=== 7: multiple -e, a newline in a pattern, -f
+status: 0
+bash-n: 0
+--- stdout
+|one
+|two
+|--
+|one
+|three
+|--
+|one
+|three
+|--
+|st=1
+--- file f
+|one
+|two
+|three
+--- file pats
+|one
+|three
+
+=== 8: an empty pattern matches every line
+status: 0
+bash-n: 0
+--- stdout
+|3
+|3
+|3
+--- file f
+|a
+|
+|b
+--- file p
+|
+
+=== 9: -o: every match, leftmost-longest
+status: 0
+bash-n: 0
+--- stdout
+|abcdy
+|ab
+|abcd
+|ab
+|xabcdy
+|ab
+|one
+|two
+|10:o
+|16:o
+--- file f
+|xabcdy ab
+|one two
+
+=== 10: -o with -w, -i and several patterns
+status: 0
+bash-n: 0
+--- stdout
+|foobar
+|foo
+|foo
+|foo
+|foo
+|FOO
+|foob
+|foo
+|foo
+--- file f
+|foobar foo foo_ FOO
+
+=== 11: context: -A, -B, -C, -NUM and group separators
+status: 0
+bash-n: 0
+--- stdout
+|1a
+|2
+|--
+|4a
+|5
+|--
+|8a
+|9
+|==
+|3
+|4a
+|==
+|3-3
+|4:4a
+|5-5
+|==
+|7
+|8a
+|9
+|==
+|1a
+|--
+|4a
+|--
+|8a
+--- file f
+|1a
+|2
+|3
+|4a
+|5
+|6
+|7
+|8a
+|9
+
+=== 12: context across files
+status: 0
+bash-n: 0
+--- stdout
+|f-1
+|f:2a
+|f-3
+|--
+|g-1
+|g:2a
+|g-3
+--- file f
+|1
+|2a
+|3
+--- file g
+|1
+|2a
+|3
+
+=== 13: --group-separator, --no-group-separator
+status: 0
+bash-n: 0
+--- stdout
+|1a
+|XX
+|3a
+|1a
+|3a
+--- file f
+|1a
+|2
+|3a
+
+=== 14: -m, also with context and -c
+status: 0
+bash-n: 0
+--- stdout
+|a1
+|a1
+|b
+|a2
+|c
+|2
+|b
+--- file f
+|a1
+|b
+|a2
+|c
+|a3
+
+=== 15: -b byte offsets
+status: 0
+bash-n: 0
+--- stdout
+|0:ab
+|3:cab
+|1:b
+|5:b
+--- file f
+|ab
+|cab
+
+=== 16: -Z after file names
+status: 0
+bash-n: 0
+--- stdout
+|f^@a
+|g^@a
+|f^@g^@
+~ no newline at end
+--- file f
+|a
+--- file g
+|a
+
+=== 17: -z: NUL-terminated lines
+status: 0
+bash-n: 0
+--- stdout
+|one^@one two^@
+~ no newline at end
+
+=== 18: stdin, -, --label
+status: 0
+bash-n: 0
+--- stdout
+|x
+|(standard input):x
+|(standard input):x
+|f:x
+|IN:1
+|f:1
+--- file f
+|x
+
+=== 19: -s and errors: a missing file, a directory
+status: 0
+bash-n: 0
+--- stdout
+|f:x
+|st=2
+|st=2
+|st=2
+|f:x
+|st=0
+--- stderr
+|grep: nope: No such file or directory
+|grep: d: Is a directory
+--- dir d
+--- file f
+|x
+
+=== 20: -q succeeds despite an error once a line is selected
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|st=0
+|st=2
+--- stderr
+|grep: nope: No such file or directory
+--- file f
+|x
+
+=== 21: pattern errors and usage
+status: 0
+bash-n: 0
+--- stdout
+|st=2
+|st=2
+|st=2
+|st=2
+|st=2
+|st=2
+--- stderr
+|grep: Unmatched \{
+|grep: Unmatched ( or \(
+|grep: character class syntax is [[:space:]], not [:space:]
+|Usage: grep [OPTION]... PATTERNS [FILE]...
+|Try 'grep --help' for more information.
+|grep: x: invalid context length argument
+|grep: option requires an argument -- 'e'
+|Usage: grep [OPTION]... PATTERNS [FILE]...
+|Try 'grep --help' for more information.
+
+=== 22: ERE: a leading repetition operator, a literal brace
+status: 0
+bash-n: 0
+--- stdout
+|a
+|*a
+|--
+|x{1
+--- stderr
+|grep: warning: * at start of expression
+--- file f
+|a
+|*a
+|x{1
+
+=== 23: binary files
+status: 0
+bash-n: 0
+--- stdout
+|st=0
+|2
+|b
+|text a
+|bin^@ary a
+|t:a
+|st=0
+--- stderr
+|grep: b: binary file matches
+--- file b
+|text a
+\bin\x00ary a
+--- file t
+|a
+
+=== 24: -r: hidden files searched, .gitignore not read, ./ only when given
+status: 0
+bash-n: 0
+--- stdout
+|d/.hid/c:hit
+|d/a.txt:hit
+|d/sub/b.rs:hit
+|--
+|./.hid/c:hit
+|./a.txt:hit
+|./sub/b.rs:hit
+|--
+|.hid/c
+|a.txt
+|sub/b.rs
+--- dir d
+--- file d/.gitignore
+|*.txt
+--- dir d/.hid
+--- file d/.hid/c
+|hit
+--- file d/a.txt
+|hit
+--- dir d/sub
+--- file d/sub/b.rs
+|hit
+
+=== 25: -r: one file operand has no name
+status: 0
+bash-n: 0
+--- stdout
+|hit
+|d/f:1
+|f:hit
+--- dir d
+--- file d/f
+|hit
+
+=== 26: --include, --exclude, --exclude-dir
+status: 0
+bash-n: 0
+--- stdout
+|d/a.txt:hit
+|d/skip/e.txt:hit
+|d/sub/c.txt:hit
+|--
+|d/b.rs:hit
+|--
+|d/a.txt:hit
+|d/b.rs:hit
+|d/sub/c.txt:hit
+|--
+|d/b.rs
+--- dir d
+--- file d/a.txt
+|hit
+--- file d/b.rs
+|hit
+--- dir d/skip
+--- file d/skip/e.txt
+|hit
+--- dir d/sub
+--- file d/sub/c.txt
+|hit
+
+=== 27: --include and --exclude: the last matching glob wins
+status: 0
+bash-n: 0
+--- stdout
+|d/b.txt:hit
+|--
+|d/a.txt:hit
+|d/b.txt:hit
+|d/c.rs:hit
+--- dir d
+--- file d/a.txt
+|hit
+--- file d/b.txt
+|hit
+--- file d/c.rs
+|hit
+
+=== 28: --include on command-line files, braces are literal
+status: 0
+bash-n: 0
+--- stdout
+|a.txt:hit
+|b.rs:hit
+|st=1
+--- file a.txt
+|hit
+--- file b.rs
+|hit
+
+=== 29: -r: symbolic links followed with -R only
+status: 0
+bash-n: 0
+--- stdout
+|d/real/f:hit
+|--
+|d/flink:hit
+|d/link/f:hit
+|d/real/f:hit
+|--
+|d/link/f:hit
+--- dir d
+--- link d/flink -> real/f
+--- link d/link -> real
+--- dir d/real
+--- file d/real/f
+|hit
+
+=== 30: --color=always
+status: 0
+bash-n: 0
+--- stdout
+|1^[[01;31m^[[Ka^[[m^[[K
+|3^[[01;31m^[[Ka^[[m^[[K
+|^[[35m^[[Kf^[[m^[[K^[[36m^[[K:^[[m^[[K^[[32m^[[K1^[[m^[[K^[[36m^[[K:^[[m^[[K1^[[01;31m^[[Ka^[[m^[[K
+|^[[35m^[[Kf^[[m^[[K^[[36m^[[K-^[[m^[[K^[[32m^[[K2^[[m^[[K^[[36m^[[K-^[[m^[[K2
+|^[[35m^[[Kf^[[m^[[K^[[36m^[[K:^[[m^[[K^[[32m^[[K3^[[m^[[K^[[36m^[[K:^[[m^[[K3^[[01;31m^[[Ka^[[m^[[K
+|^[[36m^[[K--^[[m^[[K
+|^[[35m^[[Kg^[[m^[[K^[[36m^[[K:^[[m^[[K^[[32m^[[K1^[[m^[[K^[[36m^[[K:^[[m^[[K1^[[01;31m^[[Ka^[[m^[[K
+|^[[35m^[[Kg^[[m^[[K^[[36m^[[K-^[[m^[[K^[[32m^[[K2^[[m^[[K^[[36m^[[K-^[[m^[[K2
+|^[[35m^[[Kg^[[m^[[K^[[36m^[[K:^[[m^[[K^[[32m^[[K3^[[m^[[K^[[36m^[[K:^[[m^[[K3^[[01;31m^[[Ka^[[m^[[K
+--- file f
+|1a
+|2
+|3a
+--- file g
+|1a
+|2
+|3a
+
+=== 31: --color: -o, -c, -l and -v context
+status: 0
+bash-n: 0
+--- stdout
+|^[[01;31m^[[Ka^[[m^[[K
+|^[[35m^[[Kf^[[m^[[K^[[36m^[[K:^[[m^[[K1
+|^[[35m^[[Kg^[[m^[[K^[[36m^[[K:^[[m^[[K1
+|^[[35m^[[Kf^[[m^[[K
+|^[[35m^[[Kg^[[m^[[K
+|2
+--- file f
+|1a
+|2
+--- file g
+|1a
+|2
+
+=== 32: GREP_COLORS
+status: 0
+bash-n: 0
+--- stdout
+|^[[33mf^[[m^[[36m:^[[m1^[[1;34ma^[[m
+|^[[1m^[[K1^[[01;31m^[[Ka^[[m^[[K
+|^[[2m^[[K2^[[m^[[K
+--- file f
+|1a
+|2
+
+=== 33: --color=auto and never are plain when not a terminal
+status: 0
+bash-n: 0
+--- stdout
+|a
+|a
+|a
+--- file f
+|a
+
+=== 34: -P with what Rust's regex takes
+status: 0
+bash-n: 0
+--- stdout
+|a1
+|1
+|a1
+--- file f
+|a1
+|b	c

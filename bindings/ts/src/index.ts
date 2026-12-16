@@ -1,11 +1,12 @@
 /**
- * Hosts private files and JavaScript cells on WebAssembly.
+ * Hosts private files, JavaScript cells and shell scripts on WebAssembly.
  * @module
  */
 export * as Errors from './Errors.js'
 export type * as Files from './Files.js'
 export * as Image from './Image.js'
 export * as Sandbox from './Sandbox.js'
+export type * as Shell from './Shell.js'
 export type {
   Answer,
   Call,

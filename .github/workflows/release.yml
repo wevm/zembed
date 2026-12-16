@@ -71,7 +71,7 @@ jobs:
             tar -czf "dist/zembed-cell-$TAG-$target.tar.gz" -C "out/$target/bin" zembed-cell
           done
           "$ZIG" build ts-wasm -Dwasm-opt="$WASM_OPT"
-          for module in zembed-cell zembed-cell-ts zembed-fs zembed-store; do
+          for module in zembed-cell zembed-cell-ts zembed-fs zembed-store zembed-sh; do
             cp "zig-out/bin/$module.wasm" "dist/$module-$TAG.wasm"
           done
           (cd dist && sha256sum * > SHA256SUMS)

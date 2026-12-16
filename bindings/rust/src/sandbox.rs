@@ -65,6 +65,7 @@ enum ToolKind {
     Invalid,
     JavaScript(Box<JavaScriptOptions>),
     Network(crate::net::Transport),
+    Shell,
     // Keep the volume constructor out of JavaScript-only binaries.
     Filesystem(Install, FsOptions),
 }
@@ -91,6 +92,14 @@ impl From<FsOptions> for Tool {
     fn from(options: FsOptions) -> Self {
         Self(ToolKind::Filesystem(files::Files::install, options))
     }
+}
+
+/// Install the shell and its utilities, such as `sort`, `grep`, `sed`, `awk` and `jq`. A
+/// script reaches files only with `fs` in its view and never runs a host program. Creation
+/// rejects `sh` with a store as [`HostError::Unsupported`].
+#[must_use]
+pub fn sh() -> Tool {
+    Tool(ToolKind::Shell)
 }
 
 /// Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The sandbox
@@ -669,6 +678,8 @@ pub enum HostError {
     Exists,
     /// Zero, too small or expanded resource limit.
     Limit,
+    /// Malformed shell source.
+    Syntax,
     /// Invalid registration.
     Unsupported,
     /// The runtime image belongs to another build or library, or its bytes are damaged.
@@ -721,10 +732,12 @@ struct Grants {
 
 impl Grants {
     fn names(&self) -> Vec<&str> {
+        // Guests reach JavaScript, not the shell, through `sandbox`.
         self.capabilities
             .languages
             .iter()
             .map(String::as_str)
+            .filter(|name| *name == "js")
             .chain(self.files.then_some("fs"))
             .chain(self.capabilities.tools.iter().map(String::as_str))
             .collect()
@@ -743,7 +756,7 @@ impl Grants {
             let caps = Arc::make_mut(&mut child.capabilities);
             if names.iter().any(|name| match name.as_str() {
                 "fs" => !self.files,
-                "js" => caps.languages.is_empty(),
+                "js" | "sh" => !caps.languages.contains(name),
                 _ => !caps.tools.contains(name),
             }) {
                 return Err(HostError::Denied);
@@ -926,7 +939,7 @@ impl JavaScript {
 
     pub(crate) fn check(&self) -> Result<(), Error> {
         self.shared.check()?;
-        if self.grants.capabilities.languages.is_empty() {
+        if !self.grants.capabilities.languages.iter().any(|p| p == "js") {
             return Err(Error::Denied);
         }
         if self.limits.max_checks == 0 {
@@ -999,6 +1012,7 @@ impl Sandbox {
         let mut js = None;
         let mut files = None;
         let mut network = None;
+        let mut shell = false;
         let mut custom = Vec::new();
         let mut actions = BTreeMap::new();
         let mut sync_tools = SyncTools::new();
@@ -1010,6 +1024,7 @@ impl Sandbox {
                         || matches!(
                             name.as_str(),
                             "js" | "fs"
+                                | "sh"
                                 | "net"
                                 | "scope"
                                 | "close"
@@ -1053,6 +1068,7 @@ impl Sandbox {
                 ToolKind::Filesystem(install, backend) if files.is_none() => {
                     files = Some((install, backend));
                 }
+                ToolKind::Shell if !shell => shell = true,
                 _ => return Err(HostError::Unsupported),
             }
         }
@@ -1070,16 +1086,22 @@ impl Sandbox {
         {
             return Err(HostError::Unsupported);
         }
+        // A stored volume publishes each commit through its owner, which a script would bypass.
+        if shell && options.store.is_some() {
+            return Err(HostError::Unsupported);
+        }
         let net = hosts(options.permissions.as_ref().and_then(|p| p.net.clone()))?;
         // A grant without a transport could never send, so it is a configuration error.
         if !net.is_empty() && network.is_none() {
             return Err(HostError::Unsupported);
         }
-        let languages = if DEFAULTS || js.is_some() {
-            vec!["js".into()]
-        } else {
-            vec![]
-        };
+        let mut languages: Vec<String> = Vec::new();
+        if DEFAULTS || js.is_some() {
+            languages.push("js".into());
+        }
+        if shell {
+            languages.push("sh".into());
+        }
         let tool = js.unwrap_or_default();
         if !tool.lib.iter().all(|lib| lib.linked()) {
             return Err(HostError::Unsupported);
@@ -1151,7 +1173,13 @@ impl Sandbox {
         });
         let fs = match files {
             Some((install, backend)) => install(Arc::clone(&shared), options, restore, backend)?,
-            None => files::Files::disabled(Arc::clone(&shared)),
+            None => {
+                // Without fs the shell keeps its utilities on a volume it names no file in.
+                if shell {
+                    shared.lock().volume = Some(native::Volume::open()?);
+                }
+                files::Files::disabled(Arc::clone(&shared))
+            }
         };
         Ok(Self {
             id,
@@ -1188,6 +1216,50 @@ pub struct View {
     pub fs: files::Files,
     /// Scoped JavaScript interpreter.
     pub js: Scoped,
+    /// Shell scripts on the view's private files. Without [`sh`] every script is denied.
+    pub sh: Shell,
+}
+
+/// A finished script.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShellResult {
+    /// The exit code of the last command, or the argument of `exit`.
+    pub exit_code: u8,
+    /// Standard output, decoded as UTF-8. Invalid bytes become U+FFFD.
+    pub stdout: String,
+    /// Standard error, decoded as UTF-8. Invalid bytes become U+FFFD.
+    pub stderr: String,
+}
+
+/// Runs scripts with one view's file grants, fuel and memory.
+pub struct Shell {
+    files: files::Files,
+    granted: bool,
+    fuel: u64,
+    memory: u32,
+}
+
+impl Shell {
+    /// Run `source` to its end. Holds the owner's lock for the whole script.
+    ///
+    /// # Errors
+    /// A missing or unsupported command and a literal path outside the grants return
+    /// [`HostError::Unsupported`] or [`HostError::Denied`] before the first command runs,
+    /// and no command ever reaches the host. Malformed source returns [`HostError::Syntax`].
+    /// A failed file operation ends the script with its error.
+    pub fn exec(&self, source: &str) -> Result<ShellResult, HostError> {
+        if !self.granted {
+            self.files.script(None)?;
+            return Err(HostError::Denied);
+        }
+        let script = self.files.script(Some((source, self.fuel, self.memory)))?;
+        let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+        Ok(ShellResult {
+            exit_code: script.exit_code,
+            stdout: text(script.stdout),
+            stderr: text(script.stderr),
+        })
+    }
 }
 
 impl View {
@@ -1205,6 +1277,12 @@ impl View {
         // Guest file calls reserve their own budget, so only the handler's view is metered.
         let mut inner = fs.clone();
         inner.meter = None;
+        let sh = Shell {
+            files: inner.clone(),
+            granted: grants.capabilities.languages.iter().any(|p| p == "sh"),
+            fuel: grants.fuel,
+            memory: grants.memory,
+        };
         Self {
             js: Scoped {
                 shared,
@@ -1212,6 +1290,7 @@ impl View {
                 grants,
             },
             fs,
+            sh,
         }
     }
 
@@ -1826,7 +1905,7 @@ impl Driver {
 
     pub(crate) fn allows(&self, name: &str) -> bool {
         if name == "js.exec" {
-            return !self.view.capabilities().languages.is_empty();
+            return self.view.capabilities().languages.iter().any(|p| p == "js");
         }
         if name == "net.fetch" {
             return self.view.js.shared.network.is_some()

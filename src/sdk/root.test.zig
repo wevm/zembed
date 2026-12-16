@@ -398,6 +398,66 @@ const Quote = struct {
     }
 };
 
+fn expectScript(view: Sandbox.Shell, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
+    var result = try view.exec(source);
+    defer result.deinit();
+    try expectEqualStrings(stdout, result.stdout);
+    try expectEqualStrings(stderr, result.stderr);
+    try expectEqual(code, result.exit_code);
+}
+
+test "sh: runs pipelines and redirections on the private files" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh() },
+        .files = &.{.{ .path = "/work/names", .data = "Zoe\nAda\n" }},
+    });
+    defer box.deinit();
+    try expectEqual(2, box.capabilities.languages.len);
+    try expectEqualStrings("sh", box.capabilities.languages[1]);
+    // The file holds the sorted names after exit zero, and the pipe drains before EOF.
+    try expectScript(box.sh, "sort names > sorted", 0, "", "");
+    var buf: [16]u8 = undefined;
+    try expectEqualStrings("Ada\nZoe\n", try box.fs.readFile(.{ .path = "sorted", .buffer = &buf }));
+    try expectScript(box.sh, "printf 'b\\na\\nb\\n' | sort -u | wc -l", 0, "2\n", "");
+    // GNU expr exits 2 on division by zero. The list continues after a failed command.
+    try expectScript(box.sh, "printf x; expr 1 / 0; exit 7; printf y", 7, "x", "expr: division by zero\n");
+    try expectScript(box.sh, "printf a | grep b || echo none", 0, "none\n", "");
+    // A JavaScript write is visible to the next script, and an append sends only its suffix.
+    try host.expectRun(box.js, "await tools.fs.writeFile('log', 'A'); text('ok')", "ok");
+    try expectScript(box.sh, "printf B >> log; cat log", 0, "AB", "");
+}
+
+test "sh: refuses a whole script before its first command" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.fs(.{}), sdk.sh() },
+        .files = &.{
+            .{ .path = "/work/log", .data = "" },
+            .{ .path = "/work/secret/key", .data = "k" },
+        },
+    });
+    defer box.deinit();
+    // No host PATH: an unknown command refuses the script and the append never runs.
+    try expectError(error.Unsupported, box.sh.exec("printf A >> log; cargo build"));
+    try expectError(error.Unsupported, box.sh.exec("printf A >> log; /bin/ls"));
+    // A narrower view loses the secret, so the literal read refuses the whole list.
+    const narrow = try box.scope(.{ .permissions = .{ .read = &.{"/work/log"}, .write = &.{"/work"} } });
+    try expectError(error.Denied, narrow.sh.exec("printf A >> log; cat secret/key"));
+    var buf: [4]u8 = undefined;
+    try expectEqualStrings("", try box.fs.readFile(.{ .path = "log", .buffer = &buf }));
+    try expectScript(narrow.sh, "cat log", 0, "", "");
+    // Without fs a script keeps its utilities but names no file. Without sh it cannot run.
+    const streams = try box.scope(.{ .tools = &.{"sh"} });
+    try expectScript(streams.sh, "echo hi | tr a-z A-Z", 0, "HI\n", "");
+    try expectError(error.Denied, streams.sh.exec("cat log"));
+    const files = try box.scope(.{ .tools = &.{"fs"} });
+    try expectEqual(0, files.capabilities.languages.len);
+    try expectError(error.Denied, files.sh.exec("echo hi"));
+    // A stored volume publishes through its owner, which a script would bypass.
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    try expectError(error.Unsupported, Sandbox.create(gpa, io, .{ .store = &store, .tools = &.{sdk.sh()} }));
+}
+
 test "registration: grants the named tool and nothing else" {
     var box = try Sandbox.create(gpa, io, .{
         .tools = &.{sdk.tool(.{

@@ -342,6 +342,25 @@ impl Files {
         })
     }
 
+    /// Run one script with this view's access, or only check the view when `script` is none.
+    pub(super) fn script(
+        &self,
+        script: Option<(&str, u64, u32)>,
+    ) -> Result<native::Script, HostError> {
+        let mut active = self.shared.lock();
+        if active.closed || self.branch.revoked() {
+            return Err(HostError::Closed);
+        }
+        let Some((source, fuel, memory)) = script else {
+            return Ok(native::Script::default());
+        };
+        active
+            .volume
+            .as_mut()
+            .ok_or(HostError::Unsupported)?
+            .script(self.access.as_deref(), source, fuel, memory)
+    }
+
     fn call(&self, r: Request<'_>) -> Result<native::Reply, HostError> {
         let mut active = self.shared.lock();
         if active.closed || self.branch.revoked() {

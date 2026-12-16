@@ -3,6 +3,7 @@
 const std = @import("std");
 const backend = @import("backend");
 const volume = @import("files");
+const shell = @import("shell");
 const guest = @import("guest_files.zig").Guest(Sandbox.Files);
 const net = @import("net.zig");
 /// Network receipts beside private files. The Rust bridge reuses it for its own hosts.
@@ -907,7 +908,7 @@ pub const Session = struct {
         const policy = try shared.js.scoped.link.snapshot(scratch.allocator(), .{
             .tools = options.tools,
         });
-        if (policy.grants.languages.len == 0) return error.Denied;
+        if (!Sandbox.contains(policy.grants.languages, "js")) return error.Denied;
         self.begin(source, options, true) catch |err| switch (err) {
             // An oversized first report stops the turn as one after a wait does.
             error.ReportLimit => {
@@ -2115,6 +2116,12 @@ pub fn fs(options: Sandbox.Filesystem) Sandbox.Tool {
     return .{ .fs = options };
 }
 
+/// Install the shell and its utilities. A script reaches files only with `fs` in its view,
+/// and never a host program. A sandbox with a store refuses it with `error.Unsupported`.
+pub fn sh() Sandbox.Tool {
+    return .sh;
+}
+
 /// A machine owns its tools. Only the owner can create sessions and restore snapshots.
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
 pub const Sandbox = struct {
@@ -2122,6 +2129,7 @@ pub const Sandbox = struct {
     id: ?[]const u8,
     js: *const JavaScript,
     fs: Files,
+    sh: Shell,
     capabilities: Capabilities,
 
     const Names = []const []const u8;
@@ -2217,6 +2225,7 @@ pub const Sandbox = struct {
     pub const Tool = union(enum) {
         js: JavaScriptOptions,
         fs: Filesystem,
+        sh,
         net: Network,
         custom: Custom,
     };
@@ -2456,7 +2465,7 @@ pub const Sandbox = struct {
             if (entry != .custom) continue;
             const spec = entry.custom;
             if (!validName(spec.name) or spec.actions.len == 0 or contains(&.{
-                "js",           "fs", "net",    "scope",  "close", "capabilities",
+                "js",           "fs", "sh",     "net",    "scope", "close", "capabilities",
                 "declarations", "id", "invoke", "revoke",
             }, spec.name) or contains(names.items, spec.name)) return error.Unsupported;
             const name = try gpa.dupe(u8, spec.name);
@@ -2509,6 +2518,7 @@ pub const Sandbox = struct {
         var external: ?Filesystem.Backend = null;
         var fs_root: []const u8 = "/work";
         var transport: ?Network = null;
+        var has_shell = false;
         for (options.tools) |entry| switch (entry) {
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
@@ -2521,6 +2531,9 @@ pub const Sandbox = struct {
             .net => |opts| if (transport != null) return error.Unsupported else {
                 transport = opts;
             },
+            .sh => if (has_shell) return error.Unsupported else {
+                has_shell = true;
+            },
             .custom => {},
         };
         const allowed = if (options.permissions) |p| p.net orelse &.{} else &.{};
@@ -2532,6 +2545,8 @@ pub const Sandbox = struct {
         }
         if (!files and (options.files.len != 0 or options.store != null)) return error.Unsupported;
         if (external != null and options.store != null) return error.Unsupported;
+        // A stored volume publishes each commit through its owner, which a script would bypass.
+        if (has_shell and options.store != null) return error.Unsupported;
         if (external == null and !std.mem.eql(u8, fs_root, "/work")) return error.Unsupported;
         const javascript_options = js orelse JavaScriptOptions{};
         for (javascript_options.lib) |name| if (!linked(name)) return error.Unsupported;
@@ -2587,7 +2602,9 @@ pub const Sandbox = struct {
             .grants = .{
                 .cwd = if (files) root_path else null,
                 .permissions = if (files) .{ .read = root_list, .write = root_list } else null,
-                .languages = if (js != null) &.{"js"} else &.{},
+                .languages = if (js != null and has_shell)
+                    &.{ "js", "sh" }
+                else if (js != null) &.{"js"} else if (has_shell) &.{"sh"} else &.{},
                 .tools = names,
                 .env = try environment(shared, options.env),
                 .net = try hosts(shared, allowed),
@@ -2604,6 +2621,7 @@ pub const Sandbox = struct {
             .id = if (shared.stored) |store| store.id else null,
             .js = &shared.js,
             .fs = root.fs,
+            .sh = root.sh,
             .capabilities = root.capabilities,
             .owner = shared,
         };
@@ -2708,6 +2726,7 @@ pub const Sandbox = struct {
     pub const View = struct {
         fs: Files,
         js: Scoped,
+        sh: Shell,
         capabilities: Capabilities,
 
         pub fn scope(self: View, options: Scope) Admission!View {
@@ -2823,11 +2842,12 @@ pub const Sandbox = struct {
 
         fn toolNames(self: Policy, gpa: Allocator) Allocator.Error!Names {
             const tools = self.grants.tools;
-            const languages = self.grants.languages;
-            const count = languages.len + @intFromBool(self.files) + tools.len;
+            // Guests reach JavaScript, not the shell, through `sandbox`.
+            const js: usize = @intFromBool(contains(self.grants.languages, "js"));
+            const count = js + @intFromBool(self.files) + tools.len;
             const result = try gpa.alloc([]const u8, count);
-            @memcpy(result[0..languages.len], languages);
-            if (self.files) result[languages.len] = "fs";
+            if (js != 0) result[0] = "js";
+            if (self.files) result[js] = "fs";
             @memcpy(result[result.len - tools.len ..], tools);
             return result;
         }
@@ -2869,7 +2889,11 @@ pub const Sandbox = struct {
                     child.grants.cwd = null;
                     child.grants.permissions = null;
                 }
-                if (!contains(names, "js")) child.grants.languages = &.{};
+                var languages: std.ArrayList([]const u8) = .empty;
+                for (self.grants.languages) |name| {
+                    if (contains(names, name)) try languages.append(gpa, name);
+                }
+                child.grants.languages = languages.items;
             } else if (self.temporary_tools) {
                 // A nested run may outlive the caller's scratch after cancellation.
                 child.grants.tools = try gpa.dupe([]const u8, self.grants.tools);
@@ -2938,6 +2962,7 @@ pub const Sandbox = struct {
             return .{
                 .js = .{ .link = child.branch.? },
                 .fs = .{ .link = child.branch.? },
+                .sh = .{ .link = child.branch.? },
                 .capabilities = child.grants,
             };
         }
@@ -2951,6 +2976,61 @@ pub const Sandbox = struct {
                 out.writeAll(path) catch return error.Limit;
             }
             return out.buffered();
+        }
+    };
+
+    /// Scripts run on the view's private files, with its file grants, fuel and memory.
+    pub const Shell = struct {
+        link: Link,
+
+        pub const ScriptError = Admission || error{Syntax};
+        /// A finished script. Both streams borrow from the result until deinit.
+        pub const Result = struct {
+            exit_code: u8,
+            stdout: []const u8,
+            stderr: []const u8,
+            execution: shell.Execution,
+
+            pub fn deinit(self: *Result) void {
+                self.execution.deinit();
+                self.* = undefined;
+            }
+        };
+
+        /// Run `source` to its end. Unsupported syntax, a missing or denied command and a
+        /// denied path refuse the script before its first command. A failed file operation
+        /// ends the script with its error. Holds the owner's lock for the whole script.
+        pub fn exec(self: Shell, source: []const u8) ScriptError!Result {
+            const b = self.link.branch();
+            const owner = b.shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            if (!self.link.valid()) return error.Closed;
+            const p = b.policy.?;
+            if (p.closedLocked()) return error.Closed;
+            if (!contains(p.grants.languages, "sh")) return error.Denied;
+            assert(owner.stored == null);
+            const files = p.files and owner.tree != null;
+            const limits = p.grants.limits;
+            var execution = shell.run(owner.allocator, .{
+                .source = source,
+                .tree = if (files) &owner.tree.? else null,
+                .file_grant = files,
+                .access = p.access,
+                .fuel = limits.fuel,
+                .memory = limits.memory_bytes,
+            }, true) catch |err| return switch (err) {
+                error.Missing => error.Unsupported,
+                else => |e| e,
+            };
+            errdefer execution.deinit();
+            assert(execution.stdout.len <= execution.storage.bytes.len);
+            return .{
+                .exit_code = execution.exit_code,
+                .stdout = execution.stdout,
+                .stderr = execution.stderr,
+                .execution = execution,
+            };
         }
     };
 
@@ -3333,7 +3413,7 @@ pub const Sandbox = struct {
                 .tools = options.tools,
                 .limits = options.limits,
             });
-            if (child.grants.languages.len == 0) return error.Denied;
+            if (!contains(child.grants.languages, "js")) return error.Denied;
             try CellContext.validateInputs(shared.allocator, options.context, options.bytes);
             try shared.io.checkCancel();
             var run: Job = .{
@@ -3552,7 +3632,7 @@ pub const Sandbox = struct {
             if (!self.actions) return null;
             const dot = std.mem.indexOfScalar(u8, call.tool, '.') orelse return null;
             const name = call.tool[0..dot];
-            if (self.policy.grants.languages.len != 0 and std.mem.eql(u8, call.tool, "js.exec"))
+            if (contains(self.policy.grants.languages, "js") and std.mem.eql(u8, call.tool, "js.exec"))
                 return .exec;
             if (self.policy.files and std.mem.eql(u8, name, "fs")) {
                 const action_name = call.tool[dot + 1 ..];
@@ -3801,7 +3881,7 @@ pub const Sandbox = struct {
                 defer self.shared.mutex.unlock(self.shared.io);
                 break :child try self.policy.narrow(scratch, options);
             };
-            if (child.grants.languages.len == 0) return error.Denied;
+            if (!contains(child.grants.languages, "js")) return error.Denied;
             return .{ .source = source, .child = child, .context = context, .bytes = bytes };
         }
 

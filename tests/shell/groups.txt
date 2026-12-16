@@ -1,0 +1,109 @@
+# Groups of the shell conformance cases. tools/shellspec.zig reads this file.
+#
+# The target is bash 5.3 itself. Every case counts toward "matches bash 5.3: N/M" except the
+# ones a `[skip]` section names: bash's own result is not reproducible, or the case needs a
+# real terminal. score.md lists each skipped case with its reason.
+#
+# A section header is `[skip] REASON` or `[category NAME] REASON`. Each rule under it is one
+# of:
+#
+#   PATTERN   a case id glob: `*` matches within one part, `**` across parts
+#   @TAG      a case tag: `pty` (a brush case run on a pseudo-terminal)
+#   ~TEXT     the case's script or one of its files contains TEXT
+#
+# The first section with a matching rule decides a case's group. A category only labels
+# cases in the score, which reports each category's count, and they count in the total.
+# Unmatched cases fall in the category of their source file.
+
+[skip] needs a real terminal (a pseudo-terminal in the recording)
+@pty
+
+# Found by psh's `scripts/record-goldens --check` over four recordings (tests/spec.toml at
+# earendil-works/psh 234d9a99): process ids, clock times, $RANDOM, or races between
+# processes decide stdout or status.
+[skip] nondeterministic in bash itself: process ids, clock, $RANDOM, timing
+oils/background/12
+oils/background/22
+oils/background/26
+oils/bugs/11
+oils/builtin-process/9
+oils/builtin-process/16
+oils/posix/12
+oils/redirect/23
+oils/redirect/24
+oils/sh-usage/11
+oils/vars-special/6
+oils/vars-special/17
+brush/compat/builtins/read/17
+brush/compat/builtins/read/18
+brush/compat/builtins/times/0
+brush/compat/builtins/trap/61
+brush/compat/builtins/trap/62
+brush/compat/builtins/wait/4
+brush/compat/compound_cmds/coproc/15
+brush/compat/options/set-e/144
+
+[category interactive] interactive shell features without a terminal: -i, prompts, history, completion, line editing, select
+oils/interactive/*
+oils/prompt/*
+oils/history-expand/*
+oils/builtin-history/*
+oils/builtin-fc/*
+oils/builtin-completion/*
+oils/builtin-bind/*
+brush/compat/interactive/*
+brush/compat/prompt/*
+brush/compat/completion/*
+brush/compat/builtins/history/*
+brush/compat/builtins/fc/*
+brush/compat/builtins/compgen/*
+brush/compat/builtins/complete/*
+brush/compat/builtins/bind/*
+brush/compat/compound_cmds/select/*
+brush/compat/builtins/suspend/*
+brush/brush/brushctl/*
+brush/brush/cli/*
+brush/brush/completion/*
+brush/brush/help/*
+brush/brush/zsh_hooks/*
+brush/compat/builtins/help/*
+
+[category process] processes, job control, signals and process limits
+oils/background/*
+oils/builtin-kill/*
+oils/builtin-process/*
+oils/builtin-times/*
+brush/brush/external_commands/*
+brush/compat/background_jobs/*
+brush/compat/builtins/jobs/*
+brush/compat/builtins/kill/*
+brush/compat/builtins/times/*
+brush/compat/builtins/ulimit/*
+brush/compat/builtins/wait/*
+brush/compat/compound_cmds/coproc/*
+brush/compat/process/*
+brush/compat/signals/*
+~kill -
+~kill $
+~$PPID
+~/proc/
+~mkfifo
+~coproc
+
+[category external] programs outside the shell and its utilities, such as git and python
+agent/git/*
+~git 
+~python
+~perl 
+
+[category filesystem] symbolic links, file modes and special files
+oils/builtin-umask/*
+utils/chmod/*
+utils/ln/*
+utils/readlink/*
+utils/stat/*
+brush/compat/builtins/umask/*
+~ln -s
+~chmod
+~umask
+~/dev/full

@@ -15,6 +15,9 @@
     // The TypeScript host renders tool declarations in their own module, 37,973 bytes when it
     // landed. It carries the JSON scanner and the schema renderer only.
     .declarations_wasm_bytes = 40_000,
+    // The shell image replaces the filesystem image when a sandbox installs `sh`. Its stream
+    // utilities, such as `jq`, `sed`, `awk` and the checksums, hold most of its bytes.
+    .sh_wasm_bytes = 270_000,
     // The typed esnext module with Intl and Temporal, which a host loads only on request.
     // Its realm holds 50 MiB of heap, with the English date patterns already parsed.
     .intl_wasm_bytes = 7_050_000,

@@ -2,6 +2,7 @@
 //! Rust supplies a result allocator and non-null slices, even for empty input. Only the
 //! standalone Wasm module accepts a null input pointer to request a direct byte upload.
 const std = @import("std");
+const assert = std.debug.assert;
 const files = @import("files");
 const storage = files.storage;
 const stores = @import("sdk").stores;
@@ -10,6 +11,9 @@ const gpa = if (wasm) std.heap.wasm_allocator else std.heap.smp_allocator;
 // The Rust library also targets Wasm. Only the standalone module imports a byte copy.
 const standalone = wasm and @import("root") == @This();
 const stored = !standalone or @import("config").stored;
+// The Rust library always links the shell. Only the shell image of the standalone module does.
+const with_shell = !standalone or @import("config").shell;
+const shell = @import("shell");
 extern "zfs" fn copy(dest: [*]u8, offset: u32, len: u32) void;
 // The standalone module asks its host to serve backend calls for one volume.
 extern "zfs" fn backend(h: *Handle, op: u32, path: [*]const u8, path_len: u32, arg: [*]const u8, arg_len: u32, sink: *Sink) u32;
@@ -129,6 +133,8 @@ const Handle = struct {
     input: std.ArrayList(u8) = .empty,
     reply: Result = .{ .status = 9 },
     remote: Remote = .{},
+    /// The last script's output, which its reply borrows until the next script or close.
+    script: if (with_shell) ?shell.Execution else void = if (with_shell) null else {},
 };
 
 const Result = extern struct {
@@ -188,6 +194,7 @@ comptime {
 }
 
 export fn zfs_close(handle: *Handle) void {
+    if (with_shell) if (handle.script) |*script| script.deinit();
     if (!standalone) {
         if (handle.owner) |owner| owner.deinit();
     } else if (stored) {
@@ -480,4 +487,96 @@ fn journalHop(store: *stores.Store, hop: *const Hop, reserve: *const files.Reser
         .limit => 3,
         .uncertain => 4,
     };
+}
+
+/// One script on the private volume. The grants are NUL-separated root lists.
+const Script = struct {
+    source: []const u8,
+    cwd: []const u8,
+    read: []const u8,
+    write: []const u8,
+    /// Zero denies every file the script names.
+    files: bool,
+    fuel: u64,
+    memory: u32,
+};
+
+// Statuses follow `code`, and 15 reports malformed source. On success the reply holds the exit code in `count`, stdout in
+// `data` and stderr in `path`, borrowed until the next script or close.
+fn runScript(h: *Handle, script: Script) *const Result {
+    if (h.script) |*previous| previous.deinit();
+    h.script = null;
+    const owned = if (standalone) stored and h.image != null else h.owner != null;
+    // A stored volume publishes each commit through its owner, which a script would bypass.
+    if (owned) {
+        h.reply = .{ .status = 9 };
+        return &h.reply;
+    }
+    const result = shell.run(gpa, .{
+        .source = script.source,
+        .tree = if (script.files) &h.volume else null,
+        .file_grant = script.files,
+        .access = .{ .cwd = script.cwd, .read = script.read, .write = script.write },
+        .fuel = script.fuel,
+        .memory = script.memory,
+    }, true) catch |err| {
+        h.reply = .{ .status = switch (err) {
+            error.Syntax => 15,
+            error.Missing => 9,
+            inline else => |e| code(e),
+        } };
+        return &h.reply;
+    };
+    h.script = result;
+    assert(result.stdout.len <= std.math.maxInt(u32));
+    assert(result.stderr.len <= std.math.maxInt(u32));
+    h.reply = .{
+        .status = 0,
+        .count = result.exit_code,
+        .len = @intCast(result.stdout.len),
+        .data = result.stdout.ptr,
+        .path_len = @intCast(result.stderr.len),
+        .path = result.stderr.ptr,
+    };
+    return &h.reply;
+}
+
+// The Wasm host stages the source and the three grant lists through zfs_input, in order.
+fn wasmScript(h: *Handle, source: u32, cwd: u32, read: u32, write: u32, files_granted: u32, fuel: f64, memory: u32) callconv(.c) *const Result {
+    const in = h.input.items;
+    const total = @as(u64, source) + cwd + read + write;
+    if (total > in.len or !(fuel >= 1) or fuel > 9007199254740991) {
+        h.reply = .{ .status = 6 };
+        return &h.reply;
+    }
+    const a = source;
+    const b = a + cwd;
+    const c = b + read;
+    return runScript(h, .{
+        .source = in[0..a],
+        .cwd = in[a..b],
+        .read = in[b..c],
+        .write = in[c..][0..write],
+        .files = files_granted != 0,
+        .fuel = @intFromFloat(fuel),
+        .memory = memory,
+    });
+}
+
+fn nativeScript(h: *Handle, source: [*]const u8, source_len: u32, cwd: [*]const u8, cwd_len: u32, read: [*]const u8, read_len: u32, write: [*]const u8, write_len: u32, files_granted: u32, fuel: u64, memory: u32) callconv(.c) *const Result {
+    return runScript(h, .{
+        .source = source[0..source_len],
+        .cwd = cwd[0..cwd_len],
+        .read = read[0..read_len],
+        .write = write[0..write_len],
+        .files = files_granted != 0,
+        .fuel = fuel,
+        .memory = memory,
+    });
+}
+
+comptime {
+    if (!with_shell) {} else if (standalone) {
+        @export(&wasmScript, .{ .name = "zsh_exec" });
+    } else @export(&nativeScript, .{ .name = "zsh_exec" });
 }

@@ -11,7 +11,7 @@ The TypeScript SDK runs the sandbox on WebAssembly. It has no runtime dependenci
 
 **WebAssembly modules.** The package ships one module per library and syntax, and loads only the one a sandbox needs. `javascript()` picks `zembed-cell.wasm`, `zembed-cell-web.wasm` or `zembed-cell-node.wasm` from `lib`.
 
-A `-ts` suffix adds the TypeScript parser, and the default `typescript: true` selects it. `esnext.intl` or `esnext.temporal` selects an `-intl-ts` module of about 7 MB. `fs()` alone uses `zembed-fs.wasm`, and a store uses `zembed-store.wasm`.
+A `-ts` suffix adds the TypeScript parser, and the default `typescript: true` selects it. `esnext.intl` or `esnext.temporal` selects an `-intl-ts` module of about 7 MB. `fs()` alone uses `zembed-fs.wasm`, and a store uses `zembed-store.wasm`. `sh()` uses `zembed-sh.wasm`, which carries the volume, the shell and its utilities.
 
 **Runtimes without a filesystem.** The SDK reads each module relative to `import.meta.url`, through `node:fs` when available and `fetch` otherwise. A runtime that has neither passes a compiled module instead: `javascript({ module })` or `fs({ module })`.
 

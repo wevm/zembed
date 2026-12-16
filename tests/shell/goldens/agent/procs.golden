@@ -1,0 +1,529 @@
+# Goldens for tests/agent/procs.test.sh (layer agent), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (aarch64-unknown-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: timeout lets a quick test run finish
+status: 0
+bash-n: 0
+--- stdout
+|ok 1 - parses config
+|ok 2 - writes report
+|exit=0
+--- dir bin
+--- file bin/npm
+|#!/bin/sh
+|echo "ok 1 - parses config"
+|echo "ok 2 - writes report"
+
+=== 1: timeout kills a hung command with 124
+status: 0
+bash-n: 0
+--- stdout
+|exit=124
+
+=== 2: timeout with fractional seconds
+status: 0
+bash-n: 0
+--- stdout
+|status=124
+
+=== 3: timeout keeps output printed before the kill
+status: 0
+bash-n: 0
+--- stdout
+|starting server
+|listening on 8080
+|exit=124
+
+=== 4: timeout output piped to tail
+status: 0
+bash-n: 0
+--- stdout
+|line 3
+|line 4
+|line 5
+|pipe=124,0
+
+=== 5: timeout passes through the command's own failure
+status: 0
+bash-n: 0
+--- stdout
+|exit=3
+--- stderr
+|1 failing test
+
+=== 6: timeout with an s suffix
+status: 0
+bash-n: 0
+--- stdout
+|exit=124
+
+=== 7: timeout of a missing command
+status: 0
+bash-n: 0
+--- stdout
+|exit=127
+
+=== 8: timeout with || echo fallback
+status: 0
+bash-n: 0
+--- stdout
+|timed out (status 124)
+
+=== 9: sleep in the background and wait
+status: 0
+bash-n: 0
+--- stdout
+|done status=0
+
+=== 10: cmd & then wait $!
+status: 0
+bash-n: 0
+--- stdout
+|exit=7
+
+=== 11: save $! and wait on it later
+status: 0
+bash-n: 0
+--- stdout
+|started
+|exit=0
+
+=== 12: several background jobs write files, then wait
+status: 0
+bash-n: 0
+--- stdout
+|job a done
+|job b done
+|job c done
+--- dir out
+--- file out/a.txt
+|job a done
+--- file out/b.txt
+|job b done
+--- file out/c.txt
+|job c done
+
+=== 13: background jobs with distinct statuses
+status: 0
+bash-n: 0
+--- stdout
+|statuses=0,2,5
+
+=== 14: plain wait returns 0 even if a job failed
+status: 0
+bash-n: 0
+--- stdout
+|wait=0
+
+=== 15: background server stub, then a check, then kill
+status: 0
+bash-n: 0
+--- stdout
+|serving
+|exit=143
+--- dir bin
+--- file bin/serve
+|#!/bin/sh
+|echo "serving" > server.log
+|exec sleep 30
+--- file server.log
+|serving
+
+=== 16: kill -0 checks a live job
+status: 0
+bash-n: 0
+--- stdout
+|alive
+|exit=143
+
+=== 17: background job output redirected to a log
+status: 0
+bash-n: 0
+--- stdout
+|build start
+|build ok
+--- file build.log
+|build start
+|build ok
+
+=== 18: background subshell inside a cd chain
+status: 0
+bash-n: 0
+--- stdout
+|y
+|x
+--- dir pkg
+--- file pkg/data.txt
+|x
+|y
+--- file pkg/sorted.txt
+|y
+|x
+
+=== 19: yes into head ends the producer
+status: 0
+bash-n: 0
+--- stdout
+|y
+|y
+|y
+|pipe=141 0
+
+=== 20: seq into head -5, PIPESTATUS
+status: 0
+bash-n: 0
+--- stdout
+|1
+|2
+|3
+|4
+|5
+|pipe=141,0
+
+=== 21: SIGPIPE status 141 with pipefail
+status: 0
+bash-n: 0
+--- stdout
+|y
+|exit=141
+
+=== 22: producer loop ended by head
+status: 0
+bash-n: 0
+--- stdout
+|row 1
+|row 2
+
+=== 23: grep into head with no matches
+status: 0
+bash-n: 0
+--- stdout
+|pipe=1 0
+--- file notes.txt
+|alpha
+|beta
+
+=== 24: grep with no match and || true
+status: 0
+bash-n: 0
+--- stdout
+|after status=0
+--- file app.log
+|info: ok
+
+=== 25: set -e with || true keeps going
+status: 0
+bash-n: 0
+--- stdout
+|survived
+
+=== 26: ; echo exit= after a failing test runner
+status: 0
+bash-n: 0
+--- stdout
+|not ok 1 - handles empty input
+|# fail 1
+|exit=1
+--- dir bin
+--- file bin/node
+|#!/bin/sh
+|echo "not ok 1 - handles empty input"
+|echo "# fail 1"
+|exit 1
+--- dir tests
+--- file tests/parse.test.js
+
+=== 27: npm run chain stops at the failure
+status: 0
+bash-n: 0
+--- stdout
+|> lint
+|exit=2
+--- dir bin
+--- file bin/npm
+|#!/bin/sh
+|echo "> $2"
+|[ "$2" = lint ] && exit 2
+|exit 0
+
+=== 28: npm run check 2>&1 | tail
+status: 0
+bash-n: 0
+--- stdout
+|step 5
+|step 6
+|error: type mismatch
+--- dir bin
+--- file bin/npm
+|#!/bin/sh
+|for i in 1 2 3 4 5 6; do echo "step $i"; done
+|echo "error: type mismatch" >&2
+|exit 1
+
+=== 29: 2>&1 | tail hides the exit status without pipefail
+status: 0
+bash-n: 0
+--- stdout
+|out
+|err
+|exit=0 first=4
+
+=== 30: 2>&1 | tail with pipefail keeps the status
+status: 0
+bash-n: 0
+--- stdout
+|out
+|err
+|exit=4
+
+=== 31: 2>/dev/null hides the error message
+status: 0
+bash-n: 0
+--- stdout
+|exit=1
+
+=== 32: 2>/dev/null with || echo fallback
+status: 0
+bash-n: 0
+--- stdout
+|no local config
+
+=== 33: command not found is 127
+status: 0
+bash-n: 0
+--- stdout
+|exit=127
+--- stderr
+|bash: line 1: nosuchcommand-abc: command not found
+
+=== 34: command not found with 2>/dev/null
+status: 0
+bash-n: 0
+--- stdout
+|exit=127
+
+=== 35: command not found inside a pipeline
+status: 0
+bash-n: 0
+--- stdout
+|pipe=127 0
+--- stderr
+|bash: line 1: nosuchcommand-abc: command not found
+
+=== 36: command -v to probe for a tool
+status: 0
+bash-n: 0
+--- stdout
+|tool not installed
+|sh available
+
+=== 37: non-executable file is 126
+status: 0
+bash-n: 0
+--- stdout
+|exit=126
+--- stderr
+|bash: line 2: ./run.sh: Permission denied
+--- file run.sh
+|echo hi
+
+=== 38: cat of a missing file
+status: 0
+bash-n: 0
+--- stdout
+|exit=1
+--- stderr
+|cat: does-not-exist.txt: No such file or directory
+
+=== 39: cat of one missing and one present file
+status: 0
+bash-n: 0
+--- stdout
+|present
+|exit=1
+--- stderr
+|cat: b.txt: No such file or directory
+--- file a.txt
+|present
+
+=== 40: ls of a missing path
+status: 0
+bash-n: 0
+--- stdout
+|exit=2
+--- stderr
+|ls: cannot access 'nothing-here': No such file or directory
+
+=== 41: unmatched glob stays literal in echo
+status: 0
+bash-n: 0
+--- stdout
+|src/*.nope
+--- dir src
+--- file src/main.rs
+
+=== 42: ls *.nope fails with the literal name
+status: 0
+bash-n: 0
+--- stdout
+|exit=2
+--- stderr
+|ls: cannot access '*.nope': No such file or directory
+--- file README.md
+
+=== 43: unmatched glob in a for loop with a -e guard
+status: 0
+bash-n: 0
+--- stdout
+|no logs
+
+=== 44: rm -f with an unmatched glob
+status: 0
+bash-n: 0
+--- stdout
+|exit=0
+
+=== 45: cd into a missing dir stops the chain
+status: 0
+bash-n: 0
+--- stdout
+|exit=1
+--- stderr
+|bash: line 1: cd: /nonexistent-dir-xyz: No such file or directory
+
+=== 46: cd into a missing dir with ; runs the rest
+status: 0
+bash-n: 0
+--- stdout
+|top
+--- stderr
+|bash: line 2: cd: missing-dir: No such file or directory
+--- file here.txt
+|top
+
+=== 47: cd failure with 2>/dev/null and fallback
+status: 0
+bash-n: 0
+--- stdout
+|no packages/web
+
+=== 48: set -e stops a chain
+status: 1
+bash-n: 0
+--- stdout
+|step 1
+
+=== 49: set -e in a subshell, exit status
+status: 0
+bash-n: 0
+--- stdout
+|before
+|exit=9
+
+=== 50: set -e ignores failures in && lists
+status: 0
+bash-n: 0
+--- stdout
+|still running
+
+=== 51: set -e and a failing command substitution
+status: 3
+bash-n: 0
+
+=== 52: set -u unbound variable
+status: 127
+bash-n: 0
+--- stderr
+|bash: line 2: UNSET_THING: unbound variable
+
+=== 53: set -u with a default value
+status: 0
+bash-n: 0
+--- stdout
+|mode=debug
+
+=== 54: set -u in a subshell, status
+status: 0
+bash-n: 0
+--- stdout
+|exit=1
+
+=== 55: set -euo pipefail stops at a failing pipeline
+status: 1
+bash-n: 0
+
+=== 56: pipefail picks the last failing status
+status: 0
+bash-n: 0
+--- stdout
+|exit=3
+
+=== 57: exit code from a subshell
+status: 0
+bash-n: 0
+--- stdout
+|in subshell
+|exit=42
+
+=== 58: exit in a subshell does not end the shell
+status: 0
+bash-n: 0
+--- stdout
+|subshell failed
+|still here
+
+=== 59: exit status of a sh -c child
+status: 0
+bash-n: 0
+--- stdout
+|exit=44
+
+=== 60: python3 heredoc script failing
+status: 0
+bash-n: 0
+--- stdout
+|Traceback: KeyError
+|exit=1
+--- dir bin
+--- file bin/python3
+|#!/bin/sh
+|cat >/dev/null
+|echo "Traceback: KeyError" >&2
+|exit 1
+
+=== 61: time reports to stderr and keeps the status
+status: 0
+bash-n: 0
+--- stdout
+|
+|real	NmN.NNNs
+|user	NmN.NNNs
+|sys	NmN.NNNs
+|status=1
+
+=== 62: time -p
+status: 0
+bash-n: 0
+--- stdout
+|real N.NN
+|user N.NN
+|sys N.NN
+
+=== 63: time of a pipeline whose command redirects stderr
+status: 0
+bash-n: 0
+--- stdout
+|0
+|
+|real	0mNs
+|user	0mNs
+|sys	0mNs
+
+=== 64: TIMEFORMAT
+status: 0
+bash-n: 0
+--- stdout
+|took 0 s (%)
+|empty: nothing
+|TIMEFORMAT: `x': invalid format character

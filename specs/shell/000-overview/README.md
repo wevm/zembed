@@ -1,6 +1,6 @@
 # SH-000. Shell and utilities
 
-**Zembed's proposed shell will run its own parser, builtins and utilities in the caller's workspace.**
+**Zembed's shell runs its own parser, builtins and utilities on the caller's private files.** Direct commands, inspection, HTTP utilities, stored volumes and checkpoints remain proposed.
 
 ## Motivation
 

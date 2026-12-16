@@ -10,6 +10,7 @@ const Budgets = struct {
     fs_wasm_bytes: u64,
     store_wasm_bytes: u64,
     declarations_wasm_bytes: u64,
+    sh_wasm_bytes: u64,
     intl_wasm_bytes: u64,
 };
 
@@ -52,6 +53,8 @@ pub fn main(init: std.process.Init) !void {
             budgets.store_wasm_bytes
         else if (std.mem.eql(u8, args[i], "declarations_wasm_bytes"))
             budgets.declarations_wasm_bytes
+        else if (std.mem.eql(u8, args[i], "sh_wasm_bytes"))
+            budgets.sh_wasm_bytes
         else if (std.mem.eql(u8, args[i], "intl_wasm_bytes"))
             budgets.intl_wasm_bytes
         else

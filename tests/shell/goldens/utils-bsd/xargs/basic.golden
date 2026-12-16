@@ -1,0 +1,200 @@
+# Goldens for tests/utils/xargs/basic.test.sh (layer utils), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (aarch64-apple-darwin25.1.0).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: blanks, newlines, quotes and backslashes split and group items
+status: 0
+bash-n: 0
+--- stdout
+|[a]
+|[b]
+|[c]
+|[d e]
+|[f g]
+
+=== 1: the default command is echo
+status: 0
+bash-n: 0
+--- stdout
+|one two
+
+=== 2: -n1 runs one command per item
+status: 0
+bash-n: 0
+--- stdout
+|x a
+|x b
+|x c
+
+=== 3: -n2 with -x
+status: 0
+bash-n: 0
+--- stdout
+|a
+|b
+|c
+|d
+|e
+
+=== 4: -0 splits on NUL only
+status: 0
+bash-n: 0
+--- stdout
+|<a>
+|<b c>
+
+=== 5: --null is -0
+status: 0
+bash-n: 0
+--- stdout
+|x y
+
+=== 6: -d splits on one byte
+status: 1
+bash-n: 0
+--- stderr
+|xargs: invalid option -- d
+|usage: xargs [-0opt] [-E eofstr] [-I replstr [-R replacements] [-S replsize]]
+|             [-J replstr] [-L number] [-n number [-x]] [-P maxprocs]
+|             [-s size] [utility [argument ...]]
+
+=== 7: -d with an escape
+status: 1
+bash-n: 0
+--- stderr
+|xargs: invalid option -- d
+|usage: xargs [-0opt] [-E eofstr] [-I replstr [-R replacements] [-S replsize]]
+|             [-J replstr] [-L number] [-n number [-x]] [-P maxprocs]
+|             [-s size] [utility [argument ...]]
+
+=== 8: -I replaces in every argument, one line per command
+status: 0
+bash-n: 0
+--- stdout
+|[l1 a] <l1 a>
+|[l2 b] <l2 b>
+
+=== 9: -I attached and -i
+status: 1
+bash-n: 0
+--- stdout
+|p-p
+|q-q
+--- stderr
+|xargs: invalid option -- i
+|usage: xargs [-0opt] [-E eofstr] [-I replstr [-R replacements] [-S replsize]]
+|             [-J replstr] [-L number] [-n number [-x]] [-P maxprocs]
+|             [-s size] [utility [argument ...]]
+
+=== 10: -L2 takes two lines per command
+status: 0
+bash-n: 0
+--- stdout
+|z a b
+|z c
+
+=== 11: -L1: a trailing blank continues the line
+status: 0
+bash-n: 0
+--- stdout
+|L a b
+|L c
+
+=== 12: -t shows each command on stderr
+status: 0
+bash-n: 0
+--- stdout
+|echo a b
+|a b
+
+=== 13: -a reads a file
+status: 1
+bash-n: 0
+--- stderr
+|xargs: invalid option -- a
+|usage: xargs [-0opt] [-E eofstr] [-I replstr [-R replacements] [-S replsize]]
+|             [-J replstr] [-L number] [-n number [-x]] [-P maxprocs]
+|             [-s size] [utility [argument ...]]
+--- file list
+|f1
+|f2
+
+=== 14: -E stops at a word
+status: 0
+bash-n: 0
+--- stdout
+|a
+
+=== 15: -P runs commands in parallel; the status is 123 when one failed
+status: 0
+bash-n: 0
+--- stdout
+|status=1
+
+=== 16: a command that exits 255 stops xargs with 124
+status: 0
+bash-n: 0
+--- stdout
+|x
+|status=1
+--- stderr
+|xargs: sh: exited with status 255; aborting
+
+=== 17: a failing command gives 123
+status: 0
+bash-n: 0
+--- stdout
+|status=1
+
+=== 18: empty input runs nothing (D1170)
+status: 0
+bash-n: 0
+--- stdout
+|status=0
+|status=0
+
+=== 19: -r is accepted
+status: 0
+bash-n: 0
+--- stdout
+|status=0
+
+=== 20: an unmatched quote is an error
+status: 0
+bash-n: 0
+--- stdout
+|status=1
+--- stderr
+|xargs: unterminated quote
+
+=== 21: commands get /dev/null as stdin
+status: 0
+bash-n: 0
+--- stdout
+|done a
+
+=== 22: xargs runs shell builtins' standalone forms and utilities
+status: 0
+bash-n: 0
+--- stdout
+|b;a;
+|1
+|2
+|3
+
+=== 23: -s limits the command line
+status: 0
+bash-n: 0
+--- stdout
+|aaa
+|bbb
+|ccc
+|ddd
+
+=== 24: timeout stops xargs and the command it runs
+status: 0
+bash-n: 0
+--- stdout
+|status=127
+--- stderr
+|bash: line 1: timeout: command not found

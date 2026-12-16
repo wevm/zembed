@@ -78,6 +78,20 @@ unsafe extern "C" {
     ) -> u32;
     fn zfs_sink_reserve(sink: *mut c_void, len: u32) -> *mut u8;
     fn zfs_close(handle: *mut c_void);
+    fn zsh_exec(
+        handle: *mut c_void,
+        source: *const u8,
+        source_len: u32,
+        cwd: *const u8,
+        cwd_len: u32,
+        read: *const u8,
+        read_len: u32,
+        write: *const u8,
+        write_len: u32,
+        files: u32,
+        fuel: u64,
+        memory: u32,
+    ) -> *const RawReply;
     fn zfs_call(
         handle: *mut c_void,
         op: u32,
@@ -220,6 +234,7 @@ fn check(status: u32) -> Result<(), HostError> {
         12 => HostError::IsDirectory,
         13 => HostError::NotEmpty,
         14 => HostError::Exists,
+        15 => HostError::Syntax,
         32 => HostError::AlreadyExists,
         33 => HostError::Corrupt,
         34 => HostError::Gap,
@@ -531,6 +546,64 @@ impl Volume {
             whole: raw.whole != 0,
             data,
             path,
+        })
+    }
+}
+
+/// A finished script: its exit code, stdout and stderr.
+#[derive(Default)]
+pub(crate) struct Script {
+    pub exit_code: u8,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+}
+
+impl Volume {
+    /// Run a script. Without `access` it names no file.
+    pub(crate) fn script(
+        &mut self,
+        access: Option<&Access>,
+        source: &str,
+        fuel: u64,
+        memory: u32,
+    ) -> Result<Script, HostError> {
+        let len = |s: &str| u32::try_from(s.len()).map_err(|_overflow| HostError::Limit);
+        let (cwd, read, write) = access.map_or(("", "", ""), |a| {
+            (a.cwd.as_str(), a.read.as_str(), a.write.as_str())
+        });
+        // SAFETY: All four slices live across the call. The exclusive handle owns both
+        // streams until its next script or close, and both are copied below.
+        let raw = unsafe {
+            &*zsh_exec(
+                self.0,
+                source.as_ptr(),
+                len(source)?,
+                cwd.as_ptr(),
+                len(cwd)?,
+                read.as_ptr(),
+                len(read)?,
+                write.as_ptr(),
+                len(write)?,
+                u32::from(access.is_some()),
+                fuel,
+                memory,
+            )
+        };
+        if raw.status != 0 {
+            check(raw.status)?;
+            return Err(HostError::Unsupported);
+        }
+        let copy = |ptr: *const u8, len: u32| {
+            if len == 0 {
+                return Vec::new();
+            }
+            // SAFETY: The handle owns `len` initialized bytes at `ptr` until its next script.
+            unsafe { slice::from_raw_parts(ptr, len as usize) }.to_vec()
+        };
+        Ok(Script {
+            exit_code: u8::try_from(raw.count).map_err(|_overflow| HostError::Unsupported)?,
+            stdout: copy(raw.data, raw.len),
+            stderr: copy(raw.path, raw.path_len),
         })
     }
 }

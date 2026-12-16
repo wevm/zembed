@@ -56,8 +56,8 @@
     { "planned": "Mounts" }
   ],
   "Shell": [
-    { "planned": "Run commands" },
-    { "planned": "Pipes and redirection" }
+    "shell",
+    { "planned": "Checkpoints" }
   ],
   "Python": [
     { "planned": "Run Python" }

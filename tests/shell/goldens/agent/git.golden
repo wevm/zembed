@@ -1,0 +1,2052 @@
+# Goldens for tests/agent/git.test.sh (layer agent), recorded by scripts/record-goldens with
+# GNU bash, version 5.3.9(1)-release (aarch64-unknown-linux-gnu).
+# Do not edit; re-record instead (TESTING.md "Cases and goldens").
+
+=== 0: status short on a clean repo
+status: 0
+bash-n: 0
+--- stdout
+|status=0
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 1: status short with every kind of change
+status: 0
+bash-n: 0
+--- stdout
+| M README.md
+|A  src/util.rs
+| D tests/basic.rs
+|?? notes.txt
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- file notes.txt
+|scratch
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- file src/util.rs
+|pub mod util;
+--- dir tests
+
+=== 2: status short branch before the first commit
+status: 0
+bash-n: 0
+--- stdout
+|## No commits yet on main
+|?? a.txt
+--- file a.txt
+|x
+
+=== 3: status short branch on main
+status: 0
+bash-n: 0
+--- stdout
+|## main
+| M README.md
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 4: status short branch ahead of upstream
+status: 0
+bash-n: 0
+--- stdout
+|## main...origin/main [ahead 1]
+--- dir repo
+--- file repo/a.txt
+|one
+|two
+
+=== 5: status short from a subdirectory shows relative paths
+status: 0
+bash-n: 0
+--- stdout
+| M ../README.md
+| M lib.rs
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// note
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 6: status short shows a staged rename
+status: 0
+bash-n: 0
+--- stdout
+|R  tests/basic.rs -> tests/smoke.rs
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/smoke.rs
+|use demo::add;
+
+=== 7: status porcelain with a gitignore
+status: 0
+bash-n: 0
+--- stdout
+|?? .gitignore
+--- file .gitignore
+|target/
+|*.log
+--- file README.md
+|# demo
+|
+|A small demo.
+--- file build.log
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir target
+--- file target/out.bin
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 8: diff of one path
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/src/lib.rs b/src/lib.rs
+|index b4a2a9e..d21f2eb 100644
+|--- a/src/lib.rs
+|+++ b/src/lib.rs
+|@@ -1,3 +1,7 @@
+| pub fn add(a: i32, b: i32) -> i32 {
+|     a + b
+| }
+|+
+|+pub fn sub(a: i32, b: i32) -> i32 {
+|+    a - b
+|+}
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|
+|pub fn sub(a: i32, b: i32) -> i32 {
+|    a - b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 9: diff of one path piped into sed -n
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/src/lib.rs b/src/lib.rs
+|index b4a2a9e..75cbe2e 100644
+|--- a/src/lib.rs
+|+++ b/src/lib.rs
+|@@ -1,3 +1,3 @@
+| pub fn add(a: i32, b: i32) -> i32 {
+|-    a + b
+|+    a.wrapping_add(b)
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a.wrapping_add(b)
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 10: diff of two paths
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/README.md b/README.md
+|index b56984a..8f01b37 100644
+|--- a/README.md
+|+++ b/README.md
+|@@ -1,3 +1,4 @@
+| # demo
+| 
+| A small demo.
+|+Usage: demo run
+|diff --git a/src/main.rs b/src/main.rs
+|index 1b7c1e7..7527576 100644
+|--- a/src/main.rs
+|+++ b/src/main.rs
+|@@ -1,3 +1,3 @@
+| fn main() {
+|-    println!("hi");
+|+    println!("hello");
+| }
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hello");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 11: diff of three paths where one is unchanged
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/README.md b/README.md
+|index b56984a..8f01b37 100644
+|--- a/README.md
+|+++ b/README.md
+|@@ -1,3 +1,4 @@
+| # demo
+| 
+| A small demo.
+|+Usage: demo run
+|diff --git a/tests/basic.rs b/tests/basic.rs
+|index 3200863..879a460 100644
+|--- a/tests/basic.rs
+|+++ b/tests/basic.rs
+|@@ -1 +1,2 @@
+| use demo::add;
+|+use demo::sub;
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+|use demo::sub;
+
+=== 12: diff of four paths piped into sed -n
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/README.md b/README.md
+|diff --git a/src/lib.rs b/src/lib.rs
+|diff --git a/src/main.rs b/src/main.rs
+|diff --git a/tests/basic.rs b/tests/basic.rs
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// end
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+|// end
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+|// end
+
+=== 13: diff of two paths piped into sed -n range
+status: 0
+bash-n: 0
+--- stdout
+|@@ -1,3 +1,4 @@
+| # demo
+| 
+| A small demo.
+|+Usage: demo run
+|diff --git a/src/lib.rs b/src/lib.rs
+|index b4a2a9e..ca62ae3 100644
+|--- a/src/lib.rs
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// end
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 14: diff of many paths with a glob pathspec
+status: 0
+bash-n: 0
+--- stdout
+|+// b
+|+// a
+|+// c
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// b
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+|// a
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+|// c
+
+=== 15: diff of a path that does not exist
+status: 0
+bash-n: 0
+--- stdout
+|status=0
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 16: diff stat
+status: 0
+bash-n: 0
+--- stdout
+| README.md      | 1 +
+| src/lib.rs     | 4 ++++
+| tests/basic.rs | 1 -
+| 3 files changed, 5 insertions(+), 1 deletion(-)
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|
+|pub fn sub(a: i32, b: i32) -> i32 {
+|    a - b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+
+=== 17: diff check on a clean change
+status: 0
+bash-n: 0
+--- stdout
+|status=0
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+|// fine
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 18: diff check finds trailing whitespace
+status: 0
+bash-n: 0
+--- stdout
+|README.md:4: trailing whitespace.
+|+Usage:	
+|src/main.rs:4: trailing whitespace.
+|+let x = 1;   
+|status=2
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage:	
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+|let x = 1;   
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 19: diff check failure stops the chain
+status: 0
+bash-n: 0
+--- stdout
+|README.md:4: trailing whitespace.
+|+trailing 
+|status=2
+--- file README.md
+|# demo
+|
+|A small demo.
+|trailing 
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 20: diff check then status short
+status: 0
+bash-n: 0
+--- stdout
+| M README.md
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 21: status short then diff stat
+status: 0
+bash-n: 0
+--- stdout
+| M README.md
+|?? TODO.md
+| README.md | 1 +
+| 1 file changed, 1 insertion(+)
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- file TODO.md
+|notes
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 22: status short then diff check then diff stat
+status: 0
+bash-n: 0
+--- stdout
+| M src/lib.rs
+| src/lib.rs | 1 +
+| 1 file changed, 1 insertion(+)
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// extra
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 23: status short then diff stat then cached stat
+status: 0
+bash-n: 0
+--- stdout
+|M  README.md
+| M src/lib.rs
+| src/lib.rs | 1 +
+| 1 file changed, 1 insertion(+)
+| README.md | 1 +
+| 1 file changed, 1 insertion(+)
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// extra
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 24: status short then diff stat then a failing diff check
+status: 0
+bash-n: 0
+--- stdout
+| M src/lib.rs
+| src/lib.rs | 1 +
+| 1 file changed, 1 insertion(+)
+|src/lib.rs:4: trailing whitespace.
+|+oops  
+|status=2
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|oops  
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 25: diff check then status short then diff stat
+status: 0
+bash-n: 0
+--- stdout
+| M README.md
+| README.md | 1 +
+| 1 file changed, 1 insertion(+)
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 26: diff stat then status short
+status: 0
+bash-n: 0
+--- stdout
+| src/main.rs | 1 +
+| 1 file changed, 1 insertion(+)
+| M src/main.rs
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+|// extra
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 27: status short then diff check
+status: 0
+bash-n: 0
+--- stdout
+| M README.md
+|README.md:4: trailing whitespace.
+|+tab	
+|status=2
+--- file README.md
+|# demo
+|
+|A small demo.
+|tab	
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 28: status short then diff of two paths
+status: 0
+bash-n: 0
+--- stdout
+| M README.md
+| M src/lib.rs
+|diff --git a/README.md b/README.md
+|index b56984a..8f01b37 100644
+|--- a/README.md
+|+++ b/README.md
+|@@ -1,3 +1,4 @@
+| # demo
+| 
+| A small demo.
+|+Usage: demo run
+|diff --git a/src/lib.rs b/src/lib.rs
+|index b4a2a9e..ca62ae3 100644
+|--- a/src/lib.rs
+|+++ b/src/lib.rs
+|@@ -1,3 +1,4 @@
+| pub fn add(a: i32, b: i32) -> i32 {
+|     a + b
+| }
+|+// end
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// end
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 29: diff of a path then status short
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/src/lib.rs b/src/lib.rs
+|index b4a2a9e..ca62ae3 100644
+|--- a/src/lib.rs
+|+++ b/src/lib.rs
+|@@ -1,3 +1,4 @@
+| pub fn add(a: i32, b: i32) -> i32 {
+|     a + b
+| }
+|+// end
+| M src/lib.rs
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// end
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 30: diff stat then diff of a path into sed
+status: 0
+bash-n: 0
+--- stdout
+| src/lib.rs | 2 +-
+| 1 file changed, 1 insertion(+), 1 deletion(-)
+| pub fn add(a: i32, b: i32) -> i32 {
+|-    a + b
+|+    b + a
+| }
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    b + a
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 31: status and stats with printf separators
+status: 0
+bash-n: 0
+--- stdout
+|M  README.md
+| M src/lib.rs
+|
+|--- unstaged ---
+| src/lib.rs | 1 +
+| 1 file changed, 1 insertion(+)
+|
+|--- staged ---
+| README.md | 1 +
+| 1 file changed, 1 insertion(+)
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// end
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 32: status stats and untracked files
+status: 0
+bash-n: 0
+--- stdout
+|A  CHANGELOG.md
+| M src/lib.rs
+|?? draft.txt
+| src/lib.rs | 1 +
+| 1 file changed, 1 insertion(+)
+| CHANGELOG.md | 1 +
+| 1 file changed, 1 insertion(+)
+|draft.txt
+--- file CHANGELOG.md
+|new
+--- file README.md
+|# demo
+|
+|A small demo.
+--- file draft.txt
+|draft
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// end
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 33: name-only lists for unstaged staged and untracked
+status: 0
+bash-n: 0
+--- stdout
+|src/lib.rs
+|README.md
+|docs/new.md
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage
+--- dir docs
+--- file docs/new.md
+|x
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// end
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 34: diff cached
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/README.md b/README.md
+|index b56984a..8f01b37 100644
+|--- a/README.md
+|+++ b/README.md
+|@@ -1,3 +1,4 @@
+| # demo
+| 
+| A small demo.
+|+Usage: demo run
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+|// unstaged
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 35: diff quiet reports changes in the status
+status: 0
+bash-n: 0
+--- stdout
+|clean=0
+|dirty=1
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+|// x
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 36: diff against a revision for a path
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/config.toml b/config.toml
+|index 626799f..29ef827 100644
+|--- a/config.toml
+|+++ b/config.toml
+|@@ -1 +1 @@
+|-v1
+|+v3
+--- file config.toml
+|v3
+--- file other.txt
+|a
+
+=== 37: diff against a branch for several paths
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/src/lib.rs b/src/lib.rs
+|index b4a2a9e..a8611dc 100644
+|--- a/src/lib.rs
+|+++ b/src/lib.rs
+|@@ -1,3 +1,4 @@
+| pub fn add(a: i32, b: i32) -> i32 {
+|     a + b
+| }
+|+// feature
+|diff --git a/tests/basic.rs b/tests/basic.rs
+|index 3200863..879a460 100644
+|--- a/tests/basic.rs
+|+++ b/tests/basic.rs
+|@@ -1 +1,2 @@
+| use demo::add;
+|+use demo::sub;
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// feature
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+|use demo::sub;
+
+=== 38: log n with a pretty format
+status: 0
+bash-n: 0
+--- stdout
+|5730205 lib: comment
+|1ba04ea docs: usage
+|a985dfa initial commit
+|status=0
+--- file README.md
+|# demo
+|
+|A small demo.
+|a
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// b
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 39: log n with pretty oneline
+status: 0
+bash-n: 0
+--- stdout
+|7f33c1285cb83c4faa4129614660abe1757e408c second
+|a985dfa268742948b269185c63dd8bf26623672a initial commit
+--- file README.md
+|# demo
+|
+|A small demo.
+|a
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 40: log with a format of author and date
+status: 0
+bash-n: 0
+--- stdout
+|dev <dev@example.com> 2024-01-01 initial commit
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 41: log oneline
+status: 0
+bash-n: 0
+--- stdout
+|8404afc tests
+|7c68b41 docs
+|a985dfa initial commit
+--- file README.md
+|# demo
+|
+|A small demo.
+|a
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+|// t
+
+=== 42: log oneline limited to a path
+status: 0
+bash-n: 0
+--- stdout
+|8404afc tests
+|a985dfa initial commit
+--- file README.md
+|# demo
+|
+|A small demo.
+|a
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+|// t
+
+=== 43: log of a branch range
+status: 0
+bash-n: 0
+--- stdout
+|c3f61d9 feature two
+|e6a2f59 feature one
+--- file README.md
+|# demo
+|
+|A small demo.
+|f1
+|f2
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 44: status short then log one oneline
+status: 0
+bash-n: 0
+--- stdout
+|?? new.txt
+|a985dfa initial commit
+--- file README.md
+|# demo
+|
+|A small demo.
+--- file new.txt
+|x
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 45: show name-only with an empty format
+status: 0
+bash-n: 0
+--- stdout
+|src/lib.rs
+|tests/basic.rs
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// x
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+|use demo::sub;
+
+=== 46: show a commit piped into sed -n
+status: 0
+bash-n: 0
+--- stdout
+|commit 382c4ef26cd3d74893a1a0dbeb95288746b82f7b
+|Author: dev <dev@example.com>
+|Date:   Mon Jan 1 00:00:00 2024 +0000
+|
+|    docs: usage
+|
+|diff --git a/README.md b/README.md
+|index b56984a..8f01b37 100644
+|--- a/README.md
+|+++ b/README.md
+|@@ -1,3 +1,4 @@
+| # demo
+| 
+| A small demo.
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 47: show a commit numbered with nl
+status: 0
+bash-n: 0
+--- stdout
+|     5	    docs: usage
+|     6	
+|     7	diff --git a/README.md b/README.md
+|     8	index b56984a..8f01b37 100644
+|     9	--- a/README.md
+|    10	+++ b/README.md
+|    11	@@ -1,3 +1,4 @@
+|    12	 # demo
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 48: show a commit by hash
+status: 0
+bash-n: 0
+--- stdout
+|commit 0c344bdbe8e919137c435be4d949353e305e5f33
+|Author: dev <dev@example.com>
+|Date:   Mon Jan 1 00:00:00 2024 +0000
+|
+|    greet
+|
+|diff --git a/greet.txt b/greet.txt
+|new file mode 100644
+|index 0000000..ce01362
+|--- /dev/null
+|+++ b/greet.txt
+|@@ -0,0 +1 @@
+|+hello
+--- file greet.txt
+|hello
+
+=== 49: show a file at a revision
+status: 0
+bash-n: 0
+--- stdout
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|changed
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 50: show a file at an older revision into head
+status: 0
+bash-n: 0
+--- stdout
+|# demo
+|
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage: demo run
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 51: show a missing path at a revision fails
+status: 0
+bash-n: 0
+--- stdout
+|status=128
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 52: add then commit with a message
+status: 0
+bash-n: 0
+--- stdout
+|[main (root-commit) 5822f70] add a
+| 1 file changed, 1 insertion(+)
+| create mode 100644 a.txt
+--- file a.txt
+|hello
+
+=== 53: add two files then commit
+status: 0
+bash-n: 0
+--- stdout
+|[main a5798d4] lib: comment; docs: usage
+| 2 files changed, 2 insertions(+)
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// x
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 54: add all then commit
+status: 0
+bash-n: 0
+--- stdout
+|[main 9c5dff8] housekeeping
+| 3 files changed, 2 insertions(+), 1 deletion(-)
+| create mode 100644 CHANGELOG.md
+| delete mode 100644 tests/basic.rs
+--- file CHANGELOG.md
+|new
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// x
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+
+=== 55: commit with a subject and a body
+status: 0
+bash-n: 0
+--- stdout
+|lib: add comment
+|
+|Explains the add function.
+|
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// x
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 56: commit with nothing to commit fails
+status: 0
+bash-n: 0
+--- stdout
+|status=1
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 57: add of a missing path fails and stops the chain
+status: 0
+bash-n: 0
+--- stdout
+|status=128
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 58: rev-parse show-toplevel from a subdirectory
+status: 0
+bash-n: 0
+--- stdout
+|app
+|src/deep/
+--- dir app
+--- dir app/src
+--- dir app/src/deep
+
+=== 59: rev-parse of HEAD names
+status: 0
+bash-n: 0
+--- stdout
+|main
+|a985dfa
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 60: rev-parse outside a repository
+status: 0
+bash-n: 0
+--- stdout
+|status=128
+
+=== 61: branch show-current
+status: 0
+bash-n: 0
+--- stdout
+|main
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 62: status short then branch show-current
+status: 0
+bash-n: 0
+--- stdout
+| M README.md
+|main
+--- file README.md
+|# demo
+|
+|A small demo.
+|x
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 63: branch show-current then status short on a feature branch
+status: 0
+bash-n: 0
+--- stdout
+|fix/parser
+| M src/lib.rs
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// fix
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 64: branch show-current on a detached HEAD
+status: 0
+bash-n: 0
+--- stdout
+|status=0
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 65: git -C a directory
+status: 0
+bash-n: 0
+--- stdout
+|?? b.txt
+|1292725 first
+--- dir repo
+--- file repo/a.txt
+|a
+--- file repo/b.txt
+|b
+
+=== 66: git -C two repositories in a loop
+status: 0
+bash-n: 0
+--- stdout
+|== api
+|== web
+| M name.txt
+--- dir api
+--- file api/name.txt
+|api
+--- dir web
+--- file web/name.txt
+|web
+|dirty
+
+=== 67: cd into a repo then status short
+status: 0
+bash-n: 0
+--- stdout
+|?? main.go
+--- dir work
+--- dir work/app
+--- file work/app/main.go
+|x
+
+=== 68: cd into a repo then diff
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/src/main.rs b/src/main.rs
+|index 1b7c1e7..3a5059e 100644
+|--- a/src/main.rs
+|+++ b/src/main.rs
+|@@ -1,3 +1,4 @@
+| fn main() {
+|     println!("hi");
+| }
+|+// x
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+|// x
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 69: cd into a repo then diff a revision
+status: 0
+bash-n: 0
+--- stdout
+|diff --git a/f.txt b/f.txt
+|index 5626abf..814f4a4 100644
+|--- a/f.txt
+|+++ b/f.txt
+|@@ -1 +1,2 @@
+| one
+|+two
+--- dir proj
+--- file proj/f.txt
+|one
+|two
+
+=== 70: cd into a repo then diff stat
+status: 0
+bash-n: 0
+--- stdout
+| f.txt | 2 ++
+| 1 file changed, 2 insertions(+)
+--- dir proj
+--- file proj/f.txt
+|one
+|two
+|three
+
+=== 71: cd into a repo then status and stats
+status: 0
+bash-n: 0
+--- stdout
+| M f.txt
+|M  g.txt
+| f.txt | 1 +
+| 1 file changed, 1 insertion(+)
+| g.txt | 1 +
+| 1 file changed, 1 insertion(+)
+--- dir proj
+--- file proj/f.txt
+|one
+|two
+--- file proj/g.txt
+|x
+|y
+
+=== 72: ls-files
+status: 0
+bash-n: 0
+--- stdout
+|README.md
+|src/lib.rs
+|src/main.rs
+|tests/basic.rs
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 73: ls-files of untracked files excluding ignored
+status: 0
+bash-n: 0
+--- stdout
+|.gitignore
+|new.rs
+|src/extra.rs
+--- file .gitignore
+|*.log
+--- file README.md
+|# demo
+|
+|A small demo.
+--- file debug.log
+--- file new.rs
+--- dir src
+--- file src/extra.rs
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 74: grep n
+status: 0
+bash-n: 0
+--- stdout
+|src/lib.rs:1:pub fn add(a: i32, b: i32) -> i32 {
+|tests/basic.rs:1:use demo::add;
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 75: grep n with a pathspec
+status: 0
+bash-n: 0
+--- stdout
+|src/lib.rs:1:pub fn add(a: i32, b: i32) -> i32 {
+|src/main.rs:1:fn main() {
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 76: grep n with no match
+status: 0
+bash-n: 0
+--- stdout
+|status=1
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 77: stash then stash list
+status: 0
+bash-n: 0
+--- stdout
+|stash@{0}: WIP on main: a985dfa initial commit
+|status=0
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 78: checkout a new branch
+status: 0
+bash-n: 0
+--- stdout
+|Switched to a new branch 'feature/login'
+|feature/login
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 79: switch create and switch back
+status: 0
+bash-n: 0
+--- stdout
+|a985dfa initial commit
+|* main
+|  topic
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 80: restore a modified file
+status: 0
+bash-n: 0
+--- stdout
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file README.md
+|# demo
+|
+|A small demo.
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 81: restore staged unstages a file
+status: 0
+bash-n: 0
+--- stdout
+| M README.md
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;
+
+=== 82: push to a local remote and list remotes
+status: 0
+bash-n: 0
+--- stdout
+|1292725 first
+|origin	../remote.git (fetch)
+|origin	../remote.git (push)
+--- dir repo
+--- file repo/a.txt
+|a
+
+=== 83: rebase a feature branch onto main
+status: 0
+bash-n: 0
+--- stdout
+|594c605 feature
+|c165b6c docs
+|a985dfa initial commit
+--- file README.md
+|# demo
+|
+|A small demo.
+|Usage
+--- dir src
+--- file src/lib.rs
+|pub fn add(a: i32, b: i32) -> i32 {
+|    a + b
+|}
+|// feature
+--- file src/main.rs
+|fn main() {
+|    println!("hi");
+|}
+--- dir tests
+--- file tests/basic.rs
+|use demo::add;

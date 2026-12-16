@@ -23,7 +23,7 @@ Follow the [host contract](../../AGENTS.md#host-apis) and the [Uphill rules](../
 
 ## Checks
 
-- **Build.** Build all three libraries with the [host commands](../../AGENTS.md#host-apis). `pnpm build:wasm` runs `zig build ts-wasm`, then stages the six cell images, `zembed-fs.wasm` and `zembed-store.wasm`.
+- **Build.** Build all three libraries with the [host commands](../../AGENTS.md#host-apis). `pnpm build:wasm` runs `zig build ts-wasm`, then stages the cell images, `zembed-fs.wasm`, `zembed-store.wasm` and `zembed-sh.wasm`.
 - **Tests.** Drive real wasm through `zembed`, never private helpers or stubs. Group complete flows by public action in `src/Module.test.ts` with Vitest globals. Use `toStrictEqual` on the whole result or reviewed inline snapshots. Bound waits by observable events and clean up real resources on failure.
 - **Inference.** Add `src/Module.test-d.ts` beside a changed public generic or narrowing contract. Import public entrypoints and check positive cases with `expectTypeOf` and negative cases with `@ts-expect-error`.
 - **Gate.** Run `pnpm check`, `pnpm check:types`, `pnpm test:coverage`, `pnpm build` and `pnpm example`. Use Vite Plus for formatting and lint, not Prettier. Keep scripts in TypeScript and run them directly with Node.

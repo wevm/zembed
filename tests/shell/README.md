@@ -1,0 +1,59 @@
+# Shell conformance corpus
+
+These cases measure Zembed's shell against GNU bash 5.3. Each case runs in a fresh private volume through `tools/shellspec.zig`, which compares the exit status, stdout and the files the case left with the case's bash golden. Stderr counts as a separate score.
+
+```sh
+# Run every case and check the outcome against expected-failures.txt.
+zig build test:shell:conformance -j2
+# Rewrite expected-failures.txt and score.md after an intended change.
+zig build test:shell:conformance -Dshell-update -j2
+# Run the cases whose id starts with a prefix, or show one case in full.
+zig build test:shell:conformance -Dshell-only=oils/quote -j2
+zig build shell-case -Dshell-case=oils/quote/3 -j2
+```
+
+## Provenance
+
+Every file below comes from [earendil-works/psh](https://github.com/earendil-works/psh) at commit `234d9a999dd82bed91046b018feedb2a2016a123`, copied unmodified. psh's shell code is not vendored.
+
+| Here | psh path | Origin | License |
+| --- | --- | --- | --- |
+| `oils/spec/` | `tests/oils/spec/` | [Oils](https://github.com/oils-for-unix/oils) `d114978ca467143f171a835cbcbe8ab6ccc009a7`, the SUITE-compat spec files with their `bin/` and `testdata/` | Apache-2.0, `oils/LICENSE.txt` |
+| `brush/brush-shell/tests/` | `tests/brush/brush-shell/tests/cases/`, `tests/brush/brush-shell/tests/utils/` | [brush](https://github.com/reubeno/brush) `943553433ae04f5b3bd55d2cf207e39eb9ef2af7` | MIT, `brush/LICENSE` |
+| `agent/` | `tests/agent/*.test.sh` | psh's agent-shaped cases | MIT or Apache-2.0, `LICENSE-psh-MIT`, `LICENSE-psh-APACHE` |
+| `utils/` | `tests/utils/*/*.test.sh` | psh's utility cases | MIT or Apache-2.0 |
+| `goldens/` | `tests/goldens/{oils,brush,agent,utils,utils-bsd}/` | psh's recordings of GNU bash 5.3.9 in its pinned Debian container, and of macOS for `utils-bsd` | MIT or Apache-2.0 |
+
+The expectations inside the Oils and brush files are not the oracle. The goldens are. psh's own ratchets, group file, jq upstream suites, shape corpus and parser snippets stay out. Oils' `strict-options` file is absent upstream too, since psh recorded no golden for it.
+
+## Cases
+
+| Suite | Cases | How a case runs |
+| --- | ---: | --- |
+| `oils` | 2,745 | The code on stdin of `bash`, with `LC_ALL=C.UTF-8`, `TMP`, `SH` and `REPO_ROOT` |
+| `brush` | 3,687 | The case's `args` and `stdin`, files and `env`, with `LC_ALL=C` |
+| `agent` | 736 | `bash -c CODE`, with an empty stdin |
+| `utils` | 1,001 | `bash -c CODE`, matched with the GNU golden unless the case says `## expect: bsd` |
+
+The loader requires each file's case count to equal its golden's, so a misread file stops the run.
+
+## Groups
+
+`groups.txt` names the cases left out of the denominator: 33 that need a pseudo-terminal and 20 whose bash output is not reproducible (process ids, clock times, `$RANDOM`, races). `score.md` lists each one with its reason. Every other case counts toward "matches bash 5.3: N/M".
+
+The same file labels the counted cases with categories, which the score reports apart:
+
+- **interactive.** Interactive shell features without a terminal: `-i`, prompts, history, completion, line editing and `select`.
+- **process.** Host processes, job control, signals, process limits, coprocesses and FIFOs.
+- **external.** Programs outside the shell and its utilities, such as `git`, `python` and `perl`.
+- **filesystem.** Symbolic links, file modes and special files.
+- **language.** Every other case.
+
+## Normalization
+
+The runner applies the rules of psh's `crates/psh-spec/src/normalize.rs` to both sides: the case directory reads `<case>`, the home directory `<home>`, the Oils tree `<repo>`, the helper directory `<bin>` and the shell's path `<sh>`. The shell runs as `bash`, so its messages carry the golden's name. Oils' Python helpers (`argv.py`, `printenv.py`, `stdout_stderr.py`) answer from the runner with Python 2 output, as psh's runner builds them in.
+
+## Files
+
+- **`expected-failures.txt`.** Every failing counted case with what differed. A run fails on a case outside the list that fails, or a listed case that passes.
+- **`score.md`.** The recorded score by suite, category and source file.

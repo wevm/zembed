@@ -180,6 +180,7 @@ pub fn build(b: *std.Build) void {
         },
     });
     const volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
+    const shell = shellModule(b, volume);
     const sdk = b.addModule("sdk", .{
         .root_source_file = b.path("src/sdk/root.zig"),
         .target = target,
@@ -187,6 +188,7 @@ pub fn build(b: *std.Build) void {
         .imports = &.{
             .{ .name = "backend", .module = cell },
             .{ .name = "files", .module = volume },
+            .{ .name = "shell", .module = shell },
         },
     });
     const zembed_cell = b.addExecutable(.{ .name = "zembed-cell", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "backend", .module = cell }} }) });
@@ -213,13 +215,20 @@ pub fn build(b: *std.Build) void {
     wasm_step.dependOn(&b.addInstallBinFile(cell_wasm, "zembed-cell.wasm").step);
     const fs_step = b.step("wasm-fs", "Build the standalone private filesystem");
     wasm_step.dependOn(fs_step);
-    inline for (.{ false, true }) |stored| {
-        const name = if (stored) "zembed-store" else "zembed-fs";
+    // The shell image carries the volume and the shell without the store codec.
+    inline for (.{ "zembed-fs", "zembed-store", "zembed-sh" }) |name| {
+        const stored = comptime std.mem.eql(u8, name, "zembed-store");
+        const with_shell = comptime std.mem.eql(u8, name, "zembed-sh");
         const options = b.addOptions();
         options.addOption(bool, "stored", stored);
+        options.addOption(bool, "shell", with_shell);
+        const image_volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
         const files = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
             .root_source_file = b.path("src/files/bridge.zig"),
-            .imports = &.{.{ .name = "files", .module = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") }) }},
+            .imports = &.{
+                .{ .name = "files", .module = image_volume },
+                .{ .name = "shell", .module = shellModule(b, image_volume) },
+            },
             .target = b.resolveTargetQuery(.{
                 .cpu_arch = .wasm32,
                 .os_tag = .freestanding,
@@ -313,6 +322,7 @@ pub fn build(b: *std.Build) void {
     const bridge = b.createModule(.{ .root_source_file = b.path("src/files/bridge.zig"), .imports = &.{
         .{ .name = "files", .module = volume },
         .{ .name = "sdk", .module = sdk },
+        .{ .name = "shell", .module = shell },
     } });
     bridge.addOptions("config", native_options);
     const rust = b.addLibrary(.{
@@ -391,7 +401,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "replay", "declarations" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "replay", "declarations", "shell" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
@@ -408,7 +418,11 @@ pub fn build(b: *std.Build) void {
             .root_source_file = b.path("src/sdk/root.zig"),
             .target = target,
             .optimize = .Debug,
-            .imports = &.{ .{ .name = "backend", .module = engine }, .{ .name = "files", .module = files } },
+            .imports = &.{
+                .{ .name = "backend", .module = engine },
+                .{ .name = "files", .module = files },
+                .{ .name = "shell", .module = shellModule(b, files) },
+            },
         });
         const suite_options = b.addOptions();
         suite_options.addOption(bool, "node", image.lib == .node);
@@ -570,6 +584,32 @@ pub fn build(b: *std.Build) void {
         b.step("jsmod", "Run ES module graphs on the engine against their recorded output").dependOn(&jsmod_run.step);
         coverage.jsmod = jsmod_exe;
         corpora.dependOn(&jsmod_run.step);
+    }
+
+    // Run the shell conformance corpus (tests/shell) against its bash 5.3 goldens, and check
+    // the outcome against tests/shell/expected-failures.txt (tools/shellspec.zig).
+    {
+        const shell_volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
+        const spec_exe = hostTool(b, "shellspec", "tools/shellspec.zig", &.{
+            .{ .name = "shell", .module = shellModule(b, shell_volume) },
+            .{ .name = "files", .module = shell_volume },
+        });
+        spec_exe.root_module.link_libc = true;
+        tools.dependOn(&spec_exe.step);
+        const spec_run = b.addRunArtifact(spec_exe);
+        spec_run.setCwd(b.path("."));
+        spec_run.has_side_effects = true;
+        spec_run.addArgs(&.{ "tests/shell", "tests/shell/expected-failures.txt" });
+        if (b.option(bool, "shell-update", "Rewrite the shell expected failures and score") orelse false) spec_run.addArg("--update");
+        if (b.option([]const u8, "shell-only", "Run the shell cases whose id starts with PREFIX")) |prefix| spec_run.addArgs(&.{ "--only", prefix });
+        if (b.option([]const u8, "shell-jobs", "Shell conformance workers (default 2)")) |jobs| spec_run.addArgs(&.{ "--jobs", jobs });
+        b.step("test:shell:conformance", "Run the shell cases against bash 5.3 goldens").dependOn(&spec_run.step);
+        const case_run = b.addRunArtifact(spec_exe);
+        case_run.setCwd(b.path("."));
+        case_run.has_side_effects = true;
+        case_run.addArgs(&.{ "--case", "tests/shell" });
+        case_run.addArg(b.option([]const u8, "shell-case", "One shell case id for shell-case") orelse "oils/smoke/0");
+        b.step("shell-case", "Show one shell case: -Dshell-case=ID").dependOn(&case_run.step);
     }
 
     // The snapshot reader reads bytes from outside the process, so it is fuzzed past the
@@ -874,6 +914,8 @@ pub fn build(b: *std.Build) void {
     budget_run.addFileArg(b.named_lazy_paths.get("zembed-store.wasm").?);
     budget_run.addArg("declarations_wasm_bytes");
     budget_run.addFileArg(b.named_lazy_paths.get("zembed-declarations.wasm").?);
+    budget_run.addArg("sh_wasm_bytes");
+    budget_run.addFileArg(b.named_lazy_paths.get("zembed-sh.wasm").?);
     const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
     budget.dependOn(native_budget);
     budget.dependOn(&budget_run.step);
@@ -1169,4 +1211,13 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
     const out = b.allocator.dupe(u8, name) catch @panic("out of memory");
     out[0] = std.ascii.toUpper(out[0]);
     return out;
+}
+
+/// The shell on one volume module, with its pipe kernel and utilities.
+fn shellModule(b: *std.Build, volume: *std.Build.Module) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("src/shell/root.zig"), .imports = &.{
+        .{ .name = "files", .module = volume },
+        .{ .name = "kernel", .module = b.createModule(.{ .root_source_file = b.path("src/shell/kernel/root.zig") }) },
+        .{ .name = "utils", .module = b.createModule(.{ .root_source_file = b.path("src/shell/utils/root.zig") }) },
+    } });
 }

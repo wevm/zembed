@@ -1326,3 +1326,118 @@ fn typed_actions_parse_input_before_the_handler() -> Result<(), Box<dyn std::err
     );
     Ok(())
 }
+
+fn script(view: &sandbox::View, source: &str) -> Result<sandbox::ShellResult, sandbox::HostError> {
+    view.sh.exec(source)
+}
+
+#[test]
+fn shell_runs_pipelines_and_redirections_on_private_files() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::create(
+        sandbox::Create::default()
+            .tools(vec![sandbox::javascript(), sandbox::fs(), sandbox::sh()])
+            .files(vec![("/work/names".into(), b"Zoe\nAda\n".to_vec())]),
+    )?;
+    assert_eq!(owner.capabilities().languages, ["js", "sh"]);
+    // The file holds the sorted names after exit zero, and the pipe drains before EOF.
+    let sorted = script(&owner, "sort names > sorted")?;
+    assert_eq!((sorted.exit_code, sorted.stdout.as_str()), (0, ""));
+    assert_eq!(owner.fs.read_file(b"sorted", None)?, b"Ada\nZoe\n");
+    let unique = script(&owner, "printf 'b\\na\\nb\\n' | sort -u | wc -l")?;
+    assert_eq!(unique.stdout, "2\n");
+    // GNU expr exits 2 on division by zero. The list continues after a failed command.
+    assert_eq!(
+        script(&owner, "printf x; expr 1 / 0; exit 7; printf y")?,
+        sandbox::ShellResult {
+            exit_code: 7,
+            stdout: "x".into(),
+            stderr: "expr: division by zero\n".into(),
+        }
+    );
+    assert_eq!(
+        script(&owner, "printf a | grep b || echo none")?.stdout,
+        "none\n"
+    );
+    // A JavaScript write is visible to the next script, and an append sends only its suffix.
+    wait(owner.js.exec("await tools.fs.writeFile('log', 'A')"))
+        .map_err(|_| sandbox::HostError::Storage)?;
+    assert_eq!(script(&owner, "printf B >> log; cat log")?.stdout, "AB");
+    Ok(())
+}
+
+#[test]
+fn shell_refuses_a_whole_script_before_its_first_command() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::create(
+        sandbox::Create::default()
+            .tools(vec![sandbox::fs(), sandbox::sh()])
+            .files(vec![
+                ("/work/log".into(), Vec::new()),
+                ("/work/secret/key".into(), b"k".to_vec()),
+            ]),
+    )?;
+    // No host PATH: an unknown command refuses the script and the append never runs.
+    let refused = |view: &sandbox::View, source: &str| script(view, source).err();
+    assert_eq!(
+        refused(&owner, "printf A >> log; cargo build"),
+        Some(sandbox::HostError::Unsupported)
+    );
+    assert_eq!(
+        refused(&owner, "printf A >> log; /bin/ls"),
+        Some(sandbox::HostError::Unsupported)
+    );
+    assert_eq!(
+        refused(&owner, "printf 'A"),
+        Some(sandbox::HostError::Syntax)
+    );
+    // A narrower view loses the secret, so the literal read refuses the whole list.
+    let narrow = owner.scope(sandbox::Scope {
+        permissions: Some(sandbox::files::Permissions {
+            read: Some(vec!["/work/log".into()]),
+            write: Some(vec!["/work".into()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    assert_eq!(
+        refused(&narrow, "printf A >> log; cat secret/key"),
+        Some(sandbox::HostError::Denied)
+    );
+    assert_eq!(owner.fs.read_file(b"log", None)?, b"");
+    assert_eq!(script(&narrow, "cat log")?.exit_code, 0);
+    // Without fs a script keeps its utilities but names no file. Without sh it cannot run.
+    let streams = owner.scope(sandbox::Scope::default().tools(vec!["sh".into()]))?;
+    assert_eq!(script(&streams, "echo hi | tr a-z A-Z")?.stdout, "HI\n");
+    assert_eq!(
+        refused(&streams, "cat log"),
+        Some(sandbox::HostError::Denied)
+    );
+    let files = owner.scope(sandbox::Scope::default().tools(vec!["fs".into()]))?;
+    assert!(files.capabilities().languages.is_empty());
+    assert_eq!(refused(&files, "echo hi"), Some(sandbox::HostError::Denied));
+    // A revoked view runs nothing.
+    narrow.revoke();
+    assert_eq!(
+        refused(&narrow, "echo hi"),
+        Some(sandbox::HostError::Closed)
+    );
+    Ok(())
+}
+
+#[test]
+fn shell_installs_alone_and_refuses_a_store() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::create_lite(sandbox::Create::default().tools(vec![sandbox::sh()]))?;
+    assert_eq!(owner.capabilities().languages, ["sh"]);
+    assert_eq!(script(&owner, "seq 3 | wc -l")?.stdout, "3\n");
+    assert_eq!(
+        script(&owner, "cat x").err(),
+        Some(sandbox::HostError::Denied)
+    );
+    // A stored volume publishes through its owner, which a script would bypass.
+    let stored = Sandbox::create(sandbox::Create {
+        store: Some(sandbox::Store::memory()?),
+        tools: vec![sandbox::sh()],
+        ..Default::default()
+    });
+    assert!(matches!(stored, Err(sandbox::HostError::Unsupported)));
+    Ok(())
+}

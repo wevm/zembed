@@ -135,7 +135,7 @@ cargo add --git https://github.com/wevm/zembed zembed
 | [Filesystem](#filesystem) | Access and use files in a virtual filesystem | ✅ |
 | [Custom tools](#custom-tools) | Expose application actions | 🔌 |
 | [Network](#network) | Let scripts fetch from granted hosts | 🔌 |
-| [Shell](#shell) | Run commands in a virtual shell | 🚧 |
+| [Shell](#shell) | Run commands in a virtual shell | 🔌 |
 | [Python](#python) | Run code | 🚧 |
 
 ✅ Included by default · 🔌 Register in the application · 🚧 Planned
@@ -293,7 +293,18 @@ Guides: [network](https://zembed.sh/docs/network)
 
 ### Shell
 
-**Planned.** The sandbox will run commands in a virtual shell, without host executables.
+Scripts run on the private files with the shell's own parser and utilities, such as `sort`, `grep`, `sed`, `awk` and `jq`. No command reaches a host program. The shell checks the whole script before its first command, so an unknown command or a path outside the grants changes nothing.
+
+```ts
+import { Sandbox } from 'zembed'
+import { sh } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({ tools: [sh()] })
+
+// Sort the numbers from smallest to largest.
+const result = await sandbox.sh.exec('printf "%s\\n" 21 7 14 | sort -n')
+console.log(result.stdout) // '7\n14\n21\n'
+```
 
 ### Python
 

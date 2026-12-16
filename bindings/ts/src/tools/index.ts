@@ -236,6 +236,28 @@ export declare namespace fs {
   type Options = Pick<Filesystem, 'backend' | 'module' | 'root'>
 }
 
+/** The embedded shell and its utilities. */
+export type Shell = {
+  /** Shell namespace. */
+  readonly name: 'sh'
+}
+
+/**
+ * Install the shell and its utilities, such as `sort`, `grep`, `sed`, `awk` and `jq`. A script
+ * reaches files only with `fs` in its view and never runs a host program. Creation rejects
+ * `sh` with a store.
+ * @example
+ * ```ts
+ * import { Sandbox } from 'zembed'
+ * import { sh } from 'zembed/tools'
+ * await using sandbox = await Sandbox.create({ tools: [sh()] })
+ * await sandbox.sh.exec('printf 21 | wc -c')
+ * ```
+ */
+export function sh(): Shell {
+  return Object.freeze({ name: 'sh' })
+}
+
 /**
  * Send one HTTPS request and return its response without following redirects. The sandbox
  * builds each `Request` with `redirect: 'manual'` and `credentials: 'omit'`, so `fetch` fits.
