@@ -190,8 +190,6 @@ oils/builtin-read/45 stdout,files
 oils/builtin-read/48 stdout
 oils/builtin-read/61 stdout
 oils/builtin-read/63 stdout
-oils/builtin-set/16 stdout
-oils/builtin-set/17 stdout
 oils/builtin-special/10 stdout
 oils/builtin-trap/6 stdout
 oils/builtin-trap/25 status
@@ -314,7 +312,6 @@ oils/redirect-multi/6 status,stdout
 oils/redirect-multi/7 status,stdout
 oils/regex/16 stdout
 oils/regex/31 stdout
-oils/sh-options/8 stdout
 oils/sh-options/9 stdout
 oils/sh-options/20 stdout,files
 oils/sh-options/26 stdout
@@ -430,7 +427,6 @@ brush/compat/arrays/35 stdout
 brush/compat/arrays/45 status,stdout
 brush/compat/arrays/46 stdout
 brush/compat/arrays/49 stdout
-brush/compat/arrays/50 stdout
 brush/compat/arrays/52 stdout
 brush/compat/assignments/6 stdout
 brush/compat/assignments/8 status,stdout
@@ -515,7 +511,6 @@ brush/compat/builtins/declare/126 stdout
 brush/compat/builtins/declare/127 stdout
 brush/compat/builtins/declare/129 stdout
 brush/compat/builtins/declare/131 stdout
-brush/compat/builtins/declare/139 stdout
 brush/compat/builtins/declare/140 status,stdout
 brush/compat/builtins/declare/141 status,stdout
 brush/compat/builtins/declare/143 status,stdout
@@ -632,19 +627,6 @@ brush/compat/builtins/readonly/8 stdout
 brush/compat/builtins/return/1 stdout
 brush/compat/builtins/return/15 stdout
 brush/compat/builtins/return/16 stdout
-brush/compat/builtins/set/13 stdout
-brush/compat/builtins/set/22 stdout
-brush/compat/builtins/set/23 stdout
-brush/compat/builtins/set/24 stdout
-brush/compat/builtins/set/25 stdout
-brush/compat/builtins/set/26 stdout
-brush/compat/builtins/set/27 stdout
-brush/compat/builtins/set/28 status,stdout
-brush/compat/builtins/set/29 stdout
-brush/compat/builtins/set/32 stdout
-brush/compat/builtins/set/34 status,stdout
-brush/compat/builtins/set/39 status,stdout
-brush/compat/builtins/set/40 stdout
 brush/compat/builtins/shift/3 stdout
 brush/compat/builtins/shift/4 stdout
 brush/compat/builtins/shopt/8 stdout

@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
+Matches bash 5.3: 7128/8110 (87.8%). Stderr also matches in 6743.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2328 | 2732 | 85.2% | 2141 |
-| brush | 3185 | 3645 | 87.3% | 3021 |
+| oils | 2331 | 2732 | 85.3% | 2143 |
+| brush | 3200 | 3645 | 87.7% | 3036 |
 | agent | 718 | 736 | 97.5% | 716 |
 | utils | 879 | 997 | 88.1% | 848 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6020 | 6803 | 88.4% | 5709 |
+| language | 6038 | 6803 | 88.7% | 5726 |
 | interactive | 413 | 524 | 78.8% | 363 |
 | process | 286 | 347 | 82.4% | 269 |
 | filesystem | 234 | 272 | 86.0% | 228 |
@@ -30,11 +30,10 @@ Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
 | brush/compat/signals | 33 | 52 | 63.4% | 29 |
 | brush/compat/builtins/compgen | 57 | 74 | 77.0% | 55 |
 | brush/compat/builtins/complete | 34 | 50 | 68.0% | 34 |
-| brush/compat/builtins/declare | 140 | 156 | 89.7% | 140 |
+| brush/compat/builtins/declare | 141 | 156 | 90.3% | 141 |
 | brush/compat/builtins/pushd_popd_dirs | 4 | 18 | 22.2% | 4 |
 | brush/compat/builtins/trap | 108 | 122 | 88.5% | 107 |
 | oils/builtin-completion | 37 | 51 | 72.5% | 34 |
-| brush/compat/builtins/set | 28 | 41 | 68.2% | 27 |
 | brush/compat/here | 74 | 87 | 85.0% | 67 |
 | oils/array-assoc | 30 | 42 | 71.4% | 30 |
 | brush/compat/builtins/cd | 6 | 17 | 35.2% | 6 |
@@ -74,7 +73,6 @@ Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
 | utils/sed/basic | 35 | 42 | 83.3% | 35 |
 | utils/sed/escapes | 0 | 7 | 0.0% | 0 |
 | utils/sed/exec | 0 | 7 | 0.0% | 0 |
-| brush/compat/arrays | 48 | 54 | 88.8% | 46 |
 | brush/compat/builtins/type | 21 | 27 | 77.7% | 21 |
 | brush/compat/compound_cmds/for | 28 | 34 | 82.3% | 28 |
 | brush/compat/well_known_vars | 24 | 30 | 80.0% | 24 |
@@ -93,6 +91,7 @@ Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
 | utils/tr/basic | 21 | 27 | 77.7% | 21 |
 | agent/procs | 60 | 65 | 92.3% | 60 |
 | brush/compat/arguments | 93 | 98 | 94.8% | 87 |
+| brush/compat/arrays | 49 | 54 | 90.7% | 47 |
 | brush/compat/builtins/alias | 35 | 40 | 87.5% | 34 |
 | brush/compat/builtins/builtin | 16 | 21 | 76.1% | 16 |
 | brush/compat/builtins/command | 41 | 46 | 89.1% | 41 |
@@ -107,7 +106,6 @@ Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
 | oils/glob | 34 | 39 | 87.1% | 34 |
 | oils/here-doc | 31 | 36 | 86.1% | 30 |
 | oils/redirect | 34 | 39 | 87.1% | 28 |
-| oils/sh-options | 34 | 39 | 87.1% | 33 |
 | oils/var-op-patsub | 23 | 28 | 82.1% | 23 |
 | oils/var-op-test | 32 | 37 | 86.4% | 31 |
 | utils/head/basic | 8 | 13 | 61.5% | 7 |
@@ -135,6 +133,7 @@ Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
 | oils/dparen | 11 | 15 | 73.3% | 11 |
 | oils/errexit-osh | 31 | 35 | 88.5% | 25 |
 | oils/process-sub | 5 | 9 | 55.5% | 5 |
+| oils/sh-options | 35 | 39 | 89.7% | 34 |
 | utils/rmdir/basic | 4 | 8 | 50.0% | 1 |
 | utils/sed/errors | 11 | 15 | 73.3% | 2 |
 | brush/compat/builtins/enable | 4 | 7 | 57.1% | 4 |
@@ -194,7 +193,6 @@ Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
 | oils/background | 22 | 24 | 91.6% | 22 |
 | oils/builtin-bash | 11 | 13 | 84.6% | 11 |
 | oils/builtin-history | 15 | 17 | 88.2% | 7 |
-| oils/builtin-set | 22 | 24 | 91.6% | 18 |
 | oils/command_ | 14 | 16 | 87.5% | 14 |
 | oils/divergence | 2 | 4 | 50.0% | 2 |
 | oils/for-expr | 7 | 9 | 77.7% | 7 |
@@ -277,6 +275,7 @@ Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
 | brush/compat/builtins/common | 3 | 3 | 100.0% | 3 |
 | brush/compat/builtins/hash | 22 | 22 | 100.0% | 22 |
 | brush/compat/builtins/ps4 | 2 | 2 | 100.0% | 1 |
+| brush/compat/builtins/set | 41 | 41 | 100.0% | 40 |
 | brush/compat/builtins/true_false | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/typeset | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/ulimit | 32 | 32 | 100.0% | 32 |
@@ -309,6 +308,7 @@ Matches bash 5.3: 7110/8110 (87.6%). Stderr also matches in 6726.
 | oils/builtin-echo | 27 | 27 | 100.0% | 27 |
 | oils/builtin-kill | 20 | 20 | 100.0% | 17 |
 | oils/builtin-meta-assign | 11 | 11 | 100.0% | 10 |
+| oils/builtin-set | 24 | 24 | 100.0% | 19 |
 | oils/builtin-times | 1 | 1 | 100.0% | 1 |
 | oils/builtin-type | 6 | 6 | 100.0% | 6 |
 | oils/builtin-umask | 24 | 24 | 100.0% | 24 |

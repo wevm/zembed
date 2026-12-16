@@ -109,6 +109,11 @@ pub const Options = struct {
     history: bool = false,
     monitor: bool = false,
     histexpand: bool = false,
+    /// A restricted shell, as `set -r` and `bash -r` make it.
+    restricted: bool = false,
+    /// The line editing modes, which turn each other off.
+    emacs: bool = false,
+    vi: bool = false,
     nullglob: bool = false,
     failglob: bool = false,
     extglob: bool = false,
@@ -860,16 +865,17 @@ pub const Shell = struct {
         const o = sh.env.options;
         var out: std.ArrayList(u8) = .empty;
         const table = [_]struct { on: bool, c: u8 }{
-            .{ .on = o.allexport, .c = 'a' },   .{ .on = o.notify, .c = 'b' },
-            .{ .on = o.errexit, .c = 'e' },     .{ .on = o.noglob, .c = 'f' },
-            .{ .on = o.hashall, .c = 'h' },     .{ .on = o.interactive, .c = 'i' },
-            .{ .on = o.keyword, .c = 'k' },     .{ .on = o.monitor, .c = 'm' },
-            .{ .on = o.noexec, .c = 'n' },      .{ .on = o.privileged, .c = 'p' },
-            .{ .on = o.onecmd, .c = 't' },      .{ .on = o.nounset, .c = 'u' },
-            .{ .on = o.verbose, .c = 'v' },     .{ .on = o.xtrace, .c = 'x' },
-            .{ .on = o.braceexpand, .c = 'B' }, .{ .on = o.noclobber, .c = 'C' },
-            .{ .on = o.errtrace, .c = 'E' },    .{ .on = o.histexpand, .c = 'H' },
-            .{ .on = o.physical, .c = 'P' },    .{ .on = o.functrace, .c = 'T' },
+            .{ .on = o.allexport, .c = 'a' },  .{ .on = o.notify, .c = 'b' },
+            .{ .on = o.errexit, .c = 'e' },    .{ .on = o.noglob, .c = 'f' },
+            .{ .on = o.hashall, .c = 'h' },    .{ .on = o.interactive, .c = 'i' },
+            .{ .on = o.keyword, .c = 'k' },    .{ .on = o.monitor, .c = 'm' },
+            .{ .on = o.noexec, .c = 'n' },     .{ .on = o.privileged, .c = 'p' },
+            .{ .on = o.restricted, .c = 'r' }, .{ .on = o.onecmd, .c = 't' },
+            .{ .on = o.nounset, .c = 'u' },    .{ .on = o.verbose, .c = 'v' },
+            .{ .on = o.xtrace, .c = 'x' },     .{ .on = o.braceexpand, .c = 'B' },
+            .{ .on = o.noclobber, .c = 'C' },  .{ .on = o.errtrace, .c = 'E' },
+            .{ .on = o.histexpand, .c = 'H' }, .{ .on = o.physical, .c = 'P' },
+            .{ .on = o.functrace, .c = 'T' },
         };
         for (table) |t| if (t.on) try out.append(a, t.c);
         if (sh.env.mode_c) try out.append(a, 'c') else if (!sh.env.script) try out.append(a, 's');
@@ -2696,6 +2702,10 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const a = sh.alloc();
+        if (sh.env.options.restricted and op != .read) {
+            sh.report("{s}: restricted: cannot redirect output", .{path});
+            return error.Redirect;
+        }
         if (devFd(path)) |from| {
             if (from >= max_fd or sh.env.fds[from] == null) {
                 sh.report("{s}: No such file or directory", .{path});
@@ -3398,7 +3408,13 @@ pub const Shell = struct {
             return sh.finish(127);
         }
         if (isShell(name)) return sh.nestedShell(index, argv[1..]);
-        if (std.mem.findScalar(u8, name, '/') != null) return sh.runPath(index, argv);
+        if (std.mem.findScalar(u8, name, '/') != null) {
+            if (sh.env.options.restricted) {
+                sh.report("{s}: restricted: cannot specify `/' in command names", .{name});
+                return sh.finish(1);
+            }
+            return sh.runPath(index, argv);
+        }
         if (sh.env.hashed.get(name)) |e| {
             e.hits += 1;
             const copy = try a.alloc(Bytes, argv.len);
@@ -3702,11 +3718,30 @@ pub const Shell = struct {
                 return true;
             }
         }
-        if (std.mem.eql(u8, name, "emacs") or std.mem.eql(u8, name, "vi") or
-            std.mem.eql(u8, name, "ignoreeof") or
+        const vi = std.mem.eql(u8, name, "vi");
+        if (vi or std.mem.eql(u8, name, "emacs")) {
+            o.vi = vi and on;
+            o.emacs = !vi and on;
+            return true;
+        }
+        if (std.mem.eql(u8, name, "ignoreeof") or
             std.mem.eql(u8, name, "interactive-comments") or
             std.mem.eql(u8, name, "nolog")) return true;
         return false;
+    }
+
+    /// Turns restricted mode on, as bash's maybe_make_restricted does: PATH, SHELL, ENV,
+    /// BASH_ENV and HISTFILE become read-only. A restricted shell cannot turn it off.
+    fn restrict(sh: *Shell, on: bool) bool {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.timeout_count <= max_timeouts);
+        if (!on) return !sh.env.options.restricted;
+        for ([_]Bytes{ "PATH", "SHELL", "ENV", "BASH_ENV", "HISTFILE" }) |name| {
+            const v = sh.env.vars.ensure(name) catch return false;
+            v.attrs.readonly = true;
+        }
+        sh.env.options.restricted = true;
+        return true;
     }
 
     /// Sets the option a `set` flag letter names. Returns false for an unknown letter.
@@ -3733,6 +3768,7 @@ pub const Shell = struct {
             'p' => "privileged",
             'm' => "monitor",
             'H' => "histexpand",
+            'r' => return sh.restrict(on),
             'i' => return true,
             else => return false,
         };

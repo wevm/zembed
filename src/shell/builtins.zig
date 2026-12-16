@@ -935,6 +935,10 @@ fn setPwd(sh: *Shell, resolved: Bytes) Error!void {
 fn cd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
+    if (sh.env.options.restricted) {
+        fail(sh, "cd", "restricted", .{});
+        return 1;
+    }
     const a = sh.alloc();
     var args = argv[1..];
     while (args.len > 0 and args[0].len > 1 and args[0][0] == '-') {
@@ -1106,7 +1110,7 @@ fn optionOn(sh: *Shell, name: Bytes) bool {
         "errexit", "nounset", "xtrace",   "pipefail",    "noglob",     "noclobber", "allexport",
         "verbose", "noexec",  "posix",    "braceexpand", "hashall",    "errtrace",  "functrace",
         "keyword", "onecmd",  "physical", "notify",      "privileged", "monitor",   "histexpand",
-        "history",
+        "history", "emacs",   "vi",
     }) |field| if (eql(name, field)) return @field(o, field);
     return eql(name, "interactive-comments");
 }
@@ -1140,6 +1144,44 @@ fn listOptions(sh: *Shell, plus: bool) Error!void {
     }
 }
 
+const set_usage = "set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]";
+
+/// Whether `set`'s option scan stops at a word, as bash's NOTOPT reads it.
+fn notOption(word: Bytes) bool {
+    assert(word.len <= max_len);
+    if (word.len < 2) return true;
+    assert(word.len >= 2);
+    return word[0] != '-' and word[0] != '+';
+}
+
+/// Checks `set`'s options before any applies, as bash's internal_getopt does. The scan
+/// stops at a lone `+`, so a bad letter after one fails only as `set` applies it.
+fn setCheck(sh: *Shell, argv: []const Bytes) ?u8 {
+    assert(argv.len > 1);
+    assert(sh.frames.items.len <= interp.max_frames);
+    var i: u32 = 1;
+    outer: while (i < argv.len) {
+        const w = argv[i];
+        if (notOption(w) or eql(w, "--")) return null;
+        var sp: u32 = 1;
+        while (sp < w.len) : (sp += 1) {
+            const c = w[sp];
+            if (c == 'o') {
+                const joined = sp + 1 < w.len;
+                const takes = !joined and i + 1 < argv.len and notOption(argv[i + 1]);
+                i += if (takes) 2 else 1;
+                continue :outer;
+            }
+            if (c != 'i' and std.mem.findScalar(u8, "abefhkmnprtuvxBCEHPT", c) != null) continue;
+            fail(sh, "set", "{c}{c}: invalid option", .{ w[0], c });
+            sh.usage(set_usage, .{});
+            return 2;
+        }
+        i += 1;
+    }
+    return null;
+}
+
 fn set(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
@@ -1147,42 +1189,37 @@ fn set(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         try printVariables(sh);
         return 0;
     }
+    if (setCheck(sh, argv)) |status| return status;
     var i: u32 = 1;
     var replace = false;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
-        if (eql(arg, "--")) {
-            replace = true;
+        if (arg.len > 0 and arg[0] == '-' and (arg.len == 1 or eql(arg, "--"))) {
+            replace = arg.len == 2;
+            if (!replace) {
+                sh.env.options.xtrace = false;
+                sh.env.options.verbose = false;
+            }
             i += 1;
             break;
         }
-        if (eql(arg, "-")) {
-            sh.env.options.xtrace = false;
-            sh.env.options.verbose = false;
-            i += 1;
-            break;
-        }
-        if (arg.len < 2 or (arg[0] != '-' and arg[0] != '+')) break;
+        if (arg.len == 0 or (arg[0] != '-' and arg[0] != '+')) break;
         const on = arg[0] == '-';
         for (arg[1..]) |c| {
-            if (c == 'o') {
-                if (i + 1 >= argv.len) {
-                    try listOptions(sh, !on);
-                    continue;
-                }
-                i += 1;
-                if (!sh.setOption(argv[i], on)) {
-                    fail(sh, "set", "{s}: invalid option name", .{argv[i]});
-                    return 2;
-                }
+            if (c != 'o') {
+                if (sh.setFlag(c, on)) continue;
+                fail(sh, "set", "{s}{c}: invalid option", .{ arg[0..1], c });
+                sh.usage(set_usage, .{});
+                return 1;
+            }
+            const name: Bytes = if (i + 1 < argv.len) argv[i + 1] else "";
+            if (name.len == 0 or name[0] == '-' or name[0] == '+') {
+                try listOptions(sh, !on);
                 continue;
             }
-            if (!sh.setFlag(c, on)) {
-                fail(sh, "set", "{s}{c}: invalid option", .{ arg[0..1], c });
-                sh.usage(
-                    "set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]",
-                    .{},
-                );
+            i += 1;
+            if (!sh.setOption(name, on)) {
+                fail(sh, "set", "{s}: invalid option name", .{name});
                 return 2;
             }
         }
@@ -1230,16 +1267,26 @@ fn printVariables(sh: *Shell) Error!void {
 /// its start, or a `~` at its start or after `=` or `:`, as bash's `sh_contains_shell_metas`.
 fn setQuote(a: Allocator, s: Bytes) interp.Error!Bytes {
     assert(s.len <= max_len);
-    var safe = true;
-    for (s, 0..) |c, i| {
-        const meta = std.mem.findScalar(u8, " \t\n'\"\\|&;()<>!{}*[]?^$`", c) != null;
-        const tilde = c == '~' and (i == 0 or s[i - 1] == '=' or s[i - 1] == ':');
-        const control = c < 0x20 or c == 0x7f;
-        if (meta or tilde or control or (c == '#' and i == 0)) safe = false;
-    }
+    var safe = !shellMetas(s);
+    for (s) |c| if (c < 0x20 or c == 0x7f) {
+        safe = false;
+    };
     assert(s.len <= std.math.maxInt(u32));
     if (safe) return s;
     return expand.quote(a, s);
+}
+
+/// Whether a word holds a shell metacharacter, a `#` at its start, or a `~` at its start or
+/// after `=` or `:`, as bash's `sh_contains_shell_metas`.
+fn shellMetas(s: Bytes) bool {
+    assert(s.len <= max_len);
+    for (s, 0..) |c, i| {
+        if (std.mem.findScalar(u8, " \t\n'\"\\|&;()<>!{}*[]?^$`", c) != null) return true;
+        if (c == '~' and (i == 0 or s[i - 1] == '=' or s[i - 1] == ':')) return true;
+        if (c == '#' and i == 0) return true;
+    }
+    assert(s.len <= max_len);
+    return false;
 }
 
 fn arrayBody(a: Allocator, v: *const vars.Var) interp.Error!Bytes {
@@ -1264,9 +1311,12 @@ fn arrayBody(a: Allocator, v: *const vars.Var) interp.Error!Bytes {
 
 fn assocKey(a: Allocator, k: Bytes) interp.Error!Bytes {
     assert(k.len <= max_len);
-    var safe = k.len > 0;
-    for (k) |c| safe = safe and (std.ascii.isAlphanumeric(c) or c == '_' or c == '-' or c == '.');
-    if (safe) return k;
+    // Bash's assoc_to_assign: $'...' for a control byte, double quotes for a shell
+    // metacharacter or a lone @ or *, and the key itself otherwise.
+    for (k) |c| if (c < 0x20 or c == 0x7f) return expand.quote(a, k);
+    const lone = k.len == 1 and (k[0] == '@' or k[0] == '*');
+    if (!lone and !shellMetas(k)) return k;
+    assert(k.len > 0);
     return interp.dquote(a, k);
 }
 
