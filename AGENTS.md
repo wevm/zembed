@@ -85,7 +85,7 @@ CI runs every row. Use a row to find where the change's tests belong.
 | Module evaluation (`module.zig`, `modules.js`) | the engine row, and `spec lab mutate -Dpackets=modules` | the same |
 | The run protocol (`src/cell/cellrun.zig`) | `spec lab mutate -Dpackets=cellrun`, `proofs`, `sim` | the same, and the fuel lab's cases |
 | The cell (`src/cell`) | `examples`, `jsdiff`, `sim`, `mutate -Dpackets=sim-zembed` | the command and its output |
-| Public host APIs or their bridges | [Host parity](#host-apis), [TypeScript](bindings/ts/AGENTS.md) and [Rust](bindings/rust/AGENTS.md) checks plus the Zig SDK examples | Shared cases, example output and any host differences |
+| Public host APIs or their bridges | [Host parity](#host-apis), [TypeScript](bindings/ts/AGENTS.md) and [Rust](bindings/rust/AGENTS.md) checks, the Zig SDK examples, and `swift test` on a Mac | Shared cases, example output and any host differences |
 | Uphill metrics or pins | `uphill rules --write`, then `uphill check` | The generated diff and any skipped metrics |
 | The snapshot format (`snapshot.zig`) | `sim`, `fuzz-snapshot --fuzz=10K`, `mutate -Dpackets=sim-zembed` | inputs searched, failures |
 | A parser of outside bytes | its fuzz target with a committed corpus | inputs searched, the oracle |
@@ -310,14 +310,15 @@ Citation keys:
 
 - **One release.** Each verified push to `main` releases all three SDKs. Write imperative subjects for the generated release notes. Mark a breaking change with `!` before the colon, as in `feat(cell)!: remove an option`. This bumps the minor version and resets the patch. Other pushes bump the patch. Only the tag carries the version commit.
 - **One table.** Add a shared code, name or bound to `src/abi/contract.zon`, then run `zig build abi`. Never write one by hand in an SDK. `zig build tidy` fails on a stale table.
-- **One contract.** Mirror the Zig, TypeScript and Rust APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
+- **One contract.** Mirror the Zig, TypeScript, Rust and Swift APIs in the same change. Match defaults, limits, status codes, events, errors and snapshot behavior. Use each language's casing. Document language constraints in both affected modules and the commit body.
 - **Tool names.** Use established Unix command names (`sh`, `grep`) and Node or Bun API names (`fs`, `readFile`, `readdir`). Match the name to the behavior. Reserve implementation names such as `bash` and `node` for compatible runtimes.
 - **Registration.** Register tools through `tools` and define custom actions with `tool()`. Guests call `tools.name.action()`.
+- **Swift.** `bindings/swift` drives the sandbox core through its C ABI (`include/zembed.h`, `src/abi`). `zig build swift` builds `Zembed.xcframework` with the image `-Dlib` selects, since a Swift package cannot pass features to a binary target.
 - **One engine.** Keep execution, fuel, snapshot validation and call state in Zig. Bindings translate the wire format and drive the host. Never dispatch an outstanding call again on restore.
 - **Reply order.** When a host checkpoints queued results, save their delivery order and cursor with the cell. Sorting by call ID can change the winner of `Promise.race` and the next tool call, even when every call receives the right value.
-- **Shared conformance.** Ship each new or changed sandbox primitive with shared success and failure cases in the same change. Extend [the SDK suite](tests/sdk/parity.ts) across TypeScript, Zig and Rust. Exercise each affected public path. Manual settlement does not test automatic dispatch.
+- **Shared conformance.** Ship each new or changed sandbox primitive with shared success and failure cases in the same change. Extend [the SDK suite](tests/sdk/parity.ts) across TypeScript, Zig, Rust and Swift. The Swift worker runs only where `ZEMBED_SWIFT_PARITY` names it, as the Swift CI job does. Exercise each affected public path. Manual settlement does not test automatic dispatch.
 - **One comparison.** Use identical sources, limits and host replies. Compare each stop, output, pending call, stored value and host effect. At a limit, check both sides of the boundary and which effects never ran. Explain each normalization. Test snapshot transfer across hosts, not just round trips on one host.
-- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/` and `bindings/rust/examples/`. Show the call through `Sandbox` in the README. Copy whole lines from the examples.
+- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/`, `bindings/rust/examples/` and `bindings/swift/Examples/`. Show the call through `Sandbox` in the README. Copy whole lines from the examples.
 - **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.14` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
 
 ```sh
@@ -410,10 +411,10 @@ These rules govern the code blocks in `site/src/content`. Shiki highlights them 
 - **Inline tools.** Define each tool inside the sandbox creator: `Sandbox.create({ tools: [tool({ ... })] })`, `.tools = &.{sdk.tool(.{ ... })}` and `Sandbox::with_tool(sandbox::tool(...))`. Never bind a tool to its own const first. Zig action functions and context structs stay outside, since the language needs them.
 - **No dangling consts.** Write a value that is used once at its use: `sandbox.js.exec('text(6 * 7)')`, not `const source = 'text(6 * 7)'` followed by `exec(source)`. Bind a name only for a value used twice, a result the example reads, or state a closure captures.
 
-- **Tabs.** Give each example adjacent `ts`, `zig` and `rust` fences. Only an SDK's own page shows one language.
+- **Tabs.** Give each example adjacent `ts`, `zig`, `rust` and `swift` fences. Only an SDK's own page shows one language.
 - **Concise.** Show only what the example teaches. Leave out checks, helpers and options it does not need. Keep each tab under about 40 lines.
 - **Spacing.** Separate setup, the call and the result with one blank line each. Keep related lines together, without a blank line after every statement.
-- **Format.** Run `pnpm format` in `site/`. It formats `ts` with oxfmt, `zig` with `zig fmt` and `rust` with rustfmt, in the manual at 68 columns and in the root `README.md` at 100. `pnpm check:format` fails on an unformatted example.
+- **Format.** Run `pnpm format` in `site/`. It formats `ts` with oxfmt, `zig` with `zig fmt` and `rust` with rustfmt, and leaves `swift` as written, in the manual at 68 columns and in the root `README.md` at 100. `pnpm check:format` fails on an unformatted example.
 - **Output.** Follow every print with its exact output as a trailing comment, such as `console.log(result.output) // [{ type: 'text', text: '42' }]`. Copy the value from a run. Put it on the next line when it passes 68 columns.
 - **Highlight.** Mark the lines the example teaches with `// [!code highlight]`, or `// [!code highlight:N]` on its own line for the next N lines. A range covers the whole statement, through its closing bracket. Mark one name with `// [!code word:name]`. Highlight a few lines per tab, never the whole example. Never place a notation inside a string, a template literal or a Zig `\\` line.
 - **Comments.** Open each tab with one comment that states the step. Add a comment inside only for a fact the code cannot show. Never repeat what a line says.
@@ -498,3 +499,4 @@ Release example:
 - **A lookahead that fails keeps its diagnostic unless it calls `Parser.forget`.** The first diagnostic wins, so a skip that misread `/\d/` as an escape reported its error in place of the real one.
 - **kcov reads only LLVM line tables and does not follow `exec`.** A self-hosted Debug binary produced an empty report, so the SDK suites set `use_llvm`. test262 workers run under their own kcov, and `tools/test262.zig` merges their reports.
 - **Recorded replies came through glibc's libm.** quickjs-ng called the platform's libm, and glibc's `cbrt`, `atan`, `asin`, and `acos` are not correctly rounded, so jsdiff allows 1 ulp in a case whose every `Math.` call is one of them. The engine's fdlibm computes the same on every platform, so jsdiff runs on macOS too.
+- **SwiftPM does not relink after `zig build swift`.** It tracks Swift sources, not the xcframework's `libzembedcore.a`, so an example kept the old core and reported `unsupported` after a rebuild. Remove `bindings/swift/.build/<triple>/debug/<product>` or run `swift package clean` after rebuilding the core.

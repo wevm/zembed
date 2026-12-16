@@ -88,6 +88,18 @@ let result = sandbox.js.exec("6 * 7").await?;
 println!("{:?}", result.value); // Some(Number(42))
 ```
 
+### Swift
+
+```swift
+import Zembed
+
+let sandbox = try Sandbox.create()
+
+// The script's last expression is its value.
+let result = try await sandbox.js.exec("6 * 7")
+print(result.value!) // 42
+```
+
 ### Let the harness answer calls
 
 `spawn` returns a cell. The loop runs the tools the sandbox supplies and yields only the calls the harness owns. A [snapshot](https://zembed.sh/docs/snapshots) taken in the loop body never holds half-done work.
@@ -114,7 +126,7 @@ The [manual cells guide](https://zembed.sh/docs/manual) covers deterministic cel
 
 ## Installation
 
-The three SDKs share one [release](https://github.com/wevm/zembed/releases). The [TypeScript example](bindings/ts/examples/hello.ts) uses `await using` (Node.js 24+). [Zig](examples/hello.zig) and [Rust](bindings/rust/examples/sandbox.rs) require Zig 0.17.1 on `PATH`.
+The SDKs share one [release](https://github.com/wevm/zembed/releases). The [TypeScript example](bindings/ts/examples/hello.ts) uses `await using` (Node.js 24+). [Zig](examples/hello.zig), [Rust](bindings/rust/examples/sandbox.rs) and [Swift](bindings/swift/Examples/Sandbox/main.swift) require Zig 0.17.1 on `PATH`. Swift needs Xcode 16 on macOS 14 or iOS 17.
 
 ```sh
 # TypeScript.
@@ -125,6 +137,9 @@ zig fetch --save git+https://github.com/wevm/zembed.git
 
 # Rust.
 cargo add --git https://github.com/wevm/zembed zembed
+
+# Swift: build the xcframework in a checkout, then add bindings/swift as a local package.
+zig build swift
 ```
 
 ## Tools
@@ -269,7 +284,7 @@ pub fn main(init: std.process.Init) !void {
 }
 ```
 
-Both print the same declaration from the renderer the three SDKs share:
+Both print the same declaration from the renderer every SDK shares:
 
 ```text
 declare const tools: {
