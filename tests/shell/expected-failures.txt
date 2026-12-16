@@ -615,12 +615,6 @@ utils/rg/basic/32 stdout
 utils/rg/basic/34 stdout
 utils/rg/basic/35 stdout
 utils/rg/basic/36 stdout
-utils/rm/basic/2 stdout,files
-utils/rm/basic/8 status,stdout,files
-utils/rm/basic/9 status,stdout,files
-utils/rm/basic/11 stdout
-utils/rm/basic/13 stdout,files
-utils/rm/basic/14 stdout
 utils/rmdir/basic/4 stdout,files
 utils/rmdir/basic/5 status,stdout,files
 utils/rmdir/basic/6 stdout,files

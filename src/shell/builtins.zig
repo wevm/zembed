@@ -3341,10 +3341,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "kill", killTool },
     .{ "ps", jobs.ps },
     .{ "date", @import("date.zig").date },
-    .{
-        "rm",
-        rm,
-    },
+    .{ "rm", @import("rm.zig").rm },
     .{
         "rmdir",
         rmdir,
@@ -3436,45 +3433,6 @@ pub fn volumeOp(sh: *Shell, r: @import("files").Request) Error!@import("files").
     var acc = sh.access;
     acc.cwd = sh.env.cwd;
     return tree.apply(acc, req);
-}
-
-fn rm(sh: *Shell, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len > 0);
-    const f = try flags(sh, argv);
-    const force = f.set.isSet('f');
-    const recursive = f.set.isSet('r') or f.set.isSet('R');
-    var status: u8 = 0;
-    for (f.operands) |path| {
-        var start: u32 = if (force) 1 else 0;
-        if (!recursive) start |= 2;
-        _ = volumeOp(
-            sh,
-            .{
-                .op = .remove,
-                .path = path,
-                .start = start,
-                .whole = recursive,
-            },
-        ) catch |e| {
-            if (e == error.IsDirectory) {
-                const msg = try sh.alloc().print(
-                    "rm: cannot remove '{s}': Is a directory\n",
-                    .{path},
-                );
-                try sh.write(2, msg);
-                status = 1;
-                continue;
-            }
-            const msg = try sh.alloc().print(
-                "rm: cannot remove '{s}': No such file or directory\n",
-                .{path},
-            );
-            try sh.write(2, msg);
-            status = 1;
-        };
-    }
-    return status;
 }
 
 fn rmdir(sh: *Shell, argv: []const Bytes) Error!u8 {

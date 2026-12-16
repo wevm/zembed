@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7462/8110 (92.0%). Stderr also matches in 7095.
+Matches bash 5.3: 7468/8110 (92.0%). Stderr also matches in 7103.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,16 +11,16 @@ Matches bash 5.3: 7462/8110 (92.0%). Stderr also matches in 7095.
 | oils | 2470 | 2732 | 90.4% | 2289 |
 | brush | 3343 | 3645 | 91.7% | 3189 |
 | agent | 718 | 736 | 97.5% | 716 |
-| utils | 931 | 997 | 93.3% | 901 |
+| utils | 937 | 997 | 93.9% | 909 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6313 | 6803 | 92.7% | 6020 |
+| language | 6317 | 6803 | 92.8% | 6026 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 287 | 347 | 82.7% | 270 |
-| filesystem | 251 | 272 | 92.2% | 246 |
+| filesystem | 253 | 272 | 93.0% | 248 |
 | external | 158 | 164 | 96.3% | 158 |
 
 ## Source files by failures
@@ -55,7 +55,6 @@ Matches bash 5.3: 7462/8110 (92.0%). Stderr also matches in 7095.
 | oils/vars-special | 34 | 40 | 85.0% | 33 |
 | utils/fd/basic | 24 | 30 | 80.0% | 24 |
 | utils/rg/basic | 31 | 37 | 83.7% | 31 |
-| utils/rm/basic | 10 | 16 | 62.5% | 8 |
 | agent/procs | 60 | 65 | 92.3% | 60 |
 | brush/compat/arguments | 93 | 98 | 94.8% | 87 |
 | brush/compat/builtins/exec | 13 | 18 | 72.2% | 11 |
@@ -355,6 +354,7 @@ Matches bash 5.3: 7462/8110 (92.0%). Stderr also matches in 7095.
 | utils/paste/basic | 13 | 13 | 100.0% | 13 |
 | utils/readlink/basic | 11 | 11 | 100.0% | 10 |
 | utils/realpath/basic | 13 | 13 | 100.0% | 13 |
+| utils/rm/basic | 16 | 16 | 100.0% | 16 |
 | utils/sed/basic | 42 | 42 | 100.0% | 42 |
 | utils/sed/errors | 15 | 15 | 100.0% | 6 |
 | utils/sed/escapes | 7 | 7 | 100.0% | 7 |
