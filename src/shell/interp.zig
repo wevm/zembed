@@ -305,6 +305,13 @@ const Capture = struct { out: *Out, at: usize, requester: u32, saved: Env, psub:
 
 const Subshell = struct { saved: Env, fresh: bool = false };
 
+/// The most `timeout` commands that nest.
+pub const max_timeouts = 8;
+
+/// A `timeout` command in progress: the frame of its command, the time left, the signal it
+/// sends, and whether it sent it.
+pub const Timeout = struct { frame: u32, left_ns: u64, sig: u8, preserve: bool, fired: bool };
+
 const FrameKind = union(enum) {
     program: Program,
     list: List,
@@ -371,6 +378,9 @@ pub const Shell = struct {
     decl: []const Decl = &.{},
     /// Descriptor targets that outlive the command that opened them, as `exec 3>f` does.
     persist: std.ArrayList(Open) = .empty,
+    /// The `timeout` commands in progress, innermost last. `sleep` spends their time.
+    timeouts: [max_timeouts]Timeout = undefined,
+    timeout_count: u32 = 0,
 
     pub fn alloc(sh: *Shell) Allocator {
         return sh.temp.allocator();
@@ -1024,7 +1034,11 @@ pub const Shell = struct {
                 if (p.out) |o| sh.freeOut(o);
                 if (p.input) |i| sh.freeIn(i);
             },
-            .exec => |*x| sh.leaveExec(x),
+            .exec => |*x| {
+                sh.leaveExec(x);
+                if (sh.timeout_count > 0 and
+                    sh.timeouts[sh.timeout_count - 1].frame == sh.frames.items.len) sh.endTimeout();
+            },
             .call => |*c| {
                 sh.env.vars.leave();
                 for (sh.env.positional.items) |s| sh.gpa.free(s);
@@ -1042,6 +1056,17 @@ pub const Shell = struct {
         sh.cond = f.cond;
         sh.temp.end_index = f.mark;
         if (f.kind == .capture) sh.deliver(f.kind.capture, captured);
+    }
+
+    /// Ends the innermost `timeout`. A command it stopped ends with 124, or with the signal's
+    /// status for KILL and --preserve-status, as GNU timeout exits.
+    fn endTimeout(sh: *Shell) void {
+        assert(sh.timeout_count > 0);
+        sh.timeout_count -= 1;
+        const t = sh.timeouts[sh.timeout_count];
+        if (!t.fired) return;
+        sh.status = if (t.preserve or t.sig == 9) 128 + t.sig else 124;
+        assert(sh.status >= 124);
     }
 
     fn deliver(sh: *Shell, c: Capture, captured: ?[]u8) void {
@@ -1669,6 +1694,20 @@ pub const Shell = struct {
     }
 
     /// Returns the descriptor a `/dev` path names, which a redirection duplicates.
+    /// Writes a whole file, or appends to it, as a command's output file. Device paths
+    /// name the shell's descriptors.
+    pub fn writePath(sh: *Shell, path: Bytes, data: Bytes, append: bool) Error!void {
+        assert(path.len > 0);
+        if (std.mem.eql(u8, path, "/dev/null")) return;
+        if (devFd(path)) |fd| {
+            if (fd >= max_fd) return error.NotFound;
+            return sh.write(fd, data);
+        }
+        if (sh.isDir(sh.alloc(), path)) return error.IsDirectory;
+        _ = try sh.fileOp(if (append) .append else .put, path, data);
+        assert(path.len > 0);
+    }
+
     fn devFd(path: Bytes) ?u32 {
         if (std.mem.eql(u8, path, "/dev/stdin")) return 0;
         if (std.mem.eql(u8, path, "/dev/stdout")) return 1;
@@ -2271,7 +2310,9 @@ pub const Shell = struct {
         else
             try expand.fields(sh, a, x.subs.items, rest);
         if (argv.len == 0) {
-            if (x.pending.len == 0) sh.status = 0;
+            // The values read the previous status. Then a command substitution's status
+            // stays, and a plain assignment sets 0.
+            const pending = x.pending.len;
             for (assigns) |w| {
                 if (sh.env.options.xtrace) try sh.traceAssign(x.subs.items, w.raw);
                 sh.assignWord(sh.execAt(index).subs.items, w.raw, .{}) catch |e| switch (e) {
@@ -2279,6 +2320,7 @@ pub const Shell = struct {
                     else => |err| return err,
                 };
             }
+            if (pending == 0) sh.status = 0;
             return sh.pop();
         }
         if (sh.env.options.xtrace) {
@@ -2324,6 +2366,14 @@ pub const Shell = struct {
         return sh.external(index, argv);
     }
 
+    /// Runs a command that may push frames: a status ends the command, and null leaves the
+    /// frames it pushed to run.
+    fn runner(sh: *Shell, index: usize, r: builtins.Builtin, argv: []const Bytes) Error!void {
+        assert(argv.len > 0);
+        assert(index < sh.frames.items.len);
+        if (try r(sh, index, argv)) |status| return sh.finish(status);
+    }
+
     fn finish(sh: *Shell, status: u8) void {
         sh.status = status;
         sh.pop();
@@ -2353,6 +2403,7 @@ pub const Shell = struct {
                 const copy = try a.alloc(Bytes, argv.len);
                 @memcpy(copy, argv);
                 copy[0] = base;
+                if (builtins.findRunner(base)) |r| return sh.runner(index, r, copy);
                 if (builtins.findTool(base)) |tool| return sh.finish(try tool(sh, copy));
                 return sh.utility(index, copy);
             }
@@ -2366,6 +2417,7 @@ pub const Shell = struct {
                 args[0] = found.path;
                 return sh.nestedShell(index, args);
             }
+            if (builtins.findRunner(name)) |r| return sh.runner(index, r, argv);
             if (builtins.findTool(name)) |tool| return sh.finish(try tool(sh, argv));
             if (utils.stream(name)) return sh.utility(index, argv);
         }

@@ -76,11 +76,27 @@ pub fn findTool(name: Bytes) ?Tool {
     return tools.get(name);
 }
 
+/// Commands the shell provides that run other commands, so they may push frames.
+const runners = std.StaticStringMap(Builtin).initComptime(.{
+    .{ "find", @import("find.zig").find },
+    .{ "xargs", @import("xargs.zig").xargs },
+    .{ "timeout", @import("timeout.zig").timeout },
+    .{ "env", @import("runners.zig").env },
+    .{ "nohup", @import("runners.zig").nohup },
+    .{ "nice", @import("runners.zig").nice },
+    .{ "stdbuf", @import("runners.zig").nice },
+});
+
+pub fn findRunner(name: Bytes) ?Builtin {
+    return runners.get(name);
+}
+
 /// Whether the shell provides a command of this name in its system directories.
 pub fn provided(name: Bytes) bool {
     const utils = @import("utils");
     assert(std.mem.findScalar(u8, name, '/') == null);
     if (name.len == 0) return false;
+    if (runners.has(name)) return true;
     return utils.stream(name) or tools.has(name) or eql(name, "bash") or eql(name, "sh");
 }
 
@@ -2009,7 +2025,7 @@ pub fn signalName(a: Allocator, n: u32) Error!Bytes {
 }
 
 /// Reads a signal or trap name or number, in any case, with or without `SIG`.
-fn signalSpec(sh: *Shell, spec: Bytes) ?u32 {
+pub fn signalSpec(sh: *Shell, spec: Bytes) ?u32 {
     if (std.fmt.parseInt(u32, spec, 10)) |n| return if (n <= 64) n else null else |_| {}
     var buf: [32]u8 = undefined;
     if (spec.len > buf.len) return null;
@@ -2622,6 +2638,11 @@ pub fn selectStep(sh: *Shell, index: usize) Error!void {
 const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "grep", @import("grep.zig").grep },
     .{ "sed", @import("sed.zig").sed },
+    .{ "sleep", @import("timeout.zig").sleep },
+    .{ "yes", @import("coreutils.zig").yes },
+    .{ "tee", @import("coreutils.zig").tee },
+    .{ "comm", @import("coreutils.zig").comm },
+    .{ "cmp", @import("coreutils.zig").cmp },
     .{
         "mkdir",
         mkdir,
@@ -2713,7 +2734,7 @@ fn flags(sh: *Shell, argv: []const Bytes) Error!Flags {
     return f;
 }
 
-fn toolError(sh: *Shell, name: Bytes, path: Bytes, err: Error) u8 {
+pub fn toolError(sh: *Shell, name: Bytes, path: Bytes, err: Error) u8 {
     const what = switch (err) {
         error.NotFound => "No such file or directory",
         error.IsDirectory => "Is a directory",

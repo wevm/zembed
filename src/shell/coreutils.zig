@@ -1,0 +1,384 @@
+//! Small GNU coreutils 9.4 commands that read standard input or write without end: `yes`
+//! and `tee`. GNU coreutils manual, "yes invocation" and "tee invocation".
+const std = @import("std");
+const assert = std.debug.assert;
+const interp = @import("interp.zig");
+const builtins = @import("builtins.zig");
+const Bytes = []const u8;
+const Shell = interp.Shell;
+const Error = interp.Error;
+
+/// The most bytes `yes` writes when no reader closes its pipe.
+const max_yes = 64 << 20;
+
+/// Writes its operands, or `y`, one line at a time until the pipe closes. A pipe that
+/// closes ends it with SIGPIPE's status, as the shell's pipes report.
+pub fn yes(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    const a = sh.alloc();
+    const line = if (argv.len > 1) try std.mem.join(a, " ", argv[1..]) else "y";
+    var chunk: std.ArrayList(u8) = .empty;
+    while (chunk.items.len < 4096) {
+        try chunk.appendSlice(a, line);
+        try chunk.append(a, '\n');
+    }
+    var written: usize = 0;
+    while (written < max_yes) : (written += chunk.items.len) {
+        try sh.write(1, chunk.items);
+        if (sh.signal == 13) return 141;
+    }
+    assert(written >= max_yes);
+    return 0;
+}
+
+/// Copies standard input to standard output and to each file. A file that cannot open
+/// reports an error, and the others still receive the input.
+pub fn tee(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    const a = sh.alloc();
+    var append = false;
+    var paths: std.ArrayList(Bytes) = .empty;
+    var done = false;
+    for (argv[1..]) |arg| {
+        if (!done and std.mem.eql(u8, arg, "--")) {
+            done = true;
+        } else if (!done and std.mem.startsWith(u8, arg, "--")) {
+            if (std.mem.eql(u8, arg, "--append")) append = true;
+        } else if (!done and arg.len > 1 and arg[0] == '-') {
+            if (std.mem.findScalar(u8, arg, 'a') != null) append = true;
+        } else try paths.append(a, arg);
+    }
+    const data = sh.takeInput();
+    var status: u8 = 0;
+    for (paths.items) |path| {
+        sh.writePath(path, data, append) catch |e| {
+            status = builtins.toolError(sh, "tee", path, e);
+        };
+    }
+    try sh.write(1, data);
+    assert(status <= 1);
+    return status;
+}
+
+fn usage(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype, status: u8) u8 {
+    const a = sh.alloc();
+    const text = a.print("{s}: " ++ fmt ++ "\nTry '{s} --help' for more information.\n", .{name} ++
+        args ++ .{name}) catch return status;
+    sh.write(2, text) catch {};
+    assert(text.len > name.len);
+    return status;
+}
+
+/// Reads a file operand, where `-` is standard input.
+fn input(sh: *Shell, name: Bytes, path: Bytes) ?Bytes {
+    assert(name.len > 0);
+    if (std.mem.eql(u8, path, "-")) return sh.takeInput();
+    return sh.readPath(sh.alloc(), path) catch |e| {
+        _ = builtins.toolError(sh, name, path, e);
+        return null;
+    };
+}
+
+fn lines(sh: *Shell, data: Bytes, delim: u8) Error![]const Bytes {
+    var list: std.ArrayList(Bytes) = .empty;
+    var it = std.mem.splitScalar(u8, data, delim);
+    while (it.next()) |line| {
+        if (it.peek() == null and line.len == 0) break;
+        try list.append(sh.alloc(), line);
+    }
+    assert(list.items.len <= data.len + 1);
+    return list.items;
+}
+
+const Comm = struct {
+    show: [3]bool = .{ true, true, true },
+    delim: Bytes = "\t",
+    total: bool = false,
+    check: ?bool = null,
+    end: u8 = '\n',
+    files: [2]Bytes = .{ "", "" },
+    /// BSD's -i compares lines without case, as the BSD goldens record.
+    fold: bool = false,
+};
+
+fn order(o: Comm, x: Bytes, y: Bytes) std.math.Order {
+    if (!o.fold) return std.mem.order(u8, x, y);
+    for (0..@min(x.len, y.len)) |k| {
+        const p = std.ascii.toLower(x[k]);
+        const q = std.ascii.toLower(y[k]);
+        if (p != q) return std.math.order(p, q);
+    }
+    return std.math.order(x.len, y.len);
+}
+
+/// Compares two sorted files line by line and prints three columns: lines only in the
+/// first, lines only in the second, and lines in both.
+pub fn comm(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    var o: Comm = .{};
+    if (try commArgs(sh, argv, &o)) |status| return status;
+    const one = try lines(sh, input(sh, "comm", o.files[0]) orelse return 1, o.end);
+    const two = try lines(sh, input(sh, "comm", o.files[1]) orelse return 1, o.end);
+    var out: std.ArrayList(u8) = .empty;
+    var counts = [3]u64{ 0, 0, 0 };
+    var i: usize = 0;
+    var j: usize = 0;
+    var unpaired = false;
+    var disorder = [2]bool{ false, false };
+    while (i < one.len or j < two.len) {
+        const ord: std.math.Order = if (i >= one.len) .gt else if (j >= two.len)
+            .lt
+        else
+            order(o, one[i], two[j]);
+        const col: usize = switch (ord) {
+            .lt => 0,
+            .gt => 1,
+            .eq => 2,
+        };
+        if (col != 2) unpaired = true;
+        const checking = o.check orelse unpaired;
+        for ([2][]const Bytes{ one, two }, [2]usize{ i, j }, 0..) |list, at, f| {
+            const consumed = col == 2 or col == f;
+            if (!checking or !consumed or disorder[f] or at == 0) continue;
+            if (order(o, list[at], list[at - 1]) != .lt) continue;
+            disorder[f] = true;
+            try sh.write(1, out.items);
+            out.clearRetainingCapacity();
+            try sh.print(2, "comm: file {d} is not in sorted order\n", .{f + 1});
+        }
+        try commLine(sh, &out, o, col, if (col == 1) two[j] else one[i]);
+        counts[col] += 1;
+        if (col != 1) i += 1;
+        if (col != 0) j += 1;
+    }
+    if (o.total) try out.print(sh.alloc(), "{d}{s}{d}{s}{d}{s}total\n", .{
+        counts[0], o.delim, counts[1], o.delim, counts[2], o.delim,
+    });
+    try sh.write(1, out.items);
+    if (!disorder[0] and !disorder[1]) return 0;
+    try sh.write(2, "comm: input is not in sorted order\n");
+    return 1;
+}
+
+fn commLine(sh: *Shell, out: *std.ArrayList(u8), o: Comm, col: usize, line: Bytes) Error!void {
+    assert(col < 3);
+    if (!o.show[col]) return;
+    for (0..col) |c| if (o.show[c]) try out.appendSlice(sh.alloc(), o.delim);
+    try out.appendSlice(sh.alloc(), line);
+    try out.append(sh.alloc(), o.end);
+}
+
+fn commArgs(sh: *Shell, argv: []const Bytes, o: *Comm) Error!?u8 {
+    assert(argv.len > 0);
+    var files: std.ArrayList(Bytes) = .empty;
+    var done = false;
+    for (argv[1..]) |arg| {
+        if (done or arg.len < 2 or arg[0] != '-') {
+            try files.append(sh.alloc(), arg);
+        } else if (std.mem.eql(u8, arg, "--")) {
+            done = true;
+        } else if (std.mem.startsWith(u8, arg, "--output-delimiter=")) {
+            o.delim = arg["--output-delimiter=".len..];
+        } else if (std.mem.eql(u8, arg, "--total")) {
+            o.total = true;
+        } else if (std.mem.eql(u8, arg, "--check-order")) {
+            o.check = true;
+        } else if (std.mem.eql(u8, arg, "--nocheck-order")) {
+            o.check = false;
+        } else if (std.mem.eql(u8, arg, "--zero-terminated")) {
+            o.end = 0;
+        } else if (arg[1] == '-') {
+            return usage(sh, "comm", "unrecognized option '{s}'", .{arg}, 1);
+        } else for (arg[1..]) |c| switch (c) {
+            '1', '2', '3' => o.show[c - '1'] = false,
+            'z' => o.end = 0,
+            'i' => o.fold = true,
+            else => return usage(sh, "comm", "invalid option -- '{c}'", .{c}, 1),
+        };
+    }
+    if (files.items.len == 0) return usage(sh, "comm", "missing operand", .{}, 1);
+    if (files.items.len == 1)
+        return usage(sh, "comm", "missing operand after \u{2018}{s}\u{2019}", .{files.items[0]}, 1);
+    if (files.items.len > 2)
+        return usage(sh, "comm", "extra operand \u{2018}{s}\u{2019}", .{files.items[2]}, 1);
+    o.files = .{ files.items[0], files.items[1] };
+    return null;
+}
+
+/// A byte as `cat -v` shows it: `^X` for controls and `M-` before high bytes.
+fn visible(buf: *[8]u8, c: u8) Bytes {
+    var n: usize = 0;
+    var b = c;
+    if (b >= 128) {
+        @memcpy(buf[0..2], "M-");
+        n = 2;
+        b -= 128;
+    }
+    if (b < 32 or b == 127) {
+        buf[n] = '^';
+        buf[n + 1] = if (b == 127) '?' else b + 64;
+        n += 2;
+    } else {
+        buf[n] = b;
+        n += 1;
+    }
+    assert(n <= 4);
+    return buf[0..n];
+}
+
+/// Reads a byte count with an optional suffix: `k`, `K`, `M`, `G`, or `kB` for 1000.
+fn byteCount(text: Bytes) ?u64 {
+    var end: usize = 0;
+    while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+    if (end == 0) return null;
+    const n = std.fmt.parseInt(u64, text[0..end], 10) catch return null;
+    const suffix = text[end..];
+    const unit: u64 = if (suffix.len == 0) 1 else switch (suffix[0]) {
+        'k', 'K' => if (std.mem.eql(u8, suffix[1..], "B")) 1000 else 1024,
+        'M' => 1 << 20,
+        'G' => 1 << 30,
+        else => return null,
+    };
+    if (suffix.len > 2 or (suffix.len == 2 and suffix[1] != 'B' and suffix[1] != 'i')) return null;
+    assert(unit > 0);
+    return n *| unit;
+}
+
+const Cmp = struct {
+    silent: bool = false,
+    list: bool = false,
+    bytes: bool = false,
+    limit: ?u64 = null,
+    skip: [2]u64 = .{ 0, 0 },
+    files: [2]Bytes = .{ "", "-" },
+};
+
+fn cmpArgs(sh: *Shell, argv: []const Bytes, o: *Cmp) ?u8 {
+    assert(argv.len > 0);
+    var operands: [4]Bytes = undefined;
+    var n: usize = 0;
+    var k: usize = 1;
+    while (k < argv.len) : (k += 1) {
+        const arg = argv[k];
+        const eq = std.mem.findScalar(u8, arg, '=');
+        const name = if (std.mem.startsWith(u8, arg, "--")) arg[0 .. eq orelse arg.len] else arg;
+        if (arg.len < 2 or arg[0] != '-') {
+            if (n == 4) return usage(sh, "cmp", "extra operand '{s}'", .{arg}, 2);
+            operands[n] = arg;
+            n += 1;
+        } else if (eql(name, "-s") or eql(name, "--quiet") or eql(name, "--silent")) {
+            o.silent = true;
+        } else if (eql(name, "-l") or eql(name, "--verbose")) {
+            o.list = true;
+        } else if (eql(name, "-b") or eql(name, "--print-bytes")) {
+            o.bytes = true;
+        } else if (eql(name, "-lb") or eql(name, "-bl")) {
+            o.list = true;
+            o.bytes = true;
+        } else if (name[1] == 'n' or name[1] == 'i' or eql(name, "--bytes") or
+            eql(name, "--ignore-initial"))
+        {
+            const v = if (eq) |e| arg[e + 1 ..] else if (arg.len > 2 and arg[1] != '-')
+                arg[2..]
+            else blk: {
+                k += 1;
+                const missing = "option requires an argument -- '{c}'";
+                if (k >= argv.len) return usage(sh, "cmp", missing, .{name[1]}, 2);
+                break :blk argv[k];
+            };
+            if (name[1] == 'n' or eql(name, "--bytes")) {
+                o.limit = byteCount(v) orelse
+                    return usage(sh, "cmp", "invalid --bytes value '{s}'", .{v}, 2);
+            } else if (skips(v)) |pair| {
+                o.skip = pair;
+            } else return usage(sh, "cmp", "invalid --ignore-initial value '{s}'", .{v}, 2);
+        } else return usage(sh, "cmp", "invalid option -- '{s}'", .{arg[1..]}, 2);
+    }
+    if (n == 0) return usage(sh, "cmp", "missing operand", .{}, 2);
+    o.files[0] = operands[0];
+    if (n > 1) o.files[1] = operands[1];
+    for (2..@max(n, 2)) |m| {
+        o.skip[m - 2] = byteCount(operands[m]) orelse
+            return usage(sh, "cmp", "invalid --ignore-initial value '{s}'", .{operands[m]}, 2);
+    }
+    return null;
+}
+
+fn eql(a: Bytes, b: Bytes) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+/// Reads `SKIP` or `SKIP1:SKIP2`.
+fn skips(v: Bytes) ?[2]u64 {
+    const colon = std.mem.findScalar(u8, v, ':');
+    const first = byteCount(v[0 .. colon orelse v.len]) orelse return null;
+    const second = if (colon) |c| byteCount(v[c + 1 ..]) orelse return null else first;
+    assert(colon == null or colon.? < v.len);
+    return .{ first, second };
+}
+
+/// Compares two files byte by byte. Returns 0 when equal, 1 when they differ, 2 on trouble.
+pub fn cmp(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    const a = sh.alloc();
+    var o: Cmp = .{};
+    if (cmpArgs(sh, argv, &o)) |status| return status;
+    var data: [2]Bytes = undefined;
+    for (o.files, 0..) |f, k| {
+        const read = if (eql(f, "-")) sh.takeInput() else sh.readPath(a, f) catch |e| {
+            if (o.silent) return 2;
+            _ = builtins.toolError(sh, "cmp", f, e);
+            return 2;
+        };
+        data[k] = read[@min(o.skip[k], read.len)..];
+    }
+    var n = @min(data[0].len, data[1].len);
+    if (o.limit) |l| n = @min(n, l);
+    var out: std.ArrayList(u8) = .empty;
+    var line: u64 = 1;
+    var differ = false;
+    const width = std.fmt.count("{d}", .{n});
+    for (0..n) |i| {
+        const x = data[0][i];
+        const y = data[1][i];
+        if (x == y) {
+            if (x == '\n') line += 1;
+            continue;
+        }
+        differ = true;
+        if (o.silent) return 1;
+        var b1: [8]u8 = undefined;
+        var b2: [8]u8 = undefined;
+        if (!o.list) {
+            try out.print(a, "{s} {s} differ: byte {d}, line {d}", .{
+                o.files[0], o.files[1], i + 1, line,
+            });
+            if (o.bytes) try out.print(a, " is {o:>3} {s} {o:>3} {s}", .{
+                x, visible(&b1, x), y, visible(&b2, y),
+            });
+            try out.append(a, '\n');
+            break;
+        }
+        try out.print(a, "{d:>[1]}", .{ i + 1, width });
+        if (o.bytes) {
+            try out.print(a, " {o:>3} {s:<4} {o:>3} {s}\n", .{
+                x, visible(&b1, x), y, visible(&b2, y),
+            });
+        } else try out.print(a, " {o:>3} {o:>3}\n", .{ x, y });
+    }
+    try sh.write(1, out.items);
+    const short = data[0].len != data[1].len and (o.limit == null or o.limit.? > n);
+    if (!short) return @intFromBool(differ);
+    if (differ and !o.list) return 1;
+    if (o.silent) return 1;
+    const which = if (data[0].len < data[1].len) o.files[0] else o.files[1];
+    if (n == 0) {
+        try sh.print(2, "cmp: EOF on {s} which is empty\n", .{which});
+    } else if (o.list) {
+        try sh.print(2, "cmp: EOF on {s} after byte {d}\n", .{ which, n });
+    } else {
+        const last = line - @intFromBool(data[0][n - 1] == '\n');
+        try sh.print(2, "cmp: EOF on {s} after byte {d}, line {d}\n", .{ which, n, last });
+    }
+    return 1;
+}

@@ -1,0 +1,850 @@
+//! The `find` command, as GNU findutils 4.10 behaves: start paths, the expression of tests,
+//! actions and operators, and the options that bound the walk. GNU find manual, "Finding
+//! Files".
+//!
+//! The expression parses once into a tree with an operator stack, and each file walks the
+//! tree with an explicit stack, so neither step recurses. The volume keeps no modes, times
+//! or links, so tests of them are false and `-type l` matches nothing. An expression with
+//! `-exec` or `-execdir` becomes a shell script that runs in a subshell, one line per file,
+//! where every test the volume decides is already `true` or `false`.
+const std = @import("std");
+const assert = std.debug.assert;
+const interp = @import("interp.zig");
+const regex = @import("regex.zig");
+const glob = @import("glob.zig");
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+const Shell = interp.Shell;
+const Error = interp.Error;
+
+/// The most entries one walk visits.
+const max_entries = 1 << 20;
+
+const Op = enum {
+    @"and",
+    @"or",
+    not,
+    comma,
+    name,
+    iname,
+    path,
+    ipath,
+    regex,
+    type,
+    empty,
+    size,
+    true,
+    false,
+    prune,
+    print,
+    print0,
+    printf,
+    delete,
+    quit,
+    exec,
+    execdir,
+};
+
+const Node = struct {
+    op: Op,
+    l: u32 = 0,
+    r: u32 = 0,
+    text: Bytes = "",
+    argv: []const Bytes = &.{},
+    batch: bool = false,
+    pattern: ?glob.Pattern = null,
+    re: ?regex.Regex = null,
+    size: u64 = 0,
+    unit: u64 = 1,
+    sign: u8 = '=',
+    /// The index of an `-exec ... +` node's list in `Find.batches`.
+    slot: u32 = 0,
+};
+
+const Token = union(enum) { node: u32, open, close, not, binary: Op };
+
+/// One file the walk reaches: the path find prints, and its depth below the start path.
+const File = struct { path: Bytes, start: Bytes, depth: u32, dir: bool, size: u64 };
+
+const Find = struct {
+    sh: *Shell,
+    a: Allocator,
+    nodes: std.ArrayList(Node) = .empty,
+    root: ?u32 = null,
+    maxdepth: ?u32 = null,
+    mindepth: u32 = 0,
+    depth_first: bool = false,
+    extended: bool = false,
+    script: ?std.ArrayList(u8) = null,
+    batches: std.ArrayList(std.ArrayList(Bytes)) = .empty,
+    out: std.ArrayList(u8) = .empty,
+    status: u8 = 0,
+    quit: bool = false,
+    pruned: bool = false,
+    stack: []Frame = &.{},
+};
+
+const Frame = struct { n: u32, stage: u8 };
+
+fn fail(f: *Find, comptime fmt: []const u8, args: anytype) u8 {
+    const text = f.a.print("find: " ++ fmt ++ "\n", args) catch return 1;
+    f.sh.write(2, text) catch {};
+    assert(text.len > 6);
+    assert(std.mem.startsWith(u8, text, "find: "));
+    return 1;
+}
+
+fn eql(a: Bytes, b: Bytes) bool {
+    return std.mem.eql(u8, a, b);
+}
+
+/// Runs `find`. Returns null when its `-exec` script runs as frames on the shell.
+pub fn find(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+    assert(argv.len > 0);
+    assert(index < sh.frames.items.len);
+    var f: Find = .{ .sh = sh, .a = sh.alloc() };
+    var k: usize = 1;
+    while (k < argv.len and argv[k].len == 2 and argv[k][0] == '-' and
+        std.mem.findScalar(u8, "HLPE", argv[k][1]) != null) : (k += 1)
+    {
+        // BSD's -E selects extended expressions, as the BSD goldens record.
+        if (argv[k][1] == 'E') f.extended = true;
+    }
+    var paths: std.ArrayList(Bytes) = .empty;
+    while (k < argv.len and !startsExpression(argv[k])) : (k += 1) try paths.append(f.a, argv[k]);
+    if (paths.items.len == 0) try paths.append(f.a, ".");
+    if (try parse(&f, argv[k..])) |status| return status;
+    if (f.script != null) try f.script.?.appendSlice(f.a, "( __find_status=0\n");
+    f.stack = try f.a.alloc(Frame, f.nodes.items.len + 1);
+    for (paths.items) |p| {
+        if (f.quit) break;
+        try walk(&f, p);
+    }
+    try sh.write(1, f.out.items);
+    if (f.script) |*s| {
+        try finishBatches(&f, s);
+        try s.print(f.a, "exit $(( __find_status | {d} )) )\n", .{f.status});
+        try sh.pushProgram(s.items, .eval);
+        return null;
+    }
+    return f.status;
+}
+
+fn startsExpression(arg: Bytes) bool {
+    if (arg.len == 0) return false;
+    if (eql(arg, "(") or eql(arg, "!") or eql(arg, ")") or eql(arg, ",")) return true;
+    return arg[0] == '-' and arg.len > 1;
+}
+
+const options_with_value = std.StaticStringMap(void).initComptime(.{
+    .{"-maxdepth"}, .{"-mindepth"}, .{"-regextype"},
+});
+
+const options_alone = std.StaticStringMap(void).initComptime(.{
+    .{"-depth"},  .{"-d"},      .{"-noleaf"},              .{"-xdev"},
+    .{"-mount"},  .{"-follow"}, .{"-ignore_readdir_race"}, .{"-noignore_readdir_race"},
+    .{"-nowarn"}, .{"-warn"},   .{"-daystart"},
+});
+
+const leaves = std.StaticStringMap(Op).initComptime(.{
+    .{ "-empty", .empty },      .{ "-true", .true },     .{ "-false", .false },
+    .{ "-prune", .prune },      .{ "-print", .print },   .{ "-print0", .print0 },
+    .{ "-delete", .delete },    .{ "-quit", .quit },     .{ "-nouser", .false },
+    .{ "-nogroup", .false },    .{ "-readable", .true }, .{ "-writable", .true },
+    .{ "-executable", .false }, .{ "-ls", .print },
+});
+
+const with_value = std.StaticStringMap(Op).initComptime(.{
+    .{ "-name", .name },      .{ "-iname", .iname },    .{ "-path", .path },
+    .{ "-wholename", .path }, .{ "-ipath", .ipath },    .{ "-iwholename", .ipath },
+    .{ "-regex", .regex },    .{ "-iregex", .regex },   .{ "-type", .type },
+    .{ "-xtype", .type },     .{ "-size", .size },      .{ "-printf", .printf },
+    .{ "-newer", .false },    .{ "-anewer", .false },   .{ "-cnewer", .false },
+    .{ "-mtime", .false },    .{ "-mmin", .false },     .{ "-atime", .false },
+    .{ "-amin", .false },     .{ "-ctime", .false },    .{ "-cmin", .false },
+    .{ "-perm", .false },     .{ "-user", .false },     .{ "-group", .false },
+    .{ "-uid", .false },      .{ "-gid", .false },      .{ "-links", .false },
+    .{ "-inum", .false },     .{ "-samefile", .false }, .{ "-lname", .false },
+    .{ "-ilname", .false },   .{ "-used", .false },     .{ "-newermt", .false },
+});
+
+/// Parses the expression into `f.nodes`. Returns a status when it is not valid.
+fn parse(f: *Find, args: []const Bytes) Error!?u8 {
+    assert(f.nodes.items.len == 0);
+    var tokens: std.ArrayList(Token) = .empty;
+    var k: usize = 0;
+    var actions = false;
+    while (k < args.len) {
+        const arg = args[k];
+        k += 1;
+        if (options_alone.has(arg)) {
+            if (eql(arg, "-depth") or eql(arg, "-d")) f.depth_first = true;
+            continue;
+        }
+        if (options_with_value.has(arg)) {
+            if (k >= args.len) return fail(f, "missing argument to `{s}'", .{arg});
+            if (try option(f, arg, args[k])) |status| return status;
+            k += 1;
+            continue;
+        }
+        const token = (try word(f, args, &k, arg)) orelse return 1;
+        if (token == .node) {
+            switch (f.nodes.items[token.node].op) {
+                .print, .print0, .printf, .delete, .quit, .exec, .execdir => actions = true,
+                else => {},
+            }
+        }
+        const implicit = tokens.items.len > 0 and (token == .node or token == .open or
+            token == .not) and switch (tokens.getLast()) {
+            .node, .close => true,
+            else => false,
+        };
+        if (implicit) try tokens.append(f.a, .{ .binary = .@"and" });
+        try tokens.append(f.a, token);
+    }
+    if (tokens.items.len > 0) if (try build(f, tokens.items)) |status| return status;
+    if (!actions) {
+        const print = try add(f, .{ .op = .print });
+        f.root = if (f.root) |r| try add(f, .{ .op = .@"and", .l = r, .r = print }) else print;
+    }
+    assert(f.root != null);
+    return null;
+}
+
+fn add(f: *Find, node: Node) Error!u32 {
+    assert(f.nodes.items.len < std.math.maxInt(u32));
+    try f.nodes.append(f.a, node);
+    if (node.op == .exec or node.op == .execdir) {
+        if (f.script == null) f.script = .empty;
+        f.nodes.items[f.nodes.items.len - 1].slot = @intCast(f.batches.items.len);
+        try f.batches.append(f.a, .empty);
+    }
+    assert(f.batches.items.len <= f.nodes.items.len);
+    return @intCast(f.nodes.items.len - 1);
+}
+
+fn option(f: *Find, name: Bytes, value: Bytes) Error!?u8 {
+    assert(name.len > 1);
+    assert(name[0] == '-');
+    if (eql(name, "-regextype")) {
+        f.extended = !eql(value, "emacs") and !eql(value, "posix-basic") and
+            !eql(value, "grep") and !eql(value, "sed");
+        return null;
+    }
+    const n = std.fmt.parseInt(u32, value, 10) catch return fail(f, "Expected a positive decimal integer argument to {s}, but got \u{2018}{s}\u{2019}", .{ name, value });
+    if (eql(name, "-maxdepth")) f.maxdepth = n else f.mindepth = n;
+    return null;
+}
+
+/// Reads one word of the expression and the arguments it takes.
+fn word(f: *Find, args: []const Bytes, k: *usize, arg: Bytes) Error!?Token {
+    assert(k.* <= args.len);
+    if (eql(arg, "(")) return .open;
+    if (eql(arg, ")")) return .close;
+    if (eql(arg, "!") or eql(arg, "-not")) return .not;
+    if (eql(arg, "-a") or eql(arg, "-and")) return .{ .binary = .@"and" };
+    if (eql(arg, "-o") or eql(arg, "-or")) return .{ .binary = .@"or" };
+    if (eql(arg, ",")) return .{ .binary = .comma };
+    if (leaves.get(arg)) |op| {
+        if (op == .delete) f.depth_first = true;
+        return .{ .node = try add(f, .{ .op = op }) };
+    }
+    if (with_value.get(arg)) |op| {
+        if (k.* >= args.len) return missing(f, arg);
+        const value = args[k.*];
+        k.* += 1;
+        const node = (try leaf(f, op, arg, value)) orelse return null;
+        return .{ .node = try add(f, node) };
+    }
+    if (eql(arg, "-exec") or eql(arg, "-execdir") or eql(arg, "-ok") or eql(arg, "-okdir")) {
+        const start = k.*;
+        while (k.* < args.len) : (k.* += 1) {
+            const end = eql(args[k.*], ";") or
+                (eql(args[k.*], "+") and k.* > start and eql(args[k.* - 1], "{}"));
+            if (!end) continue;
+            const batch = eql(args[k.*], "+");
+            k.* += 1;
+            if (k.* - 1 == start) return missing(f, arg);
+            const op: Op = if (std.mem.endsWith(u8, arg, "dir")) .execdir else .exec;
+            const argv = args[start .. k.* - 1];
+            return .{ .node = try add(f, .{ .op = op, .argv = argv, .batch = batch }) };
+        }
+        return missing(f, arg);
+    }
+    if (arg.len > 1 and arg[0] == '-') {
+        _ = fail(f, "unknown predicate `{s}'", .{arg});
+        return null;
+    }
+    _ = fail(f, "paths must precede expression: `{s}'", .{arg});
+    if (k.* >= 3 and with_value.has(args[k.* - 3]))
+        _ = fail(f, "possible unquoted pattern after predicate `{s}'?", .{args[k.* - 3]});
+    return null;
+}
+
+fn missing(f: *Find, arg: Bytes) ?Token {
+    _ = fail(f, "missing argument to `{s}'", .{arg});
+    return null;
+}
+
+/// Builds the node of a test that takes a value. Returns null after an error.
+fn leaf(f: *Find, op: Op, arg: Bytes, value: Bytes) Error!?Node {
+    assert(arg.len > 1);
+    var node: Node = .{ .op = op, .text = value };
+    switch (op) {
+        .name, .iname, .path, .ipath => node.pattern = glob.compile(f.a, value, null, false) catch
+            return null,
+        .regex => {
+            const fold = eql(arg, "-iregex");
+            const src = if (f.extended) value else try regex.fromBasic(f.a, value);
+            const whole = try f.a.print("^({s})$", .{src});
+            node.re = regex.compile(f.a, whole, fold) catch {
+                _ = fail(f, "Invalid regular expression", .{});
+                return null;
+            };
+        },
+        .type => {
+            var it = std.mem.splitScalar(u8, value, ',');
+            while (it.next()) |t| {
+                if (t.len == 1 and std.mem.findScalar(u8, "bcdpflsD", t[0]) != null) continue;
+                _ = fail(f, "Unknown argument to {s}: {s}", .{ arg, value });
+                return null;
+            }
+        },
+        .size => if (!sizeArg(&node, value)) {
+            _ = fail(f, "invalid -size type `{s}'", .{value});
+            return null;
+        },
+        else => {},
+    }
+    assert(node.op == op);
+    return node;
+}
+
+fn sizeArg(node: *Node, value: Bytes) bool {
+    assert(node.op == .size);
+    var v = value;
+    if (v.len > 0 and (v[0] == '+' or v[0] == '-')) {
+        node.sign = v[0];
+        v = v[1..];
+    }
+    node.unit = 512;
+    if (v.len > 0 and !std.ascii.isDigit(v[v.len - 1])) {
+        node.unit = switch (v[v.len - 1]) {
+            'c' => 1,
+            'w' => 2,
+            'b' => 512,
+            'k' => 1024,
+            'M' => 1 << 20,
+            'G' => 1 << 30,
+            else => return false,
+        };
+        v = v[0 .. v.len - 1];
+    }
+    node.size = std.fmt.parseInt(u64, v, 10) catch return false;
+    return true;
+}
+
+const Prev = enum { none, operand, binary, open, not };
+
+fn precedence(t: Token) u8 {
+    return switch (t) {
+        .not => 4,
+        .binary => |op| switch (op) {
+            .@"and" => 3,
+            .@"or" => 2,
+            else => 1,
+        },
+        else => 0,
+    };
+}
+
+fn opName(op: Op) Bytes {
+    return switch (op) {
+        .@"and" => "-a",
+        .@"or" => "-o",
+        else => ",",
+    };
+}
+
+/// Builds the tree from infix tokens with an operator stack, as a shunting yard does.
+fn build(f: *Find, tokens: []const Token) Error!?u8 {
+    assert(tokens.len > 0);
+    var ops: std.ArrayList(Token) = .empty;
+    var vals: std.ArrayList(u32) = .empty;
+    var prev: Prev = .none;
+    const invalid = "invalid expression; ";
+    for (tokens) |t| switch (t) {
+        .node => |n| {
+            try vals.append(f.a, n);
+            prev = .operand;
+        },
+        .open, .not => {
+            try ops.append(f.a, t);
+            prev = if (t == .open) .open else .not;
+        },
+        .close => {
+            if (prev == .binary or prev == .not)
+                return fail(f, invalid ++ "expected an expression before ')'.", .{});
+            if (prev == .open) return fail(f, invalid ++ "empty parentheses are not allowed.", .{});
+            while (ops.items.len > 0 and ops.getLast() != .open) try reduce(f, &ops, &vals);
+            if (ops.items.len == 0) return fail(f, "you have too many ')'", .{});
+            _ = ops.pop();
+            prev = .operand;
+        },
+        .binary => |op| {
+            if (prev != .operand) return fail(f, invalid ++
+                "you have used a binary operator '{s}' with nothing before it.", .{opName(op)});
+            while (ops.items.len > 0 and ops.getLast() != .open and
+                precedence(ops.getLast()) >= precedence(t)) try reduce(f, &ops, &vals);
+            try ops.append(f.a, t);
+            prev = .binary;
+        },
+    };
+    if (prev != .operand) return fail(f, invalid ++ "expected an expression at the end.", .{});
+    while (ops.items.len > 0) {
+        if (ops.getLast() == .open) return fail(f, invalid ++
+            "I was expecting to find a ')' somewhere but did not see one.", .{});
+        try reduce(f, &ops, &vals);
+    }
+    assert(vals.items.len == 1);
+    f.root = vals.items[0];
+    return null;
+}
+
+fn reduce(f: *Find, ops: *std.ArrayList(Token), vals: *std.ArrayList(u32)) Error!void {
+    const t = ops.pop().?;
+    assert(t != .open);
+    assert(vals.items.len > 0);
+    const r = vals.pop().?;
+    if (t == .not) return vals.append(f.a, try add(f, .{ .op = .not, .l = r }));
+    const l = vals.pop().?;
+    try vals.append(f.a, try add(f, .{ .op = t.binary, .l = l, .r = r }));
+}
+
+fn join(f: *Find, dir: Bytes, name: Bytes) Error!Bytes {
+    assert(name.len > 0);
+    assert(dir.len > 0);
+    if (dir[dir.len - 1] == '/') return f.a.print("{s}{s}", .{ dir, name });
+    return f.a.print("{s}/{s}", .{ dir, name });
+}
+
+const Entry = struct { file: File, done: bool = false };
+
+/// Walks one start path, depth first, children in sorted order.
+fn walk(f: *Find, start: Bytes) Error!void {
+    assert(start.len > 0);
+    const st = f.sh.stat(f.a, start) orelse {
+        f.status = fail(f, "\u{2018}{s}\u{2019}: No such file or directory", .{start});
+        return;
+    };
+    var stack: std.ArrayList(Entry) = .empty;
+    const top: File = .{ .path = start, .start = start, .depth = 0, .dir = st.whole, .size = st.count };
+    try stack.append(f.a, .{ .file = top });
+    for (0..max_entries) |_| {
+        const e = stack.pop() orelse return;
+        if (f.quit) return;
+        if (e.done) {
+            try visit(f, e.file);
+            continue;
+        }
+        const descend = e.file.dir and (f.maxdepth == null or e.file.depth < f.maxdepth.?);
+        if (!f.depth_first) {
+            try visit(f, e.file);
+            if (f.pruned or !descend) continue;
+        } else if (descend) {
+            try stack.append(f.a, .{ .file = e.file, .done = true });
+        } else {
+            try visit(f, e.file);
+            continue;
+        }
+        const names = try f.sh.listDir(f.a, e.file.path);
+        var k = names.len;
+        while (k > 0) {
+            k -= 1;
+            const path = try join(f, e.file.path, names[k]);
+            const child = f.sh.stat(f.a, path) orelse continue;
+            try stack.append(f.a, .{ .file = .{
+                .path = path,
+                .start = start,
+                .depth = e.file.depth + 1,
+                .dir = child.whole,
+                .size = child.count,
+            } });
+        }
+    }
+    return error.Limit;
+}
+
+fn visit(f: *Find, file: File) Error!void {
+    assert(file.path.len > 0);
+    f.pruned = false;
+    if (file.depth < f.mindepth) return;
+    if (f.maxdepth) |m| if (file.depth > m) return;
+    _ = try evaluate(f, file);
+    if (f.script) |*s| {
+        try emit(f, file, s);
+        try s.append(f.a, '\n');
+    }
+    assert(f.root != null);
+}
+
+/// Walks the tree for one file with short circuits. With a script, actions other than
+/// `-prune`, `-delete` and `-quit` wait for the script, and `-exec` counts as true.
+fn evaluate(f: *Find, file: File) Error!bool {
+    var depth: usize = 1;
+    var result = false;
+    f.stack[0] = .{ .n = f.root.?, .stage = 0 };
+    for (0..f.nodes.items.len * 3 + 2) |_| {
+        if (depth == 0) return result;
+        const top = &f.stack[depth - 1];
+        const node = f.nodes.items[top.n];
+        switch (node.op) {
+            .@"and", .@"or", .comma, .not => {
+                const done = switch (top.stage) {
+                    0 => false,
+                    1 => node.op == .not or (node.op == .@"and" and !result) or
+                        (node.op == .@"or" and result),
+                    else => true,
+                };
+                if (done) {
+                    if (node.op == .not) result = !result;
+                    depth -= 1;
+                    continue;
+                }
+                top.stage += 1;
+                f.stack[depth] = .{ .n = if (top.stage == 1) node.l else node.r, .stage = 0 };
+                depth += 1;
+            },
+            else => {
+                result = try test_(f, node, file);
+                depth -= 1;
+            },
+        }
+    }
+    unreachable;
+}
+
+/// The last component of a path, as `-name` and `%f` read it.
+fn baseName(path: Bytes) Bytes {
+    var end = path.len;
+    while (end > 1 and path[end - 1] == '/') end -= 1;
+    const trimmed = path[0..end];
+    if (eql(trimmed, "/")) return trimmed;
+    const slash = std.mem.findScalarLast(u8, trimmed, '/') orelse return trimmed;
+    return trimmed[slash + 1 ..];
+}
+
+/// The directory part of a path, as `%h` prints it: `.` for a path without a slash.
+fn dirName(path: Bytes) Bytes {
+    var end = path.len;
+    while (end > 1 and path[end - 1] == '/') end -= 1;
+    const slash = std.mem.findScalarLast(u8, path[0..end], '/') orelse return ".";
+    if (slash == 0) return "/";
+    return path[0..slash];
+}
+
+fn test_(f: *Find, node: Node, file: File) Error!bool {
+    assert(node.op != .@"and");
+    assert(node.op != .not);
+    const muted = f.script != null;
+    switch (node.op) {
+        .name, .iname => return glob.matches(f.a, node.pattern.?, baseName(file.path), node.op == .iname),
+        .path, .ipath => return glob.matches(f.a, node.pattern.?, file.path, node.op == .ipath),
+        .regex => return (try regex.search(f.a, node.re.?, file.path)) != null,
+        .type => return std.mem.findScalar(u8, node.text, if (file.dir) 'd' else 'f') != null,
+        .empty => {
+            if (!file.dir) return file.size == 0;
+            return (try f.sh.listDir(f.a, file.path)).len == 0;
+        },
+        .size => {
+            const units = if (node.unit == 1) file.size else (file.size + node.unit - 1) / node.unit;
+            return switch (node.sign) {
+                '+' => units > node.size,
+                '-' => units < node.size,
+                else => units == node.size,
+            };
+        },
+        .true => return true,
+        .false => return false,
+        .prune => {
+            f.pruned = true;
+            return true;
+        },
+        .print, .print0 => if (!muted) {
+            try f.out.appendSlice(f.a, file.path);
+            try f.out.append(f.a, if (node.op == .print) '\n' else 0);
+        },
+        .printf => if (!muted) try format(f, file, node.text, &f.out),
+        .delete => return delete(f, file),
+        .quit => f.quit = true,
+        .exec, .execdir => if (node.batch) {
+            const target = try execTarget(f, node, file);
+            const entry = if (node.op == .execdir)
+                try f.a.print("{s}\x00{s}", .{ dirName(file.path), target })
+            else
+                target;
+            try f.batches.items[node.slot].append(f.a, entry);
+        },
+        .@"and", .@"or", .not, .comma => unreachable,
+    }
+    return true;
+}
+
+fn delete(f: *Find, file: File) Error!bool {
+    assert(file.path.len > 0);
+    if (file.depth == 0 and eql(file.path, ".")) return true;
+    const tree = f.sh.tree orelse return false;
+    var acc = f.sh.access;
+    acc.cwd = f.sh.env.cwd;
+    const full = try f.sh.resolve(f.a, file.path);
+    const req: @import("files").Request = .{
+        .op = .remove,
+        .path = full,
+        .start = if (file.dir) 4 else 2,
+    };
+    _ = tree.apply(acc, req) catch |e| {
+        const why = if (e == error.NotEmpty) "Directory not empty" else "Permission denied";
+        f.status = fail(f, "cannot delete \u{2018}{s}\u{2019}: {s}", .{ file.path, why });
+        return false;
+    };
+    assert(full.len > 0);
+    return true;
+}
+
+fn quote(f: *Find, out: *std.ArrayList(u8), text: Bytes) Error!void {
+    try out.append(f.a, '\'');
+    for (text) |c| {
+        if (c == '\'') try out.appendSlice(f.a, "'\\''") else try out.append(f.a, c);
+    }
+    try out.append(f.a, '\'');
+    assert(out.items.len >= 2);
+}
+
+/// Writes one file's expression as a shell command: tests the volume decides become
+/// `true` or `false`, and actions become the commands that carry them out.
+fn emit(f: *Find, file: File, s: *std.ArrayList(u8)) Error!void {
+    var depth: usize = 1;
+    f.stack[0] = .{ .n = f.root.?, .stage = 0 };
+    for (0..f.nodes.items.len * 3 + 2) |_| {
+        if (depth == 0) return;
+        const top = &f.stack[depth - 1];
+        const node = f.nodes.items[top.n];
+        switch (node.op) {
+            .@"and", .@"or", .comma, .not => {
+                if (top.stage == 2 or (top.stage == 1 and node.op == .not)) {
+                    try s.appendSlice(f.a, "; }");
+                    depth -= 1;
+                    continue;
+                }
+                try s.appendSlice(f.a, switch (node.op) {
+                    .@"and" => if (top.stage == 0) "{ " else " && ",
+                    .@"or" => if (top.stage == 0) "{ " else " || ",
+                    .not => "! { ",
+                    else => if (top.stage == 0) "{ " else "; ",
+                });
+                top.stage += 1;
+                f.stack[depth] = .{ .n = if (top.stage == 1) node.l else node.r, .stage = 0 };
+                depth += 1;
+            },
+            else => {
+                try leafText(f, node, file, s);
+                depth -= 1;
+            },
+        }
+    }
+    unreachable;
+}
+
+fn leafText(f: *Find, node: Node, file: File, s: *std.ArrayList(u8)) Error!void {
+    assert(node.op != .@"or");
+    assert(node.op != .comma);
+    switch (node.op) {
+        .print, .print0, .printf => {
+            try s.appendSlice(f.a, "printf '%s' ");
+            var text: std.ArrayList(u8) = .empty;
+            if (node.op == .printf) try format(f, file, node.text, &text) else {
+                try text.appendSlice(f.a, file.path);
+                try text.append(f.a, if (node.op == .print) '\n' else 0);
+            }
+            if (std.mem.findScalar(u8, text.items, 0) == null) return quote(f, s, text.items);
+            // A NUL cannot live in a word, so each one becomes its own printf.
+            var it = std.mem.splitScalar(u8, text.items, 0);
+            try quote(f, s, it.next().?);
+            while (it.next()) |part| {
+                try s.appendSlice(f.a, "; printf '\\0%s' ");
+                try quote(f, s, part);
+            }
+        },
+        .prune, .delete => try s.appendSlice(f.a, "true"),
+        .quit => try s.appendSlice(f.a, "exit $__find_status"),
+        .exec, .execdir => {
+            if (node.batch) return s.appendSlice(f.a, "true");
+            if (node.op == .execdir) {
+                try s.appendSlice(f.a, "( cd ");
+                try quote(f, s, dirName(file.path));
+                try s.appendSlice(f.a, " && ");
+            }
+            const target = try execTarget(f, node, file);
+            for (node.argv, 0..) |arg, k| {
+                if (k > 0) try s.append(f.a, ' ');
+                const replaced = try std.mem.replaceOwned(u8, f.a, arg, "{}", target);
+                try quote(f, s, replaced);
+            }
+            if (node.op == .execdir) try s.appendSlice(f.a, " )");
+        },
+        else => try s.appendSlice(f.a, if (try test_(f, node, file)) "true" else "false"),
+    }
+}
+
+fn execTarget(f: *Find, node: Node, file: File) Error!Bytes {
+    assert(node.op == .exec or node.op == .execdir);
+    assert(file.path.len > 0);
+    if (node.op == .exec) return file.path;
+    return f.a.print("./{s}", .{baseName(file.path)});
+}
+
+/// Appends the commands of each `-exec ... +`, with the files it collected.
+fn finishBatches(f: *Find, s: *std.ArrayList(u8)) Error!void {
+    assert(f.script != null);
+    for (f.nodes.items) |node| {
+        if (!node.batch) continue;
+        const list = f.batches.items[node.slot].items;
+        var k: usize = 0;
+        while (k < list.len) {
+            var end = k + 1;
+            var dir: ?Bytes = null;
+            if (node.op == .execdir) {
+                dir = list[k][0..std.mem.findScalar(u8, list[k], 0).?];
+                while (end < list.len and std.mem.startsWith(u8, list[end], dir.?) and
+                    list[end][dir.?.len] == 0) end += 1;
+                try s.appendSlice(f.a, "( cd ");
+                try quote(f, s, dir.?);
+                try s.appendSlice(f.a, " && ");
+            } else end = list.len;
+            for (node.argv) |arg| {
+                if (!eql(arg, "{}")) {
+                    try quote(f, s, arg);
+                    try s.append(f.a, ' ');
+                    continue;
+                }
+                for (list[k..end]) |entry| {
+                    const name = if (dir) |d| entry[d.len + 1 ..] else entry;
+                    try quote(f, s, name);
+                    try s.append(f.a, ' ');
+                }
+            }
+            if (dir != null) try s.appendSlice(f.a, ")");
+            try s.appendSlice(f.a, " || __find_status=1\n");
+            k = end;
+        }
+    }
+}
+
+/// Formats one `-printf` directive's value for a file. Returns null for an unknown one.
+fn directive(f: *Find, file: File, c: u8) Error!?Bytes {
+    assert(file.path.len > 0);
+    assert(file.start.len > 0);
+    return switch (c) {
+        'p' => file.path,
+        'f' => baseName(file.path),
+        'h' => dirName(file.path),
+        'P' => if (file.depth == 0) "" else file.path[file.start.len +
+            @intFromBool(file.start[file.start.len - 1] != '/') ..],
+        'H' => file.start,
+        'd' => try f.a.print("{d}", .{file.depth}),
+        'y', 'Y' => if (file.dir) "d" else "f",
+        's' => try f.a.print("{d}", .{if (file.dir) 4096 else file.size}),
+        'k' => try f.a.print("{d}", .{if (file.dir) 4 else (file.size + 1023) / 1024}),
+        'b' => try f.a.print("{d}", .{if (file.dir) 8 else (file.size + 511) / 512}),
+        'm' => if (file.dir) "755" else "644",
+        'M' => if (file.dir) "drwxr-xr-x" else "-rw-r--r--",
+        'n' => if (file.dir) "2" else "1",
+        'u', 'g' => "user",
+        'U', 'G' => "1000",
+        'l' => "",
+        '%' => "%",
+        else => null,
+    };
+}
+
+/// Writes a `-printf` format for one file: directives with flags, widths and precisions,
+/// and backslash escapes.
+fn format(f: *Find, file: File, fmt: Bytes, out: *std.ArrayList(u8)) Error!void {
+    var i: usize = 0;
+    while (i < fmt.len) {
+        const c = fmt[i];
+        i += 1;
+        if (c == '\\' and i < fmt.len) {
+            if (fmt[i] == 'c') return;
+            i = try escape(f, fmt, i, out);
+            continue;
+        }
+        if (c != '%' or i >= fmt.len) {
+            try out.append(f.a, c);
+            continue;
+        }
+        const left = fmt[i] == '-';
+        if (left) i += 1;
+        const zero = i < fmt.len and fmt[i] == '0';
+        var width: usize = 0;
+        while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1)
+            width = @min(width * 10 + (fmt[i] - '0'), 4096);
+        var precision: ?usize = null;
+        if (i < fmt.len and fmt[i] == '.') {
+            i += 1;
+            var p: usize = 0;
+            while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1)
+                p = @min(p * 10 + (fmt[i] - '0'), 4096);
+            precision = p;
+        }
+        if (i >= fmt.len) break;
+        const d = fmt[i];
+        i += 1;
+        // Time directives take a second letter, and the volume keeps no times.
+        if (std.mem.findScalar(u8, "aActT", d) != null) {
+            if (d != 'a' and d != 'c' and d != 't' and i < fmt.len) i += 1;
+            continue;
+        }
+        var value = (try directive(f, file, d)) orelse {
+            try out.append(f.a, '%');
+            try out.append(f.a, d);
+            continue;
+        };
+        if (precision) |p| value = value[0..@min(p, value.len)];
+        const pad = if (width > value.len) width - value.len else 0;
+        if (left) try out.appendSlice(f.a, value);
+        try out.appendNTimes(f.a, if (zero and !left) '0' else ' ', pad);
+        if (!left) try out.appendSlice(f.a, value);
+    }
+    assert(i <= fmt.len + 1);
+}
+
+fn escape(f: *Find, fmt: Bytes, at: usize, out: *std.ArrayList(u8)) Error!usize {
+    assert(at < fmt.len);
+    assert(at > 0);
+    const e = fmt[at];
+    if (e >= '0' and e <= '7') {
+        var v: u32 = 0;
+        var j = at;
+        while (j < fmt.len and j < at + 3 and fmt[j] >= '0' and fmt[j] <= '7') : (j += 1)
+            v = v * 8 + (fmt[j] - '0');
+        try out.append(f.a, @truncate(v));
+        return j;
+    }
+    try out.append(f.a, switch (e) {
+        'n' => '\n',
+        't' => '\t',
+        'a' => 7,
+        'b' => 8,
+        'f' => 12,
+        'r' => '\r',
+        'v' => 11,
+        '\\' => '\\',
+        else => {
+            try out.append(f.a, '\\');
+            try out.append(f.a, e);
+            return at + 1;
+        },
+    });
+    return at + 1;
+}
