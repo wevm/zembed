@@ -13,7 +13,7 @@ Fill runs -------->  0.25 MiB ----> 11.125 MiB --> 27.125 MiB
 
 ## Packed pages need no whole-file input buffer
 
-Compare two builds of the [bridge](../../../../../src/files/bridge.zig) on Node 26.13.1.
+Compare two builds of the [bridge](https://github.com/wevm/zembed/blob/9982db7f3c859ed4aaeee5db66c091e175e683f6/src/files/bridge.zig) on Node 26.13.1.
 Use a fresh instance per row and sample `memory.buffer.byteLength` in MiB after each
 step. Both start at 0.25 MiB. This measures linear memory capacity. It excludes JavaScript
 buffers and RSS.

@@ -214,70 +214,8 @@ pub fn build(b: *std.Build) void {
     b.addNamedLazyPath("zembed-cell-ts.wasm", typed_wasm);
     const wasm_step = b.step("wasm", "Build zembed-cell.wasm for JavaScript hosts");
     wasm_step.dependOn(&b.addInstallBinFile(cell_wasm, "zembed-cell.wasm").step);
-    const fs_step = b.step("wasm-fs", "Build the standalone private filesystem");
-    wasm_step.dependOn(fs_step);
     // The codes every SDK shares, generated from src/abi/contract.zon.
     const abi_module = b.createModule(.{ .root_source_file = b.path("src/abi/abi.zig") });
-    // The shell image carries the volume and the shell without the store codec.
-    inline for (.{ "zembed-fs", "zembed-store", "zembed-sh" }) |name| {
-        const stored = comptime std.mem.eql(u8, name, "zembed-store");
-        const with_shell = comptime std.mem.eql(u8, name, "zembed-sh");
-        const options = b.addOptions();
-        options.addOption(bool, "stored", stored);
-        options.addOption(bool, "shell", with_shell);
-        const image_volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
-        const files = b.addExecutable(.{ .name = name, .root_module = b.createModule(.{
-            .root_source_file = b.path("src/files/bridge.zig"),
-            .imports = &.{
-                .{ .name = "abi", .module = abi_module },
-                .{ .name = "files", .module = image_volume },
-                .{ .name = "shell", .module = shellModule(b, image_volume) },
-            },
-            .target = b.resolveTargetQuery(.{
-                .cpu_arch = .wasm32,
-                .os_tag = .freestanding,
-                .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
-            }),
-            .optimize = .ReleaseSmall,
-            .single_threaded = true,
-            .strip = true,
-            .unwind_tables = .none,
-        }) });
-        files.root_module.addOptions("config", options);
-        files.entry = .disabled;
-        files.rdynamic = true;
-        files.stack_size = 128 << 10;
-        // Binaryen can emit experimental exact heap types if it enables every proposal.
-        const shrink = b.addSystemCommand(&.{
-            wasm_opt,                            "-Oz",                             "--converge",              "--strip-debug",       "--strip-producers",
-            "--enable-bulk-memory-opt",          "--enable-call-indirect-overlong", "--enable-extended-const", "--enable-multivalue", "--enable-mutable-globals",
-            "--enable-nontrapping-float-to-int", "--enable-sign-ext",               "--enable-simd",
-        });
-        shrink.addArtifactArg(files);
-        shrink.addArg("-o");
-        const output = shrink.addOutputFileArg(name ++ ".wasm");
-        fs_step.dependOn(&b.addInstallBinFile(output, name ++ ".wasm").step);
-        b.addNamedLazyPath(name ++ ".wasm", output);
-    }
-    // The TypeScript host renders tool declarations in this module. It loads it on request.
-    const declarations_wasm = b.addExecutable(.{ .name = "zembed-declarations", .root_module = b.createModule(.{
-        .root_source_file = b.path("src/sdk/declarations_wasm.zig"),
-        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
-        .optimize = .ReleaseSmall,
-        .single_threaded = true,
-        .strip = true,
-        .unwind_tables = .none,
-    }) });
-    declarations_wasm.entry = .disabled;
-    declarations_wasm.rdynamic = true;
-    declarations_wasm.stack_size = 128 << 10;
-    const shrink_declarations = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--converge", "--strip-debug", "--strip-producers", "--enable-bulk-memory-opt", "--enable-sign-ext", "--enable-mutable-globals" });
-    shrink_declarations.addArtifactArg(declarations_wasm);
-    shrink_declarations.addArg("-o");
-    const declarations_output = shrink_declarations.addOutputFileArg("zembed-declarations.wasm");
-    const declarations_step = b.step("wasm-declarations", "Build the tool declaration renderer for the TypeScript host");
-    declarations_step.dependOn(&b.addInstallBinFile(declarations_output, "zembed-declarations.wasm").step);
-    b.addNamedLazyPath("zembed-declarations.wasm", declarations_output);
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
@@ -1040,14 +978,6 @@ pub fn build(b: *std.Build) void {
     budget_run.addFileArg(cell_wasm);
     budget_run.addArg("typed_wasm_bytes");
     budget_run.addFileArg(typed_wasm);
-    budget_run.addArg("fs_wasm_bytes");
-    budget_run.addFileArg(b.named_lazy_paths.get("zembed-fs.wasm").?);
-    budget_run.addArg("store_wasm_bytes");
-    budget_run.addFileArg(b.named_lazy_paths.get("zembed-store.wasm").?);
-    budget_run.addArg("declarations_wasm_bytes");
-    budget_run.addFileArg(b.named_lazy_paths.get("zembed-declarations.wasm").?);
-    budget_run.addArg("sh_wasm_bytes");
-    budget_run.addFileArg(b.named_lazy_paths.get("zembed-sh.wasm").?);
     if (core_wasm_paths[0]) |path| {
         budget_run.addArg("core_wasm_bytes");
         budget_run.addFileArg(path);

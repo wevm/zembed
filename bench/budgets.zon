@@ -10,18 +10,6 @@
     .wasm_bytes = 868_000,
     // Only the typed cell builds runtime images (`zcc_image_build`).
     .typed_wasm_bytes = 890_000,
-    // The host loads one filesystem image, with the codec only for a stored machine. Both
-    // carry the storage backend, which reimplements every volume operation over host calls.
-    // File metadata, symbolic links and hard links added 10,851 and 14,060 bytes.
-    .fs_wasm_bytes = 63_000,
-    .store_wasm_bytes = 88_000,
-    // The TypeScript host renders tool declarations in their own module, 37,973 bytes when it
-    // landed. It carries the JSON scanner and the schema renderer only.
-    .declarations_wasm_bytes = 40_000,
-    // The shell image replaces the filesystem image when a sandbox installs `sh`. Its stream
-    // utilities, such as `jq`, `sed`, `awk`, `git` and the checksums, hold most of its bytes.
-    // Here-documents on function definitions took it to 1,460,326 bytes, with room to climb.
-    .sh_wasm_bytes = 1_520_000,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
     // request. Its realm holds 50 MiB of heap, with the English date patterns already parsed.
     // The whole sandbox core around the realm took it from 7,051,486 to 7,441,889 bytes.

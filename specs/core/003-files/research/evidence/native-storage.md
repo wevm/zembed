@@ -60,7 +60,7 @@ Take the two central interval endpoints from the exact binomial sign test, with 
 ## Wasm avoids a whole-file staging copy
 
 The [TypeScript host](../../../../../bindings/ts/src/internal/Files.ts) lends a fixed byte
-view for a seed or whole byte write of at least 32 KiB. The [Wasm module](../../../../../src/files/bridge.zig)
+view for a seed or whole byte write of at least 32 KiB. The [Wasm module](https://github.com/wevm/zembed/blob/9982db7f3c859ed4aaeee5db66c091e175e683f6/src/files/bridge.zig)
 checks the path and reserves all growth before it calls `zfs.copy` for each run.
 
 The module occupies 17,999 of 18,000 bytes. Creating an 8 MiB file required

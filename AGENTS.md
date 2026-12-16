@@ -24,8 +24,8 @@ zig build sim -Dfull               # the full seeds
 zig build tidy                     # layering, purity, banned and deprecated APIs, zig fmt, prose
 zig build abi                      # each SDK's codes, names and bounds from src/abi/contract.zon
 zig build trace                    # every law has an invariant, a mutation, and a test
-zig build wasm                     # cell, private files and store images through wasm-opt -Oz
-zig build wasm-fs                  # volatile and stored private files without a JavaScript image
+zig build wasm                     # the engine's cell for JavaScript hosts through wasm-opt -Oz
+zig build core-wasm                # the sandbox core's modules for the TypeScript SDK
 zig build bench-files -Doptimize=ReleaseSafe   # warm private file operations through the Zig SDK
 zig build budget                   # the sizes of zembed-cell and the wasm against bench/budgets.zon
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
@@ -131,7 +131,7 @@ src/zembed.zig   the engine's surface: init, restore, evaluate, compile, call, r
 src/cell/        the cell: cellrun (the pure run protocol), cell.zig (a cell on the engine),
                  main.zig (the cell process),
                  wasm.zig (the cell for JavaScript hosts), prelude.js (the cell's globals)
-src/files/       the private volume, page pool and standalone Rust and Wasm bridge, no host I/O
+src/files/       the private volume and page pool, no host I/O
 tools/           jsdiff, jsgen (the sim's cells), jsmod, test262, jsimage, unicode, tlc, graph, mutate, trace, tidy
 tests/js         the cell corpus with its recorded replies, and the module graphs
 tests/sim        the deterministic simulation and its planted bugs

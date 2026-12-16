@@ -1,6 +1,6 @@
-//! TypeScript declarations of a sandbox's tools, from each action's JSON Schema. The three
-//! SDKs share this renderer: Zig calls `write`, the Rust bridge calls `writeJson` through
-//! `zembed_declarations`, and TypeScript calls it in `zembed-declarations.wasm`.
+//! TypeScript declarations of a sandbox's tools, from each action's JSON Schema. Every SDK shares
+//! this renderer: Zig calls `write`, and the others call `writeJson` through the core's
+//! `zembed_sandbox_declarations`.
 //!
 //! `write` declares the granted tools as one `declare const tools` in registration order: `js`,
 //! `fs`, then each custom tool. An action's description becomes its doc comment. Its input is

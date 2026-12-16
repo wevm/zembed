@@ -5,7 +5,8 @@
 // A name is PascalCase. Rust and Zig use it as written, Swift in lowerCamelCase, and
 // TypeScript in kebab-case unless the table says camel or the entry sets `ts`.
 .{
-    // Statuses of a private volume or shell call (src/files/bridge.zig). Codes 0 to 3 succeed.
+    // Statuses of a private volume or shell call, as each SDK's file calls return them. Codes 0
+    // to 3 succeed.
     .file_errors = .{
         .{ .code = 4, .name = "Denied" },
         .{ .code = 5, .name = "Limit" },

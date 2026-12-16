@@ -45,7 +45,7 @@ Synchronous sources stay callbacks: the clock, random numbers, sync tools and fs
 
 | Table | Readers |
 | --- | --- |
-| File statuses, operations and backend replies | `src/files/bridge.zig`, every SDK's file calls |
+| File statuses, operations and backend replies | `src/abi/exports.zig`, every SDK's file calls |
 | Cell states and limit names | every SDK's run results |
 | Defaults, bounds, libraries, events, reserved names | every SDK's admission |
 
