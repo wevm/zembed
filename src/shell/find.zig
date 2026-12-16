@@ -103,11 +103,11 @@ fn eql(a: Bytes, b: Bytes) bool {
 }
 
 /// Runs `find`. Returns null when its `-exec` script runs as frames on the shell.
-pub fn find(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn find(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var f: Find = .{ .sh = sh, .a = sh.alloc() };
-    var k: usize = 1;
+    var k: u32 = 1;
     while (k < argv.len and argv[k].len == 2 and argv[k][0] == '-' and
         std.mem.findScalar(u8, "HLPE", argv[k][1]) != null) : (k += 1)
     {
@@ -177,7 +177,7 @@ const with_value = std.StaticStringMap(Op).initComptime(.{
 fn parse(f: *Find, args: []const Bytes) Error!?u8 {
     assert(f.nodes.items.len == 0);
     var tokens: std.ArrayList(Token) = .empty;
-    var k: usize = 0;
+    var k: u32 = 0;
     var actions = false;
     while (k < args.len) {
         const arg = args[k];
@@ -244,7 +244,7 @@ fn option(f: *Find, name: Bytes, value: Bytes) Error!?u8 {
 }
 
 /// Reads one word of the expression and the arguments it takes.
-fn word(f: *Find, args: []const Bytes, k: *usize, arg: Bytes) Error!?Token {
+fn word(f: *Find, args: []const Bytes, k: *u32, arg: Bytes) Error!?Token {
     assert(args.len <= max_len);
     assert(k.* <= args.len);
     if (eql(arg, "(")) return .open;
@@ -508,7 +508,7 @@ fn visit(f: *Find, file: File) Error!void {
 /// Walks the tree for one file with short circuits. With a script, actions other than
 /// `-prune`, `-delete` and `-quit` wait for the script, and `-exec` counts as true.
 fn evaluate(f: *Find, file: File) Error!bool {
-    var depth: usize = 1;
+    var depth: u32 = 1;
     var result = false;
     f.stack[0] = .{ .n = f.root.?, .stage = 0 };
     for (0..f.nodes.items.len * 3 + 2) |_| {
@@ -646,7 +646,7 @@ fn quote(f: *Find, out: *std.ArrayList(u8), text: Bytes) Error!void {
 /// Writes one file's expression as a shell command: tests the volume decides become
 /// `true` or `false`, and actions become the commands that carry them out.
 fn emit(f: *Find, file: File, s: *std.ArrayList(u8)) Error!void {
-    var depth: usize = 1;
+    var depth: u32 = 1;
     f.stack[0] = .{ .n = f.root.?, .stage = 0 };
     for (0..f.nodes.items.len * 3 + 2) |_| {
         if (depth == 0) return;
@@ -732,7 +732,7 @@ fn finishBatches(f: *Find, s: *std.ArrayList(u8)) Error!void {
     for (f.nodes.items) |node| {
         if (!node.batch) continue;
         const list = f.batches.items[node.slot].items;
-        var k: usize = 0;
+        var k: u32 = 0;
         while (k < list.len) {
             var end = k + 1;
             var dir: ?Bytes = null;
@@ -743,7 +743,7 @@ fn finishBatches(f: *Find, s: *std.ArrayList(u8)) Error!void {
                 try s.appendSlice(f.a, "( cd ");
                 try quote(f, s, dir.?);
                 try s.appendSlice(f.a, " && ");
-            } else end = list.len;
+            } else end = @intCast(list.len);
             for (node.argv) |arg| {
                 if (!eql(arg, "{}")) {
                     try quote(f, s, arg);
@@ -794,7 +794,7 @@ fn directive(f: *Find, file: File, c: u8) Error!?Bytes {
 /// and backslash escapes.
 fn format(f: *Find, file: File, fmt: Bytes, out: *std.ArrayList(u8)) Error!void {
     assert(fmt.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < fmt.len) {
         const c = fmt[i];
         i += 1;
@@ -810,13 +810,13 @@ fn format(f: *Find, file: File, fmt: Bytes, out: *std.ArrayList(u8)) Error!void 
         const left = fmt[i] == '-';
         if (left) i += 1;
         const zero = i < fmt.len and fmt[i] == '0';
-        var width: usize = 0;
+        var width: u32 = 0;
         while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1)
             width = @min(width * 10 + (fmt[i] - '0'), 4096);
-        var precision: ?usize = null;
+        var precision: ?u32 = null;
         if (i < fmt.len and fmt[i] == '.') {
             i += 1;
-            var p: usize = 0;
+            var p: u32 = 0;
             while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1)
                 p = @min(p * 10 + (fmt[i] - '0'), 4096);
             precision = p;
@@ -843,7 +843,7 @@ fn format(f: *Find, file: File, fmt: Bytes, out: *std.ArrayList(u8)) Error!void 
     assert(i <= fmt.len + 1);
 }
 
-fn escape(f: *Find, fmt: Bytes, at: usize, out: *std.ArrayList(u8)) Error!usize {
+fn escape(f: *Find, fmt: Bytes, at: u32, out: *std.ArrayList(u8)) Error!u32 {
     assert(at < fmt.len);
     assert(at > 0);
     const e = fmt[at];

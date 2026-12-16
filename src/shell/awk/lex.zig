@@ -131,12 +131,12 @@ pub fn tokenize(a: Allocator, src: Bytes) Error![]Token {
 const Lexer = struct {
     a: Allocator,
     src: Bytes,
-    i: usize = 0,
+    i: u32 = 0,
     line: u32 = 1,
     /// The position where the last error happened, for the message.
     err_line: u32 = 0,
 
-    fn peekAt(lx: *const Lexer, k: usize) u8 {
+    fn peekAt(lx: *const Lexer, k: u32) u8 {
         return if (lx.i + k < lx.src.len) lx.src[lx.i + k] else 0;
     }
 
@@ -356,7 +356,7 @@ fn endsOperand(prev: ?Tag) bool {
 
 /// Appends the character an escape after a backslash names, and returns how many bytes of
 /// `rest` it used. An unknown escape keeps its backslash, as gawk does with a warning.
-pub fn escape(a: Allocator, out: *std.ArrayList(u8), rest: Bytes) Allocator.Error!usize {
+pub fn escape(a: Allocator, out: *std.ArrayList(u8), rest: Bytes) Allocator.Error!u32 {
     assert(rest.len <= max_len);
     assert(rest.len > 0);
     const c = rest[0];
@@ -379,7 +379,7 @@ pub fn escape(a: Allocator, out: *std.ArrayList(u8), rest: Bytes) Allocator.Erro
     }
     if (c >= '0' and c <= '7') {
         var v: u32 = 0;
-        var k: usize = 0;
+        var k: u32 = 0;
         while (k < 3 and k < rest.len and rest[k] >= '0' and rest[k] <= '7') : (k += 1)
             v = v * 8 + (rest[k] - '0');
         try out.append(a, @truncate(v));
@@ -392,7 +392,7 @@ pub fn escape(a: Allocator, out: *std.ArrayList(u8), rest: Bytes) Allocator.Erro
 /// Converts the longest numeric prefix of a string, as strtod does, after leading blanks.
 pub fn prefixNumber(s: Bytes) f64 {
     assert(s.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\n')) i += 1;
     const start = i;
     if (i < s.len and (s[i] == '+' or s[i] == '-')) i += 1;
@@ -421,7 +421,7 @@ pub fn looksNumeric(s: Bytes) bool {
     assert(s.len <= max_len);
     const t = std.mem.trim(u8, s, " \t\n");
     if (t.len == 0) return false;
-    var i: usize = 0;
+    var i: u32 = 0;
     if (t[0] == '+' or t[0] == '-') i = 1;
     var digits = false;
     while (i < t.len and std.ascii.isDigit(t[i])) : (i += 1) digits = true;

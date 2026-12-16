@@ -78,12 +78,12 @@ pub fn tokenize(a: Allocator, src: Bytes) Error![]Token {
 const Lexer = struct {
     a: Allocator,
     src: Bytes,
-    i: usize = 0,
+    i: u32 = 0,
     line: u32 = 1,
     /// The open parentheses inside each interpolation being lexed, innermost last.
     depths: std.ArrayList(u32) = .empty,
 
-    fn peekAt(lx: *const Lexer, k: usize) u8 {
+    fn peekAt(lx: *const Lexer, k: u32) u8 {
         assert(lx.i <= lx.src.len);
         assert(lx.line > 0);
         return if (lx.i + k < lx.src.len) lx.src[lx.i + k] else 0;

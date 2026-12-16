@@ -90,9 +90,9 @@ fn usage(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
 fn parseKey(spec: Bytes) ?Key {
     assert(spec.len <= max_len);
     var k: Key = .{ .sfield = 0 };
-    var i: usize = 0;
+    var i: u32 = 0;
     const num = struct {
-        fn f(s: Bytes, pos: *usize) ?u32 {
+        fn f(s: Bytes, pos: *u32) ?u32 {
             assert(s.len <= max_len);
             const start = pos.*;
             assert(start <= s.len);
@@ -129,14 +129,15 @@ fn blank(c: u8) bool {
 }
 
 /// Returns the offset where field `f` (1-based) starts.
-fn fieldStart(line: Bytes, f: u32, sep: ?u8) usize {
+fn fieldStart(line: Bytes, f: u32, sep: ?u8) u32 {
     assert(f > 0);
     assert(line.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     var n: u32 = 1;
     while (n < f and i < line.len) : (n += 1) {
         if (sep) |s| {
-            const k = std.mem.findScalarPos(u8, line, i, s) orelse return line.len;
+            const k: u32 = @intCast(std.mem.findScalarPos(u8, line, i, s) orelse line.len);
+            if (k == line.len) return k;
             i = k + 1;
         } else {
             while (i < line.len and blank(line[i])) i += 1;
@@ -146,10 +147,10 @@ fn fieldStart(line: Bytes, f: u32, sep: ?u8) usize {
     return i;
 }
 
-fn fieldEnd(line: Bytes, start: usize, sep: ?u8) usize {
+fn fieldEnd(line: Bytes, start: u32, sep: ?u8) u32 {
     assert(start <= line.len);
     assert(line.len <= max_len);
-    if (sep) |s| return std.mem.findScalarPos(u8, line, start, s) orelse line.len;
+    if (sep) |s| return @intCast(std.mem.findScalarPos(u8, line, start, s) orelse line.len);
     var i = start;
     while (i < line.len and blank(line[i])) i += 1;
     while (i < line.len and !blank(line[i])) i += 1;
@@ -188,7 +189,7 @@ fn order3(x: anytype, y: @TypeOf(x)) i32 {
 /// Parses the number at the start of a key, after blanks, as `-n` reads it.
 fn numeric(s: Bytes) f64 {
     assert(s.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < s.len and blank(s[i])) i += 1;
     const start = i;
     assert(start <= s.len);
@@ -211,7 +212,7 @@ fn general(s: Bytes) ?f64 {
 
 fn human(s: Bytes) struct { suffix: i32, value: f64 } {
     assert(s.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < s.len and blank(s[i])) i += 1;
     const start = i;
     assert(start <= s.len);
@@ -252,10 +253,10 @@ fn verOrder(c: ?u8) i32 {
 fn verrevcmp(a: Bytes, b: Bytes) i32 {
     assert(a.len <= max_len);
     assert(b.len <= max_len);
-    var i: usize = 0;
-    var j: usize = 0;
+    var i: u32 = 0;
+    var j: u32 = 0;
     const at = struct {
-        fn f(s: Bytes, k: usize) ?u8 {
+        fn f(s: Bytes, k: u32) ?u8 {
             assert(s.len <= max_len);
             return if (k < s.len) s[k] else null;
         }
@@ -287,18 +288,18 @@ fn verrevcmp(a: Bytes, b: Bytes) i32 {
 }
 
 /// Returns where a name's suffix, `(\.[A-Za-z~][A-Za-z0-9~]*)*$`, starts.
-fn suffixStart(s: Bytes) usize {
+fn suffixStart(s: Bytes) u32 {
     assert(s.len <= max_len);
-    var pos: usize = s.len;
+    var pos: u32 = @intCast(s.len);
     var in_suffix = false;
     for (s, 0..) |c, i| {
         const next_ok = i + 1 < s.len and (std.ascii.isAlphabetic(s[i + 1]) or s[i + 1] == '~');
         if (c == '.' and next_ok) {
-            if (!in_suffix) pos = i;
+            if (!in_suffix) pos = @intCast(i);
             in_suffix = true;
         } else if (!(in_suffix and (std.ascii.isAlphanumeric(c) or c == '~'))) {
             in_suffix = false;
-            pos = s.len;
+            pos = @intCast(s.len);
         }
     }
     assert(pos <= s.len);
@@ -463,14 +464,14 @@ fn longOption(sh: *Shell, o: *Options, arg: Bytes) Error!?u8 {
     return null;
 }
 
-fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize) Error!?u8 {
+fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *u32) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const arg = argv[i.*];
     assert(arg.len >= 2);
     assert(arg[0] == '-');
     if (std.mem.startsWith(u8, arg, "--")) return longOption(sh, o, arg);
-    var k: usize = 1;
+    var k: u32 = 1;
     while (k < arg.len) : (k += 1) {
         const c = arg[k];
         if (o.global.set(c)) continue;
@@ -526,7 +527,7 @@ pub fn sort(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     const a = sh.alloc();
     var o: Options = .{};
-    var i: usize = 1;
+    var i: u32 = 1;
     var done = false;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];

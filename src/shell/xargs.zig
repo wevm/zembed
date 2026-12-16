@@ -20,9 +20,9 @@ const max_items = 1 << 20;
 
 const Options = struct {
     delim: ?u8 = null,
-    max_args: ?usize = null,
-    max_lines: ?usize = null,
-    max_chars: usize = 128 * 1024,
+    max_args: ?u32 = null,
+    max_lines: ?u32 = null,
+    max_chars: u32 = 128 * 1024,
     replace: ?Bytes = null,
     eof: ?Bytes = null,
     file: ?Bytes = null,
@@ -46,10 +46,10 @@ fn eql(a: Bytes, b: Bytes) bool {
     return std.mem.eql(u8, a, b);
 }
 
-fn count(sh: *Shell, text: Bytes, name: Bytes) ?usize {
+fn count(sh: *Shell, text: Bytes, name: Bytes) ?u32 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
-    const n = std.fmt.parseInt(usize, text, 10) catch {
+    const n = std.fmt.parseInt(u32, text, 10) catch {
         _ = fail(sh, "invalid number \"{s}\" for -{s} option", .{ text, name });
         return null;
     };
@@ -61,7 +61,7 @@ fn count(sh: *Shell, text: Bytes, name: Bytes) ?usize {
 }
 
 /// The value of an option: the rest of the word, or the next word.
-fn value(argv: []const Bytes, k: *usize, rest: Bytes) ?Bytes {
+fn value(argv: []const Bytes, k: *u32, rest: Bytes) ?Bytes {
     assert(argv.len <= max_len);
     assert(k.* < argv.len);
     if (rest.len > 0) return rest;
@@ -94,7 +94,7 @@ const longs = std.StaticStringMap(u8).initComptime(.{
 /// Reads the options before the command. Returns a status after an error.
 fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) ?u8 {
     assert(argv.len > 0);
-    var k: usize = 1;
+    var k: u32 = 1;
     while (k < argv.len) : (k += 1) {
         const arg = argv[k];
         if (eql(arg, "--")) {
@@ -124,7 +124,7 @@ fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) ?u8 {
     return null;
 }
 
-fn option(sh: *Shell, o: *Options, argv: []const Bytes, k: *usize, letter: u8, rest: Bytes) ?u8 {
+fn option(sh: *Shell, o: *Options, argv: []const Bytes, k: *u32, letter: u8, rest: Bytes) ?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(k.* < argv.len);
     switch (letter) {
@@ -161,7 +161,7 @@ fn splitBlanks(sh: *Shell, a: Allocator, data: Bytes, o: Options) Error!?[]Item 
     var items: std.ArrayList(Item) = .empty;
     var cur: std.ArrayList(u8) = .empty;
     var has = false;
-    var i: usize = 0;
+    var i: u32 = 0;
     const lines = o.replace != null;
     while (i < data.len) : (i += 1) {
         if (items.items.len >= max_items) return error.Limit;
@@ -195,7 +195,7 @@ fn splitBlanks(sh: *Shell, a: Allocator, data: Bytes, o: Options) Error!?[]Item 
                 return null;
             }
             try cur.appendSlice(a, data[i + 1 .. close.?]);
-            i = close.?;
+            i = @intCast(close.?);
         } else try cur.append(a, c);
     }
     if (has and !(o.eof != null and eql(cur.items, o.eof.?)))
@@ -229,7 +229,7 @@ fn quote(a: Allocator, out: *std.ArrayList(u8), text: Bytes) Error!void {
 }
 
 /// Runs `xargs`. Returns null when its commands run as frames on the shell.
-pub fn xargs(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn xargs(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const a = sh.alloc();
@@ -261,18 +261,18 @@ pub fn xargs(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 /// Groups items into commands by count, line and size.
 fn group(a: Allocator, s: *std.ArrayList(u8), items: []const Item, o: Options) Error!void {
     assert(items.len > 0);
-    var base: usize = 0;
-    for (o.command) |arg| base += arg.len + 1;
-    var start: usize = 0;
+    var base: u32 = 0;
+    for (o.command) |arg| base += @intCast(arg.len + 1);
+    var start: u32 = 0;
     while (start < items.len) {
         var end = start;
-        var lines: usize = 0;
+        var lines: u32 = 0;
         var size = base;
         while (end < items.len) : (end += 1) {
             if (o.max_args) |m| if (end - start >= m) break;
             if (o.max_lines) |m| if (lines >= m) break;
             if (size + items[end].text.len + 1 > o.max_chars and end > start) break;
-            size += items[end].text.len + 1;
+            size += @intCast(items[end].text.len + 1);
             if (items[end].line_end) lines += 1;
         }
         var args: std.ArrayList(Bytes) = .empty;

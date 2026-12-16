@@ -22,7 +22,7 @@ const Error = vmod.Error;
 const Value = value.Value;
 const slot = code.slot;
 
-pub const Source = struct { data: Bytes = "", pos: usize = 0 };
+pub const Source = struct { data: Bytes = "", pos: u32 = 0 };
 
 /// The main input: the next ARGV operand, the file being read, and whether any was.
 pub const Input = struct { argi: u32 = 1, src: ?Source = null, any_file: bool = false };
@@ -45,7 +45,7 @@ pub fn split(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, options: SplitOption
     if (std.mem.eql(u8, fs, " ")) return blanks(vm, out, s);
     if (s.len == 0) return;
     if (fs.len == 0) {
-        var i: usize = 0;
+        var i: u32 = 0;
         while (i < s.len) {
             const len = @min(std.unicode.utf8ByteSequenceLength(s[i]) catch 1, s.len - i);
             try out.append(vm.a, s[i .. i + len]);
@@ -54,10 +54,10 @@ pub fn split(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, options: SplitOption
         return;
     }
     if (fs.len == 1 and fs[0] != '\\') {
-        var start: usize = 0;
+        var start: u32 = 0;
         for (s, 0..) |c, i| if (c == fs[0] or (options.paragraph and c == '\n')) {
             try out.append(vm.a, s[start..i]);
-            start = i + 1;
+            start = @intCast(i + 1);
         };
         try out.append(vm.a, s[start..]);
         return;
@@ -67,8 +67,8 @@ pub fn split(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, options: SplitOption
     else
         fs;
     const re = try vm.dynamicRegex(src);
-    var start: usize = 0;
-    var from: usize = 0;
+    var start: u32 = 0;
+    var from: u32 = 0;
     while (from <= s.len) {
         const m = try vm.find(re, s, from) orelse break;
         if (m.end == m.start) {
@@ -85,7 +85,7 @@ pub fn split(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, options: SplitOption
 
 fn blanks(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes) Error!void {
     assert(s.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < s.len) {
         while (i < s.len and isBlank(s[i])) i += 1;
         if (i >= s.len) break;
@@ -111,16 +111,16 @@ pub fn readRecord(vm: *Vm, src: *Source) Error!?Bytes {
     const rest = data[src.pos..];
     if (rs.len == 1) {
         const end = std.mem.findScalar(u8, rest, rs[0]) orelse {
-            src.pos = data.len;
+            src.pos = @intCast(data.len);
             try vm.setGlobal(slot.rt, Value.str(""));
             return rest;
         };
-        src.pos += end + 1;
+        src.pos += @intCast(end + 1);
         try vm.setGlobal(slot.rt, Value.str(rs));
         return rest[0..end];
     }
     const re = try vm.dynamicRegex(rs);
-    var from: usize = src.pos;
+    var from: u32 = src.pos;
     while (from <= data.len) {
         const m = try vm.find(re, data, from) orelse break;
         if (m.end == m.start) {
@@ -132,7 +132,7 @@ pub fn readRecord(vm: *Vm, src: *Source) Error!?Bytes {
         try vm.setGlobal(slot.rt, Value.str(data[m.start..m.end]));
         return rec;
     }
-    src.pos = data.len;
+    src.pos = @intCast(data.len);
     try vm.setGlobal(slot.rt, Value.str(""));
     return rest;
 }
@@ -147,13 +147,13 @@ fn paragraph(vm: *Vm, src: *Source) Error!?Bytes {
     const end = std.mem.findPos(u8, data, start, "\n\n") orelse {
         var e = data.len;
         while (e > start and data[e - 1] == '\n') e -= 1;
-        src.pos = data.len;
+        src.pos = @intCast(data.len);
         try vm.setGlobal(slot.rt, Value.str(data[e..]));
         return data[start..e];
     };
     var stop = end;
     while (stop < data.len and data[stop] == '\n') stop += 1;
-    src.pos = stop;
+    src.pos = @intCast(stop);
     try vm.setGlobal(slot.rt, Value.str(data[end..stop]));
     return data[start..end];
 }
@@ -178,7 +178,7 @@ pub fn assignment(vm: *Vm, arg: Bytes) Error!bool {
     for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
     var text: std.ArrayList(u8) = .empty;
     const raw = arg[eq + 1 ..];
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < raw.len) {
         if (raw[i] == '\\' and i + 1 < raw.len) {
             i += 1 + try lex.escape(vm.a, &text, raw[i + 1 ..]);

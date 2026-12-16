@@ -24,8 +24,8 @@ pub fn yes(sh: *Shell, argv: []const Bytes) Error!u8 {
         try chunk.appendSlice(a, line);
         try chunk.append(a, '\n');
     }
-    var written: usize = 0;
-    while (written < max_yes) : (written += chunk.items.len) {
+    var written: u32 = 0;
+    while (written < max_yes) : (written += @intCast(chunk.items.len)) {
         try sh.write(1, chunk.items);
         if (sh.signal == 13) return 141;
     }
@@ -129,8 +129,8 @@ pub fn comm(sh: *Shell, argv: []const Bytes) Error!u8 {
     const two = try lines(sh, input(sh, "comm", o.files[1]) orelse return 1, o.end);
     var out: std.ArrayList(u8) = .empty;
     var counts = [3]u64{ 0, 0, 0 };
-    var i: usize = 0;
-    var j: usize = 0;
+    var i: u32 = 0;
+    var j: u32 = 0;
     var unpaired = false;
     var disorder = [2]bool{ false, false };
     while (i < one.len or j < two.len) {
@@ -138,14 +138,14 @@ pub fn comm(sh: *Shell, argv: []const Bytes) Error!u8 {
             .lt
         else
             order(o, one[i], two[j]);
-        const col: usize = switch (ord) {
+        const col: u32 = switch (ord) {
             .lt => 0,
             .gt => 1,
             .eq => 2,
         };
         if (col != 2) unpaired = true;
         const checking = o.check orelse unpaired;
-        for ([2][]const Bytes{ one, two }, [2]usize{ i, j }, 0..) |list, at, f| {
+        for ([2][]const Bytes{ one, two }, [2]u32{ i, j }, 0..) |list, at, f| {
             const consumed = col == 2 or col == f;
             if (!checking or !consumed or disorder[f] or at == 0) continue;
             if (order(o, list[at], list[at - 1]) != .lt) continue;
@@ -168,7 +168,7 @@ pub fn comm(sh: *Shell, argv: []const Bytes) Error!u8 {
     return 1;
 }
 
-fn commLine(sh: *Shell, out: *std.ArrayList(u8), o: Comm, col: usize, line: Bytes) Error!void {
+fn commLine(sh: *Shell, out: *std.ArrayList(u8), o: Comm, col: u32, line: Bytes) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(col < 3);
     if (!o.show[col]) return;
@@ -217,7 +217,7 @@ fn commArgs(sh: *Shell, argv: []const Bytes, o: *Comm) Error!?u8 {
 
 /// A byte as `cat -v` shows it: `^X` for controls and `M-` before high bytes.
 fn visible(buf: *[8]u8, c: u8) Bytes {
-    var n: usize = 0;
+    var n: u32 = 0;
     var b = c;
     if (b >= 128) {
         @memcpy(buf[0..2], "M-");
@@ -239,7 +239,7 @@ fn visible(buf: *[8]u8, c: u8) Bytes {
 /// Reads a byte count with an optional suffix: `k`, `K`, `M`, `G`, or `kB` for 1000.
 fn byteCount(text: Bytes) ?u64 {
     assert(text.len <= max_len);
-    var end: usize = 0;
+    var end: u32 = 0;
     while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
     if (end == 0) return null;
     const n = std.fmt.parseInt(u64, text[0..end], 10) catch return null;
@@ -268,8 +268,8 @@ fn cmpArgs(sh: *Shell, argv: []const Bytes, o: *Cmp) ?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(argv.len > 0);
     var operands: [4]Bytes = undefined;
-    var n: usize = 0;
-    var k: usize = 1;
+    var n: u32 = 0;
+    var k: u32 = 1;
     while (k < argv.len) : (k += 1) {
         const arg = argv[k];
         const eq = std.mem.findScalar(u8, arg, '=');

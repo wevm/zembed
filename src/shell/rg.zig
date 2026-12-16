@@ -384,7 +384,7 @@ fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) Error!?
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     var positional: std.ArrayList(Bytes) = .empty;
-    var i: usize = 0;
+    var i: u32 = 0;
     var dashdash = false;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
@@ -419,7 +419,7 @@ fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) Error!?
     return null;
 }
 
-fn longArg(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize) Error!?u8 {
+fn longArg(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *u32) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     const arg = argv[i.*];
     const eq = std.mem.findScalar(u8, arg, '=');
@@ -454,14 +454,14 @@ fn longArg(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize
     return null;
 }
 
-fn shortArgs(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize) Error!?u8 {
+fn shortArgs(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *u32) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const arg = argv[i.*];
-    var k: usize = 1;
+    var k: u32 = 1;
     while (k < arg.len) : (k += 1) {
         const c = arg[k];
-        if (c == 'h') return longArg(sh, a, o, &.{"--help"}, @constCast(&@as(usize, 0)));
+        if (c == 'h') return longArg(sh, a, o, &.{"--help"}, @constCast(&@as(u32, 0)));
         if (c == 'V') {
             try sh.write(1, "ripgrep 15.2.0\n");
             return 0;
@@ -491,7 +491,7 @@ fn shortArgs(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usi
 }
 
 /// A parse error at a span of the pattern as ripgrep prints it, inside `(?:` and `)`.
-const Fail = struct { msg: Bytes, start: usize, end: usize };
+const Fail = struct { msg: Bytes, start: u32, end: u32 };
 
 const Cap = struct { capturing: bool, name: ?Bytes = null };
 
@@ -508,7 +508,7 @@ const Translator = struct {
         assert(t.out.items.len <= max_len);
         assert(t.caps.items.len <= max_len);
         var opens: u32 = 0;
-        var i: usize = 0;
+        var i: u32 = 0;
         var bracket = false;
         while (i < src.len) : (i += 1) {
             const c = src[i];
@@ -520,7 +520,7 @@ const Translator = struct {
                 if (c == '[' and i + 1 < src.len and src[i + 1] == ':') {
                     const end = std.mem.findPos(u8, src, i, ":]") orelse src.len - 2;
                     try t.out.appendSlice(t.a, src[i .. end + 2]);
-                    i = end + 1;
+                    i = @intCast(end + 1);
                     continue;
                 }
                 if (c == ']') bracket = false;
@@ -563,7 +563,7 @@ const Translator = struct {
     }
 
     /// Opens a group. Returns false for a bare flag group, which opens nothing.
-    fn group(t: *Translator, src: Bytes, i: *usize) Allocator.Error!bool {
+    fn group(t: *Translator, src: Bytes, i: *u32) Allocator.Error!bool {
         assert(t.out.items.len <= max_len);
         assert(t.caps.items.len <= max_len);
         const rest = src[i.* + 1 ..];
@@ -578,7 +578,7 @@ const Translator = struct {
             const open = std.mem.findScalar(u8, rest, '<') orelse 1;
             const close = std.mem.findScalar(u8, rest, '>').?;
             try t.caps.append(t.a, .{ .capturing = true, .name = rest[open + 1 .. close] });
-            i.* += close + 1;
+            i.* += @intCast(close + 1);
             try t.out.append(t.a, '(');
             return true;
         }
@@ -588,14 +588,14 @@ const Translator = struct {
             's' => t.dotall = true,
             else => {},
         };
-        i.* += end + 1;
+        i.* += @intCast(end + 1);
         if (rest[end] == ')') return false;
         try t.caps.append(t.a, .{ .capturing = false });
         try t.out.append(t.a, '(');
         return true;
     }
 
-    fn escape(t: *Translator, src: Bytes, i: *usize, bracket: bool) Allocator.Error!?Fail {
+    fn escape(t: *Translator, src: Bytes, i: *u32, bracket: bool) Allocator.Error!?Fail {
         assert(t.out.items.len <= max_len);
         assert(t.caps.items.len <= max_len);
         const at = i.*;
@@ -650,13 +650,13 @@ const Translator = struct {
         try t.out.append(t.a, c);
     }
 
-    fn property(t: *Translator, src: Bytes, i: *usize) Allocator.Error!?Fail {
+    fn property(t: *Translator, src: Bytes, i: *u32) Allocator.Error!?Fail {
         assert(t.out.items.len <= max_len);
         assert(t.caps.items.len <= max_len);
         const at = i.* - 1;
         const name = if (at + 2 < src.len and src[at + 2] == '{') blk: {
             const close = std.mem.findScalarPos(u8, src, at, '}') orelse src.len - 1;
-            i.* = close;
+            i.* = @intCast(close);
             break :blk src[at + 3 .. close];
         } else blk: {
             i.* = @min(at + 2, src.len - 1);
@@ -685,7 +685,7 @@ pub fn perlToEre(a: Allocator, src: Bytes) Allocator.Error!?Bytes {
     return t.out.items;
 }
 
-fn lazy(src: Bytes, i: usize) bool {
+fn lazy(src: Bytes, i: u32) bool {
     assert(src.len <= max_len);
     if (i == 0) return false;
     assert(i <= src.len);
@@ -695,7 +695,7 @@ fn lazy(src: Bytes, i: usize) bool {
 
 fn hasUpper(p: Bytes) bool {
     assert(p.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < p.len) : (i += 1) {
         if (p[i] == '\\') {
             i += 1;
@@ -731,8 +731,8 @@ fn parseError(sh: *Shell, a: Allocator, pattern: Bytes, f: Fail) Error!u8 {
     var start = f.start;
     var end = f.end;
     if (end == 0) {
-        var stack: std.ArrayList(usize) = .empty;
-        var k: usize = 0;
+        var stack: std.ArrayList(u32) = .empty;
+        var k: u32 = 0;
         while (k < shown.len) : (k += 1) switch (shown[k]) {
             '\\' => k += 1,
             '(' => try stack.append(a, k),
@@ -1001,7 +1001,7 @@ fn matches(st: *State, line: Bytes) Error![]const []const ?regex.Span {
     assert(st.sh.frames.items.len <= interp.max_frames);
     const a = st.scratch.allocator();
     var list: std.ArrayList([]const ?regex.Span) = .empty;
-    var from: usize = 0;
+    var from: u32 = 0;
     for (0..line.len + 1) |_| {
         if (from > line.len) break;
         const caps = try regex.searchAt(a, st.s.re, line, from) orelse break;
@@ -1020,7 +1020,7 @@ fn expand(st: *State, out: *std.ArrayList(u8), line: Bytes, caps: []const ?regex
     assert(st.sh.frames.items.len <= interp.max_frames);
     const a = st.scratch.allocator();
     const r = st.o.replace.?;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < r.len) : (i += 1) {
         if (r[i] != '$' or i + 1 >= r.len) {
             try out.append(a, r[i]);
@@ -1091,7 +1091,7 @@ fn printLine(st: *State, t: Target, number_: u64, line: Bytes, hit: bool) Error!
     };
     if (hit and o.replace != null) {
         var r: std.ArrayList(u8) = .empty;
-        var last: usize = 0;
+        var last: u32 = 0;
         for (found) |caps| {
             const m = caps[0].?;
             try r.appendSlice(a, line[last..m.start]);
@@ -1101,7 +1101,7 @@ fn printLine(st: *State, t: Target, number_: u64, line: Bytes, hit: bool) Error!
         try r.appendSlice(a, line[last..]);
         text = r.items;
     } else if (hit and o.color and found.len > 0) {
-        var last: usize = 0;
+        var last: u32 = 0;
         for (found) |caps| {
             const m = caps[0].?;
             try put(st, line[last..m.start]);
@@ -1120,7 +1120,7 @@ const Counts = struct { lines: u64, hits: u64 };
 const Lines = struct {
     data: Bytes,
     term: u8,
-    pos: usize = 0,
+    pos: u32 = 0,
     n: u64 = 0,
 
     fn next(l: *Lines) ?Bytes {
@@ -1130,7 +1130,7 @@ const Lines = struct {
         const end = std.mem.findScalarPos(u8, l.data, l.pos, l.term) orelse l.data.len;
         const line = l.data[l.pos..end];
         assert(end <= l.data.len);
-        l.pos = end + 1;
+        l.pos = @intCast(end + 1);
         l.n += 1;
         return line;
     }
@@ -1196,7 +1196,7 @@ fn searchMultiline(st: *State, t: Target, data: Bytes, print: bool) Error!Counts
     assert(st.sh.frames.items.len <= interp.max_frames);
     const o = st.o;
     const found = try matches(st, data);
-    var shown_to: usize = 0;
+    var shown_to: u32 = 0;
     var lines: u64 = 0;
     for (found) |caps| {
         const m = caps[0].?;
@@ -1220,7 +1220,7 @@ fn searchMultiline(st: *State, t: Target, data: Bytes, print: bool) Error!Counts
         var it: Lines = .{
             .data = data[0..end],
             .term = '\n',
-            .pos = from,
+            .pos = @intCast(from),
             .n = std.mem.count(u8, data[0..from], "\n"),
         };
         for (0..data.len + 1) |_| {
@@ -1229,7 +1229,7 @@ fn searchMultiline(st: *State, t: Target, data: Bytes, print: bool) Error!Counts
             try put(st, line);
             try put(st, "\n");
         }
-        shown_to = end + 1;
+        shown_to = @intCast(end + 1);
     }
     if (found.len == 1 and found[0][0].?.start == found[0][0].?.end) return .{
         .lines = 0,

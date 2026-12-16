@@ -171,7 +171,7 @@ pub const Vm = struct {
     }
 
     /// Finds a match at or after `from`. Returns its span in `s`.
-    pub fn find(vm: *Vm, re: regex.Regex, s: Bytes, from: usize) Error!?regex.Span {
+    pub fn find(vm: *Vm, re: regex.Regex, s: Bytes, from: u32) Error!?regex.Span {
         assert(vm.stack.items.len <= 1 << 20);
         assert(s.len <= max_len);
         defer _ = vm.search.reset(.retain_capacity);
@@ -184,7 +184,7 @@ pub const Vm = struct {
     }
 
     /// Finds a match and its groups. The groups live in the value arena.
-    pub fn findGroups(vm: *Vm, re: regex.Regex, s: Bytes, from: usize) Error!?[]const ?regex.Span {
+    pub fn findGroups(vm: *Vm, re: regex.Regex, s: Bytes, from: u32) Error!?[]const ?regex.Span {
         assert(vm.stack.items.len <= 1 << 20);
         assert(s.len <= max_len);
         const r = regex.searchAt(vm.a, re, s, from) catch |e| switch (e) {
@@ -428,7 +428,7 @@ pub const Vm = struct {
             vm.pc += 1;
             if (inst.op == .done) return .done;
             if (try vm.step(inst)) |out| {
-                vm.unwindTo(base);
+                vm.unwindTo(@intCast(base));
                 vm.stack.clearRetainingCapacity();
                 return out;
             }
@@ -447,7 +447,7 @@ pub const Vm = struct {
         return .{ .yes = v.truthy() };
     }
 
-    fn unwindTo(vm: *Vm, base: usize) void {
+    fn unwindTo(vm: *Vm, base: u32) void {
         assert(vm.stack.items.len <= 1 << 20);
         if (vm.frames.items.len <= base) return;
         const f = vm.frames.items[base];
@@ -792,7 +792,7 @@ pub fn translate(a: Allocator, src: Bytes) Allocator.Error!Bytes {
     assert(src.len <= max_len);
     if (std.mem.findScalar(u8, src, '\\') == null) return src;
     var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < src.len) : (i += 1) {
         const c = src[i];
         if (c != '\\' or i + 1 >= src.len) {

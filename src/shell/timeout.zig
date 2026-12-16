@@ -61,10 +61,10 @@ pub fn sleep(sh: *Shell, argv: []const Bytes) Error!u8 {
         total +|= ns;
     }
     const live = sh.timeouts[0..sh.timeout_count];
-    var first: ?usize = null;
+    var first: ?u32 = null;
     for (live, 0..) |t, k| {
         if (t.fired or t.left_ns >= total) continue;
-        if (first == null or t.left_ns < live[first.?].left_ns) first = k;
+        if (first == null or t.left_ns < live[first.?].left_ns) first = @intCast(k);
     }
     const spent = if (first) |k| live[k].left_ns else total;
     for (live) |*t| t.left_ns -|= spent;
@@ -78,11 +78,11 @@ pub fn sleep(sh: *Shell, argv: []const Bytes) Error!u8 {
 const Options = struct { sig: u8 = 15, preserve: bool = false };
 
 /// Runs `timeout`: its command runs in a subshell with a deadline that `sleep` reads.
-pub fn timeout(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn timeout(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var o: Options = .{};
-    var k: usize = 1;
+    var k: u32 = 1;
     while (k < argv.len and argv[k].len > 1 and argv[k][0] == '-') : (k += 1) {
         const arg = argv[k];
         if (std.mem.eql(u8, arg, "--")) {
@@ -140,7 +140,7 @@ fn option(arg: Bytes) ?u8 {
     return null;
 }
 
-fn start(sh: *Shell, index: usize, command: []const Bytes, ns: u64, o: Options) Error!?u8 {
+fn start(sh: *Shell, index: u32, command: []const Bytes, ns: u64, o: Options) Error!?u8 {
     assert(command.len > 0);
     const a = sh.alloc();
     var s: std.ArrayList(u8) = .empty;

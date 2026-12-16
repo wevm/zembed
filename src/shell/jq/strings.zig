@@ -20,10 +20,10 @@ const K = eval.K;
 const Error = eval.Error;
 
 /// The byte offset of codepoint `k` in `s`.
-pub fn offset(s: Bytes, k: usize) usize {
+pub fn offset(s: Bytes, k: u32) u32 {
     assert(s.len <= max_len);
-    var i: usize = 0;
-    var c: usize = 0;
+    var i: u32 = 0;
+    var c: u32 = 0;
     while (i < s.len and c < k) : (c += 1) {
         i = @min(i + (std.unicode.utf8ByteSequenceLength(s[i]) catch 1), s.len);
     }
@@ -31,9 +31,9 @@ pub fn offset(s: Bytes, k: usize) usize {
     return i;
 }
 
-fn count(s: Bytes) usize {
+fn count(s: Bytes) u32 {
     assert(s.len <= max_len);
-    return std.unicode.utf8CountCodepoints(s) catch s.len;
+    return @intCast(std.unicode.utf8CountCodepoints(s) catch s.len);
 }
 
 pub fn split(a: Allocator, s: Bytes, sep: Bytes) Error!Value {
@@ -42,7 +42,7 @@ pub fn split(a: Allocator, s: Bytes, sep: Bytes) Error!Value {
     var out: std.ArrayList(Value) = .empty;
     if (s.len == 0) return .{ .array = &.{} };
     if (sep.len == 0) {
-        var i: usize = 0;
+        var i: u32 = 0;
         while (i < s.len) {
             const len = @min(std.unicode.utf8ByteSequenceLength(s[i]) catch 1, s.len - i);
             try out.append(a, .{ .string = s[i .. i + len] });
@@ -315,10 +315,10 @@ fn indices(m: *Machine, v: Value, i: Value, k: ?*const K) Error!Step {
     var out: std.ArrayList(Value) = .empty;
     if (v == .string and i == .string) {
         if (i.string.len == 0) return ok(.null, k);
-        var at: usize = 0;
+        var at: u32 = 0;
         while (std.mem.findPos(u8, v.string, at, i.string)) |p| {
             try out.append(a, Value.num(@floatFromInt(count(v.string[0..p]))));
-            at = p + 1;
+            at = @intCast(p + 1);
             assert(at <= v.string.len);
         }
         return ok(.{ .array = out.items }, k);
@@ -371,8 +371,8 @@ fn strptime(m: *Machine, v: Value, f: Value, k: ?*const K) Error!Step {
     const s = v.string;
     const fmt = f.string;
     assert(s.len <= max_len);
-    var i: usize = 0;
-    var j: usize = 0;
+    var i: u32 = 0;
+    var j: u32 = 0;
     while (j < fmt.len) : (j += 1) {
         if (fmt[j] != '%' or j + 1 >= fmt.len) {
             if (i >= s.len or s[i] != fmt[j]) return raise(
@@ -384,9 +384,9 @@ fn strptime(m: *Machine, v: Value, f: Value, k: ?*const K) Error!Step {
             continue;
         }
         j += 1;
-        const width: usize = if (fmt[j] == 'Y') 4 else 2;
+        const width: u32 = if (fmt[j] == 'Y') 4 else 2;
         assert(width >= 2);
-        const slot: ?usize = switch (fmt[j]) {
+        const slot: ?u32 = switch (fmt[j]) {
             'Y' => 0,
             'm' => 1,
             'd' => 2,
@@ -431,7 +431,7 @@ fn translate(
     var out: std.ArrayList(u8) = .empty;
     var names: std.ArrayList(?Bytes) = .empty;
     assert(names.items.len == 0);
-    var i: usize = 0;
+    var i: u32 = 0;
     var bracket = false;
     while (i < src.len) : (i += 1) {
         const c = src[i];
@@ -476,7 +476,7 @@ fn translate(
                 const close = std.mem.findScalarPos(u8, src, open, '>') orelse return error.Limit;
                 assert(close > open);
                 try names.append(a, src[open + 1 .. close]);
-                i = close;
+                i = @intCast(close);
             } else try names.append(a, null);
             try out.append(a, '(');
             continue;
@@ -516,7 +516,7 @@ fn matchImpl(m: *Machine, v: Value, args: []const Value, k: ?*const K) Error!Ste
         return raise(m, "{s} (at offset 0) is not a valid regex", .{args[0].string});
     const s = v.string;
     var matches: std.ArrayList(Value) = .empty;
-    var from: usize = 0;
+    var from: u32 = 0;
     while (from <= s.len) {
         const groups = (regex.searchAt(a, re, s, from) catch return raise(
             m,

@@ -28,7 +28,7 @@ const Bytes = []const u8;
 const Shell = interp.Shell;
 const Error = interp.Error;
 
-pub const Builtin = *const fn (*Shell, usize, []const Bytes) Error!?u8;
+pub const Builtin = *const fn (*Shell, u32, []const Bytes) Error!?u8;
 pub const Tool = *const fn (*Shell, []const Bytes) Error!u8;
 
 const table = std.StaticStringMap(Builtin).initComptime(.{
@@ -114,14 +114,14 @@ fn eql(a: Bytes, b: Bytes) bool {
     return std.mem.eql(u8, a, b);
 }
 
-fn colon(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn colon(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     assert(argv.len > 0);
     return 0;
 }
 
-fn falseFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn falseFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     assert(argv.len > 0);
@@ -203,7 +203,7 @@ fn escapes(a: Allocator, o: *std.ArrayList(u8), s: Bytes, printf_b: bool) Alloca
     return true;
 }
 
-fn echo(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn echo(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const a = sh.alloc();
@@ -656,7 +656,7 @@ fn validTarget(name: Bytes) bool {
     return false;
 }
 
-fn printf(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn printf(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var args = argv[1..];
@@ -716,7 +716,7 @@ fn statusArg(sh: *Shell, name: Bytes, argv: []const Bytes) ?u8 {
     return @truncate(@as(u64, @bitCast(v)));
 }
 
-fn exit(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn exit(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     if (argv.len > 2) {
@@ -740,7 +740,7 @@ fn inFunction(sh: *Shell) bool {
     return false;
 }
 
-fn returnFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn returnFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     if (!inFunction(sh)) {
@@ -779,22 +779,22 @@ fn loopControl(sh: *Shell, argv: []const Bytes, kind: @FieldType(interp.Unwind, 
     return null;
 }
 
-fn breakFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn breakFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     return loopControl(sh, argv, .brk);
 }
 
-fn continueFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn continueFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     return loopControl(sh, argv, .cont);
 }
 
-fn shift(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn shift(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var n: usize = 1;
+    var n: u32 = 1;
     if (argv.len > 1) {
         const v = number(argv[1]) orelse {
             fail(sh, "shift", "{s}: numeric argument required", .{argv[1]});
@@ -817,7 +817,7 @@ fn shift(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return 0;
 }
 
-fn eval(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn eval(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var args = argv[1..];
@@ -829,7 +829,7 @@ fn eval(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return null;
 }
 
-fn source(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn source(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var args = argv[1..];
@@ -878,7 +878,7 @@ fn setPwd(sh: *Shell, dir: Bytes) Error!void {
     try sh.setVar("PWD", .{ .value = dir });
 }
 
-fn cd(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn cd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const a = sh.alloc();
@@ -919,7 +919,7 @@ fn cd(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return 0;
 }
 
-fn pwd(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn pwd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     for (argv[1..]) |arg| if (arg.len > 0 and arg[0] == '-' and !eql(
@@ -937,7 +937,7 @@ fn pwd(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return 0;
 }
 
-fn unset(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn unset(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var mode: u8 = 0;
@@ -1043,7 +1043,7 @@ fn listOptions(sh: *Shell, plus: bool) Error!void {
     }
 }
 
-fn set(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn set(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     if (argv.len == 1) {
@@ -1302,7 +1302,7 @@ pub fn shoptSet(sh: *Shell, name: Bytes, on: bool) void {
     if (shoptGet(sh, name) != on) sh.env.options.bits ^= bit;
 }
 
-fn shopt(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn shopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var mode: u8 = 0;
@@ -1484,7 +1484,7 @@ fn parseAttrs(sh: *Shell, name: Bytes, args: []const Bytes, out: *Attrs) ?u32 {
     return i;
 }
 
-fn declare(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const name = argv[0];
@@ -1749,7 +1749,7 @@ pub fn condition(sh: *Shell, subs: []const interp.Sub, tokens: []const syntax.Co
     return tests.condition(sh, subs, tokens);
 }
 
-fn testFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn testFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     return try tests.testArgs(sh, argv[0], argv[1..]);
@@ -1853,7 +1853,7 @@ fn isIfsWhite(ifs: Bytes, c: u8) bool {
     return (c == ' ' or c == '\t' or c == '\n') and std.mem.findScalar(u8, ifs, c) != null;
 }
 
-fn read(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn read(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const a = sh.alloc();
@@ -1992,7 +1992,7 @@ fn commandPath(sh: *Shell, name: Bytes) ?Bytes {
     return if (found) |f| f.path else null;
 }
 
-fn typeFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn typeFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var mode: u8 = 0;
@@ -2076,7 +2076,7 @@ fn typeOne(sh: *Shell, name: Bytes, mode: u8, all: bool, functions: bool) Error!
     return true;
 }
 
-fn command(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn command(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var i: u32 = 1;
@@ -2123,7 +2123,7 @@ fn command(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return null;
 }
 
-fn builtinFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn builtinFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     if (argv.len < 2) return 0;
@@ -2135,7 +2135,7 @@ fn builtinFn(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return null;
 }
 
-fn let(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn let(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     if (argv.len < 2) {
@@ -2213,7 +2213,7 @@ fn printTrap(sh: *Shell, n: u32) Error!void {
     try sh.print(1, "trap -- {s} {s}\n", .{ try expand.quote(a, text), try signalName(a, n) });
 }
 
-fn trap(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn trap(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var args = argv[1..];
@@ -2263,7 +2263,7 @@ fn trap(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return status;
 }
 
-fn alias(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn alias(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var args = argv[1..];
@@ -2312,7 +2312,7 @@ fn alias(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return status;
 }
 
-fn unalias(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn unalias(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var status: u8 = 0;
@@ -2353,7 +2353,7 @@ fn drain(sh: *Shell, fd: u32) Bytes {
     return rest;
 }
 
-fn mapfile(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn mapfile(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var delim: u8 = '\n';
@@ -2403,11 +2403,11 @@ fn mapfile(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     var k: u64 = 0;
     var at = origin;
     var it = std.mem.splitScalar(u8, data, delim);
-    var pos: usize = 0;
+    var pos: u32 = 0;
     while (it.next()) |line| {
         const end = pos + line.len;
         const has_delim = end < data.len;
-        pos = end + 1;
+        pos = @intCast(end + 1);
         if (!has_delim and line.len == 0) break;
         k += 1;
         if (k <= skip) continue;
@@ -2419,7 +2419,7 @@ fn mapfile(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return 0;
 }
 
-fn getopts(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn getopts(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     if (argv.len < 3) {
@@ -2431,7 +2431,7 @@ fn getopts(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     const args: []const Bytes = if (argv.len > 3) argv[3..] else sh.env.positional.items;
     const silent = spec.len > 0 and spec[0] == ':';
     const optind_text = sh.scalar("OPTIND") orelse "1";
-    var optind: usize = std.fmt.parseInt(usize, optind_text, 10) catch 1;
+    var optind: u32 = std.fmt.parseInt(u32, optind_text, 10) catch 1;
     if (optind < 1) optind = 1;
     if (optind != sh.getopt_index) sh.getopt_char = 0;
     const a = sh.alloc();
@@ -2487,7 +2487,7 @@ fn getopts(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return setOptind(sh, next, 0);
 }
 
-fn setOptind(sh: *Shell, next: usize, status: u8) Error!?u8 {
+fn setOptind(sh: *Shell, next: u32, status: u8) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     try sh.setVar("OPTIND", .{ .value = try sh.alloc().print("{d}", .{next}) });
@@ -2495,7 +2495,7 @@ fn setOptind(sh: *Shell, next: usize, status: u8) Error!?u8 {
     return status;
 }
 
-fn getoptsEnd(sh: *Shell, name: Bytes, optind: usize) Error!?u8 {
+fn getoptsEnd(sh: *Shell, name: Bytes, optind: u32) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     try sh.setVar(name, .{ .value = "?" });
@@ -2504,7 +2504,7 @@ fn getoptsEnd(sh: *Shell, name: Bytes, optind: usize) Error!?u8 {
     return 1;
 }
 
-fn umask(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn umask(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var args = argv[1..];
@@ -2541,7 +2541,7 @@ fn umask(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return 0;
 }
 
-fn exec(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn exec(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var i: u32 = 1;
@@ -2565,14 +2565,14 @@ fn exec(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return null;
 }
 
-fn times(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn times(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     try sh.write(1, "0m0.000s 0m0.000s\n0m0.000s 0m0.000s\n");
     return 0;
 }
 
-fn hash(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn hash(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     if (argv.len == 1) {
@@ -2621,7 +2621,7 @@ fn killList(sh: *Shell, specs: []const Bytes) Error!u8 {
     return status;
 }
 
-fn kill(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn kill(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var sig: u32 = 15;
@@ -2671,12 +2671,12 @@ fn kill(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return status;
 }
 
-fn caller(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn caller(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const full = try sh.callStack(sh.alloc());
     const stack = if (sh.env.script) full else full[0 .. full.len - 1];
-    const n: usize = if (argv.len > 1) std.fmt.parseInt(usize, argv[1], 10) catch {
+    const n: u32 = if (argv.len > 1) std.fmt.parseInt(u32, argv[1], 10) catch {
         fail(sh, "caller", "{s}: invalid number", .{argv[1]});
         return 2;
     } else 0;
@@ -2687,7 +2687,7 @@ fn caller(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return 0;
 }
 
-fn dirs(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn dirs(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var clear = false;
@@ -2728,7 +2728,7 @@ fn printDirs(sh: *Shell, lines: bool) Error!void {
     try sh.write(1, "\n");
 }
 
-fn pushd(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn pushd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const a = sh.alloc();
@@ -2754,7 +2754,7 @@ fn pushd(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return 0;
 }
 
-fn popd(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn popd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const top = sh.env.dirs.pop() orelse {
@@ -2767,7 +2767,7 @@ fn popd(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return 0;
 }
 
-fn ulimit(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+fn ulimit(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     try sh.write(1, "unlimited\n");
@@ -2775,7 +2775,7 @@ fn ulimit(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 /// Runs one round of `select`: the menu, a reply, then the body.
-pub fn selectStep(sh: *Shell, index: usize) Error!void {
+pub fn selectStep(sh: *Shell, index: u32) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
@@ -2794,7 +2794,7 @@ pub fn selectStep(sh: *Shell, index: usize) Error!void {
     const line = rest[0..nl];
     in.pos += @intCast(@min(nl + 1, rest.len));
     try sh.setVar("REPLY", .{ .value = try a.dupe(u8, line) });
-    const n = std.fmt.parseInt(usize, std.mem.trim(u8, line, " \t"), 10) catch 0;
+    const n = std.fmt.parseInt(u32, std.mem.trim(u8, line, " \t"), 10) catch 0;
     const value = if (n >= 1 and n <= x.items.len) x.items[n - 1] else "";
     try sh.setVar(f.name, .{ .value = value });
     try sh.push(.{ .list = .{ .cmds = f.body } });
@@ -3043,15 +3043,8 @@ fn transferTool(
     const into = sh.isDir(a, dest);
     var status: u8 = 0;
     for (f.operands[0 .. f.operands.len - 1]) |src| {
-        const base = src[(std.mem.findScalarLast(
-            u8,
-            std.mem.trimEnd(
-                u8,
-                src,
-                "/",
-            ),
-            '/',
-        ) orelse std.math.maxInt(usize)) +% 1 ..];
+        const slash = std.mem.findScalarLast(u8, std.mem.trimEnd(u8, src, "/"), '/');
+        const base = if (slash) |k| src[k + 1 ..] else src;
         const target = if (into) try std.mem.concat(
             a,
             u8,

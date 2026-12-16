@@ -54,7 +54,7 @@ fn typeOrder(v: Value) u8 {
 /// Orders two values as jq sorts them: by type, then by value, arrays element by element and
 /// objects by their sorted keys and then their values.
 pub fn compare(a: Allocator, x: Value, y: Value) Error!i32 {
-    const Task = union(enum) { pair: [2]Value, lens: [2]usize };
+    const Task = union(enum) { pair: [2]Value, lens: [2]u32 };
     var stack: std.ArrayList(Task) = .empty;
     try stack.append(a, .{ .pair = .{ x, y } });
     assert(stack.items.len == 1);
@@ -79,7 +79,7 @@ pub fn compare(a: Allocator, x: Value, y: Value) Error!i32 {
                     },
                     .array => |xs| {
                         const ys = p[1].array;
-                        try stack.append(a, .{ .lens = .{ xs.len, ys.len } });
+                        try stack.append(a, .{ .lens = .{ @intCast(xs.len), @intCast(ys.len) } });
                         var k = @min(xs.len, ys.len);
                         while (k > 0) {
                             k -= 1;
@@ -205,7 +205,7 @@ fn multiply(a: Allocator, x: Value, y: Value) Error!Result {
         const s = if (x == .string) x.string else y.string;
         const n = if (x == .number) x.number.f else y.number.f;
         if (n <= 0) return .{ .ok = .null };
-        const times: usize = @intFromFloat(@min(@ceil(n), 1 << 24));
+        const times: u32 = @intFromFloat(@min(@ceil(n), 1 << 24));
         assert(times > 0);
         assert(times <= 1 << 24);
         var out: std.ArrayList(u8) = .empty;
@@ -222,7 +222,7 @@ fn multiply(a: Allocator, x: Value, y: Value) Error!Result {
 fn deepMerge(a: Allocator, x: Value, y: Value) Error!Value {
     assert(x == .object);
     assert(y == .object);
-    const Level = struct { pairs: []const json.Pair, src: []const json.Pair, k: usize, key: Bytes };
+    const Level = struct { pairs: []const json.Pair, src: []const json.Pair, k: u32, key: Bytes };
     var stack: std.ArrayList(Level) = .empty;
     try stack.append(a, .{ .pairs = x.object, .src = y.object, .k = 0, .key = "" });
     for (0..1 << 24) |_| {
@@ -319,7 +319,7 @@ fn subIndices(a: Allocator, xs: []const Value, sub: []const Value) Error!Value {
     assert(sub.len <= max_len);
     var out: std.ArrayList(Value) = .empty;
     if (sub.len == 0) return .null;
-    var k: usize = 0;
+    var k: u32 = 0;
     while (k + sub.len <= xs.len) : (k += 1) {
         var all = true;
         for (sub, 0..) |s, j| all = all and try equal(a, xs[k + j], s);
@@ -330,7 +330,7 @@ fn subIndices(a: Allocator, xs: []const Value, sub: []const Value) Error!Value {
 
 /// Resolves slice bounds against a length, as jq does: negatives count from the end, and
 /// the start rounds down and the end up.
-pub fn bounds(len: usize, from: Value, to: Value) [2]usize {
+pub fn bounds(len: u32, from: Value, to: Value) [2]u32 {
     const n: f64 = @floatFromInt(len);
     var lo: f64 = if (from == .number) @floor(from.number.f) else 0;
     var hi: f64 = if (to == .number) @ceil(to.number.f) else n;
@@ -350,13 +350,13 @@ fn slice(a: Allocator, target: Value, from: Value, to: Value) Error!Result {
     switch (target) {
         .null => return .{ .ok = .null },
         .array => |xs| {
-            const b = bounds(xs.len, from, to);
+            const b = bounds(@intCast(xs.len), from, to);
             assert(b[1] <= xs.len);
             return .{ .ok = .{ .array = xs[b[0]..b[1]] } };
         },
         .string => |s| {
             const len = std.unicode.utf8CountCodepoints(s) catch s.len;
-            const b = bounds(len, from, to);
+            const b = bounds(@intCast(len), from, to);
             assert(b[0] <= b[1]);
             return .{ .ok = .{ .string = s[strings.offset(s, b[0])..strings.offset(s, b[1])] } };
         },
@@ -486,7 +486,7 @@ fn put(a: Allocator, container: Value, key: Value, v: Value) Error!Result {
         var i = toInt(@floor(key.number.f));
         if (i < 0) i += @intCast(xs.len);
         if (i < 0) return err(a, "Out of bounds negative array index", .{});
-        const at: usize = @intCast(i);
+        const at: u32 = @intCast(i);
         assert(i >= 0);
         if (at > 1 << 24) return err(a, "Array index too large", .{});
         const out = try a.alloc(Value, @max(xs.len, at + 1));
@@ -498,7 +498,7 @@ fn put(a: Allocator, container: Value, key: Value, v: Value) Error!Result {
     }
     if (key == .object and (container == .array or container == .null)) {
         const xs = if (container == .array) container.array else &.{};
-        const b = bounds(xs.len, key.object[0].value, key.object[1].value);
+        const b = bounds(@intCast(xs.len), key.object[0].value, key.object[1].value);
         assert(b[0] <= b[1]);
         if (v != .array) return err(
             a,
@@ -558,7 +558,7 @@ fn delpath(a: Allocator, v: Value, path: []const Value) Error!Result {
         },
         .array => |xs| blk: {
             if (key == .object) {
-                const b = bounds(xs.len, key.object[0].value, key.object[1].value);
+                const b = bounds(@intCast(xs.len), key.object[0].value, key.object[1].value);
                 break :blk .{
                     .array = try std.mem.concat(a, Value, &.{ xs[0..b[0]], xs[b[1]..] }),
                 };
@@ -567,7 +567,7 @@ fn delpath(a: Allocator, v: Value, path: []const Value) Error!Result {
             var i = toInt(@floor(key.number.f));
             if (i < 0) i += @intCast(xs.len);
             if (i < 0 or i >= xs.len) return .{ .ok = v };
-            const at: usize = @intCast(i);
+            const at: u32 = @intCast(i);
             break :blk .{ .array = try std.mem.concat(a, Value, &.{ xs[0..at], xs[at + 1 ..] }) };
         },
         else => return err(a, "Cannot delete field at index of {s}", .{json.typeName(parent)}),
@@ -600,8 +600,8 @@ const Containment = struct {
     /// The elements of `y` that need a match, and the elements of `x` that may match them.
     wanted: []const Value = &.{},
     have: []const Value = &.{},
-    e: usize = 0,
-    c: usize = 0,
+    e: u32 = 0,
+    c: u32 = 0,
     scanning: bool = false,
 };
 
@@ -641,7 +641,7 @@ fn containsStep(a: Allocator, f: *Containment, found: ?bool) Error!ContainmentSt
     assert(f.e <= f.wanted.len);
     assert(f.c <= f.have.len);
     if (f.scanning) {
-        if (found) |hit| f.c = if (hit) f.have.len + 1 else f.c + 1;
+        if (found) |hit| f.c = if (hit) @intCast(f.have.len + 1) else f.c + 1;
         if (f.c > f.have.len) {
             f.e += 1;
             f.c = 0;
@@ -695,23 +695,23 @@ fn sortValues(a: Allocator, xs: []const Value) Error![]Value {
 }
 
 /// Sorts `xs` by the parallel `ks`, stably.
-fn sortBy(a: Allocator, xs: []const Value, ks: []const Value) Error![]usize {
+fn sortBy(a: Allocator, xs: []const Value, ks: []const Value) Error![]u32 {
     assert(xs.len <= max_len);
     assert(ks.len <= max_len);
-    const idx = try a.alloc(usize, xs.len);
+    const idx = try a.alloc(u32, xs.len);
     assert(idx.len == xs.len);
     assert(ks.len == xs.len);
-    for (idx, 0..) |*x, k| x.* = k;
+    for (idx, 0..) |*x, k| x.* = @intCast(k);
     const Ctx = struct {
         a: Allocator,
         ks: []const Value,
-        fn less(ctx: @This(), p: usize, q: usize) bool {
+        fn less(ctx: @This(), p: u32, q: u32) bool {
             assert(p < ctx.ks.len);
             assert(q < ctx.ks.len);
             return (compare(ctx.a, ctx.ks[p], ctx.ks[q]) catch 0) < 0;
         }
     };
-    std.sort.insertion(usize, idx, Ctx{ .a = a, .ks = ks }, Ctx.less);
+    std.sort.insertion(u32, idx, Ctx{ .a = a, .ks = ks }, Ctx.less);
     return idx;
 }
 
@@ -1029,10 +1029,10 @@ fn callBy(m: *Machine, name: Bytes, v: Value, args: []const Value, k: ?*const K)
     assert(ks.len == xs.len);
     if (name[1] == 'm') {
         if (xs.len == 0) return ok(.null, k);
-        var best: usize = 0;
+        var best: u32 = 0;
         for (1..xs.len) |i| {
             const c = try compare(a, ks[i], ks[best]);
-            if ((name[2] == 'i' and c < 0) or (name[2] == 'a' and c >= 0)) best = i;
+            if ((name[2] == 'i' and c < 0) or (name[2] == 'a' and c >= 0)) best = @intCast(i);
         }
         return ok(xs[best], k);
     }

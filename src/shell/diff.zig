@@ -105,7 +105,7 @@ const longs = std.StaticStringMap(u8).initComptime(.{
 fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
     assert(argv.len > 0);
     const a = sh.alloc();
-    var k: usize = 1;
+    var k: u32 = 1;
     var done = false;
     while (k < argv.len) : (k += 1) {
         const arg = argv[k];
@@ -122,7 +122,7 @@ fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
             if (try long(sh, o, argv, &k)) |status| return status;
             continue;
         }
-        var i: usize = 1;
+        var i: u32 = 1;
         while (i < arg.len) : (i += 1) {
             const c = arg[i];
             if (std.mem.findScalar(u8, "UCIxLWF", c) != null) {
@@ -143,7 +143,7 @@ fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
     return null;
 }
 
-fn long(sh: *Shell, o: *Options, argv: []const Bytes, k: *usize) Error!?u8 {
+fn long(sh: *Shell, o: *Options, argv: []const Bytes, k: *u32) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     const arg = argv[k.*];
     const eq = std.mem.findScalar(u8, arg, '=');
@@ -271,12 +271,12 @@ fn compare(d: *Diff, x: []const Bytes, y: []const Bytes, del: []bool, ins: []boo
     const v = try d.a.alloc(i64, @intCast(2 * max + 3));
     @memset(v, 0);
     var trace: std.ArrayList([]i64) = .empty;
-    var cells: usize = 0;
+    var cells: u32 = 0;
     var found: ?i64 = null;
     var depth: i64 = 0;
     while (depth <= max and found == null) : (depth += 1) {
-        const lo: usize = @intCast(max - depth);
-        const hi: usize = @intCast(max + depth + 2);
+        const lo: u32 = @intCast(max - depth);
+        const hi: u32 = @intCast(max + depth + 2);
         cells += hi - lo + 1;
         if (cells > max_trace) {
             @memset(del, true);
@@ -286,7 +286,7 @@ fn compare(d: *Diff, x: []const Bytes, y: []const Bytes, del: []bool, ins: []boo
         try trace.append(d.a, try d.a.dupe(i64, v[lo .. hi + 1]));
         var k: i64 = -depth;
         while (k <= depth) : (k += 2) {
-            const at: usize = @intCast(k + max + 1);
+            const at: u32 = @intCast(k + max + 1);
             const down = k == -depth or (k != depth and v[at - 1] < v[at + 1]);
             var px = if (down) v[at + 1] else v[at - 1] + 1;
             var py = px - k;
@@ -346,7 +346,7 @@ fn backtrack(trace: []const []i64, path: Path, del: []bool, ins: []bool) Error!v
 /// first line, which keeps the script valid and joins runs as GNU diff does.
 fn shift(keys: []const Bytes, changed: []bool) void {
     assert(keys.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < changed.len) {
         if (!changed[i]) {
             i += 1;
@@ -368,7 +368,7 @@ fn shift(keys: []const Bytes, changed: []bool) void {
 }
 
 /// One change: lines `a0..a1` of the first file become lines `b0..b1` of the second.
-const Change = struct { a0: usize, a1: usize, b0: usize, b1: usize };
+const Change = struct { a0: u32, a1: u32, b0: u32, b1: u32 };
 
 fn changes(d: *Diff, x: Text, y: Text) Error![]const Change {
     assert(x.lines.len <= max_lines);
@@ -380,8 +380,8 @@ fn changes(d: *Diff, x: Text, y: Text) Error![]const Change {
     shift(x.keys, del);
     shift(y.keys, ins);
     var list: std.ArrayList(Change) = .empty;
-    var i: usize = 0;
-    var j: usize = 0;
+    var i: u32 = 0;
+    var j: u32 = 0;
     while (i < del.len or j < ins.len) {
         if (i < del.len and j < ins.len and !del[i] and !ins[j]) {
             i += 1;
@@ -416,7 +416,7 @@ fn ignored(d: *Diff, x: Text, y: Text, c: Change) Error!bool {
     return true;
 }
 
-fn emitLine(d: *Diff, prefix: Bytes, t: Text, k: usize) Error!void {
+fn emitLine(d: *Diff, prefix: Bytes, t: Text, k: u32) Error!void {
     assert(prefix.len <= max_len);
     assert(t.lines.len <= max_lines);
     try d.out.appendSlice(d.a, prefix);
@@ -426,7 +426,7 @@ fn emitLine(d: *Diff, prefix: Bytes, t: Text, k: usize) Error!void {
         try d.out.appendSlice(d.a, "\\ No newline at end of file\n");
 }
 
-fn range(d: *Diff, lo: usize, hi: usize) Error!void {
+fn range(d: *Diff, lo: u32, hi: u32) Error!void {
     if (hi - lo == 1) return d.out.print(d.a, "{d}", .{hi});
     if (hi == lo) return d.out.print(d.a, "{d}", .{lo});
     try d.out.print(d.a, "{d},{d}", .{ lo + 1, hi });
@@ -441,14 +441,14 @@ fn normal(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
         try d.out.append(d.a, kind);
         try range(d, c.b0, c.b1);
         try d.out.append(d.a, '\n');
-        for (c.a0..c.a1) |k| try emitLine(d, "< ", x, k);
+        for (c.a0..c.a1) |k| try emitLine(d, "< ", x, @intCast(k));
         if (kind == 'c') try d.out.appendSlice(d.a, "---\n");
-        for (c.b0..c.b1) |k| try emitLine(d, "> ", y, k);
+        for (c.b0..c.b1) |k| try emitLine(d, "> ", y, @intCast(k));
     }
 }
 
 /// The changes that share a hunk: those whose gap is at most twice the context.
-fn hunkEnd(list: []const Change, from: usize, lines: u32) usize {
+fn hunkEnd(list: []const Change, from: u32, lines: u32) u32 {
     assert(list.len <= max_len);
     assert(from < list.len);
     var end = from + 1;
@@ -457,7 +457,7 @@ fn hunkEnd(list: []const Change, from: usize, lines: u32) usize {
 }
 
 /// Appends the last line before `at` that names a function, cut to 40 bytes.
-fn function(d: *Diff, x: Text, at: usize) Error!void {
+fn function(d: *Diff, x: Text, at: u32) Error!void {
     assert(x.lines.len <= max_lines);
     const re = d.o.func orelse return;
     var k = at;
@@ -470,7 +470,7 @@ fn function(d: *Diff, x: Text, at: usize) Error!void {
     }
 }
 
-fn unifiedRange(d: *Diff, lo: usize, hi: usize) Error!void {
+fn unifiedRange(d: *Diff, lo: u32, hi: u32) Error!void {
     if (hi - lo == 1) return d.out.print(d.a, "{d}", .{hi});
     if (hi == lo) return d.out.print(d.a, "{d},0", .{lo});
     try d.out.print(d.a, "{d},{d}", .{ lo + 1, hi - lo });
@@ -480,7 +480,7 @@ fn unified(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
     assert(x.lines.len <= max_lines);
     assert(y.lines.len <= max_lines);
     const ctx = d.o.context;
-    var h: usize = 0;
+    var h: u32 = 0;
     while (h < list.len) {
         const end = hunkEnd(list, h, ctx);
         const first = list[h];
@@ -498,12 +498,12 @@ fn unified(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
         try d.out.append(d.a, '\n');
         var pos = a_lo;
         for (list[h..end]) |c| {
-            for (pos..c.a0) |k| try emitLine(d, " ", x, k);
-            for (c.a0..c.a1) |k| try emitLine(d, "-", x, k);
-            for (c.b0..c.b1) |k| try emitLine(d, "+", y, k);
+            for (pos..c.a0) |k| try emitLine(d, " ", x, @intCast(k));
+            for (c.a0..c.a1) |k| try emitLine(d, "-", x, @intCast(k));
+            for (c.b0..c.b1) |k| try emitLine(d, "+", y, @intCast(k));
             pos = c.a1;
         }
-        for (pos..a_hi) |k| try emitLine(d, " ", x, k);
+        for (pos..a_hi) |k| try emitLine(d, " ", x, @intCast(k));
         h = end;
     }
 }
@@ -512,7 +512,7 @@ fn context(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
     assert(x.lines.len <= max_lines);
     assert(y.lines.len <= max_lines);
     const ctx = d.o.context;
-    var h: usize = 0;
+    var h: u32 = 0;
     while (h < list.len) {
         const end = hunkEnd(list, h, ctx);
         const group = list[h..end];
@@ -539,8 +539,8 @@ fn contextSide(
     d: *Diff,
     t: Text,
     group: []const Change,
-    lo: usize,
-    hi: usize,
+    lo: u32,
+    hi: u32,
     first: bool,
 ) Error!void {
     assert(t.lines.len <= max_lines);
@@ -553,11 +553,12 @@ fn contextSide(
         const s = if (first) c.a0 else c.b0;
         const e = if (first) c.a1 else c.b1;
         const both = c.a1 > c.a0 and c.b1 > c.b0;
-        for (pos..s) |k| try emitLine(d, "  ", t, k);
-        for (s..e) |k| try emitLine(d, if (both) "! " else if (first) "- " else "+ ", t, k);
+        for (pos..s) |k| try emitLine(d, "  ", t, @intCast(k));
+        const mark = if (both) "! " else if (first) "- " else "+ ";
+        for (s..e) |k| try emitLine(d, mark, t, @intCast(k));
         pos = e;
     }
-    for (pos..hi) |k| try emitLine(d, "  ", t, k);
+    for (pos..hi) |k| try emitLine(d, "  ", t, @intCast(k));
 }
 
 fn header(d: *Diff, names: [2]Bytes) Error!void {
@@ -667,7 +668,7 @@ fn read(d: *Diff, name: Bytes, other: Bytes) Error!?Bytes {
 }
 
 /// One directory pair of a comparison, and the next name it reaches.
-const Level = struct { left: Bytes, right: Bytes, names: []const Bytes, at: usize = 0 };
+const Level = struct { left: Bytes, right: Bytes, names: []const Bytes, at: u32 = 0 };
 
 fn excluded(d: *Diff, name: Bytes) Error!bool {
     assert(name.len <= max_len);
@@ -775,7 +776,7 @@ fn entry(
         return true;
     }
     if (!in[0] or !in[1]) {
-        const present: usize = if (in[0]) 0 else 1;
+        const present: u32 = if (in[0]) 0 else 1;
         if (!d.o.new_file or dir[present]) {
             try d.out.print(d.a, "Only in {s}: {s}\n", .{ parents[present], name });
             return true;
@@ -854,14 +855,14 @@ fn sideLine(d: *Diff, left: ?Bytes, sep: u8, right: ?Bytes) Error!void {
 
 fn side(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
     assert(x.lines.len <= max_lines);
-    var i: usize = 0;
-    var j: usize = 0;
+    var i: u32 = 0;
+    var j: u32 = 0;
     for (0..list.len + 1) |n| {
         const next: Change = if (n < list.len) list[n] else .{
-            .a0 = x.lines.len,
-            .a1 = x.lines.len,
-            .b0 = y.lines.len,
-            .b1 = y.lines.len,
+            .a0 = @intCast(x.lines.len),
+            .a1 = @intCast(x.lines.len),
+            .b0 = @intCast(y.lines.len),
+            .b1 = @intCast(y.lines.len),
         };
         while (i < next.a0) : ({
             i += 1;

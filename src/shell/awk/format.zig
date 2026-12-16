@@ -31,8 +31,8 @@ pub fn sprintf(
     options: Options,
 ) Allocator.Error!Bytes {
     var out: std.ArrayList(u8) = .empty;
-    var next: usize = 0;
-    var i: usize = 0;
+    var next: u32 = 0;
+    var i: u32 = 0;
     while (i < fmt.len) {
         const c = fmt[i];
         if (c != '%') {
@@ -53,7 +53,7 @@ pub fn sprintf(
     return out.items;
 }
 
-fn takeArg(args: []const Value, next: *usize) Value {
+fn takeArg(args: []const Value, next: *u32) Value {
     assert(args.len <= max_len);
     defer next.* += 1;
     return if (next.* < args.len) args[next.*] else .{};
@@ -63,11 +63,11 @@ fn conversion(
     a: Allocator,
     out: *std.ArrayList(u8),
     fmt: Bytes,
-    at: usize,
+    at: u32,
     args: []const Value,
-    next: *usize,
+    next: *u32,
     options: Options,
-) Allocator.Error!usize {
+) Allocator.Error!u32 {
     assert(fmt.len <= max_len);
     assert(args.len <= max_len);
     var spec: Spec = .{};
@@ -100,7 +100,7 @@ fn conversion(
     while (i < fmt.len and std.mem.findScalar(u8, "hlLqjzt", fmt[i]) != null) i += 1;
     if (i >= fmt.len) {
         try out.appendSlice(a, fmt[at..]);
-        return fmt.len;
+        return @intCast(fmt.len);
     }
     const conv = fmt[i];
     if (std.mem.findScalar(u8, "cdiouxXeEfFgGs", conv) == null) {
@@ -113,7 +113,7 @@ fn conversion(
     return i + 1;
 }
 
-fn digits(fmt: Bytes, from: usize, n: *u32) usize {
+fn digits(fmt: Bytes, from: u32, n: *u32) u32 {
     assert(fmt.len <= max_len);
     var i = from;
     while (i < fmt.len and std.ascii.isDigit(fmt[i])) : (i += 1)
@@ -147,9 +147,9 @@ fn convert(a: Allocator, spec: Spec, conv: u8, arg: Value, options: Options) All
 }
 
 /// The length of the first `n` UTF-8 characters of `s`.
-fn charPrefix(s: Bytes, n: u32) usize {
+fn charPrefix(s: Bytes, n: u32) u32 {
     assert(s.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     var k: u32 = 0;
     while (i < s.len and k < n) : (k += 1) {
         const len = std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
@@ -246,9 +246,9 @@ fn pad(
     const int_prec = spec.precision != null and std.mem.findScalar(u8, "diouxX", conv) != null;
     const finite = std.mem.findAny(u8, body, "ni") == null or conv == 'x';
     if (spec.zero and numeric and !int_prec and finite) {
-        const s: usize = if (body.len > 0 and (body[0] == '-' or body[0] == '+' or
+        const s: u32 = if (body.len > 0 and (body[0] == '-' or body[0] == '+' or
             body[0] == ' ')) 1 else 0;
-        const x: usize = if (body.len > s + 1 and body[s] == '0' and
+        const x: u32 = if (body.len > s + 1 and body[s] == '0' and
             (body[s + 1] == 'x' or body[s + 1] == 'X')) 2 else 0;
         try out.appendSlice(a, body[0 .. s + x]);
         try out.appendNTimes(a, '0', fill);

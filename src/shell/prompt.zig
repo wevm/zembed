@@ -26,7 +26,7 @@ pub const Options = struct {
 pub fn decode(sh: *Shell, a: Allocator, raw: Bytes, options: Options) Allocator.Error!Bytes {
     assert(sh.frames.items.len <= interp.max_frames);
     var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < raw.len) : (i += 1) {
         const c = raw[i];
         if (c != '\\' or i + 1 >= raw.len) {
@@ -37,7 +37,7 @@ pub fn decode(sh: *Shell, a: Allocator, raw: Bytes, options: Options) Allocator.
         const d = raw[i];
         if (d >= '0' and d <= '7') {
             var v: u32 = 0;
-            var k: usize = 0;
+            var k: u32 = 0;
             while (k < 3 and i + k < raw.len and raw[i + k] >= '0' and raw[i + k] <= '7') : (k += 1)
                 v = v * 8 + (raw[i + k] - '0');
             try out.append(a, @truncate(v));
@@ -51,7 +51,7 @@ pub fn decode(sh: *Shell, a: Allocator, raw: Bytes, options: Options) Allocator.
             };
             const fmt = raw[i + 2 .. close];
             try clock.strftime(a, &out, if (fmt.len == 0) "%H:%M:%S" else fmt, 0);
-            i = close;
+            i = @intCast(close);
             continue;
         }
         try escape(sh, a, &out, d, options);

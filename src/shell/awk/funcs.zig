@@ -38,36 +38,36 @@ pub fn builtin(vm: *Vm, index: u32, n: u32) Error!void {
     try vm.pushVal(r);
 }
 
-fn arg(vm: *Vm, args: []const Item, k: usize) Error!Value {
+fn arg(vm: *Vm, args: []const Item, k: u32) Error!Value {
     assert(vm.stack.items.len <= 1 << 20);
     assert(args.len <= max_len);
     if (k >= args.len) return .{};
     return vm.deref(args[k]);
 }
 
-fn argStr(vm: *Vm, args: []const Item, k: usize) Error!Bytes {
+fn argStr(vm: *Vm, args: []const Item, k: u32) Error!Bytes {
     assert(vm.stack.items.len <= 1 << 20);
     assert(args.len <= max_len);
     return vm.toStr(try arg(vm, args, k));
 }
 
-fn argNum(vm: *Vm, args: []const Item, k: usize) Error!f64 {
+fn argNum(vm: *Vm, args: []const Item, k: u32) Error!f64 {
     assert(vm.stack.items.len <= 1 << 20);
     assert(args.len <= max_len);
     return (try arg(vm, args, k)).toNum();
 }
 
-fn count(s: Bytes) usize {
+fn count(s: Bytes) u32 {
     assert(s.len <= max_len);
     assert(s.len <= max_len);
-    return std.unicode.utf8CountCodepoints(s) catch s.len;
+    return @intCast(std.unicode.utf8CountCodepoints(s) catch s.len);
 }
 
 /// The byte offset of character `k` in `s`.
-fn offset(s: Bytes, k: usize) usize {
+fn offset(s: Bytes, k: u32) u32 {
     assert(s.len <= max_len);
-    var i: usize = 0;
-    var c: usize = 0;
+    var i: u32 = 0;
+    var c: u32 = 0;
     while (i < s.len and c < k) : (c += 1) {
         i = @min(i + (std.unicode.utf8ByteSequenceLength(s[i]) catch 1), s.len);
     }
@@ -163,8 +163,8 @@ fn splitRegex(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, re: regex.Regex) Er
     assert(vm.stack.items.len <= 1 << 20);
     assert(s.len <= max_len);
     if (s.len == 0) return;
-    var start: usize = 0;
-    var from: usize = 0;
+    var start: u32 = 0;
+    var from: u32 = 0;
     while (from <= s.len) {
         const m = try vm.find(re, s, from) orelse break;
         if (m.end == m.start) {
@@ -188,8 +188,8 @@ fn substitute(vm: *Vm, args: []const Item, global: bool) Error!Value {
     const s = try vm.toStr(try vm.deref(target));
     var out: std.ArrayList(u8) = .empty;
     var n: u32 = 0;
-    var pos: usize = 0;
-    var last_end: ?usize = null;
+    var pos: u32 = 0;
+    var last_end: ?u32 = null;
     while (pos <= s.len) {
         const m = try vm.find(re, s, pos) orelse break;
         if (m.start == m.end and last_end != null and m.start == last_end.?) {
@@ -218,7 +218,7 @@ fn substitute(vm: *Vm, args: []const Item, global: bool) Error!Value {
 fn replacement(a: Allocator, out: *std.ArrayList(u8), repl: Bytes, matched: Bytes) !void {
     assert(repl.len <= max_len);
     assert(matched.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < repl.len) : (i += 1) {
         const c = repl[i];
         if (c == '\\' and i + 1 < repl.len and (repl[i + 1] == '&' or repl[i + 1] == '\\')) {
@@ -329,7 +329,7 @@ fn bits(vm: *Vm, name: Bytes, args: []const Item) Error!Value {
     if (eql(u8, name, "rshift")) return num(@floatFromInt(x >> @intCast(@min(y, 63))));
     var r = x;
     for (args[1..], 1..) |_, k| {
-        const v = toBits(try argNum(vm, args, k));
+        const v = toBits(try argNum(vm, args, @intCast(k)));
         if (eql(u8, name, "and")) r &= v else if (eql(u8, name, "or")) r |= v else r ^= v;
     }
     return num(@floatFromInt(r));
@@ -360,12 +360,12 @@ fn strtonum(s: Bytes) f64 {
     assert(s.len <= max_len);
     const t = std.mem.trim(u8, s, " \t\n");
     if (t.len > 2 and t[0] == '0' and (t[1] == 'x' or t[1] == 'X')) {
-        var end: usize = 2;
+        var end: u32 = 2;
         while (end < t.len and std.ascii.isHex(t[end])) end += 1;
         return @floatFromInt(std.fmt.parseInt(u64, t[2..end], 16) catch 0);
     }
     if (t.len > 1 and t[0] == '0' and std.ascii.isDigit(t[1])) {
-        var end: usize = 1;
+        var end: u32 = 1;
         while (end < t.len and t[end] >= '0' and t[end] <= '7') end += 1;
         return @floatFromInt(std.fmt.parseInt(u64, t[1..end], 8) catch 0);
     }
@@ -391,7 +391,7 @@ fn mktime(vm: *Vm, spec: Bytes) Error!Value {
     assert(spec.len <= max_len);
     var parts: [6]i64 = .{ 0, 0, 0, 0, 0, 0 };
     var it = std.mem.tokenizeAny(u8, spec, " \t\n");
-    var k: usize = 0;
+    var k: u32 = 0;
     while (it.next()) |w| : (k += 1) {
         if (k >= 6) break;
         parts[k] = std.fmt.parseInt(i64, w, 10) catch return num(-1);
@@ -422,10 +422,10 @@ fn gensub(vm: *Vm, args: []const Item) Error!Value {
     const how = try argStr(vm, args, 2);
     const s = if (args.len > 3) try argStr(vm, args, 3) else vm.record;
     const global = how.len > 0 and (how[0] == 'g' or how[0] == 'G');
-    const which: usize = if (global) 0 else @intFromFloat(@max(lex.prefixNumber(how), 1));
+    const which: u32 = if (global) 0 else @intFromFloat(@max(lex.prefixNumber(how), 1));
     var out: std.ArrayList(u8) = .empty;
-    var pos: usize = 0;
-    var seen: usize = 0;
+    var pos: u32 = 0;
+    var seen: u32 = 0;
     while (pos <= s.len) {
         const groups = try vm.findGroups(re, s, pos) orelse break;
         const m = groups[0].?;
@@ -453,7 +453,7 @@ fn genReplace(
 ) !void {
     assert(repl.len <= max_len);
     assert(s.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < repl.len) : (i += 1) {
         const c = repl[i];
         if (c == '\\' and i + 1 < repl.len) {

@@ -287,7 +287,7 @@ const Exec = struct {
     items: []const Bytes = &.{},
     step: u8 = 0,
     /// The scratch mark each loop iteration releases to.
-    mark: usize = 0,
+    mark: u32 = 0,
 };
 
 const Call = struct {
@@ -306,6 +306,7 @@ pub const StackEntry = struct { name: Bytes, file: Bytes, line: u32 };
 
 const Capture = struct {
     out: *Out,
+    /// The address of the substitution's text, which `Sub.at` matches.
     at: usize,
     requester: u32,
     saved: Env,
@@ -334,7 +335,7 @@ const FrameKind = union(enum) {
 };
 
 /// One construct in progress, with the scratch mark and condition depth it restores.
-const Frame = struct { mark: usize, cond: u32, kind: FrameKind };
+const Frame = struct { mark: u32, cond: u32, kind: FrameKind };
 
 fn ioMessage(err: Error) Bytes {
     return switch (err) {
@@ -373,8 +374,8 @@ pub const Shell = struct {
     /// Descriptors that `exec N>` and `{name}>` opened, the next one to try.
     next_fd: u32 = 10,
     /// The `getopts` position inside a group of option letters, and the OPTIND it belongs to.
-    getopt_char: usize = 0,
-    getopt_index: usize = 0,
+    getopt_char: u32 = 0,
+    getopt_index: u32 = 0,
     /// A DEBUG trap runs, so commands inside it run no other.
     in_debug: bool = false,
     /// A signal `kill` sent the shell itself, which its trap or default action handles next.
@@ -1093,7 +1094,8 @@ pub const Shell = struct {
             sh.report("maximum nesting level exceeded ({d})", .{max_frames});
             return error.Limit;
         }
-        try sh.frames.append(sh.gpa, .{ .mark = sh.temp.end_index, .cond = sh.cond, .kind = kind });
+        const mark: u32 = @intCast(sh.temp.end_index);
+        try sh.frames.append(sh.gpa, .{ .mark = mark, .cond = sh.cond, .kind = kind });
         assert(sh.frames.items.len <= max_frames);
     }
 
@@ -1189,7 +1191,7 @@ pub const Shell = struct {
 
     /// Runs a coprocess to its end, as the shell has no concurrent processes. Its output
     /// becomes the descriptor in `NAME[0]`, and `NAME[1]` takes input that nothing reads.
-    fn startCoproc(sh: *Shell, index: usize, cmd: *const syntax.Command) Error!void {
+    fn startCoproc(sh: *Shell, index: u32, cmd: *const syntax.Command) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(cmd.coproc != null);
         const o = try sh.gpa.create(Out);
@@ -1322,10 +1324,10 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         const index = sh.frames.items.len - 1;
         switch (sh.frames.items[index].kind) {
-            .program => try sh.stepProgram(index),
-            .list => try sh.stepList(index),
-            .pipeline => try sh.stepPipeline(index),
-            .exec => sh.stepExec(index) catch |e| try sh.failed(e),
+            .program => try sh.stepProgram(@intCast(index)),
+            .list => try sh.stepList(@intCast(index)),
+            .pipeline => try sh.stepPipeline(@intCast(index)),
+            .exec => sh.stepExec(@intCast(index)) catch |e| try sh.failed(e),
             .call => sh.pop(),
             .capture, .subshell => if (!try sh.subshellExit()) sh.pop(),
         }
@@ -1431,7 +1433,7 @@ pub const Shell = struct {
         assert(sh.frames.items.len > 0);
     }
 
-    fn stepProgram(sh: *Shell, index: usize) Error!void {
+    fn stepProgram(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const p = &sh.frames.items[index].kind.program;
@@ -1473,7 +1475,7 @@ pub const Shell = struct {
     }
 
     /// Echoes the lines a command took after prompts, and records them in the history.
-    fn readLines(sh: *Shell, index: usize, from: u32, end: bool) Error!void {
+    fn readLines(sh: *Shell, index: u32, from: u32, end: bool) Error!void {
         assert(sh.frames.items.len <= max_frames);
         const p = &sh.frames.items[index].kind.program;
         const src = p.parser.lex.src;
@@ -1531,7 +1533,7 @@ pub const Shell = struct {
 
     /// Applies history expansion to the next line of a program, as bash does to each line
     /// it reads.
-    fn expandHistory(sh: *Shell, index: usize) Error!void {
+    fn expandHistory(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         const p = &sh.frames.items[index].kind.program;
         const src = p.parser.lex.src;
@@ -1619,7 +1621,7 @@ pub const Shell = struct {
         assert(sh.topFrame().kind == .program);
     }
 
-    fn syntaxError(sh: *Shell, index: usize) Error!void {
+    fn syntaxError(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const p = &sh.frames.items[index].kind.program;
@@ -1643,10 +1645,10 @@ pub const Shell = struct {
         if (p.kind == .main and sh.env.options.interactive and sh.topLevel() and !f.eof) {
             // An interactive shell drops the rest of the line and reads the next one.
             const src = p.parser.lex.src;
-            var offset: usize = 0;
+            var offset: u32 = 0;
             for (0..f.line) |_| {
                 const nl = std.mem.findScalarPos(u8, src, offset, '\n') orelse src.len;
-                offset = @min(nl + 1, src.len);
+                offset = @intCast(@min(nl + 1, src.len));
             }
             p.parser = syntax.Parser.init(p.arena.allocator(), src);
             p.parser.lex.i = @intCast(offset);
@@ -1660,7 +1662,7 @@ pub const Shell = struct {
         sh.pop();
     }
 
-    fn stepList(sh: *Shell, index: usize) Error!void {
+    fn stepList(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const l = &sh.frames.items[index].kind.list;
@@ -1716,7 +1718,7 @@ pub const Shell = struct {
         try sh.push(.{ .exec = .{ .cmd = first } });
     }
 
-    fn stepPipeline(sh: *Shell, index: usize) Error!void {
+    fn stepPipeline(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         var p = &sh.frames.items[index].kind.pipeline;
@@ -1768,13 +1770,13 @@ pub const Shell = struct {
         }
         try sh.push(.{ .exec = .{ .cmd = cmd } });
     }
-    fn execAt(sh: *Shell, index: usize) *Exec {
+    fn execAt(sh: *Shell, index: u32) *Exec {
         assert(index < sh.frames.items.len);
         assert(sh.frames.items[index].kind == .exec);
         return &sh.frames.items[index].kind.exec;
     }
 
-    fn stepExec(sh: *Shell, index: usize) Error!void {
+    fn stepExec(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
@@ -1835,7 +1837,7 @@ pub const Shell = struct {
         return list.items;
     }
 
-    fn startCapture(sh: *Shell, index: usize, raw: Bytes) Error!void {
+    fn startCapture(sh: *Shell, index: u32, raw: Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const a = sh.alloc();
@@ -1886,7 +1888,7 @@ pub const Shell = struct {
         if (isLoop(x.cmd) and x.phase >= 3) sh.loops -|= 1;
     }
 
-    fn setFd(sh: *Shell, index: usize, fd: u32, open: ?Open) Error!void {
+    fn setFd(sh: *Shell, index: u32, fd: u32, open: ?Open) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         if (fd >= max_fd) {
@@ -1898,7 +1900,7 @@ pub const Shell = struct {
         sh.env.fds[fd] = open;
     }
 
-    fn own(sh: *Shell, index: usize, open: Open) Error!Open {
+    fn own(sh: *Shell, index: u32, open: Open) Error!Open {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
@@ -1906,7 +1908,7 @@ pub const Shell = struct {
         return open;
     }
 
-    fn newIn(sh: *Shell, index: usize, data: Bytes) Error!*In {
+    fn newIn(sh: *Shell, index: u32, data: Bytes) Error!*In {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const in = try sh.gpa.create(In);
@@ -1918,7 +1920,7 @@ pub const Shell = struct {
         return in;
     }
 
-    fn newOut(sh: *Shell, index: usize, kind: @FieldType(Out, "kind"), path: Bytes) Error!*Out {
+    fn newOut(sh: *Shell, index: u32, kind: @FieldType(Out, "kind"), path: Bytes) Error!*Out {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const o = try sh.gpa.create(Out);
@@ -1978,7 +1980,7 @@ pub const Shell = struct {
         return sh.readFile(a, path);
     }
 
-    fn redirectTarget(sh: *Shell, index: usize, r: syntax.Redirect) Error!Bytes {
+    fn redirectTarget(sh: *Shell, index: u32, r: syntax.Redirect) Error!Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const a = sh.alloc();
@@ -1992,7 +1994,7 @@ pub const Shell = struct {
         return list[0];
     }
 
-    fn redirect(sh: *Shell, index: usize, r: syntax.Redirect) Error!void {
+    fn redirect(sh: *Shell, index: u32, r: syntax.Redirect) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const a = sh.alloc();
@@ -2048,7 +2050,7 @@ pub const Shell = struct {
         return fd;
     }
 
-    fn duplicate(sh: *Shell, index: usize, fd: u32, r: syntax.Redirect) Error!void {
+    fn duplicate(sh: *Shell, index: u32, fd: u32, r: syntax.Redirect) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const word = try sh.redirectTarget(index, r);
@@ -2068,7 +2070,7 @@ pub const Shell = struct {
         if (move and from != fd) try sh.setFd(index, from, null);
     }
 
-    fn openPath(sh: *Shell, index: usize, fd: u32, op: syntax.RedirectOp, path: Bytes) Error!void {
+    fn openPath(sh: *Shell, index: u32, fd: u32, op: syntax.RedirectOp, path: Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const a = sh.alloc();
@@ -2125,7 +2127,7 @@ pub const Shell = struct {
         if (op == .both or op == .both_append) try sh.setFd(index, 2, .{ .out = o });
     }
 
-    fn begin(sh: *Shell, index: usize) Error!void {
+    fn begin(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
@@ -2176,7 +2178,7 @@ pub const Shell = struct {
         }
     }
 
-    fn resume_(sh: *Shell, index: usize) Error!void {
+    fn resume_(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
@@ -2196,7 +2198,7 @@ pub const Shell = struct {
 
     fn stepIf(
         sh: *Shell,
-        index: usize,
+        index: u32,
         clauses: []const syntax.Clause,
         otherwise: ?[]const Command,
     ) Error!void {
@@ -2231,7 +2233,7 @@ pub const Shell = struct {
 
     fn stepLoop(
         sh: *Shell,
-        index: usize,
+        index: u32,
         until: bool,
         cond: []const Command,
         body: []const Command,
@@ -2261,7 +2263,7 @@ pub const Shell = struct {
         }
     }
 
-    fn stepFor(sh: *Shell, index: usize) Error!void {
+    fn stepFor(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
@@ -2276,7 +2278,7 @@ pub const Shell = struct {
                 x.items = list;
             }
             if (x.items.len == 0) sh.status = 0;
-            x.mark = sh.temp.end_index;
+            x.mark = @intCast(sh.temp.end_index);
             if (f.select) return;
         }
         if (f.select) return builtins.selectStep(sh, index);
@@ -2296,7 +2298,7 @@ pub const Shell = struct {
         try sh.push(.{ .list = .{ .cmds = f.body } });
     }
 
-    fn arithText(sh: *Shell, index: usize, text: Bytes) Error!i64 {
+    fn arithText(sh: *Shell, index: u32, text: Bytes) Error!i64 {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
@@ -2306,7 +2308,7 @@ pub const Shell = struct {
 
     fn stepArithFor(
         sh: *Shell,
-        index: usize,
+        index: u32,
         init: Bytes,
         cond: Bytes,
         step_: Bytes,
@@ -2318,7 +2320,7 @@ pub const Shell = struct {
         switch (x.step) {
             0 => {
                 x.step = 1;
-                x.mark = sh.temp.end_index;
+                x.mark = @intCast(sh.temp.end_index);
                 sh.status = 0;
                 if (std.mem.trim(u8, init, " \t\n").len > 0) _ = try sh.arithText(index, init);
             },
@@ -2345,7 +2347,7 @@ pub const Shell = struct {
 
     fn stepCase(
         sh: *Shell,
-        index: usize,
+        index: u32,
         word: syntax.Word,
         items: []const syntax.CaseItem,
     ) Error!void {
@@ -2566,7 +2568,7 @@ pub const Shell = struct {
         }
         return items.items;
     }
-    fn simple(sh: *Shell, index: usize) Error!void {
+    fn simple(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const a = sh.alloc();
@@ -2616,7 +2618,7 @@ pub const Shell = struct {
     pub const Lookup = struct { functions: bool = true, builtins: bool = true };
 
     /// Runs a command by name: a function, a builtin, a utility, the host or a script.
-    pub fn dispatch(sh: *Shell, index: usize, argv: []const Bytes, options: Lookup) Error!void {
+    pub fn dispatch(sh: *Shell, index: u32, argv: []const Bytes, options: Lookup) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(argv.len > 0);
         const name = argv[0];
@@ -2642,7 +2644,7 @@ pub const Shell = struct {
 
     /// Runs a command that may push frames: a status ends the command, and null leaves the
     /// frames it pushed to run.
-    fn runner(sh: *Shell, index: usize, r: builtins.Builtin, argv: []const Bytes) Error!void {
+    fn runner(sh: *Shell, index: u32, r: builtins.Builtin, argv: []const Bytes) Error!void {
         assert(argv.len > 0);
         assert(index < sh.frames.items.len);
         if (try r(sh, index, argv)) |status| return sh.finish(status);
@@ -2661,7 +2663,7 @@ pub const Shell = struct {
         return std.mem.eql(u8, base, "bash") or std.mem.eql(u8, base, "sh");
     }
 
-    fn external(sh: *Shell, index: usize, argv: []const Bytes) Error!void {
+    fn external(sh: *Shell, index: u32, argv: []const Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const a = sh.alloc();
@@ -2776,7 +2778,7 @@ pub const Shell = struct {
         return list.items;
     }
 
-    fn callHost(sh: *Shell, index: usize, argv: []const Bytes) Error!bool {
+    fn callHost(sh: *Shell, index: u32, argv: []const Bytes) Error!bool {
         assert(sh.frames.items.len <= max_frames);
         const host = sh.host orelse return false;
         const a = sh.alloc();
@@ -2801,7 +2803,7 @@ pub const Shell = struct {
         return true;
     }
 
-    fn utility(sh: *Shell, index: usize, argv: []const Bytes) Error!void {
+    fn utility(sh: *Shell, index: u32, argv: []const Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         _ = index;
@@ -2850,7 +2852,7 @@ pub const Shell = struct {
         sh.finish(result.status);
     }
 
-    fn callFunction(sh: *Shell, index: usize, f: Function, argv: []const Bytes) Error!void {
+    fn callFunction(sh: *Shell, index: u32, f: Function, argv: []const Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         _ = index;
@@ -3200,7 +3202,7 @@ pub const Shell = struct {
 
     /// Runs `bash ARGS` as a new shell process on a copy of the state, with only exported
     /// variables.
-    fn nestedShell(sh: *Shell, index: usize, args: []const Bytes) Error!void {
+    fn nestedShell(sh: *Shell, index: u32, args: []const Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         _ = index;
@@ -3305,7 +3307,7 @@ pub const Shell = struct {
         sh.freeOut(sh.stderr);
         sh.* = undefined;
     }
-    pub fn execAtSubs(sh: *Shell, index: usize) []const Sub {
+    pub fn execAtSubs(sh: *Shell, index: u32) []const Sub {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         if (index >= sh.frames.items.len or sh.frames.items[index].kind != .exec) return &.{};

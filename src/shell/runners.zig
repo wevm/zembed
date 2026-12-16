@@ -53,10 +53,10 @@ fn run(sh: *Shell, s: *std.ArrayList(u8), command: []const Bytes) Error!?u8 {
 }
 
 /// Runs `nohup`: the command runs as it is, since no descriptor is a terminal.
-pub fn nohup(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn nohup(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var k: usize = 1;
+    var k: u32 = 1;
     if (k < argv.len and eql(argv[k], "--")) k += 1;
     if (k >= argv.len) {
         fail(sh, "nohup", "missing operand", .{});
@@ -69,11 +69,11 @@ pub fn nohup(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 
 /// Runs `nice` and `stdbuf`, whose effects the shell does not model. `nice` alone prints
 /// the niceness, 0.
-pub fn nice(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn nice(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const stdbuf = eql(argv[0], "stdbuf");
-    var k: usize = 1;
+    var k: u32 = 1;
     while (k < argv.len and argv[k].len > 1 and argv[k][0] == '-') : (k += 1) {
         if (eql(argv[k], "--")) {
             k += 1;
@@ -106,7 +106,7 @@ const Env = struct {
 };
 
 /// Runs `env`: prints the environment, or runs a command in a changed one.
-pub fn env(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn env(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const a = sh.alloc();
@@ -190,7 +190,7 @@ fn envArgs(sh: *Shell, argv: []const Bytes, e: *Env) Error!?u8 {
     const a = sh.alloc();
     var words: std.ArrayList(Bytes) = .empty;
     try words.appendSlice(a, argv[1..]);
-    var k: usize = 0;
+    var k: u32 = 0;
     for (0..4096) |_| {
         if (k >= words.items.len) break;
         const w = words.items[k];
@@ -265,7 +265,7 @@ fn splitString(sh: *Shell, text: Bytes) Error![]const Bytes {
     var cur: std.ArrayList(u8) = .empty;
     var has = false;
     var quote: u8 = 0;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < text.len) : (i += 1) {
         const c = text[i];
         if (quote == '\'' and c != '\'') {
@@ -287,7 +287,7 @@ fn splitString(sh: *Shell, text: Bytes) Error![]const Bytes {
         if (c == '$' and i + 1 < text.len and text[i + 1] == '{') {
             const close = std.mem.findScalarPos(u8, text, i, '}') orelse text.len;
             try cur.appendSlice(a, sh.scalar(text[i + 2 .. close]) orelse "");
-            i = close;
+            i = @intCast(close);
             continue;
         }
         if (c != '\\' or i + 1 >= text.len) {

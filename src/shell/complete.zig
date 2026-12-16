@@ -239,15 +239,15 @@ fn specialName(c: u8) Bytes {
     };
 }
 
-fn find(sh: *Shell, name: Bytes) ?usize {
+fn find(sh: *Shell, name: Bytes) ?u32 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
-    for (sh.completion.names.items, 0..) |n, k| if (std.mem.eql(u8, n, name)) return k;
+    for (sh.completion.names.items, 0..) |n, k| if (std.mem.eql(u8, n, name)) return @intCast(k);
     return null;
 }
 
 /// The `complete` builtin.
-pub fn complete(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn complete(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const p = try parse(sh, "complete", argv);
@@ -377,7 +377,7 @@ fn single(a: Allocator, s: Bytes) Error!Bytes {
 }
 
 /// The `compopt` builtin. Outside a completion function it changes named specifications.
-pub fn compopt(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn compopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var on: u8 = 0;
@@ -433,7 +433,7 @@ pub fn compopt(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 }
 
 /// The `compgen` builtin: prints the matches of a specification for one word.
-pub fn compgen(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn compgen(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const p = try parse(sh, "compgen", argv);
@@ -503,7 +503,7 @@ fn filter(sh: *Shell, out: *std.ArrayList(Bytes), raw: Bytes, word: Bytes) Error
     const negate = raw.len > 0 and raw[0] == '!' and !ext;
     const body = if (negate) raw[1..] else raw;
     var built: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < body.len) : (i += 1) {
         if (body[i] == '\\' and i + 1 < body.len) {
             try built.appendSlice(a, body[i .. i + 2]);
@@ -514,7 +514,7 @@ fn filter(sh: *Shell, out: *std.ArrayList(Bytes), raw: Bytes, word: Bytes) Error
     }
     const text = built.items;
     const pattern = try glob.compile(a, text, null, sh.env.options.extglob);
-    var k: usize = 0;
+    var k: u32 = 0;
     while (k < out.items.len) {
         const hit = try glob.matches(a, pattern, out.items[k], false);
         if (hit != negate) _ = out.orderedRemove(k) else k += 1;
@@ -662,7 +662,7 @@ pub fn disabled(sh: *Shell, name: Bytes) bool {
 }
 
 /// The `enable` builtin: turns builtins off with `-n` and on again, and lists them.
-pub fn enable(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn enable(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var off = false;

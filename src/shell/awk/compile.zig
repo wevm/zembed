@@ -80,7 +80,7 @@ const Open = struct {
 pub const Compiler = struct {
     a: Allocator,
     toks: []const lex.Token,
-    i: usize = 0,
+    i: u32 = 0,
     out: std.ArrayList(code.Inst) = .empty,
     nums: std.ArrayList(f64) = .empty,
     strs: std.ArrayList(Bytes) = .empty,
@@ -109,7 +109,7 @@ pub const Compiler = struct {
         return c.toks[c.i].tag;
     }
 
-    fn peekAt(c: *const Compiler, k: usize) Tag {
+    fn peekAt(c: *const Compiler, k: u32) Tag {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         const j = @min(c.i + k, c.toks.len - 1);
@@ -327,13 +327,13 @@ pub const Compiler = struct {
     fn action(c: *Compiler) Error!void {
         assert(c.peek() == .lbrace);
         const base = c.opens.items.len;
-        try c.statements(base);
+        try c.statements(@intCast(base));
         assert(c.opens.items.len == base);
         _ = try c.emit(.done, 0, 0);
     }
 
     /// Compiles statements until the construct open at depth `base` closes.
-    fn statements(c: *Compiler, base: usize) Error!void {
+    fn statements(c: *Compiler, base: u32) Error!void {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         for (0..c.toks.len * 2 + 2) |_| {
@@ -365,7 +365,7 @@ pub const Compiler = struct {
     }
 
     /// Closes the constructs a finished statement completes, innermost first.
-    fn finished(c: *Compiler, base: usize) Error!void {
+    fn finished(c: *Compiler, base: u32) Error!void {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         for (0..c.opens.items.len + 1) |_| {
@@ -656,20 +656,20 @@ pub const Compiler = struct {
         var want = true;
         for (0..c.toks.len * 4 + 4) |_| {
             if (want) {
-                try c.operand(options, base, start);
+                try c.operand(options, @intCast(base), start);
                 want = c.expecting;
                 continue;
             }
-            const more = try c.operator(options, base);
+            const more = try c.operator(options, @intCast(base));
             if (!more) break;
             want = c.expecting;
         } else return error.Syntax;
-        try c.unwind(base);
+        try c.unwind(@intCast(base));
         assert(c.ops.items.len == base);
     }
 
     /// Pops and emits operators down to `base`. A bracket still open is an error.
-    fn unwind(c: *Compiler, base: usize) Error!void {
+    fn unwind(c: *Compiler, base: u32) Error!void {
         assert(c.i <= c.toks.len);
         while (c.ops.items.len > base) {
             if (c.ops.items[c.ops.items.len - 1].marker()) return error.Syntax;
@@ -701,7 +701,7 @@ pub const Compiler = struct {
     }
 
     /// Pops operators that bind tighter than `p`, or as tight when `left` associates.
-    fn popAbove(c: *Compiler, base: usize, p: u8, left: bool) Error!void {
+    fn popAbove(c: *Compiler, base: u32, p: u8, left: bool) Error!void {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         while (c.ops.items.len > base) {
@@ -713,20 +713,20 @@ pub const Compiler = struct {
     }
 
     /// Whether the operator stack above `base` holds no open bracket.
-    fn topLevel(c: *const Compiler, base: usize) bool {
+    fn topLevel(c: *const Compiler, base: u32) bool {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         for (c.ops.items[base..]) |e| if (e.marker()) return false;
         return true;
     }
 
-    fn nearestMarker(c: *const Compiler, base: usize) ?usize {
+    fn nearestMarker(c: *const Compiler, base: u32) ?u32 {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         var k = c.ops.items.len;
         while (k > base) {
             k -= 1;
-            if (c.ops.items[k].marker()) return k;
+            if (c.ops.items[k].marker()) return @intCast(k);
         }
         return null;
     }
@@ -737,7 +737,7 @@ pub const Compiler = struct {
         assert(c.ops.items.len > 0);
     }
 
-    fn operand(c: *Compiler, options: ExprOptions, base: usize, start: u32) Error!void {
+    fn operand(c: *Compiler, options: ExprOptions, base: u32, start: u32) Error!void {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         const t = c.advance();
@@ -830,7 +830,7 @@ pub const Compiler = struct {
     }
 
     /// Compiles the token after an operand. Returns false when the expression ends there.
-    fn operator(c: *Compiler, options: ExprOptions, base: usize) Error!bool {
+    fn operator(c: *Compiler, options: ExprOptions, base: u32) Error!bool {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         const t = c.peek();
@@ -879,7 +879,7 @@ pub const Compiler = struct {
         return true;
     }
 
-    fn less(c: *Compiler, base: usize) Error!bool {
+    fn less(c: *Compiler, base: u32) Error!bool {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         _ = c.advance();
@@ -896,7 +896,7 @@ pub const Compiler = struct {
         return true;
     }
 
-    fn pipe(c: *Compiler, options: ExprOptions, base: usize) Error!bool {
+    fn pipe(c: *Compiler, options: ExprOptions, base: u32) Error!bool {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         if (c.peekAt(1) != .kw_getline) {
@@ -914,7 +914,7 @@ pub const Compiler = struct {
         return true;
     }
 
-    fn inArray(c: *Compiler, base: usize) Error!bool {
+    fn inArray(c: *Compiler, base: u32) Error!bool {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         _ = c.advance();
@@ -927,7 +927,7 @@ pub const Compiler = struct {
         return true;
     }
 
-    fn ternary(c: *Compiler, base: usize, question: bool) Error!bool {
+    fn ternary(c: *Compiler, base: u32, question: bool) Error!bool {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         if (question) {
@@ -954,7 +954,7 @@ pub const Compiler = struct {
         return true;
     }
 
-    fn comma(c: *Compiler, base: usize) Error!bool {
+    fn comma(c: *Compiler, base: u32) Error!bool {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         const m = c.nearestMarker(base) orelse return false;
@@ -965,7 +965,7 @@ pub const Compiler = struct {
         return true;
     }
 
-    fn close(c: *Compiler, options: ExprOptions, base: usize, t: Tag) Error!bool {
+    fn close(c: *Compiler, options: ExprOptions, base: u32, t: Tag) Error!bool {
         assert(c.i <= c.toks.len);
         assert(c.toks.len > 0);
         _ = options;

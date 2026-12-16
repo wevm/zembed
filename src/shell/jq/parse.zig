@@ -150,7 +150,7 @@ const Op = struct {
 pub const Parser = struct {
     a: Allocator,
     toks: []const lex.Token,
-    i: usize = 0,
+    i: u32 = 0,
     nodes: std.ArrayList(Node) = .empty,
     lists: std.ArrayList(u32) = .empty,
     patterns: std.ArrayList(Pattern) = .empty,
@@ -166,7 +166,7 @@ pub const Parser = struct {
         return p.toks[p.i].tag;
     }
 
-    fn peekAt(p: *const Parser, k: usize) lex.Token {
+    fn peekAt(p: *const Parser, k: u32) lex.Token {
         assert(p.i < p.toks.len);
         assert(p.toks.len > 0);
         return p.toks[@min(p.i + k, p.toks.len - 1)];
@@ -686,7 +686,7 @@ pub const Parser = struct {
                 const has_else = m.kind == .if_else;
                 const items = m.items.items;
                 var rest: u32 = if (has_else) items[items.len - 1] else none;
-                var k: usize = if (has_else) items.len - 1 else items.len;
+                var k: u32 = @intCast(if (has_else) items.len - 1 else items.len);
                 while (k >= 2) : (k -= 2) {
                     rest = try p.node(
                         .{ .kind = .if_, .a = items[k - 2], .b = items[k - 1], .c = rest },
@@ -851,7 +851,7 @@ pub const Parser = struct {
         const value = try p.node(.{ .kind = .variable, .s = "__alt_v" });
         const input = try p.node(.{ .kind = .variable, .s = "__alt_in" });
         var chain = try p.node(.{ .kind = .as, .a = value, .b = body, .c = rest[rest.len - 1] });
-        var k: usize = rest.len;
+        var k: u32 = @intCast(rest.len);
         while (k > 0) : (k -= 1) {
             const pat = if (k == 1) first else rest[k - 2];
             const next = try p.node(.{ .kind = .pipe, .a = input, .b = chain });

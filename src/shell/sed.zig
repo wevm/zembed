@@ -71,7 +71,7 @@ const Parser = struct {
     sh: *Shell,
     o: *const Options,
     src: Bytes,
-    i: usize = 0,
+    i: u32 = 0,
     cmds: std.ArrayList(Cmd) = .empty,
     blocks: std.ArrayList(u32) = .empty,
     last_re: ?regex.Regex = null,
@@ -175,7 +175,7 @@ const Parser = struct {
     }
 };
 
-fn bracketEnd(src: Bytes, open: usize) usize {
+fn bracketEnd(src: Bytes, open: u32) u32 {
     assert(src.len <= max_len);
     assert(src.len <= max_len);
     var i = open + 1;
@@ -185,13 +185,13 @@ fn bracketEnd(src: Bytes, open: usize) usize {
         const class = i + 1 < src.len and std.mem.findScalar(u8, ":.=", src[i + 1]) != null;
         if (src[i] == '[' and class) {
             const close = std.mem.indexOfPos(u8, src, i + 2, &.{ src[i + 1], ']' }) orelse
-                return src.len;
-            i = close + 1;
+                return @intCast(src.len);
+            i = @intCast(close + 1);
             continue;
         }
         if (src[i] == ']') return i + 1;
     }
-    return src.len;
+    return @intCast(src.len);
 }
 
 /// Turns `\n` and `\t` in an expression into the bytes they name.
@@ -199,7 +199,7 @@ fn escapes(a: Allocator, text: Bytes) Error!Bytes {
     assert(text.len <= max_len);
     if (std.mem.findScalar(u8, text, '\\') == null) return text;
     var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < text.len) : (i += 1) {
         if (text[i] == '\\' and i + 1 < text.len) {
             const n = text[i + 1];
@@ -445,7 +445,7 @@ const Exec = struct {
     o: *const Options,
     cmds: []Cmd,
     input: Input,
-    pos: usize = 0,
+    pos: u32 = 0,
     lineno: u64 = 0,
     out: *std.ArrayList(u8),
     pattern: std.ArrayList(u8) = .empty,
@@ -574,7 +574,7 @@ fn replacement(
     const s = x.pattern.items;
     var mode: u8 = 0;
     var once: u8 = 0;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < repl.len) : (i += 1) {
         const c = repl[i];
         if (c == '&') {
@@ -613,10 +613,10 @@ fn substitute(x: *Exec, cmd: *const Cmd) Error!bool {
     x.last_re = re;
     const s = x.pattern.items;
     var out: std.ArrayList(u8) = .empty;
-    var from: usize = 0;
-    var copied: usize = 0;
+    var from: u32 = 0;
+    var copied: u32 = 0;
     var count: u64 = 0;
-    var prev_end: ?usize = null;
+    var prev_end: ?u32 = null;
     var done = false;
     while (from <= s.len) {
         const caps = (try regex.searchAt(a, re, s, from)) orelse break;
@@ -655,7 +655,7 @@ fn listLine(x: *Exec) Error!void {
     assert(x.pattern.items.len <= max_len);
     const a = x.sh.alloc();
     var line: std.ArrayList(u8) = .empty;
-    var width: usize = 0;
+    var width: u32 = 0;
     for (x.pattern.items) |c| {
         const piece = switch (c) {
             '\\' => "\\\\",
@@ -673,7 +673,7 @@ fn listLine(x: *Exec) Error!void {
             width = 0;
         }
         try line.appendSlice(a, piece);
-        width += piece.len;
+        width += @intCast(piece.len);
     }
     try line.appendSlice(a, "$");
     try x.emit(line.items, true);
@@ -837,7 +837,7 @@ fn runStream(x: *Exec) Error!void {
         x.replaced = false;
         var pc: u32 = 0;
         var flow: Flow = .end_print;
-        var steps: usize = 0;
+        var steps: u32 = 0;
         while (pc < x.cmds.len) : (steps += 1) {
             if (steps > bound * (x.input.lines.len + 1)) return error.Limit;
             flow = try step(x, &pc);
@@ -936,7 +936,7 @@ fn option(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
         }
         return 0;
     }
-    var k: usize = 1;
+    var k: u32 = 1;
     while (k < arg.len) : (k += 1) {
         const c = arg[k];
         switch (c) {

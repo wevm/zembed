@@ -80,7 +80,7 @@ fn sizeArg(text: Bytes) ?Size {
         s.op = if (t[0] == '+') .at_least else .at_most;
         t = t[1..];
     }
-    var k: usize = 0;
+    var k: u32 = 0;
     while (k < t.len and std.ascii.isDigit(t[k])) k += 1;
     if (k == 0 or k == t.len) return null;
     const n = std.fmt.parseInt(u64, t[0..k], 10) catch return null;
@@ -251,7 +251,7 @@ fn takesValue(name: Bytes) bool {
 }
 
 /// Reads a command after `-x` or `-X` up to `;` or the end.
-fn command(argv: []const Bytes, i: *usize) []const Bytes {
+fn command(argv: []const Bytes, i: *u32) []const Bytes {
     assert(argv.len <= max_len);
     const start = i.* + 1;
     var end = start;
@@ -265,7 +265,7 @@ fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) Error!?
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     var positional: std.ArrayList(Bytes) = .empty;
-    var i: usize = 1;
+    var i: u32 = 1;
     var dashdash = false;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
@@ -298,12 +298,12 @@ fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) Error!?
     return null;
 }
 
-fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize) Error!?u8 {
+fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *u32) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const arg = argv[i.*];
     if (arg[1] != '-') {
-        var k: usize = 1;
+        var k: u32 = 1;
         while (k < arg.len) : (k += 1) {
             const name = shortName(arg[k]);
             if (name.len == 0) return fail(sh, "unexpected argument '-{c}' found", .{arg[k]});
@@ -354,7 +354,7 @@ fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize)
 
 fn hasUpper(p: Bytes) bool {
     assert(p.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < p.len) : (i += 1) {
         if (p[i] == '\\') {
             i += 1;
@@ -393,7 +393,7 @@ fn compile(a: Allocator, o: *const Options, p: Bytes) regex.Error!regex.Regex {
             text = text[4..];
             inline_fold = true;
         }
-        var i: usize = 0;
+        var i: u32 = 0;
         while (i < text.len) : (i += 1) {
             if (text[i] == '\\' and i + 1 < text.len and text[i + 1] == 'd') {
                 try out.appendSlice(a, "[0-9]");
@@ -552,7 +552,7 @@ fn placeholders(a: Allocator, arg: Bytes, path: Bytes) Allocator.Error!?Bytes {
     assert(path.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
     var any = false;
-    var i: usize = 0;
+    var i: u32 = 0;
     const forms = [_]Bytes{ "{/.}", "{//}", "{/}", "{.}", "{}" };
     outer: while (i < arg.len) {
         for (forms) |f| if (std.mem.startsWith(u8, arg[i..], f)) {
@@ -568,7 +568,7 @@ fn placeholders(a: Allocator, arg: Bytes, path: Bytes) Allocator.Error!?Bytes {
                 else => path,
             };
             try out.appendSlice(a, v);
-            i += f.len;
+            i += @intCast(f.len);
             continue :outer;
         };
         try out.append(a, arg[i]);
@@ -651,7 +651,7 @@ fn formatted(a: Allocator, f: Bytes, path: Bytes) Allocator.Error!Bytes {
     assert(f.len <= max_len);
     assert(path.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < f.len) {
         if (std.mem.startsWith(u8, f[i..], "{{") or std.mem.startsWith(u8, f[i..], "}}")) {
             try out.append(a, f[i]);
@@ -664,7 +664,7 @@ fn formatted(a: Allocator, f: Bytes, path: Bytes) Allocator.Error!Bytes {
             const followed = close.? + 1 < f.len and f[close.? + 1] == '}';
             if (!followed) if (try placeholders(a, token, path)) |v| {
                 try out.appendSlice(a, v);
-                i = close.? + 1;
+                i = @intCast(close.? + 1);
                 continue;
             };
         }
@@ -758,9 +758,9 @@ fn regexError(sh: *Shell, p: Bytes) void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
-    var depth: usize = 0;
-    var first: usize = 0;
-    var k: usize = 0;
+    var depth: u32 = 0;
+    var first: u32 = 0;
+    var k: u32 = 0;
     while (k < p.len) : (k += 1) switch (p[k]) {
         '\\' => k += 1,
         '(' => {

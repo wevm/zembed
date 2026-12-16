@@ -39,7 +39,7 @@ fn usage(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
 
 fn parseArgs(sh: *Shell, a: std.mem.Allocator, argv: []const Bytes, o: *Options) !?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
-    var i: usize = 1;
+    var i: u32 = 1;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
         if (std.mem.eql(u8, arg, "--")) {
@@ -183,7 +183,7 @@ fn setup(vm: *Vm, o: *const Options) vmod.Error!void {
 fn fieldSep(a: std.mem.Allocator, f: Bytes) !Bytes {
     assert(f.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < f.len) {
         if (f[i] == '\\' and i + 1 < f.len) {
             i += 1 + try lex.escape(a, &out, f[i + 1 ..]);
@@ -213,7 +213,7 @@ fn records(vm: *Vm) vmod.Error!bool {
         const rec = try io.nextMain(vm) orelse return false;
         try vm.setRecord(rec);
         for (vm.p.rules, 0..) |rule, k| {
-            const out = try apply(vm, rule, k) orelse continue;
+            const out = try apply(vm, rule, @intCast(k)) orelse continue;
             switch (out) {
                 .done => continue,
                 .next => break,
@@ -229,7 +229,7 @@ fn records(vm: *Vm) vmod.Error!bool {
 }
 
 /// Runs one rule on the record. Returns the action's outcome, or null when it did not run.
-fn apply(vm: *Vm, rule: code.Rule, k: usize) vmod.Error!?vmod.Outcome {
+fn apply(vm: *Vm, rule: code.Rule, k: u32) vmod.Error!?vmod.Outcome {
     switch (rule.kind) {
         .always => {},
         .expr => switch (try vm.matched(rule.pat1)) {

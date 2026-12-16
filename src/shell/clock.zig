@@ -75,7 +75,7 @@ pub fn strftime(
 ) Allocator.Error!void {
     assert(fmt.len <= max_len);
     const t = civil(epoch);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < fmt.len) : (i += 1) {
         if (fmt[i] != '%' or i + 1 >= fmt.len) {
             try out.append(a, fmt[i]);
@@ -86,7 +86,7 @@ pub fn strftime(
             try conversion(a, out, fmt[i], t, epoch);
             continue;
         };
-        var k: usize = 0;
+        var k: u32 = 0;
         while (k < parts.len) : (k += 1) {
             if (parts[k] != '%') {
                 try out.append(a, parts[k]);

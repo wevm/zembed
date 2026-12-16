@@ -299,7 +299,7 @@ fn heredoc(src: Bytes, i: u32, top: *Context) Step {
 /// not fit the buffer.
 fn plainWord(buf: *[256]u8, raw: Bytes) ?Bytes {
     assert(raw.len <= max_len);
-    var n: usize = 0;
+    var n: u32 = 0;
     var quote: u8 = 0;
     for (raw, 0..) |c, k| {
         if (quote != 0 and c == quote) {
@@ -1359,13 +1359,13 @@ const cond_binary = std.StaticStringMap(void).initComptime(.{
 /// Checks the grammar of `[[ ]]` as bash's parser does. Returns the index of the token
 /// where it fails, the token count when it fails at `]]`, or null when it holds. A newline
 /// may come only where an expression starts.
-fn badCond(tokens: []const CondToken, breaks: []const bool, closing_break: bool) ?usize {
+fn badCond(tokens: []const CondToken, breaks: []const bool, closing_break: bool) ?u32 {
     assert(tokens.len <= max_len);
     assert(tokens.len == breaks.len);
     const State = enum { start, word, term };
     var state: State = .start;
     var depth: u32 = 0;
-    var k: usize = 0;
+    var k: u32 = 0;
     while (k < tokens.len) : (k += 1) {
         const t = tokens[k];
         const raw = t.word.raw;
@@ -1382,7 +1382,7 @@ fn badCond(tokens: []const CondToken, breaks: []const bool, closing_break: bool)
                     state = .word;
                     continue;
                 }
-                if (k + 1 >= tokens.len) return tokens.len;
+                if (k + 1 >= tokens.len) return @intCast(tokens.len);
                 // A unary operator takes the next word as its operand, even `==`.
                 const next = tokens[k + 1];
                 const bang = next.op and std.mem.eql(u8, next.word.raw, "!");
@@ -1413,7 +1413,8 @@ fn badCond(tokens: []const CondToken, breaks: []const bool, closing_break: bool)
             },
         }
     }
-    if (state == .start or depth > 0 or (closing_break and state == .word)) return tokens.len;
+    const open = state == .start or depth > 0 or (closing_break and state == .word);
+    if (open) return @intCast(tokens.len);
     return null;
 }
 

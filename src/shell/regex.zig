@@ -568,7 +568,7 @@ const Vm = struct {
 pub fn fromBasic(a: Allocator, src: Bytes) Error!Bytes {
     assert(src.len <= max_len);
     var out: std.ArrayList(u8) = .empty;
-    var i: usize = 0;
+    var i: u32 = 0;
     var start = true;
     while (i < src.len) : (i += 1) {
         const c = src[i];
@@ -605,7 +605,7 @@ pub fn fromBasic(a: Allocator, src: Bytes) Error!Bytes {
     return out.items;
 }
 
-fn bracketEnd(src: Bytes, open: usize) usize {
+fn bracketEnd(src: Bytes, open: u32) u32 {
     assert(src.len <= max_len);
     assert(src.len <= max_len);
     var i = open + 1;
@@ -616,13 +616,13 @@ fn bracketEnd(src: Bytes, open: usize) usize {
             src[i + 1] == '='))
         {
             const close = std.mem.indexOfPos(u8, src, i + 2, &.{ src[i + 1], ']' }) orelse
-                return src.len;
-            i = close + 1;
+                return @intCast(src.len);
+            i = @intCast(close + 1);
             continue;
         }
         if (src[i] == ']') return i + 1;
     }
-    return src.len;
+    return @intCast(src.len);
 }
 
 /// Finds the leftmost-longest match. Returns each group's span, null for an unset group.
@@ -634,7 +634,7 @@ pub fn search(a: Allocator, re: Regex, s: Bytes) Error!?[]const ?Span {
 
 /// Finds the leftmost-longest match that starts at or after `from`, with `^` and word
 /// assertions still reading the whole string.
-pub fn searchAt(a: Allocator, re: Regex, s: Bytes, from: usize) Error!?[]const ?Span {
+pub fn searchAt(a: Allocator, re: Regex, s: Bytes, from: u32) Error!?[]const ?Span {
     assert(s.len <= max_len);
     assert(s.len <= max_len);
     const ncap = (re.groups + 1) * 2;

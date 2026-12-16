@@ -62,7 +62,7 @@ pub const ParseError = error{ OutOfMemory, Invalid };
 pub const Reader = struct {
     a: Allocator,
     src: Bytes,
-    i: usize = 0,
+    i: u32 = 0,
     /// The message of the last error, as jq words it.
     message: Bytes = "",
     consumed: bool = false,
@@ -338,7 +338,7 @@ pub fn literal(a: Allocator, text: Bytes) Allocator.Error!Value {
 /// Spells a literal as decNumber's to-scientific-string does.
 fn canonical(a: Allocator, text: Bytes) Allocator.Error!Bytes {
     assert(text.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     const negative = text.len > 0 and text[0] == '-';
     if (negative) i = 1;
     assert(i <= text.len);
@@ -365,7 +365,7 @@ fn canonical(a: Allocator, text: Bytes) Allocator.Error!Bytes {
     if (exp < 0 and adjusted >= -6) {
         const point = n + exp;
         if (point > 0) {
-            const k: usize = @intCast(point);
+            const k: u32 = @intCast(point);
             return std.mem.concat(a, u8, &.{ sign, coef.items[0..k], ".", coef.items[k..] });
         }
         const zeros = try a.alloc(u8, @intCast(-point));
@@ -453,7 +453,7 @@ pub fn writeString(a: Allocator, out: *std.ArrayList(u8), s: Bytes, ascii: bool)
     assert(s.len <= max_len);
     try out.append(a, '"');
     assert(out.items.len > 0);
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < s.len) {
         const c = s[i];
         if (c < 0x80) {
@@ -478,7 +478,7 @@ pub fn writeString(a: Allocator, out: *std.ArrayList(u8), s: Bytes, ascii: bool)
             std.unicode.utf8Decode(s[i .. i + len]) catch null
         else
             null;
-        const step: usize = if (cp != null) len else 1;
+        const step: u32 = if (cp != null) len else 1;
         const code = cp orelse 0xfffd;
         if (ascii) {
             if (code >= 0x10000) {
@@ -497,7 +497,7 @@ pub fn writeString(a: Allocator, out: *std.ArrayList(u8), s: Bytes, ascii: bool)
     try out.append(a, '"');
 }
 
-const Frame = struct { v: Value, k: usize = 0, keys: ?[]const usize = null };
+const Frame = struct { v: Value, k: u32 = 0, keys: ?[]const u32 = null };
 
 /// Appends a value as JSON. A zero indent without a tab prints compactly.
 pub fn write(a: Allocator, out: *std.ArrayList(u8), root: Value, options: PrintOptions) !void {
@@ -511,7 +511,7 @@ pub fn write(a: Allocator, out: *std.ArrayList(u8), root: Value, options: PrintO
         const n = if (f.v == .array) f.v.array.len else f.v.object.len;
         assert(f.k <= n);
         if (f.k >= n) {
-            try newline(a, out, stack.items.len - 1, options);
+            try newline(a, out, @intCast(stack.items.len - 1), options);
             if (options.color) try out.appendSlice(a, box);
             try out.append(a, if (f.v == .array) ']' else '}');
             if (options.color) try out.appendSlice(a, reset);
@@ -521,7 +521,7 @@ pub fn write(a: Allocator, out: *std.ArrayList(u8), root: Value, options: PrintO
         }
         if (f.k > 0) {
             try out.append(a, ',');
-            try newline(a, out, stack.items.len, options);
+            try newline(a, out, @intCast(stack.items.len), options);
         }
         const idx = if (f.keys) |ks| ks[f.k] else f.k;
         f.k += 1;
@@ -544,7 +544,7 @@ fn pretty(options: PrintOptions) bool {
     return options.tab or options.indent > 0;
 }
 
-fn newline(a: Allocator, out: *std.ArrayList(u8), depth: usize, options: PrintOptions) !void {
+fn newline(a: Allocator, out: *std.ArrayList(u8), depth: u32, options: PrintOptions) !void {
     assert(depth <= max_len);
     if (!pretty(options)) return;
     try out.append(a, '\n');
@@ -589,7 +589,7 @@ fn scalarOrOpen(
                 ) else null;
                 try stack.append(a, .{ .v = v, .keys = keys });
                 assert(stack.items.len > 0);
-                try newline(a, out, stack.items.len, options);
+                try newline(a, out, @intCast(stack.items.len), options);
                 return;
             }
         },
@@ -597,20 +597,20 @@ fn scalarOrOpen(
     if (col != null) try out.appendSlice(a, "\x1b[0m");
 }
 
-pub fn sortedKeys(a: Allocator, pairs: []const Pair) ![]const usize {
+pub fn sortedKeys(a: Allocator, pairs: []const Pair) ![]const u32 {
     assert(pairs.len <= max_len);
-    const idx = try a.alloc(usize, pairs.len);
+    const idx = try a.alloc(u32, pairs.len);
     assert(idx.len == pairs.len);
-    for (idx, 0..) |*x, k| x.* = k;
+    for (idx, 0..) |*x, k| x.* = @intCast(k);
     const Ctx = struct {
         pairs: []const Pair,
-        fn less(ctx: @This(), p: usize, q: usize) bool {
+        fn less(ctx: @This(), p: u32, q: u32) bool {
             assert(p < ctx.pairs.len);
             assert(q < ctx.pairs.len);
             return std.mem.order(u8, ctx.pairs[p].key, ctx.pairs[q].key) == .lt;
         }
     };
-    std.sort.pdq(usize, idx, Ctx{ .pairs = pairs }, Ctx.less);
+    std.sort.pdq(u32, idx, Ctx{ .pairs = pairs }, Ctx.less);
     return idx;
 }
 

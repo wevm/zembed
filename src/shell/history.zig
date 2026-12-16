@@ -77,7 +77,7 @@ pub fn record(sh: *Shell, line: Bytes) Error!void {
         return;
     if (try ignored(sh, line)) return;
     if (control(sh, "erasedups")) {
-        var k: usize = 0;
+        var k: u32 = 0;
         while (k < list.lines.items.len) {
             if (std.mem.eql(u8, list.lines.items[k], line)) {
                 sh.gpa.free(list.lines.orderedRemove(k));
@@ -238,7 +238,7 @@ fn parse(sh: *Shell, argv: []const Bytes) Parsed {
 }
 
 /// The `history` builtin.
-pub fn builtin(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn builtin(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     const r = switch (parse(sh, argv)) {
@@ -303,7 +303,7 @@ fn delete(sh: *Shell, offset: Bytes) Error!u8 {
     return 0;
 }
 
-fn removeAt(sh: *Shell, at: usize) void {
+fn removeAt(sh: *Shell, at: u32) void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(at < sh.history.lines.items.len);
     sh.gpa.free(sh.history.lines.orderedRemove(at));
@@ -359,7 +359,7 @@ fn printList(sh: *Shell, rest: []const Bytes) Error!u8 {
     assert(sh.timeout_count <= interp.max_timeouts);
     trim(sh);
     const items = sh.history.lines.items;
-    var from: usize = 0;
+    var from: u32 = 0;
     if (rest.len > 1) {
         sh.report("history: too many arguments", .{});
         return 2;
@@ -369,7 +369,7 @@ fn printList(sh: *Shell, rest: []const Bytes) Error!u8 {
             sh.report("history: {s}: numeric argument required", .{rest[0]});
             return 2;
         };
-        from = items.len -| n;
+        from = @intCast(items.len -| n);
     }
     for (items[from..], from..) |line, k| {
         try sh.print(1, "{d: >5}  {s}\n", .{ sh.history.base + k, line });
@@ -407,7 +407,7 @@ pub fn expandLine(sh: *Shell, line: Bytes) Error!?Bytes {
     var out: std.ArrayList(u8) = .empty;
     var changed = false;
     var quote = false;
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < line.len) {
         const c = line[i];
         if (c == '\'') quote = !quote;
@@ -439,7 +439,7 @@ pub fn expandLine(sh: *Shell, line: Bytes) Error!?Bytes {
 
 /// The `fc` builtin: lists history lines with `-l`, prints them with `-ln`, and reruns
 /// one with `-s`.
-pub fn fc(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
+pub fn fc(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var listing = false;
@@ -490,7 +490,7 @@ fn fcList(sh: *Shell, rest: []const Bytes, numbers: bool, reverse: bool) Error!u
     var k = lo;
     for (0..items.len) |_| {
         if (k > hi) break;
-        const at: usize = @intCast(if (backward) hi - (k - lo) else k);
+        const at: u32 = @intCast(if (backward) hi - (k - lo) else k);
         if (numbers) {
             try sh.print(1, "{d}\t {s}\n", .{ base + @as(i64, @intCast(at)), items[at] });
         } else try sh.print(1, "\t {s}\n", .{items[at]});
@@ -523,7 +523,7 @@ fn rerun(sh: *Shell, rest: []const Bytes) Error!?u8 {
     const items = sh.history.lines.items;
     if (items.len < 2) return 1;
     const count: i64 = @intCast(items.len - 1);
-    var k: usize = 0;
+    var k: u32 = 0;
     var from: Bytes = "";
     var to: Bytes = "";
     if (rest.len > 0 and std.mem.findScalar(u8, rest[0], '=') != null) {

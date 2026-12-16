@@ -44,7 +44,7 @@ const State = struct {
     o: *const Options,
     out: std.ArrayList(u8) = .empty,
     sources: []const Bytes,
-    next_source: usize = 0,
+    next_source: u32 = 0,
     reader: ?json.Reader = null,
     current: Value = .null,
     lines: ?std.mem.SplitIterator(u8, .scalar) = null,
@@ -55,7 +55,7 @@ const State = struct {
     stdin_used: bool = false,
     slurped: bool = false,
     events: []const Value = &.{},
-    event: usize = 0,
+    event: u32 = 0,
 };
 
 fn usage(sh: *Shell, text: Bytes) u8 {
@@ -75,7 +75,7 @@ fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) !?u8 {
     assert(argv.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
-    var i: usize = 1;
+    var i: u32 = 1;
     var rest_args: u8 = 0;
     var from_file: ?Bytes = null;
     while (i < argv.len) : (i += 1) {
@@ -155,7 +155,7 @@ fn long(
     sh: *Shell,
     a: Allocator,
     argv: []const Bytes,
-    i: *usize,
+    i: *u32,
     o: *Options,
     rest_args: *u8,
     from_file: *?Bytes,
@@ -221,7 +221,7 @@ fn long(
     return named(sh, a, argv, i, o, arg);
 }
 
-fn named(sh: *Shell, a: Allocator, argv: []const Bytes, i: *usize, o: *Options, arg: Bytes) !?u8 {
+fn named(sh: *Shell, a: Allocator, argv: []const Bytes, i: *u32, o: *Options, arg: Bytes) !?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const eql = std.mem.eql;
@@ -573,7 +573,7 @@ fn leaf(v: Value) bool {
 /// Returns the events of `jq --stream`: each leaf with its path, and after the last child
 /// of a container, the path to that child alone.
 fn streamEvents(a: Allocator, root: Value) Allocator.Error![]const Value {
-    const Frame = struct { v: Value, path: []const Value, k: usize = 0 };
+    const Frame = struct { v: Value, path: []const Value, k: u32 = 0 };
     var events: std.ArrayList(Value) = .empty;
     var stack: std.ArrayList(Frame) = .empty;
     if (leaf(root)) {

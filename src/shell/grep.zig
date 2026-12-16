@@ -260,7 +260,7 @@ fn parse(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
 /// after an error.
 fn shortCluster(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
     assert(sh.frames.items.len <= interp.max_frames);
-    var k: usize = 1;
+    var k: u32 = 1;
     while (k < arg.len) : (k += 1) {
         const c = arg[k];
         if (std.mem.findScalar(u8, "efmABCd", c) != null) {
@@ -302,7 +302,7 @@ const Matcher = struct {
     a: Allocator,
 
     /// The span of the first match in `line` at or after `from`, or null.
-    fn find(m: *const Matcher, line: Bytes, from: usize) Error!?regex.Span {
+    fn find(m: *const Matcher, line: Bytes, from: u32) Error!?regex.Span {
         assert(line.len <= max_len);
         if (m.none) return null;
         if (m.re) |re| {
@@ -315,7 +315,7 @@ const Matcher = struct {
         return m.findFixed(line, from);
     }
 
-    fn findFixed(m: *const Matcher, line: Bytes, from: usize) ?regex.Span {
+    fn findFixed(m: *const Matcher, line: Bytes, from: u32) ?regex.Span {
         assert(line.len <= max_len);
         var best: ?regex.Span = null;
         assert(from <= line.len + 1);
@@ -330,7 +330,7 @@ const Matcher = struct {
                 const span: regex.Span = .{ .start = @intCast(pos), .end = @intCast(pos + f.len) };
                 if (m.o.line and (pos != 0 or span.end != line.len)) break;
                 if (m.o.word and !wordBounded(line, span)) {
-                    at = pos;
+                    at = @intCast(pos);
                     continue;
                 }
                 if (best == null or span.start < best.?.start or
@@ -414,7 +414,7 @@ fn selects(r: *Run, line: Bytes) Error!bool {
     return hit != r.o.invert;
 }
 
-fn prefix(r: *Run, name: ?Bytes, n: usize, offset: usize, sep: u8) Error!void {
+fn prefix(r: *Run, name: ?Bytes, n: u32, offset: u32, sep: u8) Error!void {
     assert(r.sh.frames.items.len <= interp.max_frames);
     assert(r.out.items.len <= max_len);
     const a = r.sh.alloc();
@@ -423,11 +423,11 @@ fn prefix(r: *Run, name: ?Bytes, n: usize, offset: usize, sep: u8) Error!void {
     if (r.o.byte_offset) try r.out.print(a, "{d}{c}", .{ offset, sep });
 }
 
-fn printOnly(r: *Run, line: Bytes, name: ?Bytes, n: usize, offset: usize) Error!void {
+fn printOnly(r: *Run, line: Bytes, name: ?Bytes, n: u32, offset: u32) Error!void {
     assert(r.sh.frames.items.len <= interp.max_frames);
     assert(r.out.items.len <= max_len);
     const a = r.sh.alloc();
-    var from: usize = 0;
+    var from: u32 = 0;
     while (from <= line.len) {
         const span = (try r.m.find(line, from)) orelse break;
         assert(span.start <= span.end);
@@ -458,12 +458,13 @@ fn search(r: *Run, data: Bytes, name: ?Bytes) Error!u64 {
         while (it.next()) |l| try lines.append(a, l);
     }
     var count: u64 = 0;
-    var last_printed: ?usize = null;
+    var last_printed: ?u32 = null;
     var after_left: u32 = 0;
-    var offset: usize = 0;
+    var offset: u32 = 0;
     const quiet = o.quiet or o.count or o.list != 0;
-    for (lines.items, 0..) |line, k| {
-        defer offset += line.len + 1;
+    for (lines.items, 0..) |line, index| {
+        const k: u32 = @intCast(index);
+        defer offset += @intCast(line.len + 1);
         if (o.max) |max| if (count >= max) {
             if (after_left > 0 and !quiet and !(try selects(r, line))) {
                 try contextLine(r, line, name, k, offset, &last_printed);
@@ -496,7 +497,7 @@ fn search(r: *Run, data: Bytes, name: ?Bytes) Error!u64 {
     return count;
 }
 
-fn separator(r: *Run, k: usize, last: ?usize) Error!void {
+fn separator(r: *Run, k: u32, last: ?u32) Error!void {
     assert(r.sh.frames.items.len <= interp.max_frames);
     assert(r.out.items.len <= max_len);
     if (!r.o.context) return;
@@ -509,9 +510,9 @@ fn contextLine(
     r: *Run,
     line: Bytes,
     name: ?Bytes,
-    k: usize,
-    offset: usize,
-    last: *?usize,
+    k: u32,
+    offset: u32,
+    last: *?u32,
 ) Error!void {
     assert(r.sh.frames.items.len <= interp.max_frames);
     assert(r.out.items.len <= max_len);
@@ -522,21 +523,21 @@ fn contextLine(
     last.* = k;
 }
 
-fn leading(r: *Run, lines: []const Bytes, name: ?Bytes, k: usize, last: *?usize) Error!void {
+fn leading(r: *Run, lines: []const Bytes, name: ?Bytes, k: u32, last: *?u32) Error!void {
     assert(r.sh.frames.items.len <= interp.max_frames);
     assert(r.out.items.len <= max_len);
     const from = if (k >= r.o.before) k - r.o.before else 0;
     const start = if (last.*) |l| @max(from, l + 1) else from;
     assert(from <= k);
     try separator(r, if (start < k) start else k, last.*);
-    var offset: usize = 0;
-    for (lines[0..start]) |l| offset += l.len + 1;
+    var offset: u32 = 0;
+    for (lines[0..start]) |l| offset += @intCast(l.len + 1);
     var j = start;
     while (j < k) : (j += 1) {
         try prefix(r, name, j + 1, offset, '-');
         try r.out.appendSlice(r.sh.alloc(), lines[j]);
         try r.out.append(r.sh.alloc(), '\n');
-        offset += lines[j].len + 1;
+        offset += @intCast(lines[j].len + 1);
         last.* = j;
     }
 }

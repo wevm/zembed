@@ -58,7 +58,7 @@ const Frame = struct {
 /// `?` do not, and braces become alternatives.
 pub fn globRegex(a: Allocator, out: *std.ArrayList(u8), glob: Bytes) Allocator.Error!void {
     assert(glob.len <= max_len);
-    var i: usize = 0;
+    var i: u32 = 0;
     var braces: u32 = 0;
     var bracket = false;
     while (i < glob.len) : (i += 1) {

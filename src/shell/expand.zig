@@ -171,9 +171,9 @@ pub const Expander = struct {
             if (e.tasks.items.len == floor) return;
             const t = &e.tasks.items[e.tasks.items.len - 1];
             switch (t.*) {
-                .word => try stepWord(e, e.tasks.items.len - 1),
-                .param => try stepParam(e, e.tasks.items.len - 1),
-                .arith => try stepArith(e, e.tasks.items.len - 1),
+                .word => try stepWord(e, @intCast(e.tasks.items.len - 1)),
+                .param => try stepParam(e, @intCast(e.tasks.items.len - 1)),
+                .arith => try stepArith(e, @intCast(e.tasks.items.len - 1)),
             }
         }
         return error.Limit;
@@ -215,13 +215,13 @@ fn litFlag(dq: bool) u8 {
     return if (dq) quoted else 0;
 }
 
-fn wordAt(e: *Expander, index: usize) *WordTask {
+fn wordAt(e: *Expander, index: u32) *WordTask {
     assert(index < e.tasks.items.len);
     assert(e.tasks.items[index] == .word);
     return &e.tasks.items[index].word;
 }
 
-fn stepWord(e: *Expander, index: usize) Error!void {
+fn stepWord(e: *Expander, index: u32) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(e.builders.items.len <= max_len);
     const bound = e.tasks.items[index].word.raw.len + 1;
@@ -243,7 +243,7 @@ fn bld(e: *Expander, index: u32) *Builder {
 }
 
 /// Handles the construct at the word task's cursor. Returns true when it pushed a task.
-fn wordChar(e: *Expander, index: usize) Error!bool {
+fn wordChar(e: *Expander, index: u32) Error!bool {
     assert(e.tasks.items.len <= max_tasks);
     const t = wordAt(e, index);
     const raw = t.raw;
@@ -365,7 +365,7 @@ fn emitSub(e: *Expander, index: u32, text: Bytes, dq: bool) Error!void {
     assert(index < e.builders.items.len);
 }
 
-fn dollar(e: *Expander, index: usize) Error!bool {
+fn dollar(e: *Expander, index: u32) Error!bool {
     assert(e.tasks.items.len <= max_tasks);
     const t = wordAt(e, index);
     const raw = t.raw;
@@ -418,7 +418,7 @@ fn dollar(e: *Expander, index: usize) Error!bool {
     return false;
 }
 
-fn dollarOpen(e: *Expander, index: usize) Error!bool {
+fn dollarOpen(e: *Expander, index: u32) Error!bool {
     assert(e.tasks.items.len <= max_tasks);
     assert(e.builders.items.len <= max_len);
     const t = wordAt(e, index);
@@ -456,7 +456,7 @@ fn badSub(e: *Expander, text: Bytes) Error {
     return error.Expansion;
 }
 
-fn simpleParam(e: *Expander, index: usize, name: Bytes) Error!void {
+fn simpleParam(e: *Expander, index: u32, name: Bytes) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(name.len <= max_len);
     const t = wordAt(e, index);
@@ -501,7 +501,7 @@ fn emit(e: *Expander, index: u32, dq: bool, v: Val) Error!bool {
 }
 
 /// A here-document body: `\` quotes only `$`, `` ` ``, `\` and newline, and quotes are bytes.
-fn heredocChar(e: *Expander, index: usize) Error!bool {
+fn heredocChar(e: *Expander, index: u32) Error!bool {
     assert(e.tasks.items.len <= max_tasks);
     const t = wordAt(e, index);
     const raw = t.raw;
@@ -791,7 +791,7 @@ fn lookup(e: *Expander, name: Bytes, key: ?Bytes) Error!Val {
     return sh.lookupVar(e.a, name, key);
 }
 
-fn paramAt(e: *Expander, index: usize) *ParamTask {
+fn paramAt(e: *Expander, index: u32) *ParamTask {
     assert(index < e.tasks.items.len);
     assert(e.tasks.items[index] == .param);
     return &e.tasks.items[index].param;
@@ -804,7 +804,7 @@ fn operand(e: *Expander, raw: Bytes, target: u32, dq: bool) Error!void {
     try e.push(.{ .word = .{ .raw = raw, .dq = false, .base = dq, .out = target } });
 }
 
-fn stepParam(e: *Expander, index: usize) Error!void {
+fn stepParam(e: *Expander, index: u32) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     const p = paramAt(e, index);
     switch (p.phase) {
@@ -837,7 +837,7 @@ fn textOf(e: *Expander, index: u32) Error!Bytes {
     return f.bytes.items;
 }
 
-fn resolve(e: *Expander, index: usize) Error!void {
+fn resolve(e: *Expander, index: u32) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(e.builders.items.len <= max_len);
     var p = paramAt(e, index);
@@ -884,7 +884,7 @@ fn isNull(v: Val) bool {
     return v.list.len == 1 and v.list[0].len == 0;
 }
 
-fn finish(e: *Expander, index: usize, v: Val) Error!void {
+fn finish(e: *Expander, index: u32, v: Val) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     const p = paramAt(e, index);
     const target = p.out;
@@ -910,7 +910,7 @@ fn markAtEmpty(e: *Expander, target: u32) void {
     }
 }
 
-fn finishAssign(e: *Expander, index: usize) Error!void {
+fn finishAssign(e: *Expander, index: u32) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(e.builders.items.len <= max_len);
     const p = paramAt(e, index);
@@ -924,7 +924,7 @@ fn finishAssign(e: *Expander, index: usize) Error!void {
     return finish(e, index, try one(e.a, value));
 }
 
-fn finishError(e: *Expander, index: usize) Error!void {
+fn finishError(e: *Expander, index: u32) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(e.builders.items.len <= max_len);
     const p = paramAt(e, index);
@@ -1068,7 +1068,7 @@ pub fn ansiQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
     assert(s.len <= max_len);
     var o: std.ArrayList(u8) = .empty;
     try o.appendSlice(a, "$'");
-    var i: usize = 0;
+    var i: u32 = 0;
     while (i < s.len) : (i += 1) {
         const c = s[i];
         if (c >= 0x80) {
@@ -1120,7 +1120,7 @@ pub fn quote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
     return o.items;
 }
 
-fn startPattern(e: *Expander, index: usize) Error!void {
+fn startPattern(e: *Expander, index: u32) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(e.builders.items.len <= max_len);
     const p = paramAt(e, index);
@@ -1145,7 +1145,7 @@ fn compiled(e: *Expander, index: u32) Error!glob.Pattern {
     return glob.compile(e.a, f.bytes.items, q, e.sh.env.options.extglob);
 }
 
-fn finishPattern(e: *Expander, index: usize) Error!void {
+fn finishPattern(e: *Expander, index: u32) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(e.builders.items.len <= max_len);
     const p = paramAt(e, index).*;
@@ -1336,7 +1336,7 @@ fn substring(e: *Expander, p: ParamTask) Error!Val {
     return one(e.a, s[charOffset(s, @intCast(off))..charOffset(s, @intCast(end))]);
 }
 
-fn stepArith(e: *Expander, index: usize) Error!void {
+fn stepArith(e: *Expander, index: u32) Error!void {
     assert(e.tasks.items[index] == .arith);
     const t = &e.tasks.items[index].arith;
     if (t.phase == 0) {
