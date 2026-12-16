@@ -202,4 +202,11 @@ pub const statuses = [_][]const u8{
     "NotEmpty",
     "Syntax",
     "Other",
+    "InvalidRange",
+    "InvalidText",
+    "Loop",
+    "Storage",
+    "AlreadyExists",
+    "Corrupt",
+    "Uncertain",
 };

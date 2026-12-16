@@ -404,6 +404,16 @@ export fn zembed_session_snapshot(session: *Session, out: *Buf) i32 {
     return written(&writer, out);
 }
 
+/// Claims the manual turn a restored session holds at a pause or wait, or returns NotPaused.
+export fn zembed_session_current(session: *Session, out: *?*Job) i32 {
+    out.* = null;
+    const turn = session.session.current() orelse return comptime index("NotPaused");
+    const job = newJob(session.box) catch return comptime index("OutOfMemory");
+    job.kind = .{ .turn = turn };
+    out.* = job;
+    return 0;
+}
+
 export fn zembed_session_exec(session: *Session, source: Str, options: Str, out: *?*Job) i32 {
     out.* = null;
     const job = newJob(session.box) catch return comptime index("OutOfMemory");

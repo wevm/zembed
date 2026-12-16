@@ -7,3 +7,5 @@ states/
 # A test262 checkout for `zig build test262`, never committed.
 vendor/test262/
 .amp/portals/*
+/bindings/swift/.build/
+/bindings/swift/.swiftpm/

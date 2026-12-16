@@ -1,0 +1,32 @@
+// swift-tools-version:6.0
+import PackageDescription
+
+// Zembed for Swift: the sandbox core as a static library (`zig build swift`), driven through its
+// C ABI (include/zembed.h) as the Rust and TypeScript SDKs drive the same rules.
+let package = Package(
+  name: "Zembed",
+  platforms: [.macOS(.v14), .iOS(.v17)],
+  products: [.library(name: "Zembed", targets: ["Zembed"])],
+  targets: [
+    .binaryTarget(name: "CZembed", path: "../../zig-out/swift/Zembed.xcframework"),
+    .target(name: "Zembed", dependencies: ["CZembed"]),
+    // The transcript host of tests/sdk/parity.ts, which no product exports.
+    .executableTarget(name: "Parity", dependencies: ["Zembed"], path: "Tests/Parity"),
+    .executableTarget(name: "Cell", dependencies: ["Zembed"], path: "Examples/Cell"),
+    .executableTarget(name: "Declarations", dependencies: ["Zembed"], path: "Examples/Declarations"),
+    .executableTarget(name: "Defaults", dependencies: ["Zembed"], path: "Examples/Defaults"),
+    .executableTarget(name: "Deterministic", dependencies: ["Zembed"], path: "Examples/Deterministic"),
+    .executableTarget(name: "Events", dependencies: ["Zembed"], path: "Examples/Events"),
+    .executableTarget(name: "Files", dependencies: ["Zembed"], path: "Examples/Files"),
+    .executableTarget(name: "Images", dependencies: ["Zembed"], path: "Examples/Images"),
+    .executableTarget(name: "Inputs", dependencies: ["Zembed"], path: "Examples/Inputs"),
+    .executableTarget(name: "Loop", dependencies: ["Zembed"], path: "Examples/Loop"),
+    .executableTarget(name: "Network", dependencies: ["Zembed"], path: "Examples/Network"),
+    .executableTarget(name: "Replay", dependencies: ["Zembed"], path: "Examples/Replay"),
+    .executableTarget(name: "SandboxExample", dependencies: ["Zembed"], path: "Examples/Sandbox"),
+    .executableTarget(name: "SessionExample", dependencies: ["Zembed"], path: "Examples/Session"),
+    .executableTarget(name: "Shell", dependencies: ["Zembed"], path: "Examples/Shell"),
+    .executableTarget(name: "Providers", dependencies: ["Zembed"], path: "Examples/Providers"),
+    .testTarget(name: "ZembedTests", dependencies: ["Zembed"]),
+  ]
+)

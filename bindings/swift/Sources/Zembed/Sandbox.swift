@@ -1,0 +1,417 @@
+import CZembed
+import Foundation
+
+/// Naming `read` or `write` replaces both file lists. Nil `env` and `net` inherit.
+public struct Permissions: Sendable {
+  public var read: [String]?
+  public var write: [String]?
+  /// Keep only these variable names.
+  public var env: [String]?
+  /// Exact hostnames that guest `fetch` may reach through `network`.
+  public var net: [String]?
+
+  public init(read: [String]? = nil, write: [String]? = nil, env: [String]? = nil, net: [String]? = nil) {
+    self.read = read
+    self.write = write
+    self.env = env
+    self.net = net
+  }
+
+  var json: Json {
+    var fields: [String: Json] = [:]
+    if let read { fields["read"] = .array(read.map { .string($0) }) }
+    if let write { fields["write"] = .array(write.map { .string($0) }) }
+    if let env { fields["env"] = .array(env.map { .string($0) }) }
+    if let net { fields["net"] = .array(net.map { .string($0) }) }
+    return .object(fields)
+  }
+}
+
+/// Replaces `Date` and `performance.now()` in every run. Both readers return milliseconds.
+public struct Clock: Sendable {
+  public var wall: @Sendable () -> Double
+  public var monotonic: @Sendable () -> Double
+
+  public init(wall: @escaping @Sendable () -> Double, monotonic: @escaping @Sendable () -> Double) {
+    self.wall = wall
+    self.monotonic = monotonic
+  }
+}
+
+/// Replaces `Math.random()` and crypto bytes in every run. `bytes` returns false on failure.
+public struct Random: Sendable {
+  public var number: (@Sendable () -> Double)?
+  public var bytes: @Sendable (inout [UInt8]) -> Bool
+
+  public init(number: (@Sendable () -> Double)? = nil, bytes: @escaping @Sendable (inout [UInt8]) -> Bool) {
+    self.number = number
+    self.bytes = bytes
+  }
+}
+
+/// A sandbox's tools, files, grants and sources.
+public struct Create: Sendable {
+  public var tools: [Tool] = []
+  /// Files the private volume starts with.
+  public var files: [(path: String, data: [UInt8])] = []
+  public var cwd: String? = nil
+  public var permissions: Permissions? = nil
+  public var fuel: UInt64? = nil
+  public var memoryBytes: UInt32? = nil
+  /// Variables that Node runs read from `process.env`. The host's environment never leaks in.
+  public var env: [String: String] = [:]
+  public var clock: Clock? = nil
+  public var random: Random? = nil
+
+  public init(
+    tools: [Tool] = [], files: [(path: String, data: [UInt8])] = [], cwd: String? = nil,
+    permissions: Permissions? = nil, fuel: UInt64? = nil, memoryBytes: UInt32? = nil,
+    env: [String: String] = [:], clock: Clock? = nil, random: Random? = nil
+  ) {
+    self.tools = tools
+    self.files = files
+    self.cwd = cwd
+    self.permissions = permissions
+    self.fuel = fuel
+    self.memoryBytes = memoryBytes
+    self.env = env
+    self.clock = clock
+    self.random = random
+  }
+
+  func json(lite: Bool, restore: Bool) -> Json {
+    var limits: [String: Json] = [:]
+    if let fuel { limits["fuel"] = .number(Double(fuel)) }
+    if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
+    var fields: [String: Json] = [
+      "tools": .array(tools.map(\.json)),
+      "files": .array(files.map { ["path": .string($0.path), "data": .string(Base64.encode($0.data))] }),
+      "limits": .object(limits),
+      "env": .array(env.keys.sorted().map { ["name": .string($0), "value": .string(env[$0]!)] }),
+      "lite": .bool(lite), "restore": .bool(restore),
+    ]
+    if let cwd { fields["cwd"] = .string(cwd) }
+    if let permissions { fields["permissions"] = permissions.json }
+    return .object(fields)
+  }
+}
+
+/// Narrows a view. Each omitted list inherits its parent, and an empty list disables it.
+public struct Scope: Sendable {
+  public var cwd: String? = nil
+  public var permissions: Permissions? = nil
+  public var tools: [String]? = nil
+  public var fuel: UInt64? = nil
+  public var memoryBytes: UInt32? = nil
+
+  public init(
+    cwd: String? = nil, permissions: Permissions? = nil, tools: [String]? = nil, fuel: UInt64? = nil,
+    memoryBytes: UInt32? = nil
+  ) {
+    self.cwd = cwd
+    self.permissions = permissions
+    self.tools = tools
+    self.fuel = fuel
+    self.memoryBytes = memoryBytes
+  }
+
+  var json: Json {
+    var limits: [String: Json] = [:]
+    if let fuel { limits["fuel"] = .number(Double(fuel)) }
+    if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
+    var fields: [String: Json] = ["limits": .object(limits)]
+    if let cwd { fields["cwd"] = .string(cwd) }
+    if let permissions { fields["permissions"] = permissions.json }
+    if let tools { fields["tools"] = .array(tools.map { .string($0) }) }
+    return .object(fields)
+  }
+}
+
+/// Options of one fresh run.
+public struct Exec: Sendable {
+  /// Names this run's effects, so a rerun on a stored sandbox returns saved `fetch` replies.
+  public var id: String? = nil
+  /// Immutable JSON for this run alone, read as `context` from `zembed:cell`.
+  public var context: Json? = nil
+  /// Single-use binary inputs, read with `bytes.take(name)` from `zembed:cell`.
+  public var bytes: [String: [UInt8]] = [:]
+  public var tools: [String]? = nil
+  public var fuel: UInt64? = nil
+  public var memoryBytes: UInt32? = nil
+  /// Receives each event once in emission order, including `cell.emit` messages.
+  public var onEvent: (@Sendable (Event) -> Void)? = nil
+
+  public init(
+    id: String? = nil, context: Json? = nil, bytes: [String: [UInt8]] = [:], tools: [String]? = nil,
+    fuel: UInt64? = nil, memoryBytes: UInt32? = nil, onEvent: (@Sendable (Event) -> Void)? = nil
+  ) {
+    self.id = id
+    self.context = context
+    self.bytes = bytes
+    self.tools = tools
+    self.fuel = fuel
+    self.memoryBytes = memoryBytes
+    self.onEvent = onEvent
+  }
+
+  var json: Json {
+    var limits: [String: Json] = [:]
+    if let fuel { limits["fuel"] = .number(Double(fuel)) }
+    if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
+    var fields: [String: Json] = ["limits": .object(limits), "bytes": handles(bytes)]
+    if let id { fields["id"] = .string(id) }
+    if let context { fields["context"] = context }
+    if let tools { fields["tools"] = .array(tools.map { .string($0) }) }
+    return .object(fields)
+  }
+}
+
+func handles(_ bytes: [String: [UInt8]]) -> Json {
+  .object(bytes.mapValues { .string(Base64.encode($0)) })
+}
+
+/// The C ABI's view of the host: synchronous actions, the clock and random sources. The sandbox
+/// keeps it alive, and the core reaches it through its address.
+final class HostBox: @unchecked Sendable {
+  let sync: [String: SyncHandler]
+  let clock: Clock?
+  let random: Random?
+  /// The last synchronous reply, which the core copies before the next call.
+  var reply: [UInt8] = []
+
+  init(create: Create) {
+    var sync: [String: SyncHandler] = [:]
+    for tool in create.tools {
+      guard case .custom(let name, let actions, _) = tool.kind else { continue }
+      for action in actions { if let handler = action.sync { sync["\(name).\(action.name)"] = handler } }
+    }
+    self.sync = sync
+    clock = create.clock
+    random = create.random
+  }
+
+  static func of(_ context: UnsafeMutableRawPointer?) -> HostBox {
+    Unmanaged<HostBox>.fromOpaque(context!).takeUnretainedValue()
+  }
+
+  func host() -> zembed_host {
+    var host = zembed_host()
+    host.size = UInt32(MemoryLayout<zembed_host>.size)
+    host.context = Unmanaged.passUnretained(self).toOpaque()
+    if clock != nil {
+      host.wall = { HostBox.of($0).clock!.wall() }
+      host.monotonic = { HostBox.of($0).clock!.monotonic() }
+    }
+    if let random {
+      if random.number != nil { host.number = { HostBox.of($0).random!.number!() } }
+      host.bytes = { context, out, len in
+        var bytes = [UInt8](repeating: 0, count: len)
+        guard HostBox.of(context).random!.bytes(&bytes) else { return false }
+        bytes.withUnsafeBufferPointer { out!.update(from: $0.baseAddress!, count: len) }
+        return true
+      }
+    }
+    host.sync_tool = { context, name, input, reply in
+      let box = HostBox.of(context)
+      let qualified = String(decoding: UnsafeBufferPointer(start: name.ptr, count: name.len), as: UTF8.self)
+      let text = Data(UnsafeBufferPointer(start: input.ptr, count: input.len))
+      var failed: Int32 = 0
+      var answer: String
+      do {
+        answer = try box.sync[qualified]!(Json(parsing: text) ?? .null).text
+      } catch let error as ToolError {
+        failed = 1
+        answer = error.message
+      } catch {
+        failed = 1
+        answer = "Tool failed"
+      }
+      box.reply = Array(answer.utf8)
+      box.reply.withUnsafeBufferPointer { reply!.pointee = zembed_str(ptr: $0.baseAddress, len: $0.count) }
+      return failed
+    }
+    return host
+  }
+}
+
+// What every view of one sandbox shares: its handlers, transport and the drivers to wake on close.
+final class Shared: @unchecked Sendable {
+  let host: HostBox
+  let actions: [String: ActionHandler]
+  let transport: Transport?
+  private let lock = NSLock()
+  private var drivers: [UUID: @Sendable () -> Void] = [:]
+
+  init(create: Create) {
+    host = HostBox(create: create)
+    var actions: [String: ActionHandler] = [:]
+    var transport: Transport?
+    for tool in create.tools {
+      switch tool.kind {
+      case .custom(let name, let specs, _):
+        for spec in specs { if let handler = spec.handler { actions["\(name).\(spec.name)"] = handler } }
+      case .network(let send): transport = send
+      default: break
+      }
+    }
+    self.actions = actions
+    self.transport = transport
+  }
+
+  func register(_ wake: @escaping @Sendable () -> Void) -> UUID {
+    let id = UUID()
+    lock.withLock { drivers[id] = wake }
+    return id
+  }
+
+  func unregister(_ id: UUID) {
+    _ = lock.withLock { drivers.removeValue(forKey: id) }
+  }
+
+  /// Close and revocation end runs at their next step, so every waiting driver steps again.
+  func wakeAll() {
+    for wake in lock.withLock({ Array(drivers.values) }) { wake() }
+  }
+}
+
+/// A view's handle, released when the last copy of the view goes.
+final class Handle: @unchecked Sendable {
+  let raw: OpaquePointer
+  let shared: Shared
+  /// The owner handle outlives every view, since each view's run borrows the sandbox.
+  let owner: Handle?
+
+  init(raw: OpaquePointer, shared: Shared, owner: Handle?) {
+    self.raw = raw
+    self.shared = shared
+    self.owner = owner
+  }
+
+  deinit { zembed_sandbox_release(raw) }
+}
+
+/// An embeddable JavaScript sandbox with scoped tools and limits.
+public final class Sandbox: @unchecked Sendable {
+  let handle: Handle
+  /// Fresh runs, cells and sessions.
+  public let js: JavaScript
+  /// The private files.
+  public let fs: Files
+  /// The shell on the private files.
+  public let sh: Shell
+
+  /// Creates a sandbox. Creation throws for invalid registrations and refused images.
+  public static func create(_ options: Create = Create()) throws -> Sandbox {
+    try Sandbox(options, lite: false, restore: false)
+  }
+
+  /// Opens the sandbox's stored files under `options`.
+  public static func restore(_ options: Create) throws -> Sandbox {
+    try Sandbox(options, lite: false, restore: true)
+  }
+
+  /// Creates a sandbox without the guest realm's lazy libraries.
+  public static func createLite(_ options: Create = Create()) throws -> Sandbox {
+    try Sandbox(options, lite: true, restore: false)
+  }
+
+  public static func restoreLite(_ options: Create) throws -> Sandbox {
+    try Sandbox(options, lite: true, restore: true)
+  }
+
+  /// A sandbox with one tool besides JavaScript.
+  public static func with(_ tool: Tool) throws -> Sandbox {
+    try create(Create(tools: [javascript(), tool]))
+  }
+
+  private init(_ options: Create, lite: Bool, restore: Bool) throws {
+    let shared = Shared(create: options)
+    var host = shared.host.host()
+    var raw: OpaquePointer?
+    let status = Core.with(options.json(lite: lite, restore: restore).text) { text in
+      zembed_sandbox_create(text, &host, &raw)
+    }
+    try Core.check(status)
+    handle = Handle(raw: raw!, shared: shared, owner: nil)
+    js = JavaScript(handle: handle)
+    fs = Files(handle: handle)
+    sh = Shell(handle: handle)
+  }
+
+  /// A narrower view of this sandbox.
+  public func scope(_ options: Scope) throws -> View {
+    try View.scope(handle, options)
+  }
+
+  /// The TypeScript declaration of the tools the sandbox grants.
+  public func declarations() throws -> String {
+    String(decoding: try Core.buffer { zembed_sandbox_declarations(handle.raw, $0) }, as: UTF8.self)
+  }
+
+  /// Stops every run and refuses later calls.
+  public func close() {
+    zembed_sandbox_close(handle.raw)
+    handle.shared.wakeAll()
+  }
+}
+
+/// A scoped view of a sandbox, such as an action's invocation view.
+public struct View: Sendable {
+  let handle: Handle
+  public let js: Scoped
+  public let fs: Files
+  public let sh: Shell
+
+  init(handle: Handle) {
+    self.handle = handle
+    js = Scoped(handle: handle)
+    fs = Files(handle: handle)
+    sh = Shell(handle: handle)
+  }
+
+  static func scope(_ parent: Handle, _ options: Scope) throws -> View {
+    var raw: OpaquePointer?
+    let status = Core.with(options.json.text) { zembed_sandbox_scope(parent.raw, $0, &raw) }
+    try Core.check(status)
+    return View(handle: Handle(raw: raw!, shared: parent.shared, owner: parent.owner ?? parent))
+  }
+
+  /// A narrower view of this view.
+  public func scope(_ options: Scope) throws -> View {
+    try View.scope(handle, options)
+  }
+
+  /// The TypeScript declaration of the tools this view grants.
+  public func declarations() throws -> String {
+    String(decoding: try Core.buffer { zembed_sandbox_declarations(handle.raw, $0) }, as: UTF8.self)
+  }
+
+  /// Closes this view and its descendants, leaving siblings and the owner live.
+  public func revoke() {
+    zembed_sandbox_revoke(handle.raw)
+    handle.shared.wakeAll()
+  }
+}
+
+/// A finished shell script.
+public struct ShellResult: Sendable, Equatable {
+  public var exitCode: UInt8
+  public var stdout: String
+  public var stderr: String
+}
+
+/// The shell on a view's private files.
+public struct Shell: Sendable {
+  let handle: Handle
+
+  /// Runs `source` to its end as `sh -c` runs it.
+  public func exec(_ source: String) throws -> ShellResult {
+    let bytes = try Core.with(source) { text in
+      try Core.buffer { zembed_sandbox_sh(handle.raw, text, $0) }
+    }
+    let json = Json(parsing: Data(bytes)) ?? .null
+    return ShellResult(
+      exitCode: UInt8(json["exitCode"]?.number ?? 0), stdout: json["stdout"]?.string ?? "",
+      stderr: json["stderr"]?.string ?? "")
+  }
+}

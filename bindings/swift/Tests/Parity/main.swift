@@ -1,0 +1,304 @@
+// Exchange checkpoints with the other SDKs through tests/sdk/parity.ts, in the modes of the
+// Rust and Zig workers.
+import Foundation
+import Zembed
+
+// Collects a line from event hooks, which run on the driver's task.
+final class Line: @unchecked Sendable {
+  private let lock = NSLock()
+  private var text = ""
+  func add(_ part: String) { lock.withLock { text += part } }
+  var value: String { lock.withLock { text } }
+}
+
+struct ParityError: Error, CustomStringConvertible {
+  var description: String
+  init(_ description: String) { self.description = description }
+}
+
+func write(_ text: String) {
+  FileHandle.standardOutput.write(Data(text.utf8))
+}
+
+func write(_ bytes: [UInt8]) {
+  FileHandle.standardOutput.write(Data(bytes))
+}
+
+func describe(_ state: State) -> String {
+  var line = "\(state.status.rawValue)[" + state.pending.map { "\($0.id)," }.joined() + "]"
+  for event in state.events {
+    switch event {
+    case .call(.tool(let id, let name, let input, _)): line += "\(name):\(id):\(input.text)|"
+    case .call(.timer(let id, let delay)): line += "setTimeout:\(id):\(delay)|"
+    case .output(.text(let text)): line += "text:\(text)|"
+    case .output(.audio(let dataUrl)): line += "audio:\(dataUrl)|"
+    case .output(.image): line += "image|"
+    case .store(let key, let value): line += "\(key)=\(value.text)|"
+    case .timerCleared(let id): line += "clear:\(id)|"
+    case .message(let name, let data): line += "message:\(name):\(data.text)|"
+    case .log(let log): line += "log:\(log.level.rawValue):\(log.text)|"
+    case .notice(let text): line += "notice:\(text)|"
+    case .yield: line += "yield|"
+    }
+  }
+  if let value = state.value { line += "value:\(value.text)|" }
+  return line
+}
+
+func firstText(_ output: [Output]) throws -> String {
+  guard case .text(let text)? = output.first else { throw ParityError("expected a successful text result") }
+  return text
+}
+
+func stdin() -> [UInt8] {
+  Array(FileHandle.standardInput.readDataToEndOfFile())
+}
+
+func env(_ name: String) -> String? {
+  ProcessInfo.processInfo.environment[name]
+}
+
+func seeded() throws -> Deterministic? {
+  guard let value = env("ZEMBED_DETERMINISTIC") else { return nil }
+  let parts = value.split(separator: ":")
+  guard parts.count == 2, let seed = UInt64(parts[0]), let started = Double(parts[1]) else {
+    throw ParityError("bad seed")
+  }
+  return Deterministic(seed: seed, startedAt: started)
+}
+
+// Report whether the linked image holds every named library, then run one check of it.
+func library(_ names: [String]) async throws {
+  let lib = try names.map { name in
+    guard let entry = Library(rawValue: name) else { throw ParityError("unknown library") }
+    return entry
+  }
+  let sandbox: Sandbox
+  do {
+    sandbox = try Sandbox.create(Create(tools: [javascript(JavaScriptOptions(lib: lib))]))
+  } catch HostError.unsupported {
+    return write("unsupported")
+  }
+  write(try firstText(try await sandbox.js.exec("text(typeof Intl)").output))
+}
+
+// Write the image of the setup scripts, or the build error and its message.
+func buildImage(_ scripts: [String]) throws {
+  do {
+    write(try Images.build(scripts))
+  } catch HostError.imageSetup(let text) {
+    write(text)
+  }
+}
+
+// Run one fresh source on the image from stdin, or report that create refused the image.
+func runImage(_ source: String) async throws {
+  let sandbox: Sandbox
+  do {
+    sandbox = try Sandbox.create(Create(tools: [javascript(JavaScriptOptions(image: stdin()))]))
+  } catch HostError.invalidImage {
+    return write("invalid")
+  }
+  write(try firstText(try await sandbox.js.exec(source).output))
+}
+
+// A fresh run, a manual cell and a session turn read the same fixed sources.
+func sources(_ source: String) async throws {
+  let sandbox = try Sandbox.create(
+    Create(
+      tools: [javascript()], clock: Clock(wall: { 1234 }, monotonic: { 17 }),
+      random: Random(number: { 0.25 }) { bytes in
+        for index in bytes.indices { bytes[index] = 9 }
+        return true
+      }))
+  let fresh = try await sandbox.js.exec(source)
+  guard case .output(let manual)? = try sandbox.js.spawn(source).state.events.first else {
+    throw ParityError("expected manual output")
+  }
+  let turn = try await sandbox.js.session.create().exec(source)
+  write([try firstText(fresh.output), try firstText([manual]), try firstText(turn.output)].joined(separator: "|"))
+}
+
+// A fresh run takes context and bytes and reports its messages through the hook.
+func fresh(_ sandbox: Sandbox, _ source: String) async throws {
+  let line = Line()
+  let run = try await sandbox.js.exec(
+    source,
+    Exec(context: ["n": 21], bytes: ["input": [1, 2, 3]]) { event in
+      if case .message(let name, let data) = event { line.add("message:\(name):\(data.text)|") }
+    })
+  for item in run.output {
+    guard case .text(let text) = item else { throw ParityError("expected text") }
+    line.add("text:\(text)")
+  }
+  write(line.value)
+}
+
+// Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.
+func looped(_ sandbox: Sandbox, _ source: String, _ input: [UInt8]) async throws {
+  let cell = try input.isEmpty ? sandbox.js.spawn(source) : sandbox.js.restore(input)
+  while let state = try await cell.next() {
+    write(describe(state))
+    guard let call = state.pending.first else { throw ParityError("no call") }
+    if input.isEmpty {
+      write("\n")
+      return write(try cell.snapshot())
+    }
+    try cell.resolve(call.id, 42)
+  }
+  guard let result = cell.result() else { throw ParityError("no result") }
+  var line = "result:"
+  for item in try result.get().output {
+    guard case .text(let text) = item else { throw ParityError("expected text") }
+    line += "text:\(text)|"
+  }
+  write(line + "\n")
+}
+
+// Replay the TypeScript answers in stdin, settle each remaining call with 42, then print the
+// answers the replayed cell recorded in their JSON form.
+func replayed(_ sandbox: Sandbox, _ source: String, _ input: [UInt8]) throws {
+  guard let answers = Json(parsing: Data(input))?.array else { throw ParityError("bad answers") }
+  let cell = try sandbox.js.spawn(
+    source, SpawnOptions(deterministic: try seeded(), answers: try answers.map(Answer.init(json:))))
+  var line = describe(cell.state)
+  for _ in 0..<64 {
+    guard let call = cell.state.pending.last else { break }
+    line += describe(try cell.resolve(call.id, 42))
+  }
+  write(line + "\n" + Json.array(try cell.takeAnswers().map(\.json)).text + "\n")
+}
+
+func admission(_ sandbox: Sandbox, _ source: String, _ script: String) async throws {
+  let session = try sandbox.js.session.create()
+  do {
+    _ = try await session.exec(source, TurnOptions(tools: []))
+    throw ParityError("expected a denied turn")
+  } catch HostError.denied {}
+  let allowed = try await session.exec(source, TurnOptions(tools: ["js"]))
+  guard allowed.output == [.text("42")] else { throw ParityError("expected 42") }
+  // A failed turn still reports the writes the session keeps.
+  do {
+    _ = try await session.exec("store('checkpoint', 42); throw new Error('oops')")
+    throw ParityError("expected a failed turn")
+  } catch RunError.failed(_, _, _, let stored) {
+    guard stored == ["checkpoint": 42] else { throw ParityError("expected the stored write") }
+  }
+  guard try await session.exec("text(load('checkpoint'))").output == [.text("42")] else {
+    throw ParityError("expected the kept write")
+  }
+  do {
+    _ = try await sandbox.js.exec(script)
+    throw ParityError("expected an operations limit")
+  } catch RunError.limited(let limit, let output, let logs, let stored) {
+    guard limit == .operations, output == [.text("before")], logs.isEmpty, stored.isEmpty else {
+      throw ParityError("unexpected limit \(limit) \(output)")
+    }
+  }
+  guard try sandbox.fs.writeText("partial", "ok") == .committed else { throw ParityError("expected a commit") }
+}
+
+// The shared declaration case of tests/sdk/parity.ts: two custom tools and a network grant.
+func declarations() throws {
+  let sandbox = try Sandbox.createLite(
+    Create(
+      tools: [
+        network { _ in throw ToolError("Unreachable") },
+        tool("market")
+          .action(
+            "quote", description: "Returns the price of `units` units.\nRounds to cents.",
+            schema: """
+              {"type":"object","properties":{
+                "units":{"type":"integer","description":"How many"},
+                "side":{"enum":["buy","sell"]}
+              },"required":["units"]}
+              """
+          ) { _, _ in nil }
+          .action("ping") { _, _ in nil },
+        tool("music").syncAction(
+          "track", description: "Plays */ now",
+          schema: ##"{"$ref":"#/$defs/Label","enum":["A"],"$defs":{"Label":{"type":"string"}}}"##
+        ) { _ in nil },
+      ],
+      permissions: Permissions(net: ["api.example.org"])))
+  write(try sandbox.declarations())
+}
+
+func session(_ sandbox: Sandbox, _ source: String, _ slice: UInt64, _ next: String, _ input: [UInt8]) throws {
+  let session = try input.isEmpty ? sandbox.js.session.create() : sandbox.js.session.restore(input)
+  let turn = try session.spawn(
+    input.isEmpty ? source : next, TurnOptions(typescript: input.isEmpty, slice: slice))
+  write(describe(turn.state) + "\n")
+  if input.isEmpty { write(try session.snapshot()) }
+}
+
+func cell(_ sandbox: Sandbox, _ source: String, _ slice: UInt64, _ input: [UInt8]) throws {
+  if input.isEmpty {
+    var options = SpawnOptions(slice: slice)
+    if let context = env("ZEMBED_CONTEXT") { options.context = Json(parsing: context) }
+    options.deterministic = try seeded()
+    // Comma-separated `name:hex` pairs become the cell's byte handles.
+    for pair in (env("ZEMBED_BYTES") ?? "").split(separator: ",") {
+      let parts = pair.split(separator: ":", omittingEmptySubsequences: false)
+      guard parts.count == 2 else { throw ParityError("bad handle") }
+      let hex = Array(parts[1])
+      options.bytes[String(parts[0])] = try stride(from: 0, to: hex.count, by: 2).map { index in
+        guard index + 1 < hex.count, let byte = UInt8(String(hex[index...index + 1]), radix: 16) else {
+          throw ParityError("bad hex")
+        }
+        return byte
+      }
+    }
+    let cell = try sandbox.js.spawn(source, options)
+    write(describe(cell.state) + "\n")
+    return write(try cell.snapshot())
+  }
+  let cell = try sandbox.js.restore(input)
+  // A deterministic scenario settles each call at this time.
+  let now = env("ZEMBED_NOW").flatMap(Double.init)
+  var line = describe(cell.state)
+  for _ in 0..<1024 {
+    let state: State
+    switch cell.state.status {
+    case .paused: state = try cell.proceed()
+    case .waiting:
+      guard let call = cell.state.pending.last else { throw ParityError("no call") }
+      state = call.id == 2 ? try cell.reject(2, "denied") : try cell.resolve(call.id, 42, now: now)
+    default: return write(line + "\n")
+    }
+    if state.status != .paused { line += describe(state) }
+  }
+  throw ParityError("too many steps")
+}
+
+let args = Array(CommandLine.arguments.dropFirst())
+guard let mode = args.first else { throw ParityError("missing source") }
+let rest = Array(args.dropFirst())
+switch mode {
+case "--lib": try await library(rest)
+case "--image-build": try buildImage(rest)
+case "--image-run": try await runImage(rest.first ?? "")
+case "--declarations": try declarations()
+case "--sources": try await sources(rest.first ?? "")
+default:
+  let sandbox = try Sandbox.create()
+  guard let second = rest.first else { throw ParityError("missing slice") }
+  switch mode {
+  case "--fresh": try await fresh(sandbox, second)
+  case "--nested": write(try firstText(try await sandbox.js.exec(second).output))
+  default:
+    let input = stdin()
+    switch mode {
+    case "--loop": try await looped(sandbox, second, input)
+    case "--replay": try replayed(sandbox, second, input)
+    case "--admission": try await admission(sandbox, second, rest.count > 1 ? rest[1] : "")
+    default:
+      guard let slice = UInt64(second) else { throw ParityError("bad slice") }
+      if rest.count > 1 {
+        try session(sandbox, mode, slice, rest[1], input)
+      } else {
+        try cell(sandbox, mode, slice, input)
+      }
+    }
+  }
+}

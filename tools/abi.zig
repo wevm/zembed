@@ -28,6 +28,7 @@ const outputs = [_]Output{
     .{ .path = "src/abi/abi.zig", .write = writeZig },
     .{ .path = "bindings/rust/src/abi.rs", .write = writeRust },
     .{ .path = "bindings/ts/src/internal/Abi.ts", .write = writeTs },
+    .{ .path = "bindings/swift/Sources/Zembed/ABI.swift", .write = writeSwift },
 };
 
 pub fn main(init: std.process.Init) !void {
@@ -186,6 +187,7 @@ const api =
     \\int32_t zembed_session_exec(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
     \\int32_t zembed_session_spawn(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
     \\int32_t zembed_session_snapshot(zembed_session *session, zembed_buf *out);
+    \\int32_t zembed_session_current(zembed_session *session, zembed_job **out);
     \\void zembed_session_release(zembed_session *session);
     \\// Runs what the core can do itself and writes {progress, events, work, state?, result?}.
     \\int32_t zembed_job_step(zembed_job *job, zembed_buf *out);
@@ -326,4 +328,20 @@ fn writeTsNames(out: *Writer, doc: []const u8, name: []const u8, names: []const 
     try out.print("export const {s} = [\n", .{name});
     for (names) |item| try out.print("  '{s}',\n", .{item});
     try out.writeAll("] as const\n");
+}
+
+fn writeSwift(out: *Writer, c: Contract) Writer.Error!void {
+    try out.print("// {s}\n\n", .{banner});
+    try out.writeAll("/// A failure to admit or drive a run, one case per C ABI status.\npublic enum HostError: Error, Equatable, Sendable {\n");
+    for (c.statuses[1..]) |name| try out.print("  case {f}\n", .{cased(name, .camel)});
+    try out.writeAll("  /// Image setup failed. The text holds the setup error's name and message.\n");
+    try out.writeAll("  case imageSetup(String)\n}\n\n");
+    try out.writeAll("/// The error a C ABI status names, or nil when it succeeds.\nfunc hostError(_ status: Int32) -> HostError? {\n  switch status {\n  case 0: return nil\n");
+    for (c.statuses[1..], 1..) |name, i| try out.print("  case {d}: return .{f}\n", .{ i, cased(name, .camel) });
+    try out.writeAll("  default: return .other\n  }\n}\n\n");
+    try out.writeAll("/// Libraries a JavaScript tool selects, by their tsconfig `lib` names.\npublic enum Library: String, Sendable {\n");
+    for (c.libraries) |name| try out.print("  case {f} = \"{s}\"\n", .{ cased(name, .camel), name });
+    try out.writeAll("}\n\n/// Defaults and bounds.\npublic enum Bounds {\n");
+    for (c.bounds) |b| try out.print("  public static let {f}: UInt64 = {f}\n", .{ cased(b.name, .camel), grouped(b.value) });
+    try out.writeAll("}\n");
 }

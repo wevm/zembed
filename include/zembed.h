@@ -117,6 +117,13 @@
 #define ZEMBED_STATUS_NOT_EMPTY 24
 #define ZEMBED_STATUS_SYNTAX 25
 #define ZEMBED_STATUS_OTHER 26
+#define ZEMBED_STATUS_INVALID_RANGE 27
+#define ZEMBED_STATUS_INVALID_TEXT 28
+#define ZEMBED_STATUS_LOOP 29
+#define ZEMBED_STATUS_STORAGE 30
+#define ZEMBED_STATUS_ALREADY_EXISTS 31
+#define ZEMBED_STATUS_CORRUPT 32
+#define ZEMBED_STATUS_UNCERTAIN 33
 
 // Defaults and bounds.
 #define ZEMBED_MEMORY_BYTES 67108864ull
@@ -187,6 +194,7 @@ int32_t zembed_session_restore(zembed_sandbox *sandbox, zembed_str snapshot, zem
 int32_t zembed_session_exec(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
 int32_t zembed_session_spawn(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
 int32_t zembed_session_snapshot(zembed_session *session, zembed_buf *out);
+int32_t zembed_session_current(zembed_session *session, zembed_job **out);
 void zembed_session_release(zembed_session *session);
 // Runs what the core can do itself and writes {progress, events, work, state?, result?}.
 int32_t zembed_job_step(zembed_job *job, zembed_buf *out);

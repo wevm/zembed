@@ -1,0 +1,465 @@
+import CZembed
+import Foundation
+
+// Drives one job by step and settle: the core runs what it can, and each work item runs here as
+// a child task whose reply settles its token (specs/core/006-host-abi).
+enum Driver {
+  enum Stop {
+    /// The run ended with this result.
+    case done(Json)
+    /// Only the host's own calls remain, as `Cell.next` returns them.
+    case idle(Json)
+  }
+
+  static func run(_ job: OpaquePointer, handle: Handle, onEvent: (@Sendable (Event) -> Void)?) async throws
+    -> Stop
+  {
+    let wake = AsyncStream<Void>.makeStream()
+    let id = handle.shared.register { wake.continuation.yield() }
+    defer { handle.shared.unregister(id) }
+    return try await withThrowingTaskGroup(of: (UInt64, String).self) { group in
+      defer { group.cancelAll() }
+      // The waker returns token 0, which settles nothing, so the next step sees a close.
+      group.addTask {
+        var events = wake.stream.makeAsyncIterator()
+        _ = await events.next()
+        return (0, "{}")
+      }
+      while true {
+        if Task.isCancelled { throw RunError.cancelled }
+        var out = zembed_buf(ptr: nil, len: 0)
+        let status = zembed_job_step(job, &out)
+        let step = Core.json(out)
+        try Core.check(status)
+        if let onEvent { for event in Event.list(step["events"]) { onEvent(event) } }
+        for item in step["work"]?.array ?? [] { start(item, handle: handle, in: &group) }
+        switch step["progress"]?.string {
+        case "done": return .done(step["result"] ?? .null)
+        case "idle" where step["state"] != nil: return .idle(step["state"]!)
+        case "slice": continue
+        default: break
+        }
+        // A child throws only when cancellation interrupts its wait.
+        guard let (token, reply) = try? await group.next(), !Task.isCancelled else { throw RunError.cancelled }
+        if token == 0 {
+          group.addTask {
+            var events = wake.stream.makeAsyncIterator()
+            _ = await events.next()
+            return (0, "{}")
+          }
+          continue
+        }
+        _ = Core.with(reply) { zembed_job_settle(job, token, $0) }
+      }
+    }
+  }
+
+  static func start(_ item: Json, handle: Handle, in group: inout ThrowingTaskGroup<(UInt64, String), Error>) {
+    let token = UInt64(item["token"]?.number ?? 0)
+    switch item["type"]?.string {
+    case "timer":
+      let delay = UInt64(item["delayMs"]?.number ?? 0)
+      group.addTask {
+        try await Task.sleep(nanoseconds: delay * 1_000_000)
+        return (token, "{\"fired\":true}")
+      }
+    case "fetch":
+      let url = item["url"]?.string ?? ""
+      let transport = handle.shared.transport
+      group.addTask {
+        guard let transport else { return (token, "{\"status\":0,\"message\":\"Unsupported\"}") }
+        do {
+          let response = try await transport(Request(url: url, maxBody: Bounds.maxBodyBytes))
+          let reply: Json = [
+            "status": .number(Double(response.status)), "location": .string(response.location),
+            "body": .string(Base64.encode(response.body)),
+          ]
+          return (token, reply.text)
+        } catch let error as ToolError {
+          return (token, Json.object(["status": 0, "message": .string(error.message)]).text)
+        } catch {
+          return (token, "{\"status\":0,\"message\":\"Tool failed\"}")
+        }
+      }
+    default:
+      let name = item["name"]?.string ?? ""
+      let raw = OpaquePointer(bitPattern: UInt(item["view"]?.number ?? 0))!
+      let view = View(handle: Handle(raw: raw, shared: handle.shared, owner: handle.owner ?? handle))
+      let invocation = Invocation(
+        sandbox: view, id: UInt32(item["id"]?.number ?? 0), name: name, omitted: item["omitted"] == .bool(true))
+      let input = item["input"] ?? .null
+      let action = handle.shared.actions[name]
+      group.addTask {
+        guard let action else { return (token, "{\"message\":\"Tool failed\"}") }
+        do {
+          let value = try await action(invocation, input)
+          return (token, Json.object(["value": value]).text)
+        } catch let error as ToolError {
+          return (token, Json.object(["message": .string(error.message)]).text)
+        } catch {
+          return (token, "{\"message\":\"Tool failed\"}")
+        }
+      }
+    }
+  }
+
+  /// Drives a fresh run or a turn to its end and splits its result.
+  static func finish(
+    _ job: OpaquePointer, handle: Handle, onEvent: (@Sendable (Event) -> Void)? = nil
+  ) async throws -> Run {
+    defer { zembed_job_release(job) }
+    guard case .done(let result) = try await run(job, handle: handle, onEvent: onEvent) else {
+      throw RunError.host(.notPaused)
+    }
+    return try RunError.result(result).get()
+  }
+}
+
+/// Fresh runs on one view.
+public struct Scoped: Sendable {
+  let handle: Handle
+
+  /// Runs a fresh module. It returns the run, or throws `RunError` with the output before a stop.
+  public func exec(_ source: String, _ options: Exec = Exec()) async throws -> Run {
+    var job: OpaquePointer?
+    let status = Core.with(source) { text in
+      Core.with(options.json.text) { zembed_sandbox_exec(handle.raw, text, $0, &job) }
+    }
+    if let error = hostError(status) { throw error }
+    return try await Driver.finish(job!, handle: handle, onEvent: options.onEvent)
+  }
+}
+
+/// A repeatable cell's seed and start time.
+public struct Deterministic: Sendable {
+  public var seed: UInt64
+  /// Milliseconds since the Unix epoch.
+  public var startedAt: Double
+
+  public init(seed: UInt64, startedAt: Double) {
+    self.seed = seed
+    self.startedAt = startedAt
+  }
+}
+
+/// `auto` fires timers inside `next`. `manual` leaves each timer pending for the host.
+public enum Timers: String, Sendable { case auto, manual }
+
+/// Options of a manual cell.
+public struct SpawnOptions: Sendable {
+  /// JSON the guest reads as `ALL_TOOLS`, independent of the source.
+  public var allTools: Json? = nil
+  public var context: Json? = nil
+  public var bytes: [String: [UInt8]] = [:]
+  public var deterministic: Deterministic? = nil
+  public var typescript: Bool? = nil
+  public var memoryBytes: UInt64? = nil
+  public var maxChecks: UInt64? = nil
+  /// Zero means no slicing.
+  public var slice: UInt64? = nil
+  public var timers: Timers = .auto
+  /// Answers from `Cell.takeAnswers` to replay before `spawn` returns.
+  public var answers: [Answer] = []
+
+  public init(
+    allTools: Json? = nil, context: Json? = nil, bytes: [String: [UInt8]] = [:], deterministic: Deterministic? = nil,
+    typescript: Bool? = nil, memoryBytes: UInt64? = nil, maxChecks: UInt64? = nil, slice: UInt64? = nil,
+    timers: Timers = .auto, answers: [Answer] = []
+  ) {
+    self.allTools = allTools
+    self.context = context
+    self.bytes = bytes
+    self.deterministic = deterministic
+    self.typescript = typescript
+    self.memoryBytes = memoryBytes
+    self.maxChecks = maxChecks
+    self.slice = slice
+    self.timers = timers
+    self.answers = answers
+  }
+
+  var json: Json {
+    var limits: [String: Json] = [:]
+    if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
+    if let maxChecks { limits["maxChecks"] = .number(Double(maxChecks)) }
+    if let slice { limits["slice"] = .number(Double(slice)) }
+    var fields: [String: Json] = [
+      "bytes": handles(bytes), "limits": .object(limits), "timers": .string(timers.rawValue),
+      "answers": .array(answers.map(\.json)),
+    ]
+    if let allTools { fields["allTools"] = allTools }
+    if let context { fields["context"] = context }
+    if let typescript { fields["typescript"] = .bool(typescript) }
+    if let deterministic {
+      fields["deterministic"] = ["seed": .number(Double(deterministic.seed)), "startedAt": .number(deterministic.startedAt)]
+    }
+    return .object(fields)
+  }
+}
+
+/// Fresh runs, manual cells and sessions on the owner's view.
+public struct JavaScript: Sendable {
+  let handle: Handle
+  /// Sessions, each of which keeps one realm across turns.
+  public var session: Sessions { Sessions(handle: handle) }
+
+  /// Runs a fresh module. It returns the run, or throws `RunError` with the output before a stop.
+  public func exec(_ source: String, _ options: Exec = Exec()) async throws -> Run {
+    try await Scoped(handle: handle).exec(source, options)
+  }
+
+  /// Starts a manual cell, which runs until its first stop.
+  public func spawn(_ source: String, _ options: SpawnOptions = SpawnOptions()) throws -> Cell {
+    var job: OpaquePointer?
+    let status = Core.with(source) { text in
+      Core.with(options.json.text) { zembed_sandbox_spawn(handle.raw, text, $0, &job) }
+    }
+    try Core.check(status)
+    return Cell(job: job!, handle: handle)
+  }
+
+  /// Restores a cell's snapshot. Outstanding calls stay pending and never run again.
+  public func restore(_ snapshot: [UInt8]) throws -> Cell {
+    var job: OpaquePointer?
+    let status = Core.with(snapshot) { zembed_sandbox_restore(handle.raw, $0, &job) }
+    try Core.check(status)
+    return Cell(job: job!, handle: handle)
+  }
+}
+
+/// A cell the host settles call by call, or drives with `next`.
+public final class Cell: @unchecked Sendable {
+  let job: OpaquePointer
+  let handle: Handle
+  private var outcome: Result<Run, RunError>?
+
+  init(job: OpaquePointer, handle: Handle) {
+    self.job = job
+    self.handle = handle
+  }
+
+  deinit { zembed_job_release(job) }
+
+  /// The latest stop, with the events of the last step.
+  public var state: State {
+    State(Json(parsing: Data((try? Core.buffer { zembed_job_state(job, $0) }) ?? [])) ?? .null)
+  }
+
+  /// Settles one call with a JSON value. A timer needs only its id.
+  @discardableResult
+  public func resolve(_ id: UInt32, _ value: Json = .null, now: Double? = nil) throws -> State {
+    try Core.check(Core.with(value.text) { zembed_job_resolve(job, id, $0, now ?? .nan) })
+    return state
+  }
+
+  /// Rejects one call with a message the guest reads.
+  @discardableResult
+  public func reject(_ id: UInt32, _ message: String, now: Double? = nil) throws -> State {
+    try Core.check(Core.with(message) { zembed_job_reject(job, id, $0, now ?? .nan) })
+    return state
+  }
+
+  /// Continues a paused cell to its next stop.
+  @discardableResult
+  public func proceed() throws -> State {
+    try Core.check(zembed_job_proceed(job))
+    return state
+  }
+
+  /// The cell's snapshot at a pause or wait.
+  public func snapshot() throws -> [UInt8] {
+    try Core.buffer { zembed_job_snapshot(job, $0) }
+  }
+
+  /// Moves out the answers a deterministic cell recorded.
+  public func takeAnswers() throws -> [Answer] {
+    let json = Json(parsing: Data(try Core.buffer { zembed_job_answers(job, $0) })) ?? .null
+    return (json.array ?? []).map { Answer($0) }
+  }
+
+  /// Runs the sandbox's tools and timers until only the host's calls remain, then returns the
+  /// state, or nil once the cell ends. Settle at least one call before the next `next`.
+  public func next() async throws -> State? {
+    if outcome != nil { return nil }
+    switch try await Driver.run(job, handle: handle, onEvent: nil) {
+    case .idle(let state): return State(state)
+    case .done(let result):
+      outcome = RunError.result(result)
+      return nil
+    }
+  }
+
+  /// The outcome once `next` returns nil, as `exec` returns it.
+  public func result() -> Result<Run, RunError>? { outcome }
+}
+
+/// The session's host stays fixed for its life.
+public struct SessionOptions: Sendable {
+  public var context: Json? = nil
+  public var bytes: [String: [UInt8]] = [:]
+
+  public init(context: Json? = nil, bytes: [String: [UInt8]] = [:]) {
+    self.context = context
+    self.bytes = bytes
+  }
+}
+
+/// Options of one session turn.
+public struct TurnOptions: Sendable {
+  public var typescript: Bool? = nil
+  /// Automatic turns may narrow the available tools. Include `js` to run the turn.
+  public var tools: [String]? = nil
+  public var maxChecks: UInt64? = nil
+  public var slice: UInt64? = nil
+  public var onEvent: (@Sendable (Event) -> Void)? = nil
+
+  public init(
+    typescript: Bool? = nil, tools: [String]? = nil, maxChecks: UInt64? = nil, slice: UInt64? = nil,
+    onEvent: (@Sendable (Event) -> Void)? = nil
+  ) {
+    self.typescript = typescript
+    self.tools = tools
+    self.maxChecks = maxChecks
+    self.slice = slice
+    self.onEvent = onEvent
+  }
+
+  var json: Json {
+    var limits: [String: Json] = [:]
+    if let maxChecks { limits["maxChecks"] = .number(Double(maxChecks)) }
+    if let slice { limits["slice"] = .number(Double(slice)) }
+    var fields: [String: Json] = ["limits": .object(limits)]
+    if let typescript { fields["typescript"] = .bool(typescript) }
+    if let tools { fields["tools"] = .array(tools.map { .string($0) }) }
+    return .object(fields)
+  }
+}
+
+/// Creates and restores sessions.
+public struct Sessions: Sendable {
+  let handle: Handle
+
+  public func create(_ options: SessionOptions = SessionOptions()) throws -> Session {
+    var fields: [String: Json] = ["bytes": handles(options.bytes)]
+    if let context = options.context { fields["context"] = context }
+    var raw: OpaquePointer?
+    let status = Core.with(Json.object(fields).text) { zembed_session_create(handle.raw, $0, &raw) }
+    try Core.check(status)
+    return Session(raw: raw!, handle: handle)
+  }
+
+  /// Restores a session under this sandbox's grants. Outstanding calls never run again.
+  public func restore(_ snapshot: [UInt8]) throws -> Session {
+    var raw: OpaquePointer?
+    let status = Core.with(snapshot) { zembed_session_restore(handle.raw, $0, &raw) }
+    try Core.check(status)
+    return Session(raw: raw!, handle: handle)
+  }
+}
+
+/// One realm across turns.
+public final class Session: @unchecked Sendable {
+  let raw: OpaquePointer
+  let handle: Handle
+  private let lock = NSLock()
+  private var listeners: [(UUID, EventKind, @Sendable (Event) -> Void)] = []
+
+  init(raw: OpaquePointer, handle: Handle) {
+    self.raw = raw
+    self.handle = handle
+  }
+
+  deinit { zembed_session_release(raw) }
+
+  /// Drives one turn. A thrown guest exception leaves the session usable.
+  public func exec(_ source: String, _ options: TurnOptions = TurnOptions()) async throws -> Run {
+    var job: OpaquePointer?
+    let status = Core.with(source) { text in
+      Core.with(options.json.text) { zembed_session_exec(raw, text, $0, &job) }
+    }
+    try Core.check(status)
+    let own = options.onEvent
+    return try await Driver.finish(job!, handle: handle) { [self] event in
+      notify(event)
+      own?(event)
+    }
+  }
+
+  /// Starts a manual turn, which borrows the session until the next turn.
+  public func spawn(_ source: String, _ options: TurnOptions = TurnOptions()) throws -> Cell {
+    var job: OpaquePointer?
+    let status = Core.with(source) { text in
+      Core.with(options.json.text) { zembed_session_spawn(raw, text, $0, &job) }
+    }
+    try Core.check(status)
+    return Cell(job: job!, handle: handle)
+  }
+
+  /// Claims the unfinished manual turn of a restored session, or returns nil.
+  public func current() throws -> Cell? {
+    var job: OpaquePointer?
+    let status = zembed_session_current(raw, &job)
+    if status == 9 { return nil }
+    try Core.check(status)
+    return Cell(job: job!, handle: handle)
+  }
+
+  /// Observes events of one kind on every automatic turn, before the turn's own `onEvent`.
+  /// The listener stays until the subscription or the session goes.
+  public func on(_ kind: EventKind, _ listener: @escaping @Sendable (Event) -> Void) -> Subscription {
+    let id = UUID()
+    lock.withLock { listeners.append((id, kind, listener)) }
+    return Subscription { [weak self] in
+      guard let self else { return }
+      self.lock.withLock { self.listeners.removeAll { $0.0 == id } }
+    }
+  }
+
+  func notify(_ event: Event) {
+    for (_, kind, listener) in lock.withLock({ listeners }) where kind.matches(event) { listener(event) }
+  }
+
+  /// The session's snapshot when idle or at a manual turn's stop.
+  public func snapshot() throws -> [UInt8] {
+    try Core.buffer { zembed_session_snapshot(raw, $0) }
+  }
+}
+
+/// The kinds of event a session listener selects, with the TypeScript SDK's names.
+public enum EventKind: String, Sendable {
+  case tool, timer, text, image, audio, store
+  case timerCleared = "timer-cleared"
+  case message, log, notice, yield
+
+  func matches(_ event: Event) -> Bool {
+    switch (self, event) {
+    case (.tool, .call(.tool)), (.timer, .call(.timer)), (.text, .output(.text)), (.image, .output(.image)),
+      (.audio, .output(.audio)), (.store, .store), (.timerCleared, .timerCleared), (.message, .message),
+      (.log, .log), (.notice, .notice), (.yield, .yield):
+      return true
+    default: return false
+    }
+  }
+}
+
+/// Cancels a session listener.
+public final class Subscription: Sendable {
+  let cancel: @Sendable () -> Void
+  init(_ cancel: @escaping @Sendable () -> Void) { self.cancel = cancel }
+  deinit { cancel() }
+}
+
+/// Runtime images: the linked realm after trusted setup scripts ran once.
+public enum Images {
+  /// Runs the scripts once and returns the image every cell of a sandbox can restore.
+  public static func build(_ scripts: [String]) throws -> [UInt8] {
+    var out = zembed_buf(ptr: nil, len: 0)
+    let list = Json.array(scripts.map { .string($0) }).text
+    let status = Core.with(list) { zembed_images_build($0, &out) }
+    let bytes = Core.take(out)
+    if status == 0 { return bytes }
+    if status == 2 { throw HostError.imageSetup(String(decoding: bytes, as: UTF8.self)) }
+    try Core.check(status)
+    return bytes
+  }
+}

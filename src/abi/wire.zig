@@ -76,11 +76,16 @@ pub fn parseCreate(arena: Allocator, text: []const u8, hooks: Hooks) !Created {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.InvalidJson,
     };
-    const tools = try arena.alloc(Sandbox.Tool, json.tools.len);
-    for (json.tools, tools) |item, *tool| tool.* = try parseTool(arena, item, hooks);
+    // A full sandbox without a JavaScript tool gets the default one, which needs the event hook.
+    const implied = !json.lite and for (json.tools) |item| {
+        if (std.mem.eql(u8, item.type, "javascript")) break false;
+    } else true;
+    const tools = try arena.alloc(Sandbox.Tool, json.tools.len + @intFromBool(implied));
+    for (json.tools, tools[0..json.tools.len]) |item, *tool| tool.* = try parseTool(arena, item, hooks);
+    if (implied) tools[json.tools.len] = try parseTool(arena, .{ .type = "javascript" }, hooks);
     const files = try arena.alloc(Sandbox.Seed, json.files.len);
     for (json.files, files) |item, *seed| seed.* = .{ .path = item.path, .data = try decode(arena, item.data) };
-    assert(tools.len == json.tools.len);
+    assert(tools.len >= json.tools.len);
     return .{ .lite = json.lite, .restore = json.restore, .create = .{
         .id = json.id,
         .tools = tools,
@@ -90,6 +95,13 @@ pub fn parseCreate(arena: Allocator, text: []const u8, hooks: Hooks) !Created {
         .limits = .{ .fuel = json.limits.fuel, .memory_bytes = json.limits.memoryBytes },
         .env = json.env,
     } };
+}
+
+// A schema arrives as a JSON value, or as JSON text that keeps its key order in any host.
+fn schemaText(arena: Allocator, value: ?Value) !?[]const u8 {
+    const schema = value orelse return null;
+    if (schema == .string) return schema.string;
+    return try std.json.Stringify.valueAlloc(arena, schema, .{});
 }
 
 fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
@@ -117,7 +129,7 @@ fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
         action.* = .{
             .name = spec.name,
             .description = spec.description,
-            .schema = if (spec.schema) |schema| try std.json.Stringify.valueAlloc(arena, schema, .{}) else null,
+            .schema = try schemaText(arena, spec.schema),
             .context = owner,
             .run = hooks.run,
         };
@@ -193,6 +205,7 @@ pub fn parseExec(arena: Allocator, text: []const u8) !Sandbox.Exec {
 
 const CellLimits = struct { memoryBytes: ?u64 = null, maxChecks: ?u64 = null, slice: ?u64 = null };
 const SpawnJson = struct {
+    allTools: ?Value = null,
     context: ?Value = null,
     bytes: ?Value = null,
     deterministic: ?struct { seed: u64, startedAt: f64 } = null,
@@ -208,6 +221,7 @@ pub fn parseSpawn(arena: Allocator, text: []const u8) !sdk.Options {
     const answers = try arena.alloc(sdk.Cell.Answered, json.answers.len);
     for (json.answers, answers) |item, *answer| answer.* = try parseAnswer(arena, item);
     return .{
+        .all_tools = try context(arena, json.allTools) orelse "[]",
         .context = try context(arena, json.context),
         .bytes = try handles(arena, json.bytes),
         .deterministic = if (json.deterministic) |d| .{ .seed = d.seed, .started_at = d.startedAt } else null,
