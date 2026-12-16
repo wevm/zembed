@@ -706,11 +706,16 @@ pub fn touch(sh: *Shell, argv: []const Bytes) Error!u8 {
     var names: std.ArrayList(Bytes) = .empty;
     var only_a = false;
     var only_m = false;
+    var operands = false;
     var i: u32 = 1;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
-        if (arg.len < 2 or arg[0] != '-') {
+        if (operands or arg.len < 2 or arg[0] != '-') {
             try names.append(a, arg);
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--")) {
+            operands = true;
             continue;
         }
         var k: u32 = 1;

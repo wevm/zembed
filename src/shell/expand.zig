@@ -1640,9 +1640,81 @@ fn pathnames(e: *Expander, f: Field) Error!?[]const Bytes {
         i = end + 1;
     }
     if (check) paths = try existing(e, paths.items);
+    if (!check) try globIgnore(e, &paths);
     if (paths.items.len == 0) return null;
     std.mem.sort(Bytes, paths.items, {}, lessThan);
     return paths.items;
+}
+
+/// The colon-separated patterns of GLOBIGNORE, or empty when it is unset or null.
+fn ignoreSpec(e: *Expander) Bytes {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(e.builders.items.len <= max_len);
+    return e.sh.scalar("GLOBIGNORE") orelse "";
+}
+
+/// Drops the matches GLOBIGNORE names, and `.` and `..`, as bash's
+/// `glob_name_is_acceptable` does. A pattern matches the whole path, and its `*` and `?`
+/// stop at a slash, as FNM_PATHNAME makes them.
+fn globIgnore(e: *Expander, paths: *std.ArrayList(Bytes)) Error!void {
+    assert(paths.items.len <= max_len);
+    const spec = ignoreSpec(e);
+    if (spec.len == 0) return;
+    var kept: u32 = 0;
+    for (paths.items) |path| {
+        const base = path[if (std.mem.findScalarLast(u8, path, '/')) |k| k + 1 else 0..];
+        var keep = !std.mem.eql(u8, base, ".") and !std.mem.eql(u8, base, "..");
+        var start: u32 = 0;
+        while (keep and start < spec.len) {
+            const end = ignoreEnd(spec, start);
+            const ignore = spec[start..end];
+            if (ignore.len > 0 and try pathMatch(e, ignore, path)) keep = false;
+            start = end + 1;
+        }
+        if (!keep) continue;
+        paths.items[kept] = path;
+        kept += 1;
+    }
+    paths.shrinkRetainingCapacity(kept);
+    assert(paths.items.len == kept);
+}
+
+/// Returns where the GLOBIGNORE pattern at `start` ends: at a colon outside a bracket
+/// expression, as bash's `split_ignorespec` skips them.
+fn ignoreEnd(spec: Bytes, start: u32) u32 {
+    assert(start < spec.len);
+    assert(spec.len <= max_len);
+    var i = start;
+    while (i < spec.len) : (i += 1) {
+        if (spec[i] == ':') return i;
+        if (spec[i] != '[') continue;
+        var j = i + 1;
+        if (j < spec.len and (spec[j] == '!' or spec[j] == '^')) j += 1;
+        if (j < spec.len and spec[j] == ']') j += 1;
+        while (j < spec.len and spec[j] != ']') : (j += 1) {
+            if (spec[j] != '[' or j + 1 >= spec.len or spec[j + 1] != ':') continue;
+            const close = std.mem.findPos(u8, spec, j + 2, ":]") orelse break;
+            j = @intCast(close + 1);
+        }
+        if (j < spec.len) i = j;
+    }
+    return i;
+}
+
+/// Matches a pattern against a path one slash-separated component at a time.
+fn pathMatch(e: *Expander, spec: Bytes, path: Bytes) Error!bool {
+    assert(spec.len > 0);
+    assert(path.len <= max_len);
+    const opts = e.sh.env.options;
+    if (std.mem.countScalar(u8, spec, '/') != std.mem.countScalar(u8, path, '/')) return false;
+    var pi = std.mem.splitScalar(u8, spec, '/');
+    var ni = std.mem.splitScalar(u8, path, '/');
+    while (pi.next()) |p| {
+        const n = ni.next() orelse return false;
+        const pat = try glob.compile(e.a, p, null, opts.extglob);
+        if (!try glob.matches(e.a, pat, n, opts.nocaseglob)) return false;
+    }
+    return true;
 }
 
 fn join(a: Allocator, base: Bytes, comp: Bytes, slash: bool) Error!Bytes {
@@ -1673,10 +1745,15 @@ fn matchDir(
     var o: std.ArrayList(Bytes) = .empty;
     const pat = try glob.compile(a, comp, q, opts.extglob);
     const dot = comp[0] == '.' and !q[0];
+    // With globskipdots off, a pattern that starts with a dot also matches `.` and `..`.
+    const dots: []const Bytes = if (dot and !opts.globskipdots) &.{ ".", ".." } else &.{};
     for (dirs) |dir| {
-        const names = try e.sh.listDir(a, dir);
+        const listed = try e.sh.listDir(a, dir);
+        const names = try std.mem.concat(a, Bytes, &.{ dots, listed });
         for (names) |name| {
-            if (name[0] == '.' and !dot and !opts.dotglob) continue;
+            // A non-null GLOBIGNORE turns dotglob on, as bash's `setup_glob_ignore` does.
+            const dotglob = opts.dotglob or ignoreSpec(e).len > 0;
+            if (name[0] == '.' and !dot and !dotglob) continue;
             if (!try glob.matches(a, pat, name, opts.nocaseglob)) continue;
             const path = try join(a, dir, name, dir_only);
             if (dir_only and !e.sh.isDir(a, path)) continue;

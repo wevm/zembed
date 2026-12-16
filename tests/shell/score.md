@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7023/8110 (86.5%). Stderr also matches in 6636.
+Matches bash 5.3: 7045/8110 (86.8%). Stderr also matches in 6659.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,16 +8,16 @@ Matches bash 5.3: 7023/8110 (86.5%). Stderr also matches in 6636.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2291 | 2732 | 83.8% | 2104 |
-| brush | 3169 | 3645 | 86.9% | 3003 |
+| oils | 2309 | 2732 | 84.5% | 2122 |
+| brush | 3173 | 3645 | 87.0% | 3007 |
 | agent | 716 | 736 | 97.2% | 714 |
-| utils | 847 | 997 | 84.9% | 815 |
+| utils | 847 | 997 | 84.9% | 816 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 5940 | 6803 | 87.3% | 5626 |
+| language | 5962 | 6803 | 87.6% | 5649 |
 | interactive | 413 | 524 | 78.8% | 363 |
 | process | 286 | 347 | 82.4% | 269 |
 | filesystem | 227 | 272 | 83.4% | 221 |
@@ -31,7 +31,6 @@ Matches bash 5.3: 7023/8110 (86.5%). Stderr also matches in 6636.
 | brush/compat/builtins/compgen | 57 | 74 | 77.0% | 55 |
 | brush/compat/builtins/declare | 139 | 156 | 89.1% | 139 |
 | brush/compat/builtins/complete | 34 | 50 | 68.0% | 34 |
-| oils/globignore | 2 | 18 | 11.1% | 2 |
 | oils/nul-bytes | 0 | 16 | 0.0% | 0 |
 | brush/compat/special_parameters | 24 | 39 | 61.5% | 23 |
 | brush/compat/builtins/pushd_popd_dirs | 4 | 18 | 22.2% | 4 |
@@ -65,7 +64,6 @@ Matches bash 5.3: 7023/8110 (86.5%). Stderr also matches in 6636.
 | oils/toysh-posix | 14 | 23 | 60.8% | 12 |
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
 | brush/compat/builtins/bind | 1 | 9 | 11.1% | 1 |
-| brush/compat/patterns/filename_expansion | 38 | 46 | 82.6% | 38 |
 | brush/compat/redirection | 40 | 48 | 83.3% | 38 |
 | oils/assign-extended | 31 | 39 | 79.4% | 30 |
 | oils/builtin-bind | 1 | 9 | 11.1% | 0 |
@@ -90,14 +88,13 @@ Matches bash 5.3: 7023/8110 (86.5%). Stderr also matches in 6636.
 | oils/builtin-dirs | 12 | 18 | 66.6% | 12 |
 | oils/builtin-process | 18 | 24 | 75.0% | 17 |
 | oils/builtin-type-bash | 25 | 31 | 80.6% | 25 |
-| oils/glob | 33 | 39 | 84.6% | 33 |
 | oils/parse-errors | 21 | 27 | 77.7% | 17 |
 | oils/var-sub-quote | 35 | 41 | 85.3% | 35 |
 | oils/vars-special | 34 | 40 | 85.0% | 33 |
 | utils/fd/basic | 24 | 30 | 80.0% | 24 |
 | utils/paste/basic | 7 | 13 | 53.8% | 6 |
 | utils/rg/basic | 31 | 37 | 83.7% | 31 |
-| utils/rm/basic | 10 | 16 | 62.5% | 7 |
+| utils/rm/basic | 10 | 16 | 62.5% | 8 |
 | utils/tr/basic | 21 | 27 | 77.7% | 21 |
 | agent/procs | 60 | 65 | 92.3% | 60 |
 | brush/compat/arguments | 93 | 98 | 94.8% | 87 |
@@ -112,6 +109,7 @@ Matches bash 5.3: 7023/8110 (86.5%). Stderr also matches in 6636.
 | oils/array | 73 | 78 | 93.5% | 66 |
 | oils/array-literal | 14 | 19 | 73.6% | 13 |
 | oils/bugs | 23 | 28 | 82.1% | 19 |
+| oils/glob | 34 | 39 | 87.1% | 34 |
 | oils/here-doc | 31 | 36 | 86.1% | 30 |
 | oils/redirect | 34 | 39 | 87.1% | 28 |
 | oils/sh-options | 34 | 39 | 87.1% | 33 |
@@ -127,6 +125,7 @@ Matches bash 5.3: 7023/8110 (86.5%). Stderr also matches in 6636.
 | brush/compat/callstack | 45 | 49 | 91.8% | 44 |
 | brush/compat/interactive | 8 | 12 | 66.6% | 8 |
 | brush/compat/options/bash_xtracefd | 3 | 7 | 42.8% | 1 |
+| brush/compat/patterns/filename_expansion | 42 | 46 | 91.3% | 42 |
 | oils/array-sparse | 36 | 40 | 90.0% | 30 |
 | oils/assign | 44 | 48 | 91.6% | 43 |
 | oils/assign-deferred | 5 | 9 | 55.5% | 5 |
@@ -242,7 +241,6 @@ Matches bash 5.3: 7023/8110 (86.5%). Stderr also matches in 6636.
 | oils/command-sub | 29 | 30 | 96.6% | 28 |
 | oils/dbracket | 48 | 49 | 97.9% | 39 |
 | oils/exit-status | 10 | 11 | 90.9% | 10 |
-| oils/extglob-files | 22 | 23 | 95.6% | 22 |
 | oils/extglob-match | 28 | 29 | 96.5% | 28 |
 | oils/history-expand | 0 | 1 | 0.0% | 0 |
 | oils/posix | 13 | 14 | 92.8% | 13 |
@@ -323,8 +321,10 @@ Matches bash 5.3: 7023/8110 (86.5%). Stderr also matches in 6636.
 | oils/comments | 2 | 2 | 100.0% | 2 |
 | oils/empty-bodies | 3 | 3 | 100.0% | 3 |
 | oils/explore-parsing | 5 | 5 | 100.0% | 4 |
+| oils/extglob-files | 23 | 23 | 100.0% | 23 |
 | oils/fatal-errors | 5 | 5 | 100.0% | 0 |
 | oils/glob-bash | 8 | 8 | 100.0% | 8 |
+| oils/globignore | 18 | 18 | 100.0% | 18 |
 | oils/if_ | 5 | 5 | 100.0% | 5 |
 | oils/known-differences | 2 | 2 | 100.0% | 2 |
 | oils/let | 2 | 2 | 100.0% | 2 |
