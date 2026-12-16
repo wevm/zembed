@@ -638,6 +638,15 @@ const Translator = struct {
     }
 };
 
+/// Translates a Perl-style regex, as `grep -P` takes it, into the shell's ERE. Returns
+/// null for a pattern the translation rejects.
+pub fn perlToEre(a: Allocator, src: Bytes) Allocator.Error!?Bytes {
+    var t: Translator = .{ .a = a, .multiline = true, .dotall = false };
+    if (try t.add(src)) |_| return null;
+    assert(t.out.items.len >= 0);
+    return t.out.items;
+}
+
 fn lazy(src: Bytes, i: usize) bool {
     if (i == 0) return false;
     return std.mem.findScalar(u8, "*+?}", src[i - 1]) != null and

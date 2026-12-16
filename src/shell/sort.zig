@@ -1,0 +1,554 @@
+//! The `sort` command, as GNU coreutils 9.4 sorts in the C locale: keys with field and
+//! character offsets, the orderings -n, -g, -h, -M, -V, -d, -f, -i and -R, a stable or
+//! last-resort byte comparison, -u, -c and -C, -m, -o, -t and -z (coreutils src/sort.c).
+//! A key's own ordering options replace the global ones, as `keycompare` applies them.
+//! Version order is `filevercmp` from gnulib (lib/filevercmp.c).
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+const interp = @import("interp.zig");
+const builtins = @import("builtins.zig");
+const Shell = interp.Shell;
+const Error = interp.Error;
+
+const Order = struct {
+    numeric: bool = false,
+    general: bool = false,
+    human: bool = false,
+    month: bool = false,
+    version: bool = false,
+    random: bool = false,
+    dictionary: bool = false,
+    fold: bool = false,
+    printable: bool = false,
+    reverse: bool = false,
+    blanks: bool = false,
+
+    fn any(o: Order) bool {
+        return o.numeric or o.general or o.human or o.month or o.version or o.random or
+            o.dictionary or o.fold or o.printable or o.reverse or o.blanks;
+    }
+
+    /// Applies one option letter. Returns false for a letter that is not an ordering.
+    fn set(o: *Order, c: u8) bool {
+        switch (c) {
+            'n' => o.numeric = true,
+            'g' => o.general = true,
+            'h' => o.human = true,
+            'M' => o.month = true,
+            'V' => o.version = true,
+            'R' => o.random = true,
+            'd' => o.dictionary = true,
+            'f' => o.fold = true,
+            'i' => o.printable = true,
+            'r' => o.reverse = true,
+            'b' => o.blanks = true,
+            else => return false,
+        }
+        return true;
+    }
+};
+
+const Key = struct {
+    sfield: u32,
+    schar: u32 = 0,
+    efield: u32 = 0,
+    echar: u32 = 0,
+    order: Order = .{},
+    eblanks: bool = false,
+};
+
+const Options = struct {
+    global: Order = .{},
+    keys: std.ArrayList(Key) = .empty,
+    sep: ?u8 = null,
+    unique: bool = false,
+    stable: bool = false,
+    check: u8 = 0,
+    zero: bool = false,
+    output: ?Bytes = null,
+    files: std.ArrayList(Bytes) = .empty,
+};
+
+fn usage(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
+    const a = sh.alloc();
+    const text = a.print(
+        "sort: " ++ fmt ++ "\nTry 'sort --help' for more information.\n",
+        args,
+    ) catch
+        return 2;
+    sh.write(2, text) catch {};
+    return 2;
+}
+
+/// Parses `F[.C][OPTS][,F[.C][OPTS]]`. Returns null for a bad spec.
+fn parseKey(spec: Bytes) ?Key {
+    var k: Key = .{ .sfield = 0 };
+    var i: usize = 0;
+    const num = struct {
+        fn f(s: Bytes, pos: *usize) ?u32 {
+            const start = pos.*;
+            while (pos.* < s.len and std.ascii.isDigit(s[pos.*])) pos.* += 1;
+            if (pos.* == start) return null;
+            return std.fmt.parseInt(u32, s[start..pos.*], 10) catch null;
+        }
+    }.f;
+    k.sfield = num(spec, &i) orelse return null;
+    if (k.sfield == 0) return null;
+    if (i < spec.len and spec[i] == '.') {
+        i += 1;
+        k.schar = num(spec, &i) orelse return null;
+    }
+    while (i < spec.len and spec[i] != ',') : (i += 1) if (!k.order.set(spec[i])) return null;
+    if (i < spec.len) {
+        i += 1;
+        k.efield = num(spec, &i) orelse return null;
+        if (i < spec.len and spec[i] == '.') {
+            i += 1;
+            k.echar = num(spec, &i) orelse return null;
+        }
+        while (i < spec.len) : (i += 1) {
+            if (spec[i] == 'b') k.eblanks = true;
+            if (!k.order.set(spec[i])) return null;
+        }
+    }
+    return k;
+}
+
+fn blank(c: u8) bool {
+    return c == ' ' or c == '\t';
+}
+
+/// Returns the offset where field `f` (1-based) starts.
+fn fieldStart(line: Bytes, f: u32, sep: ?u8) usize {
+    var i: usize = 0;
+    var n: u32 = 1;
+    while (n < f and i < line.len) : (n += 1) {
+        if (sep) |s| {
+            const k = std.mem.findScalarPos(u8, line, i, s) orelse return line.len;
+            i = k + 1;
+        } else {
+            while (i < line.len and blank(line[i])) i += 1;
+            while (i < line.len and !blank(line[i])) i += 1;
+        }
+    }
+    return i;
+}
+
+fn fieldEnd(line: Bytes, start: usize, sep: ?u8) usize {
+    if (sep) |s| return std.mem.findScalarPos(u8, line, start, s) orelse line.len;
+    var i = start;
+    while (i < line.len and blank(line[i])) i += 1;
+    while (i < line.len and !blank(line[i])) i += 1;
+    return i;
+}
+
+/// Returns the bytes a key covers in a line.
+fn keyText(line: Bytes, k: Key, sep: ?u8) Bytes {
+    var s = fieldStart(line, k.sfield, sep);
+    if (k.order.blanks) while (s < line.len and blank(line[s])) {
+        s += 1;
+    };
+    if (k.schar > 1) s = @min(line.len, s + k.schar - 1);
+    var e = line.len;
+    if (k.efield > 0) {
+        const fs = fieldStart(line, k.efield, sep);
+        if (k.echar == 0) e = fieldEnd(line, fs, sep) else {
+            var b = fs;
+            if (k.eblanks) while (b < line.len and blank(line[b])) {
+                b += 1;
+            };
+            e = @min(line.len, b + k.echar);
+        }
+    }
+    return line[@min(s, e)..e];
+}
+
+fn order3(x: anytype, y: @TypeOf(x)) i32 {
+    if (x < y) return -1;
+    if (x > y) return 1;
+    return 0;
+}
+
+/// Parses the number at the start of a key, after blanks, as `-n` reads it.
+fn numeric(s: Bytes) f64 {
+    var i: usize = 0;
+    while (i < s.len and blank(s[i])) i += 1;
+    const start = i;
+    if (i < s.len and s[i] == '-') i += 1;
+    while (i < s.len and (std.ascii.isDigit(s[i]) or s[i] == '.')) i += 1;
+    return std.fmt.parseFloat(f64, s[start..i]) catch 0;
+}
+
+fn general(s: Bytes) ?f64 {
+    const t = std.mem.trim(u8, s, " \t");
+    var end = t.len;
+    for (0..t.len + 1) |_| {
+        if (end == 0) return null;
+        if (std.fmt.parseFloat(f64, t[0..end])) |v| return v else |_| end -= 1;
+    }
+    return null;
+}
+
+fn human(s: Bytes) struct { suffix: i32, value: f64 } {
+    var i: usize = 0;
+    while (i < s.len and blank(s[i])) i += 1;
+    const start = i;
+    if (i < s.len and s[i] == '-') i += 1;
+    while (i < s.len and (std.ascii.isDigit(s[i]) or s[i] == '.')) i += 1;
+    const v = std.fmt.parseFloat(f64, s[start..i]) catch 0;
+    const units = "KMGTPEZYRQ";
+    const suffix: i32 = if (i < s.len) blk: {
+        const c = std.ascii.toUpper(s[i]);
+        const k = std.mem.findScalar(u8, units, c) orelse break :blk 0;
+        break :blk @intCast(k + 1);
+    } else 0;
+    return .{ .suffix = if (v < 0) -suffix else suffix, .value = v };
+}
+
+fn month(s: Bytes) u32 {
+    const t = std.mem.trimStart(u8, s, " \t");
+    if (t.len < 3) return 0;
+    const names = "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC";
+    for (0..12) |k| {
+        if (std.ascii.eqlIgnoreCase(t[0..3], names[k * 3 ..][0..3])) return @intCast(k + 1);
+    }
+    return 0;
+}
+
+fn verOrder(c: ?u8) i32 {
+    const x = c orelse return 0;
+    if (std.ascii.isDigit(x)) return 0;
+    if (std.ascii.isAlphabetic(x)) return x;
+    if (x == '~') return -1;
+    return @as(i32, x) + 256;
+}
+
+/// Debian's version comparison, which `filevercmp` runs on names without their suffixes.
+fn verrevcmp(a: Bytes, b: Bytes) i32 {
+    var i: usize = 0;
+    var j: usize = 0;
+    const at = struct {
+        fn f(s: Bytes, k: usize) ?u8 {
+            return if (k < s.len) s[k] else null;
+        }
+    }.f;
+    for (0..a.len + b.len + 1) |_| {
+        if (i >= a.len and j >= b.len) return 0;
+        while ((i < a.len and !std.ascii.isDigit(
+            a[i],
+        )) or (j < b.len and !std.ascii.isDigit(b[j]))) {
+            const ac = verOrder(at(a, i));
+            const bc = verOrder(at(b, j));
+            if (ac != bc) return ac - bc;
+            i += 1;
+            j += 1;
+        }
+        while (i < a.len and a[i] == '0') i += 1;
+        while (j < b.len and b[j] == '0') j += 1;
+        var first: i32 = 0;
+        while (i < a.len and j < b.len and std.ascii.isDigit(a[i]) and std.ascii.isDigit(b[j])) {
+            if (first == 0) first = @as(i32, a[i]) - b[j];
+            i += 1;
+            j += 1;
+        }
+        if (i < a.len and std.ascii.isDigit(a[i])) return 1;
+        if (j < b.len and std.ascii.isDigit(b[j])) return -1;
+        if (first != 0) return first;
+    }
+    return 0;
+}
+
+/// Returns where a name's suffix, `(\.[A-Za-z~][A-Za-z0-9~]*)*$`, starts.
+fn suffixStart(s: Bytes) usize {
+    var pos: usize = s.len;
+    var in_suffix = false;
+    for (s, 0..) |c, i| {
+        const next_ok = i + 1 < s.len and (std.ascii.isAlphabetic(s[i + 1]) or s[i + 1] == '~');
+        if (c == '.' and next_ok) {
+            if (!in_suffix) pos = i;
+            in_suffix = true;
+        } else if (!(in_suffix and (std.ascii.isAlphanumeric(c) or c == '~'))) {
+            in_suffix = false;
+            pos = s.len;
+        }
+    }
+    assert(pos <= s.len);
+    return pos;
+}
+
+fn filevercmp(a: Bytes, b: Bytes) i32 {
+    if (std.mem.eql(u8, a, b)) return 0;
+    const pa = a[0..suffixStart(a)];
+    const pb = b[0..suffixStart(b)];
+    const r = if (std.mem.eql(u8, pa, pb)) verrevcmp(a, b) else verrevcmp(pa, pb);
+    if (r != 0) return r;
+    return switch (std.mem.order(u8, a, b)) {
+        .lt => -1,
+        .gt => 1,
+        .eq => 0,
+    };
+}
+
+/// Drops the bytes `-d` and `-i` ignore and folds case for `-f`.
+fn filtered(a: Allocator, s: Bytes, o: Order) Allocator.Error!Bytes {
+    if (!o.dictionary and !o.printable and !o.fold) return s;
+    var out: std.ArrayList(u8) = .empty;
+    for (s) |c| {
+        if (o.dictionary and !(std.ascii.isAlphanumeric(c) or blank(c))) continue;
+        if (o.printable and !std.ascii.isPrint(c)) continue;
+        try out.append(a, if (o.fold) std.ascii.toUpper(c) else c);
+    }
+    return out.items;
+}
+
+fn compareKey(a: Allocator, x: Bytes, y: Bytes, o: Order) Allocator.Error!i32 {
+    const r: i32 = blk: {
+        if (o.numeric) break :blk order3(numeric(x), numeric(y));
+        if (o.general) {
+            const gx = general(x);
+            const gy = general(y);
+            if (gx == null or gy == null) break :blk order3(
+                @intFromBool(gx != null),
+                @intFromBool(gy != null),
+            );
+            break :blk order3(gx.?, gy.?);
+        }
+        if (o.human) {
+            const hx = human(x);
+            const hy = human(y);
+            if (hx.suffix != hy.suffix) break :blk order3(hx.suffix, hy.suffix);
+            break :blk order3(hx.value, hy.value);
+        }
+        if (o.month) break :blk order3(month(x), month(y));
+        if (o.version) break :blk filevercmp(x, y);
+        const fx = try filtered(a, x, o);
+        const fy = try filtered(a, y, o);
+        break :blk switch (std.mem.order(u8, fx, fy)) {
+            .lt => -1,
+            .gt => 1,
+            .eq => 0,
+        };
+    };
+    return if (o.reverse) -r else r;
+}
+
+const Ctx = struct {
+    a: Allocator,
+    o: *const Options,
+    failed: bool = false,
+
+    /// Compares two lines by every key, then, unless `-s` or `-u`, by all their bytes.
+    fn compare(c: *Ctx, x: Bytes, y: Bytes) i32 {
+        const o = c.o;
+        for (o.keys.items) |k0| {
+            var k = k0;
+            if (!k.order.any()) k.order = o.global;
+            const r = compareKey(c.a, keyText(x, k, o.sep), keyText(y, k, o.sep), k.order) catch {
+                c.failed = true;
+                return 0;
+            };
+            if (r != 0) return r;
+        }
+        if (o.keys.items.len == 0) {
+            const r = compareKey(c.a, x, y, o.global) catch {
+                c.failed = true;
+                return 0;
+            };
+            if (r != 0) return r;
+        }
+        if (o.stable or o.unique) return 0;
+        const r: i32 = switch (std.mem.order(u8, x, y)) {
+            .lt => -1,
+            .gt => 1,
+            .eq => 0,
+        };
+        return if (o.global.reverse) -r else r;
+    }
+
+    fn less(c: *Ctx, x: Bytes, y: Bytes) bool {
+        return c.compare(x, y) < 0;
+    }
+};
+
+fn longOption(sh: *Shell, o: *Options, arg: Bytes) Error!?u8 {
+    assert(arg.len >= 2);
+    const eq = std.mem.findScalar(u8, arg, '=');
+    const name = arg[2 .. eq orelse arg.len];
+    const v = if (eq) |e| arg[e + 1 ..] else "";
+    const eql = std.mem.eql;
+    if (eql(u8, name, "sort")) {
+        const map = [_]struct { n: Bytes, c: u8 }{
+            .{ .n = "numeric", .c = 'n' },       .{ .n = "general-numeric", .c = 'g' },
+            .{ .n = "human-numeric", .c = 'h' }, .{ .n = "month", .c = 'M' },
+            .{ .n = "version", .c = 'V' },       .{ .n = "random", .c = 'R' },
+        };
+        for (map) |m| if (eql(u8, v, m.n)) {
+            _ = o.global.set(m.c);
+        };
+    } else if (eql(
+        u8,
+        name,
+        "reverse",
+    )) o.global.reverse = true else if (eql(u8, name, "unique")) {
+        o.unique = true;
+    } else if (eql(
+        u8,
+        name,
+        "numeric-sort",
+    )) o.global.numeric = true else if (eql(u8, name, "stable")) {
+        o.stable = true;
+    } else if (eql(u8, name, "version-sort")) o.global.version = true else if (eql(
+        u8,
+        name,
+        "zero-terminated",
+    )) {
+        o.zero = true;
+    } else if (eql(u8, name, "output")) {
+        o.output = v;
+    } else if (eql(u8, name, "check")) {
+        o.check = if (eql(u8, v, "quiet") or eql(u8, v, "silent")) 'C' else 'c';
+    } else if (!(eql(u8, name, "parallel") or eql(
+        u8,
+        name,
+        "buffer-size",
+    ) or eql(u8, name, "merge"))) {
+        return usage(sh, "unrecognized option '{s}'", .{arg});
+    }
+    return null;
+}
+
+fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *usize) Error!?u8 {
+    const arg = argv[i.*];
+    if (std.mem.startsWith(u8, arg, "--")) return longOption(sh, o, arg);
+    var k: usize = 1;
+    while (k < arg.len) : (k += 1) {
+        const c = arg[k];
+        if (o.global.set(c)) continue;
+        switch (c) {
+            'u' => o.unique = true,
+            's' => o.stable = true,
+            'z' => o.zero = true,
+            'm' => {},
+            'c', 'C' => o.check = c,
+            'k', 't', 'o', 'S', 'T' => {
+                const v = if (k + 1 < arg.len) arg[k + 1 ..] else blk: {
+                    if (i.* + 1 >= argv.len) return usage(
+                        sh,
+                        "option requires an argument -- '{c}'",
+                        .{c},
+                    );
+                    i.* += 1;
+                    break :blk argv[i.*];
+                };
+                switch (c) {
+                    'k' => try o.keys.append(
+                        a,
+                        parseKey(v) orelse return usage(
+                            sh,
+                            "invalid number at field start: invalid count at start of '{s}'",
+                            .{v},
+                        ),
+                    ),
+                    't' => {
+                        if (v.len > 1) {
+                            const text = try a.print("sort: multi-character tab {s}{s}{s}\n", .{
+                                "\u{2018}", v, "\u{2019}",
+                            });
+                            try sh.write(2, text);
+                            return 2;
+                        }
+                        o.sep = if (v.len > 0) v[0] else null;
+                    },
+                    'o' => o.output = v,
+                    else => {},
+                }
+                return null;
+            },
+            else => return usage(sh, "invalid option -- '{c}'", .{c}),
+        }
+    }
+    return null;
+}
+
+/// Runs `sort` with its arguments.
+pub fn sort(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    const a = sh.alloc();
+    var o: Options = .{};
+    var i: usize = 1;
+    var done = false;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+        if (done or arg.len < 2 or arg[0] != '-') {
+            try o.files.append(a, arg);
+        } else if (std.mem.eql(u8, arg, "--")) {
+            done = true;
+        } else if (try option(sh, a, &o, argv, &i)) |status| return status;
+    }
+    if (o.files.items.len == 0) try o.files.append(a, "-");
+    const term: u8 = if (o.zero) 0 else '\n';
+    var lines: std.ArrayList(Bytes) = .empty;
+    for (o.files.items) |path| {
+        const data = if (std.mem.eql(
+            u8,
+            path,
+            "-",
+        )) sh.takeInput() else sh.readPath(a, path) catch {
+            const text = try a.print(
+                "sort: cannot read: {s}: No such file or directory\n",
+                .{path},
+            );
+            try sh.write(2, text);
+            return 2;
+        };
+        var it = std.mem.splitScalar(u8, data, term);
+        while (it.next()) |line| {
+            if (it.index == null and line.len == 0) break;
+            try lines.append(a, line);
+        }
+    }
+    var ctx: Ctx = .{ .a = a, .o = &o };
+    if (o.check != 0) return check(sh, &ctx, lines.items);
+    std.mem.sort(Bytes, lines.items, &ctx, Ctx.less);
+    var out: std.ArrayList(u8) = .empty;
+    for (lines.items, 0..) |line, k| {
+        if (o.unique and k > 0 and ctx.compare(lines.items[k - 1], line) == 0) continue;
+        try out.appendSlice(a, line);
+        try out.append(a, term);
+    }
+    if (o.output) |path| {
+        sh.writePath(
+            path,
+            out.items,
+            false,
+        ) catch |e| return builtins.toolError(sh, "sort", path, e);
+        return 0;
+    }
+    try sh.write(1, out.items);
+    return 0;
+}
+
+fn check(sh: *Shell, ctx: *Ctx, lines: []const Bytes) Error!u8 {
+    assert(ctx.o.check != 0);
+    for (lines, 0..) |line, k| {
+        if (k == 0) continue;
+        const r = ctx.compare(lines[k - 1], line);
+        if (r > 0 or (ctx.o.unique and r == 0)) {
+            if (ctx.o.check == 'c') {
+                const name = if (std.mem.eql(
+                    u8,
+                    ctx.o.files.items[0],
+                    "-",
+                )) "-" else ctx.o.files.items[0];
+                try sh.write(
+                    2,
+                    try sh.alloc().print("sort: {s}:{d}: disorder: {s}\n", .{ name, k + 1, line }),
+                );
+            }
+            return 1;
+        }
+    }
+    return 0;
+}

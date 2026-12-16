@@ -15,7 +15,7 @@ const Bytes = []const u8;
 const Shell = interp.Shell;
 const Error = interp.Error;
 
-const Syntax = enum { basic, extended, fixed };
+const Syntax = enum { basic, extended, fixed, perl };
 
 /// The options of one `grep` command.
 const Options = struct {
@@ -37,13 +37,17 @@ const Options = struct {
     recursive: bool = false,
     byte_offset: bool = false,
     null_data: bool = false,
-    include: std.ArrayList(Bytes) = .empty,
-    exclude: std.ArrayList(Bytes) = .empty,
+    /// The --include and --exclude globs in order, true for an include.
+    filters: std.ArrayList(struct { glob: Bytes, include: bool }) = .empty,
+    exclude_dir: std.ArrayList(Bytes) = .empty,
     patterns: std.ArrayList(Bytes) = .empty,
     files: std.ArrayList(Bytes) = .empty,
     explicit: bool = false,
     /// Whether a context option came, which turns on group separators.
     context: bool = false,
+    text: bool = false,
+    skip_binary: bool = false,
+    skip_dirs: bool = false,
     group_separator: ?Bytes = "--",
     null_names: bool = false,
     label: Bytes = "(standard input)",
@@ -105,7 +109,7 @@ fn long(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes, used: *bool) Error!bo
     }
     const valued = [_]Bytes{
         "regexp",  "file",    "max-count",   "after-context", "before-context", "context",
-        "include", "exclude", "exclude-dir",
+        "include", "exclude", "exclude-dir", "directories",
     };
     const known = for (valued) |n| {
         if (std.mem.eql(u8, n, name)) break true;
@@ -117,19 +121,23 @@ fn long(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes, used: *bool) Error!bo
         .{ .n = "regexp", .c = 'e' },         .{ .n = "file", .c = 'f' },
         .{ .n = "max-count", .c = 'm' },      .{ .n = "after-context", .c = 'A' },
         .{ .n = "before-context", .c = 'B' }, .{ .n = "context", .c = 'C' },
+        .{ .n = "directories", .c = 'd' },
     };
     const c: u8 = for (letters) |l| {
         if (std.mem.eql(u8, l.n, name)) break l.c;
     } else 0;
     if (c != 0) return valuedFlag(sh, o, c, v);
-    if (std.mem.eql(u8, name, "include")) try o.include.append(sh.alloc(), v);
-    if (std.mem.eql(u8, name, "exclude")) try o.exclude.append(sh.alloc(), v);
+    const include = std.mem.eql(u8, name, "include");
+    if (include or std.mem.eql(u8, name, "exclude"))
+        try o.filters.append(sh.alloc(), .{ .glob = v, .include = include });
+    if (std.mem.eql(u8, name, "exclude-dir")) try o.exclude_dir.append(sh.alloc(), v);
     return true;
 }
 
 fn flag(o: *Options, c: u8) bool {
     switch (c) {
-        'E', 'P' => o.syntax = .extended,
+        'E' => o.syntax = .extended,
+        'P' => o.syntax = .perl,
         'F' => o.syntax = .fixed,
         'G' => o.syntax = .basic,
         'i', 'y' => o.fold = true,
@@ -148,7 +156,9 @@ fn flag(o: *Options, c: u8) bool {
         'b' => o.byte_offset = true,
         'z' => o.null_data = true,
         'Z' => o.null_names = true,
-        'a', 'I', 'U' => {},
+        'a' => o.text = true,
+        'I' => o.skip_binary = true,
+        'U' => {},
         else => return false,
     }
     return true;
@@ -157,6 +167,10 @@ fn flag(o: *Options, c: u8) bool {
 fn valuedFlag(sh: *Shell, o: *Options, c: u8, v: Bytes) Error!bool {
     const a = sh.alloc();
     switch (c) {
+        'd' => {
+            if (std.mem.eql(u8, v, "skip")) o.skip_dirs = true;
+            if (std.mem.eql(u8, v, "recurse")) o.recursive = true;
+        },
         'e' => {
             try o.patterns.append(a, v);
             o.explicit = true;
@@ -234,7 +248,7 @@ fn shortCluster(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
     var k: usize = 1;
     while (k < arg.len) : (k += 1) {
         const c = arg[k];
-        if (std.mem.findScalar(u8, "efmABC", c) != null) {
+        if (std.mem.findScalar(u8, "efmABCd", c) != null) {
             const attached = k + 1 < arg.len;
             const v = if (attached) arg[k + 1 ..] else next orelse {
                 const text = "grep: option requires an argument -- '{c}'\n";
@@ -337,7 +351,11 @@ fn compile(sh: *Shell, o: *const Options) Error!?Matcher {
     var src: std.ArrayList(u8) = .empty;
     for (pats.items, 0..) |p, k| {
         if (k > 0) try src.append(a, '|');
-        const ere = if (o.syntax == .basic) try regex.fromBasic(a, p) else p;
+        const ere = switch (o.syntax) {
+            .basic => try regex.fromBasic(a, p),
+            .perl => try @import("rg.zig").perlToEre(a, p) orelse p,
+            else => p,
+        };
         try src.print(a, "({s})", .{ere});
     }
     const body = src.items;
@@ -499,8 +517,9 @@ fn walk(sh: *Shell, o: *const Options, root: Bytes, out: *std.ArrayList(Bytes)) 
                 names[k]
             else
                 try a.print("{s}/{s}", .{ std.mem.trimEnd(u8, dir, "/"), names[k] });
-            if (sh.isDir(a, path)) try subdirs.append(a, path) else if (try wanted(sh, o, names[k]))
-                try found.append(a, path);
+            if (sh.isDir(a, path)) {
+                if (!try skippedDir(sh, o, names[k])) try subdirs.append(a, path);
+            } else if (try wanted(sh, o, names[k])) try found.append(a, path);
         }
         std.mem.reverse(Bytes, found.items);
         try out.appendSlice(a, found.items);
@@ -509,13 +528,24 @@ fn walk(sh: *Shell, o: *const Options, root: Bytes, out: *std.ArrayList(Bytes)) 
     return error.Limit;
 }
 
+/// Reports whether --include and --exclude keep a file. The last glob that matches decides,
+/// and a file none matches is kept unless the first glob is an include, as GNU grep 3.11's
+/// `excluded_file_name` decides.
 fn wanted(sh: *Shell, o: *const Options, name: Bytes) Error!bool {
     const a = sh.alloc();
-    for (o.exclude.items) |p| {
-        if (try glob.matches(a, try glob.compile(a, p, null, false), name, false)) return false;
+    const filters = o.filters.items;
+    if (filters.len == 0) return true;
+    var keep = !filters[0].include;
+    for (filters) |f| {
+        const pattern = try glob.compile(a, f.glob, null, false);
+        if (try glob.matches(a, pattern, name, false)) keep = f.include;
     }
-    if (o.include.items.len == 0) return true;
-    for (o.include.items) |p| {
+    return keep;
+}
+
+fn skippedDir(sh: *Shell, o: *const Options, name: Bytes) Error!bool {
+    const a = sh.alloc();
+    for (o.exclude_dir.items) |p| {
         if (try glob.matches(a, try glob.compile(a, p, null, false), name, false)) return true;
     }
     return false;
@@ -533,19 +563,29 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
     var r: Run = .{ .sh = sh, .o = &o, .m = &m };
     const a = sh.alloc();
     var inputs: std.ArrayList(Bytes) = .empty;
-    if (o.files.items.len == 0) try inputs.append(a, if (o.recursive) "." else "-");
+    var dirs = o.files.items.len == 0 and o.recursive;
+    if (o.files.items.len == 0 and !o.recursive) try inputs.append(a, "-");
+    if (dirs) {
+        try walk(sh, &o, ".", &inputs);
+        // GNU grep names files under the implicit operand without a leading `./`.
+        for (inputs.items) |*f| if (std.mem.startsWith(u8, f.*, "./")) {
+            f.* = f.*[2..];
+        };
+    }
     for (o.files.items) |f| {
         if (o.recursive and sh.isDir(a, f)) {
+            dirs = true;
             try walk(sh, &o, f, &inputs);
-        } else try inputs.append(a, f);
+        } else if (try wanted(sh, &o, f)) try inputs.append(a, f);
     }
-    const many = inputs.items.len > 1 or o.recursive;
+    const many = inputs.items.len > 1 or dirs or o.files.items.len > 1;
     var status: u8 = 1;
     var failed = false;
     for (inputs.items) |f| {
         const stdin = std.mem.eql(u8, f, "-");
         const label = if (stdin) o.label else f;
         if (!stdin and sh.isDir(a, f)) {
+            if (o.skip_dirs) continue;
             if (!o.silent) write(sh, 2, try a.print("grep: {s}: Is a directory\n", .{f}));
             failed = true;
             continue;
@@ -557,7 +597,18 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
             continue;
         };
         const show = o.names orelse many;
+        const binary = !o.text and !o.null_data and std.mem.findScalar(u8, data, 0) != null;
+        if (binary and o.skip_binary) continue;
+        const mark = r.out.items.len;
         const count = try search(&r, data, if (show) label else null);
+        const lines = !(o.count or o.quiet or o.list != 0);
+        if (binary and lines and count > 0) {
+            // GNU grep 3.11 reports a match in a binary file instead of its lines.
+            r.out.shrinkRetainingCapacity(mark);
+            try sh.write(1, r.out.items);
+            r.out.clearRetainingCapacity();
+            write(sh, 2, try a.print("grep: {s}: binary file matches\n", .{label}));
+        }
         if (count > 0) status = 0;
         try report(&r, label, show, count);
         if (o.quiet and count > 0) break;

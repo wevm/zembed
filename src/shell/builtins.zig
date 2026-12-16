@@ -2704,6 +2704,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "nawk", @import("awk/awk.zig").awk },
     .{ "jq", @import("jq/jq.zig").jq },
     .{ "rg", @import("rg.zig").rg },
+    .{ "sort", @import("sort.zig").sort },
     .{ "fd", @import("fd.zig").fd },
     .{ "fdfind", @import("fd.zig").fd },
     .{
