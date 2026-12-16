@@ -255,7 +255,11 @@ export type Result = {
  * The result counts UTF-8 payloads, at least one byte per chunk, not native object sizes.
  */
 export type Cells = {
-  /** Resume without dispatch. Rebind only grants from the host's authenticated journal. */
+  /**
+   * Resume without dispatch. Rebind only grants from the host's authenticated journal. The
+   * first wait reports the values the cell stored before the snapshot as `store` events, and
+   * the cell keeps waiting when nothing is pending, as under manual timers.
+   */
   restore(options: Restore): Cell
   /** Create or resume a realm for sequential turns. */
   session: {
@@ -358,8 +362,9 @@ export declare namespace spawn {
     /** Initial values for load. */
     stored?: Readonly<Record<string, Json>>
     /**
-     * `auto` fires timers inside `for await`. `manual` leaves each timer in `pending` for a
-     * harness that owns time. @default 'auto'
+     * `auto` fires timers inside `for await` and fails a cell that waits with nothing pending.
+     * `manual` leaves each timer in `pending` for a harness that owns time and keeps such a cell
+     * waiting. @default 'auto'
      */
     timers?: 'auto' | 'manual'
   }

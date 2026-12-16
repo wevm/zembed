@@ -146,7 +146,7 @@ function recoverCalls(wasm: Wasm.Exports, options: { handle: number; pending: Ma
   if (wasm.zcc_waiting(handle) !== 0)
     throw new Errors.HostError('invalid-report', 'Cannot recover pending calls.')
   pending.clear()
-  return Report.read(pending, { code: 0, json: readReport(wasm, handle) }).pending
+  return Report.read(pending, { code: 0, json: readReport(wasm, handle) })
 }
 
 // Every SDK caps a run's output at 16 MiB of UTF-8, at least one byte per chunk.
@@ -181,7 +181,15 @@ type Owner = {
 
 function report(
   owner: Owner,
-  options: { code: number; pending: Map<number, Call>; recover: boolean },
+  options: {
+    code: number
+    pending: Map<number, Call>
+    recover: boolean
+    /** A host that owns time, or a restored cell's host, decides how long an idle cell waits. */
+    idle: boolean
+    /** A restored cell reports its earlier writes. A session turn reports only its own. */
+    restored: boolean
+  },
 ): State {
   const { code, pending, recover } = options
   if (code === -1) throw new Errors.HostError('session-unavailable', 'Restore a checkpoint.')
@@ -190,12 +198,22 @@ function report(
   const stop = Report.read(pending, { code, json })
   if (stop.status !== 'waiting') return stop
 
-  // The first wait after a paused thaw can include calls from before the snapshot.
-  const calls = recover ? recoverCalls(owner.wasm, { handle, pending }) : stop.pending
-  if (calls.length) return { ...stop, pending: calls }
+  // The first wait after a paused thaw can include calls and writes from before the snapshot.
+  const waiting = recover ? recoverCalls(owner.wasm, { handle, pending }) : undefined
+  const calls = waiting ? waiting.pending : stop.pending
+  const events = waiting && options.restored ? recovered(waiting.events, stop.events) : stop.events
+  if (calls.length || options.idle) return { ...stop, events, pending: calls }
   owner.close()
   const error = { message: 'The cell waits without a pending call.' }
   return { error, events: stop.events, pending: [], status: 'failed' }
+}
+
+// Put a restored cell's earlier writes ahead of the report. A key the report writes again keeps
+// only the report's later events.
+function recovered(waiting: readonly CellEvent[], events: readonly CellEvent[]): CellEvent[] {
+  const written = new Set(events.flatMap((event) => (event.type === 'store' ? [event.key] : [])))
+  const stores = waiting.filter((event) => event.type === 'store' && !written.has(event.key))
+  return [...stores, ...events]
 }
 
 function open(
@@ -220,6 +238,9 @@ function open(
   const tape = { cursor: 0, diverged: false, list: options.answers ?? [] }
   if (options.record) owner.hook(sync)
   let recover = options.restored === 'paused'
+  // A session turn owns `finish`. Only a restored cell keeps waiting and recovers its writes.
+  const restored = options.restored !== undefined && !options.finish
+  const idle = restored || options.timers === 'manual'
   // The loop owns supplied calls while it waits on them, so a snapshot never sees them.
   let work: ReturnType<typeof Driver.queue> | undefined
   let iterating = false
@@ -243,7 +264,7 @@ function open(
     try {
       const code = operation()
       const limit = code === 2 ? wasm.zcc_limit(handle) : 0
-      const failed = report(owner, { code, pending, recover })
+      const failed = report(owner, { code, idle, pending, recover, restored })
       // The engine reports a fuel or heap stop as a failure with diagnostic text. Name the limit.
       const stop: State = limit
         ? {
@@ -274,8 +295,9 @@ function open(
   }
 
   let state = step(options.first)
-  // A waiting thaw returns the full pending list and past writes, not new effects.
-  if (options.restored === 'waiting') state = { ...state, events: [] }
+  // A waiting thaw returns the full pending list. A restored cell reports its past writes.
+  if (options.restored === 'waiting')
+    state = { ...state, events: restored ? state.events.filter((e) => e.type === 'store') : [] }
 
   function settle(id: number, reply: { value: Json; failed: number; now?: number | undefined }) {
     live()

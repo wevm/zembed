@@ -46,7 +46,7 @@ Manual cells and sessions throw `Errors.HostError` for misuse of their own proto
 |`timer-limit`|A timer delay or the number of timers is out of range.|
 |`invalid-report`|The bridge and wasm module versions differ.|
 
-If a run reports `The cell waits without a pending call.`, a promise has nothing left to settle it. Check that a tool, timer or queued job can resolve it.
+If a run reports `The cell waits without a pending call.`, a promise has nothing left to settle it. Check that a tool, timer or queued job can resolve it. A cell with manual timers or a restored cell keeps waiting instead.
 
 **Example: read partial output after a failure.** The script reports its progress, then throws on an item with no price. The output before the throw survives.
 

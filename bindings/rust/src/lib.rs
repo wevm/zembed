@@ -347,10 +347,11 @@ fn record(handle: &mut native::Handle, replay: Vec<Answer>) -> Arc<Mutex<Tape>> 
 /// Who fires a cell's timers inside [`Cell::next`].
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum Timers {
-    /// `next` waits for each timer and fires it.
+    /// `next` waits for each timer and fires it. A cell that waits with nothing pending fails.
     #[default]
     Auto,
-    /// Each timer stays in `pending` for a host that owns time.
+    /// Each timer stays in `pending` for a host that owns time, and a cell that waits with
+    /// nothing pending keeps waiting.
     Manual,
 }
 
@@ -692,6 +693,9 @@ impl sandbox::JavaScript {
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.supplied = self.supplied(options.timers);
         cell.tape = tape;
+        if options.timers == Timers::Manual {
+            cell.waits = Waits::Host;
+        }
         cell.update(status)?;
         if replaying {
             cell.replay()?;
@@ -764,6 +768,8 @@ impl sandbox::JavaScript {
 
     /// Restore under the machine's limits and grants. No outstanding call runs again.
     /// Raw snapshots omit host restrictions. Restore with the same or narrower grants.
+    /// The first wait reports the values the cell stored before the snapshot as store events,
+    /// and the cell keeps waiting when nothing is pending, as under [`Timers::Manual`].
     ///
     /// # Errors
     /// Returns an error for invalid snapshots or insufficient heap space.
@@ -806,10 +812,18 @@ impl sandbox::JavaScript {
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.supplied = self.supplied(Timers::Auto);
         cell.tape = tape;
+        // A session turn reports only its own writes, so only a cell recovers its stores.
+        if !session {
+            cell.waits = Waits::Restored;
+        }
         if status != Status::Ok {
             cell.recover_pending = status == Status::Paused;
             cell.update(status)?;
-            cell.state.events.clear();
+            // The pending list carries the calls. Only the stored values remain events.
+            let restored = cell.waits == Waits::Restored;
+            cell.state
+                .events
+                .retain(|event| restored && matches!(event, Event::Store { .. }));
         }
         Ok(cell)
     }
@@ -844,12 +858,25 @@ fn answer(
     })
 }
 
+/// Who decides how long a cell with nothing pending waits.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Waits {
+    /// The cell fails, since automatic timers leave nothing to settle it.
+    Fail,
+    /// A host that owns time keeps it waiting.
+    Host,
+    /// A restored cell keeps waiting, and its first wait reports its earlier stores.
+    Restored,
+}
+
 /// An independent cell. Dropping the cell releases all native memory, even at a pause.
 pub struct Cell {
     handle: native::Handle,
     owner: Option<Arc<sandbox::Shared>>,
     state: State,
     recover_pending: bool,
+    /// Whether a cell with nothing pending keeps waiting, and whether it recovers its stores.
+    waits: Waits,
     /// The [`Cell::next`] loop, absent while a pass runs and after a pass fails.
     supplied: Option<Box<run::Loop>>,
     /// Set while a pass runs. A pass dropped or failed midway leaves it set and closes the cell.
@@ -873,6 +900,7 @@ impl Cell {
                 error: None,
             },
             recover_pending: false,
+            waits: Waits::Fail,
             supplied: None,
             passing: false,
             steps: 0,
@@ -1162,13 +1190,29 @@ impl Cell {
             // A pause inside a settlement can hide other calls from before the snapshot.
             let mut waiting = Vec::new();
             report::decode(self.handle.report(true)?, &mut waiting)?;
-            self.state.pending = waiting
-                .into_iter()
+            // A key the report writes again keeps only the report's later events.
+            let written: Vec<String> = events
+                .iter()
                 .filter_map(|event| match event {
-                    Event::Call(call) => Some(call),
+                    Event::Store { key, .. } => Some(key.clone()),
                     _ => None,
                 })
                 .collect();
+            let mut stores = Vec::new();
+            self.state.pending.clear();
+            for event in waiting {
+                match event {
+                    Event::Call(call) => self.state.pending.push(call),
+                    Event::Store { ref key, .. }
+                        if self.waits == Waits::Restored && !written.contains(key) =>
+                    {
+                        stores.push(event);
+                    }
+                    _ => (),
+                }
+            }
+            stores.append(&mut events);
+            events = stores;
             self.recover_pending = false;
         } else {
             for event in &events {
@@ -1179,7 +1223,9 @@ impl Cell {
                 }
             }
         }
-        let stalled = status == Status::Waiting && self.state.pending.is_empty();
+        // A host that owns time, or a restored cell's host, decides how long an idle cell waits.
+        let stalled =
+            status == Status::Waiting && self.state.pending.is_empty() && self.waits == Waits::Fail;
         self.state.status = if stalled {
             Status::Failed
         } else if status == Status::Failed {

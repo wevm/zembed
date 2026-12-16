@@ -143,7 +143,14 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
     snapshot.pop();
     assert!(matches!(sandbox.js.restore(&snapshot), Err(Error::Restore)));
     assert_eq!(cell.state().pending, [a.clone(), b]);
-    assert_eq!(cell.state().events, Vec::<Event>::new());
+    // The pending list carries the calls. Only the stored value becomes an event.
+    assert_eq!(
+        cell.state().events,
+        [Event::Store {
+            key: "n".into(),
+            value: json!(4)
+        }]
+    );
     assert_eq!(cell.reject(3, "denied")?.pending, [a]);
     assert_eq!(
         cell.resolve(1, json!(4))?.events,
@@ -151,6 +158,36 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
     );
     assert_eq!(cell.state().status, Status::Ok);
     assert_eq!(cell.snapshot(), Err(Error::Snapshot));
+    Ok(())
+}
+
+#[test]
+fn restore_reports_stored_values_and_keeps_them_in_the_result()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::new()?;
+    let mut cell = sandbox.js.spawn_with(
+        "store('k', 'kept'); store('n', 1); text(await tools.wait()); store('n', 2)",
+        SpawnOptions::default().timers(Timers::Manual),
+    )?;
+    let mut restored = sandbox.js.restore(&cell.snapshot()?)?;
+    let mut seen = vec![];
+    while let Some(state) = wait(restored.next())? {
+        seen.push(state.events.clone());
+        restored.resolve(1, json!("done"))?;
+    }
+    let k = Event::Store {
+        key: "k".into(),
+        value: json!("kept"),
+    };
+    let n = Event::Store {
+        key: "n".into(),
+        value: json!(1),
+    };
+    assert_eq!(seen, [vec![k, n]]);
+    let run = restored.result().ok_or("no result")??;
+    assert_eq!(run.output, [Output::Text("done".into())]);
+    assert_eq!(run.stored.get("k"), Some(&json!("kept")));
+    assert_eq!(run.stored.get("n"), Some(&json!(2)));
     Ok(())
 }
 
@@ -205,8 +242,8 @@ fn deterministic_cells_repeat_across_a_restore() -> Result<(), Box<dyn std::erro
 fn paused_restore_recovers_outstanding_sibling() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
     let mut cell = sandbox.js.spawn_with(
-        "text('once'); const b=tools.b(); await tools.a();
-             for(let i=0;i<5000;i++){} text(await b)",
+        "store('j', 'before'); store('k', 'before'); text('once'); const b=tools.b();
+             await tools.a(); for(let i=0;i<5000;i++){} store('k', 'after'); text(await b)",
         SpawnOptions::default().slice(1000),
     )?;
     assert_eq!(cell.state().status, Status::Waiting);
@@ -221,6 +258,22 @@ fn paused_restore_recovers_outstanding_sibling() -> Result<(), Box<dyn std::erro
     }
     assert_eq!(restored.state().status, Status::Waiting);
     assert_eq!(restored.state().pending.first().map(Call::id), Some(1));
+    // The first wait reports `j` from before the snapshot, and only the slice's write of `k`.
+    let stores: Vec<_> = restored
+        .state()
+        .events
+        .iter()
+        .filter(|event| matches!(event, Event::Store { .. }))
+        .collect();
+    let j = Event::Store {
+        key: "j".into(),
+        value: json!("before"),
+    };
+    let k = Event::Store {
+        key: "k".into(),
+        value: json!("after"),
+    };
+    assert_eq!(stores, [&j, &k]);
     assert_eq!(
         restored.resolve(1, json!(7))?.events,
         [Event::Output(Output::Text("7".into()))]
@@ -785,6 +838,19 @@ fn next_needs_an_answer_each_pass_and_leaves_manual_timers_to_the_host()
     assert_eq!(fired, [vec![Call::Timer { id: 1, delay_ms: 1 }]]);
     let run = timed.result().ok_or("no result")??;
     assert_eq!(run.output, [Output::Text("fired".into())]);
+    // A host that owns time decides how long a cell with nothing pending waits.
+    let mut idle = sandbox.js.spawn_with(
+        "await new Promise(() => {})",
+        SpawnOptions::default().timers(Timers::Manual),
+    )?;
+    let quiet = wait(idle.next())?.ok_or("no state")?;
+    assert_eq!((quiet.status, quiet.pending.len()), (Status::Waiting, 0));
+    assert_eq!(quiet.error, None);
+    let snapshot = idle.snapshot()?;
+    // The restored cell keeps waiting, though restore leaves timers automatic.
+    let thawed = sandbox.js.restore(&snapshot)?;
+    assert_eq!(thawed.state().status, Status::Waiting);
+    assert_eq!(thawed.state().pending, []);
     let mut failing = sandbox
         .js
         .spawn("text(await tools.math.price()); throw new Error('boom')")?;

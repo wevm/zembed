@@ -513,7 +513,8 @@ pub const Options = struct {
     stored: []const Stored = &.{},
     /// Room for writes in addition to the initial values.
     storage_bytes: ?u32 = null,
-    /// `manual` leaves each timer in `pending` for a host that owns time.
+    /// `manual` leaves each timer in `pending` for a host that owns time, and keeps a cell
+    /// with nothing pending waiting instead of failing it.
     timers: Cell.Timers = .auto,
     /// Settle these answers from `Cell.takeAnswers` in order before `spawn` returns, with the
     /// same source, options and `deterministic`. A run that makes another call or ends first
@@ -603,6 +604,7 @@ const CellContext = struct {
             typescript: ?bool,
             deterministic: ?Deterministic = null,
             answers: []const Cell.Answered = &.{},
+            timers: Cell.Timers = .auto,
         },
     ) Error!Cell {
         try runtime.check();
@@ -643,6 +645,8 @@ const CellContext = struct {
                 // The tape replays before the first step, which can make synchronous calls.
                 (try cell.record()).replay = turn.answers;
             }
+            // The first step already decides whether an idle cell keeps waiting.
+            cell.timers = turn.timers;
             try cell.update(cell.raw.startWithLanguage(context, turn.source, runtime.language(turn.typescript)));
         } else {
             if (cell.raw.initSession(context) != .done) return error.SessionUnavailable;
@@ -732,11 +736,17 @@ const CellContext = struct {
         vm.fuel_overdraft = @min(vm.fuel_overdraft, cell.raw.fuel - vm.fuel);
         cell.raw.run.slice = Limits.cap(cell.raw.run.slice, limits.slice);
         assert(vm.fuel + vm.fuel_overdraft <= cell.raw.fuel);
+        // A session turn reports only its own writes, so only a cell recovers its stores.
+        cell.restored = !session;
         switch (cell.raw.run.phase) {
             .waiting => {
                 if (!cell.raw.writeWaiting()) return error.InvalidReport;
                 try cell.update(.waiting);
-                cell.current.events = &.{};
+                // The pending list carries the calls. Only the stored values become events.
+                var kept: std.ArrayList(Event) = .empty;
+                if (!session) for (cell.current.events) |event| if (event == .store)
+                    try kept.append(cell.scratch.allocator(), event);
+                cell.current.events = kept.items;
             },
             .paused => cell.recover_pending = true,
             .done => if (session) {
@@ -1067,6 +1077,9 @@ pub const Cell = struct {
     calls: std.ArrayList(Call) = .empty,
     current: State = .{ .status = .paused },
     recover_pending: bool = false,
+    /// Set by `restore`. The cell waits without a pending call instead of failing, and its
+    /// first wait reports the values it stored before the snapshot as store events.
+    restored: bool = false,
     adapter: ?*Adapter = null,
     /// The `next` loop's run and driver, made on the first `next` and kept until deinit.
     loop: ?*Loop = null,
@@ -1282,7 +1295,8 @@ pub const Cell = struct {
         return loop.broken;
     }
 
-    /// `auto` fires timers inside `next`. `manual` leaves each timer in `pending` for the host.
+    /// `auto` fires timers inside `next` and fails a cell that waits with nothing pending.
+    /// `manual` leaves each timer in `pending` for the host and keeps such a cell waiting.
     pub const Timers = enum { auto, manual };
 
     pub const NextError = Error || Io.Cancelable || error{Unanswered};
@@ -1617,6 +1631,7 @@ pub const Cell = struct {
             const waiting = try cell.readReport();
             for (waiting.calls) |call| try cell.remember(try call.decode());
             cell.recover_pending = false;
+            if (cell.restored) try cell.recoverStores(waiting.stores, report.stores);
         } else {
             for (report.cleared) |id| {
                 if (cell.find(id)) |i| {
@@ -1630,11 +1645,28 @@ pub const Cell = struct {
                 try cell.remember(try call.decode());
             }
         }
-        if (cell.calls.items.len == 0) {
+        // A host that owns time, or a restored cell's host, decides how long an idle cell waits.
+        if (cell.calls.items.len == 0 and cell.timers == .auto and !cell.restored) {
             cell.current.status = .failed;
             cell.current.@"error" = .{ .message = "The cell waits without a pending call." };
         }
         cell.current.pending = cell.calls.items;
+    }
+
+    // Puts the values a restored cell stored before its snapshot ahead of this report's events.
+    // A key the report writes again keeps only the report's later events.
+    fn recoverStores(cell: *Cell, stored: []const Stored, written: []const Stored) Error!void {
+        assert(cell.restored);
+        const scratch = cell.scratch.allocator();
+        var events: std.ArrayList(Event) = .empty;
+        try events.ensureTotalCapacity(scratch, stored.len + cell.current.events.len);
+        outer: for (stored) |entry| {
+            for (written) |later| if (std.mem.eql(u8, later.key, entry.key)) continue :outer;
+            events.appendAssumeCapacity(.{ .store = entry });
+        }
+        events.appendSliceAssumeCapacity(cell.current.events);
+        assert(events.items.len >= cell.current.events.len);
+        cell.current.events = events.items;
     }
 
     fn readReport(cell: *Cell) Error!Report {
@@ -3271,15 +3303,17 @@ pub const Sandbox = struct {
                 .typescript = options.typescript,
                 .deterministic = options.deterministic,
                 .answers = options.answers,
+                .timers = options.timers,
             });
             errdefer cell.deinit();
-            cell.timers = options.timers;
             if (options.answers.len != 0) try cell.replay();
             return cell;
         }
 
         /// Restore outstanding calls without dispatching them or retaining the bytes.
         /// Raw snapshots omit host policy. This view's grants apply to the restored cell.
+        /// The first wait reports the values the cell stored before the snapshot as store
+        /// events, and the cell keeps waiting when nothing is pending, as under manual timers.
         pub fn restore(self: *const JavaScript, snapshot: []const u8) Error!Cell {
             return self.session.runtime.thaw(snapshot, false);
         }

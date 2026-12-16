@@ -318,6 +318,17 @@ describe('spawn', () => {
     }
     expect(fired).toStrictEqual([[{ delayMs: 1, id: 1, type: 'timer' }]])
     expect(timed.result?.output).toStrictEqual([{ text: 'fired', type: 'text' }])
+
+    // A host that owns time decides how long a cell with nothing pending waits.
+    const idle = sandbox.js.spawn('await new Promise(() => {})', { timers: 'manual' })
+    const quiet = await idle[Symbol.asyncIterator]().next()
+    expect(quiet.value).toStrictEqual({ events: [], pending: [], status: 'waiting' })
+    const snapshot = idle.snapshot().slice()
+    idle.close()
+    // The restored cell keeps waiting, though restore leaves timers automatic.
+    const thawed = sandbox.js.restore({ snapshot })
+    expect(thawed.state).toStrictEqual({ events: [], pending: [], status: 'waiting' })
+    thawed.close()
   })
 
   test('erases types by default and parses JavaScript when a cell or turn opts out', async () => {
@@ -460,8 +471,9 @@ describe('restore', () => {
     cell.close()
     const restored = sandbox.js.restore({ snapshot })
     try {
+      // The pending list carries the call. Only the stored value becomes an event.
       expect(restored.state).toStrictEqual({
-        events: [],
+        events: [{ type: 'store', key: 'x', value: 7 }],
         pending: [{ type: 'tool', id: 1, input: 7, name: 'a' }],
         status: 'waiting',
       })
@@ -628,13 +640,44 @@ text(JSON.stringify([k, r, a, e, f, b, Date.now(), end, tools.music.track('hat')
     expect(plain.takeAnswers()).toStrictEqual([])
   })
 
+  test('reports values stored before the snapshot and keeps them in the result', async () => {
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
+    const cell = sandbox.js.spawn(
+      "store('k', 'kept'); store('n', 1); text(await tools.wait()); store('n', 2)",
+      { timers: 'manual' },
+    )
+    expect(cell.state.status).toBe('waiting')
+    const snapshot = cell.snapshot().slice()
+    cell.close()
+    const restored = sandbox.js.restore({ snapshot })
+    const seen: (readonly CellEvent[])[] = []
+    for await (const state of restored) {
+      seen.push(state.events)
+      restored.resolve({ id: state.pending[0]!.id, value: 'done' })
+    }
+    expect(seen).toStrictEqual([
+      [
+        { type: 'store', key: 'k', value: 'kept' },
+        { type: 'store', key: 'n', value: 1 },
+      ],
+    ])
+    expect(restored.result).toStrictEqual({
+      output: [{ type: 'text', text: 'done' }],
+      status: 'ok',
+      stored: { k: 'kept', n: 2 },
+    })
+  })
+
   test('recovers an older call when a paused thaw reaches its next wait', async () => {
     await using sandbox = await Sandbox.create({ tools: [javascript()] })
     const cell = sandbox.js.spawn(
       `
+      store('j', 'before')
+      store('k', 'before')
       const p=tools.slow()
       await tools.fast()
       for(let i=0;i<1000;i++){}
+      store('k', 'after')
       text(await p)
     `,
       { limits: { slice: 1000 } },
@@ -646,8 +689,12 @@ text(JSON.stringify([k, r, a, e, f, b, Date.now(), end, tools.music.track('hat')
     const restored = sandbox.js.restore({ snapshot })
     try {
       expect(restored.state).toStrictEqual({ events: [], pending: [], status: 'paused' })
+      // The first wait reports `j` from before the snapshot, and only the slice's write of `k`.
       expect(resume(restored)).toStrictEqual({
-        events: [],
+        events: [
+          { type: 'store', key: 'j', value: 'before' },
+          { type: 'store', key: 'k', value: 'after' },
+        ],
         pending: [{ type: 'tool', id: 1, name: 'slow', input: null, omitted: true }],
         status: 'waiting',
       })

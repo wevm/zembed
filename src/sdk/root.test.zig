@@ -1696,6 +1696,22 @@ test "spawn: next needs an answer each pass, and manual timers stay with the hos
     defer run.deinit();
     try host.expectOnly(run, "fired");
     try expectError(error.NotPaused, timed.result(null));
+    // A host that owns time decides how long a cell with nothing pending waits.
+    var idle = try box.js.spawn("await new Promise(() => {})", .{ .timers = .manual });
+    defer idle.deinit();
+    const quiet = (try idle.next()).?;
+    try expectEqual(sdk.Status.waiting, quiet.status);
+    try expectEqual(0, quiet.pending.len);
+    try expectEqual(null, quiet.@"error");
+    var idle_bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer idle_bytes.deinit();
+    try idle.snapshot(&idle_bytes.writer);
+    try expectError(error.Unanswered, idle.next());
+    // The restored cell keeps waiting, though restore leaves timers automatic.
+    var thawed = try box.js.restore(idle_bytes.written());
+    defer thawed.deinit();
+    try expectEqual(sdk.Status.waiting, thawed.state().status);
+    try expectEqual(0, thawed.state().pending.len);
     var diag = sdk.Diagnostics.init(gpa);
     defer diag.deinit();
     var failing = try box.js.spawn("text(await tools.math.price()); throw new Error('boom')", .{});
@@ -1718,7 +1734,9 @@ test "restore: recovers pending calls without repeating effects" {
     }
     var restored = try box.js.restore(bytes.written());
     defer restored.deinit();
-    try expectEqual(0, restored.state().events.len);
+    // The pending list carries the call. Only the stored value becomes an event.
+    try expectEqual(1, restored.state().events.len);
+    try expectEqualStrings("7", restored.state().events[0].store.value);
     try expectEqualStrings("7", restored.state().pending[0].input);
     try restored.resolve(.{ .id = restored.state().pending[0].id, .value = "8" });
     try host.expectEvent(restored.state().events, 0, "8");
@@ -1737,6 +1755,40 @@ test "restore: recovers pending calls without repeating effects" {
     try expectError(error.StaleSnapshot, other.js.restore(bytes.written()));
 }
 
+test "restore: reports values stored before the snapshot and keeps them in the result" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var bytes: std.Io.Writer.Allocating = .init(gpa);
+    defer bytes.deinit();
+    {
+        var cell = try box.js.spawn(
+            "store('k', 'kept'); store('n', 1); text(await tools.wait()); store('n', 2)",
+            .{ .timers = .manual },
+        );
+        defer cell.deinit();
+        try expect(try cell.next() != null);
+        try snapshotOf(&cell, &bytes);
+    }
+    var restored = try box.js.restore(bytes.written());
+    defer restored.deinit();
+    const first = (try restored.next()).?;
+    try expectEqual(2, first.events.len);
+    try expectEqualStrings("k", first.events[0].store.key);
+    try expectEqualStrings("\"kept\"", first.events[0].store.value);
+    try expectEqualStrings("n", first.events[1].store.key);
+    try expectEqualStrings("1", first.events[1].store.value);
+    try restored.resolve(.{ .id = first.pending[0].id, .value = "\"done\"" });
+    try expect(try restored.next() == null);
+    var run = try restored.result(null);
+    defer run.deinit();
+    try host.expectOnly(run, "done");
+    try expectEqual(2, run.stored.len);
+    try expectEqualStrings("k", run.stored[0].key);
+    try expectEqualStrings("\"kept\"", run.stored[0].value);
+    try expectEqualStrings("n", run.stored[1].key);
+    try expectEqualStrings("2", run.stored[1].value);
+}
+
 test "restore: recovers an older call when a paused thaw reaches its next wait" {
     var box = try Sandbox.create(gpa, io, .{});
     defer box.deinit();
@@ -1744,9 +1796,12 @@ test "restore: recovers an older call when a paused thaw reaches its next wait" 
     defer bytes.deinit();
     {
         var cell = try box.js.spawn(
+            \\store('j', 'before')
+            \\store('k', 'before')
             \\const p = tools.slow()
             \\await tools.fast()
             \\for (let i = 0; i < 1000; i++) {}
+            \\store('k', 'after')
             \\text(await p)
         , .{ .limits = .{ .slice = 1000 } });
         defer cell.deinit();
@@ -1763,6 +1818,21 @@ test "restore: recovers an older call when a paused thaw reaches its next wait" 
     try expectEqual(1, pending.len);
     try expectEqualStrings("slow", pending[0].tool);
     try expect(pending[0].omitted);
+    // The first wait reports `j` from before the snapshot, and only the slice's write of `k`.
+    var j: u32 = 0;
+    var k: u32 = 0;
+    for (restored.state().events) |event| if (event == .store) {
+        if (std.mem.eql(u8, event.store.key, "j")) {
+            j += 1;
+            try expectEqualStrings("\"before\"", event.store.value);
+        }
+        if (std.mem.eql(u8, event.store.key, "k")) {
+            k += 1;
+            try expectEqualStrings("\"after\"", event.store.value);
+        }
+    };
+    try expectEqual(1, j);
+    try expectEqual(1, k);
     try restored.resolve(.{ .id = 1, .value = "\"ok\"" });
     try proceedAll(&restored);
     try host.expectEvent(restored.state().events, 0, "ok");
