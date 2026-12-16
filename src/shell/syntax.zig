@@ -113,6 +113,10 @@ const Context = struct {
     count: u32 = 0,
     cases: u32 = 0,
     quoted: bool = false,
+    /// In a command substitution, the newline after a here-document operator and the end
+    /// of the bodies that follow it, which the scan skips.
+    doc_nl: u32 = 0,
+    doc_end: u32 = 0,
 };
 
 /// Returns the length of the opener of a nested construct at `src[i]`, or zero.
@@ -209,6 +213,14 @@ fn stepIn(src: Bytes, i: u32, top: *Context) Step {
 /// substitution, `case` keywords whose patterns end in an unmatched `)`.
 fn parens(src: Bytes, i: u32, top: *Context, next: u8) Step {
     const c = src[i];
+    if (top.kind == .paren and top.doc_nl != 0 and i == top.doc_nl) {
+        const end = top.doc_end;
+        top.doc_nl = 0;
+        top.doc_end = 0;
+        return .{ .advance = end - i };
+    }
+    const triple = i + 2 < src.len and src[i + 2] == '<';
+    if (top.kind == .paren and c == '<' and next == '<' and !triple) return heredoc(src, i, top);
     if (top.kind == .paren) {
         if (c == '#' and (i == 0 or isMeta(src[i - 1]))) {
             const nl = std.mem.findScalarPos(u8, src, i, '\n') orelse src.len;
@@ -229,6 +241,66 @@ fn parens(src: Bytes, i: u32, top: *Context, next: u8) Step {
     if (top.kind == .arith) return if (next == ')') .{ .pop = 2 } else .{ .advance = 1 };
     if (top.cases > 0) return .{ .advance = 1 };
     return .{ .pop = 1 };
+}
+
+/// Steps over a here-document operator and its delimiter inside a command substitution,
+/// and finds where its body ends, so quotes in the body do not open constructs.
+fn heredoc(src: Bytes, i: u32, top: *Context) Step {
+    assert(src[i] == '<');
+    var j = i + 2;
+    const strip = j < src.len and src[j] == '-';
+    if (strip) j += 1;
+    while (j < src.len and (src[j] == ' ' or src[j] == '\t')) j += 1;
+    const word_start = j;
+    while (j < src.len and !isMeta(src[j])) {
+        if (src[j] == '\'' or src[j] == '"') {
+            const end = std.mem.findScalarPos(u8, src, j + 1, src[j]);
+            j = @intCast(end orelse return .{ .advance = 2 });
+        }
+        j += 1;
+    }
+    if (j == word_start) return .{ .advance = 2 };
+    var buf: [256]u8 = undefined;
+    const delim = plainWord(&buf, src[word_start..j]) orelse return .{ .advance = j - i };
+    const nl = std.mem.findScalarPos(u8, src, j, '\n') orelse return .{ .advance = j - i };
+    var k: u32 = if (top.doc_end != 0) top.doc_end else @intCast(nl + 1);
+    var found = false;
+    while (k < src.len and !found) {
+        const line_end: u32 = @intCast(std.mem.findScalarPos(u8, src, k, '\n') orelse src.len);
+        var line = src[k..line_end];
+        if (strip) line = std.mem.trimStart(u8, line, "\t");
+        k = @min(line_end + 1, @as(u32, @intCast(src.len)));
+        found = std.mem.eql(u8, line, delim);
+    }
+    // Without its delimiter line, the operator is not a here-document the scan can skip.
+    if (!found) return .{ .advance = j - i };
+    if (top.doc_nl == 0) top.doc_nl = @intCast(nl);
+    top.doc_end = k;
+    assert(top.doc_end > top.doc_nl);
+    return .{ .advance = j - i };
+}
+
+/// A here-document delimiter without its quotes and backslashes. Returns null when it does
+/// not fit the buffer.
+fn plainWord(buf: *[256]u8, raw: Bytes) ?Bytes {
+    var n: usize = 0;
+    var quote: u8 = 0;
+    for (raw, 0..) |c, k| {
+        if (quote != 0 and c == quote) {
+            quote = 0;
+            continue;
+        }
+        if (quote == 0 and (c == '\'' or c == '"')) {
+            quote = c;
+            continue;
+        }
+        if (c == '\\' and quote != '\'' and (k == 0 or raw[k - 1] != '\\')) continue;
+        if (n == buf.len) return null;
+        buf[n] = c;
+        n += 1;
+    }
+    assert(n <= raw.len);
+    return buf[0..n];
 }
 
 /// Returns the index past the construct opening at `src[i]`: a quote, an escape or a
@@ -432,27 +504,42 @@ pub const Lexer = struct {
 
     fn bodies(self: *Lexer) Error!void {
         for (self.pending.items) |doc| {
-            const begin = self.i;
-            var found = false;
+            var body: std.ArrayList(u8) = .empty;
             while (self.i < self.src.len) {
-                const nl = std.mem.findScalarPos(u8, self.src, self.i, '\n');
-                const end: u32 = @intCast(nl orelse self.src.len);
-                var text = self.src[self.i..end];
-                if (doc.strip) text = std.mem.trimStart(u8, text, "\t");
-                const line_start = self.i;
-                self.i = if (nl == null) end else end + 1;
-                self.line += 1;
-                if (std.mem.eql(u8, text, doc.delimiter)) {
-                    found = true;
-                    doc.body = self.src[begin..line_start];
-                    break;
-                }
+                const line = try self.logicalLine(doc);
+                if (std.mem.eql(u8, line, doc.delimiter)) break;
+                try body.appendSlice(self.arena, line);
+                if (self.i <= self.src.len and self.src[self.i - 1] == '\n')
+                    try body.append(self.arena, '\n');
             }
-            if (!found) doc.body = self.src[begin..self.i];
-            if (doc.strip) doc.body = try stripTabs(self.arena, doc.body);
-            if (!doc.quoted) doc.body = try joinLines(self.arena, doc.body);
+            doc.body = body.items;
         }
         self.pending.clearRetainingCapacity();
+    }
+
+    /// Reads one line of a here-document body. An unquoted body joins a line that ends in
+    /// an unescaped backslash with the next, and `<<-` strips tabs at the start of a line.
+    fn logicalLine(self: *Lexer, doc: *const Heredoc) Error![]const u8 {
+        var line: std.ArrayList(u8) = .empty;
+        var first = true;
+        while (self.i < self.src.len) {
+            const nl = std.mem.findScalarPos(u8, self.src, self.i, '\n');
+            const end: u32 = @intCast(nl orelse self.src.len);
+            var text = self.src[self.i..end];
+            if (doc.strip and first) text = std.mem.trimStart(u8, text, "\t");
+            first = false;
+            self.i = if (nl == null) end else end + 1;
+            self.line += 1;
+            var slashes: u32 = 0;
+            while (slashes < text.len and text[text.len - 1 - slashes] == '\\') slashes += 1;
+            if (doc.quoted or slashes % 2 == 0 or nl == null) {
+                try line.appendSlice(self.arena, text);
+                return line.items;
+            }
+            try line.appendSlice(self.arena, text[0 .. text.len - 1]);
+        }
+        assert(self.i <= self.src.len);
+        return line.items;
     }
 };
 
@@ -466,35 +553,6 @@ pub fn assignment(prefix: Bytes) bool {
         name = name[0..open];
     }
     return isName(name);
-}
-
-/// Removes each backslash-newline from an unquoted here-document body, as bash reads it.
-fn joinLines(arena: Allocator, body: Bytes) Error!Bytes {
-    if (std.mem.find(u8, body, "\\\n") == null) return body;
-    var out: std.ArrayList(u8) = .empty;
-    var i: u32 = 0;
-    while (i < body.len) : (i += 1) {
-        if (body[i] == '\\' and i + 1 < body.len) {
-            if (body[i + 1] != '\n') try out.appendSlice(arena, body[i .. i + 2]);
-            i += 1;
-            continue;
-        }
-        try out.append(arena, body[i]);
-    }
-    assert(out.items.len <= body.len);
-    return out.items;
-}
-
-fn stripTabs(arena: Allocator, body: Bytes) Error!Bytes {
-    var out: std.ArrayList(u8) = .empty;
-    var it = std.mem.splitScalar(u8, body, '\n');
-    var first = true;
-    while (it.next()) |line| {
-        if (!first) try out.append(arena, '\n');
-        first = false;
-        try out.appendSlice(arena, std.mem.trimStart(u8, line, "\t"));
-    }
-    return out.items;
 }
 
 const BlockKind = enum {
@@ -898,7 +956,12 @@ pub const Parser = struct {
         }
         if (std.mem.eql(u8, t, "done") and k == .for_body and !empty) return p.emitFor(b, list);
         if (std.mem.eql(u8, t, "esac") and k == .case_body) {
-            try b.items.append(
+            // The last item, without `;;`, belongs to the case's list of items.
+            const blocks = p.blocks.items;
+            assert(blocks.len >= 2);
+            const items = &blocks[blocks.len - 2];
+            assert(items.kind == .case_items);
+            try items.items.append(
                 p.arena,
                 .{ .patterns = b.patterns.items, .body = list, .next = .stop },
             );
@@ -1116,16 +1179,23 @@ pub const Parser = struct {
     /// Reads the tokens of `[[ ... ]]` up to the closing `]]`.
     fn openCond(p: *Parser, b: *Block, tok: Token) Error!?Done {
         var out: std.ArrayList(CondToken) = .empty;
+        var breaks: std.ArrayList(bool) = .empty;
         const lex = &p.lex;
         const src = lex.src;
         var regex = false;
         for (0..src.len + 1) |_| {
             lex.blank();
+            const before = lex.i;
             while (lex.i < src.len and src[lex.i] == '\n') : (lex.line += 1) lex.i += 1;
+            const newline = lex.i > before;
             lex.blank();
             const i = lex.i;
             if (i >= src.len) return p.fail(.{ .tag = .eof, .text = "", .line = lex.line });
             if (keywordAt(src, i, "]]")) {
+                if (badCond(out.items, breaks.items, newline)) |at| {
+                    const text = if (at < out.items.len) out.items[at].word.raw else "]]";
+                    return p.fail(.{ .tag = .word, .text = text, .line = lex.line });
+                }
                 lex.i += 2;
                 b.pending = .{
                     .kind = .{ .cond = out.items },
@@ -1146,10 +1216,82 @@ pub const Parser = struct {
             lex.i = end;
             regex = !op and std.mem.eql(u8, word.raw, "=~");
             try out.append(p.arena, .{ .word = word, .op = op });
+            try breaks.append(p.arena, newline);
         }
         return error.Limit;
     }
 };
+
+const cond_unary = std.StaticStringMap(void).initComptime(.{
+    .{"-a"}, .{"-b"}, .{"-c"}, .{"-d"}, .{"-e"}, .{"-f"}, .{"-g"}, .{"-h"}, .{"-k"}, .{"-p"},
+    .{"-r"}, .{"-s"}, .{"-t"}, .{"-u"}, .{"-w"}, .{"-x"}, .{"-G"}, .{"-L"}, .{"-N"}, .{"-O"},
+    .{"-S"}, .{"-z"}, .{"-n"}, .{"-o"}, .{"-v"}, .{"-R"},
+});
+
+const cond_binary = std.StaticStringMap(void).initComptime(.{
+    .{"=="},  .{"="},   .{"!="},  .{"<"},   .{">"},   .{"=~"},  .{"-eq"}, .{"-ne"},
+    .{"-lt"}, .{"-le"}, .{"-gt"}, .{"-ge"}, .{"-nt"}, .{"-ot"}, .{"-ef"},
+});
+
+/// Checks the grammar of `[[ ]]` as bash's parser does. Returns the index of the token
+/// where it fails, the token count when it fails at `]]`, or null when it holds. A newline
+/// may come only where an expression starts.
+fn badCond(tokens: []const CondToken, breaks: []const bool, closing_break: bool) ?usize {
+    assert(tokens.len == breaks.len);
+    const State = enum { start, word, term };
+    var state: State = .start;
+    var depth: u32 = 0;
+    var k: usize = 0;
+    while (k < tokens.len) : (k += 1) {
+        const t = tokens[k];
+        const raw = t.word.raw;
+        if (breaks[k] and state == .word) return k;
+        switch (state) {
+            .start => {
+                if (t.op and std.mem.eql(u8, raw, "!")) continue;
+                if (t.op and std.mem.eql(u8, raw, "(")) {
+                    depth += 1;
+                    continue;
+                }
+                if (t.op) return k;
+                if (!cond_unary.has(raw)) {
+                    state = .word;
+                    continue;
+                }
+                if (k + 1 >= tokens.len) return tokens.len;
+                // A unary operator takes the next word as its operand, even `==`.
+                const next = tokens[k + 1];
+                const bang = next.op and std.mem.eql(u8, next.word.raw, "!");
+                const angle = std.mem.eql(u8, next.word.raw, "<") or
+                    std.mem.eql(u8, next.word.raw, ">");
+                if ((next.op and !bang) or angle or breaks[k + 1]) return k + 1;
+                k += 1;
+                state = .term;
+            },
+            .word, .term => {
+                if (state == .word and !t.op and cond_binary.has(raw)) {
+                    if (k + 1 >= tokens.len) return k + 1;
+                    const right = tokens[k + 1];
+                    if (right.op and !std.mem.eql(u8, right.word.raw, "!")) return k + 1;
+                    k += 1;
+                    state = .term;
+                    continue;
+                }
+                if (!t.op) return k;
+                if (std.mem.eql(u8, raw, ")")) {
+                    if (depth == 0) return k;
+                    depth -= 1;
+                    state = .term;
+                    continue;
+                }
+                if (std.mem.eql(u8, raw, "!") or std.mem.eql(u8, raw, "(")) return k;
+                state = .start;
+            },
+        }
+    }
+    if (state == .start or depth > 0 or (closing_break and state == .word)) return tokens.len;
+    return null;
+}
 
 /// Returns the end of one token inside `[[ ]]`. After `=~`, parentheses and `|` belong to
 /// the regular expression until a blank at depth zero.
@@ -1180,10 +1322,18 @@ fn condEnd(src: Bytes, start: u32, regex: bool) Error!u32 {
                 i += 1;
                 continue;
             }
+        } else if (ch == '(' and i > start and isGlobOp(src[i - 1])) {
+            // An extended glob's group belongs to the word.
+            i = try balanced(src, i);
+            continue;
         } else if (isMeta(ch)) break;
         i = try skipOne(src, i, false);
     }
     return if (i == start) start + 1 else i;
+}
+
+fn isGlobOp(c: u8) bool {
+    return std.mem.findScalar(u8, "@!*+?", c) != null;
 }
 
 /// Removes quotes and backslashes from a here-document delimiter.
@@ -1197,7 +1347,9 @@ pub fn unquote(arena: Allocator, raw: Bytes) Error!Bytes {
             quote = 0;
         } else if (quote == 0 and (c == '\'' or c == '"')) {
             quote = c;
-        } else if (c == '\\' and quote != '\'' and i + 1 < raw.len) {
+        } else if (c == '\\' and quote != '\'' and i + 1 < raw.len and
+            (quote == 0 or std.mem.findScalar(u8, "$`\"\\\n", raw[i + 1]) != null))
+        {
             i += 1;
             try out.append(arena, raw[i]);
         } else if (quote == 0 and c == '$' and i + 1 < raw.len and

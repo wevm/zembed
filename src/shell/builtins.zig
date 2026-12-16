@@ -256,8 +256,14 @@ const Printf = struct {
             var it = view.iterator();
             return it.nextCodepoint() orelse 0;
         }
+        // A lone quote is the value of an empty character, as bash reads it.
+        if (s.len == 1 and (s[0] == '\'' or s[0] == '"')) return 0;
         const t = std.mem.trim(u8, s, " \t\n");
-        if (t.len == 0) return 0;
+        if (t.len == 0) {
+            p.sh.report("printf: {s}: invalid number", .{s});
+            p.status = 1;
+            return 0;
+        }
         if (std.fmt.parseInt(i64, t, 0)) |v| return v else |_| {}
         const neg = t[0] == '-';
         const body = if (t[0] == '-' or t[0] == '+') t[1..] else t;
@@ -388,12 +394,21 @@ const Printf = struct {
                 try p.text(spec, o.items);
             },
             'q', 'Q' => {
-                const s = p.arg() orelse "";
-                try p.text(spec, try shellQuote(p.a, s));
+                var s = p.arg() orelse "";
+                var outer = spec;
+                if (conv == 'Q') {
+                    if (spec.precision) |prec| s = s[0..@min(prec, s.len)];
+                    outer.precision = null;
+                }
+                const quoted = if (spec.alt) try singleQuote(p.a, s) else try shellQuote(p.a, s);
+                try p.text(outer, quoted);
             },
             'T' => {
-                _ = p.arg();
-                try p.text(spec, if (fmt_t.len > 0) "1970-01-01" else "");
+                // The shell keeps no clock, so -1 (now) and -2 (start) read as the epoch.
+                const when = std.fmt.parseInt(i64, p.arg() orelse "-1", 10) catch 0;
+                var o: std.ArrayList(u8) = .empty;
+                try @import("clock.zig").strftime(p.a, &o, fmt_t, if (when < 0) 0 else when);
+                try p.text(spec, o.items);
             },
             else => {},
         }
@@ -485,7 +500,7 @@ const Printf = struct {
                 spec.precision = std.fmt.parseInt(u32, fmt[start..i], 10) catch 0;
             }
         }
-        while (i < fmt.len and std.mem.findScalar(u8, "hlLqjzt", fmt[i]) != null) i += 1;
+        while (i < fmt.len and std.mem.findScalar(u8, "hlLjzZt", fmt[i]) != null) i += 1;
         var fmt_t: Bytes = "";
         if (i < fmt.len and fmt[i] == '(') {
             const close = std.mem.findScalarPos(u8, fmt, i, ')') orelse fmt.len - 1;
@@ -531,10 +546,10 @@ fn formatFloat(a: Allocator, v: f64, conv: u8, prec: u32, alt: bool) Allocator.E
         body = try a.print("{d:.[1]}", .{ v, decimals });
     }
     if (alt) return body;
-    return trimZeros(body);
+    return trimZeros(a, body);
 }
 
-fn trimZeros(body: Bytes) Bytes {
+fn trimZeros(a: Allocator, body: Bytes) Allocator.Error!Bytes {
     const e = std.mem.findAny(u8, body, "eE") orelse body.len;
     const mant = body[0..e];
     if (std.mem.findScalar(u8, mant, '.') == null) return body;
@@ -542,7 +557,7 @@ fn trimZeros(body: Bytes) Bytes {
     while (end > 0 and mant[end - 1] == '0') end -= 1;
     if (end > 0 and mant[end - 1] == '.') end -= 1;
     if (e == body.len) return body[0..end];
-    return body;
+    return std.mem.concat(a, u8, &.{ mant[0..end], body[e..] });
 }
 
 fn expForm(a: Allocator, v: f64, prec: u32, upper: bool) Allocator.Error!Bytes {
@@ -564,30 +579,56 @@ pub fn shellQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
     if (s.len == 0) return "''";
     var control = false;
     for (s) |c| control = control or c < 0x20 or c == 0x7f;
-    if (control) return expand.quote(a, s);
+    if (control or !std.unicode.utf8ValidateSlice(s)) return expand.ansiQuote(a, s);
     var o: std.ArrayList(u8) = .empty;
     for (s, 0..) |c, i| {
-        const safe = std.ascii.isAlphanumeric(c) or std.mem.findScalar(
-            u8,
-            "_./-+=:,@%^",
-            c,
-        ) != null or c >= 0x80;
-        if (!safe or (c == '~' and i == 0)) try o.append(a, '\\');
-        if (c == '~' and i == 0) {
-            try o.append(a, c);
-            continue;
-        }
+        // The characters bash's sh_backslash_quote escapes, and `~` and `#` where they
+        // would start an expansion or a comment.
+        const special = std.mem.findScalar(u8, " \t\n'\"\\|&;()<>!{}*[?]^$`,", c) != null;
+        const tilde = c == '~' and (i == 0 or s[i - 1] == ':' or s[i - 1] == '=');
+        if (special or tilde or (c == '#' and i == 0)) try o.append(a, '\\');
         try o.append(a, c);
     }
+    assert(o.items.len >= s.len);
     return o.items;
 }
 
-/// Whether a name may receive an assignment: a name, or a name and a nonempty subscript.
+/// Quotes a word in single quotes, as printf's `%#q` does.
+fn singleQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
+    var o: std.ArrayList(u8) = .empty;
+    try o.append(a, '\'');
+    for (s) |c| if (c == '\'') try o.appendSlice(a, "'\\''") else try o.append(a, c);
+    try o.append(a, '\'');
+    assert(o.items.len >= 2);
+    return o.items;
+}
+
+/// Whether a name may receive an assignment: a name, or a name and a nonempty subscript
+/// whose brackets balance as an assignment's do, with quotes and escapes inside.
 fn validTarget(name: Bytes) bool {
     const open = std.mem.findScalar(u8, name, '[') orelse return syntax.isName(name);
     if (!syntax.isName(name[0..open])) return false;
-    assert(open < name.len);
-    return name.len > open + 2 and name[name.len - 1] == ']';
+    var depth: u32 = 1;
+    var i: u32 = @intCast(open + 1);
+    while (i < name.len) {
+        const c = name[i];
+        if (c == '\\') {
+            i += 2;
+            continue;
+        }
+        if (c == '\'' or c == '"' or c == '$') {
+            const next = syntax.skipOne(name, i, false) catch return false;
+            if (next <= i or next > name.len) return false;
+            i = next;
+            continue;
+        }
+        if (c == '[') depth += 1;
+        if (c == ']') depth -= 1;
+        if (depth == 0) return i == name.len - 1 and i > open + 1;
+        i += 1;
+    }
+    assert(depth > 0);
+    return false;
 }
 
 fn printf(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
@@ -595,18 +636,25 @@ fn printf(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     assert(index < sh.frames.items.len);
     var args = argv[1..];
     var target: ?Bytes = null;
-    if (args.len >= 2 and eql(args[0], "-v")) {
-        target = args[1];
-        args = args[2..];
-    } else if (args.len >= 1 and args[0].len > 2 and std.mem.startsWith(u8, args[0], "-v")) {
-        target = args[0][2..];
-        args = args[1..];
+    for (0..argv.len) |_| {
+        if (args.len == 0 or args[0].len < 2 or args[0][0] != '-') break;
+        if (eql(args[0], "--")) {
+            args = args[1..];
+            break;
+        }
+        if (!std.mem.startsWith(u8, args[0], "-v") or (args[0].len == 2 and args.len < 2)) {
+            sh.report("printf: {s}: invalid option", .{args[0]});
+            try sh.write(2, "printf: usage: printf [-v var] format [arguments]\n");
+            return 2;
+        }
+        const name = if (args[0].len > 2) args[0][2..] else args[1];
+        args = args[if (args[0].len > 2) 1 else 2..];
+        if (!validTarget(name)) {
+            fail(sh, "printf", "`{s}': not a valid identifier", .{name});
+            return 2;
+        }
+        target = name;
     }
-    if (target) |t| if (!validTarget(t)) {
-        fail(sh, "printf", "`{s}': not a valid identifier", .{t});
-        return 2;
-    };
-    if (args.len > 0 and eql(args[0], "--")) args = args[1..];
     if (args.len == 0) {
         sh.report("printf: usage: printf [-v var] format [arguments]", .{});
         return 2;
@@ -621,6 +669,10 @@ fn printf(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
         const open = std.mem.findScalar(u8, name, '[');
         const base = if (open) |o| name[0..o] else name;
         const key = if (open) |o| name[o + 1 .. name.len - 1] else null;
+        if (key) |k| if (eql(k, "@") or eql(k, "*")) {
+            sh.report("{s}: bad array subscript", .{name});
+            return 1;
+        };
         sh.setVar(base, .{ .value = p.o.items, .key = key }) catch return 1;
         return p.status;
     }
@@ -1822,6 +1874,7 @@ const keywords = std.StaticStringMap(void).initComptime(.{
 const Kind = enum { alias, keyword, function, builtin, file, none };
 
 fn kindOf(sh: *Shell, name: Bytes, functions: bool) Kind {
+    if (name.len == 0) return .none;
     if (sh.env.options.expand_aliases and sh.env.aliases.contains(name)) return .alias;
     if (keywords.has(name)) return .keyword;
     if (functions and sh.env.functions.contains(name)) return .function;

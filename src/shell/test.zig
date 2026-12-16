@@ -50,8 +50,18 @@ pub fn unary(sh: *Shell, op: Bytes, arg: Bytes) Error!bool {
         'n' => return arg.len != 0,
         'o' => return optionSet(sh, arg),
         'v' => return isSet(sh, arg),
-        'R' => return if (sh.env.vars.get(arg)) |v| v.attrs.nameref else false,
+        'R' => {
+            const v = sh.env.vars.get(arg) orelse return false;
+            return v.attrs.nameref and !v.attrs.unset;
+        },
         't' => return false,
+        else => {},
+    }
+    // A file test of the empty string names no file.
+    if (arg.len == 0) return false;
+    switch (op[1]) {
+        'c' => return std.mem.eql(u8, arg, "/dev/null") or std.mem.eql(u8, arg, "/dev/zero") or
+            std.mem.eql(u8, arg, "/dev/urandom") or std.mem.eql(u8, arg, "/dev/random"),
         'a', 'e' => return sh.exists(a, arg),
         'f' => return sh.exists(a, arg) and !sh.isDir(a, arg),
         'd' => return sh.isDir(a, arg),
@@ -320,7 +330,14 @@ pub fn condition(sh: *Shell, subs: []const interp.Sub, tokens: []const syntax.Co
         }
         const raw = t.word.raw;
         const rest: u32 = @intCast(tokens.len - i);
-        if (rest >= 3 and !tokens[i + 1].op and isBinary(tokens[i + 1].word.raw)) {
+        // A unary operator takes the next word as its operand first, as bash's parser does.
+        const operand = rest >= 2 and (!tokens[i + 1].op or eql(tokens[i + 1].word.raw, "!"));
+        if (operand and isUnary(raw)) {
+            const arg = try expand.string(sh, a, subs, tokens[i + 1].word.raw, .{});
+            try trace.appendSlice(a, &.{ raw, arg });
+            try m.value(unary(sh, raw, arg) catch return 2);
+            i += 2;
+        } else if (rest >= 3 and !tokens[i + 1].op and isBinary(tokens[i + 1].word.raw)) {
             const op = tokens[i + 1].word.raw;
             const l = try expand.string(sh, a, subs, raw, .{});
             const r_raw = tokens[i + 2].word.raw;
@@ -331,11 +348,6 @@ pub fn condition(sh: *Shell, subs: []const interp.Sub, tokens: []const syntax.Co
             };
             try m.value(result);
             i += 3;
-        } else if (rest >= 2 and !tokens[i + 1].op and isUnary(raw)) {
-            const arg = try expand.string(sh, a, subs, tokens[i + 1].word.raw, .{});
-            try trace.appendSlice(a, &.{ raw, arg });
-            try m.value(unary(sh, raw, arg) catch return 2);
-            i += 2;
         } else {
             const v = try expand.string(sh, a, subs, raw, .{});
             try trace.append(a, v);

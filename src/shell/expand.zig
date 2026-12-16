@@ -1002,21 +1002,38 @@ fn transform(e: *Expander, s: Bytes, letter: u8) Error!Bytes {
 pub fn ansiQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
     var o: std.ArrayList(u8) = .empty;
     try o.appendSlice(a, "$'");
-    for (s) |c| switch (c) {
-        7 => try o.appendSlice(a, "\\a"),
-        8 => try o.appendSlice(a, "\\b"),
-        12 => try o.appendSlice(a, "\\f"),
-        '\n' => try o.appendSlice(a, "\\n"),
-        '\r' => try o.appendSlice(a, "\\r"),
-        '\t' => try o.appendSlice(a, "\\t"),
-        11 => try o.appendSlice(a, "\\v"),
-        27 => try o.appendSlice(a, "\\E"),
-        '\'' => try o.appendSlice(a, "\\'"),
-        '\\' => try o.appendSlice(a, "\\\\"),
-        else => if (c < 0x20 or c == 0x7f) {
-            try o.print(a, "\\{o:0>3}", .{c});
-        } else try o.append(a, c),
-    };
+    var i: usize = 0;
+    while (i < s.len) : (i += 1) {
+        const c = s[i];
+        if (c >= 0x80) {
+            // A valid UTF-8 sequence stays as it is, and a stray byte becomes octal.
+            const n = std.unicode.utf8ByteSequenceLength(c) catch 0;
+            const valid = n > 0 and i + n <= s.len and
+                std.unicode.utf8ValidateSlice(s[i .. i + n]);
+            if (!valid) {
+                try o.print(a, "\\{o:0>3}", .{c});
+                continue;
+            }
+            try o.appendSlice(a, s[i .. i + n]);
+            i += n - 1;
+            continue;
+        }
+        switch (c) {
+            7 => try o.appendSlice(a, "\\a"),
+            8 => try o.appendSlice(a, "\\b"),
+            12 => try o.appendSlice(a, "\\f"),
+            '\n' => try o.appendSlice(a, "\\n"),
+            '\r' => try o.appendSlice(a, "\\r"),
+            '\t' => try o.appendSlice(a, "\\t"),
+            11 => try o.appendSlice(a, "\\v"),
+            27 => try o.appendSlice(a, "\\E"),
+            '\'' => try o.appendSlice(a, "\\'"),
+            '\\' => try o.appendSlice(a, "\\\\"),
+            else => if (c < 0x20 or c == 0x7f) {
+                try o.print(a, "\\{o:0>3}", .{c});
+            } else try o.append(a, c),
+        }
+    }
     try o.append(a, '\'');
     assert(o.items.len >= 3);
     return o.items;

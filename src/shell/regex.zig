@@ -231,11 +231,8 @@ const Parser = struct {
                 '{' => if (try p.braces()) |t| try p.postfix(t) else try p.atom(try p.single('{')),
                 '^' => try p.atom(.bol),
                 '$' => try p.atom(.eol),
-                '.' => {
-                    var set: Set = .full;
-                    set.unset('\n');
-                    try p.atom(try p.addSet(set));
-                },
+                // POSIX `.` without REG_NEWLINE matches a newline too.
+                '.' => try p.atom(try p.addSet(.full)),
                 '[' => try p.atom(try p.bracket()),
                 '\\' => try p.atom(try p.escape()),
                 else => try p.atom(try p.single(c)),

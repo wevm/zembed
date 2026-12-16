@@ -231,7 +231,9 @@ fn option(f: *Find, name: Bytes, value: Bytes) Error!?u8 {
             !eql(value, "grep") and !eql(value, "sed");
         return null;
     }
-    const n = std.fmt.parseInt(u32, value, 10) catch return fail(f, "Expected a positive decimal integer argument to {s}, but got \u{2018}{s}\u{2019}", .{ name, value });
+    const expected = "Expected a positive decimal integer argument to {s}, " ++
+        "but got \u{2018}{s}\u{2019}";
+    const n = std.fmt.parseInt(u32, value, 10) catch return fail(f, expected, .{ name, value });
     if (eql(name, "-maxdepth")) f.maxdepth = n else f.mindepth = n;
     return null;
 }
@@ -438,7 +440,13 @@ fn walk(f: *Find, start: Bytes) Error!void {
         return;
     };
     var stack: std.ArrayList(Entry) = .empty;
-    const top: File = .{ .path = start, .start = start, .depth = 0, .dir = st.whole, .size = st.count };
+    const top: File = .{
+        .path = start,
+        .start = start,
+        .depth = 0,
+        .dir = st.whole,
+        .size = st.count,
+    };
     try stack.append(f.a, .{ .file = top });
     for (0..max_entries) |_| {
         const e = stack.pop() orelse return;
@@ -548,7 +556,10 @@ fn test_(f: *Find, node: Node, file: File) Error!bool {
     assert(node.op != .not);
     const muted = f.script != null;
     switch (node.op) {
-        .name, .iname => return glob.matches(f.a, node.pattern.?, baseName(file.path), node.op == .iname),
+        .name, .iname => {
+            const fold = node.op == .iname;
+            return glob.matches(f.a, node.pattern.?, baseName(file.path), fold);
+        },
         .path, .ipath => return glob.matches(f.a, node.pattern.?, file.path, node.op == .ipath),
         .regex => return (try regex.search(f.a, node.re.?, file.path)) != null,
         .type => return std.mem.findScalar(u8, node.text, if (file.dir) 'd' else 'f') != null,
@@ -557,7 +568,7 @@ fn test_(f: *Find, node: Node, file: File) Error!bool {
             return (try f.sh.listDir(f.a, file.path)).len == 0;
         },
         .size => {
-            const units = if (node.unit == 1) file.size else (file.size + node.unit - 1) / node.unit;
+            const units = (file.size + node.unit - 1) / node.unit;
             return switch (node.sign) {
                 '+' => units > node.size,
                 '-' => units < node.size,

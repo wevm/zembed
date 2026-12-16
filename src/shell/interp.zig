@@ -1440,6 +1440,19 @@ pub const Shell = struct {
             sh.report("`{s}'", .{std.mem.trimEnd(u8, text, "\n")});
         }
         sh.status = 2;
+        if (p.kind == .main and sh.env.options.interactive and sh.topLevel() and !f.eof) {
+            // An interactive shell drops the rest of the line and reads the next one.
+            const src = p.parser.lex.src;
+            var offset: usize = 0;
+            for (0..f.line) |_| {
+                const nl = std.mem.findScalarPos(u8, src, offset, '\n') orelse src.len;
+                offset = @min(nl + 1, src.len);
+            }
+            p.parser = syntax.Parser.init(p.arena.allocator(), src);
+            p.parser.lex.i = @intCast(offset);
+            p.parser.lex.line = f.line + 1;
+            return;
+        }
         if (p.kind == .main) {
             sh.unwind = .{ .kind = .exit };
             return;
@@ -2387,6 +2400,10 @@ pub const Shell = struct {
     fn external(sh: *Shell, index: usize, argv: []const Bytes) Error!void {
         const a = sh.alloc();
         const name = argv[0];
+        if (name.len == 0) {
+            sh.report(": command not found", .{});
+            return sh.finish(127);
+        }
         if (isShell(name)) return sh.nestedShell(index, argv[1..]);
         if (std.mem.findScalar(u8, name, '/') != null) {
             if (sh.isDir(a, name)) {

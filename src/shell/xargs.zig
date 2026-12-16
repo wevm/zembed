@@ -165,7 +165,8 @@ fn splitBlanks(sh: *Shell, a: Allocator, data: Bytes, o: Options) Error!?[]Item 
                 has = false;
             } else if (c == '\n' and items.items.len > 0 and !lines) {
                 const blank_before = i > 0 and (data[i - 1] == ' ' or data[i - 1] == '\t');
-                if (!(blank_before and o.max_lines != null)) items.items[items.items.len - 1].line_end = true;
+                const joined = blank_before and o.max_lines != null;
+                if (!joined) items.items[items.items.len - 1].line_end = true;
             }
             continue;
         }
@@ -224,14 +225,19 @@ pub fn xargs(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     if (parseArgs(sh, argv, &o)) |status| return status;
     const data = if (o.file) |path| sh.readPath(a, path) catch
         return fail(sh, "{s}: No such file or directory", .{path}) else sh.takeInput();
-    const items = if (o.delim) |d| try splitDelim(a, data, d) else (try splitBlanks(sh, a, data, o)) orelse return 1;
+    const items = if (o.delim) |d|
+        try splitDelim(a, data, d)
+    else
+        (try splitBlanks(sh, a, data, o)) orelse return 1;
     if (items.len == 0) return 0;
     var s: std.ArrayList(u8) = .empty;
     try s.appendSlice(a, "( __xargs_status=0\n");
     if (o.replace) |r| {
         for (items) |item| {
             var line: std.ArrayList(Bytes) = .empty;
-            for (o.command) |arg| try line.append(a, try std.mem.replaceOwned(u8, a, arg, r, item.text));
+            for (o.command) |arg| {
+                try line.append(a, try std.mem.replaceOwned(u8, a, arg, r, item.text));
+            }
             try command(a, &s, line.items, &.{}, o);
         }
     } else try group(a, &s, items, o);

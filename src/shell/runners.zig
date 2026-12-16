@@ -159,8 +159,10 @@ fn printEnv(sh: *Shell, e: Env) Error!void {
             const name = v.key_ptr.*;
             var dropped = false;
             for (e.unsets.items) |u| dropped = dropped or eql(u, name);
-            for (e.assigns.items) |item| dropped = dropped or (std.mem.startsWith(u8, item, name) and
-                item.len > name.len and item[name.len] == '=');
+            for (e.assigns.items) |item| {
+                const same = std.mem.startsWith(u8, item, name) and item.len > name.len;
+                dropped = dropped or (same and item[name.len] == '=');
+            }
             if (dropped) continue;
             try out.print(a, "{s}={s}", .{ name, v.value_ptr.value.scalar });
             try out.append(a, end);
