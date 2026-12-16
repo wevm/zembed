@@ -132,6 +132,11 @@ fn isDir(meta: files.Meta) bool {
 fn operand(sh: *Shell, options: Options, path: Bytes) Error!u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
+    // An empty name is no file, though the volume resolves it to the working directory.
+    if (path.len == 0) {
+        if (options.force) return 0;
+        return failed(sh, path, "No such file or directory");
+    }
     const bare = std.mem.trimEnd(u8, path, "/");
     const base = bare[if (std.mem.findScalarLast(u8, bare, '/')) |i| i + 1 else 0..];
     const dots = std.mem.eql(u8, base, ".") or std.mem.eql(u8, base, "..");

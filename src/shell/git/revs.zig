@@ -41,10 +41,14 @@ pub fn resolve(r: *const Repo, text: Bytes) Error!?Oid {
     var i = end;
     while (i < text.len) {
         const op = text[i];
+        // A step ends at its digits, so anything else there names no revision.
+        if (op != '~' and op != '^') return null;
         i += 1;
         const start = i;
         while (i < text.len and std.ascii.isDigit(text[i])) i += 1;
         const n = if (i > start) std.fmt.parseInt(u32, text[start..i], 10) catch return null else 1;
+        // A history holds at most `max_commits`, so a longer step names no commit.
+        if (n > max_commits) return null;
         oid = (try step(r, oid, op, n)) orelse return null;
     }
     assert(i == text.len);

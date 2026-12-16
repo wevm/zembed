@@ -398,7 +398,7 @@ pub fn build(b: *std.Build) void {
     tools.dependOn(&core_lib.step);
     const hosts = b.step("test-hosts", "Check migration, wasm fleets and typed cells");
     const native_tests = b.step("test-native", "Run corpora, module graphs and benchmark smoke tests");
-    const corpora = b.step("test-corpora", "Run module graphs and the three fuzz corpora");
+    const corpora = b.step("test-corpora", "Run module graphs and the fuzz corpora");
     const benchmarks = b.step("test-benchmarks", "Run benchmark smoke tests and the Linux fleet");
     native_tests.dependOn(corpora);
     native_tests.dependOn(benchmarks);
@@ -708,6 +708,30 @@ pub fn build(b: *std.Build) void {
     const snapshot_fuzz = b.addTest(.{ .root_module = b.createModule(.{ .root_source_file = b.path("src/snapshot_fuzz.zig"), .target = target, .optimize = .ReleaseSafe }) });
     b.step("fuzz-snapshot", "Fuzz the snapshot reader past its checksum: zig build fuzz-snapshot --fuzz[=N]").dependOn(&b.addRunArtifact(snapshot_fuzz).step);
     corpora.dependOn(&b.addRunArtifact(snapshot_fuzz).step);
+
+    // The shell's fuzz targets (tests/shell/fuzz.zig). test-corpora runs every corpus from one
+    // binary. The fuzzer searches only the first fuzz test of a binary, so -Dshell-fuzz=NAME
+    // builds a binary of that target alone for zig build fuzz-shell --fuzz=N.
+    {
+        const only = b.option([]const u8, "shell-fuzz", "One shell fuzz target for fuzz-shell, such as awk");
+        const fuzz_volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
+        const shell_fuzz = b.addTest(.{
+            .name = "shell-fuzz",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/shell/fuzz.zig"),
+                .target = target,
+                .optimize = .ReleaseSafe,
+                .imports = &.{
+                    .{ .name = "shell", .module = shellModule(b, fuzz_volume) },
+                    .{ .name = "files", .module = fuzz_volume },
+                },
+            }),
+            .filters = if (only) |name| &.{b.fmt("fuzz: {s}", .{name})} else &.{},
+        });
+        const shell_corpus = b.addRunArtifact(shell_fuzz);
+        b.step("fuzz-shell", "Fuzz the shell: zig build fuzz-shell -Dshell-fuzz=NAME --fuzz[=N]").dependOn(&shell_corpus.step);
+        corpora.dependOn(&shell_corpus.step);
+    }
 
     const type_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/typescript.zig"),

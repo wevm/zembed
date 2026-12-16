@@ -468,8 +468,11 @@ pub fn schedule(sh: *Shell) Error!void {
 
 fn pick(k: *Kernel, current: *Proc) ?*Proc {
     assert(k.procs.items.len > 0);
-    assert(current.pid >= main_pid);
-    if (current.state == .run) return current;
+    assert(k.procs.items[0].pid == main_pid);
+    // A wait that reaped `current` freed it, so it is read only while the list holds it.
+    for (k.procs.items) |p| {
+        if (p == current and p.state == .run) return p;
+    }
     for (k.procs.items) |p| {
         if (p.state == .run) return p;
     }

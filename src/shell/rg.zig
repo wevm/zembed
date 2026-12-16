@@ -929,13 +929,14 @@ fn targets(st: *State, out: *std.ArrayList(Target)) Error!void {
         } else if (sh.exists(a, p)) {
             try out.append(a, .{ .shown = p, .path = p, .explicit = true });
         } else {
-            if (o.no_messages) {
+            // ripgrep names the operation when the path is the only one. `-q` keeps messages.
+            if (!o.no_messages and o.paths.items.len == 1) {
                 sayf(
                     sh,
                     "{s}: IO error for operation on {s}: No such file or directory (os error 2)",
                     .{ p, p },
                 );
-            } else if (!o.quiet) sayf(sh, "{s}: No such file or directory (os error 2)", .{p});
+            } else if (!o.no_messages) sayf(sh, "{s}: No such file or directory (os error 2)", .{p});
             st.errored = true;
         }
     }

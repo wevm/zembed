@@ -556,8 +556,9 @@ fn fileAt(f: *Find, path: Bytes, start: Bytes, depth: u32) ?File {
 /// Walks one start path, depth first, children in sorted order.
 fn walk(f: *Find, start: Bytes) Error!void {
     assert(start.len <= max_len);
-    assert(start.len > 0);
-    const top = fileAt(f, start, start, 0) orelse {
+    // An empty name names no file, as GNU find reports it.
+    const found = if (start.len > 0) fileAt(f, start, start, 0) else null;
+    const top = found orelse {
         f.status = fail(f, "\u{2018}{s}\u{2019}: No such file or directory", .{start});
         return;
     };

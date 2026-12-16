@@ -639,9 +639,10 @@ const Printf = struct {
         while (i < fmt.len and std.mem.findScalar(u8, "hlLjzZt", fmt[i]) != null) i += 1;
         var fmt_t: Bytes = "";
         if (i < fmt.len and fmt[i] == '(') {
-            const close = std.mem.findScalarPos(u8, fmt, i, ')') orelse fmt.len - 1;
+            // A `(` with no `)` takes the rest of the format, which then lacks its character.
+            const close = std.mem.findScalarPos(u8, fmt, i, ')') orelse fmt.len;
             fmt_t = fmt[i + 1 .. close];
-            i = @intCast(close + 1);
+            i = @intCast(@min(close + 1, fmt.len));
         }
         if (i >= fmt.len) {
             p.sh.report("printf: `{s}': missing format character", .{fmt[at..]});

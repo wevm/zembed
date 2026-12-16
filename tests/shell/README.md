@@ -59,3 +59,16 @@ The shell runs as `bash`, so its messages carry the golden's name. Oils' Python 
 
 - **`expected-failures.txt`.** Every failing counted case with what differed. A run fails on a case outside the list that fails, or a listed case that passes.
 - **`score.md`.** The recorded score by suite, category and source file.
+
+## Fuzzing
+
+`fuzz.zig` holds one fuzz target for each parser of script bytes: `script` and `parse` for the shell itself, then `awk`, `sed`, `jq`, `regex`, `glob`, `arith`, `printf`, `find`, `date`, `text`, `binary`, `compare`, `scalar`, `files` and `git`. Each input runs on a fresh volume with bounded fuel, memory and wall time. The `//!` comment of `fuzz.zig` states the oracle.
+
+```sh
+# Run every corpus once, as test-corpora does.
+zig build fuzz-shell
+# Search one target. The fuzzer searches only the first fuzz test of a binary.
+zig build fuzz-shell -Dshell-fuzz=awk --fuzz=100K
+```
+
+`fuzz/<target>.txt` holds each corpus. Its seeds come from the commands of the cases above, and the inputs of fixed crashes follow at its end.

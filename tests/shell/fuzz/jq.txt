@@ -1,0 +1,458 @@
+jq
+-r
+.version
+package.json
+%%
+jq
+.name
+package.json
+%%
+jq
+-r
+.scripts | keys[]
+package.json
+%%
+jq
+-r
+.[] | select(.state == "open") | .name
+items.json
+%%
+jq
+-c
+.[] | {name, double: (.n * 2)}
+items.json
+%%
+jq
+length
+items.json
+%%
+jq
+-c
+map(.tags | length)
+items.json
+%%
+jq
+-r
+.[] | "\(.id)\t\(.title)"
+items.json
+%%
+jq
+-s
+map(.ms) | add
+--
+{"ms": 12}
+{"ms": 30}
+{"ms": 8}
+
+%%
+jq
+-e
+.b
+--
+{"a": 1}
+
+%%
+jq
+-c
+.a
+cat
+data.jsonl
+%%
+jq
+-c
+${jqx:-.}
+.gh/api/$(printf '%s' $path | tr / _).json
+;;
+%%
+jq
+-r
+.title + " by " + .author.login
+%%
+jq
+-r
+.title
+%%
+jq
+.
+--
+{"a":1,"b":[1,2,{"c":null}],"d":{}}
+
+%%
+jq
+-c
+.
+--
+{"a":[1,{}]}
+
+%%
+jq
+-c
+.items[] | {name, double: (.n * 2)}
+--
+{"items":[{"name":"x","n":1},{"name":"y","n":2}]}
+
+%%
+jq
+-r
+.[]
+--
+["a","b",1,null]
+
+%%
+jq
+-j
+.[]
+--
+["a","b"]
+
+%%
+jq
+-n
+1+1
+%%
+jq
+-n
+-e
+false
+%%
+jq
+-n
+-e
+null
+--
+status=$?
+
+%%
+jq
+-n
+-e
+empty
+--
+status=$?
+
+%%
+jq
+-ne
+1
+--
+status=$?
+
+%%
+jq
+-c
+-s
+.
+--
+1 2
+3
+
+%%
+jq
+-s
+-c
+.
+a.json
+b.json
+--
+{"b":2} > b.json
+
+%%
+jq
+-c
+[., input_filename]
+a.json
+b.json
+--
+[2] > b.json
+
+%%
+jq
+-S
+-c
+.
+--
+{"b":1,"a":{"d":1,"c":2}}
+
+%%
+jq
+-a
+.
+--
+"é😀"
+
+%%
+jq
+-R
+.
+--
+one
+two
+
+%%
+jq
+-Rs
+.
+--
+one
+two
+
+%%
+jq
+-f
+prog.jq
+--
+{"a":41}
+
+%%
+jq
+.a
+-r
+--
+{"a":"x"}
+
+%%
+jq
+-cr
+.
+--
+[1,2]
+
+%%
+jq
+-c
+.
+--
+[1.000, 100000000000000000000, 1e1000, 0.1, 3.0]
+
+%%
+jq
+-c
+map(. + 0)
+--
+[1.000, 3.0]
+
+%%
+jq
+-n
+-c
+[0.1 + 0.2, 1e17 + 0, 1/3, 1e-5 + 0, 100 / 4]
+%%
+jq
+-n
+-c
+{b: 1, a: 2} | ., keys, (. + {c: 3, b: 4})
+%%
+jq
+.a.b
+--
+{"a":1}
+
+%%
+jq
+.[]
+--
+null
+
+%%
+jq
+.a + 1
+--
+{"a":"x"}
+
+%%
+jq
+. + 1
+--
+1
+"x"
+2
+
+%%
+jq
+-n
+{"a":1} | error
+%%
+jq
+.
+--
+{"a":1,}
+
+%%
+jq
+.
+--
+[1,2
+
+%%
+jq
+.
+--
+1
+x
+
+%%
+jq
+-n
+nosuchfn
+%%
+jq
+.
+one.json
+nosuch.json
+--
+1 > one.json
+
+%%
+jq
+-c
+[.[] | try (. + 1) catch "bad"], [.[] | . // "d"], [.[] | tonumber?]
+--
+[1,"a",null]
+
+%%
+jq
+-c
+.[] as [$a, $b] ?// {a: $a} ?// $a | [$a, $b]
+--
+[[1,2],{"a":3},4]
+
+%%
+jq
+-c
+.a |= map(. * 10) | .b.c += 1, del(.a[0]), (.a[] |= empty), (.b |= with_entries(.value |= tostring))
+--
+{"a":[1,2,3],"b":{"c":1}}
+
+%%
+jq
+-c
+[paths], getpath(["a","b",1]), setpath(["a","x"]; true), to_entries
+--
+{"a":{"b":[1,2]}}
+
+%%
+jq
+-n
+-c
+[reduce range(5) as $i (0; . + $i), [foreach (1,2,3) as $x (0; . + $x)], [limit(2; range(10))], first(range(3;9)), [range(0;10;3)]]
+%%
+jq
+-c
+[split(", "), (split(", ") | join("-")), test("world"; "i"), sub("o"; "0"), gsub("o"; "0"), ascii_downcase, ltrimstr("Hello"), (. / ",")]
+--
+"Hello, World"
+
+%%
+jq
+-c
+[match("[0-9]+"; "g") | .string], (capture("(?<l>[a-z])(?<d>[0-9]+)")), [scan("[a-z]")], [splits("[0-9]+")]
+--
+"a1b22c333"
+
+%%
+jq
+-r
+@csv, @tsv, @json, @text
+--
+[1,"a,b","c\"d",null,true]
+
+%%
+jq
+-r
+@sh, @base64, (@base64|@base64d), @uri, @html
+--
+"it's a <b>&</b>"
+
+%%
+jq
+-c
+"n=\(.n) s=\(.s)", (.n|tostring), tojson, ("[1, 2]" | fromjson)
+--
+{"n":1.50,"s":"x"}
+
+%%
+jq
+-c
+sort_by(.k), group_by(.k), unique_by(.k), min_by(.k), max_by(.k)
+--
+[{"k":2,"v":"b"},{"k":1,"v":"a"},{"k":2,"v":"c"}]
+
+%%
+jq
+-c
+[(.a|length), (.s|length), keys, has("a"), ("a"|in({"a":1})), (.a|contains([2])), (.a|indices(1)), (.s|indices("a"))]
+--
+{"a":[1,2,1],"s":"abca"}
+
+%%
+jq
+-c
+[.[]|type], [.[]|numbers], (map(select(type=="array"))|flatten), ([1,2,3]|add), ([true,false]|any,all)
+--
+[1,"a",[2,[3]],null,{"x":true}]
+
+%%
+jq
+-n
+-c
+0|todate, ("2015-03-05T23:51:47Z"|fromdate), (1425599507|strftime("%A, %B %d, %Y")), (1425599507|gmtime), (1425599507|gmtime|mktime), ("10:15 2015-03-05"|strptime("%H:%M %Y-%m-%d"))
+%%
+jq
+-c
+[., input]
+--
+1 2 3 4
+
+%%
+jq
+-n
+-c
+[inputs]
+--
+1 2 3
+
+%%
+jq
+-c
+debug | .[0] | stderr | . + 1
+2
+--
+[1]
+
+%%
+jq
+-n
+"bye\n" | halt_error(3)
+%%
+jq
+-n
+1, halt, 2
+--
+status=$?
+
+%%
+jq
+-c
+-s
+map({n: ., sq: (. * .)}) | map(select(.n % 500 == 0))
+%%
+jq
+-C
+.
+--
+{"a":[1,"x",null,true,{"b":false}],"c":{}}
+
+%%
+jq
+-C
+-c
+.
+--
+{"a":1}
+
+%%
+jq
+-M
+.
+--
+[1]

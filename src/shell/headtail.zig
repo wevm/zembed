@@ -98,9 +98,10 @@ fn count(sh: *Shell, o: *Options, text: Bytes) Error!bool {
 
 /// Reads the old `-N` or tail's `+N` form, which only the first argument takes.
 fn old(o: *Options, arg: Bytes) bool {
-    assert(arg.len > 0);
     assert(o.files.items.len == 0);
+    // An empty operand names a file, which `head` then fails to open.
     if (arg.len < 2) return false;
+    assert(arg.len >= 2);
     if (arg[0] != '-' and !(o.tail and arg[0] == '+')) return false;
     var digits = arg[1..];
     if (digits[digits.len - 1] == 'c') {
@@ -239,11 +240,12 @@ fn run(sh: *Shell, o: *Options, argv: []const Bytes) Error!u8 {
         const data = if (stdin) sh.takeInput() else sh.readPath(a, path) catch |e| {
             status = 1;
             const name = o.name();
-            if (e == error.IsDirectory) {
+            // An empty name opens nothing, where the volume resolves it to the directory.
+            if (e == error.IsDirectory and path.len > 0) {
                 try sh.print(2, "{s}: error reading '{s}': Is a directory\n", .{ name, path });
                 continue;
             }
-            const text = if (e == error.NotFound)
+            const text = if (e == error.NotFound or path.len == 0)
                 "No such file or directory"
             else
                 "Input/output error";

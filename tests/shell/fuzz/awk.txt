@@ -1,0 +1,480 @@
+awk
+{print $1}
+app.log
+%%
+awk
+-F,
+{print $2, $3}
+data.csv
+%%
+awk
+-F,
+NR>1 {print $2}
+data.csv
+%%
+awk
+{s += $2} END {print "total", s}
+--
+a.rs 120
+b.rs 45
+c.rs 300
+
+%%
+awk
+{printf "%-8s %6.2f\n", $1, $2}
+--
+build 1.5
+test 12.25
+lint 0.4
+
+%%
+awk
+-v
+want=ok
+$1 == want {n++} END {print n}
+--
+ok 1
+fail 2
+ok 3
+
+%%
+awk
+-F/
+{print NF, $NF}
+--
+src/a/b/c.rs
+lib/x.rs
+
+%%
+awk
+{c[$1]++} END {for (k in c) print k, c[k]}
+--
+red
+blue
+red
+green
+red
+blue
+
+%%
+awk
+-v
+t=$t
+$0 ~ "^" t ":" { f = 1; next } f && /^\t/ { sub(/^\t/, ""); print; next } { f = 0 }
+Makefile
+%%
+awk
+{print "export const k" $1 " = " $1 * 2 ";"}
+%%
+awk
+/[0-9]+/ { print "ok" }
+--
+$SECONDS
+
+%%
+awk
+{ print $2 }
+--
+a b c
+
+%%
+awk
+{ print NR, NF, $NF }
+--
+a b c
+d e
+
+%%
+awk
+{ s += $1 } END { print s, NR }
+--
+1 x
+2 y
+3 z
+
+%%
+awk
+/an/
+--
+apple
+banana
+cherry
+
+%%
+awk
+$1 > 4
+--
+1
+5
+10
+
+%%
+awk
+/start/,/end/
+--
+a
+start
+b
+end
+c
+
+%%
+awk
+-v
+OFS=-
+{ $2 = "X"; print; print NF }
+--
+a b c
+
+%%
+awk
+{ NF = 2; print; NF = 4; print }
+OFS=,
+--
+a b c d
+
+%%
+awk
+-F:
+{ print $3 $1 }
+--
+a:b:c
+
+%%
+awk
+-F\t
+{ print $2 }
+--
+a	b c	d
+
+%%
+awk
+-F[0-9]+
+{ print $1, $2, $3, $4 }
+--
+a1b22c333d
+
+%%
+awk
+-F::
+{ print $2, NF }
+--
+a::b::c
+
+%%
+awk
+-F, *
+{ print $3 }
+--
+a, b,c
+
+%%
+awk
+-F[][]
+{ print $2, $4, NF }
+--
+x[1]y[2]
+
+%%
+awk
+-Ft
+{ print $2 }
+--
+a	b
+
+%%
+awk
+BEGIN { FS = "|" } { print $2 }
+--
+a|b|c
+
+%%
+awk
+-v
+x=5
+-v
+msg=a\tb
+BEGIN { print x * 2; print msg }
+%%
+awk
+{ print v, $0 }
+v=1
+f1
+v=2
+f2
+%%
+awk
+-f
+prog.awk
+--
+abc def
+
+%%
+awk
+--
+{ print "got", $0 }
+--
+x
+
+%%
+awk
+BEGIN { print x + 0, "[" x "]", length(x) }
+%%
+awk
+BEGIN { print (10 < 9), ("10" < "9"), (2 == 2.0), ("a" < "b") }
+%%
+awk
+{ print ($1 > $2) }
+--
+10 9
+
+%%
+awk
+BEGIN { x = 5; x++; x += 2; y = x ^ 2; print x, y, y % 7, -2 ^ 2 }
+%%
+awk
+BEGIN { a = 1; b = 0; print (a && !b) ? "yes" : "no", (a || b), !a }
+%%
+awk
+BEGIN { x = 0.1 + 0.2; print x, x "" , 1e6, 1e30, 100/3 }
+%%
+awk
+BEGIN { OFMT = "%.2f"; CONVFMT = "%.3f"; x = 3.14159; print x; print x "" }
+%%
+awk
+{ exit 3 } END { print "end" }
+--
+a
+
+%%
+awk
+BEGIN { exit }
+%%
+awk
+$1 == 2 { next } { print }
+--
+1
+2
+3
+
+%%
+awk
+BEGIN { i = 0; while (i < 3) i++; do i--; while (i > 1); for (j = 0; j < 5; j++) { if (j == 1) continue; if (j == 3) break; print i, j } }
+%%
+awk
+function fact(n) { return n <= 1 ? 1 : n * fact(n - 1) } function f(a,   loc) { loc = a * 2; return loc } BEGIN { print fact(10), f(4), loc }
+%%
+awk
+function fill(arr, n,   i) { for (i = 1; i <= n; i++) arr[i] = i * i } BEGIN { fill(sq, 4); print sq[3], length(sq) }
+%%
+awk
+BEGIN { RS = "" } { print NR ": " $1 "-" $NF " (" NF ")" }
+--
+a b
+c
+
+
+d e
+
+%%
+awk
+-v
+RS=;
+{ print NR, $0 }
+--
+a;b;c
+%%
+awk
+-v
+RS=[0-9]+
+{ print NR, $0, RT }
+--
+a12b345c
+%%
+awk
+-v
+ORS=;
+-v
+OFS=:
+{ print $1, $2 } END { printf "\n" }
+--
+a b
+c d
+
+%%
+awk
+{ print FILENAME, FNR, NR }
+a
+b
+%%
+awk
+BEGIN { for (i = 0; i < ARGC; i++) print i, ARGV[i] }
+one
+two
+%%
+awk
+BEGIN { x = }
+%%
+awk
+{ print }
+nonexistent
+%%
+awk
+{ print 1 / $1 }
+--
+0
+
+%%
+awk
+2
+%%
+awk
+{ print length($1), length(), length }
+--
+hello world
+
+%%
+awk
+BEGIN { a["x"]; a["y"]; a["z"]; print length(a) }
+%%
+awk
+BEGIN { print length("héllo") }
+%%
+awk
+BEGIN { s = "hello"; print substr(s, 2, 3), substr(s, 3), substr(s, 0, 2), substr(s, -1, 3), "[" substr(s, 9) "]" }
+%%
+awk
+BEGIN { print index("hello", "ll"), index("hello", "z") }
+%%
+awk
+BEGIN { n = split("a b  c", p); print n, p[3] }
+%%
+awk
+BEGIN { n = split("a:b:c", p, ":"); print n, p[1] p[3] }
+%%
+awk
+BEGIN { n = split("a1b22c", p, /[0-9]+/); print n, p[2] }
+%%
+awk
+BEGIN { print tolower("MiXeD 1"), toupper("MiXeD 1") }
+%%
+awk
+{ n = gsub(/foo/, "[&]"); print n, $0 }
+--
+foo bar foo
+
+%%
+awk
+{ sub(/a/, "b"); print }
+--
+aaa
+
+%%
+awk
+BEGIN { s = "x.y.z"; gsub(/\./, "\\&", s); print s }
+%%
+awk
+{ gsub(/-/, "+", $2); print }
+--
+a-b c-d
+
+%%
+awk
+BEGIN { print match("foobar", /o+/), RSTART, RLENGTH; print match("x", /y/), RSTART, RLENGTH }
+%%
+awk
+BEGIN { printf "%d|%5.2f|%-4s|%x|%o|%e|%c|%%\n", 42.9, 3.14159, "ab", 255, 8, 1234.5, 65 }
+%%
+awk
+BEGIN { s = sprintf("%03d-%s", 7, "x"); print s }
+%%
+awk
+BEGIN { printf "[%*d] [%-*d] [%.*f]\n", 5, 42, 4, 7, 2, 3.14159 }
+%%
+awk
+BEGIN { print int(3.9), int(-3.9), sqrt(16), exp(0), log(1), sin(0), cos(0), atan2(0, 1) }
+%%
+awk
+BEGIN { srand(42); a = rand(); srand(42); b = rand(); print (a == b), (a >= 0 && a < 1) }
+%%
+awk
+BEGIN { print strftime("%Y-%m-%d %H:%M:%S", 0, 1); print strftime("%j %a %b", 86400 * 40, 1) }
+%%
+awk
+-v
+now=$(date +%s)
+BEGIN { d = systime() - now; print (d >= -2 && d <= 2) }
+%%
+awk
+BEGIN { print "3x" + 1, " 12 " + 0, ".5" * 2, "1e2" + 0, "abc" + 0 }
+%%
+awk
+BEGIN { while ((getline line < "f") > 0) n++; print n, line }
+%%
+awk
+BEGIN { print (getline x < "nonexistent") }
+%%
+awk
+{ getline; print }
+--
+1
+2
+3
+4
+
+%%
+awk
+NR == 1 { getline x; print $0, x, NR }
+--
+a
+b
+
+%%
+awk
+BEGIN { "echo hello; echo world" | getline a; "echo hello; echo world" | getline b; print a, b }
+%%
+awk
+BEGIN { while (("printf \"x\\ny\\n\"" | getline l) > 0) print "got", l }
+%%
+awk
+BEGIN { "echo a b c" | getline; print NF, $2 }
+%%
+awk
+BEGIN { c = "echo once"; c | getline x; close(c); c | getline y; print x, y }
+%%
+awk
+BEGIN { r = system("echo from-system; exit 3"); print "status", r }
+%%
+awk
+BEGIN { print "before"; system("echo during"); print "after" }
+%%
+awk
+BEGIN { print "a" > "out"; print "b" > "out"; close("out"); print "c" >> "out" }
+%%
+awk
+{ print | "sort" }
+--
+b
+a
+c
+
+%%
+awk
+BEGIN { print "to stderr" > "/dev/stderr"; print "to stdout" }
+2
+%%
+awk
+BEGIN { printf "e%d\n", 1 > "/dev/stderr" }
+2
+%%
+awk
+BEGIN { print "x" | "cat >/dev/null; exit 2"; print close("cat >/dev/null; exit 2") }
+%%
+awk
+BEGIN { printf "a"; fflush(); system("printf b"); print "" }
+%%
+awk
+{ print FILENAME ": " $0 }
+-
+--
+from stdin

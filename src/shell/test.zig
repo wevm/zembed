@@ -162,19 +162,20 @@ fn isSet(sh: *Shell, raw: Bytes) Error!bool {
     return v.set;
 }
 
-fn integer(sh: *Shell, text: Bytes, arith: bool) Error!i64 {
+fn integer(sh: *Shell, text: Bytes, name: Bytes) Error!i64 {
     assert(sh.frames.items.len <= interp.max_frames);
-    assert(sh.timeout_count <= interp.max_timeouts);
-    if (arith) return sh.arith(sh.alloc(), text);
+    assert(name.len > 0);
+    if (eql(name, "[[")) return sh.arith(sh.alloc(), text);
     const t = std.mem.trim(u8, text, " \t\n");
     return std.fmt.parseInt(i64, t, 10) catch {
-        sh.report("{s}: {s}: integer expected", .{ if (arith) "[[" else "test", text });
+        sh.report("{s}: {s}: integer expected", .{ name, text });
         return error.Bad;
     };
 }
 
-/// Evaluates a binary test. `arith` evaluates numeric operands as arithmetic, as `[[ ]]` does.
-pub fn binary(sh: *Shell, op: Bytes, l: Bytes, r: Bytes, arith: bool) Error!bool {
+/// Evaluates a binary test for the command `name`, which messages carry. `[[` evaluates
+/// numeric operands as arithmetic.
+pub fn binary(sh: *Shell, op: Bytes, l: Bytes, r: Bytes, name: Bytes) Error!bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     if (eql(op, "=") or eql(op, "==")) return eql(l, r);
@@ -184,8 +185,8 @@ pub fn binary(sh: *Shell, op: Bytes, l: Bytes, r: Bytes, arith: bool) Error!bool
     if (eql(op, "-ef")) return sameFile(sh, l, r);
     if (eql(op, "-nt")) return newer(sh, l, r);
     if (eql(op, "-ot")) return newer(sh, r, l);
-    const x = try integer(sh, l, arith);
-    const y = try integer(sh, r, arith);
+    const x = try integer(sh, l, name);
+    const y = try integer(sh, r, name);
     if (eql(op, "-eq")) return x == y;
     if (eql(op, "-ne")) return x != y;
     if (eql(op, "-lt")) return x < y;
@@ -206,49 +207,49 @@ pub fn testArgs(sh: *Shell, name: Bytes, argv: []const Bytes) Error!u8 {
         }
         args = args[0 .. args.len - 1];
     }
-    const result = posix(sh, args) catch |e| switch (e) {
+    const result = posix(sh, name, args) catch |e| switch (e) {
         error.Bad => return 2,
         else => |x| return x,
     };
     return @intFromBool(!result);
 }
 
-fn posix(sh: *Shell, args: []const Bytes) Error!bool {
+fn posix(sh: *Shell, name: Bytes, args: []const Bytes) Error!bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     switch (args.len) {
         0 => return false,
         1 => return args[0].len > 0,
-        2 => return posix2(sh, args[0], args[1]),
+        2 => return posix2(sh, name, args[0], args[1]),
         3 => {
             if (isBinary(args[1]) and !eql(args[1], "=~")) return binary(
                 sh,
                 args[1],
                 args[0],
                 args[2],
-                false,
+                name,
             );
             if (eql(args[1], "-a")) return args[0].len > 0 and args[2].len > 0;
             if (eql(args[1], "-o")) return args[0].len > 0 or args[2].len > 0;
-            if (eql(args[0], "!")) return !try posix2(sh, args[1], args[2]);
+            if (eql(args[0], "!")) return !try posix2(sh, name, args[1], args[2]);
             if (eql(args[0], "(") and eql(args[2], ")")) return args[1].len > 0;
         },
         4 => if (eql(args[0], "!")) {
-            const inner = try general(sh, args[1..]);
+            const inner = try general(sh, name, args[1..]);
             return !inner;
         },
         else => {},
     }
-    return general(sh, args);
+    return general(sh, name, args);
 }
 
 /// Evaluates a test of two arguments: a negated string or a unary operator and its operand.
-fn posix2(sh: *Shell, first: Bytes, second: Bytes) Error!bool {
+fn posix2(sh: *Shell, name: Bytes, first: Bytes, second: Bytes) Error!bool {
     assert(first.len <= max_len);
     assert(second.len <= max_len);
     if (eql(first, "!")) return second.len == 0;
     if (isUnary(first)) return unary(sh, first, second);
-    sh.report("test: {s}: unary operator expected", .{first});
+    sh.report("{s}: {s}: unary operator expected", .{ name, first });
     return error.Bad;
 }
 
@@ -333,31 +334,36 @@ const Machine = struct {
     }
 };
 
-fn general(sh: *Shell, args: []const Bytes) Error!bool {
+fn general(sh: *Shell, name: Bytes, args: []const Bytes) Error!bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     var m: Machine = .{};
+    // `-a` and `-o` join two operands, so after an operator they are operands themselves.
+    var operand = true;
     var i: u32 = 0;
     while (i < args.len) {
         const arg = args[i];
         const rest: u32 = @intCast(args.len - i);
+        const was_operand = operand;
+        operand = eql(arg, "!") or eql(arg, "(") or
+            (!was_operand and (eql(arg, "-a") or eql(arg, "-o")));
         if (eql(arg, "!")) {
-            try m.operator(.not);
+            m.operator(.not) catch |e| return badOr(sh, name, e, arg);
             i += 1;
         } else if (eql(arg, "(")) {
-            try m.operator(.lparen);
+            m.operator(.lparen) catch |e| return badOr(sh, name, e, arg);
             i += 1;
         } else if (eql(arg, ")")) {
-            m.close() catch return syntaxError(sh, arg);
+            m.close() catch return syntaxError(sh, name, arg);
             i += 1;
-        } else if (eql(arg, "-a") and m.nvalues > 0) {
-            try m.operator(.@"and");
+        } else if (eql(arg, "-a") and !was_operand) {
+            m.operator(.@"and") catch |e| return badOr(sh, name, e, arg);
             i += 1;
-        } else if (eql(arg, "-o") and m.nvalues > 0) {
-            try m.operator(.@"or");
+        } else if (eql(arg, "-o") and !was_operand) {
+            m.operator(.@"or") catch |e| return badOr(sh, name, e, arg);
             i += 1;
         } else if (rest >= 3 and isBinary(args[i + 1]) and !eql(args[i + 1], "=~")) {
-            try m.value(try binary(sh, args[i + 1], arg, args[i + 2], false));
+            try m.value(try binary(sh, args[i + 1], arg, args[i + 2], name));
             i += 3;
         } else if (rest >= 2 and isUnary(arg)) {
             try m.value(try unary(sh, arg, args[i + 1]));
@@ -367,20 +373,28 @@ fn general(sh: *Shell, args: []const Bytes) Error!bool {
                 args[i + 1],
                 "-a",
             ) and !eql(args[i + 1], "-o") and !eql(args[i + 1], ")")) {
-                sh.report("test: {s}: binary operator expected", .{args[i + 1]});
+                sh.report("{s}: {s}: binary operator expected", .{ name, args[i + 1] });
                 return error.Bad;
             }
             try m.value(arg.len > 0);
             i += 1;
         }
     }
-    return m.finish() catch syntaxError(sh, if (args.len > 0) args[args.len - 1] else "");
+    return m.finish() catch syntaxError(sh, name, if (args.len > 0) args[args.len - 1] else "");
 }
 
-fn syntaxError(sh: *Shell, arg: Bytes) Error {
+/// Reports a malformed expression as a syntax error and passes other errors on.
+fn badOr(sh: *Shell, name: Bytes, e: Error, arg: Bytes) Error {
+    assert(arg.len <= max_len);
+    if (e != error.Bad) return e;
+    assert(e == error.Bad);
+    return syntaxError(sh, name, arg);
+}
+
+fn syntaxError(sh: *Shell, name: Bytes, arg: Bytes) Error {
     assert(sh.frames.items.len <= interp.max_frames);
-    assert(sh.timeout_count <= interp.max_timeouts);
-    sh.report("test: {s}: unexpected argument", .{arg});
+    assert(name.len > 0);
+    sh.report("{s}: {s}: unexpected argument", .{ name, arg });
     return error.Bad;
 }
 
@@ -473,7 +487,7 @@ fn binaryCond(
     }
     const r = try expand.string(sh, a, subs, r_raw, .{});
     try trace.append(a, r);
-    return binary(sh, op, l, r, true);
+    return binary(sh, op, l, r, "[[");
 }
 
 fn regexMatch(sh: *Shell, subject: Bytes, f: expand.Field) Error!bool {

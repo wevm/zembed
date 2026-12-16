@@ -2812,7 +2812,9 @@ pub const Shell = struct {
             0 => {
                 x.pending = try sh.collect(x.cmd);
                 x.phase = 1;
-                x.debugged = try sh.debugTrap(x.cmd);
+                // The trap pushes a frame, which can move the frames and `x` with them.
+                const debugged = try sh.debugTrap(x.cmd);
+                sh.execAt(index).debugged = debugged;
             },
             1 => {
                 if (x.debugged) {
@@ -4017,7 +4019,7 @@ pub const Shell = struct {
             return sh.nestedShell(name, args);
         }
         const base = name[(std.mem.findScalarLast(u8, name, '/') orelse 0) + 1 ..];
-        if (!std.mem.startsWith(u8, name, "/work/") and sh.provides(base)) {
+        if (!std.mem.startsWith(u8, name, "/work/") and base.len > 0 and sh.provides(base)) {
             const copy = try a.alloc(Bytes, argv.len);
             @memcpy(copy, argv);
             copy[0] = base;

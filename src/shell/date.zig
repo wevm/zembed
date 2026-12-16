@@ -364,9 +364,9 @@ fn isoWeek(year: i64, yday: u16, weekday: u8) Iso {
     return .{ .year = year, .week = week };
 }
 
+/// Whether `y` is a Gregorian leap year. Any year a time reaches is valid: GNU date prints
+/// years past 1,000,000.
 fn isLeap(y: i64) bool {
-    assert(y > -1_000_000);
-    assert(y < 1_000_000);
     return @mod(y, 4) == 0 and (@mod(y, 100) != 0 or @mod(y, 400) == 0);
 }
 

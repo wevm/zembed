@@ -170,6 +170,8 @@ const Parser = struct {
             p.i += 1;
             var delim: u8 = '/';
             if (c == '\\') {
+                // A backslash that ends the script names no delimiter.
+                if (p.i >= p.src.len) return error.Bad;
                 delim = p.peek();
                 p.i += 1;
             }

@@ -39,6 +39,7 @@ zig build test:js -Dtest262-kcov   # test262 under kcov, its report in zig-out/c
 zig build test262 -Dtest262=PATH   # test262 over djs's active set, against tests/test262/zembed-failures.txt
 zig build fuzz-snapshot --fuzz=10K # search the snapshot reader past its checksum
 zig build fuzz-store --fuzz=10K    # search private file recovery past its authentication tag
+zig build fuzz-shell -Dshell-fuzz=awk --fuzz=100K   # search one of the shell's parsers, one binary per target
 zig build unicode -Ducd=DIR        # src/unicode.bin from the Unicode 17.0.0 database files in DIR
 zig build cell-metrics -Dcell-metrics-djs=PATH -Dcell-metrics-ibex=PATH   # metric lines for Uphill and bench/README.md
 zig build cell-memory -Dcells=10000 # Linux fleet memory through host waits, bursts and recycle
