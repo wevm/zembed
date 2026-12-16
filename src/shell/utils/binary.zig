@@ -572,11 +572,87 @@ fn canonical(out: *Writer, row: Bytes) c.Error!void {
     try out.writeByte('|');
 }
 
+/// The most -t formats one od command takes.
+const max_kinds = 8;
+
+/// The bytes and the printed width of one od field of a format.
+fn fieldOf(kind: Bytes) struct { size: u32, width: u32 } {
+    assert(kind.len > 0);
+    assert(kind.len <= 2);
+    if (kind[0] == 'c') return .{ .size = 1, .width = 3 };
+    const size: u32 = kind[1] - '0';
+    const width: u32 = switch (kind[0]) {
+        'x' => size * 2,
+        'o' => (size * 8 + 2) / 3,
+        else => @max(3, size * 5 / 2),
+    };
+    return .{ .size = size, .width = width };
+}
+
+/// Writes one 16-byte block of od output in several formats, one line each, padding each
+/// format's fields to the widest format's block as GNU od's `pad_width` does.
+fn odRows(out: *Writer, row: Bytes, kinds: []const Bytes, radix: u8, pos: u32) c.Error!void {
+    assert(kinds.len > 1);
+    assert(row.len <= 16);
+    var block: u32 = 0;
+    for (kinds) |k| {
+        const f = fieldOf(k);
+        block = @max(block, (f.width + 1) * (16 / f.size));
+    }
+    for (kinds, 0..) |k, line| {
+        if (line == 0) try addressOf(out, radix, pos) else if (radix != 'n') {
+            try out.splatByteAll(' ', if (radix == 'x') 6 else 7);
+        }
+        const f = fieldOf(k);
+        const fields: u32 = 16 / f.size;
+        const pad = block - (f.width + 1) * fields;
+        const filled: u32 = @intCast((row.len + f.size - 1) / f.size);
+        var remaining = pad;
+        var i = fields;
+        while (i > fields - filled) : (i -= 1) {
+            const next = pad * (i - 1) / fields;
+            const index = (fields - i) * f.size;
+            var text: [16]u8 = undefined;
+            var w: Writer = .fixed(&text);
+            try words(&w, row[index..@min(index + f.size, row.len)], k, true);
+            const field = std.mem.trimStart(u8, w.buffered(), " ");
+            try out.writeByte(' ');
+            try out.splatByteAll(' ', remaining - next + f.width -| @as(u32, @intCast(field.len)));
+            try out.writeAll(field);
+            remaining = next;
+        }
+        try out.writeByte('\n');
+    }
+}
+
+fn kindOf(od: bool, flag: u8, args: *Flags) c.Error!Bytes {
+    assert(args.args.len <= max_len);
+    assert(flag != 0);
+    const k: Bytes = switch (flag) {
+        'b' => "o1",
+        'c' => "c",
+        'x' => if (od) "x2" else "x2h",
+        'C' => if (!od) "C" else return error.Unsupported,
+        'o' => if (od) "o2" else return error.Unsupported,
+        'd' => if (od) "u2" else return error.Unsupported,
+        't' => if (od) try args.value() else return error.Unsupported,
+        else => return error.Unsupported,
+    };
+    if (!od or eq(k, "c")) return k;
+    if (k.len != 2) return error.Unsupported;
+    if (std.mem.findScalar(u8, "xou", k[0]) == null) return error.Unsupported;
+    if (std.mem.findScalar(u8, "124", k[1]) == null) return error.Unsupported;
+    return k;
+}
+
 fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
     assert(args.args.len <= max_len);
     assert(args.rest.len <= max_len);
     var radix: u8 = if (od) 'o' else 'h';
     var kind: ?Bytes = null;
+    // od prints each of several -t formats on its own line, as GNU od does.
+    var kinds: [max_kinds]Bytes = undefined;
+    var count: u32 = 0;
     var verbose = false;
     var skip: u32 = 0;
     var length: u32 = std.math.maxInt(u32);
@@ -594,22 +670,13 @@ fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
             if (std.mem.findScalar(u8, "doxn", v[0]) == null) return error.Unsupported;
             radix = v[0];
         } else {
-            if (kind != null) return error.Unsupported;
-            kind = switch (flag) {
-                'b' => "o1",
-                'c' => "c",
-                'x' => if (od) "x2" else "x2h",
-                'C' => if (!od) "C" else return error.Unsupported,
-                'o' => if (od) "o2" else return error.Unsupported,
-                'd' => if (od) "u2" else return error.Unsupported,
-                't' => if (od) try args.value() else return error.Unsupported,
-                else => return error.Unsupported,
-            };
-            const k = kind.?;
-            if (!od and eq(k, "C")) radix = 'C' else if (od and !eq(k, "c")) {
-                if (k.len != 2 or std.mem.findScalar(u8, "xou", k[0]) == null or
-                    std.mem.findScalar(u8, "124", k[1]) == null) return error.Unsupported;
-            }
+            if (kind != null and !od) return error.Unsupported;
+            if (count == max_kinds) return error.Unsupported;
+            const k = try kindOf(od, flag, args);
+            kind = k;
+            if (!od and eq(k, "C")) radix = 'C';
+            kinds[count] = k;
+            count += 1;
         }
     }
     const ctx = context orelse return 0;
@@ -629,6 +696,10 @@ fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
             continue;
         }
         repeat = false;
+        if (od and count > 1) {
+            try odRows(ctx.out, row, kinds[0..count], radix, pos);
+            continue;
+        }
         try addressOf(ctx.out, radix, pos);
         const format = kind orelse if (od) "o2" else "x2";
         if (radix == 'C') try canonical(ctx.out, row) else try words(ctx.out, row, format, od);

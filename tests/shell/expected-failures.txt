@@ -104,7 +104,6 @@ oils/bugs/21 stdout,files
 oils/bugs/28 stdout
 oils/builtin-bash/0 stdout
 oils/builtin-bash/1 stdout,files
-oils/builtin-bash/6 stdout
 oils/builtin-bind/0 status,stdout
 oils/builtin-bind/1 status,stdout
 oils/builtin-bind/3 stdout
@@ -282,22 +281,6 @@ oils/nameref/10 stdout
 oils/nameref/26 status,stdout
 oils/nameref/27 stdout
 oils/nameref/29 stdout
-oils/nul-bytes/0 status,stdout
-oils/nul-bytes/1 status,stdout
-oils/nul-bytes/2 status,stdout
-oils/nul-bytes/3 status,stdout
-oils/nul-bytes/4 status,stdout
-oils/nul-bytes/5 stdout
-oils/nul-bytes/6 stdout
-oils/nul-bytes/7 stdout
-oils/nul-bytes/8 stdout
-oils/nul-bytes/9 stdout
-oils/nul-bytes/10 stdout
-oils/nul-bytes/11 stdout
-oils/nul-bytes/12 stdout
-oils/nul-bytes/13 stdout
-oils/nul-bytes/14 stdout
-oils/nul-bytes/15 stdout
 oils/paren-ambiguity/1 status,stdout
 oils/paren-ambiguity/8 status,stdout
 oils/parse-errors/0 status,stdout
@@ -316,7 +299,7 @@ oils/process-sub/3 stdout,files
 oils/process-sub/4 stdout
 oils/prompt/0 files
 oils/quote/19 stdout
-oils/quote/33 status,stdout
+oils/quote/33 stdout
 oils/redir-order/2 stdout,files
 oils/redir-order/3 stdout,files
 oils/redir-order/4 stdout
@@ -374,7 +357,7 @@ oils/var-op-patsub/19 stdout
 oils/var-op-patsub/23 stdout
 oils/var-op-patsub/26 stdout
 oils/var-op-slice/20 stdout
-oils/var-op-strip/10 status,stdout
+oils/var-op-strip/10 stdout
 oils/var-op-strip/24 stdout
 oils/var-op-strip/26 status,stdout
 oils/var-op-test/12 status,stdout
@@ -419,7 +402,6 @@ oils/word-split/49 stdout
 oils/word-split/50 stdout
 oils/word-split/51 stdout
 oils/word-split/54 stdout
-oils/xtrace/2 stdout,files
 oils/zsh-assoc/2 stdout
 brush/brush/cli/4 stdout
 brush/brush/cli/5 stdout

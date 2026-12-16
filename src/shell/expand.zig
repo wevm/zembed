@@ -603,7 +603,9 @@ pub fn ansi(a: Allocator, text: Bytes) Error!Bytes {
         i = try ansiNumeric(a, &o, text, i, n);
     }
     assert(o.items.len <= text.len * 4);
-    return o.items;
+    // bash holds strings as C strings, so a NUL ends the value.
+    const nul = std.mem.findScalar(u8, o.items, 0) orelse o.items.len;
+    return o.items[0..nul];
 }
 
 fn ansiNumeric(a: Allocator, o: *std.ArrayList(u8), text: Bytes, at: u32, n: u8) Error!u32 {

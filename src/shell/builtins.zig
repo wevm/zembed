@@ -2037,6 +2037,8 @@ fn readRecord(
         const c = data[in.pos];
         in.pos += 1;
         if (c == o.delim and !o.exact) return true;
+        // bash's read drops a NUL byte that does not end the record.
+        if (c == 0) continue;
         if (c == '\\' and !o.raw) {
             if (in.pos >= data.len) return false;
             assert(in.pos < data.len);
@@ -2691,7 +2693,9 @@ fn mapfile(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         if (k <= skip) continue;
         assert(k > skip);
         if (count) |n| if (n > 0 and k - skip > n) break;
-        const text = if (trim or !has_delim) line else data[end - line.len .. end + 1];
+        const full = if (trim or !has_delim) line else data[end - line.len .. end + 1];
+        // Bash stores each element as a C string, so a NUL ends it.
+        const text = full[0 .. std.mem.findScalar(u8, full, 0) orelse full.len];
         try sh.env.vars.setIndex(v, at, text);
         at += 1;
     }

@@ -1455,7 +1455,17 @@ pub const Shell = struct {
         if (c.psub) return sh.deliverProcess(c, data);
         if (c.coproc) |name| return sh.deliverCoproc(name, data);
         defer sh.gpa.free(data);
-        const copy = sh.alloc().dupe(u8, data) catch return;
+        var copy = sh.alloc().dupe(u8, data) catch return;
+        if (std.mem.findScalar(u8, copy, 0) != null) {
+            // bash drops NUL bytes from a command substitution's output and warns once.
+            sh.report("warning: command substitution: ignored null byte in input", .{});
+            var n: u32 = 0;
+            for (copy) |b| if (b != 0) {
+                copy[n] = b;
+                n += 1;
+            };
+            copy = copy[0..n];
+        }
         assert(c.requester < sh.frames.items.len);
         const x = &sh.frames.items[c.requester].kind.exec;
         x.subs.append(sh.alloc(), .{ .at = c.at, .text = copy }) catch return;
