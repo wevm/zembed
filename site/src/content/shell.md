@@ -62,34 +62,15 @@ assert_eq!(result.stdout, "2\n");
 
 The script writes `errors.txt` on the private volume, so `sandbox.fs` and later runs read it.
 
-**What a script can do.** A script runs to its end and returns its exit code, stdout and stderr. TypeScript and Rust decode both streams as UTF-8 and replace invalid bytes. Zig returns the bytes.
+**What a script can do.** A script runs as `sh -c SCRIPT` runs in bash 5.3 and returns its exit code, stdout and stderr. TypeScript and Rust decode both streams as UTF-8 and replace invalid bytes. Zig returns the bytes.
 
-|Feature|Support|
-|---|---|
-|Lists|`;`, `&&`, `\|\|`, `exit` and `:`|
-|Pipelines|Up to 15 stages with bounded pipes|
-|Redirection|`<`, `>`, `>>`, `2>`, `2>>` and `2>&1`|
-|Words|Single and double quotes, and `$?`, `$name` and `${name}` in `printf` arguments|
-|Files|`cat`, `cp`, `ls`, `mv`, `rm -f`, `touch` and `truncate -s 0`|
-|Streams|`sort`, `uniq`, `wc`, `head`, `tail`, `cut`, `tr`, `rev`, `tac`, `nl`, `paste`, `fold`, `column` and more|
-|Selection|`grep`, `sed`, `awk` and `jq`|
-|Binary data|`base64`, `xxd`, `od`, `gzip`, `gunzip` and the `sha*sum` family|
+The shell implements bash's grammar, expansions, builtins and options, and utilities such as `sort`, `grep`, `sed`, `awk`, `jq`, `find`, `diff`, `rg` and `fd`. The [conformance score](https://github.com/wevm/zembed/blob/main/tests/shell/score.md) counts the cases of the Oils, brush and psh corpora whose output matches bash 5.3.
 
-**Refusals come before the first command.** The shell parses the whole script and checks it before any command runs.
-
-|Script|Refusal|
-|---|---|
-|A command the shell does not provide, such as `cargo`|`unsupported`|
-|A command named by path, such as `/bin/ls`|`unsupported`|
-|An unsupported option or syntax form|`unsupported`|
-|A literal path outside the view's grants|`denied`|
-|Malformed source, such as an open quote|`syntax`|
-
-A refusal leaves every file unchanged, so `printf A >> log; cargo build` never appends. Zig returns `error.Unsupported`, `error.Denied` or `error.Syntax`, and Rust returns the matching `HostError`. A file operation that fails at run time, such as `cat` on a missing file, ends the script with its error.
+**Failures follow bash.** A command fails as it fails in bash. An unknown command such as `cargo` prints `sh: line 1: cargo: command not found` and exits 127, and an open quote ends the script with status 2. A path outside the view's grants fails with `Permission denied`, and the script goes on.
 
 **Grants and limits.** A script uses the grants of the view that runs it. `fs` in the view's [tools](#scopes) grants it the view's file roots, and without `fs` a script keeps its utilities but names no file. A view without `sh` refuses every script with `denied`.
 
-Each script charges the view's fuel and reserves at most 8 MiB of its memory.
+Each script charges the view's fuel and holds at most the view's memory, half of it as scratch.
 
 The shell needs a sandbox without a [store](#persistence). Creating one with both fails with `unsupported`.
 

@@ -208,7 +208,7 @@ pub const Machine = struct {
                 .k = done,
             },
         };
-        for (0..std.math.maxInt(u64)) |_| {
+        for (0..std.math.maxInt(u32)) |_| {
             if (m.fuel.* == 0) return error.Limit;
             m.fuel.* -= 1;
             step = switch (step) {

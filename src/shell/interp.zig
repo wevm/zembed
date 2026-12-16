@@ -373,6 +373,8 @@ pub const Shell = struct {
     stderr: *Out,
     stdin: *In,
     fuel: u64,
+    /// The bytes this process may hold. A nested process takes half of it.
+    memory: u32,
     pipestatus: std.ArrayList(u8) = .empty,
     /// Descriptors that `exec N>` and `{name}>` opened, the next one to try.
     next_fd: u32 = 10,
@@ -450,6 +452,19 @@ pub const Shell = struct {
             .{ sh.env.arg0, sh.line, message },
         ) catch return;
         sh.write(2, text) catch {};
+    }
+
+    /// Writes a syntax error. `bash -c` names its source `-c` in the error.
+    fn reportSyntax(sh: *Shell, kind: anytype, comptime fmt: []const u8, args: anytype) void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.timeout_count <= max_timeouts);
+        if (!(sh.env.mode_c and kind == .main) or sh.env.options.interactive) {
+            return sh.report(fmt, args);
+        }
+        const a = sh.alloc();
+        const message = a.print(fmt, args) catch return;
+        const text = a.print("{s}: -c: line {d}: {s}\n", .{ sh.env.arg0, sh.line, message });
+        sh.write(2, text catch return) catch {};
     }
 
     /// Reads standard input that a command consumes whole.
@@ -1614,7 +1629,7 @@ pub const Shell = struct {
             .tree = sh.tree,
             .access = access,
             .fuel = sh.fuel,
-            .memory = 0,
+            .memory = sh.memory / 2,
             .host = sh.host,
         });
         defer sh.gpa.free(r.stdout);
@@ -1643,19 +1658,26 @@ pub const Shell = struct {
         const p = &sh.frames.items[index].kind.program;
         const f = p.parser.failure;
         sh.line = f.line;
-        if (f.eof) {
+        const lex = &p.parser.lex;
+        if (lex.unclosed != 0) {
+            sh.line = lex.unclosed_line;
+            sh.reportSyntax(p.kind, "unexpected EOF while looking for matching `{c}'", .{
+                lex.unclosed,
+            });
+        } else if (f.eof) {
             if (f.opener.len > 0) {
-                sh.report(
+                sh.reportSyntax(
+                    p.kind,
                     "syntax error: unexpected end of file from `{s}' command on line {d}",
                     .{ f.opener, f.opened },
                 );
-            } else sh.report("syntax error: unexpected end of file", .{});
+            } else sh.reportSyntax(p.kind, "syntax error: unexpected end of file", .{});
         } else {
-            sh.report("syntax error near unexpected token `{s}'", .{f.token});
+            sh.reportSyntax(p.kind, "syntax error near unexpected token `{s}'", .{f.token});
             const src = p.parser.lex.src;
             const first = if (p.kind == .main) @as(u32, 1) else @max(sh.line, 1);
             const text = lineOf(src, f.line -| first);
-            sh.report("`{s}'", .{std.mem.trimEnd(u8, text, "\n")});
+            sh.reportSyntax(p.kind, "`{s}'", .{std.mem.trimEnd(u8, text, "\n")});
         }
         sh.status = 2;
         if (p.kind == .main and sh.env.options.interactive and sh.topLevel() and !f.eof) {
@@ -3524,7 +3546,8 @@ pub const Result = struct { stdout: []u8, stderr: []u8, status: u8 };
 
 /// Runs a shell process to its end.
 pub fn process(gpa: Allocator, config: Config) Error!Result {
-    const scratch = try gpa.alloc(u8, @max(config.memory / 2, 64 << 20));
+    // Half the budget is scratch that each command releases, and half holds the state.
+    const scratch = try gpa.alloc(u8, config.memory / 2);
     defer gpa.free(scratch);
     const stdout = try gpa.create(Out);
     stdout.* = .{ .kind = .capture };
@@ -3547,6 +3570,7 @@ pub fn process(gpa: Allocator, config: Config) Error!Result {
         .stderr = stderr,
         .stdin = &stdin,
         .fuel = config.fuel,
+        .memory = config.memory,
     };
     defer sh.deinit();
     sh.env.fds[0] = .{ .in = &stdin };

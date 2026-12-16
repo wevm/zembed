@@ -14,8 +14,6 @@ const groups = .{
 };
 
 pub const Entry = c.Entry;
-pub const duration = @import("duration.zig");
-pub const Stream = @import("stream.zig").Stream;
 pub const Error = error{ Missing, Unsupported, Denied, Limit };
 pub const Options = struct {
     args: c.Args = &.{},
@@ -78,13 +76,6 @@ pub fn inputFile(name: []const u8, args: c.Args) ?[]const u8 {
         }
     }
     return null;
-}
-
-/// Matches the registry of `runStream`, with operands the shell resolves before execution.
-pub fn supportsStream(name: []const u8, args: c.Args) bool {
-    assert(args.len <= max_len);
-    assert(name.len <= max_len);
-    return accepts(name, args) or inputFile(name, args) != null;
 }
 
 /// Runs an admitted utility. The caller resolves its redirections before dispatch.

@@ -216,7 +216,7 @@ fn body(vm: *Vm) vmod.Error!u8 {
 fn records(vm: *Vm) vmod.Error!bool {
     assert(vm.globals.len <= max_len);
     assert(vm.pc <= vm.p.code.len);
-    for (0..std.math.maxInt(u64)) |_| {
+    for (0..std.math.maxInt(u32)) |_| {
         const rec = try io.nextMain(vm) orelse return false;
         try vm.setRecord(rec);
         for (vm.p.rules, 0..) |rule, k| {

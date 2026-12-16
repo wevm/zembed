@@ -2803,7 +2803,7 @@ pub const Sandbox = struct {
         }
         assert(tools.items.len <= capabilities.tools.len);
         const text = sdk_declarations.write(scratch, .{
-            .js = capabilities.languages.len != 0,
+            .js = contains(capabilities.languages, "js"),
             .fs = capabilities.permissions != null,
             .net = if (contains(capabilities.tools, "net")) capabilities.net else null,
             .tools = tools.items,
@@ -3115,9 +3115,9 @@ pub const Sandbox = struct {
             }
         };
 
-        /// Run `source` to its end. Unsupported syntax, a missing or denied command and a
-        /// denied path refuse the script before its first command. A failed file operation
-        /// ends the script with its error. Holds the owner's lock for the whole script.
+        /// Run `source` to its end as `sh -c` runs it. A failed command, an unknown one and
+        /// a denied path end with bash's message and status, as bash 5.3 reports them.
+        /// Holds the owner's lock for the whole script.
         pub fn exec(self: Shell, source: []const u8) ScriptError!Result {
             const b = self.link.branch();
             const owner = b.shared;
@@ -3130,17 +3130,13 @@ pub const Sandbox = struct {
             assert(owner.stored == null);
             const files = p.files and owner.tree != null;
             const limits = p.grants.limits;
-            var execution = shell.run(owner.allocator, .{
-                .source = source,
+            var execution = try shell.process(owner.allocator, .{
+                .argv = &.{ "-c", source },
                 .tree = if (files) &owner.tree.? else null,
-                .file_grant = files,
                 .access = p.access,
                 .fuel = limits.fuel,
                 .memory = limits.memory_bytes,
-            }, true) catch |err| return switch (err) {
-                error.Missing => error.Unsupported,
-                else => |e| e,
-            };
+            });
             errdefer execution.deinit();
             assert(execution.stdout.len <= execution.storage.bytes.len);
             return .{

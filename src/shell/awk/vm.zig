@@ -421,7 +421,7 @@ pub const Vm = struct {
         assert(vm.frames.items.len <= max_depth);
         vm.pc = entry;
         const base = vm.frames.items.len;
-        for (0..std.math.maxInt(u64)) |_| {
+        for (0..std.math.maxInt(u32)) |_| {
             if (vm.sh.fuel == 0) return error.Limit;
             assert(vm.sh.fuel != 0);
             vm.sh.fuel -= 1;

@@ -1115,7 +1115,7 @@ fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !O
         .tree = &volume,
         .access = access,
         .fuel = 200_000_000,
-        .memory = 64 << 20,
+        .memory = 256 << 20,
         .host = .{ .command = Helpers.command },
     }) catch |err| return .{
         .status = try arena.print("refused {s}", .{@errorName(err)}),

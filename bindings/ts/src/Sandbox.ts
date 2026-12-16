@@ -721,7 +721,7 @@ async function declarations(machine: Machine, grants: Grants) {
   const { languages, tools } = grants.capabilities
   const document = {
     fs: grants.fs,
-    js: languages.length > 0,
+    js: languages.includes('js'),
     net: tools.includes('net') ? grants.net : null,
     tools: machine.tools
       .filter((tool) => tools.includes(tool.name))

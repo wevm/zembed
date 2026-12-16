@@ -1262,13 +1262,13 @@ pub struct Shell {
 }
 
 impl Shell {
-    /// Run `source` to its end. Holds the owner's lock for the whole script.
+    /// Run `source` to its end as `sh -c` runs it. Holds the owner's lock for the whole script.
+    /// A failed command, an unknown one, malformed source and a denied path end with bash's
+    /// message and status, and no command ever reaches the host.
     ///
     /// # Errors
-    /// A missing or unsupported command and a literal path outside the grants return
-    /// [`HostError::Unsupported`] or [`HostError::Denied`] before the first command runs,
-    /// and no command ever reaches the host. Malformed source returns [`HostError::Syntax`].
-    /// A failed file operation ends the script with its error.
+    /// [`HostError::Denied`] without [`sh`], [`HostError::Closed`] on a revoked view, and
+    /// [`HostError::Limit`] when the script runs out of fuel or memory.
     pub fn exec(&self, source: &str) -> Result<ShellResult, HostError> {
         if !self.granted {
             self.files.script(None)?;
@@ -1400,7 +1400,7 @@ impl View {
             .collect();
         let document = serde_json::json!({
             "fs": self.js.grants.files,
-            "js": !caps.languages.is_empty(),
+            "js": caps.languages.iter().any(|name| name == "js"),
             "net": caps.tools.iter().any(|name| name == "net").then_some(&caps.net),
             "tools": tools,
         });

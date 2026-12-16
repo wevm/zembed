@@ -306,7 +306,7 @@ Guides: [network](https://zembed.sh/docs/network)
 
 ### Shell
 
-Scripts run on the private files with the shell's own parser and utilities, such as `sort`, `grep`, `sed`, `awk` and `jq`. No command reaches a host program. The shell checks the whole script before its first command, so an unknown command or a path outside the grants changes nothing.
+Scripts run on the private files as `sh -c` runs them in bash 5.3, with the shell's own utilities, such as `sort`, `grep`, `sed`, `awk` and `jq`. No command reaches a host program, and an unknown one fails with status 127.
 
 ```ts
 import { Sandbox } from 'zembed'

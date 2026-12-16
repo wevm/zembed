@@ -183,6 +183,42 @@ pub fn close(src: Bytes, start: u32, first: Context, skip: u32) Error!u32 {
     return i;
 }
 
+/// Returns the byte that would close the innermost construct still open at the end of
+/// `src`, as bash names it in `unexpected EOF while looking for matching`.
+pub fn closerAtEnd(src: Bytes, start: u32, first: Context, skip: u32) u8 {
+    assert(src.len <= max_len);
+    var stack: [max_depth]Context = undefined;
+    stack[0] = first;
+    var depth: u32 = 1;
+    var i = start + skip;
+    while (depth > 0 and i < src.len) {
+        assert(depth <= max_depth);
+        switch (stepIn(src, i, &stack[depth - 1])) {
+            .pop => |n| {
+                depth -= 1;
+                i += n;
+            },
+            .advance => |n| i += n,
+            .push => |p| {
+                if (depth == max_depth) return 0;
+                stack[depth] = p.ctx;
+                depth += 1;
+                i += p.len;
+            },
+        }
+    }
+    if (depth == 0) return 0;
+    assert(depth > 0);
+    return switch (stack[depth - 1].kind) {
+        .squote, .ansi => '\'',
+        .dquote => '"',
+        .backtick => '`',
+        .brace => '}',
+        .paren, .arith => ')',
+        .list => ']',
+    };
+}
+
 const Step = union(enum) { pop: u32, advance: u32, push: struct { len: u32, ctx: Context } };
 
 fn stepIn(src: Bytes, i: u32, top: *Context) Step {
@@ -403,6 +439,10 @@ pub const Lexer = struct {
     arena: Allocator,
     /// Here-documents whose bodies start after the next newline, in order.
     pending: std.ArrayList(*Heredoc) = .empty,
+    /// After a word ran to the end of input inside a quote or substitution, the byte that
+    /// would close it and the line where the input ended.
+    unclosed: u8 = 0,
+    unclosed_line: u32 = 0,
 
     fn blank(self: *Lexer) void {
         assert(self.i <= self.src.len);
@@ -525,9 +565,22 @@ pub const Lexer = struct {
                 continue;
             }
             if (isMeta(c)) break;
-            i = try skipOne(src, i, false);
+            i = skipOne(src, i, false) catch |e| {
+                if (e == error.Syntax) self.noteUnclosed(i);
+                return e;
+            };
         }
         return i;
+    }
+
+    fn noteUnclosed(self: *Lexer, i: u32) void {
+        assert(i < self.src.len);
+        assert(self.line > 0);
+        const o = opener(self.src, i, false);
+        const ctx = o.ctx orelse return;
+        self.unclosed = closerAtEnd(self.src, i, ctx, o.len);
+        const lines: u32 = @intCast(std.mem.countScalar(u8, self.src[self.i..], '\n'));
+        self.unclosed_line = self.line + lines;
     }
 
     fn bodies(self: *Lexer) Error!void {

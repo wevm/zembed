@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5781.
+Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5785.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5781.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2153 | 2733 | 78.7% | 1936 |
+| oils | 2153 | 2733 | 78.7% | 1940 |
 | brush | 2811 | 3646 | 77.0% | 2626 |
 | agent | 601 | 736 | 81.6% | 598 |
 | utils | 669 | 1001 | 66.8% | 621 |
@@ -17,7 +17,7 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5781.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 5555 | 6804 | 81.6% | 5190 |
+| language | 5555 | 6804 | 81.6% | 5194 |
 | process | 113 | 347 | 32.5% | 98 |
 | filesystem | 123 | 275 | 44.7% | 114 |
 | interactive | 387 | 526 | 73.5% | 330 |
@@ -105,7 +105,7 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5781.
 | oils/builtin-kill | 11 | 20 | 55.0% | 10 |
 | oils/builtin-read | 55 | 64 | 85.9% | 51 |
 | oils/builtin-type-bash | 22 | 31 | 70.9% | 22 |
-| oils/toysh-posix | 14 | 23 | 60.8% | 11 |
+| oils/toysh-posix | 14 | 23 | 60.8% | 12 |
 | oils/var-op-test | 28 | 37 | 75.6% | 27 |
 | utils/readlink/basic | 2 | 11 | 18.1% | 2 |
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
@@ -140,7 +140,7 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5781.
 | oils/glob | 33 | 39 | 84.6% | 32 |
 | oils/interactive | 12 | 18 | 66.6% | 0 |
 | oils/loop | 23 | 29 | 79.3% | 23 |
-| oils/parse-errors | 21 | 27 | 77.7% | 16 |
+| oils/parse-errors | 21 | 27 | 77.7% | 17 |
 | oils/redirect | 33 | 39 | 84.6% | 27 |
 | oils/var-sub-quote | 35 | 41 | 85.3% | 35 |
 | utils/fd/basic | 24 | 30 | 80.0% | 24 |
@@ -241,7 +241,7 @@ Matches bash 5.3: 6234/8116 (76.8%). Stderr also matches in 5781.
 | oils/for-expr | 7 | 9 | 77.7% | 7 |
 | oils/func-parsing | 13 | 15 | 86.6% | 11 |
 | oils/paren-ambiguity | 7 | 9 | 77.7% | 4 |
-| oils/quote | 33 | 35 | 94.2% | 30 |
+| oils/quote | 33 | 35 | 94.2% | 32 |
 | oils/redirect-multi | 11 | 13 | 84.6% | 9 |
 | oils/regex | 35 | 37 | 94.5% | 30 |
 | oils/temp-binding | 2 | 4 | 50.0% | 2 |

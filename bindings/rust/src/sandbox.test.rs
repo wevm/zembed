@@ -1422,7 +1422,7 @@ fn shell_runs_pipelines_and_redirections_on_private_files() -> Result<(), sandbo
 }
 
 #[test]
-fn shell_refuses_a_whole_script_before_its_first_command() -> Result<(), sandbox::HostError> {
+fn shell_reports_failed_commands_as_bash_does() -> Result<(), sandbox::HostError> {
     let owner = Sandbox::create(
         sandbox::Create::default()
             .tools(vec![sandbox::fs(), sandbox::sh()])
@@ -1431,21 +1431,25 @@ fn shell_refuses_a_whole_script_before_its_first_command() -> Result<(), sandbox
                 ("/work/secret/key".into(), b"k".to_vec()),
             ]),
     )?;
-    // No host PATH: an unknown command refuses the script and the append never runs.
     let refused = |view: &sandbox::View, source: &str| script(view, source).err();
+    let result = |exit_code: u8, stderr: &str| sandbox::ShellResult {
+        exit_code,
+        stdout: String::new(),
+        stderr: stderr.into(),
+    };
+    // No host PATH: an unknown command exits 127 after the append ran, as `bash -c` does.
     assert_eq!(
-        refused(&owner, "printf A >> log; cargo build"),
-        Some(sandbox::HostError::Unsupported)
+        script(&owner, "printf A >> log; cargo build")?,
+        result(127, "sh: line 1: cargo: command not found\n")
     );
     assert_eq!(
-        refused(&owner, "printf A >> log; /bin/ls"),
-        Some(sandbox::HostError::Unsupported)
+        script(&owner, "printf 'A")?,
+        result(
+            2,
+            "sh: -c: line 1: unexpected EOF while looking for matching `''\n"
+        )
     );
-    assert_eq!(
-        refused(&owner, "printf 'A"),
-        Some(sandbox::HostError::Syntax)
-    );
-    // A narrower view loses the secret, so the literal read refuses the whole list.
+    // A narrower view loses the secret, so the read fails and the list goes on.
     let narrow = owner.scope(sandbox::Scope {
         permissions: Some(sandbox::files::Permissions {
             read: Some(vec!["/work/log".into()]),
@@ -1455,17 +1459,17 @@ fn shell_refuses_a_whole_script_before_its_first_command() -> Result<(), sandbox
         ..Default::default()
     })?;
     assert_eq!(
-        refused(&narrow, "printf A >> log; cat secret/key"),
-        Some(sandbox::HostError::Denied)
+        script(&narrow, "cat secret/key; printf B >> log")?,
+        result(0, "cat: secret/key: Permission denied\n")
     );
-    assert_eq!(owner.fs.read_file(b"log", None)?, b"");
-    assert_eq!(script(&narrow, "cat log")?.exit_code, 0);
+    assert_eq!(owner.fs.read_file(b"log", None)?, b"AB");
+    assert_eq!(script(&narrow, "cat log")?.stdout, "AB");
     // Without fs a script keeps its utilities but names no file. Without sh it cannot run.
     let streams = owner.scope(sandbox::Scope::default().tools(vec!["sh".into()]))?;
     assert_eq!(script(&streams, "echo hi | tr a-z A-Z")?.stdout, "HI\n");
     assert_eq!(
-        refused(&streams, "cat log"),
-        Some(sandbox::HostError::Denied)
+        script(&streams, "cat log")?,
+        result(1, "cat: log: Permission denied\n")
     );
     let files = owner.scope(sandbox::Scope::default().tools(vec!["fs".into()]))?;
     assert_eq!(files.capabilities().languages, Vec::<String>::new());
@@ -1485,9 +1489,11 @@ fn shell_installs_alone_and_refuses_a_store() -> Result<(), sandbox::HostError> 
     assert_eq!(owner.capabilities().languages, ["sh"]);
     assert_eq!(script(&owner, "seq 3 | wc -l")?.stdout, "3\n");
     assert_eq!(
-        script(&owner, "cat x").err(),
-        Some(sandbox::HostError::Denied)
+        script(&owner, "cat x")?.stderr,
+        "cat: x: Permission denied\n"
     );
+    // Guests do not reach the shell, so a sandbox with only `sh` declares no `js`.
+    assert!(!owner.declarations()?.contains("  js: {"));
     // A stored volume publishes through its owner, which a script would bypass.
     let stored = Sandbox::create(sandbox::Create {
         store: Some(sandbox::Store::memory()?),

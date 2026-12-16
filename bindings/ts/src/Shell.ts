@@ -16,11 +16,10 @@ export type Result = {
 /** The `sh` namespace of a sandbox or view. */
 export type Shell = {
   /**
-   * Run a script to its end with the view's file grants, fuel and memory. A missing or
-   * unsupported command and a literal path outside the grants reject with
-   * `Sandbox.HostError` before the first command runs, and no command ever reaches the
-   * host. Malformed source rejects with `syntax`. A failed file operation ends the script
-   * with its error.
+   * Run a script to its end as `sh -c` runs it, with the view's file grants, fuel and
+   * memory. A failed command, an unknown one, malformed source and a path outside the grants
+   * end with bash's message and status, and no command ever reaches the host. A view without
+   * `sh` rejects with `denied`, and running out of fuel or memory rejects with `limit`.
    */
   exec(source: string): Promise<Result>
 }

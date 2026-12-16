@@ -427,7 +427,7 @@ test "sh: runs pipelines and redirections on the private files" {
     try expectScript(box.sh, "printf B >> log; cat log", 0, "AB", "");
 }
 
-test "sh: refuses a whole script before its first command" {
+test "sh: reports failed commands as bash does" {
     var box = try Sandbox.create(gpa, io, .{
         .tools = &.{ sdk.fs(.{}), sdk.sh() },
         .files = &.{
@@ -436,22 +436,26 @@ test "sh: refuses a whole script before its first command" {
         },
     });
     defer box.deinit();
-    // No host PATH: an unknown command refuses the script and the append never runs.
-    try expectError(error.Unsupported, box.sh.exec("printf A >> log; cargo build"));
-    try expectError(error.Unsupported, box.sh.exec("printf A >> log; /bin/ls"));
-    // A narrower view loses the secret, so the literal read refuses the whole list.
+    // No host PATH: an unknown command exits 127 after the append ran, as `bash -c` does.
+    try expectScript(box.sh, "printf A >> log; cargo build", 127, "", "sh: line 1: cargo: command not found\n");
+    try expectScript(box.sh, "printf 'A", 2, "", "sh: -c: line 1: unexpected EOF while looking for matching `''\n");
+    // A narrower view loses the secret, so the read fails and the list goes on.
     const narrow = try box.scope(.{ .permissions = .{ .read = &.{"/work/log"}, .write = &.{"/work"} } });
-    try expectError(error.Denied, narrow.sh.exec("printf A >> log; cat secret/key"));
+    try expectScript(narrow.sh, "cat secret/key; printf B >> log", 0, "", "cat: secret/key: Permission denied\n");
     var buf: [4]u8 = undefined;
-    try expectEqualStrings("", try box.fs.readFile(.{ .path = "log", .buffer = &buf }));
-    try expectScript(narrow.sh, "cat log", 0, "", "");
+    try expectEqualStrings("AB", try box.fs.readFile(.{ .path = "log", .buffer = &buf }));
+    try expectScript(narrow.sh, "cat log", 0, "AB", "");
     // Without fs a script keeps its utilities but names no file. Without sh it cannot run.
     const streams = try box.scope(.{ .tools = &.{"sh"} });
     try expectScript(streams.sh, "echo hi | tr a-z A-Z", 0, "HI\n", "");
-    try expectError(error.Denied, streams.sh.exec("cat log"));
+    try expectScript(streams.sh, "cat log", 1, "", "cat: log: Permission denied\n");
     const files = try box.scope(.{ .tools = &.{"fs"} });
     try expectEqual(0, files.capabilities.languages.len);
     try expectError(error.Denied, files.sh.exec("echo hi"));
+    // Guests do not reach the shell, so a view with only `sh` declares no `js`.
+    const text = try streams.declarations(gpa);
+    defer gpa.free(text);
+    try expect(std.mem.find(u8, text, "  js: {") == null);
     // A stored volume publishes through its owner, which a script would bypass.
     var store = try sdk.stores.memory(gpa, io);
     defer store.deinit();

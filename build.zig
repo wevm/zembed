@@ -1224,11 +1224,10 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
     return out;
 }
 
-/// The shell on one volume module, with its pipe kernel and utilities.
+/// The shell on one volume module, with its utilities.
 fn shellModule(b: *std.Build, volume: *std.Build.Module) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("src/shell/root.zig"), .imports = &.{
         .{ .name = "files", .module = volume },
-        .{ .name = "kernel", .module = b.createModule(.{ .root_source_file = b.path("src/shell/kernel/root.zig") }) },
         .{ .name = "utils", .module = b.createModule(.{ .root_source_file = b.path("src/shell/utils/root.zig") }) },
     } });
 }

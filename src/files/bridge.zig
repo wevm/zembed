@@ -531,7 +531,7 @@ const Script = struct {
     memory: u32,
 };
 
-// Statuses follow `code`, and 15 reports malformed source. On success the reply holds the exit code in `count`, stdout in
+// Statuses follow `code`. On success the reply holds the exit code in `count`, stdout in
 // `data` and stderr in `path`, borrowed until the next script or close.
 fn runScript(h: *Handle, script: Script) *const Result {
     if (h.script) |*previous| previous.deinit();
@@ -542,19 +542,14 @@ fn runScript(h: *Handle, script: Script) *const Result {
         h.reply = .{ .status = 9 };
         return &h.reply;
     }
-    const result = shell.run(gpa, .{
-        .source = script.source,
+    const result = shell.process(gpa, .{
+        .argv = &.{ "-c", script.source },
         .tree = if (script.files) &h.volume else null,
-        .file_grant = script.files,
         .access = .{ .cwd = script.cwd, .read = script.read, .write = script.write },
         .fuel = script.fuel,
         .memory = script.memory,
-    }, true) catch |err| {
-        h.reply = .{ .status = switch (err) {
-            error.Syntax => 15,
-            error.Missing => 9,
-            inline else => |e| code(e),
-        } };
+    }) catch |err| {
+        h.reply = .{ .status = code(err) };
         return &h.reply;
     };
     h.script = result;

@@ -37,7 +37,7 @@ describe('exec', () => {
     expect(guest.status).toBe('denied')
   })
 
-  test('refuses a whole script before its first command', async () => {
+  test('reports failed commands as bash does', async () => {
     await using box = await Sandbox.create({
       files: { '/work/log': '', '/work/secret/key': 'k' },
       tools: [fs(), sh()],
@@ -47,19 +47,34 @@ describe('exec', () => {
         () => 'ran',
         (error: Sandbox.HostError) => error.code,
       )
-    // No host PATH: an unknown command refuses the script and the append never runs.
-    expect(await code(box.sh.exec('printf A >> log; cargo build'))).toBe('unsupported')
-    expect(await code(box.sh.exec('printf A >> log; /bin/ls'))).toBe('unsupported')
-    expect(await code(box.sh.exec("printf 'A"))).toBe('syntax')
-    // A narrower view loses the secret, so the literal read refuses the whole list.
+    // No host PATH: an unknown command exits 127 after the append ran, as `bash -c` does.
+    expect(await box.sh.exec('printf A >> log; cargo build')).toStrictEqual({
+      exitCode: 127,
+      stderr: 'sh: line 1: cargo: command not found\n',
+      stdout: '',
+    })
+    expect(await box.sh.exec("printf 'A")).toStrictEqual({
+      exitCode: 2,
+      stderr: "sh: -c: line 1: unexpected EOF while looking for matching `''\n",
+      stdout: '',
+    })
+    // A narrower view loses the secret, so the read fails and the list goes on.
     const narrow = box.scope({ permissions: { read: ['/work/log'], write: ['/work'] } })
-    expect(await code(narrow.sh.exec('printf A >> log; cat secret/key'))).toBe('denied')
-    expect(await box.fs.readFile('log', 'utf8')).toBe('')
-    expect((await narrow.sh.exec('cat log')).exitCode).toBe(0)
+    expect(await narrow.sh.exec('cat secret/key; printf B >> log')).toStrictEqual({
+      exitCode: 0,
+      stderr: 'cat: secret/key: Permission denied\n',
+      stdout: '',
+    })
+    expect(await box.fs.readFile('log', 'utf8')).toBe('AB')
+    expect((await narrow.sh.exec('cat log')).stdout).toBe('AB')
     // Without fs a script keeps its utilities but names no file. Without sh it cannot run.
     const streams = box.scope({ tools: ['sh'] })
     expect((await streams.sh.exec('echo hi | tr a-z A-Z')).stdout).toBe('HI\n')
-    expect(await code(streams.sh.exec('cat log'))).toBe('denied')
+    expect(await streams.sh.exec('cat log')).toStrictEqual({
+      exitCode: 1,
+      stderr: 'cat: log: Permission denied\n',
+      stdout: '',
+    })
     const files = box.scope({ tools: ['fs'] })
     expect(files.capabilities.languages).toStrictEqual([])
     expect(await code(files.sh.exec('echo hi'))).toBe('denied')
@@ -74,8 +89,10 @@ describe('create', () => {
     await using box = await Lite.create({ tools: [sh()] })
     expect(box).not.toHaveProperty('fs')
     expect(box.capabilities.languages).toStrictEqual(['sh'])
+    // Guests do not reach the shell, so a sandbox with only `sh` declares no `js`.
+    expect(await box.declarations()).not.toContain('  js: {')
     expect((await box.sh.exec('seq 3 | wc -l')).stdout).toBe('3\n')
-    await expect(box.sh.exec('cat x')).rejects.toMatchObject({ code: 'denied' })
+    expect((await box.sh.exec('cat x')).stderr).toBe('cat: x: Permission denied\n')
     // A stored volume publishes through its owner, which a script would bypass.
     await expect(Sandbox.create({ store: memory(), tools: [sh()] })).rejects.toMatchObject({
       code: 'unsupported',
