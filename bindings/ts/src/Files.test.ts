@@ -271,7 +271,12 @@ describe('shared volume', () => {
     expect(await box.fs.readdir(tmp, { withFileTypes: true })).toStrictEqual([
       { name: 'y', type: 'file' },
     ])
-    await box.fs.rm(tmp, { recursive: true })
+    // rmdir refuses a file and a directory with entries unless recursive, as Zig and Rust do.
+    await expect(box.fs.rmdir(`${tmp}/y`)).rejects.toMatchObject({ code: 'not-directory' })
+    await expect(box.fs.rmdir(tmp)).rejects.toMatchObject({ code: 'not-empty' })
+    await box.fs.mkdir(`${tmp}/empty`)
+    await box.fs.rmdir(`${tmp}/empty`)
+    await box.fs.rmdir(tmp, { recursive: true })
     await expect(box.fs.access(tmp)).rejects.toMatchObject({ code: 'not-found' })
   })
 })

@@ -532,6 +532,10 @@ function bind(machine: Machine, access: Access): Files {
         start: options.force ? 1 : 0,
       })
     },
+    async rmdir(path, options = {}) {
+      const whole = options.recursive ?? false
+      call(machine, { access, op: Abi.fileOps.remove, path, whole, start: 4 })
+    },
     async stat(path) {
       return stats(stat(path))
     },

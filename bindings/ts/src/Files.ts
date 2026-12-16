@@ -120,6 +120,8 @@ export type Files = {
   rename(path: string, dest: string): Promise<void>
   /** Remove a file or, with recursive, a tree. Force tolerates a missing path. */
   rm(path: string, options?: { force?: boolean; recursive?: boolean }): Promise<void>
+  /** Remove an empty directory or, with recursive, a directory tree, never a file. */
+  rmdir(path: string, options?: { recursive?: boolean }): Promise<void>
   /** Inspect an entry, following every symbolic link. */
   stat(path: string): Promise<Stats>
   /** Create a symbolic link at `path` that points to `target`, as Node's argument order has it. */
