@@ -13,7 +13,7 @@ const Set = std.StaticBitSet(256);
 
 /// One instruction. `x` is the next instruction, and `y` the second branch of a split.
 const Inst = struct {
-    op: enum { set, split, save, bol, eol, match },
+    op: enum { set, split, save, bol, eol, word, match },
     arg: u32 = 0,
     x: u32 = dangling,
     y: u32 = dangling,
@@ -29,6 +29,8 @@ const Tok = union(enum) {
     set: u32,
     bol,
     eol,
+    /// A word assertion: 0 is `\b`, 1 `\B`, 2 `\<` and 3 `\>`.
+    word: u32,
     empty,
     cat,
     alt,
@@ -175,6 +177,10 @@ const Parser = struct {
                 if (c == 'S') set.toggleAll();
                 return p.addSet(set);
             },
+            'b' => return .{ .word = 0 },
+            'B' => return .{ .word = 1 },
+            '<' => return .{ .word = 2 },
+            '>' => return .{ .word = 3 },
             else => return p.single(c),
         }
     }
@@ -359,6 +365,7 @@ fn generate(g: *Gen, toks: []const Tok) Error!Frag {
             .set => |s| try stack.append(g.a, try g.single(.{ .op = .set, .arg = s }, lo)),
             .bol => try stack.append(g.a, try g.single(.{ .op = .bol }, lo)),
             .eol => try stack.append(g.a, try g.single(.{ .op = .eol }, lo)),
+            .word => |k| try stack.append(g.a, try g.single(.{ .op = .word, .arg = k }, lo)),
             .empty => try stack.append(g.a, try emptyFrag(g)),
             .cat, .alt => {
                 const f2 = stack.pop() orelse return error.Syntax;
@@ -450,10 +457,31 @@ const Vm = struct {
                     vm.a,
                     .{ .pc = inst.x, .caps = t.caps },
                 ),
+                .word => if (vm.atWord(pos, inst.arg)) try stack.append(
+                    vm.a,
+                    .{ .pc = inst.x, .caps = t.caps },
+                ),
                 .set, .match => try list.append(vm.a, t),
             }
         }
         return error.Limit;
+    }
+
+    fn wordChar(c: u8) bool {
+        return std.ascii.isAlphanumeric(c) or c == '_';
+    }
+
+    /// Whether a word assertion holds between `s[pos - 1]` and `s[pos]`.
+    fn atWord(vm: *Vm, pos: u32, kind: u32) bool {
+        assert(pos <= vm.s.len);
+        const before = pos > 0 and wordChar(vm.s[pos - 1]);
+        const after = pos < vm.s.len and wordChar(vm.s[pos]);
+        return switch (kind) {
+            0 => before != after,
+            1 => before == after,
+            2 => !before and after,
+            else => before and !after,
+        };
     }
 
     fn run(vm: *Vm, start: u32) Error!void {
@@ -489,13 +517,79 @@ const Vm = struct {
     }
 };
 
+/// Rewrites a POSIX basic regular expression in the extended syntax `compile` reads, as
+/// GNU grep's `-G` reads it: `\(`, `\{`, `\|`, `\+` and `\?` are operators, the bare
+/// characters are literals, and `*` at the start of an expression is a literal.
+pub fn fromBasic(a: Allocator, src: Bytes) Error!Bytes {
+    var out: std.ArrayList(u8) = .empty;
+    var i: usize = 0;
+    var start = true;
+    while (i < src.len) : (i += 1) {
+        const c = src[i];
+        if (c == '[') {
+            const end = bracketEnd(src, i);
+            try out.appendSlice(a, src[i..end]);
+            i = end - 1;
+            start = false;
+            continue;
+        }
+        if (c == '\\' and i + 1 < src.len) {
+            const n = src[i + 1];
+            i += 1;
+            switch (n) {
+                '(', ')', '{', '}', '|', '+', '?' => try out.append(a, n),
+                else => try out.appendSlice(a, &.{ '\\', n }),
+            }
+            start = n == '(' or n == '|';
+            continue;
+        }
+        const literal = switch (c) {
+            '(', ')', '{', '}', '|', '+', '?' => true,
+            '*' => start,
+            '^' => !start,
+            '$' => i + 1 < src.len and !(src[i + 1] == '\\' and i + 2 < src.len and
+                (src[i + 2] == ')' or src[i + 2] == '|')),
+            else => false,
+        };
+        if (literal) try out.append(a, '\\');
+        try out.append(a, c);
+        start = c == '^' and !literal;
+    }
+    assert(out.items.len <= src.len * 2);
+    return out.items;
+}
+
+fn bracketEnd(src: Bytes, open: usize) usize {
+    var i = open + 1;
+    if (i < src.len and src[i] == '^') i += 1;
+    if (i < src.len and src[i] == ']') i += 1;
+    while (i < src.len) : (i += 1) {
+        if (src[i] == '[' and i + 1 < src.len and (src[i + 1] == ':' or src[i + 1] == '.' or
+            src[i + 1] == '='))
+        {
+            const close = std.mem.indexOfPos(u8, src, i + 2, &.{ src[i + 1], ']' }) orelse
+                return src.len;
+            i = close + 1;
+            continue;
+        }
+        if (src[i] == ']') return i + 1;
+    }
+    return src.len;
+}
+
 /// Finds the leftmost-longest match. Returns each group's span, null for an unset group.
 pub fn search(a: Allocator, re: Regex, s: Bytes) Error!?[]const ?Span {
+    return searchAt(a, re, s, 0);
+}
+
+/// Finds the leftmost-longest match that starts at or after `from`, with `^` and word
+/// assertions still reading the whole string.
+pub fn searchAt(a: Allocator, re: Regex, s: Bytes, from: usize) Error!?[]const ?Span {
     const ncap = (re.groups + 1) * 2;
     const marks = try a.alloc(u32, re.code.len);
     @memset(marks, 0);
     var vm: Vm = .{ .a = a, .re = re, .s = s, .marks = marks, .ncap = ncap };
-    var start: u32 = 0;
+    var start: u32 = @intCast(from);
     while (start <= s.len) : (start += 1) {
         try vm.run(start);
         if (vm.best) |caps| {

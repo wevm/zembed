@@ -20,6 +20,7 @@ const glob = @import("glob.zig");
 const expand = @import("expand.zig");
 const builtins = @import("builtins.zig");
 const history = @import("history.zig");
+const completion = @import("complete.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Command = syntax.Command;
@@ -362,6 +363,8 @@ pub const Shell = struct {
     signal: u32 = 0,
     /// The command history, which the shell records while the `history` option is on.
     history: history.List = .{},
+    /// Completion specifications and the builtins `enable -n` turned off.
+    completion: completion.State = .{},
     /// Whether PATH searches use bash's default path, as `command -p` asks.
     default_path: bool = false,
     /// The assignment words a declaration builtin receives, with values expanded up front.
@@ -2307,7 +2310,8 @@ pub const Shell = struct {
                 f,
                 argv,
             );
-            if (options.builtins) if (builtins.find(name)) |b| {
+            const on = !completion.disabled(sh, name);
+            if (options.builtins and on) if (builtins.find(name)) |b| {
                 const status = try b(sh, index, argv);
                 if (status) |s| {
                     sh.status = s;
@@ -2362,8 +2366,8 @@ pub const Shell = struct {
                 args[0] = found.path;
                 return sh.nestedShell(index, args);
             }
-            if (utils.stream(name)) return sh.utility(index, argv);
             if (builtins.findTool(name)) |tool| return sh.finish(try tool(sh, argv));
+            if (utils.stream(name)) return sh.utility(index, argv);
         }
         if (try sh.callHost(index, argv)) return;
         sh.report("{s}: command not found", .{name});
@@ -2925,6 +2929,7 @@ pub const Shell = struct {
         sh.persist.deinit(sh.gpa);
         sh.pipestatus.deinit(sh.gpa);
         sh.history.deinit(sh.gpa);
+        sh.completion.deinit(sh.gpa);
         sh.env.deinit(sh.gpa);
         sh.ast.deinit();
         sh.freeOut(sh.stdout);

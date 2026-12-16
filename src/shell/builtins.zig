@@ -13,6 +13,13 @@ const expand = @import("expand.zig");
 const interp = @import("interp.zig");
 const tests = @import("test.zig");
 const history = @import("history.zig");
+const completion = @import("complete.zig");
+const compgenFn = completion.compgen;
+const completeFn = completion.complete;
+const compoptFn = completion.compopt;
+const enableFn = completion.enable;
+const historyFn = history.builtin;
+const fcFn = history.fc;
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -22,26 +29,26 @@ pub const Builtin = *const fn (*Shell, usize, []const Bytes) Error!?u8;
 pub const Tool = *const fn (*Shell, []const Bytes) Error!u8;
 
 const table = std.StaticStringMap(Builtin).initComptime(.{
-    .{ ":", colon },         .{ "true", colon },              .{ "false", falseFn },
-    .{ "echo", echo },       .{ "printf", printf },           .{ "exit", exit },
-    .{ "return", returnFn }, .{ "break", breakFn },           .{ "continue", continueFn },
-    .{ "shift", shift },     .{ "eval", eval },               .{ "source", source },
-    .{ ".", source },        .{ "cd", cd },                   .{ "pwd", pwd },
-    .{ "export", declare },  .{ "readonly", declare },        .{ "declare", declare },
-    .{ "typeset", declare }, .{ "local", declare },           .{ "unset", unset },
-    .{ "set", set },         .{ "shopt", shopt },             .{ "read", read },
-    .{ "test", testFn },     .{ "[", testFn },                .{ "type", typeFn },
-    .{ "command", command }, .{ "builtin", builtinFn },       .{ "let", let },
-    .{ "trap", trap },       .{ "alias", alias },             .{ "unalias", unalias },
-    .{ "mapfile", mapfile }, .{ "readarray", mapfile },       .{ "getopts", getopts },
-    .{ "umask", umask },     .{ "wait", colon },              .{ "exec", exec },
-    .{ "times", times },     .{ "hash", hash },               .{ "jobs", colon },
-    .{ "kill", kill },       .{ "enable", colon },            .{ "caller", caller },
-    .{ "dirs", dirs },       .{ "pushd", pushd },             .{ "popd", popd },
-    .{ "help", colon },      .{ "history", history.builtin }, .{ "ulimit", ulimit },
-    .{ "disown", colon },    .{ "suspend", colon },           .{ "fc", history.fc },
-    .{ "bind", colon },      .{ "compgen", colon },           .{ "complete", colon },
-    .{ "compopt", colon },   .{ "logout", exit },             .{ "fg", colon },
+    .{ ":", colon },           .{ "true", colon },        .{ "false", falseFn },
+    .{ "echo", echo },         .{ "printf", printf },     .{ "exit", exit },
+    .{ "return", returnFn },   .{ "break", breakFn },     .{ "continue", continueFn },
+    .{ "shift", shift },       .{ "eval", eval },         .{ "source", source },
+    .{ ".", source },          .{ "cd", cd },             .{ "pwd", pwd },
+    .{ "export", declare },    .{ "readonly", declare },  .{ "declare", declare },
+    .{ "typeset", declare },   .{ "local", declare },     .{ "unset", unset },
+    .{ "set", set },           .{ "shopt", shopt },       .{ "read", read },
+    .{ "test", testFn },       .{ "[", testFn },          .{ "type", typeFn },
+    .{ "command", command },   .{ "builtin", builtinFn }, .{ "let", let },
+    .{ "trap", trap },         .{ "alias", alias },       .{ "unalias", unalias },
+    .{ "mapfile", mapfile },   .{ "readarray", mapfile }, .{ "getopts", getopts },
+    .{ "umask", umask },       .{ "wait", colon },        .{ "exec", exec },
+    .{ "times", times },       .{ "hash", hash },         .{ "jobs", colon },
+    .{ "kill", kill },         .{ "enable", enableFn },   .{ "caller", caller },
+    .{ "dirs", dirs },         .{ "pushd", pushd },       .{ "popd", popd },
+    .{ "help", colon },        .{ "history", historyFn }, .{ "ulimit", ulimit },
+    .{ "disown", colon },      .{ "suspend", colon },     .{ "fc", fcFn },
+    .{ "bind", colon },        .{ "compgen", compgenFn }, .{ "complete", completeFn },
+    .{ "compopt", compoptFn }, .{ "logout", exit },       .{ "fg", colon },
     .{ "bg", colon },
 });
 
@@ -902,7 +909,7 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
     return 0;
 }
 
-const set_options = [_]Bytes{
+pub const set_options = [_]Bytes{
     "allexport", "braceexpand", "emacs",    "errexit",   "errtrace",             "functrace",
     "hashall",   "histexpand",  "history",  "ignoreeof", "interactive-comments", "keyword",
     "monitor",   "noclobber",   "noexec",   "noglob",    "nolog",                "notify",
@@ -1049,7 +1056,7 @@ fn assocKey(a: Allocator, k: Bytes) interp.Error!Bytes {
     return interp.dquote(a, k);
 }
 
-const shopt_names = [_]Bytes{
+pub const shopt_names = [_]Bytes{
     "array_expand_once",
     "assoc_expand_once",
     "autocd",
@@ -1782,6 +1789,13 @@ fn splitRead(a: Allocator, ifs: Bytes, s: Bytes, lit: []const bool, max: u32) Er
     return fields.items;
 }
 
+/// The reserved words, in the order `compgen -k` lists them.
+pub const keyword_names = [_]Bytes{
+    "if",    "then",   "else", "elif", "fi",       "case", "esac", "for", "select", "while",
+    "until", "do",     "done", "in",   "function", "time", "{",    "}",   "!",      "[[",
+    "]]",    "coproc",
+};
+
 const keywords = std.StaticStringMap(void).initComptime(.{
     .{"if"},       .{"then"},   .{"else"},  .{"elif"},  .{"fi"}, .{"case"}, .{"esac"},
     .{"for"},      .{"select"}, .{"while"}, .{"until"}, .{"do"}, .{"done"}, .{"in"},
@@ -1980,7 +1994,7 @@ const signals = [_]Bytes{
 };
 
 /// Returns the name of trap slot `n` as `trap -p` prints it.
-fn signalName(a: Allocator, n: u32) Error!Bytes {
+pub fn signalName(a: Allocator, n: u32) Error!Bytes {
     assert(n < interp.trap_count);
     switch (n) {
         0 => return "EXIT",
@@ -2606,6 +2620,8 @@ pub fn selectStep(sh: *Shell, index: usize) Error!void {
 }
 
 const tools = std.StaticStringMap(Tool).initComptime(.{
+    .{ "grep", @import("grep.zig").grep },
+    .{ "sed", @import("sed.zig").sed },
     .{
         "mkdir",
         mkdir,
