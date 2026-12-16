@@ -1480,6 +1480,8 @@ const Attrs = struct {
     print: bool = false,
     global: bool = false,
     functions: u8 = 0,
+    /// `local -p` with no names: only the current function's locals.
+    local_only: bool = false,
 };
 
 fn parseAttrs(sh: *Shell, name: Bytes, args: []const Bytes, out: *Attrs) ?u32 {
@@ -1504,8 +1506,9 @@ fn parseAttrs(sh: *Shell, name: Bytes, args: []const Bytes, out: *Attrs) ?u32 {
             't' => t.trace = true,
             'c' => t.capitalize = true,
             'p' => out.print = true,
-            'g' => out.global = true,
-            'f', 'F' => out.functions = c,
+            // `+g`, `+f` and `+F` drop the mode their minus form selects.
+            'g' => out.global = on,
+            'f', 'F' => out.functions = if (on) c else 0,
             'I' => {},
             else => {
                 fail(sh, name, "{s}{c}: invalid option", .{ arg[0..1], c });
@@ -1551,13 +1554,16 @@ fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         name,
         "typeset",
     )) and in_func and !at.global);
-    if (at.functions != 0) return declareFunctions(sh, args, at.functions, at.print);
+    if (at.functions != 0) return declareFunctions(sh, name, args, at);
     const plain = (eql(name, "declare") or eql(name, "typeset")) and argv.len == 1;
     if (plain) {
         try printVariables(sh);
         return 0;
     }
-    if (args.len == 0 and (at.print or !eql(name, "local"))) return printDeclarations(sh, name, at);
+    if (args.len == 0 and (at.print or !eql(name, "local"))) {
+        if (eql(name, "local")) at.local_only = true;
+        return printDeclarations(sh, name, at);
+    }
     if (at.print) return printNamed(sh, name, args);
     var status: u8 = 0;
     const subs = sh.execAtSubs(index);
@@ -1601,8 +1607,10 @@ fn declareOne(
     const eq = if (raw) Shell.assignEq(arg) else null;
     var name = if (eq) |e| arg[0..e] else arg;
     if (name.len > 0 and name[name.len - 1] == '+') name = name[0 .. name.len - 1];
+    const empty_sub = std.mem.find(u8, arg, "[]") != null and std.mem.findScalar(u8, arg, '[') ==
+        std.mem.find(u8, arg, "[]");
     if (std.mem.findScalar(u8, name, '[')) |open| name = name[0..open];
-    if (!syntax.isName(name)) {
+    if (!syntax.isName(name) or empty_sub) {
         fail(sh, builtin, "`{s}': not a valid identifier", .{arg});
         return 1;
     }
@@ -1620,6 +1628,12 @@ fn declareOne(
         fail(sh, builtin, "{s}: readonly variable", .{name});
         return 1;
     }
+    if ((at.off.indexed or at.off.assoc) and v.value != .scalar) {
+        fail(sh, builtin, "{s}: cannot destroy array variables in this way", .{name});
+        return 1;
+    }
+    if (eq == null and name.len < arg.len and v.value == .scalar and v.attrs.unset)
+        at.on.indexed = true;
     if (!try convert(sh, builtin, name, v, at)) return 1;
     applyAttrs(v, at);
     const readonly = v.attrs.readonly;
@@ -1703,7 +1717,7 @@ pub fn declaration(sh: *Shell, a: Allocator, name: Bytes, v: *const vars.Var) in
     var letters = try Shell.attrLetters(a, v);
     if (letters.len == 0) letters = "-";
     const head = try a.print("declare -{s} {s}", .{ letters, name });
-    if (v.attrs.unset and v.value == .scalar) return head;
+    if (v.attrs.unset) return head;
     const body = switch (v.value) {
         .scalar => |s| try interp.dquote(a, s),
         else => try arrayBody(a, v),
@@ -1715,17 +1729,31 @@ fn printDeclarations(sh: *Shell, builtin: Bytes, at: Attrs) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const a = sh.alloc();
-    const want_x = eql(builtin, "export") or at.on.exported;
-    const want_r = eql(builtin, "readonly") or at.on.readonly;
+    const want_x = eql(builtin, "export");
+    const want_r = eql(builtin, "readonly");
+    if (!at.print and !want_x and !want_r and @as(u16, @bitCast(at.on)) == 0 and
+        @as(u16, @bitCast(at.off)) != 0)
+    {
+        try printVariables(sh);
+        return 0;
+    }
+    // Several attribute options list each variable that has any of them, as bash's
+    // `declare -prt` does. `export` and `readonly` require their own attribute first.
+    var filter = at.on;
+    filter.unset = false;
+    if (want_x) filter.exported = false;
+    if (want_r) filter.readonly = false;
+    const filter_bits: u16 = @bitCast(filter);
     for (try sortedNames(sh, a)) |name| {
         const v = sh.env.vars.get(name).?;
         if (want_x and !v.attrs.exported) continue;
         if (want_r and !v.attrs.readonly) continue;
-        if (at.on.indexed and v.value != .indexed) continue;
-        if (at.on.assoc and v.value != .assoc) continue;
-        if (at.on.integer and !v.attrs.integer) continue;
-        if (at.on.nameref and !v.attrs.nameref) continue;
+        var has = v.attrs;
+        has.indexed = v.value == .indexed;
+        has.assoc = v.value == .assoc;
+        if (filter_bits != 0 and @as(u16, @bitCast(has)) & filter_bits == 0) continue;
         if (!at.print and !want_x and !want_r and v.attrs.unset and v.value == .scalar) continue;
+        if (at.local_only and !sh.env.vars.isLocal(name)) continue;
         try sh.print(1, "{s}\n", .{try declaration(sh, a, name, v)});
     }
     return 0;
@@ -1751,28 +1779,46 @@ fn printNamed(sh: *Shell, builtin: Bytes, names: []const Bytes) Error!?u8 {
     return status;
 }
 
-fn declareFunctions(sh: *Shell, names: []const Bytes, mode: u8, print: bool) Error!?u8 {
+/// `declare -f` and `-F`: sets the export and trace attributes of the named functions, or
+/// prints them, filtered by `-x` and `-t` when no names are given.
+fn declareFunctions(sh: *Shell, builtin: Bytes, names: []const Bytes, at: Attrs) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
+    const mode = at.functions;
     assert(std.mem.findScalar(u8, "fF", mode) != null);
+    const sets = at.on.exported or at.off.exported or at.on.trace or at.off.trace or
+        at.on.readonly;
     var list: std.ArrayList(Bytes) = .empty;
     if (names.len == 0) {
-        var it = sh.env.functions.keyIterator();
-        while (it.next()) |k| try list.append(a, k.*);
+        var it = sh.env.functions.iterator();
+        while (it.next()) |e| {
+            if (at.on.exported and !e.value_ptr.exported) continue;
+            if (at.on.trace and !e.value_ptr.trace) continue;
+            try list.append(a, e.key_ptr.*);
+        }
         std.mem.sort(Bytes, list.items, {}, lessThan);
     } else try list.appendSlice(a, names);
     var status: u8 = 0;
     for (list.items) |name| {
-        const f = sh.env.functions.get(name) orelse {
+        const f = sh.env.functions.getPtr(name) orelse {
+            if (eql(builtin, "export")) fail(sh, builtin, "{s}: not a function", .{name});
             status = 1;
             continue;
         };
-        if (mode == 'F' and names.len > 0 and !print) {
+        if (sets and names.len > 0) {
+            if (at.on.exported) f.exported = true;
+            if (at.off.exported) f.exported = false;
+            if (at.on.trace) f.trace = true;
+            if (at.off.trace) f.trace = false;
+        } else if (mode == 'F' and names.len > 0 and !at.print) {
             try sh.print(1, "{s}\n", .{name});
         } else if (mode == 'F') {
-            try sh.print(1, "declare -f {s}\n", .{name});
+            const x: Bytes = if (f.exported) "x" else "";
+            const t: Bytes = if (f.trace) "t" else "";
+            try sh.print(1, "declare -f{s}{s} {s}\n", .{ x, t, name });
         } else try sh.print(1, "{s}\n", .{try printer.function(a, name, f.body)});
     }
+    assert(list.items.len >= names.len);
     return status;
 }
 

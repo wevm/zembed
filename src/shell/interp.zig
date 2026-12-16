@@ -121,7 +121,15 @@ pub const Options = struct {
 };
 
 /// A function: its body, its text, and the file that defined it, as `BASH_SOURCE` reports.
-pub const Function = struct { body: *const Command, source: Bytes, file: Bytes = "main" };
+pub const Function = struct {
+    body: *const Command,
+    source: Bytes,
+    file: Bytes = "main",
+    /// `declare -fx`: `env` lists the function as `BASH_FUNC_NAME%%`.
+    exported: bool = false,
+    /// `declare -ft`: the function inherits the DEBUG and RETURN traps.
+    trace: bool = false,
+};
 
 /// Trap slots: EXIT is 0, signals take their numbers, and the shell's own conditions follow.
 pub const trap_debug = 65;
@@ -2944,7 +2952,17 @@ pub const Shell = struct {
         const entry = try sh.env.functions.getOrPut(sh.gpa, name);
         if (!entry.found_existing) entry.key_ptr.* = try sh.gpa.dupe(u8, name);
         const file = try a.dupe(u8, sh.currentFile());
-        entry.value_ptr.* = .{ .body = body, .source = text, .file = file };
+        const old: Function = if (entry.found_existing) entry.value_ptr.* else .{
+            .body = body,
+            .source = text,
+        };
+        entry.value_ptr.* = .{
+            .body = body,
+            .source = text,
+            .file = file,
+            .exported = old.exported,
+            .trace = old.trace,
+        };
     }
 
     fn traceLevel(sh: *Shell) u32 {

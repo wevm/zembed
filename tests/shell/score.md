@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
+Matches bash 5.3: 6358/8116 (78.3%). Stderr also matches in 5911.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2153 | 2733 | 78.7% | 1940 |
-| brush | 2811 | 3646 | 77.0% | 2626 |
+| oils | 2154 | 2733 | 78.8% | 1941 |
+| brush | 2834 | 3646 | 77.7% | 2650 |
 | agent | 701 | 736 | 95.2% | 699 |
 | utils | 669 | 1001 | 66.8% | 621 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 5555 | 6804 | 81.6% | 5194 |
+| language | 5579 | 6804 | 81.9% | 5219 |
 | process | 113 | 347 | 32.5% | 98 |
 | filesystem | 123 | 275 | 44.7% | 114 |
 | interactive | 387 | 526 | 73.5% | 330 |
@@ -29,7 +29,6 @@ Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
 | --- | ---: | ---: | ---: | ---: |
 | brush/compat/compound_cmds/coproc | 1 | 51 | 1.9% | 1 |
 | brush/compat/signals | 12 | 52 | 23.0% | 7 |
-| brush/compat/builtins/declare | 118 | 156 | 75.6% | 117 |
 | brush/compat/builtins/trap | 94 | 122 | 77.0% | 93 |
 | brush/compat/builtins/ulimit | 9 | 32 | 28.1% | 9 |
 | brush/compat/prompt | 16 | 38 | 42.1% | 16 |
@@ -44,6 +43,7 @@ Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
 | brush/compat/word_expansion/params | 47 | 66 | 71.2% | 46 |
 | brush/compat/builtins/compgen | 56 | 74 | 75.6% | 55 |
 | oils/background | 6 | 24 | 25.0% | 6 |
+| brush/compat/builtins/declare | 139 | 156 | 89.1% | 138 |
 | brush/compat/word_expansion/command_substitution | 41 | 58 | 70.6% | 39 |
 | oils/builtin-umask | 7 | 24 | 29.1% | 3 |
 | utils/date/basic | 0 | 17 | 0.0% | 0 |
@@ -57,9 +57,9 @@ Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
 | oils/builtin-cd | 15 | 30 | 50.0% | 15 |
 | oils/builtin-process | 9 | 24 | 37.5% | 9 |
 | utils/cp/basic | 13 | 28 | 46.4% | 9 |
-| brush/compat/builtins/export | 31 | 45 | 68.8% | 28 |
 | brush/compat/builtins/pushd_popd_dirs | 4 | 18 | 22.2% | 4 |
 | oils/builtin-completion | 37 | 51 | 72.5% | 33 |
+| brush/compat/builtins/export | 32 | 45 | 71.1% | 30 |
 | brush/compat/here | 74 | 87 | 85.0% | 67 |
 | utils/chmod/basic | 1 | 14 | 7.1% | 0 |
 | utils/ln/basic | 4 | 17 | 23.5% | 0 |
@@ -99,7 +99,6 @@ Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
 | brush/compat/variables | 8 | 17 | 47.0% | 8 |
 | oils/alias | 39 | 48 | 81.2% | 35 |
 | oils/array-assign | 2 | 11 | 18.1% | 1 |
-| oils/assign-extended | 30 | 39 | 76.9% | 28 |
 | oils/builtin-kill | 11 | 20 | 55.0% | 10 |
 | oils/builtin-read | 55 | 64 | 85.9% | 51 |
 | oils/builtin-type-bash | 22 | 31 | 70.9% | 22 |
@@ -109,6 +108,7 @@ Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
 | brush/compat/builtins/bind | 1 | 9 | 11.1% | 1 |
 | brush/compat/builtins/type | 19 | 27 | 70.3% | 19 |
+| oils/assign-extended | 31 | 39 | 79.4% | 29 |
 | oils/builtin-bind | 1 | 9 | 11.1% | 0 |
 | oils/builtin-printf | 55 | 63 | 87.3% | 52 |
 | oils/var-op-bash | 19 | 27 | 70.3% | 18 |
@@ -116,7 +116,6 @@ Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
 | utils/mkdir/basic | 5 | 13 | 38.4% | 2 |
 | utils/mv/basic | 11 | 19 | 57.8% | 7 |
 | agent/files | 45 | 52 | 86.5% | 45 |
-| brush/compat/arrays | 47 | 54 | 87.0% | 45 |
 | brush/compat/builtins/pwd | 1 | 8 | 12.5% | 1 |
 | brush/compat/compound_cmds/for | 27 | 34 | 79.4% | 27 |
 | oils/array-sparse | 33 | 40 | 82.5% | 27 |
@@ -128,6 +127,7 @@ Matches bash 5.3: 6334/8116 (78.0%). Stderr also matches in 5886.
 | utils/sed/basic | 35 | 42 | 83.3% | 35 |
 | utils/sed/escapes | 0 | 7 | 0.0% | 0 |
 | utils/sed/exec | 0 | 7 | 0.0% | 0 |
+| brush/compat/arrays | 48 | 54 | 88.8% | 46 |
 | brush/compat/background_jobs | 15 | 21 | 71.4% | 15 |
 | brush/compat/builtins/exec | 12 | 18 | 66.6% | 10 |
 | brush/compat/callstack | 43 | 49 | 87.7% | 42 |

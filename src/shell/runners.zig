@@ -180,8 +180,23 @@ fn printEnv(sh: *Shell, e: Env) Error!void {
         try out.appendSlice(a, item);
         try out.append(a, end);
     }
+    if (!e.clear) try exportedFunctions(sh, &out, end);
     try sh.write(1, out.items);
     assert(out.items.len >= e.assigns.items.len);
+}
+
+/// Lists each exported function as bash passes it to a child: `BASH_FUNC_NAME%%=() {...}`.
+fn exportedFunctions(sh: *Shell, out: *std.ArrayList(u8), end: u8) Error!void {
+    assert(out.items.len <= max_len);
+    const a = sh.alloc();
+    var it = sh.env.functions.iterator();
+    while (it.next()) |f| if (f.value_ptr.exported) {
+        const text = try @import("print.zig").function(a, f.key_ptr.*, f.value_ptr.body);
+        const brace = std.mem.findScalar(u8, text, '{') orelse 0;
+        try out.print(a, "BASH_FUNC_{s}%%=() {s}", .{ f.key_ptr.*, text[brace..] });
+        try out.append(a, end);
+        assert(out.items.len > 0);
+    };
 }
 
 /// Reads env's options, assignments and command. `-S` words take the place of the option.
