@@ -49,7 +49,6 @@ oils/blog2/7 stdout
 oils/bool-parse/0 stdout
 oils/brace-expansion/14 stdout
 oils/bugs/5 status,stdout
-oils/bugs/10 status,stdout
 oils/bugs/19 stdout,files
 oils/bugs/21 stdout,files
 oils/bugs/28 stdout
@@ -70,7 +69,6 @@ oils/builtin-eval-source/22 stdout
 oils/builtin-meta/16 stdout
 oils/builtin-misc/1 stdout
 oils/builtin-printf/51 stdout
-oils/builtin-process/5 stdout
 oils/builtin-process/8 stdout
 oils/builtin-process/20 stdout
 oils/builtin-process/24 stdout
@@ -109,7 +107,6 @@ oils/errexit-osh/0 stdout
 oils/errexit-osh/11 stdout
 oils/errexit-osh/15 status,stdout
 oils/errexit-osh/17 stdout
-oils/exit-status/2 files
 oils/extglob-match/21 stdout
 oils/for-expr/2 status,stdout
 oils/for-expr/6 status
@@ -250,11 +247,6 @@ brush/compat/builtins/enable/0 stdout
 brush/compat/builtins/enable/3 stdout
 brush/compat/builtins/enable/6 stdout
 brush/compat/builtins/eval/13 stdout
-brush/compat/builtins/exec/7 stdout
-brush/compat/builtins/exec/8 stdout
-brush/compat/builtins/exec/11 stdout
-brush/compat/builtins/exec/14 stdout
-brush/compat/builtins/exec/15 stdout
 brush/compat/builtins/exit/14 stdout
 brush/compat/builtins/exit/15 stdout
 brush/compat/builtins/exit/17 stdout
@@ -409,15 +401,6 @@ brush/compat/word_expansion/params/65 stdout
 brush/compat/word_expansion/tilde/3 stdout
 brush/compat/word_expansion/tilde/6 stdout
 brush/compat/word_expansion/tilde/11 stdout
-agent/nested-shells/4 stdout
-agent/nested-shells/6 stdout
-agent/nested-shells/8 stdout
-agent/nested-shells/13 stdout
-agent/nested-shells/17 stdout
-agent/nested-shells/20 stdout
-agent/nested-shells/21 stdout
-agent/nested-shells/22 stdout
-agent/nested-shells/23 stdout
 agent/procs/20 stdout
 agent/procs/61 stdout
 agent/procs/62 stdout

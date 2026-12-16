@@ -126,6 +126,9 @@ pub const In = struct {
     pos: u32 = 0,
     /// The read end of a kernel pipe, which the kernel frees and refreshes before a read.
     shared: bool = false,
+    /// The input a shell reads its program from. A host command or a utility, which may
+    /// not read it, leaves its position where the parser put it.
+    feed: bool = false,
 };
 
 pub const Open = union(enum) { out: *Out, in: *In, both: struct { in: *In, out: *Out } };
@@ -375,6 +378,10 @@ const Program = struct {
     line: u32 = 0,
     /// An interactive shell's input: each line read echoes after a prompt on stderr.
     prompts: bool = false,
+    /// The standard input a shell reads its program from, which a command such as `read`
+    /// reads on from where the parser stopped, at `feed_base` plus the parser's offset.
+    feed: ?*In = null,
+    feed_base: u32 = 0,
     /// The history file loads before the first command, after the startup file ran.
     load_history: bool = false,
     /// PROMPT_COMMAND ran before the primary prompt of the next command.
@@ -493,6 +500,8 @@ const Subshell = struct {
     uncounted: bool = false,
     /// The loops around a `( )` subshell, which `break` and `continue` inside it cannot leave.
     loops: ?u32 = null,
+    /// The `$BASH_SUBSHELL` count a new shell process, which starts at 0, restores at its end.
+    level: ?u32 = null,
 };
 
 /// The most `timeout` commands that nest.
@@ -540,6 +549,8 @@ pub const Shell = struct {
     loops: u32 = 0,
     last_bg: ?u32 = null,
     subshell: u32 = 0,
+    /// The name `exec -a NAME` gives the command it runs, which a nested shell takes as `$0`.
+    exec_name: ?Bytes = null,
     random: u32 = 12345,
     /// The state of `$SRANDOM`, a xorshift generator apart from `$RANDOM`.
     srandom: u32 = 0x2545_f491,
@@ -1658,6 +1669,7 @@ pub const Shell = struct {
             .subshell => |s| {
                 if (s.uncounted) sh.subshell += 1;
                 if (s.loops) |n| sh.loops = n;
+                if (s.level) |n| sh.subshell = n;
                 sh.restore(s.saved);
             },
         }
@@ -2129,8 +2141,10 @@ pub const Shell = struct {
             error.OutOfMemory => return error.OutOfMemory,
             error.Limit => return error.Limit,
             error.Fatal => {
-                // Bash ends a `-c` command with 127 here, and a subshell or a script with 1.
-                sh.status = if (sh.env.mode_c and sh.topLevel()) 127 else 1;
+                // Bash ends a `-c` command with 127 here, and a subshell, a script, or a
+                // shell under `set -e` with 1.
+                const c = sh.env.mode_c and sh.topLevel() and !sh.env.options.errexit;
+                sh.status = if (c) 127 else 1;
                 const stays = sh.env.options.interactive and sh.topLevel();
                 sh.unwind = .{ .kind = if (stays) .discard else .exit };
             },
@@ -2278,8 +2292,8 @@ pub const Shell = struct {
             }
         }
         if (reads and sh.env.options.histexpand) try sh.expandHistory(index);
-        const from = p.parser.lex.i;
-        const cmds = p.parser.next() catch |e| switch (e) {
+        const from = feedIn(p);
+        const cmds = nextFed(p) catch |e| switch (e) {
             error.Syntax => return sh.syntaxError(index),
             else => |x| return x,
         };
@@ -2308,6 +2322,34 @@ pub const Shell = struct {
             return sh.push(.{ .list = .{ .cmds = try fileCat(p.arena.allocator(), list[0]) } });
         }
         try sh.push(.{ .list = .{ .cmds = list } });
+    }
+
+    /// Moves the parser past what the program's commands read from its standard input.
+    /// Returns where the parser starts.
+    fn feedIn(p: *Program) u32 {
+        assert(p.parser.lex.i <= p.parser.lex.src.len);
+        const in = p.feed orelse return p.parser.lex.i;
+        assert(p.feed_base <= in.data.len);
+        if (p.parser.lex.src.ptr != p.src.ptr) return p.parser.lex.i;
+        const at: u32 = @intCast(@min(in.pos, in.data.len));
+        if (at <= p.feed_base + p.parser.lex.i) return p.parser.lex.i;
+        const to = @min(at - p.feed_base, @as(u32, @intCast(p.src.len)));
+        const skipped = p.src[p.parser.lex.i..to];
+        p.parser.lex.line += @intCast(std.mem.countScalar(u8, skipped, '\n'));
+        p.parser.lex.i = to;
+        return to;
+    }
+
+    /// Parses the next commands and leaves standard input where the parser stopped, for
+    /// the commands to read on.
+    fn nextFed(p: *Program) syntax.Error!?[]const Command {
+        assert(p.parser.lex.i <= p.parser.lex.src.len);
+        const cmds = try p.parser.next();
+        const in = p.feed orelse return cmds;
+        assert(p.feed_base <= in.data.len);
+        if (p.parser.lex.src.ptr != p.src.ptr) return cmds;
+        in.pos = @max(in.pos, p.feed_base + p.parser.lex.i);
+        return cmds;
     }
 
     /// Whether a command substitution is `$(< FILE)` alone, which bash's command_substitute
@@ -3936,7 +3978,7 @@ pub const Shell = struct {
             const args = try a.alloc(Bytes, argv.len);
             assert(args.len == argv.len);
             @memcpy(args, argv);
-            return sh.nestedShell(index, args);
+            return sh.nestedShell(name, args);
         }
         const base = name[(std.mem.findScalarLast(u8, name, '/') orelse 0) + 1 ..];
         if (!std.mem.startsWith(u8, name, "/work/") and sh.provides(base)) {
@@ -3960,7 +4002,7 @@ pub const Shell = struct {
             sh.report(": command not found", .{});
             return sh.finish(127);
         }
-        if (isShell(name)) return sh.nestedShell(index, argv[1..]);
+        if (isShell(name)) return sh.nestedShell(name, argv[1..]);
         if (std.mem.findScalar(u8, name, '/') != null) {
             if (sh.env.options.restricted) {
                 sh.report("{s}: restricted: cannot specify `/' in command names", .{name});
@@ -3987,7 +4029,7 @@ pub const Shell = struct {
                 const args = try a.alloc(Bytes, argv.len);
                 @memcpy(args, argv);
                 args[0] = found.path;
-                return sh.nestedShell(index, args);
+                return sh.nestedShell(name, args);
             }
             if (builtins.findRunner(name)) |r| return sh.runner(index, r, argv);
             if (builtins.findTool(name)) |tool| return sh.finish(try tool(sh, argv));
@@ -4147,6 +4189,9 @@ pub const Shell = struct {
             _ = in;
             return false;
         };
+        if (sh.input()) |i| if (i.feed) {
+            i.pos = pos;
+        };
         try sh.write(1, out.written());
         try sh.write(2, err.written());
         sh.finish(status);
@@ -4164,6 +4209,12 @@ pub const Shell = struct {
         var stdin: Bytes = "";
         var input_name: ?Bytes = null;
         var entries: std.ArrayList(utils.Entry) = .empty;
+        // A utility may not read the input a shell reads its program from, so it leaves it.
+        const in = sh.input();
+        const pos: u32 = if (in) |i| i.pos else 0;
+        defer if (in) |i| if (i.feed) {
+            i.pos = pos;
+        };
         if (std.mem.eql(u8, name, "cat")) {
             for (args) |arg| {
                 if (std.mem.eql(u8, arg, "-") or (arg.len > 1 and arg[0] == '-')) continue;
@@ -4437,6 +4488,10 @@ pub const Shell = struct {
         script: bool = false,
         /// The startup file an interactive shell reads, or null for none.
         rc: ?Bytes = null,
+        /// The standard input the program comes from, which its commands read on.
+        feed: ?*In = null,
+        /// The status of a script that cannot run, which runs nothing.
+        fail: ?u8 = null,
     };
 
     /// Reports an invalid invocation option and bash's usage text. Returns no launch.
@@ -4626,12 +4681,15 @@ pub const Shell = struct {
         }
         if (f.from_stdin or i >= args.len) {
             out.rest = args[i..];
-            out.src = sh.takeInput();
+            const in = sh.input() orelse return out;
+            out.src = in.data[@min(in.pos, in.data.len)..];
+            out.feed = in;
             return out;
         }
         out.name = args[i];
         out.rest = args[i + 1 ..];
         out.script = true;
+        if (sh.isDir(sh.alloc(), args[i])) return sh.badScript(out, "Is a directory");
         out.src = sh.readPath(sh.alloc(), args[i]) catch |e| {
             const text = try sh.alloc().print(
                 "{s}: {s}: {s}\n",
@@ -4640,6 +4698,12 @@ pub const Shell = struct {
             try sh.write(2, text);
             return null;
         };
+        // bash's check_binary_file refuses a NUL in the first line of its first 80 bytes.
+        const head = out.src[0..@min(out.src.len, 80)];
+        const line = head[0 .. std.mem.findScalar(u8, head, '\n') orelse head.len];
+        if (std.mem.findScalar(u8, line, 0) != null) {
+            return sh.badScript(out, "cannot execute binary file");
+        }
         return out;
     }
 
@@ -4666,18 +4730,22 @@ pub const Shell = struct {
 
     /// Runs `bash ARGS` as a new shell process on a copy of the state, with only exported
     /// variables.
-    fn nestedShell(sh: *Shell, index: u32, args: []const Bytes) Error!void {
+    /// The shell's `$0` is the name it ran as, or the name `exec -a` gave.
+    fn nestedShell(sh: *Shell, invoked: Bytes, args: []const Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
-        _ = index;
-        const l = try sh.launch(args) orelse return sh.finish(
+        var l = try sh.launch(args) orelse return sh.finish(
             if (args.len > 0 and args[0][0] == '-') 2 else 127,
         );
+        if (l.fail) |n| return sh.finish(n);
+        if (l.name.ptr == sh.env.arg0.ptr) l.name = sh.exec_name orelse invoked;
         const saved = try sh.enterSubshell();
-        sh.push(.{ .subshell = .{ .saved = saved, .fresh = true } }) catch |e| {
+        const level = sh.subshell;
+        sh.push(.{ .subshell = .{ .saved = saved, .fresh = true, .level = level } }) catch |e| {
             sh.restore(saved);
             return e;
         };
+        sh.subshell = 0;
         if (saved.exec) {
             // A job of one command runs the nested shell in its own process.
             sh.env.pid = saved.pid;
@@ -4686,7 +4754,30 @@ pub const Shell = struct {
         try sh.freshEnv(l.name, l.rest, l.options, l.mode_c);
         sh.env.script = l.script;
         try sh.pushProgram(l.src, .main);
+        sh.feedProgram(l);
         try sh.startInteractive(l);
+    }
+
+    /// Reports a script bash refuses to run, under the script's own name, with status 126.
+    fn badScript(sh: *Shell, l: Launch, why: Bytes) Error!?Launch {
+        assert(l.script);
+        assert(why.len > 0);
+        try sh.print(2, "{s}: {s}: {s}\n", .{ l.name, l.name, why });
+        var out = l;
+        out.fail = 126;
+        return out;
+    }
+
+    /// Lets the commands of a program read from standard input share it with the parser,
+    /// as bash reads its input a line at a time.
+    fn feedProgram(sh: *Shell, l: Launch) void {
+        assert(sh.frames.items.len <= max_frames);
+        const in = l.feed orelse return;
+        const top = sh.topFrame();
+        assert(top.kind == .program);
+        top.kind.program.feed = in;
+        in.feed = true;
+        top.kind.program.feed_base = @intCast(@min(in.pos, in.data.len));
     }
 
     /// Replaces the subshell's state with what a new shell process starts with.
@@ -5267,6 +5358,7 @@ fn start(sh: *Shell, argv: []const Bytes) u8 {
     assert(sh.timeout_count <= max_timeouts);
     const usage = argv.len > 0 and argv[0][0] == '-';
     const l = (sh.launch(argv) catch return 2) orelse return if (usage) 2 else 127;
+    if (l.fail) |n| return n;
     sh.env.options = l.options;
     sh.env.mode_c = l.mode_c;
     sh.env.script = l.script;
@@ -5279,6 +5371,7 @@ fn start(sh: *Shell, argv: []const Bytes) u8 {
     }
     sh.defaults() catch return 2;
     sh.pushProgram(l.src, .main) catch return 2;
+    sh.feedProgram(l);
     sh.startInteractive(l) catch return 2;
     jobs.schedule(sh) catch |e| {
         sh.report("{s}", .{switch (e) {

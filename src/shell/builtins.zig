@@ -3230,6 +3230,9 @@ fn exec(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var i: u32 = 1;
+    var name: ?Bytes = null;
+    var clean = false;
+    var login = false;
     while (i < argv.len and argv[i].len > 1 and argv[i][0] == '-') : (i += 1) {
         if (eql(argv[i], "--")) {
             i += 1;
@@ -3237,8 +3240,11 @@ fn exec(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         }
         if (eql(argv[i], "-a")) {
             i += 1;
+            if (i < argv.len) name = argv[i];
             continue;
         }
+        if (std.mem.findScalar(u8, argv[i], 'c') != null) clean = true;
+        if (std.mem.findScalar(u8, argv[i], 'l') != null) login = true;
         for (argv[i][1..]) |c| if (c != 'c' and c != 'l') {
             fail(sh, "exec", "-{c}: invalid option", .{c});
             sh.usage("exec: usage: exec [-cl] [-a name] [command [argument ...]] " ++
@@ -3251,12 +3257,39 @@ fn exec(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         x.keep_fds = true;
         return 0;
     }
+    // bash's exec.def lowers SHLVL outside a `( )` subshell, so a shell run here keeps it.
+    if (!clean and sh.subshell == 0) try lowerLevel(sh);
+    // `-c` runs the command with an empty environment, and `-l` puts a dash before its name.
+    if (clean) {
+        var it = sh.env.vars.map.iterator();
+        while (it.next()) |e| e.value_ptr.attrs.exported = false;
+    }
+    if (login) name = try sh.alloc().print("-{s}", .{name orelse argv[i]});
     const depth = sh.frames.items.len;
-    try sh.dispatch(index, argv[i..], .{ .functions = false, .builtins = false });
+    sh.exec_name = name;
+    defer sh.exec_name = null;
+    const run = try sh.alloc().dupe(Bytes, argv[i..]);
+    // exec.def runs a relative path by its full pathname, without a leading `./`.
+    const path = run[0];
+    if (std.mem.findScalar(u8, path, '/') != null and path[0] != '/') {
+        const rel = if (std.mem.startsWith(u8, path, "./")) path[2..] else path;
+        run[0] = try sh.alloc().print("{s}/{s}", .{ sh.env.cwd, rel });
+    }
+    try sh.dispatch(index, run, .{ .functions = false, .builtins = false });
     if (sh.frames.items.len < depth) {
         sh.unwind = .{ .kind = .exit };
     } else sh.frames.items[index].kind.exec.exit_after = true;
     return null;
+}
+
+/// Sets SHLVL one lower, as bash's adjust_shell_level(-1) does before `exec`.
+fn lowerLevel(sh: *Shell) Error!void {
+    assert(sh.frames.items.len > 0);
+    const v = sh.env.vars.get("SHLVL") orelse return;
+    if (v.value != .scalar) return;
+    const level = std.fmt.parseInt(i64, std.mem.trim(u8, v.value.scalar, " "), 10) catch 0;
+    try sh.env.vars.setScalar(v, try sh.alloc().print("{d}", .{@max(level - 1, 0)}));
+    assert(v.value == .scalar);
 }
 
 fn times(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
