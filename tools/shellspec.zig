@@ -1335,8 +1335,10 @@ fn mergeCoverage(io: std.Io, arena: Allocator, options: Options) !void {
 }
 
 const tick_ms = 100;
-/// Polls without progress before a worker's case counts as hung: 20 s.
+/// Polls without progress before a worker's case counts as hung: 20 s, or 120 s under kcov,
+/// which traces every line a case runs.
 const stall_ticks = 200;
+const stall_ticks_kcov = 1200;
 
 const Share = struct {
     ids: []const u32,
@@ -1345,9 +1347,14 @@ const Share = struct {
     done: u32 = 0,
     pid: std.c.pid_t = 0,
     list: Bytes = "",
+    /// The output of the current start. Each start writes a new file, so a worker that outlives
+    /// a kill cannot shift the results of the next one.
     out: Bytes = "",
+    work: Bytes = "",
+    starts: u32 = 0,
     size: u64 = 0,
     stalled: u32 = 0,
+    limit: u32 = stall_ticks,
 };
 
 fn startWorker(io: std.Io, arena: Allocator, options: Options, s: *Share) !void {
@@ -1366,12 +1373,17 @@ fn startWorker(io: std.Io, arena: Allocator, options: Options, s: *Share) !void 
             try arena.print("{s}/worker-{d}", .{ options.kcov, s.index }),
         });
     }
+    s.out = try arena.print("{s}/out-{d}-{d}", .{ s.work, s.index, s.starts });
+    s.starts += 1;
     try argv.appendSlice(arena, &.{ options.self, "--worker", options.root, s.list, s.out });
     assert(argv.items.len >= 5);
-    const child = try std.process.spawn(io, .{ .argv = argv.items });
+    // Its own process group, so a kill reaches the worker under kcov as well as kcov.
+    const child = try std.process.spawn(io, .{ .argv = argv.items, .pgid = 0 });
     s.pid = child.id.?;
+    assert(s.pid > 0);
     s.size = 0;
     s.stalled = 0;
+    s.limit = if (options.kcov.len != 0) stall_ticks_kcov else stall_ticks;
 }
 
 /// Returns why a worker ended, or null while it runs and makes progress.
@@ -1389,10 +1401,9 @@ fn poll(io: std.Io, s: *Share) ?Bytes {
         return null;
     }
     s.stalled += 1;
-    if (s.stalled < stall_ticks) return null;
-    assert(s.stalled >= stall_ticks);
-    assert(s.stalled >= stall_ticks);
-    std.posix.kill(s.pid, .KILL) catch {};
+    if (s.stalled < s.limit) return null;
+    assert(s.stalled >= s.limit);
+    std.posix.kill(-s.pid, .KILL) catch {};
     _ = std.c.waitpid(s.pid, &status, 0);
     s.pid = 0;
     return "refused hang";
@@ -1446,9 +1457,8 @@ fn drive(
             if (n % options.jobs == k) try ids.append(arena, @intCast(i));
             n += 1;
         };
-        s.* = .{ .ids = ids.items, .index = @intCast(k) };
+        s.* = .{ .ids = ids.items, .index = @intCast(k), .work = work };
         s.list = try arena.print("{s}/list-{d}", .{ work, k });
-        s.out = try arena.print("{s}/out-{d}", .{ work, k });
         if (s.ids.len == 0) continue;
         try startWorker(io, arena, options, s);
         live += 1;
