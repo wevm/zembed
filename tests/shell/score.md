@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7223/8110 (89.0%). Stderr also matches in 6859.
+Matches bash 5.3: 7232/8110 (89.1%). Stderr also matches in 6869.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 7223/8110 (89.0%). Stderr also matches in 6859.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2370 | 2732 | 86.7% | 2192 |
-| brush | 3256 | 3645 | 89.3% | 3103 |
+| brush | 3265 | 3645 | 89.5% | 3113 |
 | agent | 718 | 736 | 97.5% | 716 |
 | utils | 879 | 997 | 88.1% | 848 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7223/8110 (89.0%). Stderr also matches in 6859.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6117 | 6803 | 89.9% | 5824 |
+| language | 6126 | 6803 | 90.0% | 5834 |
 | interactive | 426 | 524 | 81.2% | 377 |
 | process | 286 | 347 | 82.4% | 269 |
 | filesystem | 237 | 272 | 87.1% | 232 |
@@ -42,7 +42,6 @@ Matches bash 5.3: 7223/8110 (89.0%). Stderr also matches in 6859.
 | brush/compat/builtins/cd | 8 | 17 | 47.0% | 8 |
 | brush/compat/builtins/jobs | 8 | 17 | 47.0% | 8 |
 | brush/compat/builtins/kill | 26 | 35 | 74.2% | 21 |
-| brush/compat/builtins/mapfile | 32 | 41 | 78.0% | 32 |
 | brush/compat/variables | 8 | 17 | 47.0% | 8 |
 | brush/compat/word_expansion/command_substitution | 49 | 58 | 84.4% | 42 |
 | oils/alias | 39 | 48 | 81.2% | 35 |
@@ -169,7 +168,7 @@ Matches bash 5.3: 7223/8110 (89.0%). Stderr also matches in 6859.
 | brush/compat/builtins/fc | 29 | 31 | 93.5% | 27 |
 | brush/compat/builtins/help | 3 | 5 | 60.0% | 3 |
 | brush/compat/builtins/printf | 81 | 83 | 97.5% | 80 |
-| brush/compat/builtins/read | 81 | 83 | 97.5% | 78 |
+| brush/compat/builtins/read | 81 | 83 | 97.5% | 79 |
 | brush/compat/builtins/return | 15 | 17 | 88.2% | 15 |
 | brush/compat/builtins/shift | 3 | 5 | 60.0% | 3 |
 | brush/compat/builtins/shopt | 5 | 7 | 71.4% | 5 |
@@ -271,6 +270,7 @@ Matches bash 5.3: 7223/8110 (89.0%). Stderr also matches in 6859.
 | brush/compat/builtins/colon | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/common | 3 | 3 | 100.0% | 3 |
 | brush/compat/builtins/hash | 22 | 22 | 100.0% | 22 |
+| brush/compat/builtins/mapfile | 41 | 41 | 100.0% | 41 |
 | brush/compat/builtins/ps4 | 2 | 2 | 100.0% | 1 |
 | brush/compat/builtins/set | 41 | 41 | 100.0% | 40 |
 | brush/compat/builtins/true_false | 1 | 1 | 100.0% | 1 |

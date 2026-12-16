@@ -2530,6 +2530,8 @@ pub const Shell = struct {
     fn setFd(sh: *Shell, index: u32, fd: u32, open: ?Open) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
+        // Closing a descriptor past the table closes nothing, as close(2) of one never opened.
+        if (fd >= max_fd and open == null) return;
         if (fd >= max_fd) {
             sh.report("{d}: Bad file descriptor", .{fd});
             return error.Redirect;

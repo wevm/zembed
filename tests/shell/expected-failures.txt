@@ -512,15 +512,6 @@ brush/compat/builtins/let/4 stdout
 brush/compat/builtins/let/5 status,stdout
 brush/compat/builtins/let/6 stdout
 brush/compat/builtins/local/3 stdout
-brush/compat/builtins/mapfile/9 stdout
-brush/compat/builtins/mapfile/21 stdout
-brush/compat/builtins/mapfile/32 stdout
-brush/compat/builtins/mapfile/33 status,stdout
-brush/compat/builtins/mapfile/34 stdout
-brush/compat/builtins/mapfile/35 stdout
-brush/compat/builtins/mapfile/36 stdout
-brush/compat/builtins/mapfile/37 stdout
-brush/compat/builtins/mapfile/39 stdout
 brush/compat/builtins/printf/77 stdout
 brush/compat/builtins/printf/82 stdout
 brush/compat/builtins/pushd_popd_dirs/17 stdout

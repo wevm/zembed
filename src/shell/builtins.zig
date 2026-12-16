@@ -2804,56 +2804,148 @@ fn drain(sh: *Shell, fd: u32) Bytes {
     return rest;
 }
 
+const mapfile_usage = "[-d delim] [-n count] [-O origin] [-s count] [-t] [-u fd] " ++
+    "[-C callback] [-c quantum] [array]";
+
+/// The options of `mapfile`, as its `internal_getopt` loop in bash's mapfile.def sets them.
+const MapOptions = struct {
+    delim: u8 = '\n',
+    trim: bool = false,
+    fd: u32 = 0,
+    count: u64 = 0,
+    skip: u64 = 0,
+    origin: i64 = 0,
+    keep: bool = false,
+    callback: ?Bytes = null,
+    quantum: u64 = 5000,
+    status: u8 = 0,
+    name: Bytes = "mapfile",
+};
+
+/// Parses a count of `mapfile`, which bash takes as a non-negative number within 32 bits.
+fn mapCount(
+    sh: *Shell,
+    o: *const MapOptions,
+    value: Bytes,
+    comptime what: []const u8,
+    zero: bool,
+) ?u64 {
+    assert(value.len <= max_len);
+    assert(what.len > 0);
+    const n = number(value) orelse -1;
+    if (n < 0 or n > std.math.maxInt(u32) or (n == 0 and !zero)) {
+        fail(sh, o.name, "{s}: invalid " ++ what, .{value});
+        return null;
+    }
+    return @intCast(n);
+}
+
+fn mapOption(sh: *Shell, o: *MapOptions, c: u8, value: Bytes) bool {
+    assert(value.len <= max_len);
+    assert(o.status == 0);
+    o.status = 1;
+    switch (c) {
+        'd' => o.delim = if (value.len > 0) value[0] else 0,
+        't' => o.trim = true,
+        'u' => {
+            const n = number(value) orelse -1;
+            if (n < 0 or n > std.math.maxInt(i32)) {
+                fail(sh, o.name, "{s}: invalid file descriptor specification", .{value});
+                return false;
+            }
+            if (n >= interp.max_fd or sh.env.fds[@intCast(n)] == null) {
+                fail(sh, o.name, "{d}: invalid file descriptor: Bad file descriptor", .{n});
+                return false;
+            }
+            o.fd = @intCast(n);
+        },
+        'n' => o.count = mapCount(sh, o, value, "line count", true) orelse return false,
+        's' => o.skip = mapCount(sh, o, value, "line count", true) orelse return false,
+        'O' => {
+            o.origin = @intCast(mapCount(sh, o, value, "array origin", true) orelse return false);
+            o.keep = true;
+        },
+        'C' => o.callback = value,
+        'c' => o.quantum = mapCount(sh, o, value, "callback quantum", false) orelse return false,
+        else => unreachable,
+    }
+    o.status = 0;
+    return true;
+}
+
+/// Parses the options of `mapfile`. Returns the index of the array name, or null with the
+/// status in `o.status`.
+fn mapOptions(sh: *Shell, argv: []const Bytes, o: *MapOptions) ?u32 {
+    assert(argv.len > 0);
+    assert(o.status == 0);
+    var i: u32 = 1;
+    while (i < argv.len and argv[i].len > 1 and argv[i][0] == '-') : (i += 1) {
+        const arg = argv[i];
+        if (eql(arg, "--")) return i + 1;
+        var k: u32 = 1;
+        while (k < arg.len) : (k += 1) {
+            const c = arg[k];
+            if (std.mem.findScalar(u8, "dunOtCcs", c) == null) {
+                fail(sh, o.name, "-{c}: invalid option", .{c});
+                sh.usage("{s}: usage: {s} " ++ mapfile_usage, .{ o.name, o.name });
+                o.status = 2;
+                return null;
+            }
+            var value: Bytes = "";
+            if (c != 't') {
+                if (k + 1 < arg.len) {
+                    value = arg[k + 1 ..];
+                } else if (i + 1 < argv.len) {
+                    i += 1;
+                    value = argv[i];
+                } else {
+                    fail(sh, o.name, "-{c}: option requires an argument", .{c});
+                    sh.usage("{s}: usage: {s} " ++ mapfile_usage, .{ o.name, o.name });
+                    o.status = 2;
+                    return null;
+                }
+                k = @intCast(arg.len);
+            }
+            if (!mapOption(sh, o, c, value)) return null;
+        }
+    }
+    return i;
+}
+
 fn mapfile(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var delim: u8 = '\n';
-    var trim = false;
-    var fd: u32 = 0;
-    var count: ?u64 = null;
-    var skip: u64 = 0;
-    var origin: i64 = 0;
-    var keep = false;
-    var i: u32 = 1;
-    while (i < argv.len and argv[i].len > 1 and argv[i][0] == '-') : (i += 1) {
-        const c = argv[i][1];
-        const value: Bytes = if (argv[i].len > 2) argv[i][2..] else if (std.mem.findScalar(
-            u8,
-            "dnOsuCc",
-            c,
-        ) != null and i + 1 < argv.len) blk: {
-            i += 1;
-            break :blk argv[i];
-        } else "";
-        switch (c) {
-            'd' => delim = if (value.len > 0) value[0] else 0,
-            't' => trim = true,
-            'u' => fd = std.fmt.parseInt(u32, value, 10) catch 0,
-            'n' => count = std.fmt.parseInt(u64, value, 10) catch 0,
-            's' => skip = std.fmt.parseInt(u64, value, 10) catch 0,
-            'O' => {
-                origin = std.fmt.parseInt(i64, value, 10) catch 0;
-                keep = true;
-            },
-            'C', 'c' => {},
-            else => {
-                fail(sh, argv[0], "-{c}: invalid option", .{c});
-                return 2;
-            },
-        }
+    var o: MapOptions = .{ .name = argv[0] };
+    const start = mapOptions(sh, argv, &o) orelse return o.status;
+    const name = if (start < argv.len) argv[start] else "MAPFILE";
+    if (name.len == 0) {
+        fail(sh, argv[0], "empty array variable name", .{});
+        return 2;
     }
-    const name = if (i < argv.len) argv[i] else "MAPFILE";
-    const data = drain(sh, fd);
+    if (!syntax.isName(name)) {
+        fail(sh, argv[0], "`{s}': not a valid identifier", .{name});
+        return 1;
+    }
     const v = try sh.env.vars.ensure(sh.target(name));
     if (v.value == .assoc or v.attrs.assoc) {
         fail(sh, argv[0], "{s}: not an indexed array", .{name});
         return 1;
     }
-    if (!keep) try sh.env.vars.clearArray(v);
+    if (!o.keep) try sh.env.vars.clearArray(v);
     try sh.env.vars.toIndexed(v);
+    return try mapLines(sh, v, &o);
+}
+
+/// Stores each line of the input in `v`, and pushes the script that runs the callback.
+fn mapLines(sh: *Shell, v: *vars.Var, o: *const MapOptions) Error!?u8 {
+    assert(o.status == 0);
+    assert(o.quantum > 0);
+    const a = sh.alloc();
+    const data = drain(sh, o.fd);
+    var calls: std.ArrayList(u8) = .empty;
     var k: u64 = 0;
-    var at = origin;
-    var it = std.mem.splitScalar(u8, data, delim);
+    var at = o.origin;
+    var it = std.mem.splitScalar(u8, data, o.delim);
     var pos: u32 = 0;
     while (it.next()) |line| {
         const end = pos + line.len;
@@ -2861,16 +2953,23 @@ fn mapfile(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         pos = @intCast(end + 1);
         if (!has_delim and line.len == 0) break;
         k += 1;
-        if (k <= skip) continue;
-        assert(k > skip);
-        if (count) |n| if (n > 0 and k - skip > n) break;
-        const full = if (trim or !has_delim) line else data[end - line.len .. end + 1];
+        if (k <= o.skip) continue;
+        assert(k > o.skip);
+        if (o.count > 0 and k - o.skip > o.count) break;
+        const full = if (o.trim or !has_delim) line else data[end - line.len .. end + 1];
         // Bash stores each element as a C string, so a NUL ends it.
         const text = full[0 .. std.mem.findScalar(u8, full, 0) orelse full.len];
+        if (o.callback) |cb| if ((k - o.skip) % o.quantum == 0) {
+            try calls.print(a, "{s} {d} {s}\n", .{ cb, at, try singleQuote(a, text) });
+        };
         try sh.env.vars.setIndex(v, at, text);
         at += 1;
     }
-    return 0;
+    if (calls.items.len == 0) return 0;
+    // The callbacks run after the lines are stored, and mapfile still succeeds.
+    try calls.appendSlice(a, ":\n");
+    try sh.pushProgram(calls.items, .eval);
+    return null;
 }
 
 fn exec(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
