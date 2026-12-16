@@ -16,7 +16,7 @@
           "description": "Start a cell process at once. Restore the realm from its image and touch no memory a cell does not use.",
           "kind": "time",
           "unit": "ns",
-          "value": 1165000,
+          "value": 1017000,
           "item": null,
           "score": 99,
           "target": 2000000,
@@ -33,7 +33,7 @@
           "description": "Keep a later cell in an open process cheap. Reuse the process's buffers instead of rebuilding them.",
           "kind": "time",
           "unit": "ns",
-          "value": 25000,
+          "value": 42000,
           "item": null,
           "score": 100,
           "target": 500000,
@@ -50,9 +50,9 @@
           "description": "Hand a nested call to the host and resume on its answer without delay.",
           "kind": "time",
           "unit": "ns",
-          "value": 19300,
+          "value": 41100,
           "item": null,
-          "score": 100,
+          "score": 95,
           "target": 50000,
           "default": 50000,
           "note": null,
@@ -67,7 +67,7 @@
           "description": "Run a numeric loop at the speed of the best engine. Keep dispatch and number arithmetic off the slow path.",
           "kind": "time",
           "unit": "ns",
-          "value": 1067000,
+          "value": 848000,
           "item": null,
           "score": 100,
           "target": 250000000,
@@ -84,7 +84,7 @@
           "description": "Call a function at the speed of the best engine. Keep frames in the host's buffers and allocate none per call.",
           "kind": "time",
           "unit": "ns",
-          "value": 4514000,
+          "value": 4713000,
           "item": null,
           "score": 100,
           "target": 11000000,
@@ -101,7 +101,7 @@
           "description": "Parse and stringify JSON at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 16662000,
+          "value": 17859000,
           "item": null,
           "score": 100,
           "target": 45000000,
@@ -118,7 +118,7 @@
           "description": "Match and replace at the speed of the best engine. Build each result string once, never by repeated concatenation.",
           "kind": "time",
           "unit": "ns",
-          "value": 7672000,
+          "value": 7669000,
           "item": null,
           "score": 98,
           "target": 12000000,
@@ -135,7 +135,7 @@
           "description": "Join, split, and search strings at the speed of the best engine. Build each result string once.",
           "kind": "time",
           "unit": "ns",
-          "value": 11793000,
+          "value": 11413000,
           "item": null,
           "score": 99,
           "target": 21000000,
@@ -152,7 +152,7 @@
           "description": "Fill a Map and sort its objects at the speed of the best engine. Find a key by its hash, never by a scan.",
           "kind": "time",
           "unit": "ns",
-          "value": 135489000,
+          "value": 137037000,
           "item": null,
           "score": 100,
           "target": 370000000,
@@ -169,7 +169,7 @@
           "description": "Settle and await promises at the speed of the best engine.",
           "kind": "time",
           "unit": "ns",
-          "value": 5776000,
+          "value": 6049000,
           "item": null,
           "score": 100,
           "target": 15000000,
@@ -186,7 +186,7 @@
           "description": "Keep an empty cell's memory small. Reserve the heap and buffers without touching them.",
           "kind": "size",
           "unit": "B",
-          "value": 2015232,
+          "value": 2011136,
           "item": null,
           "score": 99,
           "target": 3500000,
@@ -203,7 +203,7 @@
           "description": "Keep a large heap compact. Lay out each object and Map entry in as few bytes as the best engine.",
           "kind": "size",
           "unit": "B",
-          "value": 25493504,
+          "value": 25481216,
           "item": null,
           "score": 94,
           "target": 30000000,
@@ -237,7 +237,7 @@
           "description": "Thaw a snapshot and continue the cell at once.",
           "kind": "time",
           "unit": "ns",
-          "value": 3879000,
+          "value": 3520000,
           "item": null,
           "score": 100,
           "target": 8000000,
@@ -254,7 +254,7 @@
           "description": "Keep the cell's wasm small. Link only the builtins a cell uses, and build with `wasm-opt -Oz`.",
           "kind": "size",
           "unit": "B",
-          "value": 474050,
+          "value": 474064,
           "item": null,
           "score": 60,
           "target": 275000,
@@ -272,7 +272,7 @@
       "title": "Benchmarks",
       "subject": null,
       "description": "Compare peak RSS, wall time and execution for each script, session and snapshot on native and Wasm hosts.",
-      "score": 89,
+      "score": 93,
       "rounds": 5,
       "metrics": [
         {
@@ -281,10 +281,10 @@
           "description": "Keep native elapsed time and session CPU within each workload's budget.",
           "kind": "time",
           "unit": "ns",
-          "value": 640000,
-          "item": "session-numeric",
-          "score": 87,
-          "target": 600000,
+          "value": 30260000,
+          "item": "stream-pages",
+          "score": 94,
+          "target": 35000000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -292,213 +292,213 @@
           "rollup": "p90",
           "items": [
             {
-              "name": "session-cold",
-              "value": 742000,
-              "target": 600000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-1MiB",
-              "value": 1789000,
-              "target": 1500000,
-              "note": null
-            },
-            {
-              "name": "memory-live-1000",
-              "value": 1377000,
-              "target": 1200000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 640000,
-              "target": 600000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-1",
-              "value": 2116000,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "micro-utf16",
-              "value": 2031000,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-2",
-              "value": 2010000,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "session-yield",
-              "value": 597000,
-              "target": 600000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-4",
-              "value": 1960000,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-10000",
-              "value": 2373000,
-              "target": 2500000,
-              "note": null
-            },
-            {
-              "name": "memory-live-100000",
-              "value": 10313000,
-              "target": 11000000,
-              "note": null
-            },
-            {
               "name": "stream-search",
-              "value": 5561000,
+              "value": 6059000,
               "target": 6000000,
               "note": null
             },
             {
-              "name": "session-objects",
-              "value": 29259000,
-              "target": 32000000,
-              "note": null
-            },
-            {
-              "name": "session-heap",
-              "value": 2264000,
-              "target": 2500000,
+              "name": "micro-utf16",
+              "value": 1877000,
+              "target": 2000000,
               "note": null
             },
             {
               "name": "array-pipeline",
-              "value": 7901000,
+              "value": 7863000,
               "target": 9000000,
               "note": null
             },
             {
-              "name": "app-schema",
-              "value": 7764000,
-              "target": 9000000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 1246000,
-              "target": 1500000,
-              "note": null
-            },
-            {
-              "name": "session-loops",
-              "value": 982000,
-              "target": 1200000,
+              "name": "stream-pages",
+              "value": 30260000,
+              "target": 35000000,
               "note": null
             },
             {
               "name": "memory-map-churn",
-              "value": 12035000,
+              "value": 12907000,
               "target": 15000000,
               "note": null
             },
             {
-              "name": "array-stack",
-              "value": 1603000,
+              "name": "session-heap",
+              "value": 2141000,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 7635000,
+              "target": 9000000,
+              "note": null
+            },
+            {
+              "name": "session-objects",
+              "value": 26693000,
+              "target": 32000000,
+              "note": null
+            },
+            {
+              "name": "stream-batches",
+              "value": 118218000,
+              "target": 145000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-100000",
+              "value": 8883000,
+              "target": 11000000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 23661000,
+              "target": 30000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-1MiB",
+              "value": 1182000,
+              "target": 1500000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 470000,
+              "target": 600000,
+              "note": null
+            },
+            {
+              "name": "session-yield",
+              "value": 467000,
+              "target": 600000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 13916000,
+              "target": 18000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 1921000,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "memory-live-1000",
+              "value": 922000,
+              "target": 1200000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 452000,
+              "target": 600000,
+              "note": null
+            },
+            {
+              "name": "session-loops",
+              "value": 879000,
+              "target": 1200000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-1",
+              "value": 1454000,
               "target": 2000000,
               "note": null
             },
             {
               "name": "memory-u8-4MiB",
-              "value": 2378000,
+              "value": 2126000,
               "target": 3000000,
               "note": null
             },
             {
-              "name": "snapshot-write",
-              "value": 13300000,
-              "target": 18000000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
-              "value": 1477000,
+              "name": "app-shapes-2",
+              "value": 1403000,
               "target": 2000000,
               "note": null
             },
             {
-              "name": "session-parallel",
-              "value": 1416000,
+              "name": "array-stack",
+              "value": 1392000,
               "target": 2000000,
               "note": null
             },
             {
-              "name": "stream-batches",
-              "value": 100508000,
-              "target": 145000000,
-              "note": null
-            },
-            {
-              "name": "micro-float",
-              "value": 2251000,
-              "target": 3500000,
+              "name": "app-shapes-4",
+              "value": 1328000,
+              "target": 2000000,
               "note": null
             },
             {
               "name": "session-store",
-              "value": 2202000,
+              "value": 2304000,
               "target": 3500000,
-              "note": null
-            },
-            {
-              "name": "session-warm",
-              "value": 2077000,
-              "target": 3500000,
-              "note": null
-            },
-            {
-              "name": "stream-pages",
-              "value": 20388000,
-              "target": 35000000,
-              "note": null
-            },
-            {
-              "name": "session-journal",
-              "value": 2737000,
-              "target": 5000000,
-              "note": null
-            },
-            {
-              "name": "session-sequential",
-              "value": 1626000,
-              "target": 3000000,
               "note": null
             },
             {
               "name": "micro-properties",
-              "value": 2432000,
+              "value": 2891000,
               "target": 4500000,
               "note": null
             },
             {
-              "name": "session-store-long",
-              "value": 16051000,
-              "target": 30000000,
+              "name": "session-parallel",
+              "value": 1279000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 2184000,
+              "target": 3500000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 918000,
+              "target": 1500000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 1181000,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 2061000,
+              "target": 3500000,
               "note": null
             },
             {
               "name": "memory-u8-16MiB",
-              "value": 4670000,
+              "value": 5658000,
               "target": 10000000,
               "note": null
             },
             {
+              "name": "session-journal",
+              "value": 2754000,
+              "target": 5000000,
+              "note": null
+            },
+            {
               "name": "session-tools",
-              "value": 20116000,
+              "value": 24643000,
               "target": 45000000,
+              "note": null
+            },
+            {
+              "name": "session-sequential",
+              "value": 1604000,
+              "target": 3000000,
               "note": null
             }
           ]
@@ -509,10 +509,10 @@
           "description": "Run each workload in the shipped Wasm cell within its budget. Exclude Node startup and host waits.",
           "kind": "time",
           "unit": "ns",
-          "value": 84629289,
-          "item": "app-shapes-1",
-          "score": 91,
-          "target": 90000000,
+          "value": 59785599,
+          "item": "snapshot-write",
+          "score": 92,
+          "target": 65000000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -520,266 +520,266 @@
           "rollup": "p90",
           "items": [
             {
-              "name": "session-parallel",
-              "value": 2246811,
-              "target": 2000000,
+              "name": "snapshot-thaw",
+              "value": 8702542,
+              "target": 8000000,
               "note": null
             },
             {
-              "name": "session-yield",
-              "value": 204810,
-              "target": 200000,
+              "name": "cell-start",
+              "value": 9305319,
+              "target": 10000000,
               "note": null
             },
             {
-              "name": "session-sequential",
-              "value": 2442441,
-              "target": 2500000,
+              "name": "session-loops",
+              "value": 1109666344,
+              "target": 1200000000,
+              "note": null
+            },
+            {
+              "name": "cpu-calls",
+              "value": 36810877,
+              "target": 40000000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 59785599,
+              "target": 65000000,
               "note": null
             },
             {
               "name": "app-shapes-2",
-              "value": 94233760,
+              "value": 90283064,
               "target": 100000000,
               "note": null
             },
             {
               "name": "app-shapes-1",
-              "value": 84629289,
+              "value": 80433418,
               "target": 90000000,
               "note": null
             },
             {
-              "name": "array-stack",
-              "value": 61092121,
-              "target": 65000000,
-              "note": null
-            },
-            {
-              "name": "cpu-objects",
-              "value": 1399974144,
-              "target": 1500000000,
-              "note": null
-            },
-            {
-              "name": "cpu-calls",
-              "value": 37236496,
-              "target": 40000000,
-              "note": null
-            },
-            {
-              "name": "cell-start",
-              "value": 9154851,
-              "target": 10000000,
-              "note": null
-            },
-            {
               "name": "session-objects",
-              "value": 137063200,
+              "value": 133070134,
               "target": 150000000,
               "note": null
             },
             {
-              "name": "session-loops",
-              "value": 1079655565,
-              "target": 1200000000,
-              "note": null
-            },
-            {
-              "name": "cpu-loop",
-              "value": 760911410,
-              "target": 850000000,
-              "note": null
-            },
-            {
-              "name": "session-heap",
-              "value": 7112019,
-              "target": 8000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-4",
-              "value": 93323739,
-              "target": 105000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-1000",
-              "value": 799684,
-              "target": 900000,
-              "note": null
-            },
-            {
-              "name": "array-pipeline",
-              "value": 189200004,
-              "target": 215000000,
-              "note": null
-            },
-            {
-              "name": "cpu-json",
-              "value": 65994085,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-100000",
-              "value": 57048283,
+              "name": "array-stack",
+              "value": 56662175,
               "target": 65000000,
-              "note": null
-            },
-            {
-              "name": "cpu-regexp",
-              "value": 26241825,
-              "target": 30000000,
-              "note": null
-            },
-            {
-              "name": "app-schema",
-              "value": 157264253,
-              "target": 180000000,
-              "note": null
-            },
-            {
-              "name": "cpu-strings",
-              "value": 52357395,
-              "target": 60000000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 20447316,
-              "target": 24000000,
               "note": null
             },
             {
               "name": "micro-utf16",
-              "value": 8450466,
+              "value": 8696738,
               "target": 10000000,
               "note": null
             },
             {
-              "name": "session-numeric",
-              "value": 54656898,
-              "target": 65000000,
+              "name": "cpu-strings",
+              "value": 51893865,
+              "target": 60000000,
               "note": null
             },
             {
-              "name": "memory-live-10000",
-              "value": 5860378,
-              "target": 7000000,
-              "note": null
-            },
-            {
-              "name": "cpu-promises",
-              "value": 18417087,
-              "target": 22000000,
-              "note": null
-            },
-            {
-              "name": "session-cold",
-              "value": 250551,
-              "target": 300000,
-              "note": null
-            },
-            {
-              "name": "micro-properties",
-              "value": 104240810,
-              "target": 125000000,
-              "note": null
-            },
-            {
-              "name": "stream-batches",
-              "value": 666776186,
-              "target": 800000000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 57332116,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "snapshot-write",
-              "value": 53093512,
-              "target": 65000000,
-              "note": null
-            },
-            {
-              "name": "micro-float",
-              "value": 60481184,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
-              "value": 38078006,
-              "target": 50000000,
-              "note": null
-            },
-            {
-              "name": "stream-pages",
-              "value": 102766708,
-              "target": 135000000,
-              "note": null
-            },
-            {
-              "name": "stream-search",
-              "value": 185650983,
-              "target": 245000000,
+              "name": "app-shapes-4",
+              "value": 90249407,
+              "target": 105000000,
               "note": null
             },
             {
               "name": "memory-u8-16MiB",
-              "value": 5918026,
+              "value": 6844653,
               "target": 8000000,
               "note": null
             },
             {
-              "name": "snapshot-thaw",
-              "value": 5909034,
+              "name": "cpu-json",
+              "value": 64126238,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 182967675,
+              "target": 215000000,
+              "note": null
+            },
+            {
+              "name": "stream-pages",
+              "value": 114488027,
+              "target": 135000000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 54858541,
+              "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 150196242,
+              "target": 180000000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 1664523,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "cpu-objects",
+              "value": 1238558746,
+              "target": 1500000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-100000",
+              "value": 53555286,
+              "target": 65000000,
+              "note": null
+            },
+            {
+              "name": "session-heap",
+              "value": 6565335,
               "target": 8000000,
+              "note": null
+            },
+            {
+              "name": "cpu-promises",
+              "value": 17794875,
+              "target": 22000000,
+              "note": null
+            },
+            {
+              "name": "cpu-loop",
+              "value": 685871168,
+              "target": 850000000,
+              "note": null
+            },
+            {
+              "name": "cpu-regexp",
+              "value": 24149157,
+              "target": 30000000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 19229953,
+              "target": 24000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-1000",
+              "value": 717016,
+              "target": 900000,
+              "note": null
+            },
+            {
+              "name": "stream-batches",
+              "value": 630886512,
+              "target": 800000000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 39085075,
+              "target": 50000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 5456592,
+              "target": 7000000,
+              "note": null
+            },
+            {
+              "name": "memory-map-churn",
+              "value": 54362547,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "session-sequential",
+              "value": 1921335,
+              "target": 2500000,
+              "note": null
+            },
+            {
+              "name": "stream-search",
+              "value": 187111736,
+              "target": 245000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 56588004,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 94074392,
+              "target": 125000000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 220079,
+              "target": 300000,
+              "note": null
+            },
+            {
+              "name": "session-yield",
+              "value": 141633,
+              "target": 200000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 1074248,
+              "value": 1032441,
               "target": 1500000,
               "note": null
             },
             {
               "name": "memory-u8-4MiB",
-              "value": 1640335,
+              "value": 1711420,
               "target": 2500000,
               "note": null
             },
             {
               "name": "session-store",
-              "value": 5564791,
+              "value": 5710513,
               "target": 8500000,
               "note": null
             },
             {
+              "name": "session-tools",
+              "value": 25810571,
+              "target": 40000000,
+              "note": null
+            },
+            {
               "name": "session-store-long",
-              "value": 44706260,
+              "value": 46840253,
               "target": 75000000,
               "note": null
             },
             {
               "name": "session-warm",
-              "value": 4397852,
+              "value": 4547967,
               "target": 8000000,
               "note": null
             },
             {
-              "name": "session-tools",
-              "value": 21593009,
-              "target": 40000000,
-              "note": null
-            },
-            {
               "name": "session-journal",
-              "value": 2668876,
+              "value": 2828261,
               "target": 9000000,
               "note": null
             }
@@ -791,10 +791,10 @@
           "description": "Bound native time from spawn to exit, including session waits and snapshot I/O.",
           "kind": "time",
           "unit": "ns",
-          "value": 4670000,
-          "item": "memory-u8-16MiB",
-          "score": 90,
-          "target": 4800000,
+          "value": 3134000,
+          "item": "session-parallel",
+          "score": 78,
+          "target": 2400000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -802,266 +802,266 @@
           "rollup": "p90",
           "items": [
             {
-              "name": "session-cold",
-              "value": 867000,
-              "target": 830000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-1MiB",
-              "value": 1789000,
-              "target": 1800000,
-              "note": null
-            },
-            {
-              "name": "memory-live-1000",
-              "value": 1377000,
-              "target": 1400000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 755000,
-              "target": 770000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-16MiB",
-              "value": 4670000,
-              "target": 4800000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-2",
-              "value": 2010000,
-              "target": 2100000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-4MiB",
-              "value": 2378000,
-              "target": 2500000,
-              "note": null
-            },
-            {
-              "name": "session-journal",
-              "value": 5180000,
-              "target": 5500000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-4",
-              "value": 1960000,
-              "target": 2100000,
-              "note": null
-            },
-            {
               "name": "session-sequential",
-              "value": 2864000,
+              "value": 5420000,
               "target": 3100000,
               "note": null
             },
             {
-              "name": "app-shapes-1",
-              "value": 2116000,
-              "target": 2300000,
-              "note": null
-            },
-            {
-              "name": "session-loops",
-              "value": 1278000,
-              "target": 1400000,
-              "note": null
-            },
-            {
-              "name": "snapshot-thaw",
-              "value": 3916000,
-              "target": 4300000,
-              "note": null
-            },
-            {
-              "name": "cell-start",
-              "value": 1173000,
-              "target": 1300000,
-              "note": null
-            },
-            {
-              "name": "session-warm",
-              "value": 3155000,
-              "target": 3500000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 1246000,
-              "target": 1400000,
-              "note": null
-            },
-            {
-              "name": "session-parallel",
-              "value": 2111000,
-              "target": 2400000,
-              "note": null
-            },
-            {
-              "name": "memory-live-10000",
-              "value": 2373000,
-              "target": 2700000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 3250000,
-              "target": 3700000,
-              "note": null
-            },
-            {
-              "name": "session-yield",
-              "value": 697000,
-              "target": 800000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
-              "value": 1477000,
-              "target": 1700000,
-              "note": null
-            },
-            {
               "name": "session-tools",
-              "value": 43210000,
+              "value": 79194000,
               "target": 50000000,
               "note": null
             },
             {
-              "name": "cpu-loop",
-              "value": 1025000,
-              "target": 1200000,
+              "name": "session-journal",
+              "value": 8100000,
+              "target": 5500000,
               "note": null
             },
             {
-              "name": "stream-pages",
-              "value": 20388000,
-              "target": 24000000,
+              "name": "session-warm",
+              "value": 4599000,
+              "target": 3500000,
               "note": null
             },
             {
-              "name": "micro-utf16",
-              "value": 2031000,
+              "name": "session-parallel",
+              "value": 3134000,
               "target": 2400000,
               "note": null
             },
             {
-              "name": "array-stack",
-              "value": 1603000,
-              "target": 1900000,
-              "note": null
-            },
-            {
               "name": "session-store-long",
-              "value": 25256000,
+              "value": 40386000,
               "target": 31000000,
               "note": null
             },
             {
-              "name": "session-heap",
-              "value": 2359000,
-              "target": 2900000,
+              "name": "stream-pages",
+              "value": 30260000,
+              "target": 24000000,
               "note": null
             },
             {
-              "name": "array-pipeline",
-              "value": 7901000,
-              "target": 9900000,
+              "name": "session-store",
+              "value": 4609000,
+              "target": 3700000,
               "note": null
             },
             {
-              "name": "cpu-objects",
-              "value": 135440000,
-              "target": 170000000,
+              "name": "memory-u8-16MiB",
+              "value": 5658000,
+              "target": 4800000,
               "note": null
             },
             {
-              "name": "memory-live-100000",
-              "value": 10313000,
-              "target": 13000000,
+              "name": "session-loops",
+              "value": 1427000,
+              "target": 1400000,
               "note": null
             },
             {
-              "name": "snapshot-write",
-              "value": 13300000,
-              "target": 17000000,
-              "note": null
-            },
-            {
-              "name": "cpu-promises",
-              "value": 5770000,
-              "target": 7600000,
-              "note": null
-            },
-            {
-              "name": "session-objects",
-              "value": 29561000,
-              "target": 39000000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 12035000,
-              "target": 16000000,
-              "note": null
-            },
-            {
-              "name": "stream-search",
-              "value": 5561000,
-              "target": 7400000,
-              "note": null
-            },
-            {
-              "name": "cpu-strings",
-              "value": 11827000,
-              "target": 16000000,
+              "name": "memory-u8-4MiB",
+              "value": 2126000,
+              "target": 2500000,
               "note": null
             },
             {
               "name": "stream-batches",
-              "value": 100508000,
+              "value": 118218000,
               "target": 140000000,
               "note": null
             },
             {
-              "name": "cpu-json",
-              "value": 16485000,
-              "target": 23000000,
+              "name": "snapshot-thaw",
+              "value": 3524000,
+              "target": 4300000,
               "note": null
             },
             {
-              "name": "app-schema",
-              "value": 7764000,
-              "target": 11000000,
+              "name": "stream-search",
+              "value": 6059000,
+              "target": 7400000,
               "note": null
             },
             {
-              "name": "cpu-calls",
-              "value": 4428000,
-              "target": 6400000,
+              "name": "snapshot-write",
+              "value": 13916000,
+              "target": 17000000,
               "note": null
             },
             {
-              "name": "cpu-regexp",
-              "value": 7571000,
-              "target": 11000000,
+              "name": "cpu-objects",
+              "value": 137911000,
+              "target": 170000000,
+              "note": null
+            },
+            {
+              "name": "memory-map-churn",
+              "value": 12907000,
+              "target": 16000000,
               "note": null
             },
             {
               "name": "micro-properties",
-              "value": 2432000,
+              "value": 2891000,
               "target": 3600000,
               "note": null
             },
             {
+              "name": "cpu-promises",
+              "value": 6049000,
+              "target": 7600000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 7863000,
+              "target": 9900000,
+              "note": null
+            },
+            {
+              "name": "cell-start",
+              "value": 1025000,
+              "target": 1300000,
+              "note": null
+            },
+            {
+              "name": "micro-utf16",
+              "value": 1877000,
+              "target": 2400000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 17973000,
+              "target": 23000000,
+              "note": null
+            },
+            {
+              "name": "session-heap",
+              "value": 2239000,
+              "target": 2900000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 574000,
+              "target": 770000,
+              "note": null
+            },
+            {
+              "name": "cpu-calls",
+              "value": 4731000,
+              "target": 6400000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 1392000,
+              "target": 1900000,
+              "note": null
+            },
+            {
+              "name": "cpu-strings",
+              "value": 11407000,
+              "target": 16000000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 591000,
+              "target": 830000,
+              "note": null
+            },
+            {
+              "name": "cpu-loop",
+              "value": 854000,
+              "target": 1200000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 1921000,
+              "target": 2700000,
+              "note": null
+            },
+            {
+              "name": "session-yield",
+              "value": 567000,
+              "target": 800000,
+              "note": null
+            },
+            {
+              "name": "session-objects",
+              "value": 27218000,
+              "target": 39000000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 1181000,
+              "target": 1700000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 7635000,
+              "target": 11000000,
+              "note": null
+            },
+            {
+              "name": "cpu-regexp",
+              "value": 7616000,
+              "target": 11000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-100000",
+              "value": 8883000,
+              "target": 13000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-2",
+              "value": 1403000,
+              "target": 2100000,
+              "note": null
+            },
+            {
+              "name": "memory-live-1000",
+              "value": 922000,
+              "target": 1400000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-1MiB",
+              "value": 1182000,
+              "target": 1800000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 918000,
+              "target": 1400000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-4",
+              "value": 1328000,
+              "target": 2100000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-1",
+              "value": 1454000,
+              "target": 2300000,
+              "note": null
+            },
+            {
               "name": "micro-float",
-              "value": 2251000,
+              "value": 2061000,
               "target": 4000000,
               "note": null
             }
@@ -1073,10 +1073,10 @@
           "description": "Keep the peak resident memory of each native workload small.",
           "kind": "size",
           "unit": "B",
-          "value": 3194880,
-          "item": "memory-live-10000",
-          "score": 88,
-          "target": 3100000,
+          "value": 3579904,
+          "item": "session-heap",
+          "score": 89,
+          "target": 3500000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -1084,266 +1084,266 @@
           "rollup": "p90",
           "items": [
             {
-              "name": "session-loops",
-              "value": 2293760,
-              "target": 2200000,
-              "note": null
-            },
-            {
               "name": "snapshot-thaw",
-              "value": 6336512,
+              "value": 6430720,
               "target": 6100000,
               "note": null
             },
             {
-              "name": "session-warm",
-              "value": 2281472,
+              "name": "session-loops",
+              "value": 2285568,
               "target": 2200000,
               "note": null
             },
             {
-              "name": "app-schema",
-              "value": 2277376,
+              "name": "session-warm",
+              "value": 2273280,
               "target": 2200000,
               "note": null
             },
             {
               "name": "memory-live-10000",
-              "value": 3194880,
+              "value": 3186688,
               "target": 3100000,
               "note": null
             },
             {
               "name": "session-heap",
-              "value": 3588096,
+              "value": 3579904,
               "target": 3500000,
               "note": null
             },
             {
-              "name": "memory-live-1000",
-              "value": 2146304,
-              "target": 2100000,
-              "note": null
-            },
-            {
               "name": "cpu-promises",
-              "value": 3059712,
+              "value": 3055616,
               "target": 3000000,
               "note": null
             },
             {
-              "name": "session-journal",
-              "value": 2535424,
-              "target": 2500000,
-              "note": null
-            },
-            {
-              "name": "session-tools",
-              "value": 2535424,
-              "target": 2500000,
+              "name": "memory-live-1000",
+              "value": 2138112,
+              "target": 2100000,
               "note": null
             },
             {
               "name": "cpu-loop",
-              "value": 2027520,
+              "value": 2023424,
               "target": 2000000,
               "note": null
             },
             {
               "name": "session-numeric",
-              "value": 2027520,
+              "value": 2023424,
               "target": 2000000,
               "note": null
             },
             {
               "name": "array-pipeline",
-              "value": 3850240,
+              "value": 3842048,
               "target": 3800000,
               "note": null
             },
             {
-              "name": "micro-float",
-              "value": 2019328,
-              "target": 2000000,
+              "name": "memory-map-churn",
+              "value": 3723264,
+              "target": 3700000,
               "note": null
             },
             {
               "name": "cell-start",
-              "value": 2015232,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "cpu-calls",
-              "value": 2015232,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-1",
-              "value": 2015232,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-2",
-              "value": 2015232,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-4",
-              "value": 2015232,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "array-stack",
-              "value": 2015232,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "micro-properties",
-              "value": 2015232,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 2015232,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "session-cold",
-              "value": 2015232,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "session-yield",
-              "value": 2015232,
-              "target": 2000000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
               "value": 2011136,
               "target": 2000000,
               "note": null
             },
             {
+              "name": "cpu-calls",
+              "value": 2011136,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-1",
+              "value": 2011136,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-2",
+              "value": 2011136,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-4",
+              "value": 2011136,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 2011136,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 2011136,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 2011136,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 2011136,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 2011136,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "session-yield",
+              "value": 2011136,
+              "target": 2000000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 2007040,
+              "target": 2000000,
+              "note": null
+            },
+            {
               "name": "cpu-regexp",
-              "value": 4911104,
+              "value": 4902912,
               "target": 4900000,
               "note": null
             },
             {
               "name": "micro-utf16",
-              "value": 2805760,
+              "value": 2793472,
               "target": 2800000,
               "note": null
             },
             {
               "name": "session-objects",
-              "value": 3788800,
+              "value": 3784704,
               "target": 3800000,
               "note": null
             },
             {
               "name": "cpu-strings",
-              "value": 7270400,
+              "value": 7262208,
               "target": 7300000,
               "note": null
             },
             {
               "name": "session-store",
-              "value": 2281472,
+              "value": 2273280,
               "target": 2300000,
               "note": null
             },
             {
               "name": "session-store-long",
-              "value": 2281472,
+              "value": 2273280,
               "target": 2300000,
               "note": null
             },
             {
-              "name": "cpu-objects",
-              "value": 25493504,
-              "target": 26000000,
-              "note": null
-            },
-            {
-              "name": "session-parallel",
-              "value": 2338816,
-              "target": 2400000,
-              "note": null
-            },
-            {
-              "name": "cpu-json",
-              "value": 5160960,
-              "target": 5300000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 3600384,
-              "target": 3700000,
-              "note": null
-            },
-            {
               "name": "snapshot-write",
-              "value": 9699328,
+              "value": 9863168,
               "target": 10000000,
               "note": null
             },
             {
-              "name": "memory-u8-4MiB",
-              "value": 6283264,
-              "target": 6500000,
+              "name": "session-journal",
+              "value": 2461696,
+              "target": 2500000,
               "note": null
             },
             {
-              "name": "stream-pages",
-              "value": 21016576,
-              "target": 22000000,
+              "name": "session-tools",
+              "value": 2461696,
+              "target": 2500000,
               "note": null
             },
             {
-              "name": "stream-search",
-              "value": 2281472,
-              "target": 2400000,
+              "name": "cpu-objects",
+              "value": 25481216,
+              "target": 26000000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 2142208,
+              "target": 2200000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 5152768,
+              "target": 5300000,
               "note": null
             },
             {
               "name": "session-sequential",
+              "value": 2330624,
+              "target": 2400000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 2330624,
+              "target": 2400000,
+              "note": null
+            },
+            {
+              "name": "stream-pages",
+              "value": 21012480,
+              "target": 22000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-4MiB",
+              "value": 6201344,
+              "target": 6500000,
+              "note": null
+            },
+            {
+              "name": "stream-search",
               "value": 2273280,
               "target": 2400000,
               "note": null
             },
             {
               "name": "memory-u8-16MiB",
-              "value": 18866176,
+              "value": 18796544,
               "target": 20000000,
               "note": null
             },
             {
               "name": "stream-batches",
-              "value": 10272768,
+              "value": 10264576,
               "target": 11000000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 3059712,
+              "value": 3055616,
               "target": 3300000,
               "note": null
             },
             {
               "name": "memory-live-100000",
-              "value": 11976704,
+              "value": 11968512,
               "target": 13000000,
               "note": null
             }
@@ -1355,10 +1355,10 @@
           "description": "Bound Wasm time from spawn to exit, including Node startup, compilation and host waits.",
           "kind": "time",
           "unit": "ns",
-          "value": 177667000,
-          "item": "app-shapes-1",
+          "value": 186865000,
+          "item": "app-shapes-4",
           "score": 88,
-          "target": 170000000,
+          "target": 180000000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -1367,265 +1367,265 @@
           "items": [
             {
               "name": "cell-start",
-              "value": 55754000,
+              "value": 55549000,
               "target": 47000000,
               "note": null
             },
             {
               "name": "snapshot-thaw",
-              "value": 63503000,
+              "value": 62157000,
               "target": 54000000,
               "note": null
             },
             {
               "name": "memory-live-1000",
-              "value": 56902000,
+              "value": 57178000,
               "target": 53000000,
               "note": null
             },
             {
               "name": "snapshot-write",
-              "value": 126916000,
+              "value": 126882000,
               "target": 120000000,
               "note": null
             },
             {
-              "name": "app-shapes-1",
-              "value": 177667000,
-              "target": 170000000,
-              "note": null
-            },
-            {
               "name": "app-shapes-4",
-              "value": 186577000,
+              "value": 186865000,
               "target": 180000000,
               "note": null
             },
             {
               "name": "session-loops",
-              "value": 1242471000,
+              "value": 1236959000,
               "target": 1200000000,
               "note": null
             },
             {
-              "name": "memory-u8-4MiB",
-              "value": 60000000,
-              "target": 58000000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 69750000,
-              "target": 68000000,
-              "note": null
-            },
-            {
-              "name": "stream-search",
-              "value": 254664000,
-              "target": 250000000,
-              "note": null
-            },
-            {
-              "name": "session-tools",
-              "value": 162420000,
-              "target": 160000000,
-              "note": null
-            },
-            {
-              "name": "session-journal",
-              "value": 67858000,
-              "target": 67000000,
-              "note": null
-            },
-            {
-              "name": "micro-utf16",
-              "value": 70925000,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "session-heap",
-              "value": 68918000,
-              "target": 69000000,
-              "note": null
-            },
-            {
-              "name": "cpu-promises",
-              "value": 80820000,
-              "target": 81000000,
-              "note": null
-            },
-            {
-              "name": "micro-float",
-              "value": 139530000,
-              "target": 140000000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-16MiB",
-              "value": 71692000,
-              "target": 72000000,
-              "note": null
-            },
-            {
-              "name": "stream-pages",
-              "value": 208532000,
-              "target": 210000000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-1MiB",
-              "value": 57461000,
-              "target": 58000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-2",
-              "value": 187892000,
-              "target": 190000000,
-              "note": null
-            },
-            {
-              "name": "app-schema",
-              "value": 286078000,
-              "target": 290000000,
-              "note": null
-            },
-            {
-              "name": "session-store-long",
-              "value": 157668000,
-              "target": 160000000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 137686000,
-              "target": 140000000,
+              "name": "app-shapes-1",
+              "value": 172606000,
+              "target": 170000000,
               "note": null
             },
             {
               "name": "session-yield",
-              "value": 52000000,
+              "value": 53373000,
               "target": 53000000,
               "note": null
             },
             {
-              "name": "array-pipeline",
-              "value": 333338000,
-              "target": 340000000,
+              "name": "session-tools",
+              "value": 159323000,
+              "target": 160000000,
               "note": null
             },
             {
-              "name": "session-parallel",
-              "value": 58782000,
-              "target": 60000000,
+              "name": "cpu-promises",
+              "value": 80607000,
+              "target": 81000000,
               "note": null
             },
             {
-              "name": "session-warm",
-              "value": 61706000,
-              "target": 63000000,
+              "name": "stream-search",
+              "value": 248630000,
+              "target": 250000000,
               "note": null
             },
             {
-              "name": "session-objects",
-              "value": 213727000,
-              "target": 220000000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 145632000,
-              "target": 150000000,
-              "note": null
-            },
-            {
-              "name": "cpu-strings",
-              "value": 125941000,
-              "target": 130000000,
-              "note": null
-            },
-            {
-              "name": "session-sequential",
-              "value": 57916000,
-              "target": 60000000,
-              "note": null
-            },
-            {
-              "name": "micro-closures",
-              "value": 84640000,
-              "target": 88000000,
-              "note": null
-            },
-            {
-              "name": "cpu-regexp",
-              "value": 85562000,
-              "target": 89000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-10000",
-              "value": 63318000,
-              "target": 66000000,
-              "note": null
-            },
-            {
-              "name": "stream-batches",
-              "value": 949555000,
-              "target": 990000000,
-              "note": null
-            },
-            {
-              "name": "array-stack",
-              "value": 133675000,
-              "target": 140000000,
-              "note": null
-            },
-            {
-              "name": "cpu-calls",
-              "value": 104406000,
-              "target": 110000000,
-              "note": null
-            },
-            {
-              "name": "cpu-json",
-              "value": 120107000,
-              "target": 130000000,
-              "note": null
-            },
-            {
-              "name": "cpu-loop",
-              "value": 787905000,
-              "target": 860000000,
-              "note": null
-            },
-            {
-              "name": "session-cold",
-              "value": 43039000,
-              "target": 47000000,
-              "note": null
-            },
-            {
-              "name": "app-generator",
-              "value": 109539000,
-              "target": 120000000,
-              "note": null
-            },
-            {
-              "name": "micro-properties",
-              "value": 191368000,
+              "name": "stream-pages",
+              "value": 206692000,
               "target": 210000000,
               "note": null
             },
             {
+              "name": "app-shapes-2",
+              "value": 186920000,
+              "target": 190000000,
+              "note": null
+            },
+            {
+              "name": "memory-map-churn",
+              "value": 137260000,
+              "target": 140000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 137190000,
+              "target": 140000000,
+              "note": null
+            },
+            {
+              "name": "micro-closures",
+              "value": 86070000,
+              "target": 88000000,
+              "note": null
+            },
+            {
+              "name": "micro-utf16",
+              "value": 69382000,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 331343000,
+              "target": 340000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-4MiB",
+              "value": 56280000,
+              "target": 58000000,
+              "note": null
+            },
+            {
+              "name": "app-schema",
+              "value": 281191000,
+              "target": 290000000,
+              "note": null
+            },
+            {
+              "name": "session-store",
+              "value": 65925000,
+              "target": 68000000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 154343000,
+              "target": 160000000,
+              "note": null
+            },
+            {
+              "name": "array-stack",
+              "value": 134715000,
+              "target": 140000000,
+              "note": null
+            },
+            {
+              "name": "stream-batches",
+              "value": 948352000,
+              "target": 990000000,
+              "note": null
+            },
+            {
+              "name": "session-journal",
+              "value": 64121000,
+              "target": 67000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-1MiB",
+              "value": 55506000,
+              "target": 58000000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 60272000,
+              "target": 63000000,
+              "note": null
+            },
+            {
+              "name": "session-heap",
+              "value": 65713000,
+              "target": 69000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-10000",
+              "value": 62484000,
+              "target": 66000000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 141996000,
+              "target": 150000000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 56710000,
+              "target": 60000000,
+              "note": null
+            },
+            {
+              "name": "session-sequential",
+              "value": 56531000,
+              "target": 60000000,
+              "note": null
+            },
+            {
+              "name": "cpu-regexp",
+              "value": 83847000,
+              "target": 89000000,
+              "note": null
+            },
+            {
+              "name": "cpu-strings",
+              "value": 122135000,
+              "target": 130000000,
+              "note": null
+            },
+            {
+              "name": "session-objects",
+              "value": 206641000,
+              "target": 220000000,
+              "note": null
+            },
+            {
+              "name": "cpu-calls",
+              "value": 103306000,
+              "target": 110000000,
+              "note": null
+            },
+            {
+              "name": "session-cold",
+              "value": 43791000,
+              "target": 47000000,
+              "note": null
+            },
+            {
+              "name": "cpu-loop",
+              "value": 787424000,
+              "target": 860000000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 118778000,
+              "target": 130000000,
+              "note": null
+            },
+            {
+              "name": "micro-properties",
+              "value": 189796000,
+              "target": 210000000,
+              "note": null
+            },
+            {
+              "name": "app-generator",
+              "value": 107406000,
+              "target": 120000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-16MiB",
+              "value": 63718000,
+              "target": 72000000,
+              "note": null
+            },
+            {
               "name": "memory-live-100000",
-              "value": 144556000,
+              "value": 140721000,
               "target": 160000000,
               "note": null
             },
             {
               "name": "cpu-objects",
-              "value": 1811843000,
+              "value": 1755453000,
               "target": 2100000000,
               "note": null
             }
@@ -1637,10 +1637,10 @@
           "description": "Keep each Wasm workload's peak resident memory small, including its Node host.",
           "kind": "size",
           "unit": "B",
-          "value": 91238400,
-          "item": "cpu-json",
-          "score": 90,
-          "target": 93000000,
+          "value": 70230016,
+          "item": "session-loops",
+          "score": 89,
+          "target": 70000000,
           "default": null,
           "note": null,
           "better": "lower",
@@ -1649,265 +1649,265 @@
           "items": [
             {
               "name": "cell-start",
-              "value": 66093056,
+              "value": 66846720,
               "target": 65000000,
               "note": null
             },
             {
-              "name": "cpu-regexp",
-              "value": 72273920,
-              "target": 72000000,
-              "note": null
-            },
-            {
               "name": "micro-closures",
-              "value": 75776000,
+              "value": 78045184,
               "target": 77000000,
               "note": null
             },
             {
-              "name": "stream-pages",
-              "value": 85581824,
-              "target": 87000000,
-              "note": null
-            },
-            {
-              "name": "cpu-json",
-              "value": 91238400,
-              "target": 93000000,
-              "note": null
-            },
-            {
               "name": "session-heap",
-              "value": 69541888,
+              "value": 71389184,
               "target": 71000000,
               "note": null
             },
             {
               "name": "app-generator",
-              "value": 79319040,
+              "value": 81399808,
               "target": 81000000,
               "note": null
             },
             {
-              "name": "memory-live-10000",
-              "value": 69414912,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "session-objects",
-              "value": 71356416,
-              "target": 73000000,
-              "note": null
-            },
-            {
-              "name": "session-sequential",
-              "value": 68337664,
+              "name": "session-loops",
+              "value": 70230016,
               "target": 70000000,
               "note": null
             },
             {
-              "name": "cpu-strings",
-              "value": 76005376,
-              "target": 78000000,
-              "note": null
-            },
-            {
-              "name": "memory-map-churn",
-              "value": 80842752,
-              "target": 83000000,
-              "note": null
-            },
-            {
-              "name": "session-loops",
-              "value": 68149248,
+              "name": "session-sequential",
+              "value": 70217728,
               "target": 70000000,
               "note": null
             },
             {
               "name": "array-stack",
-              "value": 68063232,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "stream-search",
-              "value": 68063232,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "session-journal",
-              "value": 70000640,
-              "target": 72000000,
-              "note": null
-            },
-            {
-              "name": "session-parallel",
-              "value": 68943872,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "session-warm",
-              "value": 69877760,
-              "target": 72000000,
-              "note": null
-            },
-            {
-              "name": "array-pipeline",
-              "value": 78536704,
-              "target": 81000000,
-              "note": null
-            },
-            {
-              "name": "snapshot-write",
-              "value": 75603968,
-              "target": 78000000,
-              "note": null
-            },
-            {
-              "name": "micro-utf16",
-              "value": 71565312,
-              "target": 74000000,
-              "note": null
-            },
-            {
-              "name": "session-store",
-              "value": 69513216,
-              "target": 72000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-100000",
-              "value": 78143488,
-              "target": 81000000,
-              "note": null
-            },
-            {
-              "name": "session-numeric",
-              "value": 67502080,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "cpu-loop",
-              "value": 67485696,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "session-tools",
-              "value": 72196096,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "micro-float",
-              "value": 68337664,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-2",
-              "value": 68317184,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "app-shapes-4",
-              "value": 68259840,
-              "target": 71000000,
-              "note": null
-            },
-            {
-              "name": "memory-live-1000",
-              "value": 67284992,
-              "target": 70000000,
-              "note": null
-            },
-            {
-              "name": "memory-u8-4MiB",
-              "value": 72048640,
-              "target": 75000000,
-              "note": null
-            },
-            {
-              "name": "cpu-calls",
-              "value": 67244032,
+              "value": 70172672,
               "target": 70000000,
               "note": null
             },
             {
               "name": "memory-u8-1MiB",
-              "value": 67239936,
+              "value": 70086656,
               "target": 70000000,
               "note": null
             },
             {
-              "name": "memory-u8-16MiB",
-              "value": 85442560,
-              "target": 89000000,
+              "name": "memory-live-10000",
+              "value": 71069696,
+              "target": 71000000,
               "note": null
             },
             {
-              "name": "app-shapes-1",
-              "value": 68055040,
+              "name": "stream-search",
+              "value": 70000640,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "session-store-long",
+              "value": 75960320,
+              "target": 76000000,
+              "note": null
+            },
+            {
+              "name": "session-store",
+              "value": 71917568,
+              "target": 72000000,
+              "note": null
+            },
+            {
+              "name": "cpu-strings",
+              "value": 77877248,
+              "target": 78000000,
+              "note": null
+            },
+            {
+              "name": "session-journal",
+              "value": 71852032,
+              "target": 72000000,
+              "note": null
+            },
+            {
+              "name": "memory-map-churn",
+              "value": 82817024,
+              "target": 83000000,
+              "note": null
+            },
+            {
+              "name": "stream-pages",
+              "value": 86749184,
+              "target": 87000000,
+              "note": null
+            },
+            {
+              "name": "array-pipeline",
+              "value": 80756736,
+              "target": 81000000,
+              "note": null
+            },
+            {
+              "name": "cpu-json",
+              "value": 92504064,
+              "target": 93000000,
+              "note": null
+            },
+            {
+              "name": "micro-float",
+              "value": 70533120,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "cpu-calls",
+              "value": 69533696,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "snapshot-write",
+              "value": 77463552,
+              "target": 78000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-1000",
+              "value": 69509120,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "session-numeric",
+              "value": 69505024,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "session-warm",
+              "value": 71462912,
+              "target": 72000000,
+              "note": null
+            },
+            {
+              "name": "cpu-loop",
+              "value": 69431296,
+              "target": 70000000,
+              "note": null
+            },
+            {
+              "name": "memory-live-100000",
+              "value": 80302080,
+              "target": 81000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-4",
+              "value": 70180864,
               "target": 71000000,
               "note": null
             },
             {
               "name": "micro-properties",
-              "value": 67977216,
+              "value": 70094848,
               "target": 71000000,
               "note": null
             },
             {
+              "name": "app-shapes-1",
+              "value": 70074368,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "session-parallel",
+              "value": 70029312,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "app-shapes-2",
+              "value": 69955584,
+              "target": 71000000,
+              "note": null
+            },
+            {
+              "name": "session-objects",
+              "value": 71901184,
+              "target": 73000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-4MiB",
+              "value": 73854976,
+              "target": 75000000,
+              "note": null
+            },
+            {
+              "name": "micro-utf16",
+              "value": 72810496,
+              "target": 74000000,
+              "note": null
+            },
+            {
+              "name": "memory-u8-16MiB",
+              "value": 87461888,
+              "target": 89000000,
+              "note": null
+            },
+            {
               "name": "cpu-promises",
-              "value": 71798784,
+              "value": 73646080,
               "target": 75000000,
               "note": null
             },
             {
               "name": "snapshot-thaw",
-              "value": 67858432,
+              "value": 69697536,
               "target": 71000000,
               "note": null
             },
             {
               "name": "session-yield",
-              "value": 65699840,
+              "value": 67727360,
               "target": 69000000,
               "note": null
             },
             {
+              "name": "session-tools",
+              "value": 73502720,
+              "target": 75000000,
+              "note": null
+            },
+            {
               "name": "session-cold",
-              "value": 61657088,
+              "value": 63672320,
               "target": 65000000,
               "note": null
             },
             {
-              "name": "session-store-long",
-              "value": 70578176,
-              "target": 76000000,
+              "name": "cpu-regexp",
+              "value": 70479872,
+              "target": 72000000,
               "note": null
             },
             {
               "name": "app-schema",
-              "value": 81731584,
+              "value": 87093248,
               "target": 89000000,
               "note": null
             },
             {
-              "name": "stream-batches",
-              "value": 135417856,
+              "name": "cpu-objects",
+              "value": 135745536,
               "target": 150000000,
               "note": null
             },
             {
-              "name": "cpu-objects",
-              "value": 132902912,
+              "name": "stream-batches",
+              "value": 134483968,
               "target": 150000000,
               "note": null
             }
@@ -1929,7 +1929,7 @@
           "description": "Keep the JavaScript module within its byte budget.",
           "kind": "size",
           "unit": "B",
-          "value": 863707,
+          "value": 863802,
           "item": null,
           "score": 86,
           "target": 780000,
@@ -1946,7 +1946,7 @@
           "description": "Keep the module with both parsers within its byte budget.",
           "kind": "size",
           "unit": "B",
-          "value": 883355,
+          "value": 883452,
           "item": null,
           "score": 86,
           "target": 796000,
@@ -1964,7 +1964,7 @@
       "title": "Correctness",
       "subject": null,
       "description": null,
-      "score": 94,
+      "score": 93,
       "rounds": 1,
       "metrics": [
         {
@@ -1973,7 +1973,7 @@
           "description": "Keep each file parseable without syntax recovery.",
           "kind": "check",
           "unit": null,
-          "value": 0.9572649572649573,
+          "value": 0.9578059071729957,
           "item": null,
           "score": 96,
           "target": null,
@@ -2189,6 +2189,12 @@
             },
             {
               "name": "bindings/rust/examples/providers.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/replay.rs",
               "value": true,
               "target": null,
               "note": null
@@ -2411,6 +2417,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -2657,6 +2669,12 @@
             },
             {
               "name": "examples/os.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/replay.zig",
               "value": true,
               "target": null,
               "note": null
@@ -3556,6 +3574,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
@@ -3773,6 +3797,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -4019,6 +4049,12 @@
             },
             {
               "name": "examples/os.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/replay.zig",
               "value": true,
               "target": null,
               "note": null
@@ -4817,7 +4853,7 @@
           "description": "Use explicitly sized integers in Rust and Zig, such as `u32`, not `usize`.",
           "kind": "check",
           "unit": null,
-          "value": 0.8481012658227848,
+          "value": 0.85,
           "item": null,
           "score": 85,
           "target": null,
@@ -4837,7 +4873,7 @@
               "name": "bindings/rust/src/lib.rs",
               "value": false,
               "target": null,
-              "note": "line 125: usize; line 127: usize; line 128: usize; line 150: usize; line 175: usize"
+              "note": "line 125: usize; line 127: usize; line 128: usize; line 150: usize; line 175: usize (and 1 more)"
             },
             {
               "name": "bindings/rust/src/net.rs",
@@ -4915,7 +4951,7 @@
               "name": "src/snapshot.zig",
               "value": false,
               "target": null,
-              "note": "line 393: usize; line 395: usize"
+              "note": "line 397: usize; line 399: usize"
             },
             {
               "name": "src/typed.zig",
@@ -5105,6 +5141,12 @@
             },
             {
               "name": "bindings/rust/examples/providers.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/replay.rs",
               "value": true,
               "target": null,
               "note": null
@@ -5309,6 +5351,12 @@
             },
             {
               "name": "examples/os.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/replay.zig",
               "value": true,
               "target": null,
               "note": null
@@ -5875,7 +5923,7 @@
               "name": "bindings/rust/src/lib.rs",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 45 functions: draw (0, line 43), default (0, line 74), restricted (0, line 84)"
+              "note": "0 assertions in 49 functions: draw (0, line 43), default (0, line 74), restricted (0, line 84)"
             },
             {
               "name": "bindings/rust/src/listeners.rs",
@@ -5977,7 +6025,7 @@
               "name": "bindings/ts/src/Errors.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 1 functions: constructor (0, line 44)"
+              "note": "0 assertions in 1 functions: constructor (0, line 46)"
             },
             {
               "name": "bindings/ts/src/Image.ts",
@@ -6001,7 +6049,7 @@
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": 0,
               "target": null,
-              "note": "0 assertions in 83 functions: limit (0, line 29), serialize (0, line 35), base64 (0, line 45)"
+              "note": "0 assertions in 87 functions: limit (0, line 30), serialize (0, line 36), base64 (0, line 46)"
             },
             {
               "name": "bindings/ts/src/internal/Files.ts",
@@ -6110,6 +6158,12 @@
               "value": 0,
               "target": null,
               "note": "0 assertions in 17 functions: main (0, line 5), checkClose (0, line 74), checkRevocation (0, line 98)"
+            },
+            {
+              "name": "examples/replay.zig",
+              "value": 0,
+              "target": null,
+              "note": "0 assertions in 1 functions: main (0, line 14)"
             },
             {
               "name": "examples/sdk.zig",
@@ -6334,22 +6388,22 @@
               "note": "6 assertions in 24 functions: deinit (0, line 39), digest (0, line 45), le (0, line 51)"
             },
             {
-              "name": "src/cell/wasm.zig",
-              "value": 0.2631578947368421,
-              "target": null,
-              "note": "10 assertions in 38 functions: bind (0, line 54), selected (0, line 58), international (0, line 62)"
-            },
-            {
               "name": "src/natives.zig",
               "value": 0.2828282828282828,
               "target": null,
               "note": "56 assertions in 198 functions: setupValues (0, line 219), objectValueOf (0, line 243), str (0, line 249)"
             },
             {
-              "name": "src/sdk/root.zig",
-              "value": 0.28342245989304815,
+              "name": "src/cell/wasm.zig",
+              "value": 0.2894736842105263,
               "target": null,
-              "note": "53 assertions in 187 functions: cap (0, line 32), effective (0, line 37), keep (0, line 94)"
+              "note": "11 assertions in 38 functions: bind (0, line 55), selected (0, line 59), international (0, line 63)"
+            },
+            {
+              "name": "src/sdk/root.zig",
+              "value": 0.29533678756476683,
+              "target": null,
+              "note": "57 assertions in 193 functions: cap (0, line 32), effective (0, line 37), keep (0, line 94)"
             },
             {
               "name": "tools/graph.zig",
@@ -6430,6 +6484,12 @@
               "note": "1 assertions in 2 functions: fail (0, line 45), main (1, line 14)"
             },
             {
+              "name": "bindings/rust/examples/parity.rs",
+              "value": 0.5,
+              "target": null,
+              "note": "6 assertions in 12 functions: main (0, line 13), library (0, line 167), build_image (0, line 197)"
+            },
+            {
               "name": "examples/network.zig",
               "value": 0.5,
               "target": null,
@@ -6452,12 +6512,6 @@
               "value": 0.5384615384615384,
               "target": null,
               "note": "7 assertions in 13 functions: newBox (0, line 66), isBox (0, line 73), currentLoader (0, line 137)"
-            },
-            {
-              "name": "bindings/rust/examples/parity.rs",
-              "value": 0.5454545454545454,
-              "target": null,
-              "note": "6 assertions in 11 functions: main (0, line 13), library (0, line 164), build_image (0, line 194)"
             },
             {
               "name": "src/cell/main.zig",
@@ -6625,7 +6679,7 @@
               "name": "src/snapshot.zig",
               "value": 0.9545454545454546,
               "target": null,
-              "note": "21 assertions in 22 functions: at (0, line 98), slot (0, line 156), decode (0, line 216)"
+              "note": "21 assertions in 22 functions: at (0, line 100), slot (0, line 158), decode (0, line 218)"
             },
             {
               "name": "bench/budget.zig",
@@ -6656,6 +6710,12 @@
               "value": 1,
               "target": null,
               "note": "3 assertions in 3 functions: block_on (0, line 47), wake (0, line 50), main (3, line 12)"
+            },
+            {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": 1,
+              "target": null,
+              "note": "2 assertions in 2 functions: seeded (0, line 11), main (2, line 15)"
             },
             {
               "name": "src/errors.zig",
@@ -6863,7 +6923,7 @@
           "description": "Check one condition in each assertion: `assert(a); assert(b);`, not `assert(a and b)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9728260869565217,
+          "value": 0.9732620320855615,
           "item": null,
           "score": 97,
           "target": null,
@@ -6901,7 +6961,7 @@
               "name": "src/sdk/root.zig",
               "value": false,
               "target": null,
-              "note": "line 348: fill: assert(diag.output.len == 0 or outcome.ending != .cancelled); line 349: fill: assert(diag.stored.len == 0 or outcome.ending != .cancelled); line 847: exec: assert(outcome.ending != .ok or !self.unavailable); line 1393: update: assert(cell.current.status != .limited or cell.current.limit != null); line 1676: finish: assert(owned.ending != .cancelled or owned.output.len == 0) (and 2 more)"
+              "note": "line 348: fill: assert(diag.output.len == 0 or outcome.ending != .cancelled); line 349: fill: assert(diag.stored.len == 0 or outcome.ending != .cancelled); line 854: exec: assert(outcome.ending != .ok or !self.unavailable); line 1512: update: assert(cell.current.status != .limited or cell.current.limit != null); line 1795: finish: assert(owned.ending != .cancelled or owned.output.len == 0) (and 2 more)"
             },
             {
               "name": ".github/changes.ts",
@@ -7049,6 +7109,12 @@
             },
             {
               "name": "bindings/rust/examples/providers.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/replay.rs",
               "value": true,
               "target": null,
               "note": null
@@ -7205,6 +7271,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -7415,6 +7487,12 @@
             },
             {
               "name": "examples/os.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/replay.zig",
               "value": true,
               "target": null,
               "note": null
@@ -8110,6 +8188,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -8495,7 +8579,7 @@
           "description": "Fix every report of the project's linter with its own configuration.",
           "kind": "check",
           "unit": null,
-          "value": 0.9863013698630136,
+          "value": 0.9864864864864865,
           "item": null,
           "score": 99,
           "target": null,
@@ -8567,6 +8651,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -9017,6 +9107,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -9671,6 +9767,12 @@
             },
             {
               "name": "bindings/rust/examples/parity.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/replay.rs",
               "value": true,
               "target": null,
               "note": null
@@ -10676,9 +10778,9 @@
           "description": "Keep the original error. Do not discard it with `map_err(|_| ...)`.",
           "kind": "check",
           "unit": null,
-          "value": 0.7692307692307693,
+          "value": 0.6923076923076923,
           "item": null,
-          "score": 77,
+          "score": 69,
           "target": null,
           "default": null,
           "note": null,
@@ -10686,6 +10788,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "bindings/rust/src/lib.rs",
+              "value": false,
+              "target": null,
+              "note": "line 746: `map_err(|_|...` wildcard pattern discards the original error (clippy::map_err_ignore)"
+            },
             {
               "name": "bindings/rust/src/native.rs",
               "value": false,
@@ -10712,12 +10820,6 @@
             },
             {
               "name": "bindings/rust/src/image.rs",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bindings/rust/src/lib.rs",
               "value": true,
               "target": null,
               "note": null
@@ -11109,7 +11211,7 @@
       "title": "Style",
       "subject": null,
       "description": null,
-      "score": 96,
+      "score": 95,
       "rounds": 1,
       "metrics": [
         {
@@ -11118,9 +11220,9 @@
           "description": "Keep each function to 70 physical lines or fewer, including its signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.7857142857142857,
+          "value": 0.7797356828193832,
           "item": null,
-          "score": 79,
+          "score": 78,
           "target": null,
           "default": null,
           "note": null,
@@ -11144,7 +11246,13 @@
               "name": "bindings/rust/examples/parity.rs",
               "value": false,
               "target": null,
-              "note": "line 13: main has 149 lines; this function has too many lines (143/70) (clippy::too_many_lines)"
+              "note": "line 13: main has 152 lines; this function has too many lines (146/70) (clippy::too_many_lines)"
+            },
+            {
+              "name": "bindings/rust/src/lib.test.rs",
+              "value": false,
+              "target": null,
+              "note": "line 539: replay_repeats_a_deterministic_cell_or_reports_divergence has 118 lines; this function has too many lines (112/70) (clippy::too_many_lines)"
             },
             {
               "name": "bindings/rust/src/report.rs",
@@ -11186,13 +11294,19 @@
               "name": "bindings/ts/src/Cell.test.ts",
               "value": false,
               "target": null,
-              "note": "line 33: <anonymous> has 195 lines; line 229: <anonymous> has 185 lines; line 415: <anonymous> has 143 lines; line 559: <anonymous> has 330 lines; line 704: <anonymous> has 72 lines (and 2 more)"
+              "note": "line 33: <anonymous> has 197 lines; line 231: <anonymous> has 185 lines; line 417: <anonymous> has 205 lines; line 623: <anonymous> has 330 lines; line 768: <anonymous> has 72 lines (and 2 more)"
             },
             {
               "name": "bindings/ts/src/Files.test.ts",
               "value": false,
               "target": null,
               "note": "line 9: <anonymous> has 244 lines; line 72: <anonymous> has 92 lines; line 254: <anonymous> has 117 lines; line 405: <anonymous> has 129 lines"
+            },
+            {
+              "name": "bindings/ts/src/Image.test.ts",
+              "value": false,
+              "target": null,
+              "note": "line 14: <anonymous> has 71 lines"
             },
             {
               "name": "bindings/ts/src/Sandbox.test.ts",
@@ -11216,7 +11330,7 @@
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": false,
               "target": null,
-              "note": "line 198: open has 215 lines; line 285: loop has 99 lines; line 561: session has 81 lines; line 851: create has 73 lines"
+              "note": "line 199: open has 252 lines; line 322: loop has 99 lines; line 616: session has 81 lines; line 913: create has 87 lines"
             },
             {
               "name": "bindings/ts/src/internal/Files.ts",
@@ -11372,7 +11486,7 @@
               "name": "src/sdk/root.zig",
               "value": false,
               "target": null,
-              "note": "line 2234: install has 113 lines"
+              "note": "line 2353: install has 113 lines"
             },
             {
               "name": "src/vm.zig",
@@ -11384,7 +11498,7 @@
               "name": "tests/sdk/parity.zig",
               "value": false,
               "target": null,
-              "note": "line 5: main has 73 lines"
+              "note": "line 5: main has 74 lines"
             },
             {
               "name": "tools/graph.zig",
@@ -11549,6 +11663,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
@@ -11586,12 +11706,6 @@
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bindings/rust/src/lib.test.rs",
               "value": true,
               "target": null,
               "note": null
@@ -11735,6 +11849,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -11784,12 +11904,6 @@
             },
             {
               "name": "bindings/ts/src/Files.ts",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bindings/ts/src/Image.test.ts",
               "value": true,
               "target": null,
               "note": null
@@ -11886,6 +12000,12 @@
             },
             {
               "name": "examples/os.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/replay.zig",
               "value": true,
               "target": null,
               "note": null
@@ -12540,9 +12660,9 @@
           "description": "Keep each line to 100 columns or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.6581196581196581,
+          "value": 0.6540084388185654,
           "item": null,
-          "score": 66,
+          "score": 65,
           "target": null,
           "default": null,
           "note": null,
@@ -12567,6 +12687,12 @@
               "value": false,
               "target": null,
               "note": "line 5: 109 columns; line 111: 109 columns; line 222: 111 columns"
+            },
+            {
+              "name": "bindings/rust/src/lib.test.rs",
+              "value": false,
+              "target": null,
+              "note": "line 577: 101 columns"
             },
             {
               "name": "bindings/rust/src/native.rs",
@@ -12599,10 +12725,16 @@
               "note": "line 17: 106 columns; line 22: 106 columns"
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": false,
+              "target": null,
+              "note": "line 24: 107 columns"
+            },
+            {
               "name": "bindings/ts/src/Cell.test.ts",
               "value": false,
               "target": null,
-              "note": "line 50: 104 columns; line 98: 158 columns; line 118: 105 columns; line 121: 103 columns; line 476: 101 columns (and 1 more)"
+              "note": "line 50: 104 columns; line 98: 158 columns; line 118: 105 columns; line 121: 103 columns; line 478: 101 columns (and 1 more)"
             },
             {
               "name": "bindings/ts/src/Files.test.ts",
@@ -12734,13 +12866,13 @@
               "name": "src/cell/cell.zig",
               "value": false,
               "target": null,
-              "note": "line 29: 104 columns; line 50: 113 columns; line 53: 113 columns; line 163: 115 columns; line 172: 101 columns (and 30 more)"
+              "note": "line 29: 104 columns; line 50: 113 columns; line 53: 113 columns; line 163: 115 columns; line 172: 101 columns (and 29 more)"
             },
             {
               "name": "src/cell/wasm.zig",
               "value": false,
               "target": null,
-              "note": "line 52: 101 columns; line 139: 108 columns; line 166: 123 columns; line 265: 145 columns; line 268: 121 columns (and 2 more)"
+              "note": "line 53: 101 columns; line 140: 108 columns; line 167: 123 columns; line 266: 145 columns; line 269: 121 columns (and 1 more)"
             },
             {
               "name": "src/compiler.zig",
@@ -12890,13 +13022,13 @@
               "name": "src/sdk/root.test.zig",
               "value": false,
               "target": null,
-              "note": "line 130: 105 columns; line 136: 117 columns; line 205: 108 columns; line 255: 103 columns; line 256: 108 columns (and 51 more)"
+              "note": "line 130: 105 columns; line 136: 117 columns; line 205: 108 columns; line 255: 103 columns; line 256: 108 columns (and 52 more)"
             },
             {
               "name": "src/sdk/root.zig",
               "value": false,
               "target": null,
-              "note": "line 526: 103 columns; line 561: 103 columns; line 564: 113 columns; line 877: 107 columns; line 1278: 103 columns (and 14 more)"
+              "note": "line 532: 103 columns; line 567: 103 columns; line 571: 113 columns; line 884: 107 columns; line 1071: 140 columns (and 18 more)"
             },
             {
               "name": "src/sdk/sqlite.zig",
@@ -12974,13 +13106,13 @@
               "name": "tests/sdk/parity.ts",
               "value": false,
               "target": null,
-              "note": "line 77: 103 columns; line 133: 101 columns; line 257: 112 columns; line 335: 104 columns; line 350: 103 columns (and 7 more)"
+              "note": "line 77: 103 columns; line 133: 101 columns; line 257: 112 columns; line 369: 104 columns; line 384: 103 columns (and 7 more)"
             },
             {
               "name": "tests/sdk/parity.zig",
               "value": false,
               "target": null,
-              "note": "line 11: 104 columns; line 25: 101 columns; line 51: 107 columns; line 111: 102 columns; line 134: 120 columns"
+              "note": "line 11: 104 columns; line 25: 101 columns; line 26: 105 columns; line 52: 107 columns; line 148: 109 columns (and 2 more)"
             },
             {
               "name": "tests/sdk/store.ts",
@@ -13163,6 +13295,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
@@ -13200,12 +13338,6 @@
             },
             {
               "name": "bindings/rust/src/lib.rs",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bindings/rust/src/lib.test.rs",
               "value": true,
               "target": null,
               "note": null
@@ -13554,6 +13686,12 @@
             },
             {
               "name": "examples/loop.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/replay.zig",
               "value": true,
               "target": null,
               "note": null
@@ -13962,7 +14100,7 @@
           "description": "Write each comment as a sentence that starts with a capital letter and ends with a full stop or a colon.",
           "kind": "check",
           "unit": null,
-          "value": 0.9910714285714286,
+          "value": 0.9911894273127754,
           "item": null,
           "score": 99,
           "target": null,
@@ -14124,6 +14262,12 @@
             },
             {
               "name": "bindings/rust/examples/providers.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/replay.rs",
               "value": true,
               "target": null,
               "note": null
@@ -14346,6 +14490,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -14586,6 +14736,12 @@
             },
             {
               "name": "examples/os.zig",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "examples/replay.zig",
               "value": true,
               "target": null,
               "note": null
@@ -15503,6 +15659,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -15888,7 +16050,7 @@
           "description": "Declare shapes with `type`, not `interface` (oxlint `typescript/consistent-type-definitions`).",
           "kind": "check",
           "unit": null,
-          "value": 0.9863013698630136,
+          "value": 0.9864864864864865,
           "item": null,
           "score": 99,
           "target": null,
@@ -15960,6 +16122,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -16344,9 +16512,9 @@
           "description": "Annotate arrays as `readonly T[]`. Keep an array mutable only where code mutates the binding or a function's result.",
           "kind": "check",
           "unit": null,
-          "value": 0.8082191780821918,
+          "value": 0.7972972972972973,
           "item": null,
-          "score": 81,
+          "score": 80,
           "target": null,
           "default": null,
           "note": null,
@@ -16365,6 +16533,12 @@
               "value": false,
               "target": null,
               "note": "line 12: string[]"
+            },
+            {
+              "name": "bindings/ts/src/Cell.ts",
+              "value": false,
+              "target": null,
+              "note": "line 187: Answer[]"
             },
             {
               "name": "bindings/ts/src/Files.ts",
@@ -16493,6 +16667,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -16530,12 +16710,6 @@
             },
             {
               "name": "bindings/ts/src/Cell.test.ts",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "bindings/ts/src/Cell.ts",
               "value": true,
               "target": null,
               "note": null
@@ -16866,6 +17040,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -17256,7 +17436,7 @@
           "description": "Use `import type` and `export type` for type-only imports and exports.",
           "kind": "check",
           "unit": null,
-          "value": 0.958904109589041,
+          "value": 0.9594594594594594,
           "item": null,
           "score": 96,
           "target": null,
@@ -17340,6 +17520,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -17783,6 +17969,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -18168,7 +18360,7 @@
           "description": "Default option bags in the signature (`options: fn.Options = {}`), not with `options?`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9452054794520548,
+          "value": 0.9459459459459459,
           "item": null,
           "score": 95,
           "target": null,
@@ -18258,6 +18450,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -18695,6 +18893,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -19080,7 +19284,7 @@
           "description": "Give each function at most two positional parameters, a receiver and then an options bag (oxlint `eslint/max-params`).",
           "kind": "check",
           "unit": null,
-          "value": 0.863013698630137,
+          "value": 0.8648648648648649,
           "item": null,
           "score": 86,
           "target": null,
@@ -19106,7 +19310,7 @@
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": false,
               "target": null,
-              "note": "line 414: Function 'validateInput' has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
+              "note": "line 469: Function 'validateInput' has too many parameters (3). Maximum allowed is 2. (eslint(max-params)) (and 2 more)"
             },
             {
               "name": "bindings/ts/src/internal/Files.ts",
@@ -19206,6 +19410,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -19536,7 +19746,7 @@
           "description": "Do not destructure parameters in the signature. Take each parameter whole and destructure it in the body.",
           "kind": "check",
           "unit": null,
-          "value": 0.8767123287671232,
+          "value": 0.8783783783783784,
           "item": null,
           "score": 88,
           "target": null,
@@ -19562,7 +19772,7 @@
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": false,
               "target": null,
-              "note": "line 678: function destructures a parameter"
+              "note": "line 733: function destructures a parameter"
             },
             {
               "name": "bindings/ts/src/internal/Journal.ts",
@@ -19656,6 +19866,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -19992,7 +20208,7 @@
           "description": "Avoid nested ternaries. Use an IIFE with early returns (oxlint `eslint/no-nested-ternary`).",
           "kind": "check",
           "unit": null,
-          "value": 0.958904109589041,
+          "value": 0.9594594594594594,
           "item": null,
           "score": 96,
           "target": null,
@@ -20006,7 +20222,7 @@
               "name": "bindings/ts/src/internal/Engine.ts",
               "value": false,
               "target": null,
-              "note": "line 833: Do not nest ternary expressions. (eslint(no-nested-ternary))"
+              "note": "line 895: Do not nest ternary expressions. (eslint(no-nested-ternary))"
             },
             {
               "name": "bindings/ts/src/internal/Wasm.ts",
@@ -20076,6 +20292,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -20514,6 +20736,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -20975,6 +21203,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -21426,6 +21660,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -21887,6 +22127,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -22338,6 +22584,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -22925,6 +23177,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
@@ -23195,6 +23453,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
@@ -23460,6 +23724,12 @@
             },
             {
               "name": "bindings/rust/examples/providers.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/replay.rs",
               "value": true,
               "target": null,
               "note": null
@@ -23872,7 +24142,7 @@
           "description": "Keep each sentence in a paragraph to 25 words or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.8198757763975155,
+          "value": 0.8209876543209876,
           "item": null,
           "score": 82,
           "target": null,
@@ -24154,6 +24424,12 @@
             },
             {
               "name": "site/src/content/errors.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "site/src/content/exec-spawn.md",
               "value": true,
               "target": null,
               "note": null
@@ -24856,9 +25132,9 @@
           "description": "Keep each paragraph to about 40 words, and never more than 50.",
           "kind": "check",
           "unit": null,
-          "value": 0.7763975155279503,
+          "value": 0.7654320987654321,
           "item": null,
-          "score": 78,
+          "score": 77,
           "target": null,
           "default": null,
           "note": null,
@@ -24921,6 +25197,12 @@
               "note": "line 12: 54 words (limit 50): \"Every run also has fixed caps. A run and the actions and nested runs it starts …\""
             },
             {
+              "name": "site/src/content/manual.md",
+              "value": false,
+              "target": null,
+              "note": "line 272: 68 words (limit 50): \"Rebuild a deterministic cell from its answers.  …  returns each call the cell s…\""
+            },
+            {
               "name": "site/src/content/messages.md",
               "value": false,
               "target": null,
@@ -24931,6 +25213,12 @@
               "value": false,
               "target": null,
               "note": "line 121: 55 words (limit 50): \"A claim without a reply means the process died after the claim, the transport f…\""
+            },
+            {
+              "name": "site/src/content/snapshots.md",
+              "value": false,
+              "target": null,
+              "note": "line 13: 53 words (limit 50): \"Restore with the release that wrote the snapshot. A snapshot moves between the …\""
             },
             {
               "name": "specs/core/001-execution/README.md",
@@ -25161,6 +25449,12 @@
               "note": null
             },
             {
+              "name": "site/src/content/exec-spawn.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "site/src/content/faq.md",
               "value": true,
               "target": null,
@@ -25204,12 +25498,6 @@
             },
             {
               "name": "site/src/content/libraries.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "site/src/content/manual.md",
               "value": true,
               "target": null,
               "note": null
@@ -25270,12 +25558,6 @@
             },
             {
               "name": "site/src/content/slices.md",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "site/src/content/snapshots.md",
               "value": true,
               "target": null,
               "note": null
@@ -25840,7 +26122,7 @@
           "description": "Keep each paragraph to six sentences or fewer.",
           "kind": "check",
           "unit": null,
-          "value": 0.9813664596273292,
+          "value": 0.9814814814814815,
           "item": null,
           "score": 98,
           "target": null,
@@ -25972,6 +26254,12 @@
             },
             {
               "name": "site/src/content/errors.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "site/src/content/exec-spawn.md",
               "value": true,
               "target": null,
               "note": null
@@ -26824,7 +27112,7 @@
           "description": "Use the active voice. Avoid passive phrases such as \"is processed\" (write-good `passive`).",
           "kind": "check",
           "unit": null,
-          "value": 0.8819875776397516,
+          "value": 0.8765432098765432,
           "item": null,
           "score": 88,
           "target": null,
@@ -26850,7 +27138,13 @@
               "name": "site/src/content/errors.md",
               "value": false,
               "target": null,
-              "note": "line 21: \"was revoked\" may be passive voice (and 2 more)"
+              "note": "line 21: \"was revoked\" may be passive voice (and 3 more)"
+            },
+            {
+              "name": "site/src/content/exec-spawn.md",
+              "value": false,
+              "target": null,
+              "note": "line 12: \"is supplied\" may be passive voice"
             },
             {
               "name": "site/src/content/network.md",
@@ -27808,7 +28102,7 @@
           "description": "Use the short word instead of a wordy phrase, such as \"to\" for \"in order to\" (write-good `tooWordy`).",
           "kind": "check",
           "unit": null,
-          "value": 0.4409937888198758,
+          "value": 0.4444444444444444,
           "item": null,
           "score": 44,
           "target": null,
@@ -27828,7 +28122,7 @@
               "name": "site/src/content/concepts.md",
               "value": false,
               "target": null,
-              "note": "line 14: \"implement\" is wordy or unneeded"
+              "note": "line 15: \"implement\" is wordy or unneeded"
             },
             {
               "name": "site/src/content/custom-tools.md",
@@ -28443,6 +28737,12 @@
               "note": null
             },
             {
+              "name": "site/src/content/exec-spawn.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "site/src/content/faq.md",
               "value": true,
               "target": null,
@@ -28792,9 +29092,9 @@
           "description": "Avoid weasel words such as \"very\" (write-good `weasel`).",
           "kind": "check",
           "unit": null,
-          "value": 0.7639751552795031,
+          "value": 0.7654320987654321,
           "item": null,
-          "score": 76,
+          "score": 77,
           "target": null,
           "default": null,
           "note": null,
@@ -28806,7 +29106,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 24: \"several\" is a weasel word"
+              "note": "line 38: \"several\" is a weasel word"
             },
             {
               "name": "site/src/content/guest-tools.md",
@@ -29128,6 +29428,12 @@
             },
             {
               "name": "site/src/content/errors.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "site/src/content/exec-spawn.md",
               "value": true,
               "target": null,
               "note": null
@@ -29890,6 +30196,12 @@
             },
             {
               "name": "site/src/content/errors.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "site/src/content/exec-spawn.md",
               "value": true,
               "target": null,
               "note": null
@@ -30760,7 +31072,7 @@
           "description": "Use precise verbs such as \"returns\" or \"reports\", not get, give, hand, know, say, see, or tell.",
           "kind": "check",
           "unit": null,
-          "value": 0.7950310559006211,
+          "value": 0.7962962962962963,
           "item": null,
           "score": 80,
           "target": null,
@@ -30774,7 +31086,7 @@
               "name": "README.md",
               "value": false,
               "target": null,
-              "note": "line 303: Conversational verb: \"sees\""
+              "note": "line 203: Conversational verb: \"sees\""
             },
             {
               "name": "site/README.md",
@@ -30798,7 +31110,7 @@
               "name": "site/src/content/errors.md",
               "value": false,
               "target": null,
-              "note": "line 116: Conversational verb: \"sees\""
+              "note": "line 118: Conversational verb: \"sees\""
             },
             {
               "name": "site/src/content/faq.md",
@@ -31042,6 +31354,12 @@
             },
             {
               "name": "site/src/content/environment.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "site/src/content/exec-spawn.md",
               "value": true,
               "target": null,
               "note": null
@@ -31744,9 +32062,9 @@
           "description": "Use the imperative, simple present, simple past, or simple future. Do not use a progressive or perfect form.",
           "kind": "check",
           "unit": null,
-          "value": 0.906832298136646,
+          "value": 0.9012345679012346,
           "item": null,
-          "score": 91,
+          "score": 90,
           "target": null,
           "default": null,
           "note": null,
@@ -31754,6 +32072,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "site/src/content/exec-spawn.md",
+              "value": false,
+              "target": null,
+              "note": "line 177: Possible progressive: \"is missing\""
+            },
             {
               "name": "site/src/content/limits.md",
               "value": false,
@@ -32847,6 +33171,12 @@
               "note": null
             },
             {
+              "name": "site/src/content/exec-spawn.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "site/src/content/faq.md",
               "value": true,
               "target": null,
@@ -33826,6 +34156,12 @@
             },
             {
               "name": "site/src/content/errors.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "site/src/content/exec-spawn.md",
               "value": true,
               "target": null,
               "note": null
@@ -34815,6 +35151,12 @@
               "note": null
             },
             {
+              "name": "site/src/content/exec-spawn.md",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "site/src/content/faq.md",
               "value": true,
               "target": null,
@@ -35680,7 +36022,7 @@
           "description": "Start each TypeScript file with a TSDoc `@module` comment that describes its responsibility. Start each Rust file with a `//!` comment that describes the module's responsibility.",
           "kind": "check",
           "unit": null,
-          "value": 0.6228070175438597,
+          "value": 0.6206896551724138,
           "item": null,
           "score": 62,
           "target": null,
@@ -35722,6 +36064,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": false,
+              "target": null,
+              "note": "no TSDoc `@module` comment before the first statement"
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": false,
               "target": null,
               "note": "no TSDoc `@module` comment before the first statement"
@@ -36207,6 +36555,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
@@ -36388,7 +36742,7 @@
           "description": "Document every export with TSDoc. Overloads share the comment on the first signature.",
           "kind": "check",
           "unit": null,
-          "value": 0.9452054794520548,
+          "value": 0.9459459459459459,
           "item": null,
           "score": 95,
           "target": null,
@@ -36402,7 +36756,7 @@
               "name": "bindings/ts/src/index.ts",
               "value": false,
               "target": null,
-              "note": "line 5: Errors (and 15 more)"
+              "note": "line 5: Errors (and 16 more)"
             },
             {
               "name": "bindings/ts/src/lite/Sandbox.ts",
@@ -36478,6 +36832,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -36844,7 +37204,7 @@
           "description": "Document every property of an exported type with TSDoc.",
           "kind": "check",
           "unit": null,
-          "value": 0.9452054794520548,
+          "value": 0.9459459459459459,
           "item": null,
           "score": 95,
           "target": null,
@@ -36934,6 +37294,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -37455,7 +37821,7 @@
               "name": "src/sdk/root.test.zig",
               "value": false,
               "target": null,
-              "note": "unit tests: 46"
+              "note": "unit tests: 47"
             },
             {
               "name": "src/sdk/sqlite.test.zig",
@@ -37986,7 +38352,7 @@
               "name": "bindings/ts/src/Cell.test.ts",
               "value": false,
               "target": null,
-              "note": "line 299: Unexpected use of 'setTimeout'. (eslint(no-restricted-globals))"
+              "note": "line 301: Unexpected use of 'setTimeout'. (eslint(no-restricted-globals))"
             },
             {
               "name": "bindings/ts/src/Cell.test-d.ts",
@@ -38326,6 +38692,12 @@
             },
             {
               "name": "bindings/rust/examples/providers.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/rust/examples/replay.rs",
               "value": true,
               "target": null,
               "note": null
@@ -39024,6 +39396,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "c4b8309",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "462fade",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "476c1e6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "4a76ee6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5dc8bce",
               "value": true,
               "target": null,
@@ -39295,30 +39691,6 @@
             },
             {
               "name": "abd2a36",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5e6c796",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "934955c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "eac3189",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ee3a3e7",
               "value": true,
               "target": null,
               "note": null
@@ -39342,6 +39714,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "c4b8309",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "462fade",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "476c1e6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "4a76ee6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5dc8bce",
               "value": true,
               "target": null,
@@ -39613,30 +40009,6 @@
             },
             {
               "name": "abd2a36",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5e6c796",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "934955c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "eac3189",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ee3a3e7",
               "value": true,
               "target": null,
               "note": null
@@ -39660,6 +40032,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "c4b8309",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "462fade",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "476c1e6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "4a76ee6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5dc8bce",
               "value": true,
               "target": null,
@@ -39931,30 +40327,6 @@
             },
             {
               "name": "abd2a36",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5e6c796",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "934955c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "eac3189",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ee3a3e7",
               "value": true,
               "target": null,
               "note": null
@@ -39978,6 +40350,30 @@
           "rollup": null,
           "items": [
             {
+              "name": "c4b8309",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "462fade",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "476c1e6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "4a76ee6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5dc8bce",
               "value": true,
               "target": null,
@@ -40249,30 +40645,6 @@
             },
             {
               "name": "abd2a36",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "5e6c796",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "934955c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "eac3189",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ee3a3e7",
               "value": true,
               "target": null,
               "note": null
@@ -40362,6 +40734,30 @@
               "note": "body's lines must not be longer than 100 characters: feat(sdk)!: build and validate runtime images in every SDK (and 1 more)"
             },
             {
+              "name": "c4b8309",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "462fade",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "476c1e6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "4a76ee6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "5dc8bce",
               "value": true,
               "target": null,
@@ -40570,30 +40966,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "5e6c796",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "934955c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "eac3189",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ee3a3e7",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -40613,6 +40985,30 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "c4b8309",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "462fade",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "476c1e6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "4a76ee6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "5dc8bce",
               "value": true,
@@ -40888,30 +41284,6 @@
               "value": true,
               "target": null,
               "note": null
-            },
-            {
-              "name": "5e6c796",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "934955c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "eac3189",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ee3a3e7",
-              "value": true,
-              "target": null,
-              "note": null
             }
           ]
         },
@@ -40931,6 +41303,24 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "c4b8309",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "462fade",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "476c1e6",
+              "value": true,
+              "target": null,
+              "note": null
+            },
             {
               "name": "5dc8bce",
               "value": true,
@@ -41202,28 +41592,10 @@
               "note": null
             },
             {
-              "name": "5e6c796",
-              "value": true,
+              "name": "4a76ee6",
+              "value": null,
               "target": null,
-              "note": null
-            },
-            {
-              "name": "934955c",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "eac3189",
-              "value": true,
-              "target": null,
-              "note": null
-            },
-            {
-              "name": "ee3a3e7",
-              "value": true,
-              "target": null,
-              "note": null
+              "note": "no known verb form for the opening word: replay"
             },
             {
               "name": "90036e4",
@@ -41325,7 +41697,7 @@
           "description": "Do not let sibling modules use each other in a circle.",
           "kind": "check",
           "unit": null,
-          "value": 0.5784313725490197,
+          "value": 0.5825242718446602,
           "item": null,
           "score": 58,
           "target": null,
@@ -41679,6 +42051,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -42116,6 +42494,12 @@
               "note": "source scanner: build-defined Zig import sdk"
             },
             {
+              "name": "examples/replay.zig",
+              "value": null,
+              "target": null,
+              "note": "source scanner: build-defined Zig import sdk"
+            },
+            {
               "name": "examples/sdk.zig",
               "value": null,
               "target": null,
@@ -42458,6 +42842,12 @@
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": null,
               "target": null,
@@ -42614,6 +43004,12 @@
               "note": "TypeScript source program"
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -42723,6 +43119,12 @@
             },
             {
               "name": "examples/network.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/replay.zig",
               "value": true,
               "target": null,
               "note": "source scanner"
@@ -43634,6 +44036,12 @@
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": null,
               "target": null,
@@ -43677,9 +44085,9 @@
           "description": "Keep a type's fields private to its module. Code outside may read a value, but not write, index, or call a method on a field.",
           "kind": "check",
           "unit": null,
-          "value": 0.9583333333333334,
+          "value": 0.9466666666666667,
           "item": null,
-          "score": 96,
+          "score": 95,
           "target": null,
           "default": null,
           "note": null,
@@ -43687,6 +44095,12 @@
           "weight": 1,
           "rollup": null,
           "items": [
+            {
+              "name": "bindings/rust/src/lib.rs",
+              "value": false,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: `SpawnOptions.deterministic` in bindings/rust/src/lib.rs accessed at `bindings/rust/src/lib.rs:607`, `bindings/rust/src/lib.rs:617` | `SpawnOptions.answers` in bindings/rust/src/lib.rs accessed at `bindings/rust/src/lib.rs:607`, `bindings/rust/src/lib.rs:619`"
+            },
             {
               "name": "bindings/rust/src/run.rs",
               "value": false,
@@ -43703,7 +44117,7 @@
               "name": "src/sdk/root.zig",
               "value": false,
               "target": null,
-              "note": "source scanner: `Policy.branch` in src/sdk/root.zig accessed at `src/sdk/root.zig:2467` | `Policy.meter` in src/sdk/root.zig accessed at `src/sdk/root.zig:3265` | `Policy.parent_tree` in src/sdk/root.zig accessed at `src/sdk/root.zig:3266` | `Policy.depth` in src/sdk/root.zig accessed at `src/sdk/root.zig:3267` | `Job.policy` in src/sdk/root.zig accessed at `src/sdk/root.zig:1821`, `src/sdk/root.zig:1962` | `Job.wake` in src/sdk/root.zig accessed at `src/sdk/root.zig:1962`"
+              "note": "source scanner: `Policy.branch` in src/sdk/root.zig accessed at `src/sdk/root.zig:2586` | `Policy.meter` in src/sdk/root.zig accessed at `src/sdk/root.zig:3389` | `Policy.parent_tree` in src/sdk/root.zig accessed at `src/sdk/root.zig:3390` | `Policy.depth` in src/sdk/root.zig accessed at `src/sdk/root.zig:3391` | `Job.policy` in src/sdk/root.zig accessed at `src/sdk/root.zig:1940`, `src/sdk/root.zig:2081` | `Job.wake` in src/sdk/root.zig accessed at `src/sdk/root.zig:2081`"
             },
             {
               "name": ".github/changes.ts",
@@ -43803,6 +44217,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": "TypeScript source program"
@@ -43917,6 +44337,12 @@
             },
             {
               "name": "examples/network.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/replay.zig",
               "value": true,
               "target": null,
               "note": "source scanner"
@@ -44154,12 +44580,6 @@
               "value": null,
               "target": null,
               "note": "scanner, Cargo default features and configured target: ambiguous type name BuildOptions"
-            },
-            {
-              "name": "bindings/rust/src/lib.rs",
-              "value": null,
-              "target": null,
-              "note": "scanner, Cargo default features and configured target: unresolved receiver of context at bindings/rust/src/session.rs:55"
             },
             {
               "name": "bindings/rust/src/listeners.rs",
@@ -44810,6 +45230,12 @@
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": null,
               "target": null,
@@ -44853,7 +45279,7 @@
           "description": "Give each module a narrow interface. Show seven functions or fewer, or hide more than the module shows.",
           "kind": "check",
           "unit": null,
-          "value": 0.9552238805970149,
+          "value": 0.9558823529411765,
           "item": null,
           "score": 96,
           "target": null,
@@ -45020,6 +45446,12 @@
               "note": "TypeScript source program"
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": "TypeScript source program"
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -45177,6 +45609,12 @@
             },
             {
               "name": "examples/os.zig",
+              "value": true,
+              "target": null,
+              "note": "source scanner"
+            },
+            {
+              "name": "examples/replay.zig",
               "value": true,
               "target": null,
               "note": "source scanner"
@@ -45986,6 +46424,12 @@
               "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": null,
+              "target": null,
+              "note": "scanner, Cargo default features and configured target: not a verified Cargo production input"
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": null,
               "target": null,
@@ -46095,6 +46539,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -46485,7 +46935,7 @@
           "description": "Import module-shaped files, such as `./Store.js`, as namespaces (`import * as Store`). Types and components may use named imports.",
           "kind": "check",
           "unit": null,
-          "value": 0.9315068493150684,
+          "value": 0.9324324324324325,
           "item": null,
           "score": 93,
           "target": null,
@@ -46581,6 +47031,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -46941,7 +47397,7 @@
           "description": "Import Node built-ins as namespaces (`import * as fs from 'node:fs'`).",
           "kind": "check",
           "unit": null,
-          "value": 0.863013698630137,
+          "value": 0.8648648648648649,
           "item": null,
           "score": 86,
           "target": null,
@@ -47067,6 +47523,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -47397,7 +47859,7 @@
           "description": "Re-export modules as namespaces (`export * as Store`). Do not flatten them into a barrel with `export *` or `export { … } from`.",
           "kind": "check",
           "unit": null,
-          "value": 0.9726027397260274,
+          "value": 0.972972972972973,
           "item": null,
           "score": 97,
           "target": null,
@@ -47475,6 +47937,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -47853,7 +48321,7 @@
           "description": "Use static imports. Use a dynamic import only at a real runtime or bundle boundary.",
           "kind": "check",
           "unit": null,
-          "value": 0.958904109589041,
+          "value": 0.9594594594594594,
           "item": null,
           "score": 96,
           "target": null,
@@ -47937,6 +48405,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -48375,6 +48849,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -48836,6 +49316,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -49287,6 +49773,12 @@
             },
             {
               "name": "bindings/ts/examples/os.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
               "value": true,
               "target": null,
               "note": null
@@ -49748,6 +50240,12 @@
               "note": null
             },
             {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/ts/examples/store.ts",
               "value": true,
               "target": null,
@@ -50133,9 +50631,9 @@
           "description": "Keep only constants at module scope. Do not use a module-scope `let` or an empty `Map` or `Set` cache.",
           "kind": "check",
           "unit": null,
-          "value": 0.821917808219178,
+          "value": 0.8108108108108109,
           "item": null,
-          "score": 82,
+          "score": 81,
           "target": null,
           "default": null,
           "note": null,
@@ -50196,6 +50694,12 @@
               "value": false,
               "target": null,
               "note": "line 5: await using sandbox at module scope"
+            },
+            {
+              "name": "bindings/ts/examples/replay.ts",
+              "value": false,
+              "target": null,
+              "note": "line 4: await using sandbox at module scope"
             },
             {
               "name": "bindings/ts/examples/store.ts",
@@ -50786,6 +51290,12 @@
               "note": null
             },
             {
+              "name": "bindings/rust/examples/replay.rs",
+              "value": true,
+              "target": null,
+              "note": null
+            },
+            {
               "name": "bindings/rust/examples/sandbox.rs",
               "value": true,
               "target": null,
@@ -50970,7 +51480,7 @@
       "subject": null,
       "metric": "assertion-density",
       "item": null,
-      "items": 154,
+      "items": 156,
       "value": 0,
       "target": 2,
       "gain": 4
@@ -51030,7 +51540,7 @@
       "subject": null,
       "metric": "module-docs",
       "item": null,
-      "items": 43,
+      "items": 44,
       "value": false,
       "target": true,
       "gain": 2
@@ -51041,7 +51551,7 @@
       "metric": "js-bytes",
       "item": null,
       "items": 1,
-      "value": 863707,
+      "value": 863802,
       "target": 780000,
       "gain": 2
     },
@@ -51051,7 +51561,7 @@
       "metric": "ts-bytes",
       "item": null,
       "items": 1,
-      "value": 883355,
+      "value": 883452,
       "target": 796000,
       "gain": 2
     },
@@ -51101,19 +51611,9 @@
       "metric": "wasm-size",
       "item": null,
       "items": 1,
-      "value": 474050,
+      "value": 474064,
       "target": 275000,
       "gain": 2
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "weasel-words",
-      "item": null,
-      "items": 38,
-      "value": false,
-      "target": true,
-      "gain": 1
     },
     {
       "category": "configuration",
@@ -51146,6 +51646,46 @@
       "gain": 1
     },
     {
+      "category": "documentation",
+      "subject": null,
+      "metric": "paragraph-words",
+      "item": null,
+      "items": 38,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "documentation",
+      "subject": null,
+      "metric": "weasel-words",
+      "item": null,
+      "items": 38,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "correctness",
+      "subject": null,
+      "metric": "swallowed-errors",
+      "item": null,
+      "items": 4,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
+      "category": "style",
+      "subject": null,
+      "metric": "line-length",
+      "item": null,
+      "items": 82,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
       "category": "testing",
       "subject": null,
       "metric": "sleeps",
@@ -51156,21 +51696,11 @@
       "gain": 1
     },
     {
-      "category": "style",
+      "category": "architecture",
       "subject": null,
-      "metric": "line-length",
+      "metric": "module-state",
       "item": null,
-      "items": 80,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "paragraph-words",
-      "item": null,
-      "items": 36,
+      "items": 14,
       "value": false,
       "target": true,
       "gain": 1
@@ -51186,31 +51716,11 @@
       "gain": 1
     },
     {
-      "category": "architecture",
-      "subject": null,
-      "metric": "module-state",
-      "item": null,
-      "items": 13,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
       "category": "documentation",
       "subject": null,
       "metric": "sentence-words",
       "item": null,
       "items": 29,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "correctness",
-      "subject": null,
-      "metric": "swallowed-errors",
-      "item": null,
-      "items": 3,
       "value": false,
       "target": true,
       "gain": 1
@@ -51240,7 +51750,7 @@
       "subject": null,
       "metric": "function-length",
       "item": null,
-      "items": 48,
+      "items": 50,
       "value": false,
       "target": true,
       "gain": 1
@@ -51250,7 +51760,7 @@
       "subject": null,
       "metric": "mutable-arrays",
       "item": null,
-      "items": 14,
+      "items": 15,
       "value": false,
       "target": true,
       "gain": 1
@@ -51260,7 +51770,7 @@
       "subject": null,
       "metric": "passive-voice",
       "item": null,
-      "items": 19,
+      "items": 20,
       "value": false,
       "target": true,
       "gain": 1
@@ -51276,6 +51786,16 @@
       "gain": 1
     },
     {
+      "category": "documentation",
+      "subject": null,
+      "metric": "verb-tenses",
+      "item": null,
+      "items": 16,
+      "value": false,
+      "target": true,
+      "gain": 1
+    },
+    {
       "category": "style",
       "subject": null,
       "metric": "positional-parameters",
@@ -51284,59 +51804,18 @@
       "value": false,
       "target": true,
       "gain": 1
-    },
-    {
-      "category": "documentation",
-      "subject": null,
-      "metric": "verb-tenses",
-      "item": null,
-      "items": 15,
-      "value": false,
-      "target": true,
-      "gain": 1
-    },
-    {
-      "category": "benchmarks",
-      "subject": null,
-      "metric": "native",
-      "item": "session-cold",
-      "items": 1,
-      "value": 742000,
-      "target": 600000,
-      "gain": 1
-    },
-    {
-      "category": "benchmarks",
-      "subject": null,
-      "metric": "native",
-      "item": "memory-u8-1MiB",
-      "items": 1,
-      "value": 1789000,
-      "target": 1500000,
-      "gain": 1
-    },
-    {
-      "category": "benchmarks",
-      "subject": null,
-      "metric": "native",
-      "item": "memory-live-1000",
-      "items": 1,
-      "value": 1377000,
-      "target": 1200000,
-      "gain": 1
-    },
-    {
-      "category": "benchmarks",
-      "subject": null,
-      "metric": "native",
-      "item": "session-numeric",
-      "items": 1,
-      "value": 640000,
-      "target": 600000,
-      "gain": 1
     }
   ],
   "changes": [
+    {
+      "category": "wasm",
+      "subject": null,
+      "metric": "ts-bytes",
+      "item": null,
+      "change": "worse",
+      "before": 883410,
+      "after": 883452
+    },
     {
       "category": "cells",
       "subject": null,
@@ -51353,7 +51832,7 @@
       "item": null,
       "change": "new",
       "before": null,
-      "after": 474050
+      "after": 474064
     },
     {
       "category": "correctness",
@@ -52325,16 +52804,7 @@
       "item": null,
       "change": "better",
       "before": 863836,
-      "after": 863707
-    },
-    {
-      "category": "wasm",
-      "subject": null,
-      "metric": "ts-bytes",
-      "item": null,
-      "change": "better",
-      "before": 883410,
-      "after": 883355
+      "after": 863802
     }
   ],
   "comparison": null
