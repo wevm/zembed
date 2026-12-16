@@ -548,7 +548,6 @@ brush/compat/builtins/mapfile/37 stdout
 brush/compat/builtins/mapfile/39 stdout
 brush/compat/builtins/printf/77 stdout
 brush/compat/builtins/printf/82 stdout
-brush/compat/builtins/pushd_popd_dirs/9 stdout
 brush/compat/builtins/pushd_popd_dirs/17 stdout
 brush/compat/builtins/pwd/1 stdout
 brush/compat/builtins/pwd/2 stdout
@@ -568,7 +567,6 @@ brush/compat/builtins/read/79 stdout
 brush/compat/builtins/read/80 stdout
 brush/compat/builtins/read/83 stdout
 brush/compat/builtins/readonly/8 stdout
-brush/compat/builtins/return/1 stdout
 brush/compat/builtins/return/15 stdout
 brush/compat/builtins/return/16 stdout
 brush/compat/builtins/shift/3 stdout
@@ -669,7 +667,6 @@ brush/compat/nameref/228 stdout
 brush/compat/options/bash_xtracefd/0 stdout,files
 brush/compat/options/bash_xtracefd/1 stdout,files
 brush/compat/options/bash_xtracefd/2 stdout,files
-brush/compat/options/bash_xtracefd/6 status,stdout
 brush/compat/options/errtrace/2 stdout
 brush/compat/options/errtrace/5 stdout
 brush/compat/options/extdebug/15 stdout

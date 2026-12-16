@@ -40,7 +40,8 @@ pub const max_frames = 4096;
 
 /// Where bytes written to a descriptor go.
 pub const Out = struct {
-    kind: enum { capture, file, discard },
+    /// `full` is /dev/full, which refuses every write as a full disk does.
+    kind: enum { capture, file, discard, full },
     data: std.ArrayList(u8) = .empty,
     path: Bytes = "",
     /// A pipe to a later command. Past `pipe_limit` bytes its writer receives SIGPIPE, as a
@@ -48,6 +49,8 @@ pub const Out = struct {
     pipe: bool = false,
     /// The write end of a kernel pipe, which the kernel frees.
     shared: bool = false,
+    /// A write to /dev/full failed since the command started.
+    failed: bool = false,
 };
 
 /// The long options bash accepts at invocation.
@@ -531,6 +534,7 @@ pub const Shell = struct {
         assert(o.data.items.len <= std.math.maxInt(u32));
         switch (o.kind) {
             .discard => {},
+            .full => o.failed = true,
             .capture => {
                 if (o.pipe and o.data.items.len + bytes.len > pipe_limit) {
                     // The reader takes what the pipe holds, and the rest raises SIGPIPE.
@@ -701,7 +705,7 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         const tree = sh.tree orelse return null;
         const full = sh.resolve(a, path) catch return null;
-        const system = for ([_]Bytes{ "/", "/dev", "/dev/null", "/tmp", "/usr" }) |p| {
+        const system = for ([_]Bytes{ "/", "/dev", "/dev/null", "/dev/full", "/tmp", "/usr" }) |p| {
             if (std.mem.eql(u8, full, p)) break true;
         } else false;
         if (system) return sh.stat(a, full);
@@ -759,9 +763,10 @@ pub const Shell = struct {
         // The system directories exist outside the volume, as on the machine bash ran on.
         for ([_]Bytes{ "/", "/dev", "/tmp", "/usr" }) |dir| if (std.mem.eql(u8, full, dir)) {
             const sticky: u32 = if (std.mem.eql(u8, dir, "/tmp")) 0o1777 else 0o755;
-            return .{ .whole = true, .meta = .{ .mode = files.mode_directory | sticky, .nlink = 2 } };
+            const mode = files.mode_directory | sticky;
+            return .{ .whole = true, .meta = .{ .mode = mode, .nlink = 2 } };
         };
-        if (std.mem.eql(u8, full, "/dev/null")) return .{};
+        if (std.mem.eql(u8, full, "/dev/null") or std.mem.eql(u8, full, "/dev/full")) return .{};
         return tree.apply(sh.access_(), .{ .op = .stat, .path = full }) catch null;
     }
 
@@ -2715,9 +2720,10 @@ pub const Shell = struct {
             if (op == .both or op == .both_append) try sh.setFd(index, 2, sh.env.fds[from]);
             return;
         }
-        if (std.mem.eql(u8, path, "/dev/null") or std.mem.eql(u8, path, "/dev/tty")) {
+        const device = std.mem.eql(u8, path, "/dev/full");
+        if (device or std.mem.eql(u8, path, "/dev/null") or std.mem.eql(u8, path, "/dev/tty")) {
             const open: Open = if (op == .read) .{ .in = try sh.newIn(index, "") } else .{
-                .out = try sh.newOut(index, .discard, ""),
+                .out = try sh.newOut(index, if (device) .full else .discard, ""),
             };
             try sh.setFd(index, fd, open);
             if (op == .both or op == .both_append) try sh.setFd(index, 2, open);
@@ -3320,7 +3326,7 @@ pub const Shell = struct {
                 sh.special_error = false;
                 const status = try b(sh, index, argv);
                 if (status) |s| {
-                    sh.status = s;
+                    sh.status = sh.checkWrite(name, s);
                     const frames = sh.frames.items;
                     if (frames.len > index and frames[index].kind == .exec) sh.pop();
                     if (options.functions) sh.specialFails(name, s);
@@ -3329,6 +3335,25 @@ pub const Shell = struct {
             };
         }
         return sh.external(index, argv);
+    }
+
+    /// Reports a builtin's failed write to /dev/full, as bash's sh_chkwrite does. The
+    /// builtin then fails, except pushd and popd, which ignore the status of their listing.
+    fn checkWrite(sh: *Shell, name: Bytes, status: u8) u8 {
+        assert(sh.frames.items.len <= max_frames);
+        assert(name.len > 0);
+        const open = sh.env.fds[1] orelse return status;
+        const o = switch (open) {
+            .out => |o| o,
+            .both => |b| b.out,
+            .in => return status,
+        };
+        if (o.kind != .full or !o.failed) return status;
+        o.failed = false;
+        if (status != 0) return status;
+        sh.report("{s}: write error: No space left on device", .{name});
+        const listing = std.mem.eql(u8, name, "pushd") or std.mem.eql(u8, name, "popd");
+        return if (listing) 0 else 1;
     }
 
     /// POSIX ends a non-interactive shell when a special builtin fails. bash 5.3 ends it for a
