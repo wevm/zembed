@@ -636,12 +636,6 @@ utils/tail/basic/6 status,stdout
 utils/tail/basic/7 status,stdout
 utils/tail/basic/8 status,stdout
 utils/tail/basic/10 stdout
-utils/tr/basic/15 status,stdout
-utils/tr/basic/21 stdout
-utils/tr/basic/22 stdout
-utils/tr/basic/23 stdout
-utils/tr/basic/24 stdout
-utils/tr/basic/25 stdout
 utils/uniq/basic/6 status,stdout
 utils/uniq/basic/7 status,stdout
 utils/uniq/basic/8 status,stdout

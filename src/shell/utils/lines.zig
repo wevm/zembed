@@ -11,8 +11,8 @@ const blank = " \t";
 const max_input = 16 << 20;
 
 pub const names = [_]Str{
-    "sort", "uniq", "wc",     "head",     "tail", "tr",     "rev",
-    "tac",  "nl",   "expand", "unexpand", "fold", "column", "fmt",
+    "sort", "uniq",   "wc",       "head", "tail",   "rev", "tac",
+    "nl",   "expand", "unexpand", "fold", "column", "fmt",
 };
 
 fn eq(a: Str, b: Str) bool {
@@ -37,7 +37,6 @@ fn number(s: Str) ?u32 {
 const Options = struct {
     flags: [128]bool = @splat(false),
     values: [26]Str = @splat(""),
-    operands: [2]Str = @splat(""),
     count: u32 = 0,
     end: u8 = '\n',
     width: u32 = 0,
@@ -60,6 +59,7 @@ const Command = struct {
         const Impl = struct {
             fn check(o: *Options) bool {
                 assert(o.key.start >= 1);
+                assert(o.count <= 1);
                 return validate(name, o);
             }
 
@@ -86,7 +86,6 @@ fn grammar(comptime name: Str) [2]Str {
     if (eq(name, "uniq")) return .{ "cdiuz", "fsw" };
     if (eq(name, "wc")) return .{ "clmwL", "" };
     if (eq(name, "head") or eq(name, "tail")) return .{ "qz", "nc" };
-    if (eq(name, "tr")) return .{ "cCdst", "" };
     if (eq(name, "nl")) return .{ "", "bnisvw" };
     if (eq(name, "expand")) return .{ "i", "t" };
     if (eq(name, "unexpand")) return .{ "a", "t" };
@@ -122,11 +121,7 @@ fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
             continue;
         }
         if (!options or arg.len < 2 or arg[0] != '-') {
-            if (eq(name, "tr")) {
-                if (o.count == 2) return false;
-                assert(o.count != 2);
-                o.operands[o.count] = arg;
-            } else if (!eq(arg, "-") or o.count != 0) return false;
+            if (!eq(arg, "-") or o.count != 0) return false;
             o.count += 1;
             continue;
         }
@@ -192,6 +187,8 @@ fn longEnd(args: c.Args, i: *u32, o: *Options) bool {
 
 fn validate(comptime name: Str, o: *Options) bool {
     assert(o.key.start >= 1);
+    // scan takes at most one operand, the `-` for standard input.
+    assert(o.count <= 1);
     if (comptime eq(name, "sort")) {
         if (o.value('t', " ").len != 1) return false;
         if (o.flags['k']) o.key = Key.parseKey(o.value('k', "")) orelse return false;
@@ -205,9 +202,6 @@ fn validate(comptime name: Str, o: *Options) bool {
     } else if (comptime eq(name, "uniq")) {
         for ("fsw") |ch| if (number(o.value(ch, "0")) == null) return false;
         return true;
-    } else if (comptime eq(name, "tr")) {
-        var map: Translation = .{};
-        return map.prepare(o);
     } else if (comptime eq(name, "column")) {
         return o.flags['t'] and o.value('s', " ").len > 0;
     } else if (comptime eq(name, "nl")) {
@@ -259,8 +253,6 @@ fn execute(comptime name: Str, ctx: c.Context, o: *const Options) c.Error!u8 {
         try counts(ctx, o);
     } else if (comptime eq(name, "head") or eq(name, "tail")) {
         try sliceEnds(ctx, o, comptime eq(name, "tail"));
-    } else if (comptime eq(name, "tr")) {
-        try translate(ctx, o);
     } else if (comptime eq(name, "rev")) {
         try reverse(ctx);
     } else if (comptime eq(name, "tac")) {
@@ -602,147 +594,6 @@ fn counts(ctx: c.Context, o: *const Options) c.Error!void {
     if (ctx.input_name) |path| try ctx.out.print(" {s}", .{path});
     if (o.count != 0) try ctx.out.writeAll(" -");
     try ctx.out.writeByte('\n');
-}
-
-const Set = struct {
-    data: [512]u8 = undefined,
-    len: u32 = 0,
-
-    fn append(s: *Set, ch: u8) bool {
-        assert(s.len <= s.data.len);
-        if (s.len == s.data.len) return false;
-        assert(s.len != s.data.len);
-        s.data[s.len] = ch;
-        s.len += 1;
-        return true;
-    }
-
-    fn expand(s: *Set, input: Str) bool {
-        assert(s.len <= s.data.len);
-        assert(input.len <= max_len);
-        var rest = input;
-        while (rest.len > 0) {
-            if (mem.startsWith(u8, rest, "[:")) {
-                const class, rest = mem.cut(u8, rest[2..], ":]") orelse return false;
-                const before = s.len;
-                for (0..128) |i| {
-                    const ch: u8 = @intCast(i);
-                    if (matches(class, ch) and !s.append(ch)) return false;
-                }
-                if (s.len == before) return false;
-                assert(s.len != before);
-                continue;
-            }
-            if (rest[0] == '[' and (has(rest, '*') or has(rest, '='))) return false;
-            const lo = decode(&rest) orelse return false;
-            if (rest.len > 1 and rest[0] == '-') {
-                rest = rest[1..];
-                const hi = decode(&rest) orelse return false;
-                if (hi < lo) return false;
-                for (lo..@as(u32, hi) + 1) |i| if (!s.append(@intCast(i))) return false;
-            } else if (!s.append(lo)) return false;
-        }
-        return true;
-    }
-
-    fn decode(rest: *Str) ?u8 {
-        assert(rest.len <= max_len);
-        const ch = rest.*[0];
-        rest.* = rest.*[1..];
-        if (ch != '\\') return ch;
-        if (rest.len == 0) return null;
-        assert(rest.len != 0);
-        var n: u16 = 0;
-        var i: u32 = 0;
-        while (i < 3 and i < rest.len and has("01234567", rest.*[i])) : (i += 1) {
-            n = n * 8 + (rest.*[i] - '0');
-        }
-        if (i > 0) {
-            rest.* = rest.*[i..];
-            return std.math.cast(u8, n);
-        }
-        const esc = rest.*[0];
-        rest.* = rest.*[1..];
-        const idx = mem.findScalar(u8, "abfnrtv", esc) orelse return esc;
-        return "\x07\x08\x0c\n\r\t\x0b"[idx];
-    }
-
-    fn matches(class: Str, ch: u8) bool {
-        assert(class.len <= max_len);
-        if (eq(class, "lower")) return std.ascii.isLower(ch);
-        if (eq(class, "upper")) return std.ascii.isUpper(ch);
-        if (eq(class, "alpha")) return std.ascii.isAlphabetic(ch);
-        if (eq(class, "alnum")) return std.ascii.isAlphanumeric(ch);
-        if (eq(class, "digit")) return std.ascii.isDigit(ch);
-        if (eq(class, "xdigit")) return std.ascii.isHex(ch);
-        if (eq(class, "space")) return std.ascii.isWhitespace(ch);
-        if (eq(class, "blank")) return has(blank, ch);
-        if (eq(class, "cntrl")) return !std.ascii.isPrint(ch);
-        if (eq(class, "print")) return std.ascii.isPrint(ch);
-        if (eq(class, "graph")) return std.ascii.isPrint(ch) and ch != ' ';
-        if (eq(class, "punct")) {
-            return std.ascii.isPrint(ch) and ch != ' ' and !std.ascii.isAlphanumeric(ch);
-        }
-        return false;
-    }
-};
-
-const Translation = struct {
-    map: [256]?u8 = undefined,
-    squeeze: [256]bool = @splat(false),
-
-    fn prepare(t: *Translation, o: *const Options) bool {
-        assert(o.key.start >= 1);
-        const del = o.flags['d'];
-        const sq = o.flags['s'];
-        if (o.count == 0 or (del and sq != (o.count == 2))) return false;
-        if (!del and !sq and o.count != 2) return false;
-        if (!del and mem.find(u8, o.operands[1], "[:") != null) {
-            const up = eq(o.operands[0], "[:lower:]") and eq(o.operands[1], "[:upper:]");
-            const down = eq(o.operands[0], "[:upper:]") and eq(o.operands[1], "[:lower:]");
-            if (!up and !down) return false;
-        }
-        var a: Set = .{};
-        var b: Set = .{};
-        if (!a.expand(o.operands[0]) or !b.expand(o.operands[1])) return false;
-        if (o.flags['c'] or o.flags['C']) {
-            var inv: Set = .{};
-            for (0..256) |i| {
-                const ch: u8 = @intCast(i);
-                if (!has(a.data[0..a.len], ch)) _ = inv.append(ch);
-            }
-            a = inv;
-        }
-        for (&t.map, 0..) |*item, i| item.* = @intCast(i);
-        if (sq) {
-            const set = if (o.count == 1) &a else &b;
-            for (set.data[0..set.len]) |ch| t.squeeze[ch] = true;
-        }
-        for (a.data[0..a.len], 0..) |ch, i| {
-            if (del) t.map[ch] = null else if (o.count == 2) {
-                if (o.flags['t'] and i >= b.len) break;
-                if (b.len == 0) return false;
-                assert(b.len != 0);
-                assert(b.len != 0);
-                t.map[ch] = b.data[@min(i, b.len - 1)];
-            }
-        }
-        return true;
-    }
-};
-
-fn translate(ctx: c.Context, o: *const Options) c.Error!void {
-    assert(ctx.args.len <= max_len);
-    assert(ctx.stdin.len <= max_len);
-    var t: Translation = .{};
-    if (!t.prepare(o)) return error.Unsupported;
-    var prev: ?u8 = null;
-    for (ctx.stdin) |byte| {
-        const ch = t.map[byte] orelse continue;
-        if (prev == ch and t.squeeze[ch]) continue;
-        try ctx.out.writeByte(ch);
-        prev = ch;
-    }
 }
 
 fn reverse(ctx: c.Context) c.Error!void {
