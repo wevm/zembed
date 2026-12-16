@@ -59,6 +59,16 @@ export function tool<const P extends Tool>(options: P): P {
 export type StandardSchema<input = unknown, output = input> = {
   /** The Standard Schema interface, version 1. */
   readonly '~standard': {
+    /**
+     * Standard JSON Schema, which Zod 4.2+, ArkType and Valibot implement. `declarations`
+     * renders the input's JSON Schema as its type.
+     */
+    readonly jsonSchema?:
+      | {
+          /** The JSON Schema of the type the schema accepts. */
+          readonly input: (options: { readonly target: string }) => Record<string, unknown>
+        }
+      | undefined
     /** Inferred types. Only the type checker reads them. */
     readonly types?: { readonly input: input; readonly output: output } | undefined
     /** Validate a value and return its output or its issues. */
@@ -89,29 +99,60 @@ export declare namespace StandardSchema {
   type Output<schema extends StandardSchema> = NonNullable<schema['~standard']['types']>['output']
 }
 
+/** A handler from `action`, with the description and schema `Sandbox.declarations` reads. */
+export type Action<input = Json, result extends Json = Json> = ((
+  input: input,
+  context: Invocation,
+) => result | Promise<result>) & {
+  /** The doc comment above the action's declaration. */
+  readonly description?: string
+  /** The schema that parses the guest's argument. */
+  readonly input?: StandardSchema
+}
+
 /**
- * Give an action an input schema. The schema parses the guest's argument before `run` sees
- * it. A mismatch rejects the call with the schema's issues, each after its path, such as
- * `units: Invalid input: expected int, received number`. A synchronous tool needs a schema
- * that validates synchronously.
+ * Give an action an input schema, a description, or both. The schema parses the guest's
+ * argument before `run` sees it. A mismatch rejects the call with the schema's issues, each
+ * after its path, such as `units: Invalid input: expected int, received number`. A synchronous
+ * tool needs a schema that validates synchronously. `Sandbox.declarations` writes the
+ * description as a doc comment and the schema's Standard JSON Schema as the input's type.
  * @example
  * ```ts
  * import { Sandbox } from 'zembed'
  * import { action, tool } from 'zembed/tools'
  * import { z } from 'zod'
- * const quote = action({ input: z.number().int(), run: (units) => units * 21 })
+ * const quote = action({
+ *   description: 'Returns the price of `units` units.',
+ *   input: z.number().int(),
+ *   run: (units) => units * 21,
+ * })
  * await using sandbox = await Sandbox.create({ tools: [tool({ name: 'market', actions: { quote } })] })
  * await sandbox.market.quote(2)
  * ```
  */
 export function action<const schema extends StandardSchema, result extends Json>(
   options: action.Options<schema, result>,
-): (input: StandardSchema.Input<schema>, context: Invocation) => result | Promise<result> {
+): Action<StandardSchema.Input<schema>, result>
+export function action<result extends Json>(options: action.Described<result>): Action<Json, result>
+export function action(options: action.Options<StandardSchema, Json> | action.Described<Json>) {
+  const { description } = options
+  if (description !== undefined && typeof description !== 'string')
+    throw new HostError('unsupported')
+  const handler =
+    'input' in options
+      ? parsed(options)
+      : (input: Json, context: Invocation) => options.run(input, context)
+  return Object.freeze(
+    Object.assign(handler, {
+      ...(description !== undefined && { description }),
+      ...('input' in options && { input: options.input }),
+    }),
+  )
+}
+
+function parsed(options: action.Options<StandardSchema, Json>) {
   const { input: schema, run } = options
-  const finish = (
-    parsed: StandardSchema.Result<StandardSchema.Output<schema>>,
-    context: Invocation,
-  ) => {
+  const finish = (parsed: StandardSchema.Result<unknown>, context: Invocation) => {
     if (parsed.issues) {
       const issues = parsed.issues.map((issue) => {
         const path = (issue.path ?? [])
@@ -123,7 +164,7 @@ export function action<const schema extends StandardSchema, result extends Json>
     }
     return run(parsed.value, context)
   }
-  return (input, context) => {
+  return (input: unknown, context: Invocation) => {
     const parsed = schema['~standard'].validate(input)
     if (parsed instanceof Promise) return parsed.then((result) => finish(result, context))
     return finish(parsed, context)
@@ -132,8 +173,17 @@ export function action<const schema extends StandardSchema, result extends Json>
 
 /** Typed action options. */
 export declare namespace action {
+  /** A description for a handler that reads the guest's argument as JSON. */
+  type Described<result extends Json> = {
+    /** The doc comment above the action's declaration. */
+    readonly description: string
+    /** Runs with the guest's argument. */
+    readonly run: (input: Json, context: Invocation) => result | Promise<result>
+  }
   /** The input schema and the handler that receives its output. */
   type Options<schema extends StandardSchema, result extends Json> = {
+    /** The doc comment above the action's declaration. */
+    readonly description?: string
     /** Parses the guest's argument. */
     readonly input: schema
     /** Runs with the parsed input. */

@@ -10,6 +10,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--lib")) return library(init, args[2..]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--image-build")) return buildImage(init, args[2..]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--image-run")) return runImage(init, args[2]);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--declarations")) return declarations(init);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
@@ -351,4 +352,52 @@ fn seeded(text: ?[]const u8) !?sdk.Deterministic {
         .seed = try std.fmt.parseInt(u64, value[0..colon], 10),
         .started_at = try std.fmt.parseFloat(f64, value[colon + 1 ..]),
     };
+}
+
+fn ignore(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+    return .{ .value = "null" };
+}
+
+fn refuse(
+    _: ?*anyopaque,
+    _: std.Io,
+    _: sdk.Sandbox.Network.Hop,
+) std.Io.Cancelable!sdk.Sandbox.Network.Reply {
+    return .{ .message = "Unreachable" };
+}
+
+// The shared declaration case of tests/sdk/parity.ts: two custom tools and a network grant.
+fn declarations(init: std.process.Init) !void {
+    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .permissions = .{ .net = &.{"api.example.org"} },
+        .tools = &.{
+            sdk.network(.{ .send = refuse }),
+            sdk.tool(.{ .name = "market", .actions = &.{
+                .{
+                    .name = "quote",
+                    .description = "Returns the price of `units` units.\nRounds to cents.",
+                    .schema =
+                    \\{"type":"object","properties":{
+                    \\  "units":{"type":"integer","description":"How many"},
+                    \\  "side":{"enum":["buy","sell"]}
+                    \\},"required":["units"]}
+                    ,
+                    .run = ignore,
+                },
+                .{ .name = "ping", .run = ignore },
+            } }),
+            sdk.tool(.{ .name = "music", .sync = true, .actions = &.{.{
+                .name = "track",
+                .description = "Plays */ now",
+                .schema =
+                \\{"$ref":"#/$defs/Label","enum":["A"],"$defs":{"Label":{"type":"string"}}}
+                ,
+                .run = ignore,
+            }} }),
+        },
+    });
+    defer box.deinit();
+    const text = try box.declarations(init.gpa);
+    defer init.gpa.free(text);
+    return std.Io.File.stdout().writeStreamingAll(init.io, text);
 }

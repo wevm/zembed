@@ -6,7 +6,7 @@
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import { Image, Sandbox, type State } from '../../bindings/ts/dist/index.js'
-import { javascript } from '../../bindings/ts/dist/tools/index.js'
+import { action, javascript, network, tool } from '../../bindings/ts/dist/tools/index.js'
 
 await using os = await Sandbox.create({ tools: [javascript({ typescript: true })] })
 const cases = [
@@ -635,3 +635,78 @@ for (const entry of nested) {
   })
 }
 process.stdout.write(`Differential (3): ${nested.length} nested execution cases.\n`)
+
+// Every SDK declares the same tools with the shared renderer. The input types come from
+// Codex's renderer tests (rust-v0.174.0) and its sort and description rules, by hand.
+const declared = `declare const tools: {
+  market: {
+    /**
+     * Returns the price of \`units\` units.
+     * Rounds to cents.
+     */
+    quote(input: {
+      side?: "buy" | "sell";
+      // How many
+      units: number;
+    }): Promise<unknown>;
+    ping(input?: unknown): Promise<unknown>;
+  };
+  music: {
+    /** Plays *\\/ now */
+    track(input: (string) & ("A")): unknown;
+  };
+};
+/** Reaches only api.example.org over HTTPS. */
+declare function fetch(input: string | URL | Request, init?: RequestInit): Promise<Response>;
+`
+// A Standard Schema that reports a fixed JSON Schema, as Zod, ArkType and Valibot report theirs.
+const schema = (json: Record<string, unknown>) => ({
+  '~standard': {
+    jsonSchema: { input: () => json },
+    validate: (value: unknown) => ({ value }),
+    vendor: 'parity',
+    version: 1 as const,
+  },
+})
+await using declaring = await Sandbox.createLite({
+  permissions: { net: ['api.example.org'] },
+  tools: [
+    network({ transport: () => Promise.reject(new Error('Unreachable')) }),
+    tool({
+      actions: {
+        quote: action({
+          description: 'Returns the price of `units` units.\nRounds to cents.',
+          input: schema({
+            properties: {
+              side: { enum: ['buy', 'sell'] },
+              units: { description: 'How many', type: 'integer' },
+            },
+            required: ['units'],
+            type: 'object',
+          }),
+          run: () => null,
+        }),
+        ping: () => null,
+      },
+      name: 'market',
+    }),
+    tool({
+      actions: {
+        track: action({
+          description: 'Plays */ now',
+          input: schema({ $defs: { Label: { type: 'string' } }, $ref: '#/$defs/Label', enum: ['A'] }),
+          run: () => null,
+        }),
+      },
+      name: 'music',
+      sync: true,
+    }),
+  ],
+})
+const hosts = {
+  rust: child.execFileSync(rust, ['--declarations'], { encoding: 'utf8', input: '' }),
+  wasm: await declaring.declarations(),
+  zig: child.execFileSync(zig, ['--declarations'], { encoding: 'utf8', input: '' }),
+}
+for (const [host, text] of Object.entries(hosts)) assert.equal(text, declared, host)
+process.stdout.write('Differential (3): one declaration case.\n')

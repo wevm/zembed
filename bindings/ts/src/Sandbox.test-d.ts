@@ -1,7 +1,8 @@
 /** Check ownership and terminal receipt narrowing. @module */
 import { Sandbox, type Json } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { fs, javascript, network, tool } from 'zembed/tools'
+import { action, fs, javascript, network, tool } from 'zembed/tools'
+import { z } from 'zod'
 import { memory } from 'zembed/stores'
 
 const store = memory()
@@ -61,6 +62,19 @@ expectTypeOf(owner.scope({}).market).toEqualTypeOf(owner.market)
 await owner.market.price('two')
 // @ts-expect-error Only registered actions exist.
 await owner.market.sell(2)
+expectTypeOf(owner.declarations()).toEqualTypeOf<Promise<string>>()
+expectTypeOf(owner.scope({}).declarations()).toEqualTypeOf<Promise<string>>()
+const described = action({ description: 'Returns 21.', run: () => 21 })
+const quote = action({ description: 'Quotes.', input: z.number(), run: (units) => units * 21 })
+await using priced = await Sandbox.create({
+  tools: [tool({ actions: { described, quote }, name: 'market' })],
+})
+expectTypeOf(priced.market.described).parameter(0).toEqualTypeOf<Json>()
+expectTypeOf(priced.market.quote(2)).toEqualTypeOf<Promise<number>>()
+// @ts-expect-error A schema types the input.
+await priced.market.quote('two')
+// @ts-expect-error An action without a schema needs a description.
+action({ run: () => 21 })
 // @ts-expect-error Reject the former grant key.
 os.scope({ programs: [] })
 const view = os.scope({ tools: ['js'] })

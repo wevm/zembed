@@ -8,7 +8,7 @@ import * as Engine from './internal/Engine.js'
 import * as Journal from './internal/Journal.js'
 import type * as Volume from './internal/Files.js'
 import * as Policy from './internal/Policy.js'
-import type { Filesystem, Invocation, JavaScript, Network, Tool } from './tools/index.js'
+import type { Action, Filesystem, Invocation, JavaScript, Network, Tool } from './tools/index.js'
 
 /** Effective grants for this view. */
 export type Capabilities = {
@@ -121,6 +121,13 @@ type Surface<name extends Name, custom extends Tool> = Bound<custom> &
   Pick<Namespaces, name> & {
     /** Effective authority, independent of mutable caller input. */
     readonly capabilities: Capabilities
+    /**
+     * Return one TypeScript declaration of the tools this view grants, for a model or for a
+     * type checker the host runs. Cells erase types and never check them. Each action declares
+     * its description and its schema's Standard JSON Schema. A schema without one declares an
+     * `unknown` input. Throws `HostError` with `unsupported` for a schema nested past 127 levels.
+     */
+    declarations(): Promise<string>
     /** Return a narrower view or throw `HostError` on expansion. */
     scope(options: Scope): View<name, custom>
   }
@@ -141,6 +148,8 @@ type Machine = {
   /** Network receipts beside the private files. Absent without a store. */
   journal: Journal.Journal | undefined
   network: Network['transport'] | undefined
+  /** The compiled declaration renderer, loaded on the first `declarations` call. */
+  declarations?: Promise<WebAssembly.Module>
   tools: readonly Tool[]
 }
 
@@ -205,12 +214,21 @@ function restrict(base: Grants, options: Scope): Grants {
 
 type Installed = Partial<Namespaces> & {
   capabilities: Capabilities
+  declarations(): Promise<string>
   scope(options: Scope): Installed
 }
 
 function capture(tools: Tools) {
   const result: Tool[] = []
-  const reserved = new Set(['capabilities', 'close', 'id', 'invoke', 'revoke', 'scope'])
+  const reserved = new Set([
+    'capabilities',
+    'close',
+    'declarations',
+    'id',
+    'invoke',
+    'revoke',
+    'scope',
+  ])
   for (const item of tools) {
     if (!item || typeof item !== 'object') throw new HostError('unsupported')
     if (item.name === 'js' || item.name === 'fs' || item.name === 'net') continue
@@ -621,6 +639,31 @@ function javascript(machine: Machine, grants: Grants, parent?: Caller): Namespac
   }
 }
 
+// Custom tools keep their registration order. A schema without JSON Schema accepts any input.
+async function declarations(machine: Machine, grants: Grants) {
+  const { languages, tools } = grants.capabilities
+  const document = {
+    fs: grants.fs,
+    js: languages.length > 0,
+    net: tools.includes('net') ? grants.net : null,
+    tools: machine.tools
+      .filter((tool) => tools.includes(tool.name))
+      .map((tool) => ({
+        actions: Object.entries(tool.actions).map(([name, handler]) => {
+          const { description, input } = handler as Action
+          const schema =
+            input && (input['~standard'].jsonSchema?.input({ target: 'draft-2020-12' }) ?? {})
+          return { description, name, schema: schema && JSON.stringify(schema) }
+        }),
+        name: tool.name,
+        sync: !!tool.sync,
+      })),
+  }
+  const Declarations = await import('./internal/Declarations.js')
+  machine.declarations ??= Declarations.compile()
+  return Declarations.write(await machine.declarations, document)
+}
+
 function view(machine: Machine, grants: Grants): Installed {
   const files = grants.fs && grants.files
   return {
@@ -632,6 +675,7 @@ function view(machine: Machine, grants: Grants): Installed {
       net: grants.net,
       ...(files && { cwd: files.cwd, permissions: files.permissions }),
     }),
+    declarations: () => declarations(machine, grants),
     ...(grants.files && { fs: grants.files.fs }),
     ...(machine.engine && { js: javascript(machine, grants) }),
     scope(options) {

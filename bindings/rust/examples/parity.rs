@@ -23,6 +23,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--image-run") {
         return run_image(&args.next().ok_or("missing source")?, &mut out);
     }
+    if source.as_deref() == Some("--declarations") {
+        return declarations(&mut out);
+    }
     let sandbox = Sandbox::new()?;
     let slice = args.next();
     if source.as_deref() == Some("--sources") {
@@ -428,5 +431,35 @@ fn describe(state: &State, out: &mut impl Write) -> io::Result<()> {
             Event::Output(Output::Image { .. }) => Err(io::Error::other("unexpected image")),
         }?;
     }
+    Ok(())
+}
+
+// The shared declaration case of tests/sdk/parity.ts: two custom tools and a network grant.
+fn declarations(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create_lite(sandbox::Create {
+        permissions: Some(sandbox::files::Permissions {
+            net: Some(vec!["api.example.org".into()]),
+            ..sandbox::files::Permissions::default()
+        }),
+        tools: vec![
+                sandbox::network(|_| async { Err("Unreachable".into()) }),
+                sandbox::tool("market")
+                    .action("quote", |_, _: zembed::Value| async { Ok(json!(null)) })
+                    .description("Returns the price of `units` units.\nRounds to cents.")
+                    .schema(
+                        r#"{"type":"object","properties":{
+  "units":{"type":"integer","description":"How many"},
+  "side":{"enum":["buy","sell"]}
+},"required":["units"]}"#,
+                    )
+                    .action("ping", |_, _: zembed::Value| async { Ok(json!(null)) }),
+                sandbox::tool("music")
+                    .sync_action("track", |_: zembed::Value| Ok(json!(null)))
+                    .description("Plays */ now")
+                    .schema(r##"{"$ref":"#/$defs/Label","enum":["A"],"$defs":{"Label":{"type":"string"}}}"##),
+        ],
+        ..sandbox::Create::default()
+    })?;
+    write!(out, "{}", sandbox.declarations()?)?;
     Ok(())
 }

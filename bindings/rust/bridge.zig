@@ -2,6 +2,7 @@
 const std = @import("std");
 const backend = @import("backend");
 const Cell = backend.Cell;
+const declarations = @import("sdk").declarations;
 const pages = if (@import("builtin").cpu.arch.isWasm()) std.heap.wasm_allocator else std.heap.page_allocator;
 
 // Rust recycles owned cells on both targets.
@@ -118,6 +119,24 @@ export fn zembed_image_build(memory: u64, scripts: Bytes, out: *Bytes) i32 {
 
 export fn zembed_image_free(bytes: Bytes) void {
     pages.free(@constCast(bytes.slice()));
+}
+
+// The TypeScript declaration of a grants document (`declarations.writeJson`). Returns 0 with
+// the text in `out`, which the host frees with `zembed_image_free`, 1 for a document or schema
+// that the renderer refuses, or -1 without memory.
+export fn zembed_declarations(document: Bytes, out: *Bytes) i32 {
+    var arena: std.heap.ArenaAllocator = .init(pages);
+    defer arena.deinit();
+    const text = declarations.writeJson(arena.allocator(), document.slice()) catch |err|
+        return switch (err) {
+            error.OutOfMemory => -1,
+            error.InvalidSchema => 1,
+        };
+    std.debug.assert(text.len > 0);
+    const copy = pages.dupe(u8, text) catch return -1;
+    std.debug.assert(copy.len == text.len);
+    out.* = .{ .ptr = copy.ptr, .len = copy.len };
+    return 0;
 }
 
 export fn zembed_release(tree: *Cell.Tree) void {

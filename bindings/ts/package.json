@@ -54,6 +54,7 @@
     "./zembed-cell-web.wasm": "./src/internal/zembed-cell-web.wasm",
     "./zembed-cell-web-intl-ts.wasm": "./src/internal/zembed-cell-web-intl-ts.wasm",
     "./zembed-cell-web-ts.wasm": "./src/internal/zembed-cell-web-ts.wasm",
+    "./zembed-declarations.wasm": "./src/internal/zembed-declarations.wasm",
     "./zembed-fs.wasm": "./src/internal/zembed-fs.wasm",
     "./zembed-store.wasm": "./src/internal/zembed-store.wasm"
   },

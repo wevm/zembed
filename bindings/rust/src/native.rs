@@ -602,6 +602,7 @@ unsafe extern "C" {
     fn zembed_image_check(image: Bytes) -> i32;
     fn zembed_image_build(memory: u64, scripts: Bytes, out: *mut Bytes) -> i32;
     fn zembed_image_free(bytes: Bytes);
+    fn zembed_declarations(document: Bytes, out: *mut Bytes) -> i32;
     fn zembed_release(tree: *mut c_void);
     fn zembed_child(out: *mut *mut c_void, tree: *mut c_void, memory: u32, fuel: u64) -> i32;
     fn zembed_limit(cell: *const c_void) -> u32;
@@ -793,6 +794,27 @@ pub(crate) fn build_image(memory: u64, scripts: &[&str]) -> Result<Result<Vec<u8
         return Ok(Ok(bytes));
     }
     Ok(Err(String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+/// The TypeScript declaration of a grants document, which the shared Zig renderer writes.
+pub(crate) fn declarations(document: &[u8]) -> Result<String, HostError> {
+    let mut out = Bytes {
+        ptr: ptr::null(),
+        len: 0,
+    };
+    // SAFETY: The bridge reads the borrowed document during the call and writes `out` only on
+    // a result of 0.
+    match unsafe { zembed_declarations(document.into(), &raw mut out) } {
+        0 => {}
+        1 => return Err(HostError::Unsupported),
+        _ => return Err(HostError::Limit),
+    }
+    let len = usize::try_from(out.len).map_err(|_| HostError::Limit)?;
+    // SAFETY: On success the bridge wrote a live allocation of `len` bytes that this call owns.
+    let text = String::from_utf8_lossy(unsafe { slice::from_raw_parts(out.ptr, len) }).into_owned();
+    // SAFETY: The bridge allocated `out`, and nothing borrows it after the copy.
+    unsafe { zembed_image_free(out) };
+    Ok(text)
 }
 
 type Reader = unsafe extern "C" fn(*const c_void) -> f64;

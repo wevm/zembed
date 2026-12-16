@@ -74,6 +74,57 @@ fn tool_registration_rejects_ambiguous_routes() {
 }
 
 #[test]
+fn declarations_cover_granted_tools_and_refuse_bad_schemas() -> Result<(), sandbox::HostError> {
+    let market = || {
+        sandbox::tool("market")
+            .action("price", |_, _: zembed::Value| async { Ok(json!(21)) })
+            .description("Returns a price.")
+            .schema(r#"{"type":"string"}"#)
+    };
+    let owner = Sandbox::with_tool(market())?;
+    let tail = "  market: {
+    /** Returns a price. */
+    price(input: string): Promise<unknown>;
+  };
+};
+";
+    let all = owner.declarations()?;
+    // The defaults grant `js` and `fs` before the custom tool.
+    assert!(all.starts_with("declare const tools: {\n  js: {\n"));
+    assert!(all.contains("\n  };\n  fs: {\n"));
+    assert!(all.ends_with(tail));
+    let view = owner.scope(sandbox::Scope::default().tools(vec!["market".into()]))?;
+    assert_eq!(
+        view.declarations()?,
+        format!("declare const tools: {{\n{tail}")
+    );
+    let none = owner.scope(sandbox::Scope::default().tools(vec![]))?;
+    assert_eq!(none.declarations()?, "declare const tools: {};\n");
+
+    // 127 nested arrays is serde_json's limit, which the shared renderer keeps.
+    let deep = format!("{}{}", "[".repeat(127), "]".repeat(127));
+    let lite = |tool| Sandbox::create_lite(sandbox::Create::default().tools(vec![tool]));
+    let with = |schema: &str| {
+        sandbox::tool("market")
+            .action("price", |_, _: zembed::Value| async { Ok(json!(21)) })
+            .schema(schema)
+    };
+    assert!(lite(with(&deep)).is_ok());
+    for schema in ["{", "{} x", &format!("[{deep}]")] {
+        assert_eq!(
+            lite(with(schema)).err(),
+            Some(sandbox::HostError::Unsupported)
+        );
+    }
+    let bare = sandbox::tool("market").description("No action yet.");
+    assert_eq!(lite(bare).err(), Some(sandbox::HostError::Unsupported));
+    let reserved = sandbox::tool("declarations")
+        .action("price", |_, _: zembed::Value| async { Ok(json!(21)) });
+    assert_eq!(lite(reserved).err(), Some(sandbox::HostError::Unsupported));
+    Ok(())
+}
+
+#[test]
 fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostError> {
     let owner = Sandbox::with_tool(sandbox::tool("market").action(
         "read",

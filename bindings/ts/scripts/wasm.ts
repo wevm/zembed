@@ -16,7 +16,7 @@ Child.execFileSync(
 
 const destination = new URL('../src/internal/', import.meta.url)
 await Fs.mkdir(destination, { recursive: true })
-for (const name of ['zembed-fs.wasm', 'zembed-store.wasm'])
+for (const name of ['zembed-declarations.wasm', 'zembed-fs.wasm', 'zembed-store.wasm'])
   await Fs.copyFile(new URL(`zig-out/bin/${name}`, root), new URL(name, destination))
 for (const lib of ['', 'web', 'node']) {
   for (const syntax of ['', '-ts']) {

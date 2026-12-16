@@ -7,6 +7,9 @@ const guest = @import("guest_files.zig").Guest(Sandbox.Files);
 const net = @import("net.zig");
 /// Network receipts beside private files. The Rust bridge reuses it for its own hosts.
 pub const journal = @import("journal.zig");
+/// The TypeScript renderer `Sandbox.declarations` uses, for hosts that declare their own tools.
+pub const declarations = sdk_declarations;
+const sdk_declarations = @import("declarations.zig");
 pub const stores = @import("stores.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -2230,6 +2233,11 @@ pub const Sandbox = struct {
     };
     pub const Action = struct {
         name: []const u8,
+        /// The doc comment `declarations` writes above the action.
+        description: []const u8 = "",
+        /// The input's JSON Schema as JSON text, which `declarations` renders as the input's
+        /// type. Creation returns `error.Unsupported` for text that is not JSON.
+        schema: ?[]const u8 = null,
         context: ?*anyopaque = null,
         /// Actions can run concurrently and must honor cancellation through the supplied I/O.
         run: *const fn (?*anyopaque, Io, Invocation) Io.Cancelable!Answer,
@@ -2416,7 +2424,8 @@ pub const Sandbox = struct {
             if (entry != .custom) continue;
             const spec = entry.custom;
             if (!validName(spec.name) or spec.actions.len == 0 or contains(&.{
-                "js", "fs", "net", "scope", "close", "capabilities", "id", "invoke", "revoke",
+                "js",           "fs", "net",    "scope",  "close", "capabilities",
+                "declarations", "id", "invoke", "revoke",
             }, spec.name) or contains(names.items, spec.name)) return error.Unsupported;
             const name = try gpa.dupe(u8, spec.name);
             const actions = try gpa.dupe(Action, spec.actions);
@@ -2426,6 +2435,14 @@ pub const Sandbox = struct {
                     if (std.mem.eql(u8, item.name, prior.name)) return error.Unsupported;
                 }
                 item.name = try gpa.dupe(u8, item.name);
+                item.description = try gpa.dupe(u8, item.description);
+                if (item.schema) |schema| {
+                    sdk_declarations.validate(gpa, schema) catch |err| return switch (err) {
+                        error.OutOfMemory => error.OutOfMemory,
+                        error.InvalidSchema => error.Unsupported,
+                    };
+                    item.schema = try gpa.dupe(u8, schema);
+                }
             }
             try names.append(gpa, name);
             try custom.append(gpa, .{ .name = name, .actions = actions, .sync = spec.sync });
@@ -2595,6 +2612,40 @@ pub const Sandbox = struct {
         return self.js.scoped.link.scope(options);
     }
 
+    /// The TypeScript declaration of the tools this sandbox grants, owned by the caller.
+    pub fn declarations(self: Sandbox, gpa: Allocator) Allocator.Error![]u8 {
+        return declare(self.owner, self.capabilities, gpa);
+    }
+
+    // Custom tools keep the owner's registration order, and creation validated each schema.
+    fn declare(shared: *const Shared, capabilities: Capabilities, gpa: Allocator) Allocator.Error![]u8 {
+        var arena = Arena.init(gpa);
+        defer arena.deinit();
+        const scratch = arena.allocator();
+        var tools: std.ArrayList(sdk_declarations.Tool) = .empty;
+        for (shared.custom) |spec| {
+            if (!contains(capabilities.tools, spec.name)) continue;
+            const actions = try scratch.alloc(sdk_declarations.Action, spec.actions.len);
+            for (spec.actions, actions) |item, *entry| entry.* = .{
+                .name = item.name,
+                .description = item.description,
+                .schema = item.schema,
+            };
+            try tools.append(scratch, .{ .name = spec.name, .sync = spec.sync, .actions = actions });
+        }
+        assert(tools.items.len <= capabilities.tools.len);
+        const text = sdk_declarations.write(scratch, .{
+            .js = capabilities.languages.len != 0,
+            .fs = capabilities.permissions != null,
+            .net = if (contains(capabilities.tools, "net")) capabilities.net else null,
+            .tools = tools.items,
+        }) catch |err| return switch (err) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.InvalidSchema => unreachable,
+        };
+        return gpa.dupe(u8, text);
+    }
+
     /// Invoke a custom action. Its reply borrows the input or the provider's bytes.
     pub fn invoke(self: Sandbox, options: Invoke) (Admission || Io.Cancelable)!Answer {
         return self.js.scoped.link.branch().policy.?.borrow().invoke(options);
@@ -2631,6 +2682,11 @@ pub const Sandbox = struct {
             var view = try self.js.link.scope(options);
             view.fs.metered = self.fs.metered;
             return view;
+        }
+
+        /// The TypeScript declaration of the tools this view grants, owned by the caller.
+        pub fn declarations(self: View, gpa: Allocator) Allocator.Error![]u8 {
+            return declare(self.js.link.branch().shared, self.capabilities, gpa);
         }
 
         /// Close this view and its descendants, leaving siblings and the owner live.

@@ -448,6 +448,64 @@ test "registration: grants the named tool and nothing else" {
     try expectError(error.InvalidJson, box.invoke(.{ .name = "market.echo", .input = "[" }));
 }
 
+test "declarations: declares only granted tools and refuses schemas that are not JSON" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{
+            .name = "price",
+            .description = "Returns a price.",
+            .schema = "{\"type\":\"string\"}",
+            .run = host.price,
+        }},
+    })} });
+    defer box.deinit();
+    const all = try box.declarations(gpa);
+    defer gpa.free(all);
+    // The defaults grant `js` and `fs` before the custom tool.
+    try expect(std.mem.startsWith(u8, all, "declare const tools: {\n  js: {\n"));
+    try expect(std.mem.indexOf(u8, all, "\n  };\n  fs: {\n") != null);
+    const tail =
+        \\  market: {
+        \\    /** Returns a price. */
+        \\    price(input: string): Promise<unknown>;
+        \\  };
+        \\};
+        \\
+    ;
+    try expect(std.mem.endsWith(u8, all, tail));
+    const view = try box.scope(.{ .tools = &.{"market"} });
+    const narrow = try view.declarations(gpa);
+    defer gpa.free(narrow);
+    try expectEqualStrings("declare const tools: {\n" ++ tail, narrow);
+    const none = try (try box.scope(.{ .tools = &.{} })).declarations(gpa);
+    defer gpa.free(none);
+    try expectEqualStrings("declare const tools: {};\n", none);
+
+    const deep = comptime deep: {
+        var bytes: [254]u8 = undefined;
+        @memset(bytes[0..127], '[');
+        @memset(bytes[127..], ']');
+        const nested = bytes;
+        break :deep &nested;
+    };
+    for ([_][]const u8{ "{", "{} x", "[" ++ deep ++ "]" }) |schema| {
+        try expectError(error.Unsupported, Sandbox.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
+            .name = "market",
+            .actions = &.{.{ .name = "price", .schema = schema, .run = host.price }},
+        })} }));
+    }
+    // 127 nested arrays is serde_json's limit, which the renderer keeps.
+    var deepest = try Sandbox.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{ .name = "price", .schema = deep, .run = host.price }},
+    })} });
+    deepest.deinit();
+    try expectError(error.Unsupported, Sandbox.createLite(gpa, io, .{ .tools = &.{sdk.tool(.{
+        .name = "declarations",
+        .actions = &.{.{ .name = "price", .run = host.price }},
+    })} }));
+}
+
 test "scope: revokes descendants during a wait without affecting a sibling" {
     var gate: host.Gate = .{};
     var owner = try Sandbox.create(gpa, io, .{

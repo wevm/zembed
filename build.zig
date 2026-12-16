@@ -246,6 +246,25 @@ pub fn build(b: *std.Build) void {
         fs_step.dependOn(&b.addInstallBinFile(output, name ++ ".wasm").step);
         b.addNamedLazyPath(name ++ ".wasm", output);
     }
+    // The TypeScript host renders tool declarations in this module. It loads it on request.
+    const declarations_wasm = b.addExecutable(.{ .name = "zembed-declarations", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/sdk/declarations_wasm.zig"),
+        .target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .freestanding }),
+        .optimize = .ReleaseSmall,
+        .single_threaded = true,
+        .strip = true,
+        .unwind_tables = .none,
+    }) });
+    declarations_wasm.entry = .disabled;
+    declarations_wasm.rdynamic = true;
+    declarations_wasm.stack_size = 128 << 10;
+    const shrink_declarations = b.addSystemCommand(&.{ wasm_opt, "-Oz", "--converge", "--strip-debug", "--strip-producers", "--enable-bulk-memory-opt", "--enable-sign-ext", "--enable-mutable-globals" });
+    shrink_declarations.addArtifactArg(declarations_wasm);
+    shrink_declarations.addArg("-o");
+    const declarations_output = shrink_declarations.addOutputFileArg("zembed-declarations.wasm");
+    const declarations_step = b.step("wasm-declarations", "Build the tool declaration renderer for the TypeScript host");
+    declarations_step.dependOn(&b.addInstallBinFile(declarations_output, "zembed-declarations.wasm").step);
+    b.addNamedLazyPath("zembed-declarations.wasm", declarations_output);
     // A consumer installs the module under its own name: `dependency.namedLazyPath("zembed-cell.wasm")`.
     b.addNamedLazyPath("zembed-cell.wasm", cell_wasm);
 
@@ -267,6 +286,7 @@ pub fn build(b: *std.Build) void {
     } else {
         ts_wasm.dependOn(wasm_step);
         ts_wasm.dependOn(typed_step);
+        ts_wasm.dependOn(declarations_step);
         for ([_]Selection{
             .{ .lib = .web },
             .{ .lib = .node },
@@ -306,6 +326,7 @@ pub fn build(b: *std.Build) void {
             .imports = &.{
                 .{ .name = "backend", .module = cell },
                 .{ .name = "fs_bridge", .module = bridge },
+                .{ .name = "sdk", .module = sdk },
             },
         }),
     });
@@ -370,7 +391,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "replay" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "replay", "declarations" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
@@ -851,6 +872,8 @@ pub fn build(b: *std.Build) void {
     budget_run.addFileArg(b.named_lazy_paths.get("zembed-fs.wasm").?);
     budget_run.addArg("store_wasm_bytes");
     budget_run.addFileArg(b.named_lazy_paths.get("zembed-store.wasm").?);
+    budget_run.addArg("declarations_wasm_bytes");
+    budget_run.addFileArg(b.named_lazy_paths.get("zembed-declarations.wasm").?);
     const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
     budget.dependOn(native_budget);
     budget.dependOn(&budget_run.step);

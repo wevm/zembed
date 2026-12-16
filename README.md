@@ -198,6 +198,77 @@ console.log(result.output)
 
 Guides: [custom tools](https://zembed.sh/docs/custom-tools) · [install tools](https://zembed.sh/docs/install-tools)
 
+### Tool declarations
+
+`declarations()` returns one TypeScript declaration of the tools a sandbox grants, built-ins included. Show it to a model, or check host code against it. Cells erase types and never check them.
+
+```ts
+import { Sandbox } from 'zembed/lite'
+import { action, tool } from 'zembed/tools'
+import { z } from 'zod'
+
+await using sandbox = await Sandbox.create({
+  tools: [
+    tool({
+      actions: {
+        quote: action({
+          description: 'Returns the price of `units` units in cents.',
+          input: z.object({ units: z.number().int() }),
+          run: (input) => input.units * 21,
+        }),
+      },
+      name: 'market',
+    }),
+  ],
+})
+
+// Each action's schema becomes its input type, and its description a doc comment.
+process.stdout.write(await sandbox.declarations())
+```
+
+```zig
+const std = @import("std");
+const sdk = @import("sdk");
+
+const Market = struct {
+    fn quote(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        return .{ .value = "42" };
+    }
+};
+
+pub fn main(init: std.process.Init) !void {
+    var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .tools = &.{sdk.tool(.{ .name = "market", .actions = &.{.{
+            .name = "quote",
+            .description = "Returns the price of `units` units in cents.",
+            .schema =
+            \\{"type":"object","properties":{"units":{"type":"integer"}},"required":["units"]}
+            ,
+            .run = Market.quote,
+        }} })},
+    });
+    defer sandbox.deinit();
+
+    // Each action's schema becomes its input type, and its description a doc comment.
+    const declarations = try sandbox.declarations(init.gpa);
+    defer init.gpa.free(declarations);
+    std.debug.print("{s}", .{declarations});
+}
+```
+
+Both print the same declaration from the renderer the three SDKs share:
+
+```text
+declare const tools: {
+  market: {
+    /** Returns the price of `units` units in cents. */
+    quote(input: { units: number; }): Promise<unknown>;
+  };
+};
+```
+
+Guides: [custom tools](https://zembed.sh/docs/custom-tools)
+
 ### Network
 
 Guest `fetch` reaches the hosts in `permissions.net` only through a transport the application registers. The sandbox checks each hop, including every redirect, before the transport sees it.

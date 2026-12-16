@@ -12,6 +12,9 @@
     // carry the storage backend, which reimplements every volume operation over host calls.
     .fs_wasm_bytes = 52_000,
     .store_wasm_bytes = 73_000,
+    // The TypeScript host renders tool declarations in their own module, 37,973 bytes when it
+    // landed. It carries the JSON scanner and the schema renderer only.
+    .declarations_wasm_bytes = 40_000,
     // The typed esnext module with Intl and Temporal, which a host loads only on request.
     // Its realm holds 50 MiB of heap, with the English date patterns already parsed.
     .intl_wasm_bytes = 7_050_000,

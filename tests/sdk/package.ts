@@ -20,6 +20,10 @@ child.execFileSync('npm', ['install', '--ignore-scripts', path.join(stage.path, 
   cwd: consumer.path,
 })
 
+// The declarations example reads Standard JSON Schema from the package's Zod.
+const zod = fs.realpathSync('bindings/ts/node_modules/zod')
+fs.symlinkSync(zod, path.join(consumer.path, 'node_modules/zod'))
+
 function run(source: string) {
   const file = path.join(consumer.path, path.basename(source))
   fs.copyFileSync(source, file)
@@ -27,6 +31,7 @@ function run(source: string) {
 }
 
 run('bindings/ts/examples/basic.ts')
+run('bindings/ts/examples/declarations.ts')
 run('bindings/ts/examples/deterministic.ts')
 run('bindings/ts/examples/loop.ts')
 run('bindings/ts/examples/replay.ts')

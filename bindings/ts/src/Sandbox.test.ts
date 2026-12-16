@@ -4,6 +4,10 @@ import { Sandbox as Lite } from 'zembed/lite'
 import { action, fs, javascript, tool } from 'zembed/tools'
 import { z } from 'zod'
 import { memory } from 'zembed/stores'
+import * as child from 'node:child_process'
+import * as nodeFs from 'node:fs'
+import * as os from 'node:os'
+import * as path from 'node:path'
 
 const limits = { fuel: 10_000_000_000, memoryBytes: 64 << 20 }
 const defaultFiles = {
@@ -52,7 +56,7 @@ describe('create', () => {
       })
       const disabled = sandbox.scope({ tools: [] })
       await expect(disabled.fs.readFile('x')).rejects.toThrow(new Sandbox.HostError('denied'))
-      expect(() => disabled.scope({ tools: ['fs'] })).toThrow(new Sandbox.HostError('denied'))
+      expect(() => disabled.scope({ tools: ['fs', 'js'] })).toThrow(new Sandbox.HostError('denied'))
     }
     await using empty = await Lite.create()
     expect('fs' in empty).toBe(false)
@@ -978,6 +982,183 @@ describe('action', () => {
     await expect(box.market.quote({ symbol: 'B', units: 0 } as never)).rejects.toThrow(
       Errors.ActionError,
     )
+  })
+})
+
+describe('declarations', () => {
+  // Type-check guest source against the declarations with the package's TypeScript.
+  function check(declarations: string, source: string) {
+    using dir = nodeFs.mkdtempDisposableSync(path.join(os.tmpdir(), 'zembed-declarations-'))
+    const compilerOptions = {
+      lib: ['esnext'],
+      module: 'esnext',
+      noEmit: true,
+      strict: true,
+      target: 'esnext',
+      types: [],
+    }
+    nodeFs.writeFileSync(path.join(dir.path, 'tools.d.ts'), declarations)
+    nodeFs.writeFileSync(path.join(dir.path, 'guest.ts'), source)
+    nodeFs.writeFileSync(
+      path.join(dir.path, 'tsconfig.json'),
+      JSON.stringify({ compilerOptions, files: ['tools.d.ts', 'guest.ts'] }),
+    )
+    const tsc = path.resolve('node_modules/.bin/tsc')
+    const result = child.spawnSync(tsc, ['-p', dir.path], { encoding: 'utf8' })
+    return result.status === 0 ? 'ok' : result.stdout
+  }
+
+  test('declare the guest API a real cell runs, and a type checker rejects a wrong call', async () => {
+    await using sandbox = await Sandbox.create({
+      tools: [
+        tool({
+          actions: {
+            quote: action({
+              description: 'Returns the price of `units` units.',
+              input: z.object({ units: z.number().int() }),
+              run: (input) => input.units * 21,
+            }),
+          },
+          name: 'market',
+        }),
+      ],
+    })
+    const declarations = await sandbox.declarations()
+    expect(declarations).toContain(`  market: {
+    /** Returns the price of \`units\` units. */
+    quote(input: { units: number; }): Promise<unknown>;
+  };
+};
+`)
+    // The checker reads the guest as a module that declares the cell's \`text\` global.
+    const header = 'export {}\ndeclare function text(value: unknown): void\n'
+    const guest = `await tools.fs.mkdir('report', { recursive: true })
+await tools.fs.writeFile('report/a.txt', 'one\\ntwo\\n')
+await tools.fs.appendFile('report/a.txt', new Uint8Array([51]))
+const window = await tools.fs.readText('report/a.txt', { startLine: 2 })
+const edited = await tools.fs.edit(window.file, { newText: 'TWO', oldText: 'two' })
+const written = await tools.fs.writeText('report/b.txt', 'b')
+await tools.fs.copyFile('report/b.txt', 'report/c.txt', { exclusive: true })
+await tools.fs.cp('report/c.txt', 'report/d.txt')
+await tools.fs.rename('report/d.txt', 'report/e.txt')
+await tools.fs.truncate('report/e.txt', 0)
+await tools.fs.access('report/a.txt')
+const stat = await tools.fs.stat('report/a.txt')
+const names: string[] = await tools.fs.readdir('report')
+const typed = await tools.fs.readdir('report', { withFileTypes: true })
+const bytes: Uint8Array = await tools.fs.readFile('report/a.txt')
+const content: string = await tools.fs.readFile('report/a.txt', 'utf8')
+const found: string[] = await tools.fs.glob('report/*.txt')
+const real: string = await tools.fs.realpath('report')
+await tools.fs.unlink('report/e.txt')
+const temporary = await tools.fs.mkdtemp('tmp-')
+await tools.fs.rm(temporary, { recursive: true })
+await tools.fs.rm('report', { recursive: true })
+const run = await tools.js.exec('text(6 * 7)', { tools: ['fs', 'js'] })
+const answer = run.status === 'ok' && run.output[0]?.type === 'text' ? run.output[0].text : ''
+const quote = await tools.market.quote({ units: 2 })
+text(JSON.stringify([window.text, edited.status, written.status, stat, names,
+  typed.map((entry) => entry.type), bytes.length, content, found.length, real, answer, quote]))
+`
+    expect(check(declarations, header + guest)).toBe('ok')
+    expect(await sandbox.js.exec(guest)).toStrictEqual({
+      output: [
+        {
+          text: JSON.stringify([
+            'two\n3',
+            'committed',
+            'committed',
+            { size: 9, type: 'file' },
+            ['a.txt', 'b.txt', 'c.txt', 'e.txt'],
+            ['file', 'file', 'file', 'file'],
+            9,
+            'one\nTWO\n3',
+            4,
+            '/work/report',
+            '42',
+            42,
+          ]),
+          type: 'text',
+        },
+      ],
+      status: 'ok',
+      stored: {},
+    })
+    const wrong = `export {}
+await tools.market.quote({ units: '2' })
+await tools.fs.readText(1)
+`
+    const errors = check(declarations, wrong)
+    expect(errors).toContain(
+      "guest.ts(2,28): error TS2322: Type 'string' is not assignable to type 'number'.",
+    )
+    expect(errors).toContain('guest.ts(3,25): error TS2345')
+  })
+
+  test('declare only granted tools, and an action without a schema takes any input', async () => {
+    await using sandbox = await Lite.create({
+      tools: [
+        tool({ actions: { price: () => 21 }, name: 'market' }),
+        tool({
+          actions: { track: action({ description: 'Plays.', run: () => null }) },
+          name: 'music',
+          sync: true,
+        }),
+      ],
+    })
+    expect(await sandbox.declarations()).toBe(`declare const tools: {
+  market: {
+    price(input?: unknown): Promise<unknown>;
+  };
+  music: {
+    /** Plays. */
+    track(input?: unknown): unknown;
+  };
+};
+`)
+    const view = sandbox.scope({ tools: ['music'] })
+    expect(await view.declarations()).toBe(`declare const tools: {
+  music: {
+    /** Plays. */
+    track(input?: unknown): unknown;
+  };
+};
+`)
+    expect(await sandbox.scope({ tools: [] }).declarations()).toBe('declare const tools: {};\n')
+    // 127 nested arrays is serde_json's limit, which the shared renderer keeps.
+    const nested = (depth: number): unknown[] => {
+      const root: unknown[] = []
+      let inner = root
+      for (let level = 1; level < depth; level++) inner.push((inner = []))
+      return root
+    }
+    const deep = (depth: number) => ({
+      '~standard': {
+        jsonSchema: { input: () => ({ enum: nested(depth) }) },
+        validate: (value: unknown) => ({ value }),
+        vendor: 'test',
+        version: 1 as const,
+      },
+    })
+    for (const [depth, outcome] of [
+      [126, 'resolves'],
+      [127, 'rejects'],
+    ] as const) {
+      await using nesting = await Lite.create({
+        tools: [
+          tool({
+            actions: { quote: action({ input: deep(depth), run: () => 0 }) },
+            name: 'market',
+          }),
+        ],
+      })
+      const declared = nesting.declarations()
+      if (outcome === 'resolves') await expect(declared).resolves.toContain('quote(input: ')
+      else await expect(declared).rejects.toThrow(new Sandbox.HostError('unsupported'))
+    }
+    await expect(
+      Lite.create({ tools: [tool({ actions: { price: () => 21 }, name: 'declarations' })] }),
+    ).rejects.toThrow(new Sandbox.HostError('unsupported'))
   })
 })
 

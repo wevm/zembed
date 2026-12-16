@@ -321,6 +321,94 @@ assert_eq!(result.output, [zembed::Output::Text("0,1".into())]);
 
 The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a promise or an invalid value raises `Tool failed` in the guest. A session turn that names its tools keeps only those sync tools. Manual cells receive them too, and a [deterministic cell](#manual) records each call's answer. A Rust tool cannot mix sync and async actions.
 
+**Example: declare the tools to a model.** `declarations()` returns one TypeScript declaration of the tools a sandbox or view grants, built-ins included. Each action's description becomes a doc comment, and its JSON Schema becomes its input type. TypeScript reads the schema through [Standard JSON Schema](https://standardschema.dev), which Zod 4.2+, ArkType and Valibot implement. Zig and Rust pass JSON Schema text.
+
+```ts
+// Declare the market tool from its schema and description.
+import { Sandbox } from 'zembed/lite'
+import { action, tool } from 'zembed/tools'
+import { z } from 'zod'
+
+await using sandbox = await Sandbox.create({
+  tools: [
+    tool({
+      name: 'market',
+      actions: {
+        quote: action({
+          // [!code highlight:3]
+          description:
+            'Returns the price of `units` units in cents.',
+          input: z.object({ units: z.number().int() }),
+          run: (input) => input.units * 21,
+        }),
+      },
+    }),
+  ],
+})
+
+console.log(await sandbox.declarations()) // [!code highlight]
+```
+
+```zig
+// Declare the market tool from its schema and description.
+const Market = struct {
+    fn quote(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        return .{ .value = "42" };
+    }
+};
+
+var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+    .tools = &.{sdk.tool(.{
+        .name = "market",
+        .actions = &.{.{
+            .name = "quote",
+            // [!code highlight:4]
+            .description = "Returns the price of `units` units in cents.",
+            .schema =
+            \\{"type":"object","properties":{"units":{"type":"integer"}},"required":["units"]}
+            ,
+            .run = Market.quote,
+        }},
+    })},
+});
+defer sandbox.deinit();
+
+const declarations = try sandbox.declarations(init.gpa); // [!code highlight]
+defer init.gpa.free(declarations);
+std.debug.print("{s}", .{declarations});
+```
+
+```rust
+// Declare the market tool from its schema and description.
+let sandbox =
+    Sandbox::create_lite(sandbox::Create::default().tools(vec![
+        sandbox::tool("market")
+            .action("quote", |_, _: zembed::Value| async {
+                Ok(zembed::json!(42))
+            })
+            // [!code highlight:4]
+            .description("Returns the price of `units` units in cents.")
+            .schema(
+                r#"{"type":"object","properties":{"units":{"type":"integer"}},"required":["units"]}"#,
+            ),
+    ]))?;
+
+println!("{}", sandbox.declarations()?); // [!code highlight]
+```
+
+Each tab prints the same declaration, since the three SDKs share one renderer:
+
+```text
+declare const tools: {
+  market: {
+    /** Returns the price of `units` units in cents. */
+    quote(input: { units: number; }): Promise<unknown>;
+  };
+};
+```
+
+The renderer follows Codex CLI's rules for JSON Schema. An action without a schema takes an optional `unknown` input. Every action returns `Promise<unknown>`, or `unknown` in a `sync` tool, since no tool declares its output. A `net` grant adds a `fetch` declaration that names its hosts. A [view](#scopes) declares only the tools it keeps. Cells erase types and never check them, so check code against the declaration in the host.
+
 **Handler limits.** A sandbox shares 256 handler slots across all its views. A direct call reports `limit` while every slot is busy. In TypeScript, a handler that ignores its `signal` keeps its slot until it returns.
 
 One invocation tree, from the first call through every nested action and script, permits 256 calls, 16 levels and 64 MiB of JSON inputs and replies.

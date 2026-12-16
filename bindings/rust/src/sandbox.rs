@@ -37,8 +37,31 @@ pub(crate) type SyncHandler = Arc<dyn Fn(Value) -> Result<Value, ActionError> + 
 /// Granted synchronous actions by tool and action name.
 pub(crate) type SyncTools = BTreeMap<String, BTreeMap<String, SyncHandler>>;
 
+/// An action's name, description and input schema, which [`View::declarations`] renders.
+#[derive(Clone, Default, serde::Serialize)]
+struct Declared {
+    name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    description: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schema: Option<String>,
+}
+
+/// A custom tool's declared actions in registration order.
+#[derive(serde::Serialize)]
+struct DeclaredTool {
+    name: String,
+    sync: bool,
+    actions: Vec<Declared>,
+}
+
 enum ToolKind {
-    Custom(String, Vec<(String, Handler)>, Vec<(String, SyncHandler)>),
+    Custom(
+        String,
+        Vec<(String, Handler)>,
+        Vec<(String, SyncHandler)>,
+        Vec<Declared>,
+    ),
     Invalid,
     JavaScript(Box<JavaScriptOptions>),
     Network(crate::net::Transport),
@@ -144,7 +167,12 @@ impl Default for JavaScriptOptions {
 
 /// Create a named tool. Register at least one action before installation.
 pub fn tool(name: impl Into<String>) -> Tool {
-    Tool(ToolKind::Custom(name.into(), Vec::new(), Vec::new()))
+    Tool(ToolKind::Custom(
+        name.into(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ))
 }
 
 fn valid_name(name: &str) -> bool {
@@ -184,11 +212,16 @@ impl Tool {
         T: DeserializeOwned,
         F: Future<Output = Result<Value, ActionError>> + Send + 'static,
     {
-        let ToolKind::Custom(_, actions, _) = &mut self.0 else {
+        let ToolKind::Custom(_, actions, _, declared) = &mut self.0 else {
             return Self(ToolKind::Invalid);
         };
+        let name = name.into();
+        declared.push(Declared {
+            name: name.clone(),
+            ..Declared::default()
+        });
         actions.push((
-            name.into(),
+            name,
             Box::new(move |context, input| match parse::<T>(input) {
                 Ok(input) => Box::pin(handler(context, input)),
                 Err(error) => Box::pin(std::future::ready(Err(error))),
@@ -207,10 +240,14 @@ impl Tool {
         name: impl Into<String>,
         handler: impl Fn(T) -> Result<Value, ActionError> + Send + Sync + 'static,
     ) -> Self {
-        let ToolKind::Custom(_, actions, sync) = &mut self.0 else {
+        let ToolKind::Custom(_, actions, sync, declared) = &mut self.0 else {
             return Self(ToolKind::Invalid);
         };
         let name = name.into();
+        declared.push(Declared {
+            name: name.clone(),
+            ..Declared::default()
+        });
         let handler: SyncHandler = Arc::new(move |input| handler(parse(input)?));
         let host = Arc::clone(&handler);
         actions.push((
@@ -219,6 +256,44 @@ impl Tool {
         ));
         sync.push((name, handler));
         self
+    }
+}
+
+impl Tool {
+    /// Describe the action registered last. [`View::declarations`] writes the text as its doc
+    /// comment. Installation rejects a tool without an action as [`HostError::Unsupported`].
+    #[must_use]
+    pub fn description(mut self, text: impl Into<String>) -> Self {
+        match &mut self.0 {
+            ToolKind::Custom(_, _, _, declared) if !declared.is_empty() => {
+                if let Some(last) = declared.last_mut() {
+                    last.description = text.into();
+                }
+                self
+            }
+            _ => Self(ToolKind::Invalid),
+        }
+    }
+
+    /// Give the action registered last a JSON Schema for its input, which
+    /// [`View::declarations`] renders as the input's type. Installation rejects text that is
+    /// not JSON, or JSON nested past 127 levels, as [`HostError::Unsupported`]. The schema
+    /// only declares the input. The handler's input type still parses it.
+    #[must_use]
+    pub fn schema(mut self, json: impl Into<String>) -> Self {
+        let json = json.into();
+        if serde_json::from_str::<Value>(&json).is_err() {
+            return Self(ToolKind::Invalid);
+        }
+        match &mut self.0 {
+            ToolKind::Custom(_, _, _, declared) if !declared.is_empty() => {
+                if let Some(last) = declared.last_mut() {
+                    last.schema = Some(json);
+                }
+                self
+            }
+            _ => Self(ToolKind::Invalid),
+        }
     }
 }
 
@@ -726,6 +801,8 @@ pub(crate) struct Shared {
     receipts: Option<(Store, String)>,
     /// Synchronous tools, which answer through the bridge during a guest's step.
     pub(crate) sync: SyncTools,
+    /// Custom tools' declarations in registration order.
+    declared: Vec<DeclaredTool>,
     language: Language,
     active: Mutex<Active>,
 }
@@ -925,9 +1002,10 @@ impl Sandbox {
         let mut custom = Vec::new();
         let mut actions = BTreeMap::new();
         let mut sync_tools = SyncTools::new();
+        let mut declared = Vec::new();
         for Tool(tool) in std::mem::take(&mut options.tools) {
             match tool {
-                ToolKind::Custom(name, handlers, sync) => {
+                ToolKind::Custom(name, handlers, sync, actions_declared) => {
                     if !valid_name(&name)
                         || matches!(
                             name.as_str(),
@@ -936,6 +1014,7 @@ impl Sandbox {
                                 | "scope"
                                 | "close"
                                 | "capabilities"
+                                | "declarations"
                                 | "id"
                                 | "invoke"
                                 | "revoke"
@@ -946,7 +1025,8 @@ impl Sandbox {
                     {
                         return Err(HostError::Unsupported);
                     }
-                    if !sync.is_empty() {
+                    let is_sync = !sync.is_empty();
+                    if is_sync {
                         sync_tools.insert(name.clone(), sync.into_iter().collect());
                     }
                     for (action, handler) in handlers {
@@ -958,6 +1038,11 @@ impl Sandbox {
                             return Err(HostError::Unsupported);
                         }
                     }
+                    declared.push(DeclaredTool {
+                        name: name.clone(),
+                        sync: is_sync,
+                        actions: actions_declared,
+                    });
                     custom.push(name);
                 }
                 ToolKind::JavaScript(value) if js.is_none() => js = Some(value),
@@ -1056,6 +1141,7 @@ impl Sandbox {
             network,
             receipts: options.store.clone().zip(id.clone()),
             sync: sync_tools,
+            declared,
             language: if tool.typescript {
                 Language::Ts
             } else {
@@ -1189,6 +1275,31 @@ impl View {
     /// Inspect effective grants without borrowing any handlers.
     pub fn capabilities(&self) -> &Capabilities {
         &self.js.grants.capabilities
+    }
+
+    /// Return one TypeScript declaration of the tools this view grants, for a model or for a
+    /// type checker the host runs. Cells erase types and never check them. Each action declares
+    /// its [`Tool::description`] and its [`Tool::schema`], and an action without a schema
+    /// declares an optional `unknown` input. The Zig and TypeScript SDKs share the renderer.
+    ///
+    /// # Errors
+    /// Returns [`HostError::Limit`] when the renderer runs out of memory.
+    pub fn declarations(&self) -> Result<String, HostError> {
+        let caps = &self.js.grants.capabilities;
+        let tools: Vec<&DeclaredTool> = self
+            .js
+            .shared
+            .declared
+            .iter()
+            .filter(|tool| caps.tools.contains(&tool.name))
+            .collect();
+        let document = serde_json::json!({
+            "fs": self.js.grants.files,
+            "js": !caps.languages.is_empty(),
+            "net": caps.tools.iter().any(|name| name == "net").then_some(&caps.net),
+            "tools": tools,
+        });
+        native::declarations(document.to_string().as_bytes())
     }
 
     /// Derive a view without owner actions.
