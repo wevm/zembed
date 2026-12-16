@@ -16,6 +16,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const interp = @import("interp.zig");
 const printer = @import("print.zig");
+const expand = @import("expand.zig");
 const syntax = @import("syntax.zig");
 const files = @import("files");
 const Allocator = std.mem.Allocator;
@@ -47,6 +48,8 @@ pub const State = union(enum) {
     hold: *interp.Out,
     /// It reads a pipe that another process still writes.
     read: *Pipe,
+    /// A stop signal stopped it until SIGCONT.
+    stopped: u8,
     done,
 };
 
@@ -60,6 +63,8 @@ pub const Proc = struct {
     /// The job's commands as `jobs` prints them, and the text the job runs.
     text: []u8 = &.{},
     state: State = .run,
+    /// What a stopped process does again when SIGCONT continues it.
+    before: State = .run,
     status: u8 = 0,
     /// The untrapped signal that ended the process.
     sig: u32 = 0,
@@ -210,6 +215,49 @@ pub fn spawn(sh: *Shell, cmds: []const syntax.Command) Error!?*Proc {
     sh.last_bg = p.pid;
     assert(p.pid > main_pid);
     return p;
+}
+
+/// Runs a nested shell under job control as a foreground job of its own, which the shell
+/// waits for, so a stop signal stops only the job and `fg` or `kill` reach it later.
+/// Returns false when the shell runs it in place: outside job control, or in a job.
+pub fn runForeground(sh: *Shell, cmd: *const syntax.Command, argv: []const Bytes) Error!bool {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    if (!sh.env.options.monitor) return false;
+    const k = sh.kernel orelse return false;
+    const self = sh.proc orelse return false;
+    if (self.pid != main_pid or sh.env.pid != main_pid) return false;
+    if (k.procs.items.len >= max_procs) return false;
+    const a = sh.alloc();
+    var run: std.ArrayList(u8) = .empty;
+    for (argv, 0..) |arg, i| {
+        if (i > 0) try run.append(a, ' ');
+        try run.appendSlice(a, try expand.quote(a, arg));
+    }
+    const gpa = sh.gpa;
+    const text = try gpa.dupe(u8, try printer.job(a, &.{cmd.*}));
+    errdefer gpa.free(text);
+    const p = try gpa.create(Proc);
+    errdefer gpa.destroy(p);
+    const scratch = try gpa.alloc(u8, @min(job_scratch, sh.memory / 8));
+    errdefer gpa.free(scratch);
+    p.* = .{ .sh = undefined, .pid = 0, .ppid = sh.env.pid, .text = text, .scratch = scratch };
+    p.sh = try sh.fork(scratch, &p.stdin);
+    errdefer p.sh.release();
+    p.pid = p.sh.env.pid;
+    p.job = nextJob(k, sh.env.pid);
+    p.sh.env.exec = true;
+    if (sh.env.fds[0]) |in| p.sh.env.fds[0] = in;
+    p.sh.proc = p;
+    try k.procs.append(gpa, p);
+    errdefer _ = k.procs.pop();
+    try p.sh.startJob(run.items, cmd.line);
+    self.targets.clearRetainingCapacity();
+    try self.targets.append(gpa, p.pid);
+    self.any = false;
+    self.state = .wait;
+    assert(p.pid > main_pid);
+    return true;
 }
 
 /// Starts the command of a `>(cmd)` process substitution on `input`, which it then owns,
@@ -494,6 +542,8 @@ fn ready(k: *Kernel, p: *Proc) ?Found {
     if (p.targets.items.len == 0) {
         for (k.procs.items) |c| {
             if (c.ppid != p.sh.env.pid or c.gone or c == p or c.pid == main_pid) continue;
+            // A `wait` for every child passes over a stopped one, as bash warns of it.
+            if (c.state == .stopped) continue;
             if (c.state != .done) {
                 if (!p.any) return null;
                 continue;
@@ -505,6 +555,10 @@ fn ready(k: *Kernel, p: *Proc) ?Found {
     }
     for (p.targets.items) |pid| {
         const c = find(k, pid) orelse continue;
+        // Under job control a `wait` for a job returns when it stops, with 128 plus the signal.
+        if (c.state == .stopped and p.sh.env.options.monitor) {
+            return .{ .status = 128 + c.state.stopped, .pid = null, .end_ns = p.sh.now };
+        }
         if (c.state != .done) {
             if (!p.any) return null;
             continue;
@@ -670,6 +724,26 @@ pub fn send(sh: *Shell, pid: u32, sig: u32) Error!bool {
     return false;
 }
 
+/// Whether `sig` stops a process that does not trap it: SIGSTOP, SIGTSTP, SIGTTIN, SIGTTOU.
+fn stops(sig: u32) bool {
+    assert(sig < interp.trap_count);
+    assert(interp.trap_count > 22);
+    return sig >= 19 and sig <= 22;
+}
+
+/// Stops the job that sent itself a stop signal, as the kernel stops a process. Returns
+/// false for the main shell, which runs on.
+pub fn stopSelf(sh: *Shell, sig: u32) bool {
+    assert(sig < interp.trap_count);
+    assert(sh.frames.items.len <= interp.max_frames);
+    if (!stops(sig)) return false;
+    const p = sh.proc orelse return false;
+    if (p.pid == main_pid) return false;
+    p.before = .run;
+    p.state = .{ .stopped = @intCast(sig) };
+    return true;
+}
+
 /// Sends `sig` to every process, as a signal to the shell's process group reaches them.
 pub fn sendGroup(sh: *Shell, sig: u32) Error!void {
     const k = sh.kernel orelse return sh.setSignal(sig);
@@ -687,10 +761,19 @@ pub fn sendGroup(sh: *Shell, sig: u32) Error!void {
 fn deliver(p: *Proc, sig: u32) void {
     assert(p.state != .done);
     assert(sig < interp.trap_count);
+    // SIGCONT continues a stopped process even when it ignores or traps the signal.
+    if (sig == 18 and p.state == .stopped) p.state = p.before;
     if (sig == 0 or p.sh.ignores(sig)) return;
     const catchable = sig != 9 and sig != 19;
     const trap = if (catchable) p.sh.env.traps[sig] else null;
     if (trap) |t| if (t.len == 0) return;
+    if (trap == null and stops(sig)) {
+        // The main shell, which a case's harness waits for, never stops.
+        if (p.state == .stopped or p.pid == main_pid) return;
+        p.before = p.state;
+        p.state = .{ .stopped = @intCast(sig) };
+        return;
+    }
     if (trap == null and Shell.ignoredByDefault(sig)) return;
     if (trap == null and catchable and p.sh.asyncIgnores(sig)) return;
     p.sh.signal = sig;
@@ -862,6 +945,9 @@ pub fn wait(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             status = 127;
             continue;
         }
+        if (c.?.state == .stopped and sh.env.options.monitor) {
+            sh.report("warning: wait_for_job: job {d} is stopped", .{c.?.job});
+        }
         if (o.any and c.?.state == .done) {
             const st = c.?.status;
             if (self.report) |name| setPid(sh, name, pid);
@@ -903,6 +989,12 @@ fn hasChildren(k: *Kernel, ppid: u32) bool {
 fn stateText(a: Allocator, p: *Proc) Error!Bytes {
     assert(p.pid > main_pid);
     assert(p.job > 0);
+    if (p.state == .stopped) return switch (p.state.stopped) {
+        19 => "Stopped (signal)",
+        21 => "Stopped (tty input)",
+        22 => "Stopped (tty output)",
+        else => "Stopped",
+    };
     if (p.state != .done) return "Running";
     if (p.sig != 0) return switch (p.sig) {
         1 => "Hangup",
@@ -946,9 +1038,13 @@ pub fn jobs(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     var list: std.ArrayList(*Proc) = .empty;
     try children(sh, &list);
+    var shown = list;
+    const status = try namedJobs(sh, argv, &shown);
     const a = sh.alloc();
-    for (list.items, 0..) |p, i| {
-        if (stopped or (running and p.state == .done)) continue;
+    for (shown.items) |p| {
+        if (stopped and p.state != .stopped) continue;
+        if (running and (p.state == .done or p.state == .stopped)) continue;
+        const i = std.mem.findScalar(*Proc, list.items, p).?;
         if (pids) {
             try sh.print(1, "{d}\n", .{p.pid});
             continue;
@@ -959,14 +1055,42 @@ pub fn jobs(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             else => ' ',
         };
         const pid = if (long) try a.print(" {d}", .{p.pid}) else " ";
-        const tail = if (p.state == .done) "" else " &";
+        const tail = if (p.state == .done or p.state == .stopped) "" else " &";
         const state = try stateText(a, p);
         try sh.print(1, "[{d}]{c}{s} {s: <24}{s}{s}\n", .{ p.job, mark, pid, state, p.text, tail });
     }
-    for (list.items) |p| {
+    for (shown.items) |p| {
         if (p.state == .done and !pids) p.gone = true;
     }
-    return 0;
+    return status;
+}
+
+/// Keeps the jobs that `jobs` names after its options, if it names any. Returns 1 when one
+/// names no job, as bash's jobs.def reports it.
+fn namedJobs(sh: *Shell, argv: []const Bytes, list: *std.ArrayList(*Proc)) Error!u8 {
+    assert(argv.len > 0);
+    assert(list.items.len <= max_procs);
+    var keep: std.ArrayList(*Proc) = .empty;
+    var status: u8 = 0;
+    var any = false;
+    for (argv[1..]) |arg| {
+        if (arg.len > 1 and arg[0] == '-' and !any) continue;
+        any = true;
+        const found: ?*Proc = if (arg.len > 0 and arg[0] == '%') try jobSpec(sh, arg) else blk: {
+            const pid = std.fmt.parseInt(u32, arg, 10) catch break :blk null;
+            for (list.items) |p| if (p.pid == pid) break :blk p;
+            break :blk null;
+        };
+        const p = found orelse {
+            report(sh, "jobs", "{s}: no such job", .{arg});
+            status = 1;
+            continue;
+        };
+        try keep.append(sh.alloc(), p);
+    }
+    if (any) list.* = keep;
+    assert(status <= 1);
+    return status;
 }
 
 /// The `disown` builtin: the jobs leave the table and run on.
@@ -979,8 +1103,18 @@ pub fn disown(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     var status: u8 = 0;
     var named = false;
     for (argv[1..]) |arg| {
-        if (eql(arg, "-a")) all = true;
-        if (arg.len > 0 and arg[0] == '-') continue;
+        if (arg.len > 1 and arg[0] == '-' and !named) {
+            for (arg[1..]) |c| switch (c) {
+                'a' => all = true,
+                'h', 'r' => {},
+                else => {
+                    report(sh, "disown", "-{c}: invalid option", .{c});
+                    sh.usage("disown: usage: disown [-h] [-ar] [jobspec ... | pid ...]", .{});
+                    return 2;
+                },
+            };
+            continue;
+        }
         named = true;
         const pid = try target(sh, "disown", arg) orelse {
             status = 1;
@@ -1017,8 +1151,13 @@ pub fn foreground(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         report(sh, name, "{s}: no such job", .{shown});
         return 1;
     };
+    const was_stopped = p.state == .stopped;
+    if (p.state != .done) deliver(p, 18);
     if (eql(name, "bg")) {
-        if (p.state != .done) report(sh, name, "job {d} already in background", .{p.job});
+        if (was_stopped) try sh.print(1, "[{d}]+ {s} &\n", .{ p.job, p.text });
+        if (!was_stopped and p.state != .done) {
+            report(sh, name, "job {d} already in background", .{p.job});
+        }
         return 0;
     }
     try sh.print(1, "{s}\n", .{p.text});
@@ -1056,7 +1195,13 @@ pub fn kill(sh: *Shell, arg: Bytes, sig: u32) Error!bool {
         return false;
     }
     const pid = try target(sh, "kill", arg) orelse return false;
-    if (try send(sh, pid, sig)) return true;
+    if (try send(sh, pid, sig)) {
+        // bash's kill_pid continues a stopped job after SIGTERM or SIGHUP, so it acts on it.
+        const k = sh.kernel orelse return true;
+        const p = find(k, pid) orelse return true;
+        if (arg[0] == '%' and (sig == 1 or sig == 15) and p.state == .stopped) deliver(p, 18);
+        return true;
+    }
     report(sh, "kill", "({d}) - No such process", .{pid});
     return false;
 }

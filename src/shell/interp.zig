@@ -4738,6 +4738,13 @@ pub const Shell = struct {
             if (args.len > 0 and args[0][0] == '-') 2 else 127,
         );
         if (l.fail) |n| return sh.finish(n);
+        const top = sh.topFrame();
+        if (top.kind == .exec) {
+            const argv = try sh.alloc().alloc(Bytes, args.len + 1);
+            argv[0] = invoked;
+            @memcpy(argv[1..], args);
+            if (try jobs.runForeground(sh, top.kind.exec.cmd, argv)) return sh.finish(0);
+        }
         if (l.name.ptr == sh.env.arg0.ptr) l.name = sh.exec_name orelse invoked;
         const saved = try sh.enterSubshell();
         const level = sh.subshell;
@@ -4959,6 +4966,7 @@ pub const Shell = struct {
             if (text.len == 0) return;
             return sh.pushTrap(text);
         }
+        if (jobs.stopSelf(sh, sig)) return;
         if (ignoredByDefault(sig) or sh.asyncIgnores(sig)) return;
         sh.status = @intCast(128 + sig);
         sh.signal_end = sig;

@@ -230,7 +230,6 @@ brush/compat/builtins/cd/16 stdout
 brush/compat/builtins/command/9 status,stdout
 brush/compat/builtins/command/35 stdout
 brush/compat/builtins/command/38 stdout
-brush/compat/builtins/command/43 stdout
 brush/compat/builtins/compgen/23 stdout
 brush/compat/builtins/compgen/24 stdout
 brush/compat/builtins/compgen/35 stdout
@@ -262,20 +261,9 @@ brush/compat/builtins/help/4 stdout
 brush/compat/builtins/history/14 stdout
 brush/compat/builtins/history/24 stdout
 brush/compat/builtins/history/67 stdout
-brush/compat/builtins/jobs/1 stdout
-brush/compat/builtins/jobs/2 stdout
-brush/compat/builtins/jobs/8 stdout
-brush/compat/builtins/jobs/9 stdout
-brush/compat/builtins/jobs/10 stdout
-brush/compat/builtins/jobs/11 stdout
 brush/compat/builtins/jobs/12 status,stdout
-brush/compat/builtins/jobs/14 status,stdout
-brush/compat/builtins/jobs/15 stdout
 brush/compat/builtins/kill/9 stdout
 brush/compat/builtins/kill/11 stdout
-brush/compat/builtins/kill/16 stdout
-brush/compat/builtins/kill/17 stdout
-brush/compat/builtins/kill/18 refused hang
 brush/compat/builtins/let/4 stdout
 brush/compat/builtins/let/5 status,stdout
 brush/compat/builtins/let/6 stdout
