@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7188/8110 (88.6%). Stderr also matches in 6808.
+Matches bash 5.3: 7199/8110 (88.7%). Stderr also matches in 6832.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7188/8110 (88.6%). Stderr also matches in 6808.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2353 | 2732 | 86.1% | 2169 |
-| brush | 3238 | 3645 | 88.8% | 3075 |
+| oils | 2357 | 2732 | 86.2% | 2177 |
+| brush | 3245 | 3645 | 89.0% | 3091 |
 | agent | 718 | 736 | 97.5% | 716 |
 | utils | 879 | 997 | 88.1% | 848 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7188/8110 (88.6%). Stderr also matches in 6808.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6084 | 6803 | 89.4% | 5775 |
+| language | 6095 | 6803 | 89.5% | 5799 |
 | interactive | 424 | 524 | 80.9% | 375 |
 | process | 286 | 347 | 82.4% | 269 |
 | filesystem | 237 | 272 | 87.1% | 232 |
@@ -32,7 +32,6 @@ Matches bash 5.3: 7188/8110 (88.6%). Stderr also matches in 6808.
 | brush/compat/builtins/trap | 108 | 122 | 88.5% | 107 |
 | brush/compat/here | 74 | 87 | 85.0% | 67 |
 | oils/builtin-completion | 39 | 51 | 76.4% | 36 |
-| brush/compat/builtins/getopts | 39 | 50 | 78.0% | 30 |
 | brush/compat/builtins/read | 72 | 83 | 86.7% | 68 |
 | brush/compat/nameref | 219 | 230 | 95.2% | 212 |
 | oils/builtin-fc | 3 | 14 | 21.4% | 3 |
@@ -111,6 +110,7 @@ Matches bash 5.3: 7188/8110 (88.6%). Stderr also matches in 6808.
 | utils/tail/basic | 6 | 11 | 54.5% | 5 |
 | utils/uniq/basic | 14 | 19 | 73.6% | 13 |
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
+| brush/compat/builtins/getopts | 46 | 50 | 92.0% | 46 |
 | brush/compat/builtins/history | 63 | 67 | 94.0% | 59 |
 | brush/compat/callstack | 45 | 49 | 91.8% | 44 |
 | brush/compat/interactive | 8 | 12 | 66.6% | 8 |
@@ -121,7 +121,6 @@ Matches bash 5.3: 7188/8110 (88.6%). Stderr also matches in 6808.
 | oils/blog2 | 4 | 8 | 50.0% | 3 |
 | oils/builtin-bracket | 48 | 52 | 92.3% | 40 |
 | oils/builtin-eval-source | 19 | 23 | 82.6% | 15 |
-| oils/builtin-getopts | 27 | 31 | 87.0% | 23 |
 | oils/builtin-vars | 37 | 41 | 90.2% | 37 |
 | oils/command-sub-ksh | 0 | 4 | 0.0% | 0 |
 | oils/dparen | 11 | 15 | 73.3% | 11 |
@@ -304,6 +303,7 @@ Matches bash 5.3: 7188/8110 (88.6%). Stderr also matches in 6808.
 | oils/assign-dialects | 4 | 4 | 100.0% | 4 |
 | oils/blog1 | 9 | 9 | 100.0% | 9 |
 | oils/builtin-echo | 27 | 27 | 100.0% | 27 |
+| oils/builtin-getopts | 31 | 31 | 100.0% | 31 |
 | oils/builtin-kill | 20 | 20 | 100.0% | 17 |
 | oils/builtin-meta-assign | 11 | 11 | 100.0% | 10 |
 | oils/builtin-set | 24 | 24 | 100.0% | 19 |

@@ -78,6 +78,24 @@ const max_refs = 16;
 /// The bytes a pipe holds before its writer receives SIGPIPE.
 const pipe_limit = 1 << 20;
 
+/// The scanner of `getopts`, as bash's builtins/getopt.c keeps it: the next word, and the
+/// word and offset of the next letter, where offset 0 means none.
+pub const Getopt = struct {
+    index: u32 = 0,
+    cur: u32 = 0,
+    char: u32 = 0,
+
+    /// Starts the scan again from an assigned OPTIND, as bash's sv_optind does: 1, a
+    /// negative or an empty value starts from the first word.
+    pub fn reset(g: *Getopt, value: Bytes) void {
+        assert(value.len <= std.math.maxInt(u32));
+        const n = std.fmt.parseInt(i64, std.mem.trim(u8, value, " \t\n"), 10) catch 0;
+        g.index = if (n < 0 or n == 1) 0 else @intCast(@min(n, std.math.maxInt(u32)));
+        g.char = 0;
+        assert(g.index != 1);
+    }
+};
+
 /// Bytes a descriptor reads, with a cursor its duplicates share.
 pub const In = struct {
     data: Bytes,
@@ -481,9 +499,8 @@ pub const Shell = struct {
     pipestatus: std.ArrayList(u8) = .empty,
     /// Descriptors that `exec N>` and `{name}>` opened, the next one to try.
     next_fd: u32 = 10,
-    /// The `getopts` position inside a group of option letters, and the OPTIND it belongs to.
-    getopt_char: u32 = 0,
-    getopt_index: u32 = 0,
+    /// The state of `getopts`' scanner between calls.
+    getopt: Getopt = .{},
     /// A DEBUG trap runs, so commands inside it run no other.
     in_debug: bool = false,
     /// The builtin that ran met an error that ends a non-interactive POSIX shell even when
@@ -1210,6 +1227,8 @@ pub const Shell = struct {
         append: bool = false,
         /// Whether a nameref itself receives the value instead of the variable it names.
         direct: bool = false,
+        /// `getopts` binds OPTIND, which leaves its scanner as it stands.
+        getopts: bool = false,
     };
     pub const SetError = Error;
 
@@ -1258,6 +1277,7 @@ pub const Shell = struct {
         }
         const v = try sh.env.vars.ensure(n);
         if (sh.env.options.allexport) v.attrs.exported = true;
+        if (!options.getopts and std.mem.eql(u8, n, "OPTIND")) sh.getopt.reset(value);
         if (options.key) |k| return sh.setElement(v, n, k, value);
         switch (v.value) {
             .indexed => try sh.env.vars.setIndex(v, 0, value),

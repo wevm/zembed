@@ -50,7 +50,7 @@ const table = std.StaticStringMap(Builtin).initComptime(.{
     .{ "test", testFn },        .{ "[", testFn },             .{ "type", typeFn },
     .{ "command", command },    .{ "builtin", builtinFn },    .{ "let", let },
     .{ "trap", trap },          .{ "alias", alias },          .{ "unalias", unalias },
-    .{ "mapfile", mapfile },    .{ "readarray", mapfile },    .{ "getopts", getopts },
+    .{ "mapfile", mapfile },    .{ "readarray", mapfile },    .{ "getopts", @import("getopts.zig").getopts },
     .{ "umask", umask },        .{ "wait", jobs.wait },       .{ "exec", exec },
     .{ "times", times },        .{ "hash", hash },            .{ "jobs", jobs.jobs },
     .{ "kill", kill },          .{ "enable", enableFn },      .{ "caller", caller },
@@ -2805,92 +2805,6 @@ fn mapfile(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         at += 1;
     }
     return 0;
-}
-
-fn getopts(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
-    assert(argv.len > 0);
-    assert(index < sh.frames.items.len);
-    if (argv.len < 3) {
-        sh.usage("getopts: usage: getopts optstring name [arg ...]", .{});
-        return 2;
-    }
-    const spec = argv[1];
-    const name = argv[2];
-    const args: []const Bytes = if (argv.len > 3) argv[3..] else sh.env.positional.items;
-    const silent = spec.len > 0 and spec[0] == ':';
-    const optind_text = sh.scalar("OPTIND") orelse "1";
-    var optind: u32 = std.fmt.parseInt(u32, optind_text, 10) catch 1;
-    if (optind < 1) optind = 1;
-    if (optind != sh.getopt_index) sh.getopt_char = 0;
-    const a = sh.alloc();
-    if (optind > args.len) return getoptsEnd(sh, name, optind);
-    assert(optind <= args.len);
-    const arg = args[optind - 1];
-    if (sh.getopt_char >= arg.len) sh.getopt_char = 0;
-    if (sh.getopt_char == 0) {
-        if (arg.len < 2 or arg[0] != '-') return getoptsEnd(sh, name, optind);
-        if (eql(arg, "--")) return getoptsEnd(sh, name, optind + 1);
-        sh.getopt_char = 1;
-    }
-    const c = arg[sh.getopt_char];
-    sh.getopt_char += 1;
-    var next = optind;
-    if (sh.getopt_char >= arg.len) {
-        next += 1;
-        sh.getopt_char = 0;
-    }
-    const at = std.mem.findScalar(u8, spec, c);
-    if (at == null or c == ':') {
-        try sh.setVar(name, .{ .value = "?" });
-        if (silent) {
-            try sh.setVar("OPTARG", .{ .value = try a.dupe(u8, &.{c}) });
-        } else {
-            sh.report("illegal option -- {c}", .{c});
-            sh.env.vars.remove("OPTARG");
-        }
-        return setOptind(sh, next, 0);
-    }
-    if (at.? + 1 < spec.len and spec[at.? + 1] == ':') {
-        var value: Bytes = undefined;
-        if (sh.getopt_char != 0) {
-            value = arg[sh.getopt_char..];
-            next += 1;
-            sh.getopt_char = 0;
-        } else if (next <= args.len) {
-            value = args[next - 1];
-            next += 1;
-        } else {
-            if (silent) {
-                try sh.setVar(name, .{ .value = ":" });
-                try sh.setVar("OPTARG", .{ .value = try a.dupe(u8, &.{c}) });
-            } else {
-                try sh.setVar(name, .{ .value = "?" });
-                sh.env.vars.remove("OPTARG");
-                sh.report("option requires an argument -- {c}", .{c});
-            }
-            return setOptind(sh, next, 0);
-        }
-        try sh.setVar("OPTARG", .{ .value = value });
-    } else sh.env.vars.remove("OPTARG");
-    try sh.setVar(name, .{ .value = try a.dupe(u8, &.{c}) });
-    return setOptind(sh, next, 0);
-}
-
-fn setOptind(sh: *Shell, next: u32, status: u8) Error!?u8 {
-    assert(sh.frames.items.len <= interp.max_frames);
-    assert(sh.timeout_count <= interp.max_timeouts);
-    try sh.setVar("OPTIND", .{ .value = try sh.alloc().print("{d}", .{next}) });
-    sh.getopt_index = next;
-    return status;
-}
-
-fn getoptsEnd(sh: *Shell, name: Bytes, optind: u32) Error!?u8 {
-    assert(sh.frames.items.len <= interp.max_frames);
-    assert(sh.timeout_count <= interp.max_timeouts);
-    try sh.setVar(name, .{ .value = "?" });
-    sh.getopt_char = 0;
-    _ = try setOptind(sh, optind, 1);
-    return 1;
 }
 
 fn exec(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
