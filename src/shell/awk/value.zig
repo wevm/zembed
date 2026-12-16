@@ -1,0 +1,98 @@
+//! Awk values and their conversions, as POSIX.1-2024 awk ("Expressions in awk") and
+//! gawk 5.3 define them: numbers, strings, and strnums, the strings from input that look
+//! numeric and so compare as numbers.
+const std = @import("std");
+const assert = std.debug.assert;
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+const lex = @import("lex.zig");
+const format = @import("format.zig");
+
+pub const Tag = enum(u8) { uninit, num, str, strnum };
+
+pub const Value = struct {
+    tag: Tag = .uninit,
+    n: f64 = 0,
+    s: Bytes = "",
+
+    pub fn num(n: f64) Value {
+        return .{ .tag = .num, .n = n };
+    }
+
+    pub fn str(s: Bytes) Value {
+        return .{ .tag = .str, .s = s };
+    }
+
+    /// A string from input: a strnum when it looks numeric.
+    pub fn input(s: Bytes) Value {
+        if (lex.looksNumeric(s)) return .{ .tag = .strnum, .s = s, .n = lex.prefixNumber(s) };
+        return .{ .tag = .str, .s = s };
+    }
+
+    pub fn toNum(v: Value) f64 {
+        return switch (v.tag) {
+            .uninit => 0,
+            .num, .strnum => v.n,
+            .str => lex.prefixNumber(v.s),
+        };
+    }
+
+    pub fn truthy(v: Value) bool {
+        return switch (v.tag) {
+            .uninit => false,
+            .num => v.n != 0,
+            .strnum => v.n != 0,
+            .str => v.s.len > 0,
+        };
+    }
+
+    /// Whether the value compares as a number.
+    pub fn numeric(v: Value) bool {
+        return v.tag != .str;
+    }
+};
+
+/// Converts a value to a string. A number with an integral value prints as an integer,
+/// and any other with `fmt` (CONVFMT, or OFMT for output).
+pub fn toStr(a: Allocator, v: Value, fmt: Bytes) Allocator.Error!Bytes {
+    return switch (v.tag) {
+        .uninit => "",
+        .str, .strnum => v.s,
+        .num => numStr(a, v.n, fmt),
+    };
+}
+
+pub fn numStr(a: Allocator, n: f64, fmt: Bytes) Allocator.Error!Bytes {
+    if (std.math.isNan(n)) return if (std.math.signbit(n)) "-nan" else "+nan";
+    if (std.math.isInf(n)) return if (n < 0) "-inf" else "+inf";
+    if (n == @trunc(n)) {
+        if (@abs(n) < 1e18) return a.print("{d}", .{@as(i64, @intFromFloat(n))});
+        if (@abs(n) < 1.7e38) {
+            const mag: u128 = @intFromFloat(@abs(n));
+            return a.print("{s}{d}", .{ if (n < 0) "-" else "", mag });
+        }
+        return a.print("{d:.0}", .{n});
+    }
+    return format.sprintf(a, fmt, &.{Value.num(n)}, .{});
+}
+
+/// Compares two values as awk does: numerically when both are numeric, else as strings
+/// converted with CONVFMT. Returns less than, equal to, or greater than zero.
+pub fn compare(a: Allocator, x: Value, y: Value, convfmt: Bytes) Allocator.Error!i32 {
+    if (x.numeric() and y.numeric()) {
+        const p = x.toNum();
+        const q = y.toNum();
+        if (p < q) return -1;
+        if (p > q) return 1;
+        if (p == q) return 0;
+        // NaN compares as gawk's does: unordered values are equal to nothing but report 1.
+        return 1;
+    }
+    const s = try toStr(a, x, convfmt);
+    const t = try toStr(a, y, convfmt);
+    return switch (std.mem.order(u8, s, t)) {
+        .lt => -1,
+        .eq => 0,
+        .gt => 1,
+    };
+}

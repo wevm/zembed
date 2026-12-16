@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 5874/8116 (72.3%). Stderr also matches in 5414.
+Matches bash 5.3: 5981/8116 (73.6%). Stderr also matches in 5519.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,27 +8,26 @@ Matches bash 5.3: 5874/8116 (72.3%). Stderr also matches in 5414.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2126 | 2733 | 77.7% | 1907 |
+| oils | 2127 | 2733 | 77.8% | 1908 |
 | brush | 2792 | 3646 | 76.5% | 2602 |
-| agent | 484 | 736 | 65.7% | 480 |
-| utils | 472 | 1001 | 47.1% | 425 |
+| agent | 526 | 736 | 71.4% | 522 |
+| utils | 536 | 1001 | 53.5% | 487 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 5295 | 6804 | 77.8% | 4930 |
+| language | 5365 | 6804 | 78.8% | 4998 |
 | process | 110 | 347 | 31.7% | 95 |
-| filesystem | 84 | 275 | 30.5% | 74 |
 | interactive | 351 | 526 | 66.7% | 288 |
-| external | 34 | 164 | 20.7% | 27 |
+| filesystem | 105 | 275 | 38.1% | 95 |
+| external | 50 | 164 | 30.4% | 43 |
 
 ## Source files by failures
 
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | agent/git | 0 | 84 | 0.0% | 0 |
-| agent/tools | 16 | 75 | 21.3% | 15 |
 | brush/compat/compound_cmds/coproc | 0 | 51 | 0.0% | 0 |
 | brush/compat/signals | 12 | 52 | 23.0% | 7 |
 | utils/jq/basic | 5 | 44 | 11.3% | 3 |
@@ -38,10 +37,10 @@ Matches bash 5.3: 5874/8116 (72.3%). Stderr also matches in 5414.
 | utils/fd/basic | 0 | 30 | 0.0% | 0 |
 | agent/search | 45 | 74 | 60.8% | 45 |
 | brush/compat/builtins/trap | 93 | 122 | 76.2% | 92 |
-| utils/awk/basic | 4 | 33 | 12.1% | 4 |
 | oils/prompt | 6 | 33 | 18.1% | 5 |
 | brush/compat/builtins/ulimit | 9 | 32 | 28.1% | 9 |
 | brush/compat/errors | 59 | 82 | 71.9% | 52 |
+| agent/tools | 53 | 75 | 70.6% | 52 |
 | agent/top-shapes | 26 | 47 | 55.3% | 25 |
 | brush/compat/builtins/kill | 14 | 35 | 40.0% | 10 |
 | brush/compat/options/extdebug | 3 | 24 | 12.5% | 2 |
@@ -63,10 +62,7 @@ Matches bash 5.3: 5874/8116 (72.3%). Stderr also matches in 5414.
 | brush/compat/builtins/set | 25 | 41 | 60.9% | 23 |
 | oils/globignore | 2 | 18 | 11.1% | 1 |
 | oils/nul-bytes | 0 | 16 | 0.0% | 0 |
-| utils/awk/functions | 0 | 16 | 0.0% | 0 |
-| utils/awk/io | 0 | 16 | 0.0% | 0 |
 | utils/sum/basic | 5 | 21 | 23.8% | 5 |
-| agent/text | 38 | 53 | 71.6% | 38 |
 | brush/compat/builtins/wait | 2 | 17 | 11.7% | 2 |
 | brush/compat/special_parameters | 24 | 39 | 61.5% | 23 |
 | oils/builtin-cd | 15 | 30 | 50.0% | 15 |
@@ -89,6 +85,7 @@ Matches bash 5.3: 5874/8116 (72.3%). Stderr also matches in 5414.
 | utils/mktemp/basic | 0 | 12 | 0.0% | 0 |
 | utils/sed/options | 11 | 23 | 47.8% | 11 |
 | agent/nested-shells | 15 | 26 | 57.6% | 14 |
+| agent/text | 42 | 53 | 79.2% | 42 |
 | brush/compat/builtins/getopts | 39 | 50 | 78.0% | 30 |
 | brush/compat/builtins/read | 72 | 83 | 86.7% | 68 |
 | brush/compat/nameref | 219 | 230 | 95.2% | 212 |
@@ -127,7 +124,6 @@ Matches bash 5.3: 5874/8116 (72.3%). Stderr also matches in 5414.
 | oils/builtin-bind | 1 | 9 | 11.1% | 0 |
 | oils/builtin-printf | 55 | 63 | 87.3% | 52 |
 | oils/var-op-bash | 19 | 27 | 70.3% | 18 |
-| oils/vars-special | 32 | 40 | 80.0% | 31 |
 | utils/mkdir/basic | 5 | 13 | 38.4% | 2 |
 | utils/mv/basic | 11 | 19 | 57.8% | 7 |
 | agent/files | 45 | 52 | 86.5% | 45 |
@@ -139,10 +135,10 @@ Matches bash 5.3: 5874/8116 (72.3%). Stderr also matches in 5414.
 | oils/command_ | 9 | 16 | 56.2% | 9 |
 | oils/nameref | 25 | 32 | 78.1% | 24 |
 | oils/sh-options-bash | 2 | 9 | 22.2% | 2 |
+| oils/vars-special | 33 | 40 | 82.5% | 32 |
 | utils/sed/basic | 35 | 42 | 83.3% | 35 |
 | utils/sed/escapes | 0 | 7 | 0.0% | 0 |
 | utils/sed/exec | 0 | 7 | 0.0% | 0 |
-| agent/view | 56 | 62 | 90.3% | 56 |
 | brush/compat/background_jobs | 15 | 21 | 71.4% | 15 |
 | brush/compat/builtins/exec | 12 | 18 | 66.6% | 10 |
 | brush/compat/callstack | 43 | 49 | 87.7% | 42 |
@@ -160,6 +156,7 @@ Matches bash 5.3: 5874/8116 (72.3%). Stderr also matches in 5414.
 | utils/paste/basic | 7 | 13 | 53.8% | 6 |
 | utils/rm/basic | 10 | 16 | 62.5% | 7 |
 | utils/tr/basic | 21 | 27 | 77.7% | 21 |
+| agent/view | 57 | 62 | 91.9% | 57 |
 | brush/compat/arguments | 93 | 98 | 94.8% | 87 |
 | brush/compat/builtins/alias | 35 | 40 | 87.5% | 34 |
 | brush/compat/builtins/unset | 15 | 20 | 75.0% | 14 |
@@ -226,7 +223,6 @@ Matches bash 5.3: 5874/8116 (72.3%). Stderr also matches in 5414.
 | oils/tilde | 11 | 14 | 78.5% | 11 |
 | oils/var-op-strip | 26 | 29 | 89.6% | 26 |
 | oils/whitespace | 2 | 5 | 40.0% | 0 |
-| utils/awk/errors | 1 | 4 | 25.0% | 0 |
 | utils/sed/regex | 15 | 18 | 83.3% | 15 |
 | agent/pipes | 22 | 24 | 91.6% | 22 |
 | brush/brush/completion | 0 | 2 | 0.0% | 0 |
@@ -360,6 +356,10 @@ Matches bash 5.3: 5874/8116 (72.3%). Stderr also matches in 5414.
 | oils/vars-bash | 1 | 1 | 100.0% | 0 |
 | oils/word-eval | 8 | 8 | 100.0% | 8 |
 | oils/zsh-idioms | 3 | 3 | 100.0% | 3 |
+| utils/awk/basic | 33 | 33 | 100.0% | 33 |
+| utils/awk/errors | 4 | 4 | 100.0% | 2 |
+| utils/awk/functions | 16 | 16 | 100.0% | 15 |
+| utils/awk/io | 16 | 16 | 100.0% | 16 |
 | utils/cmp/basic | 11 | 11 | 100.0% | 11 |
 | utils/comm/basic | 14 | 14 | 100.0% | 14 |
 | utils/env/basic | 8 | 8 | 100.0% | 7 |

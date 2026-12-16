@@ -527,7 +527,7 @@ const Printf = struct {
 };
 
 /// Formats a float as C's printf does for `%f`, `%e` and `%g`.
-fn formatFloat(a: Allocator, v: f64, conv: u8, prec: u32, alt: bool) Allocator.Error!Bytes {
+pub fn formatFloat(a: Allocator, v: f64, conv: u8, prec: u32, alt: bool) Allocator.Error!Bytes {
     const upper = std.ascii.isUpper(conv);
     if (std.math.isNan(v)) return if (upper) "NAN" else "nan";
     if (std.math.isInf(v)) {
@@ -2695,6 +2695,10 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "comm", @import("coreutils.zig").comm },
     .{ "cmp", @import("coreutils.zig").cmp },
     .{ "diff", @import("diff.zig").diff },
+    .{ "awk", @import("awk/awk.zig").awk },
+    .{ "gawk", @import("awk/awk.zig").awk },
+    .{ "mawk", @import("awk/awk.zig").awk },
+    .{ "nawk", @import("awk/awk.zig").awk },
     .{
         "mkdir",
         mkdir,
