@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7563/8110 (93.2%). Stderr also matches in 7212.
+Matches bash 5.3: 7570/8110 (93.3%). Stderr also matches in 7219.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7563/8110 (93.2%). Stderr also matches in 7212.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2489 | 2732 | 91.1% | 2309 |
-| brush | 3378 | 3645 | 92.6% | 3230 |
+| oils | 2490 | 2732 | 91.1% | 2310 |
+| brush | 3384 | 3645 | 92.8% | 3236 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7563/8110 (93.2%). Stderr also matches in 7212.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6407 | 6803 | 94.1% | 6130 |
+| language | 6414 | 6803 | 94.2% | 6137 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 288 | 347 | 82.9% | 271 |
 | filesystem | 256 | 272 | 94.1% | 251 |
@@ -39,7 +39,6 @@ Matches bash 5.3: 7563/8110 (93.2%). Stderr also matches in 7212.
 | oils/builtin-bind | 1 | 9 | 11.1% | 0 |
 | brush/compat/builtins/compgen | 68 | 74 | 91.8% | 67 |
 | brush/compat/builtins/type | 21 | 27 | 77.7% | 21 |
-| brush/compat/compound_cmds/for | 28 | 34 | 82.3% | 28 |
 | brush/compat/well_known_vars | 24 | 30 | 80.0% | 24 |
 | brush/compat/word_expansion/params | 60 | 66 | 90.9% | 58 |
 | oils/builtin-type-bash | 25 | 31 | 80.6% | 25 |
@@ -103,7 +102,6 @@ Matches bash 5.3: 7563/8110 (93.2%). Stderr also matches in 7212.
 | oils/errexit | 33 | 36 | 91.6% | 27 |
 | oils/globstar | 2 | 5 | 40.0% | 2 |
 | oils/introspect | 10 | 13 | 76.9% | 10 |
-| oils/loop | 26 | 29 | 89.6% | 25 |
 | oils/redir-order | 2 | 5 | 40.0% | 2 |
 | oils/sh-options | 36 | 39 | 92.3% | 35 |
 | oils/sh-options-bash | 6 | 9 | 66.6% | 5 |
@@ -146,6 +144,7 @@ Matches bash 5.3: 7563/8110 (93.2%). Stderr also matches in 7212.
 | oils/for-expr | 7 | 9 | 77.7% | 7 |
 | oils/func-parsing | 13 | 15 | 86.6% | 11 |
 | oils/interactive | 15 | 17 | 88.2% | 0 |
+| oils/loop | 27 | 29 | 93.1% | 26 |
 | oils/nameref | 30 | 32 | 93.7% | 29 |
 | oils/paren-ambiguity | 7 | 9 | 77.7% | 4 |
 | oils/pipeline | 24 | 26 | 92.3% | 23 |
@@ -251,6 +250,7 @@ Matches bash 5.3: 7563/8110 (93.2%). Stderr also matches in 7212.
 | brush/compat/compound_cmds/arithmetic | 3 | 3 | 100.0% | 3 |
 | brush/compat/compound_cmds/brace | 1 | 1 | 100.0% | 1 |
 | brush/compat/compound_cmds/case | 17 | 17 | 100.0% | 17 |
+| brush/compat/compound_cmds/for | 34 | 34 | 100.0% | 34 |
 | brush/compat/compound_cmds/if | 7 | 7 | 100.0% | 7 |
 | brush/compat/compound_cmds/select | 1 | 1 | 100.0% | 1 |
 | brush/compat/compound_cmds/until | 10 | 10 | 100.0% | 10 |

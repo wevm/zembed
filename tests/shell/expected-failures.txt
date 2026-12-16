@@ -168,7 +168,6 @@ oils/introspect/1 stdout
 oils/introspect/7 stdout
 oils/introspect/8 status,stdout
 oils/loop/2 status
-oils/loop/16 status
 oils/loop/17 stdout
 oils/nameref/26 status,stdout
 oils/nameref/29 stdout
@@ -395,12 +394,6 @@ brush/compat/compound_cmds/arithmetic_for/23 status,stdout
 brush/compat/compound_cmds/arithmetic_for/24 status,stdout
 brush/compat/compound_cmds/coproc/28 status,stdout
 brush/compat/compound_cmds/coproc/51 stdout
-brush/compat/compound_cmds/for/11 status,stdout
-brush/compat/compound_cmds/for/23 status
-brush/compat/compound_cmds/for/24 stdout
-brush/compat/compound_cmds/for/25 stdout
-brush/compat/compound_cmds/for/27 status,stdout
-brush/compat/compound_cmds/for/31 status,stdout
 brush/compat/compound_cmds/subshell/1 status,stdout
 brush/compat/errors/4 stdout
 brush/compat/errors/42 stdout

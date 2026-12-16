@@ -880,28 +880,39 @@ fn returnFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     return null;
 }
 
+/// `break` and `continue`, as bash 5.3's break.def runs them: the loop check comes first,
+/// a count below 1 leaves every loop with status 1, and a count that is no number ends a
+/// non-interactive shell with status 2.
 fn loopControl(sh: *Shell, argv: []const Bytes, kind: @FieldType(interp.Unwind, "kind")) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const name = if (kind == .brk) "break" else "continue";
+    if (argv.len > 1 and eql(argv[1], "--help")) {
+        try sh.print(1, "{s}: {s} [n]\n", .{ name, name });
+        return 2;
+    }
+    if (sh.loops == 0) {
+        if (!sh.env.options.posix) {
+            fail(sh, name, "only meaningful in a `for', `while', or `until' loop", .{});
+        }
+        return 0;
+    }
+    const args = if (argv.len > 1 and eql(argv[1], "--")) argv[2..] else argv[1..];
     var count: u32 = 1;
-    if (argv.len > 1) {
-        const v = number(argv[1]) orelse {
-            fail(sh, name, "{s}: numeric argument required", .{argv[1]});
-            sh.status = if (sh.env.options.posix) 2 else 128;
+    if (args.len > 0) {
+        const v = number(args[0]) orelse {
+            fail(sh, name, "{s}: numeric argument required", .{args[0]});
+            sh.status = 2;
             sh.unwind = .{ .kind = .exit };
             return null;
         };
         if (v < 1) {
-            fail(sh, name, "{s}: loop count out of range", .{argv[1]});
-            return 1;
+            fail(sh, name, "{s}: loop count out of range", .{args[0]});
+            sh.status = 1;
+            sh.unwind = .{ .kind = .brk, .count = sh.loops };
+            return null;
         }
         count = @intCast(@min(v, 1 << 20));
-    }
-    if (sh.loops == 0) {
-        if (sh.env.options.posix) return 0;
-        fail(sh, name, "only meaningful in a `for', `while', or `until' loop", .{});
-        return 0;
     }
     sh.status = 0;
     sh.unwind = .{ .kind = kind, .count = @min(count, sh.loops) };
