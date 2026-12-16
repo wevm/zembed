@@ -8,7 +8,10 @@ runs:
 
   steps:
     - name: Install libraries
+      # Only Ubuntu's archive serves these. The image's third-party lists can fail an update,
+      # as packages.microsoft.com did with a 403.
       run: |
+        sudo find /etc/apt/sources.list.d -type f ! -name ubuntu.sources -delete
         sudo apt-get update -q
         sudo apt-get install -y -q --no-install-recommends cmake binutils-dev libdw-dev \
           libelf-dev libcurl4-openssl-dev zlib1g-dev libiberty-dev libssl-dev
