@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7004/8110 (86.3%). Stderr also matches in 6613.
+Matches bash 5.3: 7023/8110 (86.5%). Stderr also matches in 6636.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7004/8110 (86.3%). Stderr also matches in 6613.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2275 | 2732 | 83.2% | 2084 |
-| brush | 3166 | 3645 | 86.8% | 3000 |
+| oils | 2291 | 2732 | 83.8% | 2104 |
+| brush | 3169 | 3645 | 86.9% | 3003 |
 | agent | 716 | 736 | 97.2% | 714 |
 | utils | 847 | 997 | 84.9% | 815 |
 
@@ -19,8 +19,8 @@ Matches bash 5.3: 7004/8110 (86.3%). Stderr also matches in 6613.
 | --- | ---: | ---: | ---: | ---: |
 | language | 5940 | 6803 | 87.3% | 5626 |
 | interactive | 413 | 524 | 78.8% | 363 |
-| filesystem | 208 | 272 | 76.4% | 198 |
 | process | 286 | 347 | 82.4% | 269 |
+| filesystem | 227 | 272 | 83.4% | 221 |
 | external | 157 | 164 | 95.7% | 157 |
 
 ## Source files by failures
@@ -31,7 +31,6 @@ Matches bash 5.3: 7004/8110 (86.3%). Stderr also matches in 6613.
 | brush/compat/builtins/compgen | 57 | 74 | 77.0% | 55 |
 | brush/compat/builtins/declare | 139 | 156 | 89.1% | 139 |
 | brush/compat/builtins/complete | 34 | 50 | 68.0% | 34 |
-| oils/builtin-umask | 8 | 24 | 33.3% | 4 |
 | oils/globignore | 2 | 18 | 11.1% | 2 |
 | oils/nul-bytes | 0 | 16 | 0.0% | 0 |
 | brush/compat/special_parameters | 24 | 39 | 61.5% | 23 |
@@ -148,7 +147,6 @@ Matches bash 5.3: 7004/8110 (86.3%). Stderr also matches in 6613.
 | brush/compat/builtins/exit | 15 | 18 | 83.3% | 14 |
 | brush/compat/builtins/let | 4 | 7 | 57.1% | 4 |
 | brush/compat/builtins/return | 14 | 17 | 82.3% | 14 |
-| brush/compat/builtins/umask | 2 | 5 | 40.0% | 2 |
 | brush/compat/builtins/unset | 17 | 20 | 85.0% | 16 |
 | brush/compat/compound_cmds/arithmetic_for | 23 | 26 | 88.4% | 19 |
 | brush/compat/extended_tests | 79 | 82 | 96.3% | 61 |
@@ -289,6 +287,7 @@ Matches bash 5.3: 7004/8110 (86.3%). Stderr also matches in 6613.
 | brush/compat/builtins/true_false | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/typeset | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/ulimit | 32 | 32 | 100.0% | 32 |
+| brush/compat/builtins/umask | 5 | 5 | 100.0% | 5 |
 | brush/compat/complete_commands | 3 | 3 | 100.0% | 3 |
 | brush/compat/compound_cmds/arithmetic | 3 | 3 | 100.0% | 3 |
 | brush/compat/compound_cmds/brace | 1 | 1 | 100.0% | 1 |
@@ -319,6 +318,7 @@ Matches bash 5.3: 7004/8110 (86.3%). Stderr also matches in 6613.
 | oils/builtin-meta-assign | 11 | 11 | 100.0% | 10 |
 | oils/builtin-times | 1 | 1 | 100.0% | 1 |
 | oils/builtin-type | 6 | 6 | 100.0% | 6 |
+| oils/builtin-umask | 24 | 24 | 100.0% | 24 |
 | oils/case_ | 13 | 13 | 100.0% | 13 |
 | oils/comments | 2 | 2 | 100.0% | 2 |
 | oils/empty-bodies | 3 | 3 | 100.0% | 3 |

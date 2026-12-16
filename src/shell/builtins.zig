@@ -35,6 +35,7 @@ pub const Builtin = *const fn (*Shell, u32, []const Bytes) Error!?u8;
 pub const Tool = *const fn (*Shell, []const Bytes) Error!u8;
 
 const hash = @import("hash.zig").hash;
+const umask = @import("umask.zig").umask;
 
 const table = std.StaticStringMap(Builtin).initComptime(.{
     .{ ":", colon },            .{ "true", colon },        .{ "false", falseFn },
@@ -2781,43 +2782,6 @@ fn getoptsEnd(sh: *Shell, name: Bytes, optind: u32) Error!?u8 {
     sh.getopt_char = 0;
     _ = try setOptind(sh, optind, 1);
     return 1;
-}
-
-fn umask(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
-    assert(argv.len > 0);
-    assert(index < sh.frames.items.len);
-    var args = argv[1..];
-    var symbolic = false;
-    if (args.len > 0 and eql(args[0], "-S")) {
-        symbolic = true;
-        args = args[1..];
-    }
-    if (args.len > 0 and eql(args[0], "-p")) args = args[1..];
-    if (args.len == 0) {
-        const m = sh.env.umask;
-        if (!symbolic) {
-            try sh.print(1, "{o:0>4}\n", .{m});
-            return 0;
-        }
-        const a = sh.alloc();
-        var parts: [3]Bytes = undefined;
-        for ([_]u8{ 'u', 'g', 'o' }, 0..) |who, k| {
-            const bits = (~m >> @intCast(6 - 3 * k)) & 7;
-            var o: std.ArrayList(u8) = .empty;
-            try o.appendSlice(a, &.{ who, '=' });
-            if (bits & 4 != 0) try o.append(a, 'r');
-            if (bits & 2 != 0) try o.append(a, 'w');
-            if (bits & 1 != 0) try o.append(a, 'x');
-            parts[k] = o.items;
-        }
-        try sh.print(1, "{s},{s},{s}\n", .{ parts[0], parts[1], parts[2] });
-        return 0;
-    }
-    sh.env.umask = std.fmt.parseInt(u32, args[0], 8) catch {
-        fail(sh, "umask", "{s}: octal number out of range", .{args[0]});
-        return 1;
-    };
-    return 0;
 }
 
 fn exec(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {

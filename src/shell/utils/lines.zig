@@ -138,6 +138,10 @@ fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
             o.values[ch - 'a'] = arg[1..];
             continue;
         }
+        if (ends and arg[1] == '-') {
+            if (!longEnd(args, &i, o)) return false;
+            continue;
+        }
         for (arg[1..], 2..) |ch, next| {
             if (has(switches, ch)) {
                 o.flags[ch] = true;
@@ -161,6 +165,30 @@ fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
         if (n.len == 0) return false;
         o.width = number(if (has("+-", n[0])) n[1..] else n) orelse return false;
     }
+    return true;
+}
+
+/// Reads one of head's and tail's long options, `--bytes`, `--lines`, `--quiet`,
+/// `--silent` and `--zero-terminated`, with its value after `=` or in the next argument.
+fn longEnd(args: c.Args, i: *u32, o: *Options) bool {
+    assert(i.* < args.len);
+    assert(args[i.*].len > 2);
+    const arg = args[i.*];
+    const eq_at = std.mem.findScalar(u8, arg, '=');
+    const flag = arg[0 .. eq_at orelse arg.len];
+    if (eq(flag, "--quiet") or eq(flag, "--silent") or eq(flag, "--zero-terminated")) {
+        if (eq_at != null) return false;
+        o.flags[if (flag[2] == 'z') 'z' else 'q'] = true;
+        return true;
+    }
+    const ch: u8 = if (eq(flag, "--bytes")) 'c' else if (eq(flag, "--lines")) 'n' else return false;
+    if (o.flags[ch]) return false;
+    o.flags[ch] = true;
+    o.values[ch - 'a'] = if (eq_at) |k| arg[k + 1 ..] else blk: {
+        i.* += 1;
+        if (i.* == args.len) return false;
+        break :blk args[i.*];
+    };
     return true;
 }
 
