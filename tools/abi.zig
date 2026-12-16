@@ -20,6 +20,70 @@ const Contract = struct {
     reserved_names: []const []const u8,
     statuses: []const []const u8,
     bounds: []const Bound,
+    surface: []const Concept,
+};
+
+/// A public name every SDK shows. A type keeps its PascalCase name, and a call or field takes
+/// each SDK's casing.
+const Concept = struct {
+    name: []const u8,
+    kind: enum { call, field, type } = .call,
+    /// SDKs that lack the concept. The contract gives each reason.
+    missing: []const []const u8 = &.{},
+};
+
+const Sdk = struct {
+    name: []const u8,
+    dir: []const u8,
+    ext: []const u8,
+    call: Case,
+    field: Case,
+    /// Declarations that define a call, a field and a type, with `@` for the name.
+    calls: []const []const u8,
+    fields: []const []const u8,
+    types: []const []const u8,
+};
+const sdks = [_]Sdk{
+    .{
+        .name = "zig",
+        .dir = "src/sdk",
+        .ext = ".zig",
+        .call = .camel,
+        .field = .snake,
+        .calls = &.{"fn @("},
+        .fields = &.{ " @:", "fn @(" },
+        .types = &.{"const @ = "},
+    },
+    .{
+        .name = "rust",
+        .dir = "bindings/rust/src",
+        .ext = ".rs",
+        .call = .snake,
+        .field = .snake,
+        .calls = &.{ "fn @(", "fn @<" },
+        .fields = &.{ "pub @:", "fn @(" },
+        .types = &.{ "struct @", "enum @", "type @", "trait @", "mod @" },
+    },
+    .{
+        .name = "swift",
+        .dir = "bindings/swift/Sources",
+        .ext = ".swift",
+        .call = .camel,
+        .field = .camel,
+        .calls = &.{ "func @(", "func @<" },
+        .fields = &.{ "let @:", "var @:", "func @(" },
+        .types = &.{ "struct @", "class @", "enum @", "typealias @" },
+    },
+    .{
+        .name = "ts",
+        .dir = "bindings/ts/src",
+        .ext = ".ts",
+        .call = .camel,
+        .field = .camel,
+        .calls = &.{ "function @(", " @(", " @<", "@: (" },
+        .fields = &.{ " @:", "readonly @", "get @(" },
+        .types = &.{ "type @", "class @", "namespace @", "function @(", "* as @" },
+    },
 };
 
 const Output = struct { path: []const u8, write: *const fn (*Writer, Contract) Writer.Error!void };
@@ -66,7 +130,62 @@ pub fn main(init: std.process.Init) !void {
         if (std.fs.path.dirname(path)) |dir| try cwd.createDirPath(io, dir);
         try cwd.writeFile(io, .{ .sub_path = path, .data = out.written() });
     }
+    if (check) stale += try checkSurface(io, arena, args[2], contract.surface);
     if (stale != 0) std.process.exit(1);
+}
+
+// Each SDK must declare every concept it does not list as missing, and none it lists.
+fn checkSurface(io: std.Io, arena: Allocator, root: []const u8, surface: []const Concept) !u32 {
+    assert(surface.len > 0);
+    var problems: u32 = 0;
+    for (sdks) |sdk| {
+        const text = try sources(io, arena, root, sdk);
+        assert(text.len > 0);
+        for (surface) |concept| {
+            const found = try declares(arena, text, sdk, concept);
+            const missing = for (concept.missing) |name| {
+                if (std.mem.eql(u8, name, sdk.name)) break true;
+            } else false;
+            if (found == missing) {
+                const verb = if (found) "declares" else "lacks";
+                std.debug.print("{s} {s} {s}: update .surface in the contract\n", .{ sdk.name, verb, concept.name });
+                problems += 1;
+            }
+        }
+    }
+    return problems;
+}
+
+// Joins an SDK's non-test sources.
+fn sources(io: std.Io, arena: Allocator, root: []const u8, sdk: Sdk) ![]const u8 {
+    const cwd = std.Io.Dir.cwd();
+    var dir = try cwd.openDir(io, try std.fs.path.join(arena, &.{ root, sdk.dir }), .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(arena);
+    defer walker.deinit();
+    var out: Writer.Allocating = .init(arena);
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.path, sdk.ext)) continue;
+        if (std.mem.indexOf(u8, entry.path, ".test.") != null) continue;
+        const text = try dir.readFileAlloc(io, entry.path, arena, .limited(8 << 20));
+        try out.writer.writeAll(text);
+        try out.writer.writeByte('\n');
+    }
+    return out.written();
+}
+
+fn declares(arena: Allocator, text: []const u8, sdk: Sdk, concept: Concept) !bool {
+    const patterns, const name = switch (concept.kind) {
+        .call => .{ sdk.calls, try arena.print("{f}", .{cased(concept.name, sdk.call)}) },
+        .field => .{ sdk.fields, try arena.print("{f}", .{cased(concept.name, sdk.field)}) },
+        .type => .{ sdk.types, concept.name },
+    };
+    for (patterns) |pattern| {
+        const at = std.mem.indexOfScalar(u8, pattern, '@').?;
+        const needle = try std.mem.concat(arena, u8, &.{ pattern[0..at], name, pattern[at + 1 ..] });
+        if (std.mem.indexOf(u8, text, needle) != null) return true;
+    }
+    return false;
 }
 
 // A duplicate code or name would give one value two readings in some SDK.
