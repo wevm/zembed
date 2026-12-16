@@ -8,7 +8,7 @@ A handler runs with the host's authority, outside the sandbox. Its input is JSON
 
 |Language|Input type|Handler receives|Rejects with|
 |---|---|---|---|
-|TypeScript|`action({ input, run })` with any [Standard Schema](https://standardschema.dev), such as Zod|`input` and an `Invocation` with `id`, `sandbox` and `signal`|`throw new Errors.ActionError(message)`|
+|TypeScript|`{ input, run }` with any [Standard Schema](https://standardschema.dev), such as Zod|`input` and an `Invocation` with `id`, `sandbox` and `signal`|`throw new Errors.ActionError(message)`|
 |Zig|`sdk.action(Input, run)`, parsed by `std.json`|`context`, `io`, an `Invocation` and the parsed `Input`|`.{ .message = ... }`|
 |Rust|Any `Deserialize` type, parsed by serde|An `Invocation` with `id` and `sandbox`, then the input|`Err(ActionError)`|
 
@@ -25,7 +25,7 @@ A [scope](#permissions) grants a whole tool, never one action. Put actions that 
 ```ts
 // Parse the input before the handler uses it.
 import { Sandbox } from 'zembed'
-import { action, tool } from 'zembed/tools'
+import { tool } from 'zembed/tools'
 import { z } from 'zod'
 
 await using sandbox = await Sandbox.create({
@@ -33,10 +33,10 @@ await using sandbox = await Sandbox.create({
     tool({
       name: 'market',
       actions: {
-        quote: action({
+        quote: {
           input: z.number().int().nonnegative(), // [!code highlight]
           run: (units) => units * 21,
-        }),
+        },
       },
     }),
   ],
@@ -326,7 +326,7 @@ The script prints `0,1`, the entry numbers of `coffee` and `tea`. A throw, a pro
 ```ts
 // Declare the market tool from its schema and description.
 import { Sandbox } from 'zembed/lite'
-import { action, tool } from 'zembed/tools'
+import { tool } from 'zembed/tools'
 import { z } from 'zod'
 
 await using sandbox = await Sandbox.create({
@@ -334,13 +334,13 @@ await using sandbox = await Sandbox.create({
     tool({
       name: 'market',
       actions: {
-        quote: action({
+        quote: {
           // [!code highlight:3]
           description:
             'Returns the price of `units` units in cents.',
           input: z.object({ units: z.number().int() }),
           run: (input) => input.units * 21,
-        }),
+        },
       },
     }),
   ],

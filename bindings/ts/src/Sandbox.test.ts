@@ -1,7 +1,7 @@
 /** Drive the installed JavaScript interpreter through its owner and narrower views. @module */
 import { type CellEvent, Errors, type Json, Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { action, fs, javascript, tool } from 'zembed/tools'
+import { fs, javascript, tool } from 'zembed/tools'
 import { z } from 'zod'
 import { memory } from 'zembed/stores'
 import * as child from 'node:child_process'
@@ -146,6 +146,9 @@ describe('create', () => {
       { tools: [{ name: 'market' }] },
       { tools: [{ actions: [], name: 'market' }] },
       { tools: [{ actions: { price: 21 }, name: 'market' }] },
+      { tools: [{ actions: { price: { description: 'Quotes.' } }, name: 'market' }] },
+      { tools: [{ actions: { price: { description: 1, run: () => 21 } }, name: 'market' }] },
+      { tools: [{ actions: { price: { input: {}, run: () => 21 } }, name: 'market' }] },
       { tools: [{ actions: { toString: () => 1 }, name: 'market' }] },
       { env: [] },
       { env: { A: 1 } },
@@ -990,13 +993,13 @@ describe('action', () => {
         closed: () => {
           throw new Errors.ActionError('Market closed')
         },
-        quote: action({
+        quote: {
           input: z.object({ symbol: z.string(), units: z.number().int().positive() }),
           run: (input) => {
             seen.push(input)
             return input.units * 21
           },
-        }),
+        },
       },
       name: 'market',
     })
@@ -1053,11 +1056,11 @@ describe('declarations', () => {
       tools: [
         tool({
           actions: {
-            quote: action({
+            quote: {
               description: 'Returns the price of `units` units.',
               input: z.object({ units: z.number().int() }),
               run: (input) => input.units * 21,
-            }),
+            },
           },
           name: 'market',
         }),
@@ -1146,7 +1149,7 @@ await tools.fs.readText(1)
       tools: [
         tool({ actions: { price: () => 21 }, name: 'market' }),
         tool({
-          actions: { track: action({ description: 'Plays.', run: () => null }) },
+          actions: { track: { description: 'Plays.', run: () => null } },
           name: 'music',
           sync: true,
         }),
@@ -1193,7 +1196,7 @@ await tools.fs.readText(1)
       await using nesting = await Lite.create({
         tools: [
           tool({
-            actions: { quote: action({ input: deep(depth), run: () => 0 }) },
+            actions: { quote: { input: deep(depth), run: () => 0 } },
             name: 'market',
           }),
         ],

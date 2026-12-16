@@ -3,18 +3,18 @@
  * @module
  */
 import { Sandbox } from 'zembed/lite'
-import { action, tool } from 'zembed/tools'
+import { tool } from 'zembed/tools'
 import { z } from 'zod'
 
 await using sandbox = await Sandbox.create({
   tools: [
     tool({
       actions: {
-        quote: action({
+        quote: {
           description: 'Returns the price of `units` units in cents.',
           input: z.object({ units: z.number().int() }),
           run: (input) => input.units * 21,
-        }),
+        },
       },
       name: 'market',
     }),

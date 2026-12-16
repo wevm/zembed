@@ -8,14 +8,16 @@ import * as Engine from './internal/Engine.js'
 import * as Journal from './internal/Journal.js'
 import type * as Volume from './internal/Files.js'
 import * as Policy from './internal/Policy.js'
+import * as Errors from './Errors.js'
 import type * as ShellTypes from './Shell.js'
 import type {
-  Action,
+  Definition,
   Filesystem,
   Invocation,
   JavaScript,
   Network,
   Shell,
+  StandardSchema,
   Tool,
 } from './tools/index.js'
 
@@ -95,11 +97,21 @@ export type Scope = {
 
 type Bound<P extends Tool> = {
   readonly [T in P as T['name']]: {
-    readonly [K in keyof T['actions']]: T['actions'][K] extends (...args: infer A) => infer R
-      ? (...args: A extends [] ? [] : [input: A[0]]) => Promise<Awaited<R>>
-      : never
+    readonly [K in keyof T['actions']]: Method<T['actions'][K]>
   }
 }
+// An object action takes its schema's input, or JSON without one.
+type Method<action> = action extends { readonly run: (...args: never) => infer R }
+  ? action extends { readonly input: infer S extends StandardSchema }
+    ? (input: StandardSchema.Input<S>) => Promise<Awaited<R>>
+    : (input?: Json) => Promise<Awaited<R>>
+  : action extends (...args: infer A) => infer R
+    ? (...args: A extends [] ? [] : [input: A[0]]) => Promise<Awaited<R>>
+    : never
+// Capture turns each action into a handler that parses its input first.
+type Handler = ((input: Json, context: Invocation) => Json | Promise<Json>) &
+  Pick<Definition, 'description' | 'input'>
+type Captured = Omit<Tool, 'actions'> & { readonly actions: Readonly<Record<string, Handler>> }
 type Builtins =
   | readonly []
   | readonly [JavaScript]
@@ -170,7 +182,7 @@ type Machine = {
   network: Network['transport'] | undefined
   /** The compiled declaration renderer, loaded on the first `declarations` call. */
   declarations?: Promise<WebAssembly.Module>
-  tools: readonly Tool[]
+  tools: readonly Captured[]
 }
 
 function keys(input: object, allowed: readonly string[]) {
@@ -239,7 +251,7 @@ type Installed = Partial<Namespaces> & {
 }
 
 function capture(tools: Tools) {
-  const result: Tool[] = []
+  const result: Captured[] = []
   const reserved = new Set([
     'capabilities',
     'close',
@@ -260,10 +272,9 @@ function capture(tools: Tools) {
     )
       throw new HostError('unsupported')
     const { name } = item
-    const actions = { ...item.actions }
-    const entries = Object.entries(actions)
-    if (reserved.has(name) || !entries.length || entries.some(([, fn]) => typeof fn !== 'function'))
-      throw new HostError('unsupported')
+    const actions: Record<string, Handler> = {}
+    for (const [key, action] of Object.entries(item.actions)) actions[key] = handler(action)
+    if (reserved.has(name) || !Object.keys(actions).length) throw new HostError('unsupported')
     for (const key of [name, ...Object.keys(actions)]) {
       if (
         typeof key !== 'string' ||
@@ -279,6 +290,44 @@ function capture(tools: Tools) {
     result.push({ actions, name, ...(item.sync && { sync: true }) })
   }
   return result
+}
+
+// A plain function runs as it is. An object runs `run` on its schema's output.
+function handler(action: unknown): Handler {
+  if (typeof action === 'function') return (input, context) => action(input, context)
+  if (!action || typeof action !== 'object' || Array.isArray(action))
+    throw new HostError('unsupported')
+  const { description, input, run } = action as Partial<Record<keyof Definition, unknown>>
+  if (typeof run !== 'function') throw new HostError('unsupported')
+  if (description !== undefined && typeof description !== 'string')
+    throw new HostError('unsupported')
+  const described = description === undefined ? {} : { description }
+  if (input === undefined)
+    return Object.assign((value: Json, context: Invocation) => run(value, context), described)
+  if (typeof (input as Partial<StandardSchema>)['~standard']?.validate !== 'function')
+    throw new HostError('unsupported')
+  const schema = input as StandardSchema
+  return Object.assign(parse(schema, run as Definition['run']), { ...described, input: schema })
+}
+
+function parse(schema: StandardSchema, run: Definition['run']) {
+  const finish = (parsed: StandardSchema.Result<unknown>, context: Invocation) => {
+    if (parsed.issues) {
+      const issues = parsed.issues.map((issue) => {
+        const path = (issue.path ?? [])
+          .map((part) => String(typeof part === 'object' ? part.key : part))
+          .join('.')
+        return path ? `${path}: ${issue.message}` : issue.message
+      })
+      throw new Errors.ActionError(issues.join(', '))
+    }
+    return run(parsed.value as Json, context)
+  }
+  return (input: Json, context: Invocation) => {
+    const parsed = schema['~standard'].validate(input)
+    if (parsed instanceof Promise) return parsed.then((result) => finish(result, context))
+    return finish(parsed, context)
+  }
 }
 
 type Caller = {
@@ -444,12 +493,7 @@ function bindings(machine: Machine, grants: Grants) {
 type Methods = Record<string, Record<string, (input?: Json) => Promise<Json>>>
 
 // Only a top-level invocation owns a new budget. A retained handle expires with its action.
-function bindAction(
-  machine: Machine,
-  grants: Grants,
-  name: string,
-  handler: Tool['actions'][string],
-) {
+function bindAction(machine: Machine, grants: Grants, name: string, handler: Handler) {
   return async (input: Json = null, parent?: Caller) => {
     if (machine.controller.signal.aborted || grants.revoked?.aborted) throw new HostError('closed')
     if (name !== 'fs' && !grants.capabilities.tools.includes(name)) throw new HostError('denied')
@@ -544,7 +588,7 @@ function routes(
   const handlers: Record<string, ActionHandler> = {}
   const shared = budget(caller?.budget.charges)
   const depth = caller?.depth ?? 0
-  function register(name: string, key: string, handler: Tool['actions'][string]) {
+  function register(name: string, key: string, handler: Handler) {
     const invoke = bindAction(machine, grants, name, handler)
     handlers[`${name}.${key}`] = (input, context) =>
       invoke(input, { budget: shared, depth, reserved: true, signal: context.signal })
@@ -682,8 +726,7 @@ async function declarations(machine: Machine, grants: Grants) {
     tools: machine.tools
       .filter((tool) => tools.includes(tool.name))
       .map((tool) => ({
-        actions: Object.entries(tool.actions).map(([name, handler]) => {
-          const { description, input } = handler as Action
+        actions: Object.entries(tool.actions).map(([name, { description, input }]) => {
           const schema =
             input && (input['~standard'].jsonSchema?.input({ target: 'draft-2020-12' }) ?? {})
           return { description, name, schema: schema && JSON.stringify(schema) }

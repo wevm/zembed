@@ -1,7 +1,7 @@
 /** Check ownership and terminal receipt narrowing. @module */
 import { Sandbox, type Json } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { action, fs, javascript, network, tool } from 'zembed/tools'
+import { fs, javascript, network, tool } from 'zembed/tools'
 import { z } from 'zod'
 import { memory } from 'zembed/stores'
 
@@ -64,17 +64,47 @@ await owner.market.price('two')
 await owner.market.sell(2)
 expectTypeOf(owner.declarations()).toEqualTypeOf<Promise<string>>()
 expectTypeOf(owner.scope({}).declarations()).toEqualTypeOf<Promise<string>>()
-const described = action({ description: 'Returns 21.', run: () => 21 })
-const quote = action({ description: 'Quotes.', input: z.number(), run: (units) => units * 21 })
 await using priced = await Sandbox.create({
-  tools: [tool({ actions: { described, quote }, name: 'market' })],
+  tools: [
+    tool({
+      actions: {
+        described: { description: 'Returns its input.', run: (input) => input },
+        quote: {
+          description: 'Quotes.',
+          input: z.object({ units: z.number() }),
+          run: (input) => ({ cents: input.units * 21, units: input.units }),
+        },
+        ticker: {
+          input: z.string().transform((symbol) => symbol.length),
+          run: (length) => length * 2,
+        },
+      },
+      name: 'market',
+    }),
+  ],
 })
-expectTypeOf(priced.market.described).parameter(0).toEqualTypeOf<Json>()
-expectTypeOf(priced.market.quote(2)).toEqualTypeOf<Promise<number>>()
+expectTypeOf(priced.market.described).parameter(0).toEqualTypeOf<Json | undefined>()
+expectTypeOf(priced.market.quote({ units: 2 })).toEqualTypeOf<
+  Promise<{ cents: number; units: number }>
+>()
+// A transform types `run` with its output and the host call with its input.
+expectTypeOf(priced.market.ticker('ZMB')).toEqualTypeOf<Promise<number>>()
 // @ts-expect-error A schema types the input.
-await priced.market.quote('two')
-// @ts-expect-error An action without a schema needs a description.
-action({ run: () => 21 })
+await priced.market.quote({ units: 'two' })
+tool({
+  actions: {
+    // @ts-expect-error `run` receives the schema's output.
+    quote: { input: z.object({ units: z.number() }), run: (input) => input.symbol },
+  },
+  name: 'market',
+})
+tool({
+  actions: {
+    // @ts-expect-error An action without a schema receives JSON.
+    echo: { run: (input) => input.length },
+  },
+  name: 'market',
+})
 // @ts-expect-error Reject the former grant key.
 os.scope({ programs: [] })
 const view = os.scope({ tools: ['js'] })

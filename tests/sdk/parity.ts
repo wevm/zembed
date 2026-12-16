@@ -6,7 +6,7 @@
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import { Image, Sandbox, type State } from '../../bindings/ts/dist/index.js'
-import { action, javascript, network, tool } from '../../bindings/ts/dist/tools/index.js'
+import { javascript, network, tool } from '../../bindings/ts/dist/tools/index.js'
 
 await using os = await Sandbox.create({ tools: [javascript({ typescript: true })] })
 const cases = [
@@ -732,7 +732,7 @@ await using declaring = await Sandbox.createLite({
     network({ transport: () => Promise.reject(new Error('Unreachable')) }),
     tool({
       actions: {
-        quote: action({
+        quote: {
           description: 'Returns the price of `units` units.\nRounds to cents.',
           input: schema({
             properties: {
@@ -743,18 +743,18 @@ await using declaring = await Sandbox.createLite({
             type: 'object',
           }),
           run: () => null,
-        }),
+        },
         ping: () => null,
       },
       name: 'market',
     }),
     tool({
       actions: {
-        track: action({
+        track: {
           description: 'Plays */ now',
           input: schema({ $defs: { Label: { type: 'string' } }, $ref: '#/$defs/Label', enum: ['A'] }),
           run: () => null,
-        }),
+        },
       },
       name: 'music',
       sync: true,
