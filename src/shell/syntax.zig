@@ -508,6 +508,9 @@ pub const Lexer = struct {
     /// The next word may assign, so `name[` reads to its `]` with blanks inside, as bash's
     /// read_token_word does where assignment_acceptable holds.
     assign_ok: bool = false,
+    /// The next word may be `NAME=(...)`: where it may assign, or as an argument of a
+    /// declaration builtin, as bash's parser sets PST_ASSIGNOK.
+    array_ok: bool = false,
 
     fn blank(self: *Lexer) void {
         assert(self.i <= self.src.len);
@@ -645,7 +648,9 @@ pub const Lexer = struct {
                 i = try balanced(src, i);
                 continue;
             }
-            if (c == '(' and i > start and src[i - 1] == '=' and assignment(src[start..i])) {
+            if (c == '(' and self.array_ok and i > start and src[i - 1] == '=' and
+                assignment(src[start..i]))
+            {
                 i = try balanced(src, i);
                 continue;
             }
@@ -778,6 +783,27 @@ fn commandPosition(b: *const Block) bool {
         if (!assignment(w.raw[0 .. eq + 1])) return false;
     }
     return true;
+}
+
+/// The builtins whose arguments bash's parser reads as assignments (PST_ASSIGNOK).
+const declaration_builtins = [_]Bytes{
+    "alias", "declare", "eval", "export", "let", "local", "readonly", "typeset",
+};
+
+/// Whether the command that `b` builds names a declaration builtin first, whose arguments
+/// may assign arrays.
+fn declares(b: *const Block) bool {
+    assert(b.words.items.len <= max_len);
+    if (!b.building) return false;
+    for (b.words.items) |w| {
+        const eq = std.mem.findScalar(u8, w.raw, '=');
+        if (eq) |k| if (assignment(w.raw[0 .. k + 1])) continue;
+        for (declaration_builtins) |name| {
+            if (std.mem.eql(u8, w.raw, name)) return true;
+        }
+        return false;
+    }
+    return false;
 }
 
 /// Reports whether `prefix` is `NAME=`, `NAME+=` or `NAME[...]=`.
@@ -914,8 +940,10 @@ pub const Parser = struct {
         for (0..bound) |_| {
             const b = p.top();
             p.lex.assign_ok = !b.building or commandPosition(b);
+            p.lex.array_ok = p.lex.assign_ok or declares(b);
             const tok = try p.take();
             p.lex.assign_ok = false;
+            p.lex.array_ok = false;
             if (try p.feed(tok)) |done| return done;
         }
         return error.Limit;
@@ -1462,7 +1490,8 @@ pub const Parser = struct {
             for (&b.arith) |*part| part.* = parts.next() orelse return p.fail(name);
             if (parts.next() != null) return p.fail(name);
         } else {
-            if (name.tag != .word or !isName(name.text)) return p.fail(name);
+            // bash's execute_for_command checks the name when the loop runs, not here.
+            if (name.tag != .word) return p.fail(name);
             b.name = name.text;
         }
         var t = try p.take();

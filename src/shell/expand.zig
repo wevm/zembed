@@ -803,9 +803,13 @@ fn operator(spec: Spec, rest: Bytes) ?Spec {
     }
     if (s.op.len == 0) return null;
     if (s.op[0] == '/') {
-        if (topSplit(s.arg, '/')) |slash| {
-            s.arg2 = s.arg[slash + 1 ..];
-            s.arg = s.arg[0..slash];
+        // bash's parameter_brace_patsub skips a pattern's leading `/` when it looks for the
+        // replacement, so `${x////c}` replaces each `/`.
+        const plain = s.op.len == 1 or s.op[1] == '/';
+        const from: u32 = if (plain and s.arg.len > 0 and s.arg[0] == '/') 1 else 0;
+        if (topSplit(s.arg[from..], '/')) |slash| {
+            s.arg2 = s.arg[from + slash + 1 ..];
+            s.arg = s.arg[0 .. from + slash];
         }
     } else if (std.mem.eql(u8, s.op, ":")) {
         if (topSplit(s.arg, ':')) |colon| {

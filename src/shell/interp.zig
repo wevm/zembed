@@ -3443,6 +3443,13 @@ pub const Shell = struct {
         const f = x.cmd.kind.@"for";
         if (x.step == 0) {
             x.step = 1;
+            if (!syntax.isName(f.name)) {
+                sh.report("`{s}': not a valid identifier", .{f.name});
+                const exits = sh.env.options.posix and !sh.env.options.interactive;
+                sh.status = if (exits) 2 else 1;
+                if (exits) sh.unwind = .{ .kind = .exit };
+                return sh.pop();
+            }
             if (f.words) |words| {
                 x.items = try expand.fields(sh, sh.alloc(), x.subs.items, words);
             } else {
