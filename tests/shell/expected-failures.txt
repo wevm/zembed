@@ -93,14 +93,7 @@ oils/builtin-history/13 stdout,files
 oils/builtin-history/16 stdout,files
 oils/builtin-meta/16 stdout
 oils/builtin-misc/1 stdout
-oils/builtin-printf/42 stdout
-oils/builtin-printf/44 stdout
 oils/builtin-printf/51 stdout
-oils/builtin-printf/52 stdout
-oils/builtin-printf/53 stdout
-oils/builtin-printf/59 stdout
-oils/builtin-printf/60 stdout
-oils/builtin-printf/61 stdout
 oils/builtin-process/5 stdout
 oils/builtin-process/8 stdout
 oils/builtin-process/20 stdout

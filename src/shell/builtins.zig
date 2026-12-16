@@ -145,6 +145,47 @@ fn lessBytes(_: void, x: Bytes, y: Bytes) bool {
     return std.mem.order(u8, x, y) == .lt;
 }
 
+/// What strtoimax or strtoumax read: the value's bits, the index past the last byte they
+/// took (0 when they took no digit), and whether the value fell out of range.
+const Strto = struct { bits: u64, end: u32, range: bool };
+
+fn strtoInt(s: Bytes, unsigned: bool) Strto {
+    assert(s.len <= max_len);
+    var i: u32 = 0;
+    while (i < s.len and std.mem.findScalar(u8, " \t\n\r\x0b\x0c", s[i]) != null) i += 1;
+    const neg = i < s.len and s[i] == '-';
+    if (i < s.len and (s[i] == '-' or s[i] == '+')) i += 1;
+    var base: u8 = 10;
+    const hex = i + 2 < s.len and s[i] == '0' and (s[i + 1] | 0x20) == 'x' and
+        std.ascii.isHex(s[i + 2]);
+    if (hex) {
+        base = 16;
+        i += 2;
+    } else if (i < s.len and s[i] == '0') base = 8;
+    var mag: u64 = 0;
+    var wide = false;
+    const first = i;
+    while (i < s.len) : (i += 1) {
+        const d = std.fmt.charToDigit(s[i], base) catch break;
+        const product = @mulWithOverflow(mag, base);
+        const sum = @addWithOverflow(product[0], d);
+        if (product[1] != 0 or sum[1] != 0) wide = true;
+        mag = sum[0];
+    }
+    if (i == first) return .{ .bits = 0, .end = 0, .range = false };
+    assert(i > first);
+    if (unsigned) {
+        if (wide) return .{ .bits = std.math.maxInt(u64), .end = i, .range = true };
+        return .{ .bits = if (neg) 0 -% mag else mag, .end = i, .range = false };
+    }
+    const limit: u64 = if (neg) 1 << 63 else std.math.maxInt(i64);
+    if (wide or mag > limit) {
+        const clamp: i64 = if (neg) std.math.minInt(i64) else std.math.maxInt(i64);
+        return .{ .bits = @bitCast(clamp), .end = i, .range = true };
+    }
+    return .{ .bits = if (neg) 0 -% mag else mag, .end = i, .range = false };
+}
+
 /// Whether the shell provides a command of this name in its system directories.
 pub fn provided(name: Bytes) bool {
     assert(name.len <= max_len);
@@ -317,6 +358,12 @@ const Printf = struct {
     }
 
     fn toInt(p: *Printf, s: Bytes) i64 {
+        return @bitCast(p.toBits(s, false));
+    }
+
+    /// Reads an integer argument as bash's getintmax and getuintmax do, through strtoimax
+    /// or strtoumax with base 0. Returns the bits of the value, which a range error clamps.
+    fn toBits(p: *Printf, s: Bytes, unsigned: bool) u64 {
         assert(p.next <= p.args.len);
         assert(s.len <= max_len);
         if (s.len >= 2 and (s[0] == '\'' or s[0] == '"')) {
@@ -326,26 +373,22 @@ const Printf = struct {
         }
         // A lone quote is the value of an empty character, as bash reads it.
         if (s.len == 1 and (s[0] == '\'' or s[0] == '"')) return 0;
-        const t = std.mem.trim(u8, s, " \t\n");
-        assert(t.len <= s.len);
-        if (t.len == 0) {
-            p.sh.report("printf: {s}: invalid number", .{s});
+        const r = strtoInt(s, unsigned);
+        if (r.end != s.len or r.end == 0) {
+            const what: Bytes = blk: {
+                if (s.len > 1 and s[0] == '0' and std.ascii.isDigit(s[1])) break :blk "octal ";
+                if (s.len > 1 and s[0] == '0' and s[1] == 'x') break :blk "hex ";
+                break :blk "";
+            };
+            p.sh.report("printf: {s}: invalid {s}number", .{ s, what });
             p.status = 1;
-            return 0;
+        } else if (r.range) {
+            // The text goes in as an argument: this format with one argument cost 27 KB of
+            // wasm, measured with `zig build wasm-fs`.
+            p.sh.report("printf: {s}: Numerical result {s}", .{ s, "out of range" });
+            p.status = 1;
         }
-        if (std.fmt.parseInt(i64, t, 0)) |v| return v else |_| {}
-        const neg = t[0] == '-';
-        const body = if (t[0] == '-' or t[0] == '+') t[1..] else t;
-        if (body.len > 1 and body[0] == '0' and std.mem.findNone(u8, body, "01234567") == null) {
-            const v = std.fmt.parseInt(i64, body, 8) catch 0;
-            return if (neg) -v else v;
-        }
-        var end: u32 = 0;
-        while (end < body.len and std.ascii.isDigit(body[end])) end += 1;
-        p.sh.report("printf: {s}: invalid number", .{s});
-        p.status = 1;
-        const v = std.fmt.parseInt(i64, body[0..end], 10) catch 0;
-        return if (neg) -v else v;
+        return r.bits;
     }
 
     fn pad(p: *Printf, spec: Spec, body: Bytes, zero_ok: bool) Allocator.Error!void {
@@ -377,9 +420,10 @@ const Printf = struct {
     fn integer(p: *Printf, spec: Spec, conv: u8) Allocator.Error!void {
         assert(p.next <= p.args.len);
         assert(p.args.len <= max_len);
-        const v = p.int();
         const unsigned = conv != 'd' and conv != 'i';
-        const mag: u64 = if (unsigned) @bitCast(v) else @abs(v);
+        const bits: u64 = if (p.arg()) |s| p.toBits(s, unsigned) else 0;
+        const v: i64 = @bitCast(bits);
+        const mag: u64 = if (unsigned) bits else @abs(v);
         const base: u8 = switch (conv) {
             'o' => 8,
             'x', 'X' => 16,
@@ -427,7 +471,7 @@ const Printf = struct {
                 p.sh.report("printf: {s}: invalid number", .{s});
                 p.status = 1;
             }
-            break :blk @floatFromInt(p.toInt(t));
+            break :blk @floatFromInt(@as(i64, @bitCast(strtoInt(t, false).bits)));
         };
         const prec = spec.precision orelse 6;
         var body = try formatFloat(p.a, v, conv, prec, spec.alt);
@@ -626,7 +670,12 @@ pub fn formatFloat(a: Allocator, v: f64, conv: u8, prec: u32, alt: bool) Allocat
         return if (upper) "INF" else "inf";
     }
     const lower = std.ascii.toLower(conv);
-    if (lower == 'f') return a.print("{d:.[1]}", .{ v, prec });
+    // `%#.0f` keeps the decimal point.
+    if (lower == 'f') {
+        const body = try a.print("{d:.[1]}", .{ v, prec });
+        if (!alt or prec != 0) return body;
+        return std.mem.concat(a, u8, &.{ body, "." });
+    }
     if (lower == 'e' or lower == 'a') return expForm(a, v, prec, upper);
     const p: u32 = if (prec == 0) 1 else prec;
     const exp: i32 = if (v == 0) 0 else @intFromFloat(@floor(@log10(@abs(v))));
