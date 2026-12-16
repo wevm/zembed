@@ -46,7 +46,8 @@ pub fn accepts(name: Bytes, args: c.Args) bool {
             if (std.mem.findScalar(u8, valid, fmt[i]) == null) return false;
         }
     }
-    if (eq(name, "cat") or eq(name, "printenv")) {
+    if (eq(name, "printenv")) return printenvOptions(args) != null;
+    if (eq(name, "cat")) {
         for (args) |arg| if (arg.len > 1 and arg[0] == '-') return false;
     }
     if (eq(name, "echo")) return echoFlags(args) != null;
@@ -85,6 +86,42 @@ fn print(ctx: c.Context) c.Error!void {
     }
 }
 
+/// Counts printenv's leading `-0` and `--null` options, which end each value with NUL.
+fn printenvOptions(args: c.Args) ?u32 {
+    assert(args.len <= max_len);
+    var count: u32 = 0;
+    for (args) |arg| {
+        if (arg.len < 2 or arg[0] != '-') break;
+        if (!eq(arg, "-0") and !eq(arg, "--null")) return null;
+        count += 1;
+    }
+    assert(count <= args.len);
+    return count;
+}
+
+/// Prints the exported variables, or the values of the names given. A missing name prints
+/// nothing and makes the status 1, as GNU coreutils 9.7's printenv does.
+fn printenv(ctx: c.Context) c.Error!u8 {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.env.len <= max_len);
+    const skip = printenvOptions(ctx.args) orelse return error.Unsupported;
+    const end: u8 = if (skip > 0) 0 else '\n';
+    const names_ = ctx.args[skip..];
+    if (names_.len == 0) {
+        for (ctx.env) |entry| try ctx.out.print("{s}={s}{c}", .{ entry.name, entry.value, end });
+        return 0;
+    }
+    var status: u8 = 0;
+    for (names_) |arg| {
+        const value = lookup(ctx.env, arg) catch {
+            status = 1;
+            continue;
+        };
+        try ctx.out.print("{s}{c}", .{ value, end });
+    }
+    return status;
+}
+
 fn lookup(entries: []const c.Entry, key: Bytes) c.Error!Bytes {
     assert(entries.len <= max_len);
     assert(key.len <= max_len);
@@ -115,10 +152,6 @@ pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
                 remaining = "";
             } else try ctx.out.writeAll(try lookup(ctx.files, arg));
         }
-    } else if (ctx.args.len == 0) {
-        for (ctx.env) |entry| try ctx.out.print("{s}={s}\n", .{ entry.name, entry.value });
-    } else {
-        for (ctx.args) |arg| try ctx.out.print("{s}\n", .{try lookup(ctx.env, arg)});
-    }
+    } else return printenv(ctx);
     return 0;
 }

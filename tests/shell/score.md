@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7486/8110 (92.3%). Stderr also matches in 7125.
+Matches bash 5.3: 7493/8110 (92.3%). Stderr also matches in 7133.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,15 +9,15 @@ Matches bash 5.3: 7486/8110 (92.3%). Stderr also matches in 7125.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2472 | 2732 | 90.4% | 2292 |
-| brush | 3343 | 3645 | 91.7% | 3189 |
+| brush | 3345 | 3645 | 91.7% | 3192 |
 | agent | 719 | 736 | 97.6% | 717 |
-| utils | 952 | 997 | 95.4% | 927 |
+| utils | 957 | 997 | 95.9% | 932 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6335 | 6803 | 93.1% | 6048 |
+| language | 6342 | 6803 | 93.2% | 6056 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 287 | 347 | 82.7% | 270 |
 | filesystem | 253 | 272 | 93.0% | 248 |
@@ -70,7 +70,6 @@ Matches bash 5.3: 7486/8110 (92.3%). Stderr also matches in 7125.
 | oils/redirect | 34 | 39 | 87.1% | 28 |
 | oils/var-op-patsub | 23 | 28 | 82.1% | 23 |
 | utils/nl/basic | 9 | 14 | 64.2% | 8 |
-| utils/printenv/basic | 1 | 6 | 16.6% | 1 |
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
 | brush/compat/builtins/builtin | 17 | 21 | 80.9% | 16 |
 | brush/compat/builtins/command | 42 | 46 | 91.3% | 41 |
@@ -79,7 +78,6 @@ Matches bash 5.3: 7486/8110 (92.3%). Stderr also matches in 7125.
 | brush/compat/interactive | 8 | 12 | 66.6% | 8 |
 | brush/compat/nameref | 226 | 230 | 98.2% | 217 |
 | brush/compat/patterns/filename_expansion | 42 | 46 | 91.3% | 42 |
-| brush/compat/special_parameters | 35 | 39 | 89.7% | 34 |
 | oils/ble-unset | 1 | 5 | 20.0% | 1 |
 | oils/blog2 | 4 | 8 | 50.0% | 3 |
 | oils/builtin-completion | 47 | 51 | 92.1% | 42 |
@@ -142,6 +140,7 @@ Matches bash 5.3: 7486/8110 (92.3%). Stderr also matches in 7125.
 | brush/compat/options/shopt-login_shell | 1 | 3 | 33.3% | 1 |
 | brush/compat/pipeline | 21 | 23 | 91.3% | 21 |
 | brush/compat/prompt | 35 | 37 | 94.5% | 35 |
+| brush/compat/special_parameters | 37 | 39 | 94.8% | 37 |
 | brush/compat/word_expansion/braces | 28 | 30 | 93.3% | 28 |
 | oils/append | 18 | 20 | 90.0% | 18 |
 | oils/arg-parse | 1 | 3 | 33.3% | 1 |
@@ -350,6 +349,7 @@ Matches bash 5.3: 7486/8110 (92.3%). Stderr also matches in 7125.
 | utils/mktemp/basic | 12 | 12 | 100.0% | 12 |
 | utils/mv/basic | 19 | 19 | 100.0% | 19 |
 | utils/paste/basic | 13 | 13 | 100.0% | 13 |
+| utils/printenv/basic | 6 | 6 | 100.0% | 6 |
 | utils/readlink/basic | 11 | 11 | 100.0% | 10 |
 | utils/realpath/basic | 13 | 13 | 100.0% | 13 |
 | utils/rm/basic | 16 | 16 | 100.0% | 16 |
