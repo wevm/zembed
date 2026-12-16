@@ -21,11 +21,6 @@ oils/assign/8 status,stdout
 oils/assign/25 stdout
 oils/assign/45 stdout
 oils/assign-deferred/3 stdout
-oils/assign-extended/4 stdout
-oils/assign-extended/5 stdout
-oils/assign-extended/7 stdout
-oils/assign-extended/9 stdout,files
-oils/assign-extended/10 stdout
 oils/background/5 status
 oils/background/13 stdout
 oils/ble-features/0 stdout
@@ -315,7 +310,6 @@ brush/compat/nameref/20 stdout
 brush/compat/nameref/185 stdout
 brush/compat/nameref/227 stdout
 brush/compat/nameref/228 stdout
-brush/compat/options/extdebug/15 stdout
 brush/compat/options/functrace/11 stdout
 brush/compat/options/functrace/22 stdout
 brush/compat/options/inherit-errexit/1 status,stdout

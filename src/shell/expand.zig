@@ -1217,7 +1217,7 @@ pub fn quote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
     var o: std.ArrayList(u8) = .empty;
     var control = false;
     for (s) |c| control = control or c < 0x20 or c == 0x7f;
-    if (control) return ansiQuote(a, s);
+    if (control or !std.unicode.utf8ValidateSlice(s)) return ansiQuote(a, s);
     if (std.mem.eql(u8, s, "'")) return "\\'";
     try o.append(a, '\'');
     for (s) |c| if (c == '\'') try o.appendSlice(a, "'\\''") else try o.append(a, c);

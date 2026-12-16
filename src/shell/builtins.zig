@@ -1865,10 +1865,13 @@ fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         try printVariables(sh);
         return 0;
     }
-    if (args.len == 0 and (at.print or !eql(name, "local"))) {
+    if (args.len == 0) {
         if (eql(name, "local")) at.local_only = true;
         return printDeclarations(sh, name, at);
     }
+    // bash 5.3's `readonly -p NAME` and `export -p NAME` print nothing and set the
+    // attribute as the builtin without -p does.
+    if (eql(name, "readonly") or eql(name, "export")) at.print = false;
     if (at.print) return printNamed(sh, name, args);
     const subs = sh.execAtSubs(index);
     if (try invalidCombination(sh, subs, name, args, at)) |status| return status;
@@ -2170,7 +2173,8 @@ fn printNamed(sh: *Shell, builtin: Bytes, names: []const Bytes) Error!?u8 {
     var status: u8 = 0;
     for (names) |name| {
         if (try printStack(sh, name)) continue;
-        const v = sh.env.vars.get(name) orelse {
+        const here = !eql(builtin, "local") or sh.env.vars.isLocal(name);
+        const v = (if (here) sh.env.vars.get(name) else null) orelse {
             const shown = if (declOf(sh, name)) |d| shown: {
                 const eq = Shell.assignEq(name).?;
                 const value = d.value orelse break :shown name;
@@ -2217,7 +2221,11 @@ fn declareFunctions(sh: *Shell, builtin: Bytes, names: []const Bytes, at: Attrs)
             if (at.on.trace) f.trace = true;
             if (at.off.trace) f.trace = false;
         } else if (mode == 'F' and names.len > 0 and !at.print) {
-            try sh.print(1, "{s}\n", .{name});
+            // Under extdebug, bash's declare -F adds the line and file of the definition.
+            if (!shoptGet(sh, "extdebug")) try sh.print(1, "{s}\n", .{name});
+            if (shoptGet(sh, "extdebug")) {
+                try sh.print(1, "{s} {d} {s}\n", .{ name, f.body.line, f.file });
+            }
         } else if (mode == 'F') {
             const x: Bytes = if (f.exported) "x" else "";
             const t: Bytes = if (f.trace) "t" else "";

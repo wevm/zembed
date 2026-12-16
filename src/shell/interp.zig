@@ -5176,6 +5176,8 @@ fn condText(a: Allocator, tokens: []const syntax.CondToken) Error!Bytes {
 pub fn dquote(a: Allocator, s: Bytes) Error!Bytes {
     assert(s.len <= max_len);
     for (s) |c| if (c < 0x20 or c == 0x7f) return expand.ansiQuote(a, s);
+    // bash's ansic_shouldquote counts a byte outside valid UTF-8 as unprintable.
+    if (!std.unicode.utf8ValidateSlice(s)) return expand.ansiQuote(a, s);
     var o: std.ArrayList(u8) = .empty;
     try o.append(a, '"');
     for (s) |c| {
