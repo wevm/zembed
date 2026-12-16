@@ -266,14 +266,17 @@ const source = `
 const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) } // [!code highlight]
 
 const first = sandbox.js.spawn(source, { deterministic })
-const state = first.resolve({ id: 1, value: '1.4.0' })
-const note = state.pending[0]?.input
+const { pending } = first.resolve({ id: 1, value: '1.4.0' })
+const note = pending.find((call) => call.type === 'tool')?.input
 const answers = first.takeAnswers()
 first.close()
 
 const again = sandbox.js.spawn(source, { answers, deterministic })
 console.log(String(note).slice(0, 12)) // 1.4.0 tj1ffa
-console.log(again.state.pending[0]?.input === note) // true
+const replayed = again.state.pending.find(
+  (call) => call.type === 'tool',
+)
+console.log(replayed?.input === note) // true
 ```
 
 ```zig
