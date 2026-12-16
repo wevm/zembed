@@ -19,7 +19,7 @@ An action is an `async` closure that takes the invocation and the input and retu
 
 **Errors.** A request that cannot start throws `HostError`, such as `.denied`, `.closed` or `.staleSnapshot`. A run that stops early throws `RunError`: `.failed`, `.denied`, `.limited`, `.cancelled` or `.host`.
 
-**Gaps.** The Swift SDK has memory stores but no SQLite store, custom file backends or `invoke` yet. A scoped view runs fresh scripts but does not spawn or restore cells and sessions. Those stay on the owner.
+**Gaps.** The Swift SDK has memory stores but no SQLite store or custom file backends yet. A scoped view runs fresh scripts but does not spawn or restore cells and sessions. Those stay on the owner.
 
 **Example: quote a price with shipping.** One tool holds both actions, and the script calls them in parallel.
 

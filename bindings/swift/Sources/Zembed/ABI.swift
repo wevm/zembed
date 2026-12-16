@@ -41,6 +41,8 @@ public enum HostError: Error, Equatable, Sendable {
   case retired
   /// Image setup failed. The text holds the setup error's name and message.
   case imageSetup(String)
+  /// An invoked action failed with this message.
+  case action(String)
 }
 
 /// The error a C ABI status names, or nil when it succeeds.

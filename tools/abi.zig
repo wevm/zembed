@@ -304,6 +304,7 @@ const api =
     \\int32_t zembed_sandbox_fs(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_buf *out);
     \\int32_t zembed_sandbox_sh(zembed_sandbox *view, zembed_str source, zembed_buf *out);
     \\int32_t zembed_sandbox_exec(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);
+    \\int32_t zembed_sandbox_invoke(zembed_sandbox *view, zembed_str name, zembed_str input, zembed_job **out);
     \\int32_t zembed_sandbox_spawn(zembed_sandbox *sandbox, zembed_str source, zembed_str options, zembed_job **out);
     \\int32_t zembed_sandbox_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_job **out);
     \\int32_t zembed_session_create(zembed_sandbox *sandbox, zembed_str options, zembed_session **out);
@@ -459,7 +460,8 @@ fn writeSwift(out: *Writer, c: Contract) Writer.Error!void {
     try out.writeAll("/// A failure to admit or drive a run, one case per C ABI status.\npublic enum HostError: Error, Equatable, Sendable {\n");
     for (c.statuses[1..]) |name| try out.print("  case {f}\n", .{cased(name, .camel)});
     try out.writeAll("  /// Image setup failed. The text holds the setup error's name and message.\n");
-    try out.writeAll("  case imageSetup(String)\n}\n\n");
+    try out.writeAll("  case imageSetup(String)\n");
+    try out.writeAll("  /// An invoked action failed with this message.\n  case action(String)\n}\n\n");
     try out.writeAll("/// The error a C ABI status names, or nil when it succeeds.\nfunc hostError(_ status: Int32) -> HostError? {\n  switch status {\n  case 0: return nil\n");
     for (c.statuses[1..], 1..) |name, i| try out.print("  case {d}: return .{f}\n", .{ i, cased(name, .camel) });
     try out.writeAll("  default: return .other\n  }\n}\n\n");

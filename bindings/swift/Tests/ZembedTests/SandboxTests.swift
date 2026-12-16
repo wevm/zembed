@@ -156,3 +156,23 @@ final class Recorder: @unchecked Sendable {
   #expect(narrowed.fuel == 5_000)
   #expect(narrowed.tools == ["ledger"])
 }
+
+@Test func invokeRunsAnActionThroughItsInvocationView() async throws {
+  let sandbox = try Sandbox.with(
+    tool("market")
+      .action("price") { _, input in .number((input["base"]?.number ?? 0) + 1) }
+      .action("bundle") { call, _ in
+        let run = try await call.sandbox.js.exec("text(2 * await tools.market.price({ base: 20 }))")
+        guard case .text(let text)? = run.output.first, let total = Double(text) else {
+          throw ToolError("No text output")
+        }
+        return .number(total)
+      }
+      .action("closed") { _, _ in throw ToolError("closed for the day") })
+  #expect(try await sandbox.invoke("market.price", ["base": 41]) == 42)
+  #expect(try await sandbox.invoke("market.bundle") == 42)
+  await #expect(throws: HostError.action("closed for the day")) { try await sandbox.invoke("market.closed") }
+  await #expect(throws: HostError.denied) { try await sandbox.invoke("market.missing") }
+  let view = try sandbox.scope(Scope(tools: []))
+  await #expect(throws: HostError.denied) { try await view.invoke("market.price") }
+}

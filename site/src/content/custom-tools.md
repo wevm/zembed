@@ -251,7 +251,6 @@ assert_eq!(bundle, zembed::json!(42));
 
 ```swift
 // Run a nested script through the invocation's view, not the owner.
-// Swift has no invoke yet, so a script calls the bundle action.
 let sandbox = try Sandbox.with(
   tool("market")
     .action("price") { _, _ in 21 }
@@ -265,9 +264,8 @@ let sandbox = try Sandbox.with(
       return .number(total)
     })
 
-let bundle = try await sandbox.js.exec(
-  "await tools.market.bundle()")
-print(bundle.value!) // 42
+let bundle = try await sandbox.invoke("market.bundle")
+print(bundle) // 42
 ```
 
 The host receives the bundle price, `42`. The nested script counts against the same call tree as the action that started it.

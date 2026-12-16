@@ -127,8 +127,7 @@
         .{ .name = "Mkdtemp" },
         .{ .name = "Glob" },
         .{ .name = "Access" },
-        // Swift's C ABI has no invoke yet.
-        .{ .name = "Invoke", .missing = .{"swift"} },
+        .{ .name = "Invoke" },
         .{ .name = "Capabilities", .kind = .field },
         .{ .name = "Store", .kind = .type },
     },

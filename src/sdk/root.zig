@@ -2918,6 +2918,11 @@ pub const Sandbox = struct {
         return self.js.scoped.link.branch().policy.?.borrow().invoke(options);
     }
 
+    /// Admit `invoke` without running its handler. The caller owns the result.
+    pub fn invoking(self: Sandbox, options: Invoke) (Admission || Io.Cancelable)!*Invoking {
+        return Invoking.begin(self.js.scoped.link.branch().policy.?.borrow(), options);
+    }
+
     pub fn close(self: Sandbox) void {
         const shared = self.owner;
         shared.mutex.lockUncancelable(shared.io);
@@ -2964,28 +2969,94 @@ pub const Sandbox = struct {
 
         /// Invoke a custom action under this view's grants and any enclosing call's budget.
         pub fn invoke(self: View, options: Invoke) (Admission || Io.Cancelable)!Answer {
-            var scratch = Arena.init(self.js.link.branch().shared.allocator);
-            defer scratch.deinit();
-            const policy = try self.js.link.snapshot(scratch.allocator(), .{});
-            try policy.shared.io.checkCancel();
+            const pending = try Invoking.begin(self, options);
+            defer pending.deinit();
+            const handler = pending.handler;
+            const answer = try handler.run(handler.context, pending.policy.shared.io, pending.invocation);
+            return pending.finish(answer);
+        }
+    };
+
+    /// One admitted `invoke` whose handler runs outside the SDK, as a host's C ABI driver
+    /// runs it. `begin` checks the route, input budget and JSON, then holds one handler
+    /// admission and an invocation view until `deinit`. The caller owns the result, and the
+    /// options' strings must outlive it.
+    pub const Invoking = struct {
+        scratch: Arena,
+        policy: Policy,
+        job: Job,
+        child: Policy = undefined,
+        handler: Action = undefined,
+        invocation: Invocation = undefined,
+        acquired: bool = false,
+        bound: bool = false,
+
+        pub fn begin(view: View, options: Invoke) (Admission || Io.Cancelable)!*Invoking {
+            const shared = view.js.link.branch().shared;
+            const self = try shared.allocator.create(Invoking);
+            self.* = .{
+                .scratch = .init(shared.allocator),
+                .policy = undefined,
+                .job = .{ .shared = shared, .policy = &self.policy },
+            };
+            errdefer self.deinit();
+            self.policy = try view.js.link.snapshot(self.scratch.allocator(), .{});
+            self.job.meter.limits = self.policy.grants.limits;
+            try shared.io.checkCancel();
+            // The call borrows the options' strings, since an answer may return its input.
             const call: Call = .{
                 .id = options.id,
                 .tool = options.name,
                 .input = options.input orelse "null",
                 .omitted = options.input == null,
             };
-            var run: Job = .{ .shared = policy.shared, .policy = &policy };
-            run.meter.limits = policy.grants.limits;
-            defer if (run.meter.tree) |tree| tree.release();
-            const route = run.action(call) orelse return error.Denied;
+            const route = self.job.action(call) orelse return error.Denied;
             if (route != .custom) return error.Denied;
-            if (!run.charge(call.input.len, true)) {
-                if (policy.closed()) return error.Closed;
+            if (!self.job.charge(call.input.len, true)) {
+                if (self.policy.closed()) return error.Closed;
                 return error.Limit;
             }
-            if (!try std.json.validate(policy.shared.allocator, call.input))
-                return error.InvalidJson;
-            return run.custom(route.custom, call);
+            if (!try std.json.validate(shared.allocator, call.input)) return error.InvalidJson;
+            try shared.acquire(&self.policy);
+            self.acquired = true;
+            try self.job.invocation(&self.child);
+            self.bound = true;
+            var child_view = self.child.borrow();
+            child_view.fs.metered = true;
+            self.handler = route.custom;
+            self.invocation = .{
+                .sandbox = child_view,
+                .id = call.id,
+                .name = call.tool,
+                .input = call.input,
+                .omitted = call.omitted,
+                .allocator = shared.allocator,
+            };
+            assert(self.acquired);
+            assert(self.bound);
+            return self;
+        }
+
+        /// Charge the handler's reply to the call tree. A reply over budget answers `Limit`.
+        pub fn finish(self: *Invoking, answer: Answer) Admission!Answer {
+            assert(self.bound);
+            const size = switch (answer) {
+                inline else => |data| data.len,
+            };
+            if (!self.job.charge(size, false)) {
+                if (self.policy.closed()) return error.Closed;
+                return .{ .message = "Limit" };
+            }
+            return answer;
+        }
+
+        pub fn deinit(self: *Invoking) void {
+            const gpa = self.job.shared.allocator;
+            if (self.bound) self.job.expire(self.child.branch.?);
+            if (self.acquired) self.job.shared.release();
+            if (self.job.meter.tree) |tree| tree.release();
+            self.scratch.deinit();
+            gpa.destroy(self);
         }
     };
 

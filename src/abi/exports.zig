@@ -98,17 +98,24 @@ const Session = struct { box: *Box, session: sdk.Session };
 const Job = struct {
     box: *Box,
     arena: Arena,
-    kind: union(enum) { steps: *sdk.Steps, cell: sdk.Cell, turn: sdk.Turn },
+    kind: union(enum) { steps: *sdk.Steps, cell: sdk.Cell, turn: sdk.Turn, invoke: Invoke },
     events: Io.Writer.Allocating,
     count: u32 = 0,
 
     fn cell(job: *Job) sdk.Error!*sdk.Cell {
         return switch (job.kind) {
-            .steps => error.NotPaused,
+            .steps, .invoke => error.NotPaused,
             .cell => |*c| c,
             .turn => |t| t.cell(),
         };
     }
+};
+
+// An admitted invoke: one tool work item, then the handler's answer.
+const Invoke = struct {
+    pending: *Sandbox.Invoking,
+    reported: bool = false,
+    answer: ?sdk.Answer = null,
 };
 
 fn give(bytes: []u8, out: *Buf) i32 {
@@ -493,8 +500,35 @@ export fn zembed_session_spawn(session: *Session, source: Str, options: Str, out
     return 0;
 }
 
+/// Starts `invoke` on a view. The first step reports the handler as tool work with token 1,
+/// and the step after its settle reports `{"value":...}` or `{"message":...}` as the result.
+export fn zembed_sandbox_invoke(handle: *Handle, name: Str, input: Str, out: *?*Job) i32 {
+    out.* = null;
+    const job = newJob(handle.box) catch return comptime index("OutOfMemory");
+    // The host frees its strings when this returns, and the work item reports them later.
+    const arena = job.arena.allocator();
+    const owned_name = arena.dupe(u8, name.slice()) catch {
+        dropJob(job);
+        return comptime index("OutOfMemory");
+    };
+    const text = arena.dupe(u8, input.slice()) catch {
+        dropJob(job);
+        return comptime index("OutOfMemory");
+    };
+    const options: Sandbox.Invoke = .{ .name = owned_name, .input = if (text.len == 0) null else text };
+    const admitted = if (handle.view) |view| Sandbox.Invoking.begin(view, options) else handle.box.sandbox.invoking(options);
+    const pending = admitted catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    job.kind = .{ .invoke = .{ .pending = pending } };
+    out.* = job;
+    return 0;
+}
+
 export fn zembed_job_release(job: *Job) void {
     switch (job.kind) {
+        .invoke => |invoke| invoke.pending.deinit(),
         .steps => |steps| steps.deinit(),
         .cell => |*cell| cell.deinit(),
         .turn => |*turn| turn.deinit(),
@@ -511,7 +545,26 @@ export fn zembed_job_step(job: *Job, out: *Buf) i32 {
     return written(&writer, out);
 }
 
+fn stepInvoke(job: *Job, out: *Io.Writer) !void {
+    const invoke = &job.kind.invoke;
+    const answer = invoke.answer orelse {
+        try out.writeAll("{\"progress\":\"waiting\",\"work\":[");
+        if (!invoke.reported) {
+            invoke.reported = true;
+            try writeWork(job, out, .{ .token = 1, .kind = .{ .tool = .{ .action = invoke.pending.handler, .invocation = invoke.pending.invocation } } });
+        }
+        return out.writeAll("],\"events\":[]}");
+    };
+    const final = try invoke.pending.finish(answer);
+    try out.writeAll("{\"progress\":\"done\",\"work\":[],\"events\":[],\"result\":");
+    switch (final) {
+        .value => |value| try out.print("{{\"value\":{s}}}}}", .{value}),
+        .message => |message| try out.print("{{\"message\":{f}}}}}", .{std.json.fmt(message, .{})}),
+    }
+}
+
 fn step(job: *Job, out: *Io.Writer) !void {
+    if (job.kind == .invoke) return stepInvoke(job, out);
     const progress, const work = switch (job.kind) {
         .steps => |steps| .{ try steps.step(), steps.work() },
         else => progress: {
@@ -570,6 +623,10 @@ export fn zembed_job_settle(job: *Job, token: u64, reply: Str) i32 {
     const answer = wire.parseReply(job.arena.allocator(), gpa, reply.slice()) catch |err| return status(err);
     switch (job.kind) {
         .steps => |steps| steps.settle(token, answer) catch |err| return status(err),
+        .invoke => |*invoke| {
+            if (token != 1 or invoke.answer != null or answer != .answer) return 0;
+            invoke.answer = answer.answer;
+        },
         else => {
             const cell = job.cell() catch |err| return status(err);
             cell.settleWork(token, answer) catch |err| return status(err);
@@ -614,7 +671,7 @@ export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
     switch (job.kind) {
-        .steps => return comptime index("NotPaused"),
+        .steps, .invoke => return comptime index("NotPaused"),
         .cell => |*cell| cell.snapshot(&writer.writer) catch return comptime index("NotPaused"),
         .turn => |turn| turn.snapshot(&writer.writer) catch return comptime index("NotPaused"),
     }

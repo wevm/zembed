@@ -89,12 +89,11 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // Register one action, then call it from the host and a script.
-// Swift has no invoke yet, so the host reads the price in a run.
 let sandbox = try Sandbox.with(
   tool("market").action("price") { _, _ in 21 })
 
-let price = try await sandbox.js.exec("await tools.market.price()") // [!code highlight]
-precondition(price.value == 21)
+let price = try await sandbox.invoke("market.price") // [!code highlight]
+precondition(price == 21)
 
 // [!code highlight:2]
 let result = try await sandbox.js.exec(

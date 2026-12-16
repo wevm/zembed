@@ -402,6 +402,12 @@ public final class Sandbox: @unchecked Sendable {
     String(decoding: try Core.buffer { zembed_sandbox_declarations(handle.raw, $0) }, as: UTF8.self)
   }
 
+  /// Invokes a qualified action such as `market.price` with this view's grants.
+  /// Nested actions share 256 calls, 16 levels and 64 MiB of JSON inputs and replies.
+  public func invoke(_ name: String, _ input: Json? = nil) async throws -> Json {
+    try await Invoker.invoke(handle, name, input)
+  }
+
   /// The effective grants of this view.
   public func capabilities() throws -> Capabilities {
     Capabilities(Json(parsing: Data(try Core.buffer { zembed_sandbox_capabilities(handle.raw, $0) })) ?? .null)
@@ -445,6 +451,12 @@ public struct View: Sendable {
     String(decoding: try Core.buffer { zembed_sandbox_declarations(handle.raw, $0) }, as: UTF8.self)
   }
 
+  /// Invokes a qualified action such as `market.price` with this view's grants.
+  /// Nested actions share 256 calls, 16 levels and 64 MiB of JSON inputs and replies.
+  public func invoke(_ name: String, _ input: Json? = nil) async throws -> Json {
+    try await Invoker.invoke(handle, name, input)
+  }
+
   /// The effective grants of this view.
   public func capabilities() throws -> Capabilities {
     Capabilities(Json(parsing: Data(try Core.buffer { zembed_sandbox_capabilities(handle.raw, $0) })) ?? .null)
@@ -477,5 +489,24 @@ public struct Shell: Sendable {
     return ShellResult(
       exitCode: UInt8(json["exitCode"]?.number ?? 0), stdout: json["stdout"]?.string ?? "",
       stderr: json["stderr"]?.string ?? "")
+  }
+}
+
+enum Invoker {
+  static func invoke(_ handle: Handle, _ name: String, _ input: Json?) async throws -> Json {
+    var job: OpaquePointer?
+    let status = Core.with(name) { text in
+      Core.with(input?.text ?? "") { zembed_sandbox_invoke(handle.raw, text, $0, &job) }
+    }
+    if let error = hostError(status) { throw error }
+    defer { zembed_job_release(job!) }
+    guard case .done(let result) = try await Driver.run(job!, handle: handle, onEvent: nil) else {
+      throw HostError.notPaused
+    }
+    if let message = result["message"]?.string {
+      if message == "Limit" { throw HostError.limit }
+      throw HostError.action(message)
+    }
+    return result["value"] ?? .null
   }
 }
