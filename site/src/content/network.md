@@ -105,9 +105,7 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 The transport sees one request, and the script prints `42`.
 
-## Receipts
-
-A sandbox with a [store](#persistence) keeps network receipts beside its private files. Name a run with `exec(source, { id })`, `.id` in Zig or `Exec::id` in Rust. Each hop of that run is saved under the name, the order of its `fetch` calls and the hop.
+**A store keeps network receipts.** A sandbox with a [store](#persistence) keeps them beside its private files. Name a run with `exec(source, { id })`, `.id` in Zig or `Exec::id` in Rust. Each hop of that run is saved under the name, the order of its `fetch` calls and the hop.
 
 The sandbox claims a hop in the store before the transport sends it, then saves the reply before the script reads it. A rerun with the same name, even on a new owner after `Sandbox.restore`, follows these rules:
 
