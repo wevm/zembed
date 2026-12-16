@@ -329,7 +329,10 @@ fn backslash(e: *Expander, t: *WordTask, dq: bool) Error!bool {
     const n = raw[i + 1];
     t.i += 2;
     if (n == '\n') return false;
-    if (dq and std.mem.findScalar(u8, "$`\"\\", n) == null) {
+    // In the word of a double-quoted `${...}`, bash drops the backslash before `}`, and
+    // inside nested double quotes before every character.
+    const loose = t.base and (n == '}' or t.dq);
+    if (dq and !loose and std.mem.findScalar(u8, "$`\"\\", n) == null) {
         try bld(e, t.out).add(e.a, "\\", quoted);
         t.i -= 1;
         return false;
@@ -394,7 +397,9 @@ fn dollar(e: *Expander, index: u32) Error!bool {
     const dq = t.base or t.dq;
     assert(raw[i] == '$');
     const n: u8 = if (i + 1 < raw.len) raw[i + 1] else 0;
-    if (n == '\'' and !dq) {
+    // bash's extquote reads `$'...'` in the word of a double-quoted `${...}` too.
+    const extquote = t.base and !t.dq and e.sh.env.options.extquote;
+    if (n == '\'' and (!dq or extquote)) {
         const end = try syntax.skipOne(raw, i, false);
         try bld(e, t.out).add(e.a, try ansi(e.a, raw[i + 2 .. end - 1]), quoted);
         try bld(e, t.out).keep(e.a);

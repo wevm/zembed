@@ -146,7 +146,7 @@ oils/errexit-osh/17 stdout
 oils/exit-status/2 files
 oils/extglob-match/21 stdout
 oils/for-expr/2 status,stdout
-oils/for-expr/6 status,stdout
+oils/for-expr/6 status
 oils/func-parsing/9 status
 oils/func-parsing/10 status
 oils/glob/15 stdout
@@ -492,10 +492,7 @@ brush/compat/word_expansion/braces/0 stdout
 brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout
-brush/compat/word_expansion/params/7 stdout
 brush/compat/word_expansion/params/39 stdout
-brush/compat/word_expansion/params/53 stdout
-brush/compat/word_expansion/params/54 stdout
 brush/compat/word_expansion/params/59 status,stdout
 brush/compat/word_expansion/params/65 stdout
 brush/compat/word_expansion/tilde/3 stdout
