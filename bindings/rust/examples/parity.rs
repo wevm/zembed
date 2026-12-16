@@ -32,9 +32,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return sources(&slice.ok_or("missing source")?, &mut out);
     }
     if source.as_deref() == Some("--fresh") {
-        // A fresh run takes context and bytes and reports its messages through the hook.
+        // A fresh run takes context and bytes and reports its messages through the hook. Its
+        // timers fire on an alarm thread, so the run waits for wakes instead of polling.
         let mut line = String::new();
-        let run = drive(
+        let run = block(
             sandbox.js.exec_with(
                 &slice.ok_or("missing source")?,
                 sandbox::Exec::default()
@@ -49,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }),
             ),
-        )??;
+        )?;
         for item in &run.output {
             let Output::Text(text) = item else {
                 return Err("expected text".into());
