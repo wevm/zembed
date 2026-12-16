@@ -109,8 +109,8 @@ Each host loads a build-time image its own way. TypeScript passes the compiled m
 **Example: build a ledger image.** The setup script [`examples/image.js`](https://github.com/wevm/zembed/blob/main/examples/image.js) defines a `ledger` that starts at five. Build it once per host from the zembed source root.
 
 ```sh
-# TypeScript: the Wasm cell for the module option.
-zig build wasm -Dimage-script=examples/image.js -Dimage-contract=ledger-1 -p zig-out/ledger
+# TypeScript: the core modules for the module option.
+zig build core-wasm -Dimage-script=examples/image.js -Dimage-contract=ledger-1 -p zig-out/ledger
 # Zig: the sdk module and zembed-cell of this build.
 zig build -Dimage-script=examples/image.js -Dimage-contract=ledger-1
 # Rust: the crate's build script passes these to zig build.
@@ -122,13 +122,13 @@ zig build swift -Dimage-script=examples/image.js -Dimage-contract=ledger-1
 Each program then runs a script that calls the image's `ledger`.
 
 ```ts
-// Load the custom cell and call the image's ledger.
+// Load the custom core and call the image's ledger.
 import { readFile } from 'node:fs/promises'
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 const module = await WebAssembly.compile(
-  await readFile('zig-out/ledger/bin/zembed-cell.wasm'),
+  await readFile('zig-out/ledger/core-wasm/zembed-core.wasm'),
 )
 await using sandbox = await Sandbox.create({
   tools: [javascript({ module })],

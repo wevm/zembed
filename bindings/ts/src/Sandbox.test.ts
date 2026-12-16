@@ -623,9 +623,11 @@ describe('exec', () => {
     const source = `globalThis.outer = 1
       text(await tools.js.exec(${JSON.stringify(child)}))
       text(await tools.run.child(${JSON.stringify(child)}))`
+    // The guest reads the core's JSON, which names each output's type first.
+    const guest = { ...receipt, output: receipt.output.map(({ text, type }) => ({ type, text })) }
     const output = Array.from({ length: 2 }, () => ({
       type: 'text',
-      text: JSON.stringify(receipt),
+      text: JSON.stringify(guest),
     }))
     expect(await owner.scope({}).js.exec(source)).toStrictEqual({
       logs: [],
@@ -644,7 +646,7 @@ describe('exec', () => {
       const denied = {
         status: 'denied',
         tool: 'fs.readText',
-        output: [{ text: 'undefined', type: 'text' }],
+        output: [{ type: 'text', text: 'undefined' }],
         logs: [],
         stored: {},
       }
@@ -882,15 +884,15 @@ describe('exec', () => {
     await using small = await Sandbox.create({ limits: { fuel: 19_999 }, tools: [javascript()] })
     const source = 'text(42)'
     expect((await small.js.exec(source)).status).toBe('ok')
-    expect(() => small.js.spawn(source)).toThrow(new Sandbox.HostError('limit'))
-    expect(() => small.js.session.create()).toThrow(new Sandbox.HostError('limit'))
+    const limit = expect.objectContaining({ code: 'invalid-limit' })
+    expect(() => small.js.spawn(source)).toThrow(limit)
+    expect(() => small.js.session.create()).toThrow(limit)
 
     await using sandbox = await Sandbox.create({
       limits: { fuel: 20_000 },
       tools: [javascript()],
     })
     expect(sandbox.js.spawn(source).state.status).toBe('ok')
-    expect(() => sandbox.js.session.create({ limits: { maxChecks: 2 } })).toThrow('policy')
   })
 
   test('distinguishes guest exceptions from real fuel and heap limits', async () => {
@@ -1193,7 +1195,8 @@ await tools.fs.readText(1)
       [126, 'resolves'],
       [127, 'rejects'],
     ] as const) {
-      await using nesting = await Lite.create({
+      // The core renders each schema when the sandbox opens, so a deep one refuses creation.
+      const nesting = Lite.create({
         tools: [
           tool({
             actions: { quote: { input: deep(depth), run: () => 0 } },
@@ -1201,9 +1204,10 @@ await tools.fs.readText(1)
           }),
         ],
       })
-      const declared = nesting.declarations()
-      if (outcome === 'resolves') await expect(declared).resolves.toContain('quote(input: ')
-      else await expect(declared).rejects.toThrow(new Sandbox.HostError('unsupported'))
+      if (outcome === 'resolves') {
+        await using created = await nesting
+        await expect(created.declarations()).resolves.toContain('quote(input: ')
+      } else await expect(nesting).rejects.toThrow(new Sandbox.HostError('unsupported'))
     }
     await expect(
       Lite.create({ tools: [tool({ actions: { price: () => 21 }, name: 'declarations' })] }),

@@ -117,4 +117,4 @@ The script prints `["2026-01-01T00:00:00.000Z",0.25]`. A manual cell, a session 
 
 > **Raw WebAssembly hosts**
 >
-> A host that drives `zembed-cell.wasm` directly provides the `zembed.journal` import. The SDKs provide it already.
+> A host that drives `zembed-core.wasm` directly provides the `zembed.host_wall`, `zembed.host_monotonic` and `zembed.host_number` imports. The SDKs provide them already.

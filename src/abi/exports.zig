@@ -36,7 +36,7 @@ const Plain = struct {
         break :vtable table;
     };
 
-    fn init(_: Allocator, _: Io.Threaded.InitOptions) Plain {
+    fn init(_: Allocator, _: anytype) Plain {
         return .{};
     }
 
@@ -867,4 +867,146 @@ export fn zembed_images_build(scripts: Str, out: *Buf) i32 {
 comptime {
     assert(@sizeOf(Str) == 2 * @sizeOf(usize));
     assert(@sizeOf(Buf) == 2 * @sizeOf(usize));
+}
+
+// A JavaScript host passes numbers, not function pointers, so the core of a JavaScript host
+// builds each `Host` from trampolines that call the imports of the module "zembed".
+const js = struct {
+    extern "zembed" fn host_wall(context: u32) f64;
+    extern "zembed" fn host_monotonic(context: u32) f64;
+    extern "zembed" fn host_number(context: u32) f64;
+    extern "zembed" fn host_bytes(context: u32, ptr: [*]u8, len: usize) bool;
+    extern "zembed" fn host_sync(context: u32, name: *const Str, input: *const Str, out: *Str) i32;
+    extern "zembed" fn host_backend(context: u32, op: u32, path: [*]const u8, path_len: u32, arg: [*]const u8, arg_len: u32, sink: *backend.Sink) u32;
+
+    // The flags of `zembed_wasm_open`, one per callback the host serves.
+    const flag_clock = 1;
+    const flag_number = 2;
+    const flag_bytes = 4;
+    const flag_sync = 8;
+    const flag_files = 16;
+
+    fn number(context: ?*anyopaque) u32 {
+        return @intCast(@intFromPtr(context));
+    }
+    fn wall(context: ?*anyopaque) callconv(.c) f64 {
+        return host_wall(number(context));
+    }
+    fn monotonic(context: ?*anyopaque) callconv(.c) f64 {
+        return host_monotonic(number(context));
+    }
+    fn draw(context: ?*anyopaque) callconv(.c) f64 {
+        return host_number(number(context));
+    }
+    fn fill(context: ?*anyopaque, ptr: [*]u8, len: usize) callconv(.c) bool {
+        return host_bytes(number(context), ptr, len);
+    }
+    fn syncTool(context: ?*anyopaque, name: Str, input: Str, out: *Str) callconv(.c) i32 {
+        return host_sync(number(context), &name, &input, out);
+    }
+    fn serve(context: ?*anyopaque, op: u32, path: [*]const u8, path_len: u32, arg: [*]const u8, arg_len: u32, sink: *backend.Sink) callconv(.c) u32 {
+        return host_backend(number(context), op, path, path_len, arg, arg_len, sink);
+    }
+
+    /// Reserves `len` bytes for a call's input. The host releases them with `zembed_dealloc`.
+    /// Eight-byte alignment lets the host lay out a `Str` or `Buf` at the start.
+    fn alloc(len: usize) callconv(.c) ?[*]u8 {
+        const slice = gpa.alignedAlloc(u8, .@"8", @max(len, 1)) catch return null;
+        return slice.ptr;
+    }
+    fn dealloc(ptr: [*]align(8) u8, len: usize) callconv(.c) void {
+        gpa.free(ptr[0..@max(len, 1)]);
+    }
+
+    /// Opens a sandbox whose callbacks call the imports with `context`, one per bit of `flags`.
+    fn open(options: *const Str, context: u32, flags: u32, store: ?*sdk.Sandbox.Store, out: *?*Handle) callconv(.c) i32 {
+        // Context 0 reads as a null pointer, so the host numbers its sandboxes from 1.
+        assert(context != 0);
+        assert(flags < 32);
+        const host: Host = .{
+            .size = @sizeOf(Host),
+            .context = @ptrFromInt(context),
+            .wall = if (flags & flag_clock != 0) wall else null,
+            .monotonic = if (flags & flag_clock != 0) monotonic else null,
+            .number = if (flags & flag_number != 0) draw else null,
+            .bytes = if (flags & flag_bytes != 0) fill else null,
+            .sync_tool = if (flags & flag_sync != 0) syncTool else null,
+            .backend = if (flags & flag_files != 0) serve else null,
+        };
+        return zembed_sandbox_open(options.*, &host, store, out);
+    }
+
+    const External = @import("external.zig").External;
+
+    /// The packer (`tools/pack.zig`) makes this the start function and removes its export. It
+    /// expands the data segments, which start above the 16 MiB stack.
+    fn unpack() callconv(.c) void {
+        const data: [*]u8 = @ptrFromInt(16 << 20);
+        @import("js").lz.unpack(data);
+    }
+
+    /// Opens a store whose tenant lives in the host. See `src/abi/external.zig`.
+    fn storeExternal(key: *const [32]u8, out: *?*sdk.Sandbox.Store) callconv(.c) i32 {
+        out.* = null;
+        const store = gpa.create(sdk.Sandbox.Store) catch return comptime index("OutOfMemory");
+        store.* = External.open(gpa, key.*) catch {
+            gpa.destroy(store);
+            return comptime index("OutOfMemory");
+        };
+        out.* = store;
+        return 0;
+    }
+
+    /// Feeds the store's head for `id`, or its absence when `bytes` is null.
+    fn storeHead(store: *sdk.Sandbox.Store, id: *const Str, token: u64, bytes: ?*const Str) callconv(.c) i32 {
+        const head = if (bytes) |b| b.slice() else null;
+        if (id.len == 0 or (head != null and token == 0)) return comptime index("Unsupported");
+        External.of(store).feedHead(id.slice(), token, head) catch |err| return status(err);
+        return 0;
+    }
+
+    /// Feeds a block the host read. A read finds it by its SHA-256 digest.
+    fn storeBlock(store: *sdk.Sandbox.Store, data: *const Str) callconv(.c) i32 {
+        External.of(store).feedBlock(data.slice()) catch |err| return status(err);
+        return 0;
+    }
+
+    /// Writes the missing block's digest and then its machine id, or nothing without a miss.
+    fn storeMissing(store: *sdk.Sandbox.Store, out: *Buf) callconv(.c) i32 {
+        out.* = .{ .ptr = null, .len = 0 };
+        const self = External.of(store);
+        const digest = self.missing orelse return 0;
+        const bytes = std.mem.concat(gpa, u8, &.{ &digest, self.missing_id.items }) catch
+            return comptime index("OutOfMemory");
+        return give(bytes, out);
+    }
+
+    /// Moves the queued writes and exchanges to the host, which sends them in order.
+    fn storeOutbox(store: *sdk.Sandbox.Store, out: *Buf) callconv(.c) i32 {
+        out.* = .{ .ptr = null, .len = 0 };
+        const self = External.of(store);
+        if (self.outbox.items.len == 0) return 0;
+        const bytes = self.outbox.toOwnedSlice(gpa) catch return comptime index("OutOfMemory");
+        return give(bytes, out);
+    }
+
+    /// Refuses every later call after the store refused a proposal.
+    fn storeFence(store: *sdk.Sandbox.Store) callconv(.c) void {
+        External.of(store).fenced = true;
+    }
+};
+
+comptime {
+    if (config.js_host) {
+        @export(&js.unpack, .{ .name = "zcc_unpack" });
+        @export(&js.alloc, .{ .name = "zembed_alloc" });
+        @export(&js.dealloc, .{ .name = "zembed_dealloc" });
+        @export(&js.open, .{ .name = "zembed_wasm_open" });
+        @export(&js.storeExternal, .{ .name = "zembed_store_external" });
+        @export(&js.storeHead, .{ .name = "zembed_store_head" });
+        @export(&js.storeBlock, .{ .name = "zembed_store_block" });
+        @export(&js.storeMissing, .{ .name = "zembed_store_missing" });
+        @export(&js.storeOutbox, .{ .name = "zembed_store_outbox" });
+        @export(&js.storeFence, .{ .name = "zembed_store_fence" });
+    }
 }

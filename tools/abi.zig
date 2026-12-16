@@ -445,6 +445,9 @@ fn writeTs(out: *Writer, c: Contract) Writer.Error!void {
     try writeTsNames(out, "Event types in a report.", "events", c.events);
     try writeTsNames(out, "Names a custom tool cannot take.", "reservedTools", c.reserved_tools);
     try writeTsNames(out, "Names the guest proxy owns.", "reservedNames", c.reserved_names);
+    try out.writeAll("/** Results of a C ABI call, by code. */\nexport const statuses = [\n");
+    for (c.statuses) |name| try out.print("  '{f}',\n", .{cased(name, .kebab)});
+    try out.writeAll("] as const\n");
 }
 
 // Matches the formatter: one line when it fits in 100 columns, otherwise one name per line.

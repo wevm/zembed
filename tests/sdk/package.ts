@@ -40,11 +40,13 @@ run('bindings/ts/examples/network.ts')
 run('bindings/ts/examples/shell.ts')
 run('bindings/ts/examples/images.ts')
 run('bindings/ts/examples/os.ts')
+run('bindings/ts/examples/prefetch.ts')
 run('bindings/ts/examples/store.ts')
 
-// A files-only machine must work without any interpreter image.
+// A sandbox loads only the module its options select, so a files-only machine needs only the
+// default module.
 const internal = path.join(consumer.path, 'node_modules/zembed/dist/internal')
-for (const name of fs.globSync('zembed-cell*.wasm', { cwd: internal }))
+for (const name of fs.globSync('zembed-core-*.wasm', { cwd: internal }))
   fs.unlinkSync(path.join(internal, name))
 run('bindings/ts/examples/files.ts')
 run('tests/sdk/os.ts')

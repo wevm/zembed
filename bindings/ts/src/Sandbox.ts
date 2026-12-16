@@ -1,13 +1,15 @@
 /// <reference lib="esnext.disposable" preserve="true" />
-/** Scope private files, JavaScript runs, manual cells and sessions to one owner. @module */
+/**
+ * Scope private files, JavaScript runs, manual cells and sessions to one owner. Each sandbox
+ * runs on one instance of the sandbox core's wasm module, which owns every rule.
+ * @module
+ */
 import type * as Cell from './Cell.js'
-import type { Cells, Json, ActionHandler } from './Cell.js'
-import type { Bytes, Files, Permissions, WholeFile } from './Files.js'
-import * as Driver from './internal/Driver.js'
-import * as Engine from './internal/Engine.js'
-import * as Journal from './internal/Journal.js'
-import type * as Volume from './internal/Files.js'
-import * as Policy from './internal/Policy.js'
+import type { Cells, Json } from './Cell.js'
+import type { Backend, Bytes, Files, Permissions, WholeFile } from './Files.js'
+import * as Abi from './internal/Abi.js'
+import * as Core from './internal/Core.js'
+import * as External from './internal/External.js'
 import * as Errors from './Errors.js'
 import type * as ShellTypes from './Shell.js'
 import type {
@@ -20,7 +22,6 @@ import type {
   StandardSchema,
   Tool,
 } from './tools/index.js'
-
 /** Effective grants for this view. */
 export type Capabilities = {
   /** Private working directory, absent without the filesystem grant. */
@@ -160,29 +161,31 @@ type Surface<name extends Name, custom extends Tool> = Bound<custom> &
     scope(options: Scope): View<name, custom>
   }
 
-type Grants = {
-  capabilities: Pick<Capabilities, 'languages' | 'tools'>
-  env: Readonly<Record<string, string>>
-  net: readonly string[]
-  revoked?: AbortSignal
-  files?: Volume.View
-  fs: boolean
-  limits: Required<Limits>
-}
+/** One sandbox: its core instance, its store and the host's handlers. */
 type Machine = {
-  /** False when only the shell opened the volume, so the view has no `fs`. */
-  files: boolean
-  /** The volume runs on the shell image. */
-  shell: boolean
-  active: number
+  readonly core: Core.Instance
   controller: AbortController
-  engine: Awaited<ReturnType<typeof Engine.create>> | undefined
-  /** Network receipts beside the private files. Absent without a store. */
-  journal: Journal.Journal | undefined
-  network: Network['transport'] | undefined
-  /** The compiled declaration renderer, loaded on the first `declarations` call. */
-  declarations?: Promise<WebAssembly.Module>
+  /** Wakes each driver, so a close or revocation ends its run at the next step. */
+  drivers: Set<() => void>
+  /** The machine id and its journal, whose heads the store refreshes before each call. */
+  heads: readonly string[]
+  readonly store: External.Driver | undefined
   tools: readonly Captured[]
+  /** The installed namespaces. A scope that drops one still lists it and refuses its calls. */
+  files: boolean
+  js: boolean
+  shell: boolean
+  transport: Network['transport'] | undefined
+}
+
+/** A view's handle in the core, with the signal its revocation aborts. */
+type Handle = {
+  machine: Machine
+  raw: number
+  /** Aborts on revocation of this view or an ancestor, and on close. */
+  signal: AbortSignal
+  /** The view's ceilings, which a run can only lower. */
+  limits(): Required<Limits>
 }
 
 function keys(input: object, allowed: readonly string[]) {
@@ -193,61 +196,6 @@ function keys(input: object, allowed: readonly string[]) {
     Object.keys(input).some((key) => !allowed.includes(key))
   )
     throw new HostError('unsupported')
-}
-
-function names<T extends string>(input: readonly T[], allowed: readonly T[]): readonly T[] {
-  if (!Array.isArray(input)) throw new HostError('unsupported')
-  const grant = [...input]
-  if (
-    grant.some((name) => typeof name !== 'string' || !name) ||
-    new Set(grant).size !== grant.length
-  )
-    throw new HostError('unsupported')
-  if (grant.some((name) => !allowed.includes(name))) throw new HostError('denied')
-  return Object.freeze(grant)
-}
-
-function restrict(base: Grants, options: Scope): Grants {
-  const { limits, tools } = options
-  const next = { ...base }
-  const net = options.permissions?.net
-  if (net !== undefined) next.net = names(net, base.net)
-  const env = options.permissions?.env
-  if (env !== undefined) {
-    const kept = names(env, Object.keys(base.env))
-    next.env = Object.freeze(Object.fromEntries(kept.map((name) => [name, base.env[name]!])))
-  }
-  if (tools !== undefined) {
-    const { tools: custom, languages } = base.capabilities
-    const allowed = [...languages, ...custom]
-    if (base.fs) allowed.push('fs')
-    const selected = names(tools, allowed)
-    next.fs = selected.includes('fs')
-    next.capabilities = Object.freeze({
-      tools: Object.freeze(custom.filter((name) => selected.includes(name))),
-      languages: Object.freeze(languages.filter((name) => selected.includes(name))),
-    })
-  }
-  if (limits === undefined) return next
-  keys(limits, ['fuel', 'memoryBytes'])
-  const { fuel = base.limits.fuel, memoryBytes = base.limits.memoryBytes } = limits
-  if (
-    !Number.isSafeInteger(fuel) ||
-    fuel <= 0 ||
-    fuel > base.limits.fuel ||
-    !Number.isSafeInteger(memoryBytes) ||
-    memoryBytes < 2 << 20 ||
-    memoryBytes > base.limits.memoryBytes
-  )
-    throw new HostError('limit')
-  next.limits = { fuel, memoryBytes }
-  return next
-}
-
-type Installed = Partial<Namespaces> & {
-  capabilities: Capabilities
-  declarations(): Promise<string>
-  scope(options: Scope): Installed
 }
 
 function capture(tools: Tools) {
@@ -330,504 +278,1429 @@ function parse(schema: StandardSchema, run: Definition['run']) {
   }
 }
 
-type Caller = {
-  budget: ReturnType<typeof budget>
-  depth: number
-  reserved?: boolean
-  signal: AbortSignal
+// Statuses that name a cell's host failure keep the `Errors.HostError` codes.
+const cellCodes: readonly string[] = [
+  'diverged',
+  'invalid-image',
+  'invalid-json',
+  'invalid-report',
+  'invalid-snapshot',
+  'not-paused',
+  'out-of-memory',
+  'report-limit',
+  'session-unavailable',
+  'stale-snapshot',
+  'timer-limit',
+  'unanswered',
+  'unknown-call',
+]
+
+// The message of each cell failure.
+const messages: Readonly<Record<string, string>> = {
+  busy: 'The runtime or session is busy.',
+  closed: 'Cell is closed.',
+  diverged: 'A synchronous tool call differs from its answer.',
+  'invalid-image': 'The image does not match this module.',
+  'invalid-json': 'Expected a JSON value.',
+  'invalid-limit': 'Invalid cell limit.',
+  'invalid-policy': 'Invalid cell policy.',
+  'invalid-report': 'Invalid cell report.',
+  'invalid-snapshot': 'Invalid cell snapshot.',
+  'not-paused': 'Cell is not paused.',
+  'out-of-memory': 'Cannot open the cell.',
+  'report-limit': 'Report exceeds 16 MiB.',
+  'session-unavailable': 'Restore a checkpoint.',
+  'stale-snapshot': 'Another build or image wrote the snapshot.',
+  'timer-limit': 'Invalid timer delay.',
+  unanswered: 'Answer a pending call before the next pass.',
+  'unknown-call': 'No such pending call.',
 }
 
-const encoder = new TextEncoder()
-function budget(
-  charges = {
-    bytes: 64 << 20,
-    calls: 256,
-    id: 0,
-    // The named run whose fetch calls the journal counts, shared by the whole call tree.
-    journal: undefined as { next: number; run: string } | undefined,
-    output: 0,
-  },
-) {
-  // Each waiting cell lends its own branch. Only the counters span all branches.
-  return {
-    charges,
-    notify: undefined as ((event: Cell.CellEvent) => void) | undefined,
-    release: undefined as (() => void) | undefined,
-    tree: 0,
-  }
+function cellError(code: Errors.Code) {
+  return new Errors.HostError(code, messages[code] ?? code)
 }
 
-function charge(shared: Caller['budget'], value: Json) {
-  const json = JSON.stringify(value)
-  const bytes = /\P{ASCII}/u.test(json) ? encoder.encode(json).length : json.length
-  if (bytes > shared.charges.bytes) return false
-  shared.charges.bytes -= bytes
-  return true
+/**
+ * The error of a C ABI status. A cell call reports `closed` and `limit` as a cell's host
+ * failures. A sandbox call reports malformed JSON as `unsupported` and exhausted memory as
+ * `limit`.
+ */
+function failure(status: number, cell = false): Error {
+  const name = Abi.statuses[status] ?? 'other'
+  if (cell && name === 'limit') return cellError('invalid-limit')
+  if (!cell && name === 'invalid-json') return new HostError('unsupported')
+  if (!cell && name === 'out-of-memory') return new HostError('limit')
+  if (cellCodes.includes(name) || (cell && name === 'closed')) return cellError(name as Errors.Code)
+  if (name === 'capability-denied') return new HostError('denied')
+  if (name === 'exists') return new HostError('already-exists')
+  if (name === 'failed' || name === 'limited' || name === 'canceled' || name === 'other')
+    return new HostError('unsupported')
+  return new HostError(name as HostError['code'])
 }
 
-function reserve(shared: Caller['budget'], input: Json) {
-  if (!shared.charges.calls || !charge(shared, input)) return false
-  shared.charges.calls--
-  return true
+function check(status: number, cell = false) {
+  if (status) throw failure(status, cell)
 }
 
-function guestFiles(fs: Files, method: keyof Files, input: Json) {
-  if (!input || typeof input !== 'object' || Array.isArray(input))
+/** Checks ceilings against `base`. A scope or run can only lower them. */
+function ceiling(limits: Limits | undefined, base: Required<Limits>) {
+  if (limits === undefined) return {}
+  keys(limits, ['fuel', 'memoryBytes'])
+  const { fuel = base.fuel, memoryBytes = base.memoryBytes } = limits
+  if (
+    !Number.isSafeInteger(fuel) ||
+    fuel <= 0 ||
+    fuel > base.fuel ||
+    !Number.isSafeInteger(memoryBytes) ||
+    memoryBytes < Abi.bounds.minMemoryBytes ||
+    memoryBytes > base.memoryBytes
+  )
+    throw new HostError('limit')
+  return limits
+}
+
+/** Checks a cell's limits before the core reads them as unsigned integers. */
+function cellLimits(limits: Cell.Limits | undefined) {
+  if (limits === undefined) return {}
+  policy(limits, ['maxChecks', 'memoryBytes', 'slice'])
+  for (const value of Object.values(limits))
+    if (value !== undefined && (!Number.isSafeInteger(value) || value < 0 || value > 0xffffffff))
+      throw cellError('invalid-limit')
+  return limits
+}
+
+/** Checks that a cell's context crosses as JSON. */
+function context(value: Json | undefined) {
+  if (value !== undefined && JSON.stringify(value) === undefined) throw cellError('invalid-json')
+  return value
+}
+
+/** Checks a list of names: strings, each once and none empty. */
+function names(input: unknown) {
+  if (input === undefined) return
+  if (
+    !Array.isArray(input) ||
+    input.some((name) => typeof name !== 'string' || !name) ||
+    new Set(input).size !== input.length
+  )
     throw new HostError('unsupported')
-  const args = input as Record<string, Json>
-  const { file, path, data, dest, encoding } = args
-  if (method === 'edit') {
-    const { file, ...options } = args
-    return fs.edit(file as WholeFile, options as Parameters<Files['edit']>[1])
-  }
-  if (method === 'writeText' && file && path === undefined)
-    return fs.writeText(file as WholeFile, args.text as string)
-  if (typeof path !== 'string') throw new HostError('unsupported')
-  switch (method) {
-    case 'readText':
-      return fs.readText(path, args)
-    case 'writeText':
-      return fs.writeText(path, args.text as string)
-    case 'readFile': {
-      // Match the Rust and Zig guest routes: an optional byte range, then the encoding.
-      const text = encoding === 'utf8' || encoding === 'utf-8'
-      if (!text && encoding !== undefined && encoding !== 'buffer')
-        throw new HostError('unsupported')
-      const range = args.range as { offset?: Json; length?: Json } | undefined
-      if (
-        range !== undefined &&
-        (!range ||
-          typeof range !== 'object' ||
-          !Number.isSafeInteger(range.offset) ||
-          (range.offset as number) < 0 ||
-          !Number.isSafeInteger(range.length))
-      )
-        throw new HostError('unsupported')
-      const options = range && {
-        range: { length: range.length as number, offset: BigInt(range.offset as number) },
-      }
-      return fs
-        .readFile(path, options)
-        .then((bytes) =>
-          text ? new TextDecoder(undefined, { ignoreBOM: true }).decode(bytes) : [...bytes],
-        )
-    }
-    case 'appendFile':
-    case 'writeFile': {
-      if (
-        typeof data !== 'string' &&
-        (!Array.isArray(data) ||
-          data.some((value) => !Number.isInteger(value) || value < 0 || value > 255))
-      )
-        throw new HostError('unsupported')
-      const bytes = typeof data === 'string' ? data : new Uint8Array(data)
-      // Node's flags select the operation, as in the Rust and Zig guest routes.
-      const flag = args.flag ?? (method === 'appendFile' ? 'a' : 'w')
-      const mode = args.mode ?? 'upsert'
-      if (mode !== 'create' && mode !== 'replace' && mode !== 'upsert')
-        throw new HostError('unsupported')
-      if (flag === 'a' || flag === 'a+') return fs.appendFile(path, bytes).then(() => null)
-      const exclusive = flag === 'wx' || flag === 'wx+' || flag === 'ax' || flag === 'ax+'
-      if (!exclusive && flag !== 'w' && flag !== 'w+') throw new HostError('unsupported')
-      const write = (() => {
-        if (exclusive) return fs.writeFile(path, bytes, { mode: 'create' })
-        if (mode === 'upsert') return fs.writeFile(path, bytes)
-        return fs.writeFile(path, bytes, { mode })
-      })()
-      return write.then((result) => {
-        if (result.status === 'conflict') throw new HostError('already-exists')
-        return null
-      })
-    }
-    case 'rename':
-    case 'link':
-    case 'cp':
-    case 'copyFile': {
-      if (typeof dest !== 'string') throw new HostError('unsupported')
-      if (method === 'rename' || method === 'link') return fs[method](path, dest)
-      return fs[method](path, dest, args)
-    }
-    case 'chmod':
-      return fs.chmod(path, args.mode as number)
-    case 'chown':
-      return fs.chown(path, args.uid as number, args.gid as number)
-    case 'lutimes':
-    case 'utimes':
-      // Guests send Node's numeric seconds, as the Rust and Zig guest routes read them.
-      return fs[method](path, args.atime as number, args.mtime as number)
-    case 'symlink':
-      if (typeof args.target !== 'string') throw new HostError('unsupported')
-      return fs.symlink(args.target, path)
-    case 'truncate':
-      return fs.truncate(path, args.length as number)
-    case 'readdir':
-    case 'mkdir':
-    case 'rm':
-      return fs[method](path, args)
-    default:
-      return fs[method](path)
-  }
 }
 
-function bindings(machine: Machine, grants: Grants) {
-  const files = grants.fs ? grants.files : undefined
-  // Guests reach JavaScript, not the shell, through `sandbox`.
-  const js = grants.capabilities.languages.filter((name) => name === 'js')
-  const names = [...js, ...grants.capabilities.tools]
-  // Synchronous actions take only their input, since the guest cannot wait for a scope.
-  const tools: Record<string, Readonly<Record<string, (input: Json) => unknown>>> = {}
-  for (const tool of machine.tools)
-    if (tool.sync && grants.capabilities.tools.includes(tool.name))
-      tools[tool.name] = tool.actions as Policy.Tools[string]
-  const { env } = grants
-  if (files) names.push('fs')
-  const fs: Policy.Workspace = files
-    ? { ...files.permissions, provider: files.provider }
-    : {
-        provider() {
-          throw new HostError('denied')
-        },
-      }
-  return { names, fs, cwd: files?.cwd ?? '/work', env, tools }
+function base64(bytes: Uint8Array) {
+  let text = ''
+  for (let at = 0; at < bytes.length; at += 32768)
+    text += String.fromCharCode(...bytes.subarray(at, at + 32768))
+  return btoa(text)
 }
 
-type Methods = Record<string, Record<string, (input?: Json) => Promise<Json>>>
-
-// Only a top-level invocation owns a new budget. A retained handle expires with its action.
-function bindAction(machine: Machine, grants: Grants, name: string, handler: Handler) {
-  return async (input: Json = null, parent?: Caller) => {
-    if (machine.controller.signal.aborted || grants.revoked?.aborted) throw new HostError('closed')
-    if (name !== 'fs' && !grants.capabilities.tools.includes(name)) throw new HostError('denied')
-    const caller: Caller = parent ?? {
-      budget: budget(),
-      depth: 0,
-      signal: machine.controller.signal,
-    }
-    if (caller.signal.aborted) throw new HostError('closed')
-    const shared = caller.budget
-    const depth = caller.depth + 1
-    if (depth > 16 || (!caller.reserved && !reserve(shared, input))) throw new HostError('limit')
-    // Cancellation cannot reclaim a slot from a callback that is still running.
-    if (machine.active >= 256) throw new HostError('limit')
-    machine.active++
-    const id = ++shared.charges.id
-    // Only an observed signal or a delegated handle needs its own cancellation source.
-    let lifetime: AbortController | undefined
-    let signal: AbortSignal | undefined
-    let expired = false
-    function childSignal() {
-      if (signal) return signal
-      if (expired) return (signal = AbortSignal.abort())
-      lifetime = new AbortController()
-      const sources = [caller.signal, lifetime.signal]
-      if (grants.revoked) sources.push(grants.revoked)
-      return (signal = AbortSignal.any(sources))
-    }
-    let scoped: Invocation['sandbox'] | undefined
-    try {
-      const value = await handler(input, {
-        id,
-        get signal() {
-          return childSignal()
-        },
-        get sandbox() {
-          if (scoped) return scoped
-          const child = { budget: shared, depth, signal: childSignal() }
-          return (scoped = {
-            ...actions(machine, grants, child),
-            js: javascript(machine, grants, child),
-          } as Invocation['sandbox'])
-        },
-      })
-      if (caller.signal.aborted || grants.revoked?.aborted) throw new HostError('closed')
-      if (!charge(shared, value)) throw new HostError('limit')
-      return value
-    } finally {
-      machine.active--
-      expired = true
-      lifetime?.abort()
-      if (!parent) shared.release?.()
-    }
-  }
-}
-
-function actions(machine: Machine, grants: Grants, parent?: Caller) {
-  const result: Methods = {}
-  for (const { name, actions: handlers } of machine.tools) {
-    const methods: Methods[string] = {}
-    result[name] = methods
-    for (const [key, handler] of Object.entries(handlers)) {
-      const invoke = bindAction(machine, grants, name, handler)
-      methods[key] = (input) => invoke(input, parent)
-    }
-  }
-  if (parent && grants.files) {
-    const methods = grants.files.during(parent.signal)
-    const fs = Object.fromEntries(
-      Object.entries(methods).map(([name, action]) => [
-        name,
-        async (...args: never[]) => {
-          if (parent.signal.aborted) throw new HostError('closed')
-          if (!grants.fs) throw new HostError('denied')
-          if (parent.depth >= 16 || !parent.budget.charges.calls) throw new HostError('limit')
-          parent.budget.charges.calls--
-          return (action as (...args: never[]) => Promise<unknown>)(...args)
-        },
-      ]),
-    ) as Files
-    return { ...result, fs }
+function handles(
+  bytes: Readonly<Record<string, Uint8Array>> | undefined,
+  refuse: () => Error = () => new HostError('unsupported'),
+) {
+  if (bytes === undefined) return undefined
+  if (!bytes || typeof bytes !== 'object' || Array.isArray(bytes)) throw refuse()
+  const result: Record<string, string> = {}
+  for (const [name, data] of Object.entries(bytes)) {
+    if (!(data instanceof Uint8Array)) throw refuse()
+    result[name] = base64(data)
   }
   return result
 }
 
-function routes(
-  machine: Machine,
-  grants: Grants,
-  caller?: Pick<Caller, 'budget' | 'depth'>,
-): Driver.Batch {
-  if (!grants.capabilities.languages.includes('js')) throw new HostError('denied')
-  const handlers: Record<string, ActionHandler> = {}
-  const shared = budget(caller?.budget.charges)
-  const depth = caller?.depth ?? 0
-  function register(name: string, key: string, handler: Handler) {
-    const invoke = bindAction(machine, grants, name, handler)
-    handlers[`${name}.${key}`] = (input, context) =>
-      invoke(input, { budget: shared, depth, reserved: true, signal: context.signal })
-  }
-  for (const { name, actions } of machine.tools) {
-    if (!grants.capabilities.tools.includes(name)) continue
-    for (const [key, handler] of Object.entries(actions)) register(name, key, handler)
-  }
-  const named = shared.charges.journal
-  const record = machine.journal &&
-    named && { journal: machine.journal, next: () => named.next++, run: named.run }
-  if (machine.network && grants.capabilities.tools.includes('net'))
-    handlers['net.fetch'] = Policy.network(grants.net, machine.network, record || undefined)
-  handlers['js.exec'] = (input, context) => {
-    const request = guestRequest(input)
-    const parent = { budget: shared, depth, reserved: true, signal: context.signal }
-    // Forward the child's messages to the run that dispatched it, in emission order.
-    const onEvent = (event: Cell.CellEvent) => {
-      if (event.type === 'message') shared.notify?.(event)
+function decode(bytes: Uint8Array): Json {
+  return JSON.parse(new TextDecoder().decode(bytes)) as Json
+}
+
+/**
+ * Runs one core call. With a store, the call waits its turn, reads the current heads first and
+ * sends its commits before it returns.
+ */
+async function call<T>(machine: Machine, run: () => T): Promise<T> {
+  const { store } = machine
+  if (!store) return run()
+  return store.serial(async () => {
+    await store.refresh(...machine.heads)
+    const result = run()
+    await store.flush()
+    return result
+  })
+}
+
+// A synchronous cell call cannot wait for the store, so its commits leave right after it.
+function later(machine: Machine) {
+  const { store } = machine
+  if (store) void store.serial(() => store.flush()).catch(() => {})
+}
+
+function jobOf(handle: Handle, run: (out: number) => number, cell = false) {
+  const { core } = handle.machine
+  const { handle: job, status } = core.handle(run)
+  check(status, cell)
+  return job
+}
+
+const cancelled: Result = Object.freeze({
+  logs: Object.freeze([]),
+  output: Object.freeze([]),
+  status: 'cancelled',
+  stored: Object.freeze({}),
+}) as Result
+
+type Stop = { done: Json } | { idle: Json }
+
+/**
+ * Drives one job by step and settle. The core runs what it can, and each work item runs here
+ * until its reply settles its token (specs/core/006-host-abi). Aborting `signal` stops the run.
+ */
+async function drive(
+  handle: Handle,
+  job: number,
+  options: {
+    idle?: boolean
+    onEvent?: ((event: Cell.CellEvent) => void) | undefined
+    signal?: AbortSignal | undefined
+    thrown?: (error: unknown) => void
+  },
+): Promise<Stop | undefined> {
+  const { machine } = handle
+  const { core } = machine
+  const settled: [bigint, string][] = []
+  const children = new Set<AbortController>()
+  let wake = () => {}
+  const waker = () => wake()
+  machine.drivers.add(waker)
+  options.signal?.addEventListener('abort', waker)
+  try {
+    while (true) {
+      if (options.signal?.aborted) return undefined
+      // A settle can commit, as a fetch reply finishes its receipt, so it shares the step's call.
+      const replies = settled.splice(0)
+      const { bytes, status } = await call(machine, () => {
+        for (const [token, reply] of replies)
+          core.with([reply], (text) => core.exports.zembed_job_settle(job, token, text))
+        return core.buffer((out) => core.exports.zembed_job_step(job, out))
+      })
+      check(status)
+      const step = decode(bytes) as {
+        events?: Cell.CellEvent[]
+        progress?: string
+        result?: Json
+        state?: Json
+        work?: Work[]
+      }
+      for (const event of step.events ?? []) options.onEvent?.(event)
+      for (const item of step.work ?? []) {
+        const child = new AbortController()
+        children.add(child)
+        const signal = AbortSignal.any([child.signal, handle.signal])
+        void run(handle, item, signal, options.thrown).then((reply) => {
+          // An action's signal aborts once it returns.
+          child.abort()
+          children.delete(child)
+          settled.push([BigInt(item.token), reply])
+          wake()
+        })
+      }
+      if (step.progress === 'done') return { done: step.result ?? null }
+      if (step.progress === 'idle' && step.state !== undefined) return { idle: step.state }
+      if (step.progress === 'slice') {
+        // Let timers and other tasks run, so a signal can stop a guest that never waits.
+        await new Promise((resolve) => setTimeout(resolve))
+        continue
+      }
+      if (!settled.length && !options.signal?.aborted)
+        await new Promise<void>((resolve) => (wake = resolve))
+      wake = () => {}
     }
-    const bytes = Engine.guestBytes(request.bytes)
-    return javascript(machine, grants, parent).exec(request.source, {
-      ...request.options,
-      ...(bytes && { bytes }),
-      onEvent,
+  } finally {
+    options.signal?.removeEventListener('abort', waker)
+    machine.drivers.delete(waker)
+    for (const child of children) child.abort(options.signal?.reason)
+  }
+}
+
+type Work = {
+  delayMs?: number
+  id?: number
+  input?: Json
+  name?: string
+  omitted?: boolean
+  token: number
+  type: 'fetch' | 'timer' | 'tool'
+  url?: string
+  view?: number
+}
+
+// Each work item's reply is the JSON its token settles with.
+async function run(
+  handle: Handle,
+  item: Work,
+  signal: AbortSignal,
+  thrown: ((error: unknown) => void) | undefined,
+): Promise<string> {
+  if (item.type === 'timer') {
+    await sleep(item.delayMs ?? 0, signal)
+    return '{"fired":true}'
+  }
+  if (item.type === 'fetch') return fetchHop(handle.machine.transport, item.url ?? '', signal)
+  const name = item.name ?? ''
+  const dot = name.indexOf('.')
+  const tool = handle.machine.tools.find((entry) => entry.name === name.slice(0, dot))
+  const action = tool?.actions[name.slice(dot + 1)]
+  const view = wrap(handle.machine, item.view ?? 0, signal)
+  try {
+    if (!action) return '{"message":"Tool failed"}'
+    let scoped: Invocation['sandbox'] | undefined
+    const value = await action(item.input ?? null, {
+      id: item.id ?? 0,
+      signal,
+      get sandbox() {
+        return (scoped ??= invocation(view) as Invocation['sandbox'])
+      },
     })
+    return JSON.stringify({ value: value ?? null })
+  } catch (error) {
+    thrown?.(error)
+    if (error instanceof Errors.ActionError) return JSON.stringify({ message: error.message })
+    return '{"message":"Tool failed"}'
+  } finally {
+    // The view expires with its action, so a retained handle refuses later calls.
+    ;(view as { expired?: boolean }).expired = true
+    handle.machine.core.exports.zembed_sandbox_release(view.raw)
+  }
+}
+
+// Long delays wait in steps, since a web timer fires at once past 2^31 - 1 milliseconds.
+async function sleep(delay: number, signal: AbortSignal) {
+  let left = delay
+  while (left > 0 && !signal.aborted) {
+    const step = Math.min(left, 0x7fffffff)
+    await new Promise<void>((resolve) => {
+      const timer = setTimeout(done, step)
+      signal.addEventListener('abort', done, { once: true })
+      function done() {
+        clearTimeout(timer)
+        signal.removeEventListener('abort', done)
+        resolve()
+      }
+    })
+    left -= step
+  }
+}
+
+// One checked hop. The core already checked the URL against the grant.
+async function fetchHop(
+  transport: Network['transport'] | undefined,
+  url: string,
+  signal: AbortSignal,
+): Promise<string> {
+  if (!transport) return '{"status":0,"message":"Unsupported"}'
+  try {
+    const request = new Request(url, { credentials: 'omit', redirect: 'manual', signal })
+    const response = await transport(request)
+    const location = response.headers.get('location') ?? ''
+    const reader = response.body?.getReader()
+    const chunks: Uint8Array[] = []
+    let size = 0
+    while (reader) {
+      const chunk = await reader.read()
+      if (chunk.done) break
+      size += chunk.value.length
+      if (size > Abi.bounds.maxBodyBytes) {
+        await reader.cancel()
+        return '{"status":0,"message":"Limit"}'
+      }
+      chunks.push(chunk.value)
+    }
+    const body = new Uint8Array(size)
+    for (let offset = 0, i = 0; i < chunks.length; offset += chunks[i]!.length, i++)
+      body.set(chunks[i]!, offset)
+    return JSON.stringify({ body: base64(body), location, status: response.status })
+  } catch (error) {
+    const message = error instanceof Errors.ActionError ? error.message : 'Tool failed'
+    return JSON.stringify({ message, status: 0 })
+  }
+}
+
+function wrap(machine: Machine, raw: number, parent: AbortSignal): Handle {
+  const handle: Handle = {
+    limits: () => capabilities(handle).limits,
+    machine,
+    raw,
+    signal: AbortSignal.any([parent, machine.controller.signal]),
+  }
+  return handle
+}
+
+function live(handle: Handle) {
+  if (handle.machine.core.busy()) throw cellError('busy')
+  if (handle.signal.aborted || (handle as { expired?: boolean }).expired)
+    throw new HostError('closed')
+}
+
+function fsCall(handle: Handle, action: string, input: Record<string, unknown>) {
+  const { core } = handle.machine
+  const { bytes, status } = core.with([action, JSON.stringify(input)], (name, text) =>
+    core.buffer((out) => core.exports.zembed_sandbox_fs(handle.raw, name, text, out)),
+  )
+  check(status)
+  return bytes.length ? decode(bytes) : null
+}
+
+const encoder = new TextEncoder()
+
+function path(value: Bytes) {
+  if (value instanceof Uint8Array) return new TextDecoder().decode(value)
+  if (typeof value !== 'string') throw new HostError('unsupported')
+  return value
+}
+
+function data(value: Bytes) {
+  if (typeof value === 'string') return value
+  if (!(value instanceof Uint8Array)) throw new HostError('unsupported')
+  return [...value]
+}
+
+function seconds(time: number | Date) {
+  return time instanceof Date ? time.getTime() / 1000 : time
+}
+
+// A byte write returns its paths as bytes, as the volume stores them.
+function bytePaths(commit: Json) {
+  const value = commit as { paths?: string[] }
+  if (!value || !Array.isArray(value.paths)) return commit
+  return { ...value, paths: value.paths.map((item) => encoder.encode(item)) }
+}
+
+function files(handle: Handle): Files {
+  const { machine } = handle
+  const fs = (action: string, input: Record<string, unknown>) => {
+    live(handle)
+    return call(machine, () => fsCall(handle, action, input))
+  }
+  const done = async (pending: Promise<unknown>) => {
+    await pending
   }
   return {
-    admit(call) {
-      // Every run fires timers. Only a session observes unknown tool rejections in the guest.
-      if (call.type === 'timer') return undefined
-      const files = grants.files
+    access: (p) => done(fs('access', { path: p })),
+    appendFile: async (p, d) =>
+      bytePaths(await fs('appendFile', { data: data(d), path: path(p) })) as never,
+    chmod: (p, mode) => done(fs('chmod', { mode, path: p })),
+    chown: (p, uid, gid) => done(fs('chown', { gid, path: p, uid })),
+    copyFile: (p, dest, options = {}) => done(fs('copyFile', { ...options, dest, path: p })),
+    cp: (p, dest, options = {}) => done(fs('cp', { ...options, dest, path: p })),
+    edit: async (file, options) => (await fs('edit', { ...options, file })) as never,
+    glob: async (pattern) => (await fs('glob', { path: pattern })) as string[],
+    link: (p, dest) => done(fs('link', { dest, path: p })),
+    lstat: async (p) => (await fs('lstat', { path: p })) as never,
+    lutimes: (p, atime, mtime) =>
+      done(fs('lutimes', { atime: seconds(atime), mtime: seconds(mtime), path: p })),
+    mkdir: (p, options = {}) => done(fs('mkdir', { ...options, path: p })),
+    mkdtemp: async (prefix) => (await fs('mkdtemp', { path: prefix })) as string,
+    readdir: async (p, options = {}) => (await fs('readdir', { ...options, path: p })) as never,
+    readFile: async (p, options) => {
+      if (options === 'utf8')
+        return (await fs('readFile', { encoding: 'utf8', path: path(p) })) as never
+      const range = (options as { range?: { length: number; offset: bigint } } | undefined)?.range
       if (
-        files &&
-        grants.fs &&
-        call.name.startsWith('fs.') &&
-        !Object.hasOwn(handlers, call.name)
-      ) {
-        const method = call.name.slice(3) as keyof Files
-        if (Object.hasOwn(files.fs, method))
-          register(
-            'fs',
-            method,
-            async (input, context) =>
-              (await guestFiles(files.during(context.signal), method, input)) ?? null,
-          )
-      }
-      if (caller && !Object.hasOwn(handlers, call.name)) return 'denied'
-      if (call.name === 'js.exec') {
-        try {
-          const child = restrict(grants, guestRequest(call.input).options)
-          if (!child.capabilities.languages.includes('js')) return 'denied'
-        } catch (error) {
-          if (!(error instanceof HostError)) throw error
-          return error.code === 'denied' ? 'denied' : 'invalid'
-        }
-      }
-      if (depth >= 16 || !reserve(shared, call.input)) return 'operations'
-      return undefined
+        range !== undefined &&
+        (typeof range.offset !== 'bigint' ||
+          range.offset < 0n ||
+          !Number.isSafeInteger(range.length) ||
+          range.length < 0)
+      )
+        throw new HostError('invalid-range')
+      // The core reads a 64-bit offset. Past 2^53 no file reaches, so the read is empty.
+      const offset = range && (range.offset > 2n ** 53n ? 2 ** 53 : Number(range.offset))
+      const input = range && { length: range.length, offset }
+      const bytes = await fs('readFile', { encoding: 'buffer', path: path(p), range: input })
+      return Uint8Array.from(bytes as number[]) as never
     },
-    routes: handlers,
-    shared,
+    readlink: async (p) => (await fs('readlink', { path: p })) as string,
+    readText: async (p, options = {}) => (await fs('readText', { ...options, path: p })) as never,
+    realpath: async (p) => (await fs('realpath', { path: p })) as string,
+    rename: (p, dest) => done(fs('rename', { dest, path: p })),
+    rm: (p, options = {}) => done(fs('rm', { ...options, path: p })),
+    rmdir: (p, options = {}) => done(fs('rmdir', { ...options, path: p })),
+    stat: async (p) => (await fs('stat', { path: p })) as never,
+    symlink: (target, p) => done(fs('symlink', { path: p, target })),
+    truncate: async (p, length = 0) => {
+      if (!Number.isSafeInteger(length) || length < 0) throw new HostError('invalid-range')
+      await fs('truncate', { length, path: p })
+    },
+    unlink: (p) => done(fs('unlink', { path: p })),
+    utimes: (p, atime, mtime) =>
+      done(fs('utimes', { atime: seconds(atime), mtime: seconds(mtime), path: p })),
+    writeFile: async (p, d, options) =>
+      bytePaths(
+        await fs('writeFile', { data: data(d), mode: options?.mode ?? 'upsert', path: path(p) }),
+      ) as never,
+    writeText: async (target, text) => {
+      if (typeof text !== 'string' || !text.isWellFormed()) throw new HostError('invalid-text')
+      return (await fs(
+        'writeText',
+        typeof target === 'string' ? { path: target, text } : { file: target as WholeFile, text },
+      )) as never
+    },
   }
 }
 
-function guestRequest(input: Json) {
-  if (
-    !input ||
-    typeof input !== 'object' ||
-    !('source' in input) ||
-    typeof input.source !== 'string'
-  )
-    throw new HostError('unsupported')
-  keys(input, ['bytes', 'context', 'limits', 'source', 'tools'])
-  const { bytes, source, ...options } = input
-  // Restrict validates the grants, and the handler decodes the base64 handles.
-  return { bytes, source, options: options as Exec }
+// Result JSON already has the shape of `Result`. A stop without one reads as cancelled.
+function result(stop: Stop | undefined): Result {
+  if (!stop || !('done' in stop)) return cancelled
+  const value = stop.done as Result
+  if (value?.status === 'cancelled') return cancelled
+  return value
 }
 
-function javascript(machine: Machine, grants: Grants, parent?: Caller): Namespaces['js'] {
+function javascript(handle: Handle): Namespaces['js'] {
+  const { machine } = handle
   return {
     async exec(source, options = {}) {
-      if (machine.controller.signal.aborted || grants.revoked?.aborted || parent?.signal.aborted)
-        throw new HostError('closed')
+      live(handle)
       keys(options, ['bytes', 'context', 'id', 'limits', 'onEvent', 'tools', 'signal'])
-      // Only the owner's views name a run. A name without a store would journal nothing.
-      if (options.id !== undefined && (parent || !machine.journal || !Journal.valid(options.id)))
-        throw new HostError('unsupported')
       if (
         typeof source !== 'string' ||
-        'source' in options ||
         (options.signal !== undefined && !(options.signal instanceof AbortSignal)) ||
         (options.onEvent !== undefined && typeof options.onEvent !== 'function')
       )
         throw new HostError('unsupported')
-      const inputs = Engine.inputs(options)
-      const next = restrict(grants, options)
-      if (!next.capabilities.languages.includes('js')) throw new HostError('denied')
-      const engine = machine.engine
-      if (!engine) throw new HostError('closed')
-      const shared = parent?.budget ?? budget()
-      if (options.id !== undefined) shared.charges.journal = { next: 0, run: options.id }
-      const depth = parent ? parent.depth + 1 : 0
-      if (parent) {
-        const { bytes: _bytes, onEvent: _onEvent, signal: _signal, ...rest } = options
-        // The guest wire carries no callbacks. Charge the context and the base64 it would carry.
-        const input = inputs.bytes === undefined ? rest : { ...rest, bytes: inputs.bytes }
-        if (depth > 16 || (!parent.reserved && !reserve(shared, { ...input, source })))
-          throw new HostError('limit')
-        // Direct host actions have no suspended cell to lend a tree.
-        if (!shared.tree) Object.assign(shared, engine.tree(grants.limits))
-      }
-      const result = await exec(machine, {
-        ...next,
-        inputs,
-        onEvent: options.onEvent,
-        source,
-        signal: options.signal,
-        caller: { budget: shared, depth, signal: parent?.signal ?? machine.controller.signal },
+      ceiling(options.limits, handle.limits())
+      names(options.tools)
+      // A run takes a cell's inputs, under the same bounds.
+      const text = JSON.stringify(options.context)
+      if (text !== undefined && encoder.encode(text).length > Abi.bounds.maxContextBytes)
+        throw cellError('invalid-limit')
+      const { core } = machine
+      const json = JSON.stringify({
+        bytes: handles(options.bytes),
+        context: options.context,
+        id: options.id,
+        limits: options.limits ?? {},
+        tools: options.tools,
       })
-      if (parent && result.status !== 'cancelled' && !charge(shared, result))
-        throw new HostError('limit')
-      return result
-    },
-  }
-}
-
-// Custom tools keep their registration order. A schema without JSON Schema accepts any input.
-async function declarations(machine: Machine, grants: Grants) {
-  const { languages, tools } = grants.capabilities
-  const document = {
-    fs: grants.fs,
-    js: languages.includes('js'),
-    net: tools.includes('net') ? grants.net : null,
-    tools: machine.tools
-      .filter((tool) => tools.includes(tool.name))
-      .map((tool) => ({
-        actions: Object.entries(tool.actions).map(([name, { description, input }]) => {
-          const schema =
-            input && (input['~standard'].jsonSchema?.input({ target: 'draft-2020-12' }) ?? {})
-          return { description, name, schema: schema && JSON.stringify(schema) }
-        }),
-        name: tool.name,
-        sync: !!tool.sync,
-      })),
-  }
-  const Declarations = await import('./internal/Declarations.js')
-  machine.declarations ??= Declarations.compile()
-  return Declarations.write(await machine.declarations, document)
-}
-
-function view(machine: Machine, grants: Grants): Installed {
-  const files = grants.fs && grants.files
-  return {
-    ...actions(machine, grants),
-    capabilities: Object.freeze({
-      ...grants.capabilities,
-      env: Object.freeze(Object.keys(grants.env)),
-      limits: Object.freeze(grants.limits),
-      net: grants.net,
-      ...(files && { cwd: files.cwd, permissions: files.permissions }),
-    }),
-    declarations: () => declarations(machine, grants),
-    ...(machine.files && grants.files && { fs: grants.files.fs }),
-    ...(machine.engine && { js: javascript(machine, grants) }),
-    ...(machine.shell && { sh: shell(machine, grants) }),
-    scope(options) {
-      if (machine.controller.signal.aborted || grants.revoked?.aborted)
-        throw new HostError('closed')
-      keys(
-        options,
-        grants.files
-          ? ['cwd', 'limits', 'permissions', 'tools']
-          : ['limits', 'permissions', 'tools'],
+      if (options.signal?.aborted) return cancelled
+      if (options.id !== undefined) await journal(machine)
+      const job = await call(machine, () =>
+        jobOf(handle, (out) =>
+          core.with([source, json], (s, o) =>
+            core.exports.zembed_sandbox_exec(handle.raw, s, o, out),
+          ),
+        ),
       )
-      if (!grants.files && options.permissions) keys(options.permissions, ['env', 'net'])
-      const next = restrict(grants, options)
-      const controller = new AbortController()
-      next.revoked = grants.revoked
-        ? AbortSignal.any([grants.revoked, controller.signal])
-        : controller.signal
-      if (grants.files) {
-        const files = grants.files.scope(options, next.revoked)
-        next.files = next.fs
-          ? files
-          : files.scope({ permissions: { read: [], write: [] } }, next.revoked)
+      try {
+        const signal = AbortSignal.any([handle.signal, ...(options.signal ? [options.signal] : [])])
+        return result(await drive(handle, job, { onEvent: options.onEvent, signal }))
+      } finally {
+        core.exports.zembed_job_release(job)
       }
-      return { ...view(machine, next), revoke: () => controller.abort() }
     },
   }
 }
 
-function shell(machine: Machine, grants: Grants): ShellTypes.Shell {
+// A named run reads its journal during steps, so every block of the journal enters the cache.
+async function journal(machine: Machine) {
+  const { store } = machine
+  const id = machine.heads[1]
+  if (!store || !id) throw new HostError('unsupported')
+  await store.serial(async () => {
+    await store.refresh(id)
+    const loaded = store.head(id)
+    if (!loaded) return
+    const state = JSON.parse(new TextDecoder().decode(loaded.subarray(32))) as {
+      buckets: (string | null)[]
+    }
+    for (const bucket of state.buckets) {
+      let cursor = bucket
+      for (let left = 2 * 4096; cursor && left > 0; left--) {
+        const entry = await block(store, id, cursor)
+        const row = JSON.parse(new TextDecoder().decode(entry)) as {
+          outcome: string | null
+          previous: string | null
+        }
+        if (row.outcome) await block(store, id, row.outcome)
+        cursor = row.previous
+      }
+    }
+  })
+}
+
+async function block(store: External.Driver, id: string, name: string) {
+  const digest = Uint8Array.from(name.match(/../g) ?? [], (pair) => parseInt(pair, 16))
+  const bytes = await store.read(id, digest)
+  store.feed(bytes)
+  return bytes
+}
+
+function shell(handle: Handle): ShellTypes.Shell {
   return {
     async exec(source) {
-      if (machine.controller.signal.aborted || grants.revoked?.aborted)
-        throw new HostError('closed')
-      if (!grants.capabilities.languages.includes('sh')) throw new HostError('denied')
+      live(handle)
       if (typeof source !== 'string') throw new HostError('invalid-text')
-      return grants.files!.script({
-        files: grants.fs,
-        fuel: grants.limits.fuel,
-        memoryBytes: grants.limits.memoryBytes,
-        source,
-      })
+      const { core } = handle.machine
+      const { bytes, status } = await call(handle.machine, () =>
+        core.with([source], (text) =>
+          core.buffer((out) => core.exports.zembed_sandbox_sh(handle.raw, text, out)),
+        ),
+      )
+      check(status)
+      return decode(bytes) as ShellTypes.Result
     },
   }
 }
 
-async function exec(
-  machine: Machine,
-  options: Grants & {
-    caller: Caller
-    inputs: ReturnType<typeof Engine.inputs>
-    onEvent: Exec['onEvent']
-    source: string
-    signal: AbortSignal | undefined
-  },
-): Promise<Result> {
-  const { engine } = machine
-  const { caller, limits, source } = options
-  if (!engine) throw new HostError('closed')
-  const batch = routes(machine, options, caller)
-  const owner = caller.signal
-  const scope = options.revoked ? AbortSignal.any([owner, options.revoked]) : owner
-  const signal = options.signal ? AbortSignal.any([scope, options.signal]) : scope
-  return Driver.run(
-    () =>
-      engine.isolated({
-        ...limits,
-        bindings: bindings(machine, options),
-        inputs: options.inputs,
-        source,
-        shared: batch.shared,
-        parent: caller.budget.tree,
-      }),
-    { ...batch, ...(options.onEvent && { onEvent: options.onEvent }), signal },
+async function invoke(handle: Handle, name: string, input: Json | undefined) {
+  live(handle)
+  const { core } = handle.machine
+  const text = input === undefined ? '' : JSON.stringify(input)
+  const job = await call(handle.machine, () =>
+    jobOf(handle, (out) =>
+      core.with([name, text], (n, i) => core.exports.zembed_sandbox_invoke(handle.raw, n, i, out)),
+    ),
   )
+  let thrown: { error: unknown } | undefined
+  try {
+    const stop = await drive(handle, job, {
+      signal: handle.signal,
+      thrown: (error) => (thrown = { error }),
+    })
+    if (!stop || !('done' in stop)) throw new HostError('closed')
+    const answer = stop.done as { message?: string; value?: Json }
+    if (answer.message === undefined) return answer.value ?? null
+    if (thrown) throw thrown.error
+    if (answer.message === 'Limit') throw new HostError('limit')
+    throw new Errors.ActionError(answer.message)
+  } finally {
+    core.exports.zembed_job_release(job)
+  }
+}
+
+type Methods = Record<string, Record<string, (input?: Json) => Promise<Json>>>
+
+function actions(handle: Handle) {
+  const result: Methods = {}
+  for (const { name, actions: handlers } of handle.machine.tools) {
+    const methods: Methods[string] = {}
+    for (const key of Object.keys(handlers))
+      methods[key] = (input) => invoke(handle, `${name}.${key}`, input)
+    result[name] = methods
+  }
+  return result
+}
+
+// An action's view: the caller's grants, which expire when the action returns.
+function invocation(handle: Handle) {
+  return { ...actions(handle), fs: files(handle), js: javascript(handle) }
+}
+
+function capabilities(handle: Handle): Capabilities {
+  const { core } = handle.machine
+  const { bytes, status } = core.buffer((out) =>
+    core.exports.zembed_sandbox_capabilities(handle.raw, out),
+  )
+  check(status)
+  const json = decode(bytes) as Capabilities & { cwd: string | null; permissions: object | null }
+  const { cwd, permissions, ...rest } = json
+  return Object.freeze({
+    ...rest,
+    env: Object.freeze(rest.env),
+    languages: Object.freeze(rest.languages),
+    limits: Object.freeze(rest.limits),
+    net: Object.freeze(rest.net),
+    tools: Object.freeze(rest.tools),
+    ...(cwd !== null && { cwd }),
+    ...(permissions !== null && { permissions: Object.freeze(permissions) }),
+  }) as Capabilities
+}
+
+function view(handle: Handle): Installed {
+  const caps = capabilities(handle)
+  const { machine } = handle
+  return {
+    ...actions(handle),
+    capabilities: caps,
+    async declarations() {
+      live(handle)
+      const { core } = machine
+      const { bytes, status } = core.buffer((out) =>
+        core.exports.zembed_sandbox_declarations(handle.raw, out),
+      )
+      check(status)
+      return new TextDecoder().decode(bytes)
+    },
+    ...(machine.files && { fs: files(handle) }),
+    ...(machine.js && { js: javascript(handle) }),
+    ...(machine.shell && { sh: shell(handle) }),
+    scope(options) {
+      live(handle)
+      keys(options, ['cwd', 'limits', 'permissions', 'tools'])
+      ceiling(options.limits, caps.limits)
+      names(options.tools)
+      if (options.permissions !== undefined) {
+        keys(options.permissions, ['env', 'net', 'read', 'write'])
+        for (const list of Object.values(options.permissions)) names(list)
+      }
+      // The returned view's closures must not capture the instance, which a close releases.
+      const scoped = scopeHandle(handle, options)
+      check(scoped.status)
+      const controller = new AbortController()
+      const child = wrap(
+        machine,
+        scoped.handle,
+        AbortSignal.any([handle.signal, controller.signal]),
+      )
+      return {
+        ...view(child),
+        revoke() {
+          controller.abort()
+          machine.core.exports.zembed_sandbox_revoke(child.raw)
+          for (const wake of machine.drivers) wake()
+        },
+      }
+    },
+  }
+}
+
+function scopeHandle(handle: Handle, options: Scope) {
+  const { core } = handle.machine
+  const { raw } = handle
+  const json = JSON.stringify({ ...options, limits: options.limits ?? {} })
+  return core.handle((out) =>
+    core.with([json], (text) => core.exports.zembed_sandbox_scope(raw, text, out)),
+  )
+}
+
+type Installed = Partial<Namespaces> & {
+  capabilities: Capabilities
+  declarations(): Promise<string>
+  scope(options: Scope): Installed & { revoke(): void }
+}
+
+function spawnJson(options: Cell.spawn.Options) {
+  policy(options, [
+    'allTools',
+    'answers',
+    'bytes',
+    'context',
+    'deterministic',
+    'limits',
+    'storageBytes',
+    'stored',
+    'timers',
+    'typescript',
+  ])
+  const { deterministic } = options
+  return JSON.stringify({
+    ...options,
+    bytes: handles(options.bytes, () => cellError('invalid-policy')),
+    context: context(options.context),
+    deterministic: deterministic && {
+      seed: Number(deterministic.seed),
+      startedAt: deterministic.startedAt,
+    },
+    limits: cellLimits(options.limits),
+  })
+}
+
+// Cell options refuse an unknown key as a policy the cell cannot apply.
+function policy(input: object, allowed: readonly string[]) {
+  try {
+    keys(input, allowed)
+  } catch {
+    throw cellError('invalid-policy')
+  }
+}
+
+function restoreJson(options: { limits?: Cell.Limits }) {
+  return JSON.stringify({ limits: cellLimits(options.limits) })
+}
+
+function snapshotOf(input: { snapshot: Uint8Array }) {
+  if (!input || typeof input !== 'object' || !(input.snapshot instanceof Uint8Array))
+    throw new Errors.HostError('invalid-snapshot', 'invalid-snapshot')
+  return input.snapshot
+}
+
+// A manual cell over one job. Every method checks the cell and its sandbox first.
+function cell(handle: Handle, job: number, release: () => void = () => {}): Cell.Cell {
+  const { machine } = handle
+  let closed = false
+  // A `for await` pass runs supplied calls, so a snapshot then would miss their answers.
+  let driving = false
+  let outcome: Result | undefined
+  let latest = read()
+  function read(): Cell.State {
+    const { bytes, status } = machine.core.buffer((out) =>
+      machine.core.exports.zembed_job_state(job, out),
+    )
+    check(status, true)
+    return decode(bytes) as unknown as Cell.State
+  }
+  function active() {
+    if (machine.core.busy()) throw cellError('busy')
+    if (closed || machine.controller.signal.aborted) throw cellError('closed')
+  }
+  function step(run: () => number) {
+    active()
+    check(run(), true)
+    later(machine)
+    return (latest = read())
+  }
+  function close() {
+    if (closed) return
+    closed = true
+    machine.core.exports.zembed_job_release(job)
+    release()
+  }
+  return {
+    close,
+    proceed: () => step(() => machine.core.exports.zembed_job_proceed(job)),
+    reject: ({ id, message, now }) =>
+      step(() =>
+        machine.core.with([message], (text) =>
+          machine.core.exports.zembed_job_reject(job, id, text, now ?? Number.NaN),
+        ),
+      ),
+    resolve: ({ id, value, now }) =>
+      step(() =>
+        machine.core.with([JSON.stringify(value ?? null)], (text) =>
+          machine.core.exports.zembed_job_resolve(job, id, text, now ?? Number.NaN),
+        ),
+      ),
+    get result() {
+      return outcome
+    },
+    snapshot() {
+      active()
+      if (driving) throw cellError('busy')
+      const { bytes, status } = machine.core.buffer((out) =>
+        machine.core.exports.zembed_job_snapshot(job, out),
+      )
+      check(status, true)
+      return bytes
+    },
+    get state() {
+      return latest
+    },
+    takeAnswers() {
+      active()
+      const { bytes, status } = machine.core.buffer((out) =>
+        machine.core.exports.zembed_job_answers(job, out),
+      )
+      check(status, true)
+      return decode(bytes) as unknown as Cell.Answer[]
+    },
+    async *[Symbol.asyncIterator]() {
+      try {
+        while (true) {
+          active()
+          driving = true
+          const stop = await drive(handle, job, { idle: true, signal: handle.signal }).finally(
+            () => (driving = false),
+          )
+          if (stop && 'idle' in stop) {
+            latest = stop.idle as unknown as Cell.State
+            yield latest
+            continue
+          }
+          outcome = result(stop)
+          latest = read()
+          return outcome
+        }
+      } finally {
+        if (outcome === undefined) close()
+      }
+    },
+  }
+}
+
+type Listener = { name: string; listener: (event: Cell.CellEvent) => void }
+
+function session(handle: Handle, raw: number): Cell.Session {
+  const { machine } = handle
+  const listeners: Listener[] = []
+  let closed = false
+  let current: { job: number; cell: Cell.Cell } | undefined
+  // A turn borrows the session until it ends, so another turn or a close waits.
+  let running = false
+  let discarded = false
+  function active() {
+    if (machine.core.busy()) throw cellError('busy')
+    if (closed || discarded || machine.controller.signal.aborted) throw cellError('closed')
+  }
+  function idle() {
+    active()
+    if (running || pending()) throw cellError('busy')
+  }
+  function pending() {
+    if (!current) return false
+    const { status } = current.cell.state
+    // A finished turn returns the session, and its cell refuses later calls.
+    if (status === 'ok' || status === 'failed' || status === 'limited') {
+      const done = current
+      current = undefined
+      done.cell.close()
+      return false
+    }
+    return true
+  }
+  // A name and function pair registers once. Each registration removes only itself.
+  function on(name: string, listener: (event: never) => void) {
+    active()
+    if (listeners.some((entry) => entry.name === name && entry.listener === listener))
+      return () => {}
+    const entry = { listener, name } as Listener
+    listeners.push(entry)
+    return () => {
+      const index = listeners.indexOf(entry)
+      if (index >= 0) listeners.splice(index, 1)
+    }
+  }
+  function off(name: string, listener: (event: never) => void) {
+    const index = listeners.findIndex((entry) => entry.name === name && entry.listener === listener)
+    if (index >= 0) listeners.splice(index, 1)
+  }
+  function turn(options: { limits?: object; tools?: readonly string[]; typescript?: boolean }) {
+    policy(options, ['limits', 'onEvent', 'signal', 'tools', 'typescript'])
+    try {
+      names(options.tools)
+    } catch {
+      throw cellError('invalid-policy')
+    }
+    // A turn keeps the session's heap.
+    if (options.limits !== undefined) policy(options.limits, ['maxChecks', 'slice'])
+    return JSON.stringify({
+      limits: cellLimits(options.limits),
+      tools: options.tools,
+      typescript: options.typescript,
+    })
+  }
+  function claim(job: number) {
+    // Closing an unfinished turn discards the session, as its realm stopped mid-turn.
+    const entry = {
+      cell: cell(handle, job, () => {
+        if (pending()) discarded = true
+        current = undefined
+      }),
+      job,
+    }
+    current = entry
+    return entry.cell
+  }
+  return {
+    addEventListener: on as never,
+    close() {
+      if (closed) return
+      if (running || machine.core.busy()) throw cellError('busy')
+      closed = true
+      current?.cell.close()
+      listeners.length = 0
+      machine.core.exports.zembed_session_release(raw)
+    },
+    get current() {
+      if (pending()) return current!.cell
+      if (closed) return undefined
+      const found = machine.core.handle((out) =>
+        machine.core.exports.zembed_session_current(raw, out),
+      )
+      if (found.status) return undefined
+      return claim(found.handle)
+    },
+    async exec(source, options = {}) {
+      if (typeof source !== 'string') throw new HostError('unsupported')
+      const json = turn(options)
+      idle()
+      if (options.signal?.aborted) return cancelled
+      running = true
+      const job = await call(machine, () =>
+        jobOf(
+          handle,
+          (out) =>
+            machine.core.with([source, json], (s, o) =>
+              machine.core.exports.zembed_session_exec(raw, s, o, out),
+            ),
+          true,
+        ),
+      ).catch((error: unknown) => {
+        running = false
+        throw error
+      })
+      const onEvent = (event: Cell.CellEvent) => {
+        // Listeners added during an event start with the next one.
+        for (const { listener, name } of listeners.slice())
+          if (name === 'event' || name === event.type) listener(event)
+        options.onEvent?.(event)
+      }
+      try {
+        const signal = AbortSignal.any([handle.signal, ...(options.signal ? [options.signal] : [])])
+        return result(await drive(handle, job, { onEvent, signal }))
+      } finally {
+        running = false
+        machine.core.exports.zembed_job_release(job)
+      }
+    },
+    off: off as never,
+    on: on as never,
+    removeEventListener: off as never,
+    snapshot() {
+      active()
+      const { bytes, status } = machine.core.buffer((out) =>
+        machine.core.exports.zembed_session_snapshot(raw, out),
+      )
+      check(status, true)
+      return bytes
+    },
+    spawn(source, options = {}) {
+      if (typeof source !== 'string') throw new HostError('unsupported')
+      const json = turn(options)
+      idle()
+      const job = jobOf(
+        handle,
+        (out) =>
+          machine.core.with([source, json], (s, o) =>
+            machine.core.exports.zembed_session_spawn(raw, s, o, out),
+          ),
+        true,
+      )
+      later(machine)
+      return claim(job)
+    },
+  }
+}
+
+function cells(handle: Handle): Cells {
+  return {
+    restore(input) {
+      live(handle)
+      const job = jobOf(
+        handle,
+        (out) =>
+          handle.machine.core.with([snapshotOf(input), restoreJson(input)], (s, o) =>
+            handle.machine.core.exports.zembed_sandbox_restore(handle.raw, s, o, out),
+          ),
+        true,
+      )
+      return cell(handle, job)
+    },
+    session: {
+      create(options = {}) {
+        live(handle)
+        policy(options, [
+          'allTools',
+          'bytes',
+          'context',
+          'limits',
+          'storageBytes',
+          'stored',
+          'timers',
+        ])
+        const json = JSON.stringify({
+          ...options,
+          bytes: handles(options.bytes, () => cellError('invalid-policy')),
+          context: context(options.context),
+          limits: cellLimits(options.limits),
+        })
+        const raw = jobOf(
+          handle,
+          (out) =>
+            handle.machine.core.with([json], (o) =>
+              handle.machine.core.exports.zembed_session_create(handle.raw, o, out),
+            ),
+          true,
+        )
+        return session(handle, raw)
+      },
+      restore(input) {
+        live(handle)
+        const raw = jobOf(
+          handle,
+          (out) =>
+            handle.machine.core.with([snapshotOf(input), restoreJson(input)], (s, o) =>
+              handle.machine.core.exports.zembed_session_restore(handle.raw, s, o, out),
+            ),
+          true,
+        )
+        return session(handle, raw)
+      },
+    },
+    spawn(source, options = {}) {
+      live(handle)
+      if (typeof source !== 'string') throw new HostError('unsupported')
+      const job = jobOf(
+        handle,
+        (out) =>
+          handle.machine.core.with([source, spawnJson(options)], (s, o) =>
+            handle.machine.core.exports.zembed_sandbox_spawn(handle.raw, s, o, out),
+          ),
+        true,
+      )
+      later(handle.machine)
+      return cell(handle, job)
+    },
+  }
+}
+
+// Validate sources before creation, so a bad callback never reaches a guest.
+function sources(options: Sources): Sources {
+  const { clock, random } = options
+  const fn = (value: unknown) => typeof value === 'function'
+  if (clock !== undefined && (!clock || !fn(clock.wall) || !fn(clock.monotonic)))
+    throw new HostError('unsupported')
+  if (
+    random !== undefined &&
+    (!random || !fn(random.bytes) || (random.number !== undefined && !fn(random.number)))
+  )
+    throw new HostError('unsupported')
+  return { ...(clock && { clock }), ...(random && { random }) }
+}
+
+/** The module a sandbox's tools select: its library, Intl and shell. */
+function select(tools: Tools): Core.Selection {
+  const js = tools.find((item): item is JavaScript => item?.name === 'js')
+  const shell = tools.some((item) => item?.name === 'sh')
+  let lib = 0
+  let intl = false
+  for (const name of js?.cells.lib ?? []) {
+    // Intl and Temporal share one image, in the tsconfig names of their declarations.
+    if (name === 'esnext.intl' || name === 'esnext.temporal') intl = true
+    else {
+      const index = ['esnext', 'web', 'node'].indexOf(name)
+      if (index < 0) throw new TypeError('Unknown library.')
+      lib = Math.max(index, lib)
+    }
+  }
+  const image = js?.cells.image
+  if (image) {
+    const recorded = Core.stamp(image)
+    if (!recorded) throw new Errors.HostError('invalid-image', 'Invalid image.')
+    if (js.cells.lib && (lib !== recorded.lib || (intl && !recorded.intl)))
+      throw new TypeError('Library mismatch.')
+    return { intl: recorded.intl, lib: recorded.lib, shell }
+  }
+  return { intl, lib, shell }
+}
+
+/**
+ * Fetch and compile the module that `create` with the same tools would load, so a later
+ * sandbox starts without the download. Pass the module to `javascript({ module })`, or to
+ * `fs({ module })` on a sandbox without JavaScript.
+ * @example
+ * ```ts
+ * import { Sandbox } from 'zembed'
+ * import { javascript } from 'zembed/tools'
+ *
+ * const module = await Sandbox.prefetch({ tools: [javascript({ lib: ['web'] })] })
+ * await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'], module })] })
+ * ```
+ */
+export function prefetch(options: prefetch.Options = {}): Promise<WebAssembly.Module> {
+  const { tools = [] } = options
+  if (!Array.isArray(tools)) throw new HostError('unsupported')
+  return Core.compile(select(tools))
+}
+
+/** Prefetch options. */
+export declare namespace prefetch {
+  /** The tools of the sandboxes that will use the module. */
+  type Options = { tools?: Tools }
+}
+
+function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
+  if (item.name === 'js') {
+    const { cells } = item as JavaScript
+    return {
+      lib: cells.lib ?? [],
+      type: 'javascript',
+      typescript: cells.typescript ?? true,
+      ...(cells.image && { image: base64(cells.image) }),
+      ...(cells.limits && { limits: cells.limits as Json }),
+    }
+  }
+  if (item.name === 'fs') {
+    const fs = item as Filesystem
+    return { backend: !!fs.backend, root: fs.root ?? '/work', type: 'fs' }
+  }
+  if (item.name === 'sh') return { type: 'sh' }
+  if (item.name === 'net') return { type: 'network' }
+  const tool = custom.find((entry) => entry.name === item.name)!
+  return {
+    actions: Object.entries(tool.actions).map(([name, { description, input }]) => {
+      const schema =
+        input && (input['~standard'].jsonSchema?.input({ target: 'draft-2020-12' }) ?? {})
+      return {
+        description: description ?? '',
+        name,
+        ...(schema && { schema: JSON.stringify(schema) }),
+      }
+    }),
+    name: tool.name,
+    sync: !!tool.sync,
+    type: 'tool',
+  }
+}
+
+// Statuses and kinds match `backend` in src/abi/contract.zon.
+const failures: Readonly<Record<string, number>> = {
+  EACCES: Abi.backendReplies.denied,
+  EEXIST: Abi.backendReplies.exists,
+  EISDIR: Abi.backendReplies.isDirectory,
+  ENOENT: Abi.backendReplies.notFound,
+  ENOTDIR: Abi.backendReplies.notDirectory,
+  ENOTEMPTY: Abi.backendReplies.notEmpty,
+}
+
+function serve(backend: Backend, op: number, name: string, arg: Uint8Array): Core.Backend {
+  const kind = (type: unknown) => {
+    if (type !== 'directory' && type !== 'file') throw new TypeError('kind')
+    return type === 'file' ? 0 : 1
+  }
+  const ok = (reply?: Uint8Array) => {
+    if (reply !== undefined && !(reply instanceof Uint8Array)) throw new TypeError('bytes')
+    return { code: Abi.backendReplies.ok, ...(reply && { reply }) }
+  }
+  try {
+    if (op === Abi.backendOps.read) return ok(backend.read(name))
+    if (op === Abi.backendOps.write) return ok(void backend.write(name, arg))
+    if (op === Abi.backendOps.list) {
+      const parts: number[] = []
+      for (const entry of backend.list(name)) {
+        const bytes = encoder.encode(entry.name)
+        if (!bytes.length || bytes.includes(0) || bytes.includes(47)) throw new TypeError('name')
+        parts.push(kind(entry.type), ...bytes, 0)
+      }
+      return ok(Uint8Array.from(parts))
+    }
+    if (op === Abi.backendOps.stat) {
+      const stat = backend.stat(name)
+      const bytes = new Uint8Array(9)
+      bytes[0] = kind(stat.type)
+      new DataView(bytes.buffer).setBigUint64(1, BigInt(stat.size), true)
+      return ok(bytes)
+    }
+    if (op === Abi.backendOps.mkdir) return ok(void backend.mkdir(name))
+    if (op === Abi.backendOps.remove) return ok(void backend.remove(name))
+    if (op === Abi.backendOps.rename)
+      return ok(void backend.rename(name, new TextDecoder().decode(arg)))
+    return { code: Abi.backendReplies.storage }
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code
+    return {
+      code:
+        typeof code === 'string' && Object.hasOwn(failures, code)
+          ? failures[code]!
+          : Abi.backendReplies.storage,
+    }
+  }
+}
+
+// A synchronous action runs during the guest's step and must not return a promise.
+function syncTool(custom: readonly Captured[], name: string, input: string) {
+  const dot = name.indexOf('.')
+  const action = custom.find((tool) => tool.name === name.slice(0, dot))?.actions[
+    name.slice(dot + 1)
+  ]
+  try {
+    if (!action) throw new Error('unknown')
+    const value = action(JSON.parse(input) as Json, undefined as never)
+    if (value instanceof Promise) {
+      value.catch(() => {})
+      throw new Error('async')
+    }
+    const reply = JSON.stringify(value)
+    if (reply === undefined) throw new Error('undefined')
+    return { failed: false, reply }
+  } catch (error) {
+    const message = error instanceof Errors.ActionError ? error.message : 'Tool failed'
+    return { failed: true, reply: message }
+  }
+}
+
+function host(options: Sources, custom: readonly Captured[], backend: Backend | undefined) {
+  const { clock, random } = options
+  return {
+    ...(clock && { clock }),
+    ...(random?.number && { number: random.number }),
+    ...(random && { bytes: (length: number) => random.bytes(length) }),
+    sync: (name: string, input: string) => syncTool(custom, name, input),
+    ...(backend && {
+      backend: (op: number, name: string, arg: Uint8Array) => serve(backend, op, name, arg),
+    }),
+  } satisfies Core.Host
+}
+
+async function hex(text: string) {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(text)))
+  return [...digest].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+async function install(options: create.Options, includeDefaults: boolean, claim = false) {
+  keys(options, [
+    'clock',
+    'cwd',
+    'env',
+    'files',
+    'id',
+    'limits',
+    'permissions',
+    'random',
+    'tools',
+    'store',
+  ])
+  const sourced = sources(options)
+  const { store, id = store ? 'default' : undefined } = options
+  if (
+    id !== undefined &&
+    (typeof id !== 'string' ||
+      !id ||
+      encoder.encode(id).length > 255 ||
+      !id.isWellFormed() ||
+      id.includes('\0'))
+  )
+    throw new HostError('unsupported')
+  ceiling(options.limits, { fuel: Abi.bounds.fuel, memoryBytes: Abi.bounds.memoryBytes })
+  if (
+    (claim && options.files !== undefined) ||
+    (!store && (claim || 'id' in options || 'store' in options))
+  )
+    throw new HostError('unsupported')
+  const { tools = [] } = options
+  if (!Array.isArray(tools)) throw new HostError('unsupported')
+  let js = tools.find((p): p is JavaScript => p?.name === 'js')
+  let fs = tools.find((p): p is Filesystem => p?.name === 'fs')
+  const net = tools.find((p): p is Network => p?.name === 'net')
+  const sh = tools.find((p): p is Shell => p?.name === 'sh')
+  const custom = capture(tools)
+  const counted = Number(!!fs) + Number(!!js) + Number(!!net) + Number(!!sh) + custom.length
+  if (counted !== tools.length) throw new HostError('unsupported')
+  if (sh) keys(sh, ['name'])
+  // A stored volume publishes each commit through its owner, which a script would bypass.
+  if (sh && store) throw new HostError('unsupported')
+  if (net) keys(net, ['name', 'transport'])
+  if (net && typeof net.transport !== 'function') throw new HostError('unsupported')
+  const allowed = hosts(options.permissions?.net)
+  // A grant without a transport could never send, so it is a configuration error.
+  if (allowed.length && !net) throw new HostError('unsupported')
+  if (includeDefaults) {
+    js ??= { cells: {}, name: 'js' }
+    fs ??= { name: 'fs' }
+  }
+  if (js) keys(js, ['cells', 'name'])
+  if (js?.cells.limits !== undefined) {
+    const { maxChecks = 0, memoryBytes = Abi.bounds.memoryBytes, slice = 0 } = js.cells.limits
+    if (
+      ![maxChecks, memoryBytes, slice].every(
+        (value) => Number.isSafeInteger(value) && value >= 0,
+      ) ||
+      memoryBytes < 1 << 20 ||
+      memoryBytes > 0xffffffff
+    )
+      throw cellError('invalid-policy')
+  }
+  if (fs) keys(fs, ['backend', 'module', 'name', 'root'])
+  else {
+    keys(options, ['clock', 'env', 'limits', 'permissions', 'random', 'tools'])
+    if (options.permissions) keys(options.permissions, ['net'])
+  }
+  const backend = fs?.backend
+  if (backend !== undefined && (store || !backend || typeof backend !== 'object'))
+    throw new HostError('unsupported')
+  if (fs?.root !== undefined && (!backend || typeof fs.root !== 'string'))
+    throw new HostError('unsupported')
+  if (
+    options.files !== undefined &&
+    (!options.files || typeof options.files !== 'object' || Array.isArray(options.files))
+  )
+    throw new HostError('unsupported')
+  const env = environment(options.env)
+  // Registration order decides the order of tools in capabilities and declarations.
+  const installed = [
+    ...tools,
+    ...(js && !tools.includes(js) ? [js] : []),
+    ...(fs && !tools.includes(fs) ? [fs] : []),
+  ]
+  const json = JSON.stringify({
+    cwd: options.cwd,
+    env: Object.entries(env).map(([name, value]) => ({ name, value })),
+    files: Object.entries(options.files ?? {}).map(([name, bytes]) => ({
+      data: base64(typeof bytes === 'string' ? encoder.encode(bytes) : bytes),
+      path: name,
+    })),
+    id,
+    limits: options.limits ?? {},
+    lite: !includeDefaults,
+    permissions: options.permissions && { ...options.permissions, net: allowed },
+    restore: claim,
+    tools: installed.map((item) => toolJson(item, custom)),
+  })
+  const selection = select([...(js ? [js] : []), ...(sh ? [sh] : [])])
+  const module = js?.cells.module ?? fs?.module ?? (await Core.compile(selection))
+  // Only `instance` and `driver` hold the module after this, and a close clears both.
+  let instance: Core.Instance | undefined = await Core.instantiate(
+    module,
+    host(sourced, custom, backend),
+  )
+  const flags =
+    (sourced.clock ? 1 : 0) |
+    (sourced.random?.number ? 2 : 0) |
+    (sourced.random ? 4 : 0) |
+    (custom.some((tool) => tool.sync) ? 8 : 0) |
+    (backend ? 16 : 0)
+  let driver = store && External.open(instance, store)
+  const heads = id === undefined ? [] : [id, `\0net:${await hex(id)}`]
+  const owner = await (async (core: Core.Instance, driver: External.Driver | undefined) => {
+    if (!driver)
+      return core.handle((out) =>
+        core.with([json], (text) => core.exports.zembed_wasm_open(text, 1, flags, 0, out)),
+      )
+    await driver.refresh(...heads)
+    // A restore reads each block it misses, then opens again.
+    while (true) {
+      const opened = core.handle((out) =>
+        core.with([json], (text) => core.exports.zembed_wasm_open(text, 1, flags, driver.raw, out)),
+      )
+      if (Abi.statuses[opened.status] === 'gap' && (await driver.fill())) continue
+      if (!opened.status) await driver.flush()
+      return opened
+    }
+  })(instance, driver)
+  check(owner.status)
+  const machine: Machine = {
+    controller: new AbortController(),
+    // A closed sandbox drops its instance, so views it handed out retain no memory.
+    get core() {
+      if (!instance) throw new HostError('closed')
+      return instance
+    },
+    drivers: new Set(),
+    files: !!fs,
+    heads,
+    js: !!js,
+    shell: !!sh,
+    get store() {
+      return driver
+    },
+    tools: custom,
+    transport: net?.transport,
+  }
+  const handle = wrap(machine, owner.handle, machine.controller.signal)
+  const root = view(handle)
+  // Calls admitted before the close finish first, and later calls refuse.
+  async function close() {
+    if (machine.controller.signal.aborted) return
+    machine.controller.abort()
+    for (const wake of machine.drivers) wake()
+    await driver?.close()
+    instance?.exports.zembed_sandbox_close(handle.raw)
+    instance = undefined
+    driver = undefined
+  }
+  return {
+    ...root,
+    ...(id === undefined ? {} : { id }),
+    [Symbol.asyncDispose]: close,
+    close,
+    ...(root.js && { js: { ...root.js, ...cells(handle) } }),
+  }
 }
 
 /**
@@ -922,181 +1795,6 @@ export function restoreLite(options: restore.Options) {
   return install(options, false, true)
 }
 
-async function install(options: create.Options, includeDefaults: boolean, claim = false) {
-  keys(options, [
-    'clock',
-    'cwd',
-    'env',
-    'files',
-    'id',
-    'limits',
-    'permissions',
-    'random',
-    'tools',
-    'store',
-  ])
-  const sources = journal(options)
-  const { store, id = store ? 'default' : undefined } = options
-  if (
-    (claim && options.files !== undefined) ||
-    (!store && (claim || 'id' in options || 'store' in options))
-  )
-    throw new HostError('unsupported')
-  const { tools = [] } = options
-  if (!Array.isArray(tools)) throw new HostError('unsupported')
-  let js = tools.find((p): p is JavaScript => p?.name === 'js')
-  let fs = tools.find((p): p is Filesystem => p?.name === 'fs')
-  const net = tools.find((p): p is Network => p?.name === 'net')
-  const sh = tools.find((p): p is Shell => p?.name === 'sh')
-  const custom = capture(tools)
-  const counted = Number(!!fs) + Number(!!js) + Number(!!net) + Number(!!sh) + custom.length
-  if (counted !== tools.length) throw new HostError('unsupported')
-  if (sh) keys(sh, ['name'])
-  // A stored volume publishes each commit through its owner, which a script would bypass.
-  if (sh && store) throw new HostError('unsupported')
-  if (net) keys(net, ['name', 'transport'])
-  if (net && typeof net.transport !== 'function') throw new HostError('unsupported')
-  const allowed = hosts(options.permissions?.net)
-  // A grant without a transport could never send, so it is a configuration error.
-  if (allowed.length && !net) throw new HostError('unsupported')
-  if (includeDefaults) {
-    js ??= { cells: {}, name: 'js' }
-    fs ??= { name: 'fs' }
-  }
-  if (js) keys(js, ['cells', 'name'])
-  if (fs) keys(fs, sh ? ['backend', 'name', 'root'] : ['backend', 'module', 'name', 'root'])
-  else {
-    keys(options, ['clock', 'env', 'limits', 'permissions', 'random', 'tools'])
-    if (options.permissions) keys(options.permissions, ['net'])
-  }
-  const grants = restrict(
-    {
-      capabilities: Object.freeze({
-        tools: Object.freeze([...custom.map((p) => p.name), ...(net ? ['net'] : [])]),
-        languages: Object.freeze([
-          ...(js ? (['js'] as const) : []),
-          ...(sh ? (['sh'] as const) : []),
-        ]),
-      }),
-      env: environment(options.env),
-      fs: !!fs,
-      net: allowed,
-      limits: { fuel: 10_000_000_000, memoryBytes: 64 << 20 },
-    },
-    options.limits === undefined ? {} : { limits: options.limits },
-  )
-  const machine: Machine = {
-    files: !!fs,
-    shell: !!sh,
-    active: 0,
-    controller: new AbortController(),
-    engine: undefined,
-    journal: store && id !== undefined ? Journal.open(store, id) : undefined,
-    network: net?.transport,
-    tools: custom,
-  }
-  // Snapshot grants and seed bytes before either tool can suspend creation.
-  const input =
-    (fs || sh) &&
-    structuredClone({
-      ...options,
-      clock: undefined,
-      env: undefined,
-      random: undefined,
-      tools: undefined,
-      store: undefined,
-    })
-  if (js) machine.engine = await openEngine(machine, js, grants, sources)
-  const volume =
-    input &&
-    (await (
-      await import('./internal/Files.js')
-    ).create({
-      ...input,
-      ...fs,
-      clock: sources.clock?.wall,
-      claim,
-      id,
-      shell: !!sh,
-      store,
-    }))
-  // Without fs the shell keeps its utilities and names no file.
-  if (volume)
-    grants.files = fs
-      ? volume.view
-      : volume.view.scope({ permissions: { read: [], write: [] } }, machine.controller.signal)
-  const root = view(machine, grants)
-  async function close() {
-    machine.engine = undefined
-    machine.controller.abort()
-    await volume?.close()
-  }
-  return {
-    ...root,
-    ...(id === undefined ? {} : { id }),
-    [Symbol.asyncDispose]: close,
-    close,
-    ...(root.js && { js: { ...root.js, ...cells(machine, grants) } }),
-  }
-}
-
-// Validate sources before creation, so a bad callback never reaches a guest.
-function journal(options: Sources): Sources {
-  const { clock, random } = options
-  const fn = (value: unknown) => typeof value === 'function'
-  if (clock !== undefined && (!clock || !fn(clock.wall) || !fn(clock.monotonic)))
-    throw new HostError('unsupported')
-  if (
-    random !== undefined &&
-    (!random || !fn(random.bytes) || (random.number !== undefined && !fn(random.number)))
-  )
-    throw new HostError('unsupported')
-  return { ...(clock && { clock }), ...(random && { random }) }
-}
-
-async function openEngine(machine: Machine, js: JavaScript, grants: Grants, sources: Sources) {
-  const defaults = Policy.defaults({
-    ...js.cells,
-    ...sources,
-    bindings: () => bindings(machine, grants),
-    signal: machine.controller.signal,
-    routes(options) {
-      const next = options.tools ? restrict(grants, { tools: options.tools }) : { ...grants }
-      const { maxChecks, memoryBytes } = options.limits ?? {}
-      next.limits = {
-        fuel: maxChecks ? (maxChecks + 1) * 10_000 : grants.limits.fuel,
-        memoryBytes: memoryBytes ?? grants.limits.memoryBytes,
-      }
-      return routes(machine, next)
-    },
-  })
-  // Cell.budget includes one extra interval. Never round a sandbox ceiling up.
-  const checks = Math.max(0, Math.floor(grants.limits.fuel / 10_000) - 1)
-  const limits = defaults.limits ?? {}
-  defaults.limits = {
-    ...limits,
-    maxChecks: Math.min(limits.maxChecks || checks, checks),
-    memoryBytes: Math.min(limits.memoryBytes ?? Infinity, grants.limits.memoryBytes),
-  }
-  return Engine.create(defaults)
-}
-
-function cells(machine: Machine, grants: Grants): Cells {
-  function active() {
-    if (!machine.engine) throw new HostError('closed')
-    if (grants.limits.fuel < 20_000) throw new HostError('limit')
-    return machine.engine
-  }
-  return {
-    restore: (input) => active().restore(input),
-    session: {
-      create: (input) => active().session.create(input),
-      restore: (input) => active().session.restore(input),
-    },
-    spawn: (source, options) => active().spawn(source, options),
-  }
-}
-
 /** Immutable content addressed by SHA-256. */
 export type Block = {
   /** Owned bytes. */
@@ -1133,7 +1831,7 @@ function hosts(input: readonly string[] = []): readonly string[] {
   return Object.freeze([...new Set(input)])
 }
 
-function environment(input: create.Options['env'] = {}): Grants['env'] {
+function environment(input: create.Options['env'] = {}): Readonly<Record<string, string>> {
   if (!input || typeof input !== 'object' || Array.isArray(input))
     throw new HostError('unsupported')
   const entries = Object.entries(input)

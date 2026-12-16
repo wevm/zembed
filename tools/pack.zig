@@ -11,7 +11,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
     const base = try std.fmt.parseInt(u32, args[1], 10);
     const cwd = std.Io.Dir.cwd();
-    const bytes = try cwd.readFileAlloc(init.io, args[2], arena, .limited(16 << 20));
+    const bytes = try cwd.readFileAlloc(init.io, args[2], arena, .limited(64 << 20));
     var r = Reader.fixed(bytes);
     var out = Writer.Allocating.init(arena);
     const w = &out.writer;
@@ -32,8 +32,13 @@ pub fn main(init: std.process.Init) !void {
                 try emit(w, 8, start.written());
                 started = true;
             },
-            // No prior start function or data indices in the linked reactor.
-            8, 12 => return error.UnsupportedModule,
+            // No prior start function in the linked reactor.
+            8 => return error.UnsupportedModule,
+            // Bulk memory declares the data count, which becomes the two packed segments.
+            12 => {
+                if (try section.takeLeb128(u32) == 0) return error.UnsupportedModule;
+                try emit(w, id, &.{2});
+            },
             11 => {
                 try pack(arena, base, &section, &buf.writer);
                 try emit(w, id, buf.written());
@@ -79,7 +84,7 @@ fn pack(arena: std.mem.Allocator, base: u32, r: *Reader, w: *Writer) !void {
         if (try r.takeByte() != 0 or try r.takeByte() != 0x41) return error.UnsupportedSegment;
         const address: u32 = @intCast(try r.takeLeb128(i32));
         if (try r.takeByte() != 0x0b) return error.UnsupportedSegment;
-        if (address < base + memory.written().len or address - base > 16 << 20)
+        if (address < base + memory.written().len or address - base > 64 << 20)
             return error.UnsupportedSegment;
         try memory.writer.splatByteAll(0, address - base - memory.written().len);
         try memory.writer.writeAll(try r.take(try r.takeLeb128(u32)));

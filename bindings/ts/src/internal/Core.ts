@@ -1,0 +1,285 @@
+/**
+ * Loads one sandbox core module per sandbox and calls its C ABI. A `Str` or `Buf` argument
+ * crosses as the address of a pointer and length pair in the module's memory.
+ * @module
+ */
+import type * as Fs from 'node:fs/promises'
+import * as Abi from './Abi.js'
+
+/** The module a sandbox's options select. */
+export type Selection = {
+  /** Intl and Temporal. */
+  readonly intl: boolean
+  /** 0 for esnext, 1 for web and 2 for node. */
+  readonly lib: number
+  /** The shell and its utilities. */
+  readonly shell: boolean
+}
+
+/** The host callbacks a sandbox serves. Each runs during a core call and must not throw. */
+export type Host = {
+  /** Answers a fs backend call with a `backend` code and the reply bytes. */
+  readonly backend?: (op: number, path: string, arg: Uint8Array) => Backend
+  /** Fills crypto bytes, or returns undefined on failure. */
+  readonly bytes?: (length: number) => Uint8Array | undefined
+  /** Reads the wall and monotonic clocks in milliseconds. */
+  readonly clock?: { monotonic: () => number; wall: () => number }
+  /** Draws a number in [0, 1). */
+  readonly number?: () => number
+  /** Runs a synchronous action by its qualified name with JSON input. */
+  readonly sync?: (name: string, input: string) => { failed: boolean; reply: string }
+}
+
+/** A backend reply. */
+export type Backend = { code: number; reply?: Uint8Array }
+
+/** The exports of one core module. */
+export type Exports = {
+  memory: WebAssembly.Memory
+  zembed_alloc(len: number): number
+  zembed_dealloc(ptr: number, len: number): void
+  zembed_free(buf: number): void
+  zembed_sink_reserve(sink: number, len: number): number
+  zembed_wasm_open(
+    options: number,
+    context: number,
+    flags: number,
+    store: number,
+    out: number,
+  ): number
+  zembed_store_external(key: number, out: number): number
+  zembed_store_memory(out: number): number
+  zembed_store_release(store: number): void
+  zembed_store_head(store: number, id: number, token: bigint, bytes: number): number
+  zembed_store_block(store: number, data: number): number
+  zembed_store_missing(store: number, out: number): number
+  zembed_store_outbox(store: number, out: number): number
+  zembed_store_fence(store: number): void
+  zembed_sandbox_capabilities(view: number, out: number): number
+  zembed_sandbox_scope(view: number, options: number, out: number): number
+  zembed_sandbox_revoke(view: number): void
+  zembed_sandbox_close(view: number): void
+  zembed_sandbox_release(view: number): void
+  zembed_sandbox_declarations(view: number, out: number): number
+  zembed_sandbox_fs(view: number, action: number, input: number, out: number): number
+  zembed_sandbox_sh(view: number, source: number, out: number): number
+  zembed_sandbox_exec(view: number, source: number, options: number, out: number): number
+  zembed_sandbox_invoke(view: number, name: number, input: number, out: number): number
+  zembed_sandbox_spawn(view: number, source: number, options: number, out: number): number
+  zembed_sandbox_restore(view: number, snapshot: number, options: number, out: number): number
+  zembed_session_create(view: number, options: number, out: number): number
+  zembed_session_restore(view: number, snapshot: number, options: number, out: number): number
+  zembed_session_exec(session: number, source: number, options: number, out: number): number
+  zembed_session_spawn(session: number, source: number, options: number, out: number): number
+  zembed_session_snapshot(session: number, out: number): number
+  zembed_session_current(session: number, out: number): number
+  zembed_session_release(session: number): void
+  zembed_job_step(job: number, out: number): number
+  zembed_job_settle(job: number, token: bigint, reply: number): number
+  zembed_job_state(job: number, out: number): number
+  zembed_job_resolve(job: number, id: number, value: number, now: number): number
+  zembed_job_reject(job: number, id: number, message: number, now: number): number
+  zembed_job_proceed(job: number): number
+  zembed_job_snapshot(job: number, out: number): number
+  zembed_job_answers(job: number, out: number): number
+  zembed_job_release(job: number): void
+  zembed_images_build(scripts: number, out: number): number
+  zembed_images_check(image: number): number
+}
+
+/** The kebab-case name of a status. */
+export type Status = (typeof Abi.statuses)[number]
+
+/** The name of a status code. */
+export function statusOf(status: number): Status {
+  return Abi.statuses[status] ?? 'other'
+}
+
+/** The file of the module a selection names. */
+export function file(selection: Selection) {
+  const lib = ['', '-web', '-node'][selection.lib]
+  return `zembed-core${lib}${selection.intl ? '-intl' : ''}${selection.shell ? '-sh' : ''}.wasm`
+}
+
+/** Fetches and compiles one packaged module, without importing Node APIs in a browser. */
+export async function compile(selection: Selection) {
+  const url = new URL(/* @vite-ignore */ `./${file(selection)}`, import.meta.url)
+  const fs = (
+    globalThis as { process?: { getBuiltinModule?: (name: string) => unknown } }
+  ).process?.getBuiltinModule?.('node:fs/promises') as typeof Fs | undefined
+  if (fs && url.protocol === 'file:') return WebAssembly.compile(await fs.readFile(url))
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`Cannot load ${url.pathname}: ${response.status}`)
+  return WebAssembly.compile(await response.arrayBuffer())
+}
+
+/** The library a runtime image records 24 bytes before its heap, or undefined for other bytes. */
+export function stamp(image: Uint8Array) {
+  if (image.length < 16384) return undefined
+  const view = new DataView(image.buffer, image.byteOffset + 16384 - 24, 8)
+  if (view.getUint32(0, true) !== 0x7a6a7369) return undefined
+  const word = view.getUint32(4, true)
+  return { intl: (word & 4) !== 0, lib: word & 3 }
+}
+
+/** One instance: its exports and the helpers that lay out arguments in its memory. */
+export type Instance = ReturnType<typeof bind>
+
+/** Instantiates `module` with `host` as its only sandbox's callbacks. */
+export async function instantiate(module: WebAssembly.Module, host: Host) {
+  let core: Instance | undefined
+  // A callback runs inside a core call, which a nested call must not reenter.
+  let depth = 0
+  function inside<T>(run: () => T): T {
+    depth++
+    try {
+      return run()
+    } finally {
+      depth--
+    }
+  }
+  const decoder = new TextDecoder()
+  const text = (ptr: number, len: number) =>
+    decoder.decode(new Uint8Array(core!.exports.memory.buffer, ptr >>> 0, len >>> 0))
+  // The last reply of a synchronous action, which the core copies before the next call.
+  let reply: [number, number] | undefined
+  const seed = new BigUint64Array(1)
+  const instance = await WebAssembly.instantiate(module, {
+    env: {
+      zembed_wall_ms: () => Date.now(),
+      zembed_monotonic_ms: () => performance.now(),
+      zembed_seed: () => crypto.getRandomValues(seed)[0]!,
+    },
+    zembed: {
+      host_wall: () => inside(() => safe(() => host.clock!.wall())),
+      host_monotonic: () => inside(() => safe(() => host.clock!.monotonic())),
+      host_number: () => inside(() => safe(() => host.number!())),
+      host_bytes(_context: number, ptr: number, len: number) {
+        try {
+          const bytes = inside(() => host.bytes!(len >>> 0))
+          if (!(bytes instanceof Uint8Array) || bytes.length !== len >>> 0) return 0
+          new Uint8Array(core!.exports.memory.buffer, ptr >>> 0, len >>> 0).set(bytes)
+          return 1
+        } catch {
+          return 0
+        }
+      },
+      host_sync(_context: number, name: number, input: number, out: number) {
+        const words = new Uint32Array(core!.exports.memory.buffer)
+        const result = inside(() =>
+          host.sync!(
+            text(words[name >>> 2]!, words[(name >>> 2) + 1]!),
+            text(words[input >>> 2]!, words[(input >>> 2) + 1]!),
+          ),
+        )
+        if (reply) core!.exports.zembed_dealloc(...reply)
+        const bytes = new TextEncoder().encode(result.reply)
+        const ptr = core!.alloc(bytes.length)
+        reply = [ptr, bytes.length]
+        new Uint8Array(core!.exports.memory.buffer, ptr, bytes.length).set(bytes)
+        new Uint32Array(core!.exports.memory.buffer, out >>> 0, 2).set([ptr, bytes.length])
+        return result.failed ? 1 : 0
+      },
+      host_backend(
+        _context: number,
+        op: number,
+        path: number,
+        pathLength: number,
+        arg: number,
+        argLength: number,
+        sink: number,
+      ) {
+        const memory = () => core!.exports.memory.buffer
+        const name = text(path, pathLength)
+        const data = new Uint8Array(memory(), arg >>> 0, argLength >>> 0).slice()
+        const answer = inside(() => host.backend!(op, name, data))
+        const bytes = answer.reply
+        if (bytes?.length) {
+          const at = core!.exports.zembed_sink_reserve(sink, bytes.length) >>> 0
+          if (!at) return Abi.backendReplies.storage
+          new Uint8Array(memory(), at, bytes.length).set(bytes)
+        }
+        return answer.code
+      },
+    },
+  })
+  core = bind(instance.exports as unknown as Exports, () => depth > 0)
+  return core
+}
+
+// A throwing source reads as NaN, which the core treats as an unreadable clock.
+function safe(read: () => number) {
+  try {
+    return read()
+  } catch {
+    return Number.NaN
+  }
+}
+
+function bind(exports: Exports, busy: () => boolean) {
+  const encoder = new TextEncoder()
+  function alloc(len: number) {
+    const ptr = exports.zembed_alloc(len) >>> 0
+    if (!ptr) throw new RangeError('The sandbox core is out of memory.')
+    return ptr
+  }
+  // Lays out each argument as a pointer and length pair followed by its bytes.
+  function strs(args: readonly (string | Uint8Array)[]) {
+    const parts = args.map((arg) => (typeof arg === 'string' ? encoder.encode(arg) : arg))
+    const size = parts.reduce((total, part) => total + 8 + ((part.length + 7) & ~7), 0)
+    const base = alloc(size)
+    const view = new DataView(exports.memory.buffer)
+    const bytes = new Uint8Array(exports.memory.buffer)
+    const addresses: number[] = []
+    let at = base
+    for (const part of parts) {
+      view.setUint32(at, at + 8, true)
+      view.setUint32(at + 4, part.length, true)
+      bytes.set(part, at + 8)
+      addresses.push(at)
+      at += 8 + ((part.length + 7) & ~7)
+    }
+    return { addresses, free: () => exports.zembed_dealloc(base, size) }
+  }
+  return {
+    alloc,
+    /** True while a host callback runs inside a core call. */
+    busy,
+    exports,
+    /** Calls `run` with each argument's address, then frees them. */
+    with<T>(args: readonly (string | Uint8Array)[], run: (...addresses: number[]) => T): T {
+      const { addresses, free } = strs(args)
+      try {
+        return run(...addresses)
+      } finally {
+        free()
+      }
+    },
+    /** Calls `run` with an output slot and returns its status and the handle it wrote. */
+    handle(run: (out: number) => number) {
+      const out = alloc(8)
+      try {
+        const status = run(out)
+        return { handle: new Uint32Array(exports.memory.buffer, out, 1)[0]!, status }
+      } finally {
+        exports.zembed_dealloc(out, 8)
+      }
+    },
+    /** Calls `run` with a result buffer and returns its status and a copy of its bytes. */
+    buffer(run: (out: number) => number) {
+      const out = alloc(8)
+      new Uint32Array(exports.memory.buffer, out, 2).set([0, 0])
+      try {
+        const status = run(out)
+        const [ptr, len] = new Uint32Array(exports.memory.buffer, out, 2)
+        const bytes = ptr
+          ? new Uint8Array(exports.memory.buffer, ptr, len).slice()
+          : new Uint8Array()
+        if (ptr) exports.zembed_free(out)
+        return { bytes, status }
+      } finally {
+        exports.zembed_dealloc(out, 8)
+      }
+    },
+  }
+}

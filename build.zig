@@ -285,40 +285,15 @@ pub fn build(b: *std.Build) void {
     // ZLS does, so it never reads the tables below or builds the oracle.
     if (!b.isRoot()) return;
 
-    // Every image `bindings/ts/scripts/wasm.ts` stages, from one graph, so an engine edit
-    // rebuilds all nine cells beside each other. Web and node select their realm images here
-    // with the same inputs as `-Dlib=web` and `-Dlib=node`, which share the cache entries.
-    // Each Intl image ships typed only: its realm dwarfs the second parser.
-    const ts_wasm = b.step("ts-wasm", "Build every Wasm image the TypeScript package stages");
-    const intl_budget = b.step("budget-intl", "Check the Intl and Temporal Wasm image against bench/budgets.zon");
-    var intl_wasm: ?std.Build.LazyPath = null;
+    // The TypeScript package stages the core modules below, from one graph.
+    const ts_wasm = b.step("ts-wasm", "Build every Wasm module the TypeScript package stages");
+    const intl_budget = b.step("budget-intl", "Check the Intl and Temporal core module against bench/budgets.zon");
+    // The default core module, its shell variant and its Intl variant, which `budget` checks.
+    var core_wasm_paths: [3]?std.Build.LazyPath = .{ null, null, null };
     if (lib != .esnext or intl or custom or contract.len != 0) {
         const fail = &b.addFail("ts-wasm builds the default library: drop -Dlib, -Dintl, -Dimage-script and -Dimage-contract").step;
         ts_wasm.dependOn(fail);
         intl_budget.dependOn(fail);
-    } else {
-        ts_wasm.dependOn(wasm_step);
-        ts_wasm.dependOn(typed_step);
-        ts_wasm.dependOn(declarations_step);
-        for ([_]Selection{
-            .{ .lib = .web },
-            .{ .lib = .node },
-            .{ .lib = .esnext, .intl = true },
-            .{ .lib = .web, .intl = true },
-            .{ .lib = .node, .intl = true },
-        }) |other| {
-            const other_images = buildImages(b, jsimage, imageScripts(b, other, &.{}), "", other);
-            const backend = jsCellModule(b, cell_wasm_target, .ReleaseSmall, other_images.compressed);
-            const dir: std.Build.InstallDir = .{ .custom = b.fmt("{t}{s}/bin", .{ other.lib, if (other.intl) "-intl" else "" }) };
-            const typed = cellWasm(b, wasm_opt, backend, pack, .typed, true, other);
-            ts_wasm.dependOn(&b.addInstallFileWithDir(typed, dir, "zembed-cell-ts.wasm").step);
-            if (other.intl) {
-                if (other.lib == .esnext) intl_wasm = typed;
-                continue;
-            }
-            const plain = cellWasm(b, wasm_opt, backend, pack, .plain, true, other);
-            ts_wasm.dependOn(&b.addInstallFileWithDir(plain, dir, "zembed-cell.wasm").step);
-        }
     }
 
     const with_sqlite = b.option(bool, "sqlite", "Link the SQLite store adapter") orelse false;
@@ -326,7 +301,7 @@ pub fn build(b: *std.Build) void {
     // The sandbox core's C ABI (src/abi/exports.zig, include/zembed.h), which the Rust and Swift
     // SDKs link.
     // Bare Wasm decompresses its image at start instead of linking the larger stored form.
-    const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite);
+    const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite, true, false);
     const core_step = b.step("core", "Build the sandbox core's static C library and header");
     core_step.dependOn(&b.addInstallArtifact(core_lib, .{}).step);
     core_step.dependOn(&b.addInstallFile(b.path("include/zembed.h"), "include/zembed.h").step);
@@ -342,7 +317,7 @@ pub fn build(b: *std.Build) void {
     // The xcframework links the image `-Dlib` selects, as Cargo features select Rust's. Its
     // default esnext image keeps snapshots and images compatible with the other default SDKs.
     for (swift_targets) |entry| {
-        const swift_lib = coreLibrary(b, b.resolveTargetQuery(entry.query), .safe, realm_stored, abi_module, false);
+        const swift_lib = coreLibrary(b, b.resolveTargetQuery(entry.query), .safe, realm_stored, abi_module, false, true, false);
         const install = b.addInstallArtifact(swift_lib, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("swift/{s}", .{entry.name}) } } });
         swift_step.dependOn(&install.step);
         swift_xcframework.addArg("-library");
@@ -358,15 +333,61 @@ pub fn build(b: *std.Build) void {
         .install_subdir = "Zembed.xcframework",
     }).step);
 
-    // The sandbox core for JavaScript hosts: the C ABI as a wasm32-wasi reactor.
+    // The sandbox core for JavaScript hosts: the C ABI as a freestanding wasm reactor, one
+    // module per library, Intl choice and shell choice, each through `wasm-opt -Oz`. The
+    // TypeScript SDK loads only the module a sandbox's options select.
     {
-        const wasm_core_target = b.resolveTargetQuery(.{ .cpu_arch = .wasm32, .os_tag = .wasi });
-        const core_wasm_lib = coreLibrary(b, wasm_core_target, .small, realm_image, abi_module, false);
-        const core_wasm = b.addExecutable(.{ .name = "zembed-core", .root_module = core_wasm_lib.root_module });
-        core_wasm.entry = .disabled;
-        core_wasm.rdynamic = true;
-        core_wasm.root_module.single_threaded = true;
-        b.step("core-wasm", "Build the sandbox core's C ABI for wasm32-wasi").dependOn(&b.addInstallArtifact(core_wasm, .{}).step);
+        const wasm_core_target = b.resolveTargetQuery(.{
+            .cpu_arch = .wasm32,
+            .os_tag = .freestanding,
+            .cpu_features_add = std.Target.wasm.featureSet(&.{.simd128}),
+        });
+        const core_wasm_step = b.step("core-wasm", "Build the sandbox core's modules for JavaScript hosts");
+        ts_wasm.dependOn(core_wasm_step);
+        for ([_]Selection{
+            .{ .lib = .esnext },
+            .{ .lib = .web },
+            .{ .lib = .node },
+            .{ .lib = .esnext, .intl = true },
+            .{ .lib = .web, .intl = true },
+            .{ .lib = .node, .intl = true },
+        }) |other| {
+            const other_images = if (other.lib == selection.lib and other.intl == selection.intl)
+                images
+            else
+                buildImages(b, jsimage, imageScripts(b, other, &.{}), "", other);
+            for ([_]bool{ false, true }) |with_shell| {
+                const name = b.fmt("zembed-core{s}{s}{s}", .{
+                    if (other.lib == .esnext) "" else b.fmt("-{t}", .{other.lib}),
+                    if (other.intl) "-intl" else "",
+                    if (with_shell) "-sh" else "",
+                });
+                const core_wasm_lib = coreLibrary(b, wasm_core_target, .small, other_images.compressed, abi_module, false, with_shell, true);
+                const core_wasm = b.addExecutable(.{ .name = name, .root_module = core_wasm_lib.root_module });
+                core_wasm.entry = .disabled;
+                core_wasm.rdynamic = true;
+                core_wasm.stack_size = 16 << 20;
+                core_wasm.root_module.single_threaded = true;
+                core_wasm.root_module.unwind_tables = .none;
+                const run = b.addSystemCommand(&.{
+                    wasm_opt,                          "-Oz",                     "--converge",                        "--strip-debug",
+                    "--strip-producers",               "--enable-simd",           "--enable-bulk-memory",              "--enable-sign-ext",
+                    "--enable-mutable-globals",        "--enable-extended-const", "--enable-nontrapping-float-to-int", "--enable-multivalue",
+                    "--enable-call-indirect-overlong",
+                });
+                run.addArtifactArg(core_wasm);
+                run.addArg("-o");
+                const file = b.fmt("{s}.wasm", .{name});
+                // The packer compresses the data segments, which the start function expands.
+                const packed_module = b.addRunArtifact(pack);
+                packed_module.addArg(b.fmt("{d}", .{core_wasm.stack_size.?}));
+                packed_module.addFileArg(run.addOutputFileArg(file));
+                const output = packed_module.addOutputFileArg(file);
+                core_wasm_step.dependOn(&b.addInstallFileWithDir(output, .{ .custom = "core-wasm" }, file).step);
+                if (other.lib == .esnext and !other.intl) core_wasm_paths[@intFromBool(with_shell)] = output;
+                if (other.lib == .esnext and other.intl and !with_shell) core_wasm_paths[2] = output;
+            }
+        }
     }
 
     const check = b.step("check", "Compile everything, run nothing");
@@ -977,7 +998,7 @@ pub fn build(b: *std.Build) void {
     native_run.addArg("cell_bytes");
     native_run.addArtifactArg(budget_cell);
     native_budget.dependOn(&native_run.step);
-    if (intl_wasm) |path| {
+    if (core_wasm_paths[2]) |path| {
         const intl_run = parallel(b.addRunArtifact(budget_tool));
         intl_run.addFileArg(b.path("bench/budgets.zon"));
         intl_run.addArg("intl_wasm_bytes");
@@ -999,6 +1020,14 @@ pub fn build(b: *std.Build) void {
     budget_run.addFileArg(b.named_lazy_paths.get("zembed-declarations.wasm").?);
     budget_run.addArg("sh_wasm_bytes");
     budget_run.addFileArg(b.named_lazy_paths.get("zembed-sh.wasm").?);
+    if (core_wasm_paths[0]) |path| {
+        budget_run.addArg("core_wasm_bytes");
+        budget_run.addFileArg(path);
+    }
+    if (core_wasm_paths[1]) |path| {
+        budget_run.addArg("core_sh_wasm_bytes");
+        budget_run.addFileArg(path);
+    }
     const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
     budget.dependOn(native_budget);
     budget.dependOn(&budget_run.step);
@@ -1066,7 +1095,7 @@ fn jsCellModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.b
         .target = target,
         .optimize = optimize,
         // Linux cells use the kernel directly. Other hosts read clocks and entropy through libc.
-        .link_libc = target.result.os.tag != .linux,
+        .link_libc = target.result.os.tag != .linux and target.result.os.tag != .freestanding,
         .imports = &.{
             .{ .name = "js", .module = js },
             .{ .name = "realm_image", .module = realm_image },
@@ -1314,13 +1343,15 @@ fn coreLibrary(
     realm: *std.Build.Module,
     abi: *std.Build.Module,
     sqlite: bool,
+    with_shell: bool,
+    js_host: bool,
 ) *std.Build.Step.Compile {
     const engine = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = target, .optimize = optimize });
     const backend = b.createModule(.{
         .root_source_file = b.path("src/cell/cell.zig"),
         .target = target,
         .optimize = optimize,
-        .link_libc = target.result.os.tag != .linux,
+        .link_libc = target.result.os.tag != .linux and target.result.os.tag != .freestanding,
         .imports = &.{
             .{ .name = "js", .module = engine },
             .{ .name = "realm_image", .module = realm },
@@ -1335,7 +1366,10 @@ fn coreLibrary(
         .imports = &.{
             .{ .name = "backend", .module = backend },
             .{ .name = "files", .module = volume },
-            .{ .name = "shell", .module = shellModule(b, volume) },
+            .{ .name = "shell", .module = if (with_shell) shellModule(b, volume) else b.createModule(.{
+                .root_source_file = b.path("src/shell/none.zig"),
+                .imports = &.{.{ .name = "files", .module = volume }},
+            }) },
         },
     });
     const lib = b.addLibrary(.{ .name = "zembedcore", .root_module = b.createModule(.{
@@ -1344,11 +1378,13 @@ fn coreLibrary(
         .optimize = optimize,
         .pic = true,
         .strip = optimize != .debug,
-        .imports = &.{ .{ .name = "sdk", .module = sdk }, .{ .name = "abi", .module = abi } },
+        .imports = &.{ .{ .name = "sdk", .module = sdk }, .{ .name = "abi", .module = abi }, .{ .name = "js", .module = engine } },
     }) });
     // A SQLite store links the host's sqlite3, so only a core built with `-Dsqlite` opens one.
     const options = b.addOptions();
     options.addOption(bool, "sqlite", sqlite);
+    // A JavaScript host's core imports its callbacks from the module "zembed".
+    options.addOption(bool, "js_host", js_host);
     lib.root_module.addOptions("config", options);
     lib.link_function_sections = true;
     lib.bundle_compiler_rt = true;

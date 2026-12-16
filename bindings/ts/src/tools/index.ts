@@ -178,7 +178,7 @@ export type Filesystem = {
   readonly backend?: Backend | undefined
   /** Absolute guest path where the backend appears. Requires `backend`. @default '/work' */
   readonly root?: string | undefined
-  /** Optional precompiled zembed-fs.wasm, or zembed-store.wasm with a store. */
+  /** Optional precompiled core module for a sandbox without JavaScript. */
   readonly module?: WebAssembly.Module
   /** Direct workspace namespace. */
   readonly name: 'fs'

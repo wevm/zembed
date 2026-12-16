@@ -4,7 +4,7 @@
  */
 import type { CellOptions } from './Cell.js'
 import * as Errors from './Errors.js'
-import * as Wasm from './internal/Wasm.js'
+import * as Core from './internal/Core.js'
 
 /**
  * Run trusted setup scripts once on a bundled realm and return the result as an image.
@@ -27,32 +27,36 @@ export async function build(options: build.Options): Promise<Uint8Array> {
     throw new TypeError('Expected setup scripts.')
   if (!Number.isSafeInteger(memoryBytes) || memoryBytes < 2 << 20 || memoryBytes > 0xffffffff)
     throw new TypeError('Invalid memoryBytes.')
-  const wasm = await Wasm.load(
-    // Only modules with both parsers carry the builder. Their images restore in either.
-    { ...(lib ? { lib } : {}), ...(module ? { module } : {}), typescript: true },
-    { policies: new Map() },
+  const core = await instance({ ...(lib ? { lib } : {}), ...(module ? { module } : {}) })
+  const { bytes, status } = core.with([JSON.stringify(scripts)], (text) =>
+    core.buffer((out) => core.exports.zembed_images_build(text, out)),
   )
-  if (!wasm.zcc_image_build) throw new Errors.HostError('invalid-image', 'No image builder.')
-  const parts = scripts.map((script) => new TextEncoder().encode(script))
-  const size = parts.reduce((total, part) => total + 4 + part.length, 0)
-  const input = wasm.zcc_allocate(Math.max(size, 1))
-  if (!input) throw new Errors.HostError('out-of-memory', 'Cannot copy the setup scripts.')
-  let at = input
-  for (const part of parts) {
-    new DataView(wasm.memory.buffer).setUint32(at, part.length, true)
-    new Uint8Array(wasm.memory.buffer, at + 4, part.length).set(part)
-    at += 4 + part.length
-  }
-  const reply = wasm.zcc_image_build(memoryBytes, input, size)
-  wasm.zcc_free(input, Math.max(size, 1))
-  if (!reply) throw new Errors.HostError('out-of-memory', 'Cannot build the image.')
-
-  const ptr = Number(BigInt.asUintN(32, reply))
-  const len = Number(reply >> 32n)
-  const bytes = new Uint8Array(wasm.memory.buffer, ptr, len).slice()
-  wasm.zcc_free(ptr, len)
-  if (!Wasm.stamp(bytes)) throw new Errors.HostError('image-setup', new TextDecoder().decode(bytes))
+  // A failed setup returns its error's name and message.
+  if (Core.statusOf(status) === 'failed')
+    throw new Errors.HostError('image-setup', new TextDecoder().decode(bytes))
+  if (status) throw new Errors.HostError('out-of-memory', 'Cannot build the image.')
   return bytes
+}
+
+// The module of a library without the shell, which carries the image builder and checker.
+async function instance(options: {
+  image?: Uint8Array
+  lib?: CellOptions['lib']
+  module?: WebAssembly.Module
+}) {
+  let lib = 0
+  let intl = false
+  for (const name of options.lib ?? []) {
+    if (name === 'esnext.intl' || name === 'esnext.temporal') intl = true
+    else lib = Math.max(lib, ['esnext', 'web', 'node'].indexOf(name))
+  }
+  if (options.image) {
+    const recorded = Core.stamp(options.image)
+    if (!recorded) throw new Errors.HostError('invalid-image', 'Invalid image.')
+    ;({ intl, lib } = recorded)
+  }
+  const module = options.module ?? (await Core.compile({ intl, lib, shell: false }))
+  return Core.instantiate(module, {})
 }
 
 /** Image build options. */
@@ -85,7 +89,9 @@ export declare namespace build {
 export async function validate(image: Uint8Array, options: validate.Options = {}): Promise<void> {
   if (!(image instanceof Uint8Array)) throw new TypeError('Expected image bytes.')
   const { module } = options
-  await Wasm.load({ image, ...(module ? { module } : {}) }, { policies: new Map() })
+  const core = await instance({ image, ...(module ? { module } : {}) })
+  const status = core.with([image], (bytes) => core.exports.zembed_images_check(bytes))
+  if (status) throw new Errors.HostError('invalid-image', 'The image does not match this module.')
 }
 
 /** Image validation options. */

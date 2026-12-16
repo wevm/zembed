@@ -2871,7 +2871,8 @@ pub const Sandbox = struct {
             .net => |opts| if (transport != null) return error.Unsupported else {
                 transport = opts;
             },
-            .sh => if (has_shell) return error.Unsupported else {
+            // A core built without the shell refuses the tool at creation.
+            .sh => if (has_shell or @hasDecl(shell, "unavailable")) return error.Unsupported else {
                 has_shell = true;
             },
             .custom => {},

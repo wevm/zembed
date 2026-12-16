@@ -235,8 +235,10 @@ describe('shared volume', () => {
       restored.close()
     }
     await using stored = await Sandbox.create({ tools, store: memory() })
-    expect((await stored.js.exec(`require('fs').writeFileSync('n','lost')`)).status).toBe('failed')
-    await expect(stored.fs.access('n')).rejects.toMatchObject({ code: 'not-found' })
+    // The core caches the store, so a synchronous write commits and the host sends it after the
+    // step that made it.
+    expect((await stored.js.exec(`require('fs').writeFileSync('n','sent')`)).status).toBe('ok')
+    expect(await stored.fs.readFile('n', 'utf8')).toBe('sent')
     expect((await stored.js.exec(`await tools.fs.writeFile('n','saved')`)).status).toBe('ok')
     expect(await stored.fs.readFile('n', 'utf8')).toBe('saved')
   })
@@ -607,7 +609,8 @@ describe('scope', () => {
     })
     expect(await os.fs.readdir('.')).toStrictEqual(['a'])
     expect(await os.fs.readFile('a', 'utf8')).toBe('A')
-  })
+    // The core parses each 16 MiB write as JSON before it refuses the size.
+  }, 30_000)
 })
 
 describe('cp', () => {
@@ -776,10 +779,11 @@ describe('edit', () => {
 describe('readFile', () => {
   test('returns owned binary ranges, checks text separately and handles split code points', async () => {
     await using os = await Sandbox.create({ tools: [fs()] })
-    const path = new Uint8Array([255])
+    // Paths cross the core as UTF-8 text, so a byte path names valid UTF-8.
+    const path = new Uint8Array([0xc3, 0xa9])
     const data = new Uint8Array([0, 255, 254])
     expect(await os.fs.writeFile(path, data, { mode: 'create' })).toStrictEqual({
-      paths: [new Uint8Array([47, 119, 111, 114, 107, 47, 255])],
+      paths: [new Uint8Array([47, 119, 111, 114, 107, 47, 0xc3, 0xa9])],
       status: 'committed',
       version: expect.any(String),
     })

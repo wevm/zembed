@@ -9,15 +9,15 @@ The TypeScript SDK runs the sandbox on WebAssembly. It has no runtime dependenci
 |`zembed/tools`|`javascript()`, `fs()` and `tool()`|
 |`zembed/stores`|`memory()` and `sqlite()`|
 
-**WebAssembly modules.** The package ships one module per library and syntax, and loads only the one a sandbox needs. `javascript()` picks `zembed-cell.wasm`, `zembed-cell-web.wasm` or `zembed-cell-node.wasm` from `lib`.
+**WebAssembly modules.** The package ships the sandbox core that the Rust and Swift SDKs link, one module per library, Intl choice and shell choice. A sandbox loads only the module its tools select, on demand. `javascript()` picks `zembed-core.wasm`, `zembed-core-web.wasm` or `zembed-core-node.wasm` from `lib`.
 
-A `-ts` suffix adds the TypeScript parser, and the default `typescript: true` selects it. `esnext.intl` or `esnext.temporal` selects an `-intl-ts` module of about 7 MB. `fs()` alone uses `zembed-fs.wasm`, and a store uses `zembed-store.wasm`. `sh()` uses `zembed-sh.wasm`, which carries the volume, the shell and its utilities.
+Every module parses TypeScript. `esnext.intl` or `esnext.temporal` adds `-intl`, a module of about 7 MB. `sh()` adds `-sh`, which carries the shell and its utilities. `Sandbox.prefetch({ tools })` compiles the module that `create` with the same tools loads, ahead of the first sandbox.
 
 **Runtimes without a filesystem.** The SDK reads each module relative to `import.meta.url`, through `node:fs` when available and `fetch` otherwise. A runtime that has neither passes a compiled module instead: `javascript({ module })` or `fs({ module })`.
 
-A bundler that imports `.wasm` files as `WebAssembly.Module`, such as Wrangler, passes the import directly. Only bundled modules accept TypeScript by default, so a supplied `-ts` module also needs `typescript: true`.
+A bundler that imports `.wasm` files as `WebAssembly.Module`, such as Wrangler, passes the import directly.
 
-**Example: pass a compiled module.** The host compiles the typed default module once and reuses it for every sandbox. The script carries a type annotation, which the `-ts` module parses.
+**Example: pass a compiled module.** The host compiles the default module once and reuses it for every sandbox. The script carries a type annotation, which the module parses.
 
 ```ts
 // Compile the module once, then pass it to each sandbox.
@@ -28,12 +28,12 @@ import { javascript } from 'zembed/tools'
 // [!code highlight:5]
 const module = await WebAssembly.compile(
   await readFile(
-    new URL(import.meta.resolve('zembed/zembed-cell-ts.wasm')),
+    new URL(import.meta.resolve('zembed/zembed-core.wasm')),
   ),
 )
 
 await using sandbox = await Sandbox.create({
-  tools: [javascript({ module, typescript: true })], // [!code highlight]
+  tools: [javascript({ module })], // [!code highlight]
 })
 const result = await sandbox.js.exec(`
   const prices: number[] = [12, 30]
