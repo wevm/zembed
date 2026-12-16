@@ -15,6 +15,7 @@ const expand = @import("expand.zig");
 const interp = @import("interp.zig");
 const tests = @import("test.zig");
 const history = @import("history.zig");
+const bind = @import("bind.zig");
 const printer = @import("print.zig");
 const metadata = @import("meta.zig");
 const jobs = @import("jobs.zig");
@@ -58,7 +59,7 @@ const table = std.StaticStringMap(Builtin).initComptime(.{
     .{ "dirs", dirstack.dirs }, .{ "pushd", dirstack.pushd }, .{ "popd", dirstack.popd },
     .{ "help", colon },         .{ "history", historyFn },    .{ "ulimit", ulimitFn },
     .{ "disown", jobs.disown }, .{ "suspend", colon },        .{ "fc", fcFn },
-    .{ "bind", colon },         .{ "compgen", compgenFn },    .{ "complete", completeFn },
+    .{ "bind", bind.builtin },  .{ "compgen", compgenFn },    .{ "complete", completeFn },
     .{ "compopt", compoptFn },  .{ "logout", exit },          .{ "fg", jobs.foreground },
     .{ "bg", jobs.foreground },
 });

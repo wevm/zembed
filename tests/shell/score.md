@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7621/8110 (93.9%). Stderr also matches in 7262.
+Matches bash 5.3: 7637/8110 (94.1%). Stderr also matches in 7279.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7621/8110 (93.9%). Stderr also matches in 7262.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2517 | 2732 | 92.1% | 2325 |
-| brush | 3408 | 3645 | 93.4% | 3264 |
+| oils | 2525 | 2732 | 92.4% | 2334 |
+| brush | 3416 | 3645 | 93.7% | 3272 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
 
@@ -18,8 +18,8 @@ Matches bash 5.3: 7621/8110 (93.9%). Stderr also matches in 7262.
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | language | 6443 | 6803 | 94.7% | 6168 |
-| interactive | 466 | 524 | 88.9% | 402 |
 | process | 292 | 347 | 84.1% | 277 |
+| interactive | 482 | 524 | 91.9% | 419 |
 | filesystem | 261 | 272 | 95.9% | 256 |
 | external | 159 | 164 | 96.9% | 159 |
 
@@ -31,9 +31,7 @@ Matches bash 5.3: 7621/8110 (93.9%). Stderr also matches in 7262.
 | agent/nested-shells | 17 | 26 | 65.3% | 16 |
 | brush/compat/builtins/jobs | 8 | 17 | 47.0% | 8 |
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
-| brush/compat/builtins/bind | 1 | 9 | 11.1% | 1 |
 | brush/compat/redirection | 40 | 48 | 83.3% | 38 |
-| oils/builtin-bind | 1 | 9 | 11.1% | 0 |
 | brush/compat/builtins/compgen | 68 | 74 | 91.8% | 67 |
 | brush/compat/well_known_vars | 24 | 30 | 80.0% | 24 |
 | utils/fd/basic | 24 | 30 | 80.0% | 24 |
@@ -231,6 +229,7 @@ Matches bash 5.3: 7621/8110 (93.9%). Stderr also matches in 7262.
 | brush/brush/tracing | 1 | 1 | 100.0% | 1 |
 | brush/brush/zsh_hooks | 36 | 36 | 100.0% | 34 |
 | brush/compat/and_or | 12 | 12 | 100.0% | 12 |
+| brush/compat/builtins/bind | 9 | 9 | 100.0% | 9 |
 | brush/compat/builtins/colon | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/common | 3 | 3 | 100.0% | 3 |
 | brush/compat/builtins/complete | 50 | 50 | 100.0% | 50 |
@@ -274,6 +273,7 @@ Matches bash 5.3: 7621/8110 (93.9%). Stderr also matches in 7262.
 | oils/array-compat | 12 | 12 | 100.0% | 12 |
 | oils/assign-dialects | 4 | 4 | 100.0% | 4 |
 | oils/blog1 | 9 | 9 | 100.0% | 9 |
+| oils/builtin-bind | 9 | 9 | 100.0% | 9 |
 | oils/builtin-echo | 27 | 27 | 100.0% | 27 |
 | oils/builtin-fc | 14 | 14 | 100.0% | 3 |
 | oils/builtin-getopts | 31 | 31 | 100.0% | 31 |

@@ -24,6 +24,7 @@ const builtins = @import("builtins.zig");
 const metadata = @import("meta.zig");
 const printer = @import("print.zig");
 const history = @import("history.zig");
+const bind = @import("bind.zig");
 const prompt = @import("prompt.zig");
 const completion = @import("complete.zig");
 const jobs = @import("jobs.zig");
@@ -536,6 +537,8 @@ pub const Shell = struct {
     /// The bytes this process may hold. A nested process takes half of it.
     memory: u32,
     pipestatus: std.ArrayList(u8) = .empty,
+    /// The keymaps `bind` lists and changes, made on its first use.
+    bind: ?*bind.State = null,
     /// Descriptors that `exec N>` and `{name}>` opened, the next one to try.
     next_fd: u32 = 10,
     /// The state of `getopts`' scanner between calls.
@@ -1947,6 +1950,10 @@ pub const Shell = struct {
         for (sh.persist.items) |o| sh.freeOpen(o);
         sh.persist.deinit(sh.gpa);
         sh.pipestatus.deinit(sh.gpa);
+        if (sh.bind) |b| {
+            b.deinit(sh.gpa);
+            sh.gpa.destroy(b);
+        }
         sh.history.deinit(sh.gpa);
         sh.completion.deinit(sh.gpa);
         sh.env.deinit(sh.gpa);
@@ -4693,6 +4700,10 @@ pub const Shell = struct {
         for (sh.persist.items) |o| sh.freeOpen(o);
         sh.persist.deinit(sh.gpa);
         sh.pipestatus.deinit(sh.gpa);
+        if (sh.bind) |b| {
+            b.deinit(sh.gpa);
+            sh.gpa.destroy(b);
+        }
         sh.history.deinit(sh.gpa);
         sh.completion.deinit(sh.gpa);
         sh.env.deinit(sh.gpa);

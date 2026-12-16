@@ -56,14 +56,6 @@ oils/bugs/21 stdout,files
 oils/bugs/28 stdout
 oils/builtin-bash/0 stdout
 oils/builtin-bash/1 stdout,files
-oils/builtin-bind/0 status,stdout
-oils/builtin-bind/1 status,stdout
-oils/builtin-bind/3 stdout
-oils/builtin-bind/4 stdout
-oils/builtin-bind/5 stdout
-oils/builtin-bind/6 stdout
-oils/builtin-bind/7 stdout
-oils/builtin-bind/8 stdout
 oils/builtin-bracket/27 stdout
 oils/builtin-bracket/30 stdout
 oils/builtin-bracket/31 files
@@ -243,14 +235,6 @@ brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang
 brush/compat/basic/6 stdout
 brush/compat/builtins/alias/35 stdout
-brush/compat/builtins/bind/1 stdout
-brush/compat/builtins/bind/2 stdout
-brush/compat/builtins/bind/3 stdout
-brush/compat/builtins/bind/4 stdout
-brush/compat/builtins/bind/5 stdout
-brush/compat/builtins/bind/6 stdout
-brush/compat/builtins/bind/7 stdout
-brush/compat/builtins/bind/8 stdout
 brush/compat/builtins/builtin/11 stdout
 brush/compat/builtins/builtin/16 status,stdout
 brush/compat/builtins/builtin/17 stdout
