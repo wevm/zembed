@@ -490,6 +490,8 @@ fn checkSet(e: *Expander, name: Bytes, v: Val) Error!void {
     assert(name.len <= max_len);
     if (v.set or !e.sh.env.options.nounset) return;
     if (std.mem.eql(u8, name, "@") or std.mem.eql(u8, name, "*")) return;
+    // bash 5.3 lets `${name[@]}` and `${name[*]}` of an unset array expand under set -u.
+    if (std.mem.endsWith(u8, name, "[@]") or std.mem.endsWith(u8, name, "[*]")) return;
     e.sh.report("{s}: unbound variable", .{name});
     return error.Fatal;
 }

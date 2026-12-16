@@ -40,7 +40,6 @@ oils/array-assoc/32 stdout
 oils/array-assoc/33 stdout
 oils/array-assoc/37 stdout
 oils/array-assoc/40 stdout
-oils/array-basic/2 stdout
 oils/array-basic/4 stdout
 oils/array-literal/1 stdout
 oils/array-literal/6 stdout
@@ -48,12 +47,10 @@ oils/array-literal/7 stdout
 oils/array-sparse/11 status
 oils/array-sparse/25 stdout
 oils/array-sparse/31 stdout
-oils/array-sparse/32 stdout
 oils/assign/8 status,stdout
 oils/assign/25 stdout
 oils/assign/45 stdout
 oils/assign-deferred/3 stdout
-oils/assign-deferred/4 stdout
 oils/assign-extended/4 stdout
 oils/assign-extended/5 stdout
 oils/assign-extended/7 stdout
@@ -122,8 +119,6 @@ oils/builtin-completion/35 status,stdout
 oils/builtin-completion/37 status,stdout
 oils/builtin-completion/40 status,stdout
 oils/builtin-completion/41 stdout
-oils/builtin-completion/48 stdout
-oils/builtin-completion/49 stdout
 oils/builtin-dirs/16 stdout
 oils/builtin-eval-source/2 stdout
 oils/builtin-eval-source/18 stdout
@@ -158,7 +153,6 @@ oils/builtin-process/20 stdout
 oils/builtin-process/21 stdout
 oils/builtin-process/24 stdout
 oils/builtin-process/25 stdout
-oils/builtin-read/28 stdout
 oils/builtin-read/45 stdout,files
 oils/builtin-read/48 stdout
 oils/builtin-read/61 stdout
@@ -314,8 +308,6 @@ oils/var-op-bash/17 stdout
 oils/var-op-bash/19 stdout
 oils/var-op-bash/20 stdout
 oils/var-op-bash/23 stdout
-oils/var-op-bash/24 stdout
-oils/var-op-bash/25 stdout
 oils/var-op-bash/26 stdout
 oils/var-op-len/8 stdout
 oils/var-op-patsub/11 stdout
@@ -327,7 +319,6 @@ oils/var-op-slice/20 stdout
 oils/var-op-strip/10 stdout
 oils/var-op-strip/24 stdout
 oils/var-op-strip/26 status,stdout
-oils/var-op-test/12 status,stdout
 oils/var-op-test/15 stdout
 oils/var-op-test/22 stdout
 oils/var-op-test/33 stdout
@@ -393,7 +384,6 @@ brush/compat/arguments/92 stdout
 brush/compat/arguments/94 stdout
 brush/compat/arithmetic/36 stdout
 brush/compat/arithmetic/42 status,stdout
-brush/compat/arrays/35 stdout
 brush/compat/arrays/45 status,stdout
 brush/compat/arrays/46 stdout
 brush/compat/arrays/49 stdout
@@ -659,7 +649,6 @@ brush/compat/options/set-e/109 stdout
 brush/compat/options/set-e/125 stdout
 brush/compat/options/set-e/126 stdout
 brush/compat/options/set-t/0 stdout
-brush/compat/options/set-u/18 status,stdout
 brush/compat/options/set-u/50 stdout
 brush/compat/options/set-u/56 status,stdout
 brush/compat/options/shopt-failglob/6 status,stdout

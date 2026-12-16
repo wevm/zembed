@@ -927,13 +927,15 @@ pub const Shell = struct {
         if (try sh.dynamic(a, ref.name, key orelse ref.key)) |v| return v;
         const n = ref.name;
         if (key == null) if (ref.key) |k| return sh.lookupVar(a, n, k);
-        const v = sh.env.vars.get(n) orelse return .{};
         const all = key != null and (std.mem.eql(u8, key.?, "@") or std.mem.eql(u8, key.?, "*"));
+        // `${name[@]}` of a variable that does not exist expands to no words.
+        const star = all and key.?[0] == '*';
+        const v = sh.env.vars.get(n) orelse return .{ .array = all, .star = star };
         if (all) return .{
             .list = try elementList(a, v),
             .set = true,
             .array = true,
-            .star = key.?[0] == '*',
+            .star = star,
         };
         if (v.attrs.unset and v.value == .scalar) return .{};
         const found: ?Bytes = switch (v.value) {
