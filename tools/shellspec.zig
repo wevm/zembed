@@ -1140,7 +1140,15 @@ fn resolve(arena: Allocator, rel: Bytes) !Bytes {
     return try arena.print("{s}/{s}", .{ case_dir, std.mem.trimEnd(u8, rel, "/") });
 }
 
-const Found = struct { path: Bytes, dir: bool, data: Bytes };
+/// An entry below the case directory. A symbolic link holds its target in `data`.
+/// An unreadable file or a special file is `other`, as the recorder could not read it.
+const Found = struct {
+    path: Bytes,
+    dir: bool,
+    data: Bytes,
+    link: bool = false,
+    other: bool = false,
+};
 
 fn lessFound(_: void, a: Found, b: Found) bool {
     assert(a.path.len <= max_len);
@@ -1164,7 +1172,24 @@ fn snapshot(arena: Allocator, volume: *files.Volume, c: Case, home: Bytes) !Byte
         while (names.next()) |name| {
             const full = try arena.print("{s}/{s}", .{ dir, name });
             const rel = full[case_dir.len + 1 ..];
+            const lst = try volume.apply(access, .{ .op = .lstat, .path = full });
+            if (lst.meta.mode & files.mode_type == files.mode_link) {
+                const target = (try volume.apply(access, .{ .op = .readlink, .path = full })).data;
+                try found.append(arena, .{
+                    .path = rel,
+                    .dir = false,
+                    .data = try arena.dupe(u8, target),
+                    .link = true,
+                });
+                continue;
+            }
             const st = try volume.apply(access, .{ .op = .stat, .path = full });
+            const kind = lst.meta.mode & files.mode_type;
+            const special = kind != files.mode_file and kind != files.mode_directory;
+            if (special or (!st.whole and lst.meta.mode & 0o400 == 0)) {
+                try found.append(arena, .{ .path = rel, .dir = false, .data = "", .other = true });
+                continue;
+            }
             if (st.whole) {
                 if (std.mem.endsWith(u8, name, ".git")) continue;
                 try pending.append(arena, full);
@@ -1180,7 +1205,11 @@ fn snapshot(arena: Allocator, volume: *files.Volume, c: Case, home: Bytes) !Byte
     var out: std.ArrayList(u8) = .empty;
     for (found.items) |f| {
         if (kept(c, f)) continue;
-        if (f.dir) {
+        if (f.other) {
+            try out.print(arena, "--- other {s}\n", .{f.path});
+        } else if (f.link) {
+            try out.print(arena, "--- link {s} -> {s}\n", .{ f.path, f.data });
+        } else if (f.dir) {
             try out.print(arena, "--- dir {s}\n", .{f.path});
         } else if (f.data.len > 64 * 1024) {
             const big = .{ f.path, f.data.len, fnv(f.data) };
@@ -1321,7 +1350,10 @@ const Result = struct { pass: bool = false, stderr: bool = false, detail: Bytes 
 fn mergeCoverage(io: std.Io, arena: Allocator, options: Options) !void {
     assert(options.kcov.len != 0);
     var argv: std.ArrayList(Bytes) = .empty;
-    try argv.appendSlice(arena, &.{ "kcov", "--merge", try arena.print("{s}/all", .{options.kcov}) });
+    try argv.appendSlice(
+        arena,
+        &.{ "kcov", "--merge", try arena.print("{s}/all", .{options.kcov}) },
+    );
     var k: u32 = 0;
     while (k < options.jobs) : (k += 1) {
         const dir = try arena.print("{s}/worker-{d}", .{ options.kcov, k });
@@ -1607,7 +1639,10 @@ pub fn main(init: std.process.Init) !void {
     }
     if (args.len == 4 and eql(args[1], "--case")) return showCase(io, arena, args[2], args[3]);
     if (args.len < 3) {
-        std.debug.print("usage: shellspec ROOT EXPECTED [--update] [--only P] [--jobs N] [--kcov D]\n", .{});
+        std.debug.print(
+            "usage: shellspec ROOT EXPECTED [--update] [--only P] [--jobs N] [--kcov D]\n",
+            .{},
+        );
         std.process.exit(2);
     }
     var options: Options = .{ .root = args[1], .expected = args[2], .self = args[0] };

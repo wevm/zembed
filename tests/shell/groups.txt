@@ -43,6 +43,14 @@ brush/compat/builtins/wait/4
 brush/compat/compound_cmds/coproc/15
 brush/compat/options/set-e/144
 
+# GNU stat reads `-f FORMAT` as file-system status, so it prints the recording host's free
+# block and inode counts, which change between runs.
+[skip] nondeterministic in bash itself: the host file system's free blocks and inodes
+utils/stat/basic/8
+utils/stat/basic/9
+utils/stat/basic/10
+utils/stat/basic/11
+
 [category interactive] interactive shell features without a terminal: -i, prompts, history, completion, line editing, select
 oils/interactive/*
 oils/prompt/*

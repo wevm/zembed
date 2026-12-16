@@ -68,6 +68,7 @@ pub fn sleep(sh: *Shell, argv: []const Bytes) Error!u8 {
         if (first == null or t.left_ns < live[first.?].left_ns) first = @intCast(k);
     }
     const spent = if (first) |k| live[k].left_ns else total;
+    sh.now +|= @intCast(@min(spent, std.math.maxInt(i64)));
     for (live) |*t| t.left_ns -|= spent;
     const k = first orelse return 0;
     live[k].fired = true;

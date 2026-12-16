@@ -14,6 +14,7 @@ const glob = @import("glob.zig");
 const expand = @import("expand.zig");
 const regex = @import("regex.zig");
 const interp = @import("interp.zig");
+const files = @import("files");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -78,17 +79,50 @@ pub fn unary(sh: *Shell, op: Bytes, arg: Bytes) Error!bool {
             const data = sh.readPath(a, arg) catch return false;
             return data.len > 0;
         },
-        'r', 'w', 'O', 'G', 'N' => return sh.exists(a, arg),
-        'x' => return sh.isDir(a, arg) or (sh.exists(a, arg) and isExecutable(sh, arg)),
-        else => return false,
+        'O', 'G' => return sh.exists(a, arg),
+        'h', 'L' => {
+            const l = sh.lstat(a, arg) orelse return false;
+            return l.meta.mode & files.mode_type == files.mode_link;
+        },
+        else => {},
     }
+    const st = sh.stat(a, arg) orelse return false;
+    const mode = st.meta.mode;
+    return switch (op[1]) {
+        'r' => mode & 0o444 != 0,
+        'w' => mode & 0o222 != 0,
+        'x' => mode & 0o111 != 0,
+        'N' => st.meta.mtime > st.meta.atime,
+        'k' => mode & 0o1000 != 0,
+        'u' => mode & 0o4000 != 0,
+        'g' => mode & 0o2000 != 0,
+        'p' => mode & files.mode_type == 0o010000,
+        'S' => mode & files.mode_type == 0o140000,
+        'b' => mode & files.mode_type == 0o060000,
+        else => false,
+    };
 }
 
-fn isExecutable(sh: *Shell, path: Bytes) bool {
+/// `-nt` and `-ot`: a file is newer than a missing one, as bash's test compares.
+fn newer(sh: *Shell, l: Bytes, r: Bytes) bool {
     assert(sh.frames.items.len <= interp.max_frames);
-    assert(sh.timeout_count <= interp.max_timeouts);
-    const data = sh.readPath(sh.alloc(), path) catch return false;
-    return std.mem.startsWith(u8, data, "#!");
+    const a = sh.alloc();
+    const x = sh.stat(a, l) orelse return false;
+    const y = sh.stat(a, r) orelse return true;
+    assert(x.meta.mode != 0);
+    return x.meta.mtime > y.meta.mtime;
+}
+
+/// `-ef`: the same file, through links or under two names of one hard-linked file.
+fn sameFile(sh: *Shell, l: Bytes, r: Bytes) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    const a = sh.alloc();
+    const x = sh.stat(a, l) orelse return false;
+    const y = sh.stat(a, r) orelse return false;
+    if (eql(x.path, y.path)) return true;
+    if (x.whole or y.whole or x.meta.nlink < 2) return false;
+    assert(!x.whole);
+    return std.meta.eql(x.meta, y.meta) and x.count == y.count;
 }
 
 fn optionSet(sh: *Shell, name: Bytes) bool {
@@ -138,13 +172,13 @@ fn integer(sh: *Shell, text: Bytes, arith: bool) Error!i64 {
 pub fn binary(sh: *Shell, op: Bytes, l: Bytes, r: Bytes, arith: bool) Error!bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
-    const a = sh.alloc();
     if (eql(op, "=") or eql(op, "==")) return eql(l, r);
     if (eql(op, "!=")) return !eql(l, r);
     if (eql(op, "<")) return std.mem.order(u8, l, r) == .lt;
     if (eql(op, ">")) return std.mem.order(u8, l, r) == .gt;
-    if (eql(op, "-ef")) return sh.exists(a, l) and eql(try sh.resolve(a, l), try sh.resolve(a, r));
-    if (eql(op, "-nt") or eql(op, "-ot")) return false;
+    if (eql(op, "-ef")) return sameFile(sh, l, r);
+    if (eql(op, "-nt")) return newer(sh, l, r);
+    if (eql(op, "-ot")) return newer(sh, r, l);
     const x = try integer(sh, l, arith);
     const y = try integer(sh, r, arith);
     if (eql(op, "-eq")) return x == y;

@@ -16,6 +16,7 @@ const interp = @import("interp.zig");
 const tests = @import("test.zig");
 const history = @import("history.zig");
 const printer = @import("print.zig");
+const metadata = @import("meta.zig");
 const completion = @import("complete.zig");
 const compgenFn = completion.compgen;
 const completeFn = completion.complete;
@@ -2915,10 +2916,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "sort", @import("sort.zig").sort },
     .{ "fd", @import("fd.zig").fd },
     .{ "fdfind", @import("fd.zig").fd },
-    .{
-        "mkdir",
-        mkdir,
-    },
+    .{ "mkdir", metadata.mkdir },
     .{
         "rm",
         rm,
@@ -2927,10 +2925,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
         "rmdir",
         rmdir,
     },
-    .{
-        "touch",
-        touch,
-    },
+    .{ "touch", metadata.touch },
     .{
         "cp",
         cp,
@@ -2939,18 +2934,13 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
         "mv",
         mv,
     },
-    .{
-        "ls",
-        ls,
-    },
-    .{
-        "chmod",
-        chmod,
-    },
+    .{ "ls", @import("ls.zig").ls },
+    .{ "chmod", metadata.chmod },
+    .{ "stat", metadata.stat },
     .{ "which", which },
-    .{ "realpath", realpath },
-    .{ "readlink", realpath },
-    .{ "ln", ln },
+    .{ "realpath", metadata.realpath },
+    .{ "readlink", metadata.readlink },
+    .{ "ln", metadata.ln },
     .{
         "mktemp",
         mktemp,
@@ -2975,14 +2965,8 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
         "tty",
         tty,
     },
-    .{
-        "chown",
-        chmod,
-    },
-    .{
-        "sync",
-        chmod,
-    },
+    .{ "chown", chown },
+    .{ "sync", chown },
 });
 
 const Flags = struct { set: std.StaticBitSet(128) = .empty, operands: []const Bytes };
@@ -3032,24 +3016,10 @@ pub fn volumeOp(sh: *Shell, r: @import("files").Request) Error!@import("files").
     var req = r;
     req.path = try sh.resolve(sh.alloc(), r.path);
     if (r.a.len > 0 and (r.op == .rename or r.op == .copy)) req.a = try sh.resolve(sh.alloc(), r.a);
+    if (Shell.writes(r.op) and r.time == null) req.time = sh.tick();
     var acc = sh.access;
     acc.cwd = sh.env.cwd;
     return tree.apply(acc, req);
-}
-
-fn mkdir(sh: *Shell, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len > 0);
-    const f = try flags(sh, argv);
-    const parents = f.set.isSet('p');
-    var status: u8 = 0;
-    for (f.operands) |path| {
-        if (parents and sh.isDir(sh.alloc(), path)) continue;
-        _ = volumeOp(sh, .{ .op = .mkdir, .path = path, .whole = parents }) catch |e| {
-            status = toolError(sh, "mkdir", path, if (e == error.Exists) error.Exists else e);
-        };
-    }
-    return status;
 }
 
 fn rm(sh: *Shell, argv: []const Bytes) Error!u8 {
@@ -3099,20 +3069,6 @@ fn rmdir(sh: *Shell, argv: []const Bytes) Error!u8 {
     for (f.operands) |path| {
         _ = volumeOp(sh, .{ .op = .remove, .path = path, .start = 4 }) catch |e| {
             status = toolError(sh, "rmdir", path, e);
-        };
-    }
-    return status;
-}
-
-fn touch(sh: *Shell, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len > 0);
-    const f = try flags(sh, argv);
-    var status: u8 = 0;
-    for (f.operands) |path| {
-        if (sh.exists(sh.alloc(), path)) continue;
-        _ = sh.fileOp(.append, path, "") catch |e| {
-            status = toolError(sh, "touch", path, e);
         };
     }
     return status;
@@ -3181,51 +3137,9 @@ fn mv(sh: *Shell, argv: []const Bytes) Error!u8 {
     return transferTool(sh, argv, .rename, "mv");
 }
 
-fn ls(sh: *Shell, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len > 0);
-    const f = try flags(sh, argv);
-    const a = sh.alloc();
-    const all = f.set.isSet('a');
-    const almost = f.set.isSet('A');
-    const operands = if (f.operands.len == 0) &[_]Bytes{"."} else f.operands;
-    var status: u8 = 0;
-    var files_out: std.ArrayList(Bytes) = .empty;
-    var dirs_out: std.ArrayList(Bytes) = .empty;
-    for (operands) |path| {
-        if (!sh.exists(a, path)) {
-            try sh.print(2, "ls: cannot access '{s}': No such file or directory\n", .{path});
-            status = 2;
-            continue;
-        }
-        if (sh.isDir(
-            a,
-            path,
-        ) and !f.set.isSet('d')) try dirs_out.append(
-            a,
-            path,
-        ) else try files_out.append(
-            a,
-            path,
-        );
-    }
-    std.mem.sort(Bytes, files_out.items, {}, lessThan);
-    for (files_out.items) |p| try sh.print(1, "{s}\n", .{p});
-    for (dirs_out.items, 0..) |dir, k| {
-        if (operands.len > 1) {
-            if (k > 0 or files_out.items.len > 0) try sh.write(1, "\n");
-            try sh.print(1, "{s}:\n", .{dir});
-        }
-        if (all) try sh.write(1, ".\n..\n");
-        for (try sh.listDir(a, dir)) |name| {
-            if (name[0] == '.' and !all and !almost) continue;
-            try sh.print(1, "{s}\n", .{name});
-        }
-    }
-    return status;
-}
-
-fn chmod(sh: *Shell, argv: []const Bytes) Error!u8 {
+/// `chown` and `sync`: the shell keeps one owner and writes through, so they check only that
+/// each operand exists.
+fn chown(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     assert(sh.frames.items.len > 0);
     const f = try flags(sh, argv);
@@ -3254,21 +3168,6 @@ fn which(sh: *Shell, argv: []const Bytes) Error!u8 {
         if (commandPath(sh, name)) |p| try sh.print(1, "{s}\n", .{p}) else status = 1;
     }
     return status;
-}
-
-fn realpath(sh: *Shell, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len > 0);
-    const f = try flags(sh, argv);
-    for (f.operands) |p| try sh.print(1, "{s}\n", .{try sh.resolve(sh.alloc(), p)});
-    return 0;
-}
-
-fn ln(sh: *Shell, argv: []const Bytes) Error!u8 {
-    assert(argv.len > 0);
-    assert(sh.frames.items.len > 0);
-    try sh.write(2, "ln: symbolic links are not supported\n");
-    return 1;
 }
 
 fn mktemp(sh: *Shell, argv: []const Bytes) Error!u8 {

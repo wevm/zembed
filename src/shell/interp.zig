@@ -121,6 +121,9 @@ pub const Options = struct {
 };
 
 /// A function: its body, its text, and the file that defined it, as `BASH_SOURCE` reports.
+/// The time one write takes on the shell's clock.
+const tick_ns: i64 = 1_000_000;
+
 pub const Function = struct {
     body: *const Command,
     source: Bytes,
@@ -374,6 +377,9 @@ pub const Shell = struct {
     last_bg: ?u32 = null,
     subshell: u32 = 0,
     random: u32 = 12345,
+    /// The shell's clock in nanoseconds since the epoch: the volume's clock, advanced by each
+    /// write and by `sleep`, so files written in turn have increasing times.
+    now: i64 = 0,
     tree: ?*files.Volume,
     access: files.Access,
     host: ?Host,
@@ -533,6 +539,37 @@ pub const Shell = struct {
         return std.mem.concat(a, u8, &.{ "/", joined });
     }
 
+    /// Advances the clock for a write and returns the time the write stamps.
+    pub fn tick(sh: *Shell) i64 {
+        assert(sh.frames.items.len <= max_frames);
+        const base = if (sh.tree) |t| @max(sh.now, t.now) else sh.now;
+        sh.now = base +| tick_ns;
+        assert(sh.now >= base);
+        return sh.now;
+    }
+
+    /// Whether an operation changes the volume, so it stamps the clock.
+    pub fn writes(op: files.Operation) bool {
+        return switch (op) {
+            .read, .text, .stat, .lstat, .list, .readlink, .glob, .scope => false,
+            else => true,
+        };
+    }
+
+    /// The entry a path names itself, a symbolic link rather than its target.
+    pub fn lstat(sh: *Shell, a: Allocator, path: Bytes) ?files.Reply {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.timeout_count <= max_timeouts);
+        const tree = sh.tree orelse return null;
+        const full = sh.resolve(a, path) catch return null;
+        if (std.mem.eql(
+            u8,
+            full,
+            "/dev/null",
+        ) or std.mem.eql(u8, full, "/dev")) return sh.stat(a, full);
+        return tree.apply(sh.access_(), .{ .op = .lstat, .path = full }) catch null;
+    }
+
     fn access_(sh: *Shell) files.Access {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -547,6 +584,17 @@ pub const Shell = struct {
         const tree = sh.tree orelse return error.Denied;
         const full = try sh.resolve(sh.alloc(), path);
         var req: files.Request = .{ .op = op, .path = full, .a = data };
+        if (writes(op)) req.time = sh.tick();
+        // A new file takes 0666 or a new directory 0777 less the umask. The volume creates
+        // them with 0644 and 0755, so only another umask changes the mode afterwards.
+        const creates = op == .put or op == .append or op == .create or op == .mkdir;
+        const fresh = creates and sh.env.umask != 0o022 and
+            (tree.apply(sh.access_(), .{ .op = .lstat, .path = full }) catch null) == null;
+        defer if (fresh) {
+            const base: u32 = if (op == .mkdir) 0o777 else 0o666;
+            const mode = base & ~sh.env.umask;
+            _ = tree.apply(sh.access_(), .{ .op = .chmod, .path = full, .start = mode }) catch {};
+        };
         if (op == .read) req.end = 64 << 20;
         if (op == .mkdir) req.whole = false;
         const reply = try tree.apply(sh.access_(), req);
