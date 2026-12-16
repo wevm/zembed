@@ -310,8 +310,6 @@ brush/compat/builtins/compgen/35 stdout
 brush/compat/builtins/compgen/40 status,stdout
 brush/compat/builtins/compgen/54 stdout
 brush/compat/builtins/compgen/55 status,stdout
-brush/compat/builtins/declare/76 stdout
-brush/compat/builtins/declare/77 stdout
 brush/compat/builtins/declare/85 stdout
 brush/compat/builtins/declare/98 stdout
 brush/compat/builtins/declare/112 stdout
@@ -525,15 +523,7 @@ brush/compat/simple_commands/9 stdout
 brush/compat/special_parameters/8 status,stdout
 brush/compat/special_parameters/34 stdout
 brush/compat/status/4 stdout
-brush/compat/variables/1 stdout
 brush/compat/variables/3 stdout
-brush/compat/variables/4 stdout
-brush/compat/variables/5 stdout
-brush/compat/variables/8 stdout
-brush/compat/variables/13 status,stdout
-brush/compat/variables/14 stdout
-brush/compat/variables/15 status,stdout
-brush/compat/variables/16 stdout
 brush/compat/well_known_vars/1 stdout
 brush/compat/well_known_vars/4 stdout
 brush/compat/well_known_vars/5 stdout

@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7517/8110 (92.6%). Stderr also matches in 7162.
+Matches bash 5.3: 7527/8110 (92.8%). Stderr also matches in 7172.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 7517/8110 (92.6%). Stderr also matches in 7162.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2476 | 2732 | 90.6% | 2297 |
-| brush | 3345 | 3645 | 91.7% | 3192 |
+| brush | 3355 | 3645 | 92.0% | 3202 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7517/8110 (92.6%). Stderr also matches in 7162.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6362 | 6803 | 93.5% | 6081 |
+| language | 6372 | 6803 | 93.6% | 6091 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 288 | 347 | 82.9% | 271 |
 | filesystem | 255 | 272 | 93.7% | 250 |
@@ -34,13 +34,11 @@ Matches bash 5.3: 7517/8110 (92.6%). Stderr also matches in 7162.
 | brush/compat/builtins/jobs | 8 | 17 | 47.0% | 8 |
 | brush/compat/builtins/kill | 26 | 35 | 74.2% | 21 |
 | brush/compat/builtins/trap | 113 | 122 | 92.6% | 111 |
-| brush/compat/variables | 8 | 17 | 47.0% | 8 |
 | oils/toysh-posix | 14 | 23 | 60.8% | 12 |
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
 | brush/compat/builtins/bind | 1 | 9 | 11.1% | 1 |
 | brush/compat/redirection | 40 | 48 | 83.3% | 38 |
 | oils/builtin-bind | 1 | 9 | 11.1% | 0 |
-| brush/compat/builtins/declare | 149 | 156 | 95.5% | 149 |
 | brush/compat/builtins/export | 38 | 45 | 84.4% | 38 |
 | brush/compat/path_search | 9 | 16 | 56.2% | 9 |
 | brush/compat/builtins/compgen | 68 | 74 | 91.8% | 67 |
@@ -54,6 +52,7 @@ Matches bash 5.3: 7517/8110 (92.6%). Stderr also matches in 7162.
 | utils/rg/basic | 31 | 37 | 83.7% | 31 |
 | agent/procs | 60 | 65 | 92.3% | 60 |
 | brush/compat/arguments | 93 | 98 | 94.8% | 87 |
+| brush/compat/builtins/declare | 151 | 156 | 96.7% | 151 |
 | brush/compat/builtins/exec | 13 | 18 | 72.2% | 11 |
 | brush/compat/errors | 77 | 82 | 93.9% | 73 |
 | brush/compat/functions | 19 | 24 | 79.1% | 19 |
@@ -186,6 +185,7 @@ Matches bash 5.3: 7517/8110 (92.6%). Stderr also matches in 7162.
 | brush/compat/patterns/patterns | 17 | 18 | 94.4% | 17 |
 | brush/compat/process | 0 | 1 | 0.0% | 0 |
 | brush/compat/status | 11 | 12 | 91.6% | 9 |
+| brush/compat/variables | 16 | 17 | 94.1% | 16 |
 | oils/alias | 47 | 48 | 97.9% | 43 |
 | oils/array-assign | 10 | 11 | 90.9% | 9 |
 | oils/array-assoc | 41 | 42 | 97.6% | 41 |

@@ -288,6 +288,42 @@ pub const Store = struct {
         return v;
     }
 
+    /// Makes `name` local, as `local -I` does: the new binding copies the value and
+    /// attributes of the one it shadows.
+    pub fn inherit(self: *Store, name: Bytes) Error!*Var {
+        assert(name.len <= max_len);
+        assert(self.depth > 0);
+        const fresh = !self.isLocal(name);
+        const v = try self.local(name);
+        if (!fresh) return v;
+        assert(self.saved.items.len > 0);
+        const prev = self.saved.items[self.saved.items.len - 1].previous orelse return v;
+        const value = try copyValue(self.gpa, prev.value);
+        self.freeValue(&v.value);
+        v.* = .{ .value = value, .attrs = prev.attrs };
+        return v;
+    }
+
+    /// Swaps the global binding of a name that a local shadows with the binding in effect,
+    /// so `declare -g` reaches the global. A second call swaps them back. Returns false when
+    /// no local shadows the name.
+    pub fn swapGlobal(self: *Store, name: Bytes) bool {
+        assert(name.len <= max_len);
+        assert(self.saved.items.len <= max_len);
+        const slot = for (self.saved.items) |*s| {
+            if (std.mem.eql(u8, s.name, name)) break s;
+        } else return false;
+        const entry = self.map.getPtr(name) orelse return false;
+        const blank: Var = .{ .value = .{ .scalar = &.{} }, .attrs = .{ .unset = true } };
+        const outer = slot.previous orelse blank;
+        const inner = entry.*;
+        entry.* = outer;
+        const plain = @as(u16, @bitCast(inner.attrs)) == @as(u16, @bitCast(blank.attrs)) and
+            inner.value == .scalar and inner.value.scalar.len == 0;
+        slot.previous = if (plain) null else inner;
+        return true;
+    }
+
     pub fn enter(self: *Store) void {
         assert(self.saved.items.len <= max_len);
         self.depth += 1;

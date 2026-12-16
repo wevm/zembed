@@ -1723,6 +1723,8 @@ const Attrs = struct {
     off: vars.Attrs = .{},
     print: bool = false,
     global: bool = false,
+    /// `local -I`: a new local starts with the value and attributes it shadows.
+    inherit: bool = false,
     functions: u8 = 0,
     /// `local -p` with no names: only the current function's locals.
     local_only: bool = false,
@@ -1753,7 +1755,7 @@ fn parseAttrs(sh: *Shell, name: Bytes, args: []const Bytes, out: *Attrs) ?u32 {
             // `+g`, `+f` and `+F` drop the mode their minus form selects.
             'g' => out.global = on,
             'f', 'F' => out.functions = if (on) c else 0,
-            'I' => {},
+            'I' => out.inherit = on,
             else => {
                 fail(sh, name, "{s}{c}: invalid option", .{ arg[0..1], c });
                 return null;
@@ -1804,10 +1806,7 @@ fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         fail(sh, name, "can only be used in a function", .{});
         return 1;
     }
-    const local = eql(
-        name,
-        "local",
-    ) or ((eql(
+    const local = (eql(name, "local") and !at.global) or ((eql(
         name,
         "declare",
     ) or eql(
@@ -1939,8 +1938,14 @@ fn declareOne(
             fail(sh, builtin, "{s}: readonly variable", .{name});
             return 1;
         };
-        _ = try sh.env.vars.local(name);
+        _ = if (at.inherit) try sh.env.vars.inherit(name) else try sh.env.vars.local(name);
     }
+    // bash's `declare -g` reaches past a local, but an element assignment stays on it.
+    const swapped = at.global and !local and subscripted == null and
+        sh.env.vars.swapGlobal(name);
+    defer if (swapped) {
+        _ = sh.env.vars.swapGlobal(name);
+    };
     const target = if (at.on.nameref or at.off.nameref) name else sh.target(name);
     const v = try sh.env.vars.ensure(target);
     if (v.attrs.readonly and (eq != null or at.off.readonly)) {
@@ -1987,8 +1992,6 @@ fn declareOne(
             error.Readonly => return 1,
             else => |err| return err,
         };
-    } else if (at.on.integer and v.value == .scalar and !v.attrs.unset) {
-        try sh.setVar(target, .{ .value = try sh.alloc().dupe(u8, v.value.scalar) });
     }
     return 0;
 }
