@@ -19,7 +19,11 @@
 //! outside the list fails or a listed case passes. `--update` rewrites the list and
 //! `tests/shell/score.md`, the recorded score.
 //!
-//! shellspec ROOT EXPECTED [--update] [--only PREFIX] [--jobs N]
+//! `--kcov DIR` starts each worker under kcov, which writes its share's line coverage of `src`
+//! to `DIR/worker-K`, and merges them into `DIR/all`. kcov follows no exec, so the parent cannot
+//! trace its workers.
+//!
+//! shellspec ROOT EXPECTED [--update] [--only PREFIX] [--jobs N] [--kcov DIR]
 //! shellspec --worker ROOT LIST OUT
 //! shellspec --case ROOT ID
 const std = @import("std");
@@ -1305,9 +1309,28 @@ const Options = struct {
     update: bool = false,
     only: Bytes = "",
     jobs: u32 = 2,
+    /// The directory of each worker's kcov report, or empty to run workers directly.
+    kcov: Bytes = "",
 };
 
 const Result = struct { pass: bool = false, stderr: bool = false, detail: Bytes = "not run" };
+
+/// Merges the workers' kcov reports into `DIR/all`, which the coverage job merges again.
+fn mergeCoverage(io: std.Io, arena: Allocator, options: Options) !void {
+    assert(options.kcov.len != 0);
+    var argv: std.ArrayList(Bytes) = .empty;
+    try argv.appendSlice(arena, &.{ "kcov", "--merge", try arena.print("{s}/all", .{options.kcov}) });
+    var k: u32 = 0;
+    while (k < options.jobs) : (k += 1) {
+        const dir = try arena.print("{s}/worker-{d}", .{ options.kcov, k });
+        std.Io.Dir.cwd().access(io, dir, .{}) catch continue;
+        try argv.append(arena, dir);
+    }
+    assert(argv.items.len >= 3);
+    if (argv.items.len == 3) return error.NoCoverage;
+    const result = try std.process.run(arena, io, .{ .argv = argv.items });
+    if (!result.term.success()) return error.CoverageMergeFailed;
+}
 
 const tick_ms = 100;
 /// Polls without progress before a worker's case counts as hung: 20 s.
@@ -1315,6 +1338,8 @@ const stall_ticks = 200;
 
 const Share = struct {
     ids: []const u32,
+    /// The worker's slot, which names its kcov report.
+    index: u32 = 0,
     done: u32 = 0,
     pid: std.c.pid_t = 0,
     list: Bytes = "",
@@ -1328,8 +1353,20 @@ fn startWorker(io: std.Io, arena: Allocator, options: Options, s: *Share) !void 
     var text: std.ArrayList(u8) = .empty;
     for (s.ids[s.done..]) |id| try text.print(arena, "{d}\n", .{id});
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = s.list, .data = text.items });
-    const argv = [_]Bytes{ options.self, "--worker", options.root, s.list, s.out };
-    const child = try std.process.spawn(io, .{ .argv = &argv });
+    var argv: std.ArrayList(Bytes) = .empty;
+    // kcov follows no exec, so each worker runs under its own kcov, which a restart extends.
+    if (options.kcov.len != 0) {
+        const src = try std.Io.Dir.cwd().realPathFileAlloc(io, "src", arena);
+        try argv.appendSlice(arena, &.{
+            "kcov",
+            try arena.print("--include-path={s}", .{src}),
+            "--exclude-pattern=.test.zig,test_host.zig",
+            try arena.print("{s}/worker-{d}", .{ options.kcov, s.index }),
+        });
+    }
+    try argv.appendSlice(arena, &.{ options.self, "--worker", options.root, s.list, s.out });
+    assert(argv.items.len >= 5);
+    const child = try std.process.spawn(io, .{ .argv = argv.items });
     s.pid = child.id.?;
     s.size = 0;
     s.stalled = 0;
@@ -1407,7 +1444,7 @@ fn drive(
             if (n % options.jobs == k) try ids.append(arena, @intCast(i));
             n += 1;
         };
-        s.* = .{ .ids = ids.items };
+        s.* = .{ .ids = ids.items, .index = @intCast(k) };
         s.list = try arena.print("{s}/list-{d}", .{ work, k });
         s.out = try arena.print("{s}/out-{d}", .{ work, k });
         if (s.ids.len == 0) continue;
@@ -1558,7 +1595,7 @@ pub fn main(init: std.process.Init) !void {
     }
     if (args.len == 4 and eql(args[1], "--case")) return showCase(io, arena, args[2], args[3]);
     if (args.len < 3) {
-        std.debug.print("usage: shellspec ROOT EXPECTED [--update] [--only P] [--jobs N]\n", .{});
+        std.debug.print("usage: shellspec ROOT EXPECTED [--update] [--only P] [--jobs N] [--kcov D]\n", .{});
         std.process.exit(2);
     }
     var options: Options = .{ .root = args[1], .expected = args[2], .self = args[0] };
@@ -1568,10 +1605,11 @@ pub fn main(init: std.process.Init) !void {
         if (i + 1 >= args.len) continue;
         if (std.mem.eql(u8, args[i], "--only")) options.only = args[i + 1];
         if (eql(args[i], "--jobs")) options.jobs = try std.fmt.parseInt(u32, args[i + 1], 10);
+        if (eql(args[i], "--kcov")) options.kcov = args[i + 1];
     }
     if (options.jobs == 0) return error.InvalidJobs;
     assert(options.jobs != 0);
-    assert(options.jobs != 0);
+    if (options.kcov.len != 0) try std.Io.Dir.cwd().createDirPath(io, options.kcov);
     if (options.update and options.only.len != 0) return error.UpdateNeedsWholeRun;
     const corpus = try load(io, arena, options.root);
     const groups_path = try std.fs.path.join(arena, &.{ options.root, "groups.txt" });
@@ -1585,6 +1623,7 @@ pub fn main(init: std.process.Init) !void {
         r.* = g.* != .skip and std.mem.startsWith(u8, c.id, options.only);
     }
     const results = try drive(io, arena, options, corpus, run);
+    if (options.kcov.len != 0) try mergeCoverage(io, arena, options);
     const score = try report(arena, corpus, groups, results);
     const headline = score[0 .. std.mem.find(u8, score, "\n## Categories") orelse score.len];
     std.debug.print("{s}\n", .{headline});

@@ -603,7 +603,18 @@ pub fn build(b: *std.Build) void {
         if (b.option(bool, "shell-update", "Rewrite the shell expected failures and score") orelse false) spec_run.addArg("--update");
         if (b.option([]const u8, "shell-only", "Run the shell cases whose id starts with PREFIX")) |prefix| spec_run.addArgs(&.{ "--only", prefix });
         if (b.option([]const u8, "shell-jobs", "Shell conformance workers (default 2)")) |jobs| spec_run.addArgs(&.{ "--jobs", jobs });
-        b.step("test:shell:conformance", "Run the shell cases against bash 5.3 goldens").dependOn(&spec_run.step);
+        // CI runs each suite's workers under kcov and uploads the report for the coverage job.
+        var spec_report: ?*std.Build.Step = null;
+        if (b.option(bool, "shell-kcov", "Run shell conformance workers under kcov") orelse false) {
+            spec_run.addArg("--kcov");
+            spec_report = &b.addInstallDirectory(.{
+                .source_dir = spec_run.addOutputDirectoryArg("shell-kcov").path(b, "all"),
+                .install_dir = .prefix,
+                .install_subdir = "coverage/shell",
+            }).step;
+        }
+        const conformance = b.step("test:shell:conformance", "Run the shell cases against bash 5.3 goldens");
+        conformance.dependOn(spec_report orelse &spec_run.step);
         const case_run = b.addRunArtifact(spec_exe);
         case_run.setCwd(b.path("."));
         case_run.has_side_effects = true;
