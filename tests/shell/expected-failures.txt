@@ -604,12 +604,6 @@ utils/nl/basic/8 status,stdout
 utils/nl/basic/9 status,stdout
 utils/nl/basic/11 status,stdout
 utils/nl/basic/12 stdout
-utils/paste/basic/0 status,stdout
-utils/paste/basic/1 status,stdout
-utils/paste/basic/2 status,stdout
-utils/paste/basic/5 status,stdout
-utils/paste/basic/9 status,stdout
-utils/paste/basic/10 status,stdout
 utils/printenv/basic/0 stdout
 utils/printenv/basic/1 stdout
 utils/printenv/basic/2 stdout

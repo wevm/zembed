@@ -11,9 +11,8 @@ const blank = " \t";
 const max_input = 16 << 20;
 
 pub const names = [_]Str{
-    "sort", "uniq", "wc",    "head",   "tail",     "tr",   "rev",
-    "tac",  "nl",   "paste", "expand", "unexpand", "fold", "column",
-    "fmt",
+    "sort", "uniq", "wc",     "head",     "tail", "tr",     "rev",
+    "tac",  "nl",   "expand", "unexpand", "fold", "column", "fmt",
 };
 
 fn eq(a: Str, b: Str) bool {
@@ -89,7 +88,6 @@ fn grammar(comptime name: Str) [2]Str {
     if (eq(name, "head") or eq(name, "tail")) return .{ "qz", "nc" };
     if (eq(name, "tr")) return .{ "cCdst", "" };
     if (eq(name, "nl")) return .{ "", "bnisvw" };
-    if (eq(name, "paste")) return .{ "sz", "d" };
     if (eq(name, "expand")) return .{ "i", "t" };
     if (eq(name, "unexpand")) return .{ "a", "t" };
     if (eq(name, "fold")) return .{ "bs", "w" };
@@ -128,7 +126,7 @@ fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
                 if (o.count == 2) return false;
                 assert(o.count != 2);
                 o.operands[o.count] = arg;
-            } else if (!eq(arg, "-") or (o.count != 0 and !eq(name, "paste"))) return false;
+            } else if (!eq(arg, "-") or o.count != 0) return false;
             o.count += 1;
             continue;
         }
@@ -210,9 +208,6 @@ fn validate(comptime name: Str, o: *Options) bool {
     } else if (comptime eq(name, "tr")) {
         var map: Translation = .{};
         return map.prepare(o);
-    } else if (comptime eq(name, "paste")) {
-        var list: Set = .{};
-        return list.expand(o.value('d', "\t"), true);
     } else if (comptime eq(name, "column")) {
         return o.flags['t'] and o.value('s', " ").len > 0;
     } else if (comptime eq(name, "nl")) {
@@ -272,8 +267,6 @@ fn execute(comptime name: Str, ctx: c.Context, o: *const Options) c.Error!u8 {
         try tac(ctx);
     } else if (comptime eq(name, "nl")) {
         try numbered(ctx, o);
-    } else if (comptime eq(name, "paste")) {
-        try paste(ctx, o);
     } else if (comptime eq(name, "expand") or eq(name, "unexpand")) {
         try tabs(ctx, o, comptime eq(name, "expand"));
     } else if (comptime eq(name, "fold")) {
@@ -624,12 +617,12 @@ const Set = struct {
         return true;
     }
 
-    fn expand(s: *Set, input: Str, delimiters: bool) bool {
+    fn expand(s: *Set, input: Str) bool {
         assert(s.len <= s.data.len);
         assert(input.len <= max_len);
         var rest = input;
         while (rest.len > 0) {
-            if (!delimiters and mem.startsWith(u8, rest, "[:")) {
+            if (mem.startsWith(u8, rest, "[:")) {
                 const class, rest = mem.cut(u8, rest[2..], ":]") orelse return false;
                 const before = s.len;
                 for (0..128) |i| {
@@ -640,9 +633,9 @@ const Set = struct {
                 assert(s.len != before);
                 continue;
             }
-            if (!delimiters and rest[0] == '[' and (has(rest, '*') or has(rest, '='))) return false;
+            if (rest[0] == '[' and (has(rest, '*') or has(rest, '='))) return false;
             const lo = decode(&rest) orelse return false;
-            if (!delimiters and rest.len > 1 and rest[0] == '-') {
+            if (rest.len > 1 and rest[0] == '-') {
                 rest = rest[1..];
                 const hi = decode(&rest) orelse return false;
                 if (hi < lo) return false;
@@ -711,7 +704,7 @@ const Translation = struct {
         }
         var a: Set = .{};
         var b: Set = .{};
-        if (!a.expand(o.operands[0], false) or !b.expand(o.operands[1], false)) return false;
+        if (!a.expand(o.operands[0]) or !b.expand(o.operands[1])) return false;
         if (o.flags['c'] or o.flags['C']) {
             var inv: Set = .{};
             for (0..256) |i| {
@@ -828,31 +821,6 @@ fn numbered(ctx: c.Context, o: *const Options) c.Error!void {
         try ctx.out.writeAll(line);
         try ctx.out.writeByte('\n');
     }
-}
-
-fn paste(ctx: c.Context, o: *const Options) c.Error!void {
-    assert(ctx.args.len <= max_len);
-    assert(ctx.stdin.len <= max_len);
-    var list: Set = .{};
-    if (!list.expand(o.value('d', "\t"), true)) return error.Unsupported;
-    if (list.len == 0) _ = list.append(0);
-    const serial = o.flags['s'];
-    const columns = @max(1, o.count);
-    var it = Lines{ .rest = ctx.stdin, .end = o.end };
-    var i: u32 = 0;
-    while (it.rest.len != 0 or (!serial and i != 0)) {
-        if (i != 0) {
-            const delim = list.data[(i - 1) % list.len];
-            if (delim != 0) try ctx.out.writeByte(delim);
-        }
-        try ctx.out.writeAll(it.next() orelse "");
-        i += 1;
-        if (!serial and i == columns) {
-            try ctx.out.writeByte(o.end);
-            i = 0;
-        }
-    }
-    if (serial) try ctx.out.splatByteAll(o.end, columns);
 }
 
 fn tabs(ctx: c.Context, o: *const Options, expand: bool) c.Error!void {
