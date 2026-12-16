@@ -3233,6 +3233,8 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
+        // The expressions read the line of the `for`, not of the body that ran last.
+        sh.line = x.cmd.line;
         // Each nonempty expression first runs the DEBUG trap, as bash's eval_arith_for_expr
         // does: steps 0, 1 and 2 run the trap, and 5, 6 and 7 evaluate.
         switch (x.step) {
@@ -3484,6 +3486,8 @@ pub const Shell = struct {
         assert(raw.len <= std.math.maxInt(u32));
         const eq = assignEq(raw) orelse return raw;
         const value = raw[eq + 1 ..];
+        // A compound value leaves the name alone in `$_`, as bash's declaration does.
+        if (value.len > 0 and value[0] == '(') return std.mem.trimEnd(u8, raw[0..eq], "+");
         const plain = std.mem.findAny(u8, value, "`(") == null;
         if (!plain) return raw;
         const a = sh.alloc();

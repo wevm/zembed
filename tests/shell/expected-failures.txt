@@ -232,8 +232,6 @@ oils/vars-special/2 stdout,files
 oils/vars-special/4 stdout
 oils/vars-special/5 stdout
 oils/vars-special/15 stdout
-oils/vars-special/28 stdout
-oils/vars-special/37 stdout
 oils/whitespace/0 status
 oils/whitespace/1 stdout
 oils/whitespace/3 status
