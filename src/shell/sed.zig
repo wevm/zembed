@@ -43,6 +43,8 @@ const Cmd = struct {
     /// Whether a range is open, and the line that ends a `+N` or `~N` range.
     active: bool = false,
     end: u64 = 0,
+    /// The width of an `l N` command.
+    width: ?u64 = null,
 };
 
 /// The options of one `sed` command.
@@ -56,6 +58,8 @@ const Options = struct {
     script: std.ArrayList(u8) = .empty,
     has_script: bool = false,
     files: std.ArrayList(Bytes) = .empty,
+    /// The width `l` wraps at, which `-l N` sets. Zero and one never wrap.
+    line_length: u64 = 70,
 };
 
 fn fail(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
@@ -75,6 +79,8 @@ const Parser = struct {
     cmds: std.ArrayList(Cmd) = .empty,
     blocks: std.ArrayList(u32) = .empty,
     last_re: ?regex.Regex = null,
+    /// The message of a failure other than an unknown command.
+    message: ?Bytes = null,
 
     fn peek(p: *Parser) u8 {
         assert(p.i <= p.src.len);
@@ -138,7 +144,7 @@ const Parser = struct {
         if (text.len == 0) return null;
         const a = p.sh.alloc();
         const ere = if (p.o.extended) text else try regex.fromBasic(a, text);
-        const translated = try escapes(a, ere);
+        const translated = try escapes(a, ere, true);
         const re = regex.compile(a, translated, fold) catch return error.Bad;
         p.last_re = re;
         return re;
@@ -194,31 +200,71 @@ fn bracketEnd(src: Bytes, open: u32) u32 {
     return @intCast(src.len);
 }
 
-/// Turns `\n` and `\t` in an expression into the bytes they name.
-fn escapes(a: Allocator, text: Bytes) Error!Bytes {
+/// A byte an escape names and how many bytes after the backslash it spans.
+const Escaped = struct { byte: u8, len: u32 };
+
+/// Decodes the escape after a backslash at `text[at]`, as GNU sed's convert_number and
+/// normalize_text read `\a`, `\f`, `\n`, `\r`, `\t`, `\v`, `\cX`, `\dNNN`, `\oNNN`
+/// and `\xHH`. Returns null for any other escape.
+fn escaped(text: Bytes, at: u32) ?Escaped {
+    assert(at < text.len);
+    assert(text.len <= max_len);
+    const simple: ?u8 = switch (text[at]) {
+        'a' => 7,
+        'f' => 12,
+        'n' => '\n',
+        'r' => '\r',
+        't' => '\t',
+        'v' => 11,
+        else => null,
+    };
+    if (simple) |b| return .{ .byte = b, .len = 1 };
+    if (text[at] == 'c' and at + 1 < text.len) {
+        return .{ .byte = std.ascii.toUpper(text[at + 1]) ^ 0x40, .len = 2 };
+    }
+    const base: u8, const most: u32 = switch (text[at]) {
+        'd' => .{ 10, 3 },
+        'o' => .{ 8, 3 },
+        'x' => .{ 16, 2 },
+        else => return null,
+    };
+    var value: u32 = 0;
+    var k: u32 = 0;
+    while (k < most and at + 1 + k < text.len) : (k += 1) {
+        const digit = std.fmt.charToDigit(text[at + 1 + k], base) catch break;
+        value = value * base + digit;
+    }
+    if (k == 0) return null;
+    return .{ .byte = @truncate(value), .len = 1 + k };
+}
+
+/// Turns the escapes of an expression or a `y` string into the bytes they name.
+fn escapes(a: Allocator, text: Bytes, expression: bool) Error!Bytes {
     assert(text.len <= max_len);
     if (std.mem.findScalar(u8, text, '\\') == null) return text;
     var out: std.ArrayList(u8) = .empty;
     var i: u32 = 0;
     while (i < text.len) : (i += 1) {
         if (text[i] == '\\' and i + 1 < text.len) {
-            const n = text[i + 1];
-            i += 1;
-            switch (n) {
-                'n' => try out.append(a, '\n'),
-                't' => try out.append(a, '\t'),
-                else => try out.appendSlice(a, &.{ '\\', n }),
-            }
+            const e = escaped(text, i + 1) orelse {
+                try out.appendSlice(a, text[i .. i + 2]);
+                i += 1;
+                continue;
+            };
+            i += e.len;
+            // GNU sed reads a produced operator as the operator, but keeps a backslash.
+            if (expression and e.byte == '\\') try out.append(a, '\\');
+            try out.append(a, e.byte);
             continue;
         }
         try out.append(a, text[i]);
         assert(out.items.len > 0);
     }
-    assert(out.items.len <= text.len);
     return out.items;
 }
 
-fn parseScript(sh: *Shell, o: *const Options) Error!?[]Cmd {
+/// Parses the script. Returns null after a message, with the exit status in `status`.
+fn parseScript(sh: *Shell, o: *const Options, status: *u8) Error!?[]Cmd {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     var p: Parser = .{ .sh = sh, .o = o, .src = o.script.items };
@@ -230,7 +276,8 @@ fn parseScript(sh: *Shell, o: *const Options) Error!?[]Cmd {
             error.Bad => false,
             else => return e,
         })) {
-            _ = fail(sh, "-e expression #1, char {d}: {s}", .{ p.i, "unknown command" });
+            const message = p.message orelse "unknown command";
+            _ = fail(sh, "-e expression #1, char {d}: {s}", .{ p.i, message });
             return null;
         }
     }
@@ -238,7 +285,10 @@ fn parseScript(sh: *Shell, o: *const Options) Error!?[]Cmd {
         _ = fail(sh, "-e expression #1, char 0: unmatched `{{'", .{});
         return null;
     }
-    try resolveLabels(sh, p.cmds.items) orelse return null;
+    try resolveLabels(sh, p.cmds.items) orelse {
+        status.* = 4;
+        return null;
+    };
     return p.cmds.items;
 }
 
@@ -254,7 +304,8 @@ fn resolveLabels(sh: *Shell, cmds: []Cmd) Error!?void {
         const at = for (cmds, 0..) |d, k| {
             if (d.op == ':' and std.mem.eql(u8, d.text, c.text)) break k;
         } else {
-            _ = fail(sh, "-e expression #1, char 0: can't find label for jump to `{s}'", .{c.text});
+            // GNU sed's check_final_program panics, which exits 4.
+            _ = fail(sh, "can't find label for jump to `{s}'", .{c.text});
             return null;
         };
         c.target = @intCast(at);
@@ -276,15 +327,28 @@ fn parseOne(p: *Parser) Error!bool {
         } else cmd.a2 = (try p.address()) orelse return false;
     }
     p.skipSpace();
-    while (p.peek() == '!') {
+    if (p.peek() == '!') {
         cmd.negate = true;
         p.i += 1;
         p.skipSpace();
+        if (p.peek() == '!') {
+            p.i += 1;
+            p.message = "multiple `!'s";
+            return false;
+        }
     }
     if (p.i >= p.src.len) return false;
     assert(p.i < p.src.len);
     cmd.op = p.src[p.i];
     p.i += 1;
+    // GNU sed's compile.c refuses addresses that a command cannot take.
+    if (cmd.a1 != null) p.message = switch (cmd.op) {
+        '#' => "comments don't accept any addresses",
+        ':' => ": doesn't want any addresses",
+        'q', 'Q' => if (cmd.a2 != null) "command only uses one address" else null,
+        else => null,
+    };
+    if (p.message != null) return false;
     return finishCmd(p, &cmd);
 }
 
@@ -299,7 +363,11 @@ fn finishCmd(p: *Parser, cmd: *Cmd) Error!bool {
             p.cmds.items[open].target = @intCast(p.cmds.items.len);
             return true;
         },
-        '=', 'd', 'D', 'g', 'G', 'h', 'H', 'l', 'n', 'N', 'p', 'P', 'x', 'z', 'F' => {},
+        '=', 'd', 'D', 'g', 'G', 'h', 'H', 'n', 'N', 'p', 'P', 'x', 'z', 'F' => {},
+        'l' => {
+            p.skipSpace();
+            if (std.ascii.isDigit(p.peek())) cmd.width = p.number();
+        },
         'q', 'Q' => {
             p.skipSpace();
             cmd.exit = @truncate(p.number());
@@ -316,6 +384,7 @@ fn finishCmd(p: *Parser, cmd: *Cmd) Error!bool {
             cmd.text = label(p);
         },
         'r', 'R', 'w', 'W' => cmd.file = fileArg(p),
+        'e' => cmd.text = fileArg(p),
         's' => return parseSubst(p, cmd),
         'y' => return parseY(p, cmd),
         '#' => {
@@ -324,8 +393,21 @@ fn finishCmd(p: *Parser, cmd: *Cmd) Error!bool {
         },
         else => return false,
     }
+    const plain = std.mem.findScalar(u8, "=dDgGhHnNpPxzFqQl", cmd.op) != null;
+    if (plain and !commandEnd(p)) return false;
     try p.cmds.append(a, cmd.*);
     return true;
+}
+
+/// Whether only blanks stand before the end of a command. Otherwise sets GNU sed's message.
+fn commandEnd(p: *Parser) bool {
+    assert(p.i <= p.src.len);
+    assert(p.src.len <= max_len);
+    p.skipSpace();
+    if (p.i >= p.src.len or std.mem.findScalar(u8, "\n;}#", p.src[p.i]) != null) return true;
+    p.i += 1;
+    p.message = "extra characters after command";
+    return false;
 }
 
 fn label(p: *Parser) Bytes {
@@ -417,6 +499,16 @@ fn parseSubst(p: *Parser, cmd: *Cmd) Error!bool {
     }
     cmd.re = try p.compileRe(pattern, fold);
     if (cmd.re == null and p.last_re == null) return error.Bad;
+    const groups = (cmd.re orelse p.last_re.?).groups;
+    var k: u32 = 0;
+    while (k + 1 < cmd.replacement.len) : (k += 1) {
+        if (cmd.replacement[k] != '\\') continue;
+        k += 1;
+        const c = cmd.replacement[k];
+        if (c < '1' or c > '9' or c - '0' <= groups) continue;
+        p.message = try a.print("invalid reference \\{c} on `s' command's RHS", .{c});
+        return false;
+    }
     try p.cmds.append(a, cmd.*);
     return true;
 }
@@ -428,8 +520,8 @@ fn parseY(p: *Parser, cmd: *Cmd) Error!bool {
     assert(p.i < p.src.len);
     const delim = p.src[p.i];
     p.i += 1;
-    const from = try escapes(p.sh.alloc(), (try p.delimited(delim)) orelse return false);
-    const to = try escapes(p.sh.alloc(), (try p.delimited(delim)) orelse return false);
+    const from = try escapes(p.sh.alloc(), (try p.delimited(delim)) orelse return false, false);
+    const to = try escapes(p.sh.alloc(), (try p.delimited(delim)) orelse return false, false);
     const from_len = std.unicode.utf8CountCodepoints(from) catch from.len;
     const to_len = std.unicode.utf8CountCodepoints(to) catch to.len;
     if (from_len != to_len) {
@@ -444,7 +536,19 @@ fn parseY(p: *Parser, cmd: *Cmd) Error!bool {
 }
 
 /// One input stream: its lines, and whether its last line ended without a newline.
-const Input = struct { lines: []const Bytes, bare_end: bool, name: Bytes };
+const Input = struct {
+    lines: []const Bytes,
+    bare_end: bool,
+    name: Bytes,
+    /// The first line of each file in a joined stream, for `F`.
+    bounds: []const Bound = &.{},
+};
+
+/// Where a file starts in a joined stream.
+const Bound = struct { line: u32, name: Bytes };
+
+/// A file that `R` reads one line at a time.
+const Reader = struct { path: Bytes, data: Bytes, pos: u32 = 0 };
 
 /// The state of a run over one input stream.
 const Exec = struct {
@@ -455,6 +559,8 @@ const Exec = struct {
     pos: u32 = 0,
     lineno: u64 = 0,
     out: *std.ArrayList(u8),
+    /// The command's standard output, which `w /dev/stdout` writes to.
+    stdout: *std.ArrayList(u8),
     pattern: std.ArrayList(u8) = .empty,
     hold: std.ArrayList(u8) = .empty,
     queue: std.ArrayList(u8) = .empty,
@@ -463,6 +569,9 @@ const Exec = struct {
     quit: ?u8 = null,
     writes: *std.ArrayList(Write),
     delim: u8 = '\n',
+    /// The last output lacked its newline, which the next output writes first.
+    missing: bool = false,
+    readers: std.ArrayList(Reader) = .empty,
 
     fn isLast(x: *const Exec) bool {
         assert(x.sh.frames.items.len <= interp.max_frames);
@@ -474,8 +583,22 @@ const Exec = struct {
         assert(x.sh.frames.items.len <= interp.max_frames);
         assert(text.len <= max_len);
         const a = x.sh.alloc();
+        // GNU sed's output_missing_newline ends a bare last line before more output.
+        if (x.missing) try x.out.append(a, x.delim);
         try x.out.appendSlice(a, text);
         if (newline) try x.out.append(a, x.delim);
+        x.missing = !newline;
+    }
+
+    /// The name of the file the current line came from.
+    fn fileName(x: *const Exec) Bytes {
+        assert(x.pos <= x.input.lines.len);
+        assert(x.input.bounds.len <= x.input.lines.len + 1);
+        var name = x.input.name;
+        for (x.input.bounds) |b| if (b.line < x.pos) {
+            name = b.name;
+        };
+        return name;
     }
 
     /// Prints the pattern space, without the newline the last input line lacked.
@@ -531,7 +654,9 @@ fn selectRange(x: *Exec, cmd: *Cmd) Error!bool {
         if (a2 == .line and x.lineno > a2.line) return matchAddr(x, a1);
         return true;
     }
+    // Address 0 opens the range before the first line, and only there.
     const zero = a1 == .line and a1.line == 0;
+    if (zero and x.lineno != 1) return false;
     if (!zero and !try matchAddr(x, a1)) return false;
     cmd.active = true;
     switch (a2) {
@@ -602,12 +727,13 @@ fn replacement(
                     try caseApply(a, out, s[span.start..span.end], mode, &once);
                 };
             },
-            'n' => try out.append(a, '\n'),
-            't' => try out.append(a, '\t'),
             'L', 'U' => mode = n,
             'E' => mode = 0,
             'l', 'u' => once = n,
-            else => try caseApply(a, out, &.{n}, mode, &once),
+            else => if (escaped(repl, i)) |e| {
+                try out.append(a, e.byte);
+                i += e.len - 1;
+            } else try caseApply(a, out, &.{n}, mode, &once),
         }
     }
 }
@@ -646,7 +772,21 @@ fn substitute(x: *Exec, cmd: *const Cmd) Error!bool {
     if (!done) return false;
     try out.appendSlice(a, s[copied..]);
     x.pattern = out;
+    if (cmd.eval) try runPattern(x);
     return true;
+}
+
+/// Runs the pattern space as a command and replaces it with the output, less one final
+/// newline, as `e` and the `e` flag of `s` do.
+fn runPattern(x: *Exec) Error!void {
+    assert(x.sh.frames.items.len <= interp.max_frames);
+    assert(x.pattern.items.len <= max_len);
+    const a = x.sh.alloc();
+    const r = try x.sh.runSync(a, x.pattern.items, "");
+    const out = r.stdout;
+    const trimmed = if (out.len > 0 and out[out.len - 1] == '\n') out[0 .. out.len - 1] else out;
+    x.pattern = .empty;
+    try x.pattern.appendSlice(a, trimmed);
 }
 
 fn transliterate(x: *Exec, cmd: *const Cmd) void {
@@ -657,10 +797,12 @@ fn transliterate(x: *Exec, cmd: *const Cmd) void {
     }
 }
 
-fn listLine(x: *Exec) Error!void {
+fn listLine(x: *Exec, cmd: *const Cmd) Error!void {
     assert(x.sh.frames.items.len <= interp.max_frames);
     assert(x.pattern.items.len <= max_len);
     const a = x.sh.alloc();
+    const wrap = cmd.width orelse x.o.line_length;
+    const limit: u64 = if (wrap <= 1) std.math.maxInt(u64) else wrap - 1;
     var line: std.ArrayList(u8) = .empty;
     var width: u32 = 0;
     for (x.pattern.items) |c| {
@@ -675,7 +817,7 @@ fn listLine(x: *Exec) Error!void {
             '\x0b' => "\\v",
             else => if (c < 0x20 or c >= 0x7f) try a.print("\\{o:0>3}", .{c}) else &[_]u8{c},
         };
-        if (width + piece.len > 69) {
+        if (width + piece.len > limit) {
             try line.appendSlice(a, "\\\n");
             width = 0;
         }
@@ -691,7 +833,11 @@ fn writeTo(x: *Exec, path: Bytes, text: Bytes) Error!void {
     assert(path.len <= max_len);
     assert(text.len <= max_len);
     const a = x.sh.alloc();
-    if (std.mem.eql(u8, path, "/dev/stdout")) return x.emit(text, true);
+    if (std.mem.eql(u8, path, "/dev/stdout")) {
+        // Under `-i` the output goes to the file, and /dev/stdout still names sed's stdout.
+        try x.stdout.appendSlice(a, text);
+        return x.stdout.append(a, x.delim);
+    }
     if (std.mem.eql(u8, path, "/dev/stderr")) {
         try x.sh.write(2, try a.print("{s}\n", .{text}));
         return;
@@ -769,7 +915,14 @@ fn step2(x: *Exec, cmd: *const Cmd) Error!Flow {
     assert(x.pattern.items.len <= max_len);
     const a = x.sh.alloc();
     switch (cmd.op) {
-        'l' => try listLine(x),
+        'l' => try listLine(x, cmd),
+        'e' => if (cmd.text.len == 0) try runPattern(x) else {
+            // The command's output goes out at once, before the pattern space.
+            const r = try x.sh.runSync(a, cmd.text, "");
+            if (x.missing) try x.out.append(a, x.delim);
+            x.missing = false;
+            try x.out.appendSlice(a, r.stdout);
+        },
         'p' => try x.emitPattern(),
         'P' => {
             const nl = std.mem.findScalar(u8, x.pattern.items, '\n') orelse x.pattern.items.len;
@@ -809,11 +962,30 @@ fn step2(x: *Exec, cmd: *const Cmd) Error!Flow {
             try x.queue.appendSlice(a, data);
             assert(x.queue.items.len >= data.len);
         },
-        'F' => try x.emit(x.input.name, true),
-        'R' => {},
+        'F' => try x.emit(x.fileName(), true),
+        'R' => try readOne(x, cmd.file),
         else => unreachable,
     }
     return .next;
+}
+
+/// Queues the next line of `path` for `R`, which reads nothing past its end.
+fn readOne(x: *Exec, path: Bytes) Error!void {
+    assert(path.len <= max_len);
+    assert(x.readers.items.len <= max_len);
+    const a = x.sh.alloc();
+    const r = for (x.readers.items) |*r| {
+        if (std.mem.eql(u8, r.path, path)) break r;
+    } else blk: {
+        const data = x.sh.readPath(a, path) catch "";
+        try x.readers.append(a, .{ .path = path, .data = data });
+        break :blk &x.readers.items[x.readers.items.len - 1];
+    };
+    if (r.pos >= r.data.len) return;
+    const end = std.mem.findScalarPos(u8, r.data, r.pos, '\n') orelse r.data.len;
+    try x.queue.appendSlice(a, r.data[r.pos..end]);
+    try x.queue.append(a, '\n');
+    r.pos = @intCast(@min(end + 1, r.data.len));
 }
 
 fn readLine(x: *Exec, append: bool) Error!void {
@@ -832,6 +1004,9 @@ fn readLine(x: *Exec, append: bool) Error!void {
 fn flushQueue(x: *Exec) Error!void {
     assert(x.sh.frames.items.len <= interp.max_frames);
     assert(x.pattern.items.len <= max_len);
+    if (x.queue.items.len == 0) return;
+    if (x.missing) try x.out.append(x.sh.alloc(), x.delim);
+    x.missing = false;
     try x.out.appendSlice(x.sh.alloc(), x.queue.items);
     x.queue = .empty;
 }
@@ -861,6 +1036,19 @@ fn runStream(x: *Exec) Error!void {
         if (x.quit != null) return;
         assert(x.quit == null);
     }
+}
+
+/// The name `-i SUFFIX` keeps the original under: the file's name with SUFFIX added, or
+/// SUFFIX with each `*` replaced by the file's base name, in the file's directory.
+fn backupName(a: Allocator, path: Bytes, suffix: Bytes) Error!Bytes {
+    assert(path.len > 0);
+    assert(suffix.len > 0);
+    if (std.mem.findScalar(u8, suffix, '*') == null) return a.print("{s}{s}", .{ path, suffix });
+    const slash = std.mem.findScalarLast(u8, path, '/');
+    const dir = if (slash) |k| path[0 .. k + 1] else "";
+    const base = if (slash) |k| path[k + 1 ..] else path;
+    const name = try std.mem.replaceOwned(u8, a, suffix, "*", base);
+    return std.mem.concat(a, u8, &.{ dir, name });
 }
 
 fn split(a: Allocator, data: Bytes, delim: u8, name: Bytes) Error!Input {
@@ -895,6 +1083,15 @@ fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
             continue;
         }
         const next: ?Bytes = if (i + 1 < argv.len) argv[i + 1] else null;
+        // psh's D016 takes BSD's `-i ''` and `-i .bak` when a script follows the suffix.
+        if (std.mem.eql(u8, arg, "-i") and i + 2 < argv.len) {
+            const word = next.?;
+            if (word.len == 0 or word[0] == '.') {
+                o.in_place = word;
+                i += 1;
+                continue;
+            }
+        }
         const used = (try option(sh, o, arg, next)) orelse return 1;
         i += used;
     }
@@ -915,41 +1112,52 @@ fn addScript(sh: *Shell, o: *Options, text: Bytes) Error!void {
     o.has_script = true;
 }
 
+/// Reads one long option. Returns the number of extra arguments it took, or null after an
+/// error.
+fn longOption(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
+    assert(arg.len > 2);
+    assert(std.mem.startsWith(u8, arg, "--"));
+    const eq = std.mem.findScalar(u8, arg, '=');
+    const name = arg[2 .. eq orelse arg.len];
+    assert(name.len <= arg.len);
+    const value = if (eq) |e| arg[e + 1 ..] else null;
+    const taken: u32 = if (value == null) 1 else 0;
+    const eql = std.mem.eql;
+    if (eql(u8, name, "quiet") or eql(u8, name, "silent")) {
+        o.quiet = true;
+    } else if (eql(u8, name, "regexp-extended")) {
+        o.extended = true;
+    } else if (eql(u8, name, "separate")) {
+        o.separate = true;
+    } else if (eql(u8, name, "null-data")) {
+        o.null_data = true;
+    } else if (eql(u8, name, "posix")) {
+        o.posix = true;
+    } else if (eql(u8, name, "line-length")) {
+        const text = value orelse next orelse return null;
+        o.line_length = std.fmt.parseInt(u64, text, 10) catch 70;
+        return taken;
+    } else if (eql(u8, name, "in-place")) {
+        o.in_place = value orelse "";
+    } else if (eql(u8, name, "expression")) {
+        try addScript(sh, o, value orelse next orelse return null);
+        return taken;
+    } else if (eql(u8, name, "file")) {
+        const path = value orelse next orelse return null;
+        try addScript(sh, o, try scriptFile(sh, path) orelse return null);
+        return taken;
+    } else if (!ignoredLong(name)) {
+        _ = fail(sh, "unknown option -- '{s}'", .{name});
+        return null;
+    }
+    return 0;
+}
+
 /// Reads one option. Returns the number of extra arguments it took, or null after an error.
 fn option(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
-    if (std.mem.startsWith(u8, arg, "--")) {
-        const eq = std.mem.findScalar(u8, arg, '=');
-        const name = arg[2 .. eq orelse arg.len];
-        assert(name.len <= arg.len);
-        const value = if (eq) |e| arg[e + 1 ..] else null;
-        const eql = std.mem.eql;
-        if (eql(u8, name, "quiet") or eql(u8, name, "silent")) {
-            o.quiet = true;
-        } else if (eql(u8, name, "regexp-extended")) {
-            o.extended = true;
-        } else if (eql(u8, name, "separate")) {
-            o.separate = true;
-        } else if (eql(u8, name, "null-data")) {
-            o.null_data = true;
-        } else if (eql(u8, name, "posix")) {
-            o.posix = true;
-        } else if (eql(u8, name, "in-place")) {
-            o.in_place = value orelse "";
-        } else if (eql(u8, name, "expression")) {
-            try addScript(sh, o, value orelse next orelse return null);
-            return if (value == null) 1 else 0;
-        } else if (eql(u8, name, "file")) {
-            const path = value orelse next orelse return null;
-            try addScript(sh, o, try scriptFile(sh, path) orelse return null);
-            return if (value == null) 1 else 0;
-        } else if (!ignoredLong(name)) {
-            _ = fail(sh, "unknown option -- '{s}'", .{name});
-            return null;
-        }
-        return 0;
-    }
+    if (std.mem.startsWith(u8, arg, "--")) return longOption(sh, o, arg, next);
     var k: u32 = 1;
     while (k < arg.len) : (k += 1) {
         const c = arg[k];
@@ -962,6 +1170,18 @@ fn option(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
             'i' => {
                 o.in_place = arg[k + 1 ..];
                 return 0;
+            },
+            'l' => {
+                const attached = k + 1 < arg.len;
+                const v = if (attached) arg[k + 1 ..] else next orelse {
+                    _ = fail(sh, "option requires an argument -- '{c}'", .{c});
+                    return null;
+                };
+                o.line_length = std.fmt.parseInt(u64, v, 10) catch {
+                    _ = fail(sh, "invalid line length: {s}", .{v});
+                    return null;
+                };
+                return if (attached) 0 else 1;
             },
             'e', 'f' => {
                 const attached = k + 1 < arg.len;
@@ -1000,6 +1220,26 @@ fn scriptFile(sh: *Shell, path: Bytes) Error!?Bytes {
     return std.mem.trimEnd(u8, data, "\n");
 }
 
+/// Runs the script over one file on its own, as `-s` and `-i` do, and writes an edited
+/// file back under `-i`.
+fn runSeparate(x: *Exec, f: Bytes, data: Bytes) Error!void {
+    assert(f.len > 0);
+    assert(data.len <= max_len);
+    const a = x.sh.alloc();
+    x.input = try split(a, data, x.delim, f);
+    x.pos = 0;
+    // Each separate file counts its lines from one.
+    x.lineno = 0;
+    const suffix = x.o.in_place orelse return runStream(x);
+    const saved = x.out;
+    var file_out: std.ArrayList(u8) = .empty;
+    x.out = &file_out;
+    defer x.out = saved;
+    try runStream(x);
+    if (suffix.len > 0) _ = x.sh.fileOp(.put, try backupName(a, f, suffix), data) catch {};
+    _ = x.sh.fileOp(.put, f, file_out.items) catch {};
+}
+
 /// The `sed` tool.
 pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(sh.frames.items.len <= interp.max_frames);
@@ -1007,7 +1247,13 @@ pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
     const a = sh.alloc();
     var o: Options = .{};
     if (try parseArgs(sh, argv, &o)) |status| return status;
-    const cmds = (try parseScript(sh, &o)) orelse return 1;
+    // A script whose first line is `#n` alone runs as `-n` does.
+    const script = o.script.items;
+    if (std.mem.startsWith(u8, script, "#n") and (script.len == 2 or script[2] == '\n')) {
+        o.quiet = true;
+    }
+    var refused: u8 = 1;
+    const cmds = (try parseScript(sh, &o, &refused)) orelse return refused;
     var out: std.ArrayList(u8) = .empty;
     var writes: std.ArrayList(Write) = .empty;
     for (cmds) |c| if ((c.op == 'w' or c.op == 'W') and c.file.len > 0) {
@@ -1015,15 +1261,22 @@ pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
     };
     const delim: u8 = if (o.null_data) 0 else '\n';
     var status: u8 = 0;
+    if (o.files.items.len == 0 and o.in_place != null) {
+        _ = fail(sh, "no input files", .{});
+        return 4;
+    }
     if (o.files.items.len == 0) try o.files.append(a, "-");
     const each = o.in_place != null or o.separate;
     var joined: std.ArrayList(u8) = .empty;
+    var bounds: std.ArrayList(Bound) = .empty;
+    var lines: u32 = 0;
     var x: Exec = .{
         .sh = sh,
         .o = &o,
         .cmds = cmds,
         .input = .{ .lines = &.{}, .bare_end = false, .name = "-" },
         .out = &out,
+        .stdout = &out,
         .writes = &writes,
         .delim = delim,
     };
@@ -1034,32 +1287,23 @@ pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
             continue;
         };
         if (!each) {
+            try bounds.append(a, .{ .line = lines, .name = f });
+            lines += @intCast(std.mem.count(u8, data, &.{delim}));
+            if (data.len > 0 and data[data.len - 1] != delim) lines += 1;
             try joined.appendSlice(a, data);
             assert(joined.items.len >= data.len);
             if (data.len > 0 and data[data.len - 1] != delim) try joined.append(a, delim);
             x.input.bare_end = data.len > 0 and data[data.len - 1] != delim;
             continue;
         }
-        x.input = try split(a, data, delim, f);
-        x.pos = 0;
-        if (o.in_place != null) {
-            var file_out: std.ArrayList(u8) = .empty;
-            x.out = &file_out;
-            try runStream(&x);
-            // `-i SUFFIX` keeps the original under the name with SUFFIX added.
-            if (o.in_place.?.len > 0) {
-                const backup = try a.print("{s}{s}", .{ f, o.in_place.? });
-                _ = sh.fileOp(.put, backup, data) catch {};
-            }
-            _ = sh.fileOp(.put, f, file_out.items) catch {};
-            x.out = &out;
-        } else try runStream(&x);
+        try runSeparate(&x, f, data);
         if (x.quit != null) break;
     }
     if (!each and x.quit == null) {
         const bare = x.input.bare_end;
         x.input = try split(a, joined.items, delim, "-");
         x.input.bare_end = bare;
+        x.input.bounds = bounds.items;
         try runStream(&x);
     }
     for (writes.items) |w| _ = sh.fileOp(.put, w.path, w.data.items) catch {};
