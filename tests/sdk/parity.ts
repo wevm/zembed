@@ -273,6 +273,40 @@ process.stdout.write(`Differential (3): ${cases.length} scenarios across all nin
   process.stdout.write('Differential (3): the next loop across all nine SDK pairs.\n')
 }
 
+// Answers a TypeScript cell recorded replay to the same stop in every SDK, and the Rust SDK
+// records them in the same JSON form.
+{
+  const source = `const r = Math.random()
+const a = await tools.a(1)
+let e = ''
+try { await tools.b('x') } catch (error) { e = error.message }
+text(JSON.stringify([r, a, e, Date.now(), await tools.c()]))`
+  const deterministic = { seed: 9, startedAt: 1000 }
+  const cell = os.js.spawn(source, { deterministic, typescript: false })
+  cell.resolve({ id: 1, now: 2000, value: 5 })
+  cell.reject({ id: 2, message: 'no' })
+  const answers = cell.takeAnswers()
+  const end = describe(cell.resolve({ id: 3, value: 42 }))
+  cell.close()
+  const again = os.js.spawn(source, { answers, deterministic, typescript: false })
+  const line = describe(again.state) + describe(again.resolve({ id: 3, value: 42 }))
+  again.close()
+  assert.equal(line, `waiting[3,]${end}`)
+  const env = { ...process.env, ZEMBED_DETERMINISTIC: '9:1000' }
+  const input = JSON.stringify(answers)
+  for (const path of [rust, zig]) {
+    const [replayed, recorded] = child
+      .execFileSync(path, ['--replay', source], { env, input, timeout: 10000 })
+      .toString()
+      .split('\n')
+    assert.equal(replayed, line, path)
+    // Rust records the replayed answers, then its own answer to c, which had no argument.
+    const c = { call: { id: 3, input: null, name: 'c', omitted: true, type: 'tool' }, value: 42 }
+    if (path === rust) assert.deepStrictEqual(JSON.parse(recorded!), [...answers, c])
+  }
+  process.stdout.write('Differential (3): TypeScript answers replay in every SDK.\n')
+}
+
 // A refused turn must leave the session available to run the same source with js.
 const source = 'text(42)'
 const stop = "store('checkpoint', 42); throw new Error('oops')"

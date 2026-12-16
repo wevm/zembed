@@ -353,12 +353,14 @@ pub const Diagnostics = struct {
 pub const Error = backend.Error || backend.ImageError || error{
     CapabilityDenied,
     Closed,
+    Diverged,
     InvalidJson,
     InvalidReport,
     InvalidSnapshot,
     Limit,
     ReportLimit,
     SessionUnavailable,
+    StaleSnapshot,
     TimerLimit,
 };
 
@@ -446,6 +448,10 @@ pub const Options = struct {
     storage_bytes: ?u32 = null,
     /// `manual` leaves each timer in `pending` for a host that owns time.
     timers: Cell.Timers = .auto,
+    /// Settle these answers from `Cell.takeAnswers` in order before `spawn` returns, with the
+    /// same source, options and `deterministic`. A run that makes another call or ends first
+    /// returns `error.Diverged`. Sync tools run again, and no async tool or timer runs.
+    answers: []const Cell.Answered = &.{},
 };
 
 /// A repeatable cell. `Date` reads `started_at` until a settled call passes a later `now`,
@@ -560,6 +566,7 @@ const CellContext = struct {
                 if (seeded.seed == 0) return error.Limit;
                 if (!std.math.isFinite(seeded.started_at) or seeded.started_at < 0) return error.Limit;
                 cell.raw.setDeterministic(seeded.seed, seeded.started_at);
+                cell.record = true;
             }
             try cell.update(cell.raw.startWithLanguage(context, turn.source, runtime.language(turn.typescript)));
         } else {
@@ -992,9 +999,20 @@ pub const Cell = struct {
     steps: u64 = 0,
     settled: u64 = 0,
     timers: Timers = .auto,
+    /// Only a deterministic cell records, since only its run repeats from the same answers.
+    record: bool = false,
+    recorded: Arena,
+    answers: std.ArrayList(Answered) = .empty,
 
     fn init(runtime: CellContext, raw: backend.Cell) Error!Cell {
-        var cell: Cell = .{ .runtime = runtime, .raw = raw, .scratch = .init(runtime.allocator) };
+        var cell: Cell = .{
+            .runtime = runtime,
+            .raw = raw,
+            .scratch = .init(runtime.allocator),
+            .recorded = .init(runtime.allocator),
+            // A thawed deterministic cell keeps recording. `create` sets it for a fresh one.
+            .record = raw.vm.deterministic,
+        };
         errdefer cell.deinit();
         cell.raw.setSources(runtime.shared.sources());
         // Only the Node image supplies a module loader before the prelude starts.
@@ -1031,6 +1049,7 @@ pub const Cell = struct {
         while (cell.calls.items.len != 0) cell.remove(@intCast(cell.calls.items.len - 1));
         cell.calls.deinit(cell.runtime.allocator);
         cell.scratch.deinit();
+        cell.recorded.deinit();
         cell.raw.close();
         if (cell.adapter) |adapter| {
             if (adapter.kept) |kept| cell.runtime.allocator.free(kept);
@@ -1049,6 +1068,26 @@ pub const Cell = struct {
     pub const Resolution = struct { id: u32, value: []const u8 = "null", now: ?f64 = null };
     pub const Rejection = struct { id: u32, message: []const u8, now: ?f64 = null };
 
+    /// One settled call of a deterministic cell, named apart from the action result `Answer`. A rejection sets `message`, and `value` stays
+    /// `null`. `now` is the clock the host passed with the answer.
+    pub const Answered = struct {
+        call: Call,
+        value: []const u8 = "null",
+        message: ?[]const u8 = null,
+        now: ?f64 = null,
+    };
+
+    /// Answers that `Cell.takeAnswers` moved out of a cell, all in one arena.
+    pub const Answers = struct {
+        arena: Arena,
+        items: []const Answered,
+
+        pub fn deinit(answers: *Answers) void {
+            answers.arena.deinit();
+            answers.* = undefined;
+        }
+    };
+
     /// Settles one call with a JSON value. A timer needs only its id.
     pub fn resolve(cell: *Cell, answer: Resolution) Error!void {
         if (!try std.json.validate(cell.runtime.allocator, answer.value)) return error.InvalidJson;
@@ -1062,6 +1101,59 @@ pub const Cell = struct {
         const value = try std.json.Stringify.valueAlloc(gpa, answer.message, .{});
         defer gpa.free(value);
         try cell.settle(answer.id, value, true, answer.now);
+    }
+
+    /// Moves out the answers settled since the last take, oldest first, including the loop's
+    /// and those a replay settled. Empty unless the cell is deterministic.
+    pub fn takeAnswers(cell: *Cell) Answers {
+        const taken: Answers = .{ .arena = cell.recorded, .items = cell.answers.items };
+        cell.recorded = .init(cell.runtime.allocator);
+        cell.answers = .empty;
+        assert(cell.answers.items.len == 0);
+        return taken;
+    }
+
+    /// Each answer must settle the call the run makes at that point, or the run diverged.
+    fn replay(cell: *Cell, answers: []const Answered) Error!void {
+        assert(cell.record);
+        for (answers) |answer| {
+            while (cell.current.status == .paused) try cell.proceed();
+            if (cell.current.status != .waiting) return error.Diverged;
+            const index = cell.find(answer.call.id) orelse return error.Diverged;
+            if (!try sameCall(cell.runtime.allocator, cell.calls.items[index], answer.call))
+                return error.Diverged;
+            if (answer.message) |message| {
+                try cell.reject(.{ .id = answer.call.id, .message = message, .now = answer.now });
+            } else {
+                try cell.resolve(.{ .id = answer.call.id, .value = answer.value, .now = answer.now });
+            }
+        }
+        // As after a thaw, the stop reports the pending list, not the replayed effects.
+        cell.current.events = &.{};
+        assert(cell.answers.items.len >= answers.len);
+    }
+
+    fn sameCall(gpa: std.mem.Allocator, call: Call, recorded: Call) Error!bool {
+        if (call.timer_ms != null or recorded.timer_ms != null) return call.timer_ms == recorded.timer_ms;
+        if (!std.mem.eql(u8, call.tool, recorded.tool)) return false;
+        if (call.omitted != recorded.omitted) return false;
+        return jsonEqual(gpa, call.input, recorded.input);
+    }
+
+    // Stored answers may have passed through another JSON writer, so compare values, not bytes.
+    fn jsonEqual(gpa: std.mem.Allocator, a: []const u8, b: []const u8) Error!bool {
+        if (std.mem.eql(u8, a, b)) return true;
+        var arena: Arena = .init(gpa);
+        defer arena.deinit();
+        const left = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), a, .{}) catch
+            return error.InvalidJson;
+        const right = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), b, .{}) catch
+            return error.InvalidJson;
+        var x: Io.Writer.Allocating = .init(arena.allocator());
+        var y: Io.Writer.Allocating = .init(arena.allocator());
+        std.json.Stringify.value(left, .{}, &x.writer) catch return error.OutOfMemory;
+        std.json.Stringify.value(right, .{}, &y.writer) catch return error.OutOfMemory;
+        return std.mem.eql(u8, x.written(), y.written());
     }
 
     pub fn proceed(cell: *Cell) Error!void {
@@ -1332,11 +1424,38 @@ pub const Cell = struct {
         if (cell.closed()) return error.Closed;
         if (cell.current.status != .waiting) return error.UnknownCall;
         const index = cell.find(id) orelse return error.UnknownCall;
+        // The answer is copied before the engine reads it, so a failed copy settles nothing.
+        if (cell.record) try cell.keep(cell.calls.items[index], .{ .value = value, .failed = failed, .now = now });
+        errdefer if (cell.record) {
+            _ = cell.answers.pop();
+        };
         if (now) |time| cell.raw.advance(time);
         const status = try cell.raw.resolve(id, value, failed);
         cell.remove(index);
         cell.settled += 1;
         try cell.update(status);
+    }
+
+    const Reply = struct { value: []const u8, failed: bool, now: ?f64 };
+
+    fn keep(cell: *Cell, call: Call, reply: Reply) Error!void {
+        const arena = cell.recorded.allocator();
+        try cell.answers.ensureUnusedCapacity(arena, 1);
+        var kept: Answered = .{ .call = .{
+            .id = call.id,
+            .tool = try arena.dupe(u8, call.tool),
+            .input = try arena.dupe(u8, call.input),
+            .omitted = call.omitted,
+            .timer_ms = call.timer_ms,
+        }, .now = reply.now };
+        if (reply.failed) {
+            // The caller frees `reply.value`, so the message never borrows it.
+            kept.message = std.json.parseFromSliceLeaky([]const u8, arena, reply.value, .{
+                .allocate = .alloc_always,
+            }) catch return error.InvalidJson;
+        } else kept.value = try arena.dupe(u8, reply.value);
+        cell.answers.appendAssumeCapacity(kept);
+        assert(cell.answers.items.len != 0);
     }
 
     fn find(cell: *const Cell, id: u32) ?u32 {
@@ -2991,7 +3110,12 @@ pub const Sandbox = struct {
                 .stored = options.stored,
                 .storage_bytes = options.storage_bytes,
             }, .{ .source = source, .typescript = options.typescript, .deterministic = options.deterministic });
+            errdefer cell.deinit();
             cell.timers = options.timers;
+            if (options.answers.len != 0) {
+                if (options.deterministic == null) return error.Limit;
+                try cell.replay(options.answers);
+            }
             return cell;
         }
 

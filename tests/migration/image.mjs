@@ -21,5 +21,6 @@ for (const [from, to] of [[[native], portable], [portable, [native]]]) {
   }
   const wrong = child.spawnSync(changed, ['answer'], { input: snapshot, timeout: 20_000 })
   assert.equal(wrong.status, 1)
-  assert.match(wrong.stderr.toString(), /error: InvalidSnapshot/)
+  // Another image wrote these intact bytes, so the refusal names a stale snapshot.
+  assert.match(wrong.stderr.toString(), /error: StaleSnapshot/)
 }

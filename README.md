@@ -214,6 +214,27 @@ console.log(
 cell.close()
 ```
 
+#### Replay a cell
+
+`takeAnswers()` returns what a deterministic cell's calls settled with. Passing them to `spawn` with the same seed rebuilds the cell where it waited, and a different call fails with `diverged`.
+
+```ts
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+
+// The second cell replays the first cell's answer and waits on `approve` again.
+const source = 'const v = await tools.version(); text(await tools.approve(v) ? v : "hold")'
+const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) }
+const first = sandbox.js.spawn(source, { deterministic })
+first.resolve({ id: 1, value: '1.4.0' })
+const cell = sandbox.js.spawn(source, { answers: first.takeAnswers(), deterministic })
+// [{ id: 2, input: '1.4.0', name: 'approve', type: 'tool' }]
+console.log(cell.state.pending)
+first.close()
+cell.close()
+```
+
 #### Run supplied tools in the loop
 
 `for await` runs the sandbox's own tools and timers and returns only the calls the harness owns. Nothing runs between passes, so a snapshot in the loop body is always clean.

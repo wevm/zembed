@@ -7,6 +7,7 @@ export type * as Files from './Files.js'
 export * as Image from './Image.js'
 export * as Sandbox from './Sandbox.js'
 export type {
+  Answer,
   Call,
   Cell,
   CellEvent,

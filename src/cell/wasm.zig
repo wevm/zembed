@@ -39,6 +39,7 @@
 //!   and Temporal (`-Dintl`). A host checks both before it runs a supplied module.
 //! - `zcc_thaw(memory_bytes, max_checks, bytes, len) -> cell`: `Cell.thaw` of a snapshot, whose
 //!   report lists every call at a wait (`Cell.writeWaiting`), or 0. A pause has no report.
+//!   It returns 1, never a cell's address, for a snapshot that another build or image wrote.
 const std = @import("std");
 const Cell = @import("backend").Cell;
 pub const zembed_custom_image = @import("features").custom_image;
@@ -335,35 +336,40 @@ export fn zcc_snapshot(cell: *Cell) u64 {
     } else return 0;
 }
 
-export fn zcc_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len: u32) ?*Cell {
+export fn zcc_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len: u32) u32 {
     return thaw(memory_bytes, max_checks, bytesOf(bytes, len), false);
 }
 
-export fn zcc_session_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len: u32) ?*Cell {
+export fn zcc_session_thaw(memory_bytes: u32, max_checks: u64, bytes: ?[*]const u8, len: u32) u32 {
     return thaw(memory_bytes, max_checks, bytesOf(bytes, len), true);
 }
 
-fn thaw(memory_bytes: u32, max_checks: u64, bytes: []const u8, session: bool) ?*Cell {
+/// The address of the thawed cell, 0 for a refusal, or `stale_thaw` for a snapshot from another
+/// build. A cell's address is aligned, so it is never 1.
+fn thaw(memory_bytes: u32, max_checks: u64, bytes: []const u8, session: bool) u32 {
+    const stale_thaw: u32 = 1;
+    comptime std.debug.assert(@alignOf(Cell) > stale_thaw);
     if (comptime @hasDecl(Cell, "thaw")) {
-        const cell = gpa.create(Cell) catch return null;
+        const cell = gpa.create(Cell) catch return 0;
         const limits: @import("backend").Limits = .{
             .memory_bytes = memory_bytes,
             .max_checks = max_checks,
             .image = image,
         };
-        cell.* = (if (session) Cell.thawSession(limits, bytes) else Cell.thaw(limits, bytes)) catch {
+        cell.* = (if (session) Cell.thawSession(limits, bytes) else Cell.thaw(limits, bytes)) catch |err| {
             gpa.destroy(cell);
-            return null;
+            return if (err == error.StaleSnapshot) stale_thaw else 0;
         };
         cell.vm.fuel = @min(cell.vm.fuel, cell.fuel);
         cell.vm.fuel_overdraft = @min(cell.vm.fuel_overdraft, cell.fuel - cell.vm.fuel);
-        if (cell.run.phase == .paused or (session and cell.run.phase == .done)) return cell;
+        const address: u32 = @intCast(@intFromPtr(cell));
+        if (cell.run.phase == .paused or (session and cell.run.phase == .done)) return address;
         if (!cell.writeWaiting()) {
             cell.close();
             gpa.destroy(cell);
-            return null;
+            return 0;
         }
         std.debug.assert(cell.report().len > 0);
-        return cell;
-    } else return null;
+        return address;
+    } else return 0;
 }

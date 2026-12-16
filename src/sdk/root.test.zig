@@ -1277,6 +1277,80 @@ test "spawn: next runs supplied tools and timers and returns only the host's cal
     try expectEqual(1, counter.load());
 }
 
+test "spawn: replays a deterministic cell from its answers or returns Diverged" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
+        .name = "math",
+        .actions = &.{.{ .name = "price", .run = host.price }},
+    }) } });
+    defer box.deinit();
+    const source =
+        \\const r = Math.random()
+        \\const a = await tools.math.price(2)
+        \\let e = ''
+        \\try { await tools.ask('x') } catch (error) { e = error.message }
+        \\const b = await tools.ask({ n: a })
+        \\text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))
+    ;
+    const seeded: sdk.Deterministic = .{ .seed = 7, .started_at = 1000 };
+    var cell = try box.js.spawn(source, .{ .deterministic = seeded });
+    defer cell.deinit();
+    var answers: ?sdk.Cell.Answers = null;
+    defer if (answers) |*taken| taken.deinit();
+    var passes: u32 = 0;
+    while (try cell.next()) |state| {
+        const id = state.pending[0].id;
+        passes += 1;
+        switch (passes) {
+            1 => try cell.reject(.{ .id = id, .message = "no" }),
+            2 => try cell.resolve(.{ .id = id, .value = "5", .now = 3000 }),
+            else => {
+                answers = cell.takeAnswers();
+                try cell.resolve(.{ .id = id, .value = "\"done\"" });
+            },
+        }
+    }
+    var run = try cell.result(null);
+    defer run.deinit();
+    // The loop's own answer to the supplied price call is recorded with the host's answers.
+    const list = answers.?.items;
+    try expectEqual(3, list.len);
+    try expectEqualStrings("math.price", list[0].call.tool);
+    try expectEqualStrings("21", list[0].value);
+    try expectEqualStrings("no", list[1].message.?);
+    try expectEqualStrings("{\"n\":21}", list[2].call.input);
+    try expectEqual(3000, list[2].now.?);
+    // The replay stops at the call the original run waited on.
+    var again = try box.js.spawn(source, .{ .deterministic = seeded, .answers = list });
+    defer again.deinit();
+    try expectEqual(.waiting, again.state().status);
+    try expectEqual(0, again.state().events.len);
+    try expectEqual(4, again.state().pending[0].id);
+    try expectEqualStrings("\"end\"", again.state().pending[0].input);
+    var replayed = again.takeAnswers();
+    defer replayed.deinit();
+    try expectEqual(3, replayed.items.len);
+    try again.resolve(.{ .id = 4, .value = "\"done\"" });
+    try host.expectEvent(again.state().events, 0, run.output[0].text);
+    // A changed input, a moved id and an answer past the run's end each diverge.
+    var changed = list[0..2].*;
+    changed[1].call.input = "\"y\"";
+    var moved = list[0..1].*;
+    moved[0].call.id = 2;
+    const extra = [_]sdk.Cell.Answered{ list[0], list[1], list[2], .{
+        .call = .{ .id = 4, .tool = "ask", .input = "\"end\"" },
+    }, list[0] };
+    for ([_][]const sdk.Cell.Answered{ &changed, &moved, &extra }) |bad|
+        try expectError(error.Diverged, box.js.spawn(source, .{ .deterministic = seeded, .answers = bad }));
+    try expectError(error.Limit, box.js.spawn(source, .{ .answers = list }));
+    // A cell without a seed records nothing.
+    var plain = try box.js.spawn("await tools.ask('x')", .{});
+    defer plain.deinit();
+    try plain.resolve(.{ .id = 1 });
+    var none = plain.takeAnswers();
+    defer none.deinit();
+    try expectEqual(0, none.items.len);
+}
+
 test "spawn: next needs an answer each pass, and manual timers stay with the host" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.tool(.{
         .name = "math",
@@ -1346,6 +1420,12 @@ test "restore: recovers pending calls without repeating effects" {
     defer idle.deinit();
     try session.snapshot(&idle.writer);
     try expectError(error.InvalidSnapshot, box.js.restore(idle.written()));
+    // The checksum holds, but another realm image wrote the bytes: that is a stale snapshot.
+    const image = try sdk.images.build(gpa, .{ .scripts = &.{"globalThis.rate = 2"} });
+    defer gpa.free(image);
+    var other = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.javascript(.{ .image = image })} });
+    defer other.deinit();
+    try expectError(error.StaleSnapshot, other.js.restore(bytes.written()));
 }
 
 test "restore: recovers an older call when a paused thaw reaches its next wait" {

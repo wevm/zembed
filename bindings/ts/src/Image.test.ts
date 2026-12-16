@@ -47,9 +47,11 @@ describe('build', () => {
     } finally {
       resumed.close()
     }
-    // A snapshot binds to its image, so a sandbox without it refuses the checkpoint.
+    // A snapshot binds to its image, so a sandbox without it refuses the checkpoint as stale.
     await using plain = await Sandbox.create({ tools: [javascript()] })
-    expect(() => plain.js.restore({ snapshot })).toThrow('snapshot')
+    expect(() => plain.js.restore({ snapshot })).toThrow(
+      expect.objectContaining({ code: 'stale-snapshot' }),
+    )
   })
 
   test('selects the module of the library the image grew from', async () => {

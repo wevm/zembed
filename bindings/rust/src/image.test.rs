@@ -39,11 +39,22 @@ fn runtime_images_start_every_cell_from_setup() -> Result<(), Box<dyn std::error
         text(wait(session.exec("text(ledger.add(1))"))?),
         [Output::Text("7".into())]
     );
-    let mut restored = sandbox.js.session().restore(&session.snapshot()?)?;
+    let snapshot = session.snapshot()?;
+    let mut restored = sandbox.js.session().restore(&snapshot)?;
     assert_eq!(
         text(wait(restored.exec("text(ledger.add(1))"))?),
         [Output::Text("8".into())]
     );
+    // A sandbox on another image refuses the checkpoint as stale, not as damaged bytes.
+    let plain = Sandbox::with_tool(sandbox::JavaScriptOptions::default())?;
+    assert!(matches!(
+        plain.js.session().restore(&snapshot),
+        Err(zembed::Error::StaleSnapshot)
+    ));
+    assert!(matches!(
+        plain.js.session().restore(b"not a snapshot"),
+        Err(zembed::Error::Restore)
+    ));
     Ok(())
 }
 

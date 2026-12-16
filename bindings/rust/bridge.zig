@@ -242,9 +242,10 @@ export fn zembed_restore(
         Cell.thawSession(withImage(limits, image), snapshot.slice())
     else
         Cell.thaw(withImage(limits, image), snapshot.slice());
-    cell.* = thaw catch {
+    // -2 marks a snapshot that another build or image wrote, -1 every other refusal.
+    cell.* = thaw catch |err| {
         pages.destroy(cell);
-        return -1;
+        return if (err == error.StaleSnapshot) -2 else -1;
     };
     // Never replenish a checkpoint's remaining budget when the new host caps it.
     if (limits.max_checks != 0) {

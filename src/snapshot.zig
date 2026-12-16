@@ -45,7 +45,9 @@ const scalars = .{
     "exited",    "pending_derived", "via",            "pinned",
 };
 
-pub const ReadError = error{ OutOfMemory, BadSnapshot };
+/// `StaleSnapshot` marks bytes that pass the checksum but come from another snapshot version or
+/// realm image, so another build wrote them. `BadSnapshot` marks every other refusal.
+pub const ReadError = error{ OutOfMemory, BadSnapshot, StaleSnapshot };
 pub const WriteError = std.Io.Writer.Error || std.mem.Allocator.Error;
 
 /// Writes a snapshot of `engine`. Runs only between instructions: no native runs and no
@@ -277,7 +279,8 @@ pub fn readPopulated(
     const sum = std.mem.readInt(u64, snapshot[bytes.len..][0..8], .little);
     if (std.hash.Wyhash.hash(checksum_seed, bytes) != sum) return error.BadSnapshot;
     var r: Reader = .{ .bytes = bytes };
-    if (try r.int(u32) != magic or try r.int(u32) != version) return error.BadSnapshot;
+    if (try r.int(u32) != magic) return error.BadSnapshot;
+    if (try r.int(u32) != version) return error.StaleSnapshot;
     const top = try r.int(u32);
     engine.* = .{
         .heap = .init(buffers.memory),
@@ -303,7 +306,7 @@ pub fn readPopulated(
     for (engine.frames[0..engine.fp]) |*f| f.* = try r.value(vm_mod.Frame);
     for (engine.handlers[0..engine.nh]) |*h| h.* = try r.value(vm_mod.Handler);
     if (top < 16 or top > engine.heap.limit or top % 16 != 0) return error.OutOfMemory;
-    _ = engine.heap.bind(buffers.template, engine.pinned) catch return error.BadSnapshot;
+    _ = engine.heap.bind(buffers.template, engine.pinned) catch return error.StaleSnapshot;
     try readHeap(&r, buffers.memory[0..top], engine.pinned, &engine.heap, populate);
     engine.heap.top = top;
     if (r.at != bytes.len) return error.BadSnapshot;
@@ -329,8 +332,9 @@ fn readHeap(
     if (pinned > heap.len or pinned % 16 != 0) return error.BadSnapshot;
     const base_sum = try r.int(u64);
     const base = if (arena.template.len == 0) heap[0..pinned] else arena.template;
+    // Another realm image, sized or built otherwise, means another build wrote the snapshot.
     if (base.len != pinned or std.hash.Wyhash.hash(checksum_seed, base) != base_sum)
-        return error.BadSnapshot;
+        return error.StaleSnapshot;
     const runs = try r.int(u32);
     // Each run takes at least eight bytes of the snapshot, so the loop ends with its input.
     for (0..runs) |_| {

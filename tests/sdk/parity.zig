@@ -23,6 +23,7 @@ pub fn main(init: std.process.Init) !void {
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
     if (args.len == 3 and std.mem.eql(u8, args[1], "--loop")) return loop(init, box, args[2], input);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--replay")) return replay(init, box, args[2], input);
     if (args.len == 4) {
         var session = if (input.len == 0)
             try box.js.session.create(.{})
@@ -98,6 +99,59 @@ fn loop(init: std.process.Init, box: sdk.Sandbox, source: []const u8, input: []c
     for (run.output) |item| try out.print("text:{s}|", .{item.text});
     try out.writeByte('\n');
     try out.flush();
+}
+
+// Replay the TypeScript answers in stdin, then settle each remaining call with 42.
+fn replay(init: std.process.Init, box: sdk.Sandbox, source: []const u8, input: []const u8) !void {
+    const arena = init.arena.allocator();
+    const answers = try parseAnswers(arena, input);
+    var cell = try box.js.spawn(source, .{
+        .answers = answers,
+        .deterministic = try seeded(init.environ_map.get("ZEMBED_DETERMINISTIC")),
+    });
+    defer cell.deinit();
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    const out = &stdout.interface;
+    try describe(cell.state(), out);
+    for (0..64) |_| {
+        const state = cell.state();
+        if (state.status != .waiting) break;
+        try cell.resolve(.{ .id = state.pending[state.pending.len - 1].id, .value = "42" });
+        try describe(cell.state(), out);
+    }
+    try out.writeByte('\n');
+    try out.flush();
+}
+
+// The TypeScript JSON form of answers, which the Zig SDK takes as `Cell.Answered`.
+fn parseAnswers(arena: std.mem.Allocator, text: []const u8) ![]const sdk.Cell.Answered {
+    const json = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
+    const items = json.array.items;
+    const answers = try arena.alloc(sdk.Cell.Answered, items.len);
+    for (items, answers) |item, *answer| {
+        const object = item.object;
+        const call = object.get("call").?.object;
+        const id: u32 = @intCast(call.get("id").?.integer);
+        answer.* = .{ .call = if (std.mem.eql(u8, call.get("type").?.string, "timer")) .{
+            .id = id,
+            .tool = "setTimeout",
+            .input = "null",
+            .timer_ms = @intCast(call.get("delayMs").?.integer),
+        } else .{
+            .id = id,
+            .tool = call.get("name").?.string,
+            .input = try std.json.Stringify.valueAlloc(arena, call.get("input").?, .{}),
+            .omitted = call.get("omitted") != null,
+        } };
+        if (object.get("message")) |message| answer.message = message.string;
+        if (object.get("value")) |value| answer.value = try std.json.Stringify.valueAlloc(arena, value, .{});
+        if (object.get("now")) |now| answer.now = switch (now) {
+            .integer => |n| @floatFromInt(n),
+            else => now.float,
+        };
+    }
+    return answers;
 }
 
 // Write the image of the setup scripts to stdout, or the build error and its message.

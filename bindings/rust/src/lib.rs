@@ -248,6 +248,27 @@ pub struct SpawnOptions<'a> {
     pub deterministic: Option<Deterministic>,
     /// Who fires timers when [`Cell::next`] drives the cell.
     pub timers: Timers,
+    /// Settle these answers from [`Cell::take_answers`] in order before spawn returns, with the
+    /// same source, options and `deterministic`. A run that makes another call or ends first
+    /// returns [`Error::Diverged`]. Sync tools run again, and no async tool or timer runs.
+    pub answers: Vec<Answer>,
+}
+
+/// One settled call of a deterministic cell. Its JSON form matches the TypeScript `Answer`,
+/// so answers move between the TypeScript and Rust SDKs.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Answer {
+    /// The call as the cell made it.
+    pub call: Call,
+    /// The value the call resolved with, null for a timer. `None` for a rejection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Value>,
+    /// The error message the call rejected with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The clock the host passed with the answer, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub now: Option<f64>,
 }
 
 /// Who fires a cell's timers inside [`Cell::next`].
@@ -283,6 +304,7 @@ impl Default for SpawnOptions<'_> {
             storage_bytes: 1 << 20,
             deterministic: None,
             timers: Timers::Auto,
+            answers: Vec::new(),
         }
     }
 }
@@ -323,6 +345,13 @@ impl<'a> SpawnOptions<'a> {
         self
     }
 
+    /// Replay answers from [`Cell::take_answers`] before spawn returns.
+    #[must_use]
+    pub fn answers(mut self, answers: Vec<Answer>) -> Self {
+        self.answers = answers;
+        self
+    }
+
     /// Choose who fires timers inside [`Cell::next`].
     #[must_use]
     pub const fn timers(mut self, timers: Timers) -> Self {
@@ -360,18 +389,21 @@ pub enum Status {
     Limited(sandbox::Limit),
 }
 
-/// A request from a cell to its host.
-#[derive(Debug, Clone, PartialEq)]
+/// A request from a cell to its host. Its JSON form matches the TypeScript `Call`.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase")]
 pub enum Call {
     /// A promise from the `tools` proxy.
     Tool {
         /// Cell-local identifier.
         id: u32,
         /// Property name on `tools`.
+        #[serde(rename = "name")]
         tool: String,
         /// JSON input or null for no argument.
         input: Value,
         /// True for no argument or an explicit `undefined`, never for `null`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         omitted: bool,
     },
     /// A callback from `setTimeout`.
@@ -379,6 +411,7 @@ pub enum Call {
         /// Call identifier, distinct from the JavaScript timer handle.
         id: u32,
         /// Delay in whole milliseconds.
+        #[serde(rename = "delayMs")]
         delay_ms: u32,
     },
 }
@@ -484,6 +517,10 @@ pub enum Error {
     Open,
     /// Snapshot data failed validation or exceeds available memory.
     Restore,
+    /// A replayed answer finds another call, or the run ended before the answers did.
+    Diverged,
+    /// Another build or image wrote the snapshot. Restore it with the release that wrote it.
+    StaleSnapshot,
     /// The cell cannot write a snapshot.
     Snapshot,
     /// Finish a restored turn or restore a checkpoint after failure or abandonment.
@@ -514,6 +551,8 @@ impl fmt::Display for Error {
             Self::Limit => "machine limit too low for a cell",
             Self::Open => "cannot allocate cell",
             Self::Restore => "cannot restore snapshot",
+            Self::Diverged => "replay diverged from its answers",
+            Self::StaleSnapshot => "snapshot from another build",
             Self::Snapshot => "cannot snapshot cell",
             Self::SessionUnavailable => "session unavailable",
             Self::UnknownCall => "cell does not wait on this call",
@@ -565,6 +604,9 @@ impl sandbox::JavaScript {
             context: options.context,
             storage_bytes: options.storage_bytes,
         };
+        if !options.answers.is_empty() && options.deterministic.is_none() {
+            return Err(Error::Limit);
+        }
         let (mut handle, context) = self.allocate(options_for_cell, previous, false)?;
         if let Some(seeded) = options.deterministic {
             handle.deterministic(seeded.seed, seeded.started_at)?;
@@ -572,7 +614,11 @@ impl sandbox::JavaScript {
         let status = handle.spawn(source, self.shared.language(options.typescript), &context)?;
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.supplied = self.supplied(options.timers);
+        cell.record = options.deterministic.is_some();
         cell.update(status)?;
+        if !options.answers.is_empty() {
+            cell.replay(&options.answers)?;
+        }
         Ok(cell)
     }
 
@@ -676,6 +722,8 @@ impl sandbox::JavaScript {
         handle.journal(self.shared.journal.as_ref());
         let mut cell = Cell::new(handle, Some(Arc::clone(&self.shared)));
         cell.supplied = self.supplied(Timers::Auto);
+        // A thawed deterministic cell keeps recording. Bit 0x40 beside the phase marks it.
+        cell.record = snapshot.get(8).is_some_and(|byte| byte & 0x40 != 0);
         if status != Status::Ok {
             cell.recover_pending = status == Status::Paused;
             cell.update(status)?;
@@ -683,6 +731,34 @@ impl sandbox::JavaScript {
         }
         Ok(cell)
     }
+}
+
+// An answer records the call it settled, so a replay can check the run made the same call.
+fn answer(
+    pending: &[Call],
+    index: usize,
+    value: &str,
+    failed: bool,
+    now: Option<f64>,
+) -> Result<Answer, Error> {
+    let call = pending.get(index).ok_or(Error::UnknownCall)?.clone();
+    // Every settle path passes JSON its caller already validated or encoded.
+    let value: Value = serde_json::from_str(value).map_err(|_| Error::InvalidReport)?;
+    let (value, message) = if failed {
+        let message = match value {
+            Value::String(text) => text,
+            other => other.to_string(),
+        };
+        (None, Some(message))
+    } else {
+        (Some(value), None)
+    };
+    Ok(Answer {
+        call,
+        value,
+        message,
+        now,
+    })
 }
 
 /// An independent cell. Dropping the cell releases all native memory, even at a pause.
@@ -698,6 +774,9 @@ pub struct Cell {
     /// Counts reports and settlements, so the loop reads each report once and needs an answer.
     steps: u64,
     settled: u64,
+    /// Only a deterministic cell records, since only its run repeats from the same answers.
+    record: bool,
+    answers: Vec<Answer>,
 }
 
 impl Cell {
@@ -716,7 +795,41 @@ impl Cell {
             passing: false,
             steps: 0,
             settled: 0,
+            record: false,
+            answers: Vec::new(),
         }
+    }
+
+    /// Move out the answers settled since the last take, oldest first, including the loop's and
+    /// those a replay settled. Empty unless the cell is deterministic.
+    pub fn take_answers(&mut self) -> Vec<Answer> {
+        std::mem::take(&mut self.answers)
+    }
+
+    // Each answer must settle the call the run makes at that point, or the run diverged.
+    fn replay(&mut self, answers: &[Answer]) -> Result<(), Error> {
+        for answer in answers {
+            while self.state.status == Status::Paused {
+                self.advance()?;
+            }
+            if self.state.status != Status::Waiting {
+                return Err(Error::Diverged);
+            }
+            let id = answer.call.id();
+            let call = self.state.pending.iter().find(|call| call.id() == id);
+            if call != Some(&answer.call) {
+                return Err(Error::Diverged);
+            }
+            let (value, failed) = match (&answer.value, &answer.message) {
+                (_, Some(message)) => (Value::String(message.clone()), true),
+                (Some(value), None) => (value.clone(), false),
+                (None, None) => (Value::Null, false),
+            };
+            self.settle_inner(id, &value.to_string(), failed, answer.now)?;
+        }
+        // As after a thaw, the stop reports the pending list, not the replayed effects.
+        self.state.events.clear();
+        Ok(())
     }
 
     /// Borrow the last stop until the next step.
@@ -834,10 +947,16 @@ impl Cell {
             .iter()
             .position(|call| call.id() == id)
             .ok_or(Error::UnknownCall)?;
+        let kept = if self.record {
+            Some(answer(&self.state.pending, index, value, failed, now)?)
+        } else {
+            None
+        };
         if let Some(time) = now {
             self.handle.advance(time);
         }
         let status = self.handle.settle(id, value, failed)?;
+        self.answers.extend(kept);
         self.state.pending.remove(index);
         self.settled += 1;
         self.update(status)

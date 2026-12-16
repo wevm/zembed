@@ -4,6 +4,7 @@
  */
 import * as Errors from '../Errors.js'
 import type {
+  Answer,
   Call,
   Cell,
   CellEvent,
@@ -198,10 +199,12 @@ function report(
 function open(
   owner: Owner,
   options: {
+    answers?: readonly Answer[] | undefined
     finish?: () => void
     first: () => number
     restored?: 'waiting' | 'paused'
     routes?: (() => Driver.Batch) | undefined
+    record?: boolean | undefined
     shared?: Driver.Batch['shared'] | undefined
     timers?: spawn.Options['timers']
   },
@@ -209,6 +212,8 @@ function open(
   const { exclusive, wasm } = owner
   let handle = owner.live()
   const pending = new Map<number, Call>()
+  // Only a deterministic cell records, since only its run repeats from the same answers.
+  const answers: Answer[] = []
   let recover = options.restored === 'paused'
   // The loop owns supplied calls while it waits on them, so a snapshot never sees them.
   let work: ReturnType<typeof Driver.queue> | undefined
@@ -272,12 +277,44 @@ function open(
     if (state.status !== 'waiting' || !pending.has(id))
       throw new Errors.HostError('unknown-call', 'No such pending call.')
     const bytes = encoder.encode(serialize(reply.value))
+    const call = pending.get(id)
+    if (options.record && call) answers.push(answer(call, reply))
     pending.delete(id)
     settled++
     if (reply.now !== undefined) wasm.zcc_advance(handle, reply.now)
     const use = (ptr: number, len: number) => wasm.zcc_resolve(handle, id, ptr, len, reply.failed)
     state = step(() => argument(wasm, { bytes, use }))
     return state
+  }
+
+  if (options.answers) {
+    try {
+      replay(options.answers)
+    } catch (error) {
+      close()
+      throw error
+    }
+    // As after a thaw, the stop reports the pending list, not the replayed effects.
+    state = { ...state, events: [] }
+  }
+
+  // Each answer must settle the call the run makes at that point, or the run diverged.
+  function replay(list: readonly Answer[]) {
+    for (const [index, recorded] of list.entries()) {
+      while (state.status === 'paused') state = step(() => wasm.zcc_proceed(handle))
+      const id = recorded.call.id
+      const call = state.status === 'waiting' ? pending.get(id) : undefined
+      if (!call)
+        throw new Errors.HostError('diverged', `Answer ${index} finds no pending call ${id}.`)
+      if (!same(call, recorded.call))
+        throw new Errors.HostError('diverged', `Answer ${index} differs from call ${id}.`)
+      settle(
+        id,
+        'message' in recorded
+          ? { failed: 1, now: recorded.now, value: recorded.message }
+          : { failed: 0, now: recorded.now, value: recorded.value },
+      )
+    }
   }
 
   // Supplied calls and timers run only here. Each yield leaves nothing of Zembed's in flight,
@@ -408,7 +445,25 @@ function open(
     get state() {
       return state
     },
+    takeAnswers: () => answers.splice(0),
   }
+}
+
+// An answer records the call it settled, so a replay can check the run made the same call.
+function answer(call: Call, reply: { value: Json; failed: number; now?: number | undefined }) {
+  const now = reply.now === undefined ? {} : { now: reply.now }
+  if (reply.failed) return { call, message: String(reply.value), ...now }
+  return { call, value: reply.value, ...now }
+}
+
+function same(call: Call, recorded: Call) {
+  if (call.type === 'timer') return recorded.type === 'timer' && call.delayMs === recorded.delayMs
+  return (
+    recorded.type === 'tool' &&
+    call.name === recorded.name &&
+    call.omitted === recorded.omitted &&
+    serialize(call.input) === serialize(recorded.input)
+  )
 }
 
 function validateInput(source: string, options: exec.Options, allowed: readonly string[]) {
@@ -745,6 +800,9 @@ function restore(
       )
     },
   })
+  // The module returns 1, never a cell's address, for a snapshot from another build or image.
+  if (handle === 1)
+    throw new Errors.HostError('stale-snapshot', 'Another build or image wrote the snapshot.')
   if (!handle) throw new Errors.HostError('invalid-snapshot', 'Cannot restore the snapshot.')
   return {
     owner: bind(handle, workspace(host)),
@@ -786,6 +844,8 @@ function start(
     context: string
     source: string
     run: Wasm.Exports['zcc_start']
+    answers?: readonly Answer[] | undefined
+    record?: boolean | undefined
     routes?: (() => Driver.Batch) | undefined
     shared?: Driver.Batch['shared']
     timers?: spawn.Options['timers']
@@ -793,6 +853,8 @@ function start(
 ) {
   const { wasm } = owner
   return open(owner, {
+    answers: options.answers,
+    record: options.record,
     routes: options.routes,
     shared: options.shared,
     timers: options.timers,
@@ -867,7 +929,8 @@ export async function create(defaults: Policy.Defaults): Promise<
       exclusive(() => {
         const setup = restore(host, { ...input, persistent: false })
         const routes = () => Policy.routes(setup.defaults, {})
-        return open(setup.owner, { ...resumed(setup.phase), routes })
+        const record = ((input.snapshot[8] ?? 0) & 0x40) !== 0
+        return open(setup.owner, { ...resumed(setup.phase), record, routes })
       }),
     session: {
       create: (input = {}) =>
@@ -897,6 +960,7 @@ export async function create(defaults: Policy.Defaults): Promise<
       exclusive(() => {
         validateInput(source, input, [
           'allTools',
+          'answers',
           'bytes',
           'context',
           'deterministic',
@@ -908,6 +972,10 @@ export async function create(defaults: Policy.Defaults): Promise<
         ])
         if (input.timers !== undefined && input.timers !== 'auto' && input.timers !== 'manual')
           throw new Errors.HostError('invalid-policy', 'Invalid cell policy.')
+        if (input.answers !== undefined && !Array.isArray(input.answers))
+          throw new Errors.HostError('invalid-policy', 'Invalid cell policy.')
+        if (input.answers && !input.deterministic)
+          throw new Errors.HostError('invalid-limit', 'Answers need a deterministic cell.')
         const options = Policy.resolve(defaults, input)
         const run = syntax(wasm, options)
         const seeded = deterministic(options.deterministic)
@@ -917,7 +985,15 @@ export async function create(defaults: Policy.Defaults): Promise<
           throw new Errors.HostError('invalid-limit', 'Invalid deterministic cell.')
         }
         const routes = () => Policy.routes(defaults, options)
-        return start(owner, { context, routes, run, source, timers: options.timers })
+        return start(owner, {
+          answers: input.answers,
+          context,
+          record: seeded !== undefined,
+          routes,
+          run,
+          source,
+          timers: options.timers,
+        })
       }),
   }
 }

@@ -1045,7 +1045,7 @@ impl Handle {
         let mut code = -1;
         // SAFETY: Cell.thaw copies source and engine data into its own buffers. The cell
         // borrows the image, which the returned handle keeps alive.
-        if unsafe {
+        let rc = unsafe {
             zembed_restore(
                 &raw mut ptr,
                 &raw mut code,
@@ -1054,9 +1054,11 @@ impl Handle {
                 snapshot.into(),
                 session.into(),
             )
-        } != 0
-        {
-            return Err(Error::Restore);
+        };
+        match rc {
+            0 => {}
+            -2 => return Err(Error::StaleSnapshot),
+            _ => return Err(Error::Restore),
         }
         Ok((
             Self::bind(

@@ -8,6 +8,7 @@
 export type Code =
   | 'busy'
   | 'closed'
+  | 'diverged'
   | 'image-setup'
   | 'invalid-image'
   | 'invalid-json'
@@ -19,6 +20,7 @@ export type Code =
   | 'out-of-memory'
   | 'report-limit'
   | 'session-unavailable'
+  | 'stale-snapshot'
   | 'timer-limit'
   | 'unanswered'
   | 'unknown-call'

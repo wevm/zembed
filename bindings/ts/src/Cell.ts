@@ -35,6 +35,28 @@ export type Call =
       type: 'tool'
     }
 
+/**
+ * One settled call of a deterministic cell, as `takeAnswers` returns it. Store answers as JSON
+ * and pass them to `spawn` to rerun the cell to the same stop.
+ */
+export type Answer =
+  | {
+      /** The call as the cell made it. */
+      call: Call
+      /** Clock the host passed with the answer, if any. */
+      now?: number
+      /** Value the call resolved with. Null for a timer. */
+      value: Json
+    }
+  | {
+      /** The call as the cell made it. */
+      call: Call
+      /** Error message the call rejected with. */
+      message: string
+      /** Clock the host passed with the answer, if any. */
+      now?: number
+    }
+
 /** One call to text or image. */
 export type Output =
   | {
@@ -158,6 +180,11 @@ export type Cell = AsyncIterable<State, Result, undefined> & {
   snapshot(): Uint8Array
   /** Most recent stop. */
   readonly state: State
+  /**
+   * Remove and return the answers settled since the last take, oldest first, including the
+   * loop's and those a replay settled. Empty unless the cell is deterministic.
+   */
+  takeAnswers(): Answer[]
 }
 
 /** Cell limits from src/cell/cell.zig. */
@@ -226,7 +253,7 @@ export type Cells = {
   /** Create or resume a realm for sequential turns. */
   session: {
     /** Allocate a fixed heap and initialize the realm. */
-    create(options?: Omit<spawn.Options, 'typescript'>): Session
+    create(options?: Omit<spawn.Options, 'answers' | 'typescript'>): Session
     /** Resume a checkpoint without dispatch. Rebind grants from a trusted journal only. */
     restore(options: Restore): Session
   }
@@ -288,6 +315,12 @@ export declare namespace spawn {
     /** JSON metadata for ALL_TOOLS, independent of the compiled source. @default [] */
     allTools?: Json
     /**
+     * Settle these answers from `takeAnswers` in order before `spawn` returns, with the same
+     * source, options and `deterministic`. Throws `diverged` when the run makes another call
+     * or ends first. Sync tools run again, and no async tool or timer runs. Spawn only.
+     */
+    answers?: readonly Answer[]
+    /**
      * Single-use binary inputs by name. The guest calls `take(name)` on `bytes` from
      * `zembed:cell` once per handle. At most 256 handles and 8 MiB of names and bytes.
      * The cell copies them. A snapshot keeps only the handles the guest has not taken.
@@ -326,7 +359,7 @@ export declare namespace spawn {
 /** Options for automatic execution. */
 export declare namespace exec {
   /** Run with host capabilities. */
-  type Options = spawn.Options & {
+  type Options = Omit<spawn.Options, 'answers'> & {
     /** Receive each event in emission order before the driver dispatches calls. */
     onEvent?: (event: CellEvent) => void
     /** Omit to inherit all tools. An explicit list must include `js`. */

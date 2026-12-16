@@ -1241,17 +1241,20 @@ pub const Cell = struct {
     /// The bits of byte 8 that record the cell's mode, not its phase.
     const mode_bits: u8 = session_bit | deterministic_bit;
 
-    /// Reject corrupt checkpoints and checkpoints from a different base image.
-    pub fn thaw(limits: Limits, bytes: []const u8) (Error || error{InvalidSnapshot})!Cell {
+    /// Reject corrupt checkpoints with `InvalidSnapshot` and checkpoints that another build or
+    /// base image wrote with `StaleSnapshot`.
+    pub fn thaw(limits: Limits, bytes: []const u8) (Error || ThawError)!Cell {
         return restore(limits, bytes, false);
     }
 
     /// A session can also resume between two turns, with no pending report.
-    pub fn thawSession(limits: Limits, bytes: []const u8) (Error || error{InvalidSnapshot})!Cell {
+    pub fn thawSession(limits: Limits, bytes: []const u8) (Error || ThawError)!Cell {
         return restore(limits, bytes, true);
     }
 
-    fn restore(limits: Limits, bytes: []const u8, session: bool) (Error || error{InvalidSnapshot})!Cell {
+    pub const ThawError = error{ InvalidSnapshot, StaleSnapshot };
+
+    fn restore(limits: Limits, bytes: []const u8, session: bool) (Error || ThawError)!Cell {
         if (bytes.len < 10 or (bytes[8] & session_bit != 0) != session) return error.InvalidSnapshot;
         var cell = try create(limits, null);
         errdefer cell.close();
@@ -1265,6 +1268,7 @@ pub const Cell = struct {
         const backing = if (comptime linux_host) populate else null;
         js.snapshot.readPopulated(cell.vm, cell.all, bytes[10..], backing) catch |err| switch (err) {
             error.BadSnapshot => return error.InvalidSnapshot,
+            error.StaleSnapshot => return error.StaleSnapshot,
             error.OutOfMemory => return error.OutOfMemory,
         };
         // The bytes come from outside: the cell's stop must be the one the engine stopped at.

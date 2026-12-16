@@ -70,6 +70,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--loop") {
         return looped(&sandbox, &slice.ok_or("missing source")?, &input, &mut out);
     }
+    if source.as_deref() == Some("--replay") {
+        return replayed(&sandbox, &slice.ok_or("missing source")?, &input, &mut out);
+    }
     if let Some(next) = args.next() {
         if source.as_deref() == Some("--admission") {
             return admission(&sandbox, &slice.ok_or("missing source")?, &next);
@@ -294,6 +297,33 @@ fn looped(
         write!(out, "text:{text}|")?;
     }
     writeln!(out)?;
+    Ok(())
+}
+
+// Replay the TypeScript answers in stdin, settle each remaining call with 42, then print the
+// answers the replayed cell recorded in their JSON form.
+fn replayed(
+    sandbox: &Sandbox,
+    source: &str,
+    input: &[u8],
+    out: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let seeded = std::env::var("ZEMBED_DETERMINISTIC")?;
+    let (seed, started) = seeded.split_once(':').ok_or("bad seed")?;
+    let options = SpawnOptions::default()
+        .deterministic(seed.parse()?, started.parse()?)
+        .answers(serde_json::from_slice(input)?);
+    let mut cell = sandbox.js.spawn_with(source, options)?;
+    describe(cell.state(), out)?;
+    for _ in 0..64 {
+        let Some(id) = cell.state().pending.last().map(Call::id) else {
+            break;
+        };
+        cell.resolve(id, json!(42))?;
+        describe(cell.state(), out)?;
+    }
+    writeln!(out)?;
+    writeln!(out, "{}", serde_json::to_string(&cell.take_answers())?)?;
     Ok(())
 }
 

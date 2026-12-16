@@ -269,6 +269,68 @@ let state =
 
 Each run prints `1.4.0 tj1ffa 2026-12-15T09:30:00.000Z`. A different seed draws a different id, and a different `now` stamps a different time.
 
+**Rebuild a deterministic cell from its answers.** `cell.takeAnswers()` returns each call the cell settled since the last take, with its value or message and `now`. The loop's answers to supplied tools count too. Store them as JSON, and pass them to `spawn` with the same source and seed as `answers`. The new cell settles them in order and stops where the first run waited. Zig takes them as `.answers` from `Cell.takeAnswers`, and Rust as `SpawnOptions::answers`.
+
+A replay checks each call the run makes against the stored answer. A different name or input, a missing call, or a run that ends first fails with `diverged`, `error.Diverged` or `Error::Diverged`. Synchronous tools run again, and no async tool or timer runs. Answers without `deterministic` fail with `invalid-limit`.
+
+**Example: resume after a restart.** The first process answers `version` and stores the answers. The next process replays them and waits on `approve` again.
+
+```ts
+// Replay stored answers in a new cell.
+import { Sandbox } from 'zembed'
+
+await using sandbox = await Sandbox.create()
+
+const source = `
+  const id = Math.random().toString(36).slice(2, 8)
+  const version = await tools.version()
+  const ok = await tools.approve(version)
+  text(ok ? \`ship \${version} \${id}\` : 'hold')`
+const deterministic = { seed: 7, startedAt: Date.UTC(2026, 11, 15) }
+
+const first = sandbox.js.spawn(source, { deterministic })
+first.resolve({ id: 1, value: '1.4.0' })
+const stored = JSON.stringify(first.takeAnswers()) // [!code highlight]
+first.close()
+
+const cell = sandbox.js.spawn(source, {
+  answers: JSON.parse(stored), // [!code highlight]
+  deterministic,
+})
+console.log(cell.resolve({ id: 2, value: true }).events)
+// [{ text: 'ship 1.4.0 tj1ffa', type: 'text' }]
+```
+
+```zig
+// Replay stored answers in a new cell.
+var first = try sandbox.js.spawn(source, .{ .deterministic = seeded });
+try first.resolve(.{ .id = 1, .value = "\"1.4.0\"" });
+var answers = first.takeAnswers(); // [!code highlight]
+defer answers.deinit();
+first.deinit();
+
+var cell = try sandbox.js.spawn(source, .{ .deterministic = seeded, .answers = answers.items }); // [!code highlight]
+defer cell.deinit();
+try cell.resolve(.{ .id = cell.state().pending[0].id, .value = "true" });
+// ship 1.4.0 tj1ffa
+```
+
+```rust
+// Replay stored answers in a new cell.
+let mut first = sandbox.js.spawn_with(SOURCE, seeded())?;
+first.resolve(1, json!("1.4.0"))?;
+let stored = serde_json::to_string(&first.take_answers())?; // [!code highlight]
+drop(first);
+
+let answers: Vec<Answer> = serde_json::from_str(&stored)?;
+let mut cell =
+    sandbox.js.spawn_with(SOURCE, seeded().answers(answers))?; // [!code highlight]
+let state = cell.resolve(2, true)?;
+// [Output(Text("ship 1.4.0 tj1ffa"))]
+```
+
+Each program prints `ship 1.4.0 tj1ffa`. The [TypeScript](https://github.com/wevm/zembed/blob/main/bindings/ts/examples/replay.ts), [Zig](https://github.com/wevm/zembed/blob/main/examples/replay.zig) and [Rust](https://github.com/wevm/zembed/blob/main/bindings/rust/examples/replay.rs) examples run it. The TypeScript and Rust JSON forms match, so answers move between them.
+
 > **Arguments**
 >
 > A call with no argument has a `null` input and sets `omitted`. A call with an explicit `null` has the same input without that flag.

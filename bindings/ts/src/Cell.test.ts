@@ -222,7 +222,9 @@ describe('create', () => {
       cell.close()
     }
     expect(() => cell.snapshot()).toThrow('closed')
-    expect(() => sandbox.js.restore({ snapshot: new Uint8Array(10) })).toThrow('snapshot')
+    expect(() => sandbox.js.restore({ snapshot: new Uint8Array(10) })).toThrow(
+      expect.objectContaining({ code: 'invalid-snapshot' }),
+    )
   })
 })
 
@@ -519,6 +521,68 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
     expect(() => sandbox.js.spawn('', { deterministic: { seed: 1, startedAt: -1 } })).toThrow(
       'Invalid deterministic cell.',
     )
+  })
+
+  test('replays a deterministic cell from its answers or reports where it diverged', async () => {
+    await using sandbox = await Sandbox.create({
+      tools: [tool({ name: 'math', actions: { price: (input) => Number(input) * 21 } })],
+    })
+    const source = `const r = Math.random()
+const a = await tools.math.price(2)
+let e = ''
+try { await tools.ask('x') } catch (error) { e = error.message }
+const b = await tools.ask({ n: a })
+text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))`
+    const deterministic = { seed: 7, startedAt: 1000 }
+    const cell = sandbox.js.spawn(source, { deterministic })
+    let answers: ReturnType<Cell['takeAnswers']> = []
+    let pass = 0
+    for await (const state of cell) {
+      const id = state.pending[0]!.id
+      pass++
+      if (pass === 1) cell.reject({ id, message: 'no' })
+      if (pass === 2) cell.resolve({ id, now: 3000, value: 5 })
+      if (pass !== 3) continue
+      answers = cell.takeAnswers()
+      cell.resolve({ id, value: 'done' })
+    }
+    const output = cell.result?.output
+    // The loop's own answer to the supplied price call is recorded with the host's answers.
+    expect(answers).toStrictEqual([
+      { call: { id: 1, input: 2, name: 'math.price', type: 'tool' }, value: 42 },
+      { call: { id: 2, input: 'x', name: 'ask', type: 'tool' }, message: 'no' },
+      { call: { id: 3, input: { n: 42 }, name: 'ask', type: 'tool' }, now: 3000, value: 5 },
+    ])
+    // The answers survive JSON, and the replay stops at the call the original run waited on.
+    const stored = JSON.parse(JSON.stringify(answers)) as typeof answers
+    const again = sandbox.js.spawn(source, { answers: stored, deterministic })
+    expect(again.state).toStrictEqual({
+      events: [],
+      pending: [{ id: 4, input: 'end', name: 'ask', type: 'tool' }],
+      status: 'waiting',
+    })
+    expect(again.takeAnswers()).toStrictEqual(answers)
+    expect(again.resolve({ id: 4, value: 'done' }).events).toStrictEqual(output)
+    again.close()
+
+    const changed = [stored[0]!, { ...stored[1]!, call: { ...stored[1]!.call, input: 'y' } }]
+    const moved = [{ ...stored[0]!, call: { ...stored[0]!.call, id: 2 } }]
+    const extra = [
+      ...stored,
+      { call: { id: 4, input: 'end', name: 'ask', type: 'tool' as const }, value: 1 },
+      stored[0]!,
+    ]
+    for (const list of [changed, moved, extra])
+      expect(() => sandbox.js.spawn(source, { answers: list, deterministic })).toThrow(
+        expect.objectContaining({ code: 'diverged' }),
+      )
+    expect(() => sandbox.js.spawn(source, { answers: stored })).toThrow(
+      expect.objectContaining({ code: 'invalid-limit' }),
+    )
+    // A cell without a seed records nothing.
+    const plain = sandbox.js.spawn("await tools.ask('x')")
+    plain.resolve({ id: 1, value: null })
+    expect(plain.takeAnswers()).toStrictEqual([])
   })
 
   test('recovers an older call when a paused thaw reaches its next wait', async () => {

@@ -8,7 +8,7 @@ use std::sync::{
 };
 use support::wait;
 use zembed::{
-    Call, Deterministic, Error, Event, ExecOptions, Limits, Output, RunError, Sandbox,
+    Answer, Call, Deterministic, Error, Event, ExecOptions, Limits, Output, RunError, Sandbox,
     SessionOptions, SpawnOptions, Status, Timers, Value, json, sandbox,
 };
 
@@ -532,6 +532,126 @@ fn next_runs_supplied_tools_and_timers_and_returns_only_host_calls()
     }
     assert_eq!(restored.result().ok_or("no result")??.output, want);
     assert_eq!(ticks.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[test]
+fn replay_repeats_a_deterministic_cell_or_reports_divergence()
+-> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::javascript(),
+            sandbox::tool("math").action("price", |_, input: Value| async move {
+                Ok(json!(input.as_f64().unwrap_or(0.0) * 21.0))
+            }),
+        ],
+        ..Default::default()
+    })?;
+    let source = "const r = Math.random()
+const a = await tools.math.price(2)
+let e = ''
+try { await tools.ask('x') } catch (error) { e = error.message }
+const b = await tools.ask({ n: a })
+text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
+    let seeded = || SpawnOptions::default().deterministic(7, 1000.0);
+    let mut cell = sandbox.js.spawn_with(source, seeded())?;
+    let mut answers = vec![];
+    let mut pass = 0;
+    while let Some(state) = wait(cell.next())? {
+        let id = state.pending.first().ok_or("no call")?.id();
+        pass += 1;
+        match pass {
+            1 => drop(cell.reject(id, "no")?),
+            2 => drop(cell.resolve_at(id, 5, 3000.0)?),
+            _ => {
+                answers = cell.take_answers();
+                cell.resolve(id, "done")?;
+            }
+        }
+    }
+    let output = cell.result().ok_or("no result")??.output;
+    // The JSON form is the TypeScript SDK's, including the loop's answer to the price call.
+    assert_eq!(
+        serde_json::to_value(&answers)?,
+        json!([
+            { "call": { "id": 1, "input": 2, "name": "math.price", "type": "tool" }, "value": 42.0 },
+            { "call": { "id": 2, "input": "x", "name": "ask", "type": "tool" }, "message": "no" },
+            {
+                "call": { "id": 3, "input": { "n": 42 }, "name": "ask", "type": "tool" },
+                "now": 3000.0,
+                "value": 5
+            }
+        ])
+    );
+    let stored: Vec<Answer> = serde_json::from_str(&serde_json::to_string(&answers)?)?;
+    let mut again = sandbox
+        .js
+        .spawn_with(source, seeded().answers(stored.clone()))?;
+    assert_eq!(again.state().status, Status::Waiting);
+    assert_eq!(again.state().events, [] as [Event; 0]);
+    assert_eq!(
+        again.state().pending,
+        [Call::Tool {
+            id: 4,
+            tool: "ask".into(),
+            input: json!("end"),
+            omitted: false
+        }]
+    );
+    assert_eq!(again.take_answers(), answers);
+    let events = &again.resolve(4, "done")?.events;
+    let texts: Vec<Output> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Output(out) => Some(out.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, output);
+    // A changed input, a moved id and an answer past the run's end each diverge.
+    let mut changed = stored.clone();
+    changed.truncate(2);
+    if let Some(Answer {
+        call: Call::Tool { input, .. },
+        ..
+    }) = changed.get_mut(1)
+    {
+        *input = json!("y");
+    }
+    let mut moved = stored.clone();
+    moved.truncate(1);
+    if let Some(Answer {
+        call: Call::Tool { id, .. },
+        ..
+    }) = moved.get_mut(0)
+    {
+        *id = 2;
+    }
+    let mut extra = stored.clone();
+    extra.push(Answer {
+        call: Call::Tool {
+            id: 4,
+            tool: "ask".into(),
+            input: json!("end"),
+            omitted: false,
+        },
+        value: Some(json!(1)),
+        message: None,
+        now: None,
+    });
+    extra.extend(stored.first().cloned());
+    for bad in [changed, moved, extra] {
+        let spawned = sandbox.js.spawn_with(source, seeded().answers(bad));
+        assert_eq!(spawned.err(), Some(Error::Diverged));
+    }
+    let unseeded = sandbox
+        .js
+        .spawn_with(source, SpawnOptions::default().answers(stored));
+    assert_eq!(unseeded.err(), Some(Error::Limit));
+    // A cell without a seed records nothing.
+    let mut plain = sandbox.js.spawn("await tools.ask('x')")?;
+    plain.resolve(1, Value::Null)?;
+    assert_eq!(plain.take_answers(), [] as [Answer; 0]);
     Ok(())
 }
 
