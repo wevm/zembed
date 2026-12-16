@@ -240,11 +240,13 @@ const wasm: Worker = (scenario, snapshot) => {
 
 const rust = 'target/debug/examples/parity'
 const zig = 'zig-out/bin/sdk-parity'
-const workers = {
-  rust: native(rust),
-  wasm,
-  zig: native(zig),
-}
+// The Swift worker links Apple's frameworks, so only a Mac names it (the Swift CI job).
+const swift = process.env.ZEMBED_SWIFT_PARITY
+const natives: Record<string, string> = { rust, zig, ...(swift && { swift }) }
+const workers: Record<string, Worker> = { wasm }
+for (const [name, path] of Object.entries(natives)) workers[name] = native(path)
+const count = Object.keys(workers).length
+const pairs = `all ${count * count} SDK pairs`
 for (const scenario of cases) {
   for (const [from, start] of Object.entries(workers)) {
     const checkpoint = start(scenario)
@@ -256,7 +258,7 @@ for (const scenario of cases) {
     }
   }
 }
-process.stdout.write(`Differential (3): ${cases.length} scenarios across all nine SDK pairs.\n`)
+process.stdout.write(`Differential (${count}): ${cases.length} scenarios across ${pairs}.\n`)
 
 // `next` runs the sandbox's timers and nested runs and yields only the host's calls, so each
 // SDK restores a checkpoint taken in another SDK's loop body and finishes it the same way.
@@ -290,14 +292,15 @@ process.stdout.write(`Differential (3): ${cases.length} scenarios across all nin
     const end = bytes.indexOf(10)
     return { bytes: bytes.subarray(end + 1), line: bytes.toString('utf8', 0, end) }
   }
-  const hosts = { rust: loop(rust), wasm: run, zig: loop(zig) }
+  const hosts: Record<string, (snapshot?: Uint8Array) => Promise<{ bytes: Uint8Array, line: string }>> = { wasm: run }
+  for (const [name, path] of Object.entries(natives)) hosts[name] = loop(path)
   for (const [from, first] of Object.entries(hosts)) {
     const checkpoint = await first()
     assert.equal(checkpoint.line, start, from)
     for (const [to, then] of Object.entries(hosts))
       assert.equal((await then(checkpoint.bytes)).line, resume, `${from} to ${to}`)
   }
-  process.stdout.write('Differential (3): the next loop across all nine SDK pairs.\n')
+  process.stdout.write(`Differential (${count}): the next loop across ${pairs}.\n`)
 }
 
 // Answers a TypeScript cell recorded replay to the same stop in every SDK, and the Rust SDK
@@ -321,17 +324,17 @@ text(JSON.stringify([r, a, e, Date.now(), await tools.c()]))`
   assert.equal(line, `waiting[3,]${end}`)
   const env = { ...process.env, ZEMBED_DETERMINISTIC: '9:1000' }
   const input = JSON.stringify(answers)
-  for (const path of [rust, zig]) {
+  for (const path of Object.values(natives)) {
     const [replayed, recorded] = child
       .execFileSync(path, ['--replay', source], { env, input, timeout: 10000 })
       .toString()
       .split('\n')
     assert.equal(replayed, line, path)
-    // Rust records the replayed answers, then its own answer to c, which had no argument.
+    // Rust and Swift record the replayed answers, then their answer to c, which had no argument.
     const c = { call: { id: 3, input: null, name: 'c', omitted: true, type: 'tool' }, value: 42 }
-    if (path === rust) assert.deepStrictEqual(JSON.parse(recorded!), [...answers, c])
+    if (path !== zig) assert.deepStrictEqual(JSON.parse(recorded!), [...answers, c])
   }
-  process.stdout.write('Differential (3): TypeScript answers replay in every SDK.\n')
+  process.stdout.write(`Differential (${count}): TypeScript answers replay in every SDK.\n`)
 }
 
 // A refused turn must leave the session available to run the same source with js.
@@ -364,7 +367,7 @@ for (const n of [256, 255]) {
       tools.fs.writeText({path:'partial', text:'bad'}))
     text('after')
     await Promise.all(calls)`
-  for (const path of [rust, zig])
+  for (const path of Object.values(natives))
     child.execFileSync(path, ['--admission', source, script], { input: '', timeout: 10000 })
   await using box = await Sandbox.create()
   assert.deepEqual(await box.js.exec(script), {
@@ -373,7 +376,7 @@ for (const n of [256, 255]) {
   })
   assert.equal((await box.fs.writeText('partial', 'ok')).status, 'committed')
 }
-process.stdout.write('Differential (3): session grants and two action budget boundaries.\n')
+process.stdout.write(`Differential (${count}): session grants and two action budget boundaries.\n`)
 
 // Every run kind on every host reads the sandbox's clock and random sources.
 {
@@ -393,9 +396,9 @@ process.stdout.write('Differential (3): session grants and two action budget bou
     item?.type === 'text' ? item.text : '')
   const line = texts.join('|')
   assert.equal(line, Array(3).fill('[1234,0,0.25,1234]').join('|'))
-  for (const path of [rust, zig])
+  for (const path of Object.values(natives))
     assert.equal(child.execFileSync(path, ['--sources', source], { encoding: 'utf8', input: '' }), line)
-  process.stdout.write('Differential (3): clock and random sources in every run kind.\n')
+  process.stdout.write(`Differential (${count}): clock and random sources in every run kind.\n`)
 }
 
 // A native build links one image, so it refuses a library it lacks before a cell runs.
@@ -408,7 +411,7 @@ process.stdout.write('Differential (3): session grants and two action budget bou
     { lib: ['node'], native: 'unsupported', wasm: 'undefined' },
   ] as const
   for (const entry of cases) {
-    for (const path of [rust, zig]) {
+    for (const path of Object.values(natives)) {
       const answer = child.execFileSync(path, ['--lib', ...entry.lib], { encoding: 'utf8', input: '' })
       assert.equal(answer, entry.native, `${path}: ${entry.lib.join(',')}`)
     }
@@ -417,7 +420,7 @@ process.stdout.write('Differential (3): session grants and two action budget bou
       { type: 'text', text: entry.wasm },
     ])
   }
-  process.stdout.write(`Differential (3): ${cases.length} library selections.\n`)
+  process.stdout.write(`Differential (${count}): ${cases.length} library selections.\n`)
 }
 
 // A fresh run takes context and bytes, and its messages reach only the event hook.
@@ -471,12 +474,12 @@ process.stdout.write('Differential (3): session grants and two action budget bou
     })
     for (const item of result.output) if (item.type === 'text') line += `text:${item.text}`
     assert.equal(line, expected)
-    for (const path of [rust, zig]) {
+    for (const path of Object.values(natives)) {
       const answer = child.execFileSync(path, ['--fresh', source], { encoding: 'utf8', input: '' })
       assert.equal(answer, line, path)
     }
   }
-  process.stdout.write('Differential (3): inputs, messages and timers in fresh and child runs.\n')
+  process.stdout.write(`Differential (${count}): inputs, messages and timers in fresh and child runs.\n`)
 }
 
 // Each host builds the same image from the same setup, and every host runs every image.
@@ -487,11 +490,11 @@ process.stdout.write('Differential (3): session grants and two action budget bou
     'globalThis.rate = 2']
   const built = {
     ts: await Image.build({ scripts }),
-    rust: new Uint8Array(child.execFileSync(rust, ['--image-build', ...scripts], { input: '' })),
-    zig: new Uint8Array(child.execFileSync(zig, ['--image-build', ...scripts], { input: '' })),
   }
-  assert.deepEqual(built.rust, built.ts)
-  assert.deepEqual(built.zig, built.ts)
+  for (const [name, path] of Object.entries(natives)) {
+    const image = child.execFileSync(path, ['--image-build', ...scripts], { input: '' })
+    assert.deepEqual(new Uint8Array(image), built.ts, name)
+  }
   const damaged = built.ts.slice()
   damaged[damaged.length - 1]! ^= 1
   const web = await Image.build({ scripts, lib: ['web'] })
@@ -501,7 +504,7 @@ process.stdout.write('Differential (3): session grants and two action budget bou
     { image: web, answer: 'invalid', ts: '24' },
   ]
   for (const entry of runs) {
-    for (const path of [rust, zig]) {
+    for (const path of Object.values(natives)) {
       const answer = child.execFileSync(path, ['--image-run', 'text(ledger.add(7) * rate)'], {
         encoding: 'utf8',
         input: entry.image,
@@ -520,13 +523,13 @@ process.stdout.write('Differential (3): session grants and two action budget bou
   }
   for (const [script, name] of [['Date.now()', 'ClockDuringSetup'], ['for (;;) {}', 'SetupFuelExhausted']]) {
     const ts = await Image.build({ scripts: [script!] }).catch((error: Error) => error.message)
-    for (const path of [rust, zig]) {
+    for (const path of Object.values(natives)) {
       const answer = child.execFileSync(path, ['--image-build', script!], { encoding: 'utf8', input: '' })
       assert.equal(answer, ts, path)
     }
     assert.ok(String(ts).startsWith(`${name}: `), String(ts))
   }
-  process.stdout.write('Differential (3): one image from each host, 3 images on each host, 2 setup errors.\n')
+  process.stdout.write(`Differential (${count}): one image from each host, 3 images on each host, 2 setup errors.\n`)
 }
 
 // Read the next hop from the private volume to keep the source size constant.
@@ -682,7 +685,7 @@ const nested = [
   },
 ]
 for (const entry of nested) {
-  for (const path of [rust, zig]) {
+  for (const path of Object.values(natives)) {
     const answer = child.execFileSync(path, ['--nested', entry.source], {
       encoding: 'utf8', input: '', timeout: 10000,
     })
@@ -692,7 +695,7 @@ for (const entry of nested) {
     status: 'ok', output: [{ text: entry.expected, type: 'text' }], logs: [], stored: {},
   })
 }
-process.stdout.write(`Differential (3): ${nested.length} nested execution cases.\n`)
+process.stdout.write(`Differential (${count}): ${nested.length} nested execution cases.\n`)
 
 // Every SDK declares the same tools with the shared renderer. The input types come from
 // Codex's renderer tests (rust-v0.174.0) and its sort and description rules, by hand.
@@ -761,10 +764,8 @@ await using declaring = await Sandbox.createLite({
     }),
   ],
 })
-const hosts = {
-  rust: child.execFileSync(rust, ['--declarations'], { encoding: 'utf8', input: '' }),
-  wasm: await declaring.declarations(),
-  zig: child.execFileSync(zig, ['--declarations'], { encoding: 'utf8', input: '' }),
-}
+const hosts: Record<string, string> = { wasm: await declaring.declarations() }
+for (const [name, path] of Object.entries(natives))
+  hosts[name] = child.execFileSync(path, ['--declarations'], { encoding: 'utf8', input: '' })
 for (const [host, text] of Object.entries(hosts)) assert.equal(text, declared, host)
-process.stdout.write('Differential (3): one declaration case.\n')
+process.stdout.write(`Differential (${count}): one declaration case.\n`)

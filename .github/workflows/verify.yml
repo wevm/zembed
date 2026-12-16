@@ -66,7 +66,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.changed == 'true'
-    needs: [changes, coverage, sdk, shell, test262, verify]
+    needs: [changes, coverage, sdk, shell, swift, test262, verify]
     permissions:
       contents: write
       id-token: write
@@ -125,6 +125,72 @@ jobs:
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
           zig build ${{ matrix.group }} -j${{ matrix.jobs }} -Dwasm-opt="$WASM_OPT" --error-style minimal
+
+      # The Swift job runs the SDK suite against this TypeScript build.
+      - name: Upload TypeScript build
+        if: matrix.name == 'SDKs'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ts-dist
+          path: bindings/ts/dist
+          retention-days: 1
+
+  # The Swift SDK on macOS: the xcframework from `zig build swift`, its tests and examples, the
+  # SDK suite with a Swift worker beside the TypeScript, Zig and Rust ones, and an iOS build.
+  swift:
+    name: Swift
+    needs: [changes, sdk]
+    if: needs.changes.outputs.changed == 'true'
+    concurrency:
+      cancel-in-progress: true
+      group: verify-swift-${{ github.ref }}
+    runs-on: macos-15
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        uses: ./.github/actions/tools
+        with:
+          cache: swift
+
+      - name: Install Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Download TypeScript build
+        uses: actions/download-artifact@v4
+        with:
+          name: ts-dist
+          path: bindings/ts/dist
+
+      - name: Build workers
+        run: |
+          export PATH="$(dirname "$ZIG"):$PATH"
+          zig build swift sdk-parity -j3 --error-style minimal
+          cargo build --locked --example parity
+
+      - name: Run tests
+        working-directory: bindings/swift
+        run: |
+          swift build
+          swift test
+          for example in Cell Declarations Defaults Deterministic Events Files Images Inputs Loop \
+            Replay SandboxExample SessionExample Shell; do
+            .build/debug/$example > /dev/null
+          done
+
+      - name: Compare SDKs
+        env:
+          ZEMBED_SWIFT_PARITY: bindings/swift/.build/debug/Parity
+        run: node tests/sdk/parity.ts
+
+      - name: Build for iOS
+        working-directory: bindings/swift
+        run: xcodebuild build -quiet -scheme Zembed -destination 'generic/platform=iOS Simulator'
 
   # Build both revisions for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:
