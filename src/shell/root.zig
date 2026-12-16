@@ -85,7 +85,10 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
         .gpa = gpa,
         .access = options.access,
         .programs = options.programs,
-        .files = options.file_grant orelse if (options.programs) |p| contains(p, "fs") else options.tree != null,
+        .files = options.file_grant orelse if (options.programs) |p| contains(
+            p,
+            "fs",
+        ) else options.tree != null,
     };
     switch (try scan.decide(commands, execute)) {
         .deny => return error.Denied,
@@ -129,7 +132,11 @@ const Scan = struct {
     functions: std.ArrayList(Bytes) = .empty,
     denied: bool = false,
 
-    inline fn decide(scan: *Scan, commands: []const Command, comptime execute: bool) Error!admission.Decision {
+    inline fn decide(
+        scan: *Scan,
+        commands: []const Command,
+        comptime execute: bool,
+    ) Error!admission.Decision {
         scan.report = !execute;
         try scan.walk(commands);
         return admission.decide(scan.reasons.items.len == 0, scan.denied, execute);
@@ -282,7 +289,10 @@ const Scan = struct {
                     try self.reason("unsupported-syntax", base + r.target.offset);
                 if (r.op != .merge) try self.path(r.target, base, r.op != .read);
             }
-            for (cmd.words) |w| if (w.unsupported) try self.reason("unsupported-syntax", base + w.offset);
+            for (cmd.words) |w| if (w.unsupported) try self.reason(
+                "unsupported-syntax",
+                base + w.offset,
+            );
             frame.literal = try self.command(cmd, base, frame.visible);
             if (cmd.nested.len == 0) continue;
             if (depth == frames.len - 1) return error.Limit;
@@ -400,12 +410,18 @@ const Scan = struct {
             } else if (self.programs != null and !contains(self.programs.?, name)) {
                 try self.reason("denied", pos);
             } else if (equal(name, "exit") or equal(name, ":")) {
-                if (equal(name, "exit") and words.len > 2) try self.reason("unsupported-option", pos);
+                if (equal(name, "exit") and words.len > 2) try self.reason(
+                    "unsupported-option",
+                    pos,
+                );
             } else {
                 const args = try self.gpa.alloc(Bytes, words.len - 1);
                 for (words[1..], args, 0..) |w, *arg, i| {
                     arg.* = w.text;
-                    if (w.unquoted_expansion) try self.reason("unsupported-syntax", base + w.offset);
+                    if (w.unquoted_expansion) try self.reason(
+                        "unsupported-syntax",
+                        base + w.offset,
+                    );
                     if (w.dynamic and !w.unsupported and !(equal(name, "printf") and i > 0))
                         try self.reason("unknown", base + w.offset);
                 }

@@ -446,6 +446,7 @@ pub const Lexer = struct {
             }
             if (!found) doc.body = self.src[begin..self.i];
             if (doc.strip) doc.body = try stripTabs(self.arena, doc.body);
+            if (!doc.quoted) doc.body = try joinLines(self.arena, doc.body);
         }
         self.pending.clearRetainingCapacity();
     }
@@ -461,6 +462,23 @@ pub fn assignment(prefix: Bytes) bool {
         name = name[0..open];
     }
     return isName(name);
+}
+
+/// Removes each backslash-newline from an unquoted here-document body, as bash reads it.
+fn joinLines(arena: Allocator, body: Bytes) Error!Bytes {
+    if (std.mem.find(u8, body, "\\\n") == null) return body;
+    var out: std.ArrayList(u8) = .empty;
+    var i: u32 = 0;
+    while (i < body.len) : (i += 1) {
+        if (body[i] == '\\' and i + 1 < body.len) {
+            if (body[i + 1] != '\n') try out.appendSlice(arena, body[i .. i + 2]);
+            i += 1;
+            continue;
+        }
+        try out.append(arena, body[i]);
+    }
+    assert(out.items.len <= body.len);
+    return out.items;
 }
 
 fn stripTabs(arena: Allocator, body: Bytes) Error!Bytes {
@@ -521,6 +539,8 @@ const Block = struct {
     start: u32 = 0,
 };
 
+const Active = struct { name: Bytes, end: u32 };
+
 /// Parses one complete command at a time from a source that stays alive with the tree.
 pub const Parser = struct {
     lex: Lexer,
@@ -532,6 +552,10 @@ pub const Parser = struct {
     extglob: bool = true,
     /// The aliases to expand in command position, when `expand_aliases` is on.
     aliases: ?*const std.StringHashMapUnmanaged([]u8) = null,
+    /// Aliases being expanded, with where their text ends, so none expands inside itself.
+    active: std.ArrayList(Active) = .empty,
+    /// The last alias ended in a blank, so the next word is checked too.
+    alias_next: bool = false,
 
     pub fn init(arena: Allocator, src: Bytes) Parser {
         return .{ .lex = .{ .src = src, .arena = arena }, .arena = arena };
@@ -597,6 +621,10 @@ pub const Parser = struct {
         assert(b.building);
         switch (tok.tag) {
             .word => {
+                if (p.alias_next) {
+                    p.alias_next = false;
+                    if (try p.expandAlias(tok)) return true;
+                }
                 try b.words.append(p.arena, .{ .raw = tok.text, .line = tok.line });
                 return true;
             },
@@ -755,6 +783,7 @@ pub const Parser = struct {
     /// A word at the start of a command: a reserved word or the first word of a simple one.
     fn startWord(p: *Parser, b: *Block, tok: Token) Error!?Done {
         assert(tok.tag == .word);
+        if (b.kind != .case_items and try p.expandAlias(tok)) return null;
         const t = tok.text;
         if (b.kind == .case_items) return p.casePattern(b, tok);
         if (std.mem.eql(u8, t, "!")) {
@@ -783,6 +812,33 @@ pub const Parser = struct {
         b.building = true;
         try b.words.append(p.arena, .{ .raw = t, .line = tok.line });
         return null;
+    }
+
+    /// Replaces an alias name in command position with its value in the source, so the
+    /// following tokens read the value. Returns false when the word is no alias.
+    fn expandAlias(p: *Parser, tok: Token) Error!bool {
+        const map = p.aliases orelse return false;
+        const value = map.get(tok.text) orelse return false;
+        for (p.active.items) |a| {
+            if (tok.start < a.end and std.mem.eql(u8, a.name, tok.text)) return false;
+        }
+        if (p.active.items.len >= 64) return false;
+        const src = p.lex.src;
+        const end = tok.start + @as(u32, @intCast(tok.text.len));
+        const new = try std.mem.concat(p.arena, u8, &.{ src[0..tok.start], value, src[end..] });
+        const grow: i64 = @as(i64, @intCast(value.len)) - @as(i64, @intCast(tok.text.len));
+        for (p.active.items) |*a| {
+            if (a.end > tok.start) a.end = @intCast(@as(i64, a.end) + grow);
+        }
+        const value_end = tok.start + @as(u32, @intCast(value.len));
+        try p.active.append(p.arena, .{ .name = tok.text, .end = value_end });
+        p.lex.src = new;
+        p.lex.i = tok.start;
+        p.peeked = null;
+        const last: u8 = if (value.len > 0) value[value.len - 1] else 0;
+        p.alias_next = last == ' ' or last == '\t';
+        assert(new.len <= std.math.maxInt(u32));
+        return true;
     }
 
     fn opens(t: Bytes) bool {
@@ -1031,9 +1087,10 @@ pub const Parser = struct {
 
     fn openFunction(p: *Parser, name: Bytes, line: u32) Error!void {
         if (p.blocks.items.len >= max_depth) return error.Limit;
+        const begin_at = if (p.peeked) |t| t.start else p.lex.i;
         try p.blocks.append(
             p.arena,
-            .{ .kind = .function, .line = line, .name = name, .start = p.lex.i },
+            .{ .kind = .function, .line = line, .name = name, .start = begin_at },
         );
     }
 

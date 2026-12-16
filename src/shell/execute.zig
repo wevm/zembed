@@ -121,7 +121,8 @@ pub const State = struct {
                     i += 1;
                     break :blk std.fmt.bufPrint(&digits, "{d}", .{self.status}) catch unreachable;
                 } else blk: {
-                    while (i < raw.len and (std.ascii.isAlphanumeric(raw[i]) or raw[i] == '_')) i += 1;
+                    while (i < raw.len and
+                        (std.ascii.isAlphanumeric(raw[i]) or raw[i] == '_')) i += 1;
                     if (start == i) break :blk "$";
                     break :blk self.variables.get(raw[start..i]) orelse "";
                 };
@@ -160,7 +161,11 @@ pub const State = struct {
         if (self.options.programs) |names| if (!contains(names, name)) return error.Denied;
         if (piped and equal(name, "exit") and words.len == 1) {
             const status = try self.gpa.print("{d}", .{self.status});
-            return .{ .name = name, .args = try self.gpa.dupe(Bytes, &.{status}), .redirects = redirects };
+            return .{
+                .name = name,
+                .args = try self.gpa.dupe(Bytes, &.{status}),
+                .redirects = redirects,
+            };
         }
         const args = try self.gpa.alloc(Bytes, words.len - 1);
         var expanded = false;

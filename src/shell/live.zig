@@ -27,7 +27,11 @@ pub const Run = struct {
     host: pipe.Host = undefined,
 
     /// The run borrows `options` and the parsed commands until it finishes.
-    pub fn start(fixed: *Fixed, commands: []const grammar.Command, options: runtime.Options) Error!*Run {
+    pub fn start(
+        fixed: *Fixed,
+        commands: []const grammar.Command,
+        options: runtime.Options,
+    ) Error!*Run {
         const self = try fixed.allocator().create(Run);
         self.* = .{ .fixed = fixed.*, .state = undefined, .commands = commands };
         self.state = try runtime.init(self.fixed.allocator(), options);

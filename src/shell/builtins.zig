@@ -715,11 +715,22 @@ fn source(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
         var positional: std.ArrayList([]u8) = .empty;
         for (args[1..]) |arg| try positional.append(sh.gpa, try sh.gpa.dupe(u8, arg));
         const saved = sh.env.positional;
-        try sh.push(.{ .call = .{ .positional = saved, .name = "source", .loops = sh.loops } });
+        try sh.push(
+            .{ .call = .{
+                .positional = saved,
+                .name = "source",
+                .loops = sh.loops,
+                .hidden = true,
+            } },
+        );
         sh.env.positional = positional;
         sh.env.vars.enter();
     }
+    const line = sh.line;
     try sh.pushProgram(text, .source);
+    const p = &sh.frames.items[sh.frames.items.len - 1].kind.program;
+    p.file = args[0];
+    p.line = line;
     return null;
 }
 
@@ -1114,7 +1125,7 @@ pub fn shoptGet(sh: *Shell, name: Bytes) bool {
     return (sh.env.options.bits & bit != 0) != default;
 }
 
-fn shoptSet(sh: *Shell, name: Bytes, on: bool) void {
+pub fn shoptSet(sh: *Shell, name: Bytes, on: bool) void {
     inline for (shopt_fields) |f| if (eql(name, f)) {
         @field(sh.env.options, f) = on;
         return;
@@ -1210,12 +1221,21 @@ pub fn declarationArgs(
 ) Error![]const Bytes {
     const a = sh.alloc();
     var argv: std.ArrayList(Bytes) = .empty;
-    var raws: std.ArrayList(Bytes) = .empty;
+    var raws: std.ArrayList(interp.Decl) = .empty;
     try argv.append(a, words[0].raw);
     for (words[1..]) |w| {
-        if (Shell.assignEq(w.raw) != null) {
+        if (Shell.assignEq(w.raw)) |eq| {
             try argv.append(a, w.raw);
-            try raws.append(a, w.raw);
+            const v = w.raw[eq + 1 ..];
+            const array = v.len >= 2 and v[0] == '(' and v[v.len - 1] == ')';
+            const value = if (array) null else try expand.string(
+                sh,
+                a,
+                subs,
+                v,
+                .{ .assign = true },
+            );
+            try raws.append(a, .{ .raw = w.raw, .value = value });
             continue;
         }
         try argv.appendSlice(a, try expand.fields(sh, a, subs, &.{w}));
@@ -1224,9 +1244,13 @@ pub fn declarationArgs(
     return argv.items;
 }
 
+fn declOf(sh: *Shell, arg: Bytes) ?interp.Decl {
+    for (sh.decl) |d| if (d.raw.ptr == arg.ptr and d.raw.len == arg.len) return d;
+    return null;
+}
+
 fn isRaw(sh: *Shell, arg: Bytes) bool {
-    for (sh.decl) |r| if (r.ptr == arg.ptr and r.len == arg.len) return true;
-    return false;
+    return declOf(sh, arg) != null;
 }
 
 const Attrs = struct {
@@ -1300,6 +1324,11 @@ fn declare(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
         "typeset",
     )) and in_func and !at.global);
     if (at.functions != 0) return declareFunctions(sh, args, at.functions);
+    const plain = (eql(name, "declare") or eql(name, "typeset")) and argv.len == 1;
+    if (plain) {
+        try printVariables(sh);
+        return 0;
+    }
     if (args.len == 0 and (at.print or !eql(name, "local"))) return printDeclarations(sh, name, at);
     if (at.print) return printNamed(sh, name, args);
     var status: u8 = 0;
@@ -1355,7 +1384,8 @@ fn declareOne(
         defer if (sh.env.vars.get(target)) |w| {
             w.attrs.readonly = readonly;
         };
-        sh.assignWord(subs, arg, .{}) catch |e| switch (e) {
+        const value = if (declOf(sh, arg)) |d| d.value else null;
+        sh.assignWord(subs, arg, .{ .value = value }) catch |e| switch (e) {
             error.Readonly => return 1,
             else => |err| return err,
         };
@@ -1858,66 +1888,110 @@ fn let(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     return @intFromBool(v == 0);
 }
 
+/// Linux signal names by number. Real-time signals 32 to 64 have computed names.
 const signals = [_]Bytes{
-    "EXIT", "HUP",  "INT",  "QUIT", "ILL",  "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1",
-    "SEGV", "USR2", "PIPE", "ALRM", "TERM",
+    "EXIT",   "HUP",  "INT",    "QUIT", "ILL",   "TRAP", "ABRT", "BUS",
+    "FPE",    "KILL", "USR1",   "SEGV", "USR2",  "PIPE", "ALRM", "TERM",
+    "STKFLT", "CHLD", "CONT",   "STOP", "TSTP",  "TTIN", "TTOU", "URG",
+    "XCPU",   "XFSZ", "VTALRM", "PROF", "WINCH", "IO",   "PWR",  "SYS",
 };
 
-/// Maps a trap name to the shell's slot: EXIT, ERR, DEBUG and RETURN run, others are kept.
-fn trapSlot(name: Bytes) ?u32 {
-    var n = name;
-    if (std.mem.startsWith(u8, n, "SIG")) n = n[3..];
-    if (eql(n, "EXIT") or eql(n, "0")) return 0;
-    if (eql(n, "ERR")) return 1;
-    if (eql(n, "DEBUG")) return 2;
-    if (eql(n, "RETURN")) return 3;
-    for (signals) |s| if (eql(s, n)) return 4;
-    if (std.fmt.parseInt(u32, n, 10)) |v| return if (v < 65) 4 else null else |_| {}
+/// Returns the name of trap slot `n` as `trap -p` prints it.
+fn signalName(a: Allocator, n: u32) Error!Bytes {
+    assert(n < interp.trap_count);
+    switch (n) {
+        0 => return "EXIT",
+        interp.trap_debug => return "DEBUG",
+        interp.trap_err => return "ERR",
+        interp.trap_return => return "RETURN",
+        1...31 => return a.print("SIG{s}", .{signals[n]}),
+        32, 33 => return a.print("SIG{d}", .{n}),
+        34...49 => return if (n == 34) "SIGRTMIN" else a.print("SIGRTMIN+{d}", .{n - 34}),
+        else => return if (n == 64) "SIGRTMAX" else a.print("SIGRTMAX-{d}", .{64 - n}),
+    }
+}
+
+/// Reads a signal or trap name or number, in any case, with or without `SIG`.
+fn signalSpec(sh: *Shell, spec: Bytes) ?u32 {
+    if (std.fmt.parseInt(u32, spec, 10)) |n| return if (n <= 64) n else null else |_| {}
+    var buf: [32]u8 = undefined;
+    if (spec.len > buf.len) return null;
+    const up = std.ascii.upperString(&buf, spec);
+    const name = if (std.mem.startsWith(u8, up, "SIG")) up[3..] else up;
+    if (eql(name, "DEBUG")) return interp.trap_debug;
+    if (eql(name, "ERR")) return interp.trap_err;
+    if (eql(name, "RETURN")) return interp.trap_return;
+    for (signals, 0..) |s, k| if (eql(s, name)) return @intCast(k);
+    for (34..65) |k| {
+        const full = signalName(sh.alloc(), @intCast(k)) catch return null;
+        if (eql(full[3..], name)) return @intCast(k);
+    }
     return null;
+}
+
+fn listSignals(sh: *Shell) Error!void {
+    var col: u32 = 0;
+    for (1..65) |k| {
+        if (k == 32 or k == 33) continue;
+        col += 1;
+        const sep: Bytes = if (col % 5 == 0 or k == 64) "\n" else "\t";
+        try sh.print(1, "{d: >2}) {s}{s}", .{ k, try signalName(sh.alloc(), @intCast(k)), sep });
+    }
+    assert(col > 0);
+}
+
+fn printTrap(sh: *Shell, n: u32) Error!void {
+    const text = sh.env.traps[n] orelse return;
+    const a = sh.alloc();
+    try sh.print(1, "trap -- {s} {s}\n", .{ try expand.quote(a, text), try signalName(a, n) });
 }
 
 fn trap(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var args = argv[1..];
-    if (args.len > 0 and (eql(args[0], "-l"))) {
-        for (signals[1..], 1..) |s, k| try sh.print(1, "{d}) SIG{s}\n", .{ k, s });
+    var print = false;
+    if (args.len > 0 and eql(args[0], "-l")) {
+        try listSignals(sh);
         return 0;
     }
-    if (args.len > 0 and eql(args[0], "-p")) args = args[1..];
+    if (args.len > 0 and eql(args[0], "-p")) {
+        print = true;
+        args = args[1..];
+    }
     if (args.len > 0 and eql(args[0], "--")) args = args[1..];
-    if (args.len == 0) {
-        const names = [_]Bytes{ "EXIT", "ERR", "DEBUG", "RETURN" };
-        for (sh.env.traps, names) |t, n| if (t) |text| {
-            try sh.print(1, "trap -- {s} {s}\n", .{ try expand.quote(sh.alloc(), text), n });
-        };
-        return 0;
+    if (args.len == 0 or print) {
+        if (args.len == 0) {
+            for (0..interp.trap_count) |n| try printTrap(sh, @intCast(n));
+            return 0;
+        }
+        var status: u8 = 0;
+        for (args) |spec| {
+            const n = signalSpec(sh, spec) orelse {
+                fail(sh, "trap", "{s}: invalid signal specification", .{spec});
+                status = 1;
+                continue;
+            };
+            try printTrap(sh, n);
+        }
+        return status;
     }
     var action: ?Bytes = args[0];
     var names = args[1..];
-    if (args.len == 1 or trapSlot(
-        args[0],
-    ) != null and std.fmt.parseInt(
-        u32,
-        args[0],
-        10,
-    ) catch null != null) {
+    const numeric = if (std.fmt.parseInt(u32, args[0], 10)) |_| true else |_| false;
+    if (args.len == 1 or numeric) {
         names = args;
         action = null;
-    }
-    if (action) |act| if (eql(act, "-")) {
-        action = null;
-    };
+    } else if (eql(args[0], "-")) action = null;
     var status: u8 = 0;
-    for (names) |name| {
-        const slot = trapSlot(name) orelse {
-            fail(sh, "trap", "{s}: invalid signal specification", .{name});
+    for (names) |spec| {
+        const n = signalSpec(sh, spec) orelse {
+            fail(sh, "trap", "{s}: invalid signal specification", .{spec});
             status = 1;
             continue;
         };
-        if (slot >= sh.env.traps.len) continue;
-        if (sh.env.traps[slot]) |old| sh.gpa.free(old);
-        sh.env.traps[slot] = if (action) |act| try sh.gpa.dupe(u8, act) else null;
+        if (sh.env.traps[n]) |old| sh.gpa.free(old);
+        sh.env.traps[n] = if (action) |act| try sh.gpa.dupe(u8, act) else null;
     }
     return status;
 }
@@ -2242,26 +2316,79 @@ fn hash(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
 fn kill(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    if (argv.len > 1 and eql(argv[1], "-l")) {
-        for (signals[1..], 1..) |s, k| {
-            const sep: Bytes = if (k % 5 == 0) "\n" else "\t";
-            try sh.print(1, "{d: >2}) SIG{s}{s}", .{ k, s, sep });
+    var sig: u32 = 15;
+    var i: u32 = 1;
+    if (i < argv.len and (eql(argv[i], "-l") or eql(argv[i], "-L"))) {
+        if (i + 1 >= argv.len) {
+            try listSignals(sh);
+            return 0;
         }
-        try sh.write(1, "\n");
+        for (argv[i + 1 ..]) |spec| {
+            const n = std.fmt.parseInt(u32, spec, 10) catch {
+                const k = signalSpec(sh, spec) orelse return 1;
+                try sh.print(1, "{d}\n", .{k});
+                continue;
+            };
+            const name = try signalName(sh.alloc(), if (n > 128) n - 128 else @min(n, 64));
+            try sh.print(
+                1,
+                "{s}\n",
+                .{if (std.mem.startsWith(u8, name, "SIG")) name[3..] else name},
+            );
+        }
         return 0;
     }
-    return 0;
+    if (i < argv.len and (eql(argv[i], "-s") or eql(argv[i], "-n")) and i + 1 < argv.len) {
+        sig = signalSpec(sh, argv[i + 1]) orelse {
+            fail(sh, "kill", "{s}: invalid signal specification", .{argv[i + 1]});
+            return 1;
+        };
+        i += 2;
+    } else if (i < argv.len and argv[i].len > 1 and argv[i][0] == '-' and !eql(argv[i], "--")) {
+        sig = signalSpec(sh, argv[i][1..]) orelse {
+            fail(sh, "kill", "{s}: invalid signal specification", .{argv[i][1..]});
+            return 1;
+        };
+        i += 1;
+    }
+    if (i < argv.len and eql(argv[i], "--")) i += 1;
+    if (i >= argv.len) {
+        sh.report(
+            "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ..." ++
+                " or kill -l [sigspec]",
+            .{},
+        );
+        return 2;
+    }
+    var status: u8 = 0;
+    for (argv[i..]) |pid| {
+        if (eql(pid, "4242") or eql(pid, "0") or eql(pid, "-4242")) {
+            if (sig != 0) sh.signal = sig;
+            continue;
+        }
+        if (pid.len > 0 and pid[0] == '%') {
+            fail(sh, "kill", "{s}: no such job", .{pid});
+        } else if (std.fmt.parseInt(i64, pid, 10)) |_| {
+            fail(sh, "kill", "({s}) - No such process", .{pid});
+        } else |_| fail(sh, "kill", "{s}: arguments must be process or job IDs", .{pid});
+        status = 1;
+    }
+    return status;
 }
 
 fn caller(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var depth: u32 = 0;
-    for (sh.frames.items) |f| if (f.kind == .call) {
-        depth += 1;
-    };
-    if (depth == 0) return 1;
-    try sh.print(1, "{d} main\n", .{sh.line});
+    const full = try sh.callStack(sh.alloc());
+    const stack = if (sh.env.script) full else full[0 .. full.len - 1];
+    const n: usize = if (argv.len > 1) std.fmt.parseInt(usize, argv[1], 10) catch {
+        fail(sh, "caller", "{s}: invalid number", .{argv[1]});
+        return 2;
+    } else 0;
+    if (n + 1 >= stack.len) return 1;
+    if (argv.len > 1) {
+        try sh.print(1, "{d} {s} {s}\n", .{ stack[n].line, stack[n + 1].name, stack[n + 1].file });
+    } else try sh.print(1, "{d} {s}\n", .{ stack[n].line, stack[n + 1].file });
     return 0;
 }
 

@@ -260,6 +260,12 @@ fn wordChar(e: *Expander, index: usize) Error!bool {
             return false;
         },
         '~' => if (!dq and tildeStart(t)) return tilde(e, t),
+        '<', '>' => if (!dq and i + 1 < raw.len and raw[i + 1] == '(') {
+            const end = try syntax.balanced(raw, i + 1);
+            try bld(e, t.out).add(e.a, findSub(e, raw[i..end]), quoted);
+            t.i = end;
+            return false;
+        },
         else => {},
     }
     var j = i + 1;
@@ -272,7 +278,7 @@ fn wordChar(e: *Expander, index: usize) Error!bool {
 fn wordSpecial(c: u8, dq: bool) bool {
     return switch (c) {
         '\\', '$', '`', '"' => true,
-        '\'', '~', ':' => !dq,
+        '\'', '~', ':', '<', '>' => !dq,
         else => false,
     };
 }
@@ -984,27 +990,37 @@ fn transform(e: *Expander, s: Bytes, letter: u8) Error!Bytes {
     }
 }
 
+/// Quotes `s` in `$'...'`, as bash's `ansic_quote` does for text with control characters.
+pub fn ansiQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
+    var o: std.ArrayList(u8) = .empty;
+    try o.appendSlice(a, "$'");
+    for (s) |c| switch (c) {
+        7 => try o.appendSlice(a, "\\a"),
+        8 => try o.appendSlice(a, "\\b"),
+        12 => try o.appendSlice(a, "\\f"),
+        '\n' => try o.appendSlice(a, "\\n"),
+        '\r' => try o.appendSlice(a, "\\r"),
+        '\t' => try o.appendSlice(a, "\\t"),
+        11 => try o.appendSlice(a, "\\v"),
+        27 => try o.appendSlice(a, "\\E"),
+        '\'' => try o.appendSlice(a, "\\'"),
+        '\\' => try o.appendSlice(a, "\\\\"),
+        else => if (c < 0x20 or c == 0x7f) {
+            try o.print(a, "\\{o:0>3}", .{c});
+        } else try o.append(a, c),
+    };
+    try o.append(a, '\'');
+    assert(o.items.len >= 3);
+    return o.items;
+}
+
 /// Quotes `s` for reuse as shell input, as bash's `${x@Q}` does.
 pub fn quote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
     var o: std.ArrayList(u8) = .empty;
     var control = false;
     for (s) |c| control = control or c < 0x20 or c == 0x7f;
-    if (control) {
-        try o.appendSlice(a, "$'");
-        for (s) |c| switch (c) {
-            '\n' => try o.appendSlice(a, "\\n"),
-            '\t' => try o.appendSlice(a, "\\t"),
-            '\r' => try o.appendSlice(a, "\\r"),
-            27 => try o.appendSlice(a, "\\E"),
-            '\'' => try o.appendSlice(a, "\\'"),
-            '\\' => try o.appendSlice(a, "\\\\"),
-            else => if (c < 0x20 or c == 0x7f) {
-                try o.print(a, "\\{o:0>3}", .{c});
-            } else try o.append(a, c),
-        };
-        try o.append(a, '\'');
-        return o.items;
-    }
+    if (control) return ansiQuote(a, s);
+    if (std.mem.eql(u8, s, "'")) return "\\'";
     try o.append(a, '\'');
     for (s) |c| if (c == '\'') try o.appendSlice(a, "'\\''") else try o.append(a, c);
     try o.append(a, '\'');

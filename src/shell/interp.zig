@@ -81,9 +81,14 @@ pub const Options = struct {
     bits: u64 = 0,
 };
 
-pub const Function = struct { body: *const Command, source: Bytes };
+/// A function: its body, its text, and the file that defined it, as `BASH_SOURCE` reports.
+pub const Function = struct { body: *const Command, source: Bytes, file: Bytes = "main" };
 
-pub const Trap = enum(u8) { exit, err, debug, @"return", other };
+/// Trap slots: EXIT is 0, signals take their numbers, and the shell's own conditions follow.
+pub const trap_debug = 65;
+pub const trap_err = 66;
+pub const trap_return = 67;
+pub const trap_count = 68;
 
 /// The state a subshell copies and restores.
 pub const Env = struct {
@@ -93,7 +98,7 @@ pub const Env = struct {
     positional: std.ArrayList([]u8) = .empty,
     options: Options = .{},
     cwd: []u8,
-    traps: [4]?[]u8 = .{ null, null, null, null },
+    traps: [trap_count]?[]u8 = @splat(null),
     fds: [max_fd]?Open = @splat(null),
     dirs: std.ArrayList([]u8) = .empty,
     umask: u32 = 0o022,
@@ -101,6 +106,8 @@ pub const Env = struct {
     arg0: []u8,
     /// The shell runs a `-c` string, which `$-` reports.
     mode_c: bool = false,
+    /// The shell runs a script file, which the call stack names instead of `main`.
+    script: bool = false,
 
     fn clone(self: *const Env, gpa: Allocator) Error!Env {
         var out: Env = .{
@@ -111,6 +118,7 @@ pub const Env = struct {
             .umask = self.umask,
             .arg0 = try gpa.dupe(u8, self.arg0),
             .mode_c = self.mode_c,
+            .script = self.script,
         };
         var fit = self.functions.iterator();
         while (fit.next()) |e| try out.functions.put(
@@ -153,6 +161,10 @@ pub const Env = struct {
     }
 };
 
+/// An assignment operand of a declaration builtin: its word and its expanded value, or null
+/// for an array value, which expands when it is assigned.
+pub const Decl = struct { raw: Bytes, value: ?Bytes };
+
 /// A command substitution's output, found by the address of its text in the word.
 pub const Sub = struct { at: usize, text: Bytes };
 
@@ -169,12 +181,19 @@ pub const HostCall = struct { argv: []const Bytes, stdin: Bytes, env: []const ut
 const Program = struct {
     arena: *std.heap.ArenaAllocator,
     parser: syntax.Parser,
+    /// The text as given. Alias expansion replaces the parser's copy, which the arena holds.
+    src: Bytes,
     kind: enum { main, eval, source, sub, trap },
     started: bool = false,
     /// The program read its end or ran `exit`, and runs its EXIT trap before it ends.
     ending: bool = false,
     /// The status a trap restores when it ends.
     status: u8 = 0,
+    /// A DEBUG trap, which runs no DEBUG trap inside itself.
+    debug: bool = false,
+    /// A sourced file's name and the line of the `source` command.
+    file: Bytes = "",
+    line: u32 = 0,
 };
 
 const List = struct {
@@ -221,7 +240,19 @@ const Exec = struct {
     mark: usize = 0,
 };
 
-const Call = struct { positional: std.ArrayList([]u8), name: Bytes, loops: u32 };
+const Call = struct {
+    positional: std.ArrayList([]u8),
+    name: Bytes,
+    loops: u32,
+    /// The line of the call and the file of the function, for `caller` and `BASH_SOURCE`.
+    line: u32 = 0,
+    file: Bytes = "",
+    /// `source FILE ARGS` sets positional parameters in a frame the call stack leaves out.
+    hidden: bool = false,
+};
+
+/// One entry of the call stack, innermost first, as FUNCNAME and `caller` read it.
+pub const StackEntry = struct { name: Bytes, file: Bytes, line: u32 };
 
 const Capture = struct { out: *Out, at: usize, requester: u32, saved: Env, psub: bool = false };
 
@@ -279,8 +310,12 @@ pub const Shell = struct {
     /// The `getopts` position inside a group of option letters, and the OPTIND it belongs to.
     getopt_char: usize = 0,
     getopt_index: usize = 0,
-    /// The raw assignment words a declaration builtin receives unexpanded.
-    decl: []const Bytes = &.{},
+    /// A DEBUG trap runs, so commands inside it run no other.
+    in_debug: bool = false,
+    /// A signal `kill` sent the shell itself, which its trap or default action handles next.
+    signal: u32 = 0,
+    /// The assignment words a declaration builtin receives, with values expanded up front.
+    decl: []const Decl = &.{},
     /// Descriptor targets that outlive the command that opened them, as `exec 3>f` does.
     persist: std.ArrayList(Open) = .empty,
 
@@ -541,7 +576,9 @@ pub const Shell = struct {
     fn dynamic(sh: *Shell, a: Allocator, name: Bytes, key: ?Bytes) expand.Error!?expand.Val {
         const eql = std.mem.eql;
         if (sh.env.vars.get(name)) |v| if (!v.attrs.unset and !eql(u8, name, "LINENO")) {
-            if (!eql(u8, name, "FUNCNAME") and !eql(u8, name, "PIPESTATUS")) return null;
+            const stack = eql(u8, name, "FUNCNAME") or eql(u8, name, "BASH_SOURCE") or
+                eql(u8, name, "BASH_LINENO");
+            if (!stack and !eql(u8, name, "PIPESTATUS")) return null;
         };
         if (eql(u8, name, "LINENO")) return try one(a, try a.print("{d}", .{sh.line}));
         if (eql(u8, name, "RANDOM")) {
@@ -552,7 +589,9 @@ pub const Shell = struct {
         if (eql(u8, name, "BASHPID")) return try one(a, "4242");
         if (eql(u8, name, "BASH_SUBSHELL")) return try one(a, try a.print("{d}", .{sh.subshell}));
         const list: []const Bytes = blk: {
-            if (eql(u8, name, "FUNCNAME")) break :blk try sh.funcnames(a);
+            if (eql(u8, name, "FUNCNAME")) break :blk try sh.stackField(a, 'n');
+            if (eql(u8, name, "BASH_SOURCE")) break :blk try sh.stackField(a, 's');
+            if (eql(u8, name, "BASH_LINENO")) break :blk try sh.stackField(a, 'l');
             if (eql(u8, name, "PIPESTATUS")) {
                 var l: std.ArrayList(Bytes) = .empty;
                 for (sh.pipestatus.items) |st| try l.append(a, try a.print("{d}", .{st}));
@@ -575,19 +614,58 @@ pub const Shell = struct {
         return try one(a, list[0]);
     }
 
-    fn funcnames(sh: *Shell, a: Allocator) Error![]const Bytes {
-        var l: std.ArrayList(Bytes) = .empty;
+    /// Returns the call stack, innermost first, ending with the main program.
+    pub fn callStack(sh: *Shell, a: Allocator) Error![]const StackEntry {
+        var l: std.ArrayList(StackEntry) = .empty;
         var k = sh.frames.items.len;
         while (k > 0) {
             k -= 1;
             switch (sh.frames.items[k].kind) {
-                .call => |c| try l.append(a, c.name),
-                .program => |p| if (p.kind == .source) try l.append(a, "source"),
+                .call => |c| if (!c.hidden) {
+                    try l.append(a, .{ .name = c.name, .file = c.file, .line = c.line });
+                },
+                .program => |p| if (p.kind == .source) {
+                    try l.append(a, .{ .name = "source", .file = p.file, .line = p.line });
+                },
                 else => {},
             }
         }
-        if (l.items.len > 0) try l.append(a, "main");
+        try l.append(a, .{ .name = "main", .file = sh.mainFile(), .line = 0 });
+        assert(l.items.len > 0);
         return l.items;
+    }
+
+    fn mainFile(sh: *Shell) Bytes {
+        return if (sh.env.script) sh.env.arg0 else "main";
+    }
+
+    /// Returns the file that the innermost function or sourced file came from.
+    pub fn currentFile(sh: *Shell) Bytes {
+        var k = sh.frames.items.len;
+        while (k > 0) {
+            k -= 1;
+            switch (sh.frames.items[k].kind) {
+                .call => |c| if (!c.hidden) return c.file,
+                .program => |p| if (p.kind == .source) return p.file,
+                else => {},
+            }
+        }
+        return sh.mainFile();
+    }
+
+    /// Returns one field of the visible call stack, as FUNCNAME, BASH_SOURCE or BASH_LINENO.
+    fn stackField(sh: *Shell, a: Allocator, field: u8) Error![]const Bytes {
+        const stack = try sh.callStack(a);
+        var n = stack.len;
+        if (n == 1 or !sh.env.script) n -= 1;
+        const list = try a.alloc(Bytes, n);
+        for (stack[0..n], list) |e, *o| o.* = switch (field) {
+            'n' => e.name,
+            's' => e.file,
+            else => try a.print("{d}", .{e.line}),
+        };
+        assert(list.len == n);
+        return list;
     }
 
     fn arithGet(ctx: *anyopaque, name: Bytes, key: arithmetic.Key) arithmetic.Error!?Bytes {
@@ -833,6 +911,7 @@ pub const Shell = struct {
                 p.arena.deinit();
                 sh.gpa.destroy(p.arena);
                 if (p.kind == .trap and sh.unwind == null) sh.status = p.status;
+                if (p.debug) sh.in_debug = false;
             },
             .list => {},
             .pipeline => |*p| {
@@ -934,6 +1013,7 @@ pub const Shell = struct {
                 sh.unwindStep();
                 continue;
             }
+            if (sh.signal != 0) try sh.deliverSignal();
             try sh.step();
         }
         assert(sh.frames.items.len == 0);
@@ -1019,8 +1099,10 @@ pub const Shell = struct {
         const arena = try sh.gpa.create(std.heap.ArenaAllocator);
         arena.* = .init(sh.gpa);
         var parser = syntax.Parser.init(arena.allocator(), src);
-        if (kind != .main) parser.lex.line = @max(sh.line, 1);
-        sh.push(.{ .program = .{ .arena = arena, .parser = parser, .kind = kind } }) catch |e| {
+        if (kind != .main and kind != .source) parser.lex.line = @max(sh.line, 1);
+        sh.push(
+            .{ .program = .{ .arena = arena, .parser = parser, .kind = kind, .src = src } },
+        ) catch |e| {
             arena.deinit();
             sh.gpa.destroy(arena);
             return e;
@@ -1038,10 +1120,11 @@ pub const Shell = struct {
             }
             return sh.pop();
         }
-        if (p.started) {
+        if (p.started and p.parser.lex.src.ptr == p.src.ptr) {
             _ = p.arena.reset(.retain_capacity);
             p.parser.blocks = .empty;
             p.parser.lex.pending = .empty;
+            p.parser.active = .empty;
         }
         p.started = true;
         p.parser.extglob = sh.env.options.extglob;
@@ -1111,7 +1194,7 @@ pub const Shell = struct {
                 sh.last_bg = 4243;
                 sh.status = 0;
             } else if (sh.status != 0 and !l.exempt and sh.cond == 0) {
-                if (sh.env.traps[1]) |trap| {
+                if (sh.env.traps[trap_err]) |trap| {
                     l.i = l.end;
                     l.exit_after = sh.env.options.errexit;
                     return sh.pushTrap(trap);
@@ -1207,6 +1290,7 @@ pub const Shell = struct {
             0 => {
                 x.pending = try sh.collect(x.cmd);
                 x.phase = 1;
+                if (x.cmd.kind == .simple) try sh.debugTrap(x.cmd);
             },
             1 => {
                 if (x.next_sub < x.pending.len) {
@@ -1776,7 +1860,12 @@ pub const Shell = struct {
         return null;
     }
 
-    pub const AssignMode = struct { local: bool = false, exported: bool = false };
+    pub const AssignMode = struct {
+        local: bool = false,
+        exported: bool = false,
+        /// The value, already expanded, as a declaration builtin expands all operands first.
+        value: ?Bytes = null,
+    };
 
     /// Performs one `name=value`, `name+=value`, `name[key]=value` or `name=(...)`.
     pub fn assignWord(sh: *Shell, subs: []const Sub, raw: Bytes, mode: AssignMode) Error!void {
@@ -1804,7 +1893,8 @@ pub const Shell = struct {
         if (array) {
             try sh.arrayAssign(subs, name, value_raw[1 .. value_raw.len - 1], append);
         } else {
-            const value = try expand.string(sh, a, subs, value_raw, .{ .assign = true });
+            const value = mode.value orelse
+                try expand.string(sh, a, subs, value_raw, .{ .assign = true });
             try sh.setVar(name, .{ .key = key, .value = value, .append = append });
         }
         if (mode.exported) (try sh.env.vars.ensure(sh.target(name))).attrs.exported = true;
@@ -1927,6 +2017,7 @@ pub const Shell = struct {
             for (assigns) |w| try sh.traceAssign(x.subs.items, w.raw);
             try sh.trace(argv);
         }
+        try sh.setVar("_", .{ .value = argv[argv.len - 1] });
         if (assigns.len > 0) {
             sh.env.vars.enter();
             sh.execAt(index).scoped = true;
@@ -2097,7 +2188,13 @@ pub const Shell = struct {
         }
         for (argv[1..]) |arg| try positional.append(sh.gpa, try sh.gpa.dupe(u8, arg));
         const saved = sh.env.positional;
-        try sh.push(.{ .call = .{ .positional = saved, .name = argv[0], .loops = sh.loops } });
+        try sh.push(.{ .call = .{
+            .positional = saved,
+            .name = argv[0],
+            .loops = sh.loops,
+            .line = sh.line,
+            .file = f.file,
+        } });
         sh.env.positional = positional;
         sh.env.vars.enter();
         sh.loops = 0;
@@ -2113,14 +2210,13 @@ pub const Shell = struct {
         parser.extglob = sh.env.options.extglob;
         parser.lex.line = sh.line;
         const cmds = (parser.next() catch return error.Syntax) orelse return error.Syntax;
-        assert(cmds.len > 0);
-        const body = switch (cmds[0].kind) {
-            .function => |f| f.body,
-            else => return error.Syntax,
-        };
+        if (cmds.len == 0) return error.Syntax;
+        const body = &cmds[0];
+        if (body.kind == .simple) return error.Syntax;
         const entry = try sh.env.functions.getOrPut(sh.gpa, name);
         if (!entry.found_existing) entry.key_ptr.* = try sh.gpa.dupe(u8, name);
-        entry.value_ptr.* = .{ .body = body, .source = text };
+        const file = try a.dupe(u8, sh.currentFile());
+        entry.value_ptr.* = .{ .body = body, .source = text, .file = file };
     }
 
     fn traceLevel(sh: *Shell) u32 {
@@ -2215,6 +2311,7 @@ pub const Shell = struct {
         rest: []const Bytes,
         options: Options,
         mode_c: bool,
+        script: bool = false,
     };
 
     /// Reads a shell's arguments as `bash ARGS` takes them. Returns null after an error.
@@ -2232,6 +2329,11 @@ pub const Shell = struct {
             }
             if ((std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "+o")) and i + 1 < args.len) {
                 _ = sh.setOption(args[i + 1], arg[0] == '-');
+                i += 1;
+                continue;
+            }
+            if ((std.mem.eql(u8, arg, "-O") or std.mem.eql(u8, arg, "+O")) and i + 1 < args.len) {
+                builtins.shoptSet(sh, args[i + 1], arg[0] == '-');
                 i += 1;
                 continue;
             }
@@ -2268,6 +2370,7 @@ pub const Shell = struct {
         if (i < args.len) {
             out.name = args[i];
             out.rest = args[i + 1 ..];
+            out.script = true;
             out.src = sh.readPath(sh.alloc(), args[i]) catch |e| {
                 sh.report("{s}: {s}", .{ args[i], ioMessage(e) });
                 return null;
@@ -2291,6 +2394,7 @@ pub const Shell = struct {
             return e;
         };
         try sh.freshEnv(l.name, l.rest, l.options, l.mode_c);
+        sh.env.script = l.script;
         try sh.pushProgram(l.src, .main);
     }
 
@@ -2344,6 +2448,8 @@ pub const Shell = struct {
             const v = try sh.env.vars.ensure(t[0]);
             try sh.env.vars.setScalar(v, t[1]);
         }
+        const underscore = try sh.env.vars.ensure("_");
+        try sh.env.vars.setScalar(underscore, sh.env.arg0);
         const pwd = try sh.env.vars.ensure("PWD");
         try sh.env.vars.setScalar(pwd, sh.env.cwd);
         pwd.attrs.exported = true;
@@ -2372,10 +2478,49 @@ pub const Shell = struct {
         if (index >= sh.frames.items.len or sh.frames.items[index].kind != .exec) return &.{};
         return sh.frames.items[index].kind.exec.subs.items;
     }
+    /// Runs the trap of the signal `kill` sent, or ends the shell as the signal would.
+    fn deliverSignal(sh: *Shell) Error!void {
+        const sig = sh.signal;
+        sh.signal = 0;
+        assert(sig < trap_count);
+        if (sh.env.traps[sig]) |text| {
+            if (text.len == 0) return;
+            return sh.pushTrap(text);
+        }
+        switch (sig) {
+            17, 18, 19, 20, 21, 22, 23, 28 => return,
+            else => {},
+        }
+        sh.status = @intCast(128 + sig);
+        sh.unwind = .{ .kind = .exit };
+    }
+    /// The text of a simple command as `BASH_COMMAND` holds it: its words as written.
+    fn commandText(sh: *Shell, cmd: *const Command) Error!Bytes {
+        const a = sh.alloc();
+        var parts: std.ArrayList(Bytes) = .empty;
+        for (cmd.kind.simple) |w| try parts.append(a, w.raw);
+        for (cmd.redirects) |r| try parts.append(a, r.target.raw);
+        assert(cmd.kind == .simple);
+        return std.mem.join(a, " ", parts.items);
+    }
+
+    /// Sets `BASH_COMMAND` and runs the DEBUG trap before a simple command.
+    fn debugTrap(sh: *Shell, cmd: *const Command) Error!void {
+        if (sh.in_debug) return;
+        const text = try sh.commandText(cmd);
+        const v = try sh.env.vars.ensure("BASH_COMMAND");
+        try sh.env.vars.setScalar(v, text);
+        const trap = sh.env.traps[trap_debug] orelse return;
+        if (!sh.env.options.functrace) for (sh.frames.items) |f| if (f.kind == .call) return;
+        try sh.pushTrap(trap);
+        sh.topFrame().kind.program.debug = true;
+        sh.in_debug = true;
+    }
 };
 
 /// Quotes `s` in double quotes, as `declare -p` prints array values.
 pub fn dquote(a: Allocator, s: Bytes) Error!Bytes {
+    for (s) |c| if (c < 0x20 or c == 0x7f) return expand.ansiQuote(a, s);
     var o: std.ArrayList(u8) = .empty;
     try o.append(a, '"');
     for (s) |c| {
@@ -2544,6 +2689,7 @@ fn start(sh: *Shell, argv: []const Bytes) u8 {
     const l = (sh.launch(argv) catch return 2) orelse return if (usage) 2 else 127;
     sh.env.options = l.options;
     sh.env.mode_c = l.mode_c;
+    sh.env.script = l.script;
     const name = sh.gpa.dupe(u8, l.name) catch return 2;
     sh.gpa.free(sh.env.arg0);
     sh.env.arg0 = name;
