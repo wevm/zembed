@@ -185,6 +185,17 @@ describe('create', () => {
     // @ts-expect-error The syntax switch takes a boolean.
     expect(() => javascript({ typescript: 'yes' })).toThrow(unsupported)
   })
+  test('prefetches the module its tools select, which later sandboxes reuse', async () => {
+    const tools = [javascript({ lib: ['web'] })] as const
+    expect(await Sandbox.prefetch({ tools })).toBeUndefined()
+    await using sandbox = await Sandbox.create({ tools })
+    const run = await sandbox.js.exec('text(new URL("/docs", "https://zembed.sh").href)')
+    expect(run.output).toStrictEqual([{ type: 'text', text: 'https://zembed.sh/docs' }])
+    // @ts-expect-error Untyped callers can pass a tool that is not a list.
+    await expect(Sandbox.prefetch({ tools: tools[0] })).rejects.toThrow(
+      new Sandbox.HostError('unsupported'),
+    )
+  })
 })
 
 describe('scope', () => {

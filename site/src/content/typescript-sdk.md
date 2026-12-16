@@ -11,7 +11,7 @@ The TypeScript SDK runs the sandbox on WebAssembly. It has no runtime dependenci
 
 **WebAssembly modules.** The package ships the sandbox core that the Rust and Swift SDKs link, one module per library, Intl choice and shell choice. A sandbox loads only the module its tools select, on demand. `javascript()` picks `zembed-core.wasm`, `zembed-core-web.wasm` or `zembed-core-node.wasm` from `lib`.
 
-Every module parses TypeScript. `esnext.intl` or `esnext.temporal` adds `-intl`, a module of about 7 MB. `sh()` adds `-sh`, which carries the shell and its utilities. `Sandbox.prefetch({ tools })` compiles the module that `create` with the same tools loads, ahead of the first sandbox.
+Every module parses TypeScript. `esnext.intl` or `esnext.temporal` adds `-intl`, a module of about 7 MB. `sh()` adds `-sh`, which carries the shell and its utilities. Each module compiles once per process. `Sandbox.prefetch({ tools })` compiles the one that `create` with the same tools loads, ahead of the first sandbox.
 
 **Runtimes without a filesystem.** The SDK reads each module relative to `import.meta.url`, through `node:fs` when available and `fetch` otherwise. A runtime that has neither passes a compiled module instead: `javascript({ module })` or `fs({ module })`.
 

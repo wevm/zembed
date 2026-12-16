@@ -142,16 +142,16 @@ cargo add --git https://github.com/wevm/zembed zembed
 zig build swift
 ```
 
-The TypeScript package loads the WebAssembly module of the sandbox core on demand, one per library, Intl choice and shell. `Sandbox.prefetch` compiles a module before the first sandbox needs it.
+The TypeScript package loads the WebAssembly module of the sandbox core on demand, one per library, Intl choice and shell. Each module compiles once per process, and `Sandbox.prefetch` compiles one before the first sandbox needs it.
 
 ```ts
 import { Sandbox } from 'zembed'
 import { javascript } from 'zembed/tools'
 
 // The module loads once, ahead of the first sandbox.
-const module = await Sandbox.prefetch({ tools: [javascript({ lib: ['web'] })] })
+await Sandbox.prefetch({ tools: [javascript({ lib: ['web'] })] })
 
-await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'], module })] })
+await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'] })] })
 const result = await sandbox.js.exec('text(new URL("/docs", "https://zembed.sh").href)')
 console.log(result.output) // [{ type: 'text', text: 'https://zembed.sh/docs' }]
 ```

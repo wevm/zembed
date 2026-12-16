@@ -102,8 +102,24 @@ export function file(selection: Selection) {
 }
 
 /** Fetches and compiles one packaged module, without importing Node APIs in a browser. */
-export async function compile(selection: Selection) {
-  const url = new URL(/* @vite-ignore */ `./${file(selection)}`, import.meta.url)
+// The one module-scope cache, a departure from the rule that keeps only constants at module
+// scope. It holds at most one compiled module per file, twelve in all, and no sandbox state,
+// so every sandbox and `prefetch` share each download and compilation.
+const compiled = new Map<string, Promise<WebAssembly.Module>>()
+
+/** Compiles the module `selection` names once per process. A failed load is not kept. */
+export function compile(selection: Selection) {
+  const name = file(selection)
+  const cached = compiled.get(name)
+  if (cached) return cached
+  const loading = load(name)
+  compiled.set(name, loading)
+  loading.catch(() => compiled.delete(name))
+  return loading
+}
+
+async function load(name: string) {
+  const url = new URL(/* @vite-ignore */ `./${name}`, import.meta.url)
   const fs = (
     globalThis as { process?: { getBuiltinModule?: (name: string) => unknown } }
   ).process?.getBuiltinModule?.('node:fs/promises') as typeof Fs | undefined

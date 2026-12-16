@@ -1381,22 +1381,21 @@ function select(tools: Tools): Core.Selection {
 }
 
 /**
- * Fetch and compile the module that `create` with the same tools would load, so a later
- * sandbox starts without the download. Pass the module to `javascript({ module })`, or to
- * `fs({ module })` on a sandbox without JavaScript.
+ * Fetch and compile the module that `create` with the same tools loads, ahead of the first
+ * sandbox. Each module compiles once per process, and every sandbox that selects it reuses it.
  * @example
  * ```ts
  * import { Sandbox } from 'zembed'
  * import { javascript } from 'zembed/tools'
  *
- * const module = await Sandbox.prefetch({ tools: [javascript({ lib: ['web'] })] })
- * await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'], module })] })
+ * await Sandbox.prefetch({ tools: [javascript({ lib: ['web'] })] })
+ * await using sandbox = await Sandbox.create({ tools: [javascript({ lib: ['web'] })] })
  * ```
  */
-export function prefetch(options: prefetch.Options = {}): Promise<WebAssembly.Module> {
+export async function prefetch(options: prefetch.Options = {}): Promise<void> {
   const { tools = [] } = options
   if (!Array.isArray(tools)) throw new HostError('unsupported')
-  return Core.compile(select(tools))
+  await Core.compile(select(tools))
 }
 
 /** Prefetch options. */
