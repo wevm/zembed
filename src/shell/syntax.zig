@@ -81,6 +81,8 @@ pub const Command = struct {
     negate: bool = false,
     /// `time` before the pipeline this command starts.
     time: bool = false,
+    /// The name of the coprocess this command runs as, after `coproc`.
+    coproc: ?Bytes = null,
     line: u32,
 };
 
@@ -587,6 +589,7 @@ const Block = struct {
     need: bool = false,
     negate: bool = false,
     time: bool = false,
+    coproc: ?Bytes = null,
     clauses: std.ArrayList(Clause) = .empty,
     cond: []const Command = &.{},
     until: bool = false,
@@ -747,9 +750,11 @@ pub const Parser = struct {
             .line = line,
             .negate = b.negate,
             .time = b.time,
+            .coproc = b.coproc,
         };
         b.negate = false;
         b.time = false;
+        b.coproc = null;
     }
 
     /// Moves the pending command into the list with `link`.
@@ -856,6 +861,10 @@ pub const Parser = struct {
             b.time = true;
             return null;
         }
+        if (std.mem.eql(u8, t, "coproc") and b.coproc == null) {
+            b.coproc = try p.coprocName();
+            return null;
+        }
         if (isCloser(t)) return p.closeBlock(b, tok);
         if (b.kind == .function and b.list.items.len == 0 and !opens(t)) return p.fail(tok);
         if (std.mem.eql(u8, t, "{") or std.mem.eql(u8, t, "if")) {
@@ -874,6 +883,34 @@ pub const Parser = struct {
         b.building = true;
         try b.words.append(p.arena, .{ .raw = t, .line = tok.line });
         return null;
+    }
+
+    /// Reads the name after `coproc`: a name followed by a compound command. Otherwise the
+    /// coprocess is `COPROC` and the tokens stay for the command.
+    fn coprocName(p: *Parser) Error!Bytes {
+        const save_i = p.lex.i;
+        const save_line = p.lex.line;
+        const save_peek = p.peeked;
+        const first = try p.take();
+        if (first.tag == .word and isName(first.text) and !opens(first.text) and
+            !isCloser(first.text))
+        {
+            const after_i = p.lex.i;
+            const after_line = p.lex.line;
+            const second = try p.take();
+            const compound = second.tag == .lparen or (second.tag == .word and opens(second.text));
+            if (compound and p.lex.pending.items.len == 0) {
+                p.lex.i = after_i;
+                p.lex.line = after_line;
+                p.peeked = null;
+                return first.text;
+            }
+        }
+        p.lex.i = save_i;
+        p.lex.line = save_line;
+        p.peeked = save_peek;
+        assert(p.lex.i <= p.lex.src.len);
+        return "COPROC";
     }
 
     /// Replaces an alias name in command position with its value in the source, so the
@@ -1016,9 +1053,11 @@ pub const Parser = struct {
             .line = line,
             .negate = parent.negate,
             .time = parent.time,
+            .coproc = parent.coproc,
         };
         parent.negate = false;
         parent.time = false;
+        parent.coproc = null;
         return null;
     }
 
@@ -1089,9 +1128,11 @@ pub const Parser = struct {
                     .line = tok.line,
                     .negate = b.negate,
                     .time = b.time,
+                    .coproc = b.coproc,
                 };
                 b.negate = false;
                 b.time = false;
+                b.coproc = null;
                 return null;
             } else |_| {}
         }
@@ -1202,9 +1243,11 @@ pub const Parser = struct {
                     .line = tok.line,
                     .negate = b.negate,
                     .time = b.time,
+                    .coproc = b.coproc,
                 };
                 b.negate = false;
                 b.time = false;
+                b.coproc = null;
                 return null;
             }
             const end = try condEnd(src, i, regex);

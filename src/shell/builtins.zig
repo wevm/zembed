@@ -2688,6 +2688,8 @@ pub fn selectStep(sh: *Shell, index: usize) Error!void {
 
 const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "grep", @import("grep.zig").grep },
+    .{ "egrep", @import("grep.zig").grep },
+    .{ "fgrep", @import("grep.zig").grep },
     .{ "sed", @import("sed.zig").sed },
     .{ "sleep", @import("timeout.zig").sleep },
     .{ "yes", @import("coreutils.zig").yes },

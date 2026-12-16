@@ -525,6 +525,9 @@ fn wanted(sh: *Shell, o: *const Options, name: Bytes) Error!bool {
 pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     var o: Options = .{};
+    // GNU grep 3.11 still installs egrep and fgrep as `grep -E` and `grep -F`.
+    if (std.mem.eql(u8, argv[0], "egrep")) o.syntax = .extended;
+    if (std.mem.eql(u8, argv[0], "fgrep")) o.syntax = .fixed;
     if (try parse(sh, argv, &o)) |status| return status;
     const m = (try compile(sh, &o)) orelse return 2;
     var r: Run = .{ .sh = sh, .o = &o, .m = &m };

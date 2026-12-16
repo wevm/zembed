@@ -982,6 +982,7 @@ fn transform(e: *Expander, s: Bytes, letter: u8) Error!Bytes {
     switch (letter) {
         'Q' => return quote(e.a, s),
         'E' => return ansi(e.a, s),
+        'P' => return e.sh.promptText(s),
         'U', 'L' => {
             const o = try e.a.dupe(u8, s);
             for (o) |*c| {

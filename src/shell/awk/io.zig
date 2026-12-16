@@ -293,31 +293,12 @@ const Ran = struct { out: Bytes, err: Bytes, status: u8 };
 
 /// Runs a command line in a nested shell on the same volume, to its end.
 pub fn run(vm: *Vm, cmd: Bytes, stdin: Bytes) Error!Ran {
-    const sh = vm.sh;
-    var access = sh.access;
-    access.cwd = sh.env.cwd;
-    const env = sh.exported(vm.a) catch return error.OutOfMemory;
-    const r = interp.process(sh.gpa, .{
-        .argv = &.{ "-c", cmd },
-        .name = "sh",
-        .stdin = stdin,
-        .env = env,
-        .tree = sh.tree,
-        .access = access,
-        .fuel = sh.fuel,
-        .memory = 0,
-        .host = sh.host,
-    }) catch |e| switch (e) {
+    const r = vm.sh.runSync(vm.a, cmd, stdin) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
+        error.Limit => return error.Limit,
         else => return vm.fatal("cannot run command `{s}'", .{cmd}),
     };
-    defer sh.gpa.free(r.stdout);
-    defer sh.gpa.free(r.stderr);
-    return .{
-        .out = try vm.a.dupe(u8, r.stdout),
-        .err = try vm.a.dupe(u8, r.stderr),
-        .status = r.status,
-    };
+    return .{ .out = r.stdout, .err = r.stderr, .status = r.status };
 }
 
 /// Runs `system(cmd)`: its output goes out in order with the program's own.

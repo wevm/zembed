@@ -20,6 +20,7 @@ const glob = @import("glob.zig");
 const expand = @import("expand.zig");
 const builtins = @import("builtins.zig");
 const history = @import("history.zig");
+const prompt = @import("prompt.zig");
 const completion = @import("complete.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -301,7 +302,15 @@ const Call = struct {
 /// One entry of the call stack, innermost first, as FUNCNAME and `caller` read it.
 pub const StackEntry = struct { name: Bytes, file: Bytes, line: u32 };
 
-const Capture = struct { out: *Out, at: usize, requester: u32, saved: Env, psub: bool = false };
+const Capture = struct {
+    out: *Out,
+    at: usize,
+    requester: u32,
+    saved: Env,
+    psub: bool = false,
+    /// The name of the coprocess whose output this captures.
+    coproc: ?Bytes = null,
+};
 
 const Subshell = struct { saved: Env, fresh: bool = false };
 
@@ -1072,6 +1081,7 @@ pub const Shell = struct {
     fn deliver(sh: *Shell, c: Capture, captured: ?[]u8) void {
         const data = captured orelse return;
         if (c.psub) return sh.deliverProcess(c, data);
+        if (c.coproc) |name| return sh.deliverCoproc(name, data);
         defer sh.gpa.free(data);
         const copy = sh.alloc().dupe(u8, data) catch return;
         assert(c.requester < sh.frames.items.len);
@@ -1093,6 +1103,59 @@ pub const Shell = struct {
         const name = sh.alloc().print("/dev/fd/{d}", .{fd}) catch return;
         const x = &sh.frames.items[c.requester].kind.exec;
         x.subs.append(sh.alloc(), .{ .at = c.at, .text = name }) catch return;
+        assert(fd < max_fd);
+    }
+
+    /// Runs a coprocess to its end, as the shell has no concurrent processes. Its output
+    /// becomes the descriptor in `NAME[0]`, and `NAME[1]` takes input that nothing reads.
+    fn startCoproc(sh: *Shell, index: usize, cmd: *const syntax.Command) Error!void {
+        assert(cmd.coproc != null);
+        const o = try sh.gpa.create(Out);
+        o.* = .{ .kind = .capture };
+        const saved = sh.enterSubshell() catch |e| {
+            sh.gpa.destroy(o);
+            return e;
+        };
+        sh.push(.{ .capture = .{
+            .out = o,
+            .at = 0,
+            .requester = @intCast(index),
+            .saved = saved,
+            .coproc = cmd.coproc,
+        } }) catch |e| {
+            sh.restore(saved);
+            sh.gpa.destroy(o);
+            return e;
+        };
+        sh.env.fds[1] = .{ .out = o };
+        sh.env.fds[0] = null;
+        try sh.push(.{ .exec = .{ .cmd = cmd } });
+    }
+
+    fn deliverCoproc(sh: *Shell, name: Bytes, data: []u8) void {
+        var fd: u32 = 63;
+        while (fd > 10 and sh.env.fds[fd] != null) fd -= 1;
+        const in = sh.gpa.create(In) catch return sh.gpa.free(data);
+        in.* = .{ .data = data };
+        sh.persist.append(sh.gpa, .{ .in = in }) catch {
+            sh.gpa.destroy(in);
+            return sh.gpa.free(data);
+        };
+        sh.env.fds[fd] = .{ .in = in };
+        var wfd: u32 = fd;
+        while (wfd > 10 and sh.env.fds[wfd] != null) wfd -= 1;
+        const sink = sh.gpa.create(Out) catch return;
+        sink.* = .{ .kind = .capture };
+        sh.persist.append(sh.gpa, .{ .out = sink }) catch return sh.gpa.destroy(sink);
+        sh.env.fds[wfd] = .{ .out = sink };
+        const a = sh.alloc();
+        if (sh.env.vars.get(name)) |v| if (!v.attrs.readonly) sh.env.vars.remove(name);
+        sh.assignKey(name, "0", a.print("{d}", .{fd}) catch return) catch return;
+        sh.assignKey(name, "1", a.print("{d}", .{wfd}) catch return) catch return;
+        const pid = a.print("{s}_PID", .{name}) catch return;
+        sh.setVar(pid, .{ .value = "4244" }) catch return;
+        sh.last_bg = 4244;
+        sh.status = 0;
         assert(fd < max_fd);
     }
 
@@ -1321,8 +1384,8 @@ pub const Shell = struct {
                 if (blank_end) break;
                 const blank = std.mem.trim(u8, line, " \t").len == 0;
                 const name: Bytes = if (first or blank) "PS1" else "PS2";
-                const prompt = sh.scalar(name) orelse "";
-                try sh.write(2, try a.print("{s}{s}\n", .{ try sh.promptText(prompt), line }));
+                const ps = sh.scalar(name) orelse "";
+                try sh.write(2, try a.print("{s}{s}\n", .{ try sh.promptText(ps), line }));
                 if (!blank) first = false;
             }
             if (end) {
@@ -1380,37 +1443,61 @@ pub const Shell = struct {
         p.parser.lex.src = joined;
     }
 
-    /// Expands prompt escapes in a prompt string, as bash's `decode_prompt_string` does.
-    pub fn promptText(sh: *Shell, prompt: Bytes) Error!Bytes {
-        if (std.mem.findScalar(u8, prompt, '\\') == null) return prompt;
+    /// Expands a prompt string: its escapes, as bash's `decode_prompt_string` does, then
+    /// with `promptvars` its parameters and command substitutions.
+    pub fn promptText(sh: *Shell, raw: Bytes) Error!Bytes {
         const a = sh.alloc();
-        var out: std.ArrayList(u8) = .empty;
-        var i: usize = 0;
-        while (i < prompt.len) : (i += 1) {
-            const c = prompt[i];
-            if (c != '\\' or i + 1 >= prompt.len) {
-                try out.append(a, c);
-                continue;
-            }
-            i += 1;
-            switch (prompt[i]) {
-                '$' => try out.append(a, '$'),
-                'u' => try out.appendSlice(a, sh.scalar("USER") orelse ""),
-                'h', 'H' => try out.appendSlice(a, "zembed"),
-                's' => try out.appendSlice(a, "bash"),
-                'v' => try out.appendSlice(a, "5.3"),
-                'V' => try out.appendSlice(a, "5.3.9"),
-                'w', 'W' => try out.appendSlice(a, sh.env.cwd),
-                'n' => try out.append(a, '\n'),
-                'e' => try out.append(a, 0x1b),
-                'a' => try out.append(a, 7),
-                '\\' => try out.append(a, '\\'),
-                '[', ']' => {},
-                else => |e| try out.appendSlice(a, &.{ '\\', e }),
-            }
+        const vars_on = builtins.shoptGet(sh, "promptvars");
+        const decoded = try prompt.decode(sh, a, raw, .{
+            .promptvars = vars_on,
+            .editing = sh.env.options.interactive,
+        });
+        if (!vars_on) return decoded;
+        var list: std.ArrayList(Bytes) = .empty;
+        try scanSubs(a, decoded, &list, true);
+        var subs: std.ArrayList(Sub) = .empty;
+        for (list.items) |sub| {
+            const body = if (sub[0] == '`')
+                try backtick(a, sub[1 .. sub.len - 1])
+            else
+                sub[2 .. sub.len - 1];
+            const r = try sh.runSync(a, body, "");
+            try subs.append(a, .{ .at = @intFromPtr(sub.ptr), .text = r.stdout });
         }
-        assert(out.items.len <= prompt.len * 64 + 64);
-        return out.items;
+        assert(subs.items.len == list.items.len);
+        return expand.string(sh, a, subs.items, decoded, .{ .mode = .heredoc }) catch |e|
+            switch (e) {
+                error.OutOfMemory => error.OutOfMemory,
+                error.Limit => error.Limit,
+                else => decoded,
+            };
+    }
+
+    /// Runs a command line to its end in a nested shell on the same volume, with the
+    /// exported variables. Both streams live in `a`.
+    pub fn runSync(sh: *Shell, a: Allocator, cmd: Bytes, stdin: Bytes) Error!Result {
+        var access = sh.access;
+        access.cwd = sh.env.cwd;
+        const r = try process(sh.gpa, .{
+            .argv = &.{ "-c", cmd },
+            .name = "sh",
+            .stdin = stdin,
+            .env = try sh.exported(a),
+            .tree = sh.tree,
+            .access = access,
+            .fuel = sh.fuel,
+            .memory = 0,
+            .host = sh.host,
+        });
+        defer sh.gpa.free(r.stdout);
+        defer sh.gpa.free(r.stderr);
+        const out: Result = .{
+            .stdout = try a.dupe(u8, r.stdout),
+            .stderr = try a.dupe(u8, r.stderr),
+            .status = r.status,
+        };
+        assert(out.stdout.len == r.stdout.len);
+        return out;
     }
 
     /// Runs a trap's text. The status before it returns when it ends.
@@ -1509,6 +1596,7 @@ pub const Shell = struct {
         l.exempt = link == .and_if or link == .or_if or first.negate;
         if (l.exempt) sh.cond += 1;
         l.running = true;
+        if (first.coproc != null and l.end - l.i == 1) return sh.startCoproc(index, first);
         if (l.end - l.i > 1) return sh.push(.{ .pipeline = .{ .cmds = l.cmds[l.i..l.end] } });
         try sh.push(.{ .exec = .{ .cmd = first } });
     }
