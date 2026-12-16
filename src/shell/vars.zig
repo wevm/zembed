@@ -155,6 +155,20 @@ pub const Store = struct {
         assert(v.value == .assoc);
     }
 
+    /// The bucket of bash 5.3's hash table that holds `key` in an associative array: FNV-1
+    /// over its bytes as signed chars (hashlib.c, hash_string), masked to 1024 buckets. Bash
+    /// grows the table past 2048 keys, which reorders them, and this order does not.
+    fn bucket(key: Bytes) u32 {
+        assert(key.len <= max_len);
+        var h: u32 = 2166136261;
+        for (key) |c| {
+            h *%= 16777619;
+            h ^= @bitCast(@as(i32, @as(i8, @bitCast(c))));
+        }
+        assert(h & 1023 < 1024);
+        return h & 1023;
+    }
+
     pub fn setKey(self: *Store, v: *Var, key: Bytes, text: Bytes) Error!void {
         assert(key.len <= max_len);
         assert(text.len <= max_len);
@@ -171,7 +185,16 @@ pub const Store = struct {
         errdefer self.gpa.free(copy);
         const k = try self.gpa.dupe(u8, key);
         errdefer self.gpa.free(k);
-        try list.append(self.gpa, .{ .key = k, .value = copy });
+        // Bash lists a key by its hash bucket, and a new key first within its bucket.
+        const b = bucket(key);
+        var lo: u32 = 0;
+        var hi: u32 = @intCast(list.items.len);
+        while (lo < hi) {
+            const mid = lo + (hi - lo) / 2;
+            if (bucket(list.items[mid].key) < b) lo = mid + 1 else hi = mid;
+        }
+        assert(lo <= list.items.len);
+        try list.insert(self.gpa, lo, .{ .key = k, .value = copy });
         v.attrs.unset = false;
     }
 
