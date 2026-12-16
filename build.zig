@@ -537,6 +537,30 @@ pub fn build(b: *std.Build) void {
         });
         image_test.addArtifactArg(exe);
     }
+    // The default sandbox on the same image, whose loader replaces the esnext realm's.
+    {
+        const backend = jsCellModule(b, b.graph.host, .ReleaseSafe, ledger.stored);
+        const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = b.graph.host, .optimize = .ReleaseSafe });
+        const ledger_sdk = b.createModule(.{
+            .root_source_file = b.path("src/sdk/root.zig"),
+            .target = b.graph.host,
+            .optimize = .ReleaseSafe,
+            .imports = &.{
+                .{ .name = "backend", .module = backend },
+                .{ .name = "files", .module = files },
+                .{ .name = "shell", .module = shellModule(b, files) },
+            },
+        });
+        image_test.addArtifactArg(b.addExecutable(.{
+            .name = "image-sdk",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/migration/image_sdk.zig"),
+                .target = b.graph.host,
+                .optimize = .ReleaseSafe,
+                .imports = &.{.{ .name = "sdk", .module = ledger_sdk }},
+            }),
+        }));
+    }
     examples.dependOn(&image_test.step);
     b.step("test-image", "Exchange custom image snapshots across hosts").dependOn(&image_test.step);
     const library_test = parallel(b.addSystemCommand(&.{ "node", "--no-warnings" }));

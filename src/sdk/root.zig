@@ -1374,9 +1374,10 @@ pub const Cell = struct {
         // A thawed deterministic cell keeps recording. `create` records for a fresh one.
         if (raw.vm.deterministic) _ = try cell.record();
         cell.raw.setSources(runtime.shared.sources());
-        // Only the Node image supplies a module loader before the prelude starts.
+        // Web and Node images supply a module loader before the prelude starts. A custom esnext
+        // image can supply one too, but it has no binding to take the adapter.
         const policy = runtime.policy;
-        const private = policy.files and raw.vm.realm.modules != 0;
+        const private = policy.files and raw.vm.realm.modules != 0 and backend.image_library.lib != 0;
         // Web and Node images take the adapter, so their crypto reads the sandbox's random source.
         if (!private and !cell.raw.bindable()) return cell;
         const adapter = try runtime.allocator.create(Adapter);

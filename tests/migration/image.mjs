@@ -2,7 +2,7 @@
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 
-const [, , native, wasm, changed] = process.argv
+const [, , native, wasm, changed, sdk] = process.argv
 const portable = [process.execPath, '--no-warnings', import.meta.dirname + '/check.mjs', native, wasm]
 function run(program, command, input) {
   const [file, ...args] = program
@@ -24,3 +24,6 @@ for (const [from, to] of [[[native], portable], [portable, [native]]]) {
   // Another image wrote these intact bytes, so the refusal names a stale snapshot.
   assert.match(wrong.stderr.toString(), /error: StaleSnapshot/)
 }
+
+// Five initially and seven from the script. The default sandbox installs the filesystem.
+assert.equal(child.execFileSync(sdk, { timeout: 20_000 }).toString(), '12')
