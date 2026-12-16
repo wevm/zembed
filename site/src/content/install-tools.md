@@ -79,13 +79,13 @@ assert_eq!(sandbox.fs.read_file(b"todo.txt", None)?, b"ship docs");
 
 ```swift
 // Install only the filesystem from the lite entry point.
-// Swift has no capabilities() yet, so it skips the language check.
 let sandbox = try Sandbox.createLite(Create(tools: [fs()])) // [!code highlight]
 
 _ = try sandbox.fs.writeText("todo.txt", "ship docs")
 
+let languages = try sandbox.capabilities().languages
 let todo = try sandbox.fs.readFile("todo.txt")
-precondition(todo == Array("ship docs".utf8))
+precondition(languages.isEmpty && todo == Array("ship docs".utf8))
 ```
 
 The sandbox lists no languages and reads back `ship docs`.

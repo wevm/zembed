@@ -25,6 +25,7 @@ let package = Package(
     .executableTarget(name: "Replay", dependencies: ["Zembed"], path: "Examples/Replay"),
     .executableTarget(name: "SandboxExample", dependencies: ["Zembed"], path: "Examples/Sandbox"),
     .executableTarget(name: "SessionExample", dependencies: ["Zembed"], path: "Examples/Session"),
+    .executableTarget(name: "StoreExample", dependencies: ["Zembed"], path: "Examples/Store"),
     .executableTarget(name: "Shell", dependencies: ["Zembed"], path: "Examples/Shell"),
     .executableTarget(name: "Providers", dependencies: ["Zembed"], path: "Examples/Providers"),
     .testTarget(name: "ZembedTests", dependencies: ["Zembed"]),

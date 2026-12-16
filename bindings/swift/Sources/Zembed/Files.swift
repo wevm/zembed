@@ -61,6 +61,18 @@ public enum Commit: String, Sendable, Equatable {
   init(_ json: Json) { self = Commit(rawValue: json["status"]?.string ?? "") ?? .conflict }
 }
 
+/// Names a guarded edit in a stream, so a repeated request returns its first result.
+public struct EditRequest: Sendable, Equatable {
+  public var stream: String
+  /// Starts at 1 and advances by one after each saved result.
+  public var sequence: UInt32
+
+  public init(stream: String, sequence: UInt32) {
+    self.stream = stream
+    self.sequence = sequence
+  }
+}
+
 /// How `writeFile` treats an existing file.
 public enum WriteMode: String, Sendable { case create, replace, upsert }
 
@@ -95,13 +107,18 @@ public struct Files: Sendable {
   }
 
   /// Replaces `oldText` in the observed file, unless it changed since the observation.
-  public func edit(_ file: Observation, oldText: String, newText: String, replaceAll: Bool = false) throws
-    -> Commit
-  {
-    let input: Json = [
+  /// With a store, `request` keeps a receipt, so a retry returns the first result.
+  public func edit(
+    _ file: Observation, oldText: String, newText: String, replaceAll: Bool = false,
+    request: EditRequest? = nil
+  ) throws -> Commit {
+    var input: [String: Json] = [
       "file": file.json, "oldText": .string(oldText), "newText": .string(newText), "replaceAll": .bool(replaceAll),
     ]
-    return Commit(try call("edit", input))
+    if let request {
+      input["request"] = ["stream": .string(request.stream), "sequence": .number(Double(request.sequence))]
+    }
+    return Commit(try call("edit", .object(input)))
   }
 
   /// Replaces the observed file's text, unless it changed since the observation.

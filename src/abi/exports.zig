@@ -182,6 +182,12 @@ fn record(job: *Job, event: sdk.Event) void {
 }
 
 export fn zembed_sandbox_create(options: Str, host: ?*const Host, out: *?*Handle) i32 {
+    return zembed_sandbox_open(options, host, null, out);
+}
+
+/// Creates or restores a sandbox whose private files persist in `store`. The host releases
+/// the store only after every sandbox on it.
+export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.Sandbox.Store, out: *?*Handle) i32 {
     out.* = null;
     const box = gpa.create(Box) catch return comptime index("OutOfMemory");
     box.* = .{
@@ -190,7 +196,7 @@ export fn zembed_sandbox_create(options: Str, host: ?*const Host, out: *?*Handle
         .sandbox = undefined,
         .host = if (host) |h| h.* else std.mem.zeroes(Host),
     };
-    const created = create(box, options.slice()) catch |err| {
+    const created = create(box, options.slice(), store) catch |err| {
         box.arena.deinit();
         box.threaded.deinit();
         gpa.destroy(box);
@@ -209,7 +215,7 @@ export fn zembed_sandbox_create(options: Str, host: ?*const Host, out: *?*Handle
     return 0;
 }
 
-fn create(box: *Box, text: []const u8) !Sandbox {
+fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
     const arena = box.arena.allocator();
     const parsed = try wire.parseCreate(arena, text, .{
         .owner = box,
@@ -218,6 +224,7 @@ fn create(box: *Box, text: []const u8) !Sandbox {
         .on_event = sessionEvent,
     });
     var options = parsed.create;
+    options.store = store;
     if (box.host.wall != null and box.host.monotonic != null)
         options.clock = .{ .context = box, .wall = wallOf, .monotonic = monotonicOf };
     if (box.host.bytes != null) options.random = .{
@@ -276,6 +283,42 @@ export fn zembed_sandbox_scope(handle: *Handle, options: Str, out: *?*Handle) i3
         return status(err);
     out.* = viewHandle(box, view) catch return comptime index("OutOfMemory");
     return 0;
+}
+
+/// A store that keeps private files in this process. Each store starts empty.
+export fn zembed_store_memory(out: *?*sdk.Sandbox.Store) i32 {
+    out.* = null;
+    const store = gpa.create(sdk.Sandbox.Store) catch return comptime index("OutOfMemory");
+    var threaded: Io.Threaded = .init(gpa, .{});
+    defer threaded.deinit();
+    store.* = sdk.stores.memory(gpa, threaded.io()) catch {
+        gpa.destroy(store);
+        return comptime index("OutOfMemory");
+    };
+    out.* = store;
+    return 0;
+}
+
+export fn zembed_store_release(store: *sdk.Sandbox.Store) void {
+    store.deinit();
+    gpa.destroy(store);
+}
+
+/// Writes the view's effective grants in the TypeScript SDK's `Capabilities` shape.
+export fn zembed_sandbox_capabilities(handle: *Handle, out: *Buf) i32 {
+    const caps = if (handle.view) |v| v.capabilities else handle.box.sandbox.capabilities;
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    std.json.Stringify.value(.{
+        .cwd = caps.cwd,
+        .env = caps.env,
+        .languages = caps.languages,
+        .limits = .{ .fuel = caps.limits.fuel, .memoryBytes = caps.limits.memory_bytes },
+        .net = caps.net,
+        .permissions = caps.permissions,
+        .tools = caps.tools,
+    }, .{}, &writer.writer) catch return comptime index("OutOfMemory");
+    return written(&writer, out);
 }
 
 export fn zembed_sandbox_declarations(handle: *Handle, out: *Buf) i32 {

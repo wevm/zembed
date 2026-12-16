@@ -273,6 +273,7 @@ const api =
     \\// A sandbox or one of its scoped views.
     \\typedef struct zembed_sandbox zembed_sandbox;
     \\typedef struct zembed_session zembed_session;
+    \\typedef struct zembed_store zembed_store;
     \\// A fresh run, a session turn or a cell, which the host drives by step and settle.
     \\typedef struct zembed_job zembed_job;
     \\
@@ -291,6 +292,10 @@ const api =
     \\} zembed_host;
     \\
     \\int32_t zembed_sandbox_create(zembed_str options, const zembed_host *host, zembed_sandbox **out);
+    \\int32_t zembed_sandbox_open(zembed_str options, const zembed_host *host, zembed_store *store, zembed_sandbox **out);
+    \\int32_t zembed_store_memory(zembed_store **out);
+    \\void zembed_store_release(zembed_store *store);
+    \\int32_t zembed_sandbox_capabilities(zembed_sandbox *view, zembed_buf *out);
     \\int32_t zembed_sandbox_scope(zembed_sandbox *view, zembed_str options, zembed_sandbox **out);
     \\void zembed_sandbox_revoke(zembed_sandbox *view);
     \\void zembed_sandbox_close(zembed_sandbox *sandbox);

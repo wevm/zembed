@@ -179,7 +179,7 @@ jobs:
           swift build
           swift test
           for example in Cell Declarations Defaults Deterministic Events Files Images Inputs Loop \
-            Replay SandboxExample SessionExample Shell; do
+            Replay SandboxExample SessionExample Shell StoreExample; do
             .build/debug/$example > /dev/null
           done
 

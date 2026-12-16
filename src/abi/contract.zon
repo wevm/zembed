@@ -67,7 +67,8 @@
         "InvalidSnapshot", "StaleSnapshot", "CapabilityDenied", "OutOfMemory",        "InvalidPath",
         "NotFound",        "Exists",        "NotDirectory",     "IsDirectory",        "NotEmpty",
         "Syntax",          "Other",         "InvalidRange",     "InvalidText",        "Loop",
-        "Storage",         "AlreadyExists", "Corrupt",          "Uncertain",
+        "Storage",         "AlreadyExists", "Corrupt",          "Uncertain",          "Gap",
+        "Mismatch",        "OwnershipLost", "Retired",
     },
     // The public API, by concept. `zig build abi-check` requires each SDK to declare every
     // concept in its casing, unless `missing` names it, and fails on a stale `missing`.
@@ -126,10 +127,10 @@
         .{ .name = "Mkdtemp" },
         .{ .name = "Glob" },
         .{ .name = "Access" },
-        // Swift's C ABI has no invoke or stores yet.
+        // Swift's C ABI has no invoke yet.
         .{ .name = "Invoke", .missing = .{"swift"} },
-        .{ .name = "Capabilities", .kind = .field, .missing = .{"swift"} },
-        .{ .name = "Store", .kind = .type, .missing = .{"swift"} },
+        .{ .name = "Capabilities", .kind = .field },
+        .{ .name = "Store", .kind = .type },
     },
     // Defaults and bounds, by their Rust and Zig names.
     .bounds = .{

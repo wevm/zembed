@@ -118,21 +118,25 @@ assert_eq!(text, "final (approved)");
 ```
 
 ```swift
-// Swift has no stores yet: one owner edits and appends in memory.
-// Without an edit receipt, the repeated edit reports a conflict.
+// Edit a file, restore the store, then repeat the same edit.
+let store = try Store.memory()
 let sandbox = try Sandbox.create(
-  Create(files: [("/work/status.md", Array("draft".utf8))]))
+  Create(
+    store: store, files: [("/work/status.md", Array("draft".utf8))]))
 
 let file = try sandbox.fs.readText("status.md").file
-_ = try sandbox.fs.edit(file, oldText: "draft", newText: "final")
+let request = EditRequest(stream: "review", sequence: 1)
+_ = try sandbox.fs.edit(
+  file, oldText: "draft", newText: "final", request: request)
 
-// [!code highlight:3]
-try sandbox.fs.appendFile("status.md", " (approved)")
-let retry = try sandbox.fs.edit(
-  file, oldText: "draft", newText: "final")
+// [!code highlight:4]
+let next = try Sandbox.restore(Create(store: store))
+try next.fs.appendFile("status.md", " (approved)")
+let retry = try next.fs.edit(
+  file, oldText: "draft", newText: "final", request: request)
 
-let text = try sandbox.fs.readText("status.md").text
-print(retry, text) // conflict final (approved)
+let text = try next.fs.readText("status.md").text
+print(retry, text) // committed final (approved)
 ```
 
 The retry returns `committed` at the original version, and the file holds `final (approved)`. After the claim, the first owner's file calls fail with `ownership-lost`.
@@ -154,6 +158,7 @@ The retry returns `committed` at the original version, and the file holds `final
 |Node.js|Pass a `DatabaseSync` from `node:sqlite` to `sqlite(db, { key })` from `zembed/stores`.|
 |Zig|Link `sqlite3` and call `try sdk.stores.sqlite(path, key)`. Call `store.deinit()` last.|
 |Rust|Enable the `sqlite` feature and call `sandbox::Store::sqlite(path, &key)?`.|
+|Swift|Not yet. `Store.memory()` keeps files within one process.|
 |Swift|No stores yet. The files last until the owner closes.|
 
 **Example: recover a file in a second process.** The first run creates the sandbox and the second restores it. Both print `ready`.

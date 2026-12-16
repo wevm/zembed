@@ -35,6 +35,10 @@ public enum HostError: Error, Equatable, Sendable {
   case alreadyExists
   case corrupt
   case uncertain
+  case gap
+  case mismatch
+  case ownershipLost
+  case retired
   /// Image setup failed. The text holds the setup error's name and message.
   case imageSetup(String)
 }
@@ -76,6 +80,10 @@ func hostError(_ status: Int32) -> HostError? {
   case 31: return .alreadyExists
   case 32: return .corrupt
   case 33: return .uncertain
+  case 34: return .gap
+  case 35: return .mismatch
+  case 36: return .ownershipLost
+  case 37: return .retired
   default: return .other
   }
 }

@@ -209,4 +209,8 @@ pub const statuses = [_][]const u8{
     "AlreadyExists",
     "Corrupt",
     "Uncertain",
+    "Gap",
+    "Mismatch",
+    "OwnershipLost",
+    "Retired",
 };

@@ -56,15 +56,12 @@ println!("{:?}", worker.capabilities().limits);
 
 ```swift
 // Read the grants a view inherits before passing it to a worker.
-// Swift has no capabilities() yet: a loop shows the worker's fuel.
 let sandbox = try Sandbox.create(Create(memoryBytes: 8 << 20))
 
 let worker = try sandbox.scope(Scope(fuel: 100_000)) // [!code highlight]
-do {
-  _ = try await worker.js.exec("while (true) {}")
-} catch let RunError.limited(limit, _, _, _) {
-  print(limit) // fuel
-}
+
+let limits = try worker.capabilities()
+print(limits.fuel, limits.memoryBytes) // 100000 8388608
 ```
 
 Each of the worker's runs gets at most 100,000 fuel units and the owner's 8 MiB heap.

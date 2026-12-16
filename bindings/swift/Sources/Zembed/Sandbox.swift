@@ -49,8 +49,55 @@ public struct Random: Sendable {
   }
 }
 
+/// Private files that outlive a sandbox. Keep the store until every sandbox on it closes.
+public final class Store: @unchecked Sendable {
+  let raw: OpaquePointer
+
+  private init(raw: OpaquePointer) { self.raw = raw }
+
+  /// A store in this process's memory. Each store starts empty.
+  public static func memory() throws -> Store {
+    var raw: OpaquePointer?
+    try Core.check(zembed_store_memory(&raw))
+    return Store(raw: raw!)
+  }
+
+  deinit { zembed_store_release(raw) }
+}
+
+/// A view's effective grants.
+public struct Capabilities: Sendable, Equatable {
+  public var cwd: String?
+  public var read: [String]?
+  public var write: [String]?
+  public var fuel: UInt64
+  public var memoryBytes: UInt32
+  public var env: [String]
+  public var net: [String]
+  public var languages: [String]
+  /// Custom tool names in registration order.
+  public var tools: [String]
+
+  init(_ json: Json) {
+    let names = { (value: Json?) in (value?.array ?? []).compactMap(\.string) }
+    cwd = json["cwd"]?.string
+    read = json["permissions"]?["read"].map { names($0) }
+    write = json["permissions"]?["write"].map { names($0) }
+    fuel = UInt64(json["limits"]?["fuel"]?.number ?? 0)
+    memoryBytes = UInt32(json["limits"]?["memoryBytes"]?.number ?? 0)
+    env = names(json["env"])
+    net = names(json["net"])
+    languages = names(json["languages"])
+    tools = names(json["tools"])
+  }
+}
+
 /// A sandbox's tools, files, grants and sources.
 public struct Create: Sendable {
+  /// Keeps private files and edit receipts across `restore`.
+  public var store: Store? = nil
+  /// Names the machine in the store. Defaults to `default` with a store.
+  public var id: String? = nil
   public var tools: [Tool] = []
   /// Files the private volume starts with.
   public var files: [(path: String, data: [UInt8])] = []
@@ -64,10 +111,13 @@ public struct Create: Sendable {
   public var random: Random? = nil
 
   public init(
+    store: Store? = nil, id: String? = nil,
     tools: [Tool] = [], files: [(path: String, data: [UInt8])] = [], cwd: String? = nil,
     permissions: Permissions? = nil, fuel: UInt64? = nil, memoryBytes: UInt32? = nil,
     env: [String: String] = [:], clock: Clock? = nil, random: Random? = nil
   ) {
+    self.store = store
+    self.id = id
     self.tools = tools
     self.files = files
     self.cwd = cwd
@@ -92,6 +142,7 @@ public struct Create: Sendable {
     ]
     if let cwd { fields["cwd"] = .string(cwd) }
     if let permissions { fields["permissions"] = permissions.json }
+    if let id { fields["id"] = .string(id) }
     return .object(fields)
   }
 }
@@ -280,11 +331,14 @@ final class Handle: @unchecked Sendable {
   let shared: Shared
   /// The owner handle outlives every view, since each view's run borrows the sandbox.
   let owner: Handle?
+  /// The owner keeps its store until the sandbox goes.
+  let store: Store?
 
-  init(raw: OpaquePointer, shared: Shared, owner: Handle?) {
+  init(raw: OpaquePointer, shared: Shared, owner: Handle?, store: Store? = nil) {
     self.raw = raw
     self.shared = shared
     self.owner = owner
+    self.store = store
   }
 
   deinit { zembed_sandbox_release(raw) }
@@ -329,10 +383,10 @@ public final class Sandbox: @unchecked Sendable {
     var host = shared.host.host()
     var raw: OpaquePointer?
     let status = Core.with(options.json(lite: lite, restore: restore).text) { text in
-      zembed_sandbox_create(text, &host, &raw)
+      zembed_sandbox_open(text, &host, options.store?.raw, &raw)
     }
     try Core.check(status)
-    handle = Handle(raw: raw!, shared: shared, owner: nil)
+    handle = Handle(raw: raw!, shared: shared, owner: nil, store: options.store)
     js = JavaScript(handle: handle)
     fs = Files(handle: handle)
     sh = Shell(handle: handle)
@@ -346,6 +400,11 @@ public final class Sandbox: @unchecked Sendable {
   /// The TypeScript declaration of the tools the sandbox grants.
   public func declarations() throws -> String {
     String(decoding: try Core.buffer { zembed_sandbox_declarations(handle.raw, $0) }, as: UTF8.self)
+  }
+
+  /// The effective grants of this view.
+  public func capabilities() throws -> Capabilities {
+    Capabilities(Json(parsing: Data(try Core.buffer { zembed_sandbox_capabilities(handle.raw, $0) })) ?? .null)
   }
 
   /// Stops every run and refuses later calls.
@@ -384,6 +443,11 @@ public struct View: Sendable {
   /// The TypeScript declaration of the tools this view grants.
   public func declarations() throws -> String {
     String(decoding: try Core.buffer { zembed_sandbox_declarations(handle.raw, $0) }, as: UTF8.self)
+  }
+
+  /// The effective grants of this view.
+  public func capabilities() throws -> Capabilities {
+    Capabilities(Json(parsing: Data(try Core.buffer { zembed_sandbox_capabilities(handle.raw, $0) })) ?? .null)
   }
 
   /// Closes this view and its descendants, leaving siblings and the owner live.

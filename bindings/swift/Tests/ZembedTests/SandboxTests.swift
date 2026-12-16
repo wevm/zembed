@@ -133,3 +133,26 @@ final class Recorder: @unchecked Sendable {
   #expect(try await cell.next() == nil)
   #expect(try cell.result()?.get().output == [.text("fired")])
 }
+
+@Test func aStoreKeepsFilesAcrossRestore() async throws {
+  let store = try Store.memory()
+  let first = try Sandbox.create(Create(store: store, tools: [javascript(), fs()]))
+  try first.fs.writeFile("notes.txt", "kept")
+  first.close()
+  let second = try Sandbox.restore(Create(store: store, tools: [javascript(), fs()]))
+  #expect(try second.fs.readFile("notes.txt", encoding: "utf8") == "kept")
+  let other = try Sandbox.create(Create(store: store, id: "other", tools: [javascript(), fs()]))
+  #expect(throws: (any Error).self) { try other.fs.readFile("notes.txt", encoding: "utf8") }
+}
+
+@Test func capabilitiesReportTheViewsGrants() async throws {
+  let sandbox = try Sandbox.create(
+    Create(tools: [javascript(), tool("ledger").action("total") { _, _ in .null }], fuel: 1_000_000))
+  let view = try sandbox.scope(Scope(tools: ["ledger"], fuel: 5_000))
+  let owner = try sandbox.capabilities()
+  #expect(owner.fuel == 1_000_000)
+  #expect(owner.tools == ["ledger"])
+  let narrowed = try view.capabilities()
+  #expect(narrowed.fuel == 5_000)
+  #expect(narrowed.tools == ["ledger"])
+}
