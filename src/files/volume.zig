@@ -71,7 +71,8 @@ pub const Operation = enum(u32) {
     /// `start` holds the permission bits. With `whole`, a regular file becomes the named
     /// pipe that `start`'s type bits name, as `mkfifo` makes one.
     chmod,
-    /// `atime` and `mtime` hold the new times.
+    /// `atime` and `mtime` hold the new times. With `whole`, a final symbolic link takes
+    /// them itself instead of its target.
     utimes,
     /// `path` names the new link and `a` holds its target.
     symlink,
@@ -435,10 +436,12 @@ pub const Volume = struct {
         };
     }
 
-    // These operations act on a final link itself, never on its target.
-    fn followsLast(op: Operation) bool {
-        return switch (op) {
+    // These operations act on a final link itself, never on its target. A utimes request
+    // with `whole` sets the times of the link, as lutimes(3) and `touch -h` do.
+    fn followsLast(r: Request) bool {
+        return switch (r.op) {
             .lstat, .readlink, .remove, .rename, .symlink, .link, .mkdir => false,
+            .utimes => !r.whole,
             else => true,
         };
     }
@@ -450,7 +453,7 @@ pub const Volume = struct {
         try canonical(self.root, path);
         if (readsPath(r.op) and !allows(access.read, path)) return error.Denied;
         if (writesPath(r.op) and !allows(access.write, path)) return error.Denied;
-        return self.resolve(path, followsLast(r.op), &self.resolved[0]);
+        return self.resolve(path, followsLast(r), &self.resolved[0]);
     }
 
     /// Follow every symbolic link in `path`, and its last component only when `last` is set.

@@ -1274,6 +1274,10 @@ fn metadata_stamps_the_clock_and_links_stay_inside_grants() -> Result<(), sandbo
         (FileType::Symlink, 0o120_777, 1)
     );
     assert_eq!(fs.readlink(b"l")?, b"a");
+    // lutimes sets the link's times and leaves its target's alone.
+    fs.lutimes(b"l", 2000.0, 3000.0)?;
+    assert_eq!(fs.lstat(b"l")?.mtime_ms, 3000.0);
+    assert_eq!(fs.stat(b"l")?.mtime_ms, 1_234_567_890_123.0);
     assert_eq!(fs.readlink(b"a"), Err(HostError::InvalidPath));
     fs.symlink(b"y", b"x")?;
     fs.symlink(b"/work/x", b"y")?;

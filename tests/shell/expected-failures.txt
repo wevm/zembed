@@ -758,7 +758,6 @@ utils/head/basic/4 status,stdout
 utils/head/basic/5 status,stdout
 utils/head/basic/11 stdout
 utils/head/basic/12 stdout
-utils/ls/basic/10 stdout
 utils/nl/basic/7 status,stdout
 utils/nl/basic/8 status,stdout
 utils/nl/basic/9 status,stdout

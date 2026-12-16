@@ -94,6 +94,8 @@ export type Files = {
   link(path: string, dest: string): Promise<void>
   /** Describe a final symbolic link itself instead of its target. */
   lstat(path: string): Promise<Stats>
+  /** Set the times of a symbolic link itself, or of any other entry, as `utimes` takes them. */
+  lutimes(path: string, atime: number | Date, mtime: number | Date): Promise<void>
   /** Create a directory and optionally its missing parents. */
   mkdir(path: string, options?: { recursive?: boolean }): Promise<void>
   /** Create a unique directory and return its absolute path. */

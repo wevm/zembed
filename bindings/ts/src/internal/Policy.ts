@@ -36,7 +36,13 @@ export type FileRequest =
   | { from: string; op: 'link' | 'rename'; time?: number | undefined; to: string }
   | { mode: number; op: 'chmod'; path: string; time?: number | undefined }
   | { gid: number; op: 'chown'; path: string; time?: number | undefined; uid: number }
-  | { atime: number; mtime: number; op: 'utimes'; path: string; time?: number | undefined }
+  | {
+      atime: number
+      mtime: number
+      op: 'lutimes' | 'utimes'
+      path: string
+      time?: number | undefined
+    }
   | { op: 'symlink'; path: string; target: string; time?: number | undefined }
 
 /** The private volume's provider for Node `fs`, confined to its read and write roots. */
@@ -249,7 +255,7 @@ function file(fs: Workspace, input: unknown): Json {
     return fs.provider({ op, path: name, mode: id(input.mode), ...at })
   if (op === 'chown' && 'uid' in input && 'gid' in input)
     return fs.provider({ op, path: name, uid: id(input.uid), gid: id(input.gid), ...at })
-  if (op === 'utimes' && 'atime' in input && 'mtime' in input)
+  if ((op === 'utimes' || op === 'lutimes') && 'atime' in input && 'mtime' in input)
     return fs.provider({
       op,
       path: name,

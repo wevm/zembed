@@ -273,6 +273,8 @@ const fs_declaration =
     \\      type: "directory" | "file" | "symlink";
     \\      uid: number;
     \\    }>;
+    \\    /** Sets the times of a symbolic link itself, in seconds since the Unix epoch. */
+    \\    lutimes(path: string, atime: number, mtime: number): Promise<void>;
     \\    mkdir(path: string, options?: { recursive?: boolean }): Promise<void>;
     \\    mkdtemp(prefix: string): Promise<string>;
     \\    readdir(path: string): Promise<string[]>;

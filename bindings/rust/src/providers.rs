@@ -190,9 +190,8 @@ impl Host {
                 }
                 true
             }
-            "write" | "append" | "mkdir" | "remove" | "chmod" | "chown" | "utimes" | "symlink" => {
-                writable(path("path")?)
-            }
+            "write" | "append" | "mkdir" | "remove" | "chmod" | "chown" | "utimes" | "lutimes"
+            | "symlink" => writable(path("path")?),
             "rename" | "link" => writable(path("from")?) && writable(path("to")?),
             _ => false,
         };

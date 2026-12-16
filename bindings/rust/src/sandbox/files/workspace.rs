@@ -99,6 +99,9 @@ impl Files {
             "utimes" => files
                 .utimes(path, number("atime")?, number("mtime")?)
                 .ok()?,
+            "lutimes" => files
+                .lutimes(path, number("atime")?, number("mtime")?)
+                .ok()?,
             "symlink" => files
                 .symlink(input.get("target")?.as_str()?.as_bytes(), path)
                 .ok()?,

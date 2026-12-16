@@ -91,6 +91,10 @@ test "metadata: stamps the sandbox clock and stores modes, owners, times and lin
     try expectEqual(0o120777, link.mode);
     try expectEqual(1, link.size);
     try expectEqualStrings("a", try fs.readlink(.{ .path = "l", .buffer = &buf }));
+    // lutimes sets the link's times and leaves its target's alone.
+    try fs.lutimes(.{ .path = "l", .atime_ms = 2_000, .mtime_ms = 3_000 });
+    try expectEqual(3_000, (try fs.lstat(.{ .path = "l" })).mtime_ms);
+    try expectEqual(1_234_567_890_123, (try fs.stat(.{ .path = "l" })).mtime_ms);
     try expectError(error.InvalidPath, fs.readlink(.{ .path = "a", .buffer = &buf }));
     try fs.symlink(.{ .target = "y", .path = "x" });
     try fs.symlink(.{ .target = "/work/x", .path = "y" });

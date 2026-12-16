@@ -454,6 +454,11 @@ function bind(machine: Machine, access: Access): Files {
     async lstat(path) {
       return stats(call(machine, { access, op: Abi.fileOps.lstat, path }))
     },
+    async lutimes(path, atime, mtime) {
+      const b = times(milliseconds(atime), milliseconds(mtime))
+      // A whole utimes sets the times of a final symbolic link instead of its target.
+      call(machine, { access, op: Abi.fileOps.utimes, path, b, whole: true })
+    },
     async mkdir(path, options = {}) {
       call(machine, { access, op: Abi.fileOps.mkdir, path, whole: options.recursive ?? false })
     },
@@ -644,13 +649,14 @@ function provide(machine: Machine, access: Access, request: FileRequest): Json {
       end: request.gid,
       time,
     })
-  else if (request.op === 'utimes')
+  else if (request.op === 'utimes' || request.op === 'lutimes')
     call(machine, {
       access,
       op: Abi.fileOps.utimes,
       path,
       b: times(request.atime, request.mtime),
       time,
+      whole: request.op === 'lutimes',
     })
   else if (request.op === 'symlink')
     call(machine, { access, op: Abi.fileOps.symlink, path, a: request.target, time })

@@ -290,7 +290,8 @@ const Adapter = struct {
             }
         } else {
             const known = for ([_][]const u8{
-                "write", "append", "mkdir", "remove", "chmod", "chown", "utimes", "symlink",
+                "write",   "append",  "mkdir", "remove", "chmod", "chown", "utimes",
+                "lutimes", "symlink",
             }) |name| {
                 if (eql(op, name)) break true;
             } else false;
@@ -3496,6 +3497,17 @@ pub const Sandbox = struct {
             _ = try self.call(.{
                 .op = .utimes,
                 .path = options.path,
+                .atime = volume.nanoseconds(options.atime_ms),
+                .mtime = volume.nanoseconds(options.mtime_ms),
+            }, null);
+        }
+
+        /// Node's `lutimes`: a final symbolic link takes the times itself.
+        pub fn lutimes(self: *const Files, options: Utimes) Admission!void {
+            _ = try self.call(.{
+                .op = .utimes,
+                .path = options.path,
+                .whole = true,
                 .atime = volume.nanoseconds(options.atime_ms),
                 .mtime = volume.nanoseconds(options.mtime_ms),
             }, null);

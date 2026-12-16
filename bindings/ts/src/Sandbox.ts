@@ -451,9 +451,10 @@ function guestFiles(fs: Files, method: keyof Files, input: Json) {
       return fs.chmod(path, args.mode as number)
     case 'chown':
       return fs.chown(path, args.uid as number, args.gid as number)
+    case 'lutimes':
     case 'utimes':
       // Guests send Node's numeric seconds, as the Rust and Zig guest routes read them.
-      return fs.utimes(path, args.atime as number, args.mtime as number)
+      return fs[method](path, args.atime as number, args.mtime as number)
     case 'symlink':
       if (typeof args.target !== 'string') throw new HostError('unsupported')
       return fs.symlink(args.target, path)

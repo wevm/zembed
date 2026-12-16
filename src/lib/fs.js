@@ -927,8 +927,9 @@ function timeOf(value) {
 }
 
 // A live entry's metadata belongs to the host, so a change goes there.
-function setTimes(node, atime, mtime) {
-  if (node.live) return void tell({ op: "utimes", path: node.path, atime: timeOf(atime), mtime: timeOf(mtime) });
+function setTimes(node, atime, mtime, link = false) {
+  const op = link ? "lutimes" : "utimes";
+  if (node.live) return void tell({ op, path: node.path, atime: timeOf(atime), mtime: timeOf(mtime) });
   node.atime = timeOf(atime);
   node.mtime = timeOf(mtime);
   node.ctime = now();
@@ -936,6 +937,11 @@ function setTimes(node, atime, mtime) {
 
 function utimesSync(path, atime, mtime) {
   setTimes(lookup(path, "utime"), atime, mtime);
+}
+
+// A final link takes the times itself, as lutimes(3) sets them.
+function lutimesSync(path, atime, mtime) {
+  setTimes(lookup(path, "lutime", false), atime, mtime, true);
 }
 
 function futimesSync(fd, atime, mtime) {
@@ -1198,6 +1204,7 @@ cpSync = scoped(cpSync);
 truncateSync = scoped(truncateSync);
 ftruncateSync = scoped(ftruncateSync);
 utimesSync = scoped(utimesSync);
+lutimesSync = scoped(lutimesSync);
 futimesSync = scoped(futimesSync);
 chmodSync = scoped(chmodSync);
 fchmodSync = scoped(fchmodSync);
@@ -1232,7 +1239,7 @@ const sync = {
   truncateSync,
   ftruncateSync,
   utimesSync,
-  lutimesSync: utimesSync,
+  lutimesSync,
   futimesSync,
   chmodSync,
   lchmodSync: chmodSync,

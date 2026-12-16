@@ -178,6 +178,11 @@ public struct Files: Sendable {
     try call("utimes", ["path": .string(path), "atime": .number(atime), "mtime": .number(mtime)])
   }
 
+  /// Sets the times of a final symbolic link itself, as Node's `lutimes` does.
+  public func lutimes(_ path: String, atime: Double, mtime: Double) throws {
+    try call("lutimes", ["path": .string(path), "atime": .number(atime), "mtime": .number(mtime)])
+  }
+
   public func symlink(_ target: String, path: String) throws {
     try call("symlink", ["target": .string(target), "path": .string(path)])
   }

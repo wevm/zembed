@@ -534,12 +534,30 @@ impl Files {
     /// Returns the same errors as [`Self::chmod`], and rejects a time that is not finite or
     /// lies past the year 2262 with [`HostError::InvalidRange`].
     pub fn utimes(&self, path: &[u8], atime_ms: f64, mtime_ms: f64) -> Result<(), HostError> {
+        self.set_times(path, atime_ms, mtime_ms, false)
+    }
+
+    /// Set the times of a final symbolic link itself, as Node's `lutimes` does.
+    /// # Errors
+    /// Returns the same errors as [`Self::utimes`].
+    pub fn lutimes(&self, path: &[u8], atime_ms: f64, mtime_ms: f64) -> Result<(), HostError> {
+        self.set_times(path, atime_ms, mtime_ms, true)
+    }
+
+    fn set_times(
+        &self,
+        path: &[u8],
+        atime_ms: f64,
+        mtime_ms: f64,
+        link: bool,
+    ) -> Result<(), HostError> {
         let mut times = [0; 16];
         let (atime, mtime) = times.split_at_mut(8);
         atime.copy_from_slice(&nanoseconds(atime_ms)?.to_le_bytes());
         mtime.copy_from_slice(&nanoseconds(mtime_ms)?.to_le_bytes());
         self.call(Request {
             op: crate::abi::op::UTIMES,
+            whole: link,
             path,
             b: &times,
             ..Request::default()

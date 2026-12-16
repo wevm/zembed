@@ -21,7 +21,7 @@ By default the files live in an in-memory tree that the sandbox owns, and they l
 |Append|`appendFile(path, data)`|`appendFile(.{ .path, .data })`|`append_file(path, data)`|`appendFile(path, text)`|
 |[Guarded edit](#edits)|`edit(file, { oldText, newText })`|`edit(.{ .file, .old_text, .new_text })`|`edit(file, old, new, all)`|`edit(file, oldText:, newText:)`|
 |Inspect|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|`stat`, `access`, `realpath`|
-|Metadata|`lstat`, `chmod`, `chown`, `utimes`|The same|The same|The same|
+|Metadata|`lstat`, `chmod`, `chown`, `utimes`, `lutimes`|The same|The same|The same|
 |Links|`symlink`, `readlink`, `link`|The same|The same|The same|
 |List|`readdir`, `glob`|`readdir`, `readdirWithFileTypes`, `glob`|`readdir`, `readdir_with_file_types`, `glob`|`readdir`, `glob`|
 |Change the tree|`mkdir`, `mkdtemp`, `rename`, `copyFile`, `cp`, `rm`, `unlink`, `truncate`|The same, plus `rmdir`|The same in snake case, plus `rmdir`|The same without `cp`, plus `rmdir`|
@@ -184,7 +184,7 @@ Each file and directory keeps Node's `Stats` fields: `mode`, `nlink`, `uid`, `gi
 
 A write stamps `mtimeMs` and `ctimeMs` from the sandbox's [clock](#clocks). A deterministic cell stamps its own clock, so a replay writes the same times. Reads leave `atimeMs` unchanged. `chown` stores the ids and enforces no ownership.
 
-`symlink(target, path)` stores the target as bytes. Every call except `lstat`, `readlink`, `unlink` and `rename` follows links, at most 40 in a row, and then fails with `loop`. Each link followed needs the read or write grant for its target too, so a link never leaves a grant or `/work`. `link(path, dest)` adds a second name for the same bytes and metadata.
+`symlink(target, path)` stores the target as bytes. Every call except `lstat`, `lutimes`, `readlink`, `unlink` and `rename` follows links, at most 40 in a row, and then fails with `loop`. Each link followed needs the read or write grant for its target too, so a link never leaves a grant or `/work`. `link(path, dest)` adds a second name for the same bytes and metadata.
 
 A [store](#persistence) and a snapshot keep all of it. A [backend](#backends) keeps no metadata and reports defaults.
 

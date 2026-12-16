@@ -365,7 +365,8 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
               case 'symlink': return call({ path: value, target: path })
             }
             const [a, b] = ({ __proto__: null, chmod: 'mode', chown: 'uid gid', copyFile: 'dest',
-              cp: 'dest', link: 'dest', rename: 'dest', truncate: 'length', utimes: 'atime mtime',
+              cp: 'dest', link: 'dest', lutimes: 'atime mtime', rename: 'dest', truncate: 'length',
+              utimes: 'atime mtime',
             }[action] ?? '').split(' ')
             return call(a ? { path, [a]: value, ...(b ? { [b]: options } : options) } : { path, ...value })
           }

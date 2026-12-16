@@ -611,8 +611,9 @@ const nested = [
     expected: '["refused","bc","abcd",2]',
   },
   {
-    // Every host stores modes, owners, times and links, and refuses a link loop. The guest's
-    // utimes reads seconds, and 0o100755 and 0o120777 are 33261 and 41471.
+    // Every host stores modes, owners, times and links, and refuses a link loop. lutimes sets
+    // the link's own times. The guest's utimes reads seconds, and 0o100755 and 0o120777 are
+    // 33261 and 41471.
     source: `await tools.fs.writeFile('meta', 'hi')
       await tools.fs.chmod('meta', 0o755)
       await tools.fs.chown('meta', 5, 6)
@@ -621,12 +622,13 @@ const nested = [
       await tools.fs.link('meta', 'meta-hard')
       await tools.fs.symlink('loop-b', 'loop-a')
       await tools.fs.symlink('loop-a', 'loop-b')
+      await tools.fs.lutimes('meta-link', 3, 4)
       const s = await tools.fs.stat('meta-link')
       const l = await tools.fs.lstat('meta-link')
       const loop = await tools.fs.readFile('loop-a').then(() => 'read', error => error.message)
-      text([s.mode, s.nlink, s.uid, s.gid, s.atimeMs, s.mtimeMs, l.mode, l.type,
+      text([s.mode, s.nlink, s.uid, s.gid, s.atimeMs, s.mtimeMs, l.mode, l.type, l.mtimeMs,
         await tools.fs.readlink('meta-link'), loop])`,
-    expected: '[33261,2,5,6,1000,2000,41471,"symlink","meta","Tool failed"]',
+    expected: '[33261,2,5,6,1000,2000,41471,"symlink",4000,"meta","Tool failed"]',
   },
   {
     // A failed child returns the exception text and the output before the throw.

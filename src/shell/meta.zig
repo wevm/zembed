@@ -694,6 +694,8 @@ const TouchOptions = struct {
     create: bool = true,
     access: bool = true,
     modify: bool = true,
+    /// `-h` sets the times of a symbolic link itself, and creates no file.
+    no_deref: bool = false,
     time: ?i64 = null,
 };
 
@@ -723,7 +725,8 @@ pub fn touch(sh: *Shell, argv: []const Bytes) Error!u8 {
             'c' => o.create = false,
             'a' => only_a = true,
             'm' => only_m = true,
-            'h', 'f' => {},
+            'f' => {},
+            'h' => o.no_deref = true,
             't', 'd', 'r' => {
                 const value = if (k + 1 < arg.len) arg[k + 1 ..] else blk: {
                     i += 1;
@@ -777,9 +780,14 @@ fn touchTime(sh: *Shell, letter: u8, value: Bytes) Error!?i64 {
 fn touchOne(sh: *Shell, o: *const TouchOptions, name: Bytes) Error!u8 {
     assert(name.len <= max_len);
     const a = sh.alloc();
-    const old = sh.stat(a, name);
+    const old = if (o.no_deref) sh.lstat(a, name) else sh.stat(a, name);
     if (old == null) {
         if (!o.create) return 0;
+        // GNU touch creates no file through `-h`, and reports the missing one.
+        if (o.no_deref) {
+            const text = "setting times of '{s}': No such file or directory";
+            return fail(sh, "touch", 1, text, .{name});
+        }
         _ = sh.fileOp(.append, name, "") catch |e| {
             return fail(sh, "touch", 1, "cannot touch '{s}': {s}", .{ name, reason(e) });
         };
@@ -790,11 +798,13 @@ fn touchOne(sh: *Shell, o: *const TouchOptions, name: Bytes) Error!u8 {
         if (o.time == null) return 0;
     }
     const t = o.time orelse sh.tick();
-    const meta = (sh.stat(a, name) orelse return 1).meta;
+    const found = if (o.no_deref) sh.lstat(a, name) else sh.stat(a, name);
+    const meta = (found orelse return 1).meta;
     assert(meta.mode != 0);
     _ = builtins.volumeOp(sh, .{
         .op = .utimes,
         .path = name,
+        .whole = o.no_deref,
         .atime = if (o.access) t else meta.atime,
         .mtime = if (o.modify) t else meta.mtime,
     }) catch |e| return fail(sh, "touch", 1, "setting times of '{s}': {s}", .{ name, reason(e) });

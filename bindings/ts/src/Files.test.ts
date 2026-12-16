@@ -328,6 +328,10 @@ describe('metadata', () => {
       type: 'symlink',
     })
     expect(await box.fs.readlink('l')).toBe('a')
+    // lutimes sets the link's times and leaves its target's alone.
+    await box.fs.lutimes('l', 2, 3)
+    expect((await box.fs.lstat('l')).mtimeMs).toBe(3000)
+    expect((await box.fs.stat('l')).mtimeMs).toBe(1_234_567_890_123)
     await expect(box.fs.readlink('a')).rejects.toThrow(new Sandbox.HostError('invalid-path'))
     await box.fs.symlink('y', 'x')
     await box.fs.symlink('/work/x', 'y')
@@ -420,6 +424,7 @@ describe('metadata', () => {
       fs.symlinkSync('b', 'm')
       fs.chmodSync('b', 0o600)
       fs.utimesSync('a', 1, 2)
+      fs.lutimesSync('m', 3, 4)
       fs.chownSync('a', 5, 6)
       fs.writeFileSync('c', 'x')
       fs.linkSync('c', 'd')
@@ -451,6 +456,7 @@ describe('metadata', () => {
     ])
     // The host reads what the cell changed.
     expect(await box.fs.readlink('m')).toBe('b')
+    expect((await box.fs.lstat('m')).mtimeMs).toBe(4000)
     const { atimeMs, gid, mode, mtimeMs, uid } = await box.fs.stat('b')
     expect({ atimeMs, gid, mode, mtimeMs, uid }).toStrictEqual({
       atimeMs: 1000,

@@ -28,6 +28,7 @@ pub fn Guest(comptime Files: type) type {
             glob,
             link,
             lstat,
+            lutimes,
             mkdir,
             mkdtemp,
             readdir,
@@ -200,15 +201,16 @@ pub fn Guest(comptime Files: type) type {
                 .chown => try files.chown(try parse(Files.Chown, gpa, input, .{})),
                 .link => try files.link(try parse(Files.HardLink, gpa, input, .{})),
                 .symlink => try files.symlink(try parse(Files.Symlink, gpa, input, .{})),
-                .utimes => {
+                .utimes, .lutimes => {
                     // Node's numeric times count seconds.
                     const Times = struct { path: Bytes, atime: f64, mtime: f64 };
                     const r = try parse(Times, gpa, input, .{});
-                    try files.utimes(.{
+                    const times: Files.Utimes = .{
                         .path = r.path,
                         .atime_ms = r.atime * 1000,
                         .mtime_ms = r.mtime * 1000,
-                    });
+                    };
+                    if (action == .lutimes) try files.lutimes(times) else try files.utimes(times);
                 },
                 .glob, .readdir => {
                     const r = try parse(List, gpa, input, .{});
@@ -408,10 +410,11 @@ pub fn Guest(comptime Files: type) type {
                 const uid = try numeric(input.object.get("uid") orelse return error.InvalidJson);
                 const gid = try numeric(input.object.get("gid") orelse return error.InvalidJson);
                 try files.chown(.{ .path = path, .uid = try integer(uid), .gid = try integer(gid) });
-            } else if (std.mem.eql(u8, op, "utimes")) {
+            } else if (std.mem.eql(u8, op, "utimes") or std.mem.eql(u8, op, "lutimes")) {
                 const atime = try numeric(input.object.get("atime") orelse return error.InvalidJson);
                 const mtime = try numeric(input.object.get("mtime") orelse return error.InvalidJson);
-                try files.utimes(.{ .path = path, .atime_ms = atime, .mtime_ms = mtime });
+                const times: Files.Utimes = .{ .path = path, .atime_ms = atime, .mtime_ms = mtime };
+                if (op[0] == 'l') try files.lutimes(times) else try files.utimes(times);
             } else if (std.mem.eql(u8, op, "symlink")) {
                 const target = input.object.get("target") orelse return error.InvalidJson;
                 if (target != .string) return error.InvalidJson;

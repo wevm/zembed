@@ -83,6 +83,7 @@ impl Files {
                 | "fs.chown"
                 | "fs.link"
                 | "fs.lstat"
+                | "fs.lutimes"
                 | "fs.readlink"
                 | "fs.symlink"
                 | "fs.utimes"
@@ -241,6 +242,11 @@ impl Files {
             "fs.symlink" => self.symlink(field::<&str>(input, "target")?.as_bytes(), path)?,
             // Node's numeric times count seconds.
             "fs.utimes" => self.utimes(
+                path,
+                field::<f64>(input, "atime")? * 1000.0,
+                field::<f64>(input, "mtime")? * 1000.0,
+            )?,
+            "fs.lutimes" => self.lutimes(
                 path,
                 field::<f64>(input, "atime")? * 1000.0,
                 field::<f64>(input, "mtime")? * 1000.0,
