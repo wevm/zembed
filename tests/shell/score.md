@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7535/8110 (92.9%). Stderr also matches in 7185.
+Matches bash 5.3: 7541/8110 (92.9%). Stderr also matches in 7191.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 7535/8110 (92.9%). Stderr also matches in 7185.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2477 | 2732 | 90.6% | 2298 |
-| brush | 3362 | 3645 | 92.2% | 3214 |
+| brush | 3368 | 3645 | 92.4% | 3220 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7535/8110 (92.9%). Stderr also matches in 7185.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6379 | 6803 | 93.7% | 6103 |
+| language | 6385 | 6803 | 93.8% | 6109 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 288 | 347 | 82.9% | 271 |
 | filesystem | 256 | 272 | 94.1% | 251 |
@@ -39,7 +39,6 @@ Matches bash 5.3: 7535/8110 (92.9%). Stderr also matches in 7185.
 | brush/compat/builtins/bind | 1 | 9 | 11.1% | 1 |
 | brush/compat/redirection | 40 | 48 | 83.3% | 38 |
 | oils/builtin-bind | 1 | 9 | 11.1% | 0 |
-| brush/compat/builtins/export | 38 | 45 | 84.4% | 38 |
 | brush/compat/builtins/compgen | 68 | 74 | 91.8% | 67 |
 | brush/compat/builtins/type | 21 | 27 | 77.7% | 21 |
 | brush/compat/compound_cmds/for | 28 | 34 | 82.3% | 28 |
@@ -167,6 +166,7 @@ Matches bash 5.3: 7535/8110 (92.9%). Stderr also matches in 7185.
 | brush/compat/builtins/dot | 15 | 16 | 93.7% | 13 |
 | brush/compat/builtins/echo | 9 | 10 | 90.0% | 9 |
 | brush/compat/builtins/eval | 13 | 14 | 92.8% | 11 |
+| brush/compat/builtins/export | 44 | 45 | 97.7% | 44 |
 | brush/compat/builtins/local | 3 | 4 | 75.0% | 3 |
 | brush/compat/builtins/printf | 82 | 83 | 98.7% | 81 |
 | brush/compat/builtins/pushd_popd_dirs | 17 | 18 | 94.4% | 17 |

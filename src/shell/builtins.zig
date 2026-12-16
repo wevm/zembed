@@ -1738,6 +1738,8 @@ fn parseAttrs(sh: *Shell, name: Bytes, args: []const Bytes, out: *Attrs) ?u32 {
         const arg = args[i];
         if (eql(arg, "--")) return i + 1;
         if (arg.len < 2 or (arg[0] != '-' and arg[0] != '+') or isRaw(sh, arg)) return i;
+        // `export` reads options as internal_getopt does, so `+x` is an operand there.
+        if (arg[0] == '+' and eql(name, "export")) return i;
         const on = arg[0] == '-';
         const t = if (on) &out.on else &out.off;
         for (arg[1..]) |c| switch (c) {
@@ -1765,6 +1767,22 @@ fn parseAttrs(sh: *Shell, name: Bytes, args: []const Bytes, out: *Attrs) ?u32 {
     return i;
 }
 
+/// Rejects an option letter `export` lacks, as its internal_getopt string "aAfnp" does.
+fn exportOptions(sh: *Shell, argv: []const Bytes) Error!?u8 {
+    assert(argv.len > 0);
+    assert(eql(argv[0], "export"));
+    for (argv[1..]) |arg| {
+        if (eql(arg, "--") or arg.len < 2 or arg[0] != '-') return null;
+        if (isRaw(sh, arg)) return null;
+        for (arg[1..]) |c| if (std.mem.findScalar(u8, "aAfnp", c) == null) {
+            fail(sh, "export", "{s}{c}: invalid option", .{ arg[0..1], c });
+            sh.usage("export: usage: {s}", .{declareUsage("export")});
+            return 2;
+        };
+    }
+    return null;
+}
+
 /// The synopsis bash's usage line shows for each builtin `declare` serves.
 fn declareUsage(name: Bytes) Bytes {
     assert(name.len > 0);
@@ -1788,6 +1806,7 @@ fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         try sh.print(1, "{s}: {s}\n", .{ name, declareUsage(name) });
         return 2;
     }
+    if (eql(name, "export")) if (try exportOptions(sh, argv)) |status| return status;
     const start = parseAttrs(sh, name, argv[1..], &at) orelse {
         sh.usage("{s}: usage: {s}", .{ name, declareUsage(name) });
         return 2;
@@ -1933,6 +1952,13 @@ fn declareOne(
         return 1;
     }
     if (try badReference(sh, builtin, name, arg, at)) return 1;
+    const unexport = eql(builtin, "export") and at.off.exported;
+    // `export -n NAME` changes a variable that exists and creates none.
+    if (unexport and eq == null and sh.env.vars.get(sh.target(name)) == null) return 0;
+    // `export -n NAME=VALUE` assigns without the export `set -a` would add.
+    defer if (unexport) if (sh.env.vars.get(sh.target(name))) |w| {
+        w.attrs.exported = false;
+    };
     if (local and !sh.env.vars.isLocal(name)) {
         if (sh.env.vars.get(name)) |old| if (old.attrs.readonly) {
             fail(sh, builtin, "{s}: readonly variable", .{name});
@@ -2169,7 +2195,13 @@ fn declareFunctions(sh: *Shell, builtin: Bytes, names: []const Bytes, at: Attrs)
             const x: Bytes = if (f.exported) "x" else "";
             const t: Bytes = if (f.trace) "t" else "";
             try sh.print(1, "declare -f{s}{s} {s}\n", .{ x, t, name });
-        } else try sh.print(1, "{s}\n", .{try printer.function(a, name, f.body)});
+        } else {
+            try sh.print(1, "{s}\n", .{try printer.function(a, name, f.body)});
+            // bash's show_var_attributes follows each definition with its attributes.
+            if (names.len == 0 and eql(builtin, "export")) {
+                try sh.print(1, "declare -fx {s}\n", .{name});
+            }
+        }
     }
     assert(list.items.len >= names.len);
     return status;

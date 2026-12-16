@@ -329,12 +329,6 @@ brush/compat/builtins/exit/14 stdout
 brush/compat/builtins/exit/15 stdout
 brush/compat/builtins/exit/17 stdout
 brush/compat/builtins/export/22 stdout
-brush/compat/builtins/export/35 stdout
-brush/compat/builtins/export/37 stdout
-brush/compat/builtins/export/38 stdout
-brush/compat/builtins/export/40 stdout
-brush/compat/builtins/export/42 stdout
-brush/compat/builtins/export/44 stdout
 brush/compat/builtins/fc/28 stdout,files
 brush/compat/builtins/fc/29 stdout
 brush/compat/builtins/getopts/43 stdout
