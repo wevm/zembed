@@ -196,7 +196,6 @@ oils/redirect/8 stdout,files
 oils/redirect/27 stdout,files
 oils/redirect/30 files
 oils/redirect/32 status,stdout
-oils/redirect/40 stdout,files
 oils/regex/16 stdout
 oils/regex/31 stdout
 oils/sh-options/9 stdout
@@ -214,7 +213,7 @@ oils/tilde/3 stdout
 oils/tilde/11 stdout
 oils/toysh-posix/2 stdout
 oils/toysh-posix/3 stdout
-oils/toysh-posix/4 stdout,files
+oils/toysh-posix/4 stdout
 oils/toysh-posix/11 stdout
 oils/toysh-posix/12 stdout
 oils/toysh-posix/15 stdout
@@ -523,7 +522,6 @@ brush/compat/simple_commands/9 stdout
 brush/compat/special_parameters/8 status,stdout
 brush/compat/special_parameters/34 stdout
 brush/compat/status/4 stdout
-brush/compat/variables/3 stdout
 brush/compat/well_known_vars/1 stdout
 brush/compat/well_known_vars/4 stdout
 brush/compat/well_known_vars/5 stdout

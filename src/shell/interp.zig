@@ -404,6 +404,9 @@ const Exec = struct {
     debugged: bool = false,
     /// The value `$_` takes when the command ends: its last argument.
     last: ?Bytes = null,
+    /// A simple command's expanded words, which expand before its redirections as bash's
+    /// execute_simple_command does, so an expansion error and xtrace reach the old stderr.
+    argv: ?[]const Bytes = null,
 };
 
 const Call = struct {
@@ -2595,7 +2598,8 @@ pub const Shell = struct {
                 }
                 x.phase = 2;
                 sh.line = x.cmd.line;
-                for (x.cmd.redirects) |r| try sh.redirect(index, r);
+                if (x.cmd.kind == .simple) try sh.expandSimple(index);
+                for (sh.execAt(index).cmd.redirects) |r| try sh.redirect(index, r);
                 x.phase = 3;
                 if (jobs.readBlocks(sh, x.cmd)) return;
                 x.phase = 4;
@@ -3533,10 +3537,32 @@ pub const Shell = struct {
         }
         return items.items;
     }
+    /// Expands a simple command's words, and traces them under `set -x`.
+    fn expandSimple(sh: *Shell, index: u32) Error!void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.timeout_count <= max_timeouts);
+        const x = sh.execAt(index);
+        const words = x.cmd.kind.simple;
+        var k: u32 = 0;
+        while (k < words.len and assignEq(words[k].raw) != null) k += 1;
+        assert(k <= words.len);
+        const rest = words[k..];
+        const declaration = rest.len > 0 and builtins.declaration_names.has(rest[0].raw) and
+            !sh.env.functions.contains(rest[0].raw);
+        const argv = if (declaration)
+            try builtins.declarationArgs(sh, x.subs.items, rest)
+        else
+            try expand.fields(sh, sh.alloc(), x.subs.items, rest);
+        sh.execAt(index).argv = argv;
+        if (argv.len == 0 or !sh.env.options.xtrace) return;
+        for (words[0..k]) |w| try sh.traceAssign(x.subs.items, w.raw);
+        try sh.trace(argv);
+    }
+
     fn simple(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
-        const a = sh.alloc();
+        if (sh.execAt(index).argv == null) try sh.expandSimple(index);
         const x = sh.execAt(index);
         const words = x.cmd.kind.simple;
         var k: u32 = 0;
@@ -3546,10 +3572,7 @@ pub const Shell = struct {
         const rest = words[k..];
         const declaration = rest.len > 0 and builtins.declaration_names.has(rest[0].raw) and
             !sh.env.functions.contains(rest[0].raw);
-        const argv = if (declaration)
-            try builtins.declarationArgs(sh, x.subs.items, rest)
-        else
-            try expand.fields(sh, a, x.subs.items, rest);
+        const argv = x.argv.?;
         if (argv.len == 0) {
             // The values read the previous status. Then a command substitution's status
             // stays, and a plain assignment sets 0.
@@ -3564,10 +3587,6 @@ pub const Shell = struct {
             if (pending == 0) sh.status = 0;
             sh.execAt(index).last = "";
             return sh.pop();
-        }
-        if (sh.env.options.xtrace) {
-            for (assigns) |w| try sh.traceAssign(x.subs.items, w.raw);
-            try sh.trace(argv);
         }
         sh.execAt(index).last = if (declaration)
             try sh.declarationLast(x.subs.items, rest[rest.len - 1].raw)
