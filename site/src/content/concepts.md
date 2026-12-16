@@ -94,8 +94,8 @@ The worker's run reports `ok` and `42`. The view keeps only the `js` tool, so th
 |A tool the sandbox lacks|Fails the run with `denied`|Returns to the harness as a pending call|
 |Snapshot and replay|No|Yes|
 
-A harness uses `spawn` to keep its own permission checks, journal and dispatch. It supplies cheap tools such as files to the sandbox and answers the model-facing tools itself. [Manual cells](#manual) covers the loop, deterministic cells and replay.
+A harness uses `spawn` to keep its own permission checks, journal and dispatch. It supplies cheap tools such as files to the sandbox and answers the model-facing tools itself. [Exec and spawn](#exec-spawn) shows both modes on one script, and [manual cells](#manual) covers the loop, deterministic cells and replay.
 
 > **Where to go next**
 >
-> [Create a sandbox](#sandbox) covers the owner. [Tools](#tools) covers what a sandbox can run. [Manual cells](#manual) covers `spawn`.
+> [Create a sandbox](#sandbox) covers the owner. [Tools](#tools) covers what a sandbox can run. [Exec and spawn](#exec-spawn) covers the two ways to run code.

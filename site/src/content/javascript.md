@@ -1,6 +1,6 @@
 # Run JavaScript
 
-`sandbox.js.exec(source, options?)` runs one JavaScript module and returns its [result](#errors). A harness uses it for one-off scripts that need no state from an earlier run.
+`sandbox.js.exec(source, options?)` runs one JavaScript module to the end and returns its [result](#errors). A harness uses it for one-off scripts that need no state from an earlier run. [Exec and spawn](#exec-spawn) covers the manual alternative.
 
 Each call creates a cell, runs it to the end and releases it. The module starts with fresh globals and may use top-level `await`. It reaches [tools](#guest-tools) within the sandbox's [permissions](#permissions) and [limits](#limits).
 
@@ -151,6 +151,6 @@ assert_eq!(next.output, [zembed::Output::Text("undefined".into())]);
 
 The second run emits `undefined`. Use a [session](#sessions) to keep globals across turns.
 
-> **Execution modes**
+> **Exec and spawn**
 >
-> `exec` runs to the end without host involvement. [Sessions](#sessions) keep a realm across turns, and [manual cells](#manual) stop at each tool call for the host to settle.
+> `exec` is the automatic mode: it runs to the end without the harness. [Exec and spawn](#exec-spawn) compares it with manual `spawn` and shows what happens to a tool the sandbox lacks.

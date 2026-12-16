@@ -30,6 +30,8 @@
   ],
   "JavaScript": [
     "javascript",
+    "exec-spawn",
+    "manual",
     "typescript",
     "libraries",
     "intl",
@@ -40,7 +42,6 @@
     "storage",
     "timers",
     "session-events",
-    "manual",
     "slices",
     "snapshots",
     "recovery",

@@ -26,7 +26,7 @@ Zembed is a sandbox that an agent harness embeds in its own process. The harness
 | [Permissions](https://zembed.sh/docs/permissions) | Which paths, variables and hosts the tools reach |
 | [Limits](https://zembed.sh/docs/limits) | How much work and memory one run may use |
 
-Code runs in a sandbox in two ways. `exec` runs a script to the end. `spawn` lets the harness drive the script and answer the calls the sandbox cannot.
+Code runs in a sandbox in two ways. `exec` runs a script to the end. `spawn` lets the harness drive the script and answer the calls the sandbox cannot. [Exec and spawn](https://zembed.sh/docs/exec-spawn) shows both on one script.
 
 | | `exec` | `spawn` |
 | :--- | :--- | :--- |
