@@ -3459,14 +3459,59 @@ fn chown(sh: *Shell, argv: []const Bytes) Error!u8 {
     return status;
 }
 
+/// `which [-as] NAME...`, as Debian's which and BSD's `-s` behave: each executable file in
+/// PATH order, every one with `-a`, and only the status with `-s`.
 fn which(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
     assert(sh.frames.items.len > 0);
+    var all = false;
+    var silent = false;
+    var first: u32 = 1;
+    while (first < argv.len and argv[first].len > 1 and argv[first][0] == '-') : (first += 1) {
+        if (eql(argv[first], "--")) {
+            first += 1;
+            break;
+        }
+        for (argv[first][1..]) |c| switch (c) {
+            'a' => all = true,
+            's' => silent = true,
+            else => return 2,
+        };
+    }
     var status: u8 = 0;
-    for (argv[1..]) |name| {
-        if (commandPath(sh, name)) |p| try sh.print(1, "{s}\n", .{p}) else status = 1;
+    for (argv[first..]) |name| {
+        const found = try whichOne(sh, name, all, silent);
+        if (!found) status = 1;
     }
     return status;
+}
+
+fn whichOne(sh: *Shell, name: Bytes, all: bool, silent: bool) Error!bool {
+    assert(sh.frames.items.len > 0);
+    assert(sh.timeout_count <= interp.max_timeouts);
+    if (name.len == 0) return false;
+    if (std.mem.findScalar(u8, name, '/') != null) {
+        const p = commandPath(sh, name) orelse return false;
+        if (!silent) try sh.print(1, "{s}\n", .{p});
+        return true;
+    }
+    const a = sh.alloc();
+    const path = sh.scalar("PATH") orelse "";
+    var found = false;
+    var it = std.mem.splitScalar(u8, path, ':');
+    while (it.next()) |entry| {
+        const dir = if (entry.len == 0) "." else entry;
+        const full = try a.print("{s}/{s}", .{ dir, name });
+        const hit = if (eql(dir, "/usr/bin") or eql(dir, "/bin")) sh.provides(name) else hit: {
+            const st = sh.stat(a, full) orelse break :hit false;
+            break :hit !st.whole and st.meta.mode & 0o111 != 0;
+        };
+        if (!hit) continue;
+        found = true;
+        if (!silent) try sh.print(1, "{s}\n", .{full});
+        if (!all) break;
+    }
+    return found;
 }
 
 fn uname(sh: *Shell, argv: []const Bytes) Error!u8 {

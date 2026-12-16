@@ -603,6 +603,3 @@ utils/sum/basic/14 stdout
 utils/sum/basic/15 stdout
 utils/wc/basic/4 status,stdout
 utils/wc/basic/10 stdout
-utils/which/basic/0 stdout
-utils/which/basic/1 stdout
-utils/which/basic/3 stdout
