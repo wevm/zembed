@@ -1731,6 +1731,56 @@ test "spawn: a deterministic cell records its clock reads and replays them in or
     try expectEqual(n + 2, total);
 }
 
+test "spawn: a replay's first stop reports the held values, with stores after the last answer" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    const seeded: sdk.Deterministic = .{ .seed = 3, .started_at = 1000 };
+    // The tape ends with a settle, then the run stores, writes and waits again.
+    const settled =
+        \\store('early', 1)
+        \\await tools.ask('x')
+        \\store('k', 'kept')
+        \\text('after')
+        \\await tools.ask('y')
+    ;
+    // The tape ends with a clock run, then the run stores, writes and calls two tools.
+    const clocked =
+        \\const t0 = Date.now()
+        \\let s = 0
+        \\for (let i = 0; i < 1000; i++) s += i
+        \\store('k', 'kept')
+        \\text('after')
+        \\await Promise.all([tools.x(1), tools.y(2)])
+    ;
+    const early: sdk.Stored = .{ .key = "early", .value = "1" };
+    const kept: sdk.Stored = .{ .key = "k", .value = "\"kept\"" };
+    const cases = [_]struct { source: []const u8, settle: bool, pending: u32, held: []const sdk.Stored }{
+        .{ .source = settled, .settle = true, .pending = 1, .held = &.{ early, kept } },
+        .{ .source = clocked, .settle = false, .pending = 2, .held = &.{kept} },
+    };
+    for (cases) |case| {
+        var cell = try box.js.spawn(case.source, .{ .deterministic = seeded });
+        defer cell.deinit();
+        if (case.settle) try cell.resolve(.{ .id = 1, .value = "7" });
+        var taken = cell.takeAnswers();
+        defer taken.deinit();
+        const last = taken.items[taken.items.len - 1];
+        try expectEqual(case.settle, last.clock.len == 0);
+        var again = try box.js.spawn(case.source, .{ .deterministic = seeded, .answers = taken.items });
+        defer again.deinit();
+        const stop = again.state();
+        try expectEqual(.waiting, stop.status);
+        try expectEqual(case.pending, stop.pending.len);
+        // Only stores, so the output and calls the first run reported come once.
+        try expectEqual(case.held.len, stop.events.len);
+        for (case.held, stop.events) |want, event| {
+            try expect(event == .store);
+            try expectEqualStrings(want.key, event.store.key);
+            try expectEqualStrings(want.value, event.store.value);
+        }
+    }
+}
+
 test "spawn: next runs supplied tools and timers and returns only the host's calls" {
     var counter: host.Counter = .{};
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.tool(.{

@@ -328,8 +328,11 @@ function open(
       close()
       throw error
     }
-    // As after a thaw, the stop reports the pending list, not the replayed effects.
-    state = { ...state, events: [] }
+    // As after a thaw, the stop reports the pending list and the values the cell holds, not the
+    // replayed effects. A store after the last answer is among the held values.
+    const held =
+      state.status === 'waiting' ? recoverCalls(wasm, { handle, pending: new Map() }) : undefined
+    state = { ...state, events: held ? held.events.filter((e) => e.type === 'store') : [] }
   }
 
   // Each answer must settle the call the run makes at that point, or the run diverged. Sync

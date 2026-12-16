@@ -675,7 +675,8 @@ pub const Options = struct {
     /// returns `error.Diverged`. A sync answer returns its reply to the guest's synchronous tool
     /// call, and a changed or missing one returns `error.Diverged`. A clock run returns its
     /// readings to the run's clock reads, and a read at another point returns `error.Diverged`.
-    /// No tool or timer runs during the replay.
+    /// No tool or timer runs during the replay. A waiting first stop reports the values the
+    /// cell holds as store events, as a restore does, and no other events.
     answers: []const Cell.Answered = &.{},
 };
 
@@ -1538,8 +1539,16 @@ pub const Cell = struct {
             }
             if (tape.diverged) return error.Diverged;
         }
-        // As after a thaw, the stop reports the pending list, not the replayed effects.
+        // As after a thaw, the stop reports the pending list and the values the cell holds, not
+        // the replayed effects. A store after the last answer is among the held values.
         cell.current.events = &.{};
+        if (cell.current.status == .waiting) {
+            if (!cell.raw.writeWaiting()) return error.InvalidReport;
+            const held = try cell.readReport();
+            const events = try cell.scratch.allocator().alloc(Event, held.stores.len);
+            for (held.stores, events) |entry, *event| event.* = .{ .store = entry };
+            cell.current.events = events;
+        }
         assert(tape.cursor == answers.len);
     }
 

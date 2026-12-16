@@ -757,6 +757,51 @@ text(JSON.stringify([t, Date.now(), p, a]))`
     busy.close()
   })
 
+  test("reports a replay's held values, with stores after the last answer, at its first stop", async () => {
+    await using sandbox = await Sandbox.create({ tools: [javascript()] })
+    const deterministic = { seed: 3, startedAt: 1000 }
+    const early = { type: 'store', key: 'early', value: 1 } as const
+    const kept = { type: 'store', key: 'k', value: 'kept' } as const
+    // The first tape ends with a settle and the second with a clock run. Each run then stores,
+    // writes and waits again.
+    const cases = [
+      {
+        held: [early, kept],
+        last: 'tool',
+        pending: 1,
+        source: `store('early', 1)
+await tools.ask('x')
+store('k', 'kept')
+text('after')
+await tools.ask('y')`,
+      },
+      {
+        held: [kept],
+        last: 'clock',
+        pending: 2,
+        source: `const t0 = Date.now()
+let s = 0
+for (let i = 0; i < 1000; i++) s += i
+store('k', 'kept')
+text('after')
+await Promise.all([tools.x(1), tools.y(2)])`,
+      },
+    ] as const
+    for (const { held, last, pending, source } of cases) {
+      const cell = sandbox.js.spawn(source, { deterministic })
+      if (last === 'tool') cell.resolve({ id: 1, value: 7 })
+      const answers = cell.takeAnswers()
+      cell.close()
+      expect(answers.at(-1)?.call.type).toBe(last)
+      const again = sandbox.js.spawn(source, { answers, deterministic })
+      // Only stores, so the output and calls the first run reported come once.
+      expect(again.state.status).toBe('waiting')
+      expect(again.state.pending).toHaveLength(pending)
+      expect(again.state.events).toStrictEqual(held)
+      again.close()
+    }
+  })
+
   test('reports values stored before the snapshot and keeps them in the result', async () => {
     await using sandbox = await Sandbox.create({ tools: [javascript()] })
     const cell = sandbox.js.spawn(

@@ -389,7 +389,8 @@ export declare namespace spawn {
      * or ends first. A sync answer returns its reply to the guest's synchronous tool call, and a
      * changed or missing one throws `diverged`. A clock run returns its readings to the run's
      * clock reads, and a read at another point throws `diverged`. No tool or timer runs during
-     * the replay. Spawn only.
+     * the replay. A waiting first stop reports the values the cell holds as store events, as a
+     * restore does, and no other events. Spawn only.
      */
     answers?: readonly Answer[]
     /**

@@ -160,7 +160,8 @@ public struct SpawnOptions: Sendable {
   /// Zero means no slicing.
   public var slice: UInt64? = nil
   public var timers: Timers = .auto
-  /// Answers from `Cell.takeAnswers` to replay before `spawn` returns.
+  /// Answers from `Cell.takeAnswers` to replay before `spawn` returns. A waiting first stop
+  /// reports the values the cell holds as store events, as a restore does, and no other events.
   public var answers: [Answer] = []
 
   public init(
