@@ -1236,7 +1236,9 @@ fn snapshot(arena: Allocator, volume: *files.Volume, c: Case, home: Bytes) !Byte
         if (f.other) {
             try out.print(arena, "--- other {s}\n", .{f.path});
         } else if (f.link) {
-            try out.print(arena, "--- link {s} -> {s}\n", .{ f.path, f.data });
+            // A link target names run paths as the recording's placeholders do.
+            const target = try normalize(arena, f.data, home);
+            try out.print(arena, "--- link {s} -> {s}\n", .{ f.path, target });
         } else if (f.dir) {
             try out.print(arena, "--- dir {s}\n", .{f.path});
         } else if (f.data.len > 64 * 1024) {

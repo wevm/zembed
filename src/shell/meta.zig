@@ -1221,12 +1221,15 @@ pub fn mkdir(sh: *Shell, argv: []const Bytes) Error!u8 {
     var verbose = false;
     var mode_text: ?Bytes = null;
     var names: std.ArrayList(Bytes) = .empty;
+    var operands = false;
     var i: u32 = 1;
     while (i < argv.len) : (i += 1) {
         const arg = argv[i];
-        if (arg.len < 2 or arg[0] != '-') {
+        if (operands or arg.len < 2 or arg[0] != '-') {
             try names.append(a, arg);
-        } else if (eql(arg, "--parents")) parents = true else if (eql(arg, "--verbose")) {
+        } else if (eql(arg, "--")) operands = true else if (eql(arg, "--parents")) {
+            parents = true;
+        } else if (eql(arg, "--verbose")) {
             verbose = true;
         } else if (std.mem.startsWith(
             u8,

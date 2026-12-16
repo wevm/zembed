@@ -21,6 +21,7 @@ const arithmetic = @import("arith.zig");
 const glob = @import("glob.zig");
 const expand = @import("expand.zig");
 const builtins = @import("builtins.zig");
+const metadata = @import("meta.zig");
 const history = @import("history.zig");
 const prompt = @import("prompt.zig");
 const completion = @import("complete.zig");
@@ -4129,6 +4130,29 @@ pub const Shell = struct {
         try sh.defaults();
     }
 
+    /// Takes the physical working directory unless an inherited PWD names the same one, as
+    /// bash's set_working_directory checks at startup.
+    fn physicalStart(sh: *Shell) Error!void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.env.cwd.len > 0);
+        const real = switch (try metadata.canonical(sh, sh.env.cwd, .all, true)) {
+            .path => |p| try sh.logical(p),
+            .err => return,
+        };
+        if (sh.scalar("PWD")) |inherited| if (inherited.len > 0 and inherited[0] == '/') {
+            const same = switch (try metadata.canonical(sh, inherited, .all, true)) {
+                .path => |p| std.mem.eql(u8, try sh.logical(p), real),
+                .err => false,
+            };
+            if (same) return;
+        };
+        if (std.mem.eql(u8, real, sh.env.cwd)) return;
+        const owned = try sh.gpa.dupe(u8, real);
+        sh.gpa.free(sh.env.cwd);
+        sh.env.cwd = owned;
+        assert(sh.env.cwd.len > 0);
+    }
+
     /// Sets SHLVL one past the environment's, exported, and SECONDS as an integer variable,
     /// so `SECONDS+=N` adds.
     fn countedVars(sh: *Shell) Error!void {
@@ -4173,9 +4197,19 @@ pub const Shell = struct {
         try sh.countedVars();
         const underscore = try sh.env.vars.ensure("_");
         try sh.env.vars.setScalar(underscore, sh.env.arg0);
+        try sh.physicalStart();
         const pwd = try sh.env.vars.ensure("PWD");
         try sh.env.vars.setScalar(pwd, sh.env.cwd);
         pwd.attrs.exported = true;
+        // bash makes OLDPWD exported but unset at startup unless it names a directory, so the
+        // first `cd` exports it (initialize_shell_variables in bash's variables.c).
+        const inherited = sh.scalar("OLDPWD");
+        if (inherited == null or !sh.isDir(sh.alloc(), inherited.?)) {
+            const oldpwd = try sh.env.vars.ensure("OLDPWD");
+            try sh.env.vars.setScalar(oldpwd, "");
+            oldpwd.attrs.unset = true;
+            oldpwd.attrs.exported = true;
+        }
         const versinfo = try sh.env.vars.ensure("BASH_VERSINFO");
         if (versinfo.value == .scalar) {
             for ([_]Bytes{ "5", "3", "9", "1", "release", "x86_64-pc-linux-gnu" }, 0..) |part, k| {

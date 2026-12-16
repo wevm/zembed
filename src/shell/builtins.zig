@@ -934,6 +934,43 @@ pub fn setPwd(sh: *Shell, resolved: Bytes) Error!void {
     try sh.setVar("PWD", .{ .value = dir });
 }
 
+/// Parses the `-L` and `-P` options of `cd` and `pwd`, the last of which wins. Returns the
+/// index of the first operand, or null after the usage line for another option.
+fn linkOptions(sh: *Shell, argv: []const Bytes, physical: *bool, usage: Bytes) ?u32 {
+    assert(argv.len > 0);
+    assert(usage.len > 0);
+    var i: u32 = 1;
+    while (i < argv.len and argv[i].len > 1 and argv[i][0] == '-') : (i += 1) {
+        if (eql(argv[i], "--")) return i + 1;
+        for (argv[i][1..]) |c| switch (c) {
+            'L' => physical.* = false,
+            'P' => physical.* = true,
+            'e', '@' => {},
+            else => {
+                fail(sh, argv[0], "-{c}: invalid option", .{c});
+                sh.usage("{s}: usage: {s} {s}", .{ argv[0], argv[0], usage });
+                return null;
+            },
+        };
+    }
+    return i;
+}
+
+/// Whether every component before a `..` of `dir` is a directory. bash's sh_canonpath
+/// fails otherwise, and the chdir of the literal path then fails too.
+fn dotsValid(sh: *Shell, dir: Bytes) Error!bool {
+    assert(dir.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const a = sh.alloc();
+    var at: u32 = 0;
+    while (std.mem.findPos(u8, dir, at, "..")) |k| : (at = @intCast(k + 2)) {
+        const whole = (k == 0 or dir[k - 1] == '/') and (k + 2 == dir.len or dir[k + 2] == '/');
+        if (!whole or k == 0) continue;
+        if (!sh.isDir(a, try sh.resolve(a, dir[0..k]))) return false;
+    }
+    return true;
+}
+
 fn cd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
@@ -942,18 +979,12 @@ fn cd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         return 1;
     }
     const a = sh.alloc();
-    var args = argv[1..];
-    while (args.len > 0 and args[0].len > 1 and args[0][0] == '-') {
-        if (eql(args[0], "--")) {
-            args = args[1..];
-            break;
-        }
-        if (eql(args[0], "-")) break;
-        args = args[1..];
-    }
+    var physical = sh.env.options.physical;
+    const start = linkOptions(sh, argv, &physical, "[-L|[-P [-e]] [-@]] [dir]") orelse return 2;
+    const args = argv[start..];
     if (args.len > 1) {
         fail(sh, "cd", "too many arguments", .{});
-        return 1;
+        return 2;
     }
     var dir: Bytes = if (args.len == 0) sh.scalar("HOME") orelse {
         fail(sh, "cd", "HOME not set", .{});
@@ -967,34 +998,37 @@ fn cd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (dir.len == 0) return 0;
     assert(dir.len != 0);
     const full = try sh.resolve(a, dir);
-    if (!sh.isDir(a, full)) {
-        const why: Bytes = if (sh.exists(
-            a,
-            full,
-        )) "Not a directory" else "No such file or directory";
+    if (!sh.isDir(a, full) or !try dotsValid(sh, dir)) {
+        const missing = "No such file or directory";
+        const why: Bytes = if (sh.exists(a, full)) "Not a directory" else missing;
         fail(sh, "cd", "{s}: {s}", .{ dir, why });
         return 1;
     }
-    try setPwd(sh, full);
-    if (dash) try sh.print(1, "{s}\n", .{full});
+    // `-P` follows each link of the operand as the system's chdir does, so PWD has none.
+    const target = if (!physical) full else switch (try metadata.canonical(sh, dir, .all, true)) {
+        .path => |p| p,
+        .err => full,
+    };
+    try setPwd(sh, target);
+    if (dash) try sh.print(1, "{s}\n", .{try sh.logical(target)});
     return 0;
 }
 
 fn pwd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    for (argv[1..]) |arg| if (arg.len > 0 and arg[0] == '-' and !eql(
-        arg,
-        "-L",
-    ) and !eql(
-        arg,
-        "-P",
+    var physical = sh.env.options.physical;
+    _ = linkOptions(sh, argv, &physical, "[-LP]") orelse return 2;
+    const cwd = if (!physical) sh.env.cwd else switch (try metadata.canonical(
+        sh,
+        ".",
+        .all,
+        true,
     )) {
-        fail(sh, "pwd", "{s}: invalid option", .{arg});
-        sh.usage("pwd: usage: pwd [-LP]", .{});
-        return 2;
+        .path => |p| try sh.logical(p),
+        .err => sh.env.cwd,
     };
-    try sh.print(1, "{s}\n", .{sh.env.cwd});
+    try sh.print(1, "{s}\n", .{cwd});
     return 0;
 }
 
