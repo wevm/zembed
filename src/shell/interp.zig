@@ -3556,11 +3556,20 @@ pub const Shell = struct {
         if (assigns.len > 0) {
             sh.env.vars.enter();
             sh.execAt(index).scoped = true;
-            for (assigns) |w| try sh.assignWord(
-                sh.execAt(index).subs.items,
-                w.raw,
-                .{ .local = true, .exported = true },
-            );
+            for (assigns) |w| {
+                // A command's environment takes no array element (bash's assign_in_env).
+                const name = w.raw[0..assignEq(w.raw).?];
+                if (std.mem.findScalar(u8, name, '[') != null) {
+                    const shown = std.mem.trimEnd(u8, name, "+");
+                    sh.report("`{s}': not a valid identifier", .{shown});
+                    continue;
+                }
+                try sh.assignWord(
+                    sh.execAt(index).subs.items,
+                    w.raw,
+                    .{ .local = true, .exported = true },
+                );
+            }
         }
         return sh.dispatch(index, argv, .{});
     }

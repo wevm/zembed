@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7410/8110 (91.3%). Stderr also matches in 7040.
+Matches bash 5.3: 7419/8110 (91.4%). Stderr also matches in 7049.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7410/8110 (91.3%). Stderr also matches in 7040.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2440 | 2732 | 89.3% | 2258 |
-| brush | 3340 | 3645 | 91.6% | 3185 |
+| oils | 2448 | 2732 | 89.6% | 2266 |
+| brush | 3341 | 3645 | 91.6% | 3186 |
 | agent | 718 | 736 | 97.5% | 716 |
 | utils | 912 | 997 | 91.4% | 881 |
 
@@ -17,10 +17,10 @@ Matches bash 5.3: 7410/8110 (91.3%). Stderr also matches in 7040.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6264 | 6803 | 92.0% | 5967 |
+| language | 6271 | 6803 | 92.1% | 5975 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 287 | 347 | 82.7% | 270 |
-| filesystem | 248 | 272 | 91.1% | 244 |
+| filesystem | 250 | 272 | 91.9% | 245 |
 | external | 158 | 164 | 96.3% | 158 |
 
 ## Source files by failures
@@ -35,7 +35,6 @@ Matches bash 5.3: 7410/8110 (91.3%). Stderr also matches in 7040.
 | brush/compat/builtins/kill | 26 | 35 | 74.2% | 21 |
 | brush/compat/builtins/trap | 113 | 122 | 92.6% | 111 |
 | brush/compat/variables | 8 | 17 | 47.0% | 8 |
-| oils/array-assign | 2 | 11 | 18.1% | 2 |
 | oils/toysh-posix | 14 | 23 | 60.8% | 12 |
 | oils/var-ref | 22 | 31 | 70.9% | 21 |
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
@@ -47,13 +46,12 @@ Matches bash 5.3: 7410/8110 (91.3%). Stderr also matches in 7040.
 | brush/compat/builtins/declare | 149 | 156 | 95.5% | 149 |
 | brush/compat/builtins/export | 38 | 45 | 84.4% | 38 |
 | brush/compat/path_search | 9 | 16 | 56.2% | 9 |
-| oils/ble-idioms | 19 | 26 | 73.0% | 19 |
 | brush/compat/builtins/compgen | 68 | 74 | 91.8% | 67 |
 | brush/compat/builtins/type | 21 | 27 | 77.7% | 21 |
 | brush/compat/compound_cmds/for | 28 | 34 | 82.3% | 28 |
 | brush/compat/well_known_vars | 24 | 30 | 80.0% | 24 |
 | brush/compat/word_expansion/params | 60 | 66 | 90.9% | 58 |
-| oils/assign-extended | 33 | 39 | 84.6% | 32 |
+| oils/assign-extended | 33 | 39 | 84.6% | 33 |
 | oils/builtin-process | 18 | 24 | 75.0% | 17 |
 | oils/builtin-type-bash | 25 | 31 | 80.6% | 25 |
 | oils/parse-errors | 21 | 27 | 77.7% | 17 |
@@ -70,6 +68,7 @@ Matches bash 5.3: 7410/8110 (91.3%). Stderr also matches in 7040.
 | brush/compat/functions | 19 | 24 | 79.1% | 19 |
 | oils/array | 73 | 78 | 93.5% | 67 |
 | oils/ble-features | 4 | 9 | 44.4% | 4 |
+| oils/ble-idioms | 21 | 26 | 80.7% | 21 |
 | oils/bugs | 23 | 28 | 82.1% | 21 |
 | oils/builtin-trap-bash | 18 | 23 | 78.2% | 18 |
 | oils/glob | 34 | 39 | 87.1% | 34 |
@@ -83,7 +82,6 @@ Matches bash 5.3: 7410/8110 (91.3%). Stderr also matches in 7040.
 | utils/tail/basic | 6 | 11 | 54.5% | 5 |
 | utils/uniq/basic | 14 | 19 | 73.6% | 13 |
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
-| brush/compat/arrays | 50 | 54 | 92.5% | 48 |
 | brush/compat/builtins/builtin | 17 | 21 | 80.9% | 16 |
 | brush/compat/builtins/command | 42 | 46 | 91.3% | 41 |
 | brush/compat/builtins/getopts | 46 | 50 | 92.0% | 46 |
@@ -104,6 +102,7 @@ Matches bash 5.3: 7410/8110 (91.3%). Stderr also matches in 7040.
 | oils/var-op-test | 33 | 37 | 89.1% | 32 |
 | oils/word-split | 51 | 55 | 92.7% | 51 |
 | utils/rmdir/basic | 4 | 8 | 50.0% | 1 |
+| brush/compat/arrays | 51 | 54 | 94.4% | 49 |
 | brush/compat/builtins/cd | 14 | 17 | 82.3% | 13 |
 | brush/compat/builtins/enable | 4 | 7 | 57.1% | 4 |
 | brush/compat/builtins/exit | 15 | 18 | 83.3% | 14 |
@@ -118,6 +117,7 @@ Matches bash 5.3: 7410/8110 (91.3%). Stderr also matches in 7040.
 | brush/compat/word_expansion/command_substitution | 55 | 58 | 94.8% | 49 |
 | brush/compat/word_expansion/tilde | 9 | 12 | 75.0% | 9 |
 | oils/arith | 71 | 74 | 95.9% | 65 |
+| oils/array-assign | 8 | 11 | 72.7% | 7 |
 | oils/assign | 45 | 48 | 93.7% | 44 |
 | oils/builtin-bracket | 49 | 52 | 94.2% | 41 |
 | oils/builtin-trap | 35 | 38 | 92.1% | 32 |

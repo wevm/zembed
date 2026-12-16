@@ -456,6 +456,9 @@ pub const Lexer = struct {
     /// would close it and the line where the input ended.
     unclosed: u8 = 0,
     unclosed_line: u32 = 0,
+    /// The next word may assign, so `name[` reads to its `]` with blanks inside, as bash's
+    /// read_token_word does where assignment_acceptable holds.
+    assign_ok: bool = false,
 
     fn blank(self: *Lexer) void {
         assert(self.i <= self.src.len);
@@ -578,6 +581,10 @@ pub const Lexer = struct {
                 i = try balanced(src, i + 1);
                 continue;
             }
+            if (c == '[' and self.assign_ok and i > start and isName(src[start..i])) {
+                i = try self.subscriptEnd(i);
+                continue;
+            }
             if (isMeta(c)) break;
             i = skipOne(src, i, false) catch |e| {
                 if (e == error.Syntax) self.noteUnclosed(i);
@@ -585,6 +592,30 @@ pub const Lexer = struct {
             };
         }
         return i;
+    }
+
+    /// Returns the index past the `]` that closes the subscript opened at `open`.
+    fn subscriptEnd(self: *Lexer, open: u32) Error!u32 {
+        assert(open < self.src.len);
+        assert(self.src[open] == '[');
+        const src = self.src;
+        var depth: u32 = 0;
+        var i = open;
+        while (i < src.len) {
+            if (src[i] == '[') depth += 1;
+            if (src[i] == ']') {
+                depth -= 1;
+                if (depth == 0) return i + 1;
+            }
+            i = skipOne(src, i, false) catch |e| {
+                if (e == error.Syntax) self.noteUnclosed(i);
+                return e;
+            };
+        }
+        self.unclosed = ']';
+        const lines: u32 = @intCast(std.mem.countScalar(u8, src[self.i..], '\n'));
+        self.unclosed_line = self.line + lines;
+        return error.Syntax;
     }
 
     fn noteUnclosed(self: *Lexer, i: u32) void {
@@ -809,7 +840,10 @@ pub const Parser = struct {
         try p.blocks.append(p.arena, .{ .kind = .root, .line = p.lex.line });
         const bound = p.lex.src.len * 4 + 16;
         for (0..bound) |_| {
+            const b = p.top();
+            p.lex.assign_ok = !b.building or commandPosition(b);
             const tok = try p.take();
+            p.lex.assign_ok = false;
             if (try p.feed(tok)) |done| return done;
         }
         return error.Limit;

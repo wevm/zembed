@@ -13,15 +13,9 @@ oils/array/27 stdout
 oils/array/28 stdout
 oils/array/32 stdout
 oils/array/73 status
-oils/array-assign/1 stdout
-oils/array-assign/2 stdout
-oils/array-assign/3 stdout
 oils/array-assign/4 stdout
-oils/array-assign/5 status,stdout
-oils/array-assign/6 stdout
 oils/array-assign/7 stdout
 oils/array-assign/8 stdout
-oils/array-assign/9 stdout
 oils/array-assoc/21 stdout
 oils/array-assoc/30 stdout
 oils/array-literal/6 stdout
@@ -48,8 +42,6 @@ oils/ble-features/4 stdout
 oils/ble-idioms/10 stdout
 oils/ble-idioms/12 stdout
 oils/ble-idioms/18 stdout
-oils/ble-idioms/19 stdout
-oils/ble-idioms/20 status,stdout
 oils/ble-idioms/22 stdout
 oils/ble-idioms/23 status,stdout
 oils/ble-unset/1 stdout
@@ -313,7 +305,6 @@ brush/compat/arguments/92 stdout
 brush/compat/arguments/94 stdout
 brush/compat/arithmetic/36 stdout
 brush/compat/arithmetic/42 status,stdout
-brush/compat/arrays/45 status,stdout
 brush/compat/arrays/46 stdout
 brush/compat/arrays/49 stdout
 brush/compat/arrays/52 stdout
