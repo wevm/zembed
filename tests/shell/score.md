@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7608/8110 (93.8%). Stderr also matches in 7261.
+Matches bash 5.3: 7621/8110 (93.9%). Stderr also matches in 7262.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 7608/8110 (93.8%). Stderr also matches in 7261.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2504 | 2732 | 91.6% | 2324 |
+| oils | 2517 | 2732 | 92.1% | 2325 |
 | brush | 3408 | 3645 | 93.4% | 3264 |
 | agent | 720 | 736 | 97.8% | 718 |
 | utils | 976 | 997 | 97.8% | 955 |
@@ -18,7 +18,7 @@ Matches bash 5.3: 7608/8110 (93.8%). Stderr also matches in 7261.
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | language | 6443 | 6803 | 94.7% | 6168 |
-| interactive | 453 | 524 | 86.4% | 401 |
+| interactive | 466 | 524 | 88.9% | 402 |
 | process | 292 | 347 | 84.1% | 277 |
 | filesystem | 261 | 272 | 95.9% | 256 |
 | external | 159 | 164 | 96.9% | 159 |
@@ -28,7 +28,6 @@ Matches bash 5.3: 7608/8110 (93.8%). Stderr also matches in 7261.
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | brush/compat/signals | 33 | 52 | 63.4% | 29 |
-| oils/builtin-fc | 3 | 14 | 21.4% | 3 |
 | agent/nested-shells | 17 | 26 | 65.3% | 16 |
 | brush/compat/builtins/jobs | 8 | 17 | 47.0% | 8 |
 | brush/brush/cli | 36 | 44 | 81.8% | 25 |
@@ -131,7 +130,6 @@ Matches bash 5.3: 7608/8110 (93.8%). Stderr also matches in 7261.
 | oils/array-literal | 17 | 19 | 89.4% | 16 |
 | oils/background | 22 | 24 | 91.6% | 22 |
 | oils/builtin-bash | 11 | 13 | 84.6% | 11 |
-| oils/builtin-history | 15 | 17 | 88.2% | 7 |
 | oils/builtin-trap | 36 | 38 | 94.7% | 33 |
 | oils/builtin-trap-err | 21 | 23 | 91.3% | 21 |
 | oils/command-sub-ksh | 2 | 4 | 50.0% | 2 |
@@ -277,7 +275,9 @@ Matches bash 5.3: 7608/8110 (93.8%). Stderr also matches in 7261.
 | oils/assign-dialects | 4 | 4 | 100.0% | 4 |
 | oils/blog1 | 9 | 9 | 100.0% | 9 |
 | oils/builtin-echo | 27 | 27 | 100.0% | 27 |
+| oils/builtin-fc | 14 | 14 | 100.0% | 3 |
 | oils/builtin-getopts | 31 | 31 | 100.0% | 31 |
+| oils/builtin-history | 17 | 17 | 100.0% | 8 |
 | oils/builtin-kill | 20 | 20 | 100.0% | 17 |
 | oils/builtin-meta-assign | 11 | 11 | 100.0% | 10 |
 | oils/builtin-set | 24 | 24 | 100.0% | 19 |

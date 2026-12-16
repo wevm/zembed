@@ -1375,6 +1375,9 @@ pub const Shell = struct {
             .assoc => try sh.env.vars.setKey(v, "0", value),
             .scalar => try sh.env.vars.setScalar(v, value),
         }
+        // bash's sv_histsize stifles the list and truncates the file as each changes.
+        if (std.mem.eql(u8, n, "HISTSIZE")) history.trim(sh);
+        if (std.mem.eql(u8, n, "HISTFILESIZE")) history.sizeFile(sh) catch {};
     }
 
     fn setElement(sh: *Shell, v: *vars.Var, name: Bytes, key: Bytes, value: Bytes) SetError!void {
@@ -1577,7 +1580,9 @@ pub const Shell = struct {
                 if (p.ret) sh.in_return = false;
                 if (p.underscore) |last| sh.setVar("_", .{ .value = last }) catch {};
                 if (p.debug) sh.in_debug = false;
-                if (p.kind == .main and sh.topLevel()) history.save(sh) catch {};
+                if (p.kind == .main and sh.topLevel()) {
+                    history.save(sh, builtins.shoptGet(sh, "histappend")) catch {};
+                }
             },
             .list => {},
             .pipeline => |*p| {

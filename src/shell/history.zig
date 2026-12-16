@@ -16,11 +16,13 @@ const Error = interp.Error;
 /// The most lines the list holds.
 pub const max_entries = 1 << 12;
 
-/// The history list: its lines, the number of the first, and how many `-a` wrote.
+/// The history list: its lines, the number of the first, and the lines the session added.
 pub const List = struct {
     lines: std.ArrayList([]u8) = .empty,
     base: u32 = 1,
-    appended: u32 = 0,
+    /// The lines the shell added since the history file last took them, as bash's
+    /// history_lines_this_session counts them. Lines read from a file do not count.
+    session: u32 = 0,
     /// The number of lines the history file held when the shell loaded it.
     loaded: u32 = 0,
     /// The lines of the history file the list has read or written, which `-n` skips.
@@ -87,6 +89,7 @@ pub fn record(sh: *Shell, line: Bytes) Error!void {
         }
     }
     try add(sh, line);
+    list.session +|= 1;
 }
 
 fn add(sh: *Shell, line: Bytes) Error!void {
@@ -98,6 +101,7 @@ fn add(sh: *Shell, line: Bytes) Error!void {
     }
     try list.lines.append(sh.gpa, try sh.gpa.dupe(u8, line));
     assert(list.lines.items.len <= max_entries);
+    trim(sh);
 }
 
 /// Reads the history file into the list, skipping its timestamp lines.
@@ -117,18 +121,47 @@ pub fn load(sh: *Shell) Error!void {
         count += 1;
     }
     sh.history.loaded = count;
-    sh.history.appended = count;
+    sh.history.session = 0;
     assert(sh.history.lines.items.len <= max_entries);
 }
 
-/// Appends the lines no `history -a` wrote to the history file, as an exiting shell does.
-pub fn save(sh: *Shell) Error!void {
+/// Saves the session's lines to the history file as an exiting shell does: it appends them,
+/// or under `shopt -u histappend` rewrites the file when the list holds fewer.
+pub fn save(sh: *Shell, append: bool) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     if (!sh.env.options.history) return;
     const path = sh.scalar("HISTFILE") orelse return;
     if (path.len == 0) return;
-    try appendNew(sh, path);
+    // bash's maybe_save_shell_history rewrites the file when the session added more lines
+    // than the list holds, and otherwise appends them.
+    if (sh.history.session == 0) return;
+    if (sh.history.session > sh.history.lines.items.len and !append) {
+        try writeAll(sh, path);
+        sh.history.session = 0;
+    } else try appendNew(sh, path);
+    try sizeFile(sh);
+}
+
+/// Keeps the last HISTFILESIZE lines of the history file, as bash's sv_histsize does when
+/// HISTFILESIZE changes and after the shell writes the file.
+pub fn sizeFile(sh: *Shell) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
+    const text = sh.scalar("HISTFILESIZE") orelse return;
+    const size = std.fmt.parseInt(u32, text, 10) catch return;
+    const path = sh.scalar("HISTFILE") orelse return;
+    if (path.len == 0) return;
+    const data = sh.readPath(sh.alloc(), path) catch return;
+    const ends: u32 = @intCast(std.mem.countScalar(u8, data, '\n'));
+    const lines = ends + @intFromBool(data.len > 0 and data[data.len - 1] != '\n');
+    if (lines <= size) return;
+    var at: u32 = 0;
+    for (0..lines - size) |_| {
+        at = @intCast((std.mem.findScalarPos(u8, data, at, '\n') orelse data.len) + 1);
+    }
+    assert(at <= data.len);
+    _ = sh.fileOp(.put, path, data[at..]) catch {};
 }
 
 fn writeAll(sh: *Shell, path: Bytes) Error!void {
@@ -143,13 +176,15 @@ fn writeAll(sh: *Shell, path: Bytes) Error!void {
     _ = sh.fileOp(.put, path, out.items) catch {};
 }
 
+/// Appends the last lines the session added to the history file, as bash's
+/// maybe_append_history does for `history -a`.
 fn appendNew(sh: *Shell, path: Bytes) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     var out: std.ArrayList(u8) = .empty;
     const a = sh.alloc();
     const items = sh.history.lines.items;
-    const from = @min(sh.history.appended, items.len);
+    const from = items.len - @min(sh.history.session, items.len);
     for (items[from..]) |l| {
         try out.appendSlice(a, l);
         assert(out.items.len >= l.len);
@@ -160,7 +195,7 @@ fn appendNew(sh: *Shell, path: Bytes) Error!void {
         const whole = try std.mem.concat(a, u8, &.{ old, out.items });
         _ = sh.fileOp(.put, path, whole) catch {};
     }
-    sh.history.appended = @intCast(items.len);
+    sh.history.session = 0;
 }
 
 /// What `history` reads from its arguments.
@@ -258,7 +293,7 @@ pub fn builtin(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         for (sh.history.lines.items) |l| sh.gpa.free(l);
         sh.history.lines.clearRetainingCapacity();
         assert(sh.history.lines.items.len == 0);
-        sh.history.appended = 0;
+        sh.history.session = 0;
         if (r.file_op == 0) return 0;
     }
     if (r.delete) |offset| return try delete(sh, offset);
@@ -274,9 +309,13 @@ fn store(sh: *Shell, rest: []const Bytes, clear: bool) Error!u8 {
         return 0;
     }
     const items = sh.history.lines.items;
-    if (items.len > 0) sh.gpa.free(sh.history.lines.pop().?);
+    if (items.len > 0) {
+        sh.gpa.free(sh.history.lines.pop().?);
+        sh.history.session -|= 1;
+    }
     if (rest.len == 0) return 0;
     try add(sh, try std.mem.join(sh.alloc(), " ", rest));
+    sh.history.session +|= 1;
     assert(sh.history.lines.items.len > 0);
     return 0;
 }
@@ -312,6 +351,7 @@ fn removeAt(sh: *Shell, at: u32) void {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(at < sh.history.lines.items.len);
     sh.gpa.free(sh.history.lines.orderedRemove(at));
+    sh.history.session -|= 1;
 }
 
 fn badOffset(sh: *Shell, offset: Bytes) u8 {
@@ -339,6 +379,8 @@ fn fileOp(sh: *Shell, r: Request) Error!u8 {
                 n += 1;
                 if (r.file_op == 'n' and n <= sh.history.in_file) continue;
                 try add(sh, line);
+                // `history -n` counts the new lines as the session's (history.def).
+                if (r.file_op == 'n') sh.history.session +|= 1;
             }
             sh.history.in_file = n;
         },
@@ -347,8 +389,8 @@ fn fileOp(sh: *Shell, r: Request) Error!u8 {
     return 0;
 }
 
-/// Drops the oldest lines past HISTSIZE.
-fn trim(sh: *Shell) void {
+/// Drops the oldest lines past HISTSIZE, as bash's stifle_history does.
+pub fn trim(sh: *Shell) void {
     assert(sh.frames.items.len <= interp.max_frames);
     const text = sh.scalar("HISTSIZE") orelse return;
     const size = std.fmt.parseInt(u32, text, 10) catch return;
@@ -490,9 +532,10 @@ fn fcList(sh: *Shell, rest: []const Bytes, numbers: bool, reverse: bool) Error!u
         hi = if (rest.len > 1) position(sh, rest[1], count) orelse return 1 else count - 1;
     }
     var backward = reverse;
+    // A range given backward lists newest first, with `-r` or without (fc.def).
     if (lo > hi) {
         std.mem.swap(i64, &lo, &hi);
-        backward = !backward;
+        backward = true;
     }
     lo = std.math.clamp(lo, 0, count - 1);
     hi = std.math.clamp(hi, 0, count - 1);
