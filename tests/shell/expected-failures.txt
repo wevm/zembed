@@ -238,12 +238,7 @@ oils/introspect/8 status,stdout
 oils/loop/2 status
 oils/loop/16 status
 oils/loop/17 stdout
-oils/nameref/7 stdout
-oils/nameref/8 stdout
-oils/nameref/9 stdout
-oils/nameref/10 stdout
 oils/nameref/26 status,stdout
-oils/nameref/27 stdout
 oils/nameref/29 stdout
 oils/paren-ambiguity/1 status,stdout
 oils/paren-ambiguity/8 status,stdout
@@ -582,7 +577,6 @@ brush/compat/errors/66 stdout
 brush/compat/errors/68 stdout
 brush/compat/extended_tests/11 stdout
 brush/compat/extended_tests/15 stdout
-brush/compat/extended_tests/47 stdout
 brush/compat/functions/9 status,stdout
 brush/compat/functions/10 status,stdout
 brush/compat/functions/15 status,stdout
@@ -611,14 +605,7 @@ brush/compat/interactive/14 stdout
 brush/compat/line_continuation/0 status,stdout
 brush/compat/line_continuation/3 status,stdout
 brush/compat/nameref/20 stdout
-brush/compat/nameref/67 stdout
 brush/compat/nameref/185 stdout
-brush/compat/nameref/199 stdout
-brush/compat/nameref/204 stdout
-brush/compat/nameref/210 stdout
-brush/compat/nameref/211 stdout
-brush/compat/nameref/212 stdout
-brush/compat/nameref/217 stdout
 brush/compat/nameref/227 stdout
 brush/compat/nameref/228 stdout
 brush/compat/options/bash_xtracefd/0 stdout,files

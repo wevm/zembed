@@ -154,6 +154,8 @@ fn isSet(sh: *Shell, raw: Bytes) Error!bool {
             10,
         )) |n| return n == 0 or n <= sh.env.positional.items.len else |_| {}
     }
+    // A nameref to an element names a variable called `arr[2]`, which never exists.
+    if (key == null and sh.resolveRef(name).key != null) return false;
     const v = try sh.lookupVar(sh.alloc(), name, key);
     if (key) |k| if (eql(k, "@") or eql(k, "*")) return v.list.len > 0;
     return v.set;

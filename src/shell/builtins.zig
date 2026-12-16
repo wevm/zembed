@@ -1768,7 +1768,14 @@ fn badReference(sh: *Shell, builtin: Bytes, name: Bytes, arg: Bytes, at: Attrs) 
     assert(sh.frames.items.len <= interp.max_frames);
     const old = sh.env.vars.get(name);
     const is_ref = at.on.nameref or (old != null and old.?.attrs.nameref and !at.off.nameref);
-    const eq = (if (isRaw(sh, arg)) Shell.assignEq(arg) else null) orelse return false;
+    const eq = (if (isRaw(sh, arg)) Shell.assignEq(arg) else null) orelse {
+        // A variable that turns into a nameref keeps its value as the name it refers to.
+        const v = old orelse return false;
+        if (!at.on.nameref or v.attrs.nameref or v.attrs.unset or v.value != .scalar) return false;
+        if (validTarget(v.value.scalar)) return false;
+        fail(sh, builtin, "`{s}': invalid variable name for name reference", .{v.value.scalar});
+        return true;
+    };
     if (!is_ref) return false;
     assert(eq < arg.len);
     const to = if (declOf(sh, arg)) |d| d.value orelse arg[eq + 1 ..] else arg[eq + 1 ..];

@@ -74,6 +74,8 @@ const usage_text =
 
 /// The longest chain of namerefs a lookup follows.
 const max_refs = 16;
+/// The namerefs one lookup follows, bash's NAMEREF_MAX in variables.h.
+const max_nameref_depth = 8;
 
 /// The bytes a pipe holds before its writer receives SIGPIPE.
 const pipe_limit = 1 << 20;
@@ -837,7 +839,21 @@ pub const Shell = struct {
     }
 
     /// A variable a name refers to through namerefs, with the subscript of an element target.
-    pub const Ref = struct { name: Bytes, key: ?Bytes = null, circular: bool = false };
+    pub const Ref = struct {
+        name: Bytes,
+        key: ?Bytes = null,
+        circular: bool = false,
+        /// Whether the chain passes more namerefs than bash's NAMEREF_MAX.
+        deep: bool = false,
+    };
+
+    /// Reports a chain of namerefs that never reaches a variable.
+    fn badRef(sh: *Shell, ref: Ref, name: Bytes) void {
+        assert(ref.circular or ref.deep);
+        assert(name.len > 0);
+        if (ref.deep) return sh.report("warning: {s}: maximum nameref depth (8) exceeded", .{name});
+        sh.report("warning: {s}: circular name reference", .{name});
+    }
 
     /// Follows namerefs from `name`. A chain that returns to a name it passed is circular.
     pub fn resolveRef(sh: *Shell, name: Bytes) Ref {
@@ -848,6 +864,7 @@ pub const Shell = struct {
             seen[k] = n;
             const v = sh.env.vars.get(n) orelse return .{ .name = n };
             if (!v.attrs.nameref or v.value != .scalar or v.attrs.unset) return .{ .name = n };
+            if (k >= max_nameref_depth) return .{ .name = n, .deep = true };
             const next = v.value.scalar;
             if (next.len == 0) return .{ .name = n };
             for (seen[0 .. k + 1]) |old| {
@@ -920,8 +937,8 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const ref = sh.resolveRef(name);
-        if (ref.circular) {
-            sh.report("warning: {s}: circular name reference", .{name});
+        if (ref.circular or ref.deep) {
+            sh.badRef(ref, name);
             return .{};
         }
         if (try sh.dynamic(a, ref.name, key orelse ref.key)) |v| return v;
@@ -930,6 +947,8 @@ pub const Shell = struct {
         const all = key != null and (std.mem.eql(u8, key.?, "@") or std.mem.eql(u8, key.?, "*"));
         // `${name[@]}` of a variable that does not exist expands to no words.
         const star = all and key.?[0] == '*';
+        // A subscript on a nameref to an element names a variable called `arr[2][@]`.
+        if (ref.key != null) return .{ .array = all, .star = star };
         const v = sh.env.vars.get(n) orelse return .{ .array = all, .star = star };
         if (all) return .{
             .list = try elementList(a, v),
@@ -1247,8 +1266,8 @@ pub const Shell = struct {
         const a = sh.alloc();
         var options = options_;
         const ref: Ref = if (options.direct) .{ .name = name } else sh.resolveRef(name);
-        if (ref.circular) {
-            sh.report("warning: {s}: circular name reference", .{name});
+        if (ref.circular or ref.deep) {
+            sh.badRef(ref, name);
             return error.Readonly;
         }
         if (options.key == null) options.key = ref.key;
@@ -1321,7 +1340,10 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         var list: std.ArrayList(Bytes) = .empty;
-        const v = sh.env.vars.get(sh.target(name)) orelse return .{
+        const ref = sh.resolveRef(name);
+        // A nameref to an element names a variable called `arr[2]`, which has no keys.
+        const found = if (ref.key == null) sh.env.vars.get(ref.name) else null;
+        const v = found orelse return .{
             .array = true,
             .star = star,
             .set = true,
@@ -3158,7 +3180,13 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const a = sh.alloc();
-        const name = sh.target(name_);
+        const ref = sh.resolveRef(name_);
+        // A compound value to a nameref to an element names `arr[2]` as an array.
+        if (ref.key) |key| {
+            sh.report("`{s}[{s}]': not a valid identifier", .{ ref.name, key });
+            return error.Readonly;
+        }
+        const name = ref.name;
         if (sh.env.vars.get(name)) |old| if (old.attrs.readonly) {
             sh.report("{s}: readonly variable", .{name});
             return error.Readonly;
