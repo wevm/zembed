@@ -365,6 +365,8 @@ const Exec = struct {
     step: u8 = 0,
     /// The scratch mark each loop iteration releases to.
     mark: u32 = 0,
+    /// A DEBUG trap ran before the command, so `extdebug` may skip it.
+    debugged: bool = false,
 };
 
 const Call = struct {
@@ -472,6 +474,8 @@ pub const Shell = struct {
     getopt_index: u32 = 0,
     /// A DEBUG trap runs, so commands inside it run no other.
     in_debug: bool = false,
+    /// The status the last DEBUG trap ended with, which `extdebug` reads to skip a command.
+    debug_status: u8 = 0,
     /// A signal `kill` sent the shell itself, which its trap or default action handles next.
     signal: u32 = 0,
     /// The command history, which the shell records while the `history` option is on.
@@ -914,7 +918,8 @@ pub const Shell = struct {
         const eql = std.mem.eql;
         if (sh.env.vars.get(name)) |v| if (!v.attrs.unset and !eql(u8, name, "LINENO")) {
             const stack = eql(u8, name, "FUNCNAME") or eql(u8, name, "BASH_SOURCE") or
-                eql(u8, name, "BASH_LINENO");
+                eql(u8, name, "BASH_LINENO") or eql(u8, name, "BASH_ARGV") or
+                eql(u8, name, "BASH_ARGC");
             if (!stack and !eql(u8, name, "PIPESTATUS")) return null;
         };
         if (eql(u8, name, "LINENO")) return try one(a, try a.print("{d}", .{sh.line}));
@@ -951,6 +956,8 @@ pub const Shell = struct {
             if (eql(u8, name, "FUNCNAME")) break :blk try sh.stackField(a, 'n');
             if (eql(u8, name, "BASH_SOURCE")) break :blk try sh.stackField(a, 's');
             if (eql(u8, name, "BASH_LINENO")) break :blk try sh.stackField(a, 'l');
+            if (eql(u8, name, "BASH_ARGV")) break :blk try sh.argvStack(a, false);
+            if (eql(u8, name, "BASH_ARGC")) break :blk try sh.argvStack(a, true);
             if (eql(u8, name, "GROUPS")) break :blk &.{"1000"};
             if (eql(u8, name, "PIPESTATUS")) {
                 var l: std.ArrayList(Bytes) = .empty;
@@ -1033,6 +1040,52 @@ pub const Shell = struct {
         };
         assert(list.len == n);
         return list;
+    }
+
+    /// Returns BASH_ARGV, or BASH_ARGC when `counts`, innermost frame first. A sourced file
+    /// pushes its name, and a function pushes its arguments under `extdebug`. The main
+    /// shell's arguments come last once either happened. bash's `push_args` and evalfile.c.
+    fn argvStack(sh: *Shell, a: Allocator, counts: bool) Error![]const Bytes {
+        assert(sh.frames.items.len <= max_frames);
+        const debugging = builtins.shoptGet(sh, "extdebug");
+        var out: std.ArrayList(Bytes) = .empty;
+        var cur: []const []u8 = sh.env.positional.items;
+        var pushed = debugging;
+        var k = sh.frames.items.len;
+        while (k > 0) {
+            k -= 1;
+            switch (sh.frames.items[k].kind) {
+                .call => |c| {
+                    if (debugging and !c.hidden) try pushArgs(a, &out, cur, counts);
+                    cur = c.positional.items;
+                },
+                .program => |p| if (p.kind == .source) {
+                    pushed = true;
+                    try out.append(a, if (counts) "1" else p.file);
+                },
+                else => {},
+            }
+        }
+        if (pushed) try pushArgs(a, &out, cur, counts);
+        assert(out.items.len <= sh.frames.items.len + 1 or !counts);
+        return out.items;
+    }
+
+    fn pushArgs(
+        a: Allocator,
+        out: *std.ArrayList(Bytes),
+        args: []const []u8,
+        counts: bool,
+    ) Error!void {
+        assert(args.len <= max_len);
+        const before = out.items.len;
+        if (counts) return out.append(a, try a.print("{d}", .{args.len}));
+        var i = args.len;
+        while (i > 0) {
+            i -= 1;
+            try out.append(a, args[i]);
+        }
+        assert(out.items.len == before + args.len);
     }
 
     fn arithGet(ctx: *anyopaque, name: Bytes, key: arithmetic.Key) arithmetic.Error!?Bytes {
@@ -1318,6 +1371,7 @@ pub const Shell = struct {
             .program => |p| {
                 p.arena.deinit();
                 sh.gpa.destroy(p.arena);
+                if (p.debug) sh.debug_status = sh.status;
                 if (p.kind == .trap and sh.unwind == null) sh.status = p.status;
                 if (p.underscore) |last| sh.setVar("_", .{ .value = last }) catch {};
                 if (p.debug) sh.in_debug = false;
@@ -2244,9 +2298,17 @@ pub const Shell = struct {
             0 => {
                 x.pending = try sh.collect(x.cmd);
                 x.phase = 1;
-                if (x.cmd.kind == .simple) try sh.debugTrap(x.cmd);
+                x.debugged = try sh.debugTrap(x.cmd);
             },
             1 => {
+                if (x.debugged) {
+                    x.debugged = false;
+                    switch (sh.debugVerdict()) {
+                        .run => {},
+                        .skip => return sh.finish(0),
+                        .ret => return,
+                    }
+                }
                 if (x.next_sub < x.pending.len) {
                     const raw = x.pending[x.next_sub];
                     x.next_sub += 1;
@@ -2763,6 +2825,11 @@ pub const Shell = struct {
             x.mark = @intCast(sh.temp.end_index);
             if (f.select) return;
         }
+        if (x.step == 2) {
+            x.step = 1;
+            if (sh.debugVerdict() != .run) return;
+            return sh.push(.{ .list = .{ .cmds = f.body } });
+        }
         if (f.select) return builtins.selectStep(sh, index);
         const y = sh.execAt(index);
         sh.temp.end_index = y.mark;
@@ -2778,6 +2845,10 @@ pub const Shell = struct {
             },
             else => |err| return err,
         };
+        if (try sh.debugFor(y.cmd)) {
+            sh.execAt(index).step = 2;
+            return;
+        }
         try sh.push(.{ .list = .{ .cmds = f.body } });
     }
 
@@ -3397,6 +3468,8 @@ pub const Shell = struct {
         sh.env.vars.enter();
         sh.loops = 0;
         try sh.push(.{ .exec = .{ .cmd = f.body } });
+        // bash runs the DEBUG trap as a function starts, before the body's first command.
+        if (!sh.in_debug) _ = try sh.runDebug();
     }
 
     /// Defines a function from its source text, parsed again into permanent storage.
@@ -3933,21 +4006,87 @@ pub const Shell = struct {
         return std.mem.join(a, " ", parts.items);
     }
 
-    /// Sets `BASH_COMMAND` and runs the DEBUG trap before a simple command.
-    fn debugTrap(sh: *Shell, cmd: *const Command) Error!void {
+    /// Sets `BASH_COMMAND` and runs the DEBUG trap before a simple, arithmetic or conditional
+    /// command. Returns whether the trap runs.
+    fn debugTrap(sh: *Shell, cmd: *const Command) Error!bool {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
-        if (sh.in_debug) return;
-        const text = try sh.commandText(cmd);
+        if (sh.in_debug) return false;
+        const a = sh.alloc();
+        const text = switch (cmd.kind) {
+            .simple => try sh.commandText(cmd),
+            .arith => |e| try std.mem.concat(a, u8, &.{ "((", e, "))" }),
+            .cond => |tokens| try condText(a, tokens),
+            else => return false,
+        };
         const v = try sh.env.vars.ensure("BASH_COMMAND");
         try sh.env.vars.setScalar(v, text);
-        const trap = sh.env.traps[trap_debug] orelse return;
-        if (!sh.env.options.functrace) for (sh.frames.items) |f| if (f.kind == .call) return;
+        sh.line = cmd.line;
+        return sh.runDebug();
+    }
+
+    /// Runs the DEBUG trap, which a function inherits only under `set -T`.
+    fn runDebug(sh: *Shell) Error!bool {
+        assert(sh.frames.items.len <= max_frames);
+        assert(!sh.in_debug);
+        const trap = sh.env.traps[trap_debug] orelse return false;
+        if (!sh.env.options.functrace) for (sh.frames.items) |f| if (f.kind == .call) return false;
         try sh.pushTrap(trap);
         sh.topFrame().kind.program.debug = true;
         sh.in_debug = true;
+        return true;
+    }
+
+    /// Under `extdebug`, a DEBUG trap that fails skips its command with status 0, and one
+    /// that returns 2 in a function or a sourced file returns from it. bash's
+    /// `execute_simple_command` and `run_debug_trap`.
+    fn debugVerdict(sh: *Shell) enum { run, skip, ret } {
+        assert(sh.frames.items.len > 0);
+        assert(sh.unwind == null);
+        if (!builtins.shoptGet(sh, "extdebug")) return .run;
+        if (sh.debug_status == 0) return .run;
+        if (sh.debug_status == 2 and builtins.inFunction(sh)) {
+            sh.status = 2;
+            sh.unwind = .{ .kind = .ret };
+            return .ret;
+        }
+        return .skip;
+    }
+
+    /// Runs the DEBUG trap before an iteration of `for`, with the loop's head in
+    /// `BASH_COMMAND`. Returns whether the trap runs.
+    fn debugFor(sh: *Shell, cmd: *const Command) Error!bool {
+        assert(cmd.kind == .@"for");
+        assert(sh.frames.items.len > 0);
+        if (sh.in_debug or sh.env.traps[trap_debug] == null) return false;
+        const f = cmd.kind.@"for";
+        const a = sh.alloc();
+        var text: std.ArrayList(u8) = .empty;
+        try text.print(a, "for {s}", .{f.name});
+        if (f.words) |words| {
+            try text.appendSlice(a, " in");
+            for (words) |w| try text.print(a, " {s}", .{w.raw});
+        }
+        const v = try sh.env.vars.ensure("BASH_COMMAND");
+        try sh.env.vars.setScalar(v, text.items);
+        sh.line = cmd.line;
+        return sh.runDebug();
     }
 };
+
+/// The text of a `[[ ]]` command as `BASH_COMMAND` holds it.
+fn condText(a: Allocator, tokens: []const syntax.CondToken) Error!Bytes {
+    assert(tokens.len <= max_len);
+    var o: std.ArrayList(u8) = .empty;
+    try o.appendSlice(a, "[[");
+    for (tokens) |t| {
+        try o.append(a, ' ');
+        try o.appendSlice(a, t.word.raw);
+    }
+    try o.appendSlice(a, " ]]");
+    assert(o.items.len >= 5);
+    return o.items;
+}
 
 /// Quotes `s` in double quotes, as `declare -p` prints array values.
 pub fn dquote(a: Allocator, s: Bytes) Error!Bytes {

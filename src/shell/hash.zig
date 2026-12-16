@@ -200,10 +200,8 @@ pub fn hash(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 fn show(sh: *Shell, e: *const Entry, reuse: bool, named: bool) Error!void {
     assert(e.name.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
-    if (reuse) {
-        const path = try reusable(sh.alloc(), e.path);
-        return sh.print(1, "builtin hash -p {s} {s}\n", .{ path, e.name });
-    }
+    // bash quotes the path in the full listing, not for `-t -l`.
+    if (reuse) return sh.print(1, "builtin hash -p {s} {s}\n", .{ e.path, e.name });
     if (named) return sh.print(1, "{s}\t{s}\n", .{ e.name, e.path });
     try sh.print(1, "{s}\n", .{e.path});
 }

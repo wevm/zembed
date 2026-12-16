@@ -761,7 +761,7 @@ fn exit(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     return null;
 }
 
-fn inFunction(sh: *Shell) bool {
+pub fn inFunction(sh: *Shell) bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     for (sh.frames.items) |f| switch (f.kind) {
@@ -777,7 +777,7 @@ fn returnFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(index < sh.frames.items.len);
     if (!inFunction(sh)) {
         fail(sh, "return", "can only `return' from a function or sourced script", .{});
-        return 1;
+        return 2;
     }
     sh.status = statusArg(sh, "return", argv) orelse 2;
     sh.unwind = .{ .kind = .ret };
@@ -1359,6 +1359,11 @@ pub fn shoptSet(sh: *Shell, name: Bytes, on: bool) void {
     const i = shoptIndex(name) orelse return;
     const bit = @as(u64, 1) << i;
     if (shoptGet(sh, name) != on) sh.env.options.bits ^= bit;
+    // bash's `shopt_set_debug_mode`: extdebug turns function and error tracing on or off.
+    if (eql(name, "extdebug")) {
+        sh.env.options.functrace = on;
+        sh.env.options.errtrace = on;
+    }
 }
 
 fn shopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
@@ -1793,7 +1798,8 @@ fn printDeclarations(sh: *Shell, builtin: Bytes, at: Attrs) Error!?u8 {
 fn printStack(sh: *Shell, name: Bytes) Error!bool {
     assert(name.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
-    const stack = eql(name, "FUNCNAME") or eql(name, "BASH_SOURCE") or eql(name, "BASH_LINENO");
+    const stack = eql(name, "FUNCNAME") or eql(name, "BASH_SOURCE") or
+        eql(name, "BASH_LINENO") or eql(name, "BASH_ARGV") or eql(name, "BASH_ARGC");
     if (!stack or sh.env.vars.get(name) != null) return false;
     const a = sh.alloc();
     const v = try sh.lookupVar(a, name, "@");
