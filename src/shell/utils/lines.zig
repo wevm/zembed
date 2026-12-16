@@ -11,8 +11,7 @@ const blank = " \t";
 const max_input = 16 << 20;
 
 pub const names = [_]Str{
-    "sort", "uniq",   "wc",       "head", "tail",   "rev", "tac",
-    "nl",   "expand", "unexpand", "fold", "column", "fmt",
+    "sort", "wc", "rev", "tac", "nl", "expand", "unexpand", "fold", "column", "fmt",
 };
 
 fn eq(a: Str, b: Str) bool {
@@ -83,9 +82,7 @@ const commands = blk: {
 // The first string lists switches and the second lists flags that consume a value.
 fn grammar(comptime name: Str) [2]Str {
     if (eq(name, "sort")) return .{ "bfnrsuzC", "kt" };
-    if (eq(name, "uniq")) return .{ "cdiuz", "fsw" };
     if (eq(name, "wc")) return .{ "clmwL", "" };
-    if (eq(name, "head") or eq(name, "tail")) return .{ "qz", "nc" };
     if (eq(name, "nl")) return .{ "", "bnisvw" };
     if (eq(name, "expand")) return .{ "i", "t" };
     if (eq(name, "unexpand")) return .{ "a", "t" };
@@ -111,7 +108,6 @@ fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
     assert(name.len <= max_len);
     assert(args.len <= max_len);
     const switches, const values = flags;
-    const ends = eq(name, "head") or eq(name, "tail");
     var options = true;
     var i: u32 = 0;
     while (i < args.len) : (i += 1) {
@@ -125,14 +121,9 @@ fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
             o.count += 1;
             continue;
         }
-        if (i == 0 and (ends or eq(name, "fold") or eq(name, "fmt")) and number(arg[1..]) != null) {
-            const ch: u8 = if (ends) 'n' else 'w';
-            o.flags[ch] = true;
-            o.values[ch - 'a'] = arg[1..];
-            continue;
-        }
-        if (ends and arg[1] == '-') {
-            if (!longEnd(args, &i, o)) return false;
+        if (i == 0 and (eq(name, "fold") or eq(name, "fmt")) and number(arg[1..]) != null) {
+            o.flags['w'] = true;
+            o.values['w' - 'a'] = arg[1..];
             continue;
         }
         for (arg[1..], 2..) |ch, next| {
@@ -152,36 +143,6 @@ fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
         }
     }
     if (o.flags['z']) o.end = 0;
-    if (ends) {
-        if (o.flags['n'] and o.flags['c']) return false;
-        const n = o.value('n', o.value('c', "10"));
-        if (n.len == 0) return false;
-        o.width = number(if (has("+-", n[0])) n[1..] else n) orelse return false;
-    }
-    return true;
-}
-
-/// Reads one of head's and tail's long options, `--bytes`, `--lines`, `--quiet`,
-/// `--silent` and `--zero-terminated`, with its value after `=` or in the next argument.
-fn longEnd(args: c.Args, i: *u32, o: *Options) bool {
-    assert(i.* < args.len);
-    assert(args[i.*].len > 2);
-    const arg = args[i.*];
-    const eq_at = std.mem.findScalar(u8, arg, '=');
-    const flag = arg[0 .. eq_at orelse arg.len];
-    if (eq(flag, "--quiet") or eq(flag, "--silent") or eq(flag, "--zero-terminated")) {
-        if (eq_at != null) return false;
-        o.flags[if (flag[2] == 'z') 'z' else 'q'] = true;
-        return true;
-    }
-    const ch: u8 = if (eq(flag, "--bytes")) 'c' else if (eq(flag, "--lines")) 'n' else return false;
-    if (o.flags[ch]) return false;
-    o.flags[ch] = true;
-    o.values[ch - 'a'] = if (eq_at) |k| arg[k + 1 ..] else blk: {
-        i.* += 1;
-        if (i.* == args.len) return false;
-        break :blk args[i.*];
-    };
     return true;
 }
 
@@ -198,9 +159,6 @@ fn validate(comptime name: Str, o: *Options) bool {
             o.flags['b'] = false;
             o.flags['f'] = false;
         }
-        return true;
-    } else if (comptime eq(name, "uniq")) {
-        for ("fsw") |ch| if (number(o.value(ch, "0")) == null) return false;
         return true;
     } else if (comptime eq(name, "column")) {
         return o.flags['t'] and o.value('s', " ").len > 0;
@@ -247,12 +205,8 @@ pub fn run(name: Str, ctx: c.Context) c.Error!u8 {
 fn execute(comptime name: Str, ctx: c.Context, o: *const Options) c.Error!u8 {
     assert(ctx.args.len <= max_len);
     if (comptime eq(name, "sort")) return sort(ctx, o);
-    if (comptime eq(name, "uniq")) {
-        try unique(ctx, o);
-    } else if (comptime eq(name, "wc")) {
+    if (comptime eq(name, "wc")) {
         try counts(ctx, o);
-    } else if (comptime eq(name, "head") or eq(name, "tail")) {
-        try sliceEnds(ctx, o, comptime eq(name, "tail"));
     } else if (comptime eq(name, "rev")) {
         try reverse(ctx);
     } else if (comptime eq(name, "tac")) {
@@ -290,35 +244,6 @@ fn records(input: Str, end: u8) u32 {
     if (input.len == 0) return 0;
     assert(input.len != 0);
     return @intCast(mem.countScalar(u8, input, end) + @intFromBool(input[input.len - 1] != end));
-}
-
-fn sliceEnds(ctx: c.Context, o: *const Options, tail: bool) c.Error!void {
-    assert(ctx.args.len <= max_len);
-    const n = o.value('n', o.value('c', "10"));
-    const backwards = if (tail) n[0] != '+' else n[0] == '-';
-    const count = if (tail and !backwards) o.width -| 1 else o.width;
-    const input = ctx.stdin;
-    var at: u32 = if (backwards) @intCast(input.len) else 0;
-    if (o.flags['c']) {
-        at = if (backwards) at -| count else @intCast(@min(input.len, count));
-    } else if (backwards) {
-        // The last byte belongs to the last record, even if it is a delimiter.
-        for (0..count) |_| {
-            if (at == 0) break;
-            assert(at != 0);
-            const prev = mem.findScalarLast(u8, input[0 .. at - 1], o.end) orelse {
-                at = 0;
-                break;
-            };
-            at = @intCast(prev + 1);
-        }
-    } else {
-        var it = Lines{ .rest = input, .end = o.end };
-        for (0..count) |_| _ = it.next() orelse break;
-        at = @intCast(input.len - it.rest.len);
-    }
-    std.debug.assert(at <= input.len);
-    try ctx.out.writeAll(if (tail) input[at..] else input[0..at]);
 }
 
 const Key = struct {
@@ -509,43 +434,6 @@ fn sort(ctx: c.Context, o: *const Options) c.Error!u8 {
         try ctx.out.writeByte(o.end);
     }
     return 0;
-}
-
-fn unique(ctx: c.Context, o: *const Options) c.Error!void {
-    assert(ctx.args.len <= max_len);
-    assert(ctx.stdin.len <= max_len);
-    const skip = number(o.value('s', "0")).?;
-    const width = number(o.value('w', "4294967295")).?;
-    const fields = number(o.value('f', "0")).?;
-    var it = Lines{ .rest = ctx.stdin, .end = o.end };
-    var first: Str = "";
-    var prev: Str = "";
-    var count: u32 = 0;
-    while (true) {
-        const line = it.next();
-        var key = line orelse "";
-        for (0..fields) |_| {
-            key = mem.trimStart(u8, key, blank);
-            key = key[mem.findAny(u8, key, blank) orelse key.len ..];
-            if (key.len == 0) break;
-            assert(key.len != 0);
-        }
-        key = key[@min(key.len, skip)..];
-        key = key[0..@min(width, key.len)];
-        const same = if (o.flags['i']) std.ascii.eqlIgnoreCase(prev, key) else eq(prev, key);
-        if (count != 0 and (line == null or !same)) {
-            if (!(if (count == 1) o.flags['d'] else o.flags['u'])) {
-                if (o.flags['c']) try ctx.out.print("{d:>7} ", .{count});
-                try ctx.out.writeAll(first);
-                try ctx.out.writeByte(o.end);
-            }
-            count = 0;
-        }
-        if (line == null) break;
-        if (count == 0) first = line.?;
-        prev = key;
-        count += 1;
-    }
 }
 
 fn counts(ctx: c.Context, o: *const Options) c.Error!void {

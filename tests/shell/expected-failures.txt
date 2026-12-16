@@ -201,8 +201,6 @@ oils/redirect/30 files
 oils/redirect/32 status,stdout
 oils/redirect/40 stdout,files
 oils/redirect-command/13 status,stdout
-oils/redirect-multi/6 status,stdout
-oils/redirect-multi/7 status,stdout
 oils/regex/16 stdout
 oils/regex/31 stdout
 oils/sh-options/9 stdout
@@ -578,7 +576,6 @@ agent/procs/63 stdout
 agent/procs/64 stdout
 agent/text/50 stdout
 agent/text/52 stdout
-agent/view/53 status,stdout
 agent/view/59 status,stdout
 utils/base64/basic/14 status,stdout,files
 utils/basename/basic/7 stdout
@@ -594,11 +591,6 @@ utils/fd/basic/26 stdout
 utils/fd/basic/28 files
 utils/fd/basic/29 stdout
 utils/grep/basic/6 status,stdout
-utils/head/basic/3 status,stdout
-utils/head/basic/4 status,stdout
-utils/head/basic/5 status,stdout
-utils/head/basic/11 stdout
-utils/head/basic/12 stdout
 utils/nl/basic/7 status,stdout
 utils/nl/basic/8 status,stdout
 utils/nl/basic/9 status,stdout
@@ -625,16 +617,6 @@ utils/sed/regex/15 stdout
 utils/sed/regex/17 stdout
 utils/sum/basic/14 stdout
 utils/sum/basic/15 stdout
-utils/tail/basic/2 status,stdout
-utils/tail/basic/6 status,stdout
-utils/tail/basic/7 status,stdout
-utils/tail/basic/8 status,stdout
-utils/tail/basic/10 stdout
-utils/uniq/basic/6 status,stdout
-utils/uniq/basic/7 status,stdout
-utils/uniq/basic/8 status,stdout
-utils/uniq/basic/13 status,stdout,files
-utils/uniq/basic/18 stdout
 utils/wc/basic/4 status,stdout
 utils/wc/basic/10 stdout
 utils/which/basic/0 stdout

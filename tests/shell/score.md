@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7468/8110 (92.0%). Stderr also matches in 7103.
+Matches bash 5.3: 7486/8110 (92.3%). Stderr also matches in 7125.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,16 +8,16 @@ Matches bash 5.3: 7468/8110 (92.0%). Stderr also matches in 7103.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2470 | 2732 | 90.4% | 2289 |
+| oils | 2472 | 2732 | 90.4% | 2292 |
 | brush | 3343 | 3645 | 91.7% | 3189 |
-| agent | 718 | 736 | 97.5% | 716 |
-| utils | 937 | 997 | 93.9% | 909 |
+| agent | 719 | 736 | 97.6% | 717 |
+| utils | 952 | 997 | 95.4% | 927 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6317 | 6803 | 92.8% | 6026 |
+| language | 6335 | 6803 | 93.1% | 6048 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 287 | 347 | 82.7% | 270 |
 | filesystem | 253 | 272 | 93.0% | 248 |
@@ -69,11 +69,8 @@ Matches bash 5.3: 7468/8110 (92.0%). Stderr also matches in 7103.
 | oils/here-doc | 31 | 36 | 86.1% | 30 |
 | oils/redirect | 34 | 39 | 87.1% | 28 |
 | oils/var-op-patsub | 23 | 28 | 82.1% | 23 |
-| utils/head/basic | 8 | 13 | 61.5% | 7 |
 | utils/nl/basic | 9 | 14 | 64.2% | 8 |
 | utils/printenv/basic | 1 | 6 | 16.6% | 1 |
-| utils/tail/basic | 6 | 11 | 54.5% | 5 |
-| utils/uniq/basic | 14 | 19 | 73.6% | 13 |
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
 | brush/compat/builtins/builtin | 17 | 21 | 80.9% | 16 |
 | brush/compat/builtins/command | 42 | 46 | 91.3% | 41 |
@@ -126,7 +123,6 @@ Matches bash 5.3: 7468/8110 (92.0%). Stderr also matches in 7103.
 | utils/sed/regex | 15 | 18 | 83.3% | 15 |
 | utils/which/basic | 2 | 5 | 40.0% | 2 |
 | agent/text | 51 | 53 | 96.2% | 51 |
-| agent/view | 60 | 62 | 96.7% | 60 |
 | brush/brush/completion | 0 | 2 | 0.0% | 0 |
 | brush/brush/external_commands | 15 | 17 | 88.2% | 13 |
 | brush/compat/arithmetic | 46 | 48 | 95.8% | 43 |
@@ -164,7 +160,6 @@ Matches bash 5.3: 7468/8110 (92.0%). Stderr also matches in 7103.
 | oils/paren-ambiguity | 7 | 9 | 77.7% | 4 |
 | oils/pipeline | 24 | 26 | 92.3% | 23 |
 | oils/quote | 33 | 35 | 94.2% | 32 |
-| oils/redirect-multi | 11 | 13 | 84.6% | 9 |
 | oils/regex | 35 | 37 | 94.5% | 30 |
 | oils/temp-binding | 2 | 4 | 50.0% | 2 |
 | oils/tilde | 12 | 14 | 85.7% | 12 |
@@ -174,6 +169,7 @@ Matches bash 5.3: 7468/8110 (92.0%). Stderr also matches in 7103.
 | utils/basename/basic | 7 | 9 | 77.7% | 7 |
 | utils/sum/basic | 19 | 21 | 90.4% | 19 |
 | utils/wc/basic | 9 | 11 | 81.8% | 9 |
+| agent/view | 61 | 62 | 98.3% | 61 |
 | brush/compat/assignments | 8 | 9 | 88.8% | 8 |
 | brush/compat/basic | 16 | 17 | 94.1% | 15 |
 | brush/compat/builtins/alias | 39 | 40 | 97.5% | 39 |
@@ -317,6 +313,7 @@ Matches bash 5.3: 7468/8110 (92.0%). Stderr also matches in 7103.
 | oils/nul-bytes | 16 | 16 | 100.0% | 16 |
 | oils/osh-bugs | 4 | 4 | 100.0% | 1 |
 | oils/print-source-code | 4 | 4 | 100.0% | 4 |
+| oils/redirect-multi | 13 | 13 | 100.0% | 12 |
 | oils/serialize | 10 | 10 | 100.0% | 10 |
 | oils/sh-func | 12 | 12 | 100.0% | 12 |
 | oils/smoke | 18 | 18 | 100.0% | 18 |
@@ -345,6 +342,7 @@ Matches bash 5.3: 7468/8110 (92.0%). Stderr also matches in 7103.
 | utils/env/basic | 8 | 8 | 100.0% | 7 |
 | utils/env/flags | 4 | 4 | 100.0% | 4 |
 | utils/find/basic | 47 | 47 | 100.0% | 47 |
+| utils/head/basic | 13 | 13 | 100.0% | 13 |
 | utils/jq/basic | 44 | 44 | 100.0% | 40 |
 | utils/ln/basic | 17 | 17 | 100.0% | 16 |
 | utils/ls/basic | 25 | 25 | 100.0% | 25 |
@@ -363,10 +361,12 @@ Matches bash 5.3: 7468/8110 (92.0%). Stderr also matches in 7103.
 | utils/sleep/basic | 5 | 5 | 100.0% | 5 |
 | utils/sort/basic | 43 | 43 | 100.0% | 42 |
 | utils/stat/basic | 9 | 9 | 100.0% | 9 |
+| utils/tail/basic | 11 | 11 | 100.0% | 11 |
 | utils/tee/basic | 10 | 10 | 100.0% | 10 |
 | utils/timeout/basic | 11 | 11 | 100.0% | 10 |
 | utils/touch/basic | 16 | 16 | 100.0% | 16 |
 | utils/tr/basic | 27 | 27 | 100.0% | 27 |
+| utils/uniq/basic | 19 | 19 | 100.0% | 19 |
 | utils/xargs/basic | 25 | 25 | 100.0% | 25 |
 
 ## Skipped cases
