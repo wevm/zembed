@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7515/8110 (92.6%). Stderr also matches in 7160.
+Matches bash 5.3: 7517/8110 (92.6%). Stderr also matches in 7162.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,13 +11,13 @@ Matches bash 5.3: 7515/8110 (92.6%). Stderr also matches in 7160.
 | oils | 2476 | 2732 | 90.6% | 2297 |
 | brush | 3345 | 3645 | 91.7% | 3192 |
 | agent | 720 | 736 | 97.8% | 718 |
-| utils | 974 | 997 | 97.6% | 953 |
+| utils | 976 | 997 | 97.8% | 955 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6360 | 6803 | 93.4% | 6079 |
+| language | 6362 | 6803 | 93.5% | 6081 |
 | interactive | 453 | 524 | 86.4% | 401 |
 | process | 288 | 347 | 82.9% | 271 |
 | filesystem | 255 | 272 | 93.7% | 250 |
@@ -162,7 +162,6 @@ Matches bash 5.3: 7515/8110 (92.6%). Stderr also matches in 7160.
 | oils/var-op-bash | 25 | 27 | 92.5% | 24 |
 | oils/var-ref | 29 | 31 | 93.5% | 28 |
 | oils/var-sub-quote | 39 | 41 | 95.1% | 39 |
-| utils/sum/basic | 19 | 21 | 90.4% | 19 |
 | brush/compat/assignments | 8 | 9 | 88.8% | 8 |
 | brush/compat/basic | 16 | 17 | 94.1% | 15 |
 | brush/compat/builtins/alias | 39 | 40 | 97.5% | 39 |
@@ -359,6 +358,7 @@ Matches bash 5.3: 7515/8110 (92.6%). Stderr also matches in 7160.
 | utils/sleep/basic | 5 | 5 | 100.0% | 5 |
 | utils/sort/basic | 43 | 43 | 100.0% | 42 |
 | utils/stat/basic | 9 | 9 | 100.0% | 9 |
+| utils/sum/basic | 21 | 21 | 100.0% | 21 |
 | utils/tail/basic | 11 | 11 | 100.0% | 11 |
 | utils/tee/basic | 10 | 10 | 100.0% | 10 |
 | utils/timeout/basic | 11 | 11 | 100.0% | 10 |

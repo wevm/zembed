@@ -10,9 +10,9 @@ const hash = std.crypto.hash;
 const flate = std.compress.flate;
 
 pub const names = [_][]const u8{
-    "base32",    "base64",    "b2sum",     "cksum",  "md5",     "md5sum", "sha1sum", "sha224sum",
-    "sha256sum", "sha384sum", "sha512sum", "shasum", "strings", "xxd",    "od",      "hexdump",
-    "dd",        "gzip",      "gunzip",    "zcat",
+    "base32",    "base64",    "b2sum",     "cksum",  "md5sum",  "sha1sum", "sha224sum",
+    "sha256sum", "sha384sum", "sha512sum", "shasum", "strings", "xxd",     "od",
+    "hexdump",   "dd",        "gzip",      "gunzip", "zcat",
 };
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
@@ -26,7 +26,7 @@ pub fn acceptsFile(name: Bytes, args: c.Args) bool {
     assert(args.len <= max_len);
     assert(name.len <= max_len);
     // These file modes need a different output format or can modify another file.
-    for ([_]Bytes{ "dd", "md5", "gzip", "gunzip", "xxd" }) |key| if (eq(name, key)) return false;
+    for ([_]Bytes{ "dd", "gzip", "gunzip", "xxd" }) |key| if (eq(name, key)) return false;
     if (args.len > 0 and eq(args[args.len - 1], "-")) return false;
     return accepts(name, args);
 }
@@ -267,20 +267,11 @@ fn checksum(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
     assert(name.len <= max_len);
     const crc = eq(name, "cksum");
     const sha = eq(name, "shasum");
-    const md5 = eq(name, "md5");
-    var algo: Bytes = if (sha) "sha1sum" else if (md5) "md5sum" else name;
+    var algo: Bytes = if (sha) "sha1sum" else name;
     var binary = false;
     var zero = false;
     var tag = crc;
-    var passthrough = false;
-    if (md5) {
-        if (args.dash) return error.Unsupported;
-        while (try args.next(.{})) |flag| switch (flag) {
-            'q', 'r' => {},
-            'p' => passthrough = true,
-            else => return error.Unsupported,
-        };
-    } else while (args.args.len != 0 or args.rest.len != 0) {
+    while (args.args.len != 0 or args.rest.len != 0) {
         if (args.rest.len == 0 and eq(args.args[0], "--tag")) {
             tag = true;
             _ = try args.value();
@@ -318,8 +309,7 @@ fn checksum(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
         return 0;
     }
     const ctx = context orelse return 0;
-    if (passthrough) try ctx.out.writeAll(ctx.stdin);
-    return printDigest(ctx, algo, tag, binary, md5, end);
+    return printDigest(ctx, algo, tag, binary, end);
 }
 
 fn printDigest(
@@ -327,7 +317,6 @@ fn printDigest(
     algo: Bytes,
     tag: bool,
     binary: bool,
-    md5: bool,
     end: u8,
 ) c.Error!u8 {
     assert(ctx.args.len <= max_len);
@@ -351,15 +340,13 @@ fn printDigest(
     if (escape) try ctx.out.writeByte('\\');
     if (!tag) try ctx.out.print("{x}", .{digest[0..size]});
     if (tag) try ctx.out.print("{s} (", .{label});
-    if (!tag and !md5) try ctx.out.writeAll(if (binary) " *" else "  ");
-    if (!md5) {
-        if (!escape) try ctx.out.writeAll(path) else for (path) |ch| switch (ch) {
-            '\\' => try ctx.out.writeAll("\\\\"),
-            '\n' => try ctx.out.writeAll("\\n"),
-            '\r' => try ctx.out.writeAll("\\r"),
-            else => try ctx.out.writeByte(ch),
-        };
-    }
+    if (!tag) try ctx.out.writeAll(if (binary) " *" else "  ");
+    if (!escape) try ctx.out.writeAll(path) else for (path) |ch| switch (ch) {
+        '\\' => try ctx.out.writeAll("\\\\"),
+        '\n' => try ctx.out.writeAll("\\n"),
+        '\r' => try ctx.out.writeAll("\\r"),
+        else => try ctx.out.writeByte(ch),
+    };
     if (tag) try ctx.out.print(") = {x}", .{digest[0..size]});
     try ctx.out.writeByte(end);
     return 0;

@@ -421,3 +421,73 @@ fn report(sh: *Shell, o: *const Options, path: Bytes, t: Tally) Error!bool {
     }
     return t.unread == 0 and t.mismatched == 0 and !(o.strict and t.bad > 0);
 }
+
+/// BSD's `md5 [-pqr] [-c HASH] [-s STRING] [FILE]...`, as macOS 15's md5 writes it: `MD5 (f) =
+/// HASH` for a file, the bare hash for standard input and for `-s`, and `[ Failed ]` after a
+/// file whose hash differs from `-c`'s, with status 2.
+pub fn md5(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const a = sh.alloc();
+    var flags: [128]bool = @splat(false);
+    var compare: ?Bytes = null;
+    var strings: std.ArrayList(Bytes) = .empty;
+    var i: u32 = 1;
+    while (i < argv.len and argv[i].len > 1 and argv[i][0] == '-') : (i += 1) {
+        const arg = argv[i];
+        if (std.mem.eql(u8, arg, "--")) {
+            i += 1;
+            break;
+        }
+        var k: u32 = 1;
+        while (k < arg.len) : (k += 1) {
+            const c = arg[k];
+            if (c != 's' and c != 'c') {
+                if (c < 128) flags[c] = true;
+                continue;
+            }
+            const text = if (k + 1 < arg.len) arg[k + 1 ..] else text: {
+                i += 1;
+                if (i >= argv.len) {
+                    try sh.print(2, "md5: option requires an argument -- {c}\n", .{c});
+                    return 1;
+                }
+                break :text argv[i];
+            };
+            if (c == 's') try strings.append(a, text) else compare = text;
+            break;
+        }
+    }
+    for (strings.items) |text| try sh.print(1, "{s}\n", .{&md5Hex(text)});
+    const files = argv[i..];
+    if (files.len == 0 and strings.items.len == 0) {
+        const data = sh.takeInput();
+        if (flags['p']) try sh.write(1, data);
+        try sh.print(1, "{s}\n", .{&md5Hex(data)});
+        return 0;
+    }
+    var status: u8 = 0;
+    for (files) |path| {
+        const data = sh.readPath(a, path) catch |e| {
+            status = @import("builtins.zig").toolError(sh, "md5", path, e);
+            continue;
+        };
+        const hex = md5Hex(data);
+        const failed = if (compare) |want| !std.ascii.eqlIgnoreCase(want, &hex) else false;
+        if (flags['q']) try sh.print(1, "{s}", .{&hex}) else if (flags['r']) {
+            try sh.print(1, "{s} {s}", .{ &hex, path });
+        } else try sh.print(1, "MD5 ({s}) = {s}", .{ path, &hex });
+        try sh.write(1, if (failed) " [ Failed ]\n" else "\n");
+        if (failed) status = 2;
+    }
+    return status;
+}
+
+fn md5Hex(data: Bytes) [32]u8 {
+    assert(data.len <= max_len);
+    var out: [16]u8 = undefined;
+    hash.Md5.hash(data, &out, .{});
+    const hex = std.fmt.bytesToHex(out, .lower);
+    assert(hex.len == 32);
+    return hex;
+}

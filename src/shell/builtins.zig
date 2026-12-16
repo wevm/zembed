@@ -3339,6 +3339,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "sha512sum", @import("sums.zig").sums },
     .{ "b2sum", @import("sums.zig").sums },
     .{ "shasum", @import("sums.zig").sums },
+    .{ "md5", @import("sums.zig").md5 },
     .{ "fd", @import("fd.zig").fd },
     .{ "fdfind", @import("fd.zig").fd },
     .{ "mkdir", metadata.mkdir },
