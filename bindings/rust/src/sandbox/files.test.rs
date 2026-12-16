@@ -1439,6 +1439,7 @@ fn node_fs_sees_the_metadata_and_stamps_the_cell_clock() -> Result<(), Box<dyn s
     Ok(())
 }
 
+#[cfg(feature = "node")]
 #[test]
 fn guest_metadata_actions_and_node_refusals() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::new()?;
