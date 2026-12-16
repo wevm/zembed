@@ -19,6 +19,7 @@ const arithmetic = @import("arith.zig");
 const glob = @import("glob.zig");
 const expand = @import("expand.zig");
 const builtins = @import("builtins.zig");
+const history = @import("history.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Command = syntax.Command;
@@ -90,6 +91,8 @@ pub const Options = struct {
     physical: bool = false,
     notify: bool = false,
     privileged: bool = false,
+    interactive: bool = false,
+    history: bool = false,
     monitor: bool = false,
     histexpand: bool = false,
     nullglob: bool = false,
@@ -231,6 +234,10 @@ const Program = struct {
     /// A sourced file's name and the line of the `source` command.
     file: Bytes = "",
     line: u32 = 0,
+    /// An interactive shell's input: each line read echoes after a prompt on stderr.
+    prompts: bool = false,
+    /// The history file loads before the first command, after the startup file ran.
+    load_history: bool = false,
 };
 
 const List = struct {
@@ -353,6 +360,8 @@ pub const Shell = struct {
     in_debug: bool = false,
     /// A signal `kill` sent the shell itself, which its trap or default action handles next.
     signal: u32 = 0,
+    /// The command history, which the shell records while the `history` option is on.
+    history: history.List = .{},
     /// Whether PATH searches use bash's default path, as `command -p` asks.
     default_path: bool = false,
     /// The assignment words a declaration builtin receives, with values expanded up front.
@@ -398,7 +407,10 @@ pub const Shell = struct {
     pub fn report(sh: *Shell, comptime fmt: []const u8, args: anytype) void {
         const a = sh.alloc();
         const message = a.print(fmt, args) catch return;
-        const text = a.print(
+        const text = if (sh.env.options.interactive) a.print(
+            "{s}: {s}\n",
+            .{ sh.env.arg0, message },
+        ) catch return else a.print(
             "{s}: line {d}: {s}\n",
             .{ sh.env.arg0, sh.line, message },
         ) catch return;
@@ -571,16 +583,16 @@ pub const Shell = struct {
         const o = sh.env.options;
         var out: std.ArrayList(u8) = .empty;
         const table = [_]struct { on: bool, c: u8 }{
-            .{ .on = o.allexport, .c = 'a' },  .{ .on = o.notify, .c = 'b' },
-            .{ .on = o.errexit, .c = 'e' },    .{ .on = o.noglob, .c = 'f' },
-            .{ .on = o.hashall, .c = 'h' },    .{ .on = o.keyword, .c = 'k' },
-            .{ .on = o.monitor, .c = 'm' },    .{ .on = o.noexec, .c = 'n' },
-            .{ .on = o.privileged, .c = 'p' }, .{ .on = o.onecmd, .c = 't' },
-            .{ .on = o.nounset, .c = 'u' },    .{ .on = o.verbose, .c = 'v' },
-            .{ .on = o.xtrace, .c = 'x' },     .{ .on = o.braceexpand, .c = 'B' },
-            .{ .on = o.noclobber, .c = 'C' },  .{ .on = o.errtrace, .c = 'E' },
-            .{ .on = o.histexpand, .c = 'H' }, .{ .on = o.physical, .c = 'P' },
-            .{ .on = o.functrace, .c = 'T' },
+            .{ .on = o.allexport, .c = 'a' },   .{ .on = o.notify, .c = 'b' },
+            .{ .on = o.errexit, .c = 'e' },     .{ .on = o.noglob, .c = 'f' },
+            .{ .on = o.hashall, .c = 'h' },     .{ .on = o.interactive, .c = 'i' },
+            .{ .on = o.keyword, .c = 'k' },     .{ .on = o.monitor, .c = 'm' },
+            .{ .on = o.noexec, .c = 'n' },      .{ .on = o.privileged, .c = 'p' },
+            .{ .on = o.onecmd, .c = 't' },      .{ .on = o.nounset, .c = 'u' },
+            .{ .on = o.verbose, .c = 'v' },     .{ .on = o.xtrace, .c = 'x' },
+            .{ .on = o.braceexpand, .c = 'B' }, .{ .on = o.noclobber, .c = 'C' },
+            .{ .on = o.errtrace, .c = 'E' },    .{ .on = o.histexpand, .c = 'H' },
+            .{ .on = o.physical, .c = 'P' },    .{ .on = o.functrace, .c = 'T' },
         };
         for (table) |t| if (t.on) try out.append(a, t.c);
         if (sh.env.mode_c) try out.append(a, 'c') else if (!sh.env.script) try out.append(a, 's');
@@ -660,6 +672,10 @@ pub const Shell = struct {
         }
         if (eql(u8, name, "SECONDS") or eql(u8, name, "EPOCHSECONDS")) return try one(a, "0");
         if (eql(u8, name, "BASHPID")) return try one(a, "4242");
+        if (eql(u8, name, "HISTCMD")) {
+            const n = sh.history.base + sh.history.lines.items.len - 1;
+            return try one(a, try a.print("{d}", .{if (sh.env.options.history) n else 1}));
+        }
         if (eql(u8, name, "BASH_SUBSHELL")) return try one(a, try a.print("{d}", .{sh.subshell}));
         const list: []const Bytes = blk: {
             if (eql(u8, name, "FUNCNAME")) break :blk try sh.stackField(a, 'n');
@@ -998,6 +1014,7 @@ pub const Shell = struct {
                 sh.gpa.destroy(p.arena);
                 if (p.kind == .trap and sh.unwind == null) sh.status = p.status;
                 if (p.debug) sh.in_debug = false;
+                if (p.kind == .main and sh.topLevel()) history.save(sh) catch {};
             },
             .list => {},
             .pipeline => |*p| {
@@ -1144,7 +1161,8 @@ pub const Shell = struct {
             error.Fatal => {
                 // Bash ends a `-c` command with 127 here, and a subshell or a script with 1.
                 sh.status = if (sh.env.mode_c and sh.topLevel()) 127 else 1;
-                sh.unwind = .{ .kind = .exit };
+                const stays = sh.env.options.interactive and sh.topLevel();
+                sh.unwind = .{ .kind = if (stays) .discard else .exit };
             },
             error.Discard => {
                 sh.status = 1;
@@ -1235,13 +1253,18 @@ pub const Shell = struct {
             p.parser.lex.pending = .empty;
             p.parser.active = .empty;
         }
+        if (!p.started and p.load_history) try history.load(sh);
         p.started = true;
         p.parser.extglob = sh.env.options.extglob;
         p.parser.aliases = if (sh.env.options.expand_aliases) &sh.env.aliases else null;
+        const reads = p.kind == .main and (p.prompts or sh.env.options.history);
+        if (reads and sh.env.options.histexpand) try sh.expandHistory(index);
+        const from = p.parser.lex.i;
         const cmds = p.parser.next() catch |e| switch (e) {
             error.Syntax => return sh.syntaxError(index),
             else => |x| return x,
         };
+        if (reads) try sh.readLines(index, from, cmds == null);
         const list = cmds orelse {
             if (p.kind == .main and sh.env.traps[0] != null) {
                 p.ending = true;
@@ -1251,6 +1274,115 @@ pub const Shell = struct {
         };
         if (sh.env.options.noexec) return;
         try sh.push(.{ .list = .{ .cmds = list } });
+    }
+
+    /// Echoes the lines a command took after prompts, and records them in the history.
+    fn readLines(sh: *Shell, index: usize, from: u32, end: bool) Error!void {
+        const p = &sh.frames.items[index].kind.program;
+        const src = p.parser.lex.src;
+        assert(from <= src.len);
+        const stop = @min(p.parser.lex.i, src.len);
+        var text = if (from <= stop) src[from..stop] else "";
+        if (text.len > 0 and text[text.len - 1] == '\n') text = text[0 .. text.len - 1];
+        const a = sh.alloc();
+        if (p.prompts) {
+            var it = std.mem.splitScalar(u8, text, '\n');
+            var first = true;
+            const blank_end = end and text.len == 0;
+            while (it.next()) |line| {
+                if (blank_end) break;
+                const blank = std.mem.trim(u8, line, " \t").len == 0;
+                const name: Bytes = if (first or blank) "PS1" else "PS2";
+                const prompt = sh.scalar(name) orelse "";
+                try sh.write(2, try a.print("{s}{s}\n", .{ try sh.promptText(prompt), line }));
+                if (!blank) first = false;
+            }
+            if (end) {
+                const ps1 = try sh.promptText(sh.scalar("PS1") orelse "");
+                try sh.write(2, try a.print("{s}exit\n", .{ps1}));
+            }
+        }
+        if (!sh.env.options.history or end) return;
+        const entry = std.mem.trim(u8, text, "\n");
+        if (std.mem.trim(u8, entry, " \t").len == 0) return;
+        try history.record(sh, try joinLines(a, entry));
+    }
+
+    /// Joins a command's lines as `cmdhist` saves them: with `; `, or a space after a line
+    /// that ends in a keyword or an operator.
+    fn joinLines(a: Allocator, text: Bytes) Error!Bytes {
+        if (std.mem.findScalar(u8, text, '\n') == null) return text;
+        var out: std.ArrayList(u8) = .empty;
+        var it = std.mem.splitScalar(u8, text, '\n');
+        var prev: Bytes = "";
+        while (it.next()) |line| {
+            if (out.items.len > 0) {
+                const t = std.mem.trimEnd(u8, prev, " \t");
+                const words = [_]Bytes{ "do", "then", "else", "{", "|", "&&", "||", "in", "(" };
+                const joins = for (words) |k| {
+                    if (std.mem.endsWith(u8, t, k)) break true;
+                } else false;
+                try out.appendSlice(a, if (joins) " " else "; ");
+            }
+            try out.appendSlice(a, line);
+            prev = line;
+        }
+        assert(out.items.len >= text.len / 2);
+        return out.items;
+    }
+
+    /// Applies history expansion to the next line of a program, as bash does to each line
+    /// it reads.
+    fn expandHistory(sh: *Shell, index: usize) Error!void {
+        const p = &sh.frames.items[index].kind.program;
+        const src = p.parser.lex.src;
+        const at = p.parser.lex.i;
+        if (at >= src.len) return;
+        const eol = std.mem.findScalarPos(u8, src, at, '\n') orelse src.len;
+        const line = src[at..eol];
+        const expanded = history.expandLine(sh, line) catch {
+            p.parser.lex.i = @intCast(@min(eol + 1, src.len));
+            sh.status = 1;
+            return;
+        } orelse return;
+        try sh.write(2, try sh.alloc().print("{s}\n", .{expanded}));
+        const a = p.arena.allocator();
+        const joined = try std.mem.concat(a, u8, &.{ src[0..at], expanded, src[eol..] });
+        assert(joined.len <= std.math.maxInt(u32));
+        p.parser.lex.src = joined;
+    }
+
+    /// Expands prompt escapes in a prompt string, as bash's `decode_prompt_string` does.
+    pub fn promptText(sh: *Shell, prompt: Bytes) Error!Bytes {
+        if (std.mem.findScalar(u8, prompt, '\\') == null) return prompt;
+        const a = sh.alloc();
+        var out: std.ArrayList(u8) = .empty;
+        var i: usize = 0;
+        while (i < prompt.len) : (i += 1) {
+            const c = prompt[i];
+            if (c != '\\' or i + 1 >= prompt.len) {
+                try out.append(a, c);
+                continue;
+            }
+            i += 1;
+            switch (prompt[i]) {
+                '$' => try out.append(a, '$'),
+                'u' => try out.appendSlice(a, sh.scalar("USER") orelse ""),
+                'h', 'H' => try out.appendSlice(a, "zembed"),
+                's' => try out.appendSlice(a, "bash"),
+                'v' => try out.appendSlice(a, "5.3"),
+                'V' => try out.appendSlice(a, "5.3.9"),
+                'w', 'W' => try out.appendSlice(a, sh.env.cwd),
+                'n' => try out.append(a, '\n'),
+                'e' => try out.append(a, 0x1b),
+                'a' => try out.append(a, 7),
+                '\\' => try out.append(a, '\\'),
+                '[', ']' => {},
+                else => |e| try out.appendSlice(a, &.{ '\\', e }),
+            }
+        }
+        assert(out.items.len <= prompt.len * 64 + 64);
+        return out.items;
     }
 
     /// Runs a trap's text. The status before it returns when it ends.
@@ -2263,7 +2395,7 @@ pub const Shell = struct {
     }
 
     /// Whether the code runs in a shell process itself, outside any subshell it forked.
-    fn topLevel(sh: *Shell) bool {
+    pub fn topLevel(sh: *Shell) bool {
         var k = sh.frames.items.len;
         assert(k <= std.math.maxInt(u32));
         while (k > 0) {
@@ -2463,7 +2595,7 @@ pub const Shell = struct {
             "noclobber",   "allexport", "verbose",  "noexec",     "posix",
             "braceexpand", "hashall",   "errtrace", "functrace",  "keyword",
             "onecmd",      "physical",  "notify",   "privileged", "monitor",
-            "histexpand",
+            "histexpand",  "history",
         }) |field| {
             if (std.mem.eql(u8, name, field)) {
                 @field(o, field) = on;
@@ -2471,7 +2603,7 @@ pub const Shell = struct {
             }
         }
         if (std.mem.eql(u8, name, "emacs") or std.mem.eql(u8, name, "vi") or
-            std.mem.eql(u8, name, "history") or std.mem.eql(u8, name, "ignoreeof") or
+            std.mem.eql(u8, name, "ignoreeof") or
             std.mem.eql(u8, name, "interactive-comments") or
             std.mem.eql(u8, name, "nolog")) return true;
         return false;
@@ -2512,6 +2644,8 @@ pub const Shell = struct {
         options: Options,
         mode_c: bool,
         script: bool = false,
+        /// The startup file an interactive shell reads, or null for none.
+        rc: ?Bytes = null,
     };
 
     /// Reports an invalid invocation option and bash's usage text. Returns no launch.
@@ -2525,7 +2659,12 @@ pub const Shell = struct {
 
     /// Reads a shell's arguments as `bash ARGS` takes them. Returns null after an error.
     /// What `launch` reads before the operands: the command of `-c` and whether `-s` came.
-    const Flags = struct { command: ?Bytes = null, from_stdin: bool = false };
+    const Flags = struct {
+        command: ?Bytes = null,
+        from_stdin: bool = false,
+        norc: bool = false,
+        rcfile: ?Bytes = null,
+    };
 
     pub fn launch(sh: *Shell, args: []const Bytes) Error!?Launch {
         const saved = sh.env.options;
@@ -2550,7 +2689,7 @@ pub const Shell = struct {
                 continue;
             }
             if (std.mem.startsWith(u8, arg, "--")) {
-                if (!try sh.longOption(args, &i)) return null;
+                if (!try sh.longOption(args, &i, &f)) return null;
                 continue;
             }
             if (arg.len < 2 or (arg[0] != '-' and arg[0] != '+')) break;
@@ -2575,7 +2714,8 @@ pub const Shell = struct {
         for (arg[1..]) |c| switch (c) {
             'c' => f.command = "",
             's' => f.from_stdin = true,
-            'i', 'l', 'D', 'r' => {},
+            'i' => sh.env.options.interactive = true,
+            'l', 'D', 'r' => {},
             'o' => {
                 i.* += 1;
                 const option = if (i.* < args.len) args[i.*] else "";
@@ -2594,7 +2734,7 @@ pub const Shell = struct {
     }
 
     /// Reads one long invocation option. Returns false after an error.
-    fn longOption(sh: *Shell, args: []const Bytes, i: *u32) Error!bool {
+    fn longOption(sh: *Shell, args: []const Bytes, i: *u32, f: *Flags) Error!bool {
         const arg = args[i.*];
         assert(std.mem.startsWith(u8, arg, "--"));
         const long = arg[2..];
@@ -2603,6 +2743,7 @@ pub const Shell = struct {
             return false;
         }
         if (std.mem.eql(u8, long, "posix")) sh.env.options.posix = true;
+        if (std.mem.eql(u8, long, "norc")) f.norc = true;
         const takes = std.mem.eql(u8, long, "rcfile") or std.mem.eql(u8, long, "init-file");
         if (takes and i.* + 1 >= args.len) {
             const text = try sh.alloc().print(
@@ -2612,7 +2753,10 @@ pub const Shell = struct {
             try sh.write(2, text);
             return false;
         }
-        if (takes) i.* += 1;
+        if (takes) {
+            i.* += 1;
+            f.rcfile = args[i.*];
+        }
         return true;
     }
 
@@ -2620,7 +2764,7 @@ pub const Shell = struct {
     /// a script file.
     fn launchRest(sh: *Shell, args: []const Bytes, i: u32, f: Flags) Error!?Launch {
         assert(i <= args.len);
-        if (sh.env.options.monitor) {
+        if (sh.env.options.monitor or sh.env.options.interactive) {
             // A shell without a terminal starts without job control, as bash reports.
             sh.env.options.monitor = false;
             const text = try sh.alloc().print(
@@ -2637,6 +2781,12 @@ pub const Shell = struct {
             .options = sh.env.options,
             .mode_c = f.command != null,
         };
+        if (out.options.interactive and !f.norc) {
+            out.rc = f.rcfile orelse if (sh.scalar("HOME")) |home|
+                try sh.alloc().print("{s}/.bashrc", .{home})
+            else
+                null;
+        }
         if (f.command) |c| {
             out.src = c;
             if (i < args.len) out.name = args[i];
@@ -2662,6 +2812,26 @@ pub const Shell = struct {
         return out;
     }
 
+    /// Starts an interactive shell's main program: it echoes each line it reads after a
+    /// prompt, records history, and reads its startup file first.
+    fn startInteractive(sh: *Shell, l: Launch) Error!void {
+        if (!l.options.interactive) return;
+        const top = sh.topFrame();
+        assert(top.kind == .program);
+        top.kind.program.prompts = !l.mode_c and !l.script;
+        sh.env.options.history = true;
+        sh.env.options.histexpand = true;
+        sh.env.options.expand_aliases = true;
+        top.kind.program.load_history = true;
+        if (sh.env.vars.get("PS1") == null) try sh.setVar("PS1", .{ .value = "\\s-\\v\\$ " });
+        const rc = l.rc orelse return;
+        const text = sh.readPath(sh.gpa, rc) catch return;
+        defer sh.gpa.free(text);
+        const copy = try sh.alloc().dupe(u8, text);
+        try sh.pushProgram(copy, .source);
+        sh.topFrame().kind.program.file = rc;
+    }
+
     /// Runs `bash ARGS` as a new shell process on a copy of the state, with only exported
     /// variables.
     fn nestedShell(sh: *Shell, index: usize, args: []const Bytes) Error!void {
@@ -2677,6 +2847,7 @@ pub const Shell = struct {
         try sh.freshEnv(l.name, l.rest, l.options, l.mode_c);
         sh.env.script = l.script;
         try sh.pushProgram(l.src, .main);
+        try sh.startInteractive(l);
     }
 
     /// Replaces the subshell's state with what a new shell process starts with.
@@ -2753,6 +2924,7 @@ pub const Shell = struct {
         for (sh.persist.items) |o| sh.freeOpen(o);
         sh.persist.deinit(sh.gpa);
         sh.pipestatus.deinit(sh.gpa);
+        sh.history.deinit(sh.gpa);
         sh.env.deinit(sh.gpa);
         sh.ast.deinit();
         sh.freeOut(sh.stdout);
@@ -2984,6 +3156,7 @@ fn start(sh: *Shell, argv: []const Bytes) u8 {
     }
     sh.defaults() catch return 2;
     sh.pushProgram(l.src, .main) catch return 2;
+    sh.startInteractive(l) catch return 2;
     sh.run() catch |e| {
         sh.report("{s}", .{switch (e) {
             error.Limit => "resource limit reached",

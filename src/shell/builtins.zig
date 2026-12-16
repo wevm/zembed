@@ -12,6 +12,7 @@ const glob = @import("glob.zig");
 const expand = @import("expand.zig");
 const interp = @import("interp.zig");
 const tests = @import("test.zig");
+const history = @import("history.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -21,26 +22,26 @@ pub const Builtin = *const fn (*Shell, usize, []const Bytes) Error!?u8;
 pub const Tool = *const fn (*Shell, []const Bytes) Error!u8;
 
 const table = std.StaticStringMap(Builtin).initComptime(.{
-    .{ ":", colon },         .{ "true", colon },        .{ "false", falseFn },
-    .{ "echo", echo },       .{ "printf", printf },     .{ "exit", exit },
-    .{ "return", returnFn }, .{ "break", breakFn },     .{ "continue", continueFn },
-    .{ "shift", shift },     .{ "eval", eval },         .{ "source", source },
-    .{ ".", source },        .{ "cd", cd },             .{ "pwd", pwd },
-    .{ "export", declare },  .{ "readonly", declare },  .{ "declare", declare },
-    .{ "typeset", declare }, .{ "local", declare },     .{ "unset", unset },
-    .{ "set", set },         .{ "shopt", shopt },       .{ "read", read },
-    .{ "test", testFn },     .{ "[", testFn },          .{ "type", typeFn },
-    .{ "command", command }, .{ "builtin", builtinFn }, .{ "let", let },
-    .{ "trap", trap },       .{ "alias", alias },       .{ "unalias", unalias },
-    .{ "mapfile", mapfile }, .{ "readarray", mapfile }, .{ "getopts", getopts },
-    .{ "umask", umask },     .{ "wait", colon },        .{ "exec", exec },
-    .{ "times", times },     .{ "hash", hash },         .{ "jobs", colon },
-    .{ "kill", kill },       .{ "enable", colon },      .{ "caller", caller },
-    .{ "dirs", dirs },       .{ "pushd", pushd },       .{ "popd", popd },
-    .{ "help", colon },      .{ "history", colon },     .{ "ulimit", ulimit },
-    .{ "disown", colon },    .{ "suspend", colon },     .{ "fc", colon },
-    .{ "bind", colon },      .{ "compgen", colon },     .{ "complete", colon },
-    .{ "compopt", colon },   .{ "logout", exit },       .{ "fg", colon },
+    .{ ":", colon },         .{ "true", colon },              .{ "false", falseFn },
+    .{ "echo", echo },       .{ "printf", printf },           .{ "exit", exit },
+    .{ "return", returnFn }, .{ "break", breakFn },           .{ "continue", continueFn },
+    .{ "shift", shift },     .{ "eval", eval },               .{ "source", source },
+    .{ ".", source },        .{ "cd", cd },                   .{ "pwd", pwd },
+    .{ "export", declare },  .{ "readonly", declare },        .{ "declare", declare },
+    .{ "typeset", declare }, .{ "local", declare },           .{ "unset", unset },
+    .{ "set", set },         .{ "shopt", shopt },             .{ "read", read },
+    .{ "test", testFn },     .{ "[", testFn },                .{ "type", typeFn },
+    .{ "command", command }, .{ "builtin", builtinFn },       .{ "let", let },
+    .{ "trap", trap },       .{ "alias", alias },             .{ "unalias", unalias },
+    .{ "mapfile", mapfile }, .{ "readarray", mapfile },       .{ "getopts", getopts },
+    .{ "umask", umask },     .{ "wait", colon },              .{ "exec", exec },
+    .{ "times", times },     .{ "hash", hash },               .{ "jobs", colon },
+    .{ "kill", kill },       .{ "enable", colon },            .{ "caller", caller },
+    .{ "dirs", dirs },       .{ "pushd", pushd },             .{ "popd", popd },
+    .{ "help", colon },      .{ "history", history.builtin }, .{ "ulimit", ulimit },
+    .{ "disown", colon },    .{ "suspend", colon },           .{ "fc", history.fc },
+    .{ "bind", colon },      .{ "compgen", colon },           .{ "complete", colon },
+    .{ "compopt", colon },   .{ "logout", exit },             .{ "fg", colon },
     .{ "bg", colon },
 });
 
@@ -621,6 +622,7 @@ fn exit(sh: *Shell, index: usize, argv: []const Bytes) Error!?u8 {
         return 1;
     }
     sh.status = statusArg(sh, "exit", argv) orelse 2;
+    if (sh.env.options.interactive and sh.topLevel()) try sh.write(2, "exit\n");
     sh.unwind = .{ .kind = .exit };
     return null;
 }
