@@ -767,11 +767,12 @@ fn printf(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (target) |name| {
         const open = std.mem.findScalar(u8, name, '[');
         const base = if (open) |o| name[0..o] else name;
-        const key = if (open) |o| name[o + 1 .. name.len - 1] else null;
-        if (key) |k| if (eql(k, "@") or eql(k, "*")) {
+        const raw_key = if (open) |o| name[o + 1 .. name.len - 1] else null;
+        if (raw_key) |k| if (eql(k, "@") or eql(k, "*")) {
             sh.report("{s}: bad array subscript", .{name});
             return 1;
         };
+        const key = if (raw_key) |k| try sh.subscriptKey(sh.alloc(), base, k) else null;
         sh.setVar(base, .{ .value = p.o.items, .key = key }) catch return 1;
         return p.status;
     }

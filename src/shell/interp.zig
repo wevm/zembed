@@ -900,6 +900,18 @@ pub const Shell = struct {
         return .{ .name = n, .circular = true };
     }
 
+    /// Expands a subscript read from a string at run time, such as a nameref's `A["K"]` or
+    /// `printf -v 'A[$k]'`: quotes go and expansions run, as bash's expand_subscript_string.
+    /// An indexed array's subscript stays raw for arithmetic, which expands it itself.
+    pub fn subscriptKey(sh: *Shell, a: Allocator, name: Bytes, raw: Bytes) Error!Bytes {
+        assert(sh.frames.items.len <= max_frames);
+        assert(raw.len <= max_len);
+        if (std.mem.findAny(u8, raw, "'\"$`\\") == null) return raw;
+        const v = sh.env.vars.get(sh.resolveRef(name).name) orelse return raw;
+        if (v.value != .assoc) return raw;
+        return expand.string(sh, a, &.{}, raw, .{});
+    }
+
     pub fn ifs(sh: *Shell) Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -965,7 +977,7 @@ pub const Shell = struct {
         }
         if (try sh.dynamic(a, ref.name, key orelse ref.key)) |v| return v;
         const n = ref.name;
-        if (key == null) if (ref.key) |k| return sh.lookupVar(a, n, k);
+        if (key == null) if (ref.key) |k| return sh.lookupVar(a, n, try sh.subscriptKey(a, n, k));
         const all = key != null and (std.mem.eql(u8, key.?, "@") or std.mem.eql(u8, key.?, "*"));
         // `${name[@]}` of a variable that does not exist expands to no words.
         const star = all and key.?[0] == '*';
@@ -1292,7 +1304,9 @@ pub const Shell = struct {
             sh.badRef(ref, name);
             return error.Readonly;
         }
-        if (options.key == null) options.key = ref.key;
+        if (options.key == null) if (ref.key) |k| {
+            options.key = try sh.subscriptKey(a, ref.name, k);
+        };
         const n = ref.name;
         assert(n.len > 0);
         if (sh.env.vars.get(n)) |old| if (old.attrs.readonly) {

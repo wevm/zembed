@@ -864,7 +864,8 @@ fn stepParam(e: *Expander, index: u32) Error!void {
             }
             const tmp = try e.builder();
             paramAt(e, index).tmp = tmp;
-            return operand(e, sub, tmp, true);
+            // A subscript removes its own quotes, even inside double quotes: "${A['k']}".
+            return operand(e, sub, tmp, false);
         },
         1 => return resolve(e, index),
         2 => return finishAssign(e, index),
@@ -1029,7 +1030,9 @@ fn indirect(e: *Expander, spec: Spec, key: ?Bytes) Error!Val {
         e.sh.report("{s}: invalid variable name", .{target});
         return error.Expansion;
     }
-    return lookup(e, target[0..name_end], target[name_end + 1 .. target.len - 1]);
+    const base = target[0..name_end];
+    const sub = try e.sh.subscriptKey(e.a, base, target[name_end + 1 .. target.len - 1]);
+    return lookup(e, base, sub);
 }
 
 fn mapList(

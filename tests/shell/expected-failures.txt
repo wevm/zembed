@@ -22,17 +22,8 @@ oils/array-assign/6 stdout
 oils/array-assign/7 stdout
 oils/array-assign/8 stdout
 oils/array-assign/9 stdout
-oils/array-assoc/3 stdout
-oils/array-assoc/14 stdout
-oils/array-assoc/18 stdout
 oils/array-assoc/21 stdout
 oils/array-assoc/30 stdout
-oils/array-assoc/31 stdout
-oils/array-assoc/32 stdout
-oils/array-assoc/33 stdout
-oils/array-assoc/37 stdout
-oils/array-assoc/40 stdout
-oils/array-literal/1 stdout
 oils/array-literal/6 stdout
 oils/array-literal/7 stdout
 oils/array-sparse/11 status
@@ -54,7 +45,6 @@ oils/ble-features/1 stdout
 oils/ble-features/2 stdout
 oils/ble-features/3 stdout
 oils/ble-features/4 stdout
-oils/ble-features/7 stdout
 oils/ble-idioms/10 stdout
 oils/ble-idioms/12 stdout
 oils/ble-idioms/18 stdout
@@ -167,7 +157,6 @@ oils/divergence/3 stdout
 oils/dparen/10 stdout
 oils/dparen/11 stdout,files
 oils/dparen/13 stdout
-oils/dparen/14 stdout
 oils/errexit/11 status,stdout
 oils/errexit/24 status,stdout
 oils/errexit/32 stdout
@@ -247,7 +236,6 @@ oils/sh-usage/16 stdout,files
 oils/temp-binding/0 status,stdout
 oils/temp-binding/1 stdout
 oils/tilde/3 stdout
-oils/tilde/9 stdout
 oils/tilde/11 stdout
 oils/toysh-posix/2 stdout
 oils/toysh-posix/3 stdout
@@ -281,7 +269,6 @@ oils/var-ref/2 stdout
 oils/var-ref/3 stdout
 oils/var-ref/4 stdout
 oils/var-ref/10 stdout
-oils/var-ref/18 stdout
 oils/var-ref/19 stdout
 oils/var-ref/26 stdout,files
 oils/var-ref/28 stdout
@@ -422,7 +409,6 @@ brush/compat/builtins/let/4 stdout
 brush/compat/builtins/let/5 status,stdout
 brush/compat/builtins/let/6 stdout
 brush/compat/builtins/local/3 stdout
-brush/compat/builtins/printf/77 stdout
 brush/compat/builtins/printf/82 stdout
 brush/compat/builtins/pushd_popd_dirs/17 stdout
 brush/compat/builtins/pwd/2 stdout
