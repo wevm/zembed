@@ -196,7 +196,7 @@ pub fn spawn(sh: *Shell, cmds: []const syntax.Command) Error!?*Proc {
     }
     if (!sh.env.options.monitor) {
         // An asynchronous list ignores SIGINT and SIGQUIT without job control.
-        p.sh.env.ignored |= (1 << 2) | (1 << 3);
+        p.sh.env.async_ignored |= (1 << 2) | (1 << 3);
     }
     p.sh.proc = p;
     try k.procs.append(gpa, p);
@@ -653,6 +653,7 @@ fn deliver(p: *Proc, sig: u32) void {
     const trap = if (catchable) p.sh.env.traps[sig] else null;
     if (trap) |t| if (t.len == 0) return;
     if (trap == null and Shell.ignoredByDefault(sig)) return;
+    if (trap == null and catchable and p.sh.asyncIgnores(sig)) return;
     p.sh.signal = sig;
     if (trap == null) {
         p.sig = sig;

@@ -2845,7 +2845,7 @@ fn printTrap(sh: *Shell, n: u32, alone: bool) Error!void {
     // `trap -P` prints the action alone, as bash 5.3 does.
     if (alone) return sh.print(1, "{s}\n", .{text});
     const a = sh.alloc();
-    try sh.print(1, "trap -- {s} {s}\n", .{ try expand.quote(a, text), try signalName(a, n) });
+    try sh.print(1, "trap -- {s} {s}\n", .{ try singleQuote(a, text), try signalName(a, n) });
 }
 
 fn trap(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {

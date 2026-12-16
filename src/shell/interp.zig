@@ -226,6 +226,9 @@ pub const Env = struct {
     exec: bool = false,
     /// Signals ignored when the shell started, which `trap` cannot catch: bit N is signal N.
     ignored: u64 = 0,
+    /// Signals an asynchronous list ignores without job control. A trap may still catch
+    /// them, and `trap -p` does not list them, as bash's set_signal_async_ignored keeps them.
+    async_ignored: u64 = 0,
     /// The number `\#` in a prompt shows: one more than the commands the shell read.
     commands: u32 = 1,
     /// The resource limits `ulimit` reports and sets.
@@ -252,6 +255,7 @@ pub const Env = struct {
             .owner = self.owner,
             .exec = self.exec,
             .ignored = self.ignored,
+            .async_ignored = self.async_ignored,
             .limits = self.limits,
             .commands = self.commands,
         };
@@ -341,6 +345,10 @@ const Program = struct {
     debug: bool = false,
     /// An ERR trap, which runs no ERR trap inside itself.
     err: bool = false,
+    /// A RETURN trap, which runs no RETURN trap inside itself.
+    ret: bool = false,
+    /// A sourced file ran its RETURN trap and ends.
+    returned: bool = false,
     /// The PIPESTATUS a trap restores when it ends.
     pipestatus: []const u8 = &.{},
     /// A sourced file's name and the line of the `source` command.
@@ -365,6 +373,10 @@ const List = struct {
     negate: bool = false,
     /// `set -e` exits after the ERR trap that runs first.
     exit_after: bool = false,
+    /// The ERR trap runs once more, for a failed subshell that ends a pipeline.
+    err_again: ?u8 = null,
+    /// The ERR trap was set when the pipeline started, as bash reads it before a command.
+    err_set: bool = false,
 };
 
 const Pipeline = struct {
@@ -375,6 +387,8 @@ const Pipeline = struct {
     statuses: std.ArrayList(u8) = .empty,
     /// The descriptors a last command run in the shell itself replaced, as `lastpipe` runs it.
     saved: ?[3]?Open = null,
+    /// The DEBUG trap ran for the next command, which the shell runs before it forks.
+    debugged: bool = false,
 };
 
 /// Saved state a command restores when it ends: a descriptor or a variable.
@@ -420,6 +434,11 @@ const Call = struct {
     hidden: bool = false,
     /// The caller's ERR trap, which a function without `set -E` runs without.
     err_trap: ?[]u8 = null,
+    /// The caller's RETURN trap, which a function without `set -T` or `declare -t` runs
+    /// without.
+    return_trap: ?[]u8 = null,
+    /// The function ran its RETURN trap and ends.
+    returned: bool = false,
 };
 
 /// One entry of the call stack, innermost first, as FUNCNAME and `caller` read it.
@@ -525,6 +544,11 @@ pub const Shell = struct {
     in_debug: bool = false,
     /// An ERR trap runs, so a failure inside it runs no other.
     in_err: bool = false,
+    /// A RETURN trap runs, which starts no other.
+    in_return: bool = false,
+    /// The shell ran the DEBUG trap of a pipeline stage before it forked, so the stage's
+    /// subshell, which keeps the trap under `set -T`, does not run it again.
+    debug_ran: bool = false,
     /// The trap programs that run, so their commands leave BASH_COMMAND alone.
     trap_depth: u32 = 0,
     /// The builtin that ran met an error that ends a non-interactive POSIX shell even when
@@ -1550,6 +1574,7 @@ pub const Shell = struct {
                 if (p.kind == .trap and (sh.unwind == null or looping)) sh.status = p.status;
                 if (p.kind == .trap) sh.trap_depth -= 1;
                 if (p.err) sh.in_err = false;
+                if (p.ret) sh.in_return = false;
                 if (p.underscore) |last| sh.setVar("_", .{ .value = last }) catch {};
                 if (p.debug) sh.in_debug = false;
                 if (p.kind == .main and sh.topLevel()) history.save(sh) catch {};
@@ -1573,19 +1598,7 @@ pub const Shell = struct {
                 if (sh.timeout_count > 0 and
                     sh.timeouts[sh.timeout_count - 1].frame == sh.frames.items.len) sh.endTimeout();
             },
-            .call => |*c| {
-                sh.env.vars.leave();
-                for (sh.env.positional.items) |s| sh.gpa.free(s);
-                sh.env.positional.deinit(sh.gpa);
-                sh.env.positional = c.positional;
-                sh.loops = c.loops;
-                // bash restores the ERR trap only when the function set none
-                // (`uw_maybe_set_error_trap`).
-                if (c.err_trap) |t| {
-                    if (sh.env.traps[trap_err] != null) sh.gpa.free(t);
-                    if (sh.env.traps[trap_err] == null) sh.env.traps[trap_err] = t;
-                }
-            },
+            .call => |*c| sh.leaveCall(c),
             .capture => |*c| captured = sh.endCapture(c),
             .subshell => |s| {
                 if (s.uncounted) sh.subshell += 1;
@@ -1596,6 +1609,24 @@ pub const Shell = struct {
         sh.cond = f.cond;
         sh.temp.end_index = f.mark;
         if (f.kind == .capture) sh.deliver(f.kind.capture, captured);
+    }
+
+    /// Puts back the caller's positional parameters, loop depth and traps as a call ends.
+    fn leaveCall(sh: *Shell, c: *Call) void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.timeout_count <= max_timeouts);
+        sh.env.vars.leave();
+        for (sh.env.positional.items) |s| sh.gpa.free(s);
+        sh.env.positional.deinit(sh.gpa);
+        sh.env.positional = c.positional;
+        sh.loops = c.loops;
+        // bash restores the ERR and RETURN traps only when the function set none
+        // (`uw_maybe_set_error_trap` and `uw_maybe_set_return_trap`).
+        for ([_]u32{ trap_err, trap_return }, [_]?[]u8{ c.err_trap, c.return_trap }) |k, saved| {
+            const t = saved orelse continue;
+            if (sh.env.traps[k] != null) sh.gpa.free(t);
+            if (sh.env.traps[k] == null) sh.env.traps[k] = t;
+        }
     }
 
     /// Ends a substitution's capture and returns what it yields: the output, or REPLY for
@@ -2004,7 +2035,13 @@ pub const Shell = struct {
             .list => try sh.stepList(@intCast(index)),
             .pipeline => try sh.stepPipeline(@intCast(index)),
             .exec => sh.stepExec(@intCast(index)) catch |e| try sh.failed(e),
-            .call => sh.pop(),
+            .call => |*c| {
+                if (!c.hidden and !c.returned) {
+                    c.returned = true;
+                    if (try sh.runReturn()) return;
+                }
+                sh.pop();
+            },
             .capture => |c| {
                 if (jobs.hold(sh, c.out)) return;
                 if (c.funsub) return sh.pop();
@@ -2087,13 +2124,21 @@ pub const Shell = struct {
                 if (u.kind == .brk) sh.pop();
                 return;
             },
-            .call => if (u.kind != .exit and u.kind != .discard) {
+            .call => |*c| if (u.kind != .exit and u.kind != .discard) {
                 sh.unwind = null;
+                if (!c.hidden and !c.returned) {
+                    c.returned = true;
+                    if (sh.runReturn() catch false) return;
+                }
                 return sh.pop();
             },
             .program => |*p| {
                 if (u.kind == .ret and p.kind == .source) {
                     sh.unwind = null;
+                    if (!p.returned) {
+                        p.returned = true;
+                        if (sh.runReturn() catch false) return;
+                    }
                     return sh.pop();
                 }
                 if (u.kind == .discard and p.kind == .main) {
@@ -2147,6 +2192,8 @@ pub const Shell = struct {
             }
             return sh.pop();
         }
+        // A sourced file that ran its RETURN trap ends, also after `return`.
+        if (p.returned) return sh.pop();
         if (p.started and p.parser.lex.src.ptr == p.src.ptr) {
             _ = p.arena.reset(.retain_capacity);
             p.parser.blocks = .empty;
@@ -2183,6 +2230,11 @@ pub const Shell = struct {
             if (p.kind == .main and sh.env.traps[0] != null) {
                 p.ending = true;
                 return;
+            }
+            // bash's source_file runs the RETURN trap after the file's last command.
+            if (p.kind == .source and !p.returned) {
+                p.returned = true;
+                if (try sh.runReturn()) return;
             }
             return sh.pop();
         };
@@ -2436,29 +2488,16 @@ pub const Shell = struct {
             sh.unwind = .{ .kind = .exit };
             return;
         }
+        if (l.err_again) |status| {
+            // Bash runs the ERR trap after it waits for the subshell and again for the
+            // pipeline (execute_cmd.c, execute_command_internal and execute_connection).
+            l.err_again = null;
+            sh.status = status;
+            if (sh.unwind == null) if (sh.env.traps[trap_err]) |trap| return sh.pushErr(trap);
+        }
         if (l.running) {
             l.running = false;
-            if (l.negate) sh.status = @intFromBool(sh.status == 0);
-            if (l.exempt) sh.cond -= 1;
-            const last = l.cmds[l.end - 1];
-            if (last.next == .background) {
-                sh.last_bg = 4243;
-                sh.status = 0;
-            } else if (sh.status != 0 and !l.exempt and sh.cond == 0) {
-                // The ERR trap runs no ERR trap for its own failures (SIG_INPROGRESS).
-                if (sh.env.traps[trap_err]) |trap| if (!sh.in_err) {
-                    l.i = l.end;
-                    l.exit_after = sh.env.options.errexit;
-                    try sh.pushTrap(trap);
-                    sh.topFrame().kind.program.err = true;
-                    sh.in_err = true;
-                    return;
-                };
-                if (sh.env.options.errexit) {
-                    sh.unwind = .{ .kind = .exit };
-                    return;
-                }
-            }
+            if (try sh.endPipeline(l)) return;
             l.i = l.end;
         }
         if (l.i >= l.cmds.len) return sh.pop();
@@ -2484,9 +2523,53 @@ pub const Shell = struct {
         l.exempt = link == .and_if or link == .or_if or first.negate;
         if (l.exempt) sh.cond += 1;
         l.running = true;
+        l.err_set = sh.env.traps[trap_err] != null;
         if (first.coproc != null and l.end - l.i == 1) return sh.startCoproc(index, first);
         if (l.end - l.i > 1) return sh.push(.{ .pipeline = .{ .cmds = l.cmds[l.i..l.end] } });
         try sh.push(.{ .exec = .{ .cmd = first } });
+    }
+
+    /// Runs the ERR trap, which runs no ERR trap for its own failures (SIG_INPROGRESS).
+    fn pushErr(sh: *Shell, trap: Bytes) Error!void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(!sh.in_err);
+        try sh.pushTrap(trap);
+        sh.topFrame().kind.program.err = true;
+        sh.in_err = true;
+    }
+
+    /// Settles the status of the pipeline that ended and runs the ERR trap or `set -e` for
+    /// it. Returns whether the list waits for the trap or ends.
+    fn endPipeline(sh: *Shell, l: *List) Error!bool {
+        assert(l.end > l.i);
+        assert(l.end <= l.cmds.len);
+        if (l.negate) sh.status = @intFromBool(sh.status == 0);
+        if (l.exempt) sh.cond -= 1;
+        const last = l.cmds[l.end - 1];
+        if (last.next == .background) {
+            sh.last_bg = 4243;
+            sh.status = 0;
+            return false;
+        }
+        if (sh.status == 0 or l.exempt or sh.cond != 0) return false;
+        // The ERR trap runs only after a command bash's execute_command_internal checks: a
+        // pipeline, a simple command, `(( ))`, `[[ ]]` or a subshell, not a group or `if`.
+        const checked = l.end - l.i > 1 or switch (last.kind) {
+            .simple, .arith, .cond, .subshell => true,
+            else => false,
+        };
+        if (sh.env.traps[trap_err]) |trap| if (!sh.in_err and checked and l.err_set) {
+            const ps = sh.pipestatus.items;
+            const piped = l.end - l.i > 1 and ps.len > 1 and ps[ps.len - 1] != 0;
+            if (last.kind == .subshell and piped) l.err_again = sh.status;
+            l.i = l.end;
+            l.exit_after = sh.env.options.errexit;
+            try sh.pushErr(trap);
+            return true;
+        };
+        if (!sh.env.options.errexit) return false;
+        sh.unwind = .{ .kind = .exit };
+        return true;
     }
 
     /// Starts the and-or list at `l.i` as a job when `&` ends it. Returns whether it did.
@@ -2514,7 +2597,8 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         var p = &sh.frames.items[index].kind.pipeline;
-        if (p.k > 0) {
+        // After the DEBUG trap of the next stage, the stage before it is already collected.
+        if (p.k > 0 and !p.debugged) {
             if (p.out) |o| if (jobs.hold(sh, o)) return;
             try p.statuses.append(sh.alloc(), sh.status);
             assert(p.statuses.items.len > 0);
@@ -2542,6 +2626,13 @@ pub const Shell = struct {
         }
         const cmd = &p.cmds[p.k];
         const last = p.k + 1 == p.cmds.len;
+        // bash's execute_simple_command runs the DEBUG trap before it forks a stage.
+        const forks = !(last and sh.env.options.lastpipe);
+        if (forks and cmd.kind == .simple and !p.debugged) {
+            p.debugged = true;
+            if (try sh.debugTrap(cmd)) return;
+        }
+        p.debugged = false;
         p.k += 1;
         if (!last) {
             const o = try sh.gpa.create(Out);
@@ -2550,8 +2641,9 @@ pub const Shell = struct {
         }
         const out = p.out;
         const in = p.input;
-        if (!(last and sh.env.options.lastpipe)) {
+        if (forks) {
             const saved = try sh.enterSubshell();
+            sh.debug_ran = cmd.kind == .simple and sh.env.traps[trap_debug] != null;
             const uncounted = cmd.kind == .subshell and cmd.redirects.len == 0;
             if (uncounted) sh.subshell -= 1;
             try sh.push(.{ .subshell = .{ .saved = saved, .uncounted = uncounted } });
@@ -4012,6 +4104,9 @@ pub const Shell = struct {
         }
         for (argv[1..]) |arg| try positional.append(sh.gpa, try sh.gpa.dupe(u8, arg));
         const saved = sh.env.positional;
+        // A function inherits the RETURN trap under `set -T` or `declare -t`, unless a DEBUG
+        // trap runs (execute_cmd.c, execute_function).
+        const keep_return = (sh.env.options.functrace or f.trace) and !sh.in_debug;
         try sh.push(.{ .call = .{
             .positional = saved,
             .name = argv[0],
@@ -4019,8 +4114,10 @@ pub const Shell = struct {
             .line = sh.line,
             .file = f.file,
             .err_trap = if (sh.env.options.errtrace) null else sh.env.traps[trap_err],
+            .return_trap = if (keep_return) null else sh.env.traps[trap_return],
         } });
         if (!sh.env.options.errtrace) sh.env.traps[trap_err] = null;
+        if (!keep_return) sh.env.traps[trap_return] = null;
         sh.env.positional = positional;
         sh.env.vars.enter();
         sh.loops = 0;
@@ -4469,8 +4566,11 @@ pub const Shell = struct {
         var ignored = sh.env.ignored;
         const limits = sh.env.limits;
         for (sh.env.traps, 0..) |t, n| {
+            if (n == 0 or n >= 64) continue;
+            const bit = @as(u64, 1) << @intCast(n);
+            // A new program keeps an ignored signal and resets a caught one to its default.
             const empty = t != null and t.?.len == 0;
-            if (n > 0 and n < 64 and empty) ignored |= @as(u64, 1) << @intCast(n);
+            if (empty or (t == null and sh.env.async_ignored & bit != 0)) ignored |= bit;
         }
         sh.env.deinit(gpa);
         sh.env = .{
@@ -4613,7 +4713,7 @@ pub const Shell = struct {
             if (text.len == 0) return;
             return sh.pushTrap(text);
         }
-        if (ignoredByDefault(sig)) return;
+        if (ignoredByDefault(sig) or sh.asyncIgnores(sig)) return;
         sh.status = @intCast(128 + sig);
         sh.signal_end = sig;
         sh.unwind = .{ .kind = .exit };
@@ -4625,6 +4725,14 @@ pub const Shell = struct {
         if (sig == 0 or sig >= 64) return false;
         assert(sig < 64);
         return sh.env.ignored & (@as(u64, 1) << @intCast(sig)) != 0;
+    }
+
+    /// Whether an asynchronous list ignores `sig` while no trap catches it.
+    pub fn asyncIgnores(sh: *const Shell, sig: u32) bool {
+        assert(sig < trap_count);
+        if (sig == 0 or sig >= 64) return false;
+        assert(sig < 64);
+        return sh.env.async_ignored & (@as(u64, 1) << @intCast(sig)) != 0;
     }
 
     /// Whether a signal without a trap leaves the process running.
@@ -4650,6 +4758,10 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         if (sh.in_debug) return false;
+        if (sh.debug_ran) {
+            sh.debug_ran = false;
+            return false;
+        }
         const a = sh.alloc();
         const text = switch (cmd.kind) {
             .simple => try sh.commandText(cmd),
@@ -4665,6 +4777,19 @@ pub const Shell = struct {
         }
         sh.line = cmd.line;
         return sh.runDebug();
+    }
+
+    /// Runs the RETURN trap as a function or a sourced file ends, unless one runs already
+    /// (trap.c, run_return_trap). Returns whether the trap runs.
+    fn runReturn(sh: *Shell) Error!bool {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.timeout_count <= max_timeouts);
+        const trap = sh.env.traps[trap_return] orelse return false;
+        if (sh.in_return or trap.len == 0) return false;
+        try sh.pushTrap(trap);
+        sh.topFrame().kind.program.ret = true;
+        sh.in_return = true;
+        return true;
     }
 
     /// Runs the DEBUG trap, which a function inherits only under `set -T`.
