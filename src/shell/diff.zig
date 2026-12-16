@@ -111,6 +111,7 @@ fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
         const arg = argv[k];
         if (done or arg.len < 2 or arg[0] != '-') {
             try o.files.append(a, arg);
+            assert(o.files.items.len > 0);
             continue;
         }
         if (eql(arg, "--")) {
@@ -148,6 +149,7 @@ fn long(sh: *Shell, o: *Options, argv: []const Bytes, k: *u32) Error!?u8 {
     const arg = argv[k.*];
     const eq = std.mem.findScalar(u8, arg, '=');
     const name = arg[2 .. eq orelse arg.len];
+    assert(name.len <= arg.len);
     const c = longs.get(name) orelse return usage(sh, "unrecognized option '{s}'", .{arg});
     var value: ?Bytes = if (eq) |e| arg[e + 1 ..] else null;
     const needs = c == 'I' or c == 'L' or c == 'x' or c == 'W' or c == 'F';
@@ -211,6 +213,7 @@ fn option(sh: *Shell, o: *Options, c: u8, value: ?Bytes) Error!?u8 {
         'x' => {
             const pattern = glob.compile(sh.alloc(), value.?, null, false) catch return 2;
             try o.excludes.append(sh.alloc(), pattern);
+            assert(o.excludes.items.len > 0);
         },
         else => return usage(sh, "invalid option -- '{c}'", .{c}),
     }
@@ -226,6 +229,7 @@ fn load(d: *Diff, data: Bytes) Error!?Text {
     while (it.next()) |raw| {
         if (it.peek() == null and raw.len == 0) break;
         if (lines.items.len >= max_lines) return error.Limit;
+        assert(lines.items.len < max_lines);
         const line = if (d.o.strip_cr and raw.len > 0 and raw[raw.len - 1] == '\r')
             raw[0 .. raw.len - 1]
         else
@@ -256,6 +260,7 @@ fn normalize(d: *Diff, line: Bytes) Error!Bytes {
         if (space and key.items.len > 0) try key.append(d.a, ' ');
         space = false;
         try key.append(d.a, if (o.fold) std.ascii.toLower(c) else c);
+        assert(key.items.len > 0);
     }
     assert(key.items.len <= line.len);
     return key.items;
@@ -284,6 +289,7 @@ fn compare(d: *Diff, x: []const Bytes, y: []const Bytes, del: []bool, ins: []boo
             return;
         }
         try trace.append(d.a, try d.a.dupe(i64, v[lo .. hi + 1]));
+        assert(trace.items.len > 0);
         var k: i64 = -depth;
         while (k <= depth) : (k += 2) {
             const at: u32 = @intCast(k + max + 1);
@@ -355,6 +361,7 @@ fn shift(keys: []const Bytes, changed: []bool) void {
         var start = i;
         var end = i;
         while (end < changed.len and changed[end]) end += 1;
+        assert(end <= changed.len);
         while (end < changed.len and !changed[end] and eql(keys[start], keys[end])) {
             changed[start] = false;
             changed[end] = true;
@@ -427,6 +434,8 @@ fn emitLine(d: *Diff, prefix: Bytes, t: Text, k: u32) Error!void {
 }
 
 fn range(d: *Diff, lo: u32, hi: u32) Error!void {
+    assert(d.out.items.len <= max_len);
+    assert(d.status <= 2);
     if (hi - lo == 1) return d.out.print(d.a, "{d}", .{hi});
     if (hi == lo) return d.out.print(d.a, "{d}", .{lo});
     try d.out.print(d.a, "{d},{d}", .{ lo + 1, hi });
@@ -458,6 +467,7 @@ fn hunkEnd(list: []const Change, from: u32, lines: u32) u32 {
 
 /// Appends the last line before `at` that names a function, cut to 40 bytes.
 fn function(d: *Diff, x: Text, at: u32) Error!void {
+    assert(d.out.items.len <= max_len);
     assert(x.lines.len <= max_lines);
     const re = d.o.func orelse return;
     var k = at;
@@ -471,6 +481,8 @@ fn function(d: *Diff, x: Text, at: u32) Error!void {
 }
 
 fn unifiedRange(d: *Diff, lo: u32, hi: u32) Error!void {
+    assert(d.out.items.len <= max_len);
+    assert(d.status <= 2);
     if (hi - lo == 1) return d.out.print(d.a, "{d}", .{hi});
     if (hi == lo) return d.out.print(d.a, "{d},0", .{lo});
     try d.out.print(d.a, "{d},{d}", .{ lo + 1, hi - lo });
@@ -496,6 +508,7 @@ fn unified(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
         try d.out.appendSlice(d.a, " @@");
         try function(d, x, a_lo);
         try d.out.append(d.a, '\n');
+        assert(d.out.items.len > 0);
         var pos = a_lo;
         for (list[h..end]) |c| {
             for (pos..c.a0) |k| try emitLine(d, " ", x, @intCast(k));
@@ -516,6 +529,7 @@ fn context(d: *Diff, x: Text, y: Text, list: []const Change) Error!void {
     while (h < list.len) {
         const end = hunkEnd(list, h, ctx);
         const group = list[h..end];
+        assert(group.len <= list.len);
         const a_lo = group[0].a0 -| ctx;
         const a_hi = @min(x.lines.len, group[group.len - 1].a1 + ctx);
         const b_lo = group[0].b0 - (group[0].a0 - a_lo);
@@ -562,6 +576,8 @@ fn contextSide(
 }
 
 fn header(d: *Diff, names: [2]Bytes) Error!void {
+    assert(d.out.items.len <= max_len);
+    assert(d.status <= 2);
     const marks: [2]Bytes = if (d.o.format == .unified) .{ "---", "+++" } else .{ "***", "---" };
     for (names, 0..) |name, k| {
         if (d.o.labels[k]) |label| {
@@ -573,6 +589,8 @@ fn header(d: *Diff, names: [2]Bytes) Error!void {
 }
 
 fn identical(d: *Diff, names: [2]Bytes) Error!void {
+    assert(d.out.items.len <= max_len);
+    assert(d.status <= 2);
     try d.out.print(d.a, "Files {s} and {s} are identical\n", .{ names[0], names[1] });
 }
 
@@ -583,6 +601,8 @@ fn binary(data: Bytes) bool {
 
 /// Compares two files' contents and writes their differences. Returns whether they differ.
 fn files(d: *Diff, names: [2]Bytes, data: [2]Bytes, prefix: ?Bytes) Error!bool {
+    assert(d.out.items.len <= max_len);
+    assert(d.status <= 2);
     if (eql(data[0], data[1])) {
         if (d.o.same) try identical(d, names);
         return false;
@@ -671,6 +691,7 @@ fn read(d: *Diff, name: Bytes, other: Bytes) Error!?Bytes {
 const Level = struct { left: Bytes, right: Bytes, names: []const Bytes, at: u32 = 0 };
 
 fn excluded(d: *Diff, name: Bytes) Error!bool {
+    assert(d.out.items.len <= max_len);
     assert(name.len <= max_len);
     for (d.o.excludes.items) |p| if (try glob.matches(d.a, p, name, false)) return true;
     return false;
@@ -702,6 +723,8 @@ fn listNames(d: *Diff, left: Bytes, right: Bytes) Error![]const Bytes {
 /// The header before each pair of files in a directory comparison: `diff`, the options as
 /// written, and the two paths.
 fn command(d: *Diff) Error!Bytes {
+    assert(d.out.items.len <= max_len);
+    assert(d.status <= 2);
     var text: std.ArrayList(u8) = .empty;
     try text.appendSlice(d.a, "diff ");
     for (d.o.written.items) |w| {
@@ -714,6 +737,7 @@ fn command(d: *Diff) Error!Bytes {
 /// Quotes a word as GNU's quotearg does in its shell style: single quotes around a word with
 /// any byte outside a safe set.
 fn quote(d: *Diff, text: *std.ArrayList(u8), w: Bytes) Error!void {
+    assert(d.out.items.len <= max_len);
     assert(w.len <= max_len);
     var safe = w.len > 0;
     for (w) |c| safe = safe and (std.ascii.isAlphanumeric(c) or
@@ -726,9 +750,12 @@ fn quote(d: *Diff, text: *std.ArrayList(u8), w: Bytes) Error!void {
 
 /// Compares two directories, in sorted order, descending into common ones with -r.
 fn tree(d: *Diff, top: [2]Bytes) Error!bool {
+    assert(d.out.items.len <= max_len);
+    assert(d.status <= 2);
     var stack: std.ArrayList(Level) = .empty;
     const first = try listNames(d, top[0], top[1]);
     try stack.append(d.a, .{ .left = top[0], .right = top[1], .names = first });
+    assert(stack.items.len > 0);
     const prefix = try command(d);
     var differ = false;
     for (0..max_lines) |_| {
@@ -801,6 +828,8 @@ fn columns(width: u32) Columns {
 
 /// Moves from column `from` to column `to` with tabs, then spaces.
 fn tabTo(d: *Diff, from: u32, to: u32) Error!u32 {
+    assert(d.out.items.len <= max_len);
+    assert(d.status <= 2);
     var col = from;
     var tab = from + 8 - from % 8;
     while (tab <= to) : (tab += 8) {
@@ -824,6 +853,7 @@ fn halfLine(d: *Diff, text: Bytes, indent: u32, bound: u32) Error!u32 {
             if (in_pos == out_pos and stop < limit) {
                 out_pos = stop;
                 try d.out.append(d.a, c);
+                assert(d.out.items.len > 0);
             }
             in_pos += 8 - in_pos % 8;
             continue;
@@ -839,6 +869,8 @@ fn halfLine(d: *Diff, text: Bytes, indent: u32, bound: u32) Error!u32 {
 }
 
 fn sideLine(d: *Diff, left: ?Bytes, sep: u8, right: ?Bytes) Error!void {
+    assert(d.out.items.len <= max_len);
+    assert(d.status <= 2);
     const cols = columns(d.o.width);
     var col: u32 = 0;
     if (left) |l| col = try halfLine(d, l, 0, cols.half);

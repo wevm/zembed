@@ -44,6 +44,7 @@ pub fn split(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, options: SplitOption
     const fs = options.fs;
     if (std.mem.eql(u8, fs, " ")) return blanks(vm, out, s);
     if (s.len == 0) return;
+    assert(s.len != 0);
     if (fs.len == 0) {
         var i: u32 = 0;
         while (i < s.len) {
@@ -107,6 +108,7 @@ pub fn readRecord(vm: *Vm, src: *Source) Error!?Bytes {
     const rs = try vm.special(slot.rs);
     const data = src.data;
     if (rs.len == 0) return paragraph(vm, src);
+    assert(rs.len != 0);
     if (src.pos >= data.len) return null;
     const rest = data[src.pos..];
     if (rs.len == 1) {
@@ -143,6 +145,7 @@ fn paragraph(vm: *Vm, src: *Source) Error!?Bytes {
     const data = src.data;
     while (src.pos < data.len and data[src.pos] == '\n') src.pos += 1;
     if (src.pos >= data.len) return null;
+    assert(src.pos < data.len);
     const start = src.pos;
     const end = std.mem.findPos(u8, data, start, "\n\n") orelse {
         var e = data.len;
@@ -174,6 +177,7 @@ pub fn assignment(vm: *Vm, arg: Bytes) Error!bool {
     assert(arg.len <= max_len);
     const eq = std.mem.findScalar(u8, arg, '=') orelse return false;
     const name = arg[0..eq];
+    assert(name.len <= arg.len);
     if (name.len == 0 or !(std.ascii.isAlphabetic(name[0]) or name[0] == '_')) return false;
     for (name) |c| if (!std.ascii.isAlphanumeric(c) and c != '_') return false;
     var text: std.ArrayList(u8) = .empty;
@@ -230,6 +234,7 @@ fn openNext(vm: *Vm) Error!bool {
         vm.input.argi += 1;
         const arg = try argvAt(vm, i) orelse continue;
         if (arg.len == 0) continue;
+        assert(arg.len != 0);
         if (try assignment(vm, arg)) continue;
         vm.input.any_file = true;
         const stdin = std.mem.eql(u8, arg, "-") or std.mem.eql(u8, arg, "/dev/stdin");
@@ -344,6 +349,7 @@ pub fn print(vm: *Vm, inst: code.Inst) Error!void {
     const n = inst.a;
     assert(vm.stack.items.len >= n);
     const items = vm.stack.items[vm.stack.items.len - n ..];
+    assert(items.len <= vm.stack.items.len);
     const vals = try vm.a.alloc(Value, n);
     for (items, vals) |item, *v| v.* = try vm.deref(item);
     vm.stack.shrinkRetainingCapacity(vm.stack.items.len - n);

@@ -137,6 +137,7 @@ pub fn find(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 fn startsExpression(arg: Bytes) bool {
     assert(arg.len <= max_len);
     if (arg.len == 0) return false;
+    assert(arg.len != 0);
     if (eql(arg, "(") or eql(arg, "!") or eql(arg, ")") or eql(arg, ",")) return true;
     return arg[0] == '-' and arg.len > 1;
 }
@@ -206,6 +207,7 @@ fn parse(f: *Find, args: []const Bytes) Error!?u8 {
         };
         if (implicit) try tokens.append(f.a, .{ .binary = .@"and" });
         try tokens.append(f.a, token);
+        assert(tokens.items.len > 0);
     }
     if (tokens.items.len > 0) if (try build(f, tokens.items)) |status| return status;
     if (!actions) {
@@ -275,6 +277,7 @@ fn word(f: *Find, args: []const Bytes, k: *u32, arg: Bytes) Error!?Token {
             if (k.* - 1 == start) return missing(f, arg);
             const op: Op = if (std.mem.endsWith(u8, arg, "dir")) .execdir else .exec;
             const argv = args[start .. k.* - 1];
+            assert(argv.len <= args.len);
             return .{ .node = try add(f, .{ .op = op, .argv = argv, .batch = batch }) };
         }
         return missing(f, arg);
@@ -290,6 +293,7 @@ fn word(f: *Find, args: []const Bytes, k: *u32, arg: Bytes) Error!?Token {
 }
 
 fn missing(f: *Find, arg: Bytes) ?Token {
+    assert(f.nodes.items.len <= max_len);
     assert(arg.len <= max_len);
     _ = fail(f, "missing argument to `{s}'", .{arg});
     return null;
@@ -386,6 +390,7 @@ fn build(f: *Find, tokens: []const Token) Error!?u8 {
     for (tokens) |t| switch (t) {
         .node => |n| {
             try vals.append(f.a, n);
+            assert(vals.items.len > 0);
             prev = .operand;
         },
         .open, .not => {
@@ -457,6 +462,7 @@ fn walk(f: *Find, start: Bytes) Error!void {
         .size = st.count,
     };
     try stack.append(f.a, .{ .file = top });
+    assert(stack.items.len > 0);
     for (0..max_entries) |_| {
         const e = stack.pop() orelse return;
         if (f.quit) return;
@@ -508,11 +514,14 @@ fn visit(f: *Find, file: File) Error!void {
 /// Walks the tree for one file with short circuits. With a script, actions other than
 /// `-prune`, `-delete` and `-quit` wait for the script, and `-exec` counts as true.
 fn evaluate(f: *Find, file: File) Error!bool {
+    assert(f.nodes.items.len <= max_len);
+    assert(f.out.items.len <= max_len);
     var depth: u32 = 1;
     var result = false;
     f.stack[0] = .{ .n = f.root.?, .stage = 0 };
     for (0..f.nodes.items.len * 3 + 2) |_| {
         if (depth == 0) return result;
+        assert(depth != 0);
         const top = &f.stack[depth - 1];
         const node = f.nodes.items[top.n];
         switch (node.op) {
@@ -547,6 +556,7 @@ fn baseName(path: Bytes) Bytes {
     var end = path.len;
     while (end > 1 and path[end - 1] == '/') end -= 1;
     const trimmed = path[0..end];
+    assert(trimmed.len <= path.len);
     if (eql(trimmed, "/")) return trimmed;
     const slash = std.mem.findScalarLast(u8, trimmed, '/') orelse return trimmed;
     return trimmed[slash + 1 ..];
@@ -559,6 +569,7 @@ fn dirName(path: Bytes) Bytes {
     while (end > 1 and path[end - 1] == '/') end -= 1;
     const slash = std.mem.findScalarLast(u8, path[0..end], '/') orelse return ".";
     if (slash == 0) return "/";
+    assert(slash != 0);
     return path[0..slash];
 }
 
@@ -594,6 +605,7 @@ fn test_(f: *Find, node: Node, file: File) Error!bool {
         },
         .print, .print0 => if (!muted) {
             try f.out.appendSlice(f.a, file.path);
+            assert(f.out.items.len >= file.path.len);
             try f.out.append(f.a, if (node.op == .print) '\n' else 0);
         },
         .printf => if (!muted) try format(f, file, node.text, &f.out),
@@ -646,10 +658,13 @@ fn quote(f: *Find, out: *std.ArrayList(u8), text: Bytes) Error!void {
 /// Writes one file's expression as a shell command: tests the volume decides become
 /// `true` or `false`, and actions become the commands that carry them out.
 fn emit(f: *Find, file: File, s: *std.ArrayList(u8)) Error!void {
+    assert(f.nodes.items.len <= max_len);
+    assert(f.out.items.len <= max_len);
     var depth: u32 = 1;
     f.stack[0] = .{ .n = f.root.?, .stage = 0 };
     for (0..f.nodes.items.len * 3 + 2) |_| {
         if (depth == 0) return;
+        assert(depth != 0);
         const top = &f.stack[depth - 1];
         const node = f.nodes.items[top.n];
         switch (node.op) {
@@ -687,6 +702,7 @@ fn leafText(f: *Find, node: Node, file: File, s: *std.ArrayList(u8)) Error!void 
             var text: std.ArrayList(u8) = .empty;
             if (node.op == .printf) try format(f, file, node.text, &text) else {
                 try text.appendSlice(f.a, file.path);
+                assert(text.items.len >= file.path.len);
                 try text.append(f.a, if (node.op == .print) '\n' else 0);
             }
             if (std.mem.findScalar(u8, text.items, 0) == null) return quote(f, s, text.items);
@@ -728,6 +744,7 @@ fn execTarget(f: *Find, node: Node, file: File) Error!Bytes {
 
 /// Appends the commands of each `-exec ... +`, with the files it collected.
 fn finishBatches(f: *Find, s: *std.ArrayList(u8)) Error!void {
+    assert(f.nodes.items.len <= max_len);
     assert(f.script != null);
     for (f.nodes.items) |node| {
         if (!node.batch) continue;
@@ -748,6 +765,7 @@ fn finishBatches(f: *Find, s: *std.ArrayList(u8)) Error!void {
                 if (!eql(arg, "{}")) {
                     try quote(f, s, arg);
                     try s.append(f.a, ' ');
+                    assert(s.items.len > 0);
                     continue;
                 }
                 for (list[k..end]) |entry| {
@@ -805,6 +823,7 @@ fn format(f: *Find, file: File, fmt: Bytes, out: *std.ArrayList(u8)) Error!void 
         }
         if (c != '%' or i >= fmt.len) {
             try out.append(f.a, c);
+            assert(out.items.len > 0);
             continue;
         }
         const left = fmt[i] == '-';
@@ -853,6 +872,7 @@ fn escape(f: *Find, fmt: Bytes, at: u32, out: *std.ArrayList(u8)) Error!u32 {
         while (j < fmt.len and j < at + 3 and fmt[j] >= '0' and fmt[j] <= '7') : (j += 1)
             v = v * 8 + (fmt[j] - '0');
         try out.append(f.a, @truncate(v));
+        assert(out.items.len > 0);
         return j;
     }
     try out.append(f.a, switch (e) {

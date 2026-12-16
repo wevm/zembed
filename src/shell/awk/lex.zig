@@ -121,6 +121,7 @@ pub fn tokenize(a: Allocator, src: Bytes) Error![]Token {
         const prev: ?Tag = if (out.items.len > 0) out.items[out.items.len - 1].tag else null;
         const t = try lx.next(prev);
         try out.append(a, t);
+        assert(out.items.len > 0);
         if (t.tag == .eof) break;
     }
     assert(out.items.len > 0);
@@ -137,10 +138,13 @@ const Lexer = struct {
     err_line: u32 = 0,
 
     fn peekAt(lx: *const Lexer, k: u32) u8 {
+        assert(lx.i <= lx.src.len);
+        assert(lx.line >= 1);
         return if (lx.i + k < lx.src.len) lx.src[lx.i + k] else 0;
     }
 
     fn skipBlank(lx: *Lexer) void {
+        assert(lx.i <= lx.src.len);
         while (lx.i < lx.src.len) {
             const c = lx.src[lx.i];
             if (c == ' ' or c == '\t' or c == '\r') {
@@ -159,6 +163,7 @@ const Lexer = struct {
     }
 
     fn next(lx: *Lexer, prev: ?Tag) Error!Token {
+        assert(lx.i <= lx.src.len);
         lx.skipBlank();
         if (lx.i >= lx.src.len) return .{ .tag = .eof, .line = lx.line };
         const c = lx.src[lx.i];
@@ -182,6 +187,7 @@ const Lexer = struct {
     }
 
     fn word(lx: *Lexer) Token {
+        assert(lx.i <= lx.src.len);
         const start = lx.i;
         while (lx.i < lx.src.len and (std.ascii.isAlphanumeric(lx.src[lx.i]) or
             lx.src[lx.i] == '_')) lx.i += 1;
@@ -194,6 +200,7 @@ const Lexer = struct {
     }
 
     fn number(lx: *Lexer) Token {
+        assert(lx.i <= lx.src.len);
         const start = lx.i;
         const hex = lx.src[lx.i] == '0' and (lx.peekAt(1) == 'x' or lx.peekAt(1) == 'X') and
             std.ascii.isHex(lx.peekAt(2));
@@ -215,11 +222,13 @@ const Lexer = struct {
             }
         }
         const text = lx.src[start..lx.i];
+        assert(text.len <= lx.src.len);
         assert(text.len > 0);
         return .{ .tag = .number, .num = prefixNumber(text), .text = text, .line = lx.line };
     }
 
     fn string(lx: *Lexer) Error!Bytes {
+        assert(lx.i <= lx.src.len);
         assert(lx.src[lx.i] == '"');
         lx.i += 1;
         var out: std.ArrayList(u8) = .empty;
@@ -228,6 +237,7 @@ const Lexer = struct {
             if (c == '\n') return error.Syntax;
             if (c != '\\') {
                 try out.append(lx.a, c);
+                assert(out.items.len > 0);
                 lx.i += 1;
                 continue;
             }
@@ -248,6 +258,7 @@ const Lexer = struct {
     /// Reads a regular expression literal. Escapes stay for the regex compiler, except
     /// `\/`, which only hides the slash from the lexer.
     fn ere(lx: *Lexer) Error!Bytes {
+        assert(lx.i <= lx.src.len);
         assert(lx.src[lx.i] == '/');
         lx.i += 1;
         var out: std.ArrayList(u8) = .empty;
@@ -259,6 +270,7 @@ const Lexer = struct {
             if (c == '[' and !bracket) {
                 bracket = true;
                 try out.append(lx.a, c);
+                assert(out.items.len > 0);
                 lx.i += 1;
                 if (lx.peekAt(0) == '^') try lx.take(&out);
                 if (lx.peekAt(0) == ']') try lx.take(&out);
@@ -279,12 +291,15 @@ const Lexer = struct {
     }
 
     fn take(lx: *Lexer, out: *std.ArrayList(u8)) Error!void {
+        assert(lx.i <= lx.src.len);
         assert(lx.i < lx.src.len);
         try out.append(lx.a, lx.src[lx.i]);
         lx.i += 1;
     }
 
     fn operator(lx: *Lexer) ?Tag {
+        assert(lx.i <= lx.src.len);
+        assert(lx.line >= 1);
         const c = lx.src[lx.i];
         const d = lx.peekAt(1);
         const two: ?Tag = switch (c) {
@@ -375,6 +390,7 @@ pub fn escape(a: Allocator, out: *std.ArrayList(u8), rest: Bytes) Allocator.Erro
     };
     if (simple) |s| {
         try out.append(a, s);
+        assert(out.items.len > 0);
         return 1;
     }
     if (c >= '0' and c <= '7') {
@@ -394,6 +410,7 @@ pub fn prefixNumber(s: Bytes) f64 {
     assert(s.len <= max_len);
     var i: u32 = 0;
     while (i < s.len and (s[i] == ' ' or s[i] == '\t' or s[i] == '\n')) i += 1;
+    assert(i <= s.len);
     const start = i;
     if (i < s.len and (s[i] == '+' or s[i] == '-')) i += 1;
     var digits = false;
@@ -420,6 +437,7 @@ pub fn prefixNumber(s: Bytes) f64 {
 pub fn looksNumeric(s: Bytes) bool {
     assert(s.len <= max_len);
     const t = std.mem.trim(u8, s, " \t\n");
+    assert(t.len <= s.len);
     if (t.len == 0) return false;
     var i: u32 = 0;
     if (t[0] == '+' or t[0] == '-') i = 1;

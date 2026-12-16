@@ -29,6 +29,7 @@ pub const Pipe = struct {
     }
 
     pub fn write(self: *Pipe, bytes: []const u8) error{ WouldBlock, BrokenPipe }!u32 {
+        assert(self.len <= self.capacity);
         assert(bytes.len <= max_len);
         return self.writeFrom(bytes, "");
     }
@@ -102,11 +103,13 @@ pub const Pipe = struct {
     }
 
     pub fn closeReader(self: *Pipe) void {
+        assert(self.capacity <= Pipe.limit);
         assert(self.len <= self.capacity);
         self.reader_closed = true;
     }
 
     pub fn closeWriter(self: *Pipe) void {
+        assert(self.capacity <= Pipe.limit);
         assert(self.len <= self.capacity);
         self.writer_closed = true;
     }

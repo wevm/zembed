@@ -373,6 +373,7 @@ fn runOne(
     st.status = blk: {
         if (!st.o.exit_status) break :blk 0;
         if (st.outputs == 0) break :blk 4;
+        assert(st.outputs != 0);
         break :blk if (st.last.truthy()) 0 else 1;
     };
     return false;
@@ -418,6 +419,7 @@ fn output(ctx: *anyopaque, v: Value) eval.Error!void {
     if (o.seq) try st.out.append(st.a, 0x1e);
     if (o.raw and v == .string) {
         try st.out.appendSlice(st.a, v.string);
+        assert(st.out.items.len >= v.string.len);
     } else {
         try json.write(st.a, &st.out, v, .{
             .indent = if (o.compact) 0 else o.indent,
@@ -463,6 +465,7 @@ fn openSource(st: *State) ?Bytes {
             return st.sh.takeInput();
         }
         if (st.next_source >= st.sources.len) return null;
+        assert(st.next_source < st.sources.len);
         const path = st.sources[st.next_source];
         st.next_source += 1;
         const data = st.sh.readPath(st.a, path) catch {
@@ -578,6 +581,7 @@ fn streamEvents(a: Allocator, root: Value) Allocator.Error![]const Value {
     var stack: std.ArrayList(Frame) = .empty;
     if (leaf(root)) {
         try events.append(a, try pair(a, &.{}, root));
+        assert(events.items.len > 0);
         return events.items;
     }
     try stack.append(a, .{ .v = root, .path = &.{} });

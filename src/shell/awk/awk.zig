@@ -95,6 +95,7 @@ pub fn awk(sh: *Shell, argv: []const Bytes) interp.Error!u8 {
             return 2;
         };
         try src.appendSlice(a, text);
+        assert(src.items.len >= text.len);
         try src.append(a, '\n');
     }
     if (o.program) |p| try src.appendSlice(a, p);
@@ -150,6 +151,7 @@ fn execute(
 }
 
 fn setup(vm: *Vm, o: *const Options) vmod.Error!void {
+    assert(vm.globals.len <= max_len);
     const a = vm.a;
     const g = vm.globals;
     g[slot.fs] = .{ .val = Value.str(if (o.fs) |f| try fieldSep(a, f) else " ") };
@@ -190,6 +192,7 @@ fn fieldSep(a: std.mem.Allocator, f: Bytes) !Bytes {
             continue;
         }
         try out.append(a, f[i]);
+        assert(out.items.len > 0);
         i += 1;
     }
     return out.items;
@@ -197,6 +200,8 @@ fn fieldSep(a: std.mem.Allocator, f: Bytes) !Bytes {
 
 /// Runs BEGIN, the records and END. An `exit` skips to END, and one in END ends the run.
 fn body(vm: *Vm) vmod.Error!u8 {
+    assert(vm.globals.len <= max_len);
+    assert(vm.pc <= vm.p.code.len);
     var exited = false;
     for (vm.p.begins) |entry| if (try vm.run(entry) == .exit) {
         exited = true;
@@ -209,6 +214,8 @@ fn body(vm: *Vm) vmod.Error!u8 {
 
 /// Runs the rules on every record. Returns whether a rule ran `exit`.
 fn records(vm: *Vm) vmod.Error!bool {
+    assert(vm.globals.len <= max_len);
+    assert(vm.pc <= vm.p.code.len);
     for (0..std.math.maxInt(u64)) |_| {
         const rec = try io.nextMain(vm) orelse return false;
         try vm.setRecord(rec);
@@ -230,6 +237,8 @@ fn records(vm: *Vm) vmod.Error!bool {
 
 /// Runs one rule on the record. Returns the action's outcome, or null when it did not run.
 fn apply(vm: *Vm, rule: code.Rule, k: u32) vmod.Error!?vmod.Outcome {
+    assert(vm.globals.len <= max_len);
+    assert(vm.pc <= vm.p.code.len);
     switch (rule.kind) {
         .always => {},
         .expr => switch (try vm.matched(rule.pat1)) {

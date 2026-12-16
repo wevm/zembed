@@ -31,6 +31,7 @@ pub fn decode(sh: *Shell, a: Allocator, raw: Bytes, options: Options) Allocator.
         const c = raw[i];
         if (c != '\\' or i + 1 >= raw.len) {
             try out.append(a, c);
+            assert(out.items.len > 0);
             continue;
         }
         i += 1;
@@ -129,5 +130,6 @@ fn quoted(a: Allocator, out: *std.ArrayList(u8), s: Bytes, options: Options) !vo
         const special = c == '$' or c == '`' or c == '\\' or c == '"';
         if (options.promptvars and special) try out.append(a, '\\');
         try out.append(a, c);
+        assert(out.items.len > 0);
     }
 }

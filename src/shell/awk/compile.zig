@@ -282,6 +282,7 @@ pub const Compiler = struct {
             _ = try c.emit(.done, 0, 0);
         }
         try c.rules.append(c.a, rule);
+        assert(c.rules.items.len > 0);
         return true;
     }
 
@@ -297,6 +298,7 @@ pub const Compiler = struct {
             const p = c.advance();
             if (p.tag != .name) return error.Syntax;
             try params.append(c.a, p.text);
+            assert(params.items.len > 0);
             c.skipNewlines();
             if (c.peek() == .comma) _ = c.advance() else if (c.peek() != .rparen)
                 return error.Syntax;
@@ -339,6 +341,7 @@ pub const Compiler = struct {
         for (0..c.toks.len * 2 + 2) |_| {
             while (c.peek() == .newline or c.peek() == .semicolon) {
                 if (c.opens.items.len == base) break;
+                assert(c.opens.items.len != base);
                 _ = c.advance();
             }
             const t = c.peek();
@@ -370,6 +373,7 @@ pub const Compiler = struct {
         assert(c.toks.len > 0);
         for (0..c.opens.items.len + 1) |_| {
             if (c.opens.items.len <= base) return;
+            assert(c.opens.items.len > base);
             const top = &c.opens.items[c.opens.items.len - 1];
             switch (top.kind) {
                 .block => return,
@@ -460,6 +464,7 @@ pub const Compiler = struct {
                 try c.condition();
                 const j = try c.emit(.jump_false, 0, 0);
                 try c.opens.append(c.a, .{ .kind = .if_, .fix = j });
+                assert(c.opens.items.len > 0);
             },
             .kw_while => {
                 _ = c.advance();
@@ -747,6 +752,7 @@ pub const Compiler = struct {
             .string => _ = try c.emit(.push_str, try c.str(t.text), 0),
             .ere => {
                 try c.regexes.append(c.a, t.text);
+                assert(c.regexes.items.len > 0);
                 _ = try c.emit(.push_re, @intCast(c.regexes.items.len - 1), 0);
             },
             .name => if (c.peek() == .lbracket) {

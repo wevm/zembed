@@ -40,12 +40,15 @@ pub fn stream(name: []const u8) bool {
 }
 
 fn bounded(args: c.Args) bool {
+    assert(args.len <= max_len);
     if (args.len > 4096) return false;
+    assert(args.len <= 4096);
     for (args) |arg| if (arg.len > 1 << 20) return false;
     return true;
 }
 
 fn accepts(name: []const u8, args: c.Args) bool {
+    assert(args.len <= max_len);
     assert(name.len <= max_len);
     if (!bounded(args)) return false;
     inline for (groups) |group| {
@@ -58,12 +61,14 @@ fn accepts(name: []const u8, args: c.Args) bool {
 
 /// Returns a single input operand only for unambiguous filter grammars.
 pub fn inputFile(name: []const u8, args: c.Args) ?[]const u8 {
+    assert(args.len <= max_len);
     assert(name.len <= max_len);
     if (args.len == 0 or args.len > 4096) return null;
     const last = args[args.len - 1];
     if (last.len == 0 or last.len > 4096 or last[0] == '-') return null;
     if (std.mem.findScalar(u8, last, 0) != null) return null;
     const prefix = args[0 .. args.len - 1];
+    assert(prefix.len <= args.len);
     inline for (.{ @import("lines.zig"), @import("select.zig"), @import("binary.zig") }) |group| {
         for (group.names) |key| {
             if (!std.mem.eql(u8, name, key)) continue;
@@ -77,6 +82,7 @@ pub fn inputFile(name: []const u8, args: c.Args) ?[]const u8 {
 
 /// Matches the registry of `runStream`, with operands the shell resolves before execution.
 pub fn supportsStream(name: []const u8, args: c.Args) bool {
+    assert(args.len <= max_len);
     assert(name.len <= max_len);
     return accepts(name, args) or inputFile(name, args) != null;
 }

@@ -59,6 +59,7 @@ pub fn parse(gpa: mem.Allocator, source: []const u8) Error![]const Command {
             .more => {},
             .open => |kind| {
                 if (depth == max_depth) return error.Limit;
+                assert(depth != max_depth);
                 if (stack.len == 0) stack = try gpa.alloc(Frame, max_depth);
                 frame = &stack[depth];
                 frame.* = .{ .kind = kind };
@@ -96,6 +97,7 @@ const Token = struct {
     const Context = struct { quote: u8, close: u8, quoted_default: bool = false };
 
     fn enter(w: *Token, close: u8) Error!void {
+        assert(w.text.items.len <= max_len);
         if (w.depth == max_depth) return error.Limit;
         assert(w.depth < w.contexts.len);
         w.contexts[w.depth] = .{ .quote = w.quote, .close = close };
@@ -105,17 +107,20 @@ const Token = struct {
     }
 
     fn delimiter(w: *Token) u8 {
+        assert(w.text.items.len <= max_len);
         assert(w.depth <= max_depth);
         return if (w.depth == 0) 0 else w.contexts[w.depth - 1].close;
     }
 
     // Single quotes in a double-quoted default word do not hide substitutions.
     fn quotedDefault(w: *Token) bool {
+        assert(w.text.items.len <= max_len);
         assert(w.depth <= max_depth);
         return w.depth != 0 and w.contexts[w.depth - 1].quoted_default;
     }
 
     fn unsupportedExpansion(w: *Token) void {
+        assert(w.text.items.len <= max_len);
         w.dynamic = true;
         w.unsupported = true;
     }
@@ -146,6 +151,7 @@ const Frame = struct {
     fn finish(f: *Frame, p: *Parser, next: Link) Error!void {
         if (f.pending != null or f.offset == null) return error.Syntax;
         if (p.commands == 1024) return error.Limit;
+        assert(p.commands != 1024);
         assert(f.word == null);
         assert(f.offset.? < p.i);
         p.commands += 1;
@@ -175,6 +181,7 @@ const Frame = struct {
         const header = mem.eql(u8, raw, "for") or mem.eql(u8, raw, "select");
         if (condition or header or mem.eql(u8, raw, "while") or mem.eql(u8, raw, "until")) {
             if (f.depth == max_depth) return error.Limit;
+            assert(f.depth != max_depth);
             f.controls[f.depth] = .{
                 .clause = if (condition) .condition else .loop_test,
                 .start = count,
@@ -225,7 +232,6 @@ const Parser = struct {
 
     fn peek(p: *const Parser) u8 {
         assert(p.i <= p.source.len);
-        assert(p.i <= p.source.len);
         return if (p.i == p.source.len) 0 else p.source[p.i];
     }
 
@@ -259,6 +265,7 @@ const Parser = struct {
         assert(p.i <= p.source.len);
         assert(p.source.len <= max_len);
         if (f.word != null) return p.scan(f);
+        assert(f.word == null);
         p.blanks(f.offset == null);
         const c = p.peek();
         const brace = (f.kind == .body or f.kind == .group) and p.reserved('}');
@@ -322,6 +329,7 @@ const Parser = struct {
         const at = p.i;
         while (std.ascii.isDigit(p.peek())) p.i += 1;
         const fd = p.source[at..p.i];
+        assert(fd.len <= p.source.len);
         const read = p.peek() == '<';
         if (!read and p.peek() != '>') {
             p.i = at;
@@ -355,6 +363,7 @@ const Parser = struct {
     fn startWord(p: *Parser, f: *Frame) Error!Step {
         if (f.compound and f.pending == null) return error.Syntax;
         if (p.words == max_words) return error.Limit;
+        assert(p.words != max_words);
         assert(f.word == null);
         assert(p.i < p.source.len);
         p.words += 1;
@@ -410,6 +419,7 @@ const Parser = struct {
                     if (w.quote == 0 or mem.indexOfScalar(u8, "\\\"$`", p.peek()) != null)
                         p.i += 1;
                     try w.text.append(p.gpa, p.source[p.i - 1]);
+                    assert(w.text.items.len > 0);
                     continue;
                 },
                 '$', '`' => {
@@ -484,6 +494,7 @@ const Parser = struct {
         assert(word.text.len <= raw.len);
         if (f.pending) |op| {
             try f.redirects.append(p.gpa, .{ .op = op, .target = word });
+            assert(f.redirects.items.len > 0);
             f.pending = null;
             return .more;
         }
@@ -537,7 +548,6 @@ fn nameByte(c: u8) bool {
 }
 
 fn identifier(bytes: []const u8) bool {
-    assert(bytes.len <= max_len);
     assert(bytes.len <= max_len);
     if (bytes.len == 0 or std.ascii.isDigit(bytes[0])) return false;
     for (bytes) |c| if (!nameByte(c)) return false;

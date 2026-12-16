@@ -177,7 +177,6 @@ pub const Parser = struct {
         assert(p.toks.len > 0);
         const t = p.toks[p.i];
         if (p.i + 1 < p.toks.len) p.i += 1;
-        assert(p.i < p.toks.len);
         return t;
     }
 
@@ -277,6 +276,7 @@ pub const Parser = struct {
             try p.reduce();
         }
         if (p.out.items.len != 1) return error.Syntax;
+        assert(p.out.items.len == 1);
         return .{
             .nodes = p.nodes.items,
             .lists = p.lists.items,
@@ -315,6 +315,7 @@ pub const Parser = struct {
         };
         o.items.deinit(p.a);
         try p.out.append(p.a, n);
+        assert(p.out.items.len > 0);
     }
 
     fn binary(p: *Parser, tag: Tag, lhs: u32, rhs: u32) Error!u32 {
@@ -500,6 +501,7 @@ pub const Parser = struct {
                 const t = p.take();
                 if (t.tag == .variable) {
                     try params.append(p.a, try std.mem.concat(p.a, u8, &.{ "$", t.text }));
+                    assert(params.items.len > 0);
                 } else if (t.tag == .ident) {
                     try params.append(p.a, t.text);
                 } else return error.Syntax;
@@ -673,6 +675,7 @@ pub const Parser = struct {
             'h' => {
                 if (m.kind != .if_cond) return error.Syntax;
                 try m.items.append(p.a, value);
+                assert(m.items.items.len > 0);
                 m.kind = .if_then;
             },
             'l' => {
@@ -759,6 +762,7 @@ pub const Parser = struct {
                 const value = try p.popOutAbove();
                 const mm = p.nearestMarker().?;
                 try mm.items.append(p.a, value);
+                assert(mm.items.items.len > 0);
                 const n = try p.call(mm.s, mm.items.items);
                 _ = p.ops.pop();
                 try p.operand(n);
@@ -783,6 +787,7 @@ pub const Parser = struct {
         const parts = m.items.items;
         if (m.tag == .star) {
             if (parts.len != 2) return error.Syntax;
+            assert(parts.len == 2);
             return p.node(.{ .kind = .reduce, .a = m.a, .b = parts[0], .c = parts[1], .d = m.b });
         }
         if (parts.len != 2 and parts.len != 3) return error.Syntax;
@@ -836,6 +841,7 @@ pub const Parser = struct {
             if (p.peek() != .alt_destructure) break;
             _ = p.take();
             try alts.append(p.a, try p.parsePattern());
+            assert(alts.items.len > 0);
         }
         _ = try p.expect(.pipe);
         try p.pushOp(.{ .kind = .as, .prec = prec.pipe, .a = source, .b = pat, .items = alts });
@@ -866,6 +872,7 @@ pub const Parser = struct {
         const nul = try p.node(.{ .kind = .literal });
         var work: std.ArrayList(u32) = .empty;
         try work.append(p.a, first);
+        assert(work.items.len > 0);
         try work.appendSlice(p.a, rest);
         for (0..p.patterns.items.len * 4 + 8) |_| {
             const i = work.pop() orelse break;
@@ -898,6 +905,7 @@ pub const Parser = struct {
         const value = try p.popOutAbove();
         const mm = p.nearestMarker().?;
         try mm.items.append(p.a, value);
+        assert(mm.items.items.len > 0);
         try mm.items.append(p.a, try p.literalString(text));
         if (!end) {
             p.expecting = true;

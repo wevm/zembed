@@ -26,6 +26,8 @@ pub fn parse(args: []const []const u8) ?u64 {
         else
             std.fmt.parseInt(u32, value[0..dot], 10) catch return null;
         if (whole > 86400) return null;
+        assert(whole <= 86400);
+        assert(whole <= 86400);
         var ns: u64 = @as(u64, whole) * 1_000_000_000;
         if (dot < value.len) {
             const fraction = value[dot + 1 ..];

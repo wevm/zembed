@@ -62,6 +62,7 @@ pub const Run = struct {
     fn pipeline(self: *Run, group: []const grammar.Command) Error!void {
         assert(group.len > 1);
         if (group.len >= 16) return error.Limit;
+        assert(group.len < 16);
         self.mark = @intCast(self.fixed.end_index);
         const job = try self.launch(group);
         while (job.step()) {

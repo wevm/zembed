@@ -54,6 +54,7 @@ fn ignored(sh: *Shell, line: Bytes) Error!bool {
     var it = std.mem.splitScalar(u8, value, ':');
     while (it.next()) |text| {
         if (text.len == 0) continue;
+        assert(text.len != 0);
         if (std.mem.eql(u8, text, "&")) {
             const items = sh.history.lines.items;
             if (items.len > 0 and std.mem.eql(u8, items[items.len - 1], line)) return true;
@@ -71,6 +72,7 @@ pub fn record(sh: *Shell, line: Bytes) Error!void {
     assert(sh.timeout_count <= interp.max_timeouts);
     const list = &sh.history;
     if (line.len == 0) return;
+    assert(line.len != 0);
     if (control(sh, "ignorespace") and line[0] == ' ') return;
     const items = list.lines.items;
     if (control(sh, "ignoredups") and items.len > 0 and std.mem.eql(u8, items[items.len - 1], line))
@@ -102,6 +104,7 @@ fn add(sh: *Shell, line: Bytes) Error!void {
 pub fn load(sh: *Shell) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     if (sh.history.lines.items.len > 0) return;
+    assert(sh.history.lines.items.len <= 0);
     const path = sh.scalar("HISTFILE") orelse return;
     if (path.len == 0) return;
     const data = sh.readPath(sh.alloc(), path) catch return;
@@ -149,6 +152,7 @@ fn appendNew(sh: *Shell, path: Bytes) Error!void {
     const from = @min(sh.history.appended, items.len);
     for (items[from..]) |l| {
         try out.appendSlice(a, l);
+        assert(out.items.len >= l.len);
         try out.append(a, '\n');
     }
     if (out.items.len > 0) {
@@ -253,6 +257,7 @@ pub fn builtin(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (r.clear) {
         for (sh.history.lines.items) |l| sh.gpa.free(l);
         sh.history.lines.clearRetainingCapacity();
+        assert(sh.history.lines.items.len == 0);
         sh.history.appended = 0;
         if (r.file_op == 0) return 0;
     }
@@ -321,6 +326,7 @@ fn fileOp(sh: *Shell, r: Request) Error!u8 {
     assert(sh.timeout_count <= interp.max_timeouts);
     const path = if (r.rest.len > 0) r.rest[0] else sh.scalar("HISTFILE") orelse "";
     if (path.len == 0) return 0;
+    assert(path.len != 0);
     switch (r.file_op) {
         'w' => try writeAll(sh, path),
         'a' => try appendNew(sh, path),
@@ -383,6 +389,7 @@ fn event(sh: *Shell, spec: Bytes) ?Bytes {
     assert(sh.timeout_count <= interp.max_timeouts);
     const items = sh.history.lines.items;
     if (items.len == 0) return null;
+    assert(items.len != 0);
     if (std.mem.eql(u8, spec, "!")) return items[items.len - 1];
     if (std.fmt.parseInt(i64, spec, 10)) |n| {
         const count: i64 = @intCast(items.len);
@@ -416,6 +423,7 @@ pub fn expandLine(sh: *Shell, line: Bytes) Error!?Bytes {
             next != '(' and next != '\t';
         if (!open) {
             try out.append(a, c);
+            assert(out.items.len > 0);
             i += 1;
             continue;
         }
@@ -471,6 +479,7 @@ fn fcList(sh: *Shell, rest: []const Bytes, numbers: bool, reverse: bool) Error!u
     assert(sh.timeout_count <= interp.max_timeouts);
     const all = sh.history.lines.items;
     if (all.len < 2) return 0;
+    assert(all.len >= 2);
     const items = all[0 .. all.len - 1];
     const count: i64 = @intCast(items.len);
     const base: i64 = sh.history.base;
@@ -522,6 +531,7 @@ fn rerun(sh: *Shell, rest: []const Bytes) Error!?u8 {
     assert(sh.timeout_count <= interp.max_timeouts);
     const items = sh.history.lines.items;
     if (items.len < 2) return 1;
+    assert(items.len >= 2);
     const count: i64 = @intCast(items.len - 1);
     var k: u32 = 0;
     var from: Bytes = "";

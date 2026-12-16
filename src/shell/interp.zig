@@ -149,6 +149,7 @@ pub const Env = struct {
     script: bool = false,
 
     fn clone(self: *const Env, gpa: Allocator) Error!Env {
+        assert(self.positional.items.len <= max_len);
         var out: Env = .{
             .vars = try self.vars.clone(gpa),
             .cwd = try gpa.dupe(u8, self.cwd),
@@ -179,6 +180,8 @@ pub const Env = struct {
     }
 
     fn deinit(self: *Env, gpa: Allocator) void {
+        assert(self.positional.items.len <= max_len);
+        assert(self.cwd.len <= max_len);
         self.vars.deinit();
         var fit = self.functions.keyIterator();
         while (fit.next()) |k| gpa.free(k.*);
@@ -404,6 +407,7 @@ pub const Shell = struct {
     pub fn write(sh: *Shell, fd: u32, bytes: Bytes) Error!void {
         assert(fd < max_fd);
         if (bytes.len == 0) return;
+        assert(bytes.len != 0);
         const open = sh.env.fds[fd] orelse return;
         const o = switch (open) {
             .out => |o| o,
@@ -500,6 +504,7 @@ pub const Shell = struct {
                 continue;
             }
             try parts.append(a, part);
+            assert(parts.items.len > 0);
         }
         const joined = try std.mem.join(a, "/", parts.items);
         return std.mem.concat(a, u8, &.{ "/", joined });
@@ -718,12 +723,14 @@ pub const Shell = struct {
         };
         const s = found orelse return .{};
         const list = try a.alloc(Bytes, 1);
+        assert(list.len == 1);
         list[0] = s;
         return .{ .list = list, .set = true };
     }
     fn one(a: Allocator, s: Bytes) Error!expand.Val {
         assert(s.len <= max_len);
         const list = try a.alloc(Bytes, 1);
+        assert(list.len == 1);
         list[0] = s;
         return .{ .list = list, .set = true };
     }
@@ -786,6 +793,7 @@ pub const Shell = struct {
             switch (sh.frames.items[k].kind) {
                 .call => |c| if (!c.hidden) {
                     try l.append(a, .{ .name = c.name, .file = c.file, .line = c.line });
+                    assert(l.items.len > 0);
                 },
                 .program => |p| if (p.kind == .source) {
                     try l.append(a, .{ .name = "source", .file = p.file, .line = p.line });
@@ -896,6 +904,7 @@ pub const Shell = struct {
         };
         var m: arithmetic.Machine = .{ .arena = a, .env = env };
         const expr = std.mem.trimStart(u8, text, " \t\n");
+        assert(expr.len <= text.len);
         return m.eval(expr) catch |e| switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             error.Limit => error.Limit,
@@ -951,6 +960,7 @@ pub const Shell = struct {
         }
         if (attrs.upper or attrs.lower or attrs.capitalize) {
             const copy = try a.dupe(u8, value);
+            assert(copy.len == value.len);
             for (copy, 0..) |*c, i| {
                 const up = attrs.upper or (attrs.capitalize and i == 0);
                 c.* = if (up) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
@@ -1077,6 +1087,7 @@ pub const Shell = struct {
             ),
             .indexed => |l| for (l.items) |e| {
                 try list.append(a, try a.print("{d}", .{e.key}));
+                assert(list.items.len > 0);
                 try list.append(a, if (letter == 'K') try dquote(a, e.value) else e.value);
             },
             .assoc => |l| for (l.items) |p| {
@@ -1096,7 +1107,7 @@ pub const Shell = struct {
         }
         const mark: u32 = @intCast(sh.temp.end_index);
         try sh.frames.append(sh.gpa, .{ .mark = mark, .cond = sh.cond, .kind = kind });
-        assert(sh.frames.items.len <= max_frames);
+        assert(sh.frames.items.len > 0);
     }
 
     fn topFrame(sh: *Shell) *Frame {
@@ -1304,6 +1315,7 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         while (sh.frames.items.len > 0) {
             if (sh.fuel == 0) return error.Limit;
+            assert(sh.fuel != 0);
             sh.fuel -= 1;
             if (sh.unwind != null) {
                 sh.unwindStep();
@@ -1503,6 +1515,7 @@ pub const Shell = struct {
         }
         if (!sh.env.options.history or end) return;
         const entry = std.mem.trim(u8, text, "\n");
+        assert(entry.len <= text.len);
         if (std.mem.trim(u8, entry, " \t").len == 0) return;
         try history.record(sh, try joinLines(a, entry));
     }
@@ -1518,6 +1531,7 @@ pub const Shell = struct {
         while (it.next()) |line| {
             if (out.items.len > 0) {
                 const t = std.mem.trimEnd(u8, prev, " \t");
+                assert(t.len <= prev.len);
                 const words = [_]Bytes{ "do", "then", "else", "{", "|", "&&", "||", "in", "(" };
                 const joins = for (words) |k| {
                     if (std.mem.endsWith(u8, t, k)) break true;
@@ -1539,6 +1553,7 @@ pub const Shell = struct {
         const src = p.parser.lex.src;
         const at = p.parser.lex.i;
         if (at >= src.len) return;
+        assert(at < src.len);
         const eol = std.mem.findScalarPos(u8, src, at, '\n') orelse src.len;
         const line = src[at..eol];
         const expanded = history.expandLine(sh, line) catch {
@@ -1574,6 +1589,7 @@ pub const Shell = struct {
                 sub[2 .. sub.len - 1];
             const r = try sh.runSync(a, body, "");
             try subs.append(a, .{ .at = @intFromPtr(sub.ptr), .text = r.stdout });
+            assert(subs.items.len > 0);
         }
         assert(subs.items.len == list.items.len);
         return expand.string(sh, a, subs.items, decoded, .{ .mode = .heredoc }) catch |e|
@@ -1693,6 +1709,7 @@ pub const Shell = struct {
             l.i = l.end;
         }
         if (l.i >= l.cmds.len) return sh.pop();
+        assert(l.i < l.cmds.len);
         var j = l.i;
         while (j + 1 < l.cmds.len and (l.cmds[j].next == .pipe or l.cmds[j].next == .pipe_both)) {
             j += 1;
@@ -1724,6 +1741,7 @@ pub const Shell = struct {
         var p = &sh.frames.items[index].kind.pipeline;
         if (p.k > 0) {
             try p.statuses.append(sh.alloc(), sh.status);
+            assert(p.statuses.items.len > 0);
             if (p.input) |i| sh.freeIn(i);
             p.input = null;
             if (p.out) |o| {
@@ -1937,11 +1955,11 @@ pub const Shell = struct {
         if (std.mem.eql(u8, path, "/dev/null")) return;
         if (devFd(path)) |fd| {
             if (fd >= max_fd) return error.NotFound;
+            assert(fd < max_fd);
             return sh.write(fd, data);
         }
         if (sh.isDir(sh.alloc(), path)) return error.IsDirectory;
         _ = try sh.fileOp(if (append) .append else .put, path, data);
-        assert(path.len > 0);
     }
 
     fn devFd(path: Bytes) ?u32 {
@@ -1966,6 +1984,7 @@ pub const Shell = struct {
         if (std.mem.eql(u8, path, "/dev/zero")) return a.alloc(u8, 1 << 20) catch |e| e;
         if (devFd(path)) |fd| {
             if (fd >= max_fd) return error.NotFound;
+            assert(fd < max_fd);
             const open = sh.env.fds[fd] orelse return error.NotFound;
             const in = switch (open) {
                 .in => |i| i,
@@ -2220,6 +2239,7 @@ pub const Shell = struct {
                 x.index += 1;
                 x.step = 0;
                 if (x.index < clauses.len) return;
+                assert(x.index >= clauses.len);
                 if (otherwise) |body| {
                     x.step = 2;
                     return sh.push(.{ .list = .{ .cmds = body } });
@@ -2285,6 +2305,7 @@ pub const Shell = struct {
         const y = sh.execAt(index);
         sh.temp.end_index = y.mark;
         if (y.index >= y.items.len) return sh.pop();
+        assert(y.index < y.items.len);
         const item = y.items[y.index];
         y.index += 1;
         const ref = if (sh.env.vars.get(f.name)) |v| v.attrs.nameref else false;
@@ -2358,6 +2379,7 @@ pub const Shell = struct {
         if (x.step == 0) {
             const subject = try expand.string(sh, a, x.subs.items, word.raw, .{});
             const list = try a.alloc(Bytes, 1);
+            assert(list.len == 1);
             list[0] = subject;
             x.items = list;
             x.step = 1;
@@ -2394,6 +2416,7 @@ pub const Shell = struct {
         assert(raw.len <= max_len);
         var i: u32 = 0;
         while (i < raw.len and (std.ascii.isAlphanumeric(raw[i]) or raw[i] == '_')) i += 1;
+        assert(i <= raw.len);
         if (i == 0 or std.ascii.isDigit(raw[0])) return null;
         if (i < raw.len and raw[i] == '[') {
             var depth: u32 = 0;
@@ -2445,6 +2468,7 @@ pub const Shell = struct {
             _ = try sh.env.vars.local(name);
         }
         const value_raw = raw[eq + 1 ..];
+        assert(value_raw.len <= raw.len);
         const array = key == null and value_raw.len >= 2 and value_raw[0] == '(' and
             value_raw[value_raw.len - 1] == ')';
         if (array) {
@@ -2499,6 +2523,7 @@ pub const Shell = struct {
                 };
                 const value = blk: {
                     if (item.key != null) break :blk item.value;
+                    assert(item.key == null);
                     break :blk if (k < values.len) values[k].value else "";
                 };
                 try sh.env.vars.setKey(v, key, try sh.transform(v.attrs, value));
@@ -2576,6 +2601,7 @@ pub const Shell = struct {
         const words = x.cmd.kind.simple;
         var k: u32 = 0;
         while (k < words.len and assignEq(words[k].raw) != null) k += 1;
+        assert(k <= words.len);
         const assigns = words[0..k];
         const rest = words[k..];
         const declaration = rest.len > 0 and builtins.declaration_names.has(rest[0].raw) and
@@ -2680,6 +2706,7 @@ pub const Shell = struct {
             }
             if (sh.exists(a, name)) {
                 const args = try a.alloc(Bytes, argv.len);
+                assert(args.len == argv.len);
                 @memcpy(args, argv);
                 return sh.nestedShell(index, args);
             }
@@ -2818,6 +2845,7 @@ pub const Shell = struct {
                 if (std.mem.eql(u8, arg, "-") or (arg.len > 1 and arg[0] == '-')) continue;
                 const data = sh.readPath(a, arg) catch continue;
                 try entries.append(a, .{ .name = arg, .value = data });
+                assert(entries.items.len > 0);
             }
             stdin = sh.takeInput();
         } else if (utils.inputFile(name, args)) |path| {
@@ -2883,6 +2911,7 @@ pub const Shell = struct {
         if (sh.env.functions.get(name)) |old| if (std.mem.eql(u8, old.source, source)) return;
         const a = sh.ast.allocator();
         const text = try a.dupe(u8, source);
+        assert(text.len == source.len);
         var parser = syntax.Parser.init(a, text);
         parser.extglob = sh.env.options.extglob;
         parser.lex.line = sh.line;
@@ -3104,6 +3133,7 @@ pub const Shell = struct {
         const arg = args[i.*];
         assert(std.mem.startsWith(u8, arg, "--"));
         const long = arg[2..];
+        assert(long.len <= arg.len);
         if (!long_options.has(long)) {
             _ = try sh.badOption(arg);
             return false;
@@ -3241,6 +3271,7 @@ pub const Shell = struct {
             v.attrs.exported = true;
         }
         const cwd = try gpa.dupe(u8, sh.env.cwd);
+        assert(cwd.len == sh.env.cwd.len);
         const fds = sh.env.fds;
         sh.env.deinit(gpa);
         sh.env = .{
@@ -3402,6 +3433,7 @@ fn backtick(a: Allocator, body: Bytes) Error!Bytes {
             i += 1;
         }
         try o.append(a, body[i]);
+        assert(o.items.len > 0);
     }
     assert(o.items.len <= body.len);
     return o.items;
@@ -3426,6 +3458,7 @@ fn scanSubs(a: Allocator, raw: Bytes, list: *std.ArrayList(Bytes), heredoc: bool
         } else if (c == '`' or (c == '$' and n == '(' and third != '(')) {
             const end = syntax.skipOne(raw, i, dq or heredoc) catch return;
             try list.append(a, raw[i..end]);
+            assert(list.items.len > 0);
             i = end;
         } else if ((c == '<' or c == '>') and n == '(' and !dq and !heredoc) {
             const end = syntax.balanced(raw, i + 1) catch return;
@@ -3448,6 +3481,8 @@ fn keyed(raw: Bytes) ?u32 {
         if (raw[i] == ']') {
             depth -= 1;
             if (depth == 0) break;
+            assert(depth != 0);
+            assert(depth != 0);
         }
         i = syntax.skipOne(raw, i, false) catch return null;
     }
@@ -3461,6 +3496,7 @@ fn keyed(raw: Bytes) ?u32 {
 pub fn traceWord(a: Allocator, w: Bytes) Error!Bytes {
     assert(w.len <= max_len);
     if (w.len == 0) return "''";
+    assert(w.len != 0);
     var plain = true;
     for (w) |c| {
         const ok = std.ascii.isAlphanumeric(c) or std.mem.findScalar(u8, "_./-+=:,@%^", c) != null;

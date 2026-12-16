@@ -39,6 +39,7 @@ pub const Builder = struct {
     fields: std.ArrayList(Field) = .empty,
 
     fn top(b: *Builder, a: Allocator) Error!*Field {
+        assert(b.fields.items.len <= max_len);
         if (b.fields.items.len == 0) try b.fields.append(a, .{});
         assert(b.fields.items.len > 0);
         return &b.fields.items[b.fields.items.len - 1];
@@ -53,11 +54,13 @@ pub const Builder = struct {
     }
 
     fn keep(b: *Builder, a: Allocator) Error!void {
+        assert(b.fields.items.len <= max_len);
         const f = try b.top(a);
         f.kept = true;
     }
 
     fn brk(b: *Builder, a: Allocator) Error!void {
+        assert(b.fields.items.len <= max_len);
         _ = try b.top(a);
         try b.fields.append(a, .{});
         assert(b.fields.items.len >= 2);
@@ -65,7 +68,9 @@ pub const Builder = struct {
 
     /// Joins every field with a space, as a word expanded where no splitting happens.
     fn joined(b: *const Builder, a: Allocator) Error!Field {
+        assert(b.fields.items.len <= max_len);
         if (b.fields.items.len == 1) return b.fields.items[0];
+        assert(b.fields.items.len != 1);
         var out: Field = .{};
         for (b.fields.items, 0..) |f, k| {
             if (k > 0) {
@@ -157,8 +162,8 @@ pub const Expander = struct {
     fn push(e: *Expander, t: Task) Error!void {
         assert(e.tasks.items.len <= max_tasks);
         if (e.tasks.items.len >= max_tasks) return error.Limit;
+        assert(e.tasks.items.len < max_tasks);
         try e.tasks.append(e.a, t);
-        assert(e.tasks.items.len <= max_tasks);
     }
 
     /// Expands `raw` into builder `out`, with every nested task, before it returns.
@@ -169,6 +174,7 @@ pub const Expander = struct {
         try e.push(.{ .word = w });
         for (0..1 << 24) |_| {
             if (e.tasks.items.len == floor) return;
+            assert(e.tasks.items.len != floor);
             const t = &e.tasks.items[e.tasks.items.len - 1];
             switch (t.*) {
                 .word => try stepWord(e, @intCast(e.tasks.items.len - 1)),
@@ -197,9 +203,9 @@ fn isNameChar(c: u8) bool {
 
 fn nameEnd(raw: Bytes, start: u32) u32 {
     assert(raw.len <= max_len);
-    assert(raw.len <= max_len);
     var j = start;
     while (j < raw.len and isNameChar(raw[j])) j += 1;
+    assert(j <= raw.len);
     return j;
 }
 
@@ -285,6 +291,7 @@ fn wordChar(e: *Expander, index: u32) Error!bool {
     }
     var j = i + 1;
     while (j < raw.len and !wordSpecial(raw[j], dq)) j += 1;
+    assert(j <= raw.len);
     try bld(e, t.out).add(e.a, raw[i..j], litFlag(dq));
     t.i = j;
     return false;
@@ -322,6 +329,7 @@ fn backslash(e: *Expander, t: *WordTask, dq: bool) Error!bool {
 
 fn tildeStart(t: *const WordTask) bool {
     if (t.i == 0) return true;
+    assert(t.i != 0);
     return t.assign and t.raw[t.i - 1] == ':';
 }
 
@@ -337,6 +345,7 @@ fn tilde(e: *Expander, t: *WordTask) Error!bool {
         }
     }
     const user = raw[t.i + 1 .. j];
+    assert(user.len <= raw.len);
     const dir: ?Bytes = blk: {
         if (user.len == 0) break :blk e.sh.scalar("HOME") orelse "/work/home";
         if (std.mem.eql(u8, user, "+")) break :blk e.sh.scalar("PWD");
@@ -444,6 +453,7 @@ fn dollarOpen(e: *Expander, index: u32) Error!bool {
         return true;
     }
     const inner = raw[i + 2 .. end - 1];
+    assert(inner.len <= raw.len);
     const spec = parseSpec(inner) orelse return badSub(e, raw[i..end]);
     try e.push(.{ .param = .{ .spec = spec, .out = t.out, .dq = dq } });
     return true;
@@ -487,6 +497,7 @@ fn emit(e: *Expander, index: u32, dq: bool, v: Val) Error!bool {
     const separate = e.mode == .fields and (!dq or !v.star);
     if (separate) {
         if (v.list.len == 0) return dq;
+        assert(v.list.len != 0);
         for (v.list, 0..) |s, k| {
             if (k > 0) try bld(e, index).brk(e.a);
             try bld(e, index).add(e.a, s, flag);
@@ -539,6 +550,7 @@ fn heredocChar(e: *Expander, index: u32) Error!bool {
     }
     var j = i + 1;
     while (j < raw.len and std.mem.findScalar(u8, "\\$`", raw[j]) == null) j += 1;
+    assert(j <= raw.len);
     try bld(e, t.out).add(e.a, raw[i..j], quoted);
     t.i = j;
     assert(t.i <= raw.len);
@@ -559,6 +571,7 @@ pub fn ansi(a: Allocator, text: Bytes) Error!Bytes {
         i += 1;
         if (c != '\\' or i >= text.len) {
             try o.append(a, c);
+            assert(o.items.len > 0);
             continue;
         }
         const n = text[i];
@@ -597,6 +610,7 @@ fn ansiNumeric(a: Allocator, o: *std.ArrayList(u8), text: Bytes, at: u32, n: u8)
                 i += 1;
             }
             try o.append(a, @truncate(v));
+            assert(o.items.len > 0);
         },
         'x', 'u', 'U' => {
             const max: u32 = switch (n) {
@@ -645,8 +659,8 @@ const operators = [_]Bytes{
 
 fn nameAt(inner: Bytes, i: u32) u32 {
     assert(inner.len <= max_len);
-    assert(inner.len <= max_len);
     if (i >= inner.len) return i;
+    assert(i < inner.len);
     const c = inner[i];
     if (isNameStart(c)) return nameEnd(inner, i);
     if (std.ascii.isDigit(c)) {
@@ -668,6 +682,7 @@ fn subEnd(inner: Bytes, i: u32) ?u32 {
             ']' => {
                 depth -= 1;
                 if (depth == 0) return j + 1;
+                assert(depth != 0);
             },
             else => {},
         }
@@ -679,7 +694,6 @@ fn subEnd(inner: Bytes, i: u32) ?u32 {
 /// Returns the index of the first `sep` outside quotes and substitutions.
 fn topSplit(arg: Bytes, sep: u8) ?u32 {
     assert(arg.len <= max_len);
-    assert(arg.len <= max_len);
     var j: u32 = 0;
     while (j < arg.len) {
         if (arg[j] == sep) return j;
@@ -690,10 +704,10 @@ fn topSplit(arg: Bytes, sep: u8) ?u32 {
 
 fn parseSpec(inner: Bytes) ?Spec {
     assert(inner.len <= max_len);
-    assert(inner.len <= max_len);
     var s: Spec = .{ .name = "", .text = inner };
     var i: u32 = 0;
     if (inner.len == 0) return null;
+    assert(inner.len != 0);
     if (inner[0] == '#' and inner.len > 1) {
         const j = nameAt(inner, 1);
         var k = j;
@@ -722,6 +736,7 @@ fn operator(spec: Spec, rest: Bytes) ?Spec {
     assert(rest.len <= max_len);
     var s = spec;
     if (rest.len == 0) return s;
+    assert(rest.len != 0);
     if (s.length) return null;
     if (s.indirect and s.sub == null and (std.mem.eql(
         u8,
@@ -757,8 +772,8 @@ fn operator(spec: Spec, rest: Bytes) ?Spec {
 
 fn one(a: Allocator, text: Bytes) Error!Val {
     assert(text.len <= max_len);
-    assert(text.len <= max_len);
     const list = try a.alloc(Bytes, 1);
+    assert(list.len == 1);
     list[0] = text;
     return .{ .list = list, .set = true };
 }
@@ -770,6 +785,7 @@ fn lookup(e: *Expander, name: Bytes, key: ?Bytes) Error!Val {
     if (std.ascii.isDigit(name[0])) {
         const n = std.fmt.parseInt(u32, name, 10) catch std.math.maxInt(u32);
         if (n == 0) return one(e.a, sh.env.arg0);
+        assert(n != 0);
         const pos = sh.env.positional.items;
         if (n > pos.len) return .{};
         return one(e.a, pos[n - 1]);
@@ -881,6 +897,7 @@ fn resolve(e: *Expander, index: u32) Error!void {
 fn isNull(v: Val) bool {
     if (!v.array) return v.list.len == 0 or v.list[0].len == 0;
     if (v.list.len == 0) return true;
+    assert(v.list.len != 0);
     return v.list.len == 1 and v.list[0].len == 0;
 }
 
@@ -969,6 +986,7 @@ fn indirect(e: *Expander, spec: Spec, key: ?Bytes) Error!Val {
         return error.Expansion;
     }
     if (name_end == target.len) return lookup(e, target, null);
+    assert(name_end != target.len);
     if (target[name_end] != '[' or target[target.len - 1] != ']') {
         e.sh.report("{s}: invalid variable name", .{target});
         return error.Expansion;
@@ -1005,6 +1023,7 @@ fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
         return one(e.a, try e.a.print("{d}", .{chars(s)}));
     }
     if (spec.op.len == 0) return v;
+    assert(spec.op.len != 0);
     assert(spec.op[0] == '@');
     const letter = spec.arg[0];
     if (letter == 'a' or letter == 'A' or letter == 'K' or letter == 'k') {
@@ -1049,6 +1068,7 @@ fn transform(e: *Expander, s: Bytes, letter: u8) Error!Bytes {
         'P' => return e.sh.promptText(s),
         'U', 'L' => {
             const o = try e.a.dupe(u8, s);
+            assert(o.len == s.len);
             for (o) |*c| {
                 c.* = if (letter == 'U') std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
             }
@@ -1101,6 +1121,7 @@ pub fn ansiQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
         }
     }
     try o.append(a, '\'');
+    assert(o.items.len > 0);
     assert(o.items.len >= 3);
     return o.items;
 }
@@ -1153,6 +1174,7 @@ fn finishPattern(e: *Expander, index: u32) Error!void {
     if (std.mem.eql(u8, op, ":")) return finish(e, index, try substring(e, p));
     const pat = try compiled(e, p.tmp);
     const list = try e.a.alloc(Bytes, p.val.list.len);
+    assert(list.len == p.val.list.len);
     const nocase = false;
     for (p.val.list, list) |s, *o| o.* = switch (op[0]) {
         '#' => try removePrefix(e.a, pat, s, op.len == 2, nocase),
@@ -1184,7 +1206,6 @@ fn removePrefix(
 
 fn matchesFrom(a: Allocator, pat: glob.Pattern, s: Bytes, from: u32, nocase: bool) Error!bool {
     assert(s.len <= max_len);
-    assert(s.len <= max_len);
     var ends: std.ArrayList(u32) = .empty;
     try glob.endsOf(a, pat, s, from, nocase, &ends);
     return std.mem.findScalar(u32, ends.items, @intCast(s.len)) != null;
@@ -1198,7 +1219,6 @@ fn removeSuffix(
     nocase: bool,
 ) Error!Bytes {
     assert(s.len <= max_len);
-    assert(s.len <= max_len);
     const n: u32 = @intCast(s.len);
     var k: u32 = 0;
     while (k <= n) : (k += 1) {
@@ -1210,10 +1230,10 @@ fn removeSuffix(
 
 fn longestAt(a: Allocator, pat: glob.Pattern, s: Bytes, from: u32) Error!?u32 {
     assert(s.len <= max_len);
-    assert(s.len <= max_len);
     var ends: std.ArrayList(u32) = .empty;
     try glob.endsOf(a, pat, s, from, false, &ends);
     if (ends.items.len == 0) return null;
+    assert(ends.items.len != 0);
     var best = ends.items[0];
     for (ends.items) |x| best = @max(best, x);
     return best;
@@ -1260,6 +1280,7 @@ fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
         const end = if (done) null else try longestAt(e.a, pat, s, i);
         if (end == null or end.? == i) {
             try o.append(e.a, s[i]);
+            assert(o.items.len > 0);
             i += 1;
             continue;
         }
@@ -1301,6 +1322,7 @@ fn substring(e: *Expander, p: ParamTask) Error!Val {
         const positional = std.mem.eql(u8, p.spec.name, "@") or std.mem.eql(u8, p.spec.name, "*");
         if (positional) {
             const all = try e.a.alloc(Bytes, list.len + 1);
+            assert(all.len == list.len + 1);
             all[0] = e.sh.env.arg0;
             @memcpy(all[1..], list);
             list = all;
@@ -1361,7 +1383,6 @@ const Group = struct { open: u32, close: u32, commas: std.ArrayList(u32) };
 /// Finds the first brace group that expands: one with a comma or a sequence.
 fn braceGroup(a: Allocator, raw: Bytes, from: u32) Error!?Group {
     assert(raw.len <= max_len);
-    assert(raw.len <= max_len);
     var i = from;
     while (i < raw.len) {
         if (raw[i] != '{' or (i > 0 and raw[i - 1] == '$')) {
@@ -1381,6 +1402,8 @@ fn braceGroup(a: Allocator, raw: Bytes, from: u32) Error!?Group {
                 else => {},
             }
             if (depth == 0) break;
+            assert(depth != 0);
+            assert(depth != 0);
             j = syntax.skipOne(raw, j, false) catch return null;
         }
         if (depth == 0) {
@@ -1395,7 +1418,6 @@ fn braceGroup(a: Allocator, raw: Bytes, from: u32) Error!?Group {
 const Seq = struct { first: i64, last: i64, step: i64, width: u32, letters: bool };
 
 fn sequence(body: Bytes) ?Seq {
-    assert(body.len <= max_len);
     assert(body.len <= max_len);
     var parts = std.mem.splitSequence(u8, body, "..");
     const a = parts.next() orelse return null;
@@ -1426,11 +1448,14 @@ fn seqItems(a: Allocator, s: Seq, items: *std.ArrayList(Bytes)) Error!void {
         if (s.letters) {
             const c: u8 = @intCast(std.math.clamp(v, 0, 255));
             try items.append(a, try a.dupe(u8, &.{c}));
+            assert(items.items.len > 0);
+            assert(items.items.len > 0);
         } else {
             const digits = try a.print("{d}", .{@abs(v)});
             const sign: Bytes = if (v < 0) "-" else "";
             const pad = if (s.width > digits.len + sign.len) s.width - digits.len - sign.len else 0;
             const zeros = try a.alloc(u8, pad);
+            assert(zeros.len == pad);
             @memset(zeros, '0');
             try items.append(a, try std.mem.concat(a, u8, &.{ sign, zeros, digits }));
         }
@@ -1444,10 +1469,10 @@ fn seqItems(a: Allocator, s: Seq, items: *std.ArrayList(Bytes)) Error!void {
 /// Expands every brace group of a word, in order.
 pub fn braces(a: Allocator, raw: Bytes) Error![]const Bytes {
     assert(raw.len <= max_len);
-    assert(raw.len <= max_len);
     var done: std.ArrayList(Bytes) = .empty;
     var todo: std.ArrayList(Bytes) = .empty;
     try todo.append(a, raw);
+    assert(todo.items.len > 0);
     for (0..max_braces * 2) |_| {
         const word = todo.pop() orelse return done.items;
         const g = try braceGroup(a, word, 0) orelse {
@@ -1482,7 +1507,6 @@ pub fn braces(a: Allocator, raw: Bytes) Error![]const Bytes {
 
 fn isIfs(ifs: Bytes, c: u8, flag: u8) bool {
     assert(ifs.len <= max_len);
-    assert(ifs.len <= max_len);
     return flag & split != 0 and std.mem.findScalar(u8, ifs, c) != null;
 }
 
@@ -1500,6 +1524,7 @@ fn splitField(a: Allocator, ifs: Bytes, f: Field, o: *std.ArrayList(Field)) Erro
     while (i < bytes.len) {
         if (!isIfs(ifs, bytes[i], flags[i])) {
             try cur.bytes.append(a, bytes[i]);
+            assert(cur.bytes.items.len > 0);
             try cur.flags.append(a, flags[i]);
             i += 1;
             continue;
@@ -1520,6 +1545,7 @@ fn splitField(a: Allocator, ifs: Bytes, f: Field, o: *std.ArrayList(Field)) Erro
 
 fn quotedOf(a: Allocator, f: Field) Error![]bool {
     const q = try a.alloc(bool, f.bytes.items.len);
+    assert(q.len == f.bytes.items.len);
     for (f.flags.items, q) |flag, *b| b.* = flag & quoted != 0;
     return q;
 }
@@ -1539,6 +1565,7 @@ fn pathnames(e: *Expander, f: Field) Error!?[]const Bytes {
     const q = try quotedOf(a, f);
     var paths: std.ArrayList(Bytes) = .empty;
     try paths.append(a, if (bytes.len > 0 and bytes[0] == '/') "/" else "");
+    assert(paths.items.len > 0);
     var i: u32 = if (bytes.len > 0 and bytes[0] == '/') 1 else 0;
     var check = false;
     while (i <= bytes.len) {
@@ -1602,6 +1629,7 @@ fn matchDir(
             const path = try join(a, dir, name, dir_only);
             if (dir_only and !e.sh.isDir(a, path)) continue;
             try o.append(a, path);
+            assert(o.items.len > 0);
         }
     }
     assert(o.items.len >= 0);
@@ -1622,6 +1650,7 @@ fn wordFields(e: *Expander, raw: Bytes, o: *std.ArrayList(Bytes)) Error!void {
         const q = try quotedOf(e.a, f);
         if (opts.noglob or !glob.special(f.bytes.items, q, opts.extglob)) {
             try o.append(e.a, f.bytes.items);
+            assert(o.items.len > 0);
             continue;
         }
         if (try pathnames(e, f)) |found| {

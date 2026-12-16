@@ -37,6 +37,7 @@ pub fn sprintf(
         const c = fmt[i];
         if (c != '%') {
             try out.append(a, c);
+            assert(out.items.len > 0);
             i += 1;
             continue;
         }
@@ -98,6 +99,7 @@ fn conversion(
         spec.precision = p;
     }
     while (i < fmt.len and std.mem.findScalar(u8, "hlLqjzt", fmt[i]) != null) i += 1;
+    assert(i <= fmt.len);
     if (i >= fmt.len) {
         try out.appendSlice(a, fmt[at..]);
         return @intCast(fmt.len);
@@ -123,6 +125,7 @@ fn digits(fmt: Bytes, from: u32, n: *u32) u32 {
 }
 
 fn convert(a: Allocator, spec: Spec, conv: u8, arg: Value, options: Options) Allocator.Error!Bytes {
+    assert(arg.s.len <= max_len);
     switch (conv) {
         's' => {
             const s = try value.toStr(a, arg, options.convfmt);
@@ -186,6 +189,7 @@ fn precise(a: Allocator, spec: Spec, text: Bytes) Allocator.Error!Bytes {
     const p = spec.precision orelse return text;
     if (p == 0 and std.mem.eql(u8, text, "0")) return "";
     if (text.len >= p) return text;
+    assert(text.len < p);
     const zeros = try a.alloc(u8, p - text.len);
     @memset(zeros, '0');
     return std.mem.concat(a, u8, &.{ zeros, text });
@@ -237,6 +241,8 @@ fn pad(
     else
         body.len;
     if (len >= spec.width) return out.appendSlice(a, body);
+    assert(len < spec.width);
+    assert(len < spec.width);
     const fill = spec.width - len;
     if (spec.left) {
         try out.appendSlice(a, body);

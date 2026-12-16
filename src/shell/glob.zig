@@ -100,6 +100,8 @@ fn tokenize(
         if (!q and c == '\\' and i + 1 < text.len) {
             const d = decode(text, i + 1);
             try out.append(arena, .{ .char = d.c });
+            assert(out.items.len > 0);
+            assert(out.items.len > 0);
             i += 1 + d.len;
             continue;
         }
@@ -174,6 +176,8 @@ fn bracket(
         if (!q and std.mem.startsWith(u8, text[i..], "[:")) {
             if (std.mem.find(u8, text[i + 2 ..], ":]")) |e| {
                 try names.append(arena, text[i + 2 .. i + 2 + e]);
+                assert(names.items.len > 0);
+                assert(names.items.len > 0);
                 i += @intCast(e + 4);
                 continue;
             }
@@ -252,6 +256,7 @@ fn postfix(arena: Allocator, toks: []const Tok) Error![]Post {
             if (natom > 1) {
                 natom -= 1;
                 try out.append(arena, .cat);
+                assert(out.items.len > 0);
             }
             try stack.append(arena, .{ .nalt = nalt, .natom = natom, .op = op });
             nalt = 0;
@@ -309,6 +314,7 @@ pub fn compile(arena: Allocator, text: Bytes, quoted: ?[]const bool, extglob: bo
     var whole = frags.pop() orelse return error.Limit;
     assert(frags.items.len == 0);
     try states.append(arena, .match);
+    assert(states.items.len > 0);
     patch(states.items, whole.outs.items, @intCast(states.items.len - 1));
     whole.outs.clearRetainingCapacity();
     return .{
@@ -339,12 +345,14 @@ fn patch(states: []State, outs: []const u32, to: u32) void {
 fn add(arena: Allocator, states: *std.ArrayList(State), s: State) Error!u32 {
     if (states.items.len >= 1 << 20) return error.Limit;
     try states.append(arena, s);
+    assert(states.items.len > 0);
     return @intCast(states.items.len - 1);
 }
 
 fn single(arena: Allocator, at: u32, slot: u32) Error!std.ArrayList(u32) {
     var outs: std.ArrayList(u32) = .empty;
     try outs.append(arena, at * 2 + slot);
+    assert(outs.items.len > 0);
     return outs;
 }
 
@@ -369,11 +377,14 @@ fn build(
                 else => unreachable,
             };
             try frags.append(arena, .{ .start = s, .outs = try single(arena, s, 0) });
+            assert(frags.items.len > 0);
+            assert(frags.items.len > 0);
         },
         .empty => {
             const s = try add(arena, states, .{ .split = .{ 0, 0 } });
             var outs = try single(arena, s, 0);
             try outs.append(arena, s * 2 + 1);
+            assert(outs.items.len > 0);
             try frags.append(arena, .{ .start = s, .outs = outs });
         },
         .cat => {
@@ -406,6 +417,8 @@ fn group(
         '?' => {
             const s = try add(arena, states, .{ .split = .{ e.start, 0 } });
             try e.outs.append(arena, s * 2 + 1);
+            assert(e.outs.items.len > 0);
+            assert(e.outs.items.len > 0);
             return frags.append(arena, .{ .start = s, .outs = e.outs });
         },
         '*', '+' => {
@@ -426,6 +439,7 @@ fn group(
 
 fn sameChar(a: Char, b: Char, nocase: bool) bool {
     if (a == b) return true;
+    assert(a != b);
     if (!nocase or a >= 128 or b >= 128) return false;
     return std.ascii.toLower(@intCast(a)) == std.ascii.toLower(@intCast(b));
 }
@@ -437,7 +451,10 @@ const Set = struct {
     generation: u32 = 1,
 
     fn reset(set: *Set) void {
+        assert(set.list.items.len <= set.marks.len);
+        assert(set.generation > 0);
         set.list.clearRetainingCapacity();
+        assert(set.list.items.len == 0);
         set.generation += 1;
     }
 };
@@ -457,7 +474,10 @@ const Run = struct {
 
     /// Adds `start` and every state its empty moves reach to `set`.
     fn close(r: *Run, set: *Set, start: u32, pos: u32, ends: *std.ArrayList(u32)) Error!void {
+        assert(r.s.len <= max_len);
+        assert(r.work.items.len <= max_len);
         r.work.clearRetainingCapacity();
+        assert(r.work.items.len == 0);
         try r.work.append(r.arena, start);
         while (r.work.pop()) |id| {
             if (set.marks[id] == set.generation) continue;
@@ -477,6 +497,8 @@ const Run = struct {
 
     /// Schedules `out` at every later position the inner automaton does not reach.
     fn negated(r: *Run, sub: u32, out: u32, pos: u32) Error!void {
+        assert(r.s.len <= max_len);
+        assert(r.work.items.len <= max_len);
         var inner: Run = .{
             .arena = r.arena,
             .p = r.p,
@@ -493,11 +515,14 @@ const Run = struct {
                 .{ .pos = i, .state = out },
             );
             if (i >= r.s.len) break;
+            assert(i < r.s.len);
             i += decode(r.s, i).len;
         }
     }
 
     fn accepts(r: *Run, id: u32, c: Char) bool {
+        assert(r.s.len <= max_len);
+        assert(r.work.items.len <= max_len);
         return switch (r.p.states[id]) {
             .char => |ch| sameChar(ch.c, c, r.nocase),
             .any => true,
@@ -507,6 +532,8 @@ const Run = struct {
     }
 
     fn next(r: *Run, id: u32) u32 {
+        assert(r.s.len <= max_len);
+        assert(r.work.items.len <= max_len);
         return switch (r.p.states[id]) {
             .char => |ch| ch.out,
             .any => |a| a,
@@ -517,7 +544,10 @@ const Run = struct {
 
     /// Records in `ends` each position `j` where the automaton accepts `s[from..j]`.
     fn simulate(r: *Run, start: u32, from: u32, ends: *std.ArrayList(u32)) Error!void {
+        assert(r.s.len <= max_len);
+        assert(r.work.items.len <= max_len);
         const marks = try r.arena.alloc(u32, r.p.states.len * 2);
+        assert(marks.len == r.p.states.len * 2);
         @memset(marks, 0);
         var cur: Set = .{ .marks = marks[0..r.p.states.len] };
         var nxt: Set = .{ .marks = marks[r.p.states.len..] };
@@ -542,6 +572,8 @@ const Run = struct {
     }
 
     fn joinLater(r: *Run, set: *Set, pos: u32, ends: *std.ArrayList(u32)) Error!void {
+        assert(r.s.len <= max_len);
+        assert(r.work.items.len <= max_len);
         var i: u32 = 0;
         while (i < r.later.items.len) {
             const d = r.later.items[i];
@@ -568,6 +600,7 @@ pub fn endsOf(
     assert(from <= s.len);
     if (p.literal) |lit| {
         const rest = s[from..];
+        assert(rest.len <= s.len);
         if (rest.len < lit.len) return;
         for (lit, rest[0..lit.len]) |a, b| if (!sameChar(a, b, nocase)) return;
         return out.append(arena, from + @as(u32, @intCast(lit.len)));

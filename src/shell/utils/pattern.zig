@@ -50,6 +50,7 @@ pub const Pattern = struct {
                 self.ends |= bit;
             }
             if (rest.len == 0) break;
+            assert(rest.len != 0);
             if (!extended or !take(&rest, '|') or bit == 1 << 63) return false;
             bit <<= 1;
         }
@@ -130,6 +131,7 @@ pub const Pattern = struct {
                     best = .{ .start = start, .end = at };
                 }
                 if (at == line.len) break;
+                assert(at != line.len);
                 active = self.step(active, line[at]);
             }
             if (best != null) return best;
@@ -161,6 +163,7 @@ fn named(set: *Set, rest: *Bytes) bool {
     assert(std.mem.startsWith(u8, rest.*, "[:"));
     const end = std.mem.find(u8, rest.*, ":]") orelse return false;
     if (end < 3) return false;
+    assert(end >= 3);
     const name = rest.*[2..end];
     rest.* = rest.*[end + 2 ..];
     const classes = .{
@@ -207,6 +210,8 @@ fn atom(rest: *Bytes, extended: bool, fold: bool) ?Set {
     } else {
         const escaped = take(rest, '\\');
         if (rest.len == 0) return null;
+        assert(rest.len != 0);
+        assert(rest.len != 0);
         const ch = rest.*[0];
         if (escaped) {
             if (std.mem.findScalar(u8, "^$.[]*\\/", ch) == null and

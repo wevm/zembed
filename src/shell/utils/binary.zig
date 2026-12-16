@@ -16,12 +16,14 @@ pub const names = [_][]const u8{
 };
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
+    assert(args.len <= max_len);
     assert(name.len <= max_len);
     _ = dispatch(name, args, null) catch return false;
     return true;
 }
 
 pub fn acceptsFile(name: Bytes, args: c.Args) bool {
+    assert(args.len <= max_len);
     assert(name.len <= max_len);
     // These file modes need a different output format or can modify another file.
     for ([_]Bytes{ "dd", "md5", "gzip", "gunzip", "xxd" }) |key| if (eq(name, key)) return false;
@@ -30,6 +32,7 @@ pub fn acceptsFile(name: Bytes, args: c.Args) bool {
 }
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
+    assert(ctx.args.len <= max_len);
     assert(name.len <= max_len);
     if (ctx.stdin.len > std.math.maxInt(u32)) return error.Limit;
     return dispatch(name, ctx.args, ctx);
@@ -42,6 +45,7 @@ fn eq(a: Bytes, b: Bytes) bool {
 }
 
 fn dispatch(name: Bytes, argv: c.Args, ctx: ?c.Context) c.Error!u8 {
+    assert(argv.len <= max_len);
     assert(name.len <= max_len);
     var args = Flags{ .args = argv };
     if (eq(name, "dd")) return copy(argv, ctx);
@@ -66,8 +70,11 @@ const Flags = struct {
     dash: bool = false,
 
     fn next(self: *Flags, comptime aliases: anytype) c.Error!?u8 {
+        assert(self.args.len <= max_len);
+        assert(self.rest.len <= max_len);
         if (self.rest.len == 0) {
             if (self.args.len == 0) return null;
+            assert(self.args.len != 0);
             const arg = try self.value();
             if (arg.len < 2 or arg[0] != '-') return error.Unsupported;
             if (eq(arg, "--") and self.args.len == 0) return null;
@@ -90,6 +97,8 @@ const Flags = struct {
     }
 
     fn value(self: *Flags) c.Error!Bytes {
+        assert(self.args.len <= max_len);
+        assert(self.rest.len <= max_len);
         if (self.rest.len > 0) {
             defer self.rest = "";
             return self.rest;
@@ -103,6 +112,7 @@ const Flags = struct {
 fn number(s: Bytes) c.Error!u32 {
     assert(s.len <= max_len);
     if (s.len == 0) return error.Unsupported;
+    assert(s.len != 0);
     for (s) |ch| if (!std.ascii.isDigit(ch)) return error.Unsupported;
     return std.fmt.parseInt(u32, s, 10) catch error.Unsupported;
 }
@@ -111,6 +121,7 @@ const pad_digit = 0xfe;
 const invalid_digit = 0xff;
 
 fn base(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
+    assert(args.args.len <= max_len);
     assert(name.len <= max_len);
     var decode = false;
     var ignore = false;
@@ -153,6 +164,7 @@ fn base(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
         }
     } else {
         if (count == 0) return 0;
+        assert(count != 0);
         // GNU base32 leaves a short block unread if the last input byte is padding.
         // Without -i a final newline counts as that byte, but not as a symbol.
         const padded = block[count - 1] == pad_digit;
@@ -176,6 +188,7 @@ fn decodeBlock(out: *Writer, block: Bytes, width: u4) c.Error!bool {
     for (block) |digit| {
         if (digit == pad_digit) {
             if (left == 0) return false;
+            assert(left != 0);
             padding = true;
             continue;
         }
@@ -250,6 +263,7 @@ fn algorithm(name: Bytes, value: Bytes) c.Error!Bytes {
 }
 
 fn checksum(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
+    assert(args.args.len <= max_len);
     assert(name.len <= max_len);
     const crc = eq(name, "cksum");
     const sha = eq(name, "shasum");
@@ -316,6 +330,7 @@ fn printDigest(
     md5: bool,
     end: u8,
 ) c.Error!u8 {
+    assert(ctx.args.len <= max_len);
     assert(algo.len <= max_len);
     var digest: [64]u8 = undefined;
     var label: Bytes = undefined;
@@ -351,6 +366,8 @@ fn printDigest(
 }
 
 fn strings(args: *Flags, context: ?c.Context) c.Error!u8 {
+    assert(args.args.len <= max_len);
+    assert(args.rest.len <= max_len);
     var min: u32 = 4;
     var radix: u8 = 0;
     var spaces = false;
@@ -364,6 +381,7 @@ fn strings(args: *Flags, context: ?c.Context) c.Error!u8 {
         't' => {
             const value = try args.value();
             if (value.len != 1) return error.Unsupported;
+            assert(value.len == 1);
             if (std.mem.findScalar(u8, "dox", value[0]) == null) return error.Unsupported;
             radix = value[0];
         },
@@ -412,6 +430,8 @@ fn ascii(out: *Writer, line: Bytes) c.Error!void {
 }
 
 fn unhex(ctx: c.Context) c.Error!u8 {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     var high: ?u8 = null;
     for (ctx.stdin) |ch| {
         if (std.ascii.isWhitespace(ch)) continue;
@@ -425,6 +445,8 @@ fn unhex(ctx: c.Context) c.Error!u8 {
 }
 
 fn xxd(args: *Flags, context: ?c.Context) c.Error!u8 {
+    assert(args.args.len <= max_len);
+    assert(args.rest.len <= max_len);
     var mode: u8 = 0;
     var reverse = false;
     var upper = false;
@@ -466,6 +488,7 @@ fn xxd(args: *Flags, context: ?c.Context) c.Error!u8 {
     const stop: u32 = @intCast(@min(skip +| length, ctx.stdin.len));
     while (pos < stop) {
         const row = ctx.stdin[pos..@min(stop, pos +| cols)];
+        assert(row.len <= ctx.stdin.len);
         const address = mode != 'p' and mode != 'i';
         if (address) try out.print("{x:0>8}: ", .{pos});
         if (mode == 'i') try out.writeAll("  ");
@@ -520,6 +543,7 @@ fn words(out: *Writer, row: Bytes, kind: Bytes, od: bool) c.Error!void {
     while (i < row.len) : (i += size) {
         var buf: [4]u8 = @splat(0);
         const part = row[i..@min(i + size, row.len)];
+        assert(part.len <= row.len);
         @memcpy(buf[0..part.len], part);
         const n = std.mem.readInt(u32, &buf, .little);
         if (!od and size == 2 and kind.len == 3) try out.writeAll("   ");
@@ -549,6 +573,8 @@ fn canonical(out: *Writer, row: Bytes) c.Error!void {
 }
 
 fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
+    assert(args.args.len <= max_len);
+    assert(args.rest.len <= max_len);
     var radix: u8 = if (od) 'o' else 'h';
     var kind: ?Bytes = null;
     var verbose = false;
@@ -564,6 +590,7 @@ fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
         } else if (od and flag == 'A') {
             const v = try args.value();
             if (v.len != 1) return error.Unsupported;
+            assert(v.len == 1);
             if (std.mem.findScalar(u8, "doxn", v[0]) == null) return error.Unsupported;
             radix = v[0];
         } else {
@@ -617,6 +644,7 @@ fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
 fn scale(s: Bytes) c.Error!u32 {
     assert(s.len <= max_len);
     if (s.len < 2) return number(s);
+    assert(s.len >= 2);
     const factor: u32 = switch (s[s.len - 1]) {
         'b' => 512,
         'K', 'k' => 1024,
@@ -641,6 +669,7 @@ fn copy(args: c.Args, context: ?c.Context) c.Error!u8 {
         }
         const i = std.mem.findScalar(u8, arg, '=') orelse return error.Unsupported;
         const key = arg[0..i];
+        assert(key.len <= arg.len);
         const n = try scale(arg[i + 1 ..]);
         if (eq(key, "skip")) {
             skip = n;
@@ -677,6 +706,7 @@ fn copy(args: c.Args, context: ?c.Context) c.Error!u8 {
 }
 
 fn gzip(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
+    assert(args.args.len <= max_len);
     assert(name.len <= max_len);
     var decode = !eq(name, "gzip");
     var check = false;
@@ -698,6 +728,7 @@ fn gzip(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
         return 0;
     }
     const window = try ctx.allocator.alloc(u8, flate.max_window_len);
+    assert(window.len == flate.max_window_len);
     defer ctx.allocator.free(window);
     var source = std.Io.Reader.fixed(ctx.stdin);
     var budget: u32 = 64 << 20;

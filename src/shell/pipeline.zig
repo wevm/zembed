@@ -72,6 +72,7 @@ pub const Process = struct {
             .uncertain => return error.Unsupported,
         };
         if (self.result != null) return;
+        assert(self.result == null);
         if (self.operand == 0) {
             assert(self.next > 0);
             if (self.stage.redirects[self.next - 1].op != .read) return;
@@ -132,6 +133,7 @@ pub const Process = struct {
                 self.operand += 1;
                 if (std.mem.eql(u8, path, "-")) continue;
                 if (self.count == self.entries.len) return error.Limit;
+                assert(self.count != self.entries.len);
                 return .{ .file = .{ .id = host.id, .kind = .read, .path = path } };
             }
             self.result = try utils.runStream(self.stage.name, .{

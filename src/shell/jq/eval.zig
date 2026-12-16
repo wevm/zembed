@@ -708,6 +708,7 @@ pub const Machine = struct {
                 const n = m.node(k.node);
                 const branch = if (item.v.truthy()) n.b else n.c;
                 if (branch == none) return retStep(k.input, k.next);
+                assert(branch != none);
                 return evalStep(branch, k.input, k.env, k.next);
             },
             else => return m.ret2(item, k),
@@ -749,6 +750,7 @@ pub const Machine = struct {
                     }),
                 };
                 if (len == 0) return .back;
+                assert(len != 0);
                 if (len > 1) try m.choice(
                     .{
                         .tag = .iter,
@@ -806,6 +808,7 @@ pub const Machine = struct {
             },
             .slice_apply => {
                 const pairs = try m.a.alloc(json.Pair, 2);
+                assert(pairs.len == 2);
                 pairs[0] = .{ .key = "start", .value = k.data };
                 pairs[1] = .{ .key = "end", .value = k.extra };
                 return m.index(item, .{ .object = pairs }, k.next);
@@ -1063,6 +1066,7 @@ pub const Machine = struct {
         assert(m.next_id > 0);
         const len = if (container == .array) container.array.len else container.object.len;
         if (len == 0) return .back;
+        assert(len != 0);
         try m.choice(
             .{
                 .tag = .iter,

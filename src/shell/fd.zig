@@ -74,6 +74,7 @@ fn fail(sh: *Shell, comptime fmt: []const u8, args: anytype) u8 {
 fn sizeArg(text: Bytes) ?Size {
     assert(text.len <= max_len);
     if (text.len < 2) return null;
+    assert(text.len >= 2);
     var s: Size = .{ .op = .exactly, .bytes = 0 };
     var t = text;
     if (t[0] == '+' or t[0] == '-') {
@@ -113,6 +114,7 @@ fn valued(sh: *Shell, a: Allocator, o: *Options, name: Bytes, v: Bytes) Error!?u
             "for '--type <filetype>'\n  [possible values: file, directory, symlink, " ++
             "block-device, char-device, executable, empty, socket, pipe]", .{v}, null);
         try o.types.append(a, t);
+        assert(o.types.items.len > 0);
     } else if (eql(u8, name, "extension")) {
         try o.exts.append(a, if (v.len > 0 and v[0] == '.') v[1..] else v);
     } else if (eql(u8, name, "max-depth") or eql(u8, name, "min-depth") or eql(
@@ -271,6 +273,7 @@ fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) Error!?
         const arg = argv[i];
         if (dashdash or arg.len < 2 or arg[0] != '-') {
             try positional.append(a, arg);
+            assert(positional.items.len > 0);
             continue;
         }
         if (std.mem.eql(u8, arg, "--")) {
@@ -457,6 +460,7 @@ fn passes(
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     if (e.depth < o.min_depth) return false;
+    assert(e.depth >= o.min_depth);
     const name = basename(e.path);
     if (o.types.items.len > 0) {
         var any = false;
@@ -526,6 +530,7 @@ fn search(
     var contained: ?Bytes = null;
     for (entries.items) |e| {
         const rel = e.path[@min(skip, e.path.len)..];
+        assert(rel.len <= e.path.len);
         if (pruned) |p| if (std.mem.startsWith(u8, e.path, p)) continue;
         if (contained) |p| if (std.mem.startsWith(u8, e.path, p)) continue;
         if (try excluded(a, c, rel)) continue;
@@ -568,6 +573,7 @@ fn placeholders(a: Allocator, arg: Bytes, path: Bytes) Allocator.Error!?Bytes {
                 else => path,
             };
             try out.appendSlice(a, v);
+            assert(out.items.len >= v.len);
             i += @intCast(f.len);
             continue :outer;
         };
@@ -618,6 +624,7 @@ fn execEach(sh: *Shell, a: Allocator, o: *const Options, hits: []const Bytes) Er
             const v = try placeholders(a, arg, path);
             any = any or v != null;
             try argv.append(a, v orelse arg);
+            assert(argv.items.len > 0);
         }
         if (!any) try argv.append(a, path);
         if (try run(sh, a, o, argv.items) != 0) status = 1;
@@ -630,6 +637,7 @@ fn execBatch(sh: *Shell, a: Allocator, o: *const Options, hits: []const Bytes) E
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     if (hits.len == 0) return 0;
+    assert(hits.len != 0);
     const cmd = o.batch.?;
     var argv: std.ArrayList(Bytes) = .empty;
     var any = false;
@@ -655,6 +663,7 @@ fn formatted(a: Allocator, f: Bytes, path: Bytes) Allocator.Error!Bytes {
     while (i < f.len) {
         if (std.mem.startsWith(u8, f[i..], "{{") or std.mem.startsWith(u8, f[i..], "}}")) {
             try out.append(a, f[i]);
+            assert(out.items.len > 0);
             i += 2;
             continue;
         }
@@ -728,6 +737,7 @@ fn compileAll(sh: *Shell, a: Allocator, o: *const Options) Error!?Compiled {
     var pats: std.ArrayList(regex.Regex) = .empty;
     for (o.patterns.items) |p| {
         if (p.len == 0) continue;
+        assert(p.len != 0);
         try pats.append(a, compile(a, o, p) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
@@ -867,6 +877,7 @@ fn finish(sh: *Shell, a: Allocator, o: *const Options, hits: []const Hit, implic
             else
                 h.path;
             try paths.append(a, p);
+            assert(paths.items.len > 0);
         }
         if (o.batch != null) return execBatch(sh, a, o, paths.items);
         return execEach(sh, a, o, paths.items);

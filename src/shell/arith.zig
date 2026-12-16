@@ -96,8 +96,8 @@ const operators = [_]Bytes{
 /// Parses a constant: decimal, `0x` hexadecimal, `0` octal or `base#digits`.
 fn number(text: Bytes) ?i64 {
     assert(text.len <= max_len);
-    assert(text.len <= max_len);
     if (text.len == 0) return null;
+    assert(text.len != 0);
     if (std.mem.findScalar(u8, text, '#')) |hash| {
         const base = std.fmt.parseInt(u8, text[0..hash], 10) catch return null;
         if (base < 2 or base > 64 or text[0] == '0' or hash + 1 >= text.len) return null;
@@ -113,9 +113,9 @@ fn number(text: Bytes) ?i64 {
 
 fn digits(text: Bytes, base: u8) ?i64 {
     assert(text.len <= max_len);
-    assert(text.len <= max_len);
     var out: i64 = 0;
     if (text.len == 0) return null;
+    assert(text.len != 0);
     for (text) |c| {
         const d: u8 = switch (c) {
             '0'...'9' => c - '0',
@@ -126,6 +126,7 @@ fn digits(text: Bytes, base: u8) ?i64 {
             else => return null,
         };
         if (d >= base) return null;
+        assert(d < base);
         out = out *% base +% d;
     }
     return out;
@@ -135,9 +136,10 @@ fn digits(text: Bytes, base: u8) ?i64 {
 /// nested evaluation.
 pub fn literal(text: Bytes) ?i64 {
     assert(text.len <= max_len);
-    assert(text.len <= max_len);
     const t = std.mem.trim(u8, text, " \t\n");
+    assert(t.len <= text.len);
     if (t.len == 0) return 0;
+    assert(t.len != 0);
     var body = t;
     var negative = false;
     if (body[0] == '-' or body[0] == '+') {
@@ -156,6 +158,8 @@ const Lexer = struct {
     last: u32 = 0,
 
     fn next(l: *Lexer) Token {
+        assert(l.i <= l.src.len);
+        assert(l.src.len <= max_len);
         while (l.i < l.src.len and std.ascii.isWhitespace(l.src[l.i])) l.i += 1;
         const at = l.i;
         if (at >= l.src.len) return .{ .kind = .end, .text = "", .at = at };
@@ -171,6 +175,7 @@ const Lexer = struct {
         if (isNameStart(c)) {
             var j = at;
             while (j < l.src.len and isNameChar(l.src[j])) j += 1;
+            assert(j <= l.src.len);
             l.i = j;
             return .{ .kind = .name, .text = l.src[at..j], .at = at };
         }
@@ -192,7 +197,6 @@ const Lexer = struct {
 };
 
 fn precedence(op: Bytes) ?struct { prec: u8, right: bool } {
-    assert(op.len <= max_len);
     assert(op.len <= max_len);
     const table = [_]struct { Bytes, u8, bool }{
         .{ ",", 1, false },   .{ "=", 2, true },    .{ "*=", 2, true },  .{ "/=", 2, true },
@@ -297,6 +301,7 @@ const Compiler = struct {
             },
             .lparen => {
                 try c.ops.append(c.arena, .{ .kind = .lparen, .at = tok.at });
+                assert(c.ops.items.len > 0);
                 return true;
             },
             .op => {
@@ -338,6 +343,7 @@ const Compiler = struct {
         }
         c.lex.i += 1;
         try c.ops.append(c.arena, .{ .kind = .bracket, .name = tok.text, .at = tok.at });
+        assert(c.ops.items.len > 0);
         return true;
     }
 
@@ -467,6 +473,7 @@ const Compiler = struct {
             const top = c.ops.items[c.ops.items.len - 1];
             if (top.kind == .lparen) {
                 if (prec == 0) return c.fail("missing `)'", top.at);
+                assert(prec != 0);
                 return;
             }
             if (top.kind == .bracket) {
@@ -529,6 +536,7 @@ fn closeBracket(src: Bytes, open: u32) ?u32 {
         if (src[i] == ']') {
             depth -= 1;
             if (depth == 0) return i;
+            assert(depth != 0);
         }
     }
     return null;
@@ -573,6 +581,7 @@ pub const Machine = struct {
         assert(m.stack.items.len <= max_len);
         assert(expr.len <= max_len);
         m.stack.clearRetainingCapacity();
+        assert(m.stack.items.len == 0);
         m.frames.clearRetainingCapacity();
         try m.frames.append(m.arena, .{ .code = try m.compile(expr), .base = 0, .expr = expr });
         for (0..1 << 24) |_| {
@@ -629,6 +638,7 @@ pub const Machine = struct {
             .push => try m.push(inst.value),
             .load => {
                 if (inst.name.len > 0) return m.load(f, inst.name, .none, inst.at);
+                assert(inst.name.len <= 0);
                 const target = m.stack.items[m.stack.items.len - 1];
                 assert(target.ref);
                 try m.load(f, target.name, target.key, inst.at);
@@ -705,6 +715,7 @@ pub const Machine = struct {
             '*' => return a *% b,
             '/', '%' => {
                 if (b == 0) return m.fail("division by 0", f, inst.at);
+                assert(b != 0);
                 if (a == std.math.minInt(i64) and b == -1) return if (op[0] == '/') a else 0;
                 return if (op[0] == '/') @divTrunc(a, b) else @rem(a, b);
             },

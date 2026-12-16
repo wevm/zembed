@@ -61,6 +61,7 @@ pub fn sleep(sh: *Shell, argv: []const Bytes) Error!u8 {
         total +|= ns;
     }
     const live = sh.timeouts[0..sh.timeout_count];
+    assert(live.len <= sh.timeouts.len);
     var first: ?u32 = null;
     for (live, 0..) |t, k| {
         if (t.fired or t.left_ns >= total) continue;
@@ -119,6 +120,7 @@ pub fn timeout(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         125,
     );
     if (sh.timeout_count >= interp.max_timeouts) return error.Limit;
+    assert(sh.timeout_count < interp.max_timeouts);
     return try start(sh, index, argv[k + 1 ..], ns, o);
 }
 
@@ -148,6 +150,7 @@ fn start(sh: *Shell, index: u32, command: []const Bytes, ns: u64, o: Options) Er
     for (command) |arg| {
         try s.appendSlice(a, try builtins.shellQuote(a, arg));
         try s.append(a, ' ');
+        assert(s.items.len > 0);
     }
     try s.appendSlice(a, ")\n");
     try sh.pushProgram(s.items, .eval);

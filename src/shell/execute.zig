@@ -96,11 +96,14 @@ pub const State = struct {
     scratch: []u8,
 
     pub fn charge(self: *State, n: u64) Error!void {
+        assert(self.stdout.len <= max_len);
+        assert(self.scratch.len <= max_len);
         if (n > self.fuel) return error.Limit;
         self.fuel -= n;
     }
 
     fn expand(self: *State, word: Word) Error!Bytes {
+        assert(self.stdout.len <= max_len);
         assert(word.dynamic);
         const raw = word.raw;
         var quote: u8 = 0;
@@ -130,6 +133,7 @@ pub const State = struct {
                     while (i < raw.len and
                         (std.ascii.isAlphanumeric(raw[i]) or raw[i] == '_')) i += 1;
                     if (start == i) break :blk "$";
+                    assert(start != i);
                     break :blk self.variables.get(raw[start..i]) orelse "";
                 };
                 if (braced) i += 1;
@@ -142,6 +146,7 @@ pub const State = struct {
     }
 
     pub fn assign(self: *State, words: []const Word) Error!void {
+        assert(self.stdout.len <= max_len);
         assert(words.len <= max_len);
         for (words) |w| {
             const key = assignment(w) orelse return error.Unsupported;
@@ -151,8 +156,11 @@ pub const State = struct {
     }
 
     pub fn stage(self: *State, cmd: Command, piped: bool) Error!pipeline.Stage {
+        assert(self.stdout.len <= max_len);
+        assert(self.scratch.len <= max_len);
         try self.charge(1);
         const redirects = try self.gpa.alloc(pipeline.Redirect, cmd.redirects.len);
+        assert(redirects.len == cmd.redirects.len);
         for (cmd.redirects, redirects) |r, *dest| {
             dest.* = .{ .op = switch (r.op) {
                 inline else => |op| @field(@FieldType(pipeline.Redirect, "op"), @tagName(op)),
@@ -215,11 +223,13 @@ pub const State = struct {
             _ = try tree.apply(self.options.access, req);
         }
         if (reply.data.len > capacity) return error.Limit;
+        assert(reply.data.len <= capacity);
         try self.charge(reply.data.len);
         return self.gpa.dupe(u8, reply.data);
     }
 
     pub fn send(self: *State, target: Destination, bytes: Bytes) Error!void {
+        assert(self.stdout.len <= max_len);
         assert(bytes.len <= max_len);
         if (bytes.len == 0) return;
         try self.charge(bytes.len);
@@ -232,6 +242,7 @@ pub const State = struct {
 
     // The shell accepts directories only, unlike a direct job's single file operand.
     fn list(self: *State, args: []const Bytes, out: Destination) Error!void {
+        assert(self.stdout.len <= max_len);
         assert(args.len <= max_len);
         const tree = self.options.tree orelse return error.Denied;
         const access = self.options.access;
@@ -265,6 +276,8 @@ pub const State = struct {
     }
 
     pub fn single(self: *State, call: pipeline.Stage) Error!void {
+        assert(self.stdout.len <= max_len);
+        assert(self.scratch.len <= max_len);
         var input: Bytes = "";
         var out: Destination = .stdout;
         var err: Destination = .stderr;
@@ -293,6 +306,7 @@ pub const State = struct {
             if (equal(path, "-")) continue;
             const data = try self.file(.read, path, "");
             try entries.append(self.gpa, .{ .name = path, .value = data });
+            assert(entries.items.len > 0);
         };
         const result = try utils.runStream(call.name, .{
             .args = call.args,

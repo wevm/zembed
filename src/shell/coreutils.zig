@@ -22,6 +22,7 @@ pub fn yes(sh: *Shell, argv: []const Bytes) Error!u8 {
     var chunk: std.ArrayList(u8) = .empty;
     while (chunk.items.len < 4096) {
         try chunk.appendSlice(a, line);
+        assert(chunk.items.len >= line.len);
         try chunk.append(a, '\n');
     }
     var written: u32 = 0;
@@ -90,6 +91,7 @@ fn lines(sh: *Shell, data: Bytes, delim: u8) Error![]const Bytes {
     while (it.next()) |line| {
         if (it.peek() == null and line.len == 0) break;
         try list.append(sh.alloc(), line);
+        assert(list.items.len > 0);
     }
     assert(list.items.len <= data.len + 1);
     return list.items;
@@ -152,6 +154,7 @@ pub fn comm(sh: *Shell, argv: []const Bytes) Error!u8 {
             disorder[f] = true;
             try sh.write(1, out.items);
             out.clearRetainingCapacity();
+            assert(out.items.len == 0);
             try sh.print(2, "comm: file {d} is not in sorted order\n", .{f + 1});
         }
         try commLine(sh, &out, o, col, if (col == 1) two[j] else one[i]);
@@ -185,6 +188,7 @@ fn commArgs(sh: *Shell, argv: []const Bytes, o: *Comm) Error!?u8 {
     for (argv[1..]) |arg| {
         if (done or arg.len < 2 or arg[0] != '-') {
             try files.append(sh.alloc(), arg);
+            assert(files.items.len > 0);
         } else if (std.mem.eql(u8, arg, "--")) {
             done = true;
         } else if (std.mem.startsWith(u8, arg, "--output-delimiter=")) {
@@ -241,6 +245,7 @@ fn byteCount(text: Bytes) ?u64 {
     assert(text.len <= max_len);
     var end: u32 = 0;
     while (end < text.len and std.ascii.isDigit(text[end])) end += 1;
+    assert(end <= text.len);
     if (end == 0) return null;
     const n = std.fmt.parseInt(u64, text[0..end], 10) catch return null;
     const suffix = text[end..];
@@ -373,6 +378,7 @@ pub fn cmp(sh: *Shell, argv: []const Bytes) Error!u8 {
                 x, visible(&b1, x), y, visible(&b2, y),
             });
             try out.append(a, '\n');
+            assert(out.items.len > 0);
             break;
         }
         try out.print(a, "{d:>[1]}", .{ i + 1, width });
@@ -435,6 +441,7 @@ fn catShow(
         if (c == '\n') {
             if (f.e) try out.append(a, '$');
             try out.append(a, '\n');
+            assert(out.items.len > 0);
             state.start = true;
             continue;
         }
@@ -471,6 +478,7 @@ pub fn cat(sh: *Shell, argv: []const Bytes) Error!u8 {
     for (argv[1..]) |arg| {
         if (done or arg.len < 2 or arg[0] != '-') {
             try paths.append(a, arg);
+            assert(paths.items.len > 0);
         } else if (std.mem.eql(u8, arg, "--")) {
             done = true;
         } else if (arg[1] == '-') {

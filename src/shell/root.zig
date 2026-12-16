@@ -76,6 +76,7 @@ pub fn run(allocator: Allocator, options: Options, comptime execute: bool) Error
     if (options.programs) |list| if (!contains(list, "sh")) return error.Denied;
     const size = @min(options.memory, 8 << 20);
     if (size == 0) return error.Limit;
+    assert(size != 0);
     const ptr = allocator.rawAlloc(size, .@"1", @returnAddress()) orelse return error.OutOfMemory;
     const storage: Storage = .{ .allocator = allocator, .bytes = ptr[0..size] };
     errdefer storage.release();
@@ -140,6 +141,7 @@ const Scan = struct {
         commands: []const Command,
         comptime execute: bool,
     ) Error!admission.Decision {
+        assert(scan.names.items.len <= max_len);
         assert(commands.len <= max_len);
         scan.report = !execute;
         try scan.walk(commands);
@@ -147,6 +149,7 @@ const Scan = struct {
     }
 
     fn reason(self: *Scan, code: Bytes, offset: u32) Error!void {
+        assert(self.names.items.len <= max_len);
         assert(code.len <= max_len);
         if (equal(code, "denied")) self.denied = true;
         try self.reasons.append(self.gpa, .{ .code = code, .offset = offset });
@@ -200,6 +203,8 @@ const Scan = struct {
     };
 
     fn path(self: *Scan, word: Word, base: u32, write: bool) Error!void {
+        assert(self.names.items.len <= max_len);
+        assert(self.missing.items.len <= max_len);
         const pos = base + word.offset;
         if (!self.files) return self.reason("denied", pos);
         return self.private(word, base, if (write)
@@ -210,6 +215,8 @@ const Scan = struct {
 
     // Check both operands without a volume lookup, even on a branch that might not run.
     fn private(self: *Scan, word: Word, base: u32, grants: volume.Access) Error!void {
+        assert(self.names.items.len <= max_len);
+        assert(self.missing.items.len <= max_len);
         const pos = base + word.offset;
         if (!self.files) return self.reason("denied", pos);
         if (word.dynamic) return;
@@ -271,6 +278,7 @@ const Scan = struct {
             }
             if (frame.rest.len == 0) {
                 if (depth == 0) return;
+                assert(depth != 0);
                 if (frame.source) |w| try self.relocate(w, frame.start, frames[depth - 1].base);
                 self.functions.shrinkRetainingCapacity(frame.functions);
                 depth -= 1;

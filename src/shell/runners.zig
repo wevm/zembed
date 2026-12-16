@@ -173,6 +173,7 @@ fn printEnv(sh: *Shell, e: Env) Error!void {
             if (dropped) continue;
             try out.print(a, "{s}={s}", .{ name, v.value_ptr.value.scalar });
             try out.append(a, end);
+            assert(out.items.len > 0);
         }
     }
     for (e.assigns.items) |item| {
@@ -193,6 +194,7 @@ fn envArgs(sh: *Shell, argv: []const Bytes, e: *Env) Error!?u8 {
     var k: u32 = 0;
     for (0..4096) |_| {
         if (k >= words.items.len) break;
+        assert(k < words.items.len);
         const w = words.items[k];
         if (eql(w, "--")) {
             k += 1;
@@ -270,6 +272,7 @@ fn splitString(sh: *Shell, text: Bytes) Error![]const Bytes {
         const c = text[i];
         if (quote == '\'' and c != '\'') {
             try cur.append(a, c);
+            assert(cur.items.len > 0);
             continue;
         }
         if (quote == 0 and (c == ' ' or c == '\t' or c == '\n')) {

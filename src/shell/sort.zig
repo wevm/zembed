@@ -138,6 +138,7 @@ fn fieldStart(line: Bytes, f: u32, sep: ?u8) u32 {
         if (sep) |s| {
             const k: u32 = @intCast(std.mem.findScalarPos(u8, line, i, s) orelse line.len);
             if (k == line.len) return k;
+            assert(k != line.len);
             i = k + 1;
         } else {
             while (i < line.len and blank(line[i])) i += 1;
@@ -182,7 +183,9 @@ fn keyText(line: Bytes, k: Key, sep: ?u8) Bytes {
 
 fn order3(x: anytype, y: @TypeOf(x)) i32 {
     if (x < y) return -1;
+    assert(x >= y);
     if (x > y) return 1;
+    assert(x <= y);
     return 0;
 }
 
@@ -269,6 +272,8 @@ fn verrevcmp(a: Bytes, b: Bytes) i32 {
             const ac = verOrder(at(a, i));
             const bc = verOrder(at(b, j));
             if (ac != bc) return ac - bc;
+            assert(ac == bc);
+            assert(ac == bc);
             i += 1;
             j += 1;
         }

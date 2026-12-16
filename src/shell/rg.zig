@@ -286,6 +286,7 @@ fn valued(sh: *Shell, a: Allocator, o: *Options, name: Bytes, v: Bytes) Error!?b
     const eql = std.mem.eql;
     if (eql(u8, name, "regexp")) {
         try o.patterns.append(a, v);
+        assert(o.patterns.items.len > 0);
         o.pattern_given = true;
     } else if (eql(u8, name, "file")) {
         const data = if (eql(u8, v, "-")) sh.takeInput() else sh.readPath(a, v) catch {
@@ -390,6 +391,7 @@ fn parseArgs(sh: *Shell, a: Allocator, argv: []const Bytes, o: *Options) Error!?
         const arg = argv[i];
         if (dashdash or arg.len < 2 or arg[0] != '-') {
             try positional.append(a, arg);
+            assert(positional.items.len > 0);
             continue;
         }
         if (std.mem.eql(u8, arg, "--")) {
@@ -424,6 +426,7 @@ fn longArg(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *u32) 
     const arg = argv[i.*];
     const eq = std.mem.findScalar(u8, arg, '=');
     const name = arg[2 .. eq orelse arg.len];
+    assert(name.len <= arg.len);
     if (std.mem.eql(u8, name, "version")) {
         try sh.write(1, "ripgrep 15.2.0\n\nfeatures:+pcre2\n");
         return 0;
@@ -525,6 +528,7 @@ const Translator = struct {
                 }
                 if (c == ']') bracket = false;
                 try t.out.append(t.a, c);
+                assert(t.out.items.len > 0);
                 continue;
             }
             switch (c) {
@@ -567,6 +571,7 @@ const Translator = struct {
         assert(t.out.items.len <= max_len);
         assert(t.caps.items.len <= max_len);
         const rest = src[i.* + 1 ..];
+        assert(rest.len <= src.len);
         if (rest.len == 0 or rest[0] != '?') {
             try t.caps.append(t.a, .{ .capturing = true });
             try t.out.append(t.a, '(');
@@ -623,6 +628,7 @@ const Translator = struct {
             'p', 'P' => return t.property(src, i),
             'x' => {
                 const hex = src[@min(at + 2, src.len)..@min(at + 4, src.len)];
+                assert(hex.len <= src.len);
                 const v = std.fmt.parseInt(u8, hex, 16) catch
                     return .{ .msg = "invalid hexadecimal", .start = at + 3, .end = at + 5 };
                 i.* += 2;
@@ -669,6 +675,7 @@ const Translator = struct {
         };
         for (known) |k| if (std.mem.eql(u8, k.n, name)) {
             try t.out.appendSlice(t.a, k.set);
+            assert(t.out.items.len >= k.set.len);
             return null;
         };
         return .{ .msg = "Unicode property not found", .start = at + 3, .end = i.* + 4 };
@@ -761,6 +768,7 @@ fn compile(sh: *Shell, a: Allocator, o: *const Options, s: *Search) Error!?u8 {
         if (hasUpper(p)) upper = true;
         if (k > 0) try t.out.append(a, '|');
         try t.out.append(a, '(');
+        assert(t.out.items.len > 0);
         try t.caps.append(a, .{ .capturing = false });
         if (o.line) try t.out.append(a, '^');
         if (o.word) try t.out.appendSlice(a, "\\b(");
@@ -813,6 +821,7 @@ fn typeGlobs(a: Allocator, o: *const Options, name: Bytes) Allocator.Error!?[]co
         while (g.next()) |x| try globs.append(a, x);
     }
     if (globs.items.len == 0) return null;
+    assert(globs.items.len != 0);
     return globs.items;
 }
 
@@ -824,6 +833,7 @@ fn rules(sh: *Shell, a: Allocator, o: *const Options, out: *std.ArrayList(Rule))
         const negate = g.text.len > 0 and g.text[0] == '!';
         const text = if (negate) g.text[1..] else g.text;
         if (text.len == 0) continue;
+        assert(text.len != 0);
         const re = walk.compileGlob(a, text, g.fold) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
@@ -912,6 +922,7 @@ fn targets(st: *State, out: *std.ArrayList(Target)) Error!void {
     for (o.paths.items) |p| {
         if (std.mem.eql(u8, p, "-")) {
             try out.append(a, .{ .shown = "<stdin>", .path = null, .explicit = true });
+            assert(out.items.len > 0);
         } else if (sh.isDir(a, p)) {
             st.with_name = true;
             try walkRoot(st, out, p, p);
@@ -941,6 +952,7 @@ fn walkRoot(st: *State, out: *std.ArrayList(Target), root: Bytes, shown: Bytes) 
     for (entries.items) |e| {
         if (!try allowed(st, e.path[@min(skip, e.path.len)..])) continue;
         try list.append(a, .{ .shown = e.path, .path = e.path, .explicit = false });
+        assert(list.items.len > 0);
     }
     if (st.o.sort == .reverse) std.mem.reverse(Target, list.items);
     try out.appendSlice(a, list.items);
@@ -984,6 +996,7 @@ fn prefix(st: *State, t: Target, line: u64, col: ?u64, sep: u8) Error!void {
     if (name and !o.heading) {
         try colored(st, "\x1b[0m\x1b[35m", t.shown);
         try st.out.append(st.a, if (o.null) 0 else sep);
+        assert(st.out.items.len > 0);
     }
     if (o.number orelse (o.column or o.vimgrep)) {
         try colored(st, "\x1b[0m\x1b[32m", try st.a.print("{d}", .{line}));
@@ -1024,6 +1037,7 @@ fn expand(st: *State, out: *std.ArrayList(u8), line: Bytes, caps: []const ?regex
     while (i < r.len) : (i += 1) {
         if (r[i] != '$' or i + 1 >= r.len) {
             try out.append(a, r[i]);
+            assert(out.items.len > 0);
             continue;
         }
         if (r[i + 1] == '$') {
@@ -1071,6 +1085,7 @@ fn printLine(st: *State, t: Target, number_: u64, line: Bytes, hit: bool) Error!
                 try put(st, r.items);
             } else try colored(st, o.match_color, line[m.start..m.end]);
             try st.out.append(st.a, term);
+            assert(st.out.items.len > 0);
         }
         return;
     }
@@ -1172,6 +1187,7 @@ fn searchLines(st: *State, t: Target, data: Bytes, print: bool) Error!Counts {
             }
             for (before.items) |b| try printLine(st, t, b.n, b.line, false);
             before.clearRetainingCapacity();
+            assert(before.items.len == 0);
             try printLine(st, t, it.n, line, found);
             st.printed = true;
             last = it.n;
@@ -1258,6 +1274,7 @@ fn searchTarget(st: *State, t: Target) Error!void {
             false,
         ) else try searchLines(st, t, data, false);
         if (r.lines == 0) return;
+        assert(r.lines != 0);
         if (st.heading_printed) try put(st, "\n");
         st.heading_printed = true;
         try colored(st, "\x1b[0m\x1b[35m", t.shown);
@@ -1333,6 +1350,7 @@ fn config(sh: *Shell, a: Allocator, argv: []const Bytes) Error![]const Bytes {
     for (argv) |arg| if (std.mem.eql(u8, arg, "--no-config")) return argv;
     const path = sh.scalar("RIPGREP_CONFIG_PATH") orelse return argv;
     if (path.len == 0) return argv;
+    assert(path.len != 0);
     const text = sh.readPath(a, path) catch {
         sayf(
             sh,

@@ -79,6 +79,7 @@ pub fn strftime(
     while (i < fmt.len) : (i += 1) {
         if (fmt[i] != '%' or i + 1 >= fmt.len) {
             try out.append(a, fmt[i]);
+            assert(out.items.len > 0);
             continue;
         }
         i += 1;
@@ -151,6 +152,8 @@ fn conversion(
         '%' => try out.append(a, '%'),
         else => {
             try out.append(a, '%');
+            assert(out.items.len > 0);
+            assert(out.items.len > 0);
             try out.append(a, c);
         },
     }

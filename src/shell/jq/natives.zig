@@ -57,6 +57,7 @@ pub fn compare(a: Allocator, x: Value, y: Value) Error!i32 {
     const Task = union(enum) { pair: [2]Value, lens: [2]u32 };
     var stack: std.ArrayList(Task) = .empty;
     try stack.append(a, .{ .pair = .{ x, y } });
+    assert(stack.items.len > 0);
     assert(stack.items.len == 1);
     while (stack.pop()) |t| {
         switch (t) {
@@ -131,6 +132,7 @@ pub fn withKey(
         return out;
     };
     const out = try a.alloc(json.Pair, pairs.len + 1);
+    assert(out.len == pairs.len + 1);
     @memcpy(out[0..pairs.len], pairs);
     out[pairs.len] = .{ .key = key, .value = v };
     return out;
@@ -191,6 +193,7 @@ fn subtract(a: Allocator, x: Value, y: Value) Error!Result {
         outer: for (x.array) |e| {
             for (y.array) |r| if (try equal(a, e, r)) continue :outer;
             try out.append(a, e);
+            assert(out.items.len > 0);
         }
         return .{ .ok = .{ .array = out.items } };
     }
@@ -225,6 +228,7 @@ fn deepMerge(a: Allocator, x: Value, y: Value) Error!Value {
     const Level = struct { pairs: []const json.Pair, src: []const json.Pair, k: u32, key: Bytes };
     var stack: std.ArrayList(Level) = .empty;
     try stack.append(a, .{ .pairs = x.object, .src = y.object, .k = 0, .key = "" });
+    assert(stack.items.len > 0);
     for (0..1 << 24) |_| {
         const top = &stack.items[stack.items.len - 1];
         if (top.k >= top.src.len) {
@@ -612,10 +616,10 @@ const ContainmentStep = union(enum) { again, check: [2]Value, done: Result };
 fn contains(a: Allocator, x: Value, y: Value) Error!Result {
     var checks: std.ArrayList(Containment) = .empty;
     try checks.append(a, .{});
+    assert(checks.items.len > 0);
     try checks.items[0].tasks.append(a, .{ x, y });
     var found: ?bool = null;
     for (0..1 << 24) |_| {
-        assert(checks.items.len > 0);
         assert(checks.items.len <= 1 << 20);
         const step = try containsStep(a, &checks.items[checks.items.len - 1], found);
         found = null;
@@ -664,6 +668,7 @@ fn containsStep(a: Allocator, f: *Containment, found: ?bool) Error!ContainmentSt
             for (qo) |pair| {
                 const have = p.get(pair.key) orelse return .{ .done = .{ .ok = .false } };
                 try f.tasks.append(a, .{ have, pair.value });
+                assert(f.tasks.items.len > 0);
             }
         },
         .array => |qs| {
@@ -930,6 +935,7 @@ fn math(name: Bytes, x: f64) ?f64 {
     if (eql(u8, name, "trunc")) return @trunc(x);
     if (eql(u8, name, "significand")) {
         if (x == 0) return 0;
+        assert(x != 0);
         return x / std.math.pow(f64, 2, @floor(@log2(@abs(x))));
     }
     return null;

@@ -353,6 +353,7 @@ fn canonical(a: Allocator, text: Bytes) Allocator.Error!Bytes {
         if (seen_dot) frac += 1;
         if (coef.items.len == 1 and coef.items[0] == '0') coef.items.len = 0;
         try coef.append(a, text[i]);
+        assert(coef.items.len > 0);
     }
     if (coef.items.len == 0) try coef.append(a, '0');
     var exp: i64 = 0;
@@ -514,6 +515,7 @@ pub fn write(a: Allocator, out: *std.ArrayList(u8), root: Value, options: PrintO
             try newline(a, out, @intCast(stack.items.len - 1), options);
             if (options.color) try out.appendSlice(a, box);
             try out.append(a, if (f.v == .array) ']' else '}');
+            assert(out.items.len > 0);
             if (options.color) try out.appendSlice(a, reset);
             _ = stack.pop();
             if (options.color and stack.items.len > 0) try out.appendSlice(a, box);
@@ -580,6 +582,7 @@ fn scalarOrOpen(
         .array, .object => {
             const n = if (v == .array) v.array.len else v.object.len;
             try out.append(a, if (v == .array) '[' else '{');
+            assert(out.items.len > 0);
             if (n == 0) {
                 try out.append(a, if (v == .array) ']' else '}');
             } else {

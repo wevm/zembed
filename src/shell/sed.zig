@@ -115,6 +115,7 @@ const Parser = struct {
                 const n = p.src[p.i];
                 if (n == delim and delim != '&') {
                     try out.append(a, n);
+                    assert(out.items.len > 0);
                 } else if (n == '\n') {
                     try out.appendSlice(a, "\\n");
                 } else try out.appendSlice(a, &.{ '\\', n });
@@ -177,7 +178,6 @@ const Parser = struct {
 
 fn bracketEnd(src: Bytes, open: u32) u32 {
     assert(src.len <= max_len);
-    assert(src.len <= max_len);
     var i = open + 1;
     if (i < src.len and src[i] == '^') i += 1;
     if (i < src.len and src[i] == ']') i += 1;
@@ -212,6 +212,7 @@ fn escapes(a: Allocator, text: Bytes) Error!Bytes {
             continue;
         }
         try out.append(a, text[i]);
+        assert(out.items.len > 0);
     }
     assert(out.items.len <= text.len);
     return out.items;
@@ -224,6 +225,7 @@ fn parseScript(sh: *Shell, o: *const Options) Error!?[]Cmd {
     for (0..p.src.len + 1) |_| {
         while (p.i < p.src.len and std.mem.findScalar(u8, " \t\n;", p.src[p.i]) != null) p.i += 1;
         if (p.i >= p.src.len) break;
+        assert(p.i < p.src.len);
         if (!(parseOne(&p) catch |e| switch (e) {
             error.Bad => false,
             else => return e,
@@ -280,6 +282,7 @@ fn parseOne(p: *Parser) Error!bool {
         p.skipSpace();
     }
     if (p.i >= p.src.len) return false;
+    assert(p.i < p.src.len);
     cmd.op = p.src[p.i];
     p.i += 1;
     return finishCmd(p, &cmd);
@@ -306,6 +309,7 @@ fn finishCmd(p: *Parser, cmd: *Cmd) Error!bool {
             p.skipSpace();
             cmd.text = label(p);
             if (cmd.text.len == 0) return false;
+            assert(cmd.text.len != 0);
         },
         'b', 't', 'T' => {
             p.skipSpace();
@@ -358,6 +362,7 @@ fn textArg(p: *Parser) Error!Bytes {
         if (c == '\\' and p.i + 1 < p.src.len) {
             p.i += 1;
             try out.append(a, p.src[p.i]);
+            assert(out.items.len > 0);
             continue;
         }
         try out.append(a, c);
@@ -370,6 +375,7 @@ fn parseSubst(p: *Parser, cmd: *Cmd) Error!bool {
     assert(p.src.len <= max_len);
     const a = p.sh.alloc();
     if (p.i >= p.src.len) return false;
+    assert(p.i < p.src.len);
     const delim = p.src[p.i];
     p.i += 1;
     const pattern = (try p.delimited(delim)) orelse return false;
@@ -419,6 +425,7 @@ fn parseY(p: *Parser, cmd: *Cmd) Error!bool {
     assert(p.i <= p.src.len);
     assert(p.src.len <= max_len);
     if (p.i >= p.src.len) return false;
+    assert(p.i < p.src.len);
     const delim = p.src[p.i];
     p.i += 1;
     const from = try escapes(p.sh.alloc(), (try p.delimited(delim)) orelse return false);
@@ -551,7 +558,6 @@ fn selectRange(x: *Exec, cmd: *Cmd) Error!bool {
 
 fn caseApply(a: Allocator, out: *std.ArrayList(u8), text: Bytes, mode: u8, once: *u8) Error!void {
     assert(text.len <= max_len);
-    assert(text.len <= max_len);
     for (text) |c| {
         var ch = c;
         const how = if (once.* != 0) once.* else mode;
@@ -559,6 +565,7 @@ fn caseApply(a: Allocator, out: *std.ArrayList(u8), text: Bytes, mode: u8, once:
         if (how == 'l' or how == 'L') ch = std.ascii.toLower(ch);
         once.* = 0;
         try out.append(a, ch);
+        assert(out.items.len > 0);
     }
 }
 
@@ -673,6 +680,7 @@ fn listLine(x: *Exec) Error!void {
             width = 0;
         }
         try line.appendSlice(a, piece);
+        assert(line.items.len >= piece.len);
         width += @intCast(piece.len);
     }
     try line.appendSlice(a, "$");
@@ -690,6 +698,7 @@ fn writeTo(x: *Exec, path: Bytes, text: Bytes) Error!void {
     }
     for (x.writes.items) |*w| if (std.mem.eql(u8, w.path, path)) {
         try w.data.appendSlice(a, text);
+        assert(w.data.items.len >= text.len);
         try w.data.append(a, '\n');
         return;
     };
@@ -717,6 +726,7 @@ fn step(x: *Exec, pc: *u32) Error!Flow {
         '=' => try x.emit(try a.print("{d}", .{x.lineno}), true),
         'a' => {
             try x.queue.appendSlice(a, cmd.text);
+            assert(x.queue.items.len >= cmd.text.len);
             try x.queue.append(a, '\n');
         },
         'i' => try x.emit(cmd.text, true),
@@ -797,6 +807,7 @@ fn step2(x: *Exec, cmd: *const Cmd) Error!Flow {
         'r' => {
             const data = x.sh.readPath(a, cmd.file) catch "";
             try x.queue.appendSlice(a, data);
+            assert(x.queue.items.len >= data.len);
         },
         'F' => try x.emit(x.input.name, true),
         'R' => {},
@@ -848,6 +859,7 @@ fn runStream(x: *Exec) Error!void {
         if (flow == .restart) restart = x.pattern.items.len > 0 or !x.isLast();
         if (flow == .restart and x.pattern.items.len == 0) restart = false;
         if (x.quit != null) return;
+        assert(x.quit == null);
     }
 }
 
@@ -873,6 +885,7 @@ fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
         if (operands or arg.len < 2 or arg[0] != '-') {
             if (!o.has_script) {
                 try o.script.appendSlice(a, arg);
+                assert(o.script.items.len >= arg.len);
                 o.has_script = true;
             } else try o.files.append(a, arg);
             continue;
@@ -909,6 +922,7 @@ fn option(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
     if (std.mem.startsWith(u8, arg, "--")) {
         const eq = std.mem.findScalar(u8, arg, '=');
         const name = arg[2 .. eq orelse arg.len];
+        assert(name.len <= arg.len);
         const value = if (eq) |e| arg[e + 1 ..] else null;
         const eql = std.mem.eql;
         if (eql(u8, name, "quiet") or eql(u8, name, "silent")) {
@@ -970,7 +984,6 @@ fn option(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
 
 fn ignoredLong(name: Bytes) bool {
     assert(name.len <= max_len);
-    assert(name.len <= max_len);
     const names = [_]Bytes{ "debug", "unbuffered", "sandbox", "follow-symlinks" };
     for (names) |n| if (std.mem.eql(u8, n, name)) return true;
     return false;
@@ -1022,6 +1035,7 @@ pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
         };
         if (!each) {
             try joined.appendSlice(a, data);
+            assert(joined.items.len >= data.len);
             if (data.len > 0 and data[data.len - 1] != delim) try joined.append(a, delim);
             x.input.bare_end = data.len > 0 and data[data.len - 1] != delim;
             continue;

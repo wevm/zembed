@@ -14,6 +14,7 @@ fn eq(a: Bytes, b: Bytes) bool {
 }
 
 fn echoFlags(args: c.Args) ?u32 {
+    assert(args.len <= max_len);
     var count: u32 = 0;
     for (args) |arg| {
         if (arg.len < 2 or arg[0] != '-' or std.mem.findNone(u8, arg[1..], "neE") != null)
@@ -25,12 +26,14 @@ fn echoFlags(args: c.Args) ?u32 {
 }
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
+    assert(args.len <= max_len);
     assert(name.len <= max_len);
     // Only a zero duration needs no clock. The kernel owns positive waits.
     if (eq(name, "sleep")) return @import("duration.zig").parse(args) == 0;
     if (eq(name, "env")) return args.len == 0;
     if (eq(name, "printf")) {
         if (args.len == 0) return false;
+        assert(args.len != 0);
         const fmt = args[0];
         var i: u32 = 0;
         while (i < fmt.len) : (i += 1) {
@@ -51,6 +54,8 @@ pub fn accepts(name: Bytes, args: c.Args) bool {
 }
 
 fn print(ctx: c.Context) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     const fmt = ctx.args[0];
     var next: u32 = 1;
     while (true) {
@@ -88,6 +93,7 @@ fn lookup(entries: []const c.Entry, key: Bytes) c.Error!Bytes {
 }
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
+    assert(ctx.args.len <= max_len);
     assert(name.len <= max_len);
     if (eq(name, "false")) return 1;
     if (eq(name, "true") or eq(name, "sleep")) return 0;

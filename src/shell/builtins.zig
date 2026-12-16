@@ -117,14 +117,12 @@ fn eql(a: Bytes, b: Bytes) bool {
 fn colon(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    assert(argv.len > 0);
     return 0;
 }
 
 fn falseFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    assert(argv.len > 0);
     return 1;
 }
 
@@ -139,6 +137,7 @@ fn fail(sh: *Shell, name: Bytes, comptime fmt: []const u8, args: anytype) void {
 fn number(text: Bytes) ?i64 {
     assert(text.len <= max_len);
     const t = std.mem.trim(u8, text, " \t\n");
+    assert(t.len <= text.len);
     if (t.len == 0) return null;
     return std.fmt.parseInt(i64, t, 10) catch null;
 }
@@ -152,6 +151,7 @@ fn escapes(a: Allocator, o: *std.ArrayList(u8), s: Bytes, printf_b: bool) Alloca
         i += 1;
         if (c != '\\' or i >= s.len) {
             try o.append(a, c);
+            assert(o.items.len > 0);
             continue;
         }
         const n = s[i];
@@ -224,6 +224,7 @@ fn echo(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         if (k > 0) try o.append(a, ' ');
         if (!decode) {
             try o.appendSlice(a, arg);
+            assert(o.items.len >= arg.len);
         } else if (!try escapes(a, &o, arg, false)) {
             newline = false;
             break;
@@ -254,17 +255,22 @@ const Printf = struct {
     stop: bool = false,
 
     fn arg(p: *Printf) ?Bytes {
+        assert(p.next <= p.args.len);
+        assert(p.args.len <= max_len);
         if (p.next >= p.args.len) return null;
         p.next += 1;
         return p.args[p.next - 1];
     }
 
     fn int(p: *Printf) i64 {
+        assert(p.next <= p.args.len);
+        assert(p.args.len <= max_len);
         const s = p.arg() orelse return 0;
         return p.toInt(s);
     }
 
     fn toInt(p: *Printf, s: Bytes) i64 {
+        assert(p.next <= p.args.len);
         assert(s.len <= max_len);
         if (s.len >= 2 and (s[0] == '\'' or s[0] == '"')) {
             const view = std.unicode.Utf8View.init(s[1..]) catch return s[1];
@@ -274,6 +280,7 @@ const Printf = struct {
         // A lone quote is the value of an empty character, as bash reads it.
         if (s.len == 1 and (s[0] == '\'' or s[0] == '"')) return 0;
         const t = std.mem.trim(u8, s, " \t\n");
+        assert(t.len <= s.len);
         if (t.len == 0) {
             p.sh.report("printf: {s}: invalid number", .{s});
             p.status = 1;
@@ -295,10 +302,12 @@ const Printf = struct {
     }
 
     fn pad(p: *Printf, spec: Spec, body: Bytes, zero_ok: bool) Allocator.Error!void {
+        assert(p.next <= p.args.len);
         assert(body.len <= max_len);
         const width = spec.width orelse 0;
         const n: u32 = @intCast(body.len);
         if (n >= width) return p.o.appendSlice(p.a, body);
+        assert(n < width);
         const fill = width - n;
         if (spec.minus) {
             try p.o.appendSlice(p.a, body);
@@ -319,6 +328,8 @@ const Printf = struct {
     }
 
     fn integer(p: *Printf, spec: Spec, conv: u8) Allocator.Error!void {
+        assert(p.next <= p.args.len);
+        assert(p.args.len <= max_len);
         const v = p.int();
         const unsigned = conv != 'd' and conv != 'i';
         const mag: u64 = if (unsigned) @bitCast(v) else @abs(v);
@@ -337,6 +348,7 @@ const Printf = struct {
             if (prec == 0 and mag == 0) digits = "";
             if (digits.len < prec) {
                 const zeros = try p.a.alloc(u8, prec - digits.len);
+                assert(zeros.len == prec - digits.len);
                 @memset(zeros, '0');
                 digits = try std.mem.concat(p.a, u8, &.{ zeros, digits });
             }
@@ -358,8 +370,11 @@ const Printf = struct {
     }
 
     fn float(p: *Printf, spec: Spec, conv: u8) Allocator.Error!void {
+        assert(p.next <= p.args.len);
+        assert(p.args.len <= max_len);
         const s = p.arg() orelse "0";
         const t = std.mem.trim(u8, s, " \t\n");
+        assert(t.len <= s.len);
         const v: f64 = std.fmt.parseFloat(f64, t) catch blk: {
             if (t.len > 0) {
                 p.sh.report("printf: {s}: invalid number", .{s});
@@ -390,6 +405,7 @@ const Printf = struct {
     }
 
     fn text(p: *Printf, spec: Spec, s: Bytes) Allocator.Error!void {
+        assert(p.next <= p.args.len);
         assert(s.len <= max_len);
         var body = s;
         if (spec.precision) |prec| body = body[0..@min(body.len, prec)];
@@ -397,6 +413,7 @@ const Printf = struct {
     }
 
     fn conversion(p: *Printf, spec: Spec, conv: u8, fmt_t: Bytes) Allocator.Error!void {
+        assert(p.next <= p.args.len);
         assert(fmt_t.len <= max_len);
         switch (conv) {
             'd', 'i', 'o', 'u', 'x', 'X' => try p.integer(spec, conv),
@@ -434,6 +451,7 @@ const Printf = struct {
 
     /// Writes the format once. Returns how many arguments it consumed.
     fn pass(p: *Printf, fmt: Bytes) Allocator.Error!void {
+        assert(p.next <= p.args.len);
         assert(fmt.len <= max_len);
         var i: u32 = 0;
         while (i < fmt.len and !p.stop) {
@@ -444,6 +462,7 @@ const Printf = struct {
             }
             if (c != '%') {
                 try p.o.append(p.a, c);
+                assert(p.o.items.len > 0);
                 i += 1;
                 continue;
             }
@@ -452,10 +471,12 @@ const Printf = struct {
     }
 
     fn escape(p: *Printf, fmt: Bytes, at: u32) Allocator.Error!u32 {
+        assert(p.next <= p.args.len);
         assert(fmt.len <= max_len);
         var i = at + 1;
         if (i >= fmt.len) {
             try p.o.append(p.a, '\\');
+            assert(p.o.items.len > 0);
             return i;
         }
         const n = fmt[i];
@@ -483,10 +504,12 @@ const Printf = struct {
     }
 
     fn directive(p: *Printf, fmt: Bytes, at: u32) Allocator.Error!u32 {
+        assert(p.next <= p.args.len);
         assert(fmt.len <= max_len);
         var i = at + 1;
         if (i < fmt.len and fmt[i] == '%') {
             try p.o.append(p.a, '%');
+            assert(p.o.items.len > 0);
             return i + 1;
         }
         var spec: Spec = .{};
@@ -552,6 +575,7 @@ pub fn formatFloat(a: Allocator, v: f64, conv: u8, prec: u32, alt: bool) Allocat
     if (std.math.isNan(v)) return if (upper) "NAN" else "nan";
     if (std.math.isInf(v)) {
         if (v < 0) return if (upper) "-INF" else "-inf";
+        assert(v >= 0);
         return if (upper) "INF" else "inf";
     }
     const lower = std.ascii.toLower(conv);
@@ -574,6 +598,7 @@ fn trimZeros(a: Allocator, body: Bytes) Allocator.Error!Bytes {
     assert(body.len <= max_len);
     const e = std.mem.findAny(u8, body, "eE") orelse body.len;
     const mant = body[0..e];
+    assert(mant.len <= body.len);
     if (std.mem.findScalar(u8, mant, '.') == null) return body;
     var end = mant.len;
     while (end > 0 and mant[end - 1] == '0') end -= 1;
@@ -600,6 +625,7 @@ fn expForm(a: Allocator, v: f64, prec: u32, upper: bool) Allocator.Error!Bytes {
 pub fn shellQuote(a: Allocator, s: Bytes) Allocator.Error!Bytes {
     assert(s.len <= max_len);
     if (s.len == 0) return "''";
+    assert(s.len != 0);
     var control = false;
     for (s) |c| control = control or c < 0x20 or c == 0x7f;
     if (control or !std.unicode.utf8ValidateSlice(s)) return expand.ansiQuote(a, s);
@@ -650,6 +676,7 @@ fn validTarget(name: Bytes) bool {
         if (c == '[') depth += 1;
         if (c == ']') depth -= 1;
         if (depth == 0) return i == name.len - 1 and i > open + 1;
+        assert(depth != 0);
         i += 1;
     }
     assert(depth > 0);
@@ -905,6 +932,7 @@ fn cd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         return 1;
     };
     if (dir.len == 0) return 0;
+    assert(dir.len != 0);
     const full = try sh.resolve(a, dir);
     if (!sh.isDir(a, full)) {
         const why: Bytes = if (sh.exists(
@@ -1093,6 +1121,7 @@ fn set(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (i < argv.len or replace) {
         for (sh.env.positional.items) |p| sh.gpa.free(p);
         sh.env.positional.clearRetainingCapacity();
+        assert(sh.env.positional.items.len == 0);
         for (argv[i..]) |arg| try sh.env.positional.append(sh.gpa, try sh.gpa.dupe(u8, arg));
     }
     return 0;
@@ -1147,6 +1176,7 @@ fn setQuote(a: Allocator, s: Bytes) interp.Error!Bytes {
 fn arrayBody(a: Allocator, v: *const vars.Var) interp.Error!Bytes {
     var o: std.ArrayList(u8) = .empty;
     try o.append(a, '(');
+    assert(o.items.len > 0);
     switch (v.value) {
         .indexed => |l| for (l.items, 0..) |e, k| {
             if (k > 0) try o.append(a, ' ');
@@ -1324,6 +1354,7 @@ fn shopt(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         };
     }
     const names = argv[i..];
+    assert(names.len <= argv.len);
     if (o_flag) return shoptO(sh, names, mode, quiet, print);
     var status: u8 = 0;
     if (names.len == 0) {
@@ -1396,6 +1427,7 @@ pub fn declarationArgs(
     var argv: std.ArrayList(Bytes) = .empty;
     var raws: std.ArrayList(interp.Decl) = .empty;
     try argv.append(a, words[0].raw);
+    assert(argv.items.len > 0);
     for (words[1..]) |w| {
         if (Shell.assignEq(w.raw)) |eq| {
             try argv.append(a, w.raw);
@@ -1503,6 +1535,7 @@ fn declare(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         at.on.exported = false;
     }
     const args = argv[1 + start ..];
+    assert(args.len <= argv.len);
     const in_func = sh.inFunction();
     if (eql(name, "local") and !in_func) {
         fail(sh, name, "can only be used in a function", .{});
@@ -1600,6 +1633,7 @@ fn declareOne(
         const compound = if (decl) |d| d.quoted and isCompound(d.value.?) and
             (v.value != .scalar or at.on.indexed or at.on.assoc) else false;
         const head = arg[0 .. Shell.assignEq(arg).? + 1];
+        assert(head.len <= arg.len);
         const word = if (decl) |d| (if (d.quoted) try std.mem.concat(
             sh.alloc(),
             u8,
@@ -1832,6 +1866,7 @@ fn readRecord(
         if (c == o.delim and !o.exact) return true;
         if (c == '\\' and !o.raw) {
             if (in.pos >= data.len) return false;
+            assert(in.pos < data.len);
             const n = data[in.pos];
             in.pos += 1;
             if (n == '\n') continue;
@@ -1860,6 +1895,7 @@ fn read(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     var o: ReadOptions = .{};
     const start = readOptions(sh, argv, &o) orelse return 2;
     const names = argv[start..];
+    assert(names.len <= argv.len);
     for (names) |n| if (!syntax.isName(n)) {
         fail(sh, "read", "`{s}': not a valid identifier", .{n});
         return 1;
@@ -1934,6 +1970,8 @@ fn splitRead(a: Allocator, ifs: Bytes, s: Bytes, lit: []const bool, max: u32) Er
                 s[end - 1],
             )) end -= 1;
             try fields.append(a, s[i..end]);
+            assert(fields.items.len > 0);
+            assert(fields.items.len > 0);
             return fields.items;
         }
         const begin = i;
@@ -2099,6 +2137,7 @@ fn command(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     defer sh.default_path = false;
     const rest = argv[i..];
+    assert(rest.len <= argv.len);
     if (rest.len == 0) return 0;
     if (mode == 'v' or mode == 'V') {
         var status: u8 = 0;
@@ -2180,6 +2219,7 @@ pub fn signalSpec(sh: *Shell, spec: Bytes) ?u32 {
     if (std.fmt.parseInt(u32, spec, 10)) |n| return if (n <= 64) n else null else |_| {}
     var buf: [32]u8 = undefined;
     if (spec.len > buf.len) return null;
+    assert(spec.len <= buf.len);
     const up = std.ascii.upperString(&buf, spec);
     const name = if (std.mem.startsWith(u8, up, "SIG")) up[3..] else up;
     if (eql(name, "DEBUG")) return interp.trap_debug;
@@ -2291,6 +2331,7 @@ fn alias(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     for (args) |arg| {
         if (std.mem.findScalar(u8, arg, '=')) |eq| {
             const name = arg[0..eq];
+            assert(name.len <= arg.len);
             const value = try sh.gpa.dupe(u8, arg[eq + 1 ..]);
             const entry = try sh.env.aliases.getOrPut(sh.gpa, name);
             if (entry.found_existing) sh.gpa.free(
@@ -2323,6 +2364,7 @@ fn unalias(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             sh.gpa.free(e.value_ptr.*);
         }
         sh.env.aliases.clearRetainingCapacity();
+        assert(sh.env.aliases.count() == 0);
         return 0;
     }
     for (argv[1..]) |name| {
@@ -2411,6 +2453,7 @@ fn mapfile(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         if (!has_delim and line.len == 0) break;
         k += 1;
         if (k <= skip) continue;
+        assert(k > skip);
         if (count) |n| if (n > 0 and k - skip > n) break;
         const text = if (trim or !has_delim) line else data[end - line.len .. end + 1];
         try sh.env.vars.setIndex(v, at, text);
@@ -2436,6 +2479,7 @@ fn getopts(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (optind != sh.getopt_index) sh.getopt_char = 0;
     const a = sh.alloc();
     if (optind > args.len) return getoptsEnd(sh, name, optind);
+    assert(optind <= args.len);
     const arg = args[optind - 1];
     if (sh.getopt_char >= arg.len) sh.getopt_char = 0;
     if (sh.getopt_char == 0) {
@@ -2699,6 +2743,7 @@ fn dirs(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     if (clear) {
         for (sh.env.dirs.items) |d| sh.gpa.free(d);
         sh.env.dirs.clearRetainingCapacity();
+        assert(sh.env.dirs.items.len == 0);
         return 0;
     }
     try printDirs(sh, lines);
@@ -2739,6 +2784,7 @@ fn pushd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         };
         defer sh.gpa.free(top);
         try sh.env.dirs.append(sh.gpa, try sh.gpa.dupe(u8, sh.env.cwd));
+        assert(sh.env.dirs.items.len > 0);
         try setPwd(sh, top);
         try printDirs(sh, false);
         return 0;
@@ -2790,6 +2836,7 @@ pub fn selectStep(sh: *Shell, index: u32) Error!void {
         return sh.pop();
     }
     const rest = in.data[in.pos..];
+    assert(rest.len <= in.data.len);
     const nl = std.mem.findScalar(u8, rest, '\n') orelse rest.len;
     const line = rest[0..nl];
     in.pos += @intCast(@min(nl + 1, rest.len));
@@ -2909,6 +2956,7 @@ fn flags(sh: *Shell, argv: []const Bytes) Error!Flags {
             continue;
         }
         try list.append(sh.alloc(), arg);
+        assert(list.items.len > 0);
     }
     f.operands = list.items;
     return f;
@@ -3136,6 +3184,7 @@ fn chmod(sh: *Shell, argv: []const Bytes) Error!u8 {
     const f = try flags(sh, argv);
     var status: u8 = 0;
     if (f.operands.len < 2) return 0;
+    assert(f.operands.len >= 2);
     for (f.operands[1..]) |path| if (!sh.exists(sh.alloc(), path)) {
         try sh.print(
             2,

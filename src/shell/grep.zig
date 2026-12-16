@@ -85,6 +85,7 @@ fn long(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes, used: *bool) Error!bo
     assert(sh.timeout_count <= interp.max_timeouts);
     const eq = std.mem.findScalar(u8, arg, '=');
     const name = arg[2 .. eq orelse arg.len];
+    assert(name.len <= arg.len);
     const value = if (eq) |e| arg[e + 1 ..] else next;
     const flags = [_]struct { n: Bytes, c: u8 }{
         .{ .n = "extended-regexp", .c = 'E' },       .{ .n = "fixed-strings", .c = 'F' },
@@ -185,6 +186,7 @@ fn valuedFlag(sh: *Shell, o: *Options, c: u8, v: Bytes) Error!bool {
         },
         'e' => {
             try o.patterns.append(a, v);
+            assert(o.patterns.items.len > 0);
             o.explicit = true;
         },
         'f' => {
@@ -228,6 +230,7 @@ fn parse(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
         const arg = argv[i];
         if (operands or arg.len < 2 or arg[0] != '-') {
             try o.files.append(a, arg);
+            assert(o.files.items.len > 0);
             continue;
         }
         if (std.mem.eql(u8, arg, "--")) {
@@ -276,6 +279,7 @@ fn shortCluster(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes) Error!?u32 {
         if (std.ascii.isDigit(c)) {
             var j = k;
             while (j < arg.len and std.ascii.isDigit(arg[j])) j += 1;
+            assert(j <= arg.len);
             o.after = std.fmt.parseInt(u32, arg[k..j], 10) catch return null;
             o.before = o.after;
             o.context = true;
@@ -488,6 +492,7 @@ fn search(r: *Run, data: Bytes, name: ?Bytes) Error!u64 {
         } else {
             try prefix(r, name, k + 1, offset, ':');
             try r.out.appendSlice(a, line);
+            assert(r.out.items.len >= line.len);
             try r.out.append(a, delim);
         }
         last_printed = k;
@@ -549,6 +554,7 @@ fn walk(sh: *Shell, o: *const Options, root: Bytes, out: *std.ArrayList(Bytes)) 
     const a = sh.alloc();
     var todo: std.ArrayList(Bytes) = .empty;
     try todo.append(a, root);
+    assert(todo.items.len > 0);
     for (0..1 << 16) |_| {
         const dir = todo.pop() orelse return;
         const names = try sh.listDir(a, dir);
@@ -656,6 +662,7 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
             r.out.shrinkRetainingCapacity(mark);
             try sh.write(1, r.out.items);
             r.out.clearRetainingCapacity();
+            assert(r.out.items.len == 0);
             write(sh, 2, try a.print("grep: {s}: binary file matches\n", .{label}));
         }
         if (count > 0) status = 0;

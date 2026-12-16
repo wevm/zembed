@@ -71,6 +71,7 @@ pub fn globRegex(a: Allocator, out: *std.ArrayList(u8), glob: Bytes) Allocator.E
                 continue;
             }
             try out.append(a, c);
+            assert(out.items.len > 0);
             continue;
         }
         const rest = glob[i..];
@@ -159,6 +160,7 @@ fn parseRules(a: Allocator, text: Bytes) Allocator.Error![]const Rule {
             line = line[0 .. line.len - 1];
         }
         if (line.len == 0) continue;
+        assert(line.len != 0);
         rule.re = compileGlob(a, line, false) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => continue,
@@ -181,6 +183,7 @@ fn decide(a: Allocator, chain: ?*const Chain, abs: Bytes, dir: bool) regex.Error
             (base.len == 1 or abs[base.len] == '/');
         if (!under) continue;
         const rel = abs[base.len + @intFromBool(base.len > 1) ..];
+        assert(rel.len <= abs.len);
         assert(rel.len < abs.len);
         var k = node.m.rules.len;
         while (k > 0) {

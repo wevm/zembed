@@ -29,6 +29,7 @@ fn value(args: *c.Args, prefix: Bytes) ?Bytes {
     args.* = args.*[1..];
     if (arg.len > prefix.len) {
         if (prefix.len == 2) return arg[2..];
+        assert(prefix.len != 2);
         if (arg[prefix.len] != '=') return null;
         return arg[prefix.len + 1 ..];
     }
@@ -44,6 +45,7 @@ const Paths = struct {
     end: u8 = '\n',
 
     fn parse(input: c.Args, base: bool) ?Paths {
+        assert(input.len <= max_len);
         var p = Paths{ .args = input, .base = base };
         var multi = !base;
         while (p.args.len != 0 and option(p.args[0])) {
@@ -71,6 +73,8 @@ const Paths = struct {
                         p.suffix = a[i..];
                     } else {
                         if (p.args.len == 0) return null;
+                        assert(p.args.len != 0);
+                        assert(p.args.len != 0);
                         p.suffix = p.args[0];
                         p.args = p.args[1..];
                     }
@@ -96,6 +100,7 @@ const Paths = struct {
         assert(p.args.len > 0);
         for (p.args) |arg| {
             const path = std.mem.trimEnd(u8, arg, "/");
+            assert(path.len <= arg.len);
             const split = if (std.mem.findScalarLast(u8, path, '/')) |i| i + 1 else 0;
             var part = if (p.base) path[split..] else std.mem.trimEnd(u8, path[0..split], "/");
             if (part.len == 0 and arg.len > 0 and arg[0] == '/') part = "/";
@@ -123,6 +128,7 @@ const Decimal = struct {
         var places: u8 = 0;
         var n: i64 = 0;
         const body = word[sign..];
+        assert(body.len <= word.len);
         if (body.len == 0 or eq(body, ".")) return null;
         for (body) |ch| {
             if (ch == '.' and !point) {
@@ -160,6 +166,7 @@ const Sequence = struct {
     separator: Bytes,
 
     fn parse(input: c.Args) ?Sequence {
+        assert(input.len <= max_len);
         var args = input;
         var equal = false;
         var sep: Bytes = "\n";
@@ -182,6 +189,8 @@ const Sequence = struct {
         const step = Decimal.parse(if (args.len == 3) args[1] else "1") orelse return null;
         const last = Decimal.parse(args[args.len - 1]) orelse return null;
         if (step.coefficient == 0) return null;
+        assert(step.coefficient != 0);
+        assert(step.coefficient != 0);
         const places = @max(first.places, step.places);
         const common = @max(places, last.places);
         const distance = last.scaled(common) - first.scaled(common);
@@ -228,6 +237,7 @@ const Factor = struct {
     budget: u32 = 1_000_000,
 
     fn parse(args: c.Args) ?Factor {
+        assert(args.len <= max_len);
         var f = Factor{ .args = args };
         for (args) |a| {
             if (eq(a, "--")) {
@@ -248,6 +258,7 @@ const Factor = struct {
         var d: u64 = 2;
         while (d <= n / d) : (d += if (d == 2) @as(u64, 1) else 2) {
             if (f.budget == 0) return error.Limit;
+            assert(f.budget != 0);
             f.budget -= 1;
             if (n % d != 0) continue;
             var power: u8 = 0;
@@ -264,6 +275,8 @@ const Factor = struct {
     }
 
     fn write(options: Factor, ctx: c.Context) c.Error!u8 {
+        assert(ctx.args.len <= max_len);
+        assert(ctx.stdin.len <= max_len);
         var f = options;
         if (f.args.len == 0) {
             var words = std.mem.tokenizeAny(u8, ctx.stdin, " \t\n\r\x0b\x0c");
@@ -298,6 +311,8 @@ const Operand = union(enum) {
     }
 
     fn write(v: Operand, ctx: c.Context) c.Error!u8 {
+        assert(ctx.args.len <= max_len);
+        assert(ctx.stdin.len <= max_len);
         if (v == .failure) {
             try ctx.err.print("expr: {s}\n", .{v.failure});
             return 2;
@@ -366,6 +381,7 @@ fn combine(lhs: Operand, op: Bytes, rhs: Operand) ?Operand {
 }
 
 fn primary(args: *c.Args) ?Operand {
+    assert(args.len <= max_len);
     assert(args.len != 0);
     const head = args.*[0];
     args.* = args.*[1..];
@@ -403,6 +419,7 @@ fn primary(args: *c.Args) ?Operand {
 
 // The operator and operand stacks each hold at most one slot per input word.
 fn expression(input: c.Args) ?Operand {
+    assert(input.len <= max_len);
     const max = 128;
     if (input.len == 0 or input.len > max) return null;
     if (eq(input[0], "--help") or eq(input[0], "--version")) return null;
@@ -442,6 +459,7 @@ fn expression(input: c.Args) ?Operand {
                 const op = ops[depth - 1];
                 if (eq(op, "(") or precedence(op) < rank) break;
                 if (used < 2) return null;
+                assert(used >= 2);
                 depth -= 1;
                 used -= 1;
                 values[used - 1] = combine(values[used - 1], op, values[used]) orelse return null;
@@ -473,6 +491,7 @@ const Format = struct {
     const units = "KMGTPE";
 
     fn parse(input: c.Args) ?Format {
+        assert(input.len <= max_len);
         var f = Format{ .args = input };
         while (f.args.len != 0 and option(f.args[0])) {
             const a = f.args[0];
@@ -510,6 +529,7 @@ const Format = struct {
         const binary = word[word.len - 1] == 'i';
         if (binary) word = word[0 .. word.len - 1];
         if (word.len == 0) return null;
+        assert(word.len != 0);
         const letter = word[word.len - 1];
         const index = std.mem.findScalar(u8, units, if (letter == 'k') 'K' else letter);
         if (index == null) return if (binary) null else integer(word) orelse return null;
@@ -563,11 +583,14 @@ const Format = struct {
     }
 
     fn write(f: Format, ctx: c.Context) c.Error!u8 {
+        assert(ctx.args.len <= max_len);
+        assert(ctx.stdin.len <= max_len);
         for (f.args) |arg| {
             try f.field(arg, ctx.out);
             try ctx.out.writeByte('\n');
         }
         if (f.args.len > 0) return 0;
+        assert(f.args.len <= 0);
         var rest = ctx.stdin;
         while (rest.len > 0) {
             const end = std.mem.findScalar(u8, rest, '\n') orelse rest.len;
@@ -591,6 +614,7 @@ const Command = union(enum) {
     seq: Sequence,
 
     fn parse(name: Bytes, args: c.Args) ?Command {
+        assert(args.len <= max_len);
         assert(name.len <= max_len);
         const base = eq(name, "basename");
         if (base or eq(name, "dirname")) {
@@ -605,11 +629,13 @@ const Command = union(enum) {
 };
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
+    assert(args.len <= max_len);
     assert(name.len <= max_len);
     return Command.parse(name, args) != null;
 }
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
+    assert(ctx.args.len <= max_len);
     assert(name.len <= max_len);
     switch (Command.parse(name, ctx.args) orelse return error.Unsupported) {
         .expr => |v| return v.write(ctx),

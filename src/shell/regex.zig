@@ -47,7 +47,6 @@ const max_program = 1 << 14;
 
 fn classHit(name: Bytes, c: u8) ?bool {
     assert(name.len <= max_len);
-    assert(name.len <= max_len);
     const eql = std.mem.eql;
     const a = std.ascii;
     if (eql(u8, name, "alpha")) return a.isAlphabetic(c);
@@ -164,6 +163,7 @@ const Parser = struct {
                 const hi = src[p.i + 1];
                 p.i += 2;
                 if (hi < c) return error.Syntax;
+                assert(hi >= c);
                 for (c..@as(u32, hi) + 1) |k| set.set(k);
                 continue;
             }
@@ -179,6 +179,7 @@ const Parser = struct {
         assert(p.i <= p.src.len);
         assert(p.src.len <= max_len);
         if (p.i >= p.src.len) return p.single('\\');
+        assert(p.i < p.src.len);
         const c = p.src[p.i];
         p.i += 1;
         var set: Set = .empty;
@@ -215,6 +216,7 @@ const Parser = struct {
         const src = p.src;
         const close = std.mem.findScalarPos(u8, src, p.i, '}') orelse return null;
         const body = src[p.i..close];
+        assert(body.len <= src.len);
         const comma = std.mem.findScalar(u8, body, ',');
         const lo = std.fmt.parseInt(u32, if (comma) |k| body[0..k] else body, 10) catch return null;
         var hi: ?u32 = lo;
@@ -240,6 +242,7 @@ const Parser = struct {
                     if (p.operand) try p.pushOp(.cat);
                     p.groups += 1;
                     try p.ops.append(p.a, .{ .group = p.groups });
+                    assert(p.ops.items.len > 0);
                     p.operand = false;
                 },
                 ')' => try p.closeGroup(),
@@ -275,6 +278,7 @@ const Parser = struct {
         while (p.ops.pop()) |op| {
             if (op == .group) {
                 try p.out.append(p.a, op);
+                assert(p.out.items.len > 0);
                 p.operand = true;
                 return;
             }
@@ -369,6 +373,7 @@ const Gen = struct {
         assert(g.code.items.len <= max_len);
         const total = if (max) |m| m else min + 1;
         if (total == 0) return emptyFrag(g);
+        assert(total != 0);
         var copies: std.ArrayList(Frag) = .empty;
         try copies.append(g.a, f);
         for (1..total) |_| try copies.append(g.a, try g.copy(f));
@@ -414,6 +419,7 @@ fn generate(g: *Gen, toks: []const Tok) Error!Frag {
                 const f1 = stack.pop() orelse return error.Syntax;
                 if (t == .cat) {
                     try stack.append(g.a, g.cat(f1, f2));
+                    assert(stack.items.len > 0);
                     continue;
                 }
                 const pc = try g.emit(.{ .op = .split, .x = f1.start, .y = f2.start });
@@ -455,6 +461,7 @@ pub fn compile(a: Allocator, src: Bytes, fold: bool) Error!Regex {
     var p: Parser = .{ .a = a, .src = src, .fold = fold };
     try p.parse();
     try p.out.append(a, .{ .group = 0 });
+    assert(p.out.items.len > 0);
     var g: Gen = .{ .a = a };
     const f = try generate(&g, p.out.items);
     const done = try g.emit(.{ .op = .match });
@@ -479,9 +486,9 @@ const Vm = struct {
     /// Adds `pc` and every instruction it reaches without input, in priority order.
     fn add(vm: *Vm, list: *std.ArrayList(Thread), pc0: u32, caps0: []i32, pos: u32) Error!void {
         assert(caps0.len <= max_len);
-        assert(caps0.len <= max_len);
         var stack: std.ArrayList(Thread) = .empty;
         try stack.append(vm.a, .{ .pc = pc0, .caps = caps0 });
+        assert(stack.items.len > 0);
         for (0..vm.re.code.len * 4 + 4) |_| {
             const t = stack.pop() orelse return;
             if (t.pc == dangling or vm.marks[t.pc] == vm.gen) continue;
@@ -518,6 +525,7 @@ const Vm = struct {
 
     /// Whether a word assertion holds between `s[pos - 1]` and `s[pos]`.
     fn atWord(vm: *Vm, pos: u32, kind: u32) bool {
+        assert(vm.s.len <= max_len);
         assert(pos <= vm.s.len);
         const before = pos > 0 and wordChar(vm.s[pos - 1]);
         const after = pos < vm.s.len and wordChar(vm.s[pos]);
@@ -530,8 +538,11 @@ const Vm = struct {
     }
 
     fn run(vm: *Vm, start: u32) Error!void {
+        assert(vm.s.len <= max_len);
+        assert(vm.marks.len <= max_len);
         var clist: std.ArrayList(Thread) = .empty;
         const caps = try vm.a.alloc(i32, vm.ncap);
+        assert(caps.len == vm.ncap);
         @memset(caps, -1);
         vm.gen += 1;
         try vm.add(&clist, @intCast(vm.re.code.len - 1), caps, start);
@@ -599,6 +610,7 @@ pub fn fromBasic(a: Allocator, src: Bytes) Error!Bytes {
         };
         if (literal) try out.append(a, '\\');
         try out.append(a, c);
+        assert(out.items.len > 0);
         start = c == '^' and !literal;
     }
     assert(out.items.len <= src.len * 2);
@@ -606,7 +618,6 @@ pub fn fromBasic(a: Allocator, src: Bytes) Error!Bytes {
 }
 
 fn bracketEnd(src: Bytes, open: u32) u32 {
-    assert(src.len <= max_len);
     assert(src.len <= max_len);
     var i = open + 1;
     if (i < src.len and src[i] == '^') i += 1;
@@ -628,7 +639,6 @@ fn bracketEnd(src: Bytes, open: u32) u32 {
 /// Finds the leftmost-longest match. Returns each group's span, null for an unset group.
 pub fn search(a: Allocator, re: Regex, s: Bytes) Error!?[]const ?Span {
     assert(s.len <= max_len);
-    assert(s.len <= max_len);
     return searchAt(a, re, s, 0);
 }
 
@@ -636,9 +646,9 @@ pub fn search(a: Allocator, re: Regex, s: Bytes) Error!?[]const ?Span {
 /// assertions still reading the whole string.
 pub fn searchAt(a: Allocator, re: Regex, s: Bytes, from: u32) Error!?[]const ?Span {
     assert(s.len <= max_len);
-    assert(s.len <= max_len);
     const ncap = (re.groups + 1) * 2;
     const marks = try a.alloc(u32, re.code.len);
+    assert(marks.len == re.code.len);
     @memset(marks, 0);
     var vm: Vm = .{ .a = a, .re = re, .s = s, .marks = marks, .ncap = ncap };
     var start: u32 = @intCast(from);

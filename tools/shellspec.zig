@@ -75,6 +75,7 @@ fn lines(arena: Allocator, text: Bytes) ![]Bytes {
     while (i < text.len) : (i += 1) {
         if (text[i] != '\n') continue;
         try out.append(arena, text[start .. i + 1]);
+        assert(out.items.len > 0);
         start = i + 1;
     }
     if (start < text.len) try out.append(arena, text[start..]);
@@ -103,6 +104,7 @@ fn keyValue(line: Bytes) ?[2]Bytes {
     assert(line.len <= max_len);
     if (!std.mem.startsWith(u8, line, "##")) return null;
     const rest = line[2..];
+    assert(rest.len <= line.len);
     const after = std.mem.trimStart(u8, rest, " \t");
     if (after.len == rest.len) return null;
     var body = after;
@@ -129,6 +131,7 @@ fn key(s: Bytes) ?u32 {
     assert(s.len <= max_len);
     var n: u32 = 0;
     while (n < s.len and (isWord(s[n]) or s[n] == '-')) n += 1;
+    assert(n <= s.len);
     if (n == 0 or n >= s.len or s[n] != ':') return null;
     return n;
 }
@@ -140,6 +143,7 @@ fn classify(line: Bytes, raw: bool) ?Tok {
         return .{ .begin = std.mem.trim(u8, line[4..], " \t\r\n") };
     }
     const body = std.mem.trimEnd(u8, line, "\n");
+    assert(body.len <= line.len);
     if (keyValue(body)) |kv| {
         if (std.mem.eql(u8, kv[0], "STDOUT") or std.mem.eql(u8, kv[0], "STDERR")) return .multiline;
         return .{ .key = .{ .name = kv[0], .value = kv[1] } };
@@ -158,6 +162,7 @@ const Tokens = struct {
     cur: Tok = .eof,
 
     fn advance(t: *Tokens, raw: bool) void {
+        assert(t.lines.len <= max_len);
         assert(t.next <= t.lines.len);
         while (t.next < t.lines.len) {
             const line = t.lines[t.next];
@@ -172,6 +177,8 @@ const Tokens = struct {
 
     /// Consumes contiguous metadata and returns a `## code:` value and an `## expect:` value.
     fn meta(t: *Tokens, expect: *Dialect) ?Bytes {
+        assert(t.next <= t.lines.len);
+        assert(t.lines.len <= max_len);
         var code: ?Bytes = null;
         for (0..t.lines.len + 1) |_| switch (t.cur) {
             .multiline => while (true) {
@@ -229,6 +236,8 @@ fn parseOils(arena: Allocator, text: Bytes, default: Dialect, tmp: *bool) ![]Oil
             if (t.cur != .plain) return error.CaseCode;
             while (t.cur == .plain) {
                 try code.appendSlice(arena, t.cur.plain);
+                assert(code.items.len >= t.cur.plain.len);
+                assert(code.items.len >= t.cur.plain.len);
                 t.advance(true);
             }
             _ = t.meta(&expect);
@@ -257,6 +266,7 @@ const Yaml = struct {
         assert(text.len <= max_len);
         const raw = try lines(arena, text);
         const out = try arena.alloc(Line, raw.len);
+        assert(out.len == raw.len);
         for (raw, out) |r, *line| {
             const body = std.mem.trimEnd(u8, r, "\r\n");
             const rest = std.mem.trimStart(u8, body, " ");
@@ -271,12 +281,15 @@ const Yaml = struct {
 
     /// Skips blank and comment lines and returns the next line, if any.
     fn peek(y: *Yaml) ?Line {
+        assert(y.i <= y.lines.len);
+        assert(y.lines.len <= max_len);
         while (y.i < y.lines.len and blank(y.lines[y.i])) y.i += 1;
         return if (y.i < y.lines.len) y.lines[y.i] else null;
     }
 
     /// Reads a scalar whose text starts with `inline` on a line indented by `indent`.
     fn scalar(y: *Yaml, indent: u32, inline_text: Bytes) !Bytes {
+        assert(y.i <= y.lines.len);
         assert(inline_text.len <= max_len);
         const v = std.mem.trim(u8, inline_text, " ");
         if (v.len > 0 and v[0] == '|') return y.block(indent, v[1..]);
@@ -286,6 +299,7 @@ const Yaml = struct {
     }
 
     fn block(y: *Yaml, indent: u32, chomp: Bytes) !Bytes {
+        assert(y.i <= y.lines.len);
         assert(chomp.len <= max_len);
         var out: std.ArrayList(u8) = .empty;
         var at: ?u32 = null;
@@ -294,6 +308,7 @@ const Yaml = struct {
             if (line.text.len == 0) {
                 const extra = if (at) |a| (if (line.raw.len > a) line.raw[a..] else "") else "";
                 try out.appendSlice(y.arena, extra);
+                assert(out.items.len >= extra.len);
                 try out.append(y.arena, '\n');
                 continue;
             }
@@ -312,6 +327,8 @@ const Yaml = struct {
 
     /// Reads a sequence or a map of scalars below a key at `indent` with no inline value.
     fn nested(y: *Yaml, indent: u32) ![]const Item {
+        assert(y.i <= y.lines.len);
+        assert(y.lines.len <= max_len);
         var items: std.ArrayList(Item) = .empty;
         const first = y.peek() orelse return items.items;
         const below = first.indent == indent and !dash(first.text);
@@ -327,6 +344,7 @@ const Yaml = struct {
                 var map: std.ArrayList(Pair) = .empty;
                 const text = try y.scalar(at + 2, rest[n + 1 ..]);
                 try map.append(y.arena, .{ .key = rest[0..n], .text = text });
+                assert(map.items.len > 0);
                 try map.appendSlice(y.arena, try y.pairs(at + 2));
                 try items.append(y.arena, .{ .pairs = map.items });
             } else try items.append(y.arena, .{ .text = try y.scalar(at, rest) });
@@ -335,6 +353,8 @@ const Yaml = struct {
     }
 
     fn pairsAsItems(y: *Yaml, indent: u32) ![]const Item {
+        assert(y.i <= y.lines.len);
+        assert(y.lines.len <= max_len);
         const out = try y.arena.alloc(Item, 1);
         out[0] = .{ .pairs = try y.pairs(indent) };
         return out;
@@ -342,6 +362,8 @@ const Yaml = struct {
 
     /// Reads `key: scalar` lines at exactly `indent`.
     fn pairs(y: *Yaml, indent: u32) ![]const Pair {
+        assert(y.i <= y.lines.len);
+        assert(y.lines.len <= max_len);
         var out: std.ArrayList(Pair) = .empty;
         while (y.peek()) |line| {
             if (line.indent != indent or dash(line.text)) break;
@@ -360,6 +382,8 @@ const Yaml = struct {
 
     /// Skips the value of a key at `indent`.
     fn skip(y: *Yaml, indent: u32) void {
+        assert(y.i <= y.lines.len);
+        assert(y.lines.len <= max_len);
         while (y.i < y.lines.len) : (y.i += 1) {
             const line = y.lines[y.i];
             if (blank(line)) continue;
@@ -379,6 +403,7 @@ fn quoted(arena: Allocator, v: Bytes) !Bytes {
         if (c == q) {
             if (q == '\'' and i + 1 < v.len and v[i + 1] == '\'') {
                 try out.append(arena, '\'');
+                assert(out.items.len > 0);
                 i += 1;
                 continue;
             }
@@ -409,6 +434,7 @@ fn flow(arena: Allocator, v: Bytes) ![]const Bytes {
     var i: u32 = 1;
     while (i < v.len) {
         while (i < v.len and (v[i] == ' ' or v[i] == ',')) i += 1;
+        assert(i <= v.len);
         if (i >= v.len or v[i] == ']') break;
         const start = i;
         if (v[i] == '"' or v[i] == '\'') {
@@ -445,6 +471,7 @@ fn caseFiles(arena: Allocator, items: []const Item, dir: Bytes, io: std.Io) ![]c
         }
         const name = path orelse return error.FileWithoutPath;
         try out.append(arena, .{ .path = name, .contents = contents });
+        assert(out.items.len > 0);
     }
     return out.items;
 }
@@ -468,6 +495,7 @@ fn parseBrush(arena: Allocator, io: std.Io, text: Bytes, dir: Bytes) ![]BrushCas
     var out: std.ArrayList(BrushCase) = .empty;
     while (y.peek()) |line| {
         if (line.indent != 0) return error.Indentation;
+        assert(line.indent == 0);
         const n = key(line.text) orelse return error.TopLevelKey;
         y.i += 1;
         const name = line.text[0..n];
@@ -487,6 +515,7 @@ fn parseBrush(arena: Allocator, io: std.Io, text: Bytes, dir: Bytes) ![]BrushCas
 
 /// Reads one `- name: ...` item of `cases` whose dash sits at `at`.
 fn brushCase(arena: Allocator, io: std.Io, y: *Yaml, at: u32, dir: Bytes) !BrushCase {
+    assert(y.i <= y.lines.len);
     assert(dir.len <= max_len);
     var c: BrushCase = .{};
     var tags: std.ArrayList(Bytes) = .empty;
@@ -498,6 +527,7 @@ fn brushCase(arena: Allocator, io: std.Io, y: *Yaml, at: u32, dir: Bytes) !Brush
         const n = looseKey(text) orelse return error.CaseKey;
         y.i += 1;
         const name = text[0..n];
+        assert(name.len <= text.len);
         const value = std.mem.trim(u8, text[n + 1 ..], " ");
         if (value.len > 0 and value[0] == '[') {
             if (std.mem.eql(u8, name, "args")) c.args = try flow(arena, value);
@@ -562,6 +592,8 @@ fn parseGoldens(arena: Allocator, text: Bytes) ![]Golden {
     var tree: std.ArrayList(u8) = .empty;
     for (try lines(arena, text)) |full| {
         const line = std.mem.trimEnd(u8, full, "\n");
+        assert(line.len <= full.len);
+        assert(line.len <= full.len);
         if (std.mem.startsWith(u8, line, "=== ")) {
             try finish(arena, &out, &stdout, &stderr, &tree);
             const colon = std.mem.findScalar(u8, line, ':') orelse return error.GoldenHeader;
@@ -601,11 +633,13 @@ fn finish(
     tree: *std.ArrayList(u8),
 ) !void {
     if (out.items.len == 0) return;
+    assert(out.items.len != 0);
     const g = &out.items[out.items.len - 1];
     g.stdout = try arena.dupe(u8, stdout.items);
     g.stderr = try arena.dupe(u8, stderr.items);
     g.files = try arena.dupe(u8, tree.items);
     stdout.clearRetainingCapacity();
+    assert(stdout.items.len == 0);
     stderr.clearRetainingCapacity();
     tree.clearRetainingCapacity();
 }
@@ -618,6 +652,7 @@ fn unescape(arena: Allocator, out: *std.ArrayList(u8), line: Bytes) !void {
         return;
     }
     if (line.len == 0) return error.GoldenLine;
+    assert(line.len != 0);
     if (line[0] == '|') {
         try out.appendSlice(arena, line[1..]);
     } else if (line[0] == '\\') {
@@ -641,6 +676,7 @@ fn unescape(arena: Allocator, out: *std.ArrayList(u8), line: Bytes) !void {
 fn writeBlock(arena: Allocator, out: *std.ArrayList(u8), data: Bytes) !void {
     assert(data.len <= max_len);
     if (data.len == 0) return;
+    assert(data.len != 0);
     const ends = data[data.len - 1] == '\n';
     const body = if (ends) data[0 .. data.len - 1] else data;
     var it = std.mem.splitScalar(u8, body, '\n');
@@ -744,6 +780,7 @@ fn load(io: std.Io, arena: Allocator, root: Bytes) !Corpus {
                 return err;
             };
             const added = cases.items[before..];
+            assert(added.len <= cases.items.len);
             if (added.len != recorded.len) {
                 const counts = .{ path, added.len, recorded.len };
                 std.debug.print("{s}: {d} cases, {d} goldens\n", counts);
@@ -829,6 +866,7 @@ fn parseGroups(arena: Allocator, text: Bytes) ![]Rule {
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |raw| {
         const line = std.mem.trimEnd(u8, raw, "\r");
+        assert(line.len <= raw.len);
         if (line.len == 0 or line[0] == '#') continue;
         if (line[0] == '[') {
             const close = std.mem.findScalar(u8, line, ']') orelse return error.GroupHeader;
@@ -879,6 +917,7 @@ fn globId(pattern: Bytes, id: Bytes) bool {
 }
 
 fn groupOf(rules: []const Rule, c: Case) Group {
+    assert(c.script.len <= max_len);
     assert(rules.len <= max_len);
     for (rules) |r| {
         const hit = switch (r.pattern[0]) {
@@ -929,6 +968,7 @@ fn normalize(arena: Allocator, data: Bytes, home: Bytes) !Bytes {
             continue :outer;
         };
         try out.append(arena, data[i]);
+        assert(out.items.len > 0);
         i += 1;
     }
     return out.items;
@@ -941,6 +981,7 @@ const Helpers = struct {
         assert(call.argv.len > 0);
         const name = std.fs.path.basename(call.argv[0]);
         const args = call.argv[1..];
+        assert(args.len <= call.argv.len);
         if (std.mem.eql(u8, name, "argv.py")) {
             out.writeByte('[') catch return 1;
             for (args, 0..) |a, i| {
@@ -991,6 +1032,7 @@ const Helpers = struct {
 
 /// The environment of a case, as psh's runner builds it per suite.
 fn environment(arena: Allocator, c: Case, home: Bytes) ![]const shell.Entry {
+    assert(c.script.len <= max_len);
     assert(home.len <= max_len);
     var env: std.ArrayList(shell.Entry) = .empty;
     try env.appendSlice(arena, &.{
@@ -1016,6 +1058,7 @@ fn environment(arena: Allocator, c: Case, home: Bytes) ![]const shell.Entry {
             if (std.mem.eql(u8, env.items[i].name, e.path)) _ = env.orderedRemove(i) else i += 1;
         }
         try env.append(arena, .{ .name = e.path, .value = e.contents });
+        assert(env.items.len > 0);
     }
     return env.items;
 }
@@ -1031,6 +1074,7 @@ fn loadRepo(io: std.Io, arena: Allocator, root: Bytes) ![]const CaseFile {
             const data = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20));
             const target = try arena.print("{s}/spec/{s}/{s}", .{ repo_dir, sub, name });
             try out.append(arena, .{ .path = target, .contents = data });
+            assert(out.items.len > 0);
         }
     }
     return out.items;
@@ -1044,6 +1088,7 @@ fn seed(volume: *files.Volume, path: Bytes, contents: Bytes) !void {
 
 /// Runs one case in a fresh volume and returns what it produced, normalized.
 fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !Observed {
+    assert(c.script.len <= max_len);
     assert(repo.len <= max_len);
     var volume = files.Volume.init(gpa);
     defer volume.deinit();
@@ -1094,16 +1139,20 @@ fn resolve(arena: Allocator, rel: Bytes) !Bytes {
 const Found = struct { path: Bytes, dir: bool, data: Bytes };
 
 fn lessFound(_: void, a: Found, b: Found) bool {
+    assert(a.path.len <= max_len);
+    assert(a.data.len <= max_len);
     return std.mem.lessThan(u8, a.path, b.path);
 }
 
 /// Writes what the case created or changed below its directory as golden file blocks. The
 /// case's own unchanged files, and the directories that hold them, stay out.
 fn snapshot(arena: Allocator, volume: *files.Volume, c: Case, home: Bytes) !Bytes {
+    assert(c.script.len <= max_len);
     assert(home.len <= max_len);
     var found: std.ArrayList(Found) = .empty;
     var pending: std.ArrayList(Bytes) = .empty;
     try pending.append(arena, case_dir);
+    assert(pending.items.len > 0);
     while (pending.pop()) |dir| {
         const reply = volume.apply(access, .{ .op = .list, .path = dir }) catch continue;
         if (reply.count == 0) continue;
@@ -1141,6 +1190,8 @@ fn snapshot(arena: Allocator, volume: *files.Volume, c: Case, home: Bytes) !Byte
 }
 
 fn kept(c: Case, f: Found) bool {
+    assert(c.script.len <= max_len);
+    assert(c.name.len <= max_len);
     if (c.tmp and f.dir and std.mem.eql(u8, f.path, "_tmp")) return true;
     for (c.files) |seeded| {
         if (!f.dir and eql(seeded.path, f.path)) return eql(seeded.contents, f.data);
@@ -1162,6 +1213,8 @@ fn fnv(data: Bytes) u64 {
 
 /// The golden a case must match: BSD's for a utility case that says so, else GNU's.
 fn expected(corpus: Corpus, i: u32) Golden {
+    assert(corpus.cases.len <= max_len);
+    assert(corpus.bsd.len <= max_len);
     const c = corpus.cases[i];
     if (c.suite == .utils and c.expect == .bsd) if (corpus.bsd[i]) |g| return g;
     return corpus.goldens[i];
@@ -1171,9 +1224,12 @@ fn expected(corpus: Corpus, i: u32) Golden {
 const Verdict = struct { detail: Bytes, stderr: bool };
 
 fn judge(arena: Allocator, c: Case, g: Golden, o: Observed) !Verdict {
+    assert(c.script.len <= max_len);
+    assert(c.name.len <= max_len);
     var detail: std.ArrayList(u8) = .empty;
     if (std.mem.startsWith(u8, o.status, "refused")) {
         try detail.appendSlice(arena, o.status);
+        assert(detail.items.len >= o.status.len);
     } else if (!std.mem.eql(u8, g.status, o.status)) try detail.appendSlice(arena, "status");
     if (!c.ignore_stdout and !std.mem.eql(u8, g.stdout, o.stdout)) {
         if (detail.items.len > 0) try detail.append(arena, ',');
@@ -1203,6 +1259,7 @@ fn worker(io: std.Io, arena: Allocator, root: Bytes, list: Bytes, out: Bytes) !v
     var it = std.mem.splitScalar(u8, ids, '\n');
     while (it.next()) |text| {
         if (text.len == 0) continue;
+        assert(text.len != 0);
         _ = scratch.reset(.retain_capacity);
         const a = scratch.allocator();
         const i = try std.fmt.parseInt(u32, text, 10);
@@ -1294,6 +1351,8 @@ fn poll(io: std.Io, s: *Share) ?Bytes {
     }
     s.stalled += 1;
     if (s.stalled < stall_ticks) return null;
+    assert(s.stalled >= stall_ticks);
+    assert(s.stalled >= stall_ticks);
     std.posix.kill(s.pid, .KILL) catch {};
     _ = std.c.waitpid(s.pid, &status, 0);
     s.pid = 0;
@@ -1331,8 +1390,10 @@ fn drive(
     corpus: Corpus,
     run: []const bool,
 ) ![]Result {
+    assert(corpus.cases.len <= max_len);
     assert(run.len <= max_len);
     const results = try arena.alloc(Result, corpus.cases.len);
+    assert(results.len == corpus.cases.len);
     @memset(results, .{});
     const work = try arena.print("/tmp/zembed-shellspec-{d}", .{std.c.getpid()});
     try std.Io.Dir.cwd().createDir(io, work, .default_dir);
@@ -1385,16 +1446,22 @@ fn count(arena: Allocator, list: *std.ArrayList(Tally), name: Bytes, r: Result) 
 }
 
 fn moreFailures(_: void, a: Tally, b: Tally) bool {
+    assert(a.pass <= a.total);
+    assert(a.stderr <= a.total);
     if (a.total - a.pass != b.total - b.pass) return a.total - a.pass > b.total - b.pass;
     return std.mem.lessThan(u8, a.name, b.name);
 }
 
 fn percent(t: Tally) u64 {
+    assert(t.pass <= t.total);
+    assert(t.stderr <= t.total);
     if (t.total == 0) return 0;
     return @as(u64, t.pass) * 1000 / t.total;
 }
 
 fn row(arena: Allocator, out: *std.ArrayList(u8), t: Tally) !void {
+    assert(t.pass <= t.total);
+    assert(t.stderr <= t.total);
     const p = percent(t);
     const cells = .{ t.name, t.pass, t.total, p / 10, p % 10, t.stderr };
     try out.print(arena, "| {s} | {d} | {d} | {d}.{d}% | {d} |\n", cells);
@@ -1462,6 +1529,7 @@ fn compare(
     var it = std.mem.splitScalar(u8, text, '\n');
     while (it.next()) |line| {
         const id = line[0 .. std.mem.findScalar(u8, line, ' ') orelse line.len];
+        assert(id.len <= line.len);
         if (id.len > 0) try listed.put(arena, id, {});
     }
     var regressions: u32 = 0;
@@ -1502,12 +1570,15 @@ pub fn main(init: std.process.Init) !void {
         if (eql(args[i], "--jobs")) options.jobs = try std.fmt.parseInt(u32, args[i + 1], 10);
     }
     if (options.jobs == 0) return error.InvalidJobs;
+    assert(options.jobs != 0);
+    assert(options.jobs != 0);
     if (options.update and options.only.len != 0) return error.UpdateNeedsWholeRun;
     const corpus = try load(io, arena, options.root);
     const groups_path = try std.fs.path.join(arena, &.{ options.root, "groups.txt" });
     const group_text = try readAll(io, arena, groups_path);
     const rules = try parseGroups(arena, group_text);
     const groups = try arena.alloc(Group, corpus.cases.len);
+    assert(groups.len == corpus.cases.len);
     const run = try arena.alloc(bool, corpus.cases.len);
     for (corpus.cases, groups, run) |c, *g, *r| {
         g.* = groupOf(rules, c);

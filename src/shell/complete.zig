@@ -86,6 +86,8 @@ pub const State = struct {
     arena: ?std.heap.ArenaAllocator = null,
 
     pub fn deinit(state: *State, gpa: Allocator) void {
+        assert(state.names.items.len <= max_len);
+        assert(state.specs.items.len <= max_len);
         if (state.arena) |*held| held.deinit();
         for (state.disabled.items) |d| gpa.free(d);
         state.names.deinit(gpa);
@@ -276,6 +278,7 @@ pub fn complete(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
             continue;
         }
         try sh.completion.names.append(sh.gpa, try a.dupe(u8, name));
+        assert(sh.completion.names.items.len > 0);
         try sh.completion.specs.append(sh.gpa, spec);
     }
     return 0;
@@ -294,6 +297,7 @@ fn remove(sh: *Shell, names: []const Bytes) Error!u8 {
     assert(sh.timeout_count <= interp.max_timeouts);
     if (names.len == 0) {
         sh.completion.names.clearRetainingCapacity();
+        assert(sh.completion.names.items.len == 0);
         sh.completion.specs.clearRetainingCapacity();
         return 0;
     }
@@ -510,6 +514,7 @@ fn filter(sh: *Shell, out: *std.ArrayList(Bytes), raw: Bytes, word: Bytes) Error
             i += 1;
         } else if (body[i] == '&') {
             try built.appendSlice(a, word);
+            assert(built.items.len >= word.len);
         } else try built.append(a, body[i]);
     }
     const text = built.items;
@@ -562,6 +567,7 @@ fn files(sh: *Shell, word: Bytes, dirs_only: bool) Error![]const Bytes {
         const path = try std.mem.concat(a, u8, &.{ head, n });
         if (dirs_only and !sh.isDir(a, path)) continue;
         try out.append(a, path);
+        assert(out.items.len > 0);
     }
     return sorted(out.items);
 }
@@ -596,6 +602,7 @@ fn actionItems(sh: *Shell, name: Bytes, word: Bytes) Error![]const Bytes {
         for (1..65) |k| {
             if (k == 32 or k == 33) continue;
             try out.append(a, try builtins.signalName(a, @intCast(k)));
+            assert(out.items.len > 0);
         }
         return out.items;
     } else if (eql(u8, name, "binding")) {

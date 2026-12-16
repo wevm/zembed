@@ -59,7 +59,6 @@ fn argNum(vm: *Vm, args: []const Item, k: u32) Error!f64 {
 
 fn count(s: Bytes) u32 {
     assert(s.len <= max_len);
-    assert(s.len <= max_len);
     return @intCast(std.unicode.utf8CountCodepoints(s) catch s.len);
 }
 
@@ -85,6 +84,7 @@ fn strings(vm: *Vm, index: u32, args: []const Item) Error!Value {
     switch (index) {
         code.fun.length => {
             if (args.len == 0) return num(@floatFromInt(count(vm.record)));
+            assert(args.len != 0);
             if (vm.arrayIf(args[0])) |arr| return num(@floatFromInt(arr.count()));
             return num(@floatFromInt(count(try argStr(vm, args, 0))));
         },
@@ -148,6 +148,7 @@ fn splitFn(vm: *Vm, args: []const Item) Error!Value {
     const s = try argStr(vm, args, 0);
     const arr = try vm.arrayOf(args[1]);
     arr.clearRetainingCapacity();
+    assert(arr.count() == 0);
     var parts: std.ArrayList(Bytes) = .empty;
     if (args.len > 2 and args[2] == .re) {
         try splitRegex(vm, &parts, s, try vm.staticRegex(args[2].re));
@@ -163,6 +164,7 @@ fn splitRegex(vm: *Vm, out: *std.ArrayList(Bytes), s: Bytes, re: regex.Regex) Er
     assert(vm.stack.items.len <= 1 << 20);
     assert(s.len <= max_len);
     if (s.len == 0) return;
+    assert(s.len != 0);
     var start: u32 = 0;
     var from: u32 = 0;
     while (from <= s.len) {
@@ -194,6 +196,7 @@ fn substitute(vm: *Vm, args: []const Item, global: bool) Error!Value {
         const m = try vm.find(re, s, pos) orelse break;
         if (m.start == m.end and last_end != null and m.start == last_end.?) {
             if (m.start >= s.len) break;
+            assert(m.start < s.len);
             try out.append(vm.a, s[m.start]);
             pos = m.start + 1;
             continue;
@@ -357,8 +360,8 @@ fn typeOf(vm: *Vm, args: []const Item) Error!Bytes {
 
 fn strtonum(s: Bytes) f64 {
     assert(s.len <= max_len);
-    assert(s.len <= max_len);
     const t = std.mem.trim(u8, s, " \t\n");
+    assert(t.len <= s.len);
     if (t.len > 2 and t[0] == '0' and (t[1] == 'x' or t[1] == 'X')) {
         var end: u32 = 2;
         while (end < t.len and std.ascii.isHex(t[end])) end += 1;
@@ -481,6 +484,8 @@ fn asort(vm: *Vm, args: []const Item, indices: bool) Error!Value {
     const Ctx = struct {
         vm: *Vm,
         fn less(ctx: @This(), p: Value, q: Value) bool {
+            assert(p.s.len <= max_len);
+            assert(q.s.len <= max_len);
             return order(ctx.vm, p, q) < 0;
         }
     };

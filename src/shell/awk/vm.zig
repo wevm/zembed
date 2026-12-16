@@ -423,6 +423,7 @@ pub const Vm = struct {
         const base = vm.frames.items.len;
         for (0..std.math.maxInt(u64)) |_| {
             if (vm.sh.fuel == 0) return error.Limit;
+            assert(vm.sh.fuel != 0);
             vm.sh.fuel -= 1;
             const inst = vm.p.code[vm.pc];
             vm.pc += 1;
@@ -678,6 +679,7 @@ pub const Vm = struct {
                 const arr = try vm.arrayOf(vm.pop());
                 const keys = try vm.a.dupe(Bytes, arr.keys());
                 try vm.iters.append(vm.a, .{ .keys = keys, .pos = 0 });
+                assert(vm.iters.items.len > 0);
             },
             .forin_next => {
                 const r = vm.pop();
@@ -713,6 +715,7 @@ pub const Vm = struct {
         for (0..f.params) |k| {
             const cell: Cell = if (k < n) try vm.argCell(args[k]) else .{ .val = .{} };
             try vm.locals.append(vm.a, cell);
+            assert(vm.locals.items.len > 0);
         }
         try vm.frames.append(vm.a, .{
             .ret = vm.pc,
@@ -797,6 +800,7 @@ pub fn translate(a: Allocator, src: Bytes) Allocator.Error!Bytes {
         const c = src[i];
         if (c != '\\' or i + 1 >= src.len) {
             try out.append(a, c);
+            assert(out.items.len > 0);
             continue;
         }
         i += 1;

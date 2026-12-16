@@ -68,6 +68,7 @@ pub fn tokenize(a: Allocator, src: Bytes) Error![]Token {
     for (0..src.len + 2) |_| {
         const t = try lx.next();
         try out.append(a, t);
+        assert(out.items.len > 0);
         if (t.tag == .eof) break;
     }
     if (out.items.len == 0 or out.items[out.items.len - 1].tag != .eof) return error.Syntax;
@@ -137,6 +138,7 @@ const Lexer = struct {
             lx.i += 1;
             const w = lx.word();
             if (w.len == 0) return error.Syntax;
+            assert(w.len != 0);
             return .{ .tag = if (c == '$') .variable else .format, .text = w, .line = lx.line };
         }
         const t = lx.operator() orelse return error.Syntax;
@@ -190,6 +192,7 @@ const Lexer = struct {
             if (c == '\n') lx.line += 1;
             if (c != '\\') {
                 try out.append(lx.a, c);
+                assert(out.items.len > 0);
                 continue;
             }
             if (lx.i >= lx.src.len) return error.Syntax;

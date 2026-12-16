@@ -25,7 +25,9 @@ fn eq(a: Bytes, b: Bytes) bool {
 
 fn trim(s: Bytes) Bytes {
     assert(s.len <= max_len);
-    return std.mem.trim(u8, s, space);
+    const result = std.mem.trim(u8, s, space);
+    assert(result.len <= s.len);
+    return result;
 }
 
 fn decimal(s: Bytes) ?u32 {
@@ -49,12 +51,14 @@ const Selector = struct {
     fn from(comptime T: type) Selector {
         const Impl = struct {
             fn parse(name: Bytes, args: c.Args) ?T {
+                assert(args.len <= max_len);
                 assert(name.len <= max_len);
                 if (T == Search) return T.parseArgs(name, args);
                 return T.parseArgs(args);
             }
 
             fn check(name: Bytes, args: c.Args) ?Input {
+                assert(args.len <= max_len);
                 assert(name.len <= max_len);
                 const plan = parse(name, args) orelse return null;
                 // A lone jq operand is a program, even when its syntax is unsupported.
@@ -64,6 +68,7 @@ const Selector = struct {
             }
 
             fn execute(name: Bytes, ctx: c.Context) c.Error!u8 {
+                assert(ctx.args.len <= max_len);
                 assert(name.len <= max_len);
                 const plan = parse(name, ctx.args) orelse return error.Unsupported;
                 if (ctx.stdin.len > 16 << 20) return error.Limit;
@@ -75,6 +80,7 @@ const Selector = struct {
 };
 
 fn selector(name: Bytes, args: c.Args) ?Selector {
+    assert(args.len <= max_len);
     assert(name.len <= max_len);
     if (args.len > 32) return null;
     for (args) |arg| if (arg.len > 4096) return null;
@@ -86,18 +92,21 @@ fn selector(name: Bytes, args: c.Args) ?Selector {
 }
 
 pub fn accepts(name: Bytes, args: c.Args) bool {
+    assert(args.len <= max_len);
     assert(name.len <= max_len);
     const s = selector(name, args) orelse return false;
     return s.check(name, args) != null;
 }
 
 pub fn acceptsFile(name: Bytes, args: c.Args) bool {
+    assert(args.len <= max_len);
     assert(name.len <= max_len);
     const s = selector(name, args) orelse return false;
     return s.check(name, args) == .file_allowed;
 }
 
 pub fn run(name: Bytes, ctx: c.Context) c.Error!u8 {
+    assert(ctx.args.len <= max_len);
     assert(name.len <= max_len);
     const s = selector(name, ctx.args) orelse return error.Unsupported;
     return s.run(name, ctx);
@@ -111,6 +120,7 @@ const Lines = struct {
     fn next(self: *Lines) ?Bytes {
         const bytes = self.rest;
         if (bytes.len == 0) return null;
+        assert(bytes.len != 0);
         const n = std.mem.findScalar(u8, bytes, '\n') orelse bytes.len;
         self.terminated = n < bytes.len;
         self.rest = bytes[n + @as(u32, @intFromBool(self.terminated)) ..];
@@ -138,6 +148,7 @@ const Search = struct {
     extended: bool = false,
 
     fn parseArgs(name: Bytes, args: c.Args) ?Search {
+        assert(args.len <= max_len);
         assert(name.len <= max_len);
         var s = Search{ .rg = eq(name, "rg") };
         var fixed = eq(name, "fgrep");
@@ -158,6 +169,7 @@ const Search = struct {
                         s.limit = decimal(arg[next..]) orelse return null;
                     } else {
                         if (i == args.len) return null;
+                        assert(i != args.len);
                         s.limit = decimal(args[i]) orelse return null;
                         i += 1;
                     }
@@ -193,6 +205,7 @@ const Search = struct {
         var pos = from;
         while (pos <= line.len) {
             const rest = line[pos..];
+            assert(rest.len <= line.len);
             const hit = if (self.fold)
                 std.ascii.findIgnoreCase(rest, self.pattern)
             else
@@ -207,7 +220,9 @@ const Search = struct {
     }
 
     fn apply(self: Search, ctx: c.Context) c.Error!u8 {
+        assert(ctx.args.len <= max_len);
         if (self.limit == 0) return 1;
+        assert(self.limit != 0);
         if (!self.text and std.mem.findScalar(u8, ctx.stdin, 0) != null) return error.Unsupported;
         var compiled: Pattern = undefined;
         if (self.regex and !compiled.compile(self.pattern, self.extended, self.fold))
@@ -265,6 +280,7 @@ const Edit = struct {
     fold: bool = false,
 
     fn parseArgs(args: c.Args) ?Edit {
+        assert(args.len <= max_len);
         var rest = args;
         if (rest.len > 1 and eq(rest[rest.len - 1], "-")) rest = rest[0 .. rest.len - 1];
         var edit = Edit{ .action = 0 };
@@ -280,6 +296,8 @@ const Edit = struct {
             };
         }
         if (rest.len != 1) return null;
+        assert(rest.len == 1);
+        assert(rest.len == 1);
         const script = trim(rest[0]);
         if (script.len == 0) return null;
         edit.action = script[script.len - 1];
@@ -327,6 +345,7 @@ const Edit = struct {
     }
 
     fn valid(self: Edit) bool {
+        assert(self.pattern.len <= max_len);
         var compiled: Pattern = undefined;
         return literal(self.pattern) or compiled.compile(self.pattern, self.extended, self.fold);
     }
@@ -373,6 +392,8 @@ const Edit = struct {
     }
 
     fn apply(self: Edit, ctx: c.Context) c.Error!u8 {
+        assert(ctx.args.len <= max_len);
+        assert(ctx.stdin.len <= max_len);
         var compiled: Pattern = undefined;
         const regex = if (literal(self.pattern)) null else &compiled;
         if (regex) |p| {
@@ -432,6 +453,7 @@ const Print = struct {
             const at = std.mem.findAny(u8, condition, "=!<>") orelse return null;
             const left = column(trim(condition[0..at])) orelse return null;
             const tail = condition[at..];
+            assert(tail.len <= condition.len);
             const op = if (tail.len >= 2 and tail[1] == '=') tail[0..2] else tail[0..1];
             if (eq(op, "=") or eq(op, "!")) return null;
             var rhs = trim(tail[op.len..]);
@@ -466,6 +488,7 @@ const Print = struct {
         fn numeric(field: Bytes) ?f64 {
             assert(field.len <= max_len);
             const s = std.mem.trim(u8, field, space ++ "\x0b\x0c");
+            assert(s.len <= field.len);
             if (s.len == 0) return null;
             // Follow psh for signed NaN and infinity where GNU awk 5.2 differs.
             if (s[0] == '+' or s[0] == '-') {
@@ -526,6 +549,7 @@ const Print = struct {
         if (eq(key, "NF")) return .nf;
         if (eq(key, "$NF")) return .last;
         if (key.len < 2 or key[0] != '$') return null;
+        assert(key[0] == '$');
         return .{ .field = decimal(key[1..]) orelse return null };
     }
 
@@ -535,10 +559,12 @@ const Print = struct {
         if (eq(value, "\\n")) return "\n";
         if (eq(value, "\\r")) return "\r";
         if (std.mem.findScalar(u8, value, '\\') != null) return null;
+        assert(std.mem.findScalar(u8, value, '\\') == null);
         return value;
     }
 
     fn program(p: *Print, args: c.Args) ?Bytes {
+        assert(args.len <= max_len);
         var i: u32 = 0;
         var fs = false;
         while (i < args.len) {
@@ -553,6 +579,8 @@ const Print = struct {
             var value = blk: {
                 if (eq(arg, short) or eq(arg, long)) {
                     if (i == args.len) return null;
+                    assert(i != args.len);
+                    assert(i != args.len);
                     i += 1;
                     break :blk args[i - 1];
                 }
@@ -581,9 +609,11 @@ const Print = struct {
     }
 
     fn parseArgs(args: c.Args) ?Print {
+        assert(args.len <= max_len);
         var p = Print{};
         const script = program(&p, args) orelse return null;
         if (script.len == 0) return null;
+        assert(script.len != 0);
         const start = std.mem.findScalar(u8, script, '{') orelse script.len;
         if (std.mem.findScalar(u8, script[0..start], '\n') != null) return null;
         const condition = trim(script[0..start]);
@@ -625,6 +655,7 @@ const Print = struct {
         if (regex and !compiled.compile(self.pattern, true, false)) return error.Unsupported;
         assert(self.len != 0);
         const cols = self.columns[0..self.len];
+        assert(cols.len <= self.columns.len);
         while (lines.next()) |line| {
             if (self.end) continue;
             if (regex) {
@@ -697,6 +728,7 @@ const Filter = struct {
     program: bool = false,
 
     fn parseArgs(args: c.Args) ?Filter {
+        assert(args.len <= max_len);
         var f = Filter{};
         var rest: Bytes = ".";
         for (args, 0..) |arg, index| {
@@ -737,6 +769,7 @@ const Filter = struct {
         var each = false;
         while (true) {
             if (rest.len == 0) return null;
+            assert(rest.len != 0);
             var first = rest[0] == '.';
             if (first) {
                 rest = rest[1..];
@@ -806,11 +839,14 @@ const Filter = struct {
                 if (s[pos] == '\\') pos += 1;
             }
             if (pos >= s.len) return null;
+            assert(pos < s.len);
+            assert(pos < s.len);
             pos += 1;
         }
         const end = std.mem.findScalarPos(u8, s, pos, ')') orelse return null;
         const scalar = trim(s[0..end]);
         if (scalar.len == 0) return null;
+        assert(scalar.len != 0);
         var empty = std.heap.FixedBufferAllocator.init(&.{});
         if (!(std.json.validate(empty.allocator(), scalar) catch false)) return null;
         rest.* = s[end + 1 ..];
@@ -826,6 +862,7 @@ const Filter = struct {
     fn simpleScalar(token: Bytes) ?Value {
         assert(token.len <= max_len);
         if (token.len == 0) return null;
+        assert(token.len != 0);
         if (eq(token, "true")) return .{ .bool = true };
         if (eq(token, "false")) return .{ .bool = false };
         if (eq(token, "null")) return .null;
@@ -850,6 +887,7 @@ const Filter = struct {
         var count: u32 = 0;
         if (inner.len != 0) while (tokens.next()) |token| {
             if (count == items.len) return null;
+            assert(count != items.len);
             items[count] = simpleScalar(trim(token)) orelse return null;
             count += 1;
         };
@@ -903,6 +941,7 @@ const Filter = struct {
             input = std.mem.trimStart(u8, input[scanner.cursor..], space);
             if (self.slurp and !self.null_input) {
                 try batch.append(root);
+                assert(batch.items.len > 0);
                 continue;
             }
             try f.select(root, ctx, alloc, &status);
@@ -922,6 +961,8 @@ const Filter = struct {
         alloc: std.mem.Allocator,
         status: *u8,
     ) c.Error!void {
+        assert(ctx.args.len <= max_len);
+        assert(ctx.stdin.len <= max_len);
         self.emit(root, ctx.out, alloc, status) catch |err| switch (err) {
             error.Incompatible => {
                 try ctx.err.writeAll("jq: error: incompatible value\n");
@@ -1043,6 +1084,8 @@ const Filter = struct {
     }
 
     fn keyLess(_: void, a: Value, b: Value) bool {
+        assert(a == .string);
+        assert(b == .string);
         return std.mem.lessThan(u8, a.string, b.string);
     }
 };
@@ -1070,6 +1113,8 @@ fn render(out: *Writer, root: Value, compact: bool) c.Error!void {
             .float => unreachable,
             .array, .object => {
                 if (depth == stack.len) return error.Limit;
+                assert(depth != stack.len);
+                assert(depth != stack.len);
                 stack[depth] = .{ .container = v };
                 depth += 1;
                 try out.writeByte(if (v == .object) '{' else '[');

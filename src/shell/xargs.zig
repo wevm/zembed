@@ -73,6 +73,7 @@ fn value(argv: []const Bytes, k: *u32, rest: Bytes) ?Bytes {
 fn unescape(text: Bytes) ?u8 {
     assert(text.len <= max_len);
     if (text.len == 1) return text[0];
+    assert(text.len != 1);
     if (text.len == 2 and text[0] == '\\') return switch (text[1]) {
         't' => '\t',
         'n' => '\n',
@@ -165,6 +166,7 @@ fn splitBlanks(sh: *Shell, a: Allocator, data: Bytes, o: Options) Error!?[]Item 
     const lines = o.replace != null;
     while (i < data.len) : (i += 1) {
         if (items.items.len >= max_items) return error.Limit;
+        assert(items.items.len < max_items);
         const c = data[i];
         if (c == '\n' or (!lines and (c == ' ' or c == '\t'))) {
             if (has) {
@@ -242,6 +244,7 @@ pub fn xargs(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     else
         (try splitBlanks(sh, a, data, o)) orelse return 1;
     if (items.len == 0) return 0;
+    assert(items.len != 0);
     var s: std.ArrayList(u8) = .empty;
     try s.appendSlice(a, "( __xargs_status=0\n");
     if (o.replace) |r| {
@@ -302,6 +305,7 @@ fn command(
     for (cmd) |arg| {
         try quote(a, s, arg);
         try s.append(a, ' ');
+        assert(s.items.len > 0);
     }
     for (args) |arg| {
         try quote(a, s, arg);

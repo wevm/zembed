@@ -232,12 +232,16 @@ const Machine = struct {
     nops: u32 = 0,
 
     fn value(m: *Machine, v: bool) Error!void {
+        assert(m.nvalues <= m.values.len);
+        assert(m.nops <= m.ops.len);
         if (m.nvalues >= m.values.len) return error.Limit;
         m.values[m.nvalues] = v;
         m.nvalues += 1;
     }
 
     fn apply(m: *Machine, op: Op) Error!void {
+        assert(m.nvalues <= m.values.len);
+        assert(m.nops <= m.ops.len);
         if (op == .not) {
             if (m.nvalues < 1) return error.Bad;
             m.values[m.nvalues - 1] = !m.values[m.nvalues - 1];
@@ -251,6 +255,8 @@ const Machine = struct {
     }
 
     fn operator(m: *Machine, op: Op) Error!void {
+        assert(m.nvalues <= m.values.len);
+        assert(m.nops <= m.ops.len);
         if (op != .not and op != .lparen) {
             while (m.nops > 0 and m.ops[m.nops - 1] != .lparen and prec(
                 m.ops[m.nops - 1],
@@ -265,6 +271,8 @@ const Machine = struct {
     }
 
     fn close(m: *Machine) Error!void {
+        assert(m.nvalues <= m.values.len);
+        assert(m.nops <= m.ops.len);
         while (m.nops > 0 and m.ops[m.nops - 1] != .lparen) {
             m.nops -= 1;
             try m.apply(m.ops[m.nops]);
@@ -274,6 +282,8 @@ const Machine = struct {
     }
 
     fn finish(m: *Machine) Error!bool {
+        assert(m.nvalues <= m.values.len);
+        assert(m.nops <= m.ops.len);
         while (m.nops > 0) {
             m.nops -= 1;
             if (m.ops[m.nops] == .lparen) return error.Bad;
@@ -336,6 +346,7 @@ fn syntaxError(sh: *Shell, arg: Bytes) Error {
 }
 
 fn condOp(m: *Machine, raw: Bytes) Error!void {
+    assert(m.nvalues <= m.values.len);
     assert(raw.len <= max_len);
     if (eql(raw, "!")) return m.operator(.not);
     if (eql(raw, "(")) return m.operator(.lparen);
@@ -352,6 +363,7 @@ pub fn condition(sh: *Shell, subs: []const interp.Sub, tokens: []const syntax.Co
     var m: Machine = .{};
     var trace: std.ArrayList(Bytes) = .empty;
     try trace.append(a, "[[");
+    assert(trace.items.len > 0);
     var i: u32 = 0;
     while (i < tokens.len) {
         const t = tokens[i];
@@ -408,6 +420,7 @@ fn binaryCond(
     if (eql(op, "==") or eql(op, "=") or eql(op, "!=")) {
         const f = try expand.field(sh, a, subs, r_raw, .{ .mode = .pattern });
         try trace.append(a, f.bytes.items);
+        assert(trace.items.len > 0);
         const q = try a.alloc(bool, f.bytes.items.len);
         for (f.flags.items, q) |flag, *b| b.* = flag & expand.quoted != 0;
         const pat = try glob.compile(a, f.bytes.items, q, true);
@@ -436,6 +449,7 @@ fn regexMatch(sh: *Shell, subject: Bytes, f: expand.Field) Error!bool {
             c,
         ) != null) try src.append(a, '\\');
         try src.append(a, c);
+        assert(src.items.len > 0);
     }
     const re = regex.compile(a, src.items, sh.env.options.nocasematch) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,

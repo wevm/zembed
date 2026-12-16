@@ -28,7 +28,10 @@ pub const Program = struct {
     portable: bool = false,
 
     fn stateBytes(self: *const Program, argc: u32) u32 {
+        assert(self.name.len > 0);
+        assert(self.name.len <= max_len);
         if (argc == 0) return self.no_args_state_bytes orelse self.state_bytes;
+        assert(argc != 0);
         return self.state_bytes;
     }
 };
@@ -230,6 +233,7 @@ pub const Job = struct {
             request: Request,
             limits: Limits,
         ) Error!*Job {
+            assert(request.args.len <= max_len);
             assert(programs.len <= max_len);
             const fresh = self.pool == null;
             if (fresh) self.pool = .init(&self.bytes);
@@ -244,6 +248,7 @@ pub const Job = struct {
         request: Request,
         limits: Limits,
     ) Error!*Job {
+        assert(request.args.len <= max_len);
         assert(programs.len <= max_len);
         return create(gpa, programs, request, limits, false);
     }
@@ -263,6 +268,7 @@ pub const Job = struct {
             if (program.state_bytes > size or program.stateBytes(0) > program.state_bytes)
                 return error.Limit;
             if (program.name.len == 0) return error.Invalid;
+            assert(program.name.len != 0);
             if (native) {
                 const first: u32 = program.name[0];
                 const last: u32 = program.name[program.name.len - 1];
@@ -285,6 +291,7 @@ pub const Job = struct {
         limits: Limits,
         fresh: bool,
     ) Error!*Job {
+        assert(request.args.len <= max_len);
         assert(programs.len <= max_len);
         try validate(programs, request, limits);
         // Allocator.create poisons every page in safe builds, including all inactive slots.
@@ -329,20 +336,29 @@ pub const Job = struct {
 
     // Portable loaders reconstruct all slots and retain the full cursor range.
     fn slots(self: *const Job) u32 {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         return if (!native or self.image.limits.portable) none else self.image.slots;
     }
 
     // A portable checkpoint has no host clock, even after raw restoration.
     fn timer(self: *const Job) ?*Timer {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         return if (self.image.limits.portable) null else self.clock;
     }
 
     pub fn deinit(self: *Job) void {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         self.allocator.rawFree(std.mem.asBytes(self), .of(Job), @returnAddress());
     }
 
     fn resolve(self: *Job, stage: Stage, root: bool) Error!u32 {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         if (stage.args.len > 128) return error.Limit;
+        assert(stage.args.len <= 128);
         var left: u32 = 16384;
         for (stage.args) |arg| {
             if (arg.len > left) return error.Limit;
@@ -362,8 +378,10 @@ pub const Job = struct {
     }
 
     fn spawn(self: *Job, parent: u32, stages: []const Stage) Error!void {
+        assert(self.programs.len <= max_len);
         assert(stages.len <= max_len);
         if (stages.len == 0) return error.Invalid;
+        assert(stages.len != 0);
         if (stages.len >= none) return error.Limit;
         const image = &self.image;
         var reserved: [none]u32 = undefined;
@@ -400,10 +418,12 @@ pub const Job = struct {
     }
 
     fn finish(self: *Job, p: *Process, code: u8) void {
+        assert(self.programs.len <= max_len);
         const im = &self.image;
         p.phase = .done;
         p.code = code;
         if (p.parent == none) return self.stop(.exited);
+        assert(p.parent != none);
         const parent = &im.processes[p.parent];
         assert(parent.phase == .children);
         if (p.reader != parent.reader) im.pipes[p.reader].closeReader();
@@ -419,6 +439,8 @@ pub const Job = struct {
     }
 
     pub fn stop(self: *Job, status: Status) void {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         if (self.image.status != null) return;
         self.image.status = status;
         for (self.image.processes[0..self.slots()]) |*p| {
@@ -430,6 +452,7 @@ pub const Job = struct {
     }
 
     pub fn charge(self: *Job, n: u32) bool {
+        assert(self.programs.len <= max_len);
         const im = &self.image;
         assert(im.transferred <= im.limits.io_bytes);
         if (n > im.limits.io_bytes - im.transferred) {
@@ -441,6 +464,8 @@ pub const Job = struct {
     }
 
     fn read(self: *Job, p: *Process) bool {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         const im = &self.image;
         const requested = p.count;
         if (p.reader == none) {
@@ -472,6 +497,7 @@ pub const Job = struct {
     }
 
     fn write(self: *Job, p: *Process, bytes: Bytes) bool {
+        assert(self.programs.len <= max_len);
         assert(bytes.len <= max_len);
         const pipe = &self.image.pipes[p.writer];
         const n: u32 = @intCast(@min(bytes.len, pipe.capacity - pipe.len));
@@ -489,6 +515,7 @@ pub const Job = struct {
     }
 
     fn capture(self: *Job, p: *Process, dest: *Buffer, bytes: Bytes) void {
+        assert(self.programs.len <= max_len);
         assert(bytes.len <= max_len);
         const im = &self.image;
         if (bytes.len > std.math.maxInt(u32)) return self.stop(.limited);
@@ -518,6 +545,7 @@ pub const Job = struct {
 
     /// Pair each poll with one submit. On idle, wait for the earliest timer before polling again.
     pub fn next(self: *Job) ?Context {
+        assert(self.programs.len <= max_len);
         const im = &self.image;
         assert(self.active == null);
         var earliest: ?u64 = null;
@@ -526,6 +554,7 @@ pub const Job = struct {
         const end_slot = self.slots();
         for (0..end_slot) |_| {
             if (im.status != null) return null;
+            assert(im.status == null);
             const slot = if (im.cursor >= end_slot) 0 else im.cursor;
             im.cursor = (slot + 1) % none;
             const p = &im.processes[slot];
@@ -605,6 +634,7 @@ pub const Job = struct {
     }
 
     pub fn submit(self: *Job, action: Action, used: u64) void {
+        assert(self.programs.len <= max_len);
         const slot = self.active orelse return;
         self.active = null;
         const im = &self.image;
@@ -628,6 +658,7 @@ pub const Job = struct {
             },
             .stdout => |bytes| {
                 if (p.writer == none) return self.capture(p, &im.stdout, bytes);
+                assert(p.writer != none);
                 if (!self.write(p, bytes)) {
                     const n: u32 = @intCast(@min(bytes.len, im.limits.pipe_bytes));
                     const offset = @intFromPtr(bytes.ptr) -% @intFromPtr(&im.stdin.bytes);
@@ -649,6 +680,8 @@ pub const Job = struct {
     }
 
     fn fileRequest(self: *Job, slot: u32, file: File) void {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         const im = &self.image;
         const p = &im.processes[slot];
         if (p.id != null and file.id <= p.id.?) return self.stop(.failed);
@@ -719,6 +752,8 @@ pub const Job = struct {
 
     /// The host must check resolved paths and bind completions to this job and generation.
     pub fn pending(self: *Job, slot: u32) ?File {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         if (slot >= self.slots()) return null;
         const p = &self.image.processes[slot];
         if (p.phase != .file) return null;
@@ -731,8 +766,11 @@ pub const Job = struct {
     }
 
     pub fn complete(self: *Job, slot: u32, id: u32, reply: Reply) bool {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         const file = self.pending(slot) orelse return false;
         if (file.id != id) return false;
+        assert(file.id == id);
         const p = &self.image.processes[slot];
         p.phase = .ready;
         p.response = reply;
@@ -748,6 +786,8 @@ pub const Job = struct {
     }
 
     pub fn step(self: *Job) bool {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         var ctx = self.next() orelse return false;
         const action = self.programs[self.image.processes[ctx.slot].program].run(&ctx);
         self.submit(action, ctx.used);
@@ -756,9 +796,12 @@ pub const Job = struct {
 
     /// A synchronous driver has no external file provider. Deny rather than retry.
     pub fn wait(self: *Job) Result {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         while (self.image.status == null) {
             if (self.step()) continue;
             if (self.image.status != null) break;
+            assert(self.image.status == null);
             for (0..none) |slot| {
                 const file = self.pending(@intCast(slot)) orelse continue;
                 _ = self.complete(@intCast(slot), file.id, .denied);
@@ -780,6 +823,8 @@ pub const Job = struct {
     }
 
     pub fn cancel(self: *Job) Result {
+        assert(self.programs.len <= max_len);
+        assert(self.image.cursor < none);
         self.stop(.cancelled);
         return self.wait();
     }

@@ -16,15 +16,20 @@ pub const names = [_]Str{
 };
 
 fn eq(a: Str, b: Str) bool {
+    assert(a.len <= max_len);
+    assert(b.len <= max_len);
     return mem.eql(u8, a, b);
 }
 
 fn has(bytes: Str, byte: u8) bool {
+    assert(bytes.len <= max_len);
     return mem.findScalar(u8, bytes, byte) != null;
 }
 
 fn number(s: Str) ?u32 {
+    assert(s.len <= max_len);
     if (s.len == 0) return null;
+    assert(s.len != 0);
     for (s) |ch| if (!std.ascii.isDigit(ch)) return null;
     return std.fmt.parseInt(u32, s, 10) catch null;
 }
@@ -39,6 +44,8 @@ const Options = struct {
     key: Key = .{},
 
     fn value(o: *const Options, ch: u8, fallback: Str) Str {
+        assert(o.key.start >= 1);
+        assert(fallback.len <= max_len);
         return if (o.flags[ch]) o.values[ch - 'a'] else fallback;
     }
 };
@@ -52,10 +59,13 @@ const Command = struct {
     fn from(comptime name: Str) Command {
         const Impl = struct {
             fn check(o: *Options) bool {
+                assert(o.key.start >= 1);
                 return validate(name, o);
             }
 
             fn apply(ctx: c.Context, o: *const Options) c.Error!u8 {
+                assert(ctx.args.len <= max_len);
+                assert(ctx.stdin.len <= max_len);
                 return execute(name, ctx, o);
             }
         };
@@ -90,6 +100,8 @@ fn grammar(comptime name: Str) [2]Str {
 }
 
 fn parse(name: Str, args: c.Args, o: *Options) ?*const Command {
+    assert(name.len <= max_len);
+    assert(args.len <= max_len);
     for (names, &commands) |key, *cmd| {
         if (!eq(name, key)) continue;
         if (!scan(name, cmd.flags, args, o) or !cmd.check(o)) return null;
@@ -99,6 +111,8 @@ fn parse(name: Str, args: c.Args, o: *Options) ?*const Command {
 }
 
 fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
+    assert(name.len <= max_len);
+    assert(args.len <= max_len);
     const switches, const values = flags;
     const ends = eq(name, "head") or eq(name, "tail");
     var options = true;
@@ -112,6 +126,7 @@ fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
         if (!options or arg.len < 2 or arg[0] != '-') {
             if (eq(name, "tr")) {
                 if (o.count == 2) return false;
+                assert(o.count != 2);
                 o.operands[o.count] = arg;
             } else if (!eq(arg, "-") or (o.count != 0 and !eq(name, "paste"))) return false;
             o.count += 1;
@@ -150,6 +165,7 @@ fn scan(name: Str, flags: [2]Str, args: c.Args, o: *Options) bool {
 }
 
 fn validate(comptime name: Str, o: *Options) bool {
+    assert(o.key.start >= 1);
     if (comptime eq(name, "sort")) {
         if (o.value('t', " ").len != 1) return false;
         if (o.flags['k']) o.key = Key.parseKey(o.value('k', "")) orelse return false;
@@ -191,17 +207,23 @@ fn validate(comptime name: Str, o: *Options) bool {
 }
 
 pub fn accepts(name: Str, args: c.Args) bool {
+    assert(name.len <= max_len);
+    assert(args.len <= max_len);
     var o: Options = .{};
     return parse(name, args, &o) != null;
 }
 
 /// A dash as an option value does not occupy the single input slot.
 pub fn acceptsFile(name: Str, args: c.Args) bool {
+    assert(name.len <= max_len);
+    assert(args.len <= max_len);
     var o: Options = .{};
     return parse(name, args, &o) != null and o.count == 0;
 }
 
 pub fn run(name: Str, ctx: c.Context) c.Error!u8 {
+    assert(name.len <= max_len);
+    assert(ctx.args.len <= max_len);
     var options: Options = .{};
     const cmd = parse(name, ctx.args, &options) orelse return error.Unsupported;
     if (ctx.stdin.len > max_input) return error.Limit;
@@ -209,6 +231,7 @@ pub fn run(name: Str, ctx: c.Context) c.Error!u8 {
 }
 
 fn execute(comptime name: Str, ctx: c.Context, o: *const Options) c.Error!u8 {
+    assert(ctx.args.len <= max_len);
     if (comptime eq(name, "sort")) return sort(ctx, o);
     if (comptime eq(name, "uniq")) {
         try unique(ctx, o);
@@ -246,18 +269,23 @@ const Lines = struct {
     end: u8 = '\n',
 
     fn next(it: *Lines) ?Str {
+        assert(it.rest.len <= max_len);
         if (it.rest.len == 0) return null;
+        assert(it.rest.len != 0);
         const line, it.rest = mem.cutScalar(u8, it.rest, it.end) orelse .{ it.rest, "" };
         return line;
     }
 };
 
 fn records(input: Str, end: u8) u32 {
+    assert(input.len <= max_len);
     if (input.len == 0) return 0;
+    assert(input.len != 0);
     return @intCast(mem.countScalar(u8, input, end) + @intFromBool(input[input.len - 1] != end));
 }
 
 fn sliceEnds(ctx: c.Context, o: *const Options, tail: bool) c.Error!void {
+    assert(ctx.args.len <= max_len);
     const n = o.value('n', o.value('c', "10"));
     const backwards = if (tail) n[0] != '+' else n[0] == '-';
     const count = if (tail and !backwards) o.width -| 1 else o.width;
@@ -269,6 +297,7 @@ fn sliceEnds(ctx: c.Context, o: *const Options, tail: bool) c.Error!void {
         // The last byte belongs to the last record, even if it is a delimiter.
         for (0..count) |_| {
             if (at == 0) break;
+            assert(at != 0);
             const prev = mem.findScalarLast(u8, input[0 .. at - 1], o.end) orelse {
                 at = 0;
                 break;
@@ -291,7 +320,9 @@ const Key = struct {
     reverse: bool = false,
 
     fn parseKey(s: Str) ?Key {
+        assert(s.len <= max_len);
         const fields = mem.trimEnd(u8, s, "nr");
+        assert(fields.len <= s.len);
         const modifiers = s[fields.len..];
         const a, const b = mem.cutScalar(u8, fields, ',') orelse .{ fields, "0" };
         const start = number(a) orelse return null;
@@ -306,6 +337,7 @@ const Key = struct {
     }
 
     fn select(o: *const Options, line: Str) Str {
+        assert(o.key.start >= 1);
         var prefix: u32 = @intCast(line.len);
         var pos: u32 = 0;
         var index: u32 = 1;
@@ -317,6 +349,7 @@ const Key = struct {
                 pos = @intCast(mem.findScalarPos(u8, line, pos, delim) orelse line.len);
             } else {
                 while (pos < line.len and has(blank, line[pos])) pos += 1;
+                assert(pos <= line.len);
                 while (pos < line.len and !has(blank, line[pos])) pos += 1;
             }
             if (index == o.key.stop or pos == line.len) break;
@@ -335,7 +368,9 @@ const Decimal = struct {
     fraction: Str,
 
     fn read(s: Str) Decimal {
+        assert(s.len <= max_len);
         const trimmed = mem.trimStart(u8, s, blank);
+        assert(trimmed.len <= s.len);
         const digits = mem.cutPrefix(u8, trimmed, "-") orelse trimmed;
         var i: u32 = 0;
         while (i < digits.len and std.ascii.isDigit(digits[i])) i += 1;
@@ -355,6 +390,8 @@ const Decimal = struct {
     }
 
     fn order(a: Decimal, b: Decimal) std.math.Order {
+        assert(a.whole.len <= max_len);
+        assert(a.fraction.len <= max_len);
         if (a.negative != b.negative) return if (a.negative) .lt else .gt;
         var cmp = std.math.order(a.whole.len, b.whole.len);
         if (cmp == .eq) cmp = mem.order(u8, a.whole, b.whole);
@@ -364,6 +401,8 @@ const Decimal = struct {
 };
 
 fn compare(o: *const Options, a: Str, b: Str) std.math.Order {
+    assert(o.key.start >= 1);
+    assert(a.len <= max_len);
     const x = Key.select(o, a);
     const y = Key.select(o, b);
     var cmp: std.math.Order = .eq;
@@ -383,6 +422,8 @@ fn compare(o: *const Options, a: Str, b: Str) std.math.Order {
 }
 
 fn less(o: *const Options, a: Str, b: Str) bool {
+    assert(o.key.start >= 1);
+    assert(a.len <= max_len);
     // Each row borrows a distinct start in stdin. Break ties in input order, even for -r.
     // Keep this out of compare so -u and -C still recognize equal keys.
     const order = compare(o, a, b);
@@ -413,6 +454,7 @@ fn fixedSort(ctx: c.Context, end: u8, rows: []Str) c.Error!bool {
         pos = col + width;
         while (pos < input.len and input[pos] == input[col]) : (pos += width) {}
         if (pos >= input.len) continue;
+        assert(pos < input.len);
         var next: [256]u32 = @splat(0);
         pos = col;
         while (pos < input.len) : (pos += width) next[input[pos]] += 1;
@@ -435,6 +477,7 @@ fn fixedSort(ctx: c.Context, end: u8, rows: []Str) c.Error!bool {
 }
 
 fn sort(ctx: c.Context, o: *const Options) c.Error!u8 {
+    assert(ctx.args.len <= max_len);
     var it = Lines{ .rest = ctx.stdin, .end = o.end };
     if (o.flags['C']) {
         var prev = it.next() orelse return 0;
@@ -461,6 +504,8 @@ fn sort(ctx: c.Context, o: *const Options) c.Error!u8 {
 }
 
 fn unique(ctx: c.Context, o: *const Options) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     const skip = number(o.value('s', "0")).?;
     const width = number(o.value('w', "4294967295")).?;
     const fields = number(o.value('f', "0")).?;
@@ -475,6 +520,7 @@ fn unique(ctx: c.Context, o: *const Options) c.Error!void {
             key = mem.trimStart(u8, key, blank);
             key = key[mem.findAny(u8, key, blank) orelse key.len ..];
             if (key.len == 0) break;
+            assert(key.len != 0);
         }
         key = key[@min(key.len, skip)..];
         key = key[0..@min(width, key.len)];
@@ -495,6 +541,8 @@ fn unique(ctx: c.Context, o: *const Options) c.Error!void {
 }
 
 fn counts(ctx: c.Context, o: *const Options) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     var n: u32 = 0;
     for ("lwmcL") |ch| {
         if (o.flags[ch]) n += 1;
@@ -545,6 +593,8 @@ const Ranges = struct {
     len: u32 = 0,
 
     fn parseList(r: *Ranges, o: *const Options) bool {
+        assert(r.len <= r.spans.len);
+        assert(o.key.start >= 1);
         if (o.flags['f']) {
             if (o.flags['b'] or o.flags['c'] or o.value('d', "\t").len != 1) return false;
         } else if (o.flags['b'] == o.flags['c'] or o.flags['s'] or o.flags['d']) return false;
@@ -554,6 +604,7 @@ const Ranges = struct {
             if (r.len == r.spans.len or eq(span, "-")) return false;
             const left, const right = mem.cutScalar(u8, span, '-') orelse .{ span, span };
             if (span.len == 0) return false;
+            assert(span.len != 0);
             const lo = if (left.len == 0) 1 else number(left) orelse return false;
             const hi = if (right.len == 0) 0xffffffff else number(right) orelse return false;
             if (lo == 0 or lo > hi) return false;
@@ -564,12 +615,15 @@ const Ranges = struct {
     }
 
     fn selected(r: *const Ranges, index: u32) bool {
+        assert(r.len <= r.spans.len);
         for (r.spans[0..r.len]) |span| if (span[0] <= index and index <= span[1]) return true;
         return false;
     }
 };
 
 fn cut(ctx: c.Context, o: *const Options) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     var ranges: Ranges = .{};
     if (!ranges.parseList(o)) return error.Unsupported;
     const delimiter = o.value('d', "\t")[0];
@@ -601,13 +655,17 @@ const Set = struct {
     len: u32 = 0,
 
     fn append(s: *Set, ch: u8) bool {
+        assert(s.len <= s.data.len);
         if (s.len == s.data.len) return false;
+        assert(s.len != s.data.len);
         s.data[s.len] = ch;
         s.len += 1;
         return true;
     }
 
     fn expand(s: *Set, input: Str, delimiters: bool) bool {
+        assert(s.len <= s.data.len);
+        assert(input.len <= max_len);
         var rest = input;
         while (rest.len > 0) {
             if (!delimiters and mem.startsWith(u8, rest, "[:")) {
@@ -618,6 +676,7 @@ const Set = struct {
                     if (matches(class, ch) and !s.append(ch)) return false;
                 }
                 if (s.len == before) return false;
+                assert(s.len != before);
                 continue;
             }
             if (!delimiters and rest[0] == '[' and (has(rest, '*') or has(rest, '='))) return false;
@@ -633,10 +692,12 @@ const Set = struct {
     }
 
     fn decode(rest: *Str) ?u8 {
+        assert(rest.len <= max_len);
         const ch = rest.*[0];
         rest.* = rest.*[1..];
         if (ch != '\\') return ch;
         if (rest.len == 0) return null;
+        assert(rest.len != 0);
         var n: u16 = 0;
         var i: u32 = 0;
         while (i < 3 and i < rest.len and has("01234567", rest.*[i])) : (i += 1) {
@@ -653,6 +714,7 @@ const Set = struct {
     }
 
     fn matches(class: Str, ch: u8) bool {
+        assert(class.len <= max_len);
         if (eq(class, "lower")) return std.ascii.isLower(ch);
         if (eq(class, "upper")) return std.ascii.isUpper(ch);
         if (eq(class, "alpha")) return std.ascii.isAlphabetic(ch);
@@ -676,6 +738,7 @@ const Translation = struct {
     squeeze: [256]bool = @splat(false),
 
     fn prepare(t: *Translation, o: *const Options) bool {
+        assert(o.key.start >= 1);
         const del = o.flags['d'];
         const sq = o.flags['s'];
         if (o.count == 0 or (del and sq != (o.count == 2))) return false;
@@ -705,6 +768,8 @@ const Translation = struct {
             if (del) t.map[ch] = null else if (o.count == 2) {
                 if (o.flags['t'] and i >= b.len) break;
                 if (b.len == 0) return false;
+                assert(b.len != 0);
+                assert(b.len != 0);
                 t.map[ch] = b.data[@min(i, b.len - 1)];
             }
         }
@@ -713,6 +778,8 @@ const Translation = struct {
 };
 
 fn translate(ctx: c.Context, o: *const Options) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     var t: Translation = .{};
     if (!t.prepare(o)) return error.Unsupported;
     var prev: ?u8 = null;
@@ -725,6 +792,7 @@ fn translate(ctx: c.Context, o: *const Options) c.Error!void {
 }
 
 fn reverse(ctx: c.Context) c.Error!void {
+    assert(ctx.args.len <= max_len);
     // Reversal preserves byte length, including a missing final newline.
     if (ctx.stdin.len > ctx.out.unusedCapacityLen()) return error.Limit;
     const output = try ctx.out.writableSlice(ctx.stdin.len);
@@ -757,6 +825,8 @@ fn reverse(ctx: c.Context) c.Error!void {
 }
 
 fn tac(ctx: c.Context) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     var rest = ctx.stdin;
     while (rest.len > 0) {
         const index = mem.findScalarLast(u8, rest[0 .. rest.len - 1], '\n');
@@ -767,6 +837,8 @@ fn tac(ctx: c.Context) c.Error!void {
 }
 
 fn numbered(ctx: c.Context, o: *const Options) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     const style = o.value('b', "t")[0];
     const sep = o.value('s', "\t");
     const format = o.value('n', "rn");
@@ -798,6 +870,8 @@ fn numbered(ctx: c.Context, o: *const Options) c.Error!void {
 }
 
 fn paste(ctx: c.Context, o: *const Options) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     var list: Set = .{};
     if (!list.expand(o.value('d', "\t"), true)) return error.Unsupported;
     if (list.len == 0) _ = list.append(0);
@@ -821,6 +895,8 @@ fn paste(ctx: c.Context, o: *const Options) c.Error!void {
 }
 
 fn tabs(ctx: c.Context, o: *const Options, expand: bool) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     const all = if (expand) !o.flags['i'] else o.flags['a'] or o.flags['t'];
     var initial = true;
     var pos: u64 = 0;
@@ -859,6 +935,8 @@ fn tabs(ctx: c.Context, o: *const Options, expand: bool) c.Error!void {
 }
 
 fn fold(ctx: c.Context, o: *const Options) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     var start: u32 = 0;
     var pos: u32 = 0;
     var split: u32 = 0;
@@ -893,6 +971,8 @@ fn fold(ctx: c.Context, o: *const Options) c.Error!void {
 }
 
 fn table(ctx: c.Context, o: *const Options) c.Error!void {
+    assert(ctx.args.len <= max_len);
+    assert(ctx.stdin.len <= max_len);
     var widths: [128]u32 = @splat(0);
     var columns: u32 = 0;
     const separators = o.value('s', blank);
@@ -905,6 +985,7 @@ fn table(ctx: c.Context, o: *const Options) c.Error!void {
             while (fields.next()) |field| {
                 if (!o.flags['s'] and field.len == 0) continue;
                 if (i == widths.len) return error.Limit;
+                assert(i != widths.len);
                 if (pass == 0) {
                     widths[i] = @max(widths[i], @as(u32, @intCast(field.len)));
                     columns = @max(columns, i + 1);
@@ -1026,6 +1107,7 @@ fn paragraph(ctx: c.Context, words: []Word, layout: *Layout, width: u32, more: b
 }
 
 fn formatText(ctx: c.Context, o: *const Options) c.Error!void {
+    assert(ctx.args.len <= max_len);
     var it = Lines{ .rest = ctx.stdin };
     var words: std.ArrayList(Word) = .empty;
     defer words.deinit(ctx.allocator);
@@ -1033,6 +1115,7 @@ fn formatText(ctx: c.Context, o: *const Options) c.Error!void {
     var bytes: u32 = 0;
     while (it.next()) |line| {
         const content = mem.trimStart(u8, line, blank);
+        assert(content.len <= line.len);
         const prefix = line[0 .. line.len - content.len];
         var column: u32 = 0;
         for (prefix) |ch| column += if (ch == '\t') 8 - column % 8 else 1;

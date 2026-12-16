@@ -50,16 +50,19 @@ const Printer = struct {
     deferred_docs: std.ArrayList(*const syntax.Heredoc) = .empty,
 
     fn text(p: *Printer, s: Bytes) Allocator.Error!void {
+        assert(p.out.items.len <= max_len);
         assert(s.len <= max_len);
         try p.out.appendSlice(p.a, s);
     }
 
     fn indent(p: *Printer) Allocator.Error!void {
+        assert(p.out.items.len <= max_len);
         assert(p.indentation >= 0);
         try p.out.appendNTimes(p.a, ' ', @intCast(p.indentation));
     }
 
     fn newline(p: *Printer, s: Bytes) Allocator.Error!void {
+        assert(p.out.items.len <= max_len);
         assert(s.len <= max_len);
         try p.text("\n");
         try p.indent();
@@ -67,6 +70,8 @@ const Printer = struct {
     }
 
     fn semicolon(p: *Printer) Allocator.Error!void {
+        assert(p.out.items.len <= max_len);
+        assert(p.tasks.items.len <= max_len);
         const o = p.out.items;
         if (o.len > 0 and o[o.len - 1] == '\n') return;
         if (o.len > 1 and o[o.len - 1] == '&' and o[o.len - 2] == ' ') return;
@@ -87,10 +92,12 @@ const Printer = struct {
 
     /// Prints the bodies of deferred here-documents after `connector`.
     fn deferred(p: *Printer, connector: Bytes) Allocator.Error!void {
+        assert(p.out.items.len <= max_len);
         assert(connector.len <= max_len);
         const shows = connector.len > 0 and (connector[0] != ';' or connector.len > 1);
         if (shows) try p.text(connector);
         if (p.deferred_docs.items.len == 0) return;
+        assert(p.deferred_docs.items.len != 0);
         try p.text("\n");
         for (p.deferred_docs.items) |doc| {
             try p.text(doc.body);
@@ -125,6 +132,8 @@ pub fn function(a: Allocator, name: Bytes, body: *const Command) Allocator.Error
 }
 
 fn run(p: *Printer) Allocator.Error!void {
+    assert(p.out.items.len <= max_len);
+    assert(p.tasks.items.len <= max_len);
     for (0..max_tasks * 4) |_| {
         const task = p.tasks.pop() orelse return;
         switch (task) {
@@ -156,6 +165,7 @@ fn run(p: *Printer) Allocator.Error!void {
 fn list(p: *Printer, cmds: []const Command, at: u32) Allocator.Error!void {
     assert(cmds.len <= max_len);
     if (cmds.len == 0) return;
+    assert(cmds.len != 0);
     assert(at < cmds.len);
     const last = cmds[cmds.len - 1];
     const connected = cmds.len > 1 or last.next == .background;
@@ -180,6 +190,7 @@ fn list(p: *Printer, cmds: []const Command, at: u32) Allocator.Error!void {
 }
 
 fn link(p: *Printer, l: syntax.Link, more: bool) Allocator.Error!void {
+    assert(p.out.items.len <= max_len);
     switch (l) {
         .pipe, .pipe_both, .background => {
             if (l == .pipe_both) try p.text(" 2>&1");
@@ -215,6 +226,8 @@ fn joined(p: *Printer, words: []const syntax.Word, sep: Bytes) Allocator.Error!v
 }
 
 fn command(p: *Printer, c: *const Command) Allocator.Error!void {
+    assert(p.out.items.len <= max_len);
+    assert(p.tasks.items.len <= max_len);
     if (p.skip > 0) p.skip -= 1 else try p.indent();
     if (c.time) try p.text("time ");
     if (c.negate) try p.text("! ");
@@ -225,6 +238,7 @@ fn command(p: *Printer, c: *const Command) Allocator.Error!void {
         .simple => |words| {
             try joined(p, words, " ");
             if (c.redirects.len == 0) return;
+            assert(c.redirects.len != 0);
             if (words.len > 0) try p.text(" ");
             return redirects(p, c.redirects);
         },
@@ -302,6 +316,7 @@ fn ifCommand(
     assert(clauses.len > 0);
     const first = clauses[0];
     const rest = clauses[1..];
+    assert(rest.len <= clauses.len);
     const has_else = rest.len > 0 or otherwise != null;
     try p.push(&.{ .semicolon, .{ .newline = "fi" } });
     if (has_else) {
@@ -340,6 +355,7 @@ fn caseCommand(
     word: syntax.Word,
     items: []const syntax.CaseItem,
 ) Allocator.Error!void {
+    assert(p.out.items.len <= max_len);
     assert(items.len <= max_len);
     try p.text("case ");
     try p.text(word.raw);
@@ -355,6 +371,7 @@ fn caseCommand(
         for (item.patterns, 0..) |w, n| {
             if (n > 0) try head.appendSlice(p.a, " | ");
             try head.appendSlice(p.a, w.raw);
+            assert(head.items.len >= w.raw.len);
         }
         try head.appendSlice(p.a, ")\n");
         try p.push(&.{
@@ -401,6 +418,8 @@ fn nested(p: *Printer, name: Bytes, body: *const Command) Allocator.Error!void {
 }
 
 fn fdPrefix(p: *Printer, r: Redirect, default: u32) Allocator.Error!void {
+    assert(p.out.items.len <= max_len);
+    assert(p.tasks.items.len <= max_len);
     if (r.fd_var) |v| return p.out.print(p.a, "{{{s}}}", .{v});
     if (r.fd) |fd| if (fd != default) try p.out.print(p.a, "{d}", .{fd});
 }
@@ -408,11 +427,14 @@ fn fdPrefix(p: *Printer, r: Redirect, default: u32) Allocator.Error!void {
 fn isNumber(s: Bytes) bool {
     assert(s.len <= max_len);
     if (s.len == 0) return false;
+    assert(s.len != 0);
     for (s) |ch| if (!std.ascii.isDigit(ch)) return false;
     return true;
 }
 
 fn redirection(p: *Printer, r: Redirect) Allocator.Error!void {
+    assert(p.out.items.len <= max_len);
+    assert(p.tasks.items.len <= max_len);
     const t = r.target.raw;
     switch (r.op) {
         .read, .write, .append, .clobber, .read_write, .herestring => {
@@ -464,6 +486,7 @@ fn redirection(p: *Printer, r: Redirect) Allocator.Error!void {
 }
 
 fn redirects(p: *Printer, list_: []const Redirect) Allocator.Error!void {
+    assert(p.out.items.len <= max_len);
     assert(list_.len <= max_len);
     p.was_heredoc = false;
     var docs: std.ArrayList(*const syntax.Heredoc) = .empty;
@@ -473,6 +496,7 @@ fn redirects(p: *Printer, list_: []const Redirect) Allocator.Error!void {
         if (r.op == .heredoc) try docs.append(p.a, r.heredoc.?);
     }
     if (docs.items.len == 0) return;
+    assert(docs.items.len != 0);
     if (p.connection > 0) return p.deferred_docs.appendSlice(p.a, docs.items);
     try p.text("\n");
     for (docs.items) |doc| {

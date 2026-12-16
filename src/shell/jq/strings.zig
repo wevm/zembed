@@ -46,6 +46,7 @@ pub fn split(a: Allocator, s: Bytes, sep: Bytes) Error!Value {
         while (i < s.len) {
             const len = @min(std.unicode.utf8ByteSequenceLength(s[i]) catch 1, s.len - i);
             try out.append(a, .{ .string = s[i .. i + len] });
+            assert(out.items.len > 0);
             i += len;
         }
         return .{ .array = out.items };
@@ -604,6 +605,7 @@ pub fn format(a: Allocator, name: Bytes, v: Value) Error!?Value {
         for (s) |c| {
             if (std.ascii.isAlphanumeric(c) or c == '-' or c == '_' or c == '.' or c == '~') {
                 try out.append(a, c);
+                assert(out.items.len > 0);
             } else try out.print(a, "%{X:0>2}", .{c});
         }
     } else if (eql(u8, name, "base64")) {
@@ -634,6 +636,8 @@ fn row(a: Allocator, v: Value, csv: bool) Error!Bytes {
             .number => |n| try out.appendSlice(a, try json.numberText(a, n)),
             .string => |s| if (csv) {
                 try out.append(a, '"');
+                assert(out.items.len > 0);
+                assert(out.items.len > 0);
                 for (s) |c| if (c == '"') try out.appendSlice(a, "\"\"") else try out.append(a, c);
                 try out.append(a, '"');
             } else for (s) |c| try out.appendSlice(a, switch (c) {
@@ -657,6 +661,7 @@ fn shell(a: Allocator, v: Value) Error!Bytes {
         if (k > 0) try out.append(a, ' ');
         if (x == .string) {
             try out.append(a, '\'');
+            assert(out.items.len > 0);
             for (x.string) |c| if (c == '\'') try out.appendSlice(
                 a,
                 "'\\''",

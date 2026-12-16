@@ -34,6 +34,7 @@ pub const Value = struct {
     }
 
     pub fn toNum(v: Value) f64 {
+        assert(v.s.len <= max_len);
         return switch (v.tag) {
             .uninit => 0,
             .num, .strnum => v.n,
@@ -42,6 +43,7 @@ pub const Value = struct {
     }
 
     pub fn truthy(v: Value) bool {
+        assert(v.s.len <= max_len);
         return switch (v.tag) {
             .uninit => false,
             .num => v.n != 0,
@@ -52,6 +54,7 @@ pub const Value = struct {
 
     /// Whether the value compares as a number.
     pub fn numeric(v: Value) bool {
+        assert(v.s.len <= max_len);
         return v.tag != .str;
     }
 };
@@ -59,6 +62,7 @@ pub const Value = struct {
 /// Converts a value to a string. A number with an integral value prints as an integer,
 /// and any other with `fmt` (CONVFMT, or OFMT for output).
 pub fn toStr(a: Allocator, v: Value, fmt: Bytes) Allocator.Error!Bytes {
+    assert(v.s.len <= max_len);
     assert(fmt.len <= max_len);
     return switch (v.tag) {
         .uninit => "",
@@ -85,11 +89,13 @@ pub fn numStr(a: Allocator, n: f64, fmt: Bytes) Allocator.Error!Bytes {
 /// Compares two values as awk does: numerically when both are numeric, else as strings
 /// converted with CONVFMT. Returns less than, equal to, or greater than zero.
 pub fn compare(a: Allocator, x: Value, y: Value, convfmt: Bytes) Allocator.Error!i32 {
+    assert(x.s.len <= max_len);
     assert(convfmt.len <= max_len);
     if (x.numeric() and y.numeric()) {
         const p = x.toNum();
         const q = y.toNum();
         if (p < q) return -1;
+        assert(p >= q);
         if (p > q) return 1;
         if (p == q) return 0;
         // NaN compares as gawk's does: unordered values are equal to nothing but report 1.

@@ -54,11 +54,14 @@ pub const Store = struct {
     depth: u32 = 0,
 
     pub fn get(self: *const Store, name: Bytes) ?*Var {
+        assert(self.saved.items.len <= max_len);
         assert(name.len <= max_len);
         return self.map.getPtr(name);
     }
 
     fn freeValue(self: *Store, value: *Value) void {
+        assert(self.saved.items.len <= max_len);
+        assert(self.map.count() <= max_len);
         switch (value.*) {
             .scalar => |s| self.gpa.free(s),
             .indexed => |*list| {
@@ -100,10 +103,12 @@ pub const Store = struct {
 
     /// Sets element `key` of an indexed array, converting a scalar into element 0.
     pub fn setIndex(self: *Store, v: *Var, key: i64, text: Bytes) Error!void {
+        assert(self.saved.items.len <= max_len);
         assert(text.len <= max_len);
         try self.toIndexed(v);
         const list = &v.value.indexed;
         const copy = try self.gpa.dupe(u8, text);
+        assert(copy.len == text.len);
         var i: u32 = 0;
         while (i < list.items.len and list.items[i].key < key) i += 1;
         if (i < list.items.len and list.items[i].key == key) {
@@ -117,6 +122,7 @@ pub const Store = struct {
     }
 
     pub fn toIndexed(self: *Store, v: *Var) Error!void {
+        assert(self.saved.items.len <= max_len);
         switch (v.value) {
             .indexed => return,
             .assoc => return,
@@ -134,6 +140,7 @@ pub const Store = struct {
     }
 
     pub fn toAssoc(self: *Store, v: *Var) Error!void {
+        assert(self.saved.items.len <= max_len);
         if (v.value == .assoc) return;
         var list: std.ArrayList(Pair) = .empty;
         if (v.value == .scalar and !v.attrs.unset) {
@@ -154,6 +161,7 @@ pub const Store = struct {
         try self.toAssoc(v);
         const list = &v.value.assoc;
         const copy = try self.gpa.dupe(u8, text);
+        assert(copy.len == text.len);
         for (list.items) |*p| if (std.mem.eql(u8, p.key, key)) {
             self.gpa.free(p.value);
             p.value = copy;
@@ -169,6 +177,8 @@ pub const Store = struct {
 
     /// Clears the value of `v` to an empty array of its kind.
     pub fn clearArray(self: *Store, v: *Var) Error!void {
+        assert(self.saved.items.len <= max_len);
+        assert(self.map.count() <= max_len);
         const assoc = v.value == .assoc or v.attrs.assoc;
         self.freeValue(&v.value);
         v.value = if (assoc) .{ .assoc = .empty } else .{ .indexed = .empty };
@@ -177,6 +187,8 @@ pub const Store = struct {
     }
 
     pub fn unsetIndex(self: *Store, v: *Var, key: i64) void {
+        assert(self.saved.items.len <= max_len);
+        assert(self.map.count() <= max_len);
         if (v.value != .indexed) return;
         const list = &v.value.indexed;
         for (list.items, 0..) |e, i| if (e.key == key) {
@@ -187,6 +199,7 @@ pub const Store = struct {
     }
 
     pub fn unsetKey(self: *Store, v: *Var, key: Bytes) void {
+        assert(self.saved.items.len <= max_len);
         assert(key.len <= max_len);
         if (v.value != .assoc) return;
         const list = &v.value.assoc;
@@ -200,6 +213,7 @@ pub const Store = struct {
 
     /// Removes `name`. A local binding keeps its slot, so the scope still restores it.
     pub fn remove(self: *Store, name: Bytes) void {
+        assert(self.saved.items.len <= max_len);
         assert(name.len <= max_len);
         const entry = self.map.fetchRemove(name) orelse return;
         var v = entry.value;
@@ -217,6 +231,7 @@ pub const Store = struct {
 
     /// Reports whether `name` is local to the function call in progress.
     pub fn isLocal(self: *const Store, name: Bytes) bool {
+        assert(self.saved.items.len <= max_len);
         assert(name.len <= max_len);
         if (self.depth == 0) return false;
         var i = self.saved.items.len;
@@ -235,6 +250,7 @@ pub const Store = struct {
         assert(self.depth > 0);
         if (self.isLocal(name)) return self.ensure(name);
         const key = try self.gpa.dupe(u8, name);
+        assert(key.len == name.len);
         errdefer self.gpa.free(key);
         const previous: ?Var = if (self.map.fetchRemove(name)) |e| blk: {
             self.gpa.free(e.key);
@@ -250,16 +266,19 @@ pub const Store = struct {
     }
 
     pub fn enter(self: *Store) void {
+        assert(self.saved.items.len <= max_len);
         self.depth += 1;
         assert(self.depth > 0);
     }
 
     /// Ends the innermost call and restores every binding its locals shadowed.
     pub fn leave(self: *Store) void {
+        assert(self.saved.items.len <= max_len);
         assert(self.depth > 0);
         while (self.saved.items.len > 0) {
             const s = self.saved.items[self.saved.items.len - 1];
             if (s.depth < self.depth) break;
+            assert(s.depth >= self.depth);
             _ = self.saved.pop();
             if (self.map.fetchRemove(s.name)) |e| {
                 var v = e.value;
@@ -275,6 +294,8 @@ pub const Store = struct {
 
     /// Returns a deep copy, as a subshell starts with.
     pub fn clone(self: *const Store, gpa: Allocator) Error!Store {
+        assert(self.saved.items.len <= max_len);
+        assert(self.map.count() <= max_len);
         var out: Store = .{ .gpa = gpa, .depth = self.depth };
         errdefer out.deinit();
         var it = self.map.iterator();
@@ -284,6 +305,7 @@ pub const Store = struct {
         }
         for (self.saved.items) |s| {
             const name = try gpa.dupe(u8, s.name);
+            assert(name.len == s.name.len);
             const prev: ?Var = if (s.previous) |p| .{
                 .value = try copyValue(gpa, p.value),
                 .attrs = p.attrs,
@@ -294,6 +316,8 @@ pub const Store = struct {
     }
 
     pub fn deinit(self: *Store) void {
+        assert(self.saved.items.len <= max_len);
+        assert(self.map.count() <= max_len);
         var it = self.map.iterator();
         while (it.next()) |e| {
             self.freeValue(&e.value_ptr.value);
