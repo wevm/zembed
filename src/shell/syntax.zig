@@ -655,6 +655,19 @@ fn compoundAllowed(before: []const Word, text: Bytes) bool {
     return true;
 }
 
+/// Whether the next word of a simple command is its command name for alias expansion: every
+/// word so far assigns, and no redirection followed one, as bash's parser decides.
+fn commandPosition(b: *const Block) bool {
+    assert(b.building);
+    assert(b.words.items.len <= max_len);
+    if (b.redirect_after_word) return false;
+    for (b.words.items) |w| {
+        const eq = std.mem.findScalar(u8, w.raw, '=') orelse return false;
+        if (!assignment(w.raw[0 .. eq + 1])) return false;
+    }
+    return true;
+}
+
 /// Reports whether `prefix` is `NAME=`, `NAME+=` or `NAME[...]=`.
 pub fn assignment(prefix: Bytes) bool {
     assert(prefix.len <= max_len);
@@ -696,6 +709,8 @@ const Block = struct {
     /// The words of a simple command under construction.
     words: std.ArrayList(Word) = .empty,
     building: bool = false,
+    /// A redirection followed a word, so no later word is in command position.
+    redirect_after_word: bool = false,
     /// A link operator waits for its right-hand command.
     need: bool = false,
     negate: bool = false,
@@ -732,6 +747,8 @@ pub const Parser = struct {
     active: std.ArrayList(Active) = .empty,
     /// The last alias ended in a blank, so the next word is checked too.
     alias_next: bool = false,
+    /// Where the value of that alias ends, so only a word from there on is checked.
+    alias_after: u32 = 0,
 
     pub fn init(arena: Allocator, src: Bytes) Parser {
         assert(src.len <= max_len);
@@ -810,10 +827,12 @@ pub const Parser = struct {
         assert(b.building);
         switch (tok.tag) {
             .word => {
-                if (p.alias_next) {
+                // Only the word after the value of an alias that ends in a blank expands.
+                if (p.alias_next and tok.start >= p.alias_after) {
                     p.alias_next = false;
                     if (try p.expandAlias(tok)) return true;
                 }
+                if (commandPosition(b) and try p.expandAlias(tok)) return true;
                 if (!compoundAllowed(b.words.items, tok.text)) {
                     return p.fail(.{ .tag = .lparen, .text = "(", .line = tok.line });
                 }
@@ -822,6 +841,7 @@ pub const Parser = struct {
                 return true;
             },
             .redirect => {
+                if (b.words.items.len > 0) b.redirect_after_word = true;
                 try p.redirect(b, tok);
                 return true;
             },
@@ -871,6 +891,7 @@ pub const Parser = struct {
         assert(p.lex.i <= p.lex.src.len);
         assert(b.building);
         b.building = false;
+        b.redirect_after_word = false;
         const line = blk: {
             if (b.words.items.len > 0) break :blk b.words.items[0].line;
             assert(b.words.items.len <= 0);
@@ -1081,7 +1102,13 @@ pub const Parser = struct {
         p.lex.i = tok.start;
         p.peeked = null;
         const last: u8 = if (value.len > 0) value[value.len - 1] else 0;
-        p.alias_next = last == ' ' or last == '\t';
+        if (p.alias_next and tok.start < p.alias_after) {
+            // An alias inside the value of one that ends in a blank leaves that one pending.
+            p.alias_after = @intCast(@as(i64, p.alias_after) + grow);
+        } else {
+            p.alias_next = last == ' ' or last == '\t';
+            p.alias_after = value_end;
+        }
         assert(new.len <= std.math.maxInt(u32));
         return true;
     }

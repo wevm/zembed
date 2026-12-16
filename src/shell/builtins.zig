@@ -2719,52 +2719,97 @@ fn trap(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     return status;
 }
 
+/// Parses options that take no argument, as bash's internal_getopt does. Returns the index
+/// of the first operand and sets `flag` when `letter` appears, or returns null after the usage
+/// line for any other option.
+fn flagOptions(sh: *Shell, argv: []const Bytes, letter: u8, flag: *bool, usage: Bytes) ?u32 {
+    assert(argv.len > 0);
+    assert(usage.len > 0);
+    var i: u32 = 1;
+    while (i < argv.len and argv[i].len > 1 and argv[i][0] == '-') : (i += 1) {
+        if (eql(argv[i], "--")) return i + 1;
+        for (argv[i][1..]) |c| {
+            if (c == letter) {
+                flag.* = true;
+                continue;
+            }
+            fail(sh, argv[0], "-{c}: invalid option", .{c});
+            sh.usage("{s}: usage: {s} {s}", .{ argv[0], argv[0], usage });
+            return null;
+        }
+    }
+    return i;
+}
+
+/// Whether bash accepts a name for an alias: none of the shell's break, quote and
+/// expansion bytes, and no slash (valid_alias_name in bash's general.c).
+fn validAliasName(name: Bytes) bool {
+    assert(name.len > 0);
+    assert(name.len <= max_len);
+    for (name) |c| if (std.mem.findScalar(u8, "()<>;&| \t\n\"'`\\$/", c) != null) return false;
+    return true;
+}
+
+fn printAliases(sh: *Shell, reusable: bool) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    const a = sh.alloc();
+    var names: std.ArrayList(Bytes) = .empty;
+    var it = sh.env.aliases.keyIterator();
+    while (it.next()) |k| try names.append(a, k.*);
+    std.mem.sort(Bytes, names.items, {}, lessThan);
+    for (names.items) |n| try printAlias(sh, n, sh.env.aliases.get(n).?, reusable);
+    assert(names.items.len == sh.env.aliases.count());
+}
+
+/// Prints one alias as bash's print_alias does: single quotes, and `alias -- ` before a
+/// name that starts with `-` when the line must read back.
+fn printAlias(sh: *Shell, name: Bytes, value: Bytes, reusable: bool) Error!void {
+    assert(name.len > 0);
+    assert(value.len <= max_len);
+    const a = sh.alloc();
+    const quoted = if (eql(value, "'")) "\\'" else try singleQuote(a, value);
+    const head: Bytes = if (!reusable) "" else if (name[0] == '-') "alias -- " else "alias ";
+    try sh.print(1, "{s}{s}={s}\n", .{ head, name, quoted });
+}
+
 fn alias(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var args = argv[1..];
-    if (args.len > 0 and eql(args[0], "-p")) args = args[1..];
-    if (args.len == 0) {
-        const a = sh.alloc();
-        var names: std.ArrayList(Bytes) = .empty;
-        var it = sh.env.aliases.keyIterator();
-        while (it.next()) |k| try names.append(a, k.*);
-        std.mem.sort(Bytes, names.items, {}, lessThan);
-        for (names.items) |n| try sh.print(
-            1,
-            "alias {s}={s}\n",
-            .{
-                n,
-                try expand.quote(
-                    a,
-                    sh.env.aliases.get(n).?,
-                ),
-            },
-        );
+    var print_all = false;
+    const start = flagOptions(sh, argv, 'p', &print_all, "[-p] [name[=value] ... ]") orelse
+        return 2;
+    const args = argv[start..];
+    // POSIX mode prints a bare `name=value` unless `-p` asks for commands.
+    const reusable = print_all or !sh.env.options.posix;
+    if (args.len == 0 or print_all) {
+        try printAliases(sh, reusable);
         return 0;
     }
     var status: u8 = 0;
     for (args) |arg| {
-        if (std.mem.findScalar(u8, arg, '=')) |eq| {
+        const eq = std.mem.findScalar(u8, arg, '=') orelse 0;
+        if (eq > 0) {
             const name = arg[0..eq];
             assert(name.len <= arg.len);
+            if (!validAliasName(name)) {
+                fail(sh, argv[0], "`{s}': invalid alias name", .{name});
+                status = 1;
+                continue;
+            }
             const value = try sh.gpa.dupe(u8, arg[eq + 1 ..]);
             const entry = try sh.env.aliases.getOrPut(sh.gpa, name);
-            if (entry.found_existing) sh.gpa.free(
-                entry.value_ptr.*,
-            ) else entry.key_ptr.* = try sh.gpa.dupe(
-                u8,
-                name,
-            );
+            if (entry.found_existing) {
+                sh.gpa.free(entry.value_ptr.*);
+            } else entry.key_ptr.* = try sh.gpa.dupe(u8, name);
             entry.value_ptr.* = value;
             continue;
         }
         const value = sh.env.aliases.get(arg) orelse {
-            fail(sh, "alias", "{s}: not found", .{arg});
+            fail(sh, argv[0], "{s}: not found", .{arg});
             status = 1;
             continue;
         };
-        try sh.print(1, "alias {s}={s}\n", .{ arg, try expand.quote(sh.alloc(), value) });
+        try printAlias(sh, arg, value, reusable);
     }
     return status;
 }
@@ -2772,8 +2817,9 @@ fn alias(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
 fn unalias(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    var status: u8 = 0;
-    if (argv.len > 1 and eql(argv[1], "-a")) {
+    var all = false;
+    const start = flagOptions(sh, argv, 'a', &all, "[-a] name [name ...]") orelse return 2;
+    if (all) {
         var it = sh.env.aliases.iterator();
         while (it.next()) |e| {
             sh.gpa.free(e.key_ptr.*);
@@ -2783,9 +2829,14 @@ fn unalias(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         assert(sh.env.aliases.count() == 0);
         return 0;
     }
-    for (argv[1..]) |name| {
+    if (start >= argv.len) {
+        sh.usage("{s}: usage: {s} [-a] name [name ...]", .{ argv[0], argv[0] });
+        return 2;
+    }
+    var status: u8 = 0;
+    for (argv[start..]) |name| {
         const e = sh.env.aliases.fetchRemove(name) orelse {
-            fail(sh, "unalias", "{s}: not found", .{name});
+            fail(sh, argv[0], "{s}: not found", .{name});
             status = 1;
             continue;
         };

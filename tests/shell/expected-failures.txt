@@ -1,12 +1,4 @@
-oils/alias/0 stdout
-oils/alias/10 stdout
-oils/alias/11 stdout
-oils/alias/13 stdout
-oils/alias/17 stdout
 oils/alias/24 status,stdout
-oils/alias/32 stdout,files
-oils/alias/33 status,stdout
-oils/alias/34 stdout
 oils/append/8 stdout
 oils/append/11 stdout
 oils/arg-parse/1 stdout
@@ -387,11 +379,7 @@ brush/compat/assignments/6 stdout
 brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang
 brush/compat/basic/6 stdout
-brush/compat/builtins/alias/30 stdout
-brush/compat/builtins/alias/33 stdout
-brush/compat/builtins/alias/34 stdout
 brush/compat/builtins/alias/35 stdout
-brush/compat/builtins/alias/37 status,stdout
 brush/compat/builtins/bind/1 stdout
 brush/compat/builtins/bind/2 stdout
 brush/compat/builtins/bind/3 stdout
@@ -549,7 +537,6 @@ brush/compat/builtins/type/20 stdout
 brush/compat/builtins/type/21 stdout
 brush/compat/builtins/type/25 stdout
 brush/compat/builtins/type/26 stdout
-brush/compat/builtins/unalias/2 stdout
 brush/compat/builtins/unset/11 stdout
 brush/compat/builtins/unset/15 stdout
 brush/compat/builtins/unset/18 status,stdout
