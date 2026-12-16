@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 6990/8110 (86.1%). Stderr also matches in 6599.
+Matches bash 5.3: 7004/8110 (86.3%). Stderr also matches in 6613.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,13 +11,13 @@ Matches bash 5.3: 6990/8110 (86.1%). Stderr also matches in 6599.
 | oils | 2275 | 2732 | 83.2% | 2084 |
 | brush | 3166 | 3645 | 86.8% | 3000 |
 | agent | 716 | 736 | 97.2% | 714 |
-| utils | 833 | 997 | 83.5% | 801 |
+| utils | 847 | 997 | 84.9% | 815 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 5926 | 6803 | 87.1% | 5612 |
+| language | 5940 | 6803 | 87.3% | 5626 |
 | interactive | 413 | 524 | 78.8% | 363 |
 | filesystem | 208 | 272 | 76.4% | 198 |
 | process | 286 | 347 | 82.4% | 269 |
@@ -34,7 +34,6 @@ Matches bash 5.3: 6990/8110 (86.1%). Stderr also matches in 6599.
 | oils/builtin-umask | 8 | 24 | 33.3% | 4 |
 | oils/globignore | 2 | 18 | 11.1% | 2 |
 | oils/nul-bytes | 0 | 16 | 0.0% | 0 |
-| utils/sum/basic | 5 | 21 | 23.8% | 5 |
 | brush/compat/special_parameters | 24 | 39 | 61.5% | 23 |
 | brush/compat/builtins/pushd_popd_dirs | 4 | 18 | 22.2% | 4 |
 | brush/compat/builtins/trap | 108 | 122 | 88.5% | 107 |
@@ -214,6 +213,7 @@ Matches bash 5.3: 6990/8110 (86.1%). Stderr also matches in 6599.
 | oils/regex | 35 | 37 | 94.5% | 30 |
 | oils/temp-binding | 2 | 4 | 50.0% | 2 |
 | utils/basename/basic | 7 | 9 | 77.7% | 7 |
+| utils/sum/basic | 19 | 21 | 90.4% | 19 |
 | utils/wc/basic | 9 | 11 | 81.8% | 9 |
 | agent/pipes | 23 | 24 | 95.8% | 23 |
 | brush/brush/command_substitution | 16 | 17 | 94.1% | 16 |

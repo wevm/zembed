@@ -311,11 +311,13 @@ fn readable(k: *Kernel, self: *Proc, pipe: *Pipe) bool {
 
 /// The commands that read standard input, which wait for a pipe's writers.
 const readers = std.StaticStringMap(void).initComptime(.{
-    .{"read"}, .{"mapfile"}, .{"readarray"}, .{"cat"},   .{"head"},  .{"tail"},
-    .{"wc"},   .{"sort"},    .{"uniq"},      .{"grep"},  .{"egrep"}, .{"fgrep"},
-    .{"sed"},  .{"awk"},     .{"tr"},        .{"cut"},   .{"tee"},   .{"xargs"},
-    .{"od"},   .{"base64"},  .{"md5sum"},    .{"paste"}, .{"rev"},   .{"nl"},
-    .{"jq"},   .{"bash"},    .{"sh"},        .{"cksum"}, .{"fold"},  .{"sha256sum"},
+    .{"read"},    .{"mapfile"},   .{"readarray"}, .{"cat"},       .{"head"},  .{"tail"},
+    .{"wc"},      .{"sort"},      .{"uniq"},      .{"grep"},      .{"egrep"}, .{"fgrep"},
+    .{"sed"},     .{"awk"},       .{"tr"},        .{"cut"},       .{"tee"},   .{"xargs"},
+    .{"od"},      .{"base64"},    .{"md5sum"},    .{"paste"},     .{"rev"},   .{"nl"},
+    .{"jq"},      .{"bash"},      .{"sh"},        .{"cksum"},     .{"fold"},  .{"sha256sum"},
+    .{"sha1sum"}, .{"sha224sum"}, .{"sha384sum"}, .{"sha512sum"}, .{"b2sum"}, .{"shasum"},
+    .{"md5"},
 });
 
 /// Blocks `sh` before `cmd` runs while its standard input is a pipe a process still writes.
