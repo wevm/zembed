@@ -307,7 +307,9 @@ fn others(vm: *Vm, name: Bytes, args: []const Item) Error!Value {
     if (eql(u8, name, "system")) return num(try io.system(vm, try argStr(vm, args, 0)));
     if (eql(u8, name, "close")) return num(try io.close(vm, try argStr(vm, args, 0)));
     if (eql(u8, name, "fflush")) return num(0);
-    if (eql(u8, name, "systime")) return num(0);
+    if (eql(u8, name, "systime")) {
+        return num(@floatFromInt(@divFloor(vm.sh.clockNow(), std.time.ns_per_s)));
+    }
     if (eql(u8, name, "strftime")) return strftime(vm, args);
     if (eql(u8, name, "mktime")) return mktime(vm, try argStr(vm, args, 0));
     if (eql(u8, name, "gensub")) return gensub(vm, args);
@@ -383,7 +385,7 @@ fn strftime(vm: *Vm, args: []const Item) Error!Value {
         @trunc(try argNum(vm, args, 1)),
         -1e15,
         1e15,
-    )) else 0;
+    )) else @divFloor(vm.sh.clockNow(), std.time.ns_per_s);
     var out: std.ArrayList(u8) = .empty;
     try clock.strftime(vm.a, &out, fmt, t);
     return Value.str(out.items);

@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 6778/8110 (83.5%). Stderr also matches in 6335.
+Matches bash 5.3: 6801/8110 (83.8%). Stderr also matches in 6360.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,16 +9,16 @@ Matches bash 5.3: 6778/8110 (83.5%). Stderr also matches in 6335.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2223 | 2732 | 81.3% | 2008 |
-| brush | 3024 | 3645 | 82.9% | 2831 |
+| brush | 3030 | 3645 | 83.1% | 2838 |
 | agent | 716 | 736 | 97.2% | 714 |
-| utils | 815 | 997 | 81.7% | 782 |
+| utils | 832 | 997 | 83.4% | 800 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 5731 | 6803 | 84.2% | 5385 |
-| interactive | 407 | 524 | 77.6% | 345 |
+| language | 5749 | 6803 | 84.5% | 5405 |
+| interactive | 412 | 524 | 78.6% | 350 |
 | filesystem | 198 | 272 | 72.7% | 188 |
 | process | 285 | 347 | 82.1% | 266 |
 | external | 157 | 164 | 95.7% | 151 |
@@ -28,9 +28,9 @@ Matches bash 5.3: 6778/8110 (83.5%). Stderr also matches in 6335.
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | brush/compat/options/extdebug | 3 | 24 | 12.5% | 2 |
-| brush/compat/well_known_vars | 9 | 30 | 30.0% | 8 |
 | brush/compat/builtins/command | 26 | 46 | 56.5% | 24 |
 | brush/compat/errors | 62 | 82 | 75.6% | 55 |
+| brush/compat/well_known_vars | 10 | 30 | 33.3% | 10 |
 | oils/builtin-trap-bash | 3 | 23 | 13.0% | 3 |
 | brush/compat/builtins/hash | 3 | 22 | 13.6% | 3 |
 | brush/compat/signals | 33 | 52 | 63.4% | 29 |
@@ -38,7 +38,6 @@ Matches bash 5.3: 6778/8110 (83.5%). Stderr also matches in 6335.
 | brush/compat/word_expansion/params | 48 | 66 | 72.7% | 47 |
 | brush/compat/builtins/declare | 139 | 156 | 89.1% | 138 |
 | brush/compat/builtins/trap | 105 | 122 | 86.0% | 104 |
-| utils/date/basic | 0 | 17 | 0.0% | 0 |
 | brush/compat/builtins/complete | 34 | 50 | 68.0% | 34 |
 | brush/compat/builtins/set | 25 | 41 | 60.9% | 23 |
 | oils/builtin-umask | 8 | 24 | 33.3% | 4 |
@@ -92,7 +91,6 @@ Matches bash 5.3: 6778/8110 (83.5%). Stderr also matches in 6335.
 | utils/sed/options | 15 | 23 | 65.2% | 15 |
 | brush/compat/builtins/pwd | 1 | 8 | 12.5% | 1 |
 | brush/compat/compound_cmds/for | 27 | 34 | 79.4% | 27 |
-| brush/compat/prompt | 30 | 37 | 81.0% | 30 |
 | oils/array-sparse | 33 | 40 | 82.5% | 27 |
 | oils/builtin-type-bash | 24 | 31 | 77.4% | 24 |
 | oils/nameref | 25 | 32 | 78.1% | 24 |
@@ -124,7 +122,6 @@ Matches bash 5.3: 6778/8110 (83.5%). Stderr also matches in 6335.
 | brush/compat/builtins/alias | 35 | 40 | 87.5% | 34 |
 | brush/compat/builtins/unset | 15 | 20 | 75.0% | 14 |
 | brush/compat/functions | 19 | 24 | 79.1% | 19 |
-| brush/compat/interactive | 7 | 12 | 58.3% | 7 |
 | brush/compat/options/set-e | 154 | 159 | 96.8% | 148 |
 | brush/compat/word_expansion/param_transformation | 7 | 12 | 58.3% | 7 |
 | oils/array-literal | 14 | 19 | 73.6% | 12 |
@@ -142,6 +139,7 @@ Matches bash 5.3: 6778/8110 (83.5%). Stderr also matches in 6335.
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
 | brush/compat/builtins/history | 63 | 67 | 94.0% | 52 |
 | brush/compat/builtins/return | 13 | 17 | 76.4% | 13 |
+| brush/compat/interactive | 8 | 12 | 66.6% | 8 |
 | brush/compat/options/bash_xtracefd | 3 | 7 | 42.8% | 1 |
 | brush/compat/options/shopt-failglob | 8 | 12 | 66.6% | 5 |
 | oils/assign | 44 | 48 | 91.6% | 43 |
@@ -171,6 +169,7 @@ Matches bash 5.3: 6778/8110 (83.5%). Stderr also matches in 6335.
 | brush/compat/ifs | 94 | 97 | 96.9% | 94 |
 | brush/compat/options/inherit-errexit | 7 | 10 | 70.0% | 7 |
 | brush/compat/options/set-u | 66 | 69 | 95.6% | 61 |
+| brush/compat/prompt | 34 | 37 | 91.8% | 34 |
 | brush/compat/simple_commands | 7 | 10 | 70.0% | 7 |
 | brush/compat/status | 9 | 12 | 75.0% | 8 |
 | brush/compat/word_expansion/braces | 27 | 30 | 90.0% | 27 |
@@ -344,13 +343,14 @@ Matches bash 5.3: 6778/8110 (83.5%). Stderr also matches in 6335.
 | oils/zsh-idioms | 3 | 3 | 100.0% | 3 |
 | utils/awk/basic | 33 | 33 | 100.0% | 33 |
 | utils/awk/errors | 4 | 4 | 100.0% | 2 |
-| utils/awk/functions | 16 | 16 | 100.0% | 15 |
+| utils/awk/functions | 16 | 16 | 100.0% | 16 |
 | utils/awk/io | 16 | 16 | 100.0% | 16 |
 | utils/cat/basic | 14 | 14 | 100.0% | 14 |
 | utils/chmod/basic | 14 | 14 | 100.0% | 14 |
 | utils/cmp/basic | 11 | 11 | 100.0% | 11 |
 | utils/comm/basic | 14 | 14 | 100.0% | 14 |
 | utils/cp/basic | 28 | 28 | 100.0% | 28 |
+| utils/date/basic | 17 | 17 | 100.0% | 17 |
 | utils/du/basic | 10 | 10 | 100.0% | 10 |
 | utils/env/basic | 8 | 8 | 100.0% | 7 |
 | utils/env/flags | 4 | 4 | 100.0% | 4 |

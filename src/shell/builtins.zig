@@ -2920,6 +2920,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "mkfifo", jobs.mkfifo },
     .{ "kill", killTool },
     .{ "ps", jobs.ps },
+    .{ "date", @import("date.zig").date },
     .{
         "rm",
         rm,

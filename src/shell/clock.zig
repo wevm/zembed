@@ -22,10 +22,10 @@ pub const Civil = struct {
     yday: u16,
 };
 
-const day_names = [_]Bytes{
+pub const day_names = [_]Bytes{
     "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
 };
-const month_names = [_]Bytes{
+pub const month_names = [_]Bytes{
     "January", "February", "March",     "April",   "May",      "June",
     "July",    "August",   "September", "October", "November", "December",
 };

@@ -619,6 +619,14 @@ pub const Shell = struct {
         return std.mem.concat(sh.alloc(), u8, &.{ "/tmp", rest });
     }
 
+    /// The shell's clock now, in nanoseconds since the epoch, without advancing it.
+    pub fn clockNow(sh: *const Shell) i64 {
+        assert(sh.frames.items.len <= max_frames);
+        const now = if (sh.tree) |t| @max(sh.now, t.now) else sh.now;
+        assert(now >= sh.now);
+        return now;
+    }
+
     /// Advances the clock for a write and returns the time the write stamps.
     pub fn tick(sh: *Shell) i64 {
         assert(sh.frames.items.len <= max_frames);
@@ -901,7 +909,16 @@ pub const Shell = struct {
             sh.random = sh.random *% 1103515245 +% 12345;
             return try one(a, try a.print("{d}", .{(sh.random >> 16) & 0x7fff}));
         }
-        if (eql(u8, name, "SECONDS") or eql(u8, name, "EPOCHSECONDS")) return try one(a, "0");
+        if (eql(u8, name, "SECONDS")) return try one(a, "0");
+        if (eql(u8, name, "EPOCHSECONDS")) {
+            return try one(a, try a.print("{d}", .{@divFloor(sh.clockNow(), std.time.ns_per_s)}));
+        }
+        if (eql(u8, name, "EPOCHREALTIME")) {
+            const now = sh.clockNow();
+            const us = @divFloor(@mod(now, std.time.ns_per_s), std.time.ns_per_us);
+            const s = @divFloor(now, std.time.ns_per_s);
+            return try one(a, try a.print("{d}.{d:0>6}", .{ s, @as(u64, @intCast(us)) }));
+        }
         if (eql(u8, name, "BASHPID")) return try one(a, try a.print("{d}", .{sh.env.pid}));
         if (eql(u8, name, "HISTCMD")) {
             const n = sh.history.base + sh.history.lines.items.len - 1;
