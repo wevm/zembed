@@ -11,6 +11,7 @@ alone does not establish SDK support.
 - [002 · Private volume](core/002-volume/README.md#current-sdk) exposes [filesystem methods](core/002-volume/README.md#file-surfaces).
 - [003 · Private storage](core/003-files/README.md#current-private-storage) describes file data and space limits.
 - [005 · Durable store](core/005-store/README.md) covers private files and edit receipts across owners.
+- [006 · Host ABI](core/006-host-abi/README.md) defines the core that every SDK drives by step and settle.
 
 ## JavaScript
 

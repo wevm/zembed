@@ -1,0 +1,12 @@
+# spec	config	expect
+Abi	abi	-
+Abi	abi-mutation-dup	Once
+Abi	abi-mutation-drop	Reported
+Abi	abi-mutation-twice	SettledOnce
+Abi	abi-mutation-orphan	Stopped
+Abi	abi-mutation-early	Quiet
+Abi	abi-mutation-busy	Clean
+Abi	abi-mutation-local	Budget
+Abi	abi-witness-child-call	NoChildCall
+Abi	abi-witness-dead-child	NoDeadChild
+Abi	abi-witness-snapshot	NoSnapshot
