@@ -600,6 +600,14 @@ pub fn build(b: *std.Build) void {
             .{ .name = "files", .module = shell_volume },
         });
         spec_exe.root_module.link_libc = true;
+        // The coverage job merges this report with the Debug SDK traces by line. A ReleaseSafe
+        // build drops a third of the shell's lines, which the merge then counts as missed.
+        const kcov_help = "Run shell conformance workers under kcov";
+        const shell_kcov = b.option(bool, "shell-kcov", kcov_help) orelse false;
+        if (shell_kcov) {
+            spec_exe.root_module.optimize = .Debug;
+            spec_exe.use_llvm = true;
+        }
         tools.dependOn(&spec_exe.step);
         const spec_run = b.addRunArtifact(spec_exe);
         spec_run.setCwd(b.path("."));
@@ -610,7 +618,7 @@ pub fn build(b: *std.Build) void {
         if (b.option([]const u8, "shell-jobs", "Shell conformance workers (default 2)")) |jobs| spec_run.addArgs(&.{ "--jobs", jobs });
         // CI runs each suite's workers under kcov and uploads the report for the coverage job.
         var spec_report: ?*std.Build.Step = null;
-        if (b.option(bool, "shell-kcov", "Run shell conformance workers under kcov") orelse false) {
+        if (shell_kcov) {
             spec_run.addArg("--kcov");
             spec_report = &b.addInstallDirectory(.{
                 .source_dir = spec_run.addOutputDirectoryArg("shell-kcov").path(b, "all"),

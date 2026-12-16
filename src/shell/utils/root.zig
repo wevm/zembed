@@ -10,7 +10,6 @@ const groups = .{
     @import("binary.zig"),
     @import("lines.zig"),
     @import("scalars.zig"),
-    @import("select.zig"),
 };
 
 pub const Entry = c.Entry;
@@ -67,7 +66,7 @@ pub fn inputFile(name: []const u8, args: c.Args) ?[]const u8 {
     if (std.mem.findScalar(u8, last, 0) != null) return null;
     const prefix = args[0 .. args.len - 1];
     assert(prefix.len <= args.len);
-    inline for (.{ @import("lines.zig"), @import("select.zig"), @import("binary.zig") }) |group| {
+    inline for (.{ @import("lines.zig"), @import("binary.zig") }) |group| {
         for (group.names) |key| {
             if (!std.mem.eql(u8, name, key)) continue;
             if (!bounded(prefix) or group.accepts(name, args)) return null;
