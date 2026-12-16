@@ -689,6 +689,19 @@ fn byJob(_: void, a: *Proc, b: *Proc) bool {
     return a.job < b.job;
 }
 
+/// The number of jobs `sh` lists, which `\j` in a prompt shows.
+pub fn count(sh: *Shell) u32 {
+    const k = sh.kernel orelse return 0;
+    assert(k.procs.items.len <= max_procs);
+    var n: u32 = 0;
+    for (k.procs.items) |p| {
+        if (p.gone or p.pid == main_pid) continue;
+        if (p.ppid == sh.env.pid or p.ppid == sh.env.owner) n += 1;
+    }
+    assert(n < max_procs);
+    return n;
+}
+
 /// Finds the job a job spec names: `%N`, `%%`, `%+`, `%-`, `%NAME` or `%?TEXT`.
 fn jobSpec(sh: *Shell, spec: Bytes) Error!?*Proc {
     assert(spec.len > 0);

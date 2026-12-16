@@ -949,6 +949,7 @@ const bin_dir = "/work/bin";
 const sh_path = "/work/bin/bash";
 /// The directory that stands for `/tmp`, which the case writes as bash did on its host.
 const tmp_dir = "/work/tmp";
+// The recording host had no `hexdump`, so the goldens record bash's "command not found".
 const access: files.Access = .{ .cwd = case_dir, .read = "/work", .write = "/work" };
 
 /// What one run produced, after normalization.
@@ -966,11 +967,13 @@ fn normalize(arena: Allocator, data: Bytes, home: Bytes) !Bytes {
     const rules = [_][2]Bytes{
         .{ sh_path, "<sh>" },    .{ case_dir, "<case>" }, .{ home, "<home>" },
         .{ repo_dir, "<repo>" }, .{ bin_dir, "<bin>" },   .{ tmp_dir, "/tmp" },
+        // The recording replaced the host's name, which the shell reports as `zembed`.
+        .{ "zembed", "<host>" },
     };
     var out: std.ArrayList(u8) = .empty;
     var i: u32 = 0;
     outer: while (i < data.len) {
-        if (data[i] == '/') for (rules) |r| {
+        if (data[i] == '/' or data[i] == 'z') for (rules) |r| {
             if (!std.mem.startsWith(u8, data[i..], r[0])) continue;
             try out.appendSlice(arena, r[1]);
             i += @intCast(r[0].len);
@@ -1132,6 +1135,7 @@ fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !O
         .tree = &volume,
         .access = access,
         .tmp = tmp_dir,
+        .hidden = &.{"hexdump"},
         .fuel = 200_000_000,
         .memory = 256 << 20,
         .host = .{ .command = Helpers.command },

@@ -29,6 +29,7 @@ oils/bugs/11
 oils/builtin-process/9
 oils/builtin-process/16
 oils/interactive/13
+brush/compat/prompt/8
 oils/posix/12
 oils/redirect/23
 oils/redirect/24

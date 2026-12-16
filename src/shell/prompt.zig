@@ -13,6 +13,7 @@ const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const interp = @import("interp.zig");
 const clock = @import("clock.zig");
+const jobs = @import("jobs.zig");
 const Shell = interp.Shell;
 
 pub const Options = struct {
@@ -81,9 +82,9 @@ fn escape(
         ']' => if (options.editing) try out.append(a, 2),
         'v' => try out.appendSlice(a, "5.3"),
         'V' => try out.appendSlice(a, "5.3.9"),
-        'j' => try out.append(a, '0'),
+        'j' => try out.print(a, "{d}", .{jobs.count(sh)}),
         'l' => try out.appendSlice(a, "tty"),
-        '#' => try out.append(a, '1'),
+        '#' => try out.print(a, "{d}", .{sh.env.commands}),
         '!' => {
             const n = sh.history.base + sh.history.lines.items.len;
             try out.print(a, "{d}", .{if (sh.env.options.history) n else 1});

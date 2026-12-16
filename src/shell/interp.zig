@@ -194,6 +194,8 @@ pub const Env = struct {
     exec: bool = false,
     /// Signals ignored when the shell started, which `trap` cannot catch: bit N is signal N.
     ignored: u64 = 0,
+    /// The number `\#` in a prompt shows: one more than the commands the shell read.
+    commands: u32 = 1,
     /// The resource limits `ulimit` reports and sets.
     limits: ulimits.Limits = .{},
     /// The traps of the shell a subshell copies, which `trap -p` lists until one changes.
@@ -217,6 +219,7 @@ pub const Env = struct {
             .exec = self.exec,
             .ignored = self.ignored,
             .limits = self.limits,
+            .commands = self.commands,
         };
         var fit = self.functions.iterator();
         while (fit.next()) |e| try out.functions.put(
@@ -307,6 +310,10 @@ const Program = struct {
     prompts: bool = false,
     /// The history file loads before the first command, after the startup file ran.
     load_history: bool = false,
+    /// PROMPT_COMMAND ran before the primary prompt of the next command.
+    prompted: bool = false,
+    /// The `$_` that PROMPT_COMMAND leaves as it was.
+    underscore: ?Bytes = null,
 };
 
 const List = struct {
@@ -435,6 +442,8 @@ pub const Shell = struct {
     access: files.Access,
     /// The volume directory that stands for `/tmp`, which `resolve` maps it to.
     tmp: Bytes = "",
+    /// Utilities the shell provides that PATH searches skip.
+    hidden: []const Bytes = &.{},
     host: ?Host,
     stdout: *Out,
     stderr: *Out,
@@ -1269,6 +1278,7 @@ pub const Shell = struct {
                 p.arena.deinit();
                 sh.gpa.destroy(p.arena);
                 if (p.kind == .trap and sh.unwind == null) sh.status = p.status;
+                if (p.underscore) |last| sh.setVar("_", .{ .value = last }) catch {};
                 if (p.debug) sh.in_debug = false;
                 if (p.kind == .main and sh.topLevel()) history.save(sh) catch {};
             },
@@ -1499,6 +1509,7 @@ pub const Shell = struct {
             .tree = sh.tree,
             .access = sh.access,
             .tmp = sh.tmp,
+            .hidden = sh.hidden,
             .host = sh.host,
             .stdout = sh.stdout,
             .stderr = sh.stderr,
@@ -1808,6 +1819,17 @@ pub const Shell = struct {
         p.parser.extglob = sh.env.options.extglob;
         p.parser.aliases = if (sh.env.options.expand_aliases) &sh.env.aliases else null;
         const reads = p.kind == .main and (p.prompts or sh.env.options.history);
+        if (p.kind == .main and p.prompts and !p.prompted) {
+            p.prompted = true;
+            const v = try sh.lookupVar(sh.alloc(), "PROMPT_COMMAND", null);
+            const text = try std.mem.join(sh.alloc(), "\n", v.list);
+            if (text.len > 0) {
+                const last = try sh.alloc().dupe(u8, sh.scalar("_") orelse "");
+                try sh.pushTrap(text);
+                sh.topFrame().kind.program.underscore = last;
+                return;
+            }
+        }
         if (reads and sh.env.options.histexpand) try sh.expandHistory(index);
         const from = p.parser.lex.i;
         const cmds = p.parser.next() catch |e| switch (e) {
@@ -1815,6 +1837,7 @@ pub const Shell = struct {
             else => |x| return x,
         };
         if (reads) try sh.readLines(index, from, cmds == null);
+        p.prompted = false;
         const list = cmds orelse {
             if (p.kind == .main and sh.env.traps[0] != null) {
                 p.ending = true;
@@ -1822,6 +1845,7 @@ pub const Shell = struct {
             }
             return sh.pop();
         };
+        if (p.kind == .main and !sh.env.mode_c) sh.env.commands +|= 1;
         if (sh.env.options.noexec) return;
         try sh.push(.{ .list = .{ .cmds = list } });
     }
@@ -1954,6 +1978,7 @@ pub const Shell = struct {
             .tree = sh.tree,
             .access = access,
             .tmp = sh.tmp,
+            .hidden = sh.hidden,
             .fuel = sh.fuel,
             .memory = sh.memory / 2,
             .host = sh.host,
@@ -3106,7 +3131,7 @@ pub const Shell = struct {
                 return sh.nestedShell(index, args);
             }
             const base = name[(std.mem.findScalarLast(u8, name, '/') orelse 0) + 1 ..];
-            if (!std.mem.startsWith(u8, name, "/work/") and builtins.provided(base)) {
+            if (!std.mem.startsWith(u8, name, "/work/") and sh.provides(base)) {
                 const copy = try a.alloc(Bytes, argv.len);
                 @memcpy(copy, argv);
                 copy[0] = base;
@@ -3138,6 +3163,14 @@ pub const Shell = struct {
 
     /// Searches PATH as bash does. An empty entry, or an unset PATH, names the current
     /// directory. The shell's own commands live in `/usr/bin` and `/bin`.
+    /// Whether the shell runs `name` as a utility in `/bin` and `/usr/bin`.
+    fn provides(sh: *const Shell, name: Bytes) bool {
+        assert(name.len > 0);
+        assert(sh.hidden.len <= max_len);
+        for (sh.hidden) |h| if (std.mem.eql(u8, h, name)) return false;
+        return builtins.provided(name);
+    }
+
     pub fn lookPath(sh: *Shell, a: Allocator, name: Bytes) Error!?Found {
         assert(name.len > 0);
         assert(std.mem.findScalar(u8, name, '/') == null);
@@ -3149,7 +3182,7 @@ pub const Shell = struct {
             const system = std.mem.eql(u8, dir, "/usr/bin") or std.mem.eql(u8, dir, "/bin");
             const full = try a.print("{s}/{s}", .{ dir, name });
             if (system) {
-                if (builtins.provided(name)) return .{ .path = full, .script = false };
+                if (sh.provides(name)) return .{ .path = full, .script = false };
                 continue;
             }
             if (sh.exists(a, full) and !sh.isDir(a, full)) return .{ .path = full, .script = true };
@@ -3964,6 +3997,8 @@ pub const Config = struct {
     access: files.Access,
     /// A volume directory that stands for `/tmp`, or empty.
     tmp: Bytes = "",
+    /// Utilities the shell provides that PATH searches skip, as a host without them would.
+    hidden: []const Bytes = &.{},
     fuel: u64,
     memory: u32,
     host: ?Host,
@@ -4000,6 +4035,7 @@ pub fn process(gpa: Allocator, config: Config) Error!Result {
         .tree = config.tree,
         .access = config.access,
         .tmp = config.tmp,
+        .hidden = config.hidden,
         .host = config.host,
         .stdout = stdout,
         .stderr = stderr,
