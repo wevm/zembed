@@ -250,8 +250,6 @@ type Machine = {
   readonly store: External.Driver | undefined
   /** The answers fs backends still owe, which a file call that pended waits on. */
   readonly loads: Loads
-  /** Each fs backend by the guest path it shows at, for its `version`. */
-  readonly mounts: ReadonlyMap<string, Backend>
   tools: readonly Captured[]
   /** The installed namespaces. A scope that drops one still lists it and refuses its calls. */
   files: boolean
@@ -787,8 +785,9 @@ function files(handle: Handle): Files {
         deleted: string[]
         directories: string[]
         files: { data: string; path: string }[]
+        version?: string
       }
-      const version = machine.mounts.get(mount)?.version
+      const { version } = reply
       return {
         deleted: reply.deleted,
         directories: reply.directories,
@@ -1742,6 +1741,7 @@ function dispatch(backend: Backend, op: number, name: string, arg: Uint8Array): 
   if (op === Abi.backendOps.read) return backend.read(name)
   if (op === Abi.backendOps.list) return backend.list(name)
   if (op === Abi.backendOps.stat) return backend.stat(name)
+  if (op === Abi.backendOps.version) return backend.version
   if (op === Abi.backendOps.write && write) return write.call(backend, name, arg)
   if (op === Abi.backendOps.mkdir && mkdir) return mkdir.call(backend, name)
   if (op === Abi.backendOps.remove && remove) return remove.call(backend, name)
@@ -1769,6 +1769,11 @@ function reply(op: number, value: unknown): Core.Backend {
         parts.push(kind(entry.type), ...bytes, 0)
       }
       return { code: Abi.backendReplies.ok, reply: Uint8Array.from(parts) }
+    }
+    if (op === Abi.backendOps.version) {
+      if (value === undefined) return { code: Abi.backendReplies.notFound }
+      if (typeof value !== 'string') throw new TypeError('version')
+      return { code: Abi.backendReplies.ok, reply: encoder.encode(value) }
     }
     if (op === Abi.backendOps.stat) {
       const stat = value as Stat
@@ -2005,7 +2010,6 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     heads,
     js: !!js,
     loads: pending,
-    mounts: new Map(backend ? [[fs?.root ?? '/work', backend]] : Object.entries(mounts ?? {})),
     python: !!py,
     shell: !!sh,
     get store() {

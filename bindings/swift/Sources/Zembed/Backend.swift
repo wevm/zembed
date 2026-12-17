@@ -161,6 +161,9 @@ func serve(
     case UInt32(ZEMBED_BACKEND_OP_RENAME):
       guard let target = String(bytes: arg, encoding: .utf8) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
       try backend.rename(path, to: target)
+    case UInt32(ZEMBED_BACKEND_OP_VERSION):
+      guard let version = backend.version else { return UInt32(ZEMBED_BACKEND_NOT_FOUND) }
+      return written(Array(version.utf8))
     default: return UInt32(ZEMBED_BACKEND_STORAGE)
     }
     return UInt32(ZEMBED_BACKEND_OK)

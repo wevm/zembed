@@ -68,6 +68,7 @@ pub const backend_op = struct {
     pub const mkdir: u32 = 4;
     pub const remove: u32 = 5;
     pub const rename: u32 = 6;
+    pub const version: u32 = 7;
 };
 
 /// Replies of a host fs backend.

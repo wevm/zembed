@@ -68,6 +68,7 @@ export const backendOps = {
   mkdir: 4,
   remove: 5,
   rename: 6,
+  version: 7,
 } as const
 
 /** Replies of a host fs backend. */

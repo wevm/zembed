@@ -84,6 +84,8 @@ pub const Overlay = struct {
         directories: []const Bytes = &.{},
         /// Each path the overlay removed from the backend's view, with everything below it.
         deleted: []const Bytes = &.{},
+        /// The revision the backend serves when the edits were read, or null.
+        version: ?Bytes = null,
 
         pub const File = struct { path: Bytes, data: Bytes };
     };
@@ -123,7 +125,23 @@ pub const Overlay = struct {
         }.less);
         std.sort.heap(Bytes, dirs.items, {}, lessBytes);
         std.sort.heap(Bytes, deleted.items, {}, lessBytes);
-        return .{ .files = files.items, .directories = dirs.items, .deleted = deleted.items };
+        return .{
+            .files = files.items,
+            .directories = dirs.items,
+            .deleted = deleted.items,
+            .version = try self.lowerVersion(arena),
+        };
+    }
+
+    // The backend's revision, owned by `arena`. A backend that names none returns null.
+    fn lowerVersion(self: *Overlay, arena: Allocator) (Failure || Allocator.Error)!?Bytes {
+        const version = self.lower.version orelse return null;
+        var out: std.Io.Writer.Allocating = .init(arena);
+        version(self.lower.context, &out.writer) catch |err| switch (err) {
+            error.NotFound => return null,
+            else => |e| return e,
+        };
+        return out.written();
     }
 
     /// Edits the view as `changes` describes: removes each deleted path with everything below

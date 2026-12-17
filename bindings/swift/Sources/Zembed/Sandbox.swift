@@ -241,8 +241,6 @@ final class HostBox: @unchecked Sendable {
   let random: Random?
   /// The fs tool's `backend`, or its mounts in order.
   let backends: [any Backend]
-  /// Each backend by the guest path it shows at, for its `version`.
-  let mounts: [String: any Backend]
   /// The last synchronous reply, which the core copies before the next call.
   var reply: [UInt8] = []
 
@@ -256,16 +254,11 @@ final class HostBox: @unchecked Sendable {
     clock = create.clock
     random = create.random
     var backends: [any Backend] = []
-    var mounts: [String: any Backend] = [:]
     for tool in create.tools {
-      guard case .fs(let root, let backend, let given) = tool.kind else { continue }
-      for (path, backend) in backend.map({ [(path: root ?? "/work", backend: $0)] }) ?? given {
-        backends.append(backend)
-        mounts[path] = backend
-      }
+      guard case .fs(_, let backend, let mounts) = tool.kind else { continue }
+      backends += backend.map { [$0] } ?? mounts.map(\.backend)
     }
     self.backends = backends
-    self.mounts = mounts
   }
 
   static func of(_ context: UnsafeMutableRawPointer?) -> HostBox {

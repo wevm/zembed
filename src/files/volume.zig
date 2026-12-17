@@ -174,6 +174,9 @@ pub const Backend = struct {
     mkdir: ?*const fn (?*anyopaque, Bytes) Failure!void = null,
     remove: ?*const fn (?*anyopaque, Bytes) Failure!void = null,
     rename: ?*const fn (?*anyopaque, Bytes, Bytes) Failure!void = null,
+    /// Writes the revision the backend serves, such as a commit, or fails with `NotFound`
+    /// when it names none. A read-only mount's `changes` reports it.
+    version: ?*const fn (?*anyopaque, *std.Io.Writer) Failure!void = null,
     /// Called after every volume call, with whether the call ended with `Pending`. A backend
     /// that can pend keeps the call's answers until a call ends otherwise.
     attempt: ?*const fn (?*anyopaque, bool) void = null,

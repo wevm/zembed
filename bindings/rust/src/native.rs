@@ -443,6 +443,9 @@ extern "C" fn serve(
             Ok(target) => backend.rename(path, target).map(|()| reply::OK),
             Err(_) => Err(Failure::Storage),
         },
+        backend_op::VERSION => Ok(backend
+            .version()
+            .map_or(reply::NOT_FOUND, |version| written(version.as_bytes()))),
         _ => Err(Failure::Storage),
     });
     result.unwrap_or_else(failure)

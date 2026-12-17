@@ -270,6 +270,10 @@ pub fn Guest(comptime Files: type) type {
             try send(edits.directories, .{}, out);
             try out.writeAll(",\"deleted\":");
             try send(edits.deleted, .{}, out);
+            if (edits.version) |version| {
+                try out.writeAll(",\"version\":");
+                try send(version, .{}, out);
+            }
             try out.writeByte('}');
         }
 

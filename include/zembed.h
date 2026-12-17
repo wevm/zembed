@@ -67,6 +67,7 @@
 #define ZEMBED_BACKEND_OP_MKDIR 4u
 #define ZEMBED_BACKEND_OP_REMOVE 5u
 #define ZEMBED_BACKEND_OP_RENAME 6u
+#define ZEMBED_BACKEND_OP_VERSION 7u
 
 // Replies of a host fs backend.
 #define ZEMBED_BACKEND_OK 0u

@@ -42,6 +42,7 @@ pub(crate) mod backend_op {
     pub(crate) const MKDIR: u32 = 4;
     pub(crate) const REMOVE: u32 = 5;
     pub(crate) const RENAME: u32 = 6;
+    pub(crate) const VERSION: u32 = 7;
 }
 
 /// Replies of a host fs backend.

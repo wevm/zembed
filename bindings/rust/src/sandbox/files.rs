@@ -308,7 +308,6 @@ fn names(value: &Value) -> Vec<Vec<u8>> {
 #[derive(Clone)]
 pub struct Files {
     handle: Arc<Handle>,
-    shared: Arc<crate::sandbox::Shared>,
 }
 
 /// A read-only mount's edits, from [`Files::changes`] or for [`Files::apply`]. Paths are
@@ -326,8 +325,8 @@ pub struct Changes {
 }
 
 impl Files {
-    pub(crate) const fn new(handle: Arc<Handle>, shared: Arc<crate::sandbox::Shared>) -> Self {
-        Self { handle, shared }
+    pub(crate) const fn new(handle: Arc<Handle>) -> Self {
+        Self { handle }
     }
 
     /// Read back the edits to the read-only backend at `mount`, which the sandbox keeps in
@@ -367,11 +366,10 @@ impl Files {
             deleted: list("deleted"),
             directories: list("directories"),
             files,
-            version: self
-                .shared
-                .mounts
-                .get(mount)
-                .and_then(|backend| backend.version()),
+            version: reply
+                .get("version")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
         })
     }
 

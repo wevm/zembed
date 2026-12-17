@@ -636,8 +636,6 @@ struct Installed {
     sync: BTreeMap<String, SyncHandler>,
     /// The fs tool's `backend`, or its mounts in order.
     backends: Vec<Arc<dyn files::backend::Backend>>,
-    /// Each backend by the guest path it shows at, for its `version`.
-    mounts: BTreeMap<String, Arc<dyn files::backend::Backend>>,
     network: Option<crate::net::Transport>,
 }
 
@@ -647,7 +645,6 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
         actions: BTreeMap::new(),
         sync: BTreeMap::new(),
         backends: Vec::new(),
-        mounts: BTreeMap::new(),
         network: None,
     };
     for Tool(tool) in tools {
@@ -693,16 +690,19 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                     .iter()
                     .map(|(path, _)| path.clone())
                     .collect();
-                let root = options.root.clone().unwrap_or_else(|| "/work".into());
-                let given: Vec<(String, Arc<dyn files::backend::Backend>)> = match options.backend {
-                    Some(backend) => vec![(root, backend)],
-                    None => options.mounts,
+                let given: Vec<Arc<dyn files::backend::Backend>> = match options.backend {
+                    Some(backend) => vec![backend],
+                    None => options
+                        .mounts
+                        .into_iter()
+                        .map(|(_, backend)| backend)
+                        .collect(),
                 };
                 // A read-only backend shows through an overlay that keeps the edits.
                 let read_only: Vec<usize> = given
                     .iter()
                     .enumerate()
-                    .filter(|(_, (_, backend))| backend.read_only())
+                    .filter(|(_, backend)| backend.read_only())
                     .map(|(place, _)| place)
                     .collect();
                 let mut fields = serde_json::json!({
@@ -711,10 +711,7 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                     "mounts": paths,
                     "readOnly": read_only,
                 });
-                for (path, backend) in given {
-                    out.backends.push(Arc::clone(&backend));
-                    out.mounts.insert(path, backend);
-                }
+                out.backends.extend(given);
                 if let Some(root) = options.root {
                     crate::set(&mut fields, "root", root);
                 }
@@ -730,8 +727,6 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
 /// the drives waiting on host work.
 pub(crate) struct Shared {
     pub(crate) owner: Arc<Owner>,
-    /// Each fs backend by the guest path it shows at.
-    pub(crate) mounts: BTreeMap<String, Arc<dyn files::backend::Backend>>,
     actions: BTreeMap<String, Handler>,
     network: Option<crate::net::Transport>,
 }
@@ -963,7 +958,6 @@ impl Sandbox {
         let owner = Owner::open(&json.to_string(), host, options.store)?;
         let shared = Arc::new(Shared {
             owner: Arc::clone(&owner),
-            mounts: installed.mounts,
             actions: installed.actions,
             network: installed.network,
         });
@@ -1171,7 +1165,7 @@ impl View {
     pub(crate) fn new(handle: Handle, shared: Arc<Shared>) -> Self {
         let handle = Arc::new(handle);
         Self {
-            fs: files::Files::new(Arc::clone(&handle), Arc::clone(&shared)),
+            fs: files::Files::new(Arc::clone(&handle)),
             js: Scoped {
                 handle: Arc::clone(&handle),
                 shared: Arc::clone(&shared),

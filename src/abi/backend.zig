@@ -66,6 +66,7 @@ pub const Remote = struct {
             .mkdir = mkdir,
             .remove = remove,
             .rename = rename,
+            .version = version,
             .attempt = attempt,
         };
     }
@@ -222,5 +223,13 @@ pub const Remote = struct {
 
     fn rename(context: ?*anyopaque, source: []const u8, dest: []const u8) Filesystem.Failure!void {
         return simple(context, abi.backend_op.rename, source, dest);
+    }
+
+    fn version(context: ?*anyopaque, out: *std.Io.Writer) Filesystem.Failure!void {
+        const self = of(context);
+        var sink: Sink = .{ .gpa = self.gpa };
+        defer sink.bytes.deinit(self.gpa);
+        try self.invoke(abi.backend_op.version, "/", "", &sink);
+        out.writeAll(sink.bytes.items) catch return error.Storage;
     }
 };

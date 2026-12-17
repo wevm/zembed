@@ -366,7 +366,7 @@ public struct Files: Sendable {
     }
     return Changes(
       deleted: names("deleted"), directories: names("directories"), files: files,
-      version: handle.shared.host.mounts[mount]?.version)
+      version: reply["version"]?.string)
   }
 
   /// Edits the read-only mount at `mount` as `changes` describes: removes each deleted path,
