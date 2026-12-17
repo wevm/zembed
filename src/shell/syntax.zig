@@ -269,10 +269,13 @@ fn stepIn(src: Bytes, i: u32, top: *Context) Step {
     if (o.ctx) |ctx| {
         var inner = ctx;
         if (top.kind == .brace and top.quoted and ctx.kind == .brace) inner.quoted = true;
+        inner.bare = top.bare;
         return .{ .push = .{ .len = o.len, .ctx = inner } };
     }
+    // `$$` steps over as one parameter, so a quote after it opens no `$'...'`.
+    if (o.len > 0) return .{ .advance = o.len };
     if (top.kind == .paren or top.kind == .arith) return parens(src, i, top, next);
-    return .{ .advance = @max(o.len, 1) };
+    return .{ .advance = 1 };
 }
 
 /// One byte inside `$(...)` or `$((...))`, which count nested parentheses and, in a command

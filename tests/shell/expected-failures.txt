@@ -68,7 +68,6 @@ brush/compat/signals/50 status,stdout,files
 brush/compat/signals/51 status,stdout,files
 brush/compat/special_parameters/34 stdout
 brush/compat/well_known_vars/1 stdout
-brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout
 agent/procs/20 stdout
 utils/base64/basic/14 status,stdout,files
