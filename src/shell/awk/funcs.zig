@@ -156,7 +156,7 @@ fn splitFn(vm: *Vm, args: []const Item) Error!Value {
         const fs = if (args.len > 2) try argStr(vm, args, 2) else try vm.special(slot.fs);
         try io.split(vm, &parts, s, .{ .fs = fs });
     }
-    for (parts.items, 1..) |p, k| try arr.put(vm.a, try vm.a.print("{d}", .{k}), Value.input(p));
+    for (parts.items, 1..) |p, k| try vm.putElem(arr, try vm.a.print("{d}", .{k}), Value.input(p));
     return num(@floatFromInt(parts.items.len));
 }
 
@@ -255,9 +255,9 @@ fn matchFn(vm: *Vm, args: []const Item) Error!Value {
         const sep = try vm.special(slot.subsep);
         const at: f64 = @floatFromInt(count(s[0..span.start]) + 1);
         const len: f64 = @floatFromInt(count(s[span.start..span.end]));
-        try x.put(vm.a, try vm.a.print("{d}", .{k}), Value.input(s[span.start..span.end]));
-        try x.put(vm.a, try vm.a.print("{d}{s}start", .{ k, sep }), num(at));
-        try x.put(vm.a, try vm.a.print("{d}{s}length", .{ k, sep }), num(len));
+        try vm.putElem(x, try vm.a.print("{d}", .{k}), Value.input(s[span.start..span.end]));
+        try vm.putElem(x, try vm.a.print("{d}{s}start", .{ k, sep }), num(at));
+        try vm.putElem(x, try vm.a.print("{d}{s}length", .{ k, sep }), num(len));
     };
     return num(start);
 }
@@ -491,9 +491,9 @@ fn asort(vm: *Vm, args: []const Item, indices: bool) Error!Value {
             return order(ctx.vm, p, q) < 0;
         }
     };
-    std.sort.insertion(Value, vals, Ctx{ .vm = vm }, Ctx.less);
+    std.sort.block(Value, vals, Ctx{ .vm = vm }, Ctx.less);
     dst.clearRetainingCapacity();
-    for (vals, 1..) |v, k| try dst.put(vm.a, try vm.a.print("{d}", .{k}), v);
+    for (vals, 1..) |v, k| try vm.putElem(dst, try vm.a.print("{d}", .{k}), v);
     return num(@floatFromInt(vals.len));
 }
 

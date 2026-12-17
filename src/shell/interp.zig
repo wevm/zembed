@@ -141,8 +141,14 @@ pub const etc_passwd = "root:x:0:0:root:/root:/bin/bash\n" ++
     "nobody:x:65534:65534:nobody:/nonexistent:/usr/sbin/nologin\n" ++
     "spec:x:1000:1000::/home/spec:/bin/sh\n";
 
-/// The bytes a pipe holds before its writer receives SIGPIPE.
-const pipe_limit = 1 << 20;
+/// The bytes a pipe holds before its writer receives SIGPIPE. A pipeline's stages run one
+/// after another, so a pipe holds the whole output of a writer whose reader reads it all:
+/// 16 MiB lets `cat` pass a large log through while a writer that never ends still stops.
+const pipe_limit = 16 << 20;
+
+/// The bytes an endless device such as /dev/zero reads as: a little more than a reader in
+/// 8 KiB blocks takes past 1 MiB, which every bounded reader stops within.
+const device_bytes = (1 << 20) + 4096;
 
 /// The scanner of `getopts`, as bash's builtins/getopt.c keeps it: the next word, and the
 /// word and offset of the next letter, where offset 0 means none.
@@ -433,6 +439,8 @@ pub const HostCall = struct {
 
 const Program = struct {
     arena: *std.heap.ArenaAllocator,
+    /// The parser's scratch for command lists, which `arena`'s tree never points into.
+    scratch: *std.heap.ArenaAllocator,
     parser: syntax.Parser,
     /// The text as given. Alias expansion replaces the parser's copy, which the arena holds.
     src: Bytes,
@@ -576,7 +584,8 @@ const Capture = struct {
     /// The substitution's text, which `Sub.src` keeps.
     src: Bytes = "",
     requester: u32,
-    saved: Env,
+    /// The state the capture puts back, boxed so that every frame stays small to copy.
+    saved: *Env,
     psub: bool = false,
     /// The name of the coprocess whose output this captures.
     coproc: ?Bytes = null,
@@ -589,7 +598,8 @@ const Capture = struct {
 };
 
 const Subshell = struct {
-    saved: Env,
+    /// The state the subshell puts back, boxed so that every frame stays small to copy.
+    saved: *Env,
     fresh: bool = false,
     /// A pipeline stage whose command is itself a subshell, which bash runs in the stage's
     /// process, so `$BASH_SUBSHELL` counts the two once.
@@ -720,6 +730,9 @@ pub const Shell = struct {
     bad_assign: bool = false,
     /// A builtin wrote to a standard output open only for reading.
     bad_write: bool = false,
+    /// The command read an endless device, so a pipe it writes to never drains and its
+    /// writes end with SIGPIPE, as they would once the reader stops.
+    endless: bool = false,
     /// The command an arithmetic error names before the expression: `((` or `let`.
     arith_label: Bytes = "",
     /// Arithmetic read an unset variable under `set -u`, which ends the shell as an unset
@@ -794,7 +807,9 @@ pub const Shell = struct {
                     try o.data.appendSlice(sh.gpa, bytes[0..room]);
                     return sh.brokePipe(o);
                 };
-                if (o.pipe and o.data.items.len + bytes.len > pipe_limit) {
+                // A writer that passed on a whole endless device never ends on its own.
+                const drained = sh.endless and o.data.items.len + bytes.len >= 1 << 20;
+                if (o.pipe and (drained or o.data.items.len + bytes.len > pipe_limit)) {
                     // The reader takes what the pipe holds, and the rest raises SIGPIPE.
                     const room = pipe_limit -| o.data.items.len;
                     try o.data.appendSlice(sh.gpa, bytes[0..@min(room, bytes.len)]);
@@ -899,8 +914,8 @@ pub const Shell = struct {
         assert(to.len > 0);
         try movePhys(sh.gpa, &sh.env, from, to);
         for (sh.frames.items) |*f| switch (f.kind) {
-            .subshell => |*x| try movePhys(sh.gpa, &x.saved, from, to),
-            .capture => |*x| if (!x.funsub) try movePhys(sh.gpa, &x.saved, from, to),
+            .subshell => |*x| try movePhys(sh.gpa, x.saved, from, to),
+            .capture => |*x| if (!x.funsub) try movePhys(sh.gpa, x.saved, from, to),
             else => {},
         };
     }
@@ -1381,6 +1396,12 @@ pub const Shell = struct {
 
     fn elementList(a: Allocator, v: *const vars.Var) Error![]const Bytes {
         var list: std.ArrayList(Bytes) = .empty;
+        const n = switch (v.value) {
+            .scalar => 1,
+            .indexed => |l| l.items.len,
+            .assoc => |l| l.items.len,
+        };
+        try list.ensureTotalCapacityPrecise(a, n);
         switch (v.value) {
             .scalar => |s| if (!v.attrs.unset) try list.append(a, s),
             .indexed => |l| for (l.items) |e| try list.append(a, e.value),
@@ -1422,13 +1443,13 @@ pub const Shell = struct {
             .indexed => |l| blk: {
                 var at: i64 = if (key) |k| try sh.subscriptIndex(a, k) else 0;
                 if (at < 0 and l.items.len > 0) at += l.items[l.items.len - 1].key + 1;
-                for (l.items) |e| if (e.key == at) break :blk e.value;
-                break :blk null;
+                const slot = vars.elementSlot(l.items, at);
+                break :blk if (slot.found) l.items[slot.at].value else null;
             },
             .assoc => |l| blk: {
                 const k = key orelse "0";
-                for (l.items) |p| if (std.mem.eql(u8, p.key, k)) break :blk p.value;
-                break :blk null;
+                const i = vars.pairIndex(l.items, k) orelse break :blk null;
+                break :blk l.items[i].value;
             },
         };
         const s = found orelse return .{};
@@ -1816,7 +1837,9 @@ pub const Shell = struct {
             if (options.append) number +%= try sh.arith(a, try sh.current(a, n, options.key));
             value = try a.print("{d}", .{number});
         } else if (options.append) {
-            value = try std.mem.concat(a, u8, &.{ try sh.current(a, n, options.key), value });
+            const cur = try sh.current(a, n, options.key);
+            if (try sh.appendInPlace(n, cur, value, attrs, options.key)) return;
+            value = try std.mem.concat(a, u8, &.{ cur, value });
         }
         if (attrs.upper or attrs.lower or attrs.capitalize) {
             const copy = try a.dupe(u8, value);
@@ -1840,6 +1863,36 @@ pub const Shell = struct {
         // bash's sv_histsize stifles the list and truncates the file as each changes.
         if (std.mem.eql(u8, n, "HISTSIZE")) history.trim(sh);
         if (std.mem.eql(u8, n, "HISTFILESIZE")) history.sizeFile(sh) catch {};
+    }
+
+    /// Appends `value` to a plain scalar whose stored text is `cur`, growing its buffer in
+    /// place, so `s+=x` in a loop copies each byte about once instead of the whole value.
+    /// Returns false when the slow path must run: attributes, specials or an alias of `cur`.
+    fn appendInPlace(
+        sh: *Shell,
+        n: Bytes,
+        cur: Bytes,
+        value: Bytes,
+        attrs: vars.Attrs,
+        key: ?Bytes,
+    ) SetError!bool {
+        assert(n.len > 0);
+        assert(value.len <= max_len);
+        if (key != null or attrs.upper or attrs.lower or attrs.capitalize) return false;
+        if (sh.env.options.allexport and !attrs.exported) return false;
+        const special = std.mem.eql(u8, n, "OPTIND") or std.mem.eql(u8, n, "HISTSIZE") or
+            std.mem.eql(u8, n, "HISTFILESIZE");
+        if (special) return false;
+        const v = sh.env.vars.get(n) orelse return false;
+        if (v.value != .scalar or v.attrs.unset) return false;
+        const old = v.value.scalar;
+        // A value that `dynamic` computed, or one that reads the variable itself.
+        if (cur.ptr != old.ptr or cur.len != old.len) return false;
+        const lo = @intFromPtr(old.ptr);
+        const at = @intFromPtr(value.ptr);
+        if (value.len > 0 and at < lo + old.len and lo < at + value.len) return false;
+        try sh.env.vars.appendScalar(v, value);
+        return true;
     }
 
     fn setElement(sh: *Shell, v: *vars.Var, name: Bytes, key: Bytes, value: Bytes) SetError!void {
@@ -2034,6 +2087,8 @@ pub const Shell = struct {
                 }
                 p.arena.deinit();
                 sh.gpa.destroy(p.arena);
+                p.scratch.deinit();
+                sh.gpa.destroy(p.scratch);
                 if (p.debug) sh.debug_status = sh.status;
                 // A trap keeps $? as it found it, also when it leaves a loop with `break`.
                 const looping = if (sh.unwind) |u| u.kind == .brk or u.kind == .cont else false;
@@ -2119,6 +2174,8 @@ pub const Shell = struct {
             sh.childEnded();
             return captured;
         }
+        // A `${ cmd; }` box only names the shell's own state, which stays in place.
+        sh.gpa.destroy(c.saved);
         if (c.reply) {
             if (captured) |old| sh.gpa.free(old);
             captured = sh.gpa.dupe(u8, sh.scalar("REPLY") orelse "") catch null;
@@ -2291,10 +2348,14 @@ pub const Shell = struct {
     }
 
     /// Starts a subshell: the current state is saved and the shell runs on a copy.
-    pub fn enterSubshell(sh: *Shell) Error!Env {
+    /// Enters a subshell and returns the shell's state, which the caller owns until
+    /// `restore` puts it back.
+    pub fn enterSubshell(sh: *Shell) Error!*Env {
         assert(sh.frames.items.len <= max_frames);
+        const saved = try sh.gpa.create(Env);
+        errdefer sh.gpa.destroy(saved);
         const copy = try sh.subshellEnv();
-        const saved = sh.env;
+        saved.* = sh.env;
         sh.env = copy;
         sh.subshell += 1;
         assert(sh.subshell > 0);
@@ -2447,8 +2508,8 @@ pub const Shell = struct {
         if (fdsWrite(&sh.env.fds, out)) return true;
         for (sh.frames.items) |*f| {
             const saved = switch (f.kind) {
-                .subshell => |*x| &x.saved,
-                .capture => |*x| &x.saved,
+                .subshell => |*x| x.saved,
+                .capture => |*x| x.saved,
                 else => continue,
             };
             if (fdsWrite(&saved.fds, out)) return true;
@@ -2462,8 +2523,8 @@ pub const Shell = struct {
         assert(pid > 0);
         for (sh.frames.items) |*f| {
             const saved = switch (f.kind) {
-                .subshell => |*x| &x.saved,
-                .capture => |*x| &x.saved,
+                .subshell => |*x| x.saved,
+                .capture => |*x| x.saved,
                 else => continue,
             };
             if (saved.pid == pid) return true;
@@ -2503,11 +2564,12 @@ pub const Shell = struct {
         if (sig != 0) sh.signal = sig;
     }
 
-    fn restore(sh: *Shell, saved: Env) void {
+    fn restore(sh: *Shell, saved: *Env) void {
         assert(sh.frames.items.len <= max_frames);
         sh.signal_end = 0;
         sh.env.deinit(sh.gpa);
-        sh.env = saved;
+        sh.env = saved.*;
+        sh.gpa.destroy(saved);
         assert(sh.subshell > 0);
         sh.subshell -= 1;
     }
@@ -2752,13 +2814,25 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         const arena = try sh.gpa.create(std.heap.ArenaAllocator);
         arena.* = .init(sh.gpa);
+        const scratch = sh.gpa.create(std.heap.ArenaAllocator) catch |e| {
+            sh.gpa.destroy(arena);
+            return e;
+        };
+        scratch.* = .init(sh.gpa);
         var parser = syntax.Parser.init(arena.allocator(), src);
+        parser.scratch = scratch;
         if (kind != .main and kind != .source) parser.lex.line = @max(sh.line, 1);
-        sh.push(
-            .{ .program = .{ .arena = arena, .parser = parser, .kind = kind, .src = src } },
-        ) catch |e| {
+        sh.push(.{ .program = .{
+            .arena = arena,
+            .scratch = scratch,
+            .parser = parser,
+            .kind = kind,
+            .src = src,
+        } }) catch |e| {
             arena.deinit();
             sh.gpa.destroy(arena);
+            scratch.deinit();
+            sh.gpa.destroy(scratch);
             return e;
         };
         assert(sh.frames.items.len > 0);
@@ -3145,6 +3219,7 @@ pub const Shell = struct {
                 offset = @intCast(@min(nl + 1, src.len));
             }
             p.parser = syntax.Parser.init(p.arena.allocator(), src);
+            p.parser.scratch = p.scratch;
             p.parser.lex.i = @intCast(offset);
             p.parser.lex.line = f.line + 1;
             return;
@@ -3497,6 +3572,8 @@ pub const Shell = struct {
         const x = sh.execAt(index);
         switch (x.phase) {
             0 => {
+                // A redirection from an endless device marks the command before it runs.
+                sh.endless = false;
                 x.pending = try sh.collect(x.cmd);
                 x.redirect_subs = try redirectSubs(sh.alloc(), x.cmd);
                 x.phase = 1;
@@ -3769,18 +3846,24 @@ pub const Shell = struct {
         const reply = raw[2] == '|';
         const text = raw[if (reply) 3 else 2 .. raw.len - 1];
         const o = try sh.gpa.create(Out);
+        const box = sh.gpa.create(Env) catch |e| {
+            sh.gpa.destroy(o);
+            return e;
+        };
         o.* = .{ .kind = .capture };
+        box.* = sh.env;
         const capture: Capture = .{
             .out = o,
             .at = @intFromPtr(raw.ptr),
             .src = raw,
             .requester = @intCast(index),
-            .saved = sh.env,
+            .saved = box,
             .funsub = true,
             .reply = reply,
             .fd1 = sh.env.fds[1],
         };
         sh.push(.{ .capture = capture }) catch |e| {
+            sh.gpa.destroy(box);
             sh.gpa.destroy(o);
             return e;
         };
@@ -3899,12 +3982,12 @@ pub const Shell = struct {
         if (std.mem.eql(u8, path, "/dev/null")) return "";
         if (std.mem.startsWith(u8, path, "/proc/")) return procfs.read(sh, a, path);
         if (std.mem.eql(u8, path, "/etc/passwd")) return etc_passwd;
-        // An endless device reads as a little more than a pipe holds, which every bounded
-        // reader stops within and which raises SIGPIPE in a writer whose reader stops.
+        // An endless device reads as `device_bytes`, which every bounded reader stops within.
         const random = std.mem.eql(u8, path, "/dev/urandom") or
             std.mem.eql(u8, path, "/dev/random");
         if (random or std.mem.eql(u8, path, "/dev/zero")) {
-            const bytes = a.alloc(u8, pipe_limit + 4096) catch |e| return e;
+            const bytes = a.alloc(u8, device_bytes) catch |e| return e;
+            sh.endless = true;
             @memset(bytes, 0);
             // The random devices give fixed bytes, since no golden holds what they read.
             var state: u32 = 0x5eed;

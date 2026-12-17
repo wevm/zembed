@@ -190,11 +190,46 @@ fn removeOne(sh: *Shell, options: Options, path: Bytes, dir: bool) Error!u8 {
     return 0;
 }
 
+/// Whether the directory that holds `path` and every directory of its tree allow writes,
+/// so one removal of the whole tree does what the walk below would.
+fn writableTree(sh: *Shell, path: Bytes) Error!bool {
+    assert(path.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const a = sh.alloc();
+    const bare = std.mem.trimEnd(u8, path, "/");
+    const parent: Bytes = if (std.mem.findScalarLast(u8, bare, '/')) |i|
+        (if (i == 0) "/" else bare[0..i])
+    else
+        ".";
+    if (sh.stat(a, parent)) |up| if (up.meta.mode & 0o200 == 0) return false;
+    var dirs: std.ArrayList(Bytes) = .empty;
+    try dirs.append(a, path);
+    var steps: u32 = 0;
+    while (dirs.pop()) |dir| : (steps += 1) {
+        if (steps >= max_entries) return false;
+        const info = sh.lstat(a, dir) orelse return false;
+        if (!isDir(info.meta)) continue;
+        if (info.meta.mode & 0o200 == 0) return false;
+        const sep: Bytes = if (std.mem.endsWith(u8, dir, "/")) "" else "/";
+        for (try sh.listDir(a, dir)) |name| {
+            try dirs.append(a, try a.print("{s}{s}{s}", .{ dir, sep, name }));
+        }
+    }
+    assert(dirs.items.len == 0);
+    return true;
+}
+
 /// Removes a directory tree, each directory after its children, in sorted order.
 fn tree(sh: *Shell, options: Options, path: Bytes) Error!u8 {
     assert(path.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
+    // One request removes a tree that the walk would remove whole: the volume rewrites its
+    // names once instead of once per entry. A refusal, such as a mount inside, falls back.
+    if (!options.verbose and try writableTree(sh, path)) {
+        const request: files.Request = .{ .op = .remove, .path = path, .start = 4, .whole = true };
+        if (builtins.volumeOp(sh, request)) |_| return 0 else |_| {}
+    }
     var stack: std.ArrayList(Entry) = .empty;
     try stack.append(a, .{ .path = path, .open = false });
     var status: u8 = 0;

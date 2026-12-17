@@ -1026,8 +1026,8 @@ pub fn sendGroup(sh: *Shell, sig: u32) Error!void {
     if (sig != 0 and !whole) for (sh.frames.items) |*f| {
         if (f.kind == .pipeline) f.kind.pipeline.group_sig = sig;
         const saved = switch (f.kind) {
-            .subshell => |*x| &x.saved,
-            .capture => |*x| &x.saved,
+            .subshell => |*x| x.saved,
+            .capture => |*x| x.saved,
             else => continue,
         };
         try queueGroup(k, saved.pid, sh.env.pid, sig);
@@ -1522,8 +1522,8 @@ fn alive(sh: *Shell, out: *std.ArrayList(u32)) Error!void {
         if (p.state == .done) continue;
         for (p.sh.frames.items) |*f| {
             const saved = switch (f.kind) {
-                .subshell => |*x| &x.saved,
-                .capture => |*x| &x.saved,
+                .subshell => |*x| x.saved,
+                .capture => |*x| x.saved,
                 else => continue,
             };
             try out.append(sh.alloc(), saved.pid);

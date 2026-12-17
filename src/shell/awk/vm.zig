@@ -52,7 +52,12 @@ const Iter = struct { keys: []const Bytes, pos: u32 };
 pub const max_depth = 4096;
 
 pub const Vm = struct {
+    /// Scratch for one record's values, which `records` resets before it reads the next.
     a: Allocator,
+    /// Memory that outlives a record: arrays, globals, streams, regexes and the VM's stacks.
+    keep: Allocator,
+    /// The arena behind `a`.
+    scratch: *std.heap.ArenaAllocator,
     sh: *Shell,
     p: *const code.Program,
     globals: []Cell,
@@ -108,14 +113,39 @@ pub const Vm = struct {
         assert(vm.stack.items.len <= 1 << 20);
         assert(s < vm.globals.len);
         if (s == slot.nf) return vm.setNf(v.toNum());
-        vm.globals[s] = .{ .val = v };
+        vm.globals[s] = .{ .val = try vm.persist(v) };
+    }
+
+    /// Frees the scratch of the record that ended, keeping its memory for the next.
+    pub fn resetScratch(vm: *Vm) void {
+        assert(vm.stack.items.len == 0);
+        _ = vm.scratch.reset(.retain_capacity);
+    }
+
+    /// A copy of `v` whose text outlives the record.
+    pub fn persist(vm: *Vm, v: Value) Error!Value {
+        assert(v.s.len <= max_len);
+        if (v.tag == .num or v.s.len == 0) return v;
+        var out = v;
+        out.s = try vm.keep.dupe(u8, v.s);
+        assert(out.s.len == v.s.len);
+        return out;
+    }
+
+    /// Sets element `key` of `arr` to `v`, both copied to outlive the record.
+    pub fn putElem(vm: *Vm, arr: *Array, subscript: Bytes, v: Value) Error!void {
+        assert(subscript.len <= max_len);
+        const kept = try vm.persist(v);
+        const g = try arr.getOrPut(vm.keep, subscript);
+        if (!g.found_existing) g.key_ptr.* = try vm.keep.dupe(u8, subscript);
+        g.value_ptr.* = kept;
     }
 
     pub fn push(vm: *Vm, item: Item) Error!void {
         assert(vm.stack.items.len <= 1 << 20);
         assert(vm.frames.items.len <= max_depth);
         if (vm.stack.items.len >= 1 << 20) return vm.fatal("expression stack overflow", .{});
-        try vm.stack.append(vm.a, item);
+        try vm.stack.append(vm.keep, item);
     }
 
     pub fn pushVal(vm: *Vm, v: Value) Error!void {
@@ -209,17 +239,17 @@ pub const Vm = struct {
         assert(src.len <= max_len);
         if (vm.cache.get(src)) |re| return re;
         const re = try vm.compileRegex(src);
-        try vm.cache.put(vm.a, try vm.a.dupe(u8, src), re);
+        try vm.cache.put(vm.keep, try vm.keep.dupe(u8, src), re);
         return re;
     }
 
     fn compileRegex(vm: *Vm, src: Bytes) Error!regex.Regex {
         assert(vm.stack.items.len <= 1 << 20);
         assert(src.len <= max_len);
-        const text = try translate(vm.a, src);
+        const text = try translate(vm.keep, src);
         const fold = (vm.globals[slot.ignorecase] == .val and
             vm.globals[slot.ignorecase].val.truthy());
-        return regex.compile(vm.a, text, fold) catch |e| switch (e) {
+        return regex.compile(vm.keep, text, fold) catch |e| switch (e) {
             error.OutOfMemory => return error.OutOfMemory,
             else => vm.fatal("invalid regexp: /{s}/", .{src}),
         };
@@ -261,8 +291,11 @@ pub const Vm = struct {
             .none => return .{},
             .field => |i| return vm.getField(i),
             .elem => |e| {
-                const g = try e.arr.getOrPut(vm.a, e.key);
-                if (!g.found_existing) g.value_ptr.* = .{};
+                const g = try e.arr.getOrPut(vm.keep, e.key);
+                if (!g.found_existing) {
+                    g.key_ptr.* = try vm.keep.dupe(u8, e.key);
+                    g.value_ptr.* = .{};
+                }
                 return g.value_ptr.*;
             },
             .loc => |l| {
@@ -285,7 +318,7 @@ pub const Vm = struct {
         switch (r) {
             .none => {},
             .field => |i| try vm.setField(i, v),
-            .elem => |e| try e.arr.put(vm.a, e.key, v),
+            .elem => |e| try vm.putElem(e.arr, e.key, v),
             .loc => |l| {
                 if (!l.local and l.index == slot.nf) return vm.setNf(v.toNum());
                 const c = vm.cellAt(l);
@@ -296,7 +329,8 @@ pub const Vm = struct {
                     return;
                 }
                 if (c.* == .arr) return vm.fatal("attempt to use array in a scalar context", .{});
-                c.* = .{ .val = v };
+                // A global outlives the record, and a local ends with its call.
+                c.* = .{ .val = if (l.local) v else try vm.persist(v) };
             },
         }
     }
@@ -315,7 +349,7 @@ pub const Vm = struct {
                 return vm.fatal("attempt to use scalar as array", .{}),
             .alias => unreachable,
         }
-        const arr = try vm.a.create(Array);
+        const arr = try vm.keep.create(Array);
         arr.* = .empty;
         c.* = .{ .arr = arr };
         const own = vm.cellAt(l);
@@ -358,7 +392,7 @@ pub const Vm = struct {
         const paragraph = (try vm.special(slot.rs)).len == 0;
         var parts: std.ArrayList(Bytes) = .empty;
         try io.split(vm, &parts, vm.record, .{ .fs = vm.record_fs, .paragraph = paragraph });
-        for (parts.items) |s| try vm.fields.append(vm.a, Value.input(s));
+        for (parts.items) |s| try vm.fields.append(vm.keep, Value.input(s));
         assert(vm.fields.items.len == parts.items.len);
     }
 
@@ -376,7 +410,7 @@ pub const Vm = struct {
         assert(vm.frames.items.len <= max_depth);
         if (i == 0) return vm.setRecord(try vm.toStr(v));
         try vm.ensureSplit();
-        while (vm.fields.items.len < i) try vm.fields.append(vm.a, .{});
+        while (vm.fields.items.len < i) try vm.fields.append(vm.keep, .{});
         vm.fields.items[i - 1] = v;
         try vm.rebuild();
     }
@@ -387,7 +421,7 @@ pub const Vm = struct {
         try vm.ensureSplit();
         if (n < 0 or n > 1 << 20) return vm.fatal("NF set to negative value", .{});
         const count: u32 = @intFromFloat(n);
-        while (vm.fields.items.len < count) try vm.fields.append(vm.a, .{});
+        while (vm.fields.items.len < count) try vm.fields.append(vm.keep, .{});
         vm.fields.shrinkRetainingCapacity(count);
         try vm.rebuild();
     }
@@ -678,7 +712,7 @@ pub const Vm = struct {
             .forin_start => {
                 const arr = try vm.arrayOf(vm.pop());
                 const keys = try vm.a.dupe(Bytes, arr.keys());
-                try vm.iters.append(vm.a, .{ .keys = keys, .pos = 0 });
+                try vm.iters.append(vm.keep, .{ .keys = keys, .pos = 0 });
                 assert(vm.iters.items.len > 0);
             },
             .forin_next => {
@@ -714,10 +748,10 @@ pub const Vm = struct {
         const base: u32 = @intCast(vm.locals.items.len);
         for (0..f.params) |k| {
             const cell: Cell = if (k < n) try vm.argCell(args[k]) else .{ .val = .{} };
-            try vm.locals.append(vm.a, cell);
+            try vm.locals.append(vm.keep, cell);
             assert(vm.locals.items.len > 0);
         }
-        try vm.frames.append(vm.a, .{
+        try vm.frames.append(vm.keep, .{
             .ret = vm.pc,
             .base = base,
             .stack = @intCast(vm.stack.items.len),

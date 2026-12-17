@@ -51,6 +51,10 @@ pub const Builder = struct {
     fn add(b: *Builder, a: Allocator, bytes: Bytes, flag: u8) Error!void {
         assert(bytes.len <= max_len);
         const f = try b.top(a);
+        // A field's first text sizes its lists exactly: most fields, such as each element
+        // of `"${a[@]}"`, take one piece, and scratch memory never shrinks.
+        if (f.bytes.capacity == 0) try f.bytes.ensureTotalCapacityPrecise(a, bytes.len);
+        if (f.flags.capacity == 0) try f.flags.ensureTotalCapacityPrecise(a, bytes.len);
         try f.bytes.appendSlice(a, bytes);
         try f.flags.appendNTimes(a, flag, bytes.len);
         assert(f.bytes.items.len == f.flags.items.len);
@@ -60,6 +64,7 @@ pub const Builder = struct {
         assert(b.fields.items.len <= max_len);
         const f = try b.top(a);
         f.kept = true;
+        if (f.marks.capacity == 0) try f.marks.ensureTotalCapacityPrecise(a, 1);
         try f.marks.append(a, @intCast(f.bytes.items.len));
     }
 
@@ -644,6 +649,7 @@ fn emit(e: *Expander, index: u32, dq: bool, v: Val) Error!bool {
         // result, so a non-blank separator keeps an empty element's field.
         const ifs = e.sh.ifs();
         const hard = !dq and ifs.len > 0 and !isWhite(ifs[0]);
+        if (!hard) try bld(e, index).fields.ensureUnusedCapacity(e.a, v.list.len);
         for (v.list, 0..) |s, k| {
             if (k > 0 and hard) try bld(e, index).add(e.a, e.sh.ifsJoin(), flag);
             if (k > 0 and !hard) try bld(e, index).brk(e.a);
@@ -2026,21 +2032,20 @@ fn splitField(a: Allocator, ifs: Bytes, f: Field, o: *std.ArrayList(Field)) Erro
     assert(ifs.len <= max_len);
     assert(f.bytes.items.len == f.flags.items.len);
     const bytes = f.bytes.items;
-    const flags = f.flags.items;
     const marks = f.marks.items;
+    // Each piece is a run of `f` between separators, so it shares `f`'s bytes and flags.
     // A field kept without offsets keeps each of its pieces.
-    var cur: Field = .{ .kept = f.kept and marks.len == 0 };
+    var kept = f.kept and marks.len == 0;
+    var start: u32 = 0;
     var m: u32 = 0;
     var i: u32 = 0;
     while (i < bytes.len) {
-        while (m < marks.len and marks[m] <= i) : (m += 1) cur.kept = true;
+        while (m < marks.len and marks[m] <= i) : (m += 1) kept = true;
         if (ifsAt(ifs, f, i) == 0) {
-            try cur.bytes.append(a, bytes[i]);
-            assert(cur.bytes.items.len > 0);
-            try cur.flags.append(a, flags[i]);
             i += 1;
             continue;
         }
+        const end = i;
         const mark: u32 = if (m < marks.len) marks[m] else max_len;
         var hard = false;
         i = blanks(ifs, f, i, mark);
@@ -2049,12 +2054,25 @@ fn splitField(a: Allocator, ifs: Bytes, f: Field, o: *std.ArrayList(Field)) Erro
             i += ifsAt(ifs, f, i);
             if (i != mark) i = blanks(ifs, f, i, mark);
         }
-        if (cur.bytes.items.len > 0 or cur.kept or hard) try o.append(a, cur);
-        cur = .{};
+        if (end > start or kept or hard) try o.append(a, piece(f, start, end, kept));
+        kept = false;
+        start = i;
     }
-    while (m < marks.len) : (m += 1) cur.kept = true;
-    if (cur.bytes.items.len > 0 or cur.kept) try o.append(a, cur);
+    while (m < marks.len) : (m += 1) kept = true;
+    if (bytes.len > start or kept) try o.append(a, piece(f, start, @intCast(bytes.len), kept));
     assert(i == bytes.len);
+}
+
+/// The bytes and flags of `f` from `start` to `end`, shared with `f`, which callers only
+/// read.
+fn piece(f: Field, start: u32, end: u32, kept: bool) Field {
+    assert(start <= end);
+    assert(end <= f.bytes.items.len);
+    return .{
+        .bytes = .fromOwnedSlice(f.bytes.items[start..end]),
+        .flags = .fromOwnedSlice(f.flags.items[start..end]),
+        .kept = kept,
+    };
 }
 
 /// The offset past the IFS whitespace at `i`, which stops at a quoted empty string's mark.
@@ -2359,7 +2377,9 @@ fn wordFields(e: *Expander, raw: Bytes, o: *std.ArrayList(Bytes), arg: bool) Err
     });
     var pieces: std.ArrayList(Field) = .empty;
     const ifs = e.sh.ifs();
+    try pieces.ensureTotalCapacityPrecise(e.a, bld(e, index).fields.items.len);
     for (bld(e, index).fields.items) |f| try splitField(e.a, ifs, f, &pieces);
+    try o.ensureUnusedCapacity(e.a, pieces.items.len);
     const opts = e.sh.env.options;
     for (pieces.items) |f| {
         const q = try quotedOf(e.a, f);

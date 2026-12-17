@@ -594,6 +594,11 @@ const Exec = struct {
     /// The command's standard output, which `w /dev/stdout` writes to.
     stdout: *std.ArrayList(u8),
     pattern: std.ArrayList(u8) = .empty,
+    /// The buffer `s` builds the next pattern space in, swapped with `pattern`, so a long
+    /// input reuses two buffers instead of taking one per line.
+    spare: std.ArrayList(u8) = .empty,
+    /// The spans of the last match, reused by every search of `s`.
+    spans: []?regex.Span = &.{},
     hold: std.ArrayList(u8) = .empty,
     queue: std.ArrayList(u8) = .empty,
     last_re: ?regex.Regex = null,
@@ -777,14 +782,17 @@ fn substitute(x: *Exec, cmd: *const Cmd) Error!bool {
     const re = cmd.re orelse x.last_re orelse return false;
     x.last_re = re;
     const s = x.pattern.items;
-    var out: std.ArrayList(u8) = .empty;
+    const out = &x.spare;
+    out.clearRetainingCapacity();
+    if (x.spans.len < re.groups + 1) x.spans = try a.alloc(?regex.Span, re.groups + 1);
+    const caps = x.spans[0 .. re.groups + 1];
     var from: u32 = 0;
     var copied: u32 = 0;
     var count: u64 = 0;
     var prev_end: ?u32 = null;
     var done = false;
     while (from <= s.len) {
-        const caps = (try regex.searchAt(a, re, s, from)) orelse break;
+        if (!try regex.searchInto(a, re, s, from, caps)) break;
         const span = caps[0].?;
         if (span.start == span.end and prev_end != null and span.start == prev_end.?) {
             from = span.start + 1;
@@ -793,7 +801,7 @@ fn substitute(x: *Exec, cmd: *const Cmd) Error!bool {
         count += 1;
         if (count >= cmd.nth) {
             try out.appendSlice(a, s[copied..span.start]);
-            try replacement(x, &out, cmd.replacement, caps);
+            try replacement(x, out, cmd.replacement, caps);
             copied = span.end;
             done = true;
             if (!cmd.global) break;
@@ -803,7 +811,7 @@ fn substitute(x: *Exec, cmd: *const Cmd) Error!bool {
     }
     if (!done) return false;
     try out.appendSlice(a, s[copied..]);
-    x.pattern = out;
+    std.mem.swap(std.ArrayList(u8), &x.pattern, &x.spare);
     if (cmd.eval) try runPattern(x);
     return true;
 }
@@ -1029,7 +1037,7 @@ fn readLine(x: *Exec, append: bool) Error!void {
     x.lineno += 1;
     if (append) {
         try x.pattern.append(a, '\n');
-    } else x.pattern = .empty;
+    } else x.pattern.clearRetainingCapacity();
     try x.pattern.appendSlice(a, line);
 }
 

@@ -137,8 +137,12 @@ fn execute(
 ) vmod.Error!u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
+    var scratch: std.heap.ArenaAllocator = .init(sh.gpa);
+    defer scratch.deinit();
     var vm: Vm = .{
-        .a = a,
+        .a = scratch.allocator(),
+        .keep = a,
+        .scratch = &scratch,
         .sh = sh,
         .p = p,
         .globals = try a.alloc(vmod.Cell, p.globals.len),
@@ -160,7 +164,7 @@ fn execute(
 
 fn setup(vm: *Vm, o: *const Options) vmod.Error!void {
     assert(vm.globals.len <= max_len);
-    const a = vm.a;
+    const a = vm.keep;
     const g = vm.globals;
     g[slot.fs] = .{ .val = Value.str(if (o.fs) |f| try fieldSep(a, f) else " ") };
     g[slot.ofs] = .{ .val = Value.str(" ") };
@@ -225,6 +229,10 @@ fn records(vm: *Vm) vmod.Error!bool {
     assert(vm.globals.len <= max_len);
     assert(vm.pc <= vm.p.code.len);
     for (0..std.math.maxInt(u32)) |_| {
+        // Every value of the previous record that outlives it lives in `keep` by now.
+        assert(vm.stack.items.len == 0);
+        assert(vm.frames.items.len == 0);
+        vm.resetScratch();
         const rec = try io.nextMain(vm) orelse return false;
         try vm.setRecord(rec);
         for (vm.p.rules, 0..) |rule, k| {

@@ -1103,6 +1103,10 @@ pub const Parser = struct {
     alias_after: u32 = 0,
     /// A parser of a command substitution's text, which leaves nested ones to its caller.
     nested: bool = false,
+    /// Where the open blocks grow their command lists, reset before each complete command.
+    /// A closed list moves to `arena` at its exact size, so a long line of commands leaves
+    /// no outgrown copies there. Without it the lists grow in `arena`.
+    scratch: ?*std.heap.ArenaAllocator = null,
 
     pub fn init(arena: Allocator, src: Bytes) Parser {
         assert(src.len <= max_len);
@@ -1161,11 +1165,23 @@ pub const Parser = struct {
         return e;
     }
 
+    /// The commands of block `b` in `arena`, which leaves the block's list empty.
+    fn takeList(p: *Parser, b: *Block) Error![]const Command {
+        assert(b.list.items.len <= max_len);
+        if (p.scratch == null) return b.list.toOwnedSlice(p.arena);
+        const out = try p.arena.dupe(Command, b.list.items);
+        b.list = .empty;
+        assert(out.len <= max_len);
+        return out;
+    }
+
     /// Returns the next complete command list, or null at the end of input. On a syntax
     /// error, `failure` names the token.
     pub fn next(p: *Parser) Error!?[]const Command {
         assert(p.lex.i <= p.lex.src.len);
         assert(p.lex.line > 0);
+        // No block outlives a complete command, so its lists' memory is free again.
+        if (p.scratch) |sc| _ = sc.reset(.retain_capacity);
         p.blocks.clearRetainingCapacity();
         try p.blocks.append(p.arena, .{ .kind = .root, .line = p.lex.line });
         const bound = p.lex.src.len * 4 + 16;
@@ -1348,7 +1364,7 @@ pub const Parser = struct {
         }
         b.redirects.clearRetainingCapacity();
         assert(b.redirects.items.len == 0);
-        try b.list.append(p.arena, cmd);
+        try b.list.append(if (p.scratch) |sc| sc.allocator() else p.arena, cmd);
         b.need = link == .pipe or link == .pipe_both or link == .and_if or link == .or_if;
     }
 
@@ -1374,7 +1390,7 @@ pub const Parser = struct {
             .amp => try p.commit(b, .background),
             .newline => {
                 try p.commit(b, .seq);
-                if (b.kind == .root) return try b.list.toOwnedSlice(p.arena);
+                if (b.kind == .root) return try p.takeList(b);
             },
             // A closing reserved word may follow a compound command at once, as in
             // `if { true; } then`.
@@ -1415,14 +1431,14 @@ pub const Parser = struct {
         }
         switch (tok.tag) {
             .newline => {
-                if (b.kind == .root and !b.need) return try b.list.toOwnedSlice(p.arena);
+                if (b.kind == .root and !b.need) return try p.takeList(b);
                 return null;
             },
             .eof => {
                 if (b.kind == .root and !b.need) {
                     if (b.list.items.len == 0) return @as(Done, null);
                     assert(b.list.items.len != 0);
-                    return try b.list.toOwnedSlice(p.arena);
+                    return try p.takeList(b);
                 }
                 return p.fail(tok);
             },
@@ -1573,7 +1589,7 @@ pub const Parser = struct {
         if (b.need) return p.fail(tok);
         const t = tok.text;
         const empty = b.list.items.len == 0;
-        const list = try b.list.toOwnedSlice(p.arena);
+        const list = try p.takeList(b);
         const k = b.kind;
         if (tok.tag == .rparen and k == .subshell and !empty) return p.emit(
             .{ .subshell = list },
@@ -1709,7 +1725,7 @@ pub const Parser = struct {
             .semi_amp => .fall,
             else => .retest,
         };
-        const body = try b.list.toOwnedSlice(p.arena);
+        const body = try p.takeList(b);
         const patterns = b.patterns.items;
         _ = p.blocks.pop();
         const items = p.top();

@@ -66,6 +66,10 @@ pub const Reader = struct {
     /// The message of the last error, as jq words it.
     message: Bytes = "",
     consumed: bool = false,
+    /// The members of every open container, innermost last. A container that closes takes
+    /// an exact copy of its members, so the arena holds no outgrown lists.
+    values: std.ArrayList(Value) = .empty,
+    pairs: std.ArrayList(Pair) = .empty,
 
     fn skip(r: *Reader) void {
         assert(r.i <= r.src.len);
@@ -119,7 +123,8 @@ pub const Reader = struct {
                 }
                 if (c == '[' or c == '{') {
                     r.i += 1;
-                    try stack.append(r.a, .{ .object = c == '{' });
+                    const start = if (c == '{') r.pairs.items.len else r.values.items.len;
+                    try stack.append(r.a, .{ .object = c == '{', .start = @intCast(start) });
                     continue;
                 }
                 if (c == ',' or c == ':' or c == ']' or c == '}')
@@ -135,8 +140,8 @@ pub const Reader = struct {
     const Open = struct {
         object: bool,
         state: enum { first, key, value, colon, member, comma } = .first,
-        items: std.ArrayList(Value) = .empty,
-        pairs: std.ArrayList(Pair) = .empty,
+        /// Where the container's members start in `values` or `pairs`.
+        start: u32,
         key: Bytes = "",
     };
 
@@ -178,10 +183,15 @@ pub const Reader = struct {
             },
         }
         r.i += 1;
-        const v: Value = if (t.object)
-            .{ .object = t.pairs.items }
-        else
-            .{ .array = t.items.items };
+        const v: Value = if (t.object) obj: {
+            const members = try r.a.dupe(Pair, r.pairs.items[t.start..]);
+            r.pairs.shrinkRetainingCapacity(t.start);
+            break :obj .{ .object = members };
+        } else arr: {
+            const members = try r.a.dupe(Value, r.values.items[t.start..]);
+            r.values.shrinkRetainingCapacity(t.start);
+            break :arr .{ .array = members };
+        };
         _ = stack.pop();
         return v;
     }
@@ -190,7 +200,7 @@ pub const Reader = struct {
         assert(r.src.len <= max_len);
         assert(r.i <= r.src.len);
         if (!t.object) {
-            try t.items.append(r.a, v);
+            try r.values.append(r.a, v);
             t.state = .comma;
             return;
         }
@@ -201,7 +211,7 @@ pub const Reader = struct {
             return;
         }
         assert(t.state == .member);
-        try t.pairs.append(r.a, .{ .key = t.key, .value = v });
+        try r.pairs.append(r.a, .{ .key = t.key, .value = v });
         t.state = .comma;
     }
 

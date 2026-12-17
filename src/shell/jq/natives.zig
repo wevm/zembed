@@ -53,9 +53,42 @@ fn typeOrder(v: Value) u8 {
 
 /// Orders two values as jq sorts them: by type, then by value, arrays element by element and
 /// objects by their sorted keys and then their values.
+/// The order of two values when neither holds others, or null when one is a container.
+fn scalarOrder(x: Value, y: Value) ?i32 {
+    const tx = typeOrder(x);
+    const ty = typeOrder(y);
+    assert(tx <= 6);
+    if (tx != ty) return if (tx < ty) -1 else 1;
+    return switch (x) {
+        .number => |n| if (n.f < y.number.f) -1 else if (n.f > y.number.f) 1 else 0,
+        .string => |str| switch (std.mem.order(u8, str, y.string)) {
+            .lt => -1,
+            .gt => 1,
+            .eq => 0,
+        },
+        .array, .object => null,
+        else => 0,
+    };
+}
+
+/// The order of two arrays of scalars, or null when either holds a container.
+fn flatOrder(xs: []const Value, ys: []const Value) ?i32 {
+    for (xs[0..@min(xs.len, ys.len)], ys[0..@min(xs.len, ys.len)]) |p, q| {
+        const c = scalarOrder(p, q) orelse return null;
+        if (c != 0) return c;
+    }
+    if (xs.len == ys.len) return 0;
+    return if (xs.len < ys.len) -1 else 1;
+}
+
 pub fn compare(a: Allocator, x: Value, y: Value) Error!i32 {
+    // Sorts compare scalars and keys such as `[.type]` most often, which need no stack.
+    if (scalarOrder(x, y)) |c| return c;
+    if (x == .array and y == .array) if (flatOrder(x.array, y.array)) |c| return c;
     const Task = union(enum) { pair: [2]Value, lens: [2]u32 };
     var stack: std.ArrayList(Task) = .empty;
+    // An arena takes back its last allocation, which the stack usually is.
+    defer stack.deinit(a);
     try stack.append(a, .{ .pair = .{ x, y } });
     assert(stack.items.len > 0);
     assert(stack.items.len == 1);
@@ -529,7 +562,7 @@ pub fn delpaths(a: Allocator, v: Value, paths: []const Value) Error!Result {
             return (compare(ctx.a, p, q) catch 0) > 0;
         }
     };
-    std.sort.insertion(Value, sorted, Ctx{ .a = a }, Ctx.less);
+    std.sort.block(Value, sorted, Ctx{ .a = a }, Ctx.less);
     var cur = v;
     for (sorted) |p| {
         if (p != .array) return err(a, "Path must be specified as an array", .{});
@@ -695,7 +728,7 @@ fn sortValues(a: Allocator, xs: []const Value) Error![]Value {
             return (compare(ctx.a, p, q) catch 0) < 0;
         }
     };
-    std.sort.insertion(Value, out, Ctx{ .a = a }, Ctx.less);
+    std.sort.block(Value, out, Ctx{ .a = a }, Ctx.less);
     return out;
 }
 
@@ -716,7 +749,7 @@ fn sortBy(a: Allocator, xs: []const Value, ks: []const Value) Error![]u32 {
             return (compare(ctx.a, ctx.ks[p], ctx.ks[q]) catch 0) < 0;
         }
     };
-    std.sort.insertion(u32, idx, Ctx{ .a = a, .ks = ks }, Ctx.less);
+    std.sort.block(u32, idx, Ctx{ .a = a, .ks = ks }, Ctx.less);
     return idx;
 }
 

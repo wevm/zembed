@@ -238,7 +238,7 @@ fn openNext(vm: *Vm) Error!bool {
         if (try assignment(vm, arg)) continue;
         vm.input.any_file = true;
         const stdin = std.mem.eql(u8, arg, "-") or std.mem.eql(u8, arg, "/dev/stdin");
-        const data = if (stdin) vm.sh.takeInput() else vm.sh.readPath(vm.a, arg) catch |e| {
+        const data = if (stdin) vm.sh.takeInput() else vm.sh.readPath(vm.keep, arg) catch |e| {
             const why = if (e == error.IsDirectory)
                 "Is a directory"
             else
@@ -311,10 +311,10 @@ fn openRead(vm: *Vm, name: Bytes, command: bool) Error!?*Stream {
         s.src = .{ .data = r.out };
         s.status = r.status;
     } else {
-        const data = vm.sh.readPath(vm.a, name) catch return null;
+        const data = vm.sh.readPath(vm.keep, name) catch return null;
         s.src = .{ .data = data };
     }
-    try vm.streams.put(vm.a, try vm.a.dupe(u8, name), s);
+    try vm.streams.put(vm.keep, try vm.keep.dupe(u8, name), s);
     return vm.streams.getPtr(name).?;
 }
 
@@ -324,7 +324,7 @@ const Ran = struct { out: Bytes, err: Bytes, status: u8 };
 pub fn run(vm: *Vm, cmd: Bytes, stdin: Bytes) Error!Ran {
     assert(cmd.len <= max_len);
     assert(stdin.len <= max_len);
-    const r = vm.sh.runSync(vm.a, cmd, stdin) catch |e| switch (e) {
+    const r = vm.sh.runSync(vm.keep, cmd, stdin) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
         error.Limit => return error.Limit,
         else => return vm.fatal("cannot run command `{s}'", .{cmd}),
@@ -376,19 +376,19 @@ fn emit(vm: *Vm, redirect: code.Redirect, dest: Bytes, text: Bytes) Error!void {
     assert(text.len <= max_len);
     if (redirect == .none) return vm.sh.write(1, text) catch {};
     if (redirect == .pipe) {
-        const g = try vm.streams.getOrPut(vm.a, dest);
+        const g = try vm.streams.getOrPut(vm.keep, dest);
         if (!g.found_existing) {
-            g.key_ptr.* = try vm.a.dupe(u8, dest);
+            g.key_ptr.* = try vm.keep.dupe(u8, dest);
             g.value_ptr.* = .{ .kind = .pipe };
         }
-        return g.value_ptr.buf.appendSlice(vm.a, text);
+        return g.value_ptr.buf.appendSlice(vm.keep, text);
     }
     const path = if (std.mem.eql(u8, dest, "-")) "/dev/stdout" else dest;
     const open = vm.streams.get(dest);
     const append = redirect == .append or (open != null and open.?.kind == .write_file);
     vm.sh.writePath(path, text, append) catch
         return vm.fatal("can't redirect to `{s}'", .{dest});
-    if (open == null) try vm.streams.put(vm.a, try vm.a.dupe(u8, dest), .{ .kind = .write_file });
+    if (open == null) try vm.streams.put(vm.keep, try vm.keep.dupe(u8, dest), .{ .kind = .write_file });
 }
 
 /// Closes a stream. Returns the status of a pipe's command, 0 for a file, -1 for no stream.

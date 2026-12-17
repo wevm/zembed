@@ -34,6 +34,65 @@ pub const Attrs = packed struct(u16) {
 pub const Element = struct { key: i64, value: []u8 };
 pub const Pair = struct { key: []u8, value: []u8 };
 
+/// Where `key` is or would go in elements sorted by key: a binary search, with the end
+/// checked first since scripts mostly append.
+pub const Slot = struct { at: u32, found: bool };
+
+pub fn elementSlot(items: []const Element, key: i64) Slot {
+    assert(items.len <= max_len);
+    const n: u32 = @intCast(items.len);
+    if (n == 0 or items[n - 1].key < key) return .{ .at = n, .found = false };
+    var lo: u32 = 0;
+    var hi: u32 = n;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (items[mid].key < key) lo = mid + 1 else hi = mid;
+    }
+    assert(lo <= n);
+    return .{ .at = lo, .found = lo < n and items[lo].key == key };
+}
+
+/// The index of `key` among pairs sorted by `bucket`: a binary search for the bucket, then
+/// a scan of the keys that share it.
+pub fn pairIndex(items: []const Pair, key: Bytes) ?u32 {
+    assert(items.len <= max_len);
+    assert(key.len <= max_len);
+    const b = bucket(key);
+    var i = bucketStart(items, b);
+    while (i < items.len and bucket(items[i].key) == b) : (i += 1) {
+        if (std.mem.eql(u8, items[i].key, key)) return i;
+    }
+    return null;
+}
+
+/// The bucket of bash 5.3's hash table that holds `key` in an associative array: FNV-1
+/// over its bytes as signed chars (hashlib.c, hash_string), masked to 1024 buckets. Bash
+/// grows the table past 2048 keys, which reorders them, and this order does not.
+fn bucket(key: Bytes) u32 {
+    assert(key.len <= max_len);
+    var h: u32 = 2166136261;
+    for (key) |c| {
+        h *%= 16777619;
+        h ^= @bitCast(@as(i32, @as(i8, @bitCast(c))));
+    }
+    assert(h & 1023 < 1024);
+    return h & 1023;
+}
+
+/// The first index whose key's bucket is at least `b`.
+fn bucketStart(items: []const Pair, b: u32) u32 {
+    assert(items.len <= max_len);
+    assert(b < 1024);
+    var lo: u32 = 0;
+    var hi: u32 = @intCast(items.len);
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (bucket(items[mid].key) < b) lo = mid + 1 else hi = mid;
+    }
+    assert(lo <= items.len);
+    return lo;
+}
+
 pub const Value = union(enum) {
     scalar: []u8,
     indexed: std.ArrayList(Element),
@@ -113,6 +172,19 @@ pub const Store = struct {
         assert(!v.attrs.unset);
     }
 
+    /// Appends `text` to a set scalar. The allocator grows the buffer in place within its
+    /// size class or remaps its pages, so repeated appends cost amortized linear time.
+    pub fn appendScalar(self: *Store, v: *Var, text: Bytes) Error!void {
+        assert(v.value == .scalar);
+        assert(!v.attrs.unset);
+        const old = v.value.scalar;
+        if (old.len + text.len > max_len) return error.OutOfMemory;
+        const grown = try self.gpa.realloc(old, old.len + text.len);
+        @memcpy(grown[grown.len - text.len ..], text);
+        v.value.scalar = grown;
+        assert(v.value.scalar.len >= text.len);
+    }
+
     /// Sets element `key` of an indexed array, converting a scalar into element 0.
     pub fn setIndex(self: *Store, v: *Var, key: i64, text: Bytes) Error!void {
         assert(self.saved.items.len <= max_len);
@@ -121,14 +193,13 @@ pub const Store = struct {
         const list = &v.value.indexed;
         const copy = try self.gpa.dupe(u8, text);
         assert(copy.len == text.len);
-        var i: u32 = 0;
-        while (i < list.items.len and list.items[i].key < key) i += 1;
-        if (i < list.items.len and list.items[i].key == key) {
-            self.gpa.free(list.items[i].value);
-            list.items[i].value = copy;
+        const slot = elementSlot(list.items, key);
+        if (slot.found) {
+            self.gpa.free(list.items[slot.at].value);
+            list.items[slot.at].value = copy;
         } else {
             errdefer self.gpa.free(copy);
-            try list.insert(self.gpa, i, .{ .key = key, .value = copy });
+            try list.insert(self.gpa, slot.at, .{ .key = key, .value = copy });
         }
         v.attrs.unset = false;
     }
@@ -167,20 +238,6 @@ pub const Store = struct {
         assert(v.value == .assoc);
     }
 
-    /// The bucket of bash 5.3's hash table that holds `key` in an associative array: FNV-1
-    /// over its bytes as signed chars (hashlib.c, hash_string), masked to 1024 buckets. Bash
-    /// grows the table past 2048 keys, which reorders them, and this order does not.
-    fn bucket(key: Bytes) u32 {
-        assert(key.len <= max_len);
-        var h: u32 = 2166136261;
-        for (key) |c| {
-            h *%= 16777619;
-            h ^= @bitCast(@as(i32, @as(i8, @bitCast(c))));
-        }
-        assert(h & 1023 < 1024);
-        return h & 1023;
-    }
-
     pub fn setKey(self: *Store, v: *Var, key: Bytes, text: Bytes) Error!void {
         assert(key.len <= max_len);
         assert(text.len <= max_len);
@@ -188,23 +245,18 @@ pub const Store = struct {
         const list = &v.value.assoc;
         const copy = try self.gpa.dupe(u8, text);
         assert(copy.len == text.len);
-        for (list.items) |*p| if (std.mem.eql(u8, p.key, key)) {
+        if (pairIndex(list.items, key)) |i| {
+            const p = &list.items[i];
             self.gpa.free(p.value);
             p.value = copy;
             v.attrs.unset = false;
             return;
-        };
+        }
         errdefer self.gpa.free(copy);
         const k = try self.gpa.dupe(u8, key);
         errdefer self.gpa.free(k);
         // Bash lists a key by its hash bucket, and a new key first within its bucket.
-        const b = bucket(key);
-        var lo: u32 = 0;
-        var hi: u32 = @intCast(list.items.len);
-        while (lo < hi) {
-            const mid = lo + (hi - lo) / 2;
-            if (bucket(list.items[mid].key) < b) lo = mid + 1 else hi = mid;
-        }
+        const lo = bucketStart(list.items, bucket(key));
         assert(lo <= list.items.len);
         try list.insert(self.gpa, lo, .{ .key = k, .value = copy });
         v.attrs.unset = false;
@@ -226,11 +278,10 @@ pub const Store = struct {
         assert(self.map.count() <= max_len);
         if (v.value != .indexed) return;
         const list = &v.value.indexed;
-        for (list.items, 0..) |e, i| if (e.key == key) {
-            self.gpa.free(e.value);
-            _ = list.orderedRemove(i);
-            return;
-        };
+        const slot = elementSlot(list.items, key);
+        if (!slot.found) return;
+        self.gpa.free(list.items[slot.at].value);
+        _ = list.orderedRemove(slot.at);
     }
 
     pub fn unsetKey(self: *Store, v: *Var, key: Bytes) void {
@@ -238,12 +289,10 @@ pub const Store = struct {
         assert(key.len <= max_len);
         if (v.value != .assoc) return;
         const list = &v.value.assoc;
-        for (list.items, 0..) |p, i| if (std.mem.eql(u8, p.key, key)) {
-            self.gpa.free(p.key);
-            self.gpa.free(p.value);
-            _ = list.orderedRemove(i);
-            return;
-        };
+        const i = pairIndex(list.items, key) orelse return;
+        self.gpa.free(list.items[i].key);
+        self.gpa.free(list.items[i].value);
+        _ = list.orderedRemove(i);
     }
 
     /// Removes `name`. A local binding keeps its slot, so the scope still restores it.

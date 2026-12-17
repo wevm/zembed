@@ -732,7 +732,7 @@ fn search(r: *Run, data: Bytes, name: ?Bytes) Error!u64 {
         }
         count += 1;
         if (quiet) continue;
-        try leading(r, lines.items, name, k, &last_printed);
+        try leading(r, lines.items, name, k, offset, &last_printed);
         if (o.only and !o.invert) {
             try printOnly(r, line, name, k + 1, offset);
         } else {
@@ -775,15 +775,17 @@ fn contextLine(
     last.* = k;
 }
 
-fn leading(r: *Run, lines: []const Bytes, name: ?Bytes, k: u32, last: *?u32) Error!void {
+/// Prints the context lines before line `k`, which starts at byte `at`.
+fn leading(r: *Run, lines: []const Bytes, name: ?Bytes, k: u32, at: u32, last: *?u32) Error!void {
     assert(r.sh.frames.items.len <= interp.max_frames);
     assert(r.out.items.len <= max_len);
     const from = if (k >= r.o.before) k - r.o.before else 0;
     const start = if (last.*) |l| @max(from, l + 1) else from;
     assert(from <= k);
     try separator(r, if (start < k) start else k, last.*);
-    var offset: u32 = 0;
-    for (lines[0..start]) |l| offset += @intCast(l.len + 1);
+    // Only the few context lines before `k` count back from its offset.
+    var offset = at;
+    for (lines[start..k]) |l| offset -= @intCast(l.len + 1);
     var j = start;
     while (j < k) : (j += 1) {
         try prefix(r, name, j + 1, offset, '-');

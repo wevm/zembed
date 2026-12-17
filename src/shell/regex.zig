@@ -32,6 +32,11 @@ pub const Regex = struct {
     backrefs: bool = false,
     /// `^` and `$` also match beside a newline, as sed's `M` flag asks.
     multiline: bool = false,
+    /// The bytes a match can start with, so the search skips other starts. Full when the
+    /// expression can match empty text.
+    first: Set = .full,
+    /// Text that every match contains, so a subject without it cannot match.
+    required: Bytes = "",
 };
 
 pub const Span = struct { start: u32, end: u32 };
@@ -532,117 +537,309 @@ pub fn compileWith(a: Allocator, src: Bytes, options: Options) Error!Regex {
     g.patch(f.outs.items, done);
     const entry = try g.emit(.{ .op = .split, .x = f.start, .y = f.start });
     assert(entry + 1 == g.code.items.len);
-    return .{
+    var re: Regex = .{
         .code = g.code.items,
         .sets = p.sets.items,
         .groups = p.groups,
         .backrefs = p.backrefs,
     };
+    re.first = try firstBytes(a, re);
+    re.required = try requiredText(a, p.out.items, p.sets.items);
+    return re;
 }
 
-const Thread = struct { pc: u32, caps: []i32 };
+/// What `requiredText` knows about a fragment: the whole text it matches when that is fixed,
+/// the fixed text it starts and ends with, and the longest text it always contains.
+const Fixed = struct { exact: ?Bytes, pre: Bytes, suf: Bytes, req: Bytes };
 
+fn longest(a: Bytes, b: Bytes) Bytes {
+    return if (b.len > a.len) b else a;
+}
+
+/// The longest text every match of the postfix program contains, or empty when none is
+/// known. Alternation and optional parts contribute nothing, which only weakens the filter.
+fn requiredText(a: Allocator, toks: []const Tok, sets: []const Set) Error!Bytes {
+    assert(toks.len <= max_program);
+    var stack: std.ArrayList(Fixed) = .empty;
+    defer stack.deinit(a);
+    const none: Fixed = .{ .exact = null, .pre = "", .suf = "", .req = "" };
+    for (toks) |t| {
+        const f: Fixed = switch (t) {
+            .set => |k| blk: {
+                if (sets[k].count() != 1) break :blk none;
+                const c = try a.dupe(u8, &.{@intCast(sets[k].findFirstSet().?)});
+                break :blk .{ .exact = c, .pre = c, .suf = c, .req = c };
+            },
+            .empty => .{ .exact = "", .pre = "", .suf = "", .req = "" },
+            .bol, .eol, .word, .backref => none,
+            .cat => blk: {
+                const y = stack.pop() orelse return "";
+                const x = stack.pop() orelse return "";
+                if (x.exact != null and y.exact != null) {
+                    const e = try std.mem.concat(a, u8, &.{ x.exact.?, y.exact.? });
+                    break :blk .{ .exact = e, .pre = e, .suf = e, .req = e };
+                }
+                const pre = if (x.exact) |e| try std.mem.concat(a, u8, &.{ e, y.pre }) else x.pre;
+                const suf = if (y.exact) |e| try std.mem.concat(a, u8, &.{ x.suf, e }) else y.suf;
+                const join = try std.mem.concat(a, u8, &.{ x.suf, y.pre });
+                break :blk .{
+                    .exact = null,
+                    .pre = pre,
+                    .suf = suf,
+                    .req = longest(longest(x.req, y.req), longest(join, longest(pre, suf))),
+                };
+            },
+            .alt => blk: {
+                _ = stack.pop() orelse return "";
+                _ = stack.pop() orelse return "";
+                break :blk none;
+            },
+            .star, .quest => blk: {
+                _ = stack.pop() orelse return "";
+                break :blk none;
+            },
+            .plus => blk: {
+                const x = stack.pop() orelse return "";
+                break :blk .{ .exact = null, .pre = x.pre, .suf = x.suf, .req = x.req };
+            },
+            .repeat => |r| blk: {
+                const x = stack.pop() orelse return "";
+                if (r.min == 0) break :blk none;
+                break :blk .{ .exact = null, .pre = x.pre, .suf = x.suf, .req = x.req };
+            },
+            .group => stack.pop() orelse return "",
+        };
+        try stack.append(a, f);
+    }
+    if (stack.items.len != 1) return "";
+    return stack.items[0].req;
+}
+
+/// The union of the sets the program can read first, or every byte when it can reach a
+/// match or a back-reference without reading. Assertions count as passing.
+fn firstBytes(a: Allocator, re: Regex) Error!Set {
+    assert(re.code.len > 0);
+    var out: Set = .empty;
+    const seen = try a.alloc(bool, re.code.len);
+    defer a.free(seen);
+    @memset(seen, false);
+    var stack: std.ArrayList(u32) = .empty;
+    defer stack.deinit(a);
+    try stack.append(a, @intCast(re.code.len - 1));
+    for (0..re.code.len * 2 + 2) |_| {
+        const pc = stack.pop() orelse return out;
+        if (pc == dangling or seen[pc]) continue;
+        seen[pc] = true;
+        const inst = re.code[pc];
+        switch (inst.op) {
+            .split => {
+                try stack.append(a, inst.y);
+                try stack.append(a, inst.x);
+            },
+            .save, .bol, .eol, .word => try stack.append(a, inst.x),
+            .set => out.setUnion(re.sets[inst.arg]),
+            .match, .backref => return .full,
+        }
+    }
+    return .full;
+}
+
+/// The threads of one step of the Pike VM: their instructions in priority order, each with
+/// its captures in `caps`, `ncap` at a time.
+const List = struct {
+    pcs: []u32,
+    caps: []i32,
+    len: u32 = 0,
+};
+
+/// A Pike VM that runs every start in one pass over the text. Threads stay in order of
+/// their start, so the leftmost match wins, and one start's threads keep the longest end.
+/// It takes all its memory at `init`, so a search allocates nothing per byte or start.
 const Vm = struct {
-    a: Allocator,
     re: Regex,
     s: Bytes,
+    ncap: u32,
     marks: []u32,
     gen: u32 = 0,
-    ncap: u32,
-    best: ?[]i32 = null,
-    best_end: i32 = -1,
+    clist: List,
+    nlist: List,
+    /// The pending instructions of a closure, with an index into `slots` for their
+    /// captures.
+    stack: []Pending,
+    slots: []i32,
+    best: []i32,
+    found: bool = false,
+    /// The expression can start with any byte, so no start is skipped.
+    any: bool,
 
-    /// Adds `pc` and every instruction it reaches without input, in priority order.
-    fn add(vm: *Vm, list: *std.ArrayList(Thread), pc0: u32, caps0: []i32, pos: u32) Error!void {
-        assert(caps0.len <= max_len);
-        var stack: std.ArrayList(Thread) = .empty;
-        try stack.append(vm.a, .{ .pc = pc0, .caps = caps0 });
-        assert(stack.items.len > 0);
+    const Pending = struct { pc: u32, slot: u32 };
+
+    /// The memory `init` takes for `re`, in `i32`s, so one allocation holds it.
+    fn words(re: Regex, ncap: u32) usize {
+        const n = re.code.len;
+        return n + 2 * (n + n * ncap) + (2 * n + 2) * 2 + (n + 1) * ncap + ncap;
+    }
+
+    fn init(re: Regex, s: Bytes, ncap: u32, mem: []i32) Vm {
+        assert(mem.len == words(re, ncap));
+        const n = re.code.len;
+        var rest = mem;
+        const take = struct {
+            fn f(r: *[]i32, len: usize) []i32 {
+                const out = r.*[0..len];
+                r.* = r.*[len..];
+                return out;
+            }
+        }.f;
+        const marks: []u32 = @ptrCast(take(&rest, n));
+        @memset(marks, 0);
+        const cl: List = .{ .pcs = @ptrCast(take(&rest, n)), .caps = take(&rest, n * ncap) };
+        const nl: List = .{ .pcs = @ptrCast(take(&rest, n)), .caps = take(&rest, n * ncap) };
+        const stack: []Pending = @ptrCast(take(&rest, (2 * n + 2) * 2));
+        const slots = take(&rest, (n + 1) * ncap);
+        const best = take(&rest, ncap);
+        assert(rest.len == 0);
+        return .{
+            .re = re,
+            .s = s,
+            .ncap = ncap,
+            .marks = marks,
+            .clist = cl,
+            .nlist = nl,
+            .stack = stack,
+            .slots = slots,
+            .best = best,
+            .any = re.first.count() == 256,
+        };
+    }
+
+    /// Adds `pc0` and every instruction it reaches without input to `list`, in priority
+    /// order, each with its own copy of the captures.
+    fn add(vm: *Vm, list: *List, pc0: u32, caps0: []const i32, pos: u32) Error!void {
+        assert(caps0.len == vm.ncap);
+        assert(list.len <= vm.re.code.len);
+        const ncap = vm.ncap;
+        // A seed's captures already sit in the first slot.
+        if (caps0.ptr != vm.slots.ptr) @memcpy(vm.slots[0..ncap], caps0);
+        var used: u32 = 1;
+        var top: u32 = 0;
+        vm.stack[0] = .{ .pc = pc0, .slot = 0 };
+        top = 1;
         for (0..vm.re.code.len * 4 + 4) |_| {
-            const t = stack.pop() orelse return;
+            if (top == 0) return;
+            top -= 1;
+            const t = vm.stack[top];
             if (t.pc == dangling or vm.marks[t.pc] == vm.gen) continue;
             vm.marks[t.pc] = vm.gen;
             const inst = vm.re.code[t.pc];
+            var next: ?Pending = null;
             switch (inst.op) {
                 .split => {
-                    try stack.append(vm.a, .{ .pc = inst.y, .caps = t.caps });
-                    try stack.append(vm.a, .{ .pc = inst.x, .caps = t.caps });
+                    vm.stack[top] = .{ .pc = inst.y, .slot = t.slot };
+                    top += 1;
+                    next = .{ .pc = inst.x, .slot = t.slot };
                 },
                 .save => {
-                    const caps = try vm.a.dupe(i32, t.caps);
-                    if (inst.arg < caps.len) caps[inst.arg] = @intCast(pos);
-                    try stack.append(vm.a, .{ .pc = inst.x, .caps = caps });
+                    const from = vm.slots[t.slot * ncap ..][0..ncap];
+                    const into = vm.slots[used * ncap ..][0..ncap];
+                    @memcpy(into, from);
+                    if (inst.arg < ncap) into[inst.arg] = @intCast(pos);
+                    next = .{ .pc = inst.x, .slot = used };
+                    used += 1;
                 },
-                .bol => if (lineStart(vm.re, vm.s, pos)) try stack.append(
-                    vm.a,
-                    .{ .pc = inst.x, .caps = t.caps },
-                ),
-                .eol => if (lineEnd(vm.re, vm.s, pos)) try stack.append(
-                    vm.a,
-                    .{ .pc = inst.x, .caps = t.caps },
-                ),
-                .word => if (vm.atWord(pos, inst.arg)) try stack.append(
-                    vm.a,
-                    .{ .pc = inst.x, .caps = t.caps },
-                ),
-                .set, .match, .backref => try list.append(vm.a, t),
+                .bol => if (lineStart(vm.re, vm.s, pos)) {
+                    next = .{ .pc = inst.x, .slot = t.slot };
+                },
+                .eol => if (lineEnd(vm.re, vm.s, pos)) {
+                    next = .{ .pc = inst.x, .slot = t.slot };
+                },
+                .word => if (wordHolds(vm.s, pos, inst.arg)) {
+                    next = .{ .pc = inst.x, .slot = t.slot };
+                },
+                .set, .match, .backref => {
+                    const k = list.len;
+                    list.pcs[k] = t.pc;
+                    @memcpy(list.caps[k * ncap ..][0..ncap], vm.slots[t.slot * ncap ..][0..ncap]);
+                    list.len += 1;
+                },
+            }
+            if (next) |n| {
+                vm.stack[top] = n;
+                top += 1;
             }
         }
         return error.Limit;
     }
 
-    fn wordChar(c: u8) bool {
-        return std.ascii.isAlphanumeric(c) or c == '_';
-    }
-
-    fn atWord(vm: *Vm, pos: u32, kind: u32) bool {
-        assert(vm.s.len <= max_len);
+    /// Adds a thread that starts at `pos`, behind every thread that started earlier.
+    fn seed(vm: *Vm, list: *List, pos: u32) Error!void {
         assert(pos <= vm.s.len);
-        return wordHolds(vm.s, pos, kind);
+        const fresh = vm.slots[0..vm.ncap];
+        @memset(fresh, -1);
+        return vm.add(list, @intCast(vm.re.code.len - 1), fresh, pos);
     }
 
-    fn run(vm: *Vm, start: u32) Error!void {
-        assert(vm.s.len <= max_len);
-        assert(vm.marks.len <= max_len);
-        var clist: std.ArrayList(Thread) = .empty;
-        const caps = try vm.a.alloc(i32, vm.ncap);
-        assert(caps.len == vm.ncap);
-        @memset(caps, -1);
+    /// Runs from `from` and leaves the leftmost-longest match in `best` when `found`.
+    fn run(vm: *Vm, from: u32) Error!void {
+        assert(from <= vm.s.len);
+        assert(vm.ncap >= 2);
+        const s = vm.s;
+        var pos = from;
         vm.gen += 1;
-        try vm.add(&clist, @intCast(vm.re.code.len - 1), caps, start);
-        var pos = start;
-        while (clist.items.len > 0) : (pos += 1) {
-            var nlist: std.ArrayList(Thread) = .empty;
+        vm.clist.len = 0;
+        if (vm.any or (pos < s.len and vm.re.first.isSet(s[pos]))) try vm.seed(&vm.clist, pos);
+        while (true) {
             vm.gen += 1;
-            for (clist.items) |t| {
-                const inst = vm.re.code[t.pc];
+            vm.nlist.len = 0;
+            var k: u32 = 0;
+            while (k < vm.clist.len) : (k += 1) {
+                const caps = vm.clist.caps[k * vm.ncap ..][0..vm.ncap];
+                if (vm.found and caps[0] > vm.best[0]) break;
+                const inst = vm.re.code[vm.clist.pcs[k]];
                 if (inst.op == .match) {
-                    const end = t.caps[1];
-                    if (end > vm.best_end) {
-                        vm.best_end = end;
-                        vm.best = t.caps;
-                    }
+                    const better = !vm.found or caps[0] < vm.best[0] or
+                        (caps[0] == vm.best[0] and caps[1] > vm.best[1]);
+                    if (better) @memcpy(vm.best, caps);
+                    vm.found = true;
                     continue;
                 }
-                if (pos < vm.s.len and vm.re.sets[inst.arg].isSet(vm.s[pos])) try vm.add(
-                    &nlist,
-                    inst.x,
-                    t.caps,
-                    pos + 1,
-                );
+                if (pos < s.len and vm.re.sets[inst.arg].isSet(s[pos])) {
+                    try vm.add(&vm.nlist, inst.x, caps, pos + 1);
+                }
             }
-            if (pos >= vm.s.len) break;
-            clist = nlist;
+            if (pos >= s.len) return;
+            pos += 1;
+            if (!vm.found) {
+                // With no thread alive, the next start that can match is the next byte in
+                // the first set.
+                if (vm.nlist.len == 0 and !vm.any) {
+                    while (pos < s.len and !vm.re.first.isSet(s[pos])) pos += 1;
+                    if (pos >= s.len) {
+                        // Only an empty match could start at the end, and the first set
+                        // rules that out.
+                        return;
+                    }
+                }
+                try vm.seed(&vm.nlist, pos);
+            }
+            if (vm.nlist.len == 0 and vm.found) return;
+            const swap = vm.clist;
+            vm.clist = vm.nlist;
+            vm.nlist = swap;
         }
     }
 };
+
+fn wordChar(c: u8) bool {
+    return std.ascii.isAlphanumeric(c) or c == '_';
+}
 
 /// Whether a word assertion holds between `s[pos - 1]` and `s[pos]`.
 fn wordHolds(s: Bytes, pos: u32, kind: u32) bool {
     assert(s.len <= max_len);
     assert(pos <= s.len);
-    const before = pos > 0 and Vm.wordChar(s[pos - 1]);
-    const after = pos < s.len and Vm.wordChar(s[pos]);
+    const before = pos > 0 and wordChar(s[pos - 1]);
+    const after = pos < s.len and wordChar(s[pos]);
     return switch (kind) {
         0 => before != after,
         1 => before == after,
@@ -795,30 +992,51 @@ pub fn search(a: Allocator, re: Regex, s: Bytes) Error!?[]const ?Span {
 }
 
 /// Finds the leftmost-longest match that starts at or after `from`, with `^` and word
-/// assertions still reading the whole string.
+/// assertions still reading the whole string. Returns each group's span in memory from `a`.
 pub fn searchAt(a: Allocator, re: Regex, s: Bytes, from: u32) Error!?[]const ?Span {
     assert(s.len <= max_len);
-    const ncap = (re.groups + 1) * 2;
-    const marks = try a.alloc(u32, re.code.len);
-    assert(marks.len == re.code.len);
-    @memset(marks, 0);
-    var vm: Vm = .{ .a = a, .re = re, .s = s, .marks = marks, .ncap = ncap };
-    var start: u32 = @intCast(from);
-    while (start <= s.len) : (start += 1) {
-        if (re.backrefs) {
-            if (try backtrack(a, re, s, start)) |caps| return try spans(a, re, caps);
-            continue;
-        }
-        try vm.run(start);
-        if (vm.best) |caps| return try spans(a, re, caps);
-    }
+    assert(from <= s.len);
+    const out = try a.alloc(?Span, re.groups + 1);
+    if (try searchInto(a, re, s, from, out)) return out;
+    a.free(out);
     return null;
 }
 
-/// Each group's span from a match's captures, null for an unset group.
-fn spans(a: Allocator, re: Regex, caps: []const i32) Error![]const ?Span {
-    assert(caps.len == (re.groups + 1) * 2);
-    const out = try a.alloc(?Span, re.groups + 1);
+/// Finds the leftmost-longest match as `searchAt` does and writes each group's span into
+/// `out`, which holds one per group and the whole match. Returns whether a match exists.
+/// The search frees its scratch memory before it returns, so a caller that loops over lines
+/// with one arena and one `out` keeps nothing per line.
+pub fn searchInto(a: Allocator, re: Regex, s: Bytes, from: u32, out: []?Span) Error!bool {
+    assert(s.len <= max_len);
+    assert(from <= s.len);
+    assert(out.len == re.groups + 1);
+    const ncap = (re.groups + 1) * 2;
+    if (re.required.len > 0 and std.mem.find(u8, s[from..], re.required) == null) return false;
+    if (re.backrefs) {
+        var start: u32 = @intCast(from);
+        while (start <= s.len) : (start += 1) {
+            if (try backtrack(a, re, s, start)) |caps| {
+                _ = fill(out, caps);
+                return true;
+            }
+        }
+        return false;
+    }
+    // Raw memory: the VM writes each word before it reads it, so no fill is needed.
+    const len = Vm.words(re, ncap);
+    const raw = a.rawAlloc(len * 4, .of(i32), @returnAddress()) orelse return error.OutOfMemory;
+    const mem: []i32 = @as([*]i32, @ptrCast(@alignCast(raw)))[0..len];
+    defer a.rawFree(@ptrCast(mem), .of(i32), @returnAddress());
+    var vm: Vm = .init(re, s, ncap, mem);
+    try vm.run(from);
+    if (!vm.found) return false;
+    _ = fill(out, vm.best);
+    return true;
+}
+
+/// Writes each group's span from a match's captures into `out`.
+fn fill(out: []?Span, caps: []const i32) []const ?Span {
+    assert(caps.len == out.len * 2);
     for (out, 0..) |*o, k| {
         const lo = caps[k * 2];
         const hi = caps[k * 2 + 1];
@@ -827,6 +1045,5 @@ fn spans(a: Allocator, re: Regex, caps: []const i32) Error![]const ?Span {
             .end = @intCast(hi),
         };
     }
-    assert(out.len == re.groups + 1);
     return out;
 }

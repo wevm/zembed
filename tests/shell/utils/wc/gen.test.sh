@@ -35,3 +35,8 @@ printf '10\nx,y,z\na 1\na:b:c\na 1\n' > f; printf '%s\n\back\ntab	here\n9\na 10\
 wc f; echo "st=$?"
 printf 'b 2\n\na 1\n%s\n1e3\n%s\n' | wc f; echo "st=$?"
 wc; echo "st=$?"
+
+#### utils 41106
+## expect: gnu
+yes 'agent output line' | head -n 200000 | wc -l
+seq 400000 | sort -rn | tail -n 1; echo "st=$?"

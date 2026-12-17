@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8238/8238 (100.0%). Stderr also matches in 7894.
+Matches bash 5.3: 8239/8239 (100.0%). Stderr also matches in 7895.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,7 +11,7 @@ Matches bash 5.3: 8238/8238 (100.0%). Stderr also matches in 7894.
 | oils | 2730 | 2730 | 100.0% | 2563 |
 | brush | 3641 | 3641 | 100.0% | 3503 |
 | agent | 736 | 736 | 100.0% | 734 |
-| utils | 1131 | 1131 | 100.0% | 1094 |
+| utils | 1132 | 1132 | 100.0% | 1095 |
 
 ## Categories
 
@@ -20,7 +20,7 @@ Matches bash 5.3: 8238/8238 (100.0%). Stderr also matches in 7894.
 | external | 164 | 164 | 100.0% | 164 |
 | filesystem | 274 | 274 | 100.0% | 269 |
 | interactive | 521 | 521 | 100.0% | 457 |
-| language | 6932 | 6932 | 100.0% | 6676 |
+| language | 6933 | 6933 | 100.0% | 6677 |
 | process | 347 | 347 | 100.0% | 328 |
 
 ## Source files by failures
@@ -399,7 +399,7 @@ Matches bash 5.3: 8238/8238 (100.0%). Stderr also matches in 7894.
 | utils/uniq/basic | 19 | 19 | 100.0% | 19 |
 | utils/uniq/gen | 6 | 6 | 100.0% | 6 |
 | utils/wc/basic | 11 | 11 | 100.0% | 11 |
-| utils/wc/gen | 6 | 6 | 100.0% | 6 |
+| utils/wc/gen | 7 | 7 | 100.0% | 7 |
 | utils/which/basic | 5 | 5 | 100.0% | 5 |
 | utils/which/fuzz | 2 | 2 | 100.0% | 2 |
 | utils/xargs/basic | 25 | 25 | 100.0% | 25 |
