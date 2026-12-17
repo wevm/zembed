@@ -1492,7 +1492,11 @@ pub const Shell = struct {
     pub fn subscriptIndex(sh: *Shell, a: Allocator, key: Bytes) expand.Error!i64 {
         assert(sh.frames.items.len <= max_frames);
         assert(key.len <= max_len);
-        if (std.mem.findAny(u8, key, "$`") == null) return sh.arith(a, key);
+        // Expansion removes the quotes of a subscript too, as bash's expand_arith_string does.
+        // A quote left open stays for arithmetic to refuse.
+        const open = std.mem.countScalar(u8, key, '"') % 2 != 0 or
+            std.mem.countScalar(u8, key, '\'') % 2 != 0;
+        if (open or std.mem.findAny(u8, key, "$`\"'\\") == null) return sh.arith(a, key);
         return sh.arith(a, try sh.runtimeString(a, key, .arith));
     }
 

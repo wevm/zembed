@@ -1395,7 +1395,14 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
                 }
                 sh.env.vars.unsetIndex(v, i);
             },
-            .scalar => if (try sh.arith(sh.alloc(), k) == 0) sh.env.vars.remove(n),
+            .scalar => {
+                // A scalar is element 0 of an array, and no other element names it.
+                if (try sh.subscriptIndex(sh.alloc(), k) != 0) {
+                    fail(sh, "unset", "{s}: not an array variable", .{n});
+                    return 1;
+                }
+                sh.env.vars.remove(n);
+            },
         }
         return 0;
     }
