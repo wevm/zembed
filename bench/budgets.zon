@@ -14,8 +14,9 @@
     .typed_wasm_bytes = 890_000,
     // The esnext core module with Intl and Temporal, which the TypeScript SDK loads only on
     // request. Its realm holds 50 MiB of heap, with the English date patterns already parsed.
-    // The whole sandbox core around the realm took it from 7,051,486 to 7,441,889 bytes.
-    .intl_wasm_bytes = 7_500_000,
+    // The whole sandbox core around the realm took it from 7,051,486 to 7,441,889 bytes. The
+    // GitHub backend and `prepare` took it to 7,516,168 bytes, as in the core module below.
+    .intl_wasm_bytes = 7_540_000,
     // The sandbox core for JavaScript hosts: engine, both parsers, volume, store, tools, cells
     // and declarations in one module, 1,277,905 bytes packed when it replaced the TypeScript
     // host's separate cell, filesystem, store and declaration modules. Mounts, read-only
