@@ -46,10 +46,6 @@ oils/builtin-trap/25 status
 oils/builtin-trap/26 status
 oils/builtin-trap-err/15 stdout
 oils/builtin-trap-err/18 stdout
-oils/builtin-type-bash/9 stdout
-oils/builtin-type-bash/26 stdout
-oils/builtin-type-bash/27 stdout
-oils/builtin-type-bash/28 stdout
 oils/builtin-vars/32 stdout
 oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files

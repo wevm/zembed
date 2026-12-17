@@ -3513,6 +3513,23 @@ fn killTool(sh: *Shell, argv: []const Bytes) Error!u8 {
     return try kill(sh, @intCast(sh.frames.items.len - 1), argv) orelse 0;
 }
 
+/// Runs `/bin/pwd`, which prints the physical directory by default, as coreutils' pwd does.
+fn pwdTool(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len > 0);
+    const saved = sh.env.options.physical;
+    defer sh.env.options.physical = saved;
+    sh.env.options.physical = true;
+    return try pwd(sh, @intCast(sh.frames.items.len - 1), argv) orelse 0;
+}
+
+/// Runs `/bin/test` and `/bin/[` with the builtin's rules.
+fn testTool(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len > 0);
+    return try tests.testArgs(sh, argv[0], argv[1..]);
+}
+
 fn caller(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
@@ -3599,6 +3616,9 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "mkdir", metadata.mkdir },
     .{ "mkfifo", jobs.mkfifo },
     .{ "kill", killTool },
+    .{ "pwd", pwdTool },
+    .{ "test", testTool },
+    .{ "[", testTool },
     .{ "ps", jobs.ps },
     .{ "date", @import("date.zig").date },
     .{ "rm", @import("rm.zig").rm },

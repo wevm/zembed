@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
+Matches bash 5.3: 7912/8246 (95.9%). Stderr also matches in 7567.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2591 | 2732 | 94.8% | 2429 |
-| brush | 3485 | 3645 | 95.6% | 3341 |
+| oils | 2601 | 2732 | 95.2% | 2440 |
+| brush | 3486 | 3645 | 95.6% | 3342 |
 | agent | 729 | 736 | 99.0% | 727 |
 | utils | 1096 | 1133 | 96.7% | 1058 |
 
@@ -17,10 +17,10 @@ Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6674 | 6937 | 96.2% | 6410 |
+| language | 6681 | 6937 | 96.3% | 6418 |
 | process | 312 | 347 | 89.9% | 296 |
 | interactive | 492 | 524 | 93.8% | 431 |
-| filesystem | 264 | 274 | 96.3% | 259 |
+| filesystem | 268 | 274 | 97.8% | 263 |
 | external | 159 | 164 | 96.9% | 159 |
 
 ## Source files by failures
@@ -38,10 +38,8 @@ Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
 | brush/compat/callstack | 45 | 49 | 91.8% | 44 |
 | brush/compat/interactive | 8 | 12 | 66.6% | 8 |
-| oils/builtin-eval-source | 19 | 23 | 82.6% | 15 |
 | oils/builtin-process | 20 | 24 | 83.3% | 19 |
 | oils/builtin-read | 60 | 64 | 93.7% | 58 |
-| oils/builtin-type-bash | 27 | 31 | 87.0% | 27 |
 | oils/glob | 35 | 39 | 89.7% | 35 |
 | oils/vars-special | 36 | 40 | 90.0% | 35 |
 | brush/compat/builtins/cd | 14 | 17 | 82.3% | 13 |
@@ -54,7 +52,6 @@ Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
 | oils/arith | 71 | 74 | 95.9% | 67 |
 | oils/builtin-bracket | 49 | 52 | 94.2% | 48 |
 | oils/builtin-completion | 48 | 51 | 94.1% | 45 |
-| oils/builtin-vars | 38 | 41 | 92.6% | 38 |
 | oils/dparen | 12 | 15 | 80.0% | 12 |
 | oils/errexit | 33 | 36 | 91.6% | 30 |
 | oils/globstar | 2 | 5 | 40.0% | 2 |
@@ -133,7 +130,6 @@ Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
 | brush/compat/builtins/caller | 5 | 6 | 83.3% | 4 |
 | brush/compat/builtins/dot | 15 | 16 | 93.7% | 13 |
 | brush/compat/builtins/echo | 9 | 10 | 90.0% | 9 |
-| brush/compat/builtins/eval | 13 | 14 | 92.8% | 11 |
 | brush/compat/builtins/export | 44 | 45 | 97.7% | 44 |
 | brush/compat/builtins/jobs | 16 | 17 | 94.1% | 15 |
 | brush/compat/builtins/local | 3 | 4 | 75.0% | 3 |
@@ -167,6 +163,7 @@ Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
 | oils/builtin-misc | 6 | 7 | 85.7% | 4 |
 | oils/builtin-printf | 62 | 63 | 98.4% | 62 |
 | oils/builtin-special | 11 | 12 | 91.6% | 11 |
+| oils/builtin-vars | 40 | 41 | 97.5% | 40 |
 | oils/command_ | 15 | 16 | 93.7% | 15 |
 | oils/dbracket | 48 | 49 | 97.9% | 39 |
 | oils/divergence | 3 | 4 | 75.0% | 3 |
@@ -228,6 +225,7 @@ Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
 | brush/compat/builtins/colon | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/common | 3 | 3 | 100.0% | 3 |
 | brush/compat/builtins/complete | 50 | 50 | 100.0% | 50 |
+| brush/compat/builtins/eval | 14 | 14 | 100.0% | 12 |
 | brush/compat/builtins/exec | 18 | 18 | 100.0% | 16 |
 | brush/compat/builtins/getopts | 50 | 50 | 100.0% | 50 |
 | brush/compat/builtins/hash | 22 | 22 | 100.0% | 22 |
@@ -283,6 +281,7 @@ Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
 | oils/bool-parse | 8 | 8 | 100.0% | 7 |
 | oils/builtin-bind | 9 | 9 | 100.0% | 9 |
 | oils/builtin-echo | 27 | 27 | 100.0% | 27 |
+| oils/builtin-eval-source | 23 | 23 | 100.0% | 20 |
 | oils/builtin-fc | 14 | 14 | 100.0% | 3 |
 | oils/builtin-getopts | 31 | 31 | 100.0% | 31 |
 | oils/builtin-history | 17 | 17 | 100.0% | 8 |
@@ -293,6 +292,7 @@ Matches bash 5.3: 7901/8246 (95.8%). Stderr also matches in 7555.
 | oils/builtin-times | 1 | 1 | 100.0% | 1 |
 | oils/builtin-trap-bash | 23 | 23 | 100.0% | 23 |
 | oils/builtin-type | 6 | 6 | 100.0% | 6 |
+| oils/builtin-type-bash | 31 | 31 | 100.0% | 31 |
 | oils/builtin-umask | 24 | 24 | 100.0% | 24 |
 | oils/case_ | 13 | 13 | 100.0% | 13 |
 | oils/command-parsing | 5 | 5 | 100.0% | 5 |
