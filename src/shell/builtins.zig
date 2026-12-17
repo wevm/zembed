@@ -2366,8 +2366,17 @@ fn printDeclarations(sh: *Shell, builtin: Bytes, at: Attrs) Error!?u8 {
     if (want_x) filter.exported = false;
     if (want_r) filter.readonly = false;
     const filter_bits: u16 = @bitCast(filter);
-    for (try sortedNames(sh, a)) |name| {
-        const v = sh.env.vars.get(name).?;
+    const all = filter_bits == 0 and !want_x and !want_r and !at.local_only;
+    for (try listedNames(sh, a, all)) |name| {
+        const v = sh.env.vars.get(name) orelse {
+            try printDynamic(sh, name);
+            continue;
+        };
+        // SECONDS lists as bash's variables.c made it before a command read it.
+        if (all and v.attrs.unset and eql(name, "SECONDS")) {
+            try sh.print(1, "declare -- SECONDS\n", .{});
+            continue;
+        }
         if (want_x and !v.attrs.exported) continue;
         if (want_r and !v.attrs.readonly) continue;
         var has = v.attrs;
@@ -2379,6 +2388,45 @@ fn printDeclarations(sh: *Shell, builtin: Bytes, at: Attrs) Error!?u8 {
         try sh.print(1, "{s}\n", .{try declaration(sh, a, name, v)});
     }
     return 0;
+}
+
+/// The variables the shell computes and `declare -p` lists, with the attributes bash's
+/// variables.c gives them. Each shows no value until a command reads it.
+const dynamic_vars = std.StaticStringMap(Bytes).initComptime(.{
+    .{ "BASHOPTS", "" },        .{ "BASHPID", "-i" },       .{ "BASH_ALIASES", "-A" },
+    .{ "BASH_ARGC", "" },       .{ "BASH_ARGV", "" },       .{ "BASH_ARGV0", "--" },
+    .{ "BASH_CMDS", "-A" },     .{ "BASH_LINENO", "" },     .{ "BASH_MONOSECONDS", "--" },
+    .{ "BASH_SOURCE", "" },     .{ "BASH_SUBSHELL", "--" }, .{ "DIRSTACK", "-a" },
+    .{ "EPOCHREALTIME", "--" }, .{ "EPOCHSECONDS", "--" },  .{ "FUNCNAME", "" },
+    .{ "GROUPS", "-a" },        .{ "HISTCMD", "-i" },       .{ "LINENO", "--" },
+    .{ "RANDOM", "-i" },        .{ "SHELLOPTS", "" },       .{ "SRANDOM", "-i" },
+});
+
+/// The names `declare -p` lists, sorted: every variable, and with `all` the ones the shell
+/// computes.
+fn listedNames(sh: *Shell, a: Allocator, all: bool) Error![]Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(dynamic_vars.keys().len > 0);
+    const names = try sortedNames(sh, a);
+    if (!all) return names;
+    var list: std.ArrayList(Bytes) = .empty;
+    try list.appendSlice(a, names);
+    for (dynamic_vars.keys()) |name| {
+        if (sh.env.vars.get(name) == null) try list.append(a, name);
+    }
+    std.mem.sort(Bytes, list.items, {}, lessThan);
+    return list.items;
+}
+
+/// Prints a variable the shell computes as `declare -p` lists it.
+fn printDynamic(sh: *Shell, name: Bytes) Error!void {
+    assert(name.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    if (try printStack(sh, name)) return;
+    if (try printOptions(sh, name)) return;
+    const letters = dynamic_vars.get(name) orelse return;
+    const array = eql(letters, "-a") or eql(letters, "-A");
+    try sh.print(1, "declare {s} {s}{s}\n", .{ letters, name, if (array) "=()" else "" });
 }
 
 /// Prints a call-stack array the shell computes, as `declare -p` shows it. Returns false for

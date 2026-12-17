@@ -5683,6 +5683,9 @@ pub const Shell = struct {
 
     /// The PATH bash sets when its environment has none.
     const bash_path = "/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin:.";
+    /// The BASH_LOADABLES_PATH bash 5.3's config-top.h sets.
+    const loadables_path = "/usr/local/lib/bash:/usr/lib/bash:/opt/local/lib/bash:" ++
+        "/usr/pkg/lib/bash:/opt/pkg/lib/bash:.";
 
     /// Sets the variables every shell starts with, unless the environment set them.
     pub fn defaults(sh: *Shell) Error!void {
@@ -5696,13 +5699,20 @@ pub const Shell = struct {
             .{ "UID", "1000" },                          .{ "EUID", "1000" },
             .{ "COMP_WORDBREAKS", " \t\n\"'@><=;|&(:" }, .{ "MACHTYPE", machine },
             .{ "HOSTTYPE", "aarch64" },                  .{ "OSTYPE", "linux-gnu" },
-            .{ "PATH", bash_path },
+            .{ "PATH", bash_path },                      .{ "TERM", "dumb" },
+            .{ "BASH_LOADABLES_PATH", loadables_path },
         };
         const ppid = try sh.alloc().print("{d}", .{sh.env.ppid});
         for (table) |t| {
             if (sh.env.vars.get(t[0]) != null) continue;
             const v = try sh.env.vars.ensure(t[0]);
             try sh.env.vars.setScalar(v, if (std.mem.eql(u8, t[0], "PPID")) ppid else t[1]);
+        }
+        // bash's variables.c makes these integers, and the ids readonly too.
+        for ([_]Bytes{ "UID", "EUID", "PPID", "OPTIND" }) |name| {
+            const v = sh.env.vars.get(name) orelse continue;
+            v.attrs.integer = true;
+            v.attrs.readonly = !std.mem.eql(u8, name, "OPTIND");
         }
         try sh.countedVars();
         sh.inheritOptions();
