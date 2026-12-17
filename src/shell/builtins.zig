@@ -1741,6 +1741,14 @@ fn shoptO(sh: *Shell, names: []const Bytes, mode: u8, quiet: bool, print: bool) 
             }
             continue;
         }
+        const known = for (set_options) |o| {
+            if (eql(o, name)) break true;
+        } else false;
+        if (!known) {
+            fail(sh, "shopt", "{s}: invalid option name", .{name});
+            status = 1;
+            continue;
+        }
         const on = optionOn(sh, name);
         if (!on) status = 1;
         if (quiet) continue;

@@ -70,7 +70,6 @@ oils/regex/16 stdout
 oils/regex/31 stdout
 oils/sh-options/9 stdout
 oils/sh-options/20 stdout,files
-oils/sh-options/32 stdout
 oils/sh-options-bash/1 stdout
 oils/sh-options-bash/4 stdout
 oils/sh-options-bash/5 stdout
