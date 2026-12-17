@@ -41,7 +41,7 @@ fn tryHelp(sh: *Shell, name: Bytes, status: u8) u8 {
 fn run(sh: *Shell, s: *std.ArrayList(u8), command: []const Bytes, bare: bool) Error!?u8 {
     assert(command.len > 0);
     const a = sh.alloc();
-    // An emptied environment runs the program through `exec`, which passes no `_`.
+    // An environment without `_` runs the program through `exec`, which passes none.
     try s.appendSlice(a, if (bare) "exec " else "command ");
     for (command) |arg| {
         try s.appendSlice(a, try builtins.shellQuote(a, arg));
@@ -151,7 +151,9 @@ pub fn env(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const bare = std.mem.findScalar(u8, command[0], '/') == null;
     if (!path_set and bare and builtins.provided(command[0]))
         command[0] = try a.print("/usr/bin/{s}", .{command[0]});
-    return run(sh, &s, command, e.clear);
+    var drops = e.clear;
+    for (e.unsets.items) |name| drops = drops or eql(name, "_");
+    return run(sh, &s, command, drops);
 }
 
 fn printEnv(sh: *Shell, e: Env) Error!void {

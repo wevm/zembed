@@ -17,7 +17,6 @@ oils/glob/36 files
 oils/interactive/10 status,stdout,files
 oils/introspect/8 status,stdout
 oils/nameref/29 stdout
-oils/parse-errors/22 stdout
 oils/pipeline/22 stdout
 oils/posix/10 stdout
 oils/prompt/0 files
@@ -25,7 +24,6 @@ oils/redirect/27 stdout,files
 oils/sh-usage/16 stdout,files
 oils/var-op-patsub/23 stdout
 oils/var-sub/1 stdout
-brush/brush/external_commands/11 stdout
 brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang
 brush/compat/builtins/command/9 status,stdout
@@ -57,7 +55,6 @@ brush/compat/signals/40 stdout
 brush/compat/signals/49 status,stdout,files
 brush/compat/signals/50 status,stdout,files
 brush/compat/signals/51 status,stdout,files
-brush/compat/special_parameters/34 stdout
 brush/compat/well_known_vars/1 stdout
 agent/procs/20 stdout
 utils/base64/basic/14 status,stdout,files

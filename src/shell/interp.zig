@@ -4557,7 +4557,14 @@ pub const Shell = struct {
             sh.report(": command not found", .{});
             return sh.finish(127);
         }
-        if (isShell(name)) return sh.nestedShell(name, argv[1..]);
+        if (isShell(name)) {
+            const named: Found = .{ .path = name, .script = false };
+            const path = std.mem.findScalar(u8, name, '/') != null;
+            const found = if (path) named else try sh.lookPath(a, name);
+            sh.program = if (found == null or sh.bare) "" else found.?.path;
+            sh.bare = false;
+            return sh.nestedShell(name, argv[1..]);
+        }
         if (std.mem.findScalar(u8, name, '/') != null) {
             if (sh.env.options.restricted) {
                 sh.report("{s}: restricted: cannot specify `/' in command names", .{name});
@@ -5546,6 +5553,13 @@ pub const Shell = struct {
             try store.setScalar(v, value orelse e.value_ptr.value.scalar);
             v.attrs.exported = true;
         }
+        // The environment holds `_` as the path the shell ran by, which the shell imports.
+        if (sh.program.len > 0) {
+            const v = try store.ensure("_");
+            try store.setScalar(v, sh.program);
+            v.attrs.exported = true;
+            sh.program = "";
+        }
         const cwd = try gpa.dupe(u8, sh.env.cwd);
         assert(cwd.len == sh.env.cwd.len);
         // A new shell imports each exported function, as bash reads BASH_FUNC_NAME%%.
@@ -5653,7 +5667,7 @@ pub const Shell = struct {
         try sh.countedVars();
         sh.inheritOptions();
         const underscore = try sh.env.vars.ensure("_");
-        try sh.env.vars.setScalar(underscore, sh.env.arg0);
+        if (!underscore.attrs.exported) try sh.env.vars.setScalar(underscore, sh.env.arg0);
         try sh.physicalStart();
         const pwd = try sh.env.vars.ensure("PWD");
         try sh.env.vars.setScalar(pwd, sh.env.cwd);
