@@ -558,10 +558,14 @@ pub fn compileWith(a: Allocator, src: Bytes, options: Options) Error!Regex {
     return re;
 }
 
+/// The most groups a straight-line program takes, so its captures fit a fixed array.
+const max_linear_groups = 15;
+
 /// The sets the program reads from its start to its match, when it reads them in a straight
 /// line through captures only. Empty when it branches, asserts or matches empty text.
 fn linearSets(a: Allocator, re: Regex) Error![]const u32 {
     assert(re.code.len > 0);
+    if (re.groups > max_linear_groups) return &.{};
     var out: std.ArrayList(u32) = .empty;
     var pc: u32 = @intCast(re.code.len - 1);
     for (0..re.code.len) |_| {
@@ -1051,6 +1055,11 @@ pub fn searchInto(a: Allocator, re: Regex, s: Bytes, from: u32, out: []?Span) Er
     assert(from <= s.len);
     assert(out.len == re.groups + 1);
     const ncap = (re.groups + 1) * 2;
+    if (re.linear.len > 0) {
+        const start = linearStart(re, s, from) orelse return false;
+        linearCaps(re, start, out);
+        return true;
+    }
     if (re.required.len > 0 and scan.find(s, from, re.required) == null) return false;
     if (re.backrefs) {
         var start: u32 = @intCast(from);
@@ -1095,21 +1104,54 @@ pub fn matches(a: Allocator, re: Regex, s: Bytes, from: u32) Error!bool {
 /// Whether a straight-line program matches at some start at or after `from`. Starts come
 /// from a vector search for the prefix when the program has one.
 fn linearMatch(re: Regex, s: Bytes, from: u32) bool {
+    return linearStart(re, s, from) != null;
+}
+
+/// The leftmost start at or after `from` where a straight-line program matches. Its
+/// matches all have one length, so the leftmost is also the longest.
+fn linearStart(re: Regex, s: Bytes, from: u32) ?u32 {
     assert(re.linear.len > 0);
     assert(from <= s.len);
     const n: u32 = @intCast(re.linear.len);
-    if (s.len < n) return false;
+    if (s.len < n) return null;
     const last: u32 = @intCast(s.len - n);
     var start = from;
     while (start <= last) : (start += 1) {
-        if (re.prefix.len > 0) start = scan.find(s, start, re.prefix) orelse return false;
-        if (start > last) return false;
+        if (re.prefix.len > 0) start = scan.find(s, start, re.prefix) orelse return null;
+        if (start > last) return null;
         const hit = for (re.linear, 0..) |k, i| {
             if (!re.sets[k].isSet(s[start + i])) break false;
         } else true;
-        if (hit) return true;
+        if (hit) return start;
     }
-    return false;
+    return null;
+}
+
+/// Writes the groups of a straight-line match at `start` into `out`: each save records how
+/// many sets the program read before it.
+fn linearCaps(re: Regex, start: u32, out: []?Span) void {
+    assert(re.linear.len > 0);
+    assert(out.len == re.groups + 1);
+    var caps: [2 * (max_linear_groups + 1)]i32 = @splat(-1);
+    const ncap = @min(caps.len, out.len * 2);
+    var read: u32 = 0;
+    var pc: u32 = @intCast(re.code.len - 1);
+    for (0..re.code.len) |_| {
+        const inst = re.code[pc];
+        switch (inst.op) {
+            .save => {
+                if (inst.arg < ncap) caps[inst.arg] = @intCast(start + read);
+                pc = inst.x;
+            },
+            .set => {
+                read += 1;
+                pc = inst.x;
+            },
+            .split => pc = inst.x,
+            else => break,
+        }
+    }
+    _ = fill(out, caps[0 .. out.len * 2]);
 }
 
 /// Writes each group's span from a match's captures into `out`.
