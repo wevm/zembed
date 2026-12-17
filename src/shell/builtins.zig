@@ -858,18 +858,22 @@ fn statusArg(sh: *Shell, name: Bytes, argv: []const Bytes) ?u8 {
     return @truncate(@as(u64, @bitCast(v)));
 }
 
+/// Reports an extra operand as bash's no_args does: status 2 and the rest of the line
+/// dropped, which ends a `-c` command with status 1, as parse_and_execute fails on DISCARD.
+fn tooMany(sh: *Shell, name: Bytes) ?u8 {
+    assert(name.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    fail(sh, name, "too many arguments", .{});
+    const ends = sh.env.mode_c and !sh.env.options.interactive;
+    sh.status = if (ends) 1 else 2;
+    sh.unwind = .{ .kind = if (ends) .exit else .discard };
+    return null;
+}
+
 fn exit(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    if (argv.len > 2) {
-        // bash's no_args sets status 2 and drops the rest of the line, which ends a `-c`
-        // command with status 1, as parse_and_execute fails on DISCARD.
-        fail(sh, "exit", "too many arguments", .{});
-        const ends = sh.env.mode_c and !sh.env.options.interactive;
-        sh.status = if (ends) 1 else 2;
-        sh.unwind = .{ .kind = if (ends) .exit else .discard };
-        return null;
-    }
+    if (argv.len > 2) return tooMany(sh, "exit");
     sh.status = statusArg(sh, "exit", argv) orelse 2;
     if (sh.env.options.interactive and sh.topLevel()) try sh.write(2, "exit\n");
     sh.unwind = .{ .kind = .exit };
@@ -894,7 +898,10 @@ fn returnFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         fail(sh, "return", "can only `return' from a function or sourced script", .{});
         return 2;
     }
-    const status = statusArg(sh, "return", argv);
+    // The slice after `--` keeps the operand at index 1, where statusArg reads it.
+    const ops = if (argv.len > 1 and eql(argv[1], "--")) argv[1..] else argv;
+    if (ops.len > 2) return tooMany(sh, "return");
+    const status = statusArg(sh, "return", ops);
     sh.status = status orelse 2;
     sh.unwind = .{ .kind = .ret };
     // A usage error in a special builtin ends a non-interactive POSIX shell.
@@ -937,14 +944,7 @@ fn loopControl(sh: *Shell, argv: []const Bytes, kind: @FieldType(interp.Unwind, 
         }
         count = @intCast(@min(v, 1 << 20));
     }
-    if (args.len > 1) {
-        // bash's get_numeric_arg drops the rest of the line, as `exit` does.
-        fail(sh, name, "too many arguments", .{});
-        const ends = sh.env.mode_c and !sh.env.options.interactive;
-        sh.status = if (ends) 1 else 2;
-        sh.unwind = .{ .kind = if (ends) .exit else .discard };
-        return null;
-    }
+    if (args.len > 1) return tooMany(sh, name);
     sh.status = 0;
     sh.unwind = .{ .kind = kind, .count = @min(count, sh.loops) };
     return null;
@@ -966,13 +966,15 @@ fn shift(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var n: u32 = 1;
-    if (argv.len > 1) {
-        const v = number(argv[1]) orelse {
-            fail(sh, "shift", "{s}: numeric argument required", .{argv[1]});
+    const ops = if (argv.len > 1 and eql(argv[1], "--")) argv[2..] else argv[1..];
+    if (ops.len > 1) return tooMany(sh, "shift");
+    if (ops.len > 0) {
+        const v = number(ops[0]) orelse {
+            fail(sh, "shift", "{s}: numeric argument required", .{ops[0]});
             return 2;
         };
         if (v < 0) {
-            fail(sh, "shift", "{s}: shift count out of range", .{argv[1]});
+            fail(sh, "shift", "{s}: shift count out of range", .{ops[0]});
             return 1;
         }
         n = @intCast(v);
