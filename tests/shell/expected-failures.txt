@@ -61,7 +61,6 @@ oils/redirect/30 files
 oils/regex/16 stdout
 oils/regex/31 stdout
 oils/sh-options/9 stdout
-oils/sh-options/20 stdout,files
 oils/sh-usage/15 stdout
 oils/sh-usage/16 stdout,files
 oils/var-op-bash/2 stdout

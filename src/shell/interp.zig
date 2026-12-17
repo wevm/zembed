@@ -689,7 +689,9 @@ pub const Shell = struct {
         const open = sh.env.fds[fd] orelse return;
         const o = switch (open) {
             .out => |o| o,
-            .both => |b| b.out,
+            .both => |b| if (b.out.kind == .file and b.in.pos < b.in.data.len) {
+                return sh.writeAt(b.out, b.in, bytes);
+            } else b.out,
             .in => {
                 // A descriptor open only for reading refuses the write with EBADF.
                 if (fd == 1) sh.bad_write = true;
@@ -719,6 +721,26 @@ pub const Shell = struct {
                 },
             },
         }
+    }
+
+    /// Writes through a `<>` descriptor that has read part of its file: the bytes replace
+    /// the file's bytes at the shared offset, which moves past them, as one open file does.
+    fn writeAt(sh: *Shell, o: *Out, in: *In, bytes: Bytes) Error!void {
+        assert(in.pos < in.data.len);
+        assert(o.kind == .file);
+        const a = sh.alloc();
+        const old = sh.readPath(a, o.path) catch in.data;
+        const at = @min(in.pos, old.len);
+        const tail = old[@min(at + bytes.len, old.len)..];
+        const new = try std.mem.concat(a, u8, &.{ old[0..at], bytes, tail });
+        _ = sh.fileOp(.put, o.path, new) catch |e| switch (e) {
+            error.OutOfMemory, error.Limit => return e,
+            else => {
+                o.failed = true;
+                o.reason = ioMessage(e);
+            },
+        };
+        in.pos = @intCast(@min(at + bytes.len, in.data.len));
     }
 
     pub fn print(sh: *Shell, fd: u32, comptime fmt: []const u8, args: anytype) Error!void {
