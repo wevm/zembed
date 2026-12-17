@@ -125,9 +125,6 @@ brush/compat/builtins/exit/17 stdout
 brush/compat/builtins/export/22 stdout
 brush/compat/builtins/fc/28 stdout,files
 brush/compat/builtins/fc/29 stdout
-brush/compat/builtins/history/14 stdout
-brush/compat/builtins/history/24 stdout
-brush/compat/builtins/history/67 stdout
 brush/compat/builtins/jobs/12 status,stdout
 brush/compat/builtins/kill/9 stdout
 brush/compat/builtins/kill/11 stdout

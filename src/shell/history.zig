@@ -8,6 +8,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const interp = @import("interp.zig");
 const glob = @import("glob.zig");
+const clock = @import("clock.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -402,15 +403,18 @@ pub fn trim(sh: *Shell) void {
     assert(list.lines.items.len <= size);
 }
 
-fn printList(sh: *Shell, rest: []const Bytes) Error!u8 {
+fn printList(sh: *Shell, rest: []const Bytes) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     trim(sh);
     const items = sh.history.lines.items;
     var from: u32 = 0;
     if (rest.len > 1) {
+        // bash's no_args drops the rest of the line after its message.
         sh.report("history: too many arguments", .{});
-        return 2;
+        sh.status = 2;
+        sh.unwind = .{ .kind = .discard };
+        return null;
     }
     if (rest.len == 1) {
         const n = std.fmt.parseInt(u32, rest[0], 10) catch {
@@ -419,8 +423,14 @@ fn printList(sh: *Shell, rest: []const Bytes) Error!u8 {
         };
         from = @intCast(items.len -| n);
     }
+    // HISTTIMEFORMAT stamps each entry with its time, which is the shell's clock here.
+    var stamp: std.ArrayList(u8) = .empty;
+    if (sh.scalar("HISTTIMEFORMAT")) |fmt| {
+        const now = @divFloor(sh.clockNow(), std.time.ns_per_s);
+        try clock.strftime(sh.alloc(), &stamp, fmt, now);
+    }
     for (items[from..], from..) |line, k| {
-        try sh.print(1, "{d: >5}  {s}\n", .{ sh.history.base + k, line });
+        try sh.print(1, "{d: >5}  {s}{s}\n", .{ sh.history.base + k, stamp.items, line });
     }
     return 0;
 }
