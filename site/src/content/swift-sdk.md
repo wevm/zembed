@@ -2,7 +2,21 @@
 
 The Swift SDK runs the sandbox natively on macOS 14 and iOS 17 or later. It needs Swift 6 and Xcode 16 or later.
 
-The package links `Zembed.xcframework`, which `zig build swift` builds from the zembed checkout with Zig 0.17.1. Build it first, then add `bindings/swift` as a local package dependency and import `Zembed`.
+Each release ships `Zembed.xcframework` with the default `esnext` library. Add the package by version, depend on its `Zembed` product and import `Zembed`.
+
+```swift
+// Package.swift: resolve the release's xcframework by URL and checksum.
+dependencies: [
+  .package(url: "https://github.com/wevm/zembed", from: "0.25.12")
+],
+targets: [
+  .executableTarget(
+    name: "App",
+    dependencies: [.product(name: "Zembed", package: "zembed")])
+]
+```
+
+Another library needs a local build. Run `zig build swift` in a zembed checkout with Zig 0.17.1 and the options below, then add `bindings/swift` as a local package.
 
 |Option|Links|
 |---|---|

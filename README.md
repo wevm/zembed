@@ -138,8 +138,8 @@ zig fetch --save git+https://github.com/wevm/zembed.git
 # Rust.
 cargo add --git https://github.com/wevm/zembed zembed
 
-# Swift: build the xcframework in a checkout, then add bindings/swift as a local package.
-zig build swift
+# Swift: add this dependency to Package.swift, then depend on the "Zembed" product.
+# .package(url: "https://github.com/wevm/zembed", from: "0.25.12")
 ```
 
 The TypeScript package loads the WebAssembly module of the sandbox core on demand, one per library, Intl choice and shell. Each module compiles once per process, and `Sandbox.prefetch` compiles one before the first sandbox needs it.
