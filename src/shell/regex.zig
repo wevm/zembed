@@ -30,6 +30,8 @@ pub const Regex = struct {
     sets: []const Set,
     groups: u32,
     backrefs: bool = false,
+    /// `^` and `$` also match beside a newline, as sed's `M` flag asks.
+    multiline: bool = false,
 };
 
 pub const Span = struct { start: u32, end: u32 };
@@ -529,8 +531,11 @@ const Vm = struct {
                     if (inst.arg < caps.len) caps[inst.arg] = @intCast(pos);
                     try stack.append(vm.a, .{ .pc = inst.x, .caps = caps });
                 },
-                .bol => if (pos == 0) try stack.append(vm.a, .{ .pc = inst.x, .caps = t.caps }),
-                .eol => if (pos == vm.s.len) try stack.append(
+                .bol => if (lineStart(vm.re, vm.s, pos)) try stack.append(
+                    vm.a,
+                    .{ .pc = inst.x, .caps = t.caps },
+                ),
+                .eol => if (lineEnd(vm.re, vm.s, pos)) try stack.append(
                     vm.a,
                     .{ .pc = inst.x, .caps = t.caps },
                 ),
@@ -604,6 +609,20 @@ fn wordHolds(s: Bytes, pos: u32, kind: u32) bool {
     };
 }
 
+/// Whether `^` matches at `pos`: at the start, or after a newline in multiline mode.
+fn lineStart(re: Regex, s: Bytes, pos: u32) bool {
+    assert(s.len <= max_len);
+    assert(pos <= s.len);
+    return pos == 0 or (re.multiline and s[pos - 1] == '\n');
+}
+
+/// Whether `$` matches at `pos`: at the end, or before a newline in multiline mode.
+fn lineEnd(re: Regex, s: Bytes, pos: u32) bool {
+    assert(s.len <= max_len);
+    assert(pos <= s.len);
+    return pos == s.len or (re.multiline and s[pos] == '\n');
+}
+
 const Frame = struct { pc: u32, pos: u32, caps: []i32 };
 
 /// The most paths the backtracking matcher walks at one start before it gives up.
@@ -634,8 +653,8 @@ fn backtrack(a: Allocator, re: Regex, s: Bytes, start: u32) Error!?[]i32 {
                 if (inst.arg < caps.len) caps[inst.arg] = @intCast(f.pos);
                 try stack.append(a, .{ .pc = inst.x, .pos = f.pos, .caps = caps });
             },
-            .bol => if (f.pos == 0) try stack.append(a, next),
-            .eol => if (f.pos == s.len) try stack.append(a, next),
+            .bol => if (lineStart(re, s, f.pos)) try stack.append(a, next),
+            .eol => if (lineEnd(re, s, f.pos)) try stack.append(a, next),
             .word => if (wordHolds(s, f.pos, inst.arg)) try stack.append(a, next),
             .set => if (f.pos < s.len and re.sets[inst.arg].isSet(s[f.pos])) {
                 try stack.append(a, .{ .pc = inst.x, .pos = f.pos + 1, .caps = f.caps });

@@ -177,8 +177,14 @@ const Parser = struct {
             }
             const text = (try p.delimited(delim)) orelse return error.Bad;
             var fold = false;
-            while (p.peek() == 'I' or p.peek() == 'M') : (p.i += 1) fold = fold or p.peek() == 'I';
-            return .{ .re = try p.compileRe(text, fold) };
+            var multi = false;
+            while (p.peek() == 'I' or p.peek() == 'M') : (p.i += 1) {
+                fold = fold or p.peek() == 'I';
+                multi = multi or p.peek() == 'M';
+            }
+            var re = try p.compileRe(text, fold);
+            if (re) |*r| r.multiline = multi;
+            return .{ .re = re };
         }
         return null;
     }
@@ -479,13 +485,14 @@ fn parseSubst(p: *Parser, cmd: *Cmd) Error!bool {
     p.i += 1;
     cmd.replacement = repl.items;
     var fold = false;
+    var multi = false;
     while (p.i < p.src.len) : (p.i += 1) {
         const c = p.src[p.i];
         switch (c) {
             'g' => cmd.global = true,
             'p' => cmd.print += 1,
             'i', 'I' => fold = true,
-            'm', 'M' => {},
+            'm', 'M' => multi = true,
             'e' => cmd.eval = true,
             'w' => {
                 p.i += 1;
@@ -500,6 +507,7 @@ fn parseSubst(p: *Parser, cmd: *Cmd) Error!bool {
         }
     }
     cmd.re = try p.compileRe(pattern, fold);
+    if (cmd.re) |*r| r.multiline = multi;
     if (cmd.re == null and p.last_re == null) return error.Bad;
     const groups = (cmd.re orelse p.last_re.?).groups;
     var k: u32 = 0;
