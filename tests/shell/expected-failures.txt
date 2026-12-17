@@ -99,7 +99,6 @@ brush/compat/builtins/pushd_popd_dirs/17 stdout
 brush/compat/builtins/pwd/2 stdout
 brush/compat/builtins/pwd/3 stdout
 brush/compat/builtins/test/2 stdout
-brush/compat/builtins/unset/18 status,stdout
 brush/compat/callstack/31 stdout
 brush/compat/callstack/33 stdout
 brush/compat/callstack/34 stdout

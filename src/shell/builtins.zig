@@ -1315,9 +1315,16 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
         return 1;
     }
     if (key) |k| {
-        if (eql(k, "@") or eql(k, "*")) {
-            sh.env.vars.remove(n);
+        // bash 5.3 empties an indexed array, refuses a scalar, and reads `@` and `*` as
+        // literal keys of an associative array.
+        const all = eql(k, "@") or eql(k, "*");
+        if (all and v.value == .indexed) {
+            try sh.env.vars.clearArray(v);
             return 0;
+        }
+        if (all and v.value == .scalar) {
+            fail(sh, "unset", "{s}: not an array variable", .{n});
+            return 1;
         }
         switch (v.value) {
             .assoc => sh.env.vars.unsetKey(v, try expand.string(sh, sh.alloc(), &.{}, k, .{})),
