@@ -31,6 +31,7 @@ const completion = @import("complete.zig");
 const jobs = @import("jobs.zig");
 const ulimits = @import("ulimit.zig");
 const procfs = @import("proc.zig");
+const regex = @import("regex.zig");
 const hash = @import("hash.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -814,6 +815,38 @@ pub const Shell = struct {
             o.reason = "Broken pipe";
         }
         if (sh.signal == 0) sh.signal = 13;
+    }
+
+    /// Runs `expr STRING : REGEX` and `expr match STRING REGEX`, as GNU expr matches a basic
+    /// regular expression at the string's start: the first group's text, or else the length
+    /// of the match. Null leaves other expressions to the utility.
+    fn exprMatch(sh: *Shell, args: []const Bytes) Error!?u8 {
+        assert(sh.frames.items.len <= max_frames);
+        assert(args.len <= max_len);
+        if (args.len != 3) return null;
+        const keyword = std.mem.eql(u8, args[0], "match");
+        if (!keyword and !std.mem.eql(u8, args[1], ":")) return null;
+        const text = if (keyword) args[1] else args[0];
+        const pattern = args[2];
+        const a = sh.alloc();
+        const anchored = if (std.mem.startsWith(u8, pattern, "^")) pattern else try std.mem.concat(
+            a,
+            u8,
+            &.{ "^", pattern },
+        );
+        const re = regex.compile(a, try regex.fromBasic(a, anchored), false) catch return null;
+        const spans = try regex.search(a, re, text);
+        if (std.mem.find(u8, pattern, "\\(") != null) {
+            const group: Bytes = if (spans) |g| if (g.len > 1 and g[1] != null)
+                text[g[1].?.start..g[1].?.end]
+            else
+                "" else "";
+            try sh.print(1, "{s}\n", .{group});
+            return @intFromBool(group.len == 0);
+        }
+        const len: u32 = if (spans) |g| g[0].?.end - g[0].?.start else 0;
+        try sh.print(1, "{d}\n", .{len});
+        return @intFromBool(len == 0);
     }
 
     /// Writes at a file's own offset. Another descriptor may have cut the file since, so a
@@ -5218,6 +5251,7 @@ pub const Shell = struct {
     ) Error!u8 {
         assert(name.len > 0);
         assert(sh.frames.items.len <= max_frames);
+        if (std.mem.eql(u8, name, "expr")) if (try sh.exprMatch(args)) |status| return status;
         const a = sh.alloc();
         const size = stdin.len * 4 + (1 << 20);
         // The utility's buffers come from the heap for the call, so a job's small scratch
