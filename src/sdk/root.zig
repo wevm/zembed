@@ -3483,6 +3483,28 @@ pub const Sandbox = struct {
             const dispatcher: guest = .{ .files = self, .scratch = arena.allocator(), .size = volume.max_file, .host = true };
             try dispatcher.dispatch(op, input, out);
         }
+
+        /// Run `writeFile` or `appendFile` with `data` as the bytes, or `readFile` with the raw
+        /// bytes as the reply, as `hostCall` does. No byte crosses as JSON.
+        pub fn hostBytes(self: Files, gpa: Allocator, name: []const u8, input: []const u8, data: []const u8, out: *Io.Writer) !void {
+            const op = std.meta.stringToEnum(guest.Action, name) orelse return error.Unsupported;
+            switch (op) {
+                .writeFile, .appendFile => {},
+                .readFile => if (data.len != 0) return error.Unsupported,
+                else => return error.Unsupported,
+            }
+            var arena = Arena.init(gpa);
+            defer arena.deinit();
+            const dispatcher: guest = .{
+                .files = self,
+                .scratch = arena.allocator(),
+                .size = volume.max_file,
+                .host = true,
+                .binary = true,
+                .payload = data,
+            };
+            try dispatcher.dispatch(op, input, out);
+        }
         pub const File = struct {
             path: []const u8,
             version: Version,

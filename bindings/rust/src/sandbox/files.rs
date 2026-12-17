@@ -617,17 +617,7 @@ impl Files {
                 json!({ "offset": offset, "length": length }),
             );
         }
-        let data = self.call("readFile", &input)?;
-        Ok(data
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .filter_map(Value::as_u64)
-                    .filter_map(|b| u8::try_from(b).ok())
-                    .collect()
-            })
-            .unwrap_or_default())
+        self.handle.fs_bytes("readFile", &input.to_string(), &[])
     }
 
     /// Decode the whole file as Node does, replacing invalid UTF-8 with U+FFFD.
@@ -667,8 +657,8 @@ impl Files {
     /// # Errors
     /// Rejects closed or denied writes, absent parents and exhausted capacity.
     pub fn append_file(&self, bytes: &[u8], data: &[u8]) -> Result<Commit, HostError> {
-        let input = json!({ "path": path(bytes), "data": data });
-        Ok(Commit::parse(&self.call("appendFile", &input)?))
+        let input = json!({ "path": path(bytes) });
+        self.write("appendFile", &input, data)
     }
 
     /// Create or unconditionally replace a file.
@@ -680,8 +670,14 @@ impl Files {
             Mode::Replace => "replace",
             Mode::Upsert => "upsert",
         };
-        let input = json!({ "path": path(bytes), "data": data, "mode": mode });
-        Ok(Commit::parse(&self.call("writeFile", &input)?))
+        let input = json!({ "path": path(bytes), "mode": mode });
+        self.write("writeFile", &input, data)
+    }
+
+    // The bytes cross the core raw, beside the JSON options.
+    fn write(&self, action: &str, input: &Value, data: &[u8]) -> Result<Commit, HostError> {
+        let reply = self.handle.fs_bytes(action, &input.to_string(), data)?;
+        Ok(Commit::parse(&crate::native::json(&reply)))
     }
 
     /// Create a new file or replace a whole observed file.

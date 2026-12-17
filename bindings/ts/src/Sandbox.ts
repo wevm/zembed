@@ -647,18 +647,22 @@ function fsCall(handle: Handle, action: string, input: Record<string, unknown>) 
   return bytes.length ? decode(bytes) : null
 }
 
+// File bytes cross the core raw: a write's payload as its own argument, a read's reply as is.
+function fsBytes(handle: Handle, action: string, input: Record<string, unknown>, data: Uint8Array) {
+  const { core } = handle.machine
+  const { bytes, status } = core.with([action, JSON.stringify(input), data], (name, text, raw) =>
+    core.buffer((out) => core.exports.zembed_sandbox_fs_bytes(handle.raw, name, text, raw!, out)),
+  )
+  check(status)
+  return bytes
+}
+
 const encoder = new TextEncoder()
 
 function path(value: Bytes) {
   if (value instanceof Uint8Array) return new TextDecoder().decode(value)
   if (typeof value !== 'string') throw new HostError('unsupported')
   return value
-}
-
-function data(value: Bytes) {
-  if (typeof value === 'string') return value
-  if (!(value instanceof Uint8Array)) throw new HostError('unsupported')
-  return [...value]
 }
 
 function seconds(time: number | Date) {
@@ -678,13 +682,22 @@ function files(handle: Handle): Files {
     live(handle)
     return call(machine, () => fsCall(handle, action, input))
   }
+  // A string writes as text, and a byte array writes through the raw channel.
+  const write = async (action: string, input: Record<string, unknown>, value: Bytes) => {
+    if (typeof value === 'string') return bytePaths(await fs(action, { ...input, data: value }))
+    if (!(value instanceof Uint8Array)) throw new HostError('unsupported')
+    // The constructor reads the internal slots, so no getter on the caller's array runs.
+    const bytes = new Uint8Array(value)
+    live(handle)
+    const reply = await call(machine, () => fsBytes(handle, action, input, bytes))
+    return bytePaths(decode(reply))
+  }
   const done = async (pending: Promise<unknown>) => {
     await pending
   }
   return {
     access: (p) => done(fs('access', { path: p })),
-    appendFile: async (p, d) =>
-      bytePaths(await fs('appendFile', { data: data(d), path: path(p) })) as never,
+    appendFile: async (p, d) => (await write('appendFile', { path: path(p) }, d)) as never,
     chmod: (p, mode) => done(fs('chmod', { mode, path: p })),
     chown: (p, uid, gid) => done(fs('chown', { gid, path: p, uid })),
     copyFile: (p, dest, options = {}) => done(fs('copyFile', { ...options, dest, path: p })),
@@ -713,8 +726,11 @@ function files(handle: Handle): Files {
       // The core reads a 64-bit offset. Past 2^53 no file reaches, so the read is empty.
       const offset = range && (range.offset > 2n ** 53n ? 2 ** 53 : Number(range.offset))
       const input = range && { length: range.length, offset }
-      const bytes = await fs('readFile', { encoding: 'buffer', path: path(p), range: input })
-      return Uint8Array.from(bytes as number[]) as never
+      const read = { encoding: 'buffer', path: path(p), range: input }
+      live(handle)
+      return (await call(machine, () =>
+        fsBytes(handle, 'readFile', read, new Uint8Array()),
+      )) as never
     },
     readlink: async (p) => (await fs('readlink', { path: p })) as string,
     readText: async (p, options = {}) => (await fs('readText', { ...options, path: p })) as never,
@@ -732,9 +748,7 @@ function files(handle: Handle): Files {
     utimes: (p, atime, mtime) =>
       done(fs('utimes', { atime: seconds(atime), mtime: seconds(mtime), path: p })),
     writeFile: async (p, d, options) =>
-      bytePaths(
-        await fs('writeFile', { data: data(d), mode: options?.mode ?? 'upsert', path: path(p) }),
-      ) as never,
+      (await write('writeFile', { mode: options?.mode ?? 'upsert', path: path(p) }, d)) as never,
     writeText: async (target, text) => {
       if (typeof text !== 'string' || !text.isWellFormed()) throw new HostError('invalid-text')
       return (await fs(

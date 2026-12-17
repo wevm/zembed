@@ -19,6 +19,10 @@ pub fn Guest(comptime Files: type) type {
         /// A host call reads each commit's path and version, and a write's commit. Guests read
         /// only the status, as the declarations state.
         host: bool = false,
+        /// A binary host call carries a write's bytes in `payload` and replies to a byte read
+        /// with the raw bytes, so no byte crosses the core as JSON.
+        binary: bool = false,
+        payload: Bytes = "",
 
         pub const Action = enum {
             access,
@@ -230,6 +234,7 @@ pub fn Guest(comptime Files: type) type {
                     try strict(gpa, input, &.{ "encoding", "range" }, false);
                     const r = try parse(Read, gpa, input, .{});
                     const data = try self.read(r.path, r.range);
+                    if (self.binary) return out.writeAll(data);
                     if (r.encoding == null or r.encoding == .buffer)
                         return send(data, .{ .emit_strings_as_arrays = true }, out);
                     return send(try self.utf8(data), .{}, out);
@@ -279,8 +284,18 @@ pub fn Guest(comptime Files: type) type {
                 flag: ?Flag = null,
                 mode: @FieldType(Files.Write, "mode") = .upsert,
             };
+            // A binary call names no `data`, so a payload never mixes with JSON bytes.
+            const Binary = struct {
+                path: Bytes,
+                flag: ?Flag = null,
+                mode: @FieldType(Files.Write, "mode") = .upsert,
+            };
             try strict(self.scratch, input, &.{ "flag", "mode" }, true);
-            const r = try parse(Write, self.scratch, input, .{});
+            const r: Write = if (self.binary) binary: {
+                const b = try parse(Binary, self.scratch, input, .{});
+                break :binary .{ .path = b.path, .data = self.payload, .flag = b.flag, .mode = b.mode };
+            } else try parse(Write, self.scratch, input, .{});
+            assert(self.binary or self.payload.len == 0);
             const flag: Flag = r.flag orelse if (action == .appendFile) .a else .w;
             const result = switch (flag) {
                 .a, .@"a+" => try self.files.appendFile(.{ .path = r.path, .data = r.data }),

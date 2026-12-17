@@ -307,6 +307,7 @@ const api =
     \\void zembed_sandbox_release(zembed_sandbox *view);
     \\int32_t zembed_sandbox_declarations(zembed_sandbox *view, zembed_buf *out);
     \\int32_t zembed_sandbox_fs(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_buf *out);
+    \\int32_t zembed_sandbox_fs_bytes(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_str data, zembed_buf *out);
     \\int32_t zembed_sandbox_sh(zembed_sandbox *view, zembed_str source, zembed_buf *out);
     \\int32_t zembed_sandbox_exec(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);
     \\int32_t zembed_sandbox_invoke(zembed_sandbox *view, zembed_str name, zembed_str input, zembed_job **out);

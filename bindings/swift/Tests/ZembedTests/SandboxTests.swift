@@ -145,6 +145,16 @@ final class Recorder: @unchecked Sendable {
   #expect(throws: (any Error).self) { try other.fs.readFile("notes.txt", encoding: "utf8") }
 }
 
+@Test func fileBytesCrossTheCoreRaw() async throws {
+  let sandbox = try Sandbox.createLite(Create(tools: [fs()]))
+  // Invalid UTF-8 and every byte value survive a write, an append and a read.
+  let bytes: [UInt8] = Array(0...255) + [0xff, 0xfe]
+  try sandbox.fs.writeFile("blob", bytes: bytes)
+  try sandbox.fs.appendFile("blob", bytes: [0xc3])
+  #expect(try sandbox.fs.readFile("blob") == bytes + [0xc3])
+  #expect(try sandbox.fs.stat("blob").size == 259)
+}
+
 @Test func capabilitiesReportTheViewsGrants() async throws {
   let sandbox = try Sandbox.create(
     Create(tools: [javascript(), tool("ledger").action("total") { _, _ in .null }], fuel: 1_000_000))

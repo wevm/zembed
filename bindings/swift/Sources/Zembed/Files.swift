@@ -89,9 +89,19 @@ public struct Files: Sendable {
     return Json(parsing: Data(bytes)) ?? .null
   }
 
+  /// File bytes cross the core raw: a write's payload beside its options, a read's reply as is.
+  private func bytes(_ action: String, _ input: Json, _ data: [UInt8]) throws -> [UInt8] {
+    try Core.with(action) { name in
+      try Core.with(input.text) { text in
+        try Core.with(data) { raw in
+          try Core.buffer { zembed_sandbox_fs_bytes(handle.raw, name, text, raw, $0) }
+        }
+      }
+    }
+  }
+
   public func readFile(_ path: String) throws -> [UInt8] {
-    let json = try call("readFile", ["path": .string(path), "encoding": "buffer"])
-    return (json.array ?? []).map { UInt8($0.number ?? 0) }
+    try bytes("readFile", ["path": .string(path), "encoding": "buffer"], [])
   }
 
   /// Reads a whole file as UTF-8.
@@ -136,12 +146,15 @@ public struct Files: Sendable {
   }
 
   public func writeFile(_ path: String, bytes: [UInt8], mode: WriteMode = .upsert) throws {
-    let data = Json.array(bytes.map { .number(Double($0)) })
-    try call("writeFile", ["path": .string(path), "data": data, "mode": .string(mode.rawValue)])
+    _ = try self.bytes("writeFile", ["path": .string(path), "mode": .string(mode.rawValue)], bytes)
   }
 
   public func appendFile(_ path: String, _ text: String) throws {
     try call("appendFile", ["path": .string(path), "data": .string(text)])
+  }
+
+  public func appendFile(_ path: String, bytes: [UInt8]) throws {
+    _ = try self.bytes("appendFile", ["path": .string(path)], bytes)
   }
 
   public func stat(_ path: String) throws -> Stat { Stat(try call("stat", ["path": .string(path)])) }

@@ -441,6 +441,14 @@ export fn zembed_sandbox_fs(handle: *Handle, action: Str, input: Str, out: *Buf)
     return written(&writer, out);
 }
 
+export fn zembed_sandbox_fs_bytes(handle: *Handle, action: Str, input: Str, data: Str, out: *Buf) i32 {
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    handle.files().hostBytes(gpa, action.slice(), input.slice(), data.slice(), &writer.writer) catch |err|
+        return status(err);
+    return written(&writer, out);
+}
+
 export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *Buf) i32 {
     var result = handle.shell().exec(source.slice()) catch |err| return status(err);
     defer result.deinit();

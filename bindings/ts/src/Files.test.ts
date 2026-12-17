@@ -609,8 +609,15 @@ describe('scope', () => {
     })
     expect(await os.fs.readdir('.')).toStrictEqual(['a'])
     expect(await os.fs.readFile('a', 'utf8')).toBe('A')
-    // The core parses each 16 MiB write as JSON before it refuses the size.
-  }, 30_000)
+    // Bytes cross raw, so a write of exactly 16 MiB lands whole, with its first and last byte.
+    const full = new Uint8Array(16 << 20).fill(0xff)
+    full[0] = 0
+    await os.fs.writeFile('full', full)
+    const read = await os.fs.readFile('full')
+    expect(read.length).toBe(16 << 20)
+    expect(read[0]).toBe(0)
+    expect(read[(16 << 20) - 1]).toBe(0xff)
+  })
 })
 
 describe('cp', () => {

@@ -100,6 +100,13 @@ unsafe extern "C" {
     fn zembed_sandbox_release(view: *mut c_void);
     fn zembed_sandbox_declarations(view: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_sandbox_fs(view: *mut c_void, action: Str, input: Str, out: *mut Buf) -> i32;
+    fn zembed_sandbox_fs_bytes(
+        view: *mut c_void,
+        action: Str,
+        input: Str,
+        data: Str,
+        out: *mut Buf,
+    ) -> i32;
     fn zembed_sandbox_sh(view: *mut c_void, source: Str, out: *mut Buf) -> i32;
     fn zembed_sandbox_exec(
         view: *mut c_void,
@@ -242,7 +249,7 @@ fn filled(call: impl FnOnce(*mut Buf) -> i32) -> (i32, Vec<u8>) {
     (code, out.take())
 }
 
-fn json(bytes: &[u8]) -> Value {
+pub(crate) fn json(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap_or(Value::Null)
 }
 
@@ -610,6 +617,27 @@ impl Handle {
         });
         check(code)?;
         Ok(json(&out))
+    }
+
+    /// Write `data` raw for `writeFile` and `appendFile`, or return a `readFile`'s raw bytes.
+    pub(crate) fn fs_bytes(
+        &self,
+        action: &str,
+        input: &str,
+        data: &[u8],
+    ) -> Result<Vec<u8>, HostError> {
+        // SAFETY: The handle is live, and every slice outlives the call.
+        let (code, out) = filled(|out| unsafe {
+            zembed_sandbox_fs_bytes(
+                self.ptr(),
+                Str::of(action.as_bytes()),
+                Str::of(input.as_bytes()),
+                Str::of(data),
+                out,
+            )
+        });
+        check(code)?;
+        Ok(out)
     }
 
     pub(crate) fn sh(&self, source: &str) -> Result<Value, HostError> {
