@@ -3591,6 +3591,14 @@ pub const Shell = struct {
                 return sh.push(.{ .list = .{ .cmds = body } });
             },
             .function => |f| {
+                // bash's valid_function_word refuses a name with an expansion or a quote.
+                if (std.mem.findAny(u8, f.name, "$'\"\\`") != null) {
+                    sh.report("`{s}': not a valid identifier", .{f.name});
+                    const exits = sh.env.options.posix and !sh.env.options.interactive;
+                    sh.status = if (exits) 2 else 1;
+                    if (exits) sh.unwind = .{ .kind = .exit };
+                    return sh.pop();
+                }
                 const old = sh.env.functions.get(f.name);
                 if (old != null and old.?.readonly) {
                     sh.report("{s}: readonly function", .{f.name});
