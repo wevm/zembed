@@ -770,13 +770,15 @@ fn search(r: *Run, data: Bytes, name: ?Bytes) Error!u64 {
 const Anchor = struct { text: Bytes, starts: bool };
 
 /// The anchor of a search over the whole input, when one can find the selected lines: no
-/// inverted match, context or case folding.
+/// context, and no case folding of a regex. An inverted match takes it without `-o`, `-m`
+/// or colors, so the lines between two anchors print as they are.
 fn anchor(r: *Run) ?Anchor {
     const o = r.o;
     const m = r.m;
     assert(o.before <= max_len);
     // A context option prints group separators even at zero lines, as `-A0` does.
-    if (o.invert or o.context or o.before != 0 or o.after != 0 or m.none) return null;
+    if (o.context or o.before != 0 or o.after != 0 or m.none) return null;
+    if (o.invert and (o.only or o.max != null or r.colors != null)) return null;
     if (o.fold and m.re != null) return null;
     const found: Anchor = blk: {
         if (m.re) |re| {
@@ -818,15 +820,24 @@ fn scanLines(r: *Run, body: Bytes, name: ?Bytes, at: Anchor, st: *Scan) Error!vo
     while (pos <= body.len) {
         if (o.max) |max| if (st.count >= max) break;
         const found = if (o.fold) scan.findFold(body, pos, text) else scan.find(body, pos, text);
-        const hit = found orelse break;
+        const hit = found orelse {
+            // No line past `pos` holds the anchor, so `-v` selects them all.
+            const rest: Lines = .{ .from = pos, .to = @intCast(body.len) };
+            if (o.invert) try invertSpan(r, body, rest, name, st, &k, &counted);
+            break;
+        };
         const start = scan.after(body, pos, hit, delim);
         const end: u32 = @intCast(std.mem.findScalarPos(u8, body, hit, delim) orelse body.len);
         assert(start <= hit);
+        if (o.invert and start > pos) {
+            try invertSpan(r, body, .{ .from = pos, .to = start - 1 }, name, st, &k, &counted);
+        }
         pos = end + 1;
         const line = body[start..end];
         // No match starts before the first occurrence of a text that every match starts with.
         const from = if (at.starts) hit - start else 0;
-        if (!exact and !try r.m.has(line, from)) continue;
+        const matched = exact or try r.m.has(line, from);
+        if (matched == o.invert) continue;
         st.count += 1;
         if (quiet) continue;
         if (o.number) k += scan.count(body[counted..start], delim);
@@ -842,6 +853,49 @@ fn scanLines(r: *Run, body: Bytes, name: ?Bytes, at: Anchor, st: *Scan) Error!vo
     }
     if (o.number) st.lines = k + scan.count(body[counted..], delim) + 1;
     st.base += @intCast(body.len + 1);
+}
+
+/// A run of whole lines in a buffer: from `from` to the delimiter or end at `to`.
+const Lines = struct { from: u32, to: u32 };
+
+/// The lines of `body` from `span.from` to the delimiter at `span.to`, none of which holds
+/// the anchor, so `-v` selects every one. Without a prefix they print as one copy.
+fn invertSpan(
+    r: *Run,
+    body: Bytes,
+    span: Lines,
+    name: ?Bytes,
+    st: *Scan,
+    k: *u32,
+    counted: *u32,
+) Error!void {
+    assert(span.from <= span.to);
+    assert(span.to <= body.len);
+    const o = r.o;
+    const a = r.sh.alloc();
+    const delim: u8 = if (o.null_data) 0 else '\n';
+    const lines = body[span.from..span.to];
+    st.count += scan.count(lines, delim) + 1;
+    if (o.quiet or o.count or o.list != 0) return;
+    r.printed = true;
+    if (name == null and !o.number and !o.byte_offset) {
+        try r.out.ensureUnusedCapacity(a, lines.len + 1);
+        r.out.appendSliceAssumeCapacity(lines);
+        r.out.appendAssumeCapacity(delim);
+        return;
+    }
+    var at = span.from;
+    for (0..lines.len + 1) |_| {
+        const found = std.mem.findScalarPos(u8, body[0..span.to], at, delim);
+        const end: u32 = @intCast(found orelse span.to);
+        if (o.number) k.* += scan.count(body[counted.*..at], delim);
+        counted.* = at;
+        try prefix(r, name, k.* + 1, st.base + at, ':');
+        try r.out.appendSlice(a, body[at..end]);
+        try r.out.append(a, delim);
+        if (end >= span.to) break;
+        at = end + 1;
+    }
 }
 
 /// The bytes a chunked search asks the volume for at once, which stay in cache between
