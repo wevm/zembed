@@ -75,6 +75,11 @@ pub fn unary(sh: *Shell, name: Bytes, op: Bytes, arg: Bytes) Error!bool {
     }
     // A file test of the empty string names no file.
     if (arg.len == 0) return false;
+    if (std.mem.startsWith(u8, arg, "/dev/") and std.mem.findScalar(u8, "aeprw", op[1]) != null) {
+        if (std.mem.startsWith(u8, arg, "/dev/fd/") or sh.openFd(arg) != null) {
+            return fdTest(sh.openFd(arg) orelse return false, op[1]);
+        }
+    }
     switch (op[1]) {
         'c' => return std.mem.eql(u8, arg, "/dev/null") or std.mem.eql(u8, arg, "/dev/zero") or
             std.mem.eql(u8, arg, "/dev/urandom") or std.mem.eql(u8, arg, "/dev/random"),
@@ -109,6 +114,18 @@ pub fn unary(sh: *Shell, name: Bytes, op: Bytes, arg: Bytes) Error!bool {
         'S' => mode & files.mode_type == 0o140000,
         'b' => mode & files.mode_type == 0o060000,
         else => false,
+    };
+}
+
+/// A file test of a descriptor that `/dev/fd/N` names, which exists while it is open.
+fn fdTest(open: interp.Open, op: u8) bool {
+    assert(op != 0);
+    assert(std.mem.findScalar(u8, "aeprw", op) != null);
+    return switch (op) {
+        'r' => open != .out,
+        'w' => open != .in,
+        'p' => open == .in and open.in.pipe,
+        else => true,
     };
 }
 

@@ -945,7 +945,7 @@ fn targets(st: *State, out: *std.ArrayList(Target)) Error!void {
         } else if (sh.isDir(a, p)) {
             st.with_name = true;
             try walkRoot(st, out, p, p);
-        } else if (sh.exists(a, p)) {
+        } else if (sh.exists(a, p) or sh.openFd(p) != null) {
             try out.append(a, .{ .shown = p, .path = p, .explicit = true });
         } else {
             // ripgrep names the operation when the path is the only one. `-q` keeps messages.

@@ -135,6 +135,8 @@ pub const In = struct {
     /// The input a shell reads its program from. A host command or a utility, which may
     /// not read it, leaves its position where the parser put it.
     feed: bool = false,
+    /// A pipe that a process substitution or a coprocess reads, which `test -p` reports.
+    pipe: bool = false,
 };
 
 pub const Open = union(enum) { out: *Out, in: *In, both: struct { in: *In, out: *Out } };
@@ -1917,7 +1919,7 @@ pub const Shell = struct {
         var fd: u32 = 63;
         while (fd > 10 and sh.env.fds[fd] != null) fd -= 1;
         const in = sh.gpa.create(In) catch return sh.gpa.free(data);
-        in.* = .{ .data = data };
+        in.* = .{ .data = data, .pipe = true };
         sh.persist.append(sh.gpa, .{ .in = in }) catch {
             sh.gpa.destroy(in);
             return sh.gpa.free(data);
@@ -1987,7 +1989,7 @@ pub const Shell = struct {
         var fd: u32 = 63;
         while (fd > 10 and sh.env.fds[fd] != null) fd -= 1;
         const in = sh.gpa.create(In) catch return sh.gpa.free(data);
-        in.* = .{ .data = data };
+        in.* = .{ .data = data, .pipe = true };
         sh.persist.append(sh.gpa, .{ .in = in }) catch {
             sh.gpa.destroy(in);
             return sh.gpa.free(data);
@@ -3374,6 +3376,16 @@ pub const Shell = struct {
         }
         if (sh.isDir(sh.alloc(), path)) return error.IsDirectory;
         _ = try sh.fileOp(if (append) .append else .put, path, data);
+    }
+
+    /// The open descriptor that `/dev/fd/N`, `/dev/stdin`, `/dev/stdout` or `/dev/stderr`
+    /// names, or null for another path or a closed descriptor.
+    pub fn openFd(sh: *Shell, path: Bytes) ?Open {
+        assert(sh.frames.items.len <= max_frames);
+        assert(path.len <= max_len);
+        const fd = devFd(path) orelse return null;
+        if (fd >= max_fd) return null;
+        return sh.env.fds[fd];
     }
 
     fn devFd(path: Bytes) ?u32 {
