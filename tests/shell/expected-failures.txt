@@ -168,8 +168,6 @@ oils/vars-special/15 stdout
 oils/whitespace/0 status
 oils/whitespace/1 stdout
 oils/whitespace/3 status
-brush/brush/cli/29 status
-brush/brush/cli/32 status
 brush/brush/completion/0 stdout
 brush/brush/completion/1 status,stdout
 brush/brush/external_commands/10 status,stdout
@@ -178,10 +176,7 @@ brush/brush/help/0 stdout
 brush/brush/help/1 stdout
 brush/brush/help/2 stdout
 brush/brush/help/3 stdout
-brush/compat/arguments/23 status
-brush/compat/arguments/77 status,stdout
-brush/compat/arguments/78 status,stdout
-brush/compat/arguments/92 stdout
+brush/compat/arguments/77 stdout
 brush/compat/arguments/94 stdout
 brush/compat/arithmetic/36 stdout
 brush/compat/arithmetic/42 status,stdout

@@ -4605,6 +4605,12 @@ pub const Shell = struct {
             if (leading and !is_long and (f.help or f.version)) return sh.usageLaunch(args, f);
             leading = leading and is_long;
             const pair = std.mem.eql(u8, arg, "-O") or std.mem.eql(u8, arg, "+O");
+            const set_pair = std.mem.eql(u8, arg, "-o") or std.mem.eql(u8, arg, "+o");
+            // Without a name, -o and -O list the options, as shell.c's parse_shell_options.
+            if ((pair or set_pair) and i + 1 >= args.len) {
+                try builtins.listInvocation(sh, pair, arg[0] == '+');
+                continue;
+            }
             if (pair and i + 1 < args.len) {
                 if (!builtins.shoptKnown(args[i + 1])) {
                     sh.report("{s}: invalid shell option name", .{args[i + 1]});
@@ -4658,7 +4664,8 @@ pub const Shell = struct {
             'c' => f.command = "",
             's' => f.from_stdin = true,
             'i' => sh.env.options.interactive = true,
-            'l', 'D', 'r' => {},
+            'r' => sh.env.options.restricted = arg[0] == '-',
+            'l', 'D' => {},
             'o' => {
                 i.* += 1;
                 const option = if (i.* < args.len) args[i.*] else "";
@@ -4756,7 +4763,9 @@ pub const Shell = struct {
                 .{ sh.env.arg0, args[i], ioMessage(e) },
             );
             try sh.write(2, text);
-            return null;
+            // bash ends with 127, or with 1 under -e, when it cannot open the script.
+            out.fail = if (out.options.errexit) 1 else 127;
+            return out;
         };
         // bash's check_binary_file refuses a NUL in the first line of its first 80 bytes.
         const head = out.src[0..@min(out.src.len, 80)];

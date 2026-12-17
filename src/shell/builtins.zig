@@ -1283,6 +1283,15 @@ fn listOptions(sh: *Shell, plus: bool) Error!void {
     }
 }
 
+/// Lists the options as `bash -o` or `bash +o` with no name does, or the shell options as
+/// `bash -O` or `bash +O` does.
+pub fn listInvocation(sh: *Shell, shell_options: bool, plus: bool) Error!void {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(shopt_names.len > 0);
+    if (!shell_options) return listOptions(sh, plus);
+    for (shopt_names) |name| try shoptLine(sh, name, shoptGet(sh, name), plus);
+}
+
 const set_usage = "set: usage: set [-abefhkmnptuvxBCEHPT] [-o option-name] [--] [-] [arg ...]";
 
 /// Whether `set`'s option scan stops at a word, as bash's NOTOPT reads it.
