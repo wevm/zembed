@@ -848,6 +848,8 @@ fn operator(spec: Spec, rest: Bytes) ?Spec {
             s.arg = s.arg[0 .. from + slash];
         }
     } else if (std.mem.eql(u8, s.op, ":")) {
+        // bash refuses `${s:}`, a substring with no offset at all.
+        if (s.arg.len == 0) return null;
         if (topSplit(s.arg, ':')) |colon| {
             s.arg2 = s.arg[colon + 1 ..];
             s.arg = s.arg[0..colon];
