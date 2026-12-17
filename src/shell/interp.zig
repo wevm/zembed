@@ -2546,6 +2546,8 @@ pub const Shell = struct {
         if (p.ending) return sh.endProgram();
         // A sourced file that ran its RETURN trap ends, also after `return`.
         if (p.returned) return sh.pop();
+        // `set -t` ends the shell after it reads and runs one command (bash's onecmd).
+        if (p.started and p.kind == .main and sh.env.options.onecmd) return sh.endProgram();
         if (p.started and p.parser.lex.src.ptr == p.src.ptr) {
             _ = p.arena.reset(.retain_capacity);
             p.parser.blocks = .empty;
