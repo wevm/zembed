@@ -3006,6 +3006,9 @@ pub const Shell = struct {
             if (t.*) |old| sh.gpa.free(old);
             t.* = null;
         };
+        // A command substitution keeps set -e only under inherit_errexit or POSIX mode.
+        const keeps = sh.env.options.inherit_errexit or sh.env.options.posix;
+        if (!psub and !keeps) sh.env.options.errexit = false;
         try sh.pushProgram(text, .sub);
     }
     /// Starts `${ cmd; }` or `${| cmd; }` in the shell itself, with a function's scope for
