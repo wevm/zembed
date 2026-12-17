@@ -224,12 +224,24 @@ fn find(vm: *Vm, d: u32, key: Value, hash_in: i64) Err!?u32 {
             const at = s - 1;
             if (e[at * 3].asSmall() == hash) {
                 const k = e[at * 3 + 1];
-                if (k == key or (try ops.eqNative(vm, k, key)) == true) return at;
+                if (k == key) return at;
+                const eq = try ops.eqNative(vm, k, key);
+                if (eq == true) return at;
+                if (eq == null) vm.eq_deferred = true;
             }
         }
         perturb >>= 5;
         i = (i * 5 + perturb + 1) & mask;
     }
+}
+
+/// Store `value` under `key` unless a key of the same hash needs a Python `__eq__` to tell,
+/// and report whether it stored. A false return leaves the dict unchanged.
+pub fn dictSetIfNative(vm: *Vm, d: u32, key: Value, value: Value, hash: i64) Err!bool {
+    vm.eq_deferred = false;
+    if (dictLen(vm, d) != 0 and try find(vm, d, key, fold(hash)) == null and vm.eq_deferred) return false;
+    try dictSetHashed(vm, d, key, value, hash);
+    return true;
 }
 
 /// The key equal to the string `bytes` with hash `h`, for interning without a new cell.
@@ -282,6 +294,7 @@ pub fn dictGetHashed(vm: *Vm, d: u32, key: Value, hash_in: i64) Err!?Value {
 }
 
 pub fn dictDeleteHashed(vm: *Vm, d: u32, key: Value, hash_in: i64) Err!bool {
+    touch(vm, d);
     const hash = fold(hash_in);
     if (dictLen(vm, d) == 0) return false;
     const at = try find(vm, d, key, hash) orelse return false;
@@ -307,7 +320,13 @@ pub fn dictGetAny(vm: *Vm, d: u32, key: Value) Err!?Value {
     return dictGet(vm, d, key);
 }
 
+/// Clears the attribute cache when `d` is a class's dict.
+inline fn touch(vm: *Vm, d: u32) void {
+    if (vm.heap.header(d).flags & heap_mod.class_dict != 0) vm.attr_epoch +%= 1;
+}
+
 pub fn dictSetHashed(vm: *Vm, d: u32, key: Value, value: Value, hash_in: i64) Err!void {
+    touch(vm, d);
     const hash = fold(hash_in);
     if (try find(vm, d, key, hash)) |at| {
         entries(vm, d)[at * 3 + 2] = value;
@@ -335,6 +354,7 @@ pub fn dictSet(vm: *Vm, d: u32, key: Value, value: Value) Err!void {
 }
 
 pub fn dictDelete(vm: *Vm, d: u32, key: Value) Err!bool {
+    touch(vm, d);
     if (dictLen(vm, d) == 0) return false;
     const hash = try nativeHash(vm, key);
     const at = try find(vm, d, key, hash) orelse return false;
@@ -394,6 +414,7 @@ pub fn copyDict(vm: *Vm, d: u32) Err!Value {
 }
 
 pub fn dictClear(vm: *Vm, d: u32) void {
+    touch(vm, d);
     vm.heap.field(d, D.used).* = Value.small(0).?;
     vm.heap.field(d, D.count).* = Value.small(0).?;
     vm.heap.field(d, D.entries).* = .none;

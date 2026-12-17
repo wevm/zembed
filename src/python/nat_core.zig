@@ -48,6 +48,10 @@ pub const entries = [_]Entry{
     .{ .owner = .{ .class = .type }, .name = "__new__", .func = typeNew, .kind = .static, .min = 1 },
     .{ .owner = .{ .class = .type }, .name = "__init__", .func = typeInit },
     .{ .owner = .{ .class = .type }, .name = "__call__", .func = typeCall },
+    .{ .owner = .{ .class = .function }, .name = "__call__", .func = selfCall },
+    .{ .owner = .{ .class = .method }, .name = "__call__", .func = selfCall },
+    .{ .owner = .{ .class = .builtin_function }, .name = "__call__", .func = selfCall },
+    .{ .owner = .{ .class = .method_descriptor }, .name = "__call__", .func = selfCall },
     .{ .owner = .{ .class = .type }, .name = "__repr__", .func = typeRepr },
     .{ .owner = .{ .class = .type }, .name = "mro", .func = typeMro },
     .{ .owner = .{ .class = .type }, .name = "__name__", .func = typeName, .kind = .property },
@@ -369,6 +373,16 @@ fn typeCall(vm: *Vm, a: Args) Err!Value {
     const pos = try call_mod.scratch(vm, &buf, n);
     for (pos, 0..) |*p, i| p.* = a.at(i + 1);
     return tail(vm, try call_mod.callClassDirect(vm, cls.asRef(), .{ .pos = pos, .names = a.names, .kw = a.kw }));
+}
+
+/// `__call__` of a function, method or builtin: call the receiver with the other arguments.
+fn selfCall(vm: *Vm, a: Args) Err!Value {
+    if (a.count() == 0) return vm.typeError("descriptor '__call__' needs an argument", .{});
+    var buf: [64]Value = undefined;
+    const n: u32 = @intCast(a.count() - 1);
+    const pos = try call_mod.scratch(vm, &buf, n);
+    for (pos, 0..) |*p, i| p.* = a.at(i + 1);
+    return tail(vm, try call_mod.prepareWith(vm, a.at(0), .empty, .{ .pos = pos, .names = a.names, .kw = a.kw }));
 }
 
 fn typeRepr(vm: *Vm, a: Args) Err!Value {
@@ -1002,6 +1016,22 @@ fn classDictDel(vm: *Vm, a: Args) Err!Value {
 
 fn classDictSet(vm: *Vm, a: Args) Err!Value {
     const cls = a.at(0).asRef();
+    // A prelude helper installed as a method takes the method's name, so it pickles, reprs
+    // and introspects as the builtin method it stands for.
+    const wrapped = a.at(2).isRef() and (vm.heap.kind(a.at(2).asRef()) == .classmethod or vm.heap.kind(a.at(2).asRef()) == .staticmethod);
+    const f = if (wrapped) vm.heap.field(a.at(2).asRef(), 0).* else a.at(2);
+    if (f.isRef() and vm.heap.kind(f.asRef()) == .function and a.at(1).isRef() and vm.heap.kind(a.at(1).asRef()) == .str) {
+        const old = vm.heap.field(f.asRef(), vm_mod.Fn.name).*;
+        const was = if (old.isRef() and vm.heap.kind(old.asRef()) == .str) text.slice(vm, old) else "";
+        const key = text.slice(vm, a.at(1));
+        if (was.len > 0 and (was[0] == '_' or was[0] == '<') and !std.mem.eql(u8, was, key)) {
+            var buf: [256]u8 = undefined;
+            const q = std.fmt.bufPrint(&buf, "{s}.{s}", .{ object.className(vm, cls), key }) catch key;
+            const qs = try text.newStr(vm, q);
+            vm.heap.field(f.asRef(), vm_mod.Fn.name).* = a.at(1);
+            vm.heap.field(f.asRef(), vm_mod.Fn.qualname).* = qs;
+        }
+    }
     try coll.dictSet(vm, vm.heap.field(cls, K.dict).asRef(), a.at(1), a.at(2));
     object.noteSpecialPublic(vm, cls, a.at(1));
     return .none;

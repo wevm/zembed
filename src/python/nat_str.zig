@@ -1201,3 +1201,89 @@ fn bytearraySet(vm: *Vm, a: Args) Err!Value {
     seq.bytearraySetLen(vm, ba_v, n);
     return .none;
 }
+
+/// `fmt % args` for the common specs, or null to leave the rest to the prelude's `_percent`:
+/// flags `-` and `0`, a width, and the conversions `s`, `d`, `i`, `x`, `X` and `o` on exact
+/// strings and ints, with exactly as many items as specs. The result equals `_percent`'s.
+pub fn percentFast(vm: *Vm, fmt_v: Value, args: Value) Err!?Value {
+    assert(text.isStr(vm, fmt_v));
+    const single = [1]Value{args};
+    const items: []const Value = if (args.isRef() and vm.heap.kind(args.asRef()) == .tuple and
+        object.classOf(vm, args) == vm.class(.tuple)) object.tupleItems(vm, args.asRef()) else if (exactInt(vm, args) or text.isExactStr(vm, args)) &single else return null;
+    var out = text.Buf.init(vm);
+    defer out.deinit();
+    var body = text.Buf.init(vm);
+    defer body.deinit();
+    var ai: usize = 0;
+    var i: usize = 0;
+    // The format is read through `text.slice` again after each allocation, which may move it.
+    while (i < text.slice(vm, fmt_v).len) {
+        const fmt = text.slice(vm, fmt_v);
+        const j = std.mem.indexOfScalarPos(u8, fmt, i, '%') orelse {
+            try out.add(fmt[i..]);
+            break;
+        };
+        try out.add(text.slice(vm, fmt_v)[i..j]);
+        i = j + 1;
+        var left = false;
+        var zero = false;
+        while (i < fmt.len and (fmt[i] == '-' or fmt[i] == '0')) : (i += 1) {
+            if (fmt[i] == '-') left = true else zero = true;
+        }
+        var width: usize = 0;
+        const digits_at = i;
+        while (i < fmt.len and fmt[i] >= '0' and fmt[i] <= '9') : (i += 1) width = width * 10 + (fmt[i] - '0');
+        if (i - digits_at > 4 or i >= fmt.len) return null;
+        const conv = fmt[i];
+        i += 1;
+        if (conv == '%') {
+            if (i != j + 2) return null;
+            try out.byte('%');
+            continue;
+        }
+        if (ai >= items.len) return null;
+        const v = items[ai];
+        ai += 1;
+        body.list.clearRetainingCapacity();
+        var chars: usize = 0;
+        switch (conv) {
+            's' => {
+                if (text.isExactStr(vm, v)) {
+                    try body.add(text.slice(vm, v));
+                    chars = text.len(vm, v);
+                } else if (exactInt(vm, v)) {
+                    try num.formatInt(vm, &body, v, .{ .kind = 'd' });
+                    chars = body.items().len;
+                } else return null;
+                zero = false;
+            },
+            'd', 'i', 'x', 'X', 'o' => {
+                if (!exactInt(vm, v)) return null;
+                try num.formatInt(vm, &body, v, .{ .kind = if (conv == 'i') 'd' else conv });
+                chars = body.items().len;
+            },
+            else => return null,
+        }
+        const pad = width -| chars;
+        const digits = body.items();
+        if (left) {
+            try out.add(digits);
+            try out.repeat(' ', pad);
+        } else if (zero) {
+            const neg = digits.len > 0 and digits[0] == '-';
+            if (neg) try out.byte('-');
+            try out.repeat('0', pad);
+            try out.add(digits[@intFromBool(neg)..]);
+        } else {
+            try out.repeat(' ', pad);
+            try out.add(digits);
+        }
+    }
+    if (ai != items.len) return null;
+    return try out.toStr();
+}
+
+fn exactInt(vm: *Vm, v: Value) bool {
+    if (v.isSmall()) return true;
+    return v.isRef() and vm.heap.kind(v.asRef()) == .bigint;
+}

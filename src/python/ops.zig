@@ -42,6 +42,8 @@ const xx5: u64 = 2870177450012600261;
 /// The hash of `v` when it needs no Python, null when a `__hash__` must run. Raises
 /// TypeError for an unhashable builtin.
 pub fn hashOf(vm: *Vm, v: Value) Err!?i64 {
+    // A cell of kind str is an exact str, whose hash is cached after its first use.
+    if (v.isRef() and vm.heap.kind(v.asRef()) == .str) return text.hashStr(vm, v.asRef());
     if (v.isSmall()) return num.hashInt(vm, v);
     if (v.isFloat()) return num.hashFloat(v.asFloat());
     if (v.isBool()) return @intFromBool(v == .true);
@@ -164,7 +166,6 @@ pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
             const ub = if (kindOf(vm, b) == .boxed) vm.heap.field(b.asRef(), 0).* else b;
             return eqNative(vm, ua, ub);
         }
-        if (!isBuiltin(vm, a) and !isBuiltin(vm, b)) return false;
         // A user instance with no `__eq__` of a builtin container subclass compares as its base.
         const ka = kindOf(vm, a) orelse return false;
         const kb = kindOf(vm, b) orelse return false;
@@ -415,7 +416,10 @@ pub fn binary(vm: *Vm, op: BinOp, a: Value, b: Value, inplace: bool) Err!Outcome
             kindOf(vm, a) == .view or kindOf(vm, b) == .view or
             (op == .@"or" and (kindOf(vm, a) == .class or kindOf(vm, b) == .class));
         if (!python) {
-            if (op == .mod and text.isStr(vm, a)) return vm.preludeCall("_str_mod", &.{ a, b });
+            if (op == .mod and text.isStr(vm, a)) {
+                if (try @import("nat_str.zig").percentFast(vm, a, b)) |r| return .{ .value = r };
+                return vm.preludeCall("_str_mod", &.{ a, b });
+            }
             if (op == .mod and kindOf(vm, a) == .bytes) return vm.preludeCall("_bytes_mod", &.{ a, b });
             if (op == .mod and kindOf(vm, a) == .bytearray) {
                 return vm.preludeCall("_bytearray_mod", &.{ a, b });
@@ -1123,7 +1127,7 @@ pub fn nativeIterOf(vm: *Vm, v: Value) Err!?Value {
             const start = num.toI64(vm, r[0]) orelse break :blk null;
             const stop = num.toI64(vm, r[1]) orelse break :blk null;
             const step = num.toI64(vm, r[2]) orelse break :blk null;
-            if (Value.small(start) == null or Value.small(stop) == null) break :blk null;
+            if (Value.small(start) == null or Value.small(stop) == null or Value.small(step) == null) break :blk null;
             const it = try newIterator(vm, .range_iterator, .none, Value.small(start).?);
             vm.heap.field(it.asRef(), I.stop).* = Value.small(stop).?;
             vm.heap.field(it.asRef(), I.step).* = Value.small(step).?;

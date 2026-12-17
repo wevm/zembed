@@ -2719,43 +2719,203 @@ class TextIOWrapper(TextIOBase):
             dealloc_warn(source)
 
 
-class StringIO(TextIOWrapper):
+class StringIO(TextIOBase):
     """Text I/O implementation using an in-memory buffer.
 
     The initial_value argument sets the value of object.  The newline
     argument is like the one of TextIOWrapper's constructor.
     """
 
+    # A port of CPython's Modules/_io/stringio.c. The text is `_buf` followed by the chunks of
+    # `_tail`, which appends at the end collect without copying until a read or seek joins them.
+    __slots__ = ("_newline", "_translate", "_universal", "_writenl", "_seen", "_buf", "_tail",
+                 "_len", "_pos", "_closed")
+
     def __init__(self, initial_value="", newline="\n"):
-        super(StringIO, self).__init__(BytesIO(),
-                                       encoding="utf-8",
-                                       errors="surrogatepass",
-                                       newline=newline)
-        # Issue #5645: make universal newlines semantics the same as in the
-        # C version, even under Windows.
-        if newline is None:
-            self._writetranslate = False
-        if initial_value is not None:
-            if not isinstance(initial_value, str):
-                raise TypeError("initial_value must be str or None, not {0}"
-                                .format(type(initial_value).__name__))
-            self.write(initial_value)
-            self.seek(0)
+        if newline is not None and not isinstance(newline, str):
+            raise TypeError("newline must be str or None, not %s" % type(newline).__name__)
+        if newline not in (None, "", "\n", "\r", "\r\n"):
+            raise ValueError("illegal newline value: %r" % (newline,))
+        if initial_value is not None and not isinstance(initial_value, str):
+            raise TypeError("initial_value must be str or None, not %s"
+                            % type(initial_value).__name__)
+        self._newline = newline
+        self._translate = newline is None
+        self._universal = newline is None or newline == ""
+        self._writenl = newline if newline in ("\r", "\r\n") else None
+        self._seen = 0
+        self._buf = ""
+        self._tail = []
+        self._len = 0
+        self._pos = 0
+        self._closed = False
+        if initial_value:
+            self._write(initial_value)
+            self._pos = 0
+
+    def _check(self):
+        if self._closed:
+            raise ValueError("I/O operation on closed file")
+
+    def _join(self):
+        if self._tail:
+            self._buf = self._buf + "".join(self._tail)
+            self._tail = []
+
+    def _write(self, s):
+        if self._universal:
+            if "\r" in s or "\n" in s:
+                crlf = s.count("\r\n")
+                cr = s.count("\r") - crlf
+                lf = s.count("\n") - crlf
+                self._seen |= (1 if cr else 0) | (2 if lf else 0) | (4 if crlf else 0)
+                if self._translate:
+                    s = s.replace("\r\n", "\n").replace("\r", "\n")
+        if self._writenl is not None:
+            s = s.replace("\n", self._writenl)
+        n = len(s)
+        if n == 0:
+            return
+        if self._pos == self._len:
+            self._tail.append(s)
+        else:
+            self._join()
+            if self._pos > self._len:
+                self._buf += "\0" * (self._pos - self._len)
+                self._len = self._pos
+            self._buf = self._buf[:self._pos] + s + self._buf[self._pos + n:]
+        self._pos += n
+        if self._pos > self._len:
+            self._len = self._pos
+
+    def write(self, s):
+        self._check()
+        if not isinstance(s, str):
+            raise TypeError("string argument expected, got '%s'" % type(s).__name__)
+        n = len(s)
+        self._write(s)
+        return n
 
     def getvalue(self):
-        self.flush()
-        decoder = self._decoder or self._get_decoder()
-        old_state = decoder.getstate()
-        decoder.reset()
-        try:
-            return decoder.decode(self.buffer.getvalue(), final=True)
-        finally:
-            decoder.setstate(old_state)
+        self._check()
+        self._join()
+        return self._buf
 
-    def __repr__(self):
-        # TextIOWrapper tells the encoding in its repr. In StringIO,
-        # that's an implementation detail.
-        return object.__repr__(self)
+    def read(self, size=-1, /):
+        self._check()
+        size = _stringio_size(size)
+        self._join()
+        start = min(self._pos, self._len)
+        end = self._len if size < 0 else min(self._len, start + size)
+        self._pos = max(self._pos, end)
+        return self._buf[start:end]
+
+    def _line_end(self, start, limit):
+        b = self._buf
+        if self._translate or self._newline == "\n":
+            i = b.find("\n", start, limit)
+            return -1 if i < 0 else i + 1
+        if self._universal:
+            r = b.find("\r", start, limit)
+            n = b.find("\n", start, limit)
+            if r < 0:
+                return -1 if n < 0 else n + 1
+            if 0 <= n < r:
+                return n + 1
+            return r + 2 if r + 1 < limit and b[r + 1] == "\n" else r + 1
+        i = b.find(self._newline, start, limit)
+        return -1 if i < 0 else i + len(self._newline)
+
+    def readline(self, size=-1, /):
+        self._check()
+        size = _stringio_size(size, "readline")
+        self._join()
+        start = self._pos
+        if start >= self._len:
+            return ""
+        limit = self._len if size < 0 else min(self._len, start + size)
+        end = self._line_end(start, limit)
+        if end < 0:
+            end = limit
+        self._pos = end
+        return self._buf[start:end]
+
+    def __next__(self):
+        self._check()
+        line = self.readline() if type(self) is not StringIO else StringIO.readline(self)
+        if not isinstance(line, str):
+            raise OSError("readline() should have returned a str object, not '%s'"
+                          % type(line).__name__)
+        if not line:
+            raise StopIteration
+        return line
+
+    def tell(self):
+        self._check()
+        return self._pos
+
+    def seek(self, pos, whence=0, /):
+        self._check()
+        pos = _stringio_size(pos, "seek")
+        if whence not in (0, 1, 2):
+            raise ValueError("Invalid whence (%d, should be 0, 1 or 2)" % whence)
+        if pos < 0 and whence == 0:
+            raise ValueError("Negative seek position %d" % pos)
+        if whence != 0 and pos != 0:
+            raise OSError("Can't do nonzero cur-relative seeks")
+        if whence == 1:
+            pos = self._pos
+        elif whence == 2:
+            pos = self._len
+        self._pos = pos
+        return pos
+
+    def truncate(self, pos=None, /):
+        self._check()
+        size = self._pos if pos is None else _stringio_size(pos, "truncate")
+        if size < 0:
+            raise ValueError("Negative size value %d" % size)
+        if size < self._len:
+            self._join()
+            self._buf = self._buf[:size]
+            self._len = size
+        return size
+
+    def readable(self):
+        self._check()
+        return True
+
+    def writable(self):
+        self._check()
+        return True
+
+    def seekable(self):
+        self._check()
+        return True
+
+    def close(self):
+        self._closed = True
+        self._buf = ""
+        self._tail = []
+
+    @property
+    def closed(self):
+        return self._closed
+
+    @property
+    def line_buffering(self):
+        self._check()
+        return False
+
+    @property
+    def newlines(self):
+        self._check()
+        if not self._universal:
+            return None
+        kinds = tuple(k for bit, k in ((1, "\r"), (2, "\n"), (4, "\r\n")) if self._seen & bit)
+        if not kinds:
+            return None
+        return kinds[0] if len(kinds) == 1 else kinds
 
     @property
     def errors(self):
@@ -2766,8 +2926,47 @@ class StringIO(TextIOWrapper):
         return None
 
     def detach(self):
-        # This doesn't make sense on StringIO.
         self._unsupported("detach")
+
+    def __getstate__(self):
+        self._check()
+        d = getattr(self, "__dict__", None)
+        return (self.getvalue(), self._newline, self._pos, dict(d) if d else None)
+
+    def __setstate__(self, state):
+        self._check()
+        if not isinstance(state, tuple) or len(state) != 4:
+            raise TypeError("%s.__setstate__ argument should be 4-tuple, got %s"
+                            % (type(self).__name__, type(state).__name__))
+        value, newline, pos, d = state
+        StringIO.__init__(self, None, newline)
+        if not isinstance(value, str):
+            raise TypeError("initial_value must be str, not %s" % type(value).__name__)
+        # The value is stored as is, without newline translation, as stringio.c does.
+        self._buf = value
+        self._len = len(value)
+        if not isinstance(pos, int):
+            raise TypeError("third item of state must be an integer, got %s"
+                            % type(pos).__name__)
+        if pos < 0:
+            raise ValueError("position value cannot be negative")
+        self._pos = pos
+        if d is not None:
+            if not isinstance(d, dict):
+                raise TypeError("fourth item of state should be a dict, got a %s"
+                                % type(d).__name__)
+            self.__dict__.update(d)
+
+
+def _stringio_size(v, what="read"):
+    if v is None:
+        return -1
+    try:
+        index = v.__index__
+    except AttributeError:
+        raise TypeError("argument should be integer or None, not '%s'"
+                        % type(v).__name__) from None
+    return index()
 
 
 _IOBase = IOBase

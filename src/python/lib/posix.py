@@ -12,7 +12,7 @@ _abspath = _native.abspath
 _cwd = _native.cwd
 
 error = OSError
-environ = {}
+environ = _native.spawn_env()
 F_OK = 0
 R_OK = 4
 W_OK = 2
@@ -171,7 +171,12 @@ def lstat(p, *, dir_fd=None):
 
 
 def access(p, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=True):
-    return type(_native.file_stat(_full(p))) is not int
+    """Whether `p` exists. A directory is searchable, but no file is executable, since the
+    sandbox runs no programs but nested interpreters, which `_posixsubprocess` starts."""
+    t = _native.file_stat(_full(p))
+    if type(t) is int:
+        return False
+    return not (mode & X_OK) or bool(t[0])
 
 
 def listdir(p="."):
@@ -318,6 +323,76 @@ def _fd(fd):
     return f
 
 
+def _new_fd(entry):
+    fd = _next_fd[0]
+    while fd in _fds:
+        fd += 1
+    _next_fd[0] = fd + 1
+    _fds[fd] = entry
+    return fd
+
+
+class _Pipe:
+    """The bytes written to a pipe and not yet read, with the count of open ends of each kind."""
+
+    __slots__ = ("data", "readers", "writers")
+
+    def __init__(self):
+        self.data = bytearray()
+        self.readers = 1
+        self.writers = 1
+
+
+# Pipe ends by descriptor: [pipe, is the write end, blocking].
+_pipes = {}
+
+
+def pipe():
+    """A pipe within the run. A read of an empty pipe whose writer is open raises
+    BlockingIOError, since no other thread or process runs to write to it."""
+    p = _Pipe()
+    r = _new_fd(["<pipe>", 0, O_RDONLY, False])
+    w = _new_fd(["<pipe>", 0, O_WRONLY, False])
+    _pipes[r] = [p, False, True]
+    _pipes[w] = [p, True, True]
+    return r, w
+
+
+def pipe2(flags, /):
+    r, w = pipe()
+    if flags & O_NONBLOCK:
+        _pipes[r][2] = False
+        _pipes[w][2] = False
+    return r, w
+
+
+def _pipe_read(end, n):
+    p = end[0]
+    if end[1]:
+        raise OSError(9, "Bad file descriptor")
+    if not p.data and p.writers:
+        _run_readers_of(p)
+    if not p.data:
+        if p.writers == 0:
+            return b""
+        raise BlockingIOError(11, "Resource temporarily unavailable")
+    if n < 0:
+        n = len(p.data)
+    out = bytes(p.data[:n])
+    del p.data[:n]
+    return out
+
+
+def _pipe_write(end, b):
+    p = end[0]
+    if not end[1]:
+        raise OSError(9, "Bad file descriptor")
+    if p.readers == 0:
+        raise BrokenPipeError(32, "Broken pipe")
+    p.data += b
+    return len(b)
+
+
 def open(p, flags, mode=0o777, *, dir_fd=None):
     full = _full(p)
     t = _native.file_stat(full)
@@ -333,18 +408,19 @@ def open(p, flags, mode=0o777, *, dir_fd=None):
         _fs(_native.file_write(full, b"", False), p)
     elif flags & O_TRUNC and flags & O_ACCMODE != O_RDONLY:
         _fs(_native.file_write(full, b"", False), p)
-    fd = _next_fd[0]
-    while fd in _fds:
-        fd += 1
-    _next_fd[0] = fd + 1
-    _fds[fd] = [full, 0, flags, exists and t[0]]
-    return fd
+    return _new_fd([full, 0, flags, exists and t[0]])
 
 
 def close(fd):
     if fd in (0, 1, 2):
         return
     _fd(fd)
+    end = _pipes.pop(fd, None)
+    if end is not None:
+        if end[1]:
+            end[0].writers -= 1
+        else:
+            end[0].readers -= 1
     del _fds[fd]
     if fd < _next_fd[0]:
         _next_fd[0] = fd
@@ -370,6 +446,8 @@ def read(fd, n):
         _stdin[0] = _stdin[0][len(out):]
         return out
     f = _fd(fd)
+    if fd in _pipes:
+        return _pipe_read(_pipes[fd], n)
     if f[2] & O_ACCMODE == O_WRONLY:
         raise OSError(9, "Bad file descriptor")
     data = _data(f)
@@ -391,6 +469,8 @@ def write(fd, b):
         _native.write(fd, b.decode("utf-8", "surrogateescape"))
         return len(b)
     f = _fd(fd)
+    if fd in _pipes:
+        return _pipe_write(_pipes[fd], b)
     if f[2] & O_ACCMODE == O_RDONLY:
         raise OSError(9, "Bad file descriptor")
     data = _data(f)
@@ -408,6 +488,8 @@ def write(fd, b):
 
 def lseek(fd, pos, how):
     f = _fd(fd)
+    if fd in _pipes:
+        raise OSError(29, "Illegal seek")
     if how == SEEK_SET:
         new = pos
     elif how == SEEK_CUR:
@@ -424,6 +506,8 @@ def lseek(fd, pos, how):
 
 def ftruncate(fd, length):
     f = _fd(fd)
+    if fd in _pipes:
+        raise OSError(22, "Invalid argument")
     data = _data(f)
     data = data[:length] + b"\0" * max(0, length - len(data))
     _fs(_native.file_write(f[0], data, False), f[0])
@@ -440,6 +524,9 @@ def truncate(p, length):
 def fstat(fd):
     if fd in (0, 1, 2):
         return stat_result((0o020620, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    if fd in _pipes:
+        _fd(fd)
+        return stat_result((0o010600, 0, 0, 1, 0, 0, len(_pipes[fd][0].data), 0, 0, 0))
     return _stat(_fs(_native.file_stat(_fd(fd)[0]), _fd(fd)[0]))
 
 
@@ -458,6 +545,13 @@ def dup(fd):
         new += 1
     _next_fd[0] = new + 1
     _fds[new] = f if f is not None else ["/dev/fd/%d" % fd, 0, O_RDWR, False]
+    end = _pipes.get(fd)
+    if end is not None:
+        _pipes[new] = list(end)
+        if end[1]:
+            end[0].writers += 1
+        else:
+            end[0].readers += 1
     return new
 
 
@@ -470,11 +564,16 @@ def set_inheritable(fd, inheritable):
 
 
 def get_blocking(fd):
-    return True
+    _fd(fd) if fd not in (0, 1, 2) else None
+    end = _pipes.get(fd)
+    return True if end is None else end[2]
 
 
 def set_blocking(fd, blocking):
-    pass
+    _fd(fd) if fd not in (0, 1, 2) else None
+    end = _pipes.get(fd)
+    if end is not None:
+        end[2] = bool(blocking)
 
 
 def device_encoding(fd):
@@ -583,11 +682,11 @@ def system(command):
 
 
 def putenv(key, value):
-    pass
+    environ[fsencode(key)] = fsencode(value)
 
 
 def unsetenv(key):
-    pass
+    environ.pop(fsencode(key), None)
 
 # Constants generated from CPython 3.15's `posix` on x86_64 Linux.
 AT_NO_AUTOMOUNT = 2048
@@ -772,18 +871,133 @@ def waitstatus_to_exitcode(status):
     raise ValueError("invalid wait status: %d" % status)
 
 
-# The sandbox starts no child processes, so every wait reports ECHILD.
-def _no_child(*args, **kwargs):
+# Child processes: nested runs of the interpreter that `_posixsubprocess.fork_exec` starts.
+# A child runs when its parent first waits for it, reads one of its empty pipes, or selects
+# on them, with the bytes written to its stdin by then, and delivers its output at once.
+_procs = {}
+_next_pid = [100]
+
+
+class _Proc:
+    __slots__ = ("argv", "cwd", "env", "fds", "status")
+
+    def __init__(self, argv, cwd, env, fds):
+        self.argv = argv
+        self.cwd = cwd
+        self.env = env
+        self.fds = fds
+        self.status = None
+
+
+def _spawn(argv, cwd, env, stdin, stdout, stderr):
+    """Record a child that reads `stdin` and writes `stdout` and `stderr`, each a descriptor or
+    -1 for the parent's own. The child holds its ends open until it runs."""
+    fds = [dup(fd) if fd > 2 else fd for fd in (stdin, stdout, stderr)]
+    if stderr == stdout and stdout > 2:
+        close(fds[2])
+        fds[2] = fds[1]
+    pid = _next_pid[0]
+    _next_pid[0] += 1
+    _procs[pid] = _Proc(argv, cwd, env, fds)
+    return pid
+
+
+def _child_input(fd):
+    if fd < 0 or fd == 0:
+        return b""
+    end = _pipes.get(fd)
+    if end is not None:
+        data = bytes(end[0].data)
+        end[0].data.clear()
+        return data
+    out = bytearray()
+    while True:
+        chunk = read(fd, 1 << 16)
+        if not chunk:
+            return bytes(out)
+        out += chunk
+
+
+def _deliver(fd, data, own):
+    if not data:
+        return
+    if fd < 0:
+        _native.write(own, data.decode("utf-8", "surrogateescape"))
+    elif fd in (1, 2):
+        write(fd, data)
+    else:
+        end = _pipes.get(fd)
+        if end is not None and end[0].readers == 0:
+            return
+        write(fd, data)
+
+
+def _run(proc):
+    if proc.status is not None:
+        return
+    stdin, stdout, stderr = proc.fds
+    merge = stderr == stdout and stdout > 2
+    path = [p for p in __import__("sys").path if isinstance(p, str)]
+    code, out, err = _native.run_python(proc.argv, proc.cwd, proc.env, _child_input(stdin), merge, path)
+    proc.status = -code if code < 0 else (code & 0xFF) << 8
+    _deliver(stdout, out, 1)
+    if not merge:
+        _deliver(stderr, err, 2)
+    for fd in set(proc.fds):
+        if fd > 2:
+            close(fd)
+
+
+def _run_readers_of(pipe):
+    """Run the pending children that write to `pipe`."""
+    for proc in list(_procs.values()):
+        if proc.status is None and any(_pipes.get(f, (None,))[0] is pipe for f in proc.fds[1:] if f > 2):
+            _run(proc)
+
+
+def waitpid(pid, options):
+    if pid == -1:
+        pending = [p for p in _procs if _procs[p].status is not None] or list(_procs)
+        if not pending:
+            raise ChildProcessError(10, "No child processes")
+        pid = pending[0]
+    proc = _procs.get(pid)
+    if proc is None:
+        raise ChildProcessError(10, "No child processes")
+    _run(proc)
+    del _procs[pid]
+    return pid, proc.status
+
+
+def wait():
+    return waitpid(-1, 0)
+
+
+def wait3(options):
+    pid, status = waitpid(-1, options)
+    return pid, status, None
+
+
+def wait4(pid, options):
+    pid, status = waitpid(pid, options)
+    return pid, status, None
+
+
+def waitid(*args, **kwargs):
     raise ChildProcessError(10, "No child processes")
-
-
-wait = waitpid = wait3 = wait4 = waitid = _no_child
 
 
 def kill(pid, sig):
     if pid == getpid() and sig == 0:
         return None
-    raise ProcessLookupError(3, "No such process")
+    proc = _procs.get(pid)
+    if proc is None:
+        raise ProcessLookupError(3, "No such process")
+    if sig != 0 and proc.status is None:
+        proc.status = sig & 0x7F
+        for fd in set(proc.fds):
+            if fd > 2:
+                close(fd)
 
 
 def killpg(pgid, sig):
@@ -901,3 +1115,16 @@ def sched_get_priority_min(policy):
 
 def sched_get_priority_max(policy):
     return 99 if policy in (1, 2) else 0
+
+
+# Public functions stay unbound on a class, as a C module's builtins do.
+def _keep_unbound():
+    import _native
+    ns = globals()
+    for k, v in list(ns.items()):
+        if not k.startswith("_") and type(v) is type(_keep_unbound) and v.__globals__ is ns:
+            _native.unbound(v)
+
+
+_keep_unbound()
+del _keep_unbound

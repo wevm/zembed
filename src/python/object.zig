@@ -131,6 +131,24 @@ pub fn isClass(vm: *const Vm, v: Value) bool {
 
 /// Find `key` in the class's method resolution order, without descriptors.
 pub fn lookupClass(vm: *Vm, cls: u32, key: Value) Err!?Value {
+    const cached = key.isRef() and vm.heap.kind(key.asRef()) == .str and
+        vm.heap.header(key.asRef()).flags & heap_mod.interned != 0;
+    if (!cached) return lookupMro(vm, cls, key);
+    const name = key.asRef();
+    const at = ((cls *% 0x9E3779B1) ^ (name *% 0x85EBCA77)) >> 16 & (vm_mod.attr_cache_len - 1);
+    const e = &vm.attr_cache[at];
+    if (e.epoch == vm.attr_epoch and e.cls == cls and e.name == name) {
+        return if (e.value == .empty) null else e.value;
+    }
+    // A lookup can run `__eq__`, which may change a class dict, so the entry takes the epoch
+    // from before it and lapses at once after such a change.
+    const epoch = vm.attr_epoch;
+    const found = try lookupMro(vm, cls, key);
+    vm.attr_cache[at] = .{ .epoch = epoch, .cls = cls, .name = name, .value = found orelse .empty };
+    return found;
+}
+
+fn lookupMro(vm: *Vm, cls: u32, key: Value) Err!?Value {
     for (mro(vm, cls)) |c| {
         if (try coll.dictGet(vm, vm.heap.field(c.asRef(), K.dict).asRef(), key)) |v| return v;
     }
@@ -239,6 +257,11 @@ fn hasGet(vm: *Vm, attr: Value) Err!bool {
     return try lookupClass(vm, cls, vm.name(.__get__)) != null;
 }
 
+/// True for a function that binds its receiver when found on a class.
+fn isMethodFunction(vm: *Vm, v: Value) bool {
+    return isKind(vm, v, .function) and vm.heap.header(v.asRef()).flags & heap_mod.unbound == 0;
+}
+
 pub fn bindMethod(vm: *Vm, func: Value, self: Value) Err!Value {
     const m = try vm.heap.allocValues(.method, vm.class(.method), 2, .none);
     vm.heap.field(m, 0).* = func;
@@ -267,7 +290,7 @@ fn bindNative(vm: *Vm, native: Value, self: Value) Err!Value {
 fn bind(vm: *Vm, attr: Value, obj: Value, cls: u32) Err!Outcome {
     if (!attr.isRef()) return .{ .value = attr };
     switch (vm.heap.kind(attr.asRef())) {
-        .function => return .{ .value = if (obj == .none and false) attr else try bindMethod(vm, attr, obj) },
+        .function => return .{ .value = if (!isMethodFunction(vm, attr)) attr else try bindMethod(vm, attr, obj) },
         .native => {
             if (!isMethodNative(vm, attr)) return .{ .value = attr };
             return .{ .value = try bindNative(vm, attr, obj) };
@@ -453,7 +476,7 @@ pub fn lookupMethod(vm: *Vm, receiver: Value, key: Value) Err!?Value {
         if (try lookupClass(vm, cls, vm.name(.__getattribute__))) |ga| if (!isKind(vm, ga, .native)) return null;
     }
     const attr = try lookupClass(vm, cls, key) orelse return null;
-    const is_method = isKind(vm, attr, .function) or isMethodNative(vm, attr);
+    const is_method = isMethodFunction(vm, attr) or isMethodNative(vm, attr);
     if (!is_method) return null;
     if (instanceDict(vm, receiver)) |d| {
         if (try coll.dictGet(vm, d, key) != null) return null;
@@ -467,7 +490,7 @@ pub fn lookupSpecial(vm: *Vm, obj: Value, key: Value) Err!?Value {
     const attr = try lookupClass(vm, cls, key) orelse return null;
     if (!attr.isRef()) return attr;
     return switch (vm.heap.kind(attr.asRef())) {
-        .function => try bindMethod(vm, attr, obj),
+        .function => if (isMethodFunction(vm, attr)) try bindMethod(vm, attr, obj) else attr,
         .native => if (isMethodNative(vm, attr)) try bindNative(vm, attr, obj) else attr,
         .classmethod => try bindAny(vm, vm.heap.field(attr.asRef(), 0).*, .ref(cls)),
         .staticmethod => vm.heap.field(attr.asRef(), 0).*,
@@ -787,6 +810,8 @@ pub fn newClass(vm: *Vm, meta: u32, name: Value, bases_in: Value, ns: u32) Err!V
     v[K.qualname] = qual;
     v[K.bases] = bases_tuple;
     v[K.dict] = d;
+    vm.heap.header(d.asRef()).flags |= heap_mod.class_dict;
+    vm.attr_epoch +%= 1;
     v[K.layout] = Value.small(@as(i64, @backingInt(kind)) | flags).?;
     v[K.module] = try coll.dictGet(vm, d.asRef(), vm.name(.__module__)) orelse .none;
     v[K.mro] = try computeMro(vm, cls, bases);

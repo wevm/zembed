@@ -2,6 +2,14 @@
 //! scratch arena for one source and never reach the heap.
 const std = @import("std");
 
+/// The deepest expression nesting the parser, the symbol table and the compiler walk. Each
+/// walks a node's children by recursion, so the bound keeps them within the host's stack.
+pub const max_nest = 1000;
+/// The parser's message past `max_nest`, which raises MemoryError as CPython's parser does.
+pub const too_complex = "Parser stack overflowed - Python source too complex to parse";
+/// The symbol table's and the compiler's message past `max_nest`, which raises RecursionError.
+pub const too_deep = "maximum recursion depth exceeded during compilation";
+
 /// The rest of a node's source position after its `line`: CPython's `col_offset`,
 /// `end_lineno` and `end_col_offset`, with columns as UTF-8 byte offsets within their line.
 /// Nodes the compiler builds keep zeros, which no source position has as an end line.

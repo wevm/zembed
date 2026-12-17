@@ -1,46 +1,30 @@
 # Failing cases and what differed. Regenerate with -Dpython-update.
 basics/array_int_repr.py	status 1, want 0: ModuleNotFoundError: No module named 'unittest'
 basics/array_limits_intbig.py	status 1, want 0: ModuleNotFoundError: No module named 'unittest'
-basics/async_await2.py	status 1, want 0: TypeError: 'generator' object can't be awaited
-basics/async_for2.py	status 1, want 0: TypeError: 'generator' object can't be awaited
 basics/async_syntaxerror.py	status 1, want 0: TypeError: 'tuple' object is not an async iterable
-basics/async_with2.py	status 1, want 0: TypeError: 'generator' object can't be awaited
 basics/async_with_break.py	stdout differs at line 3
 basics/async_with_return.py	stdout differs at line 3
 basics/attrtuple2.py	stdout differs at line 1
-basics/builtin_compile.py	stdout differs at line 1
-basics/builtin_dir.py	status 1, want 0: TypeError: dir() without arguments is not supported here
-basics/builtin_eval.py	status 1, want 0: SyntaxError: 'return' outside function
-basics/builtin_eval_buffer.py	status 1, want 0: SyntaxError: 'return' outside function
+basics/builtin_compile.py	stdout differs at line 5
+basics/builtin_eval.py	stdout differs at line 3
+basics/builtin_eval_buffer.py	status 1, want 0: TypeError: eval() arg 1 must be a string, bytes or code object
 basics/builtin_exec.py	stdout differs at line 12
-basics/builtin_exec_buffer.py	status 1, want 0: TypeError: memoryview() takes no arguments
-basics/builtin_help.py	status 0, want 1: 
+basics/builtin_exec_buffer.py	status 1, want 0: TypeError: exec() arg 1 must be a string, bytes or code object
+basics/builtin_help.py	stdout differs at line 1
 basics/builtin_override.py	status 1, want 0: ModuleNotFoundError: No module named 'a'
-basics/builtin_pow3.py	status 1, want 0: TypeError: expected 1 argument, got 2
-basics/builtin_pow3_intbig.py	status 1, want 0: TypeError: expected 1 argument, got 2
-basics/builtin_range_maxsize.py	status 1, want 0: OverflowError: Python int too large to convert to C ssize_t
-basics/builtin_str_hex.py	status 1, want 0: TypeError: memoryview() takes no arguments
 basics/bytearray_add_self.py	status 0, want 1: 
-basics/bytearray_byte_operations.py	status 1, want 0: TypeError: must be str, not must be str, not int
 basics/bytes.py	stdout differs at line 14
 basics/bytes_add_array.py	status 1, want 0: TypeError: unsupported operand type(s) for +: 'bytes' and 'array'
 basics/bytes_add_endian.py	status 1, want 0: TypeError: unsupported operand type(s) for +: 'bytes' and 'array'
 basics/bytes_compare_array.py	status 1, want 0: TypeError: a bytes-like object is required, not 'array'
-basics/bytes_count.py	status 1, want 0: TypeError: count() takes exactly one argument (2 given)
-basics/bytes_index.py	status 1, want 0: TypeError: must be str, not must be str, not int
 basics/bytes_split.py	stdout differs at line 3
 basics/bytes_strip.py	stdout differs at line 11
-basics/class_delattr_setattr.py	status 1, want 0: AttributeError: 'super' object has no attribute 'b' and no __dict__ for setting new attributes
-basics/class_descriptor.py	status 1, want 0: AttributeError: 'Main' object has no attribute 'Forward'
+basics/class_descriptor.py	status 1, want 0: AttributeError: 'Main' object has no attribute 'Forward' and no __dict__ for setting new attributes
 basics/class_setname_hazard.py	status 1, want 0: KeyError: 'desc_sib'
 basics/class_setname_hazard_rand.py	stdout differs at line 1
 basics/class_super.py	stdout differs at line 3
-basics/dict_views.py	stdout differs at line 16
-basics/frozenset_set.py	stdout differs at line 1
-basics/fun_code.py	status 1, want 0: TypeError: function() takes no arguments
-basics/fun_code_colines.py	stdout differs at line 1
-basics/fun_code_full.py	stdout differs at line 1
-basics/fun_code_lnotab.py	stdout differs at line 1
+basics/fun_code_colines.py	stdout differs at line 3
+basics/fun_code_lnotab.py	status 1, want 0: ModuleNotFoundError: No module named 'unittest'
 basics/fun_error.py	stdout differs at line 7
 basics/gen_yield_from_close.py	stdout differs at line 7
 basics/gen_yield_from_throw.py	status 1, want 0: ValueError
@@ -50,41 +34,25 @@ basics/gen_yield_from_throw_multi_arg.py	status 1, want 0: ValueError
 basics/generator_pep479.py	status 0, want 1: 
 basics/int1.py	status 1, want 0: TypeError: int() can't convert non-string with explicit base
 basics/int_big_error.py	status 1, want 0: RecursionError: maximum recursion depth exceeded
-basics/int_parse.py	status 1, want 0: TypeError: memoryview() takes no arguments
-basics/io_buffered_writer.py	stdout differs at line 2
-basics/lexer.py	status 1, want 0: SyntaxError: 'return' outside function
+basics/int_parse.py	status 1, want 0: TypeError: int() argument must be a string, a bytes-like object or a real number, not 'memoryview'
+basics/io_buffered_writer.py	status 0, want 1: 
 basics/list_extend.py	status 1, want 0: TypeError: can only concatenate list (not "range") to list
-basics/list_slice_assign.py	status 1, want 0: RecursionError: maximum recursion depth exceeded
-basics/memoryview1.py	status 1, want 0: TypeError: memoryview() takes no arguments
-basics/memoryview2.py	status 1, want 0: TypeError: memoryview() takes no arguments
-basics/memoryview_gc.py	status 1, want 0: TypeError: memoryview() takes no arguments
-basics/memoryview_intbig.py	status 1, want 0: TypeError: memoryview() takes no arguments
-basics/memoryview_itemsize.py	stdout differs at line 1
-basics/memoryview_slice_assign.py	stdout differs at line 1
 basics/parser.py	status 0, want 1: 
-basics/special_comparisons.py	status 1, want 0: SyntaxError: 'return' outside function
+basics/python34.py	stdout differs at line 5
 basics/special_comparisons2.py	stdout differs at line 18
 basics/string_format.py	stdout differs at line 27
 basics/string_format_cp310.py	stdout differs at line 3
-basics/string_format_modulo.py	stdout differs at line 30
-basics/string_module_tstring.py	status 1, want 0: SyntaxError: invalid syntax
+basics/string_format_modulo.py	status 1, want 0: ValueError: format requires a parenthesised mapping key at position 8
 basics/string_split.py	stdout differs at line 3
-basics/string_tstring_basic.py	status 1, want 0: SyntaxError: invalid syntax
-basics/string_tstring_basic1.py	status 1, want 0: SyntaxError: invalid syntax
-basics/string_tstring_constructor.py	status 1, want 0: SyntaxError: invalid syntax
-basics/string_tstring_constructor1.py	status 1, want 0: ModuleNotFoundError: No module named 'string.templatelib'
-basics/string_tstring_errors1.py	status 1, want 0: SyntaxError: invalid syntax
-basics/string_tstring_format1.py	status 1, want 0: SyntaxError: invalid syntax
-basics/string_tstring_interpolation1.py	status 1, want 0: SyntaxError: invalid syntax
-basics/string_tstring_operations.py	status 1, want 0: SyntaxError: invalid syntax
-basics/string_tstring_parser1.py	status 1, want 0: SyntaxError: invalid syntax
-basics/struct_endian.py	status 1, want 0: TypeError: memoryview() takes no arguments
+basics/string_tstring_basic1.py	stdout differs at line 39
+basics/string_tstring_constructor1.py	stdout differs at line 2
+basics/string_tstring_errors1.py	stdout differs at line 42
+basics/string_tstring_format1.py	stdout differs at line 37
+basics/string_tstring_parser1.py	stdout differs at line 11
 basics/subclass_native_exc_new.py	stdout differs at line 6
-basics/subclass_native_init.py	stdout differs at line 1
 basics/subclass_native_specmeth.py	stdout differs at line 3
 basics/syntaxerror.py	status 1, want 0: TypeError: 'int' object can't be awaited
 basics/sys_exit.py	stdout differs at line 2
-basics/sys_getsizeof.py	stdout differs at line 1
 basics/sys_stdio.py	stdout differs at line 1
 basics/sys_tracebacklimit.py	status 1, want 0: ModuleNotFoundError: No module named 'traceback'
 basics/try_except_break.py	status 0, want 1: 
@@ -130,11 +98,6 @@ extmod/asyncio_wait_for_fwd.py	stdout differs at line 1
 extmod/asyncio_wait_for_linked_task.py	stdout differs at line 1
 extmod/asyncio_wait_for_timeout_race.py	stdout differs at line 1
 extmod/asyncio_wait_task.py	stdout differs at line 1
-extmod/binascii_a2b_base64.py	stdout differs at line 1
-extmod/binascii_b2a_base64.py	stdout differs at line 1
-extmod/binascii_crc32.py	stdout differs at line 1
-extmod/binascii_hexlify.py	stdout differs at line 1
-extmod/binascii_unhexlify.py	stdout differs at line 1
 extmod/hashlib_final.py	stdout differs at line 1
 extmod/hashlib_md5.py	stdout differs at line 1
 extmod/hashlib_sha1.py	stdout differs at line 1
@@ -152,9 +115,9 @@ extmod/json_loads.py	stdout differs at line 1
 extmod/json_loads_bytes.py	stdout differs at line 1
 extmod/json_loads_float.py	stdout differs at line 1
 extmod/json_loads_int_64.py	stdout differs at line 1
-extmod/marshal_basic.py	stdout differs at line 1
-extmod/marshal_fun_nested.py	stdout differs at line 1
-extmod/marshal_stress.py	stdout differs at line 1
+extmod/marshal_basic.py	status 1, want 0: TypeError: cannot convert 'NoneType' object to bytes
+extmod/marshal_fun_nested.py	status 1, want 0: TypeError: cannot convert 'NoneType' object to bytes
+extmod/marshal_stress.py	status 1, want 0: TypeError: cannot convert 'NoneType' object to bytes
 extmod/os_urandom.py	status 1, want 0: NotImplementedError: os.urandom is not available in the sandbox
 extmod/platform_basic.py	stdout differs at line 1
 extmod/random_basic.py	stdout differs at line 1
@@ -177,38 +140,24 @@ extmod/re_stack_overflow2.py	stdout differs at line 1
 extmod/re_start_end_pos.py	stdout differs at line 1
 extmod/re_sub.py	stdout differs at line 1
 extmod/re_sub_unmatched.py	stdout differs at line 1
-extmod/time_mktime.py	stdout differs at line 1
-extmod/time_res.py	status 0, want 1: 
 float/cmath_dunder.py	stdout differs at line 1
 float/cmath_fun.py	stdout differs at line 1
 float/cmath_fun_special.py	stdout differs at line 1
-float/complex1.py	status 1, want 0: RecursionError: maximum recursion depth exceeded
-float/complex_dunder.py	status 1, want 0: RecursionError: maximum recursion depth exceeded
 float/float_format_accuracy.py	stdout differs at line 1
 float/math_domain.py	stdout differs at line 228
 float/math_domain_python311.py	stdout differs at line 1
 float/math_domain_special.py	stdout differs at line 55
-float/math_fun_special.py	stdout differs at line 84
 import/builtin_import.py	status 1, want 0: ImportError: attempted relative import with no known parent package
-import/import_broken.py	status 1, want 0: ModuleNotFoundError: No module named 'broken'
-import/import_circular.py	status 1, want 0: ModuleNotFoundError: No module named 'circular'
 import/import_override.py	stdout differs at line 1
 import/import_override2.py	stdout differs at line 4
-import/import_pkg8.py	status 1, want 0: ModuleNotFoundError: No module named 'pkg8'
 import/import_star.py	stdout differs at line 22
 io/file_readinto.py	status 1, want 0: AttributeError: '_File' object has no attribute 'readinto'
 io/file_stdio2.py	status 1, want 0: AttributeError: '_BinaryOut' object has no attribute 'fileno'
 misc/non_compliant_lexer.py	stdout differs at line 1
 misc/print_exception.py	status 1, want 0: ModuleNotFoundError: No module named 'traceback'
-misc/sys_settrace_features.py	stdout differs at line 1
-misc/sys_settrace_generator.py	stdout differs at line 1
-misc/sys_settrace_loop.py	stdout differs at line 1
-stress/fun_call_limit.py	status 1, want 0: AssertionError
-stress/qstr_limit.py	stdout differs at line 11
-unicode/ascii.py	stdout differs at line 2
-unicode/bytes_decode_ignore.py	status 1, want 0: TypeError: sequence item 0: expected str instance, NoneType found
-unicode/bytes_decode_replace.py	status 1, want 0: TypeError: sequence item 0: expected str instance, NoneType found
-unicode/str_from_buffer_errors.py	status 1, want 0: TypeError: memoryview() takes no arguments
-unicode/str_from_buffer_snapshot.py	status 1, want 0: TypeError: decoding to str: need a bytes-like object, array found
-unicode/unicode.py	status 1, want 0: TypeError: memoryview() takes no arguments
+misc/sys_settrace_features.py	stdout differs at line 105
+misc/sys_settrace_generator.py	stdout differs at line 170
+unicode/str_from_buffer_errors.py	status 1, want 0: TypeError: decoding to str: need a bytes-like object, memoryview found
+unicode/str_from_buffer_snapshot.py	status 1, want 0: TypeError: decoding to str: need a bytes-like object, memoryview found
+unicode/unicode.py	status 1, want 0: TypeError: decoding to str: need a bytes-like object, memoryview found
 unicode/unicode_ure.py	stdout differs at line 1

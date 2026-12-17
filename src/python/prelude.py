@@ -1114,10 +1114,62 @@ def _index_key(o, base, k):
     return _index(k)
 
 
+def _slice_indices_big(s, length):
+    # `slice.indices` for a length past 64 bits or an `__index__` object, as CPython's
+    # `_PySlice_GetLongIndices`.
+    length = _index(length)
+    if length < 0:
+        raise ValueError("length should not be negative")
+
+    def conv(v):
+        if _lookup(type(v), "__index__", _MISSING) is _MISSING:
+            raise TypeError("slice indices must be integers or None or have an __index__ method")
+        return _index(v)
+
+    step = 1 if s.step is None else conv(s.step)
+    if step == 0:
+        raise ValueError("slice step cannot be zero")
+    lower, upper = (-1, length - 1) if step < 0 else (0, length)
+    out = []
+    for v, default in ((s.start, upper if step < 0 else lower),
+                       (s.stop, lower if step < 0 else upper)):
+        if v is None:
+            out.append(default)
+            continue
+        v = conv(v)
+        if v < 0:
+            v = max(v + length, lower)
+        else:
+            v = min(v, upper)
+        out.append(v)
+    return (out[0], out[1], step)
+
+
+def _range_getitem_big(r, k):
+    # A range whose bounds or length pass 64 bits, in Python ints as CPython's range does.
+    start, step, n = r.start, r.step, _range_len(r)
+    if isinstance(k, slice):
+        lo, hi, st = k.indices(n)
+        if st > 0:
+            m = (hi - lo + st - 1) // st if hi > lo else 0
+        else:
+            m = (lo - hi - st - 1) // -st if lo > hi else 0
+        return _native.range_raw(start + lo * step, start + hi * step, step * st, m)
+    i = _index(k)
+    if i < 0:
+        i += n
+    if not 0 <= i < n:
+        raise IndexError("range object index out of range")
+    return start + i * step
+
+
 def _index_getitem(o, k):
     base = _seq_base(o)
     if base is dict:
         return _dict_getitem_slow(o, k)
+    if base is range and (isinstance(k, slice) or _lookup(type(k), "__index__", _MISSING)
+                          is not _MISSING):
+        return _range_getitem_big(o, k)
     return base.__getitem__(o, _index_key(o, base, k))
 
 
@@ -1352,11 +1404,94 @@ def _complex_part(v, name):
     raise TypeError("complex() %s must be a number, not '%s'" % (name, t.__name__))
 
 
+def _complex_float_end(s, i):
+    # The end of the float that starts at `s[i]`, without its sign, or `i` when none does.
+    n = len(s)
+    low = s[i:i + 8].lower()
+    for word in ("infinity", "inf", "nan"):
+        if low.startswith(word):
+            return i + len(word)
+    j = i
+    while j < n and "0" <= s[j] <= "9":
+        j += 1
+    digits = j > i
+    if j < n and s[j] == ".":
+        k = j + 1
+        while k < n and "0" <= s[k] <= "9":
+            k += 1
+        digits = digits or k > j + 1
+        j = k
+    if not digits:
+        return i
+    if j < n and s[j] in "eE":
+        k = j + 1
+        if k < n and s[k] in "+-":
+            k += 1
+        e = k
+        while k < n and "0" <= s[k] <= "9":
+            k += 1
+        if k > e:
+            j = k
+    return j
+
+
+def _complex_from_str(v):
+    # CPython's complex_from_string_inner, after the underscore and digit normalization.
+    orig = str.__str__(v)
+    s = "".join([str(int(c)) if c.isdecimal() and not c.isascii() else
+                 " " if c.isspace() else c for c in orig])
+    if "_" in s:
+        out = []
+        prev = ""
+        for k, c in enumerate(s):
+            if c == "_":
+                nxt = s[k + 1] if k + 1 < len(s) else ""
+                if not ("0" <= prev <= "9" and "0" <= nxt <= "9"):
+                    raise ValueError("could not convert string to complex: %r" % orig)
+            else:
+                out.append(c)
+            prev = c
+        s = "".join(out)
+    bad = "complex() arg is a malformed string"
+    s = s.strip(" ")
+    if s.startswith("("):
+        if not s.endswith(")"):
+            raise ValueError(bad)
+        s = s[1:-1].strip(" ")
+    n = len(s)
+    i = 0
+    sign = 1.0
+    if i < n and s[i] in "+-":
+        sign = -1.0 if s[i] == "-" else 1.0
+        i += 1
+    end = _complex_float_end(s, i)
+    if end == i:
+        # A bare `j`, with an optional sign.
+        if s[i:] in ("j", "J"):
+            return complex(0.0, sign)
+        raise ValueError(bad)
+    x = sign * float(s[i:end])
+    i = end
+    if i == n:
+        return complex(x, 0.0)
+    if s[i] in "jJ" and i + 1 == n:
+        return complex(0.0, x)
+    if s[i] not in "+-":
+        raise ValueError(bad)
+    sign = -1.0 if s[i] == "-" else 1.0
+    i += 1
+    end = _complex_float_end(s, i)
+    y = sign * (float(s[i:end]) if end > i else 1.0)
+    if s[end:] not in ("j", "J"):
+        raise ValueError(bad)
+    return complex(x, y)
+
+
 def _complex_new(cls, re, im, has_re, has_im):
     if has_re and isinstance(re, str):
         if has_im:
             raise TypeError("complex() can't take second arg if first is a string")
-        r = complex(re)
+        r = _complex_from_str(re)
     else:
         r = _complex_part(re, "first argument") if has_re else 0j
         if has_im:
@@ -3296,19 +3431,39 @@ def _agen_aiter(self):
     return self
 
 
+# The finalizer hook each hooked async generator saw at its first step, by id.
+_agen_finalizers = {}
+
+
+def _agen_first(gen):
+    """Run the firstiter hook on an async generator's first step, as CPython's
+    `async_gen_init_hooks`, and keep the finalizer hook for when it is collected."""
+    if _native.agen_hooked(gen):
+        return
+    first, fin = sys.get_asyncgen_hooks()
+    if fin is not None:
+        _agen_finalizers[id(gen)] = fin
+    if first is not None:
+        first(gen)
+
+
 def _agen_anext(self):
+    _agen_first(self)
     return _AsyncGenASend(self, None)
 
 
 def _agen_asend(self, value):
+    _agen_first(self)
     return _AsyncGenASend(self, value)
 
 
 def _agen_athrow(self, typ, val=None, tb=None):
+    _agen_first(self)
     return _AsyncGenAThrow(self, (typ,) if val is None and tb is None else (typ, val, tb))
 
 
 def _agen_aclose(self):
+    _agen_first(self)
     return _AsyncGenAThrow(self, None)
 
 
@@ -4012,7 +4167,7 @@ sys.maxsize = 9223372036854775807
 sys.maxunicode = 1114111
 sys.platform = "linux"
 sys.builtin_module_names = tuple(sorted(("_imp", "_native", "builtins", "sys") + _native.library_names()))
-sys.executable = ""
+sys.executable = "/usr/local/bin/python3.%d" % sys.version_info[1]
 sys.dont_write_bytecode = True
 sys.exit = _sys_exit
 sys.intern = _sys_intern
@@ -4675,9 +4830,18 @@ def _sys_setup():
     sys.getfilesystemencoding = lambda: "utf-8"
     sys.getfilesystemencodeerrors = lambda: "surrogateescape"
     sys.getdefaultencoding = lambda: "utf-8"
-    sys.settrace = setter("trace")
+    def settrace(function, /):
+        state["trace"] = function
+        _trace_state[0] = function
+        _native.trace_set(_trace_state[0] is not None or _trace_state[1] is not None)
+
+    def setprofile(function, /):
+        state["profile"] = function
+        _trace_state[1] = function
+        _native.trace_set(_trace_state[0] is not None or _trace_state[1] is not None)
+    sys.settrace = settrace
     sys.gettrace = getter("trace")
-    sys.setprofile = setter("profile")
+    sys.setprofile = setprofile
     sys.getprofile = getter("profile")
     sys._settraceallthreads = sys.settrace
     sys._setprofileallthreads = sys.setprofile
@@ -4742,12 +4906,128 @@ def _sys_setup():
 
     def unraisablehook(unraisable):
         msg = unraisable.err_msg or "Exception ignored in"
-        sys.stderr.write("%s: %r\n" % (msg, unraisable.object))
+        if unraisable.object is not None:
+            sys.stderr.write("%s: %r\n" % (msg, unraisable.object))
+        else:
+            sys.stderr.write("%s:\n" % msg)
+        if unraisable.exc_value is not None:
+            out = []
+            try:
+                _format_chain(unraisable.exc_value, out, [])
+            except BaseException:
+                out = [type(unraisable.exc_value).__name__ + "\n"]
+            sys.stderr.write("".join(out))
     sys.unraisablehook = sys.__unraisablehook__ = unraisablehook
     sys.breakpointhook = sys.__breakpointhook__ = lambda *a, **k: None
 
 
+# The `sys.settrace` and `sys.setprofile` functions, which `_trace_event` calls.
+_trace_state = [None, None]
+
+
+def _trace_event(frame, event, arg):
+    """Report one event to the trace and profile functions, as CPython's trace_trampoline:
+    a call goes to the global function, whose result becomes the frame's `f_trace`, and other
+    events go to `f_trace`, whose non-None result replaces it. A failing trace function turns
+    tracing off and its exception propagates into the frame."""
+    _native.trace_pause(1)
+    try:
+        profile = _trace_state[1]
+        if profile is not None and event in ("call", "return"):
+            profile(frame, event, arg)
+        trace = _trace_state[0]
+        if trace is None:
+            return
+        if event == "call":
+            result = trace(frame, event, arg)
+            if result is not None:
+                frame.f_trace = result
+            return
+        local = frame.f_trace
+        if local is None or (event == "line" and not frame.f_trace_lines):
+            return
+        result = local(frame, event, arg)
+        if result is not None:
+            frame.f_trace = result
+    except BaseException:
+        _trace_state[0] = None
+        sys.settrace(None)
+        frame.f_trace = None
+        raise
+    finally:
+        _native.trace_pause(-1)
+
+
+def _trace_exception(frame, exc, event):
+    """Report an exception reaching a traced frame, or the frame's return as it leaves, then
+    raise the exception again to resume unwinding."""
+    arg = (type(exc), exc, exc.__traceback__) if event == "exception" else None
+    _trace_event(frame, event, arg)
+    _native.trace_rethrow(exc)
+
+
 _sys_setup()
+
+
+class _UnraisableHookArgs:
+    def __init__(self, e, msg, obj):
+        self.exc_type = type(e)
+        self.exc_value = e
+        self.exc_traceback = e.__traceback__
+        self.err_msg = msg
+        self.object = obj
+
+
+def _unraisable(e, msg, obj):
+    import sys
+    try:
+        sys.unraisablehook(_UnraisableHookArgs(e, msg, obj))
+    except BaseException:
+        pass
+
+
+def _module_repr_spec(module, spec):
+    name = getattr(spec, "name", None) or "?"
+    loader = getattr(spec, "loader", None)
+    origin = getattr(spec, "origin", None)
+    if origin is None:
+        if loader is None:
+            return "<module %r>" % (name,)
+        if type(loader).__name__ == "NamespaceLoader":
+            return "<module %r (namespace) from %r>" % (name, list(spec.submodule_search_locations or ()))
+        return "<module %r (%r)>" % (name, loader)
+    if getattr(spec, "has_location", False):
+        return "<module %r from %r>" % (name, origin)
+    return "<module %r (%s)>" % (spec.name, origin)
+
+
+def _finalize():
+    """Run the finalizers a collection queued: `__del__`, or `close` for a generator that
+    a `try` block holds open. An exception in one is reported and ignored, as CPython's.
+    Finalizers queued while these run join the loop rather than nest."""
+    try:
+        batch = _native.gc_finalizable()
+        while batch:
+            for o in batch:
+                _finalize_one(o)
+            batch = _native.gc_finalizable()
+    finally:
+        _native.gc_finalize_done()
+
+
+def _finalize_one(o):
+    t = type(o)
+    try:
+        if t.__name__ in ("generator", "coroutine") and t.__module__ == "builtins":
+            o.close()
+        elif t.__name__ == "async_generator" and t.__module__ == "builtins":
+            hook = _agen_finalizers.pop(id(o), None)
+            if hook is not None:
+                hook(o)
+        else:
+            t.__del__(o)
+    except BaseException as e:
+        _unraisable(e, "Exception ignored while calling deallocator %r" % (getattr(t, "__del__", None),), None)
 
 
 def _str_maketrans(x, y=None, z=None):
@@ -5546,6 +5826,47 @@ def _builtin_reduce(self):
 _native.class_dict_set(type(len), "__reduce__", _builtin_reduce)
 
 
+class _ReduceProbe:
+    def method(self):
+        pass
+
+
+def _method_reduce(self):
+    # A bound method pickles as getattr on its receiver, as CPython's `method_reduce`.
+    return (getattr, (self.__self__, self.__func__.__name__))
+
+
+def _descriptor_reduce(self):
+    # A method descriptor pickles as getattr on its class, as CPython's `descr_reduce`.
+    return (getattr, (self.__objclass__, self.__name__))
+
+
+_native.class_dict_set(type(_ReduceProbe().method), "__reduce__", _method_reduce)
+_native.class_dict_set(type(list.append), "__reduce__", _descriptor_reduce)
+_native.class_dict_set(type(...), "__reduce__", lambda self: "Ellipsis")
+_native.class_dict_set(type(NotImplemented), "__reduce__", lambda self: "NotImplemented")
+_native.class_dict_set(range, "__reduce__", lambda self: (range, (self.start, self.stop, self.step)))
+del _ReduceProbe
+
+
+def _set_reduce(self):
+    # A set pickles its items as a list and its instance dict as state, as CPython's.
+    return (type(self), (list(self),), getattr(self, "__dict__", None) or None)
+
+
+def _bytearray_reduce_ex(self, protocol=0):
+    state = getattr(self, "__dict__", None) or None
+    if protocol < 3:
+        return (type(self), (str(bytes(self), "latin-1"), "latin-1"), state)
+    return (type(self), (bytes(self),), state)
+
+
+_native.class_dict_set(set, "__reduce__", _set_reduce)
+_native.class_dict_set(frozenset, "__reduce__", _set_reduce)
+_native.class_dict_set(bytearray, "__reduce_ex__", _bytearray_reduce_ex)
+_native.class_dict_set(bytearray, "__reduce__", lambda self: _bytearray_reduce_ex(self, 0))
+
+
 def _bytearray_resize(self, size, /):
     size = _index(size)
     if size < 0:
@@ -6093,6 +6414,8 @@ def _frame_setting(index, default, check):
             raise TypeError("attribute value type must be bool")
         s = list(_frame_trace.get(self, (None, True, False)))
         s[index] = value
+        if index == 2:
+            _native.trace_opcodes(self, value)
         if s == [None, True, False]:
             _frame_trace.pop(self, None)
         else:
@@ -6120,6 +6443,17 @@ _native.class_dict_set(_frame_type, "f_trace", _frame_setting(0, None, False))
 _native.class_dict_set(_frame_type, "f_trace_lines", _frame_setting(1, True, True))
 _native.class_dict_set(_frame_type, "f_trace_opcodes", _frame_setting(2, False, True))
 _native.class_dict_set(_frame_type, "clear", _frame_clear)
+
+
+def _frame_set_lineno(self, value):
+    n = _native.frame_jump(self, value, False)
+    if n:
+        import warnings
+        warnings.warn("assigning None to %d unbound local%s" % (n, "" if n == 1 else "s"), RuntimeWarning, stacklevel=2)
+    _native.frame_jump(self, value, True)
+
+
+_native.class_dict_set(_frame_type, "f_lineno", property(_frame_type.__dict__["f_lineno"].fget, _frame_set_lineno))
 
 
 def _exc_setstate(self, state, /):

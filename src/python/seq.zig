@@ -247,17 +247,21 @@ pub fn indexArg(vm: *Vm, k: Value) Err!?i64 {
     if (k.isSmall()) return k.asSmall();
     if (k.isBool()) return @intFromBool(k == .true);
     if (!num.isInt(vm, k)) return null;
-    return num.toI64(vm, k) orelse vm.typeError("cannot fit 'int' into an index-sized integer", .{});
+    return num.toI64(vm, k) orelse vm.raiseMsg(.IndexError, "cannot fit 'int' into an index-sized integer");
 }
 
 pub const Range = struct { start: i64, stop: i64, step: i64, len: usize };
 
 fn sliceBound(vm: *Vm, v: Value) Err!?i64 {
     if (v == .none) return null;
-    if (v.isSmall()) return v.asSmall();
+    // Bounds clamp to half the i64 range, as CPython clamps to `PY_SSIZE_T_MAX`, so negating
+    // a step or adding a length cannot overflow.
+    const limit: i64 = std.math.maxInt(i64) / 2;
+    if (v.isSmall()) return std.math.clamp(v.asSmall(), -limit, limit);
     if (v.isBool()) return @intFromBool(v == .true);
     if (num.isInt(vm, v)) {
-        return num.toI64(vm, v) orelse if (num.isNegative(vm, v)) std.math.minInt(i64) / 2 else std.math.maxInt(i64) / 2;
+        const x = num.toI64(vm, v) orelse if (num.isNegative(vm, v)) -limit else limit;
+        return std.math.clamp(x, -limit, limit);
     }
     return vm.typeError("slice indices must be integers or None or have an __index__ method", .{});
 }
@@ -350,7 +354,9 @@ pub fn nativeGetItem(vm: *Vm, o: Value, k: Value) Err!?Value {
         },
         .dict => {
             const h = try ops.hashOf(vm, k) orelse return null;
+            vm.eq_deferred = false;
             if (try coll.dictGetHashed(vm, o.asRef(), k, h)) |v| return v;
+            if (vm.eq_deferred) return null;
             return vm.raiseWith(.KeyError, &.{k});
         },
         .range => return rangeGetItem(vm, o, k),
@@ -439,9 +445,14 @@ fn rangeGetItem(vm: *Vm, o: Value, k: Value) Err!?Value {
     return vm.typeError("range indices must be integers or slices, not {s}", .{object.typeName(vm, k)});
 }
 
-pub fn rangeLen(start: i64, stop: i64, step: i64) i64 {
-    if (step > 0 and start < stop) return @intCast(@divTrunc(@as(i128, stop) - start - 1, step) + 1);
-    if (step < 0 and start > stop) return @intCast(@divTrunc(@as(i128, start) - stop - 1, -step) + 1);
+/// The length of a range, computed wide so every i64 bound and step fits.
+fn rangeLen(start: i64, stop: i64, step: i64) i128 {
+    assert(step != 0);
+    const lo: i128 = start;
+    const hi: i128 = stop;
+    const st: i128 = step;
+    if (st > 0 and lo < hi) return @divTrunc(hi - lo - 1, st) + 1;
+    if (st < 0 and lo > hi) return @divTrunc(lo - hi - 1, -st) + 1;
     return 0;
 }
 
@@ -451,7 +462,10 @@ pub fn newRange(vm: *Vm, start: i64, stop: i64, step: i64) Err!Value {
     f[0] = try num.fromI64(vm, start);
     f[1] = try num.fromI64(vm, stop);
     f[2] = try num.fromI64(vm, step);
-    f[3] = try num.fromI64(vm, rangeLen(start, stop, step));
+    const n = rangeLen(start, stop, step);
+    assert(n >= 0);
+    // A length past i64 stays as a big int, which `len()` then refuses as CPython does.
+    f[3] = if (n <= std.math.maxInt(i64)) try num.fromI64(vm, @intCast(n)) else try num.fromU64(vm, @intCast(n));
     return .ref(r);
 }
 
@@ -472,8 +486,7 @@ pub fn nativeSetItem(vm: *Vm, o: Value, k: Value, v: Value) Err!bool {
         },
         .dict => {
             const h = try ops.hashOf(vm, k) orelse return false;
-            try coll.dictSetHashed(vm, o.asRef(), k, v, h);
-            return true;
+            return try coll.dictSetIfNative(vm, o.asRef(), k, v, h);
         },
         .bytearray => {
             if (try indexArg(vm, k)) |i| {
@@ -493,6 +506,7 @@ pub fn nativeSetItem(vm: *Vm, o: Value, k: Value, v: Value) Err!bool {
 }
 
 pub fn byteValue(vm: *Vm, v: Value) Err!u8 {
+    if (num.isInt(vm, v) and !v.isSmall() and !v.isBool() and num.toI64(vm, v) == null) return vm.raiseMsg(.ValueError, "byte must be in range(0, 256)");
     const i = try indexArg(vm, v) orelse return vm.typeError("'{s}' object cannot be interpreted as an integer", .{object.typeName(vm, v)});
     if (i < 0 or i > 255) return vm.raiseMsg(.ValueError, "byte must be in range(0, 256)");
     return @intCast(i);
@@ -569,7 +583,11 @@ pub fn nativeDelItem(vm: *Vm, o: Value, k: Value) Err!bool {
         },
         .dict => {
             const h = try ops.hashOf(vm, k) orelse return false;
-            if (!try coll.dictDeleteHashed(vm, o.asRef(), k, h)) return vm.raiseWith(.KeyError, &.{k});
+            vm.eq_deferred = false;
+            if (!try coll.dictDeleteHashed(vm, o.asRef(), k, h)) {
+                if (vm.eq_deferred) return false;
+                return vm.raiseWith(.KeyError, &.{k});
+            }
             return true;
         },
         .bytearray => {
@@ -609,6 +627,7 @@ pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
         },
         .bytes, .bytearray => {
             const data = bytesOf(vm, container);
+            if (num.isInt(vm, item) and !item.isSmall() and !item.isBool() and num.toI64(vm, item) == null) return vm.raiseMsg(.ValueError, "byte must be in range(0, 256)");
             if (try indexArg(vm, item)) |b| {
                 if (b < 0 or b > 255) return vm.raiseMsg(.ValueError, "byte must be in range(0, 256)");
                 return std.mem.indexOfScalar(u8, data, @intCast(b)) != null;
@@ -619,7 +638,9 @@ pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
         },
         .dict => {
             const h = try ops.hashOf(vm, item) orelse return null;
-            return try coll.dictGetHashed(vm, container.asRef(), item, h) != null;
+            vm.eq_deferred = false;
+            if (try coll.dictGetHashed(vm, container.asRef(), item, h) != null) return true;
+            return if (vm.eq_deferred) null else false;
         },
         .set, .frozenset => {
             const h = (ops.hashOf(vm, item) catch |err| {
@@ -649,7 +670,7 @@ pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
             const x = num.toI64(vm, item) orelse return false;
             if (step > 0 and (x < start or x >= stop)) return false;
             if (step < 0 and (x > start or x <= stop)) return false;
-            return @mod(x - start, step) == 0;
+            return @mod(@as(i128, x) - start, step) == 0;
         },
         else => return null,
     }

@@ -39,6 +39,15 @@ BuiltinMethodType = type([].append)
 MethodDescriptorType = type(list.append)
 WrapperDescriptorType = type(list.append)
 MethodWrapperType = type([].__len__)
+GetSetDescriptorType = type(FunctionType.__code__)
+
+
+class _Slotted:
+    __slots__ = ("member",)
+
+
+MemberDescriptorType = type(_Slotted.member)
+del _Slotted
 ModuleType = type(_sys)
 NoneType = type(None)
 EllipsisType = type(Ellipsis)

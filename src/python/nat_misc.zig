@@ -7,12 +7,15 @@ const heap_mod = @import("heap.zig");
 const natives = @import("natives.zig");
 const nat_core = @import("nat_core.zig");
 const object = @import("object.zig");
+const seq = @import("seq.zig");
 const call_mod = @import("call.zig");
 const coll = @import("coll.zig");
 const text = @import("text.zig");
 const num = @import("num.zig");
 const ops = @import("ops.zig");
 const code_mod = @import("code.zig");
+const frame_jump = @import("jump.zig");
+const nested = @import("nested.zig");
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -107,6 +110,7 @@ pub const entries = [_]Entry{
     setter(.function, "__dict__", fieldSetter(.function, Fn.dict)),
     setter(.function, "__annotations__", functionSetAnnotations),
     setter(.function, "__annotate__", functionSetAnnotate),
+    .{ .owner = .{ .class = .method }, .name = "__new__", .func = methodNew, .kind = .static },
     m(.method, "__repr__", methodRepr),
     m(.method, "__eq__", methodEq),
     m(.method, "__hash__", methodHash),
@@ -167,6 +171,9 @@ pub const entries = [_]Entry{
     prop(.property, "__doc__", propertyDoc),
     prop(.property, "__isabstractmethod__", propertyAbstract),
     prop(.property, "__name__", propertyName),
+    prop(.getset_descriptor, "__doc__", getsetDoc),
+    prop(.getset_descriptor, "__objclass__", getsetObjclass),
+    m(.getset_descriptor, "__repr__", getsetRepr),
     setter(.property, "__name__", propertySetName),
     m(.property, "__set_name__", propertySetNameHook),
     .{ .owner = .{ .class = .staticmethod }, .name = "__new__", .func = staticNew, .kind = .static },
@@ -207,12 +214,26 @@ pub const entries = [_]Entry{
     prop(.code, "co_code", codeBytes),
     native("code_lines", codeLines),
     native("code_replace", codeReplace),
+    native("code_parts", codeParts),
+    native("code_make", codeMake),
+    native("thread_frame", threadFrame),
+    native("thread_switch", threadSwitch),
+    native("thread_preempt", threadPreempt),
+    native("fuel_alarm", fuelAlarm),
+    native("unbound", unboundFn),
+    native("trace_set", traceSet),
+    native("trace_pause", tracePause),
+    native("trace_opcodes", traceOpcodes),
+    native("frame_jump", frameJump),
+    native("run_python", nested.runPython),
+    native("spawn_env", nested.spawnEnv),
+    native("trace_rethrow", traceRethrow),
     prop(.traceback, "tb_lineno", tbLineno),
     prop(.traceback, "tb_next", tbNext),
     setter(.traceback, "tb_next", tbSetNext),
     prop(.traceback, "tb_frame", tbFrame),
     prop(.traceback, "tb_lasti", noInstruction),
-    prop(.frame, "f_lasti", noInstruction),
+    prop(.frame, "f_lasti", frameLasti),
     prop(.frame, "f_lineno", frameLineno),
     prop(.frame, "f_code", frameCode),
     prop(.frame, "f_locals", frameLocals),
@@ -344,9 +365,8 @@ fn excNew(vm: *Vm, a: Args) Err!Value {
     if (!object.isClass(vm, cls) or !object.isSubclass(vm, cls.asRef(), vm.class(.BaseException))) {
         return vm.typeError("BaseException.__new__(X): X is not a subtype of BaseException", .{});
     }
-    const e = try object.newException(vm, cls.asRef(), a.pos[1..]);
-    try excKeywords(vm, e, a);
-    return e;
+    // Keywords are `__init__`'s to check, so a subclass whose `__init__` takes them works.
+    return object.newException(vm, cls.asRef(), a.pos[1..]);
 }
 
 fn excInit(vm: *Vm, a: Args) Err!Value {
@@ -750,9 +770,18 @@ fn genThrow(vm: *Vm, a: Args) Err!Value {
     const frame = vm.heap.field(g, G.frame).asRef();
     vm.heap.field(g, G.state).* = Value.small(call_mod.running).?;
     vm.setFrameInt(frame, F.mode, @backingInt(vm_mod.Mode.gen_call));
+    call_mod.enterExcState(vm, g, frame);
     vm.throw_into = exc;
     vm.tail_frame = frame;
     return error.TailCall;
+}
+
+/// `MethodType(function, instance)`: a method that calls `function` with `instance` first.
+fn methodNew(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 3) return vm.typeError("method expected 2 arguments, got {d}", .{a.count() -| 1});
+    if (!(try object.isCallable(vm, a.at(1)))) return vm.typeError("first argument must be callable", .{});
+    if (a.at(2) == .none) return vm.typeError("instance must not be None", .{});
+    return object.bindMethod(vm, a.at(1), a.at(2));
 }
 
 fn genRepr(vm: *Vm, a: Args) Err!Value {
@@ -821,7 +850,16 @@ fn genClose(vm: *Vm, a: Args) Err!Value {
 // function and a dict.
 
 fn propertyNew(vm: *Vm, a: Args) Err!Value {
-    const p = try vm.heap.allocValues(.property, a.at(0).asRef(), 5, .none);
+    return newProperty(vm, a.at(0).asRef());
+}
+
+/// A property of class `cls` with no functions. An instance of a subclass also holds a
+/// dict, as in CPython.
+fn newProperty(vm: *Vm, cls: u32) Err!Value {
+    const sub = cls != vm.class(.property);
+    const p = try vm.heap.allocValues(.property, cls, if (sub) 6 else 5, .none);
+    if (sub) vm.heap.header(p).flags |= heap_mod.has_dict;
+    assert(vm.heap.values(p).len >= 5);
     return .ref(p);
 }
 
@@ -860,8 +898,8 @@ fn propertyDelete(vm: *Vm, a: Args) Err!Value {
 
 fn propertyCopy(vm: *Vm, a: Args, slot: u32) Err!Value {
     const old = a.at(0).asRef();
-    const p = try vm.heap.allocValues(.property, object.classOf(vm, a.at(0)), 5, .none);
-    @memcpy(vm.heap.values(p), vm.heap.values(old));
+    const p = (try newProperty(vm, object.classOf(vm, a.at(0)))).asRef();
+    @memcpy(vm.heap.values(p)[0..5], vm.heap.values(old)[0..5]);
     vm.heap.field(p, slot).* = a.at(1);
     if (slot == 0 and isKind(vm, a.at(1), .function)) {
         const d = vm.heap.field(a.at(1).asRef(), Fn.doc).*;
@@ -880,6 +918,29 @@ fn propertySetter(vm: *Vm, a: Args) Err!Value {
 
 fn propertyDeleter(vm: *Vm, a: Args) Err!Value {
     return propertyCopy(vm, a, 2);
+}
+
+fn getsetDoc(vm: *Vm, a: Args) Err!Value {
+    _ = vm;
+    _ = a;
+    return .none;
+}
+
+/// `__objclass__`: the class whose attribute the descriptor is, kept in the doc slot.
+fn getsetObjclass(vm: *Vm, a: Args) Err!Value {
+    if (!isKind(vm, a.at(0), .property)) return vm.typeError("descriptor needs a getset_descriptor", .{});
+    return vm.heap.field(a.at(0).asRef(), 3).*;
+}
+
+fn getsetRepr(vm: *Vm, a: Args) Err!Value {
+    if (!isKind(vm, a.at(0), .property)) return vm.typeError("descriptor needs a getset_descriptor", .{});
+    const p = a.at(0).asRef();
+    const name = vm.heap.field(p, 4).*;
+    const owner = vm.heap.field(p, 3).*;
+    if (!(name.isRef() and vm.heap.kind(name.asRef()) == .str) or !object.isClass(vm, owner)) return text.newStr(vm, "<getset_descriptor object>");
+    var buf: [256]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, "<attribute '{s}' of '{s}' objects>", .{ text.slice(vm, name), object.className(vm, owner.asRef()) }) catch return text.newStr(vm, "<getset_descriptor object>");
+    return text.newStr(vm, msg);
 }
 
 /// `__name__`: the name `__set_name__` stored in the fifth slot, else the getter's name.
@@ -1028,6 +1089,10 @@ fn moduleInit(vm: *Vm, a: Args) Err!Value {
 
 fn moduleRepr(vm: *Vm, a: Args) Err!Value {
     const d = object.moduleDict(vm, a.at(0).asRef());
+    // A module that importlib loaded describes itself by its spec, as CPython's.
+    if (try coll.dictGet(vm, d, vm.name(.__spec__))) |spec| if (spec != .none) {
+        return vm.tailCall(try vm.preludeValue("_module_repr_spec"), &.{ a.at(0), spec }, .none);
+    };
     const name = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
     var b = text.Buf.init(vm);
     defer b.deinit();
@@ -1214,6 +1279,56 @@ fn codeReplace(vm: *Vm, a: Args) Err!Value {
     return .ref(c);
 }
 
+/// The code fields `marshal` writes, which hold a raw cell.
+const raw_code_fields = [_]u32{ C.bytecode, C.lines, C.cell_params, C.layout };
+
+fn isRawCodeField(i: u32) bool {
+    return std.mem.indexOfScalar(u32, &raw_code_fields, i) != null;
+}
+
+/// `code_parts(code)`: a tuple of the code's fields, with each raw cell as bytes.
+fn codeParts(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() == 1);
+    const c = a.at(0).asRef();
+    assert(vm.heap.kind(c) == .code);
+    const t = try vm.heap.allocValues(.tuple, vm.class(.tuple), C.count, .none);
+    for (0..C.count) |i| {
+        const idx: u32 = @intCast(i);
+        const f = vm.heap.field(c, idx).*;
+        vm.heap.values(t)[i] = if (isRawCodeField(idx) and f != .none) try seq.newBytes(vm, vm.heap.data(f.asRef())) else f;
+    }
+    assert(vm.heap.values(t).len == C.count);
+    return .ref(t);
+}
+
+/// `code_make(parts)`: the code object `code_parts` described. `marshal` passes only parts
+/// that this process wrote, which an authentication tag proves.
+fn codeMake(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() == 1);
+    const t = a.at(0);
+    if (!(t.isRef() and vm.heap.kind(t.asRef()) == .tuple) or object.tupleLen(vm, t.asRef()) != C.count) {
+        return vm.raiseMsg(.ValueError, "bad marshal data (code fields)");
+    }
+    for (raw_code_fields) |i| {
+        const f = object.tupleItems(vm, t.asRef())[i];
+        if (!(f.isRef() and vm.heap.kind(f.asRef()) == .bytes)) return vm.raiseMsg(.ValueError, "bad marshal data (code fields)");
+    }
+    const lay = seq.bytesOf(vm, object.tupleItems(vm, t.asRef())[C.layout]);
+    if (lay.len != @sizeOf(code_mod.Layout)) return vm.raiseMsg(.ValueError, "bad marshal data (code layout)");
+    var raws: [raw_code_fields.len]u32 = undefined;
+    for (raw_code_fields, 0..) |i, k| {
+        const n: u32 = @intCast(seq.bytesOf(vm, object.tupleItems(vm, t.asRef())[i]).len);
+        raws[k] = try vm.heap.newRaw(.raw, 0, n);
+    }
+    const c = try vm.heap.allocValues(.code, vm.class(.code), C.count, .none);
+    @memcpy(vm.heap.values(c), object.tupleItems(vm, t.asRef()));
+    for (raw_code_fields, 0..) |i, k| {
+        @memcpy(vm.heap.data(raws[k]), seq.bytesOf(vm, object.tupleItems(vm, t.asRef())[i]));
+        vm.heap.values(c)[i] = .ref(raws[k]);
+    }
+    return .ref(c);
+}
+
 fn codeOf(vm: *Vm, a: Args) Err!Value {
     return vm.heap.field(a.at(0).asRef(), F.code_).*;
 }
@@ -1274,6 +1389,11 @@ fn tracebackEntries(vm: *Vm, a: Args) Err!Value {
 
 fn frameLineno(vm: *Vm, a: Args) Err!Value {
     return Value.small(vm.lineOf(a.at(0).asRef())).?;
+}
+
+/// `f_lasti`: the offset of the instruction the frame runs.
+fn frameLasti(vm: *Vm, a: Args) Err!Value {
+    return Value.small(vm.frameInt(a.at(0).asRef(), F.pc)).?;
 }
 
 fn frameCode(vm: *Vm, a: Args) Err!Value {
@@ -1402,4 +1522,145 @@ fn dictDeleteHashed(vm: *Vm, a: Args) Err!Value {
 
 fn setDiscardHashed(vm: *Vm, a: Args) Err!Value {
     return .boolean(try coll.setDiscardHashed(vm, a.at(0).asRef(), a.at(1), try hashArg(vm, a.at(2))));
+}
+
+/// `thread_frame(function, args)`: the frame that calls `function(*args)`, prepared but not
+/// entered, for a new thread's record. A callable that runs without a frame raises.
+fn threadFrame(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 2) return vm.typeError("thread_frame() takes 2 arguments", .{});
+    const t = a.at(1);
+    if (!(t.isRef() and vm.heap.kind(t.asRef()) == .tuple)) return vm.typeError("thread_frame() needs a tuple of arguments", .{});
+    const outcome = call_mod.prepare(vm, a.at(0), .empty, object.tupleItems(vm, t.asRef()), .none) catch |err| switch (err) {
+        error.TailCall => try vm.prepareTail(),
+        else => return err,
+    };
+    switch (outcome) {
+        .frame => |f| {
+            assert(vm.heap.kind(f) == .frame);
+            vm.heap.header(f).flags |= heap_mod.escaped | heap_mod.parked;
+            return .ref(f);
+        },
+        else => return vm.raiseMsg(.SystemError, "a thread needs a Python function"),
+    }
+}
+
+/// `thread_switch(save, load)`: stop the running thread into the record `save` and run the
+/// thread of record `load`. The swap happens after this call pushes its None, between
+/// instructions, so the stopped thread resumes from this call's return.
+fn threadSwitch(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 2) return vm.typeError("thread_switch() takes 2 arguments", .{});
+    for ([_]Value{ a.at(0), a.at(1) }) |r| {
+        if (!(r.isRef() and vm.heap.kind(r.asRef()) == .list) or coll.listItems(vm, r.asRef()).len != 4) {
+            return vm.raiseMsg(.SystemError, "a thread record is a list of four");
+        }
+    }
+    const load = coll.listItems(vm, a.at(1).asRef());
+    const depth = load[2];
+    if (load[3] == .true and !(depth.isSmall() and depth.asSmall() >= 1 and depth.asSmall() <= vm_mod.max_depth)) {
+        return vm.raiseMsg(.SystemError, "a thread record has no depth");
+    }
+    const frame = load[0];
+    if (!(frame.isRef() and vm.heap.kind(frame.asRef()) == .frame and vm.heap.header(frame.asRef()).flags & heap_mod.parked != 0)) return vm.raiseMsg(.SystemError, "the thread has no frame to run");
+    vm.roots.switch_save = a.at(0);
+    vm.roots.switch_load = a.at(1);
+    vm.switch_pending = true;
+    return .none;
+}
+
+/// `thread_preempt(function, slice, globals)`: call `function()` every `slice` units of fuel,
+/// except in code whose globals are `globals`. A slice of 0 turns preemption off.
+fn threadPreempt(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 3) return vm.typeError("thread_preempt() takes 3 arguments", .{});
+    const slice = a.at(1);
+    if (!slice.isSmall() or slice.asSmall() < 0) return vm.raiseMsg(.ValueError, "a preemption slice is a non-negative int");
+    const n: u64 = @intCast(slice.asSmall());
+    vm.roots.preempt_fn = if (n == 0) .none else a.at(0);
+    vm.roots.preempt_globals = if (n == 0) .none else a.at(2);
+    vm.preempt_slice = n;
+    vm.preempt_at = if (n == 0) 0 else vm.fuel -| n;
+    return .none;
+}
+
+/// `fuel_alarm(units, function, every=0)`: call `function()` after `units` more units of
+/// fuel, between two instructions, and then every `every` units until cancelled. An exception
+/// it raises unwinds through the code it interrupted, so code that swallows one meets the
+/// next. Zero units cancel the alarm.
+fn fuelAlarm(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 2 and a.count() != 3) return vm.typeError("fuel_alarm() takes 2 or 3 arguments", .{});
+    const units = a.at(0);
+    if (!units.isSmall() or units.asSmall() < 0) return vm.raiseMsg(.ValueError, "an alarm is a non-negative int of fuel");
+    const every: i64 = if (a.count() == 3 and a.at(2).isSmall()) a.at(2).asSmall() else 0;
+    if (every < 0) return vm.raiseMsg(.ValueError, "an alarm repeats after a non-negative int of fuel");
+    vm.alarm_every = @intCast(every);
+    const n: u64 = @intCast(units.asSmall());
+    vm.alarm_at = if (n == 0 or n >= vm.fuel) 0 else vm.fuel - n;
+    vm.roots.alarm_fn = if (vm.alarm_at == 0) .none else a.at(1);
+    return .none;
+}
+
+/// `unbound(function)`: keep `function` unbound when a class stores it, as a C module's
+/// builtin function stays. Returns the function.
+fn unboundFn(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1 or !isKind(vm, a.at(0), .function)) return vm.typeError("unbound() takes a function", .{});
+    vm.heap.header(a.at(0).asRef()).flags |= heap_mod.unbound;
+    return a.at(0);
+}
+
+/// `trace_set(on)`: turn event reports for `sys.settrace` and `sys.setprofile` on or off.
+/// Frames already running report no call, as in CPython, so each is marked as reported.
+fn traceSet(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1) return vm.typeError("trace_set() takes 1 argument", .{});
+    const on = a.at(0) == .true;
+    if (on and !vm.trace_set) {
+        var f: Value = if (vm.roots.frame != 0) .ref(vm.roots.frame) else .none;
+        var n: u32 = 0;
+        while (f != .none and n < 1 << 20) : (n += 1) {
+            const fr = f.asRef();
+            vm.heap.header(fr).flags |= heap_mod.traced_call;
+            vm.setFrameInt(fr, F.tline, vm.lineOf(fr));
+            vm.setFrameInt(fr, F.tpc, vm.frameInt(fr, F.pc));
+            f = vm.heap.field(fr, F.back).*;
+        }
+    }
+    vm.trace_set = on;
+    return .none;
+}
+
+/// `trace_pause(delta)`: a trace function starts (1) or ends (-1), and reports pause while
+/// one runs.
+fn tracePause(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1 or !a.at(0).isSmall()) return vm.typeError("trace_pause() takes an int", .{});
+    const d = a.at(0).asSmall();
+    if (d > 0) vm.trace_paused += 1 else if (vm.trace_paused > 0) vm.trace_paused -= 1;
+    return .none;
+}
+
+/// `trace_opcodes(frame, on)`: report an 'opcode' event before each instruction of `frame`.
+fn traceOpcodes(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 2 or !a.at(0).isRef() or vm.heap.header(a.at(0).asRef()).kind != .frame) return vm.typeError("trace_opcodes() takes a frame and a bool", .{});
+    const fr = a.at(0).asRef();
+    if (a.at(1) == .true) vm.heap.header(fr).flags |= heap_mod.trace_opcodes else vm.heap.header(fr).flags &= ~heap_mod.trace_opcodes;
+    return .none;
+}
+
+/// `frame_jump(frame, line, commit)`: check a jump of `frame` to `line` from a trace
+/// function and return the count of unbound locals it binds, or make the jump.
+fn frameJump(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 3 or !a.at(0).isRef() or vm.heap.header(a.at(0).asRef()).kind != .frame) return vm.typeError("frame_jump() takes a frame, a line and a bool", .{});
+    if (object.classOf(vm, a.at(1)) != vm.class(.int)) return vm.raiseMsg(.ValueError, "lineno must be an integer");
+    if (!a.at(1).isSmall()) return vm.raiseMsg(.ValueError, "lineno out of range");
+    if (vm.trace_paused == 0) return vm.raiseMsg(.ValueError, "f_lineno can only be set in a trace function");
+    const event = vm.trace_event;
+    if (std.mem.eql(u8, event, "call")) return vm.raiseMsg(.ValueError, "can't jump from the 'call' trace event of a new frame");
+    if (!std.mem.eql(u8, event, "line")) return vm.raiseMsg(.ValueError, "can only jump from a 'line' trace event");
+    const n = try frame_jump.setLine(vm, a.at(0).asRef(), a.at(1).asSmall(), a.at(2) == .true);
+    return Value.small(n).?;
+}
+
+/// `trace_rethrow(exc)`: raise `exc` again after its report, adding no traceback entry.
+fn traceRethrow(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1 or !object.isInstance(vm, a.at(0), vm.class(.BaseException))) return vm.typeError("trace_rethrow() takes an exception", .{});
+    vm.roots.exc = a.at(0);
+    vm.reraise = true;
+    return error.Raise;
 }

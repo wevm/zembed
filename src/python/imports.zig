@@ -15,6 +15,7 @@ const num = @import("num.zig");
 const ops = @import("ops.zig");
 const seq = @import("seq.zig");
 const compiler = @import("compiler.zig");
+const ast = @import("ast.zig");
 const natives = @import("natives.zig");
 
 const Vm = vm_mod.Vm;
@@ -25,7 +26,7 @@ const C = vm_mod.C;
 const F = vm_mod.F;
 
 /// Library modules written in Python and built into the machine, from `lib/<name>.py`.
-const library_names = [_][]const u8{ "select", "_posixsubprocess", "_socket", "_ast", "_bisect", "_blake2", "_codecs", "_collections", "_contextvars", "_csv", "_datetime", "_heapq", "_imp", "_io", "_json", "_md5", "_opcode", "_operator", "_pickle", "_random", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "_types", "_typing", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "marshal", "math", "os", "posix", "posixpath", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib" };
+const library_names = [_][]const u8{ "select", "_posixsubprocess", "_socket", "_ast", "_bisect", "_blake2", "_codecs", "_codecs_cn", "_codecs_hk", "_codecs_iso2022", "_codecs_jp", "_codecs_kr", "_codecs_tw", "_collections", "_contextvars", "_csv", "_datetime", "_heapq", "_imp", "_io", "_json", "_md5", "_multibytecodec", "_opcode", "_operator", "_pickle", "_random", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "_types", "_typing", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "marshal", "math", "os", "posix", "posixpath", "pyexpat", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib" };
 
 const library = blk: {
     var out: [library_names.len]struct { name: []const u8, source: []const u8 } = undefined;
@@ -60,6 +61,9 @@ pub fn compileMode(vm: *Vm, source: []const u8, filename: []const u8, mode: Mode
 
 /// Raises the SyntaxError or IndentationError that `failure` describes.
 pub fn syntaxError(vm: *Vm, source: []const u8, filename: []const u8, failure: compiler.Failure) Err {
+    // Source nested past the parser's or the compiler's bound raises as CPython's limits do.
+    if (std.mem.eql(u8, failure.message, ast.too_complex)) return vm.raiseMsg(.MemoryError, ast.too_complex);
+    if (std.mem.eql(u8, failure.message, ast.too_deep)) return vm.raiseMsg(.RecursionError, ast.too_deep);
     const line_text = lineOf(source, failure.line);
     const msg = try text.newStr(vm, failure.message);
     const fname = try text.newStr(vm, filename);
@@ -313,6 +317,9 @@ fn resolve(vm: *Vm, globals: u32, name_v: Value, fromlist: Value, level_v: Value
                 buf[abs.len] = '.';
                 @memcpy(buf[abs.len + 1 .. full_len], sub);
                 if (try loaded(vm, buf[0..full_len]) != null) continue;
+                // Once importlib runs imports, it finds submodules along any `__path__`, such
+                // as a namespace package's, and ignores a name that is no submodule.
+                if (try loaded(vm, "importlib._bootstrap") != null) return .{ .missing = buf[0..full_len] };
                 if (try find(vm, buf[0..full_len])) |f| {
                     if (f.owned) vm.gpa.free(f.source);
                     return .{ .missing = buf[0..full_len] };
@@ -375,7 +382,9 @@ pub fn importStep(vm: *Vm, a: natives.Args) Err!Value {
     const package = if (found.package) missing else if (parent_end) |i| missing[0..i] else "";
     try coll.dictSet(vm, d, vm.name(.__package__), try text.newStr(vm, package));
     if (found.path.len > 0) try coll.dictSet(vm, d, vm.name(.__file__), try text.newStr(vm, found.path));
-    if (found.package) {
+    if (found.portions != .none) {
+        try coll.dictSet(vm, d, vm.name(.__path__), found.portions);
+    } else if (found.package) {
         const dir = std.fs.path.dirnamePosix(found.path) orelse "";
         const p = try coll.newList(vm, &.{try text.newStr(vm, dir)});
         try coll.dictSet(vm, d, vm.name(.__path__), p);
@@ -445,7 +454,9 @@ fn notFound(vm: *Vm, name: []const u8) Err {
     return vm.throw(e);
 }
 
-const Found = struct { source: []const u8, path: []const u8, package: bool, owned: bool };
+/// A module's source and where it came from. A namespace package has no source, and
+/// `portions` holds the list of its directories for `__path__`.
+const Found = struct { source: []const u8, path: []const u8, package: bool, owned: bool, portions: Value = .none };
 
 /// Find a module's source: a library module, then a file along the search path.
 fn find(vm: *Vm, name: []const u8) Err!?Found {
@@ -504,7 +515,35 @@ fn findOnPath(vm: *Vm, name: []const u8) Err!?Found {
             return .{ .source = source, .path = path, .package = cand.package, .owned = true };
         }
     }
-    return null;
+    return namespacePackage(vm, files, dirs, leaf);
+}
+
+/// A namespace package: the directories named `leaf` along `dirs` when no module or regular
+/// package of that name was found, as PEP 420 describes.
+fn namespacePackage(vm: *Vm, files: vm_mod.Files, dirs: []const Value, leaf: []const u8) Err!?Found {
+    var portions: [16]Value = undefined;
+    var n: u32 = 0;
+    var path_buf: [1024]u8 = undefined;
+    for (dirs) |dir_v| {
+        if (n == portions.len) break;
+        if (!text.isStr(vm, dir_v)) continue;
+        const rel = std.fmt.bufPrint(&path_buf, "{s}/{s}", .{ text.slice(vm, dir_v), leaf }) catch continue;
+        const path = try absolutePath(vm, rel);
+        var names: std.ArrayList([]const u8) = .empty;
+        defer {
+            for (names.items) |name| vm.gpa.free(name);
+            names.deinit(vm.gpa);
+        }
+        files.list(files.context, path, &names, vm.gpa) catch |err| switch (err) {
+            error.OutOfMemory => return vm.raiseMsg(.MemoryError, ""),
+            else => continue,
+        };
+        portions[n] = try text.newStr(vm, path);
+        n += 1;
+    }
+    assert(n <= portions.len);
+    if (n == 0) return null;
+    return .{ .source = "", .path = "", .package = true, .owned = false, .portions = try coll.newList(vm, portions[0..n]) };
 }
 
 /// A path made absolute against the machine's working directory, in a buffer the machine owns.

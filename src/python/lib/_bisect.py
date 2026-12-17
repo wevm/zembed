@@ -141,3 +141,16 @@ def insort_left(a=_missing, x=_missing, lo=0, hi=None, *args, key=None, **kw):
     lo, hi = _bounds(lo, hi)
     index = _search(a, x if key is None else key(x), lo, hi, key, False)
     _insert(a, index, x)
+
+
+# Public functions stay unbound on a class, as a C module's builtins do.
+def _keep_unbound():
+    import _native
+    ns = globals()
+    for k, v in list(ns.items()):
+        if not k.startswith("_") and type(v) is type(_keep_unbound) and v.__globals__ is ns:
+            _native.unbound(v)
+
+
+_keep_unbound()
+del _keep_unbound

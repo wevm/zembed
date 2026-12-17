@@ -61,7 +61,10 @@ pub fn binDunder(comptime op: BinOp, comptime reflected: bool) natives.Fn {
             }
             const x = if (reflected) a.at(1) else a.at(0);
             const y = if (reflected) a.at(0) else a.at(1);
-            if (op == .mod and text.isStr(vm, x) and !reflected) return vm.preludeTail("_str_mod", &.{ x, y });
+            if (op == .mod and text.isStr(vm, x) and !reflected) {
+                if (try @import("nat_str.zig").percentFast(vm, x, y)) |r| return r;
+                return vm.preludeTail("_str_mod", &.{ x, y });
+            }
             return try ops.nativeBinary(vm, op, x, y) orelse .not_implemented;
         }
     }.f;
@@ -307,7 +310,7 @@ fn intOf(vm: *Vm, x0: Value, base_v: Value) Err!?Value {
         if (base != 0 and (base < 2 or base > 36)) return vm.raiseMsg(.ValueError, "int() base must be >= 2 and <= 36, or 0");
     }
     const s: []const u8 = if (text.isStr(vm, x)) text.slice(vm, x) else seq.bytesOf(vm, x);
-    const ascii = try asciiDigits(vm, s);
+    const ascii = try asciiDigits(vm, s, text.isStr(vm, x));
     defer if (ascii.owned) vm.gpa.free(ascii.text);
     if (try num.parseInt(vm, ascii.text, @intCast(base))) |v| return v;
     var b = text.Buf.init(vm);
@@ -320,7 +323,8 @@ fn intOf(vm: *Vm, x0: Value, base_v: Value) Err!?Value {
 const Ascii = struct { text: []const u8, owned: bool };
 
 // Decimal digits from other scripts and Unicode spaces read as ASCII, as CPython reads them.
-fn asciiDigits(vm: *Vm, s: []const u8) Err!Ascii {
+// Bytes are not text, so each of their bytes past ASCII reads as an invalid character.
+fn asciiDigits(vm: *Vm, s: []const u8, is_str: bool) Err!Ascii {
     var plain = true;
     for (s) |c| if (c >= 0x80) {
         plain = false;
@@ -329,7 +333,10 @@ fn asciiDigits(vm: *Vm, s: []const u8) Err!Ascii {
     var out: std.ArrayList(u8) = .empty;
     var i: usize = 0;
     while (i < s.len) {
-        const cp = text.nextCp(s, &i);
+        const cp: u21 = if (is_str) text.nextCp(s, &i) else blk: {
+            i += 1;
+            break :blk if (s[i - 1] < 0x80) s[i - 1] else '?';
+        };
         const c: u8 = if (cp < 0x80) @intCast(cp) else if (text.digitValue(cp)) |d| '0' + d else if (text.isSpace(cp)) ' ' else '?';
         out.append(vm.gpa, c) catch {
             out.deinit(vm.gpa);
@@ -640,7 +647,7 @@ fn floatNew(vm: *Vm, a: Args) Err!Value {
 
 fn floatFromText(vm: *Vm, x: Value) Err!Value {
     const s: []const u8 = if (text.isStr(vm, x)) text.slice(vm, x) else seq.bytesOf(vm, x);
-    const ascii = try asciiDigits(vm, s);
+    const ascii = try asciiDigits(vm, s, text.isStr(vm, x));
     defer if (ascii.owned) vm.gpa.free(ascii.text);
     if (try num.parseFloat(vm, ascii.text)) |f| return Value.float(f);
     var b = text.Buf.init(vm);

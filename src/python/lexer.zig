@@ -401,7 +401,11 @@ pub const Lexer = struct {
             return l.fail("invalid character in identifier");
         }
         switch (c) {
-            '(', '[', '{' => l.depth += 1,
+            '(', '[', '{' => {
+                // CPython's tokenizer stops at 200 open brackets (MAXLEVEL).
+                if (l.depth >= 200) return l.fail("too many nested parentheses");
+                l.depth += 1;
+            },
             ')', ']', '}' => {
                 if (l.depth == 0) return l.fail("unmatched ')'");
                 l.depth -= 1;

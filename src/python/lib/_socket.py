@@ -31,7 +31,8 @@ _pairs = {}
 
 
 class _End:
-    """One end of a socket pair: bytes sent to it and not yet received, and its shutdowns."""
+    """One end of a connected stream: bytes sent to it and not yet received, and its
+    shutdowns."""
 
     __slots__ = ("peer", "inbox", "read_shut", "write_shut")
 
@@ -42,8 +43,31 @@ class _End:
         self.write_shut = False
 
 
+# The state of each open descriptor, kept by descriptor because `socket.socket` detaches and
+# rewraps descriptors: its family, type and protocol, its local and peer addresses, its
+# options, the connections a listener has not yet accepted, and a datagram socket's queue.
+_meta = {}
+_local = {}
+_peer = {}
+_options = {}
+_backlog = {}
+_datagrams = {}
+# Bound descriptors by (kind, family, port), where kind is "stream" or "dgram", or by
+# (kind, path) for AF_UNIX.
+_bound = {}
+_next_port = [40000]
+
+
+def _kind(fd):
+    return "dgram" if _meta.get(fd, (0, SOCK_STREAM))[1] & 0xF == SOCK_DGRAM else "stream"
+
+
 def _readable(fd):
-    """Whether a receive on the pair end `fd` returns at once: data or end of stream."""
+    """Whether a receive or accept on `fd` returns at once."""
+    if fd in _backlog:
+        return bool(_backlog[fd]) or fd not in _meta
+    if fd in _datagrams:
+        return bool(_datagrams[fd])
     end = _pairs.get(fd)
     if end is None:
         return True
@@ -52,12 +76,104 @@ def _readable(fd):
 
 
 def _writable(fd):
+    if fd in _backlog:
+        return False
     end = _pairs.get(fd)
     return end is None or not end.write_shut
 
 
 def _denied(what):
     return PermissionError(_errno.EACCES, "%s: the sandbox has no network access" % what)
+
+
+def _loopback(family, address, what):
+    """The loopback form of an address, as a key and the address `getsockname` reports.
+    Any host off this machine raises PermissionError: the sandbox reaches no network."""
+    if family == AF_UNIX:
+        if isinstance(address, str):
+            path = address.encode()
+        elif isinstance(address, (bytes, bytearray, memoryview)):
+            path = bytes(address)
+        else:
+            raise TypeError("%s(): AF_UNIX address must be str or bytes, not %s"
+                            % (what, type(address).__name__))
+        return path, address if isinstance(address, str) else path
+    if not isinstance(address, tuple):
+        raise TypeError("%s(): AF_INET%s address must be tuple, not %s"
+                        % (what, "6" if family == AF_INET6 else "", type(address).__name__))
+    if family == AF_INET6:
+        if not 2 <= len(address) <= 4:
+            raise TypeError("AF_INET6 address must be a tuple (host, port[, flowinfo[, scopeid]])")
+    elif len(address) != 2:
+        raise TypeError("AF_INET address must be a pair (host, port)")
+    host, port = address[0], address[1]
+    if not isinstance(port, int):
+        raise TypeError("'%s' object cannot be interpreted as an integer" % type(port).__name__)
+    if not 0 <= port <= 65535:
+        raise OverflowError("%s(): port must be 0-65535." % what)
+    if isinstance(host, (bytes, bytearray)):
+        host = bytes(host).decode()
+    if not isinstance(host, str):
+        raise TypeError("str, bytes or bytearray expected, not %s" % type(host).__name__)
+    if family == AF_INET6:
+        if host in ("", "::"):
+            host = "::"
+        elif host in ("::1", "localhost", "zembed"):
+            host = "::1"
+        else:
+            raise _denied(what)
+        return port, (host, port, 0, 0)
+    if host in ("", "0.0.0.0"):
+        host = "0.0.0.0"
+    elif host in ("localhost", "zembed") or (host.startswith("127.") and _is_ipv4(host)):
+        host = "127.0.0.1" if not host.startswith("127.") else host
+    elif host == "<broadcast>" or _is_ipv4(host):
+        raise _denied(what)
+    else:
+        raise gaierror(-3, "Temporary failure in name resolution")
+    return port, (host, port)
+
+
+def _is_ipv4(host):
+    parts = host.split(".")
+    return len(parts) == 4 and all(p.isdigit() and int(p) < 256 for p in parts)
+
+
+def _bind_key(fd, key):
+    family = _meta[fd][0]
+    return (_kind(fd), key) if family == AF_UNIX else (_kind(fd), family, key)
+
+
+def _autobind(fd):
+    """Bind an unbound socket to a free port, as the kernel does on connect, listen or send."""
+    if fd in _local:
+        return
+    family = _meta[fd][0]
+    if family == AF_UNIX:
+        _local[fd] = ""
+        return
+    while True:
+        _next_port[0] = 40000 + (_next_port[0] - 40000 + 1) % 20000
+        if _bind_key(fd, _next_port[0]) not in _bound:
+            break
+    port = _next_port[0]
+    _bound[_bind_key(fd, port)] = fd
+    _local[fd] = ("::1", port, 0, 0) if family == AF_INET6 else ("127.0.0.1", port)
+
+
+def _wait(sock, ready):
+    """Wait until `ready()` holds, as the socket's timeout allows."""
+    if ready():
+        return
+    if sock._timeout == 0.0:
+        raise BlockingIOError(_errno.EAGAIN, "Resource temporarily unavailable")
+    import _thread
+    try:
+        ok = _thread._wait(ready, sock._timeout)
+    except RuntimeError:
+        raise OSError(_errno.EDEADLK, "Resource deadlock avoided") from None
+    if not ok:
+        raise TimeoutError("timed out")
 
 
 class socket:
@@ -67,14 +183,25 @@ class socket:
     __slots__ = ("_family", "_type", "_proto", "_fd", "_timeout")
 
     def __init__(self, family=-1, type=-1, proto=-1, fileno=None):
+        if fileno is not None and fileno in _meta:
+            known = _meta[fileno]
+            family = known[0] if family == -1 else family
+            type = known[1] if type == -1 else type
+            proto = known[2] if proto == -1 else proto
         self._family = AF_INET if family == -1 else family
         self._type = SOCK_STREAM if type == -1 else type
         self._proto = 0 if proto == -1 else proto
         if fileno is None:
+            if self._family not in (AF_UNIX, AF_INET, AF_INET6):
+                raise OSError(_errno.EAFNOSUPPORT, "Address family not supported by protocol")
             _next_fd[0] += 1
             fileno = _next_fd[0]
+            _meta[fileno] = (self._family, self._type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC), self._proto)
+            if self._type & 0xF == SOCK_DGRAM:
+                _datagrams[fileno] = []
         self._fd = fileno
-        self._timeout = _default_timeout[0]
+        self._timeout = 0.0 if self._type & SOCK_NONBLOCK else _default_timeout[0]
+        self._type &= ~(SOCK_NONBLOCK | SOCK_CLOEXEC)
 
     # Read-only members, as on CPython's C type, so `socket.socket` can wrap them in properties.
     family = property(lambda self: self._family)
@@ -85,50 +212,206 @@ class socket:
         return self._fd
 
     def close(self):
-        _pairs.pop(self._fd, None)
-        self._fd = -1
+        fd, self._fd = self._fd, -1
+        if fd >= 0:
+            _close(fd)
 
     def _end(self, what):
         self._check()
         end = _pairs.get(self._fd)
         if end is None:
-            raise _denied(what)
+            if self._fd in _datagrams:
+                raise OSError(_errno.EDESTADDRREQ, "Destination address required")
+            raise OSError(_errno.ENOTCONN, "Transport endpoint is not connected")
         return end
 
+    def bind(self, address, /):
+        self._check()
+        key, local = _loopback(self._family, address, "bind")
+        if self._fd in _local:
+            raise OSError(_errno.EINVAL, "Invalid argument")
+        if self._family != AF_UNIX and key == 0:
+            _autobind(self._fd)
+            port = _local[self._fd][1]
+            _local[self._fd] = (local[0], port) + tuple(local[2:])
+            return
+        k = _bind_key(self._fd, key)
+        if k in _bound:
+            raise OSError(_errno.EADDRINUSE, "Address already in use")
+        _bound[k] = self._fd
+        _local[self._fd] = local
+
+    def listen(self, backlog=128, /):
+        self._check()
+        if self._fd in _datagrams:
+            raise OSError(_errno.EOPNOTSUPP, "Operation not supported")
+        _autobind(self._fd)
+        _backlog.setdefault(self._fd, [])
+
+    def _accept(self):
+        self._check()
+        fd = self._fd
+        queue = _backlog.get(fd)
+        if queue is None:
+            raise OSError(_errno.EINVAL, "Invalid argument")
+        _wait(self, lambda: bool(queue) or fd not in _meta)
+        if fd not in _meta:
+            raise OSError(_errno.EBADF, "Bad file descriptor")
+        server, address = queue.pop(0)
+        return server, address
+
+    def connect(self, address, /):
+        err = self.connect_ex(address)
+        if err:
+            if err == _errno.ECONNREFUSED:
+                raise ConnectionRefusedError(err, "Connection refused")
+            if err == _errno.EISCONN:
+                raise OSError(err, "Transport endpoint is already connected")
+            raise OSError(err, _errno.errorcode.get(err, "error"))
+
+    def connect_ex(self, address, /):
+        self._check()
+        key, remote = _loopback(self._family, address, "connect")
+        fd = self._fd
+        if fd in _datagrams:
+            _autobind(fd)
+            _peer[fd] = remote
+            return 0
+        if fd in _pairs:
+            return _errno.EISCONN
+        listener = _bound.get(_bind_key(fd, key))
+        if listener is None or listener not in _backlog:
+            return _errno.ECONNREFUSED
+        _autobind(fd)
+        _next_fd[0] += 1
+        server = _next_fd[0]
+        _meta[server] = _meta[listener]
+        _pairs[fd] = _End(server)
+        _pairs[server] = _End(fd)
+        here = _local[listener]
+        if self._family != AF_UNIX and here[0] in ("0.0.0.0", "::"):
+            here = (remote[0],) + tuple(here[1:])
+        _local[server] = here
+        _peer[server] = _local[fd]
+        _peer[fd] = here
+        _backlog[listener].append((server, _local[fd]))
+        return 0
+
     def send(self, data, flags=0, /):
+        data = memoryview(data).cast("B")
+        if self._fd in _datagrams:
+            if self._fd not in _peer:
+                raise OSError(_errno.EDESTADDRREQ, "Destination address required")
+            return self.sendto(data, _peer[self._fd])
         end = self._end("send")
         peer = _pairs.get(end.peer)
         if end.write_shut or peer is None or peer.read_shut:
             raise BrokenPipeError(_errno.EPIPE, "Broken pipe")
-        data = memoryview(data).cast("B")
         peer.inbox += data
         return len(data)
 
     def sendall(self, data, flags=0, /):
         self.send(data, flags)
 
+    def sendto(self, data, flags_or_address, address=None, /):
+        self._check()
+        if address is None:
+            address = flags_or_address
+        data = bytes(memoryview(data).cast("B"))
+        if self._fd not in _datagrams:
+            return self.send(data)
+        key, remote = _loopback(self._family, address, "sendto")
+        _autobind(self._fd)
+        target = _bound.get(_bind_key(self._fd, key))
+        if target is not None and target in _datagrams:
+            _datagrams[target].append((data, _local[self._fd]))
+        return len(data)
+
+    def sendmsg(self, buffers, ancdata=(), flags=0, address=None, /):
+        self._check()
+        try:
+            parts = [bytes(memoryview(b).cast("B")) for b in buffers]
+        except TypeError:
+            raise TypeError("sendmsg() argument 1 must be an iterable of bytes-like objects") from None
+        for item in ancdata:
+            if not (isinstance(item, tuple) and len(item) == 3 and isinstance(item[0], int)
+                    and isinstance(item[1], int)):
+                raise TypeError("sendmsg() argument 2 must be an iterable of (int, int, bytes) tuples")
+            memoryview(item[2])
+        if not isinstance(flags, int):
+            raise TypeError("'%s' object cannot be interpreted as an integer" % type(flags).__name__)
+        if address is not None:
+            _loopback(self._family, address, "sendmsg")
+        data = b"".join(parts)
+        if address is not None:
+            return self.sendto(data, address)
+        return self.send(data)
+
     def recv(self, bufsize, flags=0, /):
         if bufsize < 0:
             raise ValueError("negative buffersize in recv")
+        return self.recvfrom(bufsize, flags)[0]
+
+    def recvfrom(self, bufsize, flags=0, /):
+        if bufsize < 0:
+            raise ValueError("negative buffersize in recvfrom")
+        self._check()
+        fd = self._fd
+        if fd in _datagrams:
+            queue = _datagrams[fd]
+            _wait(self, lambda: bool(queue))
+            data, source = queue[0] if flags & MSG_PEEK else queue.pop(0)
+            return data[:bufsize], source
         end = self._end("recv")
-        if not end.inbox and not _readable(self._fd):
-            if self._timeout == 0.0:
-                raise BlockingIOError(_errno.EAGAIN, "Resource temporarily unavailable")
-            # Nothing else runs in the sandbox to send, so a wait could never end.
-            if self._timeout is not None:
-                import time
-                time.sleep(self._timeout)
-                raise TimeoutError("timed out")
-            raise OSError(_errno.EDEADLK, "Resource deadlock avoided")
+        _wait(self, lambda: _readable(fd))
         data = bytes(end.inbox[:bufsize])
-        del end.inbox[:bufsize]
-        return data
+        if not flags & MSG_PEEK:
+            del end.inbox[:bufsize]
+        return data, _peer.get(fd)
 
     def recv_into(self, buffer, nbytes=0, flags=0, /):
+        return self.recvfrom_into(buffer, nbytes, flags)[0]
+
+    def recvfrom_into(self, buffer, nbytes=0, flags=0, /):
         view = memoryview(buffer).cast("B")
-        data = self.recv(nbytes or len(view), flags)
+        if nbytes < 0:
+            raise ValueError("negative buffersize in recvfrom_into")
+        if nbytes > len(view):
+            raise ValueError("nbytes is greater than the length of the buffer")
+        data, source = self.recvfrom(nbytes or len(view), flags)
         view[:len(data)] = data
-        return len(data)
+        return len(data), source
+
+    def _recvmsg(self, bufsize, ancbufsize, flags, what):
+        if bufsize < 0:
+            raise ValueError("negative buffer size in %s" % what)
+        if ancbufsize < 0:
+            raise ValueError("negative buffer size in %s" % what)
+        fd = self._fd
+        if fd in _datagrams:
+            self._check()
+            queue = _datagrams[fd]
+            _wait(self, lambda: bool(queue))
+            data, source = queue[0] if flags & MSG_PEEK else queue.pop(0)
+            return data[:bufsize], [], MSG_TRUNC if len(data) > bufsize else 0, source
+        data, source = self.recvfrom(bufsize, flags)
+        return data, [], 0, source
+
+    def recvmsg(self, bufsize, ancbufsize=0, flags=0, /):
+        return self._recvmsg(bufsize, ancbufsize, flags, "recvmsg")
+
+    def recvmsg_into(self, buffers, ancbufsize=0, flags=0, /):
+        views = [memoryview(b).cast("B") for b in buffers]
+        if any(v.readonly for v in views):
+            raise TypeError("recvmsg_into() argument 1 must be an iterable of writable buffers")
+        data, anc, mflags, source = self._recvmsg(sum(len(v) for v in views), ancbufsize, flags,
+                                                  "recvmsg_into")
+        at = 0
+        for v in views:
+            n = min(len(v), len(data) - at)
+            v[:n] = data[at:at + n]
+            at += n
+        return len(data), anc, mflags, source
 
     def shutdown(self, how, /):
         end = self._end("shutdown")
@@ -140,12 +423,18 @@ class socket:
             end.write_shut = True
 
     def getsockname(self):
-        self._end("getsockname")
-        return ""
+        self._check()
+        if self._fd in _local:
+            return _local[self._fd]
+        if self._family == AF_UNIX:
+            return ""
+        return ("::", 0, 0, 0) if self._family == AF_INET6 else ("0.0.0.0", 0)
 
     def getpeername(self):
-        self._end("getpeername")
-        return ""
+        self._check()
+        if self._fd not in _peer:
+            raise OSError(_errno.ENOTCONN, "Transport endpoint is not connected")
+        return _peer[self._fd]
 
     def detach(self):
         fd, self._fd = self._fd, -1
@@ -171,12 +460,31 @@ class socket:
     def setblocking(self, flag):
         self._timeout = None if flag else 0.0
 
-    def setsockopt(self, level, option, value, optlen=None):
+    def setsockopt(self, level, option, value, optlen=None, /):
         self._check()
+        _options.setdefault(self._fd, {})[(level, option)] = value
 
-    def getsockopt(self, level, option, buflen=None):
+    def getsockopt(self, level, option, buflen=None, /):
         self._check()
-        return b"\0" * buflen if buflen else 0
+        if level == SOL_SOCKET and option == SO_TYPE:
+            value = self._type
+        elif level == SOL_SOCKET and option == SO_DOMAIN:
+            value = self._family
+        elif level == SOL_SOCKET and option == SO_PROTOCOL:
+            value = self._proto or (IPPROTO_UDP if self._fd in _datagrams else IPPROTO_TCP)
+        elif level == SOL_SOCKET and option == SO_ACCEPTCONN:
+            value = int(self._fd in _backlog)
+        elif level == SOL_SOCKET and option in (SO_RCVBUF, SO_SNDBUF):
+            value = _options.get(self._fd, {}).get((level, option), 212992)
+        else:
+            value = _options.get(self._fd, {}).get((level, option), 0)
+        if buflen is None:
+            if isinstance(value, (bytes, bytearray)):
+                return int.from_bytes(bytes(value)[:4].ljust(4, b"\0"), "little")
+            return value
+        if isinstance(value, int):
+            value = value.to_bytes(4, "little", signed=True)
+        return bytes(value)[:buflen].ljust(buflen, b"\0") if len(value) < buflen else bytes(value)[:buflen]
 
     def _check(self):
         if self._fd < 0:
@@ -193,34 +501,136 @@ class socket:
         self.close()
 
 
-def _network_method(name):
-    def method(self, *args, **kwargs):
-        self._check()
-        raise _denied(name)
-    method.__name__ = name
-    return method
-
-
-for _name in ("bind", "connect", "connect_ex", "listen", "_accept", "recvfrom", "recvfrom_into",
-              "recvmsg", "recvmsg_into", "sendmsg", "sendto"):
-    setattr(socket, _name, _network_method(_name))
-
 SocketType = socket
 
 
-def _network_function(name):
-    def function(*args, **kwargs):
-        if name.startswith("get") and name.endswith(("info", "addr", "name", "name_ex")):
-            raise gaierror(-3, "Temporary failure in name resolution")
-        raise _denied(name)
-    function.__name__ = name
-    return function
+def _close(fd):
+    """Release a descriptor: its binding, its pending connections and its stream end."""
+    for k in [k for k, v in _bound.items() if v == fd]:
+        del _bound[k]
+    for server, _ in _backlog.pop(fd, ()):
+        _close(server)
+    _pairs.pop(fd, None)
+    _datagrams.pop(fd, None)
+    for table in (_meta, _local, _peer, _options):
+        table.pop(fd, None)
 
 
-for _name in ("getaddrinfo", "gethostbyaddr", "gethostbyname", "gethostbyname_ex", "getnameinfo",
-              "getservbyname", "getservbyport", "getprotobyname", "sethostname",
-              "if_nameindex", "if_nametoindex", "if_indextoname"):
-    globals()[_name] = _network_function(_name)
+def _host_of(host):
+    if host is None or host in ("", "localhost", "zembed"):
+        return "127.0.0.1"
+    if isinstance(host, bytes):
+        host = host.decode()
+    if _is_ipv4(host) or ":" in host:
+        return host
+    raise gaierror(-3, "Temporary failure in name resolution")
+
+
+_services = {"echo": 7, "ftp": 21, "ssh": 22, "telnet": 23, "smtp": 25, "domain": 53,
+             "http": 80, "pop3": 110, "imap": 143, "https": 443, "imaps": 993, "pop3s": 995}
+
+
+def getaddrinfo(host, port, family=0, type=0, proto=0, flags=0):
+    if isinstance(port, str):
+        if port.isdigit():
+            port = int(port)
+        elif port in _services:
+            port = _services[port]
+        else:
+            raise gaierror(-8, "Servname not supported for ai_socktype")
+    elif isinstance(port, bytes):
+        port = int(port)
+    elif port is None:
+        port = 0
+    elif not isinstance(port, int):
+        raise OSError("Int or String expected")
+    if host is None and not flags & AI_PASSIVE:
+        host = "localhost"
+    if host is None:
+        addr = "::" if family == AF_INET6 else "0.0.0.0"
+    elif family == AF_INET6 or (isinstance(host, str) and ":" in host):
+        addr = "::1" if host in ("localhost", "zembed", "") else host
+    else:
+        addr = _host_of(host)
+    fam = AF_INET6 if ":" in addr else AF_INET
+    if family not in (0, fam):
+        raise gaierror(-9, "Address family for hostname not supported")
+    out = []
+    for t, p in ((SOCK_STREAM, IPPROTO_TCP), (SOCK_DGRAM, IPPROTO_UDP), (SOCK_RAW, 0)):
+        if type and t != type:
+            continue
+        if proto and p != proto:
+            continue
+        sockaddr = (addr, port, 0, 0) if fam == AF_INET6 else (addr, port)
+        out.append((fam, t, p, "", sockaddr))
+    return out
+
+
+def gethostbyname(host):
+    return _host_of(host)
+
+
+def gethostbyname_ex(host):
+    addr = _host_of(host)
+    name = "localhost" if addr.startswith("127.") else host
+    return name, [], [addr]
+
+
+def gethostbyaddr(ip):
+    addr = _host_of(ip)
+    if addr.startswith("127.") or addr == "::1":
+        return "localhost", [], [addr]
+    raise herror(1, "Unknown host")
+
+
+def getnameinfo(sockaddr, flags, /):
+    if not isinstance(sockaddr, tuple) or len(sockaddr) < 2:
+        raise TypeError("getnameinfo() argument 1 must be a tuple")
+    host = _host_of(sockaddr[0])
+    return ("localhost" if host.startswith("127.") and not flags & NI_NUMERICHOST else host,
+            str(sockaddr[1]))
+
+
+def getservbyname(name, proto=None, /):
+    if name not in _services:
+        raise OSError("service/proto not found")
+    return _services[name]
+
+
+def getservbyport(port, proto=None, /):
+    if not 0 <= port <= 65535:
+        raise OverflowError("getservbyport: port must be 0-65535.")
+    for k, v in _services.items():
+        if v == port:
+            return k
+    raise OSError("port/proto not found")
+
+
+def getprotobyname(name, /):
+    protos = {"ip": 0, "icmp": 1, "tcp": 6, "udp": 17, "ipv6": 41}
+    if name not in protos:
+        raise OSError("protocol not found")
+    return protos[name]
+
+
+def sethostname(name, /):
+    raise PermissionError(_errno.EPERM, "Operation not permitted")
+
+
+def if_nameindex():
+    return [(1, "lo")]
+
+
+def if_nametoindex(name, /):
+    if name != "lo":
+        raise OSError("no interface with this name")
+    return 1
+
+
+def if_indextoname(index, /):
+    if index != 1:
+        raise OSError(_errno.ENXIO, "No such device or address")
+    return "lo"
 
 
 def gethostname():
@@ -240,12 +650,16 @@ def setdefaulttimeout(value):
 
 
 def close(fd):
-    pass
+    _close(fd)
 
 
 def dup(fd):
     _next_fd[0] += 1
-    return _next_fd[0]
+    new = _next_fd[0]
+    for table in (_meta, _local, _peer, _options, _pairs, _datagrams, _backlog):
+        if fd in table:
+            table[new] = table[fd]
+    return new
 
 
 def htons(x):
@@ -726,8 +1140,28 @@ def socketpair(family=AF_UNIX, type=SOCK_STREAM, proto=0, /):
     """Two connected sockets whose bytes stay in memory."""
     if family not in (AF_UNIX, AF_INET, AF_INET6):
         raise OSError(_errno.EAFNOSUPPORT, "Address family not supported by protocol")
-    a = socket(family, type, proto)
-    b = socket(family, type, proto)
+    a = socket(family, SOCK_STREAM if type & 0xF == SOCK_DGRAM else type, proto)
+    b = socket(family, a.type, proto)
     _pairs[a.fileno()] = _End(b.fileno())
     _pairs[b.fileno()] = _End(a.fileno())
+    if family == AF_UNIX:
+        _local[a.fileno()] = _local[b.fileno()] = _peer[a.fileno()] = _peer[b.fileno()] = ""
+    else:
+        _autobind(a.fileno())
+        _autobind(b.fileno())
+        _peer[a.fileno()] = _local[b.fileno()]
+        _peer[b.fileno()] = _local[a.fileno()]
     return a, b
+
+
+# Public functions stay unbound on a class, as a C module's builtins do.
+def _keep_unbound():
+    import _native
+    ns = globals()
+    for k, v in list(ns.items()):
+        if not k.startswith("_") and type(v) is type(_keep_unbound) and v.__globals__ is ns:
+            _native.unbound(v)
+
+
+_keep_unbound()
+del _keep_unbound

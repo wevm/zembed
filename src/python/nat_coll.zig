@@ -578,7 +578,9 @@ fn dictGetitem(vm: *Vm, a: Args) Err!Value {
     try natives.methodArity(vm, a, "__getitem__", 1, 1);
     const k = a.at(1);
     const h = try ops.hashOf(vm, k) orelse return vm.preludeTail("_dict_getitem_slow", &.{ .ref(d), k });
+    vm.eq_deferred = false;
     if (try coll.dictGetHashed(vm, d, k, h)) |v| return v;
+    if (vm.eq_deferred) return vm.preludeTail("_dict_getitem_slow", &.{ a.at(0), k });
     // The receiver, not the dict it wraps, names the subclass that may define `__missing__`.
     const cls = object.classOf(vm, a.at(0));
     if (cls != vm.class(.dict)) {
@@ -595,7 +597,10 @@ fn dictGetMethod(vm: *Vm, a: Args) Err!Value {
     const k = a.at(1);
     const default = if (a.count() > 2) a.at(2) else Value.none;
     const h = try ops.hashOf(vm, k) orelse return vm.preludeTail("_dict_get_slow", &.{ .ref(d), k, default });
-    return try coll.dictGetHashed(vm, d, k, h) orelse default;
+    vm.eq_deferred = false;
+    if (try coll.dictGetHashed(vm, d, k, h)) |v| return v;
+    if (vm.eq_deferred) return vm.preludeTail("_dict_get_slow", &.{ .ref(d), k, default });
+    return default;
 }
 
 fn dictSetdefault(vm: *Vm, a: Args) Err!Value {
@@ -604,7 +609,9 @@ fn dictSetdefault(vm: *Vm, a: Args) Err!Value {
     const k = a.at(1);
     const default = if (a.count() > 2) a.at(2) else Value.none;
     const h = try ops.hashOf(vm, k) orelse return vm.preludeTail("_dict_setdefault_slow", &.{ .ref(d), k, default });
+    vm.eq_deferred = false;
     if (try coll.dictGetHashed(vm, d, k, h)) |v| return v;
+    if (vm.eq_deferred) return vm.preludeTail("_dict_setdefault_slow", &.{ .ref(d), k, default });
     try coll.dictSetHashed(vm, d, k, default, h);
     return default;
 }
@@ -614,10 +621,12 @@ fn dictPop(vm: *Vm, a: Args) Err!Value {
     try natives.methodArity(vm, a, "pop", 1, 2);
     const k = a.at(1);
     const h = try ops.hashOf(vm, k) orelse return vm.preludeTail("_dict_pop_slow", &.{ .ref(d), k, if (a.count() > 2) a.at(2) else Value.none, .boolean(a.count() > 2) });
+    vm.eq_deferred = false;
     if (try coll.dictGetHashed(vm, d, k, h)) |v| {
         _ = try coll.dictDeleteHashed(vm, d, k, h);
         return v;
     }
+    if (vm.eq_deferred) return vm.preludeTail("_dict_pop_slow", &.{ .ref(d), k, if (a.count() > 2) a.at(2) else Value.none, .boolean(a.count() > 2) });
     if (a.count() > 2) return a.at(2);
     return vm.raiseWith(.KeyError, &.{k});
 }
@@ -910,7 +919,7 @@ fn sliceStep(vm: *Vm, a: Args) Err!Value {
 
 fn sliceIndicesMethod(vm: *Vm, a: Args) Err!Value {
     try natives.methodArity(vm, a, "indices", 1, 1);
-    const n = num.toI64(vm, unbox(vm, a.at(1))) orelse return vm.typeError("'{s}' object cannot be interpreted as an integer", .{object.typeName(vm, a.at(1))});
+    const n = num.toI64(vm, unbox(vm, a.at(1))) orelse return vm.preludeTail("_slice_indices_big", &.{ a.at(0), a.at(1) });
     if (n < 0) return vm.raiseMsg(.ValueError, "length should not be negative");
     const r = try seq.sliceIndices(vm, a.at(0).asRef(), @intCast(n));
     return object.newTuple(vm, &.{ try num.fromI64(vm, r.start), try num.fromI64(vm, r.stop), try num.fromI64(vm, r.step) });

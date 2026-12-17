@@ -36,7 +36,16 @@ pub const entries = [_]Entry{
     native("escape_decode", escapeDecode),
     native("escape_encode", escapeEncode),
     native("normalize_encoding", normalizeEncoding),
+    native("cjk_data", cjkData),
 };
+
+/// The mapping tables of the CJK codecs, which `tools/gen_cjk.py` writes and documents.
+const cjk_blob = @embedFile("cjk.bin");
+
+comptime {
+    assert(std.mem.eql(u8, cjk_blob[0..4], "cjk1"));
+    assert(cjk_blob.len > 5 + 4 * @as(usize, cjk_blob[4]));
+}
 
 /// The codecs the machine runs natively. The numbers are the `kind` argument of
 /// `codec_decode` and `codec_encode` in `lib/_codecs.py`.
@@ -1170,6 +1179,13 @@ fn escapeEncode(vm: *Vm, a: Args) Err!Value {
 
 /// `normalize_encoding(name)`: runs of characters other than ASCII letters, digits and dots
 /// become one underscore, without one at either end.
+/// `cjk_data()`: the bytes of `cjk.bin`, which `lib/_multibytecodec.py` splits and inflates.
+fn cjkData(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "cjk_data", 0, 0);
+    assert(a.count() == 0);
+    return seq.newBytes(vm, cjk_blob);
+}
+
 fn normalizeEncoding(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "normalize_encoding", 1, 1);
     const s = try strArg(vm, a.at(0));

@@ -165,7 +165,7 @@ def _install():
         setattr(ProxyType, "__%s__" % name, _binary(name, op))
         if name not in ("lt", "le", "eq", "ne", "gt", "ge"):
             setattr(ProxyType, "__r%s__" % name, _binary("r" + name, lambda a, b, op=op: op(b, a)))
-            setattr(ProxyType, "__i%s__" % name, _binary("i" + name, getattr(operator, "i" + (name if name not in ("and", "or") else name + "_"))))
+            setattr(ProxyType, "__i%s__" % name, _binary("i" + name, getattr(operator, "i" + name)))
     for name, op in (("neg", operator.neg), ("pos", operator.pos), ("abs", abs), ("invert", operator.invert),
                      ("int", int), ("float", float)):
         setattr(ProxyType, "__%s__" % name, lambda self, op=op: op(_target(self)))

@@ -1,13 +1,16 @@
 """Clocks and calendar conversions, as CPython's `time` module.
 
-The host supplies the clocks. The sandbox has no time zone database, so local time is UTC and
-`sleep` returns at once: a run never blocks its host.
+The host supplies the clocks. The sandbox has no time zone database, so local time is UTC.
+`sleep` never blocks the host: other threads run, and the seconds that remain pass at once on
+the wall and monotonic clocks, which add every second slept.
 """
 
 import _native
 
 _clock_ns = _native.clock_ns
 _REALTIME, _MONOTONIC, _PROCESS, _THREAD = 0, 1, 2, 3
+# Seconds that `sleep` waited, which the wall and monotonic clocks add.
+_skew = [0.0]
 
 CLOCK_REALTIME = 0
 CLOCK_MONOTONIC = 1
@@ -34,19 +37,19 @@ _CLOCKS = {
 
 
 def time_ns():
-    return _clock_ns(_REALTIME)
+    return _clock_ns(_REALTIME) + int(_skew[0] * 1e9)
 
 
 def time():
-    return _clock_ns(_REALTIME) / 1e9
+    return _clock_ns(_REALTIME) / 1e9 + _skew[0]
 
 
 def monotonic_ns():
-    return _clock_ns(_MONOTONIC)
+    return _clock_ns(_MONOTONIC) + int(_skew[0] * 1e9)
 
 
 def monotonic():
-    return _clock_ns(_MONOTONIC) / 1e9
+    return _clock_ns(_MONOTONIC) / 1e9 + _skew[0]
 
 
 perf_counter_ns = monotonic_ns
@@ -71,9 +74,12 @@ def thread_time():
 
 def clock_gettime_ns(clk_id):
     try:
-        return _clock_ns(_CLOCKS[clk_id])
+        ns = _clock_ns(_CLOCKS[clk_id])
     except KeyError:
         raise OSError(22, "Invalid argument") from None
+    if _CLOCKS[clk_id] in (_REALTIME, _MONOTONIC):
+        ns += int(_skew[0] * 1e9)
+    return ns
 
 
 def clock_gettime(clk_id):
@@ -105,6 +111,8 @@ def sleep(secs):
         raise ValueError("Invalid value NaN (not a number)")
     if secs < 0:
         raise ValueError("sleep length must be non-negative")
+    import _thread
+    _thread._sleep(secs)
 
 
 class _ClockInfo:
@@ -435,3 +443,16 @@ def strptime(data_string, format="%a %b %d %H:%M:%S %Y"):
 
 def tzset():
     pass
+
+
+# Public functions stay unbound on a class, as a C module's builtins do.
+def _keep_unbound():
+    import _native
+    ns = globals()
+    for k, v in list(ns.items()):
+        if not k.startswith("_") and type(v) is type(_keep_unbound) and v.__globals__ is ns:
+            _native.unbound(v)
+
+
+_keep_unbound()
+del _keep_unbound

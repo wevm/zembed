@@ -78,6 +78,7 @@ pub const Cls = enum(u8) {
     list_reverseiterator,
     method_descriptor,
     member_descriptor,
+    getset_descriptor,
     // Exceptions, in the order `builtins.zig` declares their bases.
     BaseException,
     BaseExceptionGroup,
@@ -154,6 +155,9 @@ pub const Cls = enum(u8) {
 pub const class_count = @typeInfo(Cls).@"enum".field_names.len;
 
 /// Frame fields, then handler blocks, locals, cells and the value stack.
+/// The traced line of a frame that has not run its first line.
+pub const at_resume: u32 = 0x3FFF_FFFF;
+
 pub const F = struct {
     pub const code_ = 0;
     pub const globals = 1;
@@ -169,7 +173,11 @@ pub const F = struct {
     pub const extra = 9;
     /// The generator that owns the frame, or None.
     pub const gen = 10;
-    pub const head = 11;
+    /// The line and program counter of the last instruction tracing saw in the frame. The line
+    /// is `at_resume` until the frame runs its first line, so `f_lineno` reports the `def`.
+    pub const tline = 11;
+    pub const tpc = 12;
+    pub const head = 13;
 };
 
 pub const Mode = enum(u8) {
@@ -373,6 +381,7 @@ pub const Name = enum(u8) {
     flush,
     __debug__,
     __sizeof__,
+    __del__,
 };
 
 pub const name_count = @typeInfo(Name).@"enum".field_names.len;
@@ -396,6 +405,15 @@ pub const Roots = struct {
     tail_callee: Value = .none,
     tail_args: Value = .none,
     tail_kwargs: Value = .none,
+    /// A thread switch a native requested: the records of the thread that stops and the one
+    /// that runs next, as `_thread` keeps them.
+    switch_save: Value = .none,
+    switch_load: Value = .none,
+    /// The function a preemption calls, and the module dict whose code it never interrupts.
+    preempt_fn: Value = .none,
+    preempt_globals: Value = .none,
+    /// The function the fuel alarm calls.
+    alarm_fn: Value = .none,
     /// The prelude module's dict, whose helpers natives call.
     prelude: u32 = 0,
     memory_error: Value = .none,
@@ -473,6 +491,17 @@ pub const Options = struct {
 
 pub const Stop = union(enum) { paused, done: Result };
 
+/// The attribute cache's entries, a power of two.
+pub const attr_cache_len = 1024;
+
+/// One cached class attribute lookup: `value` is `.empty` when the class has no such name.
+pub const AttrEntry = struct {
+    epoch: u64 = 0,
+    cls: u32 = 0,
+    name: u32 = 0,
+    value: Value = .empty,
+};
+
 pub const Vm = struct {
     heap: Heap,
     marks: []u32,
@@ -488,6 +517,11 @@ pub const Vm = struct {
     stdin_pos: u32 = 0,
     cwd: []const u8,
     argv: []const []const u8,
+    /// The environment of a nested run, as `KEY=VALUE` strings, and how deep it nests.
+    env: []const []const u8 = &.{},
+    nest: u8 = 0,
+    /// A nested run's stderr goes to its stdout, as `stderr=STDOUT` asks.
+    stderr_to_stdout: bool = false,
     stdout: std.ArrayList(u8) = .empty,
     stderr: std.ArrayList(u8) = .empty,
     /// The decomposition table `unicodedata` parses on first use, from `vm.gpa`.
@@ -498,9 +532,15 @@ pub const Vm = struct {
     unwinding: bool = false,
     /// The exception came from a reraise, so it adds no traceback entry.
     reraise: bool = false,
+    /// The exception came from a RERAISE opcode, which reports no 'exception' trace event.
+    reraise_op: bool = false,
     done: ?Result = null,
     /// Collections since init, for the simulation and the tests.
     collections: u32 = 0,
+    /// Class attribute lookups by class and interned name. An entry holds while its epoch
+    /// equals `attr_epoch`, which a change to any class dict and every collection advance.
+    attr_cache: [attr_cache_len]AttrEntry = @splat(.{}),
+    attr_epoch: u64 = 1,
     /// Force a collection before every Nth allocation retry, for the simulation.
     gc_stress: u32 = 0,
     /// A frame a native prepared for its caller to enter, with `error.TailCall`.
@@ -520,6 +560,33 @@ pub const Vm = struct {
     /// `gc.collect()` asked for a collection, which runs when its call returns `NeedGc`.
     gc_requested: bool = false,
     report_status: u8 = 1,
+    /// A dict probe met a key with the probe's hash whose `__eq__` is Python, so a miss is not
+    /// final and the caller takes its Python path.
+    eq_deferred: bool = false,
+    /// `sys.settrace` or `sys.setprofile` set a function, so the loop reports events.
+    trace_set: bool = false,
+    /// Trace functions are running, which report no events of their own.
+    trace_paused: u32 = 0,
+    /// The event of the trace function that runs, which decides whether it may jump.
+    trace_event: []const u8 = "",
+    /// `thread_switch` returned, so the loop swaps threads before the next instruction.
+    switch_pending: bool = false,
+    /// With more than one thread, a preemption runs every `preempt_slice` units of fuel,
+    /// when the fuel falls to `preempt_at`. Zero turns preemption off.
+    preempt_slice: u64 = 0,
+    preempt_at: u64 = 0,
+    /// The fuel alarm calls its function once when the fuel falls to `alarm_at`. Zero is off.
+    alarm_at: u64 = 0,
+    /// After it rings, the alarm rings again every `alarm_every` units, or never when zero.
+    alarm_every: u64 = 0,
+    /// Unreachable objects a collection kept alive to finalize: instances whose class defines
+    /// `__del__` and generators suspended in a `try` block. The loop runs their finalizers
+    /// between instructions, and each object is finalized once.
+    final_queue: [256]u32 = undefined,
+    final_len: u32 = 0,
+    /// The prelude's `_finalize` runs, so finalizers a collection queues meanwhile wait for
+    /// its loop instead of nesting inside the finalizer that runs.
+    finalizing: bool = false,
 
     pub fn h(vm: *Vm) *Heap {
         return &vm.heap;
@@ -606,13 +673,21 @@ pub const Vm = struct {
     pub fn run(vm: *Vm, slice: u64) Stop {
         const floor = vm.fuel -| slice;
         while (true) {
+            if (vm.switch_pending) vm.switchThreads();
             if (vm.done) |result| return .{ .done = result };
             if (vm.fuel == 0) return vm.limit(.fuel);
             if (vm.fuel <= floor) return .paused;
+            if (vm.preempt_slice != 0 and vm.fuel <= vm.preempt_at) vm.preempt();
+            if (vm.alarm_at != 0 and vm.fuel <= vm.alarm_at) vm.alarm();
+            if (vm.final_len != 0 and !vm.unwinding) vm.finalize();
             const outcome = if (vm.unwinding) blk: {
                 vm.fuel -= 1;
                 break :blk vm.unwind();
-            } else vm.hot(floor);
+            } else if (vm.tracing()) vm.traceStep() else blk: {
+                // An alarm that could not ring yet retries after one instruction.
+                const stop = @max(floor, @max(vm.preempt_at, vm.alarm_at));
+                break :blk vm.hot(if (stop < vm.fuel) stop else vm.fuel - 1);
+            };
             outcome catch |err| switch (err) {
                 error.NeedGc => if (blk: {
                     vm.tail_frame = 0;
@@ -628,6 +703,85 @@ pub const Vm = struct {
                 error.Limit => return vm.limit(.fuel),
             };
         }
+    }
+
+    /// Swap the running thread for the one `thread_switch` named. A record is a list of four:
+    /// the thread's innermost frame, its handled exception, its frame depth, and whether it
+    /// ever ran. The stopping thread's call of `thread_switch` already pushed its None, so it
+    /// resumes at the next instruction. A thread that never ran starts its prepared frame.
+    /// No frame switches inside an instruction, so each thread keeps its own frame chain.
+    fn switchThreads(vm: *Vm) void {
+        vm.switch_pending = false;
+        const save = coll.listItems(vm, vm.roots.switch_save.asRef());
+        const load = coll.listItems(vm, vm.roots.switch_load.asRef());
+        vm.roots.switch_save = .none;
+        vm.roots.switch_load = .none;
+        assert(save.len == 4);
+        assert(load.len == 4);
+        if (vm.unwinding or vm.done != null) return;
+        save[0] = if (vm.roots.frame != 0) .ref(vm.roots.frame) else .none;
+        if (vm.roots.frame != 0) vm.heap.header(vm.roots.frame).flags |= heap_mod.parked;
+        save[1] = vm.roots.handled;
+        save[2] = Value.small(vm.depth).?;
+        save[3] = .true;
+        const frame = load[0].asRef();
+        assert(vm.heap.kind(frame) == .frame);
+        vm.heap.header(frame).flags &= ~heap_mod.parked;
+        vm.roots.frame = frame;
+        vm.roots.handled = load[1];
+        if (load[3] == .true) {
+            vm.depth = @intCast(load[2].asSmall());
+        } else {
+            vm.heap.field(frame, F.back).* = .none;
+            vm.setFrameInt(frame, F.mode, @backingInt(Mode.discard));
+            vm.depth = 1;
+        }
+        load[0] = .none;
+        load[1] = .none;
+    }
+
+    /// Call the preemption function between two instructions, as a frame that drops its
+    /// result, so the interrupted frame resumes where it stopped. Code of `_thread` itself
+    /// runs uninterrupted, which keeps its locks atomic. A preemption that cannot allocate
+    /// its frame waits for the next slice.
+    fn preempt(vm: *Vm) void {
+        vm.preempt_at = vm.fuel -| vm.preempt_slice;
+        assert(vm.preempt_at < vm.fuel);
+        if (vm.unwinding or vm.throw_into != .none or vm.roots.frame == 0) return;
+        if (vm.depth + 2 >= max_depth) return;
+        if (vm.heap.field(vm.roots.frame, F.globals).* == vm.roots.preempt_globals) return;
+        _ = vm.interrupt(vm.roots.preempt_fn);
+    }
+
+    /// Call the alarm's function once, between two instructions, as a signal handler runs.
+    /// An exception it raises unwinds through the interrupted frame. An alarm that cannot
+    /// allocate its frame rings at the next instruction.
+    fn alarm(vm: *Vm) void {
+        if (vm.unwinding or vm.throw_into != .none or vm.roots.frame == 0) return;
+        if (vm.depth + 2 >= max_depth) return;
+        if (vm.interrupt(vm.roots.alarm_fn)) {
+            vm.alarm_at = if (vm.alarm_every == 0) 0 else vm.fuel -| vm.alarm_every;
+            if (vm.alarm_at == 0) vm.roots.alarm_fn = .none;
+        }
+    }
+
+    /// Call the prelude's `_finalize`, which takes the queue and runs each finalizer, between
+    /// two instructions. A call that cannot start waits for the next instruction.
+    fn finalize(vm: *Vm) void {
+        if (vm.finalizing or vm.throw_into != .none or vm.roots.frame == 0) return;
+        if (vm.depth + 4 >= max_depth) return;
+        const f = vm.preludeValue("_finalize") catch return;
+        vm.finalizing = vm.interrupt(f);
+    }
+
+    /// Enter a call of `function()` that drops its result, and report whether it started.
+    fn interrupt(vm: *Vm, function: Value) bool {
+        const outcome = call_mod.prepare(vm, function, .empty, &.{}, .none) catch return false;
+        switch (outcome) {
+            .frame => |f| vm.enter(f, .discard, 0),
+            else => {},
+        }
+        return true;
     }
 
     fn limit(vm: *Vm, which: Limit) Stop {
@@ -735,7 +889,7 @@ pub const Vm = struct {
             vm.fuel -= 1;
             try vm.exec(r.frame, r.code, op, arg, r.pc, next);
             vm.retry_after_gc = false;
-            if (vm.done != null or vm.unwinding or vm.throw_into != .none) return;
+            if (vm.done != null or vm.unwinding or vm.throw_into != .none or vm.switch_pending or vm.trace_set) return;
             if (vm.roots.frame == r.frame) {
                 r.pc = vm.frameInt(r.frame, F.pc);
                 r.s = vm.frameInt(r.frame, F.sp);
@@ -909,6 +1063,129 @@ pub const Vm = struct {
         }
         f[ops.I.index] = Value.small(i + 1).?;
         return items[i];
+    }
+
+    pub fn tracing(vm: *const Vm) bool {
+        return vm.trace_set and vm.trace_paused == 0;
+    }
+
+    /// Whether tracing reports events of a frame: code from a file, an `exec` source or the
+    /// REPL, not the prelude or a library module, which stand for CPython's C code.
+    pub fn traceable(vm: *const Vm, frame: u32) bool {
+        const file = vm.heap.field(vm.codeOf(frame), C.filename).*;
+        if (!file.isRef() or vm.heap.kind(file.asRef()) != .str) return false;
+        const t = vm.heap.text(file.asRef());
+        if (std.mem.eql(u8, t, "<prelude>")) return false;
+        return std.mem.indexOfScalar(u8, t, '/') != null or (t.len > 0 and t[0] == '<') or std.mem.endsWith(u8, t, ".py");
+    }
+
+    /// One instruction under tracing: report the frame's call, a new line or a return before
+    /// the instruction runs, as CPython's legacy tracing does. A report enters the prelude's
+    /// dispatcher, and the instruction runs once it returns.
+    fn traceStep(vm: *Vm) Err!void {
+        if (vm.throw_into != .none) return vm.step1();
+        const frame = vm.roots.frame;
+        if (vm.traceable(frame) and try vm.traceEvent(frame)) return;
+        vm.heap.header(frame).flags &= ~heap_mod.traced_op;
+        return vm.step1();
+    }
+
+    /// Reports the next event of `frame` before its instruction runs, in CPython's order:
+    /// call, line, opcode, return. Returns whether a trace function started.
+    fn traceEvent(vm: *Vm, frame: u32) Err!bool {
+        const c = vm.codeOf(frame);
+        const pc = vm.frameInt(frame, F.pc);
+        const bytes = vm.heap.data(vm.heap.field(c, C.bytecode).asRef());
+        assert(pc < bytes.len);
+        const op: Op = @fromBackingInt(bytes[pc]);
+        const flags = vm.heap.header(frame).flags;
+        if (flags & heap_mod.traced_call == 0) {
+            if (!try vm.traceEmit(frame, "call", .none)) return false;
+            vm.heap.header(frame).flags |= heap_mod.traced_call;
+            vm.setFrameInt(frame, F.tline, at_resume);
+            vm.setFrameInt(frame, F.tpc, pc);
+            return true;
+        }
+        // The prologue `nop` stands for RESUME, which reports the call and nothing else.
+        if (pc == 0) return false;
+        if (try vm.traceLine(frame, c, pc)) return true;
+        if (flags & heap_mod.trace_opcodes != 0 and flags & heap_mod.traced_op == 0) {
+            vm.heap.header(frame).flags |= heap_mod.traced_op;
+            if (try vm.traceEmit(frame, "opcode", .none)) return true;
+        }
+        const leaves = op == .return_value or op == .return_const or op == .yield_value;
+        if (leaves and flags & heap_mod.traced_ret == 0) {
+            const value = if (op == .return_const) object.tupleItems(vm, vm.heap.field(c, C.consts).asRef())[code.readArg(bytes, pc)] else vm.peek(1);
+            if (!try vm.traceEmit(frame, "return", value)) return false;
+            vm.heap.header(frame).flags |= heap_mod.traced_ret;
+            return true;
+        }
+        return false;
+    }
+
+    /// Reports a 'line' event when `pc` starts a new line or jumps back to start another loop
+    /// iteration. Returns whether a trace function started.
+    fn traceLine(vm: *Vm, frame: u32, c: u32, pc: u32) Err!bool {
+        assert(pc > 0);
+        const prev = vm.frameInt(frame, F.tpc);
+        vm.setFrameInt(frame, F.tpc, pc);
+        // The first instruction after the prologue reports its line, as after RESUME.
+        const fresh = pc == 1 and vm.frameInt(frame, F.tline) == at_resume;
+        const line = if (pc < prev or fresh) vm.lineOf(frame) else vm.lineStart(c, pc) orelse return false;
+        if (line == vm.frameInt(frame, F.tline) and pc >= prev) return false;
+        vm.setFrameInt(frame, F.tline, line);
+        assert(vm.frameInt(frame, F.tpc) == pc);
+        return vm.traceEmit(frame, "line", .none);
+    }
+
+    /// The line that starts at `pc`, or null when `pc` continues a line.
+    fn lineStart(vm: *const Vm, c: u32, pc: u32) ?u32 {
+        const bytes = vm.heap.data(vm.heap.field(c, C.lines).asRef());
+        var found: ?u32 = null;
+        var i: u32 = 0;
+        while (i + 8 <= bytes.len) : (i += 8) {
+            const at = std.mem.readInt(u32, bytes[i..][0..4], .little);
+            if (at > pc) break;
+            if (at == pc) found = std.mem.readInt(u32, bytes[i + 4 ..][0..4], .little);
+        }
+        return found;
+    }
+
+    /// Enter the prelude's `_trace_event(frame, event, arg)`, and report whether it started.
+    fn traceEmit(vm: *Vm, frame: u32, event: []const u8, arg: Value) Err!bool {
+        vm.trace_event = event;
+        const f = try vm.preludeValue("_trace_event");
+        const ev = try text.intern(vm, event);
+        const outcome = try call_mod.prepare(vm, f, .empty, &.{ .ref(frame), ev, arg }, .none);
+        switch (outcome) {
+            .frame => |d| {
+                vm.heap.header(frame).flags |= heap_mod.escaped;
+                vm.enter(d, .discard, 0);
+                return true;
+            },
+            else => return false,
+        }
+    }
+
+    /// Report an exception that reached a traced frame, after its traceback entry, or the
+    /// frame's return as the exception leaves it. The unwinding pauses while the prelude's
+    /// `_trace_exception` runs, and it raises the same exception again, which resumes here
+    /// without a second traceback entry or report.
+    fn traceException(vm: *Vm, frame: u32, event: []const u8) Err!bool {
+        vm.trace_event = event;
+        const f = try vm.preludeValue("_trace_exception");
+        const ev = try text.intern(vm, event);
+        const outcome = try call_mod.prepare(vm, f, .empty, &.{ .ref(frame), vm.roots.exc, ev }, .none);
+        switch (outcome) {
+            .frame => |d| {
+                vm.heap.header(frame).flags |= heap_mod.traced_exc | heap_mod.escaped;
+                vm.unwinding = false;
+                vm.roots.exc = .none;
+                vm.enter(d, .discard, 0);
+                return true;
+            },
+            else => return false,
+        }
     }
 
     /// One instruction through `step`, charged as the run loop charges it.
@@ -1167,6 +1444,7 @@ pub const Vm = struct {
                 vm.roots.exc = vm.peek(1);
                 vm.commit(1, &.{}, pc);
                 vm.reraise = true;
+                vm.reraise_op = true;
                 return error.Raise;
             },
             .push_exc_info => {
@@ -1671,6 +1949,7 @@ pub const Vm = struct {
         object.setContext(vm, e, vm.roots.handled);
         vm.roots.exc = e;
         vm.reraise = false;
+        vm.reraise_op = false;
         return error.Raise;
     }
 
@@ -1794,8 +2073,17 @@ pub const Vm = struct {
     fn unwind(vm: *Vm) Err!void {
         const frame = vm.roots.frame;
         assert(frame != 0);
-        if (!vm.reraise) try object.addTraceback(vm, vm.roots.exc, frame);
+        const reported = vm.heap.header(frame).flags & heap_mod.traced_exc != 0;
+        if (reported) {
+            vm.heap.header(frame).flags &= ~heap_mod.traced_exc;
+        } else if (!vm.reraise) try object.addTraceback(vm, vm.roots.exc, frame);
         vm.reraise = false;
+        const silent = vm.reraise_op;
+        vm.reraise_op = false;
+        const traced = vm.tracing() and vm.heap.header(frame).flags & heap_mod.traced_call != 0 and vm.traceable(frame);
+        if (!reported and !silent and traced) {
+            if (try vm.traceException(frame, "exception")) return;
+        }
         var bp = vm.frameInt(frame, F.bp);
         while (bp > 0) {
             bp -= 1;
@@ -1812,6 +2100,12 @@ pub const Vm = struct {
             vm.commit(0, &.{vm.roots.exc}, @intCast(handler));
             vm.roots.exc = .none;
             return;
+        }
+        if (traced and vm.heap.header(frame).flags & heap_mod.traced_ret == 0) {
+            if (try vm.traceException(frame, "return")) {
+                vm.heap.header(frame).flags |= heap_mod.traced_ret;
+                return;
+            }
         }
         return vm.unwindFrame(frame);
     }
@@ -1929,7 +2223,7 @@ pub const Vm = struct {
 
     /// Write to the run's output. Output past `max_output` is dropped.
     pub fn write(vm: *Vm, fd: u8, bytes: []const u8) Err!void {
-        const out = if (fd == 2) &vm.stderr else &vm.stdout;
+        const out = if (fd == 2 and !vm.stderr_to_stdout) &vm.stderr else &vm.stdout;
         const room = vm.max_output -| @as(u32, @intCast(vm.stdout.items.len + vm.stderr.items.len));
         const n = @min(room, bytes.len);
         out.appendSlice(vm.gpa, bytes[0..n]) catch return error.NeedGc;

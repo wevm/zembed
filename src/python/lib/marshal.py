@@ -1,8 +1,12 @@
 """CPython's marshal format for values, as its `marshal` module.
 
-Every type except code objects round-trips. `dumps` writes no back-references, so its bytes
-can differ from CPython's where CPython shares a repeated object, and `loads` reads both.
-"""
+`dumps` writes no back-references, so its bytes can differ from CPython's where CPython shares
+a repeated object, and `loads` reads both. A code object is written in this interpreter's own
+layout, as type `c` with an HMAC-SHA256 tag under a key drawn when the module loads, and
+`loads` accepts only code whose tag matches. So code round-trips within one run, and bytes
+from elsewhere cannot forge bytecode."""
+
+import _native
 
 version = 5
 
@@ -21,7 +25,16 @@ def _w_size(out, n):
     _w_long(out, n)
 
 
-def _dump(out, v, ver, depth):
+def _tag(payload):
+    import _sha2
+    inner = _sha2.sha256(bytes(b ^ 0x36 for b in _KEY) + payload).digest()
+    return _sha2.sha256(bytes(b ^ 0x5C for b in _KEY) + inner).digest()
+
+
+_KEY = bytes(_native.urandom(64)) if hasattr(_native, "urandom") else bytes(64)
+
+
+def _dump(out, v, ver, depth, allow_code=True):
     if depth > 2000:
         raise ValueError("object too deeply nested to marshal")
     t = type(v)
@@ -91,34 +104,49 @@ def _dump(out, v, ver, depth):
             out += b"("
             _w_size(out, len(v))
         for x in v:
-            _dump(out, x, ver, depth + 1)
+            _dump(out, x, ver, depth + 1, allow_code)
     elif t is list:
         out += b"["
         _w_size(out, len(v))
         for x in v:
-            _dump(out, x, ver, depth + 1)
+            _dump(out, x, ver, depth + 1, allow_code)
     elif t is dict:
         out += b"{"
         for k, x in v.items():
-            _dump(out, k, ver, depth + 1)
-            _dump(out, x, ver, depth + 1)
+            _dump(out, k, ver, depth + 1, allow_code)
+            _dump(out, x, ver, depth + 1, allow_code)
         out += _NULL
     elif t is set or t is frozenset:
         out += b"<" if t is set else b">"
         _w_size(out, len(v))
         for x in v:
-            _dump(out, x, ver, depth + 1)
+            _dump(out, x, ver, depth + 1, allow_code)
     elif t is slice and ver >= 5:
         out += b":"
         for x in (v.start, v.stop, v.step):
-            _dump(out, x, ver, depth + 1)
+            _dump(out, x, ver, depth + 1, allow_code)
+    elif t is type(_tag.__code__):
+        if not allow_code:
+            raise ValueError("marshalling code objects is disallowed")
+        payload = bytearray()
+        _dump(payload, _native.code_parts(v), ver, depth + 1, allow_code)
+        out += b"c"
+        _w_size(out, len(payload))
+        out += _tag(bytes(payload)) + payload
     else:
-        raise ValueError("unmarshallable object")
+        # Any other object with a buffer is written as bytes, as CPython's `w_object`.
+        try:
+            b = memoryview(v).tobytes()
+        except TypeError:
+            raise ValueError("unmarshallable object") from None
+        out += b"s"
+        _w_size(out, len(b))
+        out += b
 
 
 def dumps(value, version=version, /, *, allow_code=True):
     out = bytearray()
-    _dump(out, value, version, 0)
+    _dump(out, value, version, 0, allow_code)
     return bytes(out)
 
 
@@ -131,6 +159,7 @@ class _Reader:
         self.data = data
         self.pos = 0
         self.refs = []
+        self.allow_code = True
 
     def take(self, n):
         if self.pos + n > len(self.data):
@@ -293,17 +322,39 @@ def _load_scalar(r, stack):
         stack.append(frame)
         return _MISSING
     if c == "c":
-        raise ValueError("bad marshal data (code objects are not supported)")
+        if not r.allow_code:
+            raise ValueError("unmarshalling code objects is disallowed")
+        n = r.size()
+        tag = bytes(r.take(32))
+        payload = bytes(r.take(n))
+        if tag != _tag(payload):
+            raise ValueError("bad marshal data (code from another process)")
+        inner = _Reader(payload)
+        return keep(_native.code_make(_load(inner)))
     raise ValueError("bad marshal data (unknown type code)")
 
 
 def loads(data, /, *, allow_code=True):
     r = _Reader(bytes(data))
+    r.allow_code = allow_code
     return _load(r)
 
 
 def load(file, /, *, allow_code=True):
     data = file.read()
     r = _Reader(bytes(data))
-    v = _load(r)
-    return v
+    r.allow_code = allow_code
+    return _load(r)
+
+
+# Public functions stay unbound on a class, as a C module's builtins do.
+def _keep_unbound():
+    import _native
+    ns = globals()
+    for k, v in list(ns.items()):
+        if not k.startswith("_") and type(v) is type(_keep_unbound) and v.__globals__ is ns:
+            _native.unbound(v)
+
+
+_keep_unbound()
+del _keep_unbound

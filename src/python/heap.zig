@@ -224,6 +224,26 @@ pub const has_dict: u16 = 4;
 pub const frozen: u16 = 8;
 /// A frame's flag: a traceback or a Python value refers to it, so it outlives its return.
 pub const escaped: u16 = 16;
+/// A dict's flag: it is a class's dict, so a change to it clears the attribute cache.
+pub const class_dict: u16 = 32;
+/// A frame's flag: it is the innermost frame of a stopped thread, which only a thread switch
+/// may run again. A switch clears it, so no two threads run one frame chain.
+pub const parked: u16 = 64;
+/// A function's flag: it stays unbound on a class, as a builtin function of a C module does.
+pub const unbound: u16 = 128;
+/// A cell's flag: a collection queued its finalizer, which runs once.
+pub const finalized: u16 = 256;
+/// An async generator's flag: it ran the firstiter hook, so the finalizer hook closes it.
+pub const hooked: u16 = 512;
+/// A frame's flags under tracing: its call was reported, its return was reported, and the
+/// exception unwinding through it was reported.
+pub const traced_call: u16 = 1024;
+pub const traced_ret: u16 = 2048;
+pub const traced_exc: u16 = 4096;
+/// A frame's flags under tracing: `f_trace_opcodes` is set, and the current instruction's
+/// 'opcode' event was reported.
+pub const trace_opcodes: u16 = 8192;
+pub const traced_op: u16 = 16384;
 
 pub const Error = error{NeedGc};
 

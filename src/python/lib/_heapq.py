@@ -171,3 +171,16 @@ def heappushpop_max(heap, item, /):
 def heapify_max(heap, /):
     """Maxheap variant of heapify."""
     _heapify(heap, True, "heapify_max")
+
+
+# Public functions stay unbound on a class, as a C module's builtins do.
+def _keep_unbound():
+    import _native
+    ns = globals()
+    for k, v in list(ns.items()):
+        if not k.startswith("_") and type(v) is type(_keep_unbound) and v.__globals__ is ns:
+            _native.unbound(v)
+
+
+_keep_unbound()
+del _keep_unbound

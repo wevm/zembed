@@ -78,6 +78,8 @@ pub const Table = struct {
     current: *Scope = undefined,
     message: []const u8 = "",
     line: u32 = 0,
+    /// The expression nesting being walked, bounded by `ast.max_nest`.
+    nest: u32 = 0,
 
     /// Builds the scopes of `module` into `t`, which starts as `.{ .gpa = gpa }`. On a syntax
     /// error `t.message` and `t.line` describe it.
@@ -372,6 +374,9 @@ pub const Table = struct {
     }
 
     fn expr(t: *Table, e: *ast.Expr) Error!void {
+        t.nest += 1;
+        defer t.nest -= 1;
+        if (t.nest > ast.max_nest) return t.fail(ast.too_deep, e.line);
         switch (e.kind) {
             .name => |n| {
                 try t.add(n, use, e.line);

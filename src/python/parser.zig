@@ -35,6 +35,8 @@ pub const Parser = struct {
     ahead: ?Token = null,
     /// Nesting of function bodies, for `return`, `yield` and `await` checks.
     functions: u32 = 0,
+    /// The expression nesting being parsed, bounded by `ast.max_nest`.
+    nest: u32 = 0,
     loops: u32 = 0,
     /// Inside a t-string, whose errors name it in place of an f-string.
     template: bool = false,
@@ -62,6 +64,12 @@ pub const Parser = struct {
 
     pub fn errorLine(p: *const Parser) u32 {
         return if (p.lex.error_line != 0) p.lex.error_line else p.tok.line;
+    }
+
+    /// Enters one level of expression nesting, refused past `ast.max_nest`.
+    fn deeper(p: *Parser) Error!void {
+        p.nest += 1;
+        if (p.nest > ast.max_nest) return p.fail(ast.too_complex);
     }
 
     fn fail(p: *Parser, text: []const u8) Error {
@@ -893,6 +901,8 @@ pub const Parser = struct {
     }
 
     pub fn expression(p: *Parser) Error!*Expr {
+        try p.deeper();
+        defer p.nest -= 1;
         const line = p.here();
         if (p.isWord("lambda")) return p.lambda();
         const body = try p.disjunction();
@@ -934,7 +944,11 @@ pub const Parser = struct {
 
     fn inversion(p: *Parser) Error!*Expr {
         const line = p.here();
-        if (try p.takeWord("not")) return p.new(line, .{ .unary = .{ .op = .not, .operand = try p.inversion() } });
+        if (try p.takeWord("not")) {
+            try p.deeper();
+            defer p.nest -= 1;
+            return p.new(line, .{ .unary = .{ .op = .not, .operand = try p.inversion() } });
+        }
         return p.comparison();
     }
 
@@ -1016,6 +1030,8 @@ pub const Parser = struct {
         const op: ?ast.UnaryOp = if (p.isOp("-")) .neg else if (p.isOp("+")) .pos else if (p.isOp("~")) .invert else null;
         if (op) |o| {
             _ = try p.advance();
+            try p.deeper();
+            defer p.nest -= 1;
             return p.new(line, .{ .unary = .{ .op = o, .operand = try p.factor() } });
         }
         return p.power();
@@ -1025,6 +1041,8 @@ pub const Parser = struct {
         const line = p.here();
         const base = try p.awaitPrimary();
         if (!try p.takeOp("**")) return base;
+        try p.deeper();
+        defer p.nest -= 1;
         return p.new(line, .{ .binop = .{ .op = .pow, .left = base, .right = try p.factor() } });
     }
 

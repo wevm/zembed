@@ -1,0 +1,298 @@
+//! Nested runs of the interpreter. `subprocess` starts `sys.executable` as a fresh machine in
+//! the same sandbox, so a child shares its parent's volume and clock and spends its fuel. No
+//! host process starts. The child parses CPython's command line, runs to its end, and returns
+//! its exit status and output, which the parent's `posix` delivers to the child's pipes.
+const std = @import("std");
+const assert = std.debug.assert;
+const vm_mod = @import("vm.zig");
+const heap_mod = @import("heap.zig");
+const builtins = @import("builtins.zig");
+const natives = @import("natives.zig");
+const coll = @import("coll.zig");
+const text = @import("text.zig");
+const seq = @import("seq.zig");
+const object = @import("object.zig");
+const gc = @import("gc.zig");
+
+const Vm = vm_mod.Vm;
+const Err = vm_mod.Err;
+const Value = heap_mod.Value;
+const Args = natives.Args;
+
+/// The deepest chain of nested runs.
+const max_nest: u8 = 4;
+/// Fuel the child's prelude may spend.
+const prelude_fuel: u64 = 50_000_000;
+/// The most fuel a child spends after its prelude. A child runs inside one call of its
+/// parent, where no alarm interrupts it, so a child that never ends stops here as if killed.
+const child_fuel: u64 = 100_000_000;
+
+/// What the command line asks the child to run.
+const Command = struct {
+    /// `-c` source, a script path, a module name, or empty for standard input.
+    target: []const u8 = "",
+    kind: enum { code, script, module, stdin } = .stdin,
+    /// The arguments after the target, which become `sys.argv[1:]`.
+    rest: []const []const u8 = &.{},
+    warn: std.ArrayList([]const u8) = .empty,
+    xopt: std.ArrayList([]const u8) = .empty,
+    isolated: bool = false,
+    ignore_env: bool = false,
+    safe_path: bool = false,
+};
+
+/// Parses CPython's options from `argv[1..]`. Single-letter flags combine, and `-c`, `-m`,
+/// `-W` and `-X` take the rest of their argument or the next one.
+fn parse(gpa: std.mem.Allocator, argv: []const []const u8) error{ OutOfMemory, Usage }!Command {
+    var cmd: Command = .{};
+    var i: usize = 1;
+    while (i < argv.len) : (i += 1) {
+        const arg = argv[i];
+        if (std.mem.eql(u8, arg, "--")) {
+            i += 1;
+            break;
+        }
+        if (arg.len < 2 or arg[0] != '-') break;
+        if (arg[1] == '-') continue;
+        var j: usize = 1;
+        while (j < arg.len) : (j += 1) {
+            const flag = arg[j];
+            if (std.mem.indexOfScalar(u8, "cmWX", flag) == null) {
+                switch (flag) {
+                    'I' => cmd.isolated = true,
+                    'E' => cmd.ignore_env = true,
+                    'P' => cmd.safe_path = true,
+                    else => {},
+                }
+                continue;
+            }
+            const value = if (j + 1 < arg.len) arg[j + 1 ..] else blk: {
+                i += 1;
+                if (i >= argv.len) return error.Usage;
+                break :blk argv[i];
+            };
+            switch (flag) {
+                'c', 'm' => {
+                    cmd.kind = if (flag == 'c') .code else .module;
+                    cmd.target = value;
+                    cmd.rest = argv[i + 1 ..];
+                    return cmd;
+                },
+                'W' => try cmd.warn.append(gpa, value),
+                else => try cmd.xopt.append(gpa, value),
+            }
+            break;
+        }
+    }
+    if (i < argv.len and !std.mem.eql(u8, argv[i], "-")) {
+        cmd.kind = .script;
+        cmd.target = argv[i];
+    }
+    cmd.rest = if (i < argv.len) argv[i + 1 ..] else &.{};
+    return cmd;
+}
+
+/// Strings of a list or tuple of str, copied into `gpa`.
+fn strings(vm: *Vm, gpa: std.mem.Allocator, v: Value) Err![]const []const u8 {
+    const kind = if (v.isRef()) vm.heap.kind(v.asRef()) else null;
+    const items: []const Value = if (kind == .list)
+        coll.listItems(vm, v.asRef())
+    else if (kind == .tuple)
+        object.tupleItems(vm, v.asRef())
+    else
+        return vm.typeError("expected a list of str", .{});
+    const out = gpa.alloc([]const u8, items.len) catch return error.NeedGc;
+    for (items, 0..) |item, i| {
+        if (!text.isStr(vm, item)) return vm.typeError("expected a list of str", .{});
+        out[i] = gpa.dupe(u8, text.slice(vm, item)) catch return error.NeedGc;
+    }
+    return out;
+}
+
+/// `run_python(argv, cwd, env, stdin, merge, path)`: run `argv` as a nested interpreter and
+/// return `(status, stdout, stderr)`. `env` holds `KEY=VALUE` strings, `path` the parent's
+/// library directories, and `merge` sends the child's stderr to its stdout.
+pub fn runPython(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 6) return vm.typeError("run_python() takes 6 arguments", .{});
+    if (vm.nest >= max_nest) return vm.raiseMsg(.BlockingIOError, "[Errno 11] Resource temporarily unavailable");
+    var arena = std.heap.ArenaAllocator.init(vm.gpa);
+    defer arena.deinit();
+    const gpa = arena.allocator();
+    const argv = try strings(vm, gpa, a.at(0));
+    const cwd = if (text.isStr(vm, a.at(1))) gpa.dupe(u8, text.slice(vm, a.at(1))) catch return error.NeedGc else vm.cwd;
+    const env = try strings(vm, gpa, a.at(2));
+    const stdin = gpa.dupe(u8, seq.bytesOf(vm, a.at(3))) catch return error.NeedGc;
+    const path = try strings(vm, gpa, a.at(5));
+    if (argv.len == 0) return vm.raiseMsg(.ValueError, "argv must not be empty");
+    const cmd = parse(gpa, argv) catch |err| switch (err) {
+        error.OutOfMemory => return error.NeedGc,
+        error.Usage => return outcome(vm, 2, "", "Argument expected for the option\n"),
+    };
+    const memory_len = vm.heap.bytes.len;
+    const raw = vm.gpa.rawAlloc(memory_len, .@"8", @returnAddress()) orelse return vm.raiseMsg(.MemoryError, "");
+    const memory: []align(8) u8 = @alignCast(raw[0..memory_len]);
+    defer vm.gpa.rawFree(memory, .@"8", @returnAddress());
+    const marks = vm.gpa.alloc(u32, vm.marks.len) catch return vm.raiseMsg(.MemoryError, "");
+    defer vm.gpa.free(marks);
+    const child = vm.gpa.create(Vm) catch return vm.raiseMsg(.MemoryError, "");
+    defer vm.gpa.destroy(child);
+    child.* = .{
+        .heap = .init(memory),
+        .marks = marks,
+        .gpa = vm.gpa,
+        .fuel = prelude_fuel,
+        .files = vm.files,
+        .host = vm.host,
+        .tools = vm.tools,
+        .stdin = stdin,
+        .cwd = cwd,
+        .argv = argv,
+        .env = env,
+        .nest = vm.nest + 1,
+        .stderr_to_stdout = a.at(4) == .true,
+    };
+    defer {
+        child.stdout.deinit(vm.gpa);
+        child.stderr.deinit(vm.gpa);
+        if (child.ucd_table) |t| t.free(child);
+    }
+    const status = run(vm, child, gpa, cmd, path) catch |err| switch (err) {
+        error.OutOfMemory => return vm.raiseMsg(.MemoryError, ""),
+        error.PreludeFailed => return vm.raiseMsg(.OSError, "the nested interpreter failed to start"),
+    };
+    return outcome(vm, status, child.stdout.items, child.stderr.items);
+}
+
+fn outcome(vm: *Vm, status: i64, out: []const u8, err: []const u8) Err!Value {
+    const s = Value.small(status).?;
+    const o = try seq.newBytes(vm, out);
+    const e = try seq.newBytes(vm, err);
+    return object.newTuple(vm, &.{ s, o, e });
+}
+
+/// Starts the child's prelude and command, runs it on the parent's fuel, and returns its exit
+/// status. A child that runs out of fuel ends as if killed, with status -9.
+fn run(vm: *Vm, child: *Vm, gpa: std.mem.Allocator, cmd: Command, path: []const []const u8) error{ OutOfMemory, PreludeFailed }!i64 {
+    builtins.init(child) catch return error.OutOfMemory;
+    builtins.loadPrelude(child) catch return error.PreludeFailed;
+    switch (child.run(prelude_fuel)) {
+        .paused => return error.PreludeFailed,
+        .done => |r| if (r.status != 0) return error.PreludeFailed,
+    }
+    child.done = null;
+    child.depth = 0;
+    child.fuel = @min(vm.fuel, child_fuel);
+    const source = try sourceOf(child, gpa, cmd);
+    const filename = switch (cmd.kind) {
+        .code => "<string>",
+        .script => cmd.target,
+        .module => "<run_module>",
+        .stdin => "<stdin>",
+    };
+    var tries: u32 = 0;
+    while (true) : (tries += 1) {
+        if (tries == 2) return error.OutOfMemory;
+        setup(child, gpa, cmd, path) catch |err| switch (err) {
+            error.NeedGc => {
+                gc.collect(child);
+                continue;
+            },
+            else => return error.OutOfMemory,
+        };
+        child.start(source, filename) catch |err| switch (err) {
+            error.NeedGc => {
+                gc.collect(child);
+                continue;
+            },
+            else => return error.OutOfMemory,
+        };
+        break;
+    }
+    const before = child.fuel;
+    const status: i64 = while (true) {
+        switch (child.run(child.fuel)) {
+            .paused => {},
+            .done => |r| break if (r.limited != null) -9 else r.status,
+        }
+    };
+    vm.fuel -|= before -| child.fuel;
+    return status;
+}
+
+/// The child's main source: the `-c` text, the script, a call of `runpy` for `-m`, or stdin.
+fn sourceOf(child: *Vm, gpa: std.mem.Allocator, cmd: Command) error{OutOfMemory}![]const u8 {
+    return switch (cmd.kind) {
+        .code => cmd.target,
+        .stdin => child.stdin,
+        .module => try gpa.print("import runpy\nrunpy._run_module_as_main({f})\n", .{std.json.fmt(cmd.target, .{})}),
+        .script => blk: {
+            const files = child.files orelse break :blk "";
+            var out: std.ArrayList(u8) = .empty;
+            const full = if (cmd.target.len > 0 and cmd.target[0] == '/') cmd.target else try std.fs.path.join(gpa, &.{ child.cwd, cmd.target });
+            files.read(files.context, full, &out, gpa) catch {
+                break :blk try gpa.print("import sys\nsys.stderr.write({f})\nsys.exit(2)\n", .{std.json.fmt(try gpa.print("python: can't open file {s}: [Errno 2] No such file or directory\n", .{full}), .{})});
+            };
+            break :blk out.items;
+        },
+    };
+}
+
+/// Sets the child's `sys.argv`, `sys.path`, `sys.warnoptions` and `sys._xoptions`.
+fn setup(child: *Vm, gpa: std.mem.Allocator, cmd: Command, path: []const []const u8) Err!void {
+    const sys = child.roots.sys;
+    const argv = try coll.newList(child, &.{});
+    const first: []const u8 = switch (cmd.kind) {
+        .code => "-c",
+        .module => "-m",
+        .script => cmd.target,
+        .stdin => "",
+    };
+    try coll.listAppend(child, argv.asRef(), try text.newStr(child, first));
+    for (cmd.rest) |arg| try coll.listAppend(child, argv.asRef(), try text.newStr(child, arg));
+    try coll.dictSet(child, sys, try text.intern(child, "argv"), argv);
+    const list = try coll.newList(child, &.{});
+    if (!cmd.isolated and !cmd.safe_path) {
+        const dir = if (cmd.kind == .script) std.fs.path.dirnamePosix(cmd.target) orelse "" else "";
+        const shown = if (dir.len == 0) child.cwd else dir;
+        try coll.listAppend(child, list.asRef(), try text.newStr(child, shown));
+    }
+    if (!cmd.isolated and !cmd.ignore_env) {
+        for (child.env) |entry| {
+            if (!std.mem.startsWith(u8, entry, "PYTHONPATH=")) continue;
+            var parts = std.mem.splitScalar(u8, entry["PYTHONPATH=".len..], ':');
+            while (parts.next()) |p| if (p.len > 0) try coll.listAppend(child, list.asRef(), try text.newStr(child, p));
+        }
+    }
+    for (path) |p| try coll.listAppend(child, list.asRef(), try text.newStr(child, p));
+    try coll.dictSet(child, sys, try text.intern(child, "path"), list);
+    const warn = try coll.newList(child, &.{});
+    if (!cmd.isolated and !cmd.ignore_env) {
+        for (child.env) |entry| {
+            if (!std.mem.startsWith(u8, entry, "PYTHONWARNINGS=")) continue;
+            var parts = std.mem.splitScalar(u8, entry["PYTHONWARNINGS=".len..], ',');
+            while (parts.next()) |w| if (w.len > 0) try coll.listAppend(child, warn.asRef(), try text.newStr(child, w));
+        }
+    }
+    for (cmd.warn.items) |w| try coll.listAppend(child, warn.asRef(), try text.newStr(child, w));
+    try coll.dictSet(child, sys, try text.intern(child, "warnoptions"), warn);
+    const xopt = (try coll.newDict(child, 4)).asRef();
+    for (cmd.xopt.items) |x| {
+        const eq = std.mem.indexOfScalar(u8, x, '=');
+        const key = try text.newStr(child, if (eq) |e| x[0..e] else x);
+        try coll.dictSet(child, xopt, key, if (eq) |e| try text.newStr(child, x[e + 1 ..]) else .true);
+    }
+    try coll.dictSet(child, sys, try text.intern(child, "_xoptions"), .ref(xopt));
+    _ = gpa;
+}
+
+/// `spawn_env()`: the environment a nested run received, as a dict of bytes, as POSIX's
+/// `posix.environ` holds it.
+pub fn spawnEnv(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() == 0);
+    const d = (try coll.newDict(vm, @intCast(vm.env.len))).asRef();
+    for (vm.env) |entry| {
+        const eq = std.mem.indexOfScalar(u8, entry, '=') orelse continue;
+        try coll.dictSet(vm, d, try seq.newBytes(vm, entry[0..eq]), try seq.newBytes(vm, entry[eq + 1 ..]));
+    }
+    return .ref(d);
+}

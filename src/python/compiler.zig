@@ -322,6 +322,10 @@ const Block = union(enum) {
     setup,
 };
 
+/// The stack effect of `op`, taken or not when it jumps, for the frame analysis of
+/// `f_lineno` jumps.
+pub const stackEffect = Compiler.effect;
+
 const Compiler = struct {
     gpa: Allocator,
     table: *symtable.Table,
@@ -341,13 +345,15 @@ const Compiler = struct {
     qualname: []const u8 = "",
     /// The scope that names this one's qualified name, which skips class bodies' locals.
     in_class_name: []const u8 = "",
+    /// The expression nesting being compiled, bounded by `ast.max_nest`.
+    nest: u32 = 0,
 
     fn fail(c: *Compiler, text: []const u8, line: u32) Error {
         if (c.failure.message.len == 0) c.failure.* = .{ .message = text, .line = line };
         return error.SyntaxError;
     }
 
-    fn effect(op: Op, arg: u32, jump: bool) i32 {
+    pub fn effect(op: Op, arg: u32, jump: bool) i32 {
         const n: i32 = @intCast(arg & 0xFFFF);
         return switch (op) {
             .nop, .store_classdict, .jump, .delete_fast, .delete_deref, .delete_global, .delete_name, .unary_op, .get_iter, .get_yield_from_iter, .get_awaitable, .get_aiter, .setup_finally, .pop_block, .list_to_tuple, .async_gen_wrap, .generator_check, .swap, .print_expr => if (op == .print_expr) -1 else 0,
@@ -384,7 +390,18 @@ const Compiler = struct {
         };
     }
 
+    /// Each code object starts with a `nop` on its first line, line 0 for a module, where
+    /// CPython places RESUME, so `f_lineno` and `co_lines` agree at a traced call.
+    fn prologue(c: *Compiler) Error!void {
+        if (c.buf.items.len != 0) return;
+        const first: u32 = if (c.unit.flags & code.flags.module != 0) 0 else c.unit.first_line;
+        try c.lines.append(c.gpa, .{ .pc = 0, .line = first });
+        try c.buf.append(c.gpa, @backingInt(Op.nop));
+        assert(c.buf.items.len == 1);
+    }
+
     fn emit(c: *Compiler, op: Op, arg: u32) Error!void {
+        try c.prologue();
         if (c.lines.items.len == 0 or c.lines.items[c.lines.items.len - 1].line != c.line) {
             try c.lines.append(c.gpa, .{ .pc = @intCast(c.buf.items.len), .line = c.line });
         }
@@ -438,6 +455,60 @@ const Compiler = struct {
         return at;
     }
 
+    /// Gives each jump to the implicit return that starts at `exit` and ends the code its own
+    /// copy on the jump's line, as CPython duplicates small exit blocks, so a traced return
+    /// reports the line the frame left from, such as a loop test.
+    fn splitExits(c: *Compiler, exit: u32) Error!void {
+        const end = c.here();
+        assert(exit < end);
+        const exit_line = lineAt(c.lines.items, exit);
+        var pc: u32 = 0;
+        while (pc < exit) {
+            const op: Op = @fromBackingInt(c.buf.items[pc]);
+            const jumps = switch (op) {
+                .jump, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .for_iter => true,
+                else => false,
+            };
+            if (jumps and c.jumpEnd(code.readArg(c.buf.items, pc)) == exit) {
+                const line = lineAt(c.lines.items, pc);
+                if (line != exit_line) {
+                    c.line = line;
+                    c.depth = 0;
+                    const stub = c.here();
+                    var at = exit;
+                    while (at < end) {
+                        const tail: Op = @fromBackingInt(c.buf.items[at]);
+                        try c.emit(tail, if (tail.hasArg()) code.readArg(c.buf.items, at) else 0);
+                        at += tail.size();
+                    }
+                    c.patchTo(pc, stub);
+                }
+            }
+            pc += op.size();
+        }
+        assert(pc == exit);
+    }
+
+    /// Follows unconditional jumps and the `pop_block` of a finished try body from `target`,
+    /// as CPython threads jumps. A return after them leaves the frame, so skipping a
+    /// `pop_block` changes nothing.
+    fn jumpEnd(c: *const Compiler, target: u32) u32 {
+        var at = target;
+        var hops: u32 = 0;
+        while (hops < 64 and at < c.buf.items.len) : (hops += 1) {
+            const op: Op = @fromBackingInt(c.buf.items[at]);
+            const next = switch (op) {
+                .jump => code.readArg(c.buf.items, at),
+                .pop_block, .nop => at + 1,
+                else => break,
+            };
+            if (next == at) break;
+            at = next;
+        }
+        assert(hops <= 64);
+        return at;
+    }
+
     fn patch(c: *Compiler, at: u32) void {
         c.patchTo(at, c.here());
     }
@@ -445,6 +516,16 @@ const Compiler = struct {
     fn patchTo(c: *Compiler, at: u32, target: u32) void {
         assert(Op.isJump(@fromBackingInt(c.buf.items[at])));
         std.mem.writeInt(u32, c.buf.items[at + 1 ..][0..4], target, .little);
+    }
+
+    fn lineAt(lines: []const Line, pc: u32) u32 {
+        assert(lines.len > 0);
+        var line = lines[0].line;
+        for (lines) |entry| {
+            if (entry.pc > pc) break;
+            line = entry.line;
+        }
+        return line;
     }
 
     fn constIndex(c: *Compiler, value: Const) Error!u32 {
@@ -566,6 +647,7 @@ const Compiler = struct {
         const unit = try c.gpa.create(Unit);
         unit.* = .{ .name = "<module>", .qualname = "<module>", .first_line = 1, .flags = code.flags.module };
         c.unit = unit;
+        try c.prologue();
         if (result) |e| {
             assert(tree.body.len == 1);
             try c.expr(e);
@@ -608,6 +690,13 @@ const Compiler = struct {
                     }
                     try pushBodies(gpa, &pending, &.{x.body});
                 },
+                .match => |m| {
+                    var k: usize = m.cases.len;
+                    while (k > 0) {
+                        k -= 1;
+                        try pushBodies(gpa, &pending, &.{m.cases[k].body});
+                    }
+                },
                 else => {},
             };
         }
@@ -647,6 +736,7 @@ const Compiler = struct {
             .in_class_name = c.in_class_name,
             .line = line,
         };
+        try sub.prologue();
         _ = try sub.constIndex(.none);
         try sub.nameOp("format", .load);
         try sub.loadConst(.{ .int = "2" });
@@ -1353,6 +1443,7 @@ const Compiler = struct {
             .in_class_name = c.in_class_name,
             .line = line,
         };
+        try sub.prologue();
         if (lambda_body) |e| {
             try sub.loadConst(.none);
             try sub.expr(e);
@@ -1366,8 +1457,10 @@ const Compiler = struct {
                 if (fbody.len > 0) _ = try sub.constIndex(.{ .str = doc });
             } else _ = try sub.constIndex(.none);
             try sub.stmts(fbody);
+            const exit = sub.here();
             try sub.loadConst(.none);
             try sub.op0(.return_value);
+            try sub.splitExits(exit);
         }
         try sub.finish(unit);
         try c.closure(scope, unit, flag);
@@ -1406,6 +1499,7 @@ const Compiler = struct {
             .in_class_name = c.in_class_name,
             .line = line,
         };
+        try sub.prologue();
         _ = try sub.constIndex(.none);
         // Formats past VALUE_WITH_FAKE_GLOBALS are for `annotationlib` to emulate.
         try sub.nameOp("format", .load);
@@ -1455,6 +1549,7 @@ const Compiler = struct {
             .in_class_name = cl.name,
             .line = s.line,
         };
+        try sub.prologue();
         try sub.nameOp("__name__", .load);
         try sub.nameOp("__module__", .store);
         try sub.loadConst(.{ .str = qualname });
@@ -1464,12 +1559,14 @@ const Compiler = struct {
         if (scope.classdict_cell) try sub.emit(.store_classdict, scope.derefIndex("__classdict__").?);
         try sub.bodyAnnotate(cl.body, "__annotate_func__", s.line);
         try sub.body(cl.body, true);
+        const exit = sub.here();
         if (scope.class_cell) {
             try sub.emit(.load_closure, scope.derefIndex("__class__").?);
             try sub.emit(.copy, 1);
             try sub.nameOp("__classcell__", .store);
         } else try sub.loadConst(.none);
         try sub.op0(.return_value);
+        try sub.splitExits(exit);
         try sub.finish(unit);
         try c.closure(scope, unit, 0);
         try c.loadConst(.{ .str = cl.name });
@@ -1679,6 +1776,9 @@ const Compiler = struct {
     }
 
     fn expr(c: *Compiler, e: *Expr) Error!void {
+        c.nest += 1;
+        defer c.nest -= 1;
+        if (c.nest > ast.max_nest) return c.fail(ast.too_deep, e.line);
         const saved_line = c.line;
         c.line = e.line;
         defer c.line = saved_line;
@@ -1882,8 +1982,28 @@ const Compiler = struct {
             if (build == .build_tuple) {
                 if (try c.constTuple(items)) |k| return c.loadConst(k);
             }
-            for (items) |item| try c.expr(item);
-            return c.emit(build, @intCast(items.len));
+            // A long display builds its collection item by item, as CPython's
+            // `starunpack_helper` does past its stack guideline, so the stack stays small.
+            if (items.len <= 30) {
+                for (items) |item| try c.expr(item);
+                return c.emit(build, @intCast(items.len));
+            }
+            const kind: Op = if (build == .build_set) .build_set else .build_list;
+            try c.emit(kind, 0);
+            if (build != .build_set) {
+                if (try c.constTuple(items)) |k| {
+                    try c.loadConst(k);
+                    try c.emit(.list_extend, 1);
+                    if (build == .build_tuple) try c.op0(.list_to_tuple);
+                    return;
+                }
+            }
+            for (items) |item| {
+                try c.expr(item);
+                try c.emit(if (kind == .build_set) .set_add else .list_append, 1);
+            }
+            if (build == .build_tuple) try c.op0(.list_to_tuple);
+            return;
         }
         // Build a list, extend it with each starred item, then convert.
         const kind: Op = if (build == .build_set) .build_set else .build_list;
@@ -1927,6 +2047,13 @@ const Compiler = struct {
                 try c.expr(key);
                 try c.expr(v);
                 pending += 1;
+                // A long display merges its pairs 16 at a time, so the stack stays small.
+                if (pending == 16) {
+                    try c.emit(.build_map, pending);
+                    if (built) try c.emit(.dict_update, 1);
+                    built = true;
+                    pending = 0;
+                }
                 continue;
             }
             if (!built) {
@@ -2027,6 +2154,7 @@ const Compiler = struct {
             .in_class_name = c.in_class_name,
             .line = e.line,
         };
+        try sub.prologue();
         if (!is_gen) {
             try sub.emit(switch (e.kind) {
                 .list_comp => .build_list,

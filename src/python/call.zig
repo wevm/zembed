@@ -61,7 +61,9 @@ pub const G = struct {
     pub const name = 1;
     pub const qualname = 2;
     pub const state = 3;
-    pub const count = 4;
+    /// The exception a suspended generator handles in an `except` block, or None.
+    pub const exc = 4;
+    pub const count = 5;
 };
 
 /// Call with arguments on the stack and keyword names in a tuple, or None.
@@ -198,6 +200,12 @@ fn callClassInner(vm: *Vm, cls: u32, a: Args, use_meta: bool) Err!Outcome {
     if (!new_native) return vm.preludeCall("_type_call", &.{ .ref(cls), try object.newTuple(vm, a.pos), try kwDict(vm, a) });
     const new_fn = if (vm.heap.kind(new.asRef()) == .staticmethod) vm.heap.field(new.asRef(), 0).* else new;
     const init_is_object = init == null or isObjectInit(vm, init.?);
+    // `type.__new__` finishes in the prelude through a tail call, so a metaclass with its own
+    // `__init__` runs both from the prelude's `_type_call`.
+    if (!init_is_object and cls != vm.class(.type) and object.isSubclass(vm, cls, vm.class(.type))) {
+        const type_init = try object.lookupClass(vm, vm.class(.type), vm.name(.__init__));
+        if (init.? != type_init.?) return vm.preludeCall("_type_call", &.{ .ref(cls), try object.newTuple(vm, a.pos), try kwDict(vm, a) });
+    }
     const instance = try natives.construct(vm, new_fn, cls, a, init_is_object);
     if (!object.isInstance(vm, instance, cls)) return .{ .value = instance };
     if (init_is_object) return .{ .value = instance };
@@ -294,6 +302,8 @@ pub fn newFrame(vm: *Vm, c: u32, globals: u32, locals: Value) Err!u32 {
     v[F.arg] = Value.small(0).?;
     v[F.extra] = .none;
     v[F.gen] = .none;
+    v[F.tline] = Value.small(vm_mod.at_resume).?;
+    v[F.tpc] = Value.small(0).?;
     return frame;
 }
 
@@ -491,7 +501,41 @@ pub fn resumeGen(vm: *Vm, g: u32, value: Value) Err!?u32 {
     }
     vm.heap.field(g, G.state).* = Value.small(running).?;
     vm.setFrameInt(frame, F.mode, @backingInt(vm_mod.Mode.gen_call));
+    enterExcState(vm, g, frame);
     return frame;
+}
+
+/// The slot of a generator frame's outermost `except` block that keeps the exception handled
+/// outside it, or null when the frame is in no `except` block.
+fn outerExcept(vm: *Vm, frame: u32) ?u32 {
+    const n = vm.frameInt(frame, F.bp);
+    var i: u32 = 0;
+    while (i < n) : (i += 1) {
+        if (vm.heap.field(frame, F.head + 2 * i).asSmall() < 0) {
+            const level: u32 = @intCast(vm.heap.field(frame, F.head + 2 * i + 1).asSmall());
+            assert(level < vm.frameValues(frame).len);
+            return level;
+        }
+    }
+    return null;
+}
+
+/// A generator suspended in an `except` block resumes handling its own exception, and the
+/// block now restores its new caller's exception when it ends, as CPython's per-generator
+/// exception state does.
+pub fn enterExcState(vm: *Vm, g: u32, frame: u32) void {
+    const level = outerExcept(vm, frame) orelse return;
+    vm.frameValues(frame)[level] = vm.roots.handled;
+    vm.roots.handled = vm.heap.field(g, G.exc).*;
+    vm.heap.field(g, G.exc).* = .none;
+}
+
+/// A generator that suspends in an `except` block keeps its exception, and its caller sees
+/// its own again.
+fn leaveExcState(vm: *Vm, g: u32, frame: u32) void {
+    const level = outerExcept(vm, frame) orelse return;
+    vm.heap.field(g, G.exc).* = vm.roots.handled;
+    vm.roots.handled = vm.frameValues(frame)[level];
 }
 
 fn genWord(vm: *Vm, g: u32) []const u8 {
@@ -507,6 +551,9 @@ pub fn yieldValue(vm: *Vm, value: Value) Err!void {
     const pc = vm.frameInt(frame, F.pc);
     vm.commit(1, &.{}, pc + 1);
     vm.heap.field(g, G.state).* = Value.small(suspended).?;
+    leaveExcState(vm, g, frame);
+    // A resumed generator reports a new call and a new return to tracing.
+    vm.heap.header(frame).flags &= ~(heap_mod.traced_call | heap_mod.traced_ret);
     const back = vm.heap.field(frame, F.back).asRef();
     vm.heap.field(frame, F.back).* = .none;
     vm.roots.frame = back;

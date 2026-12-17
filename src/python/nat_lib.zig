@@ -41,6 +41,9 @@ pub const entries = [_]Entry{
     native("file_rename", fileRename),
     native("getcwd", getcwd),
     native("weak_new", weakNew),
+    native("gc_finalizable", gcFinalizable),
+    native("gc_finalize_done", gcFinalizeDone),
+    native("agen_hooked", agenHooked),
     native("weak_get", weakGet),
     native("range_raw", rangeRaw),
     native("clock_ns", clockNs),
@@ -338,6 +341,9 @@ fn math2(vm: *Vm, a: Args) Err!Value {
         .hypot => std.math.hypot(x, y),
         .copysign => std.math.copysign(x, y),
         .remainder => blk: {
+            // A NaN operand is the result, as in CPython's `m_remainder`.
+            if (std.math.isNan(x)) break :blk x;
+            if (std.math.isNan(y)) break :blk y;
             if (std.math.isInf(x) or y == 0) {
                 if (!std.math.isNan(x) and !std.math.isNan(y)) return domain(vm);
             }
@@ -523,4 +529,37 @@ fn bitsFloat(vm: *Vm, a: Args) Err!Value {
         8 => .float(@as(f64, @bitCast(u))),
         else => vm.raiseMsg(.ValueError, "float size must be 2, 4 or 8"),
     };
+}
+
+/// `gc_finalizable()`: the objects the collector queued for finalizing, as a list, which
+/// empties the queue.
+fn gcFinalizable(vm: *Vm, a: Args) Err!Value {
+    _ = a;
+    const n = vm.final_len;
+    assert(n <= vm.final_queue.len);
+    var buf: [vm.final_queue.len]Value = undefined;
+    for (vm.final_queue[0..n], 0..) |off, i| buf[i] = .ref(off);
+    const list = try coll.newList(vm, buf[0..n]);
+    vm.final_len = 0;
+    assert(coll.listItems(vm, list.asRef()).len == n);
+    return list;
+}
+
+/// `gc_finalize_done()`: the prelude's `_finalize` ended, so the next queued finalizer
+/// starts another.
+fn gcFinalizeDone(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() == 0);
+    vm.finalizing = false;
+    return .none;
+}
+
+/// `agen_hooked(gen)`: record that an async generator ran its firstiter hook, so an
+/// unfinished one passes to the finalizer hook when it becomes unreachable. Returns whether
+/// it already had.
+fn agenHooked(vm: *Vm, a: Args) Err!Value {
+    if (a.count() != 1 or !a.at(0).isRef() or vm.heap.kind(a.at(0).asRef()) != .generator) return vm.typeError("agen_hooked() takes a generator", .{});
+    const hd = vm.heap.header(a.at(0).asRef());
+    const had = hd.flags & heap_mod.hooked != 0;
+    hd.flags |= heap_mod.hooked;
+    return .boolean(had);
 }

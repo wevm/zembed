@@ -63,7 +63,7 @@ fn spec(c: Cls) Spec {
         .generator => .{ .name = "generator", .kind = .generator },
         .coroutine => .{ .name = "coroutine", .kind = .generator },
         .async_generator => .{ .name = "async_generator", .kind = .generator },
-        .async_gen_wrapped => .{ .name = "async_generator_wrapped_value", .kind = .tuple },
+        .async_gen_wrapped => .{ .name = "async_generator_wrapped_value", .bases = &.{.tuple}, .kind = .tuple },
         .range => .{ .name = "range", .kind = .range, .public = true },
         .slice => .{ .name = "slice", .kind = .slice, .public = true },
         .property => .{ .name = "property", .kind = .property, .final = false, .public = true },
@@ -88,6 +88,7 @@ fn spec(c: Cls) Spec {
         .list_reverseiterator => .{ .name = "list_reverseiterator", .kind = .iterator },
         .method_descriptor => .{ .name = "method_descriptor", .kind = .native },
         .member_descriptor => .{ .name = "member_descriptor" },
+        .getset_descriptor => .{ .name = "getset_descriptor", .bases = &.{.property}, .kind = .property },
         else => exceptionSpec(c),
     };
 }
@@ -193,6 +194,7 @@ fn fillClass(vm: *Vm, c: Cls, module: Value) Err!void {
     v[K.qualname] = name;
     v[K.bases] = bases_tuple;
     v[K.dict] = d;
+    vm.heap.header(d.asRef()).flags |= heap_mod.class_dict;
     v[K.layout] = Value.small(layout).?;
     v[K.module] = module;
     v[K.mro] = mro;
@@ -256,8 +258,12 @@ fn installNatives(vm: *Vm, native_dict: u32) Err!void {
                 break :blk .ref(w);
             },
             .property => blk: {
-                const p = try vm.heap.allocValues(.property, vm.class(.property), 5, .none);
+                // A native attribute of a class is a getset descriptor that names its class
+                // in the doc slot, which its `__doc__` hides.
+                const p = try vm.heap.allocValues(.property, vm.class(.getset_descriptor), 5, .none);
                 vm.heap.field(p, 0).* = cell;
+                vm.heap.field(p, 4).* = name;
+                if (e.owner == .class) vm.heap.field(p, 3).* = .ref(vm.class(e.owner.class));
                 break :blk .ref(p);
             },
             .setter => {
