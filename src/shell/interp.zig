@@ -624,6 +624,8 @@ pub const Shell = struct {
     /// Arithmetic read an unset variable under `set -u`, which ends the shell as an unset
     /// parameter does.
     arith_unbound: bool = false,
+    /// A redirection failed, which `set -e` checks even on a compound command.
+    redirect_failed: bool = false,
     /// The status the last DEBUG trap ended with, which `extdebug` reads to skip a command.
     debug_status: u8 = 0,
     /// A signal `kill` sent the shell itself, which its trap or default action handles next.
@@ -2237,6 +2239,7 @@ pub const Shell = struct {
                 sh.unwind = .{ .kind = if (exits) .exit else .discard };
             },
             else => {
+                if (err == error.Redirect) sh.redirect_failed = true;
                 const special = err == error.Redirect and try sh.namesSpecial();
                 if (unreported(err)) sh.reportFailure(err);
                 sh.status = 1;
@@ -2762,10 +2765,13 @@ pub const Shell = struct {
             sh.status = 0;
             return false;
         }
+        const redirect_failed = sh.redirect_failed;
+        sh.redirect_failed = false;
         if (sh.status == 0 or l.exempt or sh.cond != 0) return false;
         // The ERR trap runs only after a command bash's execute_command_internal checks: a
-        // pipeline, a simple command, `(( ))`, `[[ ]]` or a subshell, not a group or `if`.
-        const checked = l.end - l.i > 1 or switch (last.kind) {
+        // pipeline, a simple command, `(( ))`, `[[ ]]` or a subshell, not a group or `if`,
+        // unless the command's redirection failed.
+        const checked = redirect_failed or l.end - l.i > 1 or switch (last.kind) {
             .simple, .arith, .cond, .subshell => true,
             else => false,
         };
@@ -2778,7 +2784,9 @@ pub const Shell = struct {
             try sh.pushErr(trap);
             return true;
         };
-        if (!sh.env.options.errexit) return false;
+        // A group, loop, `if` or `case` that ends in a failure set -e ignored inside it does
+        // not end the shell, and any other failure inside it ended the shell already.
+        if (!sh.env.options.errexit or !checked) return false;
         sh.unwind = .{ .kind = .exit };
         return true;
     }
@@ -2902,6 +2910,7 @@ pub const Shell = struct {
                 const compound = x.cmd.kind != .simple;
                 if (compound and !x.redirected and x.next_sub == x.redirect_subs) {
                     x.redirected = true;
+                    sh.line = x.cmd.line;
                     for (x.cmd.redirects) |r| try sh.redirect(index, r);
                 }
                 if (x.next_sub < x.pending.len) {
