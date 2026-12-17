@@ -212,7 +212,8 @@ jobs:
       cancel-in-progress: true
       group: verify-swift-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: macos-15
-    timeout-minutes: 15
+    # Four Apple libraries build before the tests, two of them for macOS.
+    timeout-minutes: 20
 
     steps:
       - name: Clone repository
@@ -273,6 +274,17 @@ jobs:
       - name: Build for iOS
         working-directory: bindings/swift
         run: xcodebuild build -quiet -scheme Zembed -destination 'generic/platform=iOS Simulator'
+
+      # The release ships the xcframework these tests ran on, and its Package.swift names the zip.
+      - name: Pack xcframework
+        run: ditto -c -k --sequesterRsrc --keepParent zig-out/swift/Zembed.xcframework Zembed.xcframework.zip
+
+      - name: Upload xcframework
+        uses: actions/upload-artifact@v4
+        with:
+          name: swift-xcframework
+          path: Zembed.xcframework.zip
+          retention-days: 1
 
   # Build both revisions for baseline x86-64. The timing runner can have a different CPU.
   metric-tools:

@@ -254,9 +254,14 @@ pub fn build(b: *std.Build) void {
     // into `zig-out/swift/Zembed.xcframework`, which `bindings/swift` links.
     const swift_step = b.step("swift", "Build the Swift SDK's static libraries and xcframework");
     const swift_headers = b.addWriteFiles();
-    _ = swift_headers.addCopyFile(b.path("include/zembed.h"), "zembed.h");
-    _ = swift_headers.add("module.modulemap", "module CZembed {\n  header \"zembed.h\"\n  link \"zembedcore\"\n  link \"sqlite3\"\n  export *\n}\n");
+    // Headers sit under the module's own directory, so SwiftPM copies them beside another static
+    // xcframework's headers instead of over its `include/module.modulemap`.
+    _ = swift_headers.addCopyFile(b.path("include/zembed.h"), "CZembed/zembed.h");
+    _ = swift_headers.add("CZembed/module.modulemap", "module CZembed {\n  header \"zembed.h\"\n  link \"zembedcore\"\n  link \"sqlite3\"\n  export *\n}\n");
     const swift_xcframework = b.addSystemCommand(&.{ "xcodebuild", "-create-xcframework" });
+    // An xcframework holds one library per platform, so both macOS architectures share one.
+    const swift_macos = b.addSystemCommand(&.{ "lipo", "-create", "-output" });
+    const swift_macos_lib = swift_macos.addOutputFileArg("libzembedcore.a");
     // The xcframework links the image `-Dlib` selects, as Cargo features select Rust's. Its
     // default esnext image keeps snapshots and images compatible with the other default SDKs.
     for (swift_targets) |entry| {
@@ -264,11 +269,19 @@ pub fn build(b: *std.Build) void {
         const swift_lib = coreLibrary(b, b.resolveTargetQuery(entry.query), .safe, realm_stored, abi_module, true, true, false);
         const install = b.addInstallArtifact(swift_lib, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("swift/{s}", .{entry.name}) } } });
         swift_step.dependOn(&install.step);
+        if (entry.query.os_tag == .macos) {
+            swift_macos.addFileArg(swift_lib.getEmittedBin());
+            continue;
+        }
         swift_xcframework.addArg("-library");
         swift_xcframework.addFileArg(swift_lib.getEmittedBin());
         swift_xcframework.addArg("-headers");
         swift_xcframework.addDirectoryArg(swift_headers.getDirectory());
     }
+    swift_xcframework.addArg("-library");
+    swift_xcframework.addFileArg(swift_macos_lib);
+    swift_xcframework.addArg("-headers");
+    swift_xcframework.addDirectoryArg(swift_headers.getDirectory());
     swift_xcframework.addArg("-output");
     const xcframework_dir = swift_xcframework.addOutputDirectoryArg("Zembed.xcframework");
     if (b.graph.host.result.os.tag == .macos) swift_step.dependOn(&b.addInstallDirectory(.{
@@ -1349,9 +1362,10 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
 
 /// The shell on one volume module, with its utilities.
 /// The Apple targets the Swift SDK ships on, each with the slice name of its install directory.
-/// The OS versions are the package's minimums in `bindings/swift/Package.swift`.
+/// The OS versions are the package's minimums in `Package.swift` and `bindings/swift/Package.swift`.
 const swift_targets = [_]struct { name: []const u8, query: std.Target.Query }{
     .{ .name = "macos-arm64", .query = .{ .cpu_arch = .aarch64, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 14, .minor = 0, .patch = 0 } } } },
+    .{ .name = "macos-x86_64", .query = .{ .cpu_arch = .x86_64, .os_tag = .macos, .os_version_min = .{ .semver = .{ .major = 14, .minor = 0, .patch = 0 } } } },
     .{ .name = "ios-arm64", .query = .{ .cpu_arch = .aarch64, .os_tag = .ios, .os_version_min = .{ .semver = .{ .major = 17, .minor = 0, .patch = 0 } } } },
     .{ .name = "ios-arm64-simulator", .query = .{ .cpu_arch = .aarch64, .os_tag = .ios, .abi = .simulator, .os_version_min = .{ .semver = .{ .major = 17, .minor = 0, .patch = 0 } } } },
 };
