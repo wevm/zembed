@@ -43,11 +43,11 @@ jobs:
             git checkout --detach "$tag"
             echo "publish=$tag" >> "$GITHUB_OUTPUT"
           else
-            # Metadata pushes have no release of their own. Keep the verified checkout.
+            # Release the verified checkout while it is on main, even after later pushes.
+            # release.ts writes nothing when the latest tag already holds this commit.
             git fetch --no-tags origin refs/heads/main
-            inputs=$(node .github/changes.ts HEAD FETCH_HEAD)
-            if [[ $inputs != changed=false ]] || ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
-              echo 'Skip release: main has different inputs or history.'
+            if ! git merge-base --is-ancestor HEAD FETCH_HEAD; then
+              echo 'Skip release: main has different history.'
               exit 0
             fi
             node bindings/ts/scripts/release.ts --write

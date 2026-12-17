@@ -5,7 +5,8 @@ on:
   pull_request:
   workflow_dispatch:
 
-# Cancel superseded PR checks without interrupting a main release.
+# Cancel superseded PR checks without interrupting a main release. Jobs on main group by run, so
+# a later push never cancels a run before it can release.
 concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
   group: verify-${{ github.event_name == 'push' && github.run_id || github.ref }}
@@ -161,7 +162,7 @@ jobs:
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-${{ matrix.name }}-${{ github.ref }}
+      group: verify-${{ matrix.name }}-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -209,7 +210,7 @@ jobs:
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-swift-${{ github.ref }}
+      group: verify-swift-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: macos-15
     timeout-minutes: 15
 
@@ -534,7 +535,7 @@ jobs:
     if: github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-test262-${{ github.ref }}-${{ matrix.shard }}
+      group: verify-test262-${{ github.event_name == 'push' && github.run_id || github.ref }}-${{ matrix.shard }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -579,7 +580,7 @@ jobs:
     if: github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-shell-${{ github.ref }}-${{ matrix.suite }}
+      group: verify-shell-${{ github.event_name == 'push' && github.run_id || github.ref }}-${{ matrix.suite }}
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -624,7 +625,7 @@ jobs:
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-zig-coverage-${{ github.ref }}
+      group: verify-zig-coverage-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -657,7 +658,7 @@ jobs:
     if: needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-coverage-${{ github.ref }}
+      group: verify-coverage-${{ github.event_name == 'push' && github.run_id || github.ref }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
 
@@ -706,7 +707,7 @@ jobs:
     if: github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true'
     concurrency:
       cancel-in-progress: true
-      group: verify-${{ github.ref }}-${{ matrix.name }}
+      group: verify-${{ github.event_name == 'push' && github.run_id || github.ref }}-${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
