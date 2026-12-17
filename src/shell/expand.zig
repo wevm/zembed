@@ -1528,15 +1528,63 @@ fn caseMod(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
     const toggle = op[0] == '~';
     const all = op.len == 2;
     const any = (try bld(e, p.tmp).joined(e.a)).bytes.items.len == 0;
-    const o = try e.a.dupe(u8, s);
-    for (o, 0..) |*c, k| {
-        if (k > 0 and !all) break;
-        if (!any and !try glob.matches(e.a, pat, o[k .. k + 1], false)) continue;
-        const flip = if (std.ascii.isUpper(c.*)) std.ascii.toLower(c.*) else std.ascii.toUpper(c.*);
-        c.* = if (toggle) flip else if (upper) std.ascii.toUpper(c.*) else std.ascii.toLower(c.*);
+    // Outside the C locale a character is one UTF-8 sequence, as bash's towupper reads it.
+    const bytes = byteLocale(e.sh);
+    var o: std.ArrayList(u8) = .empty;
+    var i: u32 = 0;
+    var first = true;
+    while (i < s.len) {
+        const len: u32 = if (bytes) 1 else std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+        const end = @min(i + len, @as(u32, @intCast(s.len)));
+        const char = s[i..end];
+        i = end;
+        const pick = (first or all) and (any or try glob.matches(e.a, pat, char, false));
+        first = false;
+        const ascii = char.len == 1 and char[0] < 0x80;
+        const cp = if (char.len == 1 and !ascii) null else std.unicode.utf8Decode(char) catch null;
+        if (!pick or cp == null) {
+            try o.appendSlice(e.a, char);
+            continue;
+        }
+        const up = caseRune(cp.?, true);
+        const down = caseRune(cp.?, false);
+        const to = if (toggle) (if (up != cp.?) up else down) else if (upper) up else down;
+        var buf: [4]u8 = undefined;
+        const n = std.unicode.utf8Encode(to, &buf) catch unreachable;
+        try o.appendSlice(e.a, buf[0..n]);
     }
-    assert(o.len == s.len);
-    return o;
+    assert(i == s.len);
+    return o.items;
+}
+
+/// The other case of a letter in ASCII, Latin-1, Latin Extended-A, Greek or Cyrillic, as
+/// glibc's towupper and towlower map them. Other characters keep their case.
+fn caseRune(cp: u21, upper: bool) u21 {
+    assert(cp <= 0x10FFFF);
+    if (cp < 0x80) {
+        const c: u8 = @intCast(cp);
+        return if (upper) std.ascii.toUpper(c) else std.ascii.toLower(c);
+    }
+    const big = (cp >= 0xC0 and cp <= 0xDE and cp != 0xD7) or (cp >= 0x391 and cp <= 0x3AB and
+        cp != 0x3A2) or (cp >= 0x410 and cp <= 0x42F);
+    const small = (cp >= 0xE0 and cp <= 0xFE and cp != 0xF7) or (cp >= 0x3B1 and cp <= 0x3CB and
+        cp != 0x3C2) or (cp >= 0x430 and cp <= 0x44F);
+    if (big) return if (upper) cp else cp + 0x20;
+    if (small) return if (upper) cp - 0x20 else cp;
+    if (cp >= 0x400 and cp <= 0x40F) return if (upper) cp else cp + 0x50;
+    if (cp >= 0x450 and cp <= 0x45F) return if (upper) cp - 0x50 else cp;
+    if (cp == 0xFF) return if (upper) 0x178 else cp;
+    if (cp == 0x131) return if (upper) 'I' else cp;
+    if (cp == 0x178) return if (upper) cp else 0xFF;
+    // Latin Extended-A pairs each capital with the small letter after it, with the run
+    // from U+0139 to U+0148 and from U+0179 to U+017E starting one later.
+    const shifted = (cp >= 0x139 and cp <= 0x148) or (cp >= 0x179 and cp <= 0x17E);
+    const paired = (cp >= 0x100 and cp <= 0x137 and cp != 0x130 and cp != 0x131) or
+        (cp >= 0x14A and cp <= 0x177) or shifted;
+    if (!paired) return cp;
+    const is_upper = (cp % 2 == 0) != shifted;
+    if (is_upper == upper) return cp;
+    return if (upper) cp - 1 else cp + 1;
 }
 
 /// Selects elements for `${a[@]:offset:length}`. An indexed array counts offsets in its
