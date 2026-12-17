@@ -1,8 +1,9 @@
 # Groups of the shell conformance cases. tools/shellspec.zig reads this file.
 #
 # The target is bash 5.3 itself. Every case counts toward "matches bash 5.3: N/M" except the
-# ones a `[skip]` section names: bash's own result is not reproducible, or the case needs a
-# real terminal. score.md lists each skipped case with its reason.
+# ones a `[skip]` section names: bash's own result is not reproducible, the case needs a real
+# terminal, or it records BSD behavior where GNU wins. score.md lists each skipped case with
+# its reason.
 #
 # A section header is `[skip] REASON` or `[category NAME] REASON`. Each rule under it is one
 # of:
@@ -58,6 +59,13 @@ utils/stat/basic/8
 utils/stat/basic/9
 utils/stat/basic/10
 utils/stat/basic/11
+
+# The shell's tail follows GNU coreutils, which has no `-r` and rejects it (utils/tail/fuzz/0).
+# These cases print BSD's reversal, so they stay in the macOS recordings under
+# goldens/utils-bsd and leave the GNU corpus.
+[skip] BSD only: GNU tail has no -r, and GNU wins
+utils/tail/basic/7
+utils/tail/basic/8
 
 [category interactive] interactive shell features without a terminal: -i, prompts, history, completion, line editing, select
 oils/interactive/*

@@ -1,8 +1,8 @@
 //! `head` and `tail` as GNU coreutils 9.7 print the ends of files ("head invocation" and
 //! "tail invocation"): `-n` and `-c` counts with size suffixes, head's negative counts, tail's
-//! `+N` starts, the old `-N` and `+N` forms, and `==>` headers for several files. tail also
-//! takes BSD's `-r`, which prints its lines in reverse, and `-f`, which waits on the shell's
-//! virtual clock after the file's end, since no file grows while it waits.
+//! `+N` starts, the old `-N` and `+N` forms, and `==>` headers for several files. tail's `-f`
+//! waits on the shell's virtual clock after the file's end, since no file grows while it
+//! waits. GNU tail has no BSD `-r` and rejects it, as the GNU goldens record.
 const std = @import("std");
 const assert = std.debug.assert;
 const interp = @import("interp.zig");
@@ -19,10 +19,8 @@ const Options = struct {
     count: u64 = 10,
     /// head's `-n -N` drops the last N, and tail's `+N` starts at the Nth.
     other_end: bool = false,
-    counted: bool = false,
     quiet: bool = false,
     verbose: bool = false,
-    reverse: bool = false,
     follow: bool = false,
     end: u8 = '\n',
     files: std.ArrayList(Bytes) = .empty,
@@ -92,7 +90,6 @@ fn count(sh: *Shell, o: *Options, text: Bytes) Error!bool {
         return false;
     }
     o.count = std.math.mul(u64, value.?, scale.?) catch std.math.maxInt(u64);
-    o.counted = true;
     return true;
 }
 
@@ -112,7 +109,6 @@ fn old(o: *Options, arg: Bytes) bool {
     if (std.mem.findNone(u8, digits, "0123456789") != null) return false;
     o.count = std.fmt.parseInt(u64, digits, 10) catch std.math.maxInt(u64);
     o.other_end = arg[0] == '+';
-    o.counted = true;
     return true;
 }
 
@@ -164,7 +160,6 @@ fn short(sh: *Shell, o: *Options, arg: Bytes, next: ?Bytes, used: *bool) Error!?
         'q' => o.quiet = true,
         'v' => o.verbose = true,
         'z' => o.end = 0,
-        'r' => o.reverse = o.tail,
         'f', 'F' => o.follow = o.tail,
         'n', 'c', 's' => |which| {
             const value = if (k + 1 < arg.len) arg[k + 1 ..] else value: {
@@ -282,7 +277,7 @@ fn run(sh: *Shell, o: *Options, argv: []const Bytes) Error!u8 {
             try out.print(a, "==> {s} <==\n", .{if (stdin) "standard input" else path});
         }
         shown += 1;
-        const part = try slice(sh, o, data);
+        const part = slice(o, data);
         try out.appendSlice(a, part);
         if (stdin and !o.tail and !o.other_end and !o.bytes) sh.giveBack(unread(sh, data, part));
         try sh.write(1, out.items);
@@ -333,44 +328,19 @@ fn backward(data: Bytes, n: u64, end: u8) u32 {
     return at;
 }
 
-/// The part of one input the options select, its lines reversed for tail's `-r`.
-fn slice(sh: *Shell, o: *const Options, data: Bytes) Error!Bytes {
+/// The part of one input the options select.
+fn slice(o: *const Options, data: Bytes) Bytes {
     assert(data.len <= max_len);
-    assert(sh.frames.items.len <= interp.max_frames);
+    assert(o.end == '\n' or o.end == 0);
     const len: u64 = data.len;
     const n = o.count;
-    if (o.bytes and !o.reverse) {
+    if (o.bytes) {
         if (!o.tail) return data[0..@intCast(if (o.other_end) len -| n else @min(len, n))];
         return data[@intCast(if (o.other_end) @min(len, n -| 1) else len -| n)..];
     }
-    const part = if (!o.tail) data[0..if (o.other_end) backward(data, n, o.end) else forward(
-        data,
-        n,
-        o.end,
-    )] else if (o.reverse and !o.counted) data else data[if (o.other_end)
-        forward(data, n -| 1, o.end)
+    if (!o.tail) return data[0..if (o.other_end)
+        backward(data, n, o.end)
     else
-        backward(data, n, o.end)..];
-    if (!o.reverse) return part;
-    const a = sh.alloc();
-    var out: std.ArrayList(u8) = .empty;
-    try out.ensureTotalCapacity(a, part.len + 1);
-    var stop: u32 = @intCast(part.len);
-    if (stop > 0 and part[stop - 1] == o.end) stop -= 1;
-    var steps: u64 = 0;
-    while (steps <= part.len) : (steps += 1) {
-        const start: u32 = if (stop == 0) 0 else if (std.mem.findScalarLast(
-            u8,
-            part[0..stop],
-            o.end,
-        )) |i| @intCast(i + 1) else 0;
-        if (part.len > 0) {
-            out.appendSliceAssumeCapacity(part[start..stop]);
-            out.appendAssumeCapacity(o.end);
-        }
-        if (start == 0) break;
-        stop = start - 1;
-    }
-    assert(out.items.len <= part.len + 1);
-    return out.items;
+        forward(data, n, o.end)];
+    return data[if (o.other_end) forward(data, n -| 1, o.end) else backward(data, n, o.end)..];
 }

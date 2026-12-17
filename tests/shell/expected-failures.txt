@@ -2,4 +2,3 @@ brush/compat/builtins/command/9 status,stdout
 brush/compat/builtins/compgen/35 stdout
 brush/compat/path_search/3 stdout,files
 brush/compat/redirection/34 stdout
-utils/tail/fuzz/0 stdout
