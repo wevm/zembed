@@ -632,6 +632,15 @@ test "py: checks file grants at each call" {
     // A view's fuel limit stops a loop that never ends.
     const short = try box.scope(.{ .limits = .{ .fuel = 1_000_000 } });
     try expectError(error.Limit, short.py.exec("while True: pass", .{}));
+    // A call whose result outgrows the room after a collection retries with a larger heap,
+    // and one larger than the whole heap raises MemoryError instead of retrying forever.
+    try expectPython(compute.py, "print(len(('1,2,' * 100000).split(',')))", 0, "200001\n", "");
+    try expectPython(compute.py,
+        \\try:
+        \\    ('a,' * 10000000).split(',')
+        \\except MemoryError:
+        \\    print('MemoryError')
+    , 0, "MemoryError\n", "");
     // Guests see `py.exec` in the declarations of a view that grants it.
     const text = try compute.declarations(gpa);
     defer gpa.free(text);

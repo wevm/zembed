@@ -792,13 +792,22 @@ pub const Vm = struct {
     /// Collect, and report whether the next attempt can succeed.
     fn collect(vm: *Vm) bool {
         const before = vm.heap.free();
+        const before_limit = vm.heap.limit;
         gc.collect(vm);
         vm.collections += 1;
         const after = vm.heap.free();
-        // A retry that failed right after a collection needs more than the heap holds.
-        if (vm.retry_after_gc and after <= before + 64) {
-            vm.retry_after_gc = false;
-            return false;
+        if (vm.retry_after_gc) {
+            // A retry that failed right after a collection needs more than the heap holds.
+            if (after <= before + 64 or before_limit == vm.heap.bytes.len) {
+                vm.retry_after_gc = false;
+                return false;
+            }
+            // The retry freed its own partial result, so double the limit it failed at. Each
+            // retry of one instruction then has twice the room, which bounds the retries.
+            const doubled: u64 = @min(vm.heap.bytes.len, @as(u64, before_limit) * 2);
+            vm.heap.limit = @intCast(@max(vm.heap.limit, doubled));
+            assert(vm.heap.limit > before_limit);
+            assert(vm.heap.limit <= vm.heap.bytes.len);
         }
         vm.retry_after_gc = true;
         return true;
