@@ -269,15 +269,15 @@ pub fn callFunction(vm: *Vm, func: u32, self: Value, a: Args) Err!Outcome {
 }
 
 pub fn newFrame(vm: *Vm, c: u32, globals: u32, locals: Value) Err!u32 {
-    const size = vm.stackBase(c) + vm.codeInt(c, C.stacksize);
-    const frame = try vm.heap.allocValues(.frame, vm.class(.frame), size, .empty);
+    const lay = vm.layoutOf(c);
+    const frame = try vm.heap.allocValues(.frame, vm.class(.frame), lay.frame_size, .empty);
     const v = vm.heap.values(frame);
     v[F.code_] = .ref(c);
     v[F.globals] = .ref(globals);
     v[F.locals] = locals;
     v[F.back] = .none;
     v[F.pc] = Value.small(0).?;
-    v[F.sp] = Value.small(vm.stackBase(c)).?;
+    v[F.sp] = Value.small(lay.stack_base).?;
     v[F.bp] = Value.small(0).?;
     v[F.mode] = Value.small(@backingInt(vm_mod.Mode.call)).?;
     v[F.arg] = Value.small(0).?;

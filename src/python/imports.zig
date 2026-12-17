@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const vm_mod = @import("vm.zig");
+const code = @import("code.zig");
 const heap_mod = @import("heap.zig");
 const object = @import("object.zig");
 const coll = @import("coll.zig");
@@ -122,6 +123,22 @@ fn materialize(vm: *Vm, unit: *const compiler.Unit, filename: Value, depth: u32)
     const v_varnames = try nameTuple(vm, unit.varnames);
     const v_cellvars = try nameTuple(vm, unit.cellvars);
     const v_freevars = try nameTuple(vm, unit.freevars);
+    const layout = try vm.heap.newRaw(.raw, 0, @sizeOf(code.Layout));
+    const locals_base: u32 = vm_mod.F.head + 2 * unit.blocksize;
+    const cells_base: u32 = locals_base + @as(u32, @intCast(unit.varnames.len));
+    const ncells: u32 = @intCast(unit.cellvars.len);
+    const stack_base = cells_base + ncells + @as(u32, @intCast(unit.freevars.len));
+    const lay: code.Layout = .{
+        .locals_base = locals_base,
+        .cells_base = cells_base,
+        .stack_base = stack_base,
+        .frame_size = stack_base + unit.stacksize + 2,
+        .argcount = unit.argcount,
+        .kwonly = unit.kwonly,
+        .flags = unit.flags,
+        .ncells = ncells,
+    };
+    @memcpy(vm.heap.data(layout), std.mem.asBytes(&lay));
     const v_name = try text.intern(vm, unit.name);
     const v_qualname = try text.newStr(vm, unit.qualname);
     const f = vm.heap.values(c);
@@ -144,6 +161,7 @@ fn materialize(vm: *Vm, unit: *const compiler.Unit, filename: Value, depth: u32)
     f[C.stacksize] = Value.small(unit.stacksize + 2).?;
     f[C.blocksize] = Value.small(unit.blocksize).?;
     f[C.cell_params] = .ref(cell_params);
+    f[C.layout] = .ref(layout);
     return c;
 }
 

@@ -440,6 +440,60 @@ fn isSequence(vm: *const Vm, v: Value) bool {
     return k == .str or k == .list or k == .tuple or k == .bytes or k == .bytearray;
 }
 
+/// The result of a binary operator on small integers or floats that needs no allocation and
+/// raises nothing, or null. It agrees with `binary` wherever it returns a value.
+pub fn quickBinary(op: BinOp, a: Value, b: Value) ?Value {
+    if (a.isSmall() and b.isSmall()) {
+        const x = a.asSmall();
+        const y = b.asSmall();
+        return switch (op) {
+            .add => Value.small(x + y),
+            .sub => Value.small(x - y),
+            .mul => Value.small(@as(i128, x) * y),
+            .floordiv => if (y == 0) null else Value.small(@divFloor(x, y)),
+            .mod => if (y == 0) null else Value.small(@mod(x, y)),
+            .@"and" => Value.small(x & y),
+            .@"or" => Value.small(x | y),
+            .xor => Value.small(x ^ y),
+            .rshift => if (y < 0) null else Value.small(x >> @intCast(@min(y, 63))),
+            .truediv => if (y == 0) null else Value.float(@as(f64, @floatFromInt(x)) / @as(f64, @floatFromInt(y))),
+            else => null,
+        };
+    }
+    const x = quickFloat(a) orelse return null;
+    const y = quickFloat(b) orelse return null;
+    if (!a.isFloat() and !b.isFloat()) return null;
+    return switch (op) {
+        .add => Value.float(x + y),
+        .sub => Value.float(x - y),
+        .mul => Value.float(x * y),
+        .truediv => if (y == 0) null else Value.float(x / y),
+        else => null,
+    };
+}
+
+/// A float, or a small integer that a float holds exactly, as an `f64`.
+fn quickFloat(v: Value) ?f64 {
+    if (v.isFloat()) return v.asFloat();
+    if (v.isSmall()) return @floatFromInt(v.asSmall());
+    return null;
+}
+
+/// The result of a comparison of small integers or floats, or null.
+pub fn quickCompare(op: CmpOp, a: Value, b: Value) ?Value {
+    if (a.isSmall() and b.isSmall()) return .boolean(cmpResult(op, fromOrder(std.math.order(a.asSmall(), b.asSmall()))));
+    const x = quickFloat(a) orelse return null;
+    const y = quickFloat(b) orelse return null;
+    return .boolean(switch (op) {
+        .lt => x < y,
+        .le => x <= y,
+        .eq => x == y,
+        .ne => x != y,
+        .gt => x > y,
+        .ge => x >= y,
+    });
+}
+
 fn smallBinary(vm: *Vm, op: BinOp, x: i64, y: i64) Err!?Value {
     switch (op) {
         .add => return try num.fromI64(vm, x + y),

@@ -219,6 +219,8 @@ pub const interned: u16 = 2;
 pub const has_dict: u16 = 4;
 /// A cell's flag: the cell is immutable after creation (a frozen set, a bytes cell).
 pub const frozen: u16 = 8;
+/// A frame's flag: a traceback or a Python value refers to it, so it outlives its return.
+pub const escaped: u16 = 16;
 
 pub const Error = error{NeedGc};
 
@@ -273,18 +275,18 @@ pub const Heap = struct {
         return offset;
     }
 
-    pub fn header(h: *const Heap, offset: u32) *Header {
+    pub inline fn header(h: *const Heap, offset: u32) *Header {
         assert(offset >= first);
         assert(offset < h.top);
         return @ptrCast(@alignCast(&h.bytes[offset]));
     }
 
-    pub fn kind(h: *const Heap, offset: u32) Kind {
+    pub inline fn kind(h: *const Heap, offset: u32) Kind {
         return h.header(offset).kind;
     }
 
     /// The values of a traced cell.
-    pub fn values(h: *const Heap, offset: u32) []Value {
+    pub inline fn values(h: *const Heap, offset: u32) []Value {
         const hd = h.header(offset);
         assert(hd.kind.traced());
         const count = (hd.size - @sizeOf(Header)) / 8;
@@ -292,31 +294,31 @@ pub const Heap = struct {
         return base[0..count];
     }
 
-    pub fn field(h: *const Heap, offset: u32, index: u32) *Value {
+    pub inline fn field(h: *const Heap, offset: u32, index: u32) *Value {
         const all = h.values(offset);
         assert(index < all.len);
         return &all[index];
     }
 
-    pub fn str(h: *const Heap, offset: u32) *Str {
+    pub inline fn str(h: *const Heap, offset: u32) *Str {
         assert(h.kind(offset) == .str);
         return @ptrCast(@alignCast(&h.bytes[offset]));
     }
 
     /// The UTF-8 text of a string cell. It moves at the next collection.
-    pub fn text(h: *const Heap, offset: u32) []u8 {
+    pub inline fn text(h: *const Heap, offset: u32) []u8 {
         const s = h.str(offset);
         return h.bytes[offset + @sizeOf(Str) ..][0..s.len];
     }
 
-    pub fn raw(h: *const Heap, offset: u32) *Raw {
+    pub inline fn raw(h: *const Heap, offset: u32) *Raw {
         const k = h.kind(offset);
         assert(k == .bytes or k == .raw);
         return @ptrCast(@alignCast(&h.bytes[offset]));
     }
 
     /// The bytes of a bytes or raw cell. They move at the next collection.
-    pub fn data(h: *const Heap, offset: u32) []u8 {
+    pub inline fn data(h: *const Heap, offset: u32) []u8 {
         const r = h.raw(offset);
         return h.bytes[offset + @sizeOf(Raw) ..][0..r.len];
     }

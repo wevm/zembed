@@ -40,14 +40,14 @@ pub const TB = struct {
 
 // Tuples.
 
-pub fn tupleLen(vm: *const Vm, t: u32) u32 {
+pub inline fn tupleLen(vm: *const Vm, t: u32) u32 {
     const hd = vm.heap.header(t);
     assert(hd.kind == .tuple);
     const n: u32 = @intCast(vm.heap.values(t).len);
     return n - @intFromBool(hd.flags & heap_mod.has_dict != 0);
 }
 
-pub fn tupleItems(vm: *const Vm, t: u32) []Value {
+pub inline fn tupleItems(vm: *const Vm, t: u32) []Value {
     return vm.heap.values(t)[0..tupleLen(vm, t)];
 }
 
@@ -67,13 +67,13 @@ pub fn newSlice(vm: *Vm, start: Value, stop: Value, step: Value) Err!Value {
     return .ref(s);
 }
 
-pub fn moduleDict(vm: *const Vm, m: u32) u32 {
+pub inline fn moduleDict(vm: *const Vm, m: u32) u32 {
     return vm.heap.field(m, 0).asRef();
 }
 
 // Classes.
 
-pub fn classOf(vm: *const Vm, v: Value) u32 {
+pub inline fn classOf(vm: *const Vm, v: Value) u32 {
     if (v.isFloat()) return vm.class(.float);
     return switch (v.tag().?) {
         .int => vm.class(.int),
@@ -759,6 +759,7 @@ pub fn setContext(vm: *Vm, e: Value, handled: Value) void {
 pub fn addTraceback(vm: *Vm, e: Value, frame: u32) Err!void {
     if (!isException(vm, e)) return;
     const entry = try vm.heap.allocValues(.tuple, vm.class(.traceback), 3, .none);
+    vm.heap.header(frame).flags |= heap_mod.escaped;
     const v = vm.heap.values(entry);
     v[TB.frame] = .ref(frame);
     v[TB.line] = Value.small(vm.lineOf(frame)).?;

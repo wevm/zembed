@@ -134,6 +134,16 @@ pub const Op = enum(u8) {
     print_expr,
 
     pub fn hasArg(op: Op) bool {
+        return arg_table[@backingInt(op)];
+    }
+
+    const arg_table: [256]bool = blk: {
+        var table: [256]bool = @splat(false);
+        for (std.enums.values(Op)) |op| table[@backingInt(op)] = op.argOf();
+        break :blk table;
+    };
+
+    fn argOf(op: Op) bool {
         return switch (op) {
             .nop, .pop_top, .binary_subscr, .store_subscr, .delete_subscr, .list_to_tuple, .get_iter, .load_build_class, .return_value, .yield_value, .get_yield_from_iter, .get_awaitable, .get_aiter, .get_anext, .reraise, .push_exc_info, .pop_except, .check_exc_match, .check_eg_match, .before_with, .before_async_with, .pop_block, .import_star, .setup_annotations, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .generator_check, .setup_class, .with_exit, .print_expr, .dict_merge => false,
             else => true,
@@ -150,6 +160,19 @@ pub const Op = enum(u8) {
             else => false,
         };
     }
+};
+
+/// A code object's frame layout, computed once when the code is built. Offsets index a
+/// frame's values.
+pub const Layout = extern struct {
+    locals_base: u32,
+    cells_base: u32,
+    stack_base: u32,
+    frame_size: u32,
+    argcount: u32,
+    kwonly: u32,
+    flags: u32,
+    ncells: u32,
 };
 
 /// The binary operators, in the order `operator` names their dunders.

@@ -865,7 +865,9 @@ fn frameGlobals(vm: *Vm, a: Args) Err!Value {
 }
 
 fn frameBack(vm: *Vm, a: Args) Err!Value {
-    return vm.heap.field(a.at(0).asRef(), F.back).*;
+    const back = vm.heap.field(a.at(0).asRef(), F.back).*;
+    if (back != .none) vm.heap.header(back.asRef()).flags |= heap_mod.escaped;
+    return back;
 }
 
 fn compileNative(vm: *Vm, a: Args) Err!Value {

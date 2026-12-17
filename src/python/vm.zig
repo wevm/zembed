@@ -207,7 +207,9 @@ pub const C = struct {
     pub const stacksize = 16;
     pub const blocksize = 17;
     pub const cell_params = 18;
-    pub const count = 19;
+    /// A raw cell holding the code's `code.Layout`.
+    pub const layout = 19;
+    pub const count = 20;
 };
 
 /// Function fields.
@@ -504,11 +506,11 @@ pub const Vm = struct {
 
     // Frame access. Offsets move at a collection, so these read the heap each time.
 
-    pub fn frameValues(vm: *const Vm, frame: u32) []Value {
+    pub inline fn frameValues(vm: *const Vm, frame: u32) []Value {
         return vm.heap.values(frame);
     }
 
-    pub fn codeOf(vm: *const Vm, frame: u32) u32 {
+    pub inline fn codeOf(vm: *const Vm, frame: u32) u32 {
         return vm.heap.field(frame, F.code_).asRef();
     }
 
@@ -516,25 +518,29 @@ pub const Vm = struct {
         return @intCast(vm.heap.field(c, field).asSmall());
     }
 
-    pub fn localsBase(vm: *const Vm, c: u32) u32 {
-        return F.head + 2 * vm.codeInt(c, C.blocksize);
+    pub inline fn layoutOf(vm: *const Vm, c: u32) *const code.Layout {
+        const bytes = vm.heap.data(vm.heap.field(c, C.layout).asRef());
+        assert(bytes.len == @sizeOf(code.Layout));
+        return @ptrCast(@alignCast(bytes.ptr));
     }
 
-    pub fn cellsBase(vm: *const Vm, c: u32) u32 {
-        return vm.localsBase(c) + vm.codeInt(c, C.nlocals);
+    pub inline fn localsBase(vm: *const Vm, c: u32) u32 {
+        return vm.layoutOf(c).locals_base;
     }
 
-    pub fn stackBase(vm: *const Vm, c: u32) u32 {
-        const cells = object.tupleLen(vm, vm.heap.field(c, C.cellvars).asRef()) +
-            object.tupleLen(vm, vm.heap.field(c, C.freevars).asRef());
-        return vm.cellsBase(c) + cells;
+    pub inline fn cellsBase(vm: *const Vm, c: u32) u32 {
+        return vm.layoutOf(c).cells_base;
     }
 
-    pub fn frameInt(vm: *const Vm, frame: u32, field: u32) u32 {
+    pub inline fn stackBase(vm: *const Vm, c: u32) u32 {
+        return vm.layoutOf(c).stack_base;
+    }
+
+    pub inline fn frameInt(vm: *const Vm, frame: u32, field: u32) u32 {
         return @intCast(vm.heap.field(frame, field).asSmall());
     }
 
-    pub fn setFrameInt(vm: *Vm, frame: u32, field: u32, value: u32) void {
+    pub inline fn setFrameInt(vm: *Vm, frame: u32, field: u32, value: u32) void {
         vm.heap.field(frame, field).* = Value.small(value).?;
     }
 
@@ -562,8 +568,10 @@ pub const Vm = struct {
             if (vm.done) |result| return .{ .done = result };
             if (vm.fuel == 0) return vm.limit(.fuel);
             if (vm.fuel <= floor) return .paused;
-            vm.fuel -= 1;
-            const outcome = if (vm.unwinding) vm.unwind() else vm.step();
+            const outcome = if (vm.unwinding) blk: {
+                vm.fuel -= 1;
+                break :blk vm.unwind();
+            } else vm.hot(floor);
             outcome catch |err| switch (err) {
                 error.NeedGc => if (blk: {
                     vm.tail_frame = 0;
@@ -613,6 +621,259 @@ pub const Vm = struct {
     fn beginUnwind(vm: *Vm) void {
         vm.unwinding = true;
         vm.retry_after_gc = false;
+    }
+
+    /// The current frame's state in registers: its bytecode, values, constants and locals,
+    /// with its program counter and stack pointer.
+    const Regs = struct {
+        frame: u32,
+        code: u32,
+        bytes: []const u8,
+        vals: []Value,
+        consts: []const Value,
+        locals: []Value,
+        pc: u32,
+        s: u32,
+
+        inline fn load(vm: *Vm) Regs {
+            const frame = vm.roots.frame;
+            assert(frame != 0);
+            const c = vm.codeOf(frame);
+            const vals = vm.frameValues(frame);
+            return .{
+                .frame = frame,
+                .code = c,
+                .bytes = vm.heap.data(vm.heap.field(c, C.bytecode).asRef()),
+                .vals = vals,
+                .consts = object.tupleItems(vm, vm.heap.field(c, C.consts).asRef()),
+                .locals = vals[vm.localsBase(c)..],
+                .pc = vm.frameInt(frame, F.pc),
+                .s = vm.frameInt(frame, F.sp),
+            };
+        }
+
+        inline fn save(r: *const Regs, vm: *Vm) void {
+            vm.setFrameInt(r.frame, F.pc, r.pc);
+            vm.setFrameInt(r.frame, F.sp, r.s);
+        }
+    };
+
+    /// Run instructions with the current frame's state in registers until the slice ends, the
+    /// run ends, or an instruction fails. Instructions that touch only the frame run here.
+    /// The rest run through `exec`, with the registers saved before and reloaded after when
+    /// the frame changed. Each instruction charges the fuel `step` charges, so slices pause at
+    /// the same instruction.
+    fn hot(vm: *Vm, floor: u64) Err!void {
+        assert(vm.fuel > floor);
+        if (vm.throw_into != .none) return vm.step1();
+        var r = Regs.load(vm);
+        while (vm.fuel > floor) {
+            const op: Op = @fromBackingInt(r.bytes[r.pc]);
+            const arg: u32 = if (op.hasArg()) code.readArg(r.bytes, r.pc) else 0;
+            const next = r.pc + op.size();
+            const cost: u64 = switch (op) {
+                .binary_op, .inplace_op, .compare_op, .for_iter => 2,
+                else => 1,
+            };
+            if (vm.fuel >= cost) {
+                const quick = switch (op) {
+                    .call, .call_method => vm.quickCall(&r, arg, op == .call_method, next),
+                    .return_value, .return_const => vm.quickReturn(&r, if (op == .return_value) r.vals[r.s - 1] else r.consts[arg]),
+                    else => if (vm.quickOp(&r, op, arg, next)) |pc| blk: {
+                        r.pc = pc;
+                        break :blk true;
+                    } else false,
+                };
+                if (quick) {
+                    vm.fuel -= cost;
+                    vm.retry_after_gc = false;
+                    continue;
+                }
+            }
+            r.save(vm);
+            vm.fuel -= 1;
+            try vm.exec(r.frame, r.code, op, arg, r.pc, next);
+            vm.retry_after_gc = false;
+            if (vm.done != null or vm.unwinding or vm.throw_into != .none) return;
+            if (vm.roots.frame == r.frame) {
+                r.pc = vm.frameInt(r.frame, F.pc);
+                r.s = vm.frameInt(r.frame, F.sp);
+            } else r = Regs.load(vm);
+        }
+        r.save(vm);
+    }
+
+    /// One instruction that touches only the current frame, or null to leave it to `step`.
+    /// Returns the next program counter.
+    fn quickOp(vm: *Vm, r: *Regs, op: Op, arg: u32, next: u32) ?u32 {
+        const vals = r.vals;
+        switch (op) {
+            .nop => {},
+            .pop_top => r.s -= 1,
+            .copy => {
+                vals[r.s] = vals[r.s - arg];
+                r.s += 1;
+            },
+            .swap => std.mem.swap(Value, &vals[r.s - 1], &vals[r.s - arg]),
+            .load_const => {
+                vals[r.s] = r.consts[arg];
+                r.s += 1;
+            },
+            .load_fast => {
+                const v = r.locals[arg];
+                if (v == .empty) return null;
+                vals[r.s] = v;
+                r.s += 1;
+            },
+            .store_fast => {
+                r.s -= 1;
+                r.locals[arg] = vals[r.s];
+            },
+            .jump => return arg,
+            .pop_jump_if_false, .pop_jump_if_true => {
+                const truth = quickTruth(vals[r.s - 1]) orelse return null;
+                r.s -= 1;
+                if (truth == (op == .pop_jump_if_true)) return arg;
+            },
+            .pop_jump_if_none => {
+                r.s -= 1;
+                if (vals[r.s] == .none) return arg;
+            },
+            .pop_jump_if_not_none => {
+                r.s -= 1;
+                if (vals[r.s] != .none) return arg;
+            },
+            .is_op => {
+                const a = vals[r.s - 2];
+                const b = vals[r.s - 1];
+                if (!quickIdentity(a) or !quickIdentity(b)) return null;
+                r.s -= 1;
+                vals[r.s - 1] = .boolean((a == b) != (arg == 1));
+            },
+            .binary_op, .inplace_op => {
+                const o: code.BinOp = @fromBackingInt(@as(u8, @intCast(arg)));
+                const v = ops.quickBinary(o, vals[r.s - 2], vals[r.s - 1]) orelse return null;
+                r.s -= 1;
+                vals[r.s - 1] = v;
+            },
+            .compare_op => {
+                const o: code.CmpOp = @fromBackingInt(@as(u8, @intCast(arg)));
+                const v = ops.quickCompare(o, vals[r.s - 2], vals[r.s - 1]) orelse return null;
+                r.s -= 1;
+                vals[r.s - 1] = v;
+            },
+            .for_iter => {
+                const v = vm.quickNext(vals[r.s - 1]) orelse return null;
+                if (v == .empty) {
+                    r.s -= 1;
+                    return arg;
+                }
+                vals[r.s] = v;
+                r.s += 1;
+            },
+            else => return null,
+        }
+        return next;
+    }
+
+    /// Enter a plain function called with exactly its positional parameters, or return false
+    /// and change nothing. `call_method` keeps the receiver beside the arguments, so both
+    /// forms pass one contiguous slice.
+    fn quickCall(vm: *Vm, r: *Regs, argc: u32, method: bool, next: u32) bool {
+        const base = r.s - argc - 1 - @intFromBool(method);
+        const callee = r.vals[base];
+        const first = if (method and r.vals[base + 1] == .empty) base + 2 else base + 1;
+        const args = r.vals[first..r.s];
+        if (!callee.isRef() or vm.heap.kind(callee.asRef()) != .function) return false;
+        if (vm.depth >= max_depth) return false;
+        const func = callee.asRef();
+        const c = vm.heap.field(func, Fn.code_).asRef();
+        const lay = vm.layoutOf(c);
+        const slow = code.flags.varargs | code.flags.varkeywords | code.flags.generator |
+            code.flags.coroutine | code.flags.async_generator;
+        if (lay.flags & slow != 0) return false;
+        if (lay.argcount != args.len or lay.kwonly != 0 or lay.ncells != 0) return false;
+        const globals = vm.heap.field(func, Fn.globals).asRef();
+        const frame = call_mod.newFrame(vm, c, globals, .none) catch return false;
+        const v = vm.heap.values(frame);
+        @memcpy(v[lay.locals_base..][0..args.len], args);
+        const closure = vm.heap.field(func, Fn.closure).*;
+        if (closure != .none) {
+            const cells = object.tupleItems(vm, closure.asRef());
+            @memcpy(v[lay.cells_base..][0..cells.len], cells);
+        }
+        r.pc = next;
+        r.s = base;
+        r.save(vm);
+        vm.enter(frame, .call, 0);
+        r.* = Regs.load(vm);
+        return true;
+    }
+
+    /// Return to a caller that pushes the result, or return false and change nothing.
+    fn quickReturn(vm: *Vm, r: *Regs, value: Value) bool {
+        const frame = r.frame;
+        if (vm.heap.field(frame, F.gen).* != .none) return false;
+        if (vm.frameInt(frame, F.mode) != @backingInt(Mode.call)) return false;
+        const back = vm.heap.field(frame, F.back).*;
+        if (back == .none) return false;
+        vm.heap.field(frame, F.back).* = .none;
+        vm.roots.frame = back.asRef();
+        vm.depth -= 1;
+        vm.reclaim(frame);
+        r.* = Regs.load(vm);
+        r.vals[r.s] = value;
+        r.s += 1;
+        return true;
+    }
+
+    /// The truth of a value whose truth needs no lookup, or null.
+    fn quickTruth(v: Value) ?bool {
+        if (v == .true) return true;
+        if (v == .false or v == .none) return false;
+        if (v.isSmall()) return v.asSmall() != 0;
+        return null;
+    }
+
+    /// Whether `is` compares the value by its bits alone: no heap cell, or one that has a
+    /// fixed identity.
+    fn quickIdentity(v: Value) bool {
+        return !v.isFloat() and !v.isSmall();
+    }
+
+    /// The next value of a range or list iterator, `.empty` at its end, or null for any other
+    /// iterator.
+    fn quickNext(vm: *Vm, it: Value) ?Value {
+        if (!it.isRef()) return null;
+        const off = it.asRef();
+        if (vm.heap.kind(off) != .iterator) return null;
+        const cls = vm.heap.header(off).cls;
+        const f = vm.heap.values(off);
+        if (cls == vm.class(.range_iterator)) {
+            const cur = f[ops.I.index].asSmall();
+            const stop = f[ops.I.stop].asSmall();
+            const step_ = f[ops.I.step].asSmall();
+            if ((step_ > 0 and cur >= stop) or (step_ < 0 and cur <= stop)) return .empty;
+            f[ops.I.index] = Value.small(cur + step_) orelse Value.small(stop).?;
+            return Value.small(cur).?;
+        }
+        if (cls != vm.class(.list_iterator)) return null;
+        const src = f[ops.I.source];
+        if (src == .none) return .empty;
+        const items = coll.listItems(vm, src.asRef());
+        const i: u32 = @intCast(f[ops.I.index].asSmall());
+        if (i >= items.len) {
+            f[ops.I.source] = .none;
+            return .empty;
+        }
+        f[ops.I.index] = Value.small(i + 1).?;
+        return items[i];
+    }
+
+    /// One instruction through `step`, charged as the run loop charges it.
+    fn step1(vm: *Vm) Err!void {
+        vm.fuel -= 1;
+        return vm.step();
     }
 
     /// One instruction of the current frame.
@@ -1430,6 +1691,7 @@ pub const Vm = struct {
         vm.heap.field(frame, F.back).* = .none;
         vm.roots.frame = back.asRef();
         vm.depth -= 1;
+        vm.reclaim(frame);
         switch (mode) {
             .call, .iternext, .gen_call => vm.pushResult(value),
             .send => vm.pushResult(value),
@@ -1446,6 +1708,18 @@ pub const Vm = struct {
             .negate => vm.pushResult(.boolean(value != .true)),
             .top, .report => unreachable,
         }
+    }
+
+    /// Return a popped frame's cell to the heap when it is the newest cell and nothing refers
+    /// to it, so a call that allocates nothing else leaves no garbage.
+    fn reclaim(vm: *Vm, frame: u32) void {
+        if (vm.tail_frame != 0) return;
+        const hd = vm.heap.header(frame);
+        assert(hd.kind == .frame);
+        if (hd.flags & heap_mod.escaped != 0 or hd.id != 0) return;
+        if (frame + hd.size != vm.heap.top) return;
+        if (vm.heap.field(frame, F.gen).* != .none) return;
+        vm.heap.top = frame;
     }
 
     fn pushResult(vm: *Vm, value: Value) void {

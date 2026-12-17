@@ -666,6 +666,38 @@ test "py: guests run Python with their own view" {
     try expectEqualStrings("py.exec", diag.tool.?);
 }
 
+test "py: a frame that Python refers to outlives its return" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.python()} });
+    defer box.deinit();
+    // A returning frame at the heap top gives its cell back. Each collection moves a dead
+    // traceback off a frame that `own` or `caller` refers to, and the later calls reuse any
+    // such frame cell given back on return.
+    try expectPython(box.py,
+        \\import gc
+        \\def own_frame():
+        \\    global own
+        \\    try:
+        \\        raise ValueError
+        \\    except ValueError as x:
+        \\        own = x.__traceback__.tb_frame
+        \\    gc.collect()
+        \\def caller_frame():
+        \\    global caller
+        \\    try:
+        \\        raise ValueError
+        \\    except ValueError as x:
+        \\        caller = x.__traceback__.tb_frame.f_back
+        \\def outer():
+        \\    caller_frame()
+        \\    gc.collect()
+        \\def inc(n):
+        \\    return n + 1
+        \\own_frame()
+        \\outer()
+        \\print(sum([inc(i) for i in range(9)]), own.f_code.co_name, caller.f_code.co_name)
+    , 0, "45 own_frame outer\n", "");
+}
+
 test "py: close ends a run between slices" {
     var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
     defer box.deinit();
