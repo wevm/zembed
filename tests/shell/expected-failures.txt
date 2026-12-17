@@ -53,7 +53,6 @@ oils/regex/16 stdout
 oils/sh-options/9 stdout
 oils/sh-usage/15 stdout
 oils/sh-usage/16 stdout,files
-oils/var-op-bash/26 stdout
 oils/var-op-patsub/19 stdout
 oils/var-op-patsub/23 stdout
 oils/var-ref/19 stdout

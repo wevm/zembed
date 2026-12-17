@@ -1217,6 +1217,9 @@ fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
     assert(spec.op[0] == '@');
     const letter = spec.arg[0];
     if (letter == 'a' or letter == 'A' or letter == 'K' or letter == 'k') {
+        // `"${u[@]@a}"` of an unset name expands to no word, as `"${u[@]}"` does.
+        const none = !v.set and key != null and key.?[0] == '@' and !spec.indirect;
+        if (none and e.sh.env.vars.get(spec.name) == null) return .{ .array = true };
         if (!spec.indirect) return e.sh.describe(e.a, spec.name, letter, v);
         // An indirect form describes the variable the reference names.
         const ref = try lookup(e, spec.name, key);
