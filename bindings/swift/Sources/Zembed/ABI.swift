@@ -135,4 +135,5 @@ public enum Bounds {
   public static let maxRunName: UInt64 = 255
   public static let maxPythonArgv: UInt64 = 15
   public static let maxBackendRetries: UInt64 = 64
+  public static let imageHeapOffset: UInt64 = 32_768
 }

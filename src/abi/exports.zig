@@ -1031,6 +1031,8 @@ export fn zembed_images_build(scripts: Str, out: *Buf) i32 {
 comptime {
     assert(@sizeOf(Str) == 2 * @sizeOf(usize));
     assert(@sizeOf(Buf) == 2 * @sizeOf(usize));
+    // TypeScript reads a runtime image's library before it loads a core, at this offset.
+    assert(abi.bounds.image_heap_offset == @import("js").stored_heap_offset);
 }
 
 // A JavaScript host passes numbers, not function pointers, so the core of a JavaScript host

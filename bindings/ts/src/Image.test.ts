@@ -90,9 +90,10 @@ describe('validate', () => {
     const damaged = image.slice()
     damaged[damaged.length - 1]! ^= 1
     const foreign = image.slice()
-    new DataView(foreign.buffer).setUint32(16384 - 24 + 4, 1, true)
+    // The stamp sits just before the heap, which starts at 32 KiB.
+    new DataView(foreign.buffer).setUint32(32768 - 24 + 4, 1, true)
     const base = image.slice()
-    new DataView(base.buffer).setUint8(16384 - 16, base[16384 - 16]! ^ 1)
+    new DataView(base.buffer).setUint8(32768 - 16, base[32768 - 16]! ^ 1)
     for (const bytes of [damaged, base, image.subarray(0, image.length - 16), new Uint8Array(4)]) {
       await expect(Image.validate(bytes)).rejects.toMatchObject({ code: 'invalid-image' })
       await expect(Sandbox.create({ tools: [javascript({ image: bytes })] })).rejects.toMatchObject(

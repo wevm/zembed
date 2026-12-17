@@ -127,6 +127,7 @@ pub const bounds = struct {
     pub const max_run_name: u64 = 255;
     pub const max_python_argv: u64 = 15;
     pub const max_backend_retries: u64 = 64;
+    pub const image_heap_offset: u64 = 32_768;
 };
 
 /// Libraries a JavaScript tool selects.

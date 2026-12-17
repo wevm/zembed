@@ -152,8 +152,9 @@ async function load(name: string) {
 
 /** The library a runtime image records 24 bytes before its heap, or undefined for other bytes. */
 export function stamp(image: Uint8Array) {
-  if (image.length < 16384) return undefined
-  const view = new DataView(image.buffer, image.byteOffset + 16384 - 24, 8)
+  const heap = Abi.bounds.imageHeapOffset
+  if (image.length < heap) return undefined
+  const view = new DataView(image.buffer, image.byteOffset + heap - 24, 8)
   if (view.getUint32(0, true) !== 0x7a6a7369) return undefined
   const word = view.getUint32(4, true)
   return { intl: (word & 4) !== 0, lib: word & 3 }

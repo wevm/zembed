@@ -176,5 +176,8 @@
         .{ .name = "max_python_argv", .value = 15 },
         // Times a host retries a file call whose backend answered `Pending`.
         .{ .name = "max_backend_retries", .value = 64 },
+        // The offset of a stored image's heap. A runtime image records its library just before
+        // it, which TypeScript reads to pick a core module before it loads one.
+        .{ .name = "image_heap_offset", .value = 32768 },
     },
 }

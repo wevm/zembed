@@ -164,6 +164,7 @@
 #define ZEMBED_MAX_RUN_NAME 255ull
 #define ZEMBED_MAX_PYTHON_ARGV 15ull
 #define ZEMBED_MAX_BACKEND_RETRIES 64ull
+#define ZEMBED_IMAGE_HEAP_OFFSET 32768ull
 
 #include <stdbool.h>
 #include <stddef.h>

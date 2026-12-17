@@ -121,6 +121,7 @@ export const bounds = {
   maxRunName: 255,
   maxPythonArgv: 15,
   maxBackendRetries: 64,
+  imageHeapOffset: 32768,
 } as const
 
 /** Libraries a JavaScript tool selects. */
