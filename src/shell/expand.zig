@@ -432,6 +432,7 @@ fn dollar(e: *Expander, index: u32) Error!bool {
         return false;
     }
     if (n == '(' or n == '{') return dollarOpen(e, index);
+    if (n == '\\' and i + 2 < raw.len and raw[i + 2] == '\n') return dollarJoined(e, index);
     if (n == '[') close: {
         if (std.mem.findScalar(u8, raw[i..], ']') == null) return unclosed(e, "`]'", raw);
         const end = syntax.skipOne(raw, @intCast(i), false) catch break :close;
@@ -463,6 +464,37 @@ fn dollar(e: *Expander, index: u32) Error!bool {
     }
     try bld(e, t.out).add(e.a, "$", litFlag(dq));
     t.i += 1;
+    return false;
+}
+
+/// A `$` whose name follows backslash-newlines, which bash's input removes before the
+/// lexer reads the name: `$\<newline>?` is `$?`.
+fn dollarJoined(e: *Expander, index: u32) Error!bool {
+    assert(e.tasks.items.len <= max_tasks);
+    const t = wordAt(e, index);
+    const raw = t.raw;
+    assert(raw[t.i] == '$');
+    var name: std.ArrayList(u8) = .empty;
+    var k = t.i + 1;
+    while (k < raw.len) {
+        if (raw[k] == '\\' and k + 1 < raw.len and raw[k + 1] == '\n') {
+            k += 2;
+            continue;
+        }
+        const first = name.items.len == 0;
+        const ok = if (first) isNameStart(raw[k]) or isSpecialParam(raw[k]) else isNameChar(raw[k]);
+        if (!ok) break;
+        try name.append(e.a, raw[k]);
+        k += 1;
+        if (first and !isNameStart(raw[k - 1])) break;
+    }
+    if (name.items.len == 0) {
+        try bld(e, t.out).add(e.a, "$", litFlag(t.base or t.dq));
+        t.i += 1;
+        return false;
+    }
+    try simpleParam(e, index, name.items);
+    wordAt(e, index).i = @intCast(k);
     return false;
 }
 
