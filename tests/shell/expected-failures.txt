@@ -1,9 +1,6 @@
 oils/alias/24 status,stdout
 oils/arg-parse/1 stdout
 oils/arg-parse/2 stdout
-oils/arith/40 status,stdout
-oils/arith/64 stdout
-oils/arith/70 status,stdout
 oils/arith-context/6 status,stdout
 oils/arith-context/15 stdout
 oils/array/5 status,stdout
@@ -47,9 +44,7 @@ oils/command-sub-ksh/2 status,stdout,files
 oils/command_/3 status
 oils/dbracket/45 stdout,files
 oils/divergence/3 stdout
-oils/dparen/10 stdout
 oils/dparen/11 stdout,files
-oils/dparen/13 stdout
 oils/errexit/11 status,stdout
 oils/errexit/24 status,stdout
 oils/errexit/32 stdout
@@ -166,7 +161,6 @@ brush/compat/builtins/jobs/12 status,stdout
 brush/compat/builtins/kill/9 stdout
 brush/compat/builtins/kill/11 stdout
 brush/compat/builtins/let/4 stdout
-brush/compat/builtins/let/5 status,stdout
 brush/compat/builtins/let/6 stdout
 brush/compat/builtins/local/3 stdout
 brush/compat/builtins/pushd_popd_dirs/17 stdout

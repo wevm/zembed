@@ -427,6 +427,14 @@ const Compiler = struct {
         assert(c.lex.src.len <= max_len);
         const items = c.code.items;
         if (items.len == 0) return c.fail("attempted assignment to non-variable", tok.at);
+        // A branch that ends here makes the operand a conditional's, not a variable, as in
+        // `(c ? a : b) = 1` (bash's expcond takes no assignment).
+        for (items) |inst| {
+            const jumps = inst.op == .jump or inst.op == .jump_false;
+            if (jumps and inst.value == items.len) {
+                return c.fail("attempted assignment to non-variable", tok.at);
+            }
+        }
         const last = &items[items.len - 1];
         switch (last.op) {
             .load => last.op = .ref,
@@ -488,10 +496,12 @@ const Compiler = struct {
                 );
                 return;
             }
-            if (top.kind == .question and prec == 0) return c.fail(
-                "`:' expected for conditional expression",
-                c.lex.last,
-            );
+            // The operand between `?` and `:` is a whole expression, assignments and commas
+            // too, as bash's expcond reads it with EXP_HIGHEST.
+            if (top.kind == .question) {
+                if (prec == 0) return c.fail("`:' expected for conditional expression", c.lex.last);
+                return;
+            }
             if (top.prec < prec) return;
             try c.reduce();
         }

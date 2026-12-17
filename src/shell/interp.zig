@@ -617,6 +617,9 @@ pub const Shell = struct {
     bad_write: bool = false,
     /// The command an arithmetic error names before the expression: `((` or `let`.
     arith_label: Bytes = "",
+    /// Arithmetic read an unset variable under `set -u`, which ends the shell as an unset
+    /// parameter does.
+    arith_unbound: bool = false,
     /// The status the last DEBUG trap ended with, which `extdebug` reads to skip a command.
     debug_status: u8 = 0,
     /// A signal `kill` sent the shell itself, which its trap or default action handles next.
@@ -1321,15 +1324,18 @@ pub const Shell = struct {
         const k: ?Bytes = switch (key) {
             .none => null,
             .index => |i| a.print("{d}", .{i}) catch return error.OutOfMemory,
-            .text => |t| t,
+            // An associative key loses its quotes, as `A['x']` names the key x.
+            .text => |t| syntax.unquote(a, t) catch return error.OutOfMemory,
         };
         const v = sh.lookupVar(a, name, k) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
             else => error.Arith,
         };
         if (!v.set or v.list.len == 0) {
-            if (sh.env.options.nounset) return error.Arith;
-            return null;
+            if (!sh.env.options.nounset) return null;
+            sh.report("{s}: unbound variable", .{name});
+            sh.arith_unbound = true;
+            return error.Arith;
         }
         return v.list[0];
     }
@@ -1347,7 +1353,8 @@ pub const Shell = struct {
         const k: ?Bytes = switch (key) {
             .none => null,
             .index => |i| a.print("{d}", .{i}) catch return error.OutOfMemory,
-            .text => |t| t,
+            // An associative key loses its quotes, as `A['x']` names the key x.
+            .text => |t| syntax.unquote(a, t) catch return error.OutOfMemory,
         };
         sh.setVar(name, .{ .key = k, .value = text }) catch |e| return switch (e) {
             error.OutOfMemory => error.OutOfMemory,
@@ -1382,6 +1389,10 @@ pub const Shell = struct {
             error.Limit => error.Limit,
             error.Arith => {
                 const f = m.failure;
+                if (sh.arith_unbound) {
+                    sh.arith_unbound = false;
+                    return error.Fatal;
+                }
                 if (f.message.len == 0) return error.Expansion;
                 const sep = if (label.len > 0) ": " else "";
                 sh.report("{s}{s}{s}: {s} (error token is \"{s}\")", .{
