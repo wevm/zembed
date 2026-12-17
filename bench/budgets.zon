@@ -20,5 +20,6 @@
     .core_wasm_bytes = 1_300_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
-    .core_sh_wasm_bytes = 2_700_000,
+    // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes.
+    .core_sh_wasm_bytes = 2_800_000,
 }
