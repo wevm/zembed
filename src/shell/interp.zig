@@ -1505,7 +1505,8 @@ pub const Shell = struct {
             value = copy;
         }
         const v = try sh.env.vars.ensure(n);
-        if (sh.env.options.allexport) v.attrs.exported = true;
+        // bash's allexport marks a variable that a name assigns, never through an element.
+        if (sh.env.options.allexport and options.key == null) v.attrs.exported = true;
         if (!options.getopts and std.mem.eql(u8, n, "OPTIND")) sh.env.getopt.reset(value);
         if (options.key) |k| return sh.setElement(v, n, k, value);
         switch (v.value) {
@@ -3989,7 +3990,6 @@ pub const Shell = struct {
             try sh.env.vars.setIndex(v, next, try sh.transform(v.attrs, joined));
             next += 1;
         }
-        if (sh.env.options.allexport) v.attrs.exported = true;
     }
 
     /// Sets `$_` to a command's last argument after the command, as bash's bind_lastarg
