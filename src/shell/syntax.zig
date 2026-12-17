@@ -1092,8 +1092,12 @@ pub const Parser = struct {
             if (n == 0) return;
             n -= 1;
             const inner = todo[n];
-            // A here-document body may follow the substitution's line, out of this text.
-            if (std.mem.find(u8, inner, "<<") != null) continue;
+            // A here-document body may follow the substitution's line, out of this text. An
+            // operator without a delimiter fails on the `)` after it.
+            if (std.mem.find(u8, inner, "<<")) |at| {
+                const rest = std.mem.trim(u8, inner[at + 2 ..], " \t-");
+                if (rest.len > 0) continue;
+            }
             var sub = Parser.init(p.arena, inner);
             sub.nested = true;
             sub.extglob = p.extglob;

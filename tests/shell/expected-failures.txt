@@ -23,8 +23,6 @@ brush/compat/builtins/jobs/12 status,stdout
 brush/compat/builtins/pwd/2 stdout
 brush/compat/errors/66 stdout
 brush/compat/here/31 stdout
-brush/compat/here/72 status,stdout
-brush/compat/here/82 stdout
 brush/compat/line_continuation/3 status,stdout
 brush/compat/path_search/3 stdout,files
 brush/compat/pipeline/8 stdout

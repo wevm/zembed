@@ -3343,11 +3343,52 @@ pub const Shell = struct {
         jobs.spawnText(sh, o.text, data) catch sh.gpa.free(data);
     }
 
+    /// Parses a command substitution in a here-document body, which no parse checked, and
+    /// fails the command as bash's parse_comsub does at expansion. bash reads on past the
+    /// first `)`, so a body that ends early fails on that `)`.
+    fn checkHeredocSub(sh: *Shell, index: u32, raw: Bytes) Error!void {
+        assert(raw.len >= 3);
+        assert(raw[0] == '$');
+        const cmd = sh.execAt(index).cmd;
+        const at = @intFromPtr(raw.ptr);
+        const doc = for (cmd.redirects) |r| {
+            const h = r.heredoc orelse continue;
+            const base = @intFromPtr(h.body.ptr);
+            if (at >= base and at + raw.len <= base + h.body.len) break h;
+        } else return;
+        const a = sh.alloc();
+        const body = raw[2 .. raw.len - 1];
+        var p = syntax.Parser.init(a, body);
+        p.nested = true;
+        p.extglob = sh.env.options.extglob;
+        for (0..body.len + 2) |_| {
+            const cmds = p.next() catch |e| {
+                if (e != error.Syntax) return e;
+                break;
+            };
+            if (cmds == null) return;
+        } else return;
+        const token = if (p.failure.eof) ")" else p.failure.token;
+        const from: u32 = @intCast(at + 2 - @intFromPtr(doc.body.ptr));
+        const end = std.mem.findScalarPos(u8, doc.body, from, '\n') orelse doc.body.len;
+        const before = std.mem.countScalar(u8, doc.body[0..from], '\n');
+        const line = sh.commandLine(cmd.line) + 1 + @as(u32, @intCast(before));
+        const name = sh.env.arg0;
+        const text = try a.print(
+            "{s}: command substitution: line {d}: syntax error near unexpected token `{s}'\n" ++
+                "{s}: command substitution: line {d}: `{s}'\n",
+            .{ name, line, token, name, line, doc.body[from..end] },
+        );
+        try sh.write(2, text);
+        return error.Discard;
+    }
+
     fn startCapture(sh: *Shell, index: u32, raw: Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const a = sh.alloc();
         if (raw[0] == '$' and raw[1] == '{') return sh.startFunsub(index, raw);
+        if (raw[0] == '$') try sh.checkHeredocSub(index, raw);
         const psub = raw[0] == '<' or raw[0] == '>';
         const text = if (raw[0] == '`') try backtick(
             a,
