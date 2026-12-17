@@ -159,11 +159,8 @@ fn printEnv(sh: *Shell, e: Env) Error!void {
     var out: std.ArrayList(u8) = .empty;
     const end: u8 = if (e.nul) 0 else '\n';
     if (!e.clear) {
-        var it = sh.env.vars.map.iterator();
-        while (it.next()) |v| {
-            const at = v.value_ptr.attrs;
-            if (!at.exported or at.unset or v.value_ptr.value != .scalar) continue;
-            const name = v.key_ptr.*;
+        for (try sh.exported(a)) |v| {
+            const name = v.name;
             var dropped = false;
             for (e.unsets.items) |u| dropped = dropped or eql(u, name);
             for (e.assigns.items) |item| {
@@ -171,7 +168,7 @@ fn printEnv(sh: *Shell, e: Env) Error!void {
                 dropped = dropped or (same and item[name.len] == '=');
             }
             if (dropped) continue;
-            try out.print(a, "{s}={s}", .{ name, v.value_ptr.value.scalar });
+            try out.print(a, "{s}={s}", .{ name, v.value });
             try out.append(a, end);
             assert(out.items.len > 0);
         }

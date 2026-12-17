@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8000/8246 (97.0%). Stderr also matches in 7662.
+Matches bash 5.3: 8003/8246 (97.0%). Stderr also matches in 7664.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 8000/8246 (97.0%). Stderr also matches in 7662.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2645 | 2732 | 96.8% | 2485 |
+| oils | 2648 | 2732 | 96.9% | 2487 |
 | brush | 3523 | 3645 | 96.6% | 3385 |
 | agent | 733 | 736 | 99.5% | 731 |
 | utils | 1099 | 1133 | 96.9% | 1061 |
@@ -17,7 +17,7 @@ Matches bash 5.3: 8000/8246 (97.0%). Stderr also matches in 7662.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6738 | 6937 | 97.1% | 6484 |
+| language | 6741 | 6937 | 97.1% | 6486 |
 | process | 317 | 347 | 91.3% | 301 |
 | interactive | 508 | 524 | 96.9% | 445 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -36,7 +36,6 @@ Matches bash 5.3: 8000/8246 (97.0%). Stderr also matches in 7662.
 | brush/compat/word_expansion/command_substitution | 55 | 58 | 94.8% | 49 |
 | oils/builtin-completion | 48 | 51 | 94.1% | 45 |
 | oils/builtin-read | 61 | 64 | 95.3% | 59 |
-| oils/sh-options-bash | 6 | 9 | 66.6% | 5 |
 | utils/fd/basic | 27 | 30 | 90.0% | 27 |
 | utils/sed/regex | 15 | 18 | 83.3% | 15 |
 | agent/text | 51 | 53 | 96.2% | 51 |
@@ -317,6 +316,7 @@ Matches bash 5.3: 8000/8246 (97.0%). Stderr also matches in 7662.
 | oils/redirect-multi | 13 | 13 | 100.0% | 12 |
 | oils/serialize | 10 | 10 | 100.0% | 10 |
 | oils/sh-func | 12 | 12 | 100.0% | 12 |
+| oils/sh-options-bash | 9 | 9 | 100.0% | 7 |
 | oils/smoke | 18 | 18 | 100.0% | 18 |
 | oils/subshell | 2 | 2 | 100.0% | 2 |
 | oils/temp-binding | 4 | 4 | 100.0% | 4 |

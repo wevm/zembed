@@ -1262,6 +1262,11 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
     const ref: Shell.Ref = if (nameref) .{ .name = name } else sh.resolveRef(name);
     const n = ref.name;
     if (key == null) key = ref.key;
+    if (Shell.optionsVar(n)) {
+        fail(sh, "unset", "{s}: cannot unset: readonly variable", .{n});
+        sh.special_error = true;
+        return 1;
+    }
     const v = sh.env.vars.get(n) orelse return 0;
     if (nameref and !v.attrs.nameref) return 0;
     if (v.attrs.readonly) {
@@ -2262,10 +2267,12 @@ fn printOptions(sh: *Shell, name: Bytes) Error!bool {
     assert(name.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
     const options = eql(name, "SHELLOPTS") or eql(name, "BASHOPTS");
-    if (!options or sh.env.vars.get(name) != null) return false;
+    if (!options) return false;
     const a = sh.alloc();
     const value = if (eql(name, "SHELLOPTS")) try shellopts(sh, a) else try bashopts(sh, a);
-    try sh.print(1, "declare -r {s}=\"{s}\"\n", .{ name, value });
+    const v = sh.env.vars.get(name);
+    const x = if (v != null and v.?.attrs.exported) "x" else "";
+    try sh.print(1, "declare -r{s} {s}=\"{s}\"\n", .{ x, name, value });
     return true;
 }
 

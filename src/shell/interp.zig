@@ -1158,7 +1158,7 @@ pub const Shell = struct {
             const stack = eql(u8, name, "FUNCNAME") or eql(u8, name, "BASH_SOURCE") or
                 eql(u8, name, "BASH_LINENO") or eql(u8, name, "BASH_ARGV") or
                 eql(u8, name, "BASH_ARGC");
-            if (!stack and !eql(u8, name, "PIPESTATUS")) return null;
+            if (!stack and !eql(u8, name, "PIPESTATUS") and !optionsVar(name)) return null;
         };
         if (eql(u8, name, "LINENO")) return try one(a, try a.print("{d}", .{sh.line}));
         if (eql(u8, name, "RANDOM")) {
@@ -1453,6 +1453,10 @@ pub const Shell = struct {
         };
         const n = ref.name;
         assert(n.len > 0);
+        if (optionsVar(n)) {
+            sh.report("{s}: readonly variable", .{n});
+            return error.Readonly;
+        }
         if (sh.env.vars.get(n)) |old| if (old.attrs.readonly) {
             sh.report("{s}: readonly variable", .{n});
             return error.Readonly;
@@ -4412,6 +4416,37 @@ pub const Shell = struct {
         return false;
     }
 
+    /// Whether a name is SHELLOPTS or BASHOPTS, which bash computes from the options and
+    /// keeps readonly.
+    pub fn optionsVar(name: Bytes) bool {
+        assert(name.len <= std.math.maxInt(u32));
+        return std.mem.eql(u8, name, "SHELLOPTS") or std.mem.eql(u8, name, "BASHOPTS");
+    }
+
+    /// The current value of SHELLOPTS or BASHOPTS, or null for any other name.
+    fn optionsValue(sh: *Shell, a: Allocator, name: Bytes) Error!?Bytes {
+        assert(sh.frames.items.len <= max_frames);
+        assert(name.len > 0);
+        if (std.mem.eql(u8, name, "SHELLOPTS")) return try builtins.shellopts(sh, a);
+        if (std.mem.eql(u8, name, "BASHOPTS")) return try builtins.bashopts(sh, a);
+        return null;
+    }
+
+    /// Turns on each option an inherited SHELLOPTS or BASHOPTS names, as bash's
+    /// initialize_shell_options and initialize_bashopts read them from the environment.
+    fn inheritOptions(sh: *Shell) void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.timeout_count <= max_timeouts);
+        for ([_]Bytes{ "SHELLOPTS", "BASHOPTS" }, 0..) |name, k| {
+            const v = sh.env.vars.get(name) orelse continue;
+            if (v.value != .scalar or !v.attrs.exported) continue;
+            var it = std.mem.tokenizeScalar(u8, v.value.scalar, ':');
+            while (it.next()) |option| {
+                if (k == 0) _ = sh.setOption(option, true) else builtins.shoptSet(sh, option, true);
+            }
+        }
+    }
+
     /// Exported variables, as a utility or the host receives its environment.
     pub fn exported(sh: *Shell, a: Allocator) Error![]const utils.Entry {
         assert(sh.frames.items.len <= max_frames);
@@ -4420,8 +4455,11 @@ pub const Shell = struct {
         var it = sh.env.vars.map.iterator();
         while (it.next()) |e| {
             const v = e.value_ptr;
-            if (!v.attrs.exported or v.attrs.unset or v.value != .scalar) continue;
-            try list.append(a, .{ .name = e.key_ptr.*, .value = v.value.scalar });
+            const computed = optionsVar(e.key_ptr.*);
+            if (!v.attrs.exported or v.value != .scalar) continue;
+            if (v.attrs.unset and !computed) continue;
+            const value = try sh.optionsValue(a, e.key_ptr.*) orelse v.value.scalar;
+            try list.append(a, .{ .name = e.key_ptr.*, .value = value });
         }
         return list.items;
     }
@@ -5075,9 +5113,11 @@ pub const Shell = struct {
         var it = sh.env.vars.map.iterator();
         while (it.next()) |e| {
             const at = e.value_ptr.attrs;
-            if (!at.exported or e.value_ptr.value != .scalar or at.unset) continue;
+            const computed = optionsVar(e.key_ptr.*);
+            if (!at.exported or e.value_ptr.value != .scalar or (at.unset and !computed)) continue;
             const v = try store.ensure(e.key_ptr.*);
-            try store.setScalar(v, e.value_ptr.value.scalar);
+            const value = try sh.optionsValue(sh.alloc(), e.key_ptr.*);
+            try store.setScalar(v, value orelse e.value_ptr.value.scalar);
             v.attrs.exported = true;
         }
         const cwd = try gpa.dupe(u8, sh.env.cwd);
@@ -5178,6 +5218,7 @@ pub const Shell = struct {
             try sh.env.vars.setScalar(v, if (std.mem.eql(u8, t[0], "PPID")) ppid else t[1]);
         }
         try sh.countedVars();
+        sh.inheritOptions();
         const underscore = try sh.env.vars.ensure("_");
         try sh.env.vars.setScalar(underscore, sh.env.arg0);
         try sh.physicalStart();
