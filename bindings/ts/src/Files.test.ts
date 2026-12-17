@@ -250,6 +250,50 @@ describe('shared volume', () => {
     await expect(box.fs.writeFile('b.ts', 'B')).rejects.toMatchObject({ code: 'busy' })
   })
 
+  test('awaits a backend that answers later, and runs each of its calls once', async () => {
+    const app = tree({ '/a.ts': 'A', '/c.ts': 'C', '/d.ts': 'D' })
+    const calls: string[] = []
+    const later = Object.fromEntries(
+      Object.entries(app.backend).map(([name, method]) => [
+        name,
+        async (...args: [string, never]) => {
+          calls.push(`${name} ${args[0]}`)
+          await new Promise((resolve) => setTimeout(resolve, 1))
+          if (args[0] === '/locked') throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' })
+          return (method as (...args: [string, never]) => unknown)(...args)
+        },
+      ]),
+    ) as unknown as Files.Backend
+    await using box = await Sandbox.create({
+      cwd: '/repo',
+      tools: [fs({ mounts: { '/repo': later } }), javascript({ lib: ['node'] })],
+    })
+    expect(await box.fs.readFile('a.ts', 'utf8')).toBe('A')
+    calls.length = 0
+    await box.fs.writeFile('b.ts', 'B')
+    expect(calls.filter((call) => call === 'write /b.ts')).toStrictEqual(['write /b.ts'])
+    expect(new Set(calls).size).toBe(calls.length)
+    expect(new TextDecoder().decode(app.entries.get('/b.ts') as Uint8Array)).toBe('B')
+    // Guest tools and node:fs/promises wait. A sync Node call fails before any effect.
+    const run = await box.js.exec(`
+      const node = require('node:fs')
+      const out = [await tools.fs.readFile('b.ts', 'utf8')]
+      out.push(await require('node:fs/promises').readFile('c.ts', 'utf8'))
+      // A loaded answer serves sync calls until the next change.
+      out.push(node.readFileSync('c.ts', 'utf8'))
+      for (const call of [() => node.readFileSync('d.ts', 'utf8'), () => node.mkdirSync('e')])
+        try { call() } catch (e) { out.push(e.code, e.message.includes('node:fs/promises')) }
+      text(JSON.stringify(out))
+    `)
+    expect(run.output).toStrictEqual([
+      { text: '["B","C","C","EAGAIN",true,"EAGAIN",true]', type: 'text' },
+    ])
+    expect(app.entries.has('/e')).toBe(false)
+    expect(calls.filter((call) => call === 'read /c.ts')).toStrictEqual(['read /c.ts'])
+    // A rejected promise reports its code, as a throw does.
+    await expect(box.fs.stat('locked')).rejects.toMatchObject({ code: 'busy' })
+  })
+
   test('rejects relative, dotted and empty backend roots before creation', async () => {
     const entries = new Map<string, Uint8Array>()
     const missing = () => {

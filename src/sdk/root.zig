@@ -259,6 +259,7 @@ const Adapter = struct {
                 error.Loop => "ELOOP",
                 error.CrossDevice => "EXDEV",
                 error.Busy => "EBUSY",
+                error.Pending => "EAGAIN",
                 else => return err,
             };
             out.end = 0;
@@ -2376,6 +2377,11 @@ const Driver = struct {
                 .token = item.token,
                 .deadline = .fromNow(driver.io, .{ .clock = .awake, .raw = .fromMilliseconds(delay) }),
             }),
+            // A native backend answers at once, so a load waits on nothing.
+            .load => try driver.timers.append(driver.gpa, .{
+                .token = item.token,
+                .deadline = .fromNow(driver.io, .{ .clock = .awake, .raw = .fromMilliseconds(0) }),
+            }),
             .tool => |call| driver.workers.concurrent(driver.io, runTool, .{
                 driver,
                 item.token,
@@ -4368,7 +4374,7 @@ pub const Sandbox = struct {
             assert(shared.active.first != &self.node);
         }
 
-        const Route = union(enum) { files: guest.Action, exec, python, net, custom: Action };
+        const Route = union(enum) { files: guest.Action, load, exec, python, net, custom: Action };
 
         fn output(self: *Job, amount: u64) bool {
             self.shared.mutex.lockUncancelable(self.shared.io);
@@ -4405,6 +4411,7 @@ pub const Sandbox = struct {
                 return .python;
             if (self.policy.files and std.mem.eql(u8, name, "fs")) {
                 const action_name = call.tool[dot + 1 ..];
+                if (std.mem.eql(u8, action_name, "load")) return .load;
                 const op = std.meta.stringToEnum(guest.Action, action_name) orelse return null;
                 return .{ .files = op };
             }
@@ -4700,6 +4707,9 @@ pub const Sandbox = struct {
             fetch: []const u8,
             /// The timer fires after this many milliseconds.
             timer: u32,
+            /// The host awaits every answer its fs backends owe, then settles the token as a
+            /// timer that fired. The file call that waited then runs again.
+            load,
         };
     };
 
@@ -4744,8 +4754,12 @@ pub const Sandbox = struct {
             id: u32,
             kind: Kind,
 
-            const Kind = union(enum) { timer, child: *Node, tool: *Grant, fetch: *Fetch };
+            const Kind = union(enum) { timer, child: *Node, tool: *Grant, fetch: *Fetch, load: *Load };
         };
+
+        // A guest file call that waits on a backend's answer, with its own input copy. A null
+        // operation is the Node library's `fs.load`, which only waits.
+        const Load = struct { op: ?guest.Action, tool: []u8, input: []u8 };
 
         // A custom call's view and its own copies of the call's strings.
         const Grant = struct {
@@ -4847,6 +4861,14 @@ pub const Sandbox = struct {
             switch (flight.kind) {
                 .child => unreachable,
                 .timer => try m.answer(node, flight.id, .{ .value = "null" }),
+                .load => |load| {
+                    defer m.free(flight);
+                    m.discard(reply);
+                    const op = load.op orelse
+                        return m.answer(node, flight.id, .{ .value = "null" });
+                    const call: Call = .{ .id = flight.id, .tool = load.tool, .input = load.input };
+                    _ = try m.files(node, call, op);
+                },
                 .tool => |grant| {
                     defer m.free(flight);
                     m.retire(grant);
@@ -4887,6 +4909,11 @@ pub const Sandbox = struct {
             const gpa = m.shared.allocator;
             switch (flight.kind) {
                 .timer, .child => {},
+                .load => |load| {
+                    gpa.free(load.tool);
+                    gpa.free(load.input);
+                    gpa.destroy(load);
+                },
                 .tool => |grant| {
                     m.retire(grant);
                     gpa.free(grant.tool);
@@ -5073,6 +5100,10 @@ pub const Sandbox = struct {
                 if (owner and !job.admit(call)) return m.end(node);
                 const settled = switch (route) {
                     .files => |op| try m.files(node, call, op),
+                    .load => blk: {
+                        try m.wait(node, call, null);
+                        break :blk true;
+                    },
                     .exec => try m.spawn(node, call),
                     .python => try m.python(node, call),
                     .net => try m.fetch(node, call),
@@ -5101,8 +5132,13 @@ pub const Sandbox = struct {
             const result: Answer = result: {
                 m.shared.acquire(job.policy) catch |err| break :result Job.refusal(err);
                 defer m.shared.release();
-                const bytes = job.files(op, call.input) catch |err|
-                    break :result Job.fileRefusal(err);
+                const bytes = job.files(op, call.input) catch |err| switch (err) {
+                    error.Pending => {
+                        try m.wait(node, call, op);
+                        return true;
+                    },
+                    else => break :result Job.fileRefusal(err),
+                };
                 owned = bytes;
                 if (!job.charge(bytes.len, false)) break :result .{ .message = "Limit" };
                 break :result .{ .value = bytes };
@@ -5126,6 +5162,19 @@ pub const Sandbox = struct {
             };
             try m.answer(node, call.id, result);
             return true;
+        }
+
+        // The call waits on the host's backend answers and runs again when they land.
+        fn wait(m: *Machine, node: *Node, call: Call, op: ?guest.Action) Error!void {
+            const gpa = m.shared.allocator;
+            const load = try gpa.create(Load);
+            errdefer gpa.destroy(load);
+            const name = try gpa.dupe(u8, call.tool);
+            errdefer gpa.free(name);
+            const input = try gpa.dupe(u8, call.input);
+            errdefer gpa.free(input);
+            load.* = .{ .op = op, .tool = name, .input = input };
+            try m.issue(node, call.id, .{ .load = load }, .load);
         }
 
         fn tool(m: *Machine, node: *Node, call: Call, handler: Action) (Error || Io.Cancelable)!bool {

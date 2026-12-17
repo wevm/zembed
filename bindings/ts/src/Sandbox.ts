@@ -6,7 +6,7 @@
  */
 import type * as Cell from './Cell.js'
 import type { Cells, Json } from './Cell.js'
-import type { Backend, Bytes, Files, Permissions, WholeFile } from './Files.js'
+import type { Backend, Bytes, Entry, Files, Permissions, Stat, WholeFile } from './Files.js'
 import * as Abi from './internal/Abi.js'
 import * as Core from './internal/Core.js'
 import * as External from './internal/External.js'
@@ -248,6 +248,8 @@ type Machine = {
   /** The machine id and its journal, whose heads the store refreshes before each call. */
   heads: readonly string[]
   readonly store: External.Driver | undefined
+  /** The answers fs backends still owe, which a file call that pended waits on. */
+  readonly loads: Loads
   tools: readonly Captured[]
   /** The installed namespaces. A scope that drops one still lists it and refuses its calls. */
   files: boolean
@@ -588,7 +590,7 @@ type Work = {
   name?: string
   omitted?: boolean
   token: number
-  type: 'fetch' | 'timer' | 'tool'
+  type: 'fetch' | 'load' | 'timer' | 'tool'
   url?: string
   view?: number
 }
@@ -602,6 +604,11 @@ async function run(
 ): Promise<string> {
   if (item.type === 'timer') {
     await sleep(item.delayMs ?? 0, signal)
+    return '{"fired":true}'
+  }
+  // A load settles as a timer once every answer a backend owes has landed.
+  if (item.type === 'load') {
+    await handle.machine.loads.wait()
     return '{"fired":true}'
   }
   if (item.type === 'fetch') return fetchHop(handle.machine.transport, item.url ?? '', signal)
@@ -742,7 +749,7 @@ function files(handle: Handle): Files {
   const { machine } = handle
   const fs = (action: string, input: Record<string, unknown>) => {
     live(handle)
-    return call(machine, () => fsCall(handle, action, input))
+    return pended(machine, () => call(machine, () => fsCall(handle, action, input)))
   }
   // A string writes as text, and a byte array writes through the raw channel.
   const write = async (action: string, input: Record<string, unknown>, value: Bytes) => {
@@ -751,7 +758,9 @@ function files(handle: Handle): Files {
     // The constructor reads the internal slots, so no getter on the caller's array runs.
     const bytes = new Uint8Array(value)
     live(handle)
-    const reply = await call(machine, () => fsBytes(handle, action, input, bytes))
+    const reply = await pended(machine, () =>
+      call(machine, () => fsBytes(handle, action, input, bytes)),
+    )
     return bytePaths(decode(reply))
   }
   const done = async (pending: Promise<unknown>) => {
@@ -1607,47 +1616,140 @@ const failures: Readonly<Record<string, number>> = {
   EXDEV: Abi.backendReplies.crossDevice,
 }
 
-function serve(backend: Backend, op: number, name: string, arg: Uint8Array): Core.Backend {
+/** The answers of fs backends that returned promises, by call. */
+type Loads = {
+  /**
+   * Each settled answer, oldest first. A read, list or stat answer serves every later call
+   * until the next change through a backend. A change's answer serves one call.
+   */
+  answers: Map<string, { arg: Uint8Array; reply: Core.Backend }>
+  /** Counts changes. An answer that lands after a change may be stale, so it drops. */
+  generation: number
+  /** Waits until every answer a backend owes has landed. */
+  wait(): Promise<void>
+  waiting: Set<Promise<void>>
+}
+
+function loads(): Loads {
+  const state: Loads = {
+    answers: new Map(),
+    generation: 0,
+    async wait() {
+      while (state.waiting.size) await Promise.all(state.waiting)
+    },
+    waiting: new Set(),
+  }
+  return state
+}
+
+const changes: ReadonlySet<number> = new Set([
+  Abi.backendOps.write,
+  Abi.backendOps.mkdir,
+  Abi.backendOps.remove,
+  Abi.backendOps.rename,
+])
+
+// Retries a file call the core refused with `pending` once the answers it waits on land.
+async function pended<T>(machine: Machine, run: () => Promise<T>): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    try {
+      return await run()
+    } catch (error) {
+      if (!(error instanceof HostError) || error.code !== 'pending' || tries === 64) throw error
+      await machine.loads.wait()
+    }
+  }
+}
+
+// A backend that returns a promise answers `pending`. The core retries the operation after
+// the answer lands, and replays the calls before it, so each call runs once.
+function serve(backend: Backend, state: Loads, tagged: number, name: string, arg: Uint8Array) {
+  const op = tagged & 0xff
+  const key = `${tagged}\0${name}\0${arg.length}`
+  const kept = state.answers.get(key)
+  if (kept && kept.arg.length === arg.length && kept.arg.every((byte, i) => byte === arg[i])) {
+    if (changes.has(op)) state.answers.delete(key)
+    return kept.reply
+  }
+  if (changes.has(op)) {
+    state.generation++
+    state.answers.clear()
+  }
+  let value: unknown
+  try {
+    value = dispatch(backend, op, name, arg)
+  } catch (error) {
+    return refusal(error)
+  }
+  if (!(value instanceof Promise)) return reply(op, value)
+  const generation = state.generation
+  const copy = arg.slice()
+  const settled: Promise<void> = value.then(
+    (result) => keep(reply(op, result)),
+    (error) => keep(refusal(error)),
+  )
+  function keep(answer: Core.Backend) {
+    state.waiting.delete(settled)
+    if (state.generation !== generation) return
+    // At most 1,024 answers stay, and the oldest drops first.
+    if (state.answers.size === 1024) state.answers.delete(state.answers.keys().next().value!)
+    state.answers.set(key, { arg: copy, reply: answer })
+  }
+  state.waiting.add(settled)
+  return { code: Abi.backendReplies.pending }
+}
+
+function dispatch(backend: Backend, op: number, name: string, arg: Uint8Array): unknown {
+  if (op === Abi.backendOps.read) return backend.read(name)
+  if (op === Abi.backendOps.write) return backend.write(name, arg)
+  if (op === Abi.backendOps.list) return backend.list(name)
+  if (op === Abi.backendOps.stat) return backend.stat(name)
+  if (op === Abi.backendOps.mkdir) return backend.mkdir(name)
+  if (op === Abi.backendOps.remove) return backend.remove(name)
+  if (op === Abi.backendOps.rename) return backend.rename(name, new TextDecoder().decode(arg))
+  throw new TypeError('operation')
+}
+
+// Encodes a method's result as its call's reply bytes.
+function reply(op: number, value: unknown): Core.Backend {
   const kind = (type: unknown) => {
     if (type !== 'directory' && type !== 'file') throw new TypeError('kind')
     return type === 'file' ? 0 : 1
   }
-  const ok = (reply?: Uint8Array) => {
-    if (reply !== undefined && !(reply instanceof Uint8Array)) throw new TypeError('bytes')
-    return { code: Abi.backendReplies.ok, ...(reply && { reply }) }
-  }
   try {
-    if (op === Abi.backendOps.read) return ok(backend.read(name))
-    if (op === Abi.backendOps.write) return ok(void backend.write(name, arg))
+    if (op === Abi.backendOps.read) {
+      if (!(value instanceof Uint8Array)) throw new TypeError('bytes')
+      return { code: Abi.backendReplies.ok, reply: value }
+    }
     if (op === Abi.backendOps.list) {
       const parts: number[] = []
-      for (const entry of backend.list(name)) {
+      for (const entry of value as readonly Entry[]) {
         const bytes = encoder.encode(entry.name)
         if (!bytes.length || bytes.includes(0) || bytes.includes(47)) throw new TypeError('name')
         parts.push(kind(entry.type), ...bytes, 0)
       }
-      return ok(Uint8Array.from(parts))
+      return { code: Abi.backendReplies.ok, reply: Uint8Array.from(parts) }
     }
     if (op === Abi.backendOps.stat) {
-      const stat = backend.stat(name)
+      const stat = value as Stat
       const bytes = new Uint8Array(9)
       bytes[0] = kind(stat.type)
       new DataView(bytes.buffer).setBigUint64(1, BigInt(stat.size), true)
-      return ok(bytes)
+      return { code: Abi.backendReplies.ok, reply: bytes }
     }
-    if (op === Abi.backendOps.mkdir) return ok(void backend.mkdir(name))
-    if (op === Abi.backendOps.remove) return ok(void backend.remove(name))
-    if (op === Abi.backendOps.rename)
-      return ok(void backend.rename(name, new TextDecoder().decode(arg)))
-    return { code: Abi.backendReplies.storage }
+    return { code: Abi.backendReplies.ok }
   } catch (error) {
-    const code = (error as { code?: unknown } | null)?.code
-    return {
-      code:
-        typeof code === 'string' && Object.hasOwn(failures, code)
-          ? failures[code]!
-          : Abi.backendReplies.storage,
-    }
+    return refusal(error)
+  }
+}
+
+function refusal(error: unknown): Core.Backend {
+  const code = (error as { code?: unknown } | null)?.code
+  return {
+    code:
+      typeof code === 'string' && Object.hasOwn(failures, code)
+        ? failures[code]!
+        : Abi.backendReplies.storage,
   }
 }
 
@@ -1673,7 +1775,12 @@ function syncTool(custom: readonly Captured[], name: string, input: string) {
   }
 }
 
-function host(options: Sources, custom: readonly Captured[], backends: readonly Backend[]) {
+function host(
+  options: Sources,
+  custom: readonly Captured[],
+  backends: readonly Backend[],
+  state: Loads,
+) {
   const { clock, random } = options
   return {
     ...(clock && { clock }),
@@ -1685,7 +1792,7 @@ function host(options: Sources, custom: readonly Captured[], backends: readonly 
       backend: (op: number, name: string, arg: Uint8Array) => {
         const backend = backends[op >>> 8]
         if (!backend) return { code: Abi.backendReplies.storage }
-        return serve(backend, op & 0xff, name, arg)
+        return serve(backend, state, op, name, arg)
       },
     }),
   } satisfies Core.Host
@@ -1784,6 +1891,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   )
     throw new HostError('unsupported')
   const backends = backend ? [backend] : Object.values(mounts ?? {})
+  const pending = loads()
   if (
     options.files !== undefined &&
     (!options.files || typeof options.files !== 'object' || Array.isArray(options.files))
@@ -1815,7 +1923,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   // Only `instance` and `driver` hold the module after this, and a close clears both.
   let instance: Core.Instance | undefined = await Core.instantiate(
     module,
-    host(sourced, custom, backends),
+    host(sourced, custom, backends, pending),
   )
   const flags =
     (sourced.clock ? 1 : 0) |
@@ -1855,6 +1963,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     files: !!fs,
     heads,
     js: !!js,
+    loads: pending,
     python: !!py,
     shell: !!sh,
     get store() {
@@ -2072,8 +2181,10 @@ export class HostError extends Error {
   /** Stable rejection code. */
   readonly code:
     | 'already-exists'
+    | 'busy'
     | 'closed'
     | 'corrupt'
+    | 'cross-device'
     | 'denied'
     | 'gap'
     | 'invalid-path'
@@ -2087,6 +2198,7 @@ export class HostError extends Error {
     | 'not-empty'
     | 'not-found'
     | 'ownership-lost'
+    | 'pending'
     | 'retired'
     | 'storage'
     | 'syntax'

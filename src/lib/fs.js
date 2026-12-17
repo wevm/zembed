@@ -1348,7 +1348,17 @@ const promises = {};
 for (const [name, fn] of Object.entries(sync)) {
   if (name === "existsSync" || name === "openSync" || name === "closeSync" || name === "readSync" || name === "writeSync" || name.startsWith("f")) continue;
   const plain = name.slice(0, -4);
-  promises[plain] = async (...args) => fn(...args);
+  promises[plain] = async (...args) => {
+    // A backend that loads a path lazily refuses the synchronous call until its answer lands.
+    for (let tries = 0; ; tries++) {
+      try {
+        return fn(...args);
+      } catch (error) {
+        if (error?.code !== "EAGAIN" || tries === 64) throw error;
+        await globalThis.tools["fs.load"]();
+      }
+    }
+  };
 }
 promises.open = async (path, flags, mode) => new FileHandle(openSync(path, flags, mode));
 promises.constants = constants;

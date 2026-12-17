@@ -4,28 +4,39 @@
  * Host storage that replaces the private tree for `fs`, guest `tools.fs` and Node `fs`, or
  * serves one mount beside it. Paths are absolute and relative to the root (`/work` by default)
  * or the mount point, so `/work/src/a` arrives as `/src/a` and the root as `/`. Every call is
- * synchronous. Throw an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`,
- * `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`. A guest reads the same code. Any other throw reports
- * `storage`. A backend stores no metadata: `stat` reports mode `0o100644` or `0o040755`, owner
- * 0 and every time at the sandbox's clock, and `chmod`, `chown`, `utimes`, `symlink` and
- * `link` throw `unsupported`.
+ * synchronous, or returns a promise that a guest's asynchronous file calls and the host's file
+ * calls wait on. A synchronous Node call on a path whose answer has not landed fails with
+ * `EAGAIN` before any effect. Throw an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`,
+ * `EISDIR`, `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`. A guest reads the same code. Any other
+ * throw reports `storage`. A backend stores no metadata: `stat` reports mode `0o100644` or
+ * `0o040755`, owner 0 and every time at the sandbox's clock, and `chmod`, `chown`, `utimes`,
+ * `symlink` and `link` throw `unsupported`.
  */
 export type Backend = {
   /** List a directory. Order does not matter. */
-  readonly list: (path: string) => readonly { name: string; type: 'directory' | 'file' }[]
+  readonly list: (path: string) => Answer<readonly Entry[]>
   /** Create one directory. The parent exists. */
-  readonly mkdir: (path: string) => void
+  readonly mkdir: (path: string) => Answer<void>
   /** Return a file's bytes. */
-  readonly read: (path: string) => Uint8Array
+  readonly read: (path: string) => Answer<Uint8Array>
   /** Remove a file or an empty directory. */
-  readonly remove: (path: string) => void
+  readonly remove: (path: string) => Answer<void>
   /** Move a path, replacing a file or an empty directory at the target. */
-  readonly rename: (path: string, target: string) => void
+  readonly rename: (path: string, target: string) => Answer<void>
   /** Describe a path, or throw `ENOENT`. Directories report size zero. */
-  readonly stat: (path: string) => { size: number; type: 'directory' | 'file' }
+  readonly stat: (path: string) => Answer<Stat>
   /** Create or replace a file. The parent exists. */
-  readonly write: (path: string, data: Uint8Array) => void
+  readonly write: (path: string, data: Uint8Array) => Answer<void>
 }
+
+/** A backend's answer, now or later. */
+export type Answer<value> = value | Promise<value>
+
+/** One directory entry of a backend. */
+export type Entry = { name: string; type: 'directory' | 'file' }
+
+/** A backend's description of one path. */
+export type Stat = { size: number; type: 'directory' | 'file' }
 
 /** A string encodes as UTF-8. Byte operations preserve arbitrary bytes. */
 export type Bytes = string | Uint8Array

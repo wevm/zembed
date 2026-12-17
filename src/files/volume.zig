@@ -42,6 +42,9 @@ pub const Error = blocks.Error || error{
     Loop,
     CrossDevice,
     Busy,
+    /// A backend awaits an answer. The call changed nothing the volume owns, and the same
+    /// request retried after the host's answer lands continues where it stopped.
+    Pending,
 };
 
 /// Canonical roots separated by NUL. An empty list grants nothing.
@@ -130,6 +133,7 @@ pub const Failure = error{
     Storage,
     CrossDevice,
     Busy,
+    Pending,
 };
 
 /// Names that one `list` call collects. The volume frees them after the call.
@@ -167,6 +171,9 @@ pub const Backend = struct {
     mkdir: *const fn (?*anyopaque, Bytes) Failure!void,
     remove: *const fn (?*anyopaque, Bytes) Failure!void,
     rename: *const fn (?*anyopaque, Bytes, Bytes) Failure!void,
+    /// Called after every volume call, with whether the call ended with `Pending`. A backend
+    /// that can pend keeps the call's answers until a call ends otherwise.
+    attempt: ?*const fn (?*anyopaque, bool) void = null,
 };
 /// One backend at a canonical absolute guest path other than `/`.
 pub const Mount = struct { path: Bytes, backend: Backend };
@@ -1046,6 +1053,21 @@ pub const Volume = struct {
 
     /// Reply data lasts until the next call. Names remain valid until volume teardown.
     pub fn apply(self: *Volume, access: Access, r: Request) Error!Reply {
+        const reply = self.applyOnce(access, r) catch |err| {
+            self.attempted(err == error.Pending);
+            return err;
+        };
+        self.attempted(false);
+        return reply;
+    }
+
+    fn attempted(self: *Volume, pending: bool) void {
+        for (self.mounts.items) |m| {
+            if (m.backend.attempt) |hook| hook(m.backend.context, pending);
+        }
+    }
+
+    fn applyOnce(self: *Volume, access: Access, r: Request) Error!Reply {
         if (r.time) |time| self.now = time;
         // A simulation's root may fail a call before it changes anything, as a disk that
         // fails a write or a mode that changed meanwhile would (tests/sim/shell.zig).
@@ -1368,6 +1390,7 @@ pub const Volume = struct {
             error.Storage => error.Storage,
             error.CrossDevice => error.CrossDevice,
             error.Busy => error.Busy,
+            error.Pending => error.Pending,
         };
     }
 

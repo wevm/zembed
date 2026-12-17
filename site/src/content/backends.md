@@ -4,7 +4,7 @@ A backend keeps the virtual filesystem in host storage instead of the sandbox's 
 
 Pass the backend to the `fs` tool: `fs({ backend })` in TypeScript, `sdk.fs(.{ .backend = ... })` in Zig `sandbox::FsOptions { backend }` in Rust and `fs(backend:)` in Swift. The host API, guest `tools.fs` and the [Node library](#node-fs) then read the same bytes. A change the storage makes outside the sandbox reaches the next read, since the sandbox keeps no copy.
 
-A backend answers seven synchronous calls on paths relative to its root, `/work` by default. The sandbox sends `/work/src/a` as `/src/a` and the root as `/`. The root must stat as a directory. The sandbox builds every other operation, such as `cp`, `glob` and guarded edits, from these calls.
+A backend answers seven calls on paths relative to its root, `/work` by default. The sandbox sends `/work/src/a` as `/src/a` and the root as `/`. The root must stat as a directory. The sandbox builds every other operation, such as `cp`, `glob` and guarded edits, from these calls.
 
 |Call|Contract|
 |---|---|
@@ -25,6 +25,10 @@ A path reaches the mount whose path is its longest whole-segment prefix, so `/re
 A rename or a link across two mounts fails with `cross-device` (`EXDEV` in the guest) before either side changes. A file copy reads one side and writes the other. Removing or renaming a mount point fails with `busy` (`EBUSY`). Creation rejects `mounts` with `backend` or a store.
 
 A refusal names its reason. TypeScript throws an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`, and a guest call rejects with the same `code`. Zig returns the matching `Failure` error, and Rust the matching `Failure` variant. Any other failure reports `storage`, and the sandbox never retries a failed call.
+
+**Promises.** A TypeScript backend may return a promise from any call, as a database or a remote API would. The host API, guest `tools.fs` and `node:fs/promises` wait for the answer. A retried operation replays the answers it already holds, so each backend call runs once.
+
+A synchronous Node call such as `readFileSync` cannot wait. On a path whose answer has not landed, it throws `EAGAIN` before any effect, and the backend loads the answer meanwhile. A read, list or stat answer then serves later calls, synchronous ones too, until the next change through a backend. Zig and Rust backends answer synchronously.
 
 **Metadata.** A backend keeps no [metadata](#files). `stat` and `lstat` report mode `0o100644` for a file and `0o040755` for a directory, owner and group 0, and every time at the sandbox clock. `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`, and `readlink` with `invalid-path`.
 

@@ -45,7 +45,11 @@
     // Calls to a host fs backend (`Backend` in src/files/volume.zig).
     .backend_ops = .{ "Read", "Write", "List", "Stat", "Mkdir", "Remove", "Rename" },
     // Replies of a host fs backend (`Failure` in src/files/volume.zig). Code 0 succeeds.
-    .backend_failures = .{ "Ok", "NotFound", "Exists", "NotDirectory", "IsDirectory", "NotEmpty", "Denied", "Storage", "CrossDevice", "Busy" },
+    // `Pending` means the host awaits the answer, and the core retries the operation later.
+    .backend_failures = .{
+        "Ok",     "NotFound", "Exists",      "NotDirectory", "IsDirectory", "NotEmpty",
+        "Denied", "Storage",  "CrossDevice", "Busy",         "Pending",
+    },
     // A cell's stop after a step (`State` in src/cell/cell.zig).
     .states = .{ "Waiting", "Ok", "Failed", "Paused" },
     // The resource that stopped a run. The engine reports codes 1 and 2. TypeScript spells
@@ -74,7 +78,7 @@
         "Syntax",          "Other",         "InvalidRange",     "InvalidText",        "Loop",
         "Storage",         "AlreadyExists", "Corrupt",          "Uncertain",          "Gap",
         "Mismatch",        "OwnershipLost", "Retired",          "TimerLimit",         "ReportLimit",
-        "InvalidReport",   "Busy",          "CrossDevice",
+        "InvalidReport",   "Busy",          "CrossDevice",      "Pending",
     },
     // The public API, by concept. `zig build abi-check` requires each SDK to declare every
     // concept in its casing, unless `missing` names it, and fails on a stale `missing`.

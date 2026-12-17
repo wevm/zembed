@@ -82,6 +82,7 @@ pub const backend = struct {
     pub const storage: u32 = 7;
     pub const cross_device: u32 = 8;
     pub const busy: u32 = 9;
+    pub const pending: u32 = 10;
 };
 
 /// A cell's stop after a step.
@@ -224,4 +225,5 @@ pub const statuses = [_][]const u8{
     "InvalidReport",
     "Busy",
     "CrossDevice",
+    "Pending",
 };

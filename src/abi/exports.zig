@@ -124,6 +124,9 @@ const Box = struct {
     host: Host,
     /// The job whose step runs now. Session events reach it through the JavaScript hook.
     sink: ?*Job = null,
+    /// The host's file storage, one per backend, in the arena. Each keeps a pending call's
+    /// answers on the heap.
+    remotes: std.ArrayList(*backend.Remote) = .empty,
     /// Live view handles. Each holds the box until released.
     views: u32 = 0,
     released: bool = false,
@@ -278,7 +281,7 @@ export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.San
         .host = if (host) |h| h.* else std.mem.zeroes(Host),
     };
     const created = create(box, options.slice(), store) catch |err| {
-        box.arena.deinit();
+        dropArena(box);
         box.threaded.deinit();
         gpa.destroy(box);
         return status(err);
@@ -286,7 +289,7 @@ export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.San
     box.sandbox = created;
     const handle = gpa.create(Handle) catch {
         box.sandbox.deinit();
-        box.arena.deinit();
+        dropArena(box);
         box.threaded.deinit();
         gpa.destroy(box);
         return comptime index("OutOfMemory");
@@ -301,9 +304,18 @@ fn remoteOf(owner: *anyopaque, place: u32) wire.BackendError!sdk.Sandbox.Filesys
     const box: *Box = @ptrCast(@alignCast(owner));
     const call = box.host.backend orelse return error.Unsupported;
     if (place >= 1 << 24) return error.Unsupported;
-    const remote = try box.arena.allocator().create(backend.Remote);
+    const arena = box.arena.allocator();
+    try box.remotes.ensureUnusedCapacity(arena, 1);
+    const remote = try arena.create(backend.Remote);
     remote.* = .{ .gpa = gpa, .context = box.host.context, .call = call, .index = place };
+    box.remotes.appendAssumeCapacity(remote);
     return remote.backend();
+}
+
+// Frees the arena and the answers each remote still holds.
+fn dropArena(box: *Box) void {
+    for (box.remotes.items) |remote| remote.deinit();
+    box.arena.deinit();
 }
 
 fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
@@ -336,7 +348,7 @@ fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
 fn retire(box: *Box) void {
     if (!box.released or box.views != 0) return;
     box.sandbox.deinit();
-    box.arena.deinit();
+    dropArena(box);
     box.threaded.deinit();
     gpa.destroy(box);
 }
@@ -831,6 +843,7 @@ fn writeWork(job: *Job, out: *Io.Writer, item: Sandbox.Work) !void {
     switch (item.kind) {
         .timer => |delay| try out.print("\"type\":\"timer\",\"delayMs\":{d}}}", .{delay}),
         .fetch => |url| try out.print("\"type\":\"fetch\",\"url\":{f}}}", .{std.json.fmt(url, .{})}),
+        .load => try out.writeAll("\"type\":\"load\"}"),
         .tool => |call| {
             const view = try viewHandle(job.box, call.invocation.sandbox);
             try out.print("\"type\":\"tool\",\"id\":{d},\"name\":{f},\"input\":{s},", .{

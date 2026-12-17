@@ -82,6 +82,7 @@ export const backendReplies = {
   storage: 7,
   crossDevice: 8,
   busy: 9,
+  pending: 10,
 } as const
 
 /** A cell's stop after a step. */
@@ -212,4 +213,5 @@ export const statuses = [
   'invalid-report',
   'busy',
   'cross-device',
+  'pending',
 ] as const

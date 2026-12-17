@@ -56,6 +56,7 @@ pub(crate) mod backend {
     pub(crate) const STORAGE: u32 = 7;
     pub(crate) const CROSS_DEVICE: u32 = 8;
     pub(crate) const BUSY: u32 = 9;
+    pub(crate) const PENDING: u32 = 10;
 }
 
 /// A cell's stop after a step.
@@ -120,6 +121,7 @@ pub(crate) mod status {
     pub(crate) const INVALID_REPORT: i32 = 40;
     pub(crate) const BUSY: i32 = 41;
     pub(crate) const CROSS_DEVICE: i32 = 42;
+    pub(crate) const PENDING: i32 = 43;
 }
 
 /// Defaults and bounds.
