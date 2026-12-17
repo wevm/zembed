@@ -130,13 +130,13 @@ The SDKs share one [release](https://github.com/wevm/zembed/releases). The [Type
 
 ```sh
 # TypeScript.
-npm install zembed
+npm install zembed@0.25.3
 
 # Zig.
-zig fetch --save git+https://github.com/wevm/zembed.git
+zig fetch --save git+https://github.com/wevm/zembed.git#v0.25.3
 
 # Rust.
-cargo add --git https://github.com/wevm/zembed zembed
+cargo add --git https://github.com/wevm/zembed --tag v0.25.3 zembed
 
 # Swift: build the xcframework in a checkout, then add bindings/swift as a local package.
 zig build swift
