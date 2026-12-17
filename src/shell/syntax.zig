@@ -132,6 +132,9 @@ const Context = struct {
     count: u32 = 0,
     cases: u32 = 0,
     quoted: bool = false,
+    /// Inside an extended pattern, where bash's parse_matched_pair reads no comments, even
+    /// in a command substitution.
+    bare: bool = false,
     /// In a command substitution, the newline after a here-document operator and the end
     /// of the bodies that follow it, which the scan skips.
     doc_nl: u32 = 0,
@@ -292,7 +295,7 @@ fn parens(src: Bytes, i: u32, top: *Context, next: u8) Step {
     const triple = i + 2 < src.len and src[i + 2] == '<';
     if (top.kind == .paren and c == '<' and next == '<' and !triple) return heredoc(src, i, top);
     if (top.kind == .paren) {
-        if (c == '#' and (i == 0 or isMeta(src[i - 1]))) {
+        if (!top.bare and c == '#' and (i == 0 or isMeta(src[i - 1]))) {
             const nl = std.mem.findScalarPos(u8, src, i, '\n') orelse src.len;
             return .{ .advance = @intCast(nl - i) };
         }
@@ -496,6 +499,14 @@ pub fn balanced(src: Bytes, i: u32) Error!u32 {
     assert(src[i] == '(');
     var ctx: Context = .{ .kind = .paren };
     ctx.count = 0;
+    return close(src, i, ctx, 1);
+}
+
+/// Returns the index past the `)` that closes the extended pattern opened at `src[i]`.
+fn patternEnd(src: Bytes, i: u32) Error!u32 {
+    assert(src.len <= max_len);
+    assert(src[i] == '(');
+    const ctx: Context = .{ .kind = .paren, .bare = true };
     return close(src, i, ctx, 1);
 }
 
@@ -712,7 +723,7 @@ pub const Lexer = struct {
             const c = src[i];
             const ext = self.extglob and i > start;
             if (c == '(' and ext and std.mem.findScalar(u8, "@!?*+", src[i - 1]) != null) {
-                i = try balanced(src, i);
+                i = try patternEnd(src, i);
                 continue;
             }
             if (c == '(' and self.array_ok and i > start and src[i - 1] == '=' and
