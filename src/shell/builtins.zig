@@ -3791,6 +3791,17 @@ fn pwdTool(sh: *Shell, argv: []const Bytes) Error!u8 {
     return try pwd(sh, @intCast(sh.frames.items.len - 1), argv) orelse 0;
 }
 
+/// Runs `/bin/echo`, which reads -n, -e and -E as GNU coreutils' echo does, whatever
+/// xpg_echo says.
+fn echoTool(sh: *Shell, argv: []const Bytes) Error!u8 {
+    assert(argv.len > 0);
+    assert(sh.frames.items.len > 0);
+    const saved = sh.env.options.xpg_echo;
+    defer sh.env.options.xpg_echo = saved;
+    sh.env.options.xpg_echo = false;
+    return try echo(sh, @intCast(sh.frames.items.len - 1), argv) orelse 0;
+}
+
 /// Runs `/bin/test` and `/bin/[` with the builtin's rules.
 fn testTool(sh: *Shell, argv: []const Bytes) Error!u8 {
     assert(argv.len > 0);
@@ -3889,6 +3900,7 @@ const tools = std.StaticStringMap(Tool).initComptime(.{
     .{ "mkfifo", jobs.mkfifo },
     .{ "kill", killTool },
     .{ "pwd", pwdTool },
+    .{ "echo", echoTool },
     .{ "test", testTool },
     .{ "[", testTool },
     .{ "ps", jobs.ps },
