@@ -995,9 +995,10 @@ test "exec: each run starts with fresh globals and fires timers" {
     const source = "text([typeof x, Date.now() > 1.7e12, performance.now() < 1e4]); globalThis.x = 1";
     for (0..2) |_| try host.expectRun(box.js, source, "[\"undefined\",true,true]");
     // A fresh run and its nested run fire timers. The run ends once no promise remains pending,
-    // so the 50 ms timer never prints. A parent and a child Intl realm exceed their 64 MiB tree.
+    // so the 60 s timer never prints, however slow the host runs, as under kcov. A parent and a
+    // child Intl realm exceed their 64 MiB tree.
     const timers =
-        \\setTimeout(() => text('late'), 50)
+        \\setTimeout(() => text('late'), 60_000)
         \\await new Promise((resolve) => setTimeout(resolve, 1))
         \\const child = await tools.js.exec(
         \\  "await new Promise((resolve) => setTimeout(resolve, 1)); text('nested')")
