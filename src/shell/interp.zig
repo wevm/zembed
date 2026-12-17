@@ -4021,7 +4021,7 @@ pub const Shell = struct {
             if (options.builtins and on) if (builtins.find(name)) |b| {
                 sh.special_error = false;
                 sh.bad_write = false;
-                const status = try b(sh, index, argv);
+                const status = try builtins.helpOption(sh, argv) orelse try b(sh, index, argv);
                 if (status) |s| {
                     sh.status = sh.checkWrite(name, s);
                     const frames = sh.frames.items;

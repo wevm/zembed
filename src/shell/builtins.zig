@@ -28,6 +28,8 @@ const enableFn = completion.enable;
 const historyFn = history.builtin;
 const fcFn = history.fc;
 const ulimitFn = @import("ulimit.zig").ulimit;
+const helpFn = @import("help.zig").help;
+pub const helpOption = @import("help.zig").option;
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -57,7 +59,7 @@ const table = std.StaticStringMap(Builtin).initComptime(.{
     .{ "times", times },        .{ "hash", hash },            .{ "jobs", jobs.jobs },
     .{ "kill", kill },          .{ "enable", enableFn },      .{ "caller", caller },
     .{ "dirs", dirstack.dirs }, .{ "pushd", dirstack.pushd }, .{ "popd", dirstack.popd },
-    .{ "help", colon },         .{ "history", historyFn },    .{ "ulimit", ulimitFn },
+    .{ "help", helpFn },        .{ "history", historyFn },    .{ "ulimit", ulimitFn },
     .{ "disown", jobs.disown }, .{ "suspend", colon },        .{ "fc", fcFn },
     .{ "bind", bind.builtin },  .{ "compgen", compgenFn },    .{ "complete", completeFn },
     .{ "compopt", compoptFn },  .{ "logout", exit },          .{ "fg", jobs.foreground },

@@ -22,7 +22,6 @@ oils/brace-expansion/14 stdout
 oils/bugs/19 stdout,files
 oils/bugs/21 stdout,files
 oils/builtin-bash/0 stdout
-oils/builtin-bash/1 stdout,files
 oils/builtin-bracket/27 stdout
 oils/builtin-bracket/30 stdout
 oils/builtin-bracket/31 files
@@ -127,10 +126,6 @@ brush/brush/completion/0 stdout
 brush/brush/completion/1 status,stdout
 brush/brush/external_commands/10 status,stdout
 brush/brush/external_commands/11 stdout
-brush/brush/help/0 stdout
-brush/brush/help/1 stdout
-brush/brush/help/2 stdout
-brush/brush/help/3 stdout
 brush/compat/arguments/77 stdout
 brush/compat/arguments/94 stdout
 brush/compat/arithmetic/36 stdout
@@ -143,9 +138,6 @@ brush/compat/background_jobs/20 refused hang
 brush/compat/basic/6 stdout
 brush/compat/builtins/alias/35 stdout
 brush/compat/builtins/caller/1 status,stdout
-brush/compat/builtins/cd/9 status,stdout
-brush/compat/builtins/cd/15 stdout
-brush/compat/builtins/cd/16 stdout
 brush/compat/builtins/command/9 status,stdout
 brush/compat/builtins/command/38 stdout
 brush/compat/builtins/compgen/23 stdout
@@ -167,8 +159,6 @@ brush/compat/builtins/exit/17 stdout
 brush/compat/builtins/export/22 stdout
 brush/compat/builtins/fc/28 stdout,files
 brush/compat/builtins/fc/29 stdout
-brush/compat/builtins/help/2 status
-brush/compat/builtins/help/4 stdout
 brush/compat/builtins/history/14 stdout
 brush/compat/builtins/history/24 stdout
 brush/compat/builtins/history/67 stdout
@@ -179,7 +169,6 @@ brush/compat/builtins/let/4 stdout
 brush/compat/builtins/let/5 status,stdout
 brush/compat/builtins/let/6 stdout
 brush/compat/builtins/local/3 stdout
-brush/compat/builtins/printf/82 stdout
 brush/compat/builtins/pushd_popd_dirs/17 stdout
 brush/compat/builtins/pwd/2 stdout
 brush/compat/builtins/pwd/3 stdout
@@ -211,7 +200,6 @@ brush/compat/compound_cmds/coproc/28 status,stdout
 brush/compat/compound_cmds/coproc/51 stdout
 brush/compat/compound_cmds/subshell/1 status,stdout
 brush/compat/errors/66 stdout
-brush/compat/errors/68 stdout
 brush/compat/extended_tests/11 stdout
 brush/compat/extended_tests/15 stdout
 brush/compat/functions/9 status,stdout
