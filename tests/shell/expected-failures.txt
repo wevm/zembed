@@ -53,7 +53,6 @@ oils/parse-errors/22 stdout
 oils/pipeline/22 stdout
 oils/posix/10 stdout
 oils/prompt/0 files
-oils/quote/33 stdout
 oils/redirect/27 stdout,files
 oils/regex/16 stdout
 oils/regex/31 stdout

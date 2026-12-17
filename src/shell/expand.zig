@@ -759,7 +759,9 @@ fn ansiNumeric(a: Allocator, o: *std.ArrayList(u8), text: Bytes, at: u32, n: u8)
             } else try utf8(a, o, v);
         },
         'c' => if (i < text.len) {
-            try o.append(a, std.ascii.toUpper(text[i]) ^ 0x40);
+            // bash's ansicstr keeps the low five bits, and `\c?` is DEL.
+            const c = text[i];
+            try o.append(a, if (c == '?') 0x7f else std.ascii.toUpper(c) & 0x1f);
             i += 1;
         } else try o.appendSlice(a, "\\c"),
         else => try o.appendSlice(a, &.{ '\\', n }),
