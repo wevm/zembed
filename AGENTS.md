@@ -31,6 +31,7 @@ zig build budget                   # the sizes of zembed-cell and the wasm again
 zig build spec lab -Dtla2tools=$JAR -Djava=$(which java)   # TLC verdict tables and the lab walks
 zig build mutate -Dtla2tools=$JAR  # plant each recorded bug and require its check to catch it
 zig build mutate -Dpackets=sim-zembed -Dmutate-shard=0/4      # one shard of the sim's planted bugs
+zig build mutate -Dpackets=sim-shell  # the shell sim's planted bugs
 zig build mutants                  # plant each packet's bugs in a copy of the tree against their integration checks
 zig build proofs -Dlean=$(which lean)   # the Lean proof, its planted bugs, and the fuel lab
 zig build test:zig:sdk             # the Zig SDK suite on the default and Node images
@@ -90,6 +91,7 @@ CI runs every row. Use a row to find where the change's tests belong.
 | Uphill metrics or pins | `uphill rules --write`, then `uphill check` | The generated diff and any skipped metrics |
 | The snapshot format (`snapshot.zig`) | `sim`, `fuzz-snapshot --fuzz=10K`, `mutate -Dpackets=sim-zembed` | inputs searched, failures |
 | A parser of outside bytes | its fuzz target with a committed corpus | inputs searched, the oracle |
+| The shell (`src/shell`) | `test:shell:conformance`, `fuzz-shell`, `sim`, `mutate -Dpackets=sim-shell` | cases passing, inputs searched, seeds run |
 | Anything that can change size or speed | `budget`, `cell-metrics` on Linux | the bench table |
 | Markdown | `tidy` | none |
 
@@ -175,6 +177,10 @@ Use these evidence words and no others: proved, model-checked (bounds), compile-
 - **Every check is a property, not an expected output.** Equal runs, equal fuel, the snapshot fixed point, a verified heap, no phantom budget, slices that pause, and refusals at the wrong phase. The `//!` comment of `tests/sim/zembed.zig` lists them.
 - **A failure replays from its seed and commit.** `zig build sim -Dseed=N` prints the trace. CI also runs seeds drawn from the commit hash, as TigerBeetle's VOPR does, and a seed that ever fails joins the gate seeds.
 - **Planted bugs keep the sim honest.** Each `tests/sim/` or `specs/<series>/<chapter>/dst/` table plants bugs in one file, and `tests/sim/zembed_check.sh` must fail on each within `mutate_seeds` seeds.
+
+`tests/sim/shell.zig` simulates the shell's processes and volume, one generated script per seed. Each seed runs a reference that must print what bash 5.3.9 prints, then repeats it under drawn schedules and one failed volume call.
+
+Its root declares `shell_schedule` and `volume_fault`, which `src/shell/jobs.zig` and `src/files/volume.zig` read at comptime, so no shipped build holds the hooks. `shell_sim print` writes the scripts for a bash run, and `tests/sim/shell_check.sh` checks the `sim-shell` tables.
 
 ## Zig rules
 

@@ -974,6 +974,11 @@ pub const Volume = struct {
     /// Reply data lasts until the next call. Names remain valid until volume teardown.
     pub fn apply(self: *Volume, access: Access, r: Request) Error!Reply {
         if (r.time) |time| self.now = time;
+        // A simulation's root may fail a call before it changes anything, as a disk that
+        // fails a write or a mode that changed meanwhile would (tests/sim/shell.zig).
+        if (comptime @hasDecl(@import("root"), "volume_fault")) {
+            if (@import("root").volume_fault.hit(r.op)) |err| return err;
+        }
         if (r.op == .scope) {
             try subset(self.root, access.read, r.a);
             try subset(self.root, access.write, r.b);

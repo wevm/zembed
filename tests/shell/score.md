@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7866/8246 (95.3%). Stderr also matches in 7520.
+Matches bash 5.3: 7867/8246 (95.4%). Stderr also matches in 7521.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 7866/8246 (95.3%). Stderr also matches in 7520.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2564 | 2732 | 93.8% | 2402 |
-| brush | 3477 | 3645 | 95.3% | 3333 |
+| brush | 3478 | 3645 | 95.4% | 3334 |
 | agent | 729 | 736 | 99.0% | 727 |
 | utils | 1096 | 1133 | 96.7% | 1058 |
 
@@ -18,7 +18,7 @@ Matches bash 5.3: 7866/8246 (95.3%). Stderr also matches in 7520.
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | language | 6640 | 6937 | 95.7% | 6376 |
-| process | 311 | 347 | 89.6% | 295 |
+| process | 312 | 347 | 89.9% | 296 |
 | interactive | 492 | 524 | 93.8% | 431 |
 | filesystem | 264 | 274 | 96.3% | 259 |
 | external | 159 | 164 | 96.9% | 159 |
@@ -150,7 +150,6 @@ Matches bash 5.3: 7866/8246 (95.3%). Stderr also matches in 7520.
 | brush/compat/builtins/readonly | 8 | 9 | 88.8% | 8 |
 | brush/compat/builtins/test | 47 | 48 | 97.9% | 47 |
 | brush/compat/builtins/times | 2 | 3 | 66.6% | 2 |
-| brush/compat/builtins/trap | 121 | 122 | 99.1% | 120 |
 | brush/compat/builtins/type | 26 | 27 | 96.2% | 26 |
 | brush/compat/builtins/wait | 16 | 17 | 94.1% | 16 |
 | brush/compat/compound_cmds/subshell | 8 | 9 | 88.8% | 8 |
@@ -243,6 +242,7 @@ Matches bash 5.3: 7866/8246 (95.3%). Stderr also matches in 7520.
 | brush/compat/builtins/mapfile | 41 | 41 | 100.0% | 41 |
 | brush/compat/builtins/ps4 | 2 | 2 | 100.0% | 1 |
 | brush/compat/builtins/set | 41 | 41 | 100.0% | 40 |
+| brush/compat/builtins/trap | 122 | 122 | 100.0% | 121 |
 | brush/compat/builtins/true_false | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/typeset | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/ulimit | 32 | 32 | 100.0% | 32 |

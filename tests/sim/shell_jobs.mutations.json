@@ -1,0 +1,30 @@
+{
+  "about": "Planted bugs in src/shell/jobs.zig that tests/sim/shell.zig must catch. tools/mutate.zig applies one at a time to a copy and requires tests/sim/shell_check.sh to fail.",
+  "file": "src/shell/jobs.zig",
+  "code": [
+    {
+      "id": "wait_skips_running",
+      "breaks": "expected: a wait for all children returns only once each ended",
+      "find": "            if (c.state != .done) {\n                if (!p.any) return null;",
+      "replace": "            if (c.state != .done) {\n                if (!p.any) continue;"
+    },
+    {
+      "id": "wake_latest",
+      "breaks": "expected: the sleep that ends first wakes first",
+      "find": "p.state.sleep < first.?.state.sleep",
+      "replace": "p.state.sleep > first.?.state.sleep"
+    },
+    {
+      "id": "wait_ended_status",
+      "breaks": "equal runs: a wait for a job that ended before it started returns the job's status",
+      "find": "        return if (status != 0 and !o.any) status else found.status;",
+      "replace": "        return status;"
+    },
+    {
+      "id": "reap_leaks",
+      "breaks": "no leaks: a reaped child is freed",
+      "find": "        _ = k.procs.orderedRemove(i);\n        free(k, p);\n        return;",
+      "replace": "        _ = k.procs.orderedRemove(i);\n        return;"
+    }
+  ]
+}

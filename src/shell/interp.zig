@@ -53,8 +53,10 @@ pub const Out = struct {
     pipe: bool = false,
     /// The write end of a kernel pipe, which the kernel frees.
     shared: bool = false,
-    /// A write to /dev/full failed since the command started.
+    /// A write to /dev/full or to a file failed since the command started.
     failed: bool = false,
+    /// The `strerror` text of the failed write.
+    reason: Bytes = "No space left on device",
 };
 
 /// The long options bash accepts at invocation.
@@ -380,7 +382,7 @@ const Program = struct {
     ret: bool = false,
     /// A sourced file ran its RETURN trap and ends.
     returned: bool = false,
-    /// The PIPESTATUS a trap restores when it ends.
+    /// The PIPESTATUS a trap restores when it ends, which the program owns.
     pipestatus: []const u8 = &.{},
     /// A sourced file's name and the line of the `source` command.
     file: Bytes = "",
@@ -545,6 +547,16 @@ fn ioMessage(err: Error) Bytes {
     };
 }
 
+/// Whether `err` is a failed volume call, which no message reported yet.
+fn unreported(err: Error) bool {
+    return switch (err) {
+        error.Storage, error.Denied, error.InvalidPath, error.NotFound, error.Unsupported => true,
+        error.NotDirectory, error.IsDirectory, error.NotEmpty, error.Exists, error.Loop => true,
+        error.InvalidText, error.InvalidRange => true,
+        else => false,
+    };
+}
+
 pub const Shell = struct {
     gpa: Allocator,
     temp: std.heap.FixedBufferAllocator,
@@ -661,7 +673,13 @@ pub const Shell = struct {
                 if (o.data.items.len + bytes.len > 64 << 20) return error.Limit;
                 try o.data.appendSlice(sh.gpa, bytes);
             },
-            .file => _ = sh.fileOp(.append, o.path, bytes) catch {},
+            .file => _ = sh.fileOp(.append, o.path, bytes) catch |e| switch (e) {
+                error.OutOfMemory, error.Limit => return e,
+                else => {
+                    o.failed = true;
+                    o.reason = ioMessage(e);
+                },
+            },
         }
     }
 
@@ -1635,6 +1653,7 @@ pub const Shell = struct {
                 if (p.kind == .trap) {
                     sh.pipestatus.clearRetainingCapacity();
                     sh.pipestatus.appendSlice(sh.gpa, p.pipestatus) catch {};
+                    sh.gpa.free(p.pipestatus);
                 }
                 p.arena.deinit();
                 sh.gpa.destroy(p.arena);
@@ -2195,12 +2214,24 @@ pub const Shell = struct {
             },
             else => {
                 const special = err == error.Redirect and try sh.namesSpecial();
+                if (unreported(err)) sh.reportFailure(err);
                 sh.status = 1;
                 sh.pop();
                 // POSIX ends a non-interactive shell when a special builtin's redirection fails.
                 if (special) sh.unwind = .{ .kind = .exit };
             },
         }
+    }
+
+    /// Reports a volume call that failed inside a command which did not report it, as a
+    /// utility reports a failed call with its `strerror` text.
+    fn reportFailure(sh: *Shell, err: Error) void {
+        assert(sh.frames.items.len > 0);
+        assert(unreported(err));
+        const f = sh.topFrame();
+        const argv: []const Bytes = if (f.kind == .exec) f.kind.exec.argv orelse &.{} else &.{};
+        if (argv.len == 0) return sh.report("{s}", .{ioMessage(err)});
+        sh.report("{s}: {s}", .{ argv[0], ioMessage(err) });
     }
 
     /// Whether the command of the top frame names a special builtin in a non-interactive
@@ -2563,7 +2594,8 @@ pub const Shell = struct {
         try sh.pushProgram(copy, .trap);
         sh.trap_depth += 1;
         const prog = &sh.topFrame().kind.program;
-        prog.pipestatus = try prog.arena.allocator().dupe(u8, sh.pipestatus.items);
+        // The program's arena resets after each command, so the copy lives on the heap.
+        prog.pipestatus = try sh.gpa.dupe(u8, sh.pipestatus.items);
         sh.topFrame().kind.program.status = sh.status;
         assert(sh.topFrame().kind == .program);
     }
@@ -3070,7 +3102,9 @@ pub const Shell = struct {
     /// Writes a whole file, or appends to it, as a command's output file. Device paths
     /// name the shell's descriptors.
     pub fn writePath(sh: *Shell, path: Bytes, data: Bytes, append: bool) Error!void {
-        assert(path.len > 0);
+        assert(sh.frames.items.len <= max_frames);
+        // An empty name names no file, as `tee ''` finds.
+        if (path.len == 0) return error.NotFound;
         if (std.mem.eql(u8, path, "/dev/null")) return;
         if (devFd(path)) |fd| {
             if (fd >= max_fd) return error.NotFound;
@@ -3961,7 +3995,7 @@ pub const Shell = struct {
         return sh.external(index, argv);
     }
 
-    /// Reports a builtin's failed write to /dev/full, as bash's sh_chkwrite does. The
+    /// Reports a command's failed write to /dev/full or a file, as bash's sh_chkwrite does. The
     /// builtin then fails, except pushd and popd, which ignore the status of their listing.
     fn checkWrite(sh: *Shell, name: Bytes, status: u8) u8 {
         assert(sh.frames.items.len <= max_frames);
@@ -3978,10 +4012,10 @@ pub const Shell = struct {
                 return 1;
             },
         };
-        if (o.kind != .full or !o.failed) return status;
+        if (!o.failed) return status;
         o.failed = false;
         if (status != 0) return status;
-        sh.report("{s}: write error: No space left on device", .{name});
+        sh.report("{s}: write error: {s}", .{ name, o.reason });
         const listing = std.mem.eql(u8, name, "pushd") or std.mem.eql(u8, name, "popd");
         return if (listing) 0 else 1;
     }
@@ -4274,8 +4308,11 @@ pub const Shell = struct {
         // A utility may not read the input a shell reads its program from, so it leaves it.
         const in = sh.input();
         const pos: u32 = if (in) |i| i.pos else 0;
-        defer if (in) |i| if (i.feed) {
-            i.pos = pos;
+        // A redirection's input dies with the command's frame, which `finish` pops before
+        // this runs, so the check reads `feed` while the frame lives.
+        const feed = if (in) |i| i.feed else false;
+        defer if (feed) {
+            in.?.pos = pos;
         };
         if (std.mem.eql(u8, name, "cat")) {
             for (args) |arg| {
@@ -4320,7 +4357,7 @@ pub const Shell = struct {
         };
         try sh.write(1, result.stdout);
         try sh.write(2, result.stderr);
-        sh.finish(result.status);
+        sh.finish(sh.checkWrite(name, result.status));
     }
 
     fn callFunction(sh: *Shell, index: u32, f: Function, argv: []const Bytes) Error!void {

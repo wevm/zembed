@@ -941,6 +941,40 @@ pub fn build(b: *std.Build) void {
         }
     }
 
+    // The shell's simulation (tests/sim/shell.zig): its root declares the schedule and fault
+    // hooks of src/shell/jobs.zig and src/files/volume.zig, which no shipped root declares. It
+    // runs beside the zembed sim over the same seed options, and its planted bugs join
+    // `mutate` as `sim-shell`.
+    {
+        const ShellSim = struct { seeds: u64, gate_seeds: u64, mutate_seeds: u64, tables: []const []const u8 };
+        const shell_sim: ShellSim = .{ .seeds = 2000, .gate_seeds = 200, .mutate_seeds = 200, .tables = &.{
+            "tests/sim/shell_jobs",
+            "tests/sim/shell_interp",
+        } };
+        const sim_volume = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig") });
+        const exe = b.addExecutable(.{ .name = "shell_sim", .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sim/shell.zig"),
+            .target = b.graph.host,
+            .optimize = sim_mode,
+            .imports = &.{
+                .{ .name = "shell", .module = shellModule(b, sim_volume) },
+                .{ .name = "files", .module = sim_volume },
+            },
+        }) });
+        check.dependOn(&exe.step);
+        const run = b.addRunArtifact(exe);
+        run.addArg(b.fmt("{d}", .{sim_seed orelse 0}));
+        run.addArg(b.fmt("{d}", .{sim_seeds orelse if (sim_seed != null) 1 else if (full) shell_sim.seeds else shell_sim.gate_seeds}));
+        sim_step.dependOn(&parallel(run).step);
+        if (selected(only_packets, "sim-shell")) {
+            var offset: u32 = 0;
+            for (shell_sim.tables) |table| {
+                const shell_check: []const []const u8 = &.{ "tests/sim/shell_check.sh", b.graph.zig_exe, "0", b.fmt("{d}", .{shell_sim.mutate_seeds}) };
+                offset += plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = shell_check, .after = &.{}, .shard = mutate_shard, .clean = offset == 0, .offset = offset });
+            }
+        }
+    }
+
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.
     const budget_cell = if (target.query.isNative()) diff_zembed else cross: {
         const backend = jsCellModule(b, target, .ReleaseSafe, realm_stored);

@@ -511,7 +511,8 @@ fn grepArgs(c: *Ctx, args: []const Bytes, o: *GrepOptions) Error!void {
     var i: u32 = 1;
     while (i < args.len) : (i += 1) {
         const arg = args[i];
-        if (dash or (arg.len > 0 and arg[0] != '-')) {
+        // An empty argument is a pattern or a path, as `git grep ''` matches every line.
+        if (dash or arg.len == 0 or arg[0] != '-') {
             if (!dash and o.pattern == null) o.pattern = arg else try o.paths.append(c.a, arg);
         } else if (eq(arg, "--")) {
             dash = true;

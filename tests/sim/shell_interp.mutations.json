@@ -1,0 +1,24 @@
+{
+  "about": "Planted bugs in src/shell/interp.zig that tests/sim/shell.zig must catch. tools/mutate.zig applies one at a time to a copy and requires tests/sim/shell_check.sh to fail.",
+  "file": "src/shell/interp.zig",
+  "code": [
+    {
+      "id": "write_failure_dropped",
+      "breaks": "reported faults: a failed write to a file fails its command with a message",
+      "find": "                    o.failed = true;\n                    o.reason = ioMessage(e);",
+      "replace": "                    o.reason = ioMessage(e);"
+    },
+    {
+      "id": "volume_failure_silent",
+      "breaks": "reported faults: a failed volume call inside a command reports its strerror text",
+      "find": "                if (unreported(err)) sh.reportFailure(err);\n",
+      "replace": ""
+    },
+    {
+      "id": "trap_pipestatus_in_arena",
+      "breaks": "no leaks: a trap restores PIPESTATUS from memory that outlives each command",
+      "find": "        prog.pipestatus = try sh.gpa.dupe(u8, sh.pipestatus.items);",
+      "replace": "        prog.pipestatus = try prog.arena.allocator().dupe(u8, sh.pipestatus.items);"
+    }
+  ]
+}

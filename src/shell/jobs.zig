@@ -36,6 +36,10 @@ const quantum: u32 = 4096;
 const quantum_ns: i64 = 10_000_000;
 /// The scratch bytes a job's commands use, at most. A utility's buffers come from the heap.
 const job_scratch: u32 = 2 << 20;
+/// A simulation's root module declares `shell_schedule` to pick the next process and the
+/// steps it takes before it yields (tests/sim/shell.zig). No shipped root declares it, so
+/// shipped builds keep the fixed order.
+const sim = @hasDecl(@import("root"), "shell_schedule");
 
 /// What a process does now.
 pub const State = union(enum) {
@@ -469,6 +473,7 @@ pub fn schedule(sh: *Shell) Error!void {
 fn pick(k: *Kernel, current: *Proc) ?*Proc {
     assert(k.procs.items.len > 0);
     assert(k.procs.items[0].pid == main_pid);
+    if (comptime sim) if (pickDrawn(k)) |p| return p;
     // A wait that reaped `current` freed it, so it is read only while the list holds it.
     for (k.procs.items) |p| {
         if (p == current and p.state == .run) return p;
@@ -477,6 +482,23 @@ fn pick(k: *Kernel, current: *Proc) ?*Proc {
         if (p.state == .run) return p;
     }
     return null;
+}
+
+/// The runnable process a simulation's schedule draws, as any order of ready processes is
+/// one a machine may run. Null keeps the fixed order.
+fn pickDrawn(k: *Kernel) ?*Proc {
+    assert(k.procs.items.len > 0);
+    var ready_count: u32 = 0;
+    for (k.procs.items) |p| ready_count += @intFromBool(p.state == .run);
+    if (ready_count == 0) return null;
+    var n = @import("root").shell_schedule.pick(ready_count) orelse return null;
+    assert(n < ready_count);
+    for (k.procs.items) |p| {
+        if (p.state != .run) continue;
+        if (n == 0) return p;
+        n -= 1;
+    }
+    unreachable;
 }
 
 fn wakeEarliest(k: *Kernel) bool {
@@ -671,6 +693,19 @@ pub fn preempt(sh: *Shell) void {
     if (p.state != .run) return;
     assert(p.steps < quantum);
     p.steps += 1;
+    if (comptime sim) {
+        // A drawn quantum counts as virtual time in proportion to the steps it took.
+        const limit: u32 = @import("root").shell_schedule.quantum();
+        assert(limit > 0);
+        assert(limit <= quantum);
+        if (p.steps < limit) return;
+        const used = p.steps;
+        p.steps = 0;
+        if (!others(sh.kernel.?, p)) return;
+        sh.now +|= @divTrunc(quantum_ns * used, quantum);
+        p.state = .{ .sleep = sh.now };
+        return;
+    }
     if (p.steps < quantum) return;
     p.steps = 0;
     if (!others(sh.kernel.?, p)) return;

@@ -241,7 +241,6 @@ brush/compat/builtins/suspend/0 stdout
 brush/compat/builtins/suspend/1 stdout
 brush/compat/builtins/test/2 stdout
 brush/compat/builtins/times/2 stdout
-brush/compat/builtins/trap/19 stdout
 brush/compat/builtins/type/20 stdout
 brush/compat/builtins/unset/11 stdout
 brush/compat/builtins/unset/15 stdout
