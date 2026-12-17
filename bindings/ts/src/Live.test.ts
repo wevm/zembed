@@ -63,6 +63,7 @@ function journal(options: { later?: boolean } = {}) {
 
 const append = { bytes: encoder.encode('B'), id: 'b', op: 'append', path: '/w/log' } as const
 const read = { bytes: new Uint8Array(), id: 'read', op: 'read', path: '/w/log' } as const
+const decided = { append: false, binding: true, epoch: true, exact: false, revision: true }
 
 describe('claim', () => {
   test('fences older claims and replays a saved reply after a peer writes', async () => {
@@ -108,6 +109,8 @@ describe('claim', () => {
     ])
     await box.close()
     await expect(second.execute(read)).rejects.toMatchObject({ code: 'closed' })
+    // Closing a session after its sandbox closed releases nothing twice.
+    second.close()
   })
 
   test('bounds a claim by the view, the path and the cap before the worker runs', async () => {
@@ -158,6 +161,34 @@ describe('claim', () => {
       'append b /log',
       'append b /log',
     ])
+  })
+
+  test('maps worker refusals, malformed replies and malformed requests', async () => {
+    expect(() => live({ binding, maxBytes: 0, worker: journal().worker })).toThrow(TypeError)
+    expect(() => live({ binding: null!, maxBytes: 4, worker: journal().worker })).toThrow(TypeError)
+    let fault: () => Live.Reply = () => ({ bytes: encoder.encode('A'), revision: 1 })
+    const worker: Live.Worker = { binding: () => binding, claim: () => 1, execute: () => fault() }
+    await using box = await Sandbox.create({
+      tools: [fs({ mounts: { '/w': live({ binding, maxBytes: 16, worker }) } })],
+    })
+    const session = await box.fs.claim('/w')
+    fault = () => {
+      throw Object.assign(new Error('lost'), { code: 'uncertain' })
+    }
+    await expect(session.execute(read)).rejects.toMatchObject({ code: 'uncertain' })
+    fault = () => {
+      throw new Error('socket closed')
+    }
+    await expect(session.execute(read)).rejects.toMatchObject({ code: 'unavailable' })
+    fault = () => ({ bytes: 'A' as never, revision: 1 })
+    await expect(session.execute(read)).rejects.toMatchObject({ code: 'unavailable' })
+    await expect(session.execute({ ...read, bytes: 'A' as never })).rejects.toMatchObject({
+      code: 'invalid',
+    })
+    session.close()
+    session.close()
+    await expect(session.bulk([read])).rejects.toMatchObject({ code: 'closed' })
+    await expect(Live.decide({ ...decided, record: 'gone' as never })).rejects.toThrow(TypeError)
   })
 })
 
