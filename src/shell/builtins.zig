@@ -2173,7 +2173,7 @@ fn declareOne(
     const empty_sub = std.mem.find(u8, arg, "[]") != null and std.mem.findScalar(u8, arg, '[') ==
         std.mem.find(u8, arg, "[]");
     const subscripted: ?u32 = if (std.mem.findScalar(u8, name, '[')) |k| @intCast(k) else null;
-    if (subscripted != null and eql(builtin, "export")) {
+    if (subscripted != null and (eql(builtin, "export") or eql(builtin, "readonly"))) {
         fail(sh, builtin, "`{s}': not a valid identifier", .{name});
         return 1;
     }
