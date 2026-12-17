@@ -1733,7 +1733,9 @@ pub const Shell = struct {
                 // PIPESTATUS holds the status of the last simple command, which a pipeline
                 // replaces with its list when it ends.
                 const kind = x.cmd.kind;
-                const single = kind == .simple or kind == .arith or kind == .cond;
+                // A subshell reports one status, its process's, as bash's waitchld records it.
+                const single = kind == .simple or kind == .arith or kind == .cond or
+                    kind == .subshell;
                 if (single and sh.unwind == null) {
                     sh.pipestatus.clearRetainingCapacity();
                     sh.pipestatus.append(sh.gpa, sh.status) catch {};
