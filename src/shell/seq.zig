@@ -278,6 +278,10 @@ fn write(sh: *Shell, plan: Plan) Error!u8 {
     var out: std.ArrayList(u8) = .empty;
     var n = plan.first.scaled(places).?;
     const step = plan.step.scaled(places).?;
+    const plain = plan.format == null and places == 0 and width == 0;
+    if (plain and step == 1 and n >= 0 and std.mem.eql(u8, plan.separator, "\n")) {
+        return countUp(sh, @intCast(n), count);
+    }
     var written: u64 = 0;
     var i: u128 = 0;
     while (i < count) : (i += 1) {
@@ -303,6 +307,52 @@ fn write(sh: *Shell, plan: Plan) Error!u8 {
         }
     }
     assert(out.items.len == 0);
+    try sh.write(1, "\n");
+    return 0;
+}
+
+/// Writes `count` integers from `first` up by one, each on its own line, from a decimal
+/// counter incremented in place. It flushes at the same 4 KiB marks as `write`.
+fn countUp(sh: *Shell, first: u128, count: u128) Error!u8 {
+    assert(count > 0);
+    assert(first <= std.math.maxInt(u128) - count);
+    var digits: [48]u8 = undefined;
+    var start: usize = digits.len - std.fmt.count("{d}", .{first});
+    _ = std.fmt.bufPrint(digits[start..], "{d}", .{first}) catch unreachable;
+    var buf: [4096 + digits.len + 1]u8 = undefined;
+    var len: usize = 0;
+    var written: u64 = 0;
+    var i: u128 = 0;
+    while (i < count) : (i += 1) {
+        if (i > 0) {
+            buf[len] = '\n';
+            len += 1;
+            var k = digits.len;
+            while (k > start) {
+                k -= 1;
+                if (digits[k] != '9') {
+                    digits[k] += 1;
+                    break;
+                }
+                digits[k] = '0';
+            } else {
+                start -= 1;
+                digits[start] = '1';
+            }
+        }
+        const number = digits[start..];
+        @memcpy(buf[len..][0..number.len], number);
+        len += number.len;
+        if (len < 4096 and i + 1 < count) continue;
+        written += len;
+        try sh.write(1, buf[0..len]);
+        len = 0;
+        if (sh.signal == 13) return 141;
+        if (written > max_out) {
+            try sh.write(2, "seq: output limit reached\n");
+            return 1;
+        }
+    }
     try sh.write(1, "\n");
     return 0;
 }
