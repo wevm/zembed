@@ -92,7 +92,6 @@ brush/compat/arithmetic/36 stdout
 brush/compat/arithmetic/42 status,stdout
 brush/compat/arrays/46 stdout
 brush/compat/arrays/52 stdout
-brush/compat/assignments/6 stdout
 brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang
 brush/compat/basic/6 stdout
@@ -202,8 +201,6 @@ brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout
 brush/compat/word_expansion/params/39 stdout
 brush/compat/word_expansion/params/65 stdout
-brush/compat/word_expansion/tilde/3 stdout
-brush/compat/word_expansion/tilde/6 stdout
 agent/procs/20 stdout
 agent/text/50 stdout
 agent/text/52 stdout

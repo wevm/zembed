@@ -355,7 +355,8 @@ fn tilde(e: *Expander, t: *WordTask) Error!bool {
     const raw = t.raw;
     assert(raw[t.i] == '~');
     var j = t.i + 1;
-    while (j < raw.len and raw[j] != '/' and !(t.assign and raw[j] == ':')) : (j += 1) {
+    // bash's tilde_additional_suffixes end a prefix at a colon in any word.
+    while (j < raw.len and raw[j] != '/' and raw[j] != ':') : (j += 1) {
         if (!isNameChar(raw[j]) and raw[j] != '+' and raw[j] != '-' and raw[j] != '.') {
             try bld(e, t.out).add(e.a, "~", 0);
             t.i += 1;
@@ -369,12 +370,29 @@ fn tilde(e: *Expander, t: *WordTask) Error!bool {
         if (std.mem.eql(u8, user, "+")) break :blk e.sh.scalar("PWD");
         if (std.mem.eql(u8, user, "-")) break :blk e.sh.scalar("OLDPWD");
         if (std.mem.eql(u8, user, "root")) break :blk "/root";
-        break :blk null;
+        break :blk stacked(e.sh, user);
     };
     try bld(e, t.out).add(e.a, dir orelse raw[t.i..j], quoted);
     t.i = j;
     assert(t.i <= raw.len);
     return false;
+}
+
+/// The directory stack entry `~N`, `~+N` or `~-N` names, or null past the stack, as
+/// bash's get_dirstack_from_string reads it. Entry 0 is the working directory.
+fn stacked(sh: *Shell, user: Bytes) ?Bytes {
+    assert(user.len > 0);
+    assert(sh.env.dirs.items.len <= max_len);
+    const from_bottom = user[0] == '-';
+    const digits = if (user[0] == '+' or user[0] == '-') user[1..] else user;
+    if (digits.len == 0) return null;
+    const n = std.fmt.parseInt(u32, digits, 10) catch return null;
+    const dirs = sh.env.dirs.items;
+    const total: u32 = @intCast(dirs.len + 1);
+    if (n >= total) return null;
+    const entry = if (from_bottom) total - 1 - n else n;
+    if (entry == 0) return sh.env.cwd;
+    return dirs[dirs.len - entry];
 }
 
 fn findSub(e: *const Expander, text: Bytes) Bytes {
