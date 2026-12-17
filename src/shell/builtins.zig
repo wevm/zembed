@@ -978,7 +978,13 @@ fn eval(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var args = argv[1..];
-    if (args.len > 0 and eql(args[0], "--")) args = args[1..];
+    if (args.len > 0 and eql(args[0], "--")) {
+        args = args[1..];
+    } else if (args.len > 0 and args[0].len > 1 and args[0][0] == '-') {
+        fail(sh, "eval", "{s}: invalid option", .{args[0][0..2]});
+        sh.usage("eval: usage: eval [arg ...]", .{});
+        return 2;
+    }
     if (args.len == 0) return 0;
     const text = try std.mem.join(sh.alloc(), " ", args);
     sh.status = 0;
@@ -990,14 +996,34 @@ fn source(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     var args = argv[1..];
-    if (args.len > 0 and eql(args[0], "--")) args = args[1..];
+    // bash 5.3's `-p PATH` searches PATH's replacement and never the current directory.
+    var search: ?Bytes = null;
+    for (0..argv.len) |_| {
+        if (args.len == 0 or args[0].len < 2 or args[0][0] != '-') break;
+        if (eql(args[0], "--")) {
+            args = args[1..];
+            break;
+        }
+        if (!eql(args[0], "-p") or args.len < 2) {
+            fail(sh, argv[0], "{s}: invalid option", .{args[0][0..2]});
+            sh.usage("{s}: usage: {s} [-p path] filename [arguments]", .{ argv[0], argv[0] });
+            return 2;
+        }
+        search = args[1];
+        args = args[2..];
+    }
     if (args.len == 0) {
         fail(sh, argv[0], "filename argument required", .{});
-        sh.usage("{s}: usage: {s} filename [arguments]", .{ argv[0], argv[0] });
+        sh.usage("{s}: usage: {s} [-p path] filename [arguments]", .{ argv[0], argv[0] });
         return 2;
     }
     const a = sh.alloc();
-    const text = sh.readPath(a, args[0]) catch {
+    const path = try sourcePath(sh, args[0], search) orelse {
+        fail(sh, argv[0], "{s}: file not found", .{args[0]});
+        sh.special_error = true;
+        return 1;
+    };
+    const text = sh.readPath(a, path) catch {
         fail(sh, args[0], "No such file or directory", .{});
         sh.special_error = true;
         return 1;
@@ -1021,9 +1047,31 @@ fn source(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const line = sh.line;
     try sh.pushProgram(text, .source);
     const p = &sh.frames.items[sh.frames.items.len - 1].kind.program;
-    p.file = args[0];
+    p.file = path;
     p.line = line;
     return null;
+}
+
+/// Returns the file `.` reads for `name`: the first file in a PATH directory, as bash's
+/// find_path_file finds it, or else `name` itself outside POSIX mode and without `-p`.
+fn sourcePath(sh: *Shell, name: Bytes, search: ?Bytes) Error!?Bytes {
+    assert(name.len <= std.math.maxInt(u32));
+    assert(sh.frames.items.len <= interp.max_frames);
+    if (std.mem.findScalar(u8, name, '/') != null) return name;
+    if (search == null and !sh.env.options.sourcepath) return name;
+    const fallback: ?Bytes = if (search == null and !sh.env.options.posix) name else null;
+    const dirs = search orelse sh.scalar("PATH") orelse return fallback;
+    const a = sh.alloc();
+    var it = std.mem.splitScalar(u8, dirs, ':');
+    for (0..dirs.len + 1) |_| {
+        const entry = it.next() orelse break;
+        const dir = if (entry.len == 0) "." else entry;
+        const sep: Bytes = if (dir[dir.len - 1] == '/') "" else "/";
+        const full = try a.print("{s}{s}{s}", .{ dir, sep, name });
+        const st = sh.stat(a, full) orelse continue;
+        if (!st.whole) return full;
+    }
+    return fallback;
 }
 
 pub fn setPwd(sh: *Shell, resolved: Bytes) Error!void {
