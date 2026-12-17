@@ -511,6 +511,8 @@ pub const Lexer = struct {
     /// The next word may be `NAME=(...)`: where it may assign, or as an argument of a
     /// declaration builtin, as bash's parser sets PST_ASSIGNOK.
     array_ok: bool = false,
+    /// `@(...)` and the other extended patterns are words, as `shopt -s extglob` makes them.
+    extglob: bool = true,
 
     fn blank(self: *Lexer) void {
         assert(self.i <= self.src.len);
@@ -644,7 +646,8 @@ pub const Lexer = struct {
         var i = start;
         while (i < src.len) {
             const c = src[i];
-            if (c == '(' and i > start and std.mem.findScalar(u8, "@!?*+", src[i - 1]) != null) {
+            const ext = self.extglob and i > start;
+            if (c == '(' and ext and std.mem.findScalar(u8, "@!?*+", src[i - 1]) != null) {
                 i = try balanced(src, i);
                 continue;
             }
@@ -941,6 +944,7 @@ pub const Parser = struct {
             const b = p.top();
             p.lex.assign_ok = !b.building or commandPosition(b);
             p.lex.array_ok = p.lex.assign_ok or declares(b);
+            p.lex.extglob = p.extglob;
             const tok = try p.take();
             p.lex.assign_ok = false;
             p.lex.array_ok = false;

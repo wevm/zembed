@@ -341,6 +341,13 @@ const Compiler = struct {
         c.lex.i += 1;
         try c.ops.append(c.arena, .{ .kind = .bracket, .name = tok.text, .at = tok.at });
         assert(c.ops.items.len > 0);
+        // A blank subscript reads as index 0, as bash's expr_streval reads `a[ ]`.
+        const blanks = std.mem.indexOfNone(u8, src[c.lex.i..], " \t") orelse 0;
+        if (blanks > 0 and c.lex.i + blanks < src.len and src[c.lex.i + blanks] == ']') {
+            try c.emit(.{ .op = .push, .value = 0, .at = c.lex.i });
+            c.lex.i += @intCast(blanks);
+            return false;
+        }
         return true;
     }
 
