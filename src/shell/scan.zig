@@ -199,3 +199,44 @@ pub fn after(hay: []const u8, floor: u32, at: u32, byte: u8) u32 {
     assert(pos == floor);
     return floor;
 }
+
+/// Successive offsets in `hay` that hold `one` or `two`, found a vector at a time, so a
+/// split on short fields costs one compare per vector instead of one search per field.
+pub const Marks = struct {
+    hay: []const u8,
+    one: u8,
+    two: u8,
+    /// The offset of the block `mask` describes.
+    base: u32 = 0,
+    /// The offset of the next block to load.
+    pos: u32 = 0,
+    mask: Bits = 0,
+
+    /// The next offset that holds either byte, or null past the end.
+    pub fn next(m: *Marks) ?u32 {
+        assert(m.hay.len <= max_len);
+        assert(m.pos <= m.hay.len);
+        for (0..m.hay.len / lanes + 2) |_| {
+            if (m.mask != 0) {
+                const at = m.base + @ctz(m.mask);
+                m.mask &= m.mask - 1;
+                return at;
+            }
+            if (m.pos == m.hay.len) return null;
+            m.base = m.pos;
+            if (vectors and m.pos + lanes <= m.hay.len) {
+                const a: Block = m.hay[m.pos..][0..lanes].*;
+                const hits = (a == @as(Block, @splat(m.one))) | (a == @as(Block, @splat(m.two)));
+                m.mask = @bitCast(hits);
+                m.pos += lanes;
+                continue;
+            }
+            const n: u32 = @intCast(@min(lanes, m.hay.len - m.pos));
+            for (m.hay[m.pos..][0..n], 0..) |c, i| {
+                if (c == m.one or c == m.two) m.mask |= @as(Bits, 1) << @intCast(i);
+            }
+            m.pos += n;
+        }
+        unreachable;
+    }
+};

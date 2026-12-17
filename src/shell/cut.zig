@@ -6,6 +6,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
+const scan = @import("scan.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -13,6 +14,8 @@ const Error = interp.Error;
 const max_len = std.math.maxInt(u32);
 /// The most ranges one list holds.
 const max_spans = 256;
+/// The bytes a file read asks the volume for at once, which stay in cache between requests.
+const chunk_bytes = 128 << 10;
 /// The end of an open range, as `3-`.
 const open_end = std.math.maxInt(u32);
 
@@ -58,11 +61,17 @@ pub fn cut(sh: *Shell, argv: []const Bytes) Error!u8 {
     const files: []const Bytes = if (o.files.len == 0) &.{"-"} else o.files;
     for (files) |path| {
         const stdin = std.mem.eql(u8, path, "-");
-        const data = if (stdin) sh.takeInput() else sh.readPath(a, path) catch |e| {
+        var job: Job = .{ .a = a, .o = &o, .r = &r, .chars = utf8(sh) };
+        if (!stdin) if (sh.volumeFile(a, path)) |full| {
+            try job.chunks(sh, full);
+            try sh.write(1, job.out.items);
+            continue;
+        };
+        // The borrowed bytes stay valid until the volume changes, after the job ends.
+        const data = if (stdin) sh.takeInput() else sh.viewPath(a, path) catch |e| {
             status = builtins.toolError(sh, "cut", path, e);
             continue;
         };
-        var job: Job = .{ .a = a, .o = &o, .r = &r, .chars = utf8(sh) };
         try job.lines(data);
         try sh.write(1, job.out.items);
     }
@@ -240,6 +249,11 @@ const Job = struct {
     fn lines(j: *Job, data: Bytes) Error!void {
         assert(data.len <= max_len);
         assert(j.r.len <= max_spans);
+        const d = j.o.delimiter orelse "\t";
+        const delimiter: u8 = if (d.len == 0) 0 else d[0];
+        if (j.o.mode == .fields and !j.o.blanks and delimiter != j.o.end) {
+            return j.splitFields(data, delimiter);
+        }
         var rest = data;
         while (rest.len > 0) {
             const line, rest = std.mem.cutScalar(u8, rest, j.o.end) orelse .{ rest, "" };
@@ -271,6 +285,92 @@ const Job = struct {
             at = end;
         }
         return true;
+    }
+
+    /// Appends the selected fields of every line of `data`, as `fields` does line by line,
+    /// from one vector pass over its delimiters and line ends.
+    fn splitFields(j: *Job, data: Bytes, delimiter: u8) Error!void {
+        assert(data.len <= max_len);
+        assert(j.o.mode == .fields);
+        const end = j.o.end;
+        const sep: Bytes = j.o.output orelse &.{delimiter};
+        // The fields below 64 that the list selects, one bit each.
+        var low: u64 = 0;
+        for (1..64) |i| if (j.r.selected(@intCast(i))) {
+            low |= @as(u64, 1) << @intCast(i);
+        };
+        var marks: scan.Marks = .{ .hay = data, .one = delimiter, .two = end };
+        var line: u32 = 0;
+        var field: u32 = 0;
+        var index: u32 = 1;
+        var first = true;
+        var split = false;
+        try j.reserve(data.len + 1);
+        for (0..data.len + 2) |_| {
+            const at = marks.next() orelse @as(u32, @intCast(data.len));
+            const ends = at == data.len or data[at] == end;
+            if (ends and at == data.len and line == data.len) break;
+            if (!ends) split = true;
+            const picked = if (index < 64) low >> @intCast(index) & 1 != 0 else j.r.selected(index);
+            if (!ends or split) if (picked) {
+                if (!first) try j.out.appendSlice(j.a, sep);
+                first = false;
+                try j.out.appendSlice(j.a, data[field..at]);
+            };
+            index += 1;
+            field = at + 1;
+            if (!ends) continue;
+            if (!split and !j.o.only) try j.out.appendSlice(j.a, data[line..at]);
+            if (split or !j.o.only) try j.out.append(j.a, end);
+            if (at == data.len) break;
+            line = at + 1;
+            field = line;
+            index = 1;
+            first = true;
+            split = false;
+        }
+    }
+
+    /// Makes room for `n` more output bytes in a raw buffer, which skips the fill that safe
+    /// builds write over every new allocation.
+    fn reserve(j: *Job, n: usize) Error!void {
+        assert(j.out.items.len <= j.out.capacity);
+        if (j.out.capacity - j.out.items.len >= n) return;
+        const size = @max(j.out.items.len + n, j.out.capacity * 2);
+        const raw = j.a.rawAlloc(size, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+        var grown: std.ArrayList(u8) = .initBuffer(raw[0..size]);
+        grown.appendSliceAssumeCapacity(j.out.items);
+        j.out = grown;
+        assert(j.out.capacity - j.out.items.len >= n);
+    }
+
+    /// Selects from the volume file `full` in chunks, so no copy of the whole file faults
+    /// in. A line that spans two chunks moves to a buffer of its own.
+    fn chunks(j: *Job, sh: *Shell, full: Bytes) Error!void {
+        assert(full.len > 0);
+        assert(j.out.items.len == 0);
+        const end = j.o.end;
+        var carry: std.ArrayList(u8) = .empty;
+        var offset: u32 = 0;
+        for (0..max_len / chunk_bytes + 1) |_| {
+            const data = try sh.readRange(full, offset, chunk_bytes);
+            offset += @intCast(data.len);
+            var rest = data;
+            if (carry.items.len > 0) {
+                const head = std.mem.findScalar(u8, rest, end) orelse rest.len;
+                try carry.appendSlice(j.a, rest[0..head]);
+                if (head < rest.len) {
+                    try j.lines(carry.items);
+                    carry.clearRetainingCapacity();
+                    rest = rest[head + 1 ..];
+                } else rest = "";
+            }
+            const cut_at = scan.after(rest, 0, @intCast(rest.len), end);
+            if (cut_at > 0) try j.lines(rest[0..cut_at]);
+            try carry.appendSlice(j.a, rest[cut_at..]);
+            if (data.len < chunk_bytes) break;
+        }
+        if (carry.items.len > 0) try j.lines(carry.items);
     }
 
     fn stop(j: *const Job, line: Bytes, at: u32, delimiter: u8) u32 {
