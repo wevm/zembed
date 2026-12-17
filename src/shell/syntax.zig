@@ -1899,11 +1899,57 @@ pub fn unquote(arena: Allocator, raw: Bytes) Error!Bytes {
             try out.append(arena, raw[i]);
             assert(out.items.len > 0);
             assert(out.items.len > 0);
-        } else if (quote == 0 and c == '$' and i + 1 < raw.len and
-            (raw[i + 1] == '\'' or raw[i + 1] == '"'))
-        {
+        } else if (quote == 0 and c == '$' and i + 1 < raw.len and raw[i + 1] == '\'') {
+            i = try ansiQuoted(arena, raw, i + 2, &out);
+        } else if (quote == 0 and c == '$' and i + 1 < raw.len and raw[i + 1] == '"') {
             continue;
         } else try out.append(arena, c);
     }
     return out.items;
+}
+
+/// Decodes the `$'...'` text that starts at `start` into `out`, as bash decodes a quoted
+/// here-document delimiter. Returns the offset of the closing quote.
+fn ansiQuoted(arena: Allocator, raw: Bytes, start: u32, out: *std.ArrayList(u8)) Error!u32 {
+    assert(start <= raw.len);
+    assert(raw.len <= max_len);
+    var i = start;
+    while (i < raw.len and raw[i] != '\'') : (i += 1) {
+        if (raw[i] != '\\' or i + 1 >= raw.len) {
+            try out.append(arena, raw[i]);
+            continue;
+        }
+        i += 1;
+        const e = raw[i];
+        const simple: ?u8 = switch (e) {
+            'n' => '\n',
+            't' => '\t',
+            'r' => '\r',
+            'a' => 7,
+            'b' => 8,
+            'e', 'E' => 27,
+            'f' => 12,
+            'v' => 11,
+            '\\', '\'', '"', '?' => e,
+            else => null,
+        };
+        if (simple) |b| {
+            try out.append(arena, b);
+            continue;
+        }
+        const hex = e == 'x';
+        const base: u8 = if (hex) 16 else 8;
+        const first = if (hex) i + 1 else i;
+        var end = first;
+        while (end < raw.len and end < first + @as(u32, if (hex) 2 else 3) and
+            std.fmt.charToDigit(raw[end], base) != error.InvalidCharacter) end += 1;
+        if (end == first) {
+            try out.appendSlice(arena, &.{ '\\', e });
+            continue;
+        }
+        const v = std.fmt.parseInt(u32, raw[first..end], base) catch unreachable;
+        try out.append(arena, @truncate(v));
+        i = end - 1;
+    }
+    return i;
 }
