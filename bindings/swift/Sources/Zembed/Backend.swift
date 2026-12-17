@@ -340,8 +340,9 @@ func encode(_ op: UInt32, _ result: Result<BackendReply, any Error>) -> (UInt32,
   }
 }
 
-/// The requests async backends still owe. Each answer goes to the core when it lands, and a
-/// closed sandbox drops it.
+/// The requests async backends still owe. Each answer goes to the core when it lands. An answer
+/// that lands while the core still opens the sandbox waits for `open`, and a closed sandbox drops
+/// it.
 final class Loads: @unchecked Sendable {
   private struct Key: Hashable {
     var op: UInt32
@@ -349,13 +350,35 @@ final class Loads: @unchecked Sendable {
     var arg: [UInt8]
   }
 
+  private struct Landed {
+    var key: Key
+    var code: UInt32
+    var data: [UInt8]
+  }
+
   private let lock = NSLock()
   private var tasks: [Key: Task<Void, Never>] = [:]
-  /// The owner handle once the sandbox opens, and nil once it goes.
+  /// The owner handle once the sandbox opens, and nil before and after.
   private var owner: OpaquePointer?
+  /// Answers that landed during the open, which asks a repository for its tree.
+  private var early: [Landed] = []
+  private var closed = false
 
-  func open(_ owner: OpaquePointer) { lock.withLock { self.owner = owner } }
-  func close() { lock.withLock { owner = nil } }
+  func open(_ owner: OpaquePointer) {
+    lock.withLock {
+      self.owner = owner
+      for landed in early { answer(owner, landed) }
+      early = []
+    }
+  }
+
+  func close() {
+    lock.withLock {
+      owner = nil
+      closed = true
+      early = []
+    }
+  }
 
   // Starts one load. A request the core asks again while its answer is owed stays one call.
   // The load returns the reply code and bytes the core reads.
@@ -367,14 +390,26 @@ final class Loads: @unchecked Sendable {
     tasks[key] = Task {
       let (code, data) = await load()
       // The answer lands under the lock, so a waiter that sees no load left retries after
-      // every answer reached the core.
+      // every answer reached the core or waits for `open`.
       lock.withLock {
         tasks[key] = nil
-        guard let owner else { return }
-        _ = Core.with(path) { name in
-          Core.with(arg) { bytes in
-            Core.with(data) { reply in zembed_backend_answer(owner, op, name, bytes, code, reply) }
-          }
+        let landed = Landed(key: key, code: code, data: data)
+        if let owner {
+          answer(owner, landed)
+        } else if !closed {
+          early.append(landed)
+        }
+      }
+    }
+  }
+
+  // Passes one answer to the core. The caller holds the lock.
+  private func answer(_ owner: OpaquePointer, _ landed: Landed) {
+    let key = landed.key
+    _ = Core.with(key.path) { name in
+      Core.with(key.arg) { bytes in
+        Core.with(landed.data) { reply in
+          zembed_backend_answer(owner, key.op, name, bytes, landed.code, reply)
         }
       }
     }
