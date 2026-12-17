@@ -2,7 +2,6 @@ oils/builtin-read/45 stdout,files
 oils/glob/32 stdout,files
 oils/glob/35 files
 oils/glob/36 files
-oils/introspect/8 status,stdout
 brush/compat/builtins/command/9 status,stdout
 brush/compat/builtins/compgen/35 stdout
 brush/compat/path_search/3 stdout,files

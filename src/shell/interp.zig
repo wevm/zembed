@@ -5007,6 +5007,21 @@ pub const Shell = struct {
         return argv.len > 0 and std.mem.eql(u8, argv[0], "exec");
     }
 
+    /// Whether the file at `path` starts with `#!` naming an interpreter other than a
+    /// shell, directly or through `env`.
+    fn foreignScript(sh: *Shell, path: Bytes) bool {
+        assert(path.len > 0);
+        assert(sh.frames.items.len <= max_frames);
+        const data = sh.readPath(sh.alloc(), path) catch return false;
+        if (!std.mem.startsWith(u8, data, "#!")) return false;
+        const end = std.mem.findScalar(u8, data, '\n') orelse data.len;
+        var words = std.mem.tokenizeAny(u8, data[2..end], " \t\r");
+        const first = words.next() orelse return false;
+        const via_env = std.mem.endsWith(u8, first, "/env");
+        const program = if (via_env) words.next() orelse first else first;
+        return !isShell(program);
+    }
+
     fn isShell(name: Bytes) bool {
         assert(name.len <= max_len);
         const base = if (std.mem.findScalarLast(u8, name, '/')) |s| name[s + 1 ..] else name;
@@ -5029,6 +5044,8 @@ pub const Shell = struct {
         };
         const full = try sh.resolve(a, name);
         if (!sh.systemUtility(full) and sh.exists(a, name)) {
+            // A script for another interpreter runs where the host has that interpreter.
+            if (sh.foreignScript(name) and try sh.callHost(index, argv)) return;
             const args = try a.alloc(Bytes, argv.len);
             assert(args.len == argv.len);
             @memcpy(args, argv);
@@ -5098,6 +5115,7 @@ pub const Shell = struct {
                     sh.report("{s}: Permission denied", .{found.path});
                     return sh.finish(126);
                 }
+                if (sh.foreignScript(found.path) and try sh.callHost(index, argv)) return;
                 const args = try a.alloc(Bytes, argv.len);
                 @memcpy(args, argv);
                 args[0] = found.path;
