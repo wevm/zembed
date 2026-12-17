@@ -1207,6 +1207,8 @@ pub const Parser = struct {
                 try p.commit(b, .end);
                 return p.start(tok);
             },
+            // A command does not follow another without a separator, as in `(a)(b)`.
+            .lparen => return p.fail(tok),
             else => {
                 try p.commit(b, .end);
                 return p.start(tok);
