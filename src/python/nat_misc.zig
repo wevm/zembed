@@ -250,6 +250,7 @@ pub const entries = [_]Entry{
     native("exc_get", excGet),
     native("exc_handled", excHandled),
     native("gen_state", genState),
+    native("sum_items", sumItems),
     native("gen_close", genClose),
     native("set_property", setProperty),
     native("make_cell", makeCell),
@@ -839,6 +840,56 @@ fn genYieldfrom(vm: *Vm, a: Args) Err!Value {
 
 fn genState(vm: *Vm, a: Args) Err!Value {
     return vm.heap.field(a.at(0).asRef(), G.state).*;
+}
+
+/// `sum` over an exact list or tuple of ints, bools and floats from an int or float start,
+/// in the steps CPython's `builtin_sum_impl` takes: a machine-integer total, then once a
+/// float appears, Neumaier's compensated float total. Returns None for any other input or
+/// an integer overflow, and the caller then sums generically from the start.
+fn sumItems(vm: *Vm, a: Args) Err!Value {
+    const o = a.at(0);
+    if (!o.isRef()) return .none;
+    const cls = vm.heap.header(o.asRef()).cls;
+    const items = if (cls == vm.class(.list)) coll.listItems(vm, o.asRef()) else if (cls == vm.class(.tuple)) object.tupleItems(vm, o.asRef()) else return .none;
+    try vm.charge(items.len / 16 + 1);
+    const start = a.at(1);
+    var i: usize = 0;
+    var f: f64 = 0;
+    if (start.isSmall()) {
+        var total: i64 = start.asSmall();
+        while (i < items.len) : (i += 1) {
+            const n = sumInt(items[i]) orelse break;
+            const r = @addWithOverflow(total, n);
+            if (r[1] != 0) return .none;
+            total = r[0];
+        }
+        if (i == items.len) return num.fromI64(vm, total);
+        if (!items[i].isFloat()) return .none;
+        f = @as(f64, @floatFromInt(total)) + items[i].asFloat();
+        i += 1;
+    } else if (start.isFloat()) {
+        f = start.asFloat();
+    } else return .none;
+    var c: f64 = 0;
+    while (i < items.len) : (i += 1) {
+        const item = items[i];
+        const x: f64 = if (item.isFloat()) item.asFloat() else @floatFromInt(sumInt(item) orelse return .none);
+        const t = f + x;
+        if (@abs(f) >= @abs(x)) c += (f - t) + x else c += (x - t) + f;
+        f = t;
+    }
+    assert(i == items.len);
+    // Adding the compensation must not turn an infinite or overflowed total into a NaN.
+    if (c != 0 and std.math.isFinite(c)) f += c;
+    return Value.float(f);
+}
+
+/// An int or bool item as a machine integer, or null.
+fn sumInt(v: Value) ?i64 {
+    if (v.isSmall()) return v.asSmall();
+    if (v == .true) return 1;
+    if (v == .false) return 0;
+    return null;
 }
 
 fn genClose(vm: *Vm, a: Args) Err!Value {

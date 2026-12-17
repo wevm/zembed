@@ -2136,7 +2136,7 @@ def _fsum_from(f, x, it):
         if type(x) is float or type(x) is int:
             x = float(x)
             t = f + x
-            if abs(f) >= abs(x):
+            if (f if f >= 0.0 else -f) >= (x if x >= 0.0 else -x):
                 c += (f - t) + x
             else:
                 c += (x - t) + f
@@ -2148,8 +2148,9 @@ def _fsum_from(f, x, it):
             for y in it:
                 result = result + y
             return result
-        x = next(it, _MISSING)
-        if x is _MISSING:
+        for x in it:
+            break
+        else:
             break
     if c and c - c == 0.0:
         f += c
@@ -3524,6 +3525,9 @@ def sum(iterable, /, start=0):
         raise TypeError("sum() can't sum bytes [use b''.join(seq) instead]")
     if isinstance(start, bytearray):
         raise TypeError("sum() can't sum bytearray [use b''.join(seq) instead]")
+    result = _native.sum_items(iterable, start)
+    if result is not None:
+        return result
     result = start
     it = iter(iterable)
     for x in it:

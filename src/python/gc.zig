@@ -99,6 +99,7 @@ pub fn collect(vm: *Vm) void {
     const h = &vm.heap;
     // Cells move, so cached class lookups name stale offsets.
     vm.attr_epoch +%= 1;
+    vm.move_epoch +%= 1;
     vm.tail_frame = 0;
     var m: Marker = .{ .heap = h, .stack = vm.marks };
     eachRoot(vm, &m, markRoot, markRootValue);
@@ -157,6 +158,7 @@ pub fn collect(vm: *Vm) void {
     h.relimit();
     // Lookups during the collection cached offsets from before the slide.
     vm.attr_epoch +%= 1;
+    vm.move_epoch +%= 1;
 }
 
 /// Drain the mark stack, and after an overflow rescan marked cells until no mark is lost.

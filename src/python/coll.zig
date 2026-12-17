@@ -134,11 +134,14 @@ pub fn dictLen(vm: *const Vm, d: u32) u32 {
     return @intCast(vm.heap.field(d, D.used).asSmall());
 }
 
-fn dictCount(vm: *const Vm, d: u32) u32 {
+/// The number of entries appended since the entries array was allocated. A new key raises
+/// it, and a rebuild allocates a new array, so an unchanged pair proves no key was added.
+pub fn dictCount(vm: *const Vm, d: u32) u32 {
     return @intCast(vm.heap.field(d, D.count).asSmall());
 }
 
-fn entries(vm: *const Vm, d: u32) []Value {
+/// The entries array as hash, key and value triples, empty before the first insert.
+pub fn entries(vm: *const Vm, d: u32) []Value {
     const e = vm.heap.field(d, D.entries).*;
     if (e == .none) return &.{};
     return vm.heap.values(e.asRef());
@@ -305,6 +308,12 @@ pub fn dictDeleteHashed(vm: *Vm, d: u32, key: Value, hash_in: i64) Err!bool {
     e[at * 3 + 2] = .none;
     vm.heap.field(d, D.used).* = Value.small(dictLen(vm, d) - 1).?;
     return true;
+}
+
+/// The position of `key`'s entry, for a cache that later checks the key at that position.
+pub fn dictIndex(vm: *Vm, d: u32, key: Value) Err!?u32 {
+    if (dictLen(vm, d) == 0) return null;
+    return find(vm, d, key, try nativeHash(vm, key));
 }
 
 pub fn dictGet(vm: *Vm, d: u32, key: Value) Err!?Value {

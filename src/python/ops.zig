@@ -454,9 +454,9 @@ fn isSequence(vm: *const Vm, v: Value) bool {
 /// The result of a binary operator on small integers or floats that needs no allocation and
 /// raises nothing, or null. It agrees with `binary` wherever it returns a value.
 pub fn quickBinary(op: BinOp, a: Value, b: Value) ?Value {
-    if (a.isSmall() and b.isSmall()) {
-        const x = a.asSmall();
-        const y = b.asSmall();
+    if (quickInt(a)) |x| if (quickInt(b)) |y| {
+        // Bitwise operators on two bools return a bool, which the slow path builds.
+        if (a.isBool() and b.isBool()) return null;
         return switch (op) {
             .add => Value.small(x + y),
             .sub => Value.small(x - y),
@@ -470,7 +470,7 @@ pub fn quickBinary(op: BinOp, a: Value, b: Value) ?Value {
             .truediv => if (y == 0) null else Value.float(@as(f64, @floatFromInt(x)) / @as(f64, @floatFromInt(y))),
             else => null,
         };
-    }
+    };
     const x = quickFloat(a) orelse return null;
     const y = quickFloat(b) orelse return null;
     if (!a.isFloat() and !b.isFloat()) return null;
@@ -483,10 +483,17 @@ pub fn quickBinary(op: BinOp, a: Value, b: Value) ?Value {
     };
 }
 
-/// A float, or a small integer that a float holds exactly, as an `f64`.
+/// A float, or a small integer or bool that a float holds exactly, as an `f64`.
 fn quickFloat(v: Value) ?f64 {
     if (v.isFloat()) return v.asFloat();
-    if (v.isSmall()) return @floatFromInt(v.asSmall());
+    return @floatFromInt(quickInt(v) orelse return null);
+}
+
+/// A small integer or a bool as an `i64`, which arithmetic treats alike, or null.
+fn quickInt(v: Value) ?i64 {
+    if (v.isSmall()) return v.asSmall();
+    if (v == .true) return 1;
+    if (v == .false) return 0;
     return null;
 }
 

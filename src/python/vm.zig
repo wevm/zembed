@@ -502,6 +502,30 @@ pub const AttrEntry = struct {
     value: Value = .empty,
 };
 
+pub const global_cache_len = 512;
+
+/// Where a `load_global` instruction found its name: an entry of the globals, or of the
+/// builtins when `at` is `in_builtins`. A hit rereads the entry and checks its key.
+pub const GlobalEntry = struct {
+    epoch: u64 = 0,
+    code: u32 = 0,
+    pc: u32 = 0,
+    /// The instruction's name, which never changes for one code and program counter.
+    key: Value = .empty,
+    globals: u32 = 0,
+    entries: u32 = 0,
+    at: u32 = 0,
+    /// For a builtin: the globals' entry count, which a new global would raise.
+    count: u32 = 0,
+    /// For a builtin: the entry of `__builtins__` in the globals and the dict it names.
+    builtins_at: u32 = 0,
+    builtins: u32 = 0,
+    builtins_entries: u32 = 0,
+    builtin_at: u32 = 0,
+};
+
+pub const in_builtins = std.math.maxInt(u32);
+
 pub const Vm = struct {
     heap: Heap,
     marks: []u32,
@@ -541,6 +565,10 @@ pub const Vm = struct {
     /// equals `attr_epoch`, which a change to any class dict and every collection advance.
     attr_cache: [attr_cache_len]AttrEntry = @splat(.{}),
     attr_epoch: u64 = 1,
+    /// Global lookups by code and program counter. An entry holds while its epoch equals
+    /// `move_epoch`, which every collection advances, since collections move cells.
+    global_cache: [global_cache_len]GlobalEntry = @splat(.{}),
+    move_epoch: u64 = 1,
     /// Force a collection before every Nth allocation retry, for the simulation.
     gc_stress: u32 = 0,
     /// A frame a native prepared for its caller to enter, with `error.TailCall`.
@@ -876,7 +904,7 @@ pub const Vm = struct {
             const arg: u32 = if (op.hasArg()) code.readArg(r.bytes, r.pc) else 0;
             const next = r.pc + op.size();
             const cost: u64 = switch (op) {
-                .binary_op, .inplace_op, .compare_op, .for_iter => 2,
+                .binary_op, .inplace_op, .compare_op, .for_iter, .binary_subscr, .store_subscr => 2,
                 else => 1,
             };
             if (vm.fuel >= cost) {
@@ -934,6 +962,12 @@ pub const Vm = struct {
                 r.locals[arg] = vals[r.s];
             },
             .jump => return arg,
+            .load_global => {
+                const globals = vm.heap.field(r.frame, F.globals).asRef();
+                const v = vm.cachedGlobal(globals, r.code, r.pc) orelse return null;
+                vals[r.s] = v;
+                r.s += 1;
+            },
             .pop_jump_if_false, .pop_jump_if_true => {
                 const truth = quickTruth(vals[r.s - 1]) orelse return null;
                 r.s -= 1;
@@ -966,6 +1000,18 @@ pub const Vm = struct {
                 r.s -= 1;
                 vals[r.s - 1] = v;
             },
+            .binary_subscr => {
+                const items = vm.quickItems(vals[r.s - 2], true) orelse return null;
+                const at = quickIndex(vals[r.s - 1], items.len) orelse return null;
+                r.s -= 1;
+                vals[r.s - 1] = items[at];
+            },
+            .store_subscr => {
+                const items = vm.quickItems(vals[r.s - 2], false) orelse return null;
+                const at = quickIndex(vals[r.s - 1], items.len) orelse return null;
+                items[at] = vals[r.s - 3];
+                r.s -= 3;
+            },
             .for_iter => {
                 const v = vm.quickNext(vals[r.s - 1]) orelse return null;
                 if (v == .empty) {
@@ -978,6 +1024,29 @@ pub const Vm = struct {
             else => return null,
         }
         return next;
+    }
+
+    /// The items of an exact list, or of an exact tuple when `tuples` holds, for a subscript
+    /// that needs no `__getitem__` or `__setitem__` lookup. Subclasses take the slow path.
+    fn quickItems(vm: *Vm, o: Value, tuples: bool) ?[]Value {
+        if (!o.isRef()) return null;
+        const off = o.asRef();
+        const cls = vm.heap.header(off).cls;
+        if (cls == vm.class(.list)) return coll.listItems(vm, off);
+        if (tuples and cls == vm.class(.tuple)) return object.tupleItems(vm, off);
+        return null;
+    }
+
+    /// A small int index into `n` items, counted from the end when negative, or null when it
+    /// is out of range or not a small int, which leaves the IndexError to the slow path.
+    fn quickIndex(k: Value, n: usize) ?usize {
+        if (!k.isSmall()) return null;
+        const i = k.asSmall();
+        const len: i64 = @intCast(n);
+        const at = if (i < 0) i + len else i;
+        if (at < 0 or at >= len) return null;
+        assert(at < len);
+        return @intCast(at);
     }
 
     /// Enter a plain function called with exactly its positional parameters, or return false
@@ -1316,7 +1385,7 @@ pub const Vm = struct {
                 vm.heap.field(cell, 0).* = .empty;
                 vm.commit(0, &.{}, next);
             },
-            .load_global => try vm.loadGlobal(frame, vm.nameAt(c, arg), next),
+            .load_global => try vm.loadGlobal(frame, vm.nameAt(c, arg), .{ .code = c, .pc = pc, .next = next }),
             .store_global => {
                 try coll.dictSet(vm, vm.heap.field(frame, F.globals).asRef(), vm.nameAt(c, arg), vm.peek(1));
                 vm.commit(1, &.{}, next);
@@ -1348,7 +1417,7 @@ pub const Vm = struct {
                 if (ns.isRef() and vm.heap.kind(ns.asRef()) == .dict) {
                     if (try coll.dictGetAny(vm, ns.asRef(), key)) |v| return vm.push1(0, v, next);
                 }
-                try vm.loadGlobal(frame, key, next);
+                try vm.loadGlobal(frame, key, .{ .code = c, .pc = pc, .next = next });
             },
             .store_classdict => {
                 const ns = vm.namesDict(frame);
@@ -1629,9 +1698,84 @@ pub const Vm = struct {
         }
     }
 
-    fn loadGlobal(vm: *Vm, frame: u32, key: Value, next: u32) Err!void {
+    const Site = struct { code: u32, pc: u32, next: u32 };
+
+    fn globalEntry(vm: *Vm, c: u32, pc: u32) *GlobalEntry {
+        const at = ((c *% 0x9E3779B1) ^ (pc *% 0x85EBCA77)) >> 16 & (global_cache_len - 1);
+        return &vm.global_cache[at];
+    }
+
+    /// The value a `load_global` at `pc` found before, when its entry still holds `key`.
+    fn cachedGlobal(vm: *Vm, globals: u32, c: u32, pc: u32) ?Value {
+        const e = vm.globalEntry(c, pc);
+        const key = e.key;
+        if (e.epoch != vm.move_epoch or e.code != c or e.pc != pc or e.globals != globals) return null;
+        const ge = vm.heap.field(globals, coll.D.entries).*;
+        if (ge == .none or ge.asRef() != e.entries) return null;
+        const g = vm.heap.values(e.entries);
+        if (e.at != in_builtins) {
+            assert(e.at * 3 + 2 < g.len);
+            if (g[e.at * 3 + 1] != key) return null;
+            return g[e.at * 3 + 2];
+        }
+        // A builtin holds while no global was added and `__builtins__` names the same dict.
+        if (coll.dictCount(vm, globals) != e.count) return null;
+        assert(e.builtins_at * 3 + 2 < g.len);
+        if (g[e.builtins_at * 3 + 1] != vm.name(.__builtins__)) return null;
+        if (builtinsDict(vm, g[e.builtins_at * 3 + 2]) != e.builtins) return null;
+        const be = vm.heap.field(e.builtins, coll.D.entries).*;
+        if (be == .none or be.asRef() != e.builtins_entries) return null;
+        const b = vm.heap.values(e.builtins_entries);
+        assert(e.builtin_at * 3 + 2 < b.len);
+        if (b[e.builtin_at * 3 + 1] != key) return null;
+        return b[e.builtin_at * 3 + 2];
+    }
+
+    /// The dict a `__builtins__` value names: a module's dict or the dict itself, else 0.
+    fn builtinsDict(vm: *Vm, v: Value) u32 {
+        if (!v.isRef()) return 0;
+        return switch (vm.heap.kind(v.asRef())) {
+            .module => object.moduleDict(vm, v.asRef()),
+            .dict => v.asRef(),
+            else => 0,
+        };
+    }
+
+    /// Record where `key` lives for the `load_global` at `site`. Only an exact dict whose
+    /// entry holds the same interned key is recorded, so a hit needs no hash or `__eq__`.
+    fn rememberGlobal(vm: *Vm, globals: u32, site: Site, key: Value) Err!void {
+        const ge = vm.heap.field(globals, coll.D.entries).*;
+        if (ge == .none) return;
+        var entry: GlobalEntry = .{ .epoch = vm.move_epoch, .code = site.code, .pc = site.pc, .key = key, .globals = globals, .entries = ge.asRef(), .at = in_builtins };
+        if (try coll.dictIndex(vm, globals, key)) |at| {
+            if (coll.entries(vm, globals)[at * 3 + 1] != key) return;
+            entry.at = at;
+        } else {
+            const bat = try coll.dictIndex(vm, globals, vm.name(.__builtins__)) orelse return;
+            const bd = builtinsDict(vm, coll.entries(vm, globals)[bat * 3 + 2]);
+            if (bd == 0 or vm.heap.header(bd).cls != vm.class(.dict)) return;
+            const be = vm.heap.field(bd, coll.D.entries).*;
+            if (be == .none) return;
+            const at = try coll.dictIndex(vm, bd, key) orelse return;
+            if (coll.entries(vm, bd)[at * 3 + 1] != key) return;
+            entry.count = coll.dictCount(vm, globals);
+            entry.builtins_at = bat;
+            entry.builtins = bd;
+            entry.builtins_entries = be.asRef();
+            entry.builtin_at = at;
+        }
+        // The lookups above allocate nothing, so no collection moved the offsets recorded.
+        assert(entry.epoch == vm.move_epoch);
+        vm.globalEntry(site.code, site.pc).* = entry;
+    }
+
+    fn loadGlobal(vm: *Vm, frame: u32, key: Value, site: Site) Err!void {
+        const next = site.next;
         const globals = vm.heap.field(frame, F.globals).asRef();
-        if (try coll.dictGet(vm, globals, key)) |v| return vm.push1(0, v, next);
+        if (try coll.dictGet(vm, globals, key)) |v| {
+            if (vm.heap.header(globals).cls == vm.class(.dict)) try vm.rememberGlobal(globals, site, key);
+            return vm.push1(0, v, next);
+        }
         // Globals of a dict subclass answer through `__getitem__`, so `__missing__` applies.
         if (vm.heap.header(globals).cls != vm.class(.dict)) {
             const outcome = vm.preludeCall("_load_global", &.{ .ref(globals), key }) catch |err| switch (err) {
@@ -1648,7 +1792,10 @@ pub const Vm = struct {
             }
             return;
         }
-        if (try vm.builtinsGet(globals, key)) |v| return vm.push1(0, v, next);
+        if (try vm.builtinsGet(globals, key)) |v| {
+            try vm.rememberGlobal(globals, site, key);
+            return vm.push1(0, v, next);
+        }
         return vm.nameError(key);
     }
 
