@@ -678,6 +678,8 @@ pub const Shell = struct {
     /// Whether the next program runs without `_`, as `exec` runs one: bash updates `_`
     /// unexported, so an exec'd program inherits none.
     bare: bool = false,
+    /// The status before a `return` ran, which the RETURN trap reads as `$?`.
+    before_return: ?u8 = null,
     /// Descriptor targets that outlive the command that opened them, as `exec 3>f` does.
     persist: std.ArrayList(Open) = .empty,
     /// The `timeout` commands in progress, innermost last. `sleep` spends their time.
@@ -5782,9 +5784,14 @@ pub const Shell = struct {
     fn runReturn(sh: *Shell) Error!bool {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
+        const before = sh.before_return;
+        sh.before_return = null;
         const trap = sh.env.traps[trap_return] orelse return false;
         if (sh.in_return or trap.len == 0) return false;
         try sh.pushTrap(trap);
+        // The trap runs inside `return`, so it reads the status from before, and the
+        // function returns its operand when the trap ends.
+        if (before) |status| sh.status = status;
         sh.topFrame().kind.program.ret = true;
         sh.in_return = true;
         return true;

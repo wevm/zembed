@@ -945,6 +945,7 @@ fn returnFn(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const ops = if (argv.len > 1 and eql(argv[1], "--")) argv[1..] else argv;
     if (ops.len > 2) return tooMany(sh, "return");
     const status = statusArg(sh, "return", ops);
+    sh.before_return = sh.status;
     sh.status = status orelse 2;
     sh.unwind = .{ .kind = .ret };
     // A usage error in a special builtin ends a non-interactive POSIX shell.
