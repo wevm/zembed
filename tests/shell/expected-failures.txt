@@ -11,7 +11,6 @@ oils/glob/35 files
 oils/glob/36 files
 oils/introspect/8 status,stdout
 oils/pipeline/22 stdout
-oils/redirect/27 stdout,files
 oils/sh-usage/16 stdout,files
 brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang

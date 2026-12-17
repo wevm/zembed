@@ -3679,8 +3679,19 @@ pub const Shell = struct {
             sh.report("{s}: Bad file descriptor", .{digits});
             return error.Redirect;
         }
+        const was_closed = sh.env.fds[fd] == null;
         try sh.setFd(index, fd, sh.env.fds[from]);
-        if (move and from != fd) try sh.setFd(index, from, null);
+        if (!move or from == fd) return;
+        // bash's redir.c records no undo for the source of a move onto a closed descriptor,
+        // so a command the shell runs itself leaves that source closed after it.
+        const x = sh.execAt(index);
+        const forks = x.cmd.kind == .subshell or
+            (x.cmd.kind == .simple and sh.runsProgram(x.argv orelse &.{}));
+        if (was_closed and !forks) {
+            sh.env.fds[from] = null;
+            return;
+        }
+        try sh.setFd(index, from, null);
     }
 
     /// The error bash meets opening a path the volume refuses: a path outside the shell's
