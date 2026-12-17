@@ -540,8 +540,8 @@ fn dollarOpen(e: *Expander, index: u32) Error!bool {
     };
     t.i = end;
     if (raw[i + 1] == '(') {
-        const is_arith = raw.len > i + 2 and raw[i + 2] == '(' and end >= i + 5 and
-            raw[end - 2] == ')';
+        const opens = raw.len > i + 2 and raw[i + 2] == '(' and end >= i + 5;
+        const is_arith = opens and (syntax.arithEnd(raw, i, dq) catch return badSub(e, raw)).arith;
         if (!is_arith) {
             try emitSub(e, t.out, raw[i..end], dq);
             return false;

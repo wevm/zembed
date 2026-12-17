@@ -145,6 +145,11 @@ const Context = struct {
     /// A `${ cmd; }` or `${| cmd; }`, which only a `}` in a reserved word's place closes, as
     /// bash 5.3 parses its body as commands. `count` holds the `{` groups open inside.
     funsub: bool = false,
+    /// A command substitution inside `$((...))`, whose here-documents read no body until
+    /// the arithmetic falls back to a command substitution.
+    in_arith: bool = false,
+    /// Where the text after an arithmetic opener starts, which a fallback scans again from.
+    start: u32 = 0,
 };
 
 /// Returns the length of the opener of a nested construct at `src[i]`, or zero.
@@ -159,7 +164,9 @@ fn opener(src: Bytes, i: u32, in_dquote: bool) struct { len: u32, ctx: ?Context 
     if (c != '$') return .{ .len = 0, .ctx = null };
     // `$$` is one parameter, so a `{` or `(` after it opens nothing.
     if (next == '$') return .{ .len = 2, .ctx = null };
-    if (next == '(' and third == '(') return .{ .len = 3, .ctx = .{ .kind = .arith } };
+    if (next == '(' and third == '(') {
+        return .{ .len = 3, .ctx = .{ .kind = .arith, .start = i + 3 } };
+    }
     if (next == '(') return .{ .len = 2, .ctx = .{ .kind = .paren } };
     if (next == '{') return .{ .len = 2, .ctx = .{
         .kind = .brace,
@@ -186,9 +193,28 @@ fn keywordAt(src: Bytes, i: u32, word: Bytes) bool {
 /// and `skip` opener bytes, and returns the index just past its closer.
 pub fn close(src: Bytes, start: u32, first: Context, skip: u32) Error!u32 {
     assert(src.len <= max_len);
+    assert(start <= src.len);
+    return (try scan(src, start, first, skip)).end;
+}
+
+/// Where the `$((` at `src[i]` ends, and whether it stays an arithmetic expansion rather
+/// than falling back to a command substitution of a subshell.
+pub fn arithEnd(src: Bytes, i: u32, in_dquote: bool) Error!struct { end: u32, arith: bool } {
+    assert(i + 2 < src.len);
+    const o = opener(src, i, in_dquote);
+    assert(o.ctx.?.kind == .arith);
+    const r = try scan(src, i, o.ctx.?, o.len);
+    return .{ .end = r.end, .arith = !r.fell };
+}
+
+const Scan = struct { end: u32, fell: bool };
+
+fn scan(src: Bytes, start: u32, first: Context, skip: u32) Error!Scan {
+    assert(src.len <= max_len);
     var stack: [max_depth]Context = undefined;
     stack[0] = first;
     var depth: u32 = 1;
+    var fell = false;
     var i = start + skip;
     while (depth > 0) {
         assert(depth <= max_depth);
@@ -202,6 +228,10 @@ pub fn close(src: Bytes, start: u32, first: Context, skip: u32) Error!u32 {
                 i += n;
             },
             .advance => |n| i += n,
+            .jump => |n| {
+                fell = fell or depth == 1;
+                i = n;
+            },
             .push => |p| {
                 if (depth == max_depth) return error.Limit;
                 stack[depth] = p.ctx;
@@ -210,7 +240,8 @@ pub fn close(src: Bytes, start: u32, first: Context, skip: u32) Error!u32 {
             },
         }
     }
-    return i;
+    assert(i <= src.len);
+    return .{ .end = i, .fell = fell };
 }
 
 /// Returns the byte that would close the innermost construct still open at the end of
@@ -229,6 +260,7 @@ pub fn closerAtEnd(src: Bytes, start: u32, first: Context, skip: u32) u8 {
                 i += n;
             },
             .advance => |n| i += n,
+            .jump => |n| i = n,
             .push => |p| {
                 if (depth == max_depth) return 0;
                 stack[depth] = p.ctx;
@@ -249,7 +281,13 @@ pub fn closerAtEnd(src: Bytes, start: u32, first: Context, skip: u32) u8 {
     };
 }
 
-const Step = union(enum) { pop: u32, advance: u32, push: struct { len: u32, ctx: Context } };
+const Step = union(enum) {
+    pop: u32,
+    advance: u32,
+    push: struct { len: u32, ctx: Context },
+    /// Scans again from this index, which lies before the current one.
+    jump: u32,
+};
 
 fn stepIn(src: Bytes, i: u32, top: *Context) Step {
     assert(src.len <= max_len);
@@ -284,6 +322,7 @@ fn stepIn(src: Bytes, i: u32, top: *Context) Step {
         var inner = ctx;
         if (top.kind == .brace and top.quoted and ctx.kind == .brace) inner.quoted = true;
         inner.bare = top.bare;
+        inner.in_arith = top.kind == .arith or top.in_arith;
         return .{ .push = .{ .len = o.len, .ctx = inner } };
     }
     // `$$` steps over as one parameter, so a quote after it opens no `$'...'`.
@@ -325,7 +364,8 @@ fn parens(src: Bytes, i: u32, top: *Context, next: u8) Step {
         return .{ .advance = end - i };
     }
     const triple = i + 2 < src.len and src[i + 2] == '<';
-    if (top.kind == .paren and c == '<' and next == '<' and !triple) return heredoc(src, i, top);
+    const doc = top.kind == .paren and !top.in_arith and c == '<' and next == '<';
+    if (doc and !triple) return heredoc(src, i, top);
     if (top.kind == .paren) {
         if (!top.bare and c == '#' and (i == 0 or isMeta(src[i - 1]))) {
             const nl = std.mem.findScalarPos(u8, src, i, '\n') orelse src.len;
@@ -346,9 +386,10 @@ fn parens(src: Bytes, i: u32, top: *Context, next: u8) Step {
     if (top.kind == .arith and next == ')') return .{ .pop = 2 };
     if (top.kind == .arith) {
         // A `)` that `)` does not follow makes `$((` a command substitution of a subshell, as
-        // bash's parse_arith_cmd falls back to one, so the next unmatched `)` closes it.
-        top.kind = .paren;
-        return .{ .advance = 1 };
+        // bash's parse_arith_cmd falls back to one, which bash parses again from its start.
+        const from = top.start;
+        top.* = .{ .kind = .paren, .count = 1, .bare = top.bare };
+        return .{ .jump = from };
     }
     if (top.cases > 0) return .{ .advance = 1 };
     return .{ .pop = 1 };
@@ -452,6 +493,7 @@ fn strandedDoc(src: Bytes, start: u32, end: u32) ?Move {
                 i += n;
             },
             .advance => |n| i += n,
+            .jump => |n| i = n,
             .push => |p| {
                 if (depth == max_depth) return null;
                 stack[depth] = p.ctx;
@@ -1264,7 +1306,13 @@ pub const Parser = struct {
         b.building = false;
         b.redirect_after_word = false;
         const line = blk: {
-            if (b.words.items.len > 0) break :blk b.words.items[0].line;
+            // bash makes the command at the line its first word ends on, past any newline
+            // or here-document inside the word.
+            if (b.words.items.len > 0) {
+                const first = b.words.items[0];
+                const inside: u32 = @intCast(std.mem.countScalar(u8, first.raw, '\n'));
+                break :blk first.line + inside;
+            }
             assert(b.words.items.len <= 0);
             if (b.redirects.items.len > 0) break :blk b.redirects.items[0].target.line;
             break :blk p.lex.line;
@@ -1713,7 +1761,8 @@ pub const Parser = struct {
             const second = past - 1;
             // One that closes with `) )` instead of `))` is a nested subshell, as bash's
             // parse_arith_cmd falls back to one.
-            const end = close(src, second - 1, .{ .kind = .arith }, 2) catch past;
+            const arith: Context = .{ .kind = .arith, .start = second + 1 };
+            const end = close(src, second - 1, arith, 2) catch past;
             if (end > past and src[end - 2] == ')') {
                 p.lex.countLines(p.lex.i, end);
                 p.lex.i = end;
@@ -1772,7 +1821,8 @@ pub const Parser = struct {
         };
         if (name.tag == .lparen and !b.select) {
             const src = p.lex.src;
-            const end = close(src, name.start, .{ .kind = .arith }, 2) catch return p.fail(name);
+            const arith: Context = .{ .kind = .arith, .start = name.start + 2 };
+            const end = close(src, name.start, arith, 2) catch return p.fail(name);
             p.lex.countLines(p.lex.i, end);
             p.lex.i = end;
             b.arith_for = true;

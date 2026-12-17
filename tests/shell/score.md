@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8226/8244 (99.7%). Stderr also matches in 7880.
+Matches bash 5.3: 8227/8244 (99.7%). Stderr also matches in 7882.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 8226/8244 (99.7%). Stderr also matches in 7880.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2722 | 2730 | 99.7% | 2553 |
-| brush | 3640 | 3645 | 99.8% | 3502 |
+| oils | 2722 | 2730 | 99.7% | 2554 |
+| brush | 3641 | 3645 | 99.8% | 3503 |
 | agent | 736 | 736 | 100.0% | 734 |
 | utils | 1128 | 1133 | 99.5% | 1091 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 8226/8244 (99.7%). Stderr also matches in 7880.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6921 | 6937 | 99.7% | 6663 |
+| language | 6922 | 6937 | 99.7% | 6665 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | interactive | 521 | 522 | 99.8% | 457 |
 | external | 164 | 164 | 100.0% | 164 |
@@ -32,7 +32,6 @@ Matches bash 5.3: 8226/8244 (99.7%). Stderr also matches in 7880.
 | utils/fd/basic | 28 | 30 | 93.3% | 28 |
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
 | brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
-| brush/compat/here | 86 | 87 | 98.8% | 72 |
 | brush/compat/path_search | 15 | 16 | 93.7% | 15 |
 | brush/compat/redirection | 47 | 48 | 97.9% | 44 |
 | oils/builtin-bash | 12 | 13 | 92.3% | 12 |
@@ -142,6 +141,7 @@ Matches bash 5.3: 8226/8244 (99.7%). Stderr also matches in 7880.
 | brush/compat/extended_tests | 82 | 82 | 100.0% | 65 |
 | brush/compat/fd_management | 3 | 3 | 100.0% | 3 |
 | brush/compat/functions | 24 | 24 | 100.0% | 23 |
+| brush/compat/here | 87 | 87 | 100.0% | 73 |
 | brush/compat/ifs | 97 | 97 | 100.0% | 97 |
 | brush/compat/interactive | 12 | 12 | 100.0% | 11 |
 | brush/compat/line_continuation | 7 | 7 | 100.0% | 7 |
@@ -250,7 +250,7 @@ Matches bash 5.3: 8226/8244 (99.7%). Stderr also matches in 7880.
 | oils/errexit | 36 | 36 | 100.0% | 34 |
 | oils/errexit-osh | 35 | 35 | 100.0% | 31 |
 | oils/exit-status | 11 | 11 | 100.0% | 11 |
-| oils/explore-parsing | 5 | 5 | 100.0% | 4 |
+| oils/explore-parsing | 5 | 5 | 100.0% | 5 |
 | oils/extglob-files | 23 | 23 | 100.0% | 23 |
 | oils/extglob-match | 29 | 29 | 100.0% | 29 |
 | oils/fatal-errors | 5 | 5 | 100.0% | 5 |

@@ -5042,7 +5042,12 @@ pub const Shell = struct {
             if (utils.stream(name)) return sh.utility(index, argv);
         }
         if (try sh.callHost(index, argv)) return;
-        sh.report("{s}: command not found", .{name});
+        // bash's printable_filename quotes a name with unprintable bytes in `$'...'`.
+        const unprintable = for (name) |c| {
+            if (c < 0x20 or c == 0x7f) break true;
+        } else !std.unicode.utf8ValidateSlice(name);
+        const shown = if (unprintable) try expand.ansiQuote(sh.alloc(), name) else name;
+        sh.report("{s}: command not found", .{shown});
         sh.finish(127);
     }
 
@@ -6484,8 +6489,8 @@ fn scanSubs(a: Allocator, raw: Bytes, list: *std.ArrayList(Bytes), heredoc: bool
 fn arithAt(raw: Bytes, i: u32, dq: bool) bool {
     assert(i + 2 < raw.len);
     assert(raw[i] == '$');
-    const end = syntax.skipOne(raw, i, dq) catch return true;
-    return end >= i + 5 and raw[end - 2] == ')';
+    const r = syntax.arithEnd(raw, i, dq) catch return true;
+    return r.end >= i + 5 and r.arith;
 }
 
 /// Returns the index of `=` in `[key]=value` or `[key]+=value`.
