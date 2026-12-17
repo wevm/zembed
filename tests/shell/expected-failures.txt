@@ -12,7 +12,6 @@ oils/builtin-trap-err/18 stdout
 oils/builtin-vars/32 stdout
 oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files
-oils/command_/3 status
 oils/divergence/3 stdout
 oils/for-expr/6 status
 oils/glob/31 stdout

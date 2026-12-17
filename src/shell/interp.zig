@@ -4489,6 +4489,12 @@ pub const Shell = struct {
             if (builtins.findTool(base)) |tool| return sh.finish(try tool(sh, copy));
             return sh.utility(index, copy);
         }
+        // A name longer than NAME_MAX fails exec with ENAMETOOLONG, which bash reports as 126.
+        var parts = std.mem.splitScalar(u8, name, '/');
+        while (parts.next()) |part| if (part.len > 255) {
+            sh.report("{s}: File name too long", .{name});
+            return sh.finish(126);
+        };
         sh.report("{s}: No such file or directory", .{name});
         return sh.finish(127);
     }
