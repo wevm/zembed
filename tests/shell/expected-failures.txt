@@ -195,7 +195,6 @@ brush/compat/special_parameters/34 stdout
 brush/compat/status/4 stdout
 brush/compat/well_known_vars/1 stdout
 brush/compat/well_known_vars/4 stdout
-brush/compat/word_expansion/braces/0 stdout
 brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout

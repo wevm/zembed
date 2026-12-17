@@ -1564,11 +1564,21 @@ const max_braces = 1 << 16;
 const Group = struct { open: u32, close: u32, commas: std.ArrayList(u32) };
 
 /// Finds the first brace group that expands: one with a comma or a sequence.
+/// Whether the brace at `i` opens a `${`, where a backslash before the dollar sign quotes it.
+fn paramOpen(raw: Bytes, i: u32) bool {
+    assert(i < raw.len);
+    assert(raw[i] == '{');
+    if (i == 0 or raw[i - 1] != '$') return false;
+    var k = i - 1;
+    while (k > 0 and raw[k - 1] == '\\') k -= 1;
+    return (i - 1 - k) % 2 == 0;
+}
+
 fn braceGroup(a: Allocator, raw: Bytes, from: u32) Error!?Group {
     assert(raw.len <= max_len);
     var i = from;
     while (i < raw.len) {
-        if (raw[i] != '{' or (i > 0 and raw[i - 1] == '$')) {
+        if (raw[i] != '{' or paramOpen(raw, i)) {
             i = syntax.skipOne(raw, i, false) catch return null;
             continue;
         }
@@ -1577,7 +1587,7 @@ fn braceGroup(a: Allocator, raw: Bytes, from: u32) Error!?Group {
         var j = i + 1;
         while (j < raw.len and depth > 0) {
             switch (raw[j]) {
-                '{' => if (j == 0 or raw[j - 1] != '$') {
+                '{' => if (!paramOpen(raw, j)) {
                     depth += 1;
                 },
                 '}' => depth -= 1,
