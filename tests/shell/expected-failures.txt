@@ -3,7 +3,6 @@ oils/arith-context/6 status,stdout
 oils/array/5 status,stdout
 oils/assign-deferred/3 stdout
 oils/background/13 stdout
-oils/brace-expansion/14 stdout
 oils/builtin-bash/0 stdout
 oils/builtin-bracket/31 files
 oils/builtin-cd/23 stdout

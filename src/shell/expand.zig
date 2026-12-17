@@ -400,6 +400,8 @@ fn findSub(e: *const Expander, text: Bytes) Bytes {
     assert(text.len <= max_len);
     const at = @intFromPtr(text.ptr);
     for (e.subs) |s| if (s.at == at) return s.text;
+    // Brace expansion copies a word, so its substitutions match by text.
+    for (e.subs) |s| if (s.src.len > 0 and std.mem.eql(u8, s.src, text)) return s.text;
     return "";
 }
 

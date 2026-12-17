@@ -356,7 +356,9 @@ pub const Decl = struct {
 };
 
 /// A command substitution's output, found by the address of its text in the word.
-pub const Sub = struct { at: usize, text: Bytes };
+/// A substitution's result, keyed by the address of its text. `src` is that text, which a
+/// copy made by brace expansion matches instead of the address.
+pub const Sub = struct { at: usize, text: Bytes, src: Bytes = "" };
 
 /// Control flow that unwinds frames: the kind, and for loops how many levels.
 pub const Unwind = struct { kind: enum { brk, cont, ret, exit, discard }, count: u32 = 1 };
@@ -507,6 +509,8 @@ const Capture = struct {
     out: *Out,
     /// The address of the substitution's text, which `Sub.at` matches.
     at: usize,
+    /// The substitution's text, which `Sub.src` keeps.
+    src: Bytes = "",
     requester: u32,
     saved: Env,
     psub: bool = false,
@@ -1910,7 +1914,7 @@ pub const Shell = struct {
         }
         assert(c.requester < sh.frames.items.len);
         const x = &sh.frames.items[c.requester].kind.exec;
-        x.subs.append(sh.alloc(), .{ .at = c.at, .text = copy }) catch return;
+        x.subs.append(sh.alloc(), .{ .at = c.at, .text = copy, .src = c.src }) catch return;
     }
 
     /// A process substitution's output becomes a descriptor that `/dev/fd/N` names.
@@ -1927,7 +1931,7 @@ pub const Shell = struct {
         sh.env.fds[fd] = .{ .in = in };
         const name = sh.alloc().print("/dev/fd/{d}", .{fd}) catch return;
         const x = &sh.frames.items[c.requester].kind.exec;
-        x.subs.append(sh.alloc(), .{ .at = c.at, .text = name }) catch return;
+        x.subs.append(sh.alloc(), .{ .at = c.at, .text = name, .src = c.src }) catch return;
         assert(fd < max_fd);
     }
 
@@ -2779,7 +2783,7 @@ pub const Shell = struct {
             else
                 sub[2 .. sub.len - 1];
             const r = try sh.runSync(a, body, "");
-            try subs.append(a, .{ .at = @intFromPtr(sub.ptr), .text = r.stdout });
+            try subs.append(a, .{ .at = @intFromPtr(sub.ptr), .text = r.stdout, .src = sub });
             assert(subs.items.len > 0);
         }
         assert(subs.items.len == list.items.len);
@@ -3271,7 +3275,7 @@ pub const Shell = struct {
         };
         try sh.setFd(index, fd, .{ .out = o });
         const name = try sh.alloc().print("/dev/fd/{d}", .{fd});
-        try x.subs.append(sh.alloc(), .{ .at = @intFromPtr(raw.ptr), .text = name });
+        try x.subs.append(sh.alloc(), .{ .at = @intFromPtr(raw.ptr), .text = name, .src = raw });
         assert(fd < max_fd);
     }
 
@@ -3306,6 +3310,7 @@ pub const Shell = struct {
                 .capture = .{
                     .out = o,
                     .at = @intFromPtr(raw.ptr),
+                    .src = raw,
                     .requester = @intCast(index),
                     .saved = saved,
                     .psub = psub,
@@ -3339,6 +3344,7 @@ pub const Shell = struct {
         const capture: Capture = .{
             .out = o,
             .at = @intFromPtr(raw.ptr),
+            .src = raw,
             .requester = @intCast(index),
             .saved = sh.env,
             .funsub = true,
