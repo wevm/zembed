@@ -5672,10 +5672,11 @@ pub const Shell = struct {
         }
         if (jobs.stopSelf(sh, sig)) return;
         if (ignoredByDefault(sig) or sh.asyncIgnores(sig)) return;
-        // An interactive shell ignores SIGTERM and SIGQUIT, as bash's initialize_signals
-        // sets them, and its subshells take the default action again.
-        const top = sh.subshell == 0 and sh.env.pid == jobs.main_pid;
-        if (sh.env.options.interactive and top and (sig == 15 or sig == 3)) return;
+        // A shell ignores SIGQUIT, and an interactive one SIGTERM too, as bash's
+        // initialize_signals sets them. Its subshells take the default action again.
+        const top = sh.subshell == 0;
+        if (top and sig == 3) return;
+        if (top and sh.env.options.interactive and sig == 15) return;
         sh.status = @intCast(128 + sig);
         sh.signal_end = sig;
         sh.unwind = .{ .kind = .exit };
