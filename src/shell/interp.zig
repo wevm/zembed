@@ -3164,7 +3164,12 @@ pub const Shell = struct {
                 sh.line = x.cmd.line;
                 if (x.cmd.kind == .simple) try sh.expandSimple(index);
                 const y = sh.execAt(index);
-                if (!y.redirected) for (y.cmd.redirects) |r| try sh.redirect(index, r);
+                if (!y.redirected) for (y.cmd.redirects) |r| sh.redirect(index, r) catch |e| {
+                    // A program's redirections expand in the child bash forks, whose fatal
+                    // error ends only the child, with status 127.
+                    if (e != error.Fatal or !sh.runsProgram(y.argv orelse &.{})) return e;
+                    return sh.finish(127);
+                };
                 x.phase = 3;
                 if (jobs.readBlocks(sh, x.cmd)) return;
                 x.phase = 4;
