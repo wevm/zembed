@@ -861,6 +861,8 @@ const Block = struct {
     for_words: ?[]const Word = null,
     arith: [3]Bytes = .{ "", "", "" },
     arith_for: bool = false,
+    /// A `for` body in braces, which bash takes in place of `do` and `done`.
+    brace: bool = false,
     select: bool = false,
     word: Word = .{ .raw = "", .line = 0 },
     items: std.ArrayList(CaseItem) = .empty,
@@ -1310,7 +1312,8 @@ pub const Parser = struct {
         if (std.mem.eql(u8, t, "done") and k == .loop_body and !empty) {
             return p.emit(.{ .loop = .{ .until = b.until, .cond = b.cond, .body = list } }, b.line);
         }
-        if (std.mem.eql(u8, t, "done") and k == .for_body and !empty) return p.emitFor(b, list);
+        const end: Bytes = if (b.brace) "}" else "done";
+        if (std.mem.eql(u8, t, end) and k == .for_body and !empty) return p.emitFor(b, list);
         if (std.mem.eql(u8, t, "esac") and k == .case_body) {
             // The last item, without `;;`, belongs to the case's list of items.
             const blocks = p.blocks.items;
@@ -1509,7 +1512,8 @@ pub const Parser = struct {
             t = try p.take();
         } else if (t.tag == .semi) t = try p.take();
         while (t.tag == .newline) t = try p.take();
-        if (!reserved(t, "do")) return p.fail(t);
+        b.brace = reserved(t, "{");
+        if (!b.brace and !reserved(t, "do")) return p.fail(t);
         if (p.blocks.items.len >= max_depth) return error.Limit;
         try p.blocks.append(p.arena, b);
         return null;
