@@ -841,6 +841,17 @@ pub fn sendGroup(sh: *Shell, sig: u32) Error!void {
         if (p.state == .done or p == sh.proc.?) continue;
         deliver(p, sig);
     }
+    // A subshell's process holds the shell it runs in, whose pid takes the signal when the
+    // subshell returns. A stop or SIGCONT already reaches the whole process.
+    const base = sh.proc.?.pid;
+    const waiting = for (k.pending.items) |q| {
+        if (q.pid == base and q.sig == sig) break true;
+    } else false;
+    const room = k.pending.items.len < max_pending;
+    const whole = stops(sig) or sig == 18;
+    if (sig != 0 and !whole and sh.env.pid != base and room and !waiting) {
+        try k.pending.append(k.gpa, .{ .pid = base, .sig = sig });
+    }
     sh.setSignal(sig);
 }
 
