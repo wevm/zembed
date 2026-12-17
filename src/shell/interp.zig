@@ -2708,7 +2708,12 @@ pub const Shell = struct {
                 );
             } else sh.reportSyntax(p.kind, "syntax error: unexpected end of file", .{});
         } else {
-            sh.reportSyntax(p.kind, "syntax error near unexpected token `{s}'", .{f.token});
+            const looking = if (f.in_sub) " while looking for matching `)'" else "";
+            sh.reportSyntax(
+                p.kind,
+                "syntax error near unexpected token `{s}'{s}",
+                .{ f.token, looking },
+            );
             const src = p.parser.lex.src;
             const first = if (p.kind == .main) @as(u32, 1) else @max(sh.line, 1);
             const text = lineOf(src, f.line -| first);

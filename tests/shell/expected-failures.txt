@@ -66,7 +66,6 @@ oils/sh-options/9 stdout
 oils/sh-options/20 stdout,files
 oils/sh-usage/15 stdout
 oils/sh-usage/16 stdout,files
-oils/toysh-posix/21 status,stdout
 oils/var-op-bash/2 stdout
 oils/var-op-bash/26 stdout
 oils/var-op-patsub/19 stdout
@@ -186,7 +185,6 @@ brush/compat/special_parameters/34 stdout
 brush/compat/status/4 stdout
 brush/compat/well_known_vars/1 stdout
 brush/compat/well_known_vars/4 stdout
-brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout
 agent/procs/20 stdout

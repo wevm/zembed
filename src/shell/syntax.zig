@@ -98,6 +98,9 @@ pub const Failure = struct {
     /// At the end of input, the keyword of the innermost open construct and its line.
     opener: Bytes = "",
     opened: u32 = 0,
+    /// The token closed a command substitution early, which bash names with the `)` it
+    /// looked for.
+    in_sub: bool = false,
 };
 
 fn isMeta(c: u8) bool {
@@ -432,6 +435,38 @@ pub fn skipOne(src: Bytes, i: u32, in_dquote: bool) Error!u32 {
 
 /// Returns the index past a balanced `(...)` that opens at `src[i]`, scanning quotes and
 /// substitutions inside it.
+/// The most command substitutions one word's check holds at once.
+const max_subs = 64;
+
+/// Appends the texts of the command substitutions in `raw` to `out` from `n`, skipping
+/// quotes, escapes and arithmetic. Returns the new count, which stops at the buffer's end.
+fn subsOf(raw: Bytes, out: *[max_subs]Bytes, n0: u32) u32 {
+    assert(raw.len <= max_len);
+    assert(n0 <= max_subs);
+    var n = n0;
+    var dq = false;
+    var i: u32 = 0;
+    while (i < raw.len and n < max_subs) {
+        const c = raw[i];
+        if (c == '\\') {
+            i += 2;
+        } else if (c == '\'' and !dq) {
+            i = @intCast(std.mem.findScalarPos(u8, raw, i + 1, '\'') orelse raw.len);
+            i += 1;
+        } else if (c == '"') {
+            dq = !dq;
+            i += 1;
+        } else if (c == '$' and i + 2 < raw.len and raw[i + 1] == '(' and raw[i + 2] != '(') {
+            const end = balanced(raw, i + 1) catch return n;
+            out[n] = raw[i + 2 .. end - 1];
+            n += 1;
+            i = end;
+        } else i += 1;
+    }
+    assert(n >= n0);
+    return n;
+}
+
 pub fn balanced(src: Bytes, i: u32) Error!u32 {
     assert(src.len <= max_len);
     assert(src[i] == '(');
@@ -894,6 +929,8 @@ pub const Parser = struct {
     alias_next: bool = false,
     /// Where the value of that alias ends, so only a word from there on is checked.
     alias_after: u32 = 0,
+    /// A parser of a command substitution's text, which leaves nested ones to its caller.
+    nested: bool = false,
 
     pub fn init(arena: Allocator, src: Bytes) Parser {
         assert(src.len <= max_len);
@@ -952,9 +989,41 @@ pub const Parser = struct {
             const tok = try p.take();
             p.lex.assign_ok = false;
             p.lex.array_ok = false;
+            if (tok.tag == .word and !p.nested) try p.checkSubs(tok);
             if (try p.feed(tok)) |done| return done;
         }
         return error.Limit;
+    }
+
+    /// Parses each command substitution in a word, as bash's parse_comsub does when it
+    /// reads the word. A substitution that ends early fails on its `)`, and one with a bad
+    /// token names it "while looking for matching `)'".
+    fn checkSubs(p: *Parser, tok: Token) Error!void {
+        assert(tok.tag == .word);
+        assert(!p.nested);
+        var todo: [max_subs]Bytes = undefined;
+        var n: u32 = subsOf(tok.text, &todo, 0);
+        for (0..max_subs) |_| {
+            if (n == 0) return;
+            n -= 1;
+            const inner = todo[n];
+            // A here-document body may follow the substitution's line, out of this text.
+            if (std.mem.find(u8, inner, "<<") != null) continue;
+            var sub = Parser.init(p.arena, inner);
+            sub.nested = true;
+            sub.extglob = p.extglob;
+            sub.aliases = p.aliases;
+            for (0..inner.len + 2) |_| {
+                const cmds = sub.next() catch |e| {
+                    if (e != error.Syntax) return e;
+                    p.failure = .{ .token = ")", .line = tok.line, .in_sub = !sub.failure.eof };
+                    if (!sub.failure.eof) p.failure.token = sub.failure.token;
+                    return error.Syntax;
+                };
+                if (cmds == null) break;
+            }
+            n = subsOf(inner, &todo, n);
+        }
     }
 
     const Done = ?[]const Command;

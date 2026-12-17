@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8029/8246 (97.3%). Stderr also matches in 7691.
+Matches bash 5.3: 8031/8246 (97.3%). Stderr also matches in 7693.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 8029/8246 (97.3%). Stderr also matches in 7691.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2654 | 2732 | 97.1% | 2493 |
-| brush | 3532 | 3645 | 96.8% | 3395 |
+| oils | 2655 | 2732 | 97.1% | 2494 |
+| brush | 3533 | 3645 | 96.9% | 3396 |
 | agent | 733 | 736 | 99.5% | 731 |
 | utils | 1110 | 1133 | 97.9% | 1072 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 8029/8246 (97.3%). Stderr also matches in 7691.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6766 | 6937 | 97.5% | 6512 |
+| language | 6768 | 6937 | 97.5% | 6514 |
 | process | 318 | 347 | 91.6% | 302 |
 | interactive | 508 | 524 | 96.9% | 445 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -33,7 +33,6 @@ Matches bash 5.3: 8029/8246 (97.3%). Stderr also matches in 7691.
 | brush/compat/callstack | 45 | 49 | 91.8% | 44 |
 | brush/compat/here | 83 | 87 | 95.4% | 69 |
 | oils/glob | 35 | 39 | 89.7% | 35 |
-| brush/compat/word_expansion/command_substitution | 55 | 58 | 94.8% | 49 |
 | oils/builtin-completion | 48 | 51 | 94.1% | 45 |
 | oils/builtin-read | 61 | 64 | 95.3% | 59 |
 | utils/fd/basic | 27 | 30 | 90.0% | 27 |
@@ -68,6 +67,7 @@ Matches bash 5.3: 8029/8246 (97.3%). Stderr also matches in 7691.
 | brush/compat/redirection | 46 | 48 | 95.8% | 43 |
 | brush/compat/special_parameters | 37 | 39 | 94.8% | 37 |
 | brush/compat/well_known_vars | 28 | 30 | 93.3% | 28 |
+| brush/compat/word_expansion/command_substitution | 56 | 58 | 96.5% | 50 |
 | oils/arith-context | 14 | 16 | 87.5% | 14 |
 | oils/array | 76 | 78 | 97.4% | 70 |
 | oils/array-literal | 17 | 19 | 89.4% | 16 |
@@ -140,7 +140,6 @@ Matches bash 5.3: 8029/8246 (97.3%). Stderr also matches in 7691.
 | oils/parse-errors | 26 | 27 | 96.2% | 22 |
 | oils/posix | 13 | 14 | 92.8% | 13 |
 | oils/prompt | 32 | 33 | 96.9% | 30 |
-| oils/toysh-posix | 22 | 23 | 95.6% | 22 |
 | oils/var-sub | 5 | 6 | 83.3% | 4 |
 | utils/awk/fuzz | 1 | 2 | 50.0% | 0 |
 | utils/base64/basic | 15 | 16 | 93.7% | 14 |
@@ -310,6 +309,7 @@ Matches bash 5.3: 8029/8246 (97.3%). Stderr also matches in 7691.
 | oils/temp-binding | 4 | 4 | 100.0% | 4 |
 | oils/tilde | 14 | 14 | 100.0% | 14 |
 | oils/toysh | 8 | 8 | 100.0% | 8 |
+| oils/toysh-posix | 23 | 23 | 100.0% | 23 |
 | oils/type-compat | 7 | 7 | 100.0% | 7 |
 | oils/unicode | 7 | 7 | 100.0% | 7 |
 | oils/var-num | 7 | 7 | 100.0% | 6 |
