@@ -2857,10 +2857,18 @@ fn lastField(ifs: Bytes, s: Bytes, lit: []const bool, from: u32) Bytes {
     if (i < n and sep(ifs, s[i], lit[i])) i += 1;
     while (i < n and sep(ifs, s[i], lit[i]) and isIfsWhite(ifs, s[i])) i += 1;
     if (i == n) return s[from..word_end];
+    // bash's strip_trailing_ifs_whitespace strips an escaped blank with its CTLESC too, and
+    // never the string's first byte, which for an escaped first character is the CTLESC
+    // that the value then keeps.
     var end = n;
-    while (end > from and sep(ifs, s[end - 1], lit[end - 1]) and isIfsWhite(ifs, s[end - 1])) {
+    while (end > from + 1) {
+        const c = s[end - 1];
+        if (std.mem.findScalar(u8, ifs, c) == null or !isIfsWhite(ifs, c)) break;
         end -= 1;
     }
+    const first_gone = end == from + 1 and lit[from] and
+        std.mem.findScalar(u8, ifs, s[from]) != null and isIfsWhite(ifs, s[from]);
+    if (first_gone) return "\x01";
     return s[from..end];
 }
 
