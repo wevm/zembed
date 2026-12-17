@@ -353,6 +353,9 @@ pub const Decl = struct {
     value: ?Bytes,
     /// Whether the assignment came from an expansion, as `declare "$x"` passes it.
     quoted: bool = false,
+    /// IFS as the words expanded, before the assignments that prefix the builtin took
+    /// effect, which splits a compound value.
+    ifs: Bytes = " \t\n",
 };
 
 /// A command substitution's output, found by the address of its text in the word.
@@ -680,6 +683,8 @@ pub const Shell = struct {
     bare: bool = false,
     /// The status before a `return` ran, which the RETURN trap reads as `$?`.
     before_return: ?u8 = null,
+    /// The IFS that splits a declaration's compound value, which `ifs` returns while set.
+    split_ifs: ?Bytes = null,
     /// Descriptor targets that outlive the command that opened them, as `exec 3>f` does.
     persist: std.ArrayList(Open) = .empty,
     /// The `timeout` commands in progress, innermost last. `sleep` spends their time.
@@ -1106,6 +1111,7 @@ pub const Shell = struct {
     pub fn ifs(sh: *Shell) Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
+        if (sh.split_ifs) |v| return v;
         const v = sh.env.vars.get("IFS") orelse return " \t\n";
         if (v.attrs.unset) return " \t\n";
         return if (v.value == .scalar) v.value.scalar else " \t\n";

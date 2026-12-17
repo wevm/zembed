@@ -1909,7 +1909,8 @@ pub fn declarationArgs(
                 .{ .assign = true },
             );
             const quoted = !array and value != null and isCompound(value.?);
-            try raws.append(a, .{ .raw = w.raw, .value = value, .quoted = quoted });
+            const ifs = try a.dupe(u8, sh.ifs());
+            try raws.append(a, .{ .raw = w.raw, .value = value, .quoted = quoted, .ifs = ifs });
             continue;
         }
         const fields = try expand.fields(sh, a, subs, &.{w});
@@ -2270,6 +2271,9 @@ fn declareOne(
             .again = true,
             .expanded = if (decl) |d| d.quoted else !raw,
         };
+        // A value from an expansion splits later, by the IFS the builtin runs with.
+        sh.split_ifs = if (decl) |d| (if (d.quoted) null else d.ifs) else null;
+        defer sh.split_ifs = null;
         sh.assignWord(subs, word, mode) catch |e| switch (e) {
             error.Readonly => return 1,
             else => |err| return err,
