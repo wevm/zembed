@@ -304,7 +304,13 @@ fn parens(src: Bytes, i: u32, top: *Context, next: u8) Step {
         top.count -= 1;
         return .{ .advance = 1 };
     }
-    if (top.kind == .arith) return if (next == ')') .{ .pop = 2 } else .{ .advance = 1 };
+    if (top.kind == .arith and next == ')') return .{ .pop = 2 };
+    if (top.kind == .arith) {
+        // A `)` that `)` does not follow makes `$((` a command substitution of a subshell, as
+        // bash's parse_arith_cmd falls back to one, so the next unmatched `)` closes it.
+        top.kind = .paren;
+        return .{ .advance = 1 };
+    }
     if (top.cases > 0) return .{ .advance = 1 };
     return .{ .pop = 1 };
 }
@@ -1574,7 +1580,10 @@ pub const Parser = struct {
         // A backslash-newline may stand between the two parentheses, and inside.
         if (opEnd(src, tok.start, "((")) |past| {
             const second = past - 1;
-            if (close(src, second - 1, .{ .kind = .arith }, 2)) |end| {
+            // One that closes with `) )` instead of `))` is a nested subshell, as bash's
+            // parse_arith_cmd falls back to one.
+            const end = close(src, second - 1, .{ .kind = .arith }, 2) catch past;
+            if (end > past and src[end - 2] == ')') {
                 p.lex.countLines(p.lex.i, end);
                 p.lex.i = end;
                 const raw = src[second + 1 .. end - 2];
@@ -1593,7 +1602,7 @@ pub const Parser = struct {
                 b.time_posix = false;
                 b.coproc = null;
                 return null;
-            } else |_| {}
+            }
         }
         try p.push(.subshell, tok);
         return null;

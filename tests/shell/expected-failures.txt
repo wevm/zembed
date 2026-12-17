@@ -40,8 +40,6 @@ oils/interactive/15 stdout
 oils/introspect/8 status,stdout
 oils/nameref/26 status,stdout
 oils/nameref/29 stdout
-oils/paren-ambiguity/1 status,stdout
-oils/paren-ambiguity/8 status,stdout
 oils/parse-errors/22 stdout
 oils/pipeline/22 stdout
 oils/posix/10 stdout

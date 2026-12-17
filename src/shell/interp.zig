@@ -5759,6 +5759,10 @@ fn scanSubs(a: Allocator, raw: Bytes, list: *std.ArrayList(Bytes), heredoc: bool
         } else if (c == '"' and !heredoc) {
             dq = !dq;
             i += 1;
+        } else if (c == '$' and n == '(' and third == '(' and !arithAt(raw, i, dq or heredoc)) {
+            const end = syntax.skipOne(raw, i, dq or heredoc) catch return;
+            try list.append(a, raw[i..end]);
+            i = end;
         } else if (c == '`' or (c == '$' and n == '(' and third != '(') or
             (c == '$' and n == '{' and syntax.funsub(raw, i)))
         {
@@ -5775,6 +5779,16 @@ fn scanSubs(a: Allocator, raw: Bytes, list: *std.ArrayList(Bytes), heredoc: bool
         } else i += 1;
     }
     assert(i >= raw.len);
+}
+
+/// Whether the `$((` at `i` closes with `))` as an arithmetic expansion. One that closes with
+/// `) )` is a command substitution of a subshell. A construct that does not close counts as
+/// arithmetic, which reports the error.
+fn arithAt(raw: Bytes, i: u32, dq: bool) bool {
+    assert(i + 2 < raw.len);
+    assert(raw[i] == '$');
+    const end = syntax.skipOne(raw, i, dq) catch return true;
+    return end >= i + 5 and raw[end - 2] == ')';
 }
 
 /// Returns the index of `=` in `[key]=value` or `[key]+=value`.
