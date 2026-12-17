@@ -79,10 +79,11 @@ pub fn init(engine: *Vm, gpa: std.mem.Allocator, buffers: Buffers) InitError!voi
 pub const image_magic: u32 = 0x7a6a7364;
 pub const image_magic_stored: u32 = 0x7a6a7373;
 /// The offset of a stored image's heap, after its header and padding. A host that embeds
-/// the image at this alignment holds the heap on whole pages, which it may map copy-on-write
-/// instead of copying, on systems with pages up to 16 KiB.
-pub const stored_heap_offset: u32 = 16 << 10;
-pub const image_version: u32 = 13;
+/// the image at 16 KiB alignment holds the heap on whole pages, which it may map copy-on-write
+/// instead of copying, on systems with pages up to 16 KiB. The padding holds the compacted
+/// prelude, so the offset is two such pages: one left the prelude 28 bytes of room.
+pub const stored_heap_offset: u32 = 32 << 10;
+pub const image_version: u32 = 14;
 
 /// Copies `src` into `out` without each line's leading spaces and without whole-line `//`
 /// comments, and returns the length. A stored image keeps its prelude in the gap before

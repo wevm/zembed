@@ -4,7 +4,9 @@
 .{
     // The native cell includes both parsers. macOS arm64 needs 2,416,720 bytes for the same build,
     // and Linux x86_64 2,368,936, after return values, console and Codex's output helpers.
-    .cell_bytes = 2_425_000,
+    // A 32 KiB prelude gap before the stored heap added 16,384 bytes: Linux went from 2,370,760
+    // to 2,387,144, and macOS from 2,416,720 to about 2,433,104.
+    .cell_bytes = 2_442_000,
     // Both cells carry realm creation and script evaluation. Locale images remain optional.
     // Return values, console and Codex's output helpers took it from 863,759 to 866,976 bytes.
     .wasm_bytes = 868_000,
