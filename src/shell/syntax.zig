@@ -368,6 +368,28 @@ fn heredoc(src: Bytes, i: u32, top: *Context) Step {
 /// end of the body's delimiter line.
 const Move = struct { at: u32, nl: u32, end: u32 };
 
+/// Finds a `$` that a backslash-newline follows outside single quotes in a word.
+fn dollarBreak(word: Bytes) ?u32 {
+    assert(word.len <= max_len);
+    var dq = false;
+    var i: u32 = 0;
+    while (i + 2 < word.len) {
+        assert(i < word.len);
+        const c = word[i];
+        if (c == '$' and word[i + 1] == '\\' and word[i + 2] == '\n') return i;
+        if (c == '\\') {
+            i += 2;
+        } else if (c == '\'' and !dq) {
+            const q = std.mem.findScalarPos(u8, word, i + 1, '\'') orelse return null;
+            i = @intCast(q + 1);
+        } else {
+            if (c == '"') dq = !dq;
+            i += 1;
+        }
+    }
+    return null;
+}
+
 /// Finds the first here-document in the word `src[start..end]` whose command substitution
 /// closes before the body, as bash reads `$(cat <<EOF)` with the body on the next lines.
 fn strandedDoc(src: Bytes, start: u32, end: u32) ?Move {
@@ -644,7 +666,17 @@ pub const Lexer = struct {
             try self.moveDoc(m);
             end = try self.wordEnd(start);
         }
+        // bash's shell_getc drops a backslash-newline before the word reads it, so `$` and
+        // the `(` or `{` on the next line open one expansion.
+        var joined: u32 = 0;
+        while (joined < max_depth) : (joined += 1) {
+            const at = start + (dollarBreak(self.src[start..end]) orelse break);
+            const src = self.src;
+            self.src = try std.mem.concat(self.arena, u8, &.{ src[0 .. at + 1], src[at + 3 ..] });
+            end = try self.wordEnd(start);
+        }
         self.countLines(start, end);
+        self.line += self.step * joined;
         self.i = end;
         assert(end > start);
         return .{ .tag = .word, .text = self.src[start..end], .line = line };
