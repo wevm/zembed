@@ -80,9 +80,6 @@ oils/var-op-len/8 stdout
 oils/var-op-patsub/19 stdout
 oils/var-op-patsub/23 stdout
 oils/var-op-slice/20 stdout
-oils/var-op-test/22 stdout
-oils/var-op-test/33 stdout
-oils/var-op-test/35 stdout
 oils/var-ref/19 stdout
 oils/var-ref/26 stdout,files
 oils/var-sub/1 stdout

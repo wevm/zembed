@@ -938,7 +938,10 @@ fn resolve(e: *Expander, index: u32) Error!void {
     const whole = p.key orelse spec.name;
     // An indirect `${!ref[@]...}` names its target through the value, not the key.
     const none = v.list.len == 0 and isAll(whole) and !spec.indirect;
-    const empty = !v.set or (colon and isNull(v)) or none;
+    // Through `${!ref...}`, bash tests a whole array by its element count alone.
+    const through = spec.indirect and v.array and spec.sub == null;
+    const nulled = if (through) v.list.len == 0 else isNull(v) or starNull(e, v, p.dq);
+    const empty = !v.set or (colon and nulled) or none or (through and v.list.len == 0);
     switch (kind) {
         '-', '+' => {
             const use = if (kind == '-') empty else !empty;
@@ -965,6 +968,16 @@ fn isNull(v: Val) bool {
     if (v.list.len == 0) return true;
     assert(v.list.len != 0);
     return v.list.len == 1 and v.list[0].len == 0;
+}
+
+/// Whether a quoted star form joins to an empty word: with IFS null, its empty elements
+/// join to nothing, so `"${*:-x}"` takes the operand.
+fn starNull(e: *Expander, v: Val, dq: bool) bool {
+    assert(e.tasks.items.len <= max_tasks);
+    assert(v.list.len <= std.math.maxInt(u32));
+    if (!dq or !v.array or !v.star or e.sh.ifs().len != 0) return false;
+    for (v.list) |s| if (s.len != 0) return false;
+    return true;
 }
 
 fn finish(e: *Expander, index: u32, v: Val) Error!void {
