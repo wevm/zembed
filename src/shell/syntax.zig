@@ -153,7 +153,8 @@ fn opener(src: Bytes, i: u32, in_dquote: bool) struct { len: u32, ctx: ?Context 
     if (next == '(' and third == '(') return .{ .len = 3, .ctx = .{ .kind = .arith } };
     if (next == '(') return .{ .len = 2, .ctx = .{ .kind = .paren } };
     if (next == '{') return .{ .len = 2, .ctx = .{ .kind = .brace, .quoted = in_dquote } };
-    if (next == '[') return .{ .len = 2, .ctx = .{ .kind = .list, .count = 0 } };
+    // Inside double quotes bash matches no brackets, so a quote there ends the string.
+    if (next == '[' and !in_dquote) return .{ .len = 2, .ctx = .{ .kind = .list, .count = 0 } };
     if (next == '\'' and !in_dquote) return .{ .len = 2, .ctx = .{ .kind = .ansi } };
     if (next == '"' and !in_dquote) return .{ .len = 2, .ctx = .{ .kind = .dquote } };
     return .{ .len = 0, .ctx = null };

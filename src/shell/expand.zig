@@ -435,6 +435,13 @@ fn dollar(e: *Expander, index: u32) Error!bool {
     if (n == '\\' and i + 2 < raw.len and raw[i + 2] == '\n') return dollarJoined(e, index);
     if (n == '[') close: {
         if (std.mem.findScalar(u8, raw[i..], ']') == null) return unclosed(e, "`]'", raw);
+        // Inside double quotes the closing quote ends the string before any `]` after it.
+        if (dq and !t.base) if (quoteEnd(raw, i)) |q| {
+            if (std.mem.findScalar(u8, raw[i..q], ']') == null) {
+                const open = if (std.mem.findScalarLast(u8, raw[0..i], '"')) |k| k + 1 else 0;
+                return unclosed(e, "`]'", raw[open..q]);
+            }
+        };
         const end = syntax.skipOne(raw, @intCast(i), false) catch break :close;
         if (end <= i + 2 or raw[end - 1] != ']') break :close;
         const close = end - 1;
@@ -465,6 +472,19 @@ fn dollar(e: *Expander, index: u32) Error!bool {
     try bld(e, t.out).add(e.a, "$", litFlag(dq));
     t.i += 1;
     return false;
+}
+
+/// The offset of the unescaped `"` that closes the double-quoted string around `i`.
+fn quoteEnd(raw: Bytes, i: u32) ?u32 {
+    assert(i < raw.len);
+    assert(raw.len <= max_len);
+    var k = i;
+    while (k < raw.len) : (k += 1) {
+        if (raw[k] == '\\') {
+            k += 1;
+        } else if (raw[k] == '"') return k;
+    }
+    return null;
 }
 
 /// A `$` whose name follows backslash-newlines, which bash's input removes before the
