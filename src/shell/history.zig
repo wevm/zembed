@@ -28,6 +28,9 @@ pub const List = struct {
     loaded: u32 = 0,
     /// The lines of the history file the list has read or written, which `-n` skips.
     in_file: u32 = 0,
+    /// Whether the line the shell read last went into the list, as bash's
+    /// hist_last_line_added records, so `fc` skips the current line only when it is there.
+    last_added: bool = false,
 
     pub fn deinit(list: *List, gpa: Allocator) void {
         for (list.lines.items) |l| gpa.free(l);
@@ -76,6 +79,7 @@ pub fn record(sh: *Shell, line: Bytes) Error!void {
     const list = &sh.history;
     if (line.len == 0) return;
     assert(line.len != 0);
+    list.last_added = false;
     if (control(sh, "ignorespace") and line[0] == ' ') return;
     const items = list.lines.items;
     if (control(sh, "ignoredups") and items.len > 0 and std.mem.eql(u8, items[items.len - 1], line))
@@ -91,6 +95,15 @@ pub fn record(sh: *Shell, line: Bytes) Error!void {
     }
     try add(sh, line);
     list.session +|= 1;
+    list.last_added = true;
+}
+
+/// The number of lines before the current one, which bash's fc counts as last_hist.
+fn before(sh: *Shell) u32 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    const n: u32 = @intCast(sh.history.lines.items.len);
+    assert(n <= max_entries);
+    return if (sh.history.last_added and n > 0) n - 1 else n;
 }
 
 fn add(sh: *Shell, line: Bytes) Error!void {
@@ -530,9 +543,9 @@ fn fcList(sh: *Shell, rest: []const Bytes, numbers: bool, reverse: bool) Error!u
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const all = sh.history.lines.items;
-    if (all.len < 2) return 0;
-    assert(all.len >= 2);
-    const items = all[0 .. all.len - 1];
+    const items = all[0..before(sh)];
+    if (items.len == 0) return 0;
+    assert(items.len <= all.len);
     const count: i64 = @intCast(items.len);
     const base: i64 = sh.history.base;
     var lo: i64 = @max(0, count - 16);
@@ -583,9 +596,9 @@ fn rerun(sh: *Shell, rest: []const Bytes) Error!?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const items = sh.history.lines.items;
-    if (items.len < 2) return 1;
-    assert(items.len >= 2);
-    const count: i64 = @intCast(items.len - 1);
+    const count: i64 = before(sh);
+    if (count == 0) return 1;
+    assert(count <= items.len);
     var k: u32 = 0;
     var from: Bytes = "";
     var to: Bytes = "";

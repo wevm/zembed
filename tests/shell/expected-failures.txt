@@ -89,8 +89,6 @@ brush/compat/builtins/declare/98 stdout
 brush/compat/builtins/declare/112 stdout
 brush/compat/builtins/declare/144 stdout
 brush/compat/builtins/export/22 stdout
-brush/compat/builtins/fc/28 stdout,files
-brush/compat/builtins/fc/29 stdout
 brush/compat/builtins/jobs/12 status,stdout
 brush/compat/builtins/kill/9 stdout
 brush/compat/builtins/kill/11 stdout
