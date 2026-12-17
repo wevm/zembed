@@ -1,0 +1,1621 @@
+//! The machine: frames on the heap, a run loop that charges one unit of fuel per instruction,
+//! and the unwinding of exceptions through runtime handler blocks.
+//!
+//! An instruction allocates first and mutates last. When an allocation returns
+//! `error.NeedGc`, the loop collects and runs the same instruction again, so an instruction
+//! that failed changed nothing. A native that needs Python code, such as a user `__eq__`,
+//! returns `error.TailCall` with the callee in `tail`, and the instruction calls it instead.
+const std = @import("std");
+const assert = std.debug.assert;
+const heap_mod = @import("heap.zig");
+const code = @import("code.zig");
+const object = @import("object.zig");
+const call_mod = @import("call.zig");
+const ops = @import("ops.zig");
+const gc = @import("gc.zig");
+const builtins = @import("builtins.zig");
+const text = @import("text.zig");
+const coll = @import("coll.zig");
+const imports = @import("imports.zig");
+
+pub const Value = heap_mod.Value;
+pub const Heap = heap_mod.Heap;
+const Op = code.Op;
+
+pub const Err = error{ NeedGc, Raise, TailCall, Limit, Entered };
+
+/// Builtin classes, which natives create and raise without a lookup.
+pub const Cls = enum(u8) {
+    object,
+    type,
+    int,
+    bool,
+    float,
+    complex,
+    str,
+    bytes,
+    bytearray,
+    list,
+    tuple,
+    dict,
+    set,
+    frozenset,
+    none_type,
+    not_implemented_type,
+    ellipsis,
+    function,
+    builtin_function,
+    method,
+    module,
+    code,
+    cell,
+    frame,
+    generator,
+    coroutine,
+    async_generator,
+    range,
+    slice,
+    property,
+    staticmethod,
+    classmethod,
+    super,
+    iterator,
+    dict_keys,
+    dict_values,
+    dict_items,
+    traceback,
+    memoryview,
+    list_iterator,
+    tuple_iterator,
+    str_iterator,
+    bytes_iterator,
+    range_iterator,
+    dict_keyiterator,
+    dict_valueiterator,
+    dict_itemiterator,
+    set_iterator,
+    list_reverseiterator,
+    method_descriptor,
+    // Exceptions, in the order `builtins.zig` declares their bases.
+    BaseException,
+    BaseExceptionGroup,
+    GeneratorExit,
+    KeyboardInterrupt,
+    SystemExit,
+    Exception,
+    ArithmeticError,
+    FloatingPointError,
+    OverflowError,
+    ZeroDivisionError,
+    AssertionError,
+    AttributeError,
+    BufferError,
+    EOFError,
+    ExceptionGroup,
+    ImportError,
+    ModuleNotFoundError,
+    LookupError,
+    IndexError,
+    KeyError,
+    MemoryError,
+    NameError,
+    UnboundLocalError,
+    OSError,
+    FileExistsError,
+    FileNotFoundError,
+    IsADirectoryError,
+    NotADirectoryError,
+    PermissionError,
+    TimeoutError,
+    ReferenceError,
+    RuntimeError,
+    NotImplementedError,
+    RecursionError,
+    PythonFinalizationError,
+    StopAsyncIteration,
+    StopIteration,
+    SyntaxError,
+    IndentationError,
+    TabError,
+    SystemError,
+    TypeError,
+    ValueError,
+    UnicodeError,
+    UnicodeDecodeError,
+    UnicodeEncodeError,
+    UnicodeTranslateError,
+    Warning,
+    BytesWarning,
+    DeprecationWarning,
+    EncodingWarning,
+    FutureWarning,
+    ImportWarning,
+    PendingDeprecationWarning,
+    ResourceWarning,
+    RuntimeWarning,
+    SyntaxWarning,
+    UnicodeWarning,
+    UserWarning,
+};
+
+pub const class_count = @typeInfo(Cls).@"enum".field_names.len;
+
+/// Frame fields, then handler blocks, locals, cells and the value stack.
+pub const F = struct {
+    pub const code_ = 0;
+    pub const globals = 1;
+    /// The names dict of a module or class body, or None.
+    pub const locals = 2;
+    pub const back = 3;
+    pub const pc = 4;
+    pub const sp = 5;
+    pub const bp = 6;
+    /// What the caller does with the frame's result (`Mode`).
+    pub const mode = 7;
+    pub const arg = 8;
+    pub const extra = 9;
+    /// The generator that owns the frame, or None.
+    pub const gen = 10;
+    pub const head = 11;
+};
+
+pub const Mode = enum(u8) {
+    /// Push the result.
+    call,
+    /// Drop the result.
+    discard,
+    /// The result must be None. Push `extra`, the new instance.
+    init,
+    /// Push the result and run the instruction at `arg` again.
+    redo,
+    /// A `__next__` call from `for_iter`: StopIteration jumps to `arg` and pops the iterator.
+    iternext,
+    /// A `send` into an iterator: a return jumps to `arg` with the value.
+    send,
+    /// A generator resumed by `next()` or `send()`: a return raises StopIteration.
+    gen_call,
+    /// The run's first frame: its return ends the run.
+    top,
+    /// A module body: push `extra`, the module, instead of None.
+    import,
+    /// Printing an uncaught exception: the run then ends with status 1.
+    report,
+    /// A `load_method` attribute: push the result and an empty receiver.
+    method,
+    /// A `not in` test: push the negation of the boolean result.
+    negate,
+};
+
+/// Code object fields.
+pub const C = struct {
+    pub const bytecode = 0;
+    pub const consts = 1;
+    pub const names = 2;
+    pub const varnames = 3;
+    pub const cellvars = 4;
+    pub const freevars = 5;
+    pub const name = 6;
+    pub const qualname = 7;
+    pub const filename = 8;
+    pub const first_line = 9;
+    pub const lines = 10;
+    pub const flags = 11;
+    pub const argcount = 12;
+    pub const posonly = 13;
+    pub const kwonly = 14;
+    pub const nlocals = 15;
+    pub const stacksize = 16;
+    pub const blocksize = 17;
+    pub const cell_params = 18;
+    pub const count = 19;
+};
+
+/// Function fields.
+pub const Fn = struct {
+    pub const code_ = 0;
+    pub const globals = 1;
+    pub const defaults = 2;
+    pub const kwdefaults = 3;
+    pub const closure = 4;
+    pub const name = 5;
+    pub const qualname = 6;
+    pub const dict = 7;
+    pub const annotations = 8;
+    pub const module = 9;
+    pub const doc = 10;
+    pub const count = 11;
+};
+
+/// Class fields.
+pub const K = struct {
+    pub const name = 0;
+    pub const qualname = 1;
+    pub const bases = 2;
+    pub const mro = 3;
+    pub const dict = 4;
+    /// The layout kind of instances, `heap.Kind`, and flag bits above it.
+    pub const layout = 5;
+    pub const module = 6;
+    pub const count = 7;
+};
+
+/// Class layout bits above the kind byte.
+pub const builtin_class: i64 = 1 << 8;
+pub const instance_dict: i64 = 1 << 9;
+/// The class or a base defines `__eq__` or `__hash__` in Python.
+pub const custom_eq: i64 = 1 << 10;
+pub const abstract_class: i64 = 1 << 11;
+/// No subclass may derive from it, as `bool` refuses.
+pub const final_class: i64 = 1 << 12;
+
+/// Interned names natives look up often.
+pub const Name = enum(u8) {
+    __init__,
+    __new__,
+    __name__,
+    __qualname__,
+    __module__,
+    __doc__,
+    __dict__,
+    __class__,
+    __call__,
+    __repr__,
+    __str__,
+    __hash__,
+    __eq__,
+    __ne__,
+    __lt__,
+    __le__,
+    __gt__,
+    __ge__,
+    __iter__,
+    __next__,
+    __len__,
+    __bool__,
+    __getitem__,
+    __setitem__,
+    __delitem__,
+    __contains__,
+    __getattr__,
+    __getattribute__,
+    __setattr__,
+    __delattr__,
+    __get__,
+    __set__,
+    __delete__,
+    __enter__,
+    __exit__,
+    __aenter__,
+    __aexit__,
+    __await__,
+    __aiter__,
+    __anext__,
+    __index__,
+    __int__,
+    __float__,
+    __complex__,
+    __format__,
+    __main__,
+    __builtins__,
+    __file__,
+    __classcell__,
+    __annotations__,
+    __init_subclass__,
+    __set_name__,
+    __mro_entries__,
+    __prepare__,
+    __slots__,
+    __missing__,
+    __reversed__,
+    __abs__,
+    __neg__,
+    __pos__,
+    __invert__,
+    __round__,
+    __trunc__,
+    __floor__,
+    __ceil__,
+    __class_getitem__,
+    __instancecheck__,
+    __subclasscheck__,
+    __match_args__,
+    __path__,
+    __all__,
+    __package__,
+    __spec__,
+    __loader__,
+    __firstlineno__,
+    __static_attributes__,
+    __bytes__,
+    __buffer__,
+    __length_hint__,
+    __weakref__,
+    __objclass__,
+    __self__,
+    __func__,
+    __wrapped__,
+    __isabstractmethod__,
+    __abstractmethods__,
+    __orig_bases__,
+    __type_params__,
+    args,
+    value,
+    name,
+    keys,
+    items,
+    send,
+    throw,
+    close,
+    write,
+    flush,
+    __debug__,
+    __sizeof__,
+};
+
+pub const name_count = @typeInfo(Name).@"enum".field_names.len;
+
+pub const max_depth = 1000;
+
+/// Print every native raise, for debugging the machine.
+const debug_raise = @import("builtin").mode == .debug and false;
+
+/// The heap offsets the collector treats as roots.
+pub const Roots = struct {
+    frame: u32 = 0,
+    builtins: u32 = 0,
+    modules: u32 = 0,
+    interned: u32 = 0,
+    /// The exception being raised while frames unwind, or None.
+    exc: Value = .none,
+    /// The exception the innermost handler is handling, or None.
+    handled: Value = .none,
+    /// A native's tail call: its callee, a tuple of arguments and a dict of keywords or None.
+    tail_callee: Value = .none,
+    tail_args: Value = .none,
+    tail_kwargs: Value = .none,
+    /// The prelude module's dict, whose helpers natives call.
+    prelude: u32 = 0,
+    memory_error: Value = .none,
+    recursion_error: Value = .none,
+    /// The empty tuple, shared as CPython shares it.
+    empty_tuple: u32 = 0,
+    /// Pending writes to stdout, as sys.stdout buffers them.
+    sys: u32 = 0,
+    classes: [class_count]u32 = @splat(0),
+    names: [name_count]u32 = @splat(0),
+    /// The shared one-character ASCII strings and the empty string.
+    chars: [128]u32 = @splat(0),
+    empty_str: u32 = 0,
+    /// Integers -5 to 256 need no cell. This is a scratch slot for natives.
+    scratch: [4]Value = @splat(.none),
+};
+
+/// Where the run ended.
+pub const Result = struct { status: u8, limited: ?Limit = null };
+pub const Limit = enum { fuel, memory };
+
+/// The host's file system, as a sandbox volume answers it. Paths are absolute.
+pub const Files = struct {
+    context: *anyopaque,
+    /// Read a whole file into `out`, or report why not.
+    read: *const fn (context: *anyopaque, path: []const u8, out: *std.ArrayList(u8), gpa: std.mem.Allocator) FileError!void,
+    write: *const fn (context: *anyopaque, path: []const u8, data: []const u8, append: bool) FileError!void,
+    stat: *const fn (context: *anyopaque, path: []const u8) FileError!Stat,
+    list: *const fn (context: *anyopaque, path: []const u8, out: *std.ArrayList([]const u8), gpa: std.mem.Allocator) FileError!void,
+    remove: *const fn (context: *anyopaque, path: []const u8, directory: bool) FileError!void,
+    mkdir: *const fn (context: *anyopaque, path: []const u8) FileError!void,
+    rename: *const fn (context: *anyopaque, from: []const u8, to: []const u8) FileError!void,
+};
+
+pub const Stat = struct { directory: bool, size: u64, mtime_ns: i64 = 0, mode: u32 = 0o644 };
+pub const FileError = error{ NotFound, Exists, Denied, IsDirectory, NotDirectory, NotEmpty, NoSpace, OutOfMemory, Invalid };
+
+pub const Options = struct {
+    /// The heap arena. It bounds the machine's memory.
+    memory: []align(8) u8,
+    /// Mark stack for the collector.
+    marks: []u32,
+    /// Scratch for the compiler, which frees it after each source.
+    gpa: std.mem.Allocator,
+    fuel: u64 = 10_000_000,
+    files: ?Files = null,
+    argv: []const []const u8 = &.{""},
+    stdin: []const u8 = "",
+    /// The directory a relative path starts from.
+    cwd: []const u8 = "/",
+};
+
+pub const Stop = union(enum) { paused, done: Result };
+
+pub const Vm = struct {
+    heap: Heap,
+    marks: []u32,
+    gpa: std.mem.Allocator,
+    roots: Roots = .{},
+    fuel: u64,
+    files: ?Files,
+    stdin: []const u8,
+    stdin_pos: u32 = 0,
+    cwd: []const u8,
+    argv: []const []const u8,
+    stdout: std.ArrayList(u8) = .empty,
+    stderr: std.ArrayList(u8) = .empty,
+    max_output: u32 = 16 << 20,
+    depth: u32 = 0,
+    /// The exception is unwinding: the loop runs `unwind` instead of an instruction.
+    unwinding: bool = false,
+    /// The exception came from a reraise, so it adds no traceback entry.
+    reraise: bool = false,
+    done: ?Result = null,
+    /// Collections since init, for the simulation and the tests.
+    collections: u32 = 0,
+    /// Force a collection before every Nth allocation retry, for the simulation.
+    gc_stress: u32 = 0,
+    /// A frame a native prepared for its caller to enter, with `error.TailCall`.
+    tail_frame: u32 = 0,
+    /// Values the embedder keeps alive across collections, which update them in place.
+    extra_roots: []Value = &.{},
+    /// Scratch for building file paths.
+    path_buf: [1024]u8 = undefined,
+    /// An exception a generator's `throw` raises in the frame it enters next.
+    throw_into: Value = .none,
+    /// A class call keeps `object.__init__`, so `object.__new__` refuses arguments.
+    strict_new: bool = false,
+    /// Containers whose repr is running, for `[...]` on recursion.
+    repr_stack: [64]u32 = undefined,
+    repr_depth: u32 = 0,
+    retry_after_gc: bool = false,
+    /// `gc.collect()` asked for a collection, which runs when its call returns `NeedGc`.
+    gc_requested: bool = false,
+    report_status: u8 = 1,
+
+    pub fn h(vm: *Vm) *Heap {
+        return &vm.heap;
+    }
+
+    pub fn class(vm: *const Vm, c: Cls) u32 {
+        const off = vm.roots.classes[@backingInt(c)];
+        assert(off != 0);
+        return off;
+    }
+
+    pub fn name(vm: *const Vm, n: Name) Value {
+        const off = vm.roots.names[@backingInt(n)];
+        assert(off != 0);
+        return .ref(off);
+    }
+
+    pub fn charge(vm: *Vm, amount: u64) Err!void {
+        if (amount > vm.fuel) {
+            vm.fuel = 0;
+            return error.Limit;
+        }
+        vm.fuel -= amount;
+    }
+
+    // Frame access. Offsets move at a collection, so these read the heap each time.
+
+    pub fn frameValues(vm: *const Vm, frame: u32) []Value {
+        return vm.heap.values(frame);
+    }
+
+    pub fn codeOf(vm: *const Vm, frame: u32) u32 {
+        return vm.heap.field(frame, F.code_).asRef();
+    }
+
+    pub fn codeInt(vm: *const Vm, c: u32, field: u32) u32 {
+        return @intCast(vm.heap.field(c, field).asSmall());
+    }
+
+    pub fn localsBase(vm: *const Vm, c: u32) u32 {
+        return F.head + 2 * vm.codeInt(c, C.blocksize);
+    }
+
+    pub fn cellsBase(vm: *const Vm, c: u32) u32 {
+        return vm.localsBase(c) + vm.codeInt(c, C.nlocals);
+    }
+
+    pub fn stackBase(vm: *const Vm, c: u32) u32 {
+        const cells = object.tupleLen(vm, vm.heap.field(c, C.cellvars).asRef()) +
+            object.tupleLen(vm, vm.heap.field(c, C.freevars).asRef());
+        return vm.cellsBase(c) + cells;
+    }
+
+    pub fn frameInt(vm: *const Vm, frame: u32, field: u32) u32 {
+        return @intCast(vm.heap.field(frame, field).asSmall());
+    }
+
+    pub fn setFrameInt(vm: *Vm, frame: u32, field: u32, value: u32) void {
+        vm.heap.field(frame, field).* = Value.small(value).?;
+    }
+
+    /// The line the frame runs, for tracebacks.
+    pub fn lineOf(vm: *const Vm, frame: u32) u32 {
+        const c = vm.codeOf(frame);
+        const pc = vm.frameInt(frame, F.pc);
+        const table = vm.heap.field(c, C.lines).asRef();
+        const bytes = vm.heap.data(table);
+        var line: u32 = vm.codeInt(c, C.first_line);
+        var i: u32 = 0;
+        while (i + 8 <= bytes.len) : (i += 8) {
+            const at = std.mem.readInt(u32, bytes[i..][0..4], .little);
+            if (at > pc) break;
+            line = std.mem.readInt(u32, bytes[i + 4 ..][0..4], .little);
+        }
+        return line;
+    }
+
+    // The run loop.
+
+    pub fn run(vm: *Vm, slice: u64) Stop {
+        const floor = vm.fuel -| slice;
+        while (true) {
+            if (vm.done) |result| return .{ .done = result };
+            if (vm.fuel == 0) return vm.limit(.fuel);
+            if (vm.fuel <= floor) return .paused;
+            vm.fuel -= 1;
+            const outcome = if (vm.unwinding) vm.unwind() else vm.step();
+            outcome catch |err| switch (err) {
+                error.NeedGc => if (blk: {
+                    vm.tail_frame = 0;
+                    vm.throw_into = .none;
+                    vm.repr_depth = 0;
+                    break :blk !vm.collect();
+                }) {
+                    if (!vm.raiseMemory()) return vm.limit(.memory);
+                },
+                error.Raise => vm.beginUnwind(),
+                error.TailCall => unreachable,
+                error.Entered => {},
+                error.Limit => return vm.limit(.fuel),
+            };
+        }
+    }
+
+    fn limit(vm: *Vm, which: Limit) Stop {
+        vm.done = .{ .status = 1, .limited = which };
+        return .{ .done = vm.done.? };
+    }
+
+    /// Collect, and report whether the next attempt can succeed.
+    fn collect(vm: *Vm) bool {
+        const before = vm.heap.free();
+        gc.collect(vm);
+        vm.collections += 1;
+        const after = vm.heap.free();
+        // A retry that failed right after a collection needs more than the heap holds.
+        if (vm.retry_after_gc and after <= before + 64) {
+            vm.retry_after_gc = false;
+            return false;
+        }
+        vm.retry_after_gc = true;
+        return true;
+    }
+
+    fn raiseMemory(vm: *Vm) bool {
+        if (vm.roots.memory_error == .none) return false;
+        vm.retry_after_gc = false;
+        vm.roots.exc = vm.roots.memory_error;
+        vm.reraise = false;
+        vm.beginUnwind();
+        return true;
+    }
+
+    fn beginUnwind(vm: *Vm) void {
+        vm.unwinding = true;
+        vm.retry_after_gc = false;
+    }
+
+    /// One instruction of the current frame.
+    fn step(vm: *Vm) Err!void {
+        const frame = vm.roots.frame;
+        assert(frame != 0);
+        const c = vm.codeOf(frame);
+        const bytes = vm.heap.data(vm.heap.field(c, C.bytecode).asRef());
+        const pc = vm.frameInt(frame, F.pc);
+        assert(pc < bytes.len);
+        const op: Op = @fromBackingInt(bytes[pc]);
+        const arg: u32 = if (op.hasArg()) code.readArg(bytes, pc) else 0;
+        const next = pc + op.size();
+        try vm.exec(frame, c, op, arg, pc, next);
+        vm.retry_after_gc = false;
+    }
+
+    // Stack helpers over the current frame. `sp` indexes the frame's values.
+
+    pub fn sp(vm: *const Vm) u32 {
+        return vm.frameInt(vm.roots.frame, F.sp);
+    }
+
+    pub fn peek(vm: *const Vm, depth: u32) Value {
+        const v = vm.frameValues(vm.roots.frame);
+        const s = vm.sp();
+        assert(depth >= 1 and depth <= s);
+        return v[s - depth];
+    }
+
+    /// The top `n` values, oldest first. The slice moves at the next collection.
+    pub fn top(vm: *const Vm, n: u32) []Value {
+        const v = vm.frameValues(vm.roots.frame);
+        const s = vm.sp();
+        assert(n <= s);
+        return v[s - n .. s];
+    }
+
+    /// Commit an instruction: drop `pop` values, push `push`, and move to `next`.
+    pub fn commit(vm: *Vm, pop: u32, push: []const Value, next: u32) void {
+        const frame = vm.roots.frame;
+        const v = vm.frameValues(frame);
+        var s = vm.sp() - pop;
+        assert(s + push.len <= v.len);
+        for (push) |item| {
+            v[s] = item;
+            s += 1;
+        }
+        vm.setFrameInt(frame, F.sp, s);
+        vm.setFrameInt(frame, F.pc, next);
+    }
+
+    pub fn push1(vm: *Vm, pop: u32, value: Value, next: u32) void {
+        vm.commit(pop, &.{value}, next);
+    }
+
+    fn local(vm: *Vm, frame: u32, c: u32, index: u32) *Value {
+        return vm.heap.field(frame, vm.localsBase(c) + index);
+    }
+
+    fn cellAt(vm: *Vm, frame: u32, c: u32, index: u32) u32 {
+        return vm.heap.field(frame, vm.cellsBase(c) + index).asRef();
+    }
+
+    fn constAt(vm: *Vm, c: u32, index: u32) Value {
+        return object.tupleItems(vm, vm.heap.field(c, C.consts).asRef())[index];
+    }
+
+    pub fn nameAt(vm: *Vm, c: u32, index: u32) Value {
+        return object.tupleItems(vm, vm.heap.field(c, C.names).asRef())[index];
+    }
+
+    fn exec(vm: *Vm, frame: u32, c: u32, op: Op, arg: u32, pc: u32, next: u32) Err!void {
+        switch (op) {
+            .nop => vm.commit(0, &.{}, next),
+            .pop_top => vm.commit(1, &.{}, next),
+            .copy => vm.push1(0, vm.peek(arg), next),
+            .swap => {
+                const v = vm.top(arg);
+                const t = v[arg - 1];
+                v[arg - 1] = v[0];
+                v[0] = t;
+                vm.commit(0, &.{}, next);
+            },
+            .load_const => vm.push1(0, vm.constAt(c, arg), next),
+            .load_fast => {
+                const v = vm.local(frame, c, arg).*;
+                if (v == .empty) return vm.unboundLocal(c, arg);
+                vm.push1(0, v, next);
+            },
+            .store_fast => {
+                vm.local(frame, c, arg).* = vm.peek(1);
+                vm.commit(1, &.{}, next);
+            },
+            .delete_fast => {
+                if (vm.local(frame, c, arg).* == .empty) return vm.unboundLocal(c, arg);
+                vm.local(frame, c, arg).* = .empty;
+                vm.commit(0, &.{}, next);
+            },
+            .load_closure => vm.push1(0, .ref(vm.cellAt(frame, c, arg)), next),
+            .load_deref => {
+                const v = vm.heap.field(vm.cellAt(frame, c, arg), 0).*;
+                if (v == .empty) return vm.unboundDeref(c, arg);
+                vm.push1(0, v, next);
+            },
+            .store_deref => {
+                vm.heap.field(vm.cellAt(frame, c, arg), 0).* = vm.peek(1);
+                vm.commit(1, &.{}, next);
+            },
+            .delete_deref => {
+                const cell = vm.cellAt(frame, c, arg);
+                if (vm.heap.field(cell, 0).* == .empty) return vm.unboundDeref(c, arg);
+                vm.heap.field(cell, 0).* = .empty;
+                vm.commit(0, &.{}, next);
+            },
+            .load_global => try vm.loadGlobal(frame, vm.nameAt(c, arg), next),
+            .store_global => {
+                try coll.dictSet(vm, vm.heap.field(frame, F.globals).asRef(), vm.nameAt(c, arg), vm.peek(1));
+                vm.commit(1, &.{}, next);
+            },
+            .delete_global => {
+                const key = vm.nameAt(c, arg);
+                if (!try coll.dictDelete(vm, vm.heap.field(frame, F.globals).asRef(), key)) return vm.nameError(key);
+                vm.commit(0, &.{}, next);
+            },
+            .load_name => try vm.loadName(frame, vm.nameAt(c, arg), next),
+            .store_name => try vm.storeName(frame, vm.nameAt(c, arg), next),
+            .delete_name => {
+                const key = vm.nameAt(c, arg);
+                const ns = vm.namesDict(frame);
+                if (!try coll.dictDelete(vm, ns, key)) return vm.nameError(key);
+                vm.commit(0, &.{}, next);
+            },
+            .load_classderef => {
+                const key = vm.nameAt(c, arg & 0xFFFF);
+                const ns = vm.namesDict(frame);
+                if (try coll.dictGet(vm, ns, key)) |v| return vm.push1(0, v, next);
+                const v = vm.heap.field(vm.cellAt(frame, c, arg >> 16), 0).*;
+                if (v == .empty) return vm.unboundDeref(c, arg >> 16);
+                vm.push1(0, v, next);
+            },
+            .load_attr => try vm.dispatch(1, object.getAttr(vm, vm.peek(1), vm.nameAt(c, arg)), next, pc),
+            .store_attr => try vm.dispatchVoid(2, object.setAttr(vm, vm.peek(1), vm.nameAt(c, arg), vm.peek(2)), next),
+            .delete_attr => try vm.dispatchVoid(1, object.delAttr(vm, vm.peek(1), vm.nameAt(c, arg)), next),
+            .load_method => try vm.loadMethod(vm.nameAt(c, arg), next, pc),
+            .binary_op, .inplace_op => {
+                const o: code.BinOp = @fromBackingInt(@as(u8, @intCast(arg)));
+                try vm.dispatch(2, ops.binary(vm, o, vm.peek(2), vm.peek(1), op == .inplace_op), next, pc);
+            },
+            .unary_op => try vm.dispatch(1, ops.unary(vm, @fromBackingInt(@as(u8, @intCast(arg))), vm.peek(1)), next, pc),
+            .compare_op => try vm.dispatch(2, ops.compare(vm, @fromBackingInt(@as(u8, @intCast(arg))), vm.peek(2), vm.peek(1)), next, pc),
+            .is_op => {
+                const same = ops.identical(vm, vm.peek(2), vm.peek(1));
+                vm.push1(2, .boolean(same != (arg == 1)), next);
+            },
+            .contains_op => try vm.containsOp(arg == 1, next, pc),
+            .binary_subscr => try vm.dispatch(2, ops.getItem(vm, vm.peek(2), vm.peek(1)), next, pc),
+            .store_subscr => try vm.dispatchVoid(3, ops.setItem(vm, vm.peek(2), vm.peek(1), vm.peek(3)), next),
+            .delete_subscr => try vm.dispatchVoid(2, ops.delItem(vm, vm.peek(2), vm.peek(1)), next),
+            .build_slice => {
+                const items = vm.top(arg);
+                const s = try object.newSlice(vm, items[0], items[1], if (arg == 3) items[2] else .none);
+                vm.push1(arg, s, next);
+            },
+            .build_tuple => {
+                const t = try object.newTuple(vm, vm.top(arg));
+                vm.push1(arg, t, next);
+            },
+            .build_list => {
+                const l = try coll.newList(vm, vm.top(arg));
+                vm.push1(arg, l, next);
+            },
+            .build_set => try vm.dispatch(arg, coll.newSetFrom(vm, vm.top(arg)), next, pc),
+            .build_map => try vm.dispatch(2 * arg, coll.newDictFrom(vm, vm.top(2 * arg)), next, pc),
+            .build_string => {
+                const s = try text.join(vm, vm.top(arg));
+                vm.push1(arg, s, next);
+            },
+            .list_append => {
+                try coll.listAppend(vm, vm.peek(arg + 1).asRef(), vm.peek(1));
+                vm.commit(1, &.{}, next);
+            },
+            .set_add => try vm.dispatchVoid(1, coll.setAddValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
+            .map_add => try vm.dispatchVoid(2, coll.dictSetValue(vm, vm.peek(arg + 2), vm.peek(2), vm.peek(1)), next),
+            .list_extend => try vm.dispatchVoid(1, coll.listExtendValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
+            .set_update => try vm.dispatchVoid(1, coll.setUpdateValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
+            .dict_update => try vm.dispatchVoid(1, coll.dictUpdateValue(vm, vm.peek(arg + 1), vm.peek(1)), next),
+            .dict_merge => try vm.dispatchVoid(1, coll.dictMergeValue(vm, vm.peek(2), vm.peek(1)), next),
+            .list_to_tuple => {
+                const t = try object.newTuple(vm, coll.listItems(vm, vm.peek(1).asRef()));
+                vm.push1(1, t, next);
+            },
+            .format_value => {
+                const has_spec = arg & 1 != 0;
+                const conv: u8 = @intCast((arg >> 1) & 3);
+                const n: u32 = if (has_spec) 2 else 1;
+                const value = vm.peek(n);
+                const spec = if (has_spec) vm.peek(1) else Value.none;
+                try vm.dispatch(n, text.formatValue(vm, value, conv, spec), next, pc);
+            },
+            .unpack_sequence => try vm.unpack(arg, null, next, pc),
+            .unpack_ex => try vm.unpack(arg & 0xFF, arg >> 8, next, pc),
+            .jump => vm.commit(0, &.{}, arg),
+            .pop_jump_if_false, .pop_jump_if_true => {
+                const want = op == .pop_jump_if_true;
+                const truth = try vm.truthOrCall(vm.peek(1), pc);
+                vm.commit(1, &.{}, if (truth == want) arg else next);
+            },
+            .jump_if_false_or_pop, .jump_if_true_or_pop => {
+                const want = op == .jump_if_true_or_pop;
+                const truth = try vm.truthOrCall(vm.peek(1), pc);
+                if (truth == want) vm.commit(0, &.{}, arg) else vm.commit(1, &.{}, next);
+            },
+            .pop_jump_if_none => vm.commit(1, &.{}, if (vm.peek(1) == .none) arg else next),
+            .pop_jump_if_not_none => vm.commit(1, &.{}, if (vm.peek(1) != .none) arg else next),
+            .get_iter => try vm.dispatch(1, ops.iter(vm, vm.peek(1)), next, pc),
+            .for_iter => try vm.forIter(arg, next),
+            .call => try vm.callOp(arg, null, next),
+            .call_kw => try vm.callOp(arg, vm.peek(1).asRef(), next),
+            .call_ex => try vm.callEx(arg == 1, next),
+            .call_method => try vm.callMethod(arg, next),
+            .make_function => {
+                const f = try object.makeFunction(vm, frame, arg);
+                vm.push1(@popCount(arg) + 1, f, next);
+            },
+            .load_build_class => vm.push1(0, try vm.preludeValue("__build_class__"), next),
+            .setup_class => try vm.dispatch(0, object.setupClass(vm, vm.peek(1)), next, pc),
+            .return_value => try vm.returnValue(vm.peek(1)),
+            .return_const => try vm.returnValue(vm.constAt(c, arg)),
+            .yield_value => try call_mod.yieldValue(vm, vm.peek(1)),
+            .get_yield_from_iter => try vm.dispatch(1, ops.yieldFromIter(vm, vm.peek(1)), next, pc),
+            .get_awaitable => try vm.dispatch(1, ops.awaitable(vm, vm.peek(1)), next, pc),
+            .get_aiter => try vm.dispatch(1, ops.aiter(vm, vm.peek(1)), next, pc),
+            .get_anext => try vm.dispatch(0, ops.anext(vm, vm.peek(1)), next, pc),
+            .send => try call_mod.send(vm, arg, next),
+            .raise => try vm.raiseOp(arg),
+            .reraise => {
+                vm.roots.exc = vm.peek(1);
+                vm.commit(1, &.{}, pc);
+                vm.reraise = true;
+                return error.Raise;
+            },
+            .push_exc_info => {
+                const e = vm.peek(1);
+                const prev = vm.roots.handled;
+                try vm.pushBlock(frame, -1, vm.sp() - 1);
+                vm.roots.handled = e;
+                vm.commit(1, &.{ prev, e }, next);
+            },
+            .pop_except => {
+                const bp = vm.frameInt(frame, F.bp);
+                assert(bp > 0);
+                vm.setFrameInt(frame, F.bp, bp - 1);
+                vm.roots.handled = vm.peek(1);
+                vm.commit(1, &.{}, next);
+            },
+            .check_exc_match => try vm.dispatch(1, object.excMatchKeep(vm, vm.peek(2), vm.peek(1)), next, pc),
+            .check_eg_match => try vm.dispatch(1, object.excMatchKeep(vm, vm.peek(2), vm.peek(1)), next, pc),
+            .exc_args => {
+                const e = vm.peek(arg);
+                const t: Value = .ref(object.classOf(vm, e));
+                const tb = if (e.isRef() and vm.heap.kind(e.asRef()) == .exception) vm.heap.field(e.asRef(), 1).* else Value.none;
+                vm.commit(0, &.{ t, e, tb }, next);
+            },
+            .before_with => try vm.beforeWith(next),
+            .before_async_with => try vm.beforeAsyncWith(next),
+            .with_exit => try vm.withExit(next),
+            .setup_finally => {
+                try vm.pushBlock(frame, @intCast(arg), vm.sp());
+                vm.commit(0, &.{}, next);
+            },
+            .pop_block => {
+                const bp = vm.frameInt(frame, F.bp);
+                assert(bp > 0);
+                vm.setFrameInt(frame, F.bp, bp - 1);
+                vm.commit(0, &.{}, next);
+            },
+            .import_name => try vm.dispatch(2, imports.importName(vm, frame, vm.nameAt(c, arg), vm.peek(1), vm.peek(2)), next, pc),
+            .import_from => try vm.dispatch(0, imports.importFrom(vm, vm.peek(1), vm.nameAt(c, arg)), next, pc),
+            .import_star => try vm.dispatchVoid(1, imports.importStar(vm, vm.namesDict(frame), vm.peek(1)), next),
+            .setup_annotations => {
+                const ns = vm.namesDict(frame);
+                const key = vm.name(.__annotations__);
+                if (try coll.dictGet(vm, ns, key) == null) {
+                    const d = try coll.newDict(vm, 0);
+                    try coll.dictSet(vm, ns, key, d);
+                }
+                vm.commit(0, &.{}, next);
+            },
+            .store_annotation => {
+                const ns = vm.namesDict(frame);
+                const anns = try coll.dictGet(vm, ns, vm.name(.__annotations__)) orelse return vm.raiseMsg(.NameError, "__annotations__ not found");
+                try vm.dispatchVoid(1, coll.dictSetValue(vm, anns, vm.nameAt(c, arg), vm.peek(1)), next);
+            },
+            .load_assertion_error => vm.push1(0, .ref(vm.class(.AssertionError)), next),
+            .get_len => try vm.dispatch(0, ops.lenValue(vm, vm.peek(1)), next, pc),
+            .match_mapping => vm.push1(0, .boolean(object.isMapping(vm, vm.peek(1))), next),
+            .match_sequence => vm.push1(0, .boolean(object.isSequence(vm, vm.peek(1))), next),
+            .match_keys => try vm.dispatch(0, vm.preludeCall("_match_keys", &.{ vm.peek(2), vm.peek(1) }), next, pc),
+            .match_class => {
+                const n: Value = Value.small(arg).?;
+                try vm.dispatch(3, vm.preludeCall("_match_class", &.{ vm.peek(3), vm.peek(2), n, vm.peek(1) }), next, pc);
+            },
+            .generator_check => vm.commit(0, &.{}, next),
+            .print_expr => vm.commit(1, &.{}, next),
+        }
+    }
+
+    /// The outcome of an operation that can need Python code: a value, or a frame to enter.
+    pub const Outcome = union(enum) { value: Value, frame: u32, none };
+
+    /// Commit an operation's outcome: drop `pop` operands and push its value, or enter its
+    /// frame, whose result the instruction at `next` then finds pushed.
+    pub fn dispatch(vm: *Vm, pop: u32, result: Err!Outcome, next: u32, pc: u32) Err!void {
+        _ = pc;
+        const outcome = result catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        switch (outcome) {
+            .value => |v| vm.push1(pop, v, next),
+            .none => vm.commit(pop, &.{}, next),
+            .frame => |f| {
+                vm.commit(pop, &.{}, next);
+                vm.enter(f, vm.preparedMode(f), 0);
+            },
+        }
+    }
+
+    /// Commit the outcome of an operation that leaves no value, such as a store: a frame it
+    /// enters drops its result.
+    pub fn dispatchVoid(vm: *Vm, pop: u32, result: Err!Outcome, next: u32) Err!void {
+        const outcome = result catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        switch (outcome) {
+            .value, .none => vm.commit(pop, &.{}, next),
+            .frame => |f| {
+                vm.commit(pop, &.{}, next);
+                vm.enter(f, .discard, 0);
+            },
+        }
+    }
+
+    /// The mode to enter a prepared frame with: a class's `__init__` and a resumed generator
+    /// keep theirs, and any other call pushes its result.
+    pub fn preparedMode(vm: *Vm, f: u32) Mode {
+        const mode: Mode = @fromBackingInt(@as(u8, @intCast(vm.frameInt(f, F.mode))));
+        return if (mode == .init or mode == .gen_call) mode else .call;
+    }
+
+    /// Prepare a native's tail call as an outcome. Natives may chain a few.
+    pub fn prepareTail(vm: *Vm) Err!Outcome {
+        if (vm.tail_frame != 0) {
+            const f = vm.tail_frame;
+            vm.tail_frame = 0;
+            return .{ .frame = f };
+        }
+        var rounds: u32 = 0;
+        while (rounds < 16) : (rounds += 1) {
+            const callee = vm.roots.tail_callee;
+            const args = vm.roots.tail_args;
+            const kwargs = vm.roots.tail_kwargs;
+            const items = if (args == .none) &[_]Value{} else object.tupleItems(vm, args.asRef());
+            return call_mod.prepare(vm, callee, .empty, items, kwargs) catch |err| switch (err) {
+                error.TailCall => continue,
+                else => return err,
+            };
+        }
+        return vm.raiseMsg(.RecursionError, "native tail calls nest too deeply");
+    }
+
+    /// Enter a prepared frame. The current frame becomes its caller.
+    pub fn enter(vm: *Vm, frame: u32, mode: Mode, arg: u32) void {
+        vm.heap.field(frame, F.back).* = if (vm.roots.frame != 0) .ref(vm.roots.frame) else .none;
+        vm.setFrameInt(frame, F.mode, @backingInt(mode));
+        vm.setFrameInt(frame, F.arg, arg);
+        vm.roots.frame = frame;
+        vm.depth += 1;
+        if (vm.throw_into != .none) {
+            // The loop unwinds next, from the resumed frame.
+            vm.roots.exc = vm.throw_into;
+            vm.throw_into = .none;
+            vm.reraise = false;
+            vm.unwinding = true;
+        }
+    }
+
+    /// Request a call to `callee` with `args` as a native's tail call.
+    pub fn tailCall(vm: *Vm, callee: Value, args: []const Value, kwargs: Value) Err {
+        const t = object.newTuple(vm, args) catch |err| return err;
+        vm.roots.tail_callee = callee;
+        vm.roots.tail_args = t;
+        vm.roots.tail_kwargs = kwargs;
+        return error.TailCall;
+    }
+
+    pub fn preludeValue(vm: *Vm, key: []const u8) Err!Value {
+        const k = try text.intern(vm, key);
+        return try coll.dictGet(vm, vm.roots.prelude, k) orelse vm.raiseFmt(.SystemError, "prelude helper {s} missing", .{key});
+    }
+
+    /// Call a prelude helper as an outcome.
+    pub fn preludeCall(vm: *Vm, key: []const u8, args: []const Value) Err!Outcome {
+        const f = try vm.preludeValue(key);
+        return call_mod.prepare(vm, f, .empty, args, .none);
+    }
+
+    /// Raise a tail call to a prelude helper from a native.
+    pub fn preludeTail(vm: *Vm, key: []const u8, args: []const Value) Err {
+        const f = vm.preludeValue(key) catch |err| return err;
+        return vm.tailCall(f, args, .none);
+    }
+
+    fn truthOrCall(vm: *Vm, v: Value, pc: u32) Err!bool {
+        if (ops.fastTruth(vm, v)) |t| return t;
+        const outcome = try vm.preludeCall("_truth", &.{v});
+        switch (outcome) {
+            .value => |r| return r == .true,
+            .frame => |f| {
+                vm.commit(1, &.{}, pc);
+                vm.enter(f, .redo, pc);
+                return error.Entered;
+            },
+            .none => unreachable,
+        }
+    }
+
+    fn loadGlobal(vm: *Vm, frame: u32, key: Value, next: u32) Err!void {
+        const globals = vm.heap.field(frame, F.globals).asRef();
+        if (try coll.dictGet(vm, globals, key)) |v| return vm.push1(0, v, next);
+        if (try vm.builtinsGet(globals, key)) |v| return vm.push1(0, v, next);
+        return vm.nameError(key);
+    }
+
+    fn builtinsGet(vm: *Vm, globals: u32, key: Value) Err!?Value {
+        const b = try coll.dictGet(vm, globals, vm.name(.__builtins__));
+        if (b) |bv| {
+            if (bv.isRef() and vm.heap.kind(bv.asRef()) == .module) {
+                return coll.dictGet(vm, object.moduleDict(vm, bv.asRef()), key);
+            }
+            if (bv.isRef() and vm.heap.kind(bv.asRef()) == .dict) return coll.dictGet(vm, bv.asRef(), key);
+        }
+        return coll.dictGet(vm, vm.roots.builtins, key);
+    }
+
+    pub fn namesDict(vm: *Vm, frame: u32) u32 {
+        const l = vm.heap.field(frame, F.locals).*;
+        if (l.isRef()) return l.asRef();
+        return vm.heap.field(frame, F.globals).asRef();
+    }
+
+    fn loadName(vm: *Vm, frame: u32, key: Value, next: u32) Err!void {
+        const ns = vm.namesDict(frame);
+        if (try coll.dictGetAny(vm, ns, key)) |v| return vm.push1(0, v, next);
+        const globals = vm.heap.field(frame, F.globals).asRef();
+        if (ns != globals) {
+            if (try coll.dictGet(vm, globals, key)) |v| return vm.push1(0, v, next);
+        }
+        if (try vm.builtinsGet(globals, key)) |v| return vm.push1(0, v, next);
+        return vm.nameError(key);
+    }
+
+    fn storeName(vm: *Vm, frame: u32, key: Value, next: u32) Err!void {
+        const ns = vm.namesDict(frame);
+        if (vm.heap.kind(ns) == .dict and object.classOf(vm, .ref(ns)) == vm.class(.dict)) {
+            try coll.dictSet(vm, ns, key, vm.peek(1));
+            return vm.commit(1, &.{}, next);
+        }
+        // A metaclass `__prepare__` namespace runs its own `__setitem__`.
+        return vm.dispatchVoid(1, ops.setItem(vm, .ref(ns), key, vm.peek(1)), next);
+    }
+
+    fn loadMethod(vm: *Vm, key: Value, next: u32, pc: u32) Err!void {
+        const receiver = vm.peek(1);
+        if (try object.lookupMethod(vm, receiver, key)) |method| {
+            vm.commit(1, &.{ method, receiver }, next);
+            return;
+        }
+        const outcome = object.getAttr(vm, receiver, key) catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        switch (outcome) {
+            .value => |v| vm.commit(1, &.{ v, .empty }, next),
+            .frame => |f| {
+                vm.commit(1, &.{}, next);
+                vm.enter(f, .method, 0);
+            },
+            .none => unreachable,
+        }
+        _ = pc;
+    }
+
+    fn containsOp(vm: *Vm, negate: bool, next: u32, pc: u32) Err!void {
+        const outcome = ops.contains(vm, vm.peek(1), vm.peek(2)) catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        switch (outcome) {
+            .value => |v| vm.push1(2, .boolean((v == .true) != negate), next),
+            .frame => |f| {
+                vm.commit(2, &.{}, next);
+                vm.enter(f, if (negate) .negate else .call, 0);
+            },
+            .none => unreachable,
+        }
+        _ = pc;
+    }
+
+    fn unpack(vm: *Vm, before: u32, after: ?u32, next: u32, pc: u32) Err!void {
+        const seq = vm.peek(1);
+        if (try coll.fastItems(vm, seq)) |items| {
+            const count = before + (after orelse 0);
+            if (after == null and items.len != count) return vm.unpackError(items.len, count, false);
+            if (after != null and items.len < count) return vm.unpackError(items.len, count, true);
+            if (after) |a| {
+                const middle = try coll.newList(vm, items[before .. items.len - a]);
+                // Re-read the items: the list allocation can move them.
+                const again = (try coll.fastItems(vm, vm.peek(1))).?;
+                var out: [256]Value = undefined;
+                if (count + 1 > out.len) return vm.raiseMsg(.SyntaxError, "too many expressions in star-unpacking assignment");
+                var n: u32 = 0;
+                var i: u32 = @intCast(again.len);
+                while (i > again.len - a) {
+                    i -= 1;
+                    out[n] = again[i];
+                    n += 1;
+                }
+                out[n] = middle;
+                n += 1;
+                var j: u32 = before;
+                while (j > 0) {
+                    j -= 1;
+                    out[n] = again[j];
+                    n += 1;
+                }
+                return vm.commit(1, out[0..n], next);
+            }
+            var out: [256]Value = undefined;
+            if (items.len > out.len) return vm.preludeUnpack(before, after, next, pc);
+            for (items, 0..) |item, i| out[items.len - 1 - i] = item;
+            return vm.commit(1, out[0..items.len], next);
+        }
+        return vm.preludeUnpack(before, after, next, pc);
+    }
+
+    fn preludeUnpack(vm: *Vm, before: u32, after: ?u32, next: u32, pc: u32) Err!void {
+        // The prelude turns the iterable into a list. The instruction then runs again on it.
+        const a: Value = if (after) |x| Value.small(x).? else .none;
+        const outcome = try vm.preludeCall("_unpack", &.{ vm.peek(1), Value.small(before).?, a });
+        switch (outcome) {
+            .value => |v| vm.commit(1, &.{v}, pc),
+            .frame => |f| {
+                vm.commit(1, &.{}, pc);
+                vm.enter(f, .redo, pc);
+            },
+            .none => unreachable,
+        }
+        _ = next;
+    }
+
+    fn unpackError(vm: *Vm, got: usize, want: u32, star: bool) Err {
+        if (star) return vm.raiseFmt(.ValueError, "not enough values to unpack (expected at least {d}, got {d})", .{ want, got });
+        if (got > want) return vm.raiseFmt(.ValueError, "too many values to unpack (expected {d}, got {d})", .{ want, got });
+        return vm.raiseFmt(.ValueError, "not enough values to unpack (expected {d}, got {d})", .{ want, got });
+    }
+
+    fn forIter(vm: *Vm, target: u32, next: u32) Err!void {
+        const it = vm.peek(1);
+        const outcome = ops.next(vm, it) catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        switch (outcome) {
+            .value => |v| {
+                if (v == .empty) return vm.commit(1, &.{}, target);
+                vm.push1(0, v, next);
+            },
+            .frame => |f| {
+                vm.commit(0, &.{}, next);
+                const mode: Mode = if (vm.heap.field(f, F.gen).* != .none) .iternext else .iternext;
+                vm.enter(f, mode, target);
+            },
+            .none => unreachable,
+        }
+    }
+
+    fn callOp(vm: *Vm, argc: u32, names: ?u32, next: u32) Err!void {
+        const kwn: u32 = if (names) |n| object.tupleLen(vm, n) else 0;
+        const extra: u32 = @intFromBool(names != null);
+        const all = vm.top(argc + 1 + extra);
+        const callee = all[0];
+        const args = all[1 .. 1 + argc];
+        const outcome = call_mod.prepareStack(vm, callee, .empty, args, if (names) |n| .ref(n) else .none) catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        _ = kwn;
+        try vm.finishCall(argc + 1 + extra, outcome, next);
+    }
+
+    fn callMethod(vm: *Vm, argc: u32, next: u32) Err!void {
+        const all = vm.top(argc + 2);
+        const method = all[0];
+        const receiver = all[1];
+        const args = all[2..];
+        const outcome = (if (receiver == .empty)
+            call_mod.prepareStack(vm, method, .empty, args, .none)
+        else
+            call_mod.prepareStack(vm, method, receiver, args, .none)) catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        try vm.finishCall(argc + 2, outcome, next);
+    }
+
+    fn callEx(vm: *Vm, has_kwargs: bool, next: u32) Err!void {
+        const n: u32 = if (has_kwargs) 3 else 2;
+        const all = vm.top(n);
+        const callee = all[0];
+        const args_tuple = all[1];
+        const kwargs = if (has_kwargs) all[2] else Value.none;
+        const items = object.tupleItems(vm, args_tuple.asRef());
+        const outcome = call_mod.prepare(vm, callee, .empty, items, kwargs) catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        try vm.finishCall(n, outcome, next);
+    }
+
+    fn finishCall(vm: *Vm, pop: u32, outcome: Outcome, next: u32) Err!void {
+        switch (outcome) {
+            .value => |v| vm.push1(pop, v, next),
+            .none => vm.commit(pop, &.{}, next),
+            .frame => |f| {
+                vm.commit(pop, &.{}, next);
+                vm.enter(f, vm.preparedMode(f), 0);
+            },
+        }
+    }
+
+    fn beforeWith(vm: *Vm, next: u32) Err!void {
+        const mgr = vm.peek(1);
+        const exit = try object.lookupSpecial(vm, mgr, vm.name(.__exit__)) orelse {
+            return vm.raiseFmt(.TypeError, "'{s}' object does not support the context manager protocol", .{object.typeName(vm, mgr)});
+        };
+        const enter_ = try object.lookupSpecial(vm, mgr, vm.name(.__enter__)) orelse {
+            return vm.raiseFmt(.TypeError, "'{s}' object does not support the context manager protocol (missed __enter__ method)", .{object.typeName(vm, mgr)});
+        };
+        const outcome = call_mod.prepare(vm, enter_, .empty, &.{}, .none) catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        switch (outcome) {
+            .value => |v| vm.commit(1, &.{ exit, v }, next),
+            .none => unreachable,
+            .frame => |f| {
+                vm.commit(1, &.{exit}, next);
+                vm.enter(f, .call, 0);
+            },
+        }
+    }
+
+    fn beforeAsyncWith(vm: *Vm, next: u32) Err!void {
+        const mgr = vm.peek(1);
+        const exit = try object.lookupSpecial(vm, mgr, vm.name(.__aexit__)) orelse {
+            return vm.raiseFmt(.TypeError, "'{s}' object does not support the asynchronous context manager protocol", .{object.typeName(vm, mgr)});
+        };
+        const enter_ = try object.lookupSpecial(vm, mgr, vm.name(.__aenter__)) orelse {
+            return vm.raiseFmt(.TypeError, "'{s}' object does not support the asynchronous context manager protocol", .{object.typeName(vm, mgr)});
+        };
+        const outcome = call_mod.prepare(vm, enter_, .empty, &.{}, .none) catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        switch (outcome) {
+            .value => |v| vm.commit(1, &.{ exit, v }, next),
+            .none => unreachable,
+            .frame => |f| {
+                vm.commit(1, &.{exit}, next);
+                vm.enter(f, .call, 0);
+            },
+        }
+    }
+
+    fn withExit(vm: *Vm, next: u32) Err!void {
+        const exit = vm.peek(1);
+        const outcome = call_mod.prepare(vm, exit, .empty, &.{ .none, .none, .none }, .none) catch |err| switch (err) {
+            error.TailCall => try vm.prepareTail(),
+            else => return err,
+        };
+        switch (outcome) {
+            .value, .none => vm.commit(1, &.{}, next),
+            .frame => |f| {
+                vm.commit(1, &.{}, next);
+                vm.enter(f, .discard, 0);
+            },
+        }
+    }
+
+    fn pushBlock(vm: *Vm, frame: u32, handler: i64, level: u32) Err!void {
+        const c = vm.codeOf(frame);
+        const bp = vm.frameInt(frame, F.bp);
+        if (bp >= vm.codeInt(c, C.blocksize)) return vm.raiseMsg(.SystemError, "too many nested blocks");
+        vm.heap.field(frame, F.head + 2 * bp).* = Value.small(handler).?;
+        vm.heap.field(frame, F.head + 2 * bp + 1).* = Value.small(level).?;
+        vm.setFrameInt(frame, F.bp, bp + 1);
+    }
+
+    fn raiseOp(vm: *Vm, n: u32) Err!void {
+        if (n == 0) {
+            if (vm.roots.handled == .none) return vm.raiseMsg(.RuntimeError, "No active exception to reraise");
+            vm.roots.exc = vm.roots.handled;
+            vm.reraise = true;
+            vm.commit(0, &.{}, vm.frameInt(vm.roots.frame, F.pc));
+            return error.Raise;
+        }
+        const cause = if (n == 2) vm.peek(1) else Value.empty;
+        const exc = vm.peek(n);
+        const instance = try object.makeException(vm, exc);
+        if (instance == .empty) {
+            // Instantiating a class needs its constructor to run first.
+            return vm.dispatch(0, vm.preludeCall("_raise_from", &.{ exc, if (cause == .empty) Value.none else cause, .boolean(cause != .empty) }), vm.frameInt(vm.roots.frame, F.pc), 0);
+        }
+        if (cause != .empty) try object.setCause(vm, instance, cause);
+        vm.commit(n, &.{}, vm.frameInt(vm.roots.frame, F.pc));
+        return vm.throw(instance);
+    }
+
+    /// Raise the exception instance `e` with the handled exception as its context.
+    pub fn throw(vm: *Vm, e: Value) Err {
+        object.setContext(vm, e, vm.roots.handled);
+        vm.roots.exc = e;
+        vm.reraise = false;
+        return error.Raise;
+    }
+
+    pub fn raiseMsg(vm: *Vm, cls: Cls, msg: []const u8) Err {
+        if (debug_raise) std.debug.print("raise {s}: {s}\n", .{ @tagName(cls), msg });
+        const s = text.newStr(vm, msg) catch |err| return err;
+        const e = object.newException(vm, vm.class(cls), &.{s}) catch |err| return err;
+        return vm.throw(e);
+    }
+
+    pub fn raiseFmt(vm: *Vm, cls: Cls, comptime fmt: []const u8, args: anytype) Err {
+        var buf: [512]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, fmt, args) catch buf[0..];
+        return vm.raiseMsg(cls, msg);
+    }
+
+    pub fn raiseWith(vm: *Vm, cls: Cls, args: []const Value) Err {
+        const e = object.newException(vm, vm.class(cls), args) catch |err| return err;
+        return vm.throw(e);
+    }
+
+    pub fn typeError(vm: *Vm, comptime fmt: []const u8, args: anytype) Err {
+        return vm.raiseFmt(.TypeError, fmt, args);
+    }
+
+    fn nameError(vm: *Vm, key: Value) Err {
+        const n = text.slice(vm, key);
+        if (debug_raise) std.debug.print("raise NameError: {s}\n", .{n});
+        var buf: [512]u8 = undefined;
+        const msg = std.fmt.bufPrint(&buf, "name '{s}' is not defined", .{n}) catch return vm.raiseMsg(.NameError, "name is not defined");
+        const s = try text.newStr(vm, msg);
+        const e = try object.newException(vm, vm.class(.NameError), &.{s});
+        try object.setExcAttr(vm, e, vm.name(.name), key);
+        return vm.throw(e);
+    }
+
+    fn unboundLocal(vm: *Vm, c: u32, index: u32) Err {
+        const n = object.tupleItems(vm, vm.heap.field(c, C.varnames).asRef())[index];
+        return vm.raiseFmt(.UnboundLocalError, "cannot access local variable '{s}' where it is not associated with a value", .{text.slice(vm, n)});
+    }
+
+    fn unboundDeref(vm: *Vm, c: u32, index: u32) Err {
+        const cells = vm.heap.field(c, C.cellvars).asRef();
+        const ncells = object.tupleLen(vm, cells);
+        if (index < ncells) {
+            const n = object.tupleItems(vm, cells)[index];
+            return vm.raiseFmt(.UnboundLocalError, "cannot access local variable '{s}' where it is not associated with a value", .{text.slice(vm, n)});
+        }
+        const n = object.tupleItems(vm, vm.heap.field(c, C.freevars).asRef())[index - ncells];
+        return vm.raiseFmt(.NameError, "cannot access free variable '{s}' where it is not associated with a value in enclosing scope", .{text.slice(vm, n)});
+    }
+
+    // Returns and unwinding.
+
+    /// Leave the current frame with `value`, delivering it as the frame's mode asks.
+    pub fn returnValue(vm: *Vm, value: Value) Err!void {
+        const frame = vm.roots.frame;
+        if (vm.heap.field(frame, F.gen).* != .none) return call_mod.generatorReturn(vm, value);
+        return vm.deliver(frame, value);
+    }
+
+    /// Pop `frame` and hand its result to the caller.
+    pub fn deliver(vm: *Vm, frame: u32, value: Value) Err!void {
+        const mode: Mode = @fromBackingInt(@as(u8, @intCast(vm.frameInt(frame, F.mode))));
+        const back = vm.heap.field(frame, F.back).*;
+        // Validate before popping: an `__init__` that returned a value raises in its frame.
+        if (mode == .init and value != .none) {
+            return vm.raiseFmt(.TypeError, "__init__() should return None, not '{s}'", .{object.typeName(vm, value)});
+        }
+        if (mode == .top or mode == .report) {
+            vm.roots.frame = 0;
+            vm.depth -= 1;
+            vm.flush();
+            vm.done = .{ .status = if (mode == .report) vm.report_status else 0 };
+            return;
+        }
+        const extra = vm.heap.field(frame, F.extra).*;
+        const arg = vm.frameInt(frame, F.arg);
+        vm.heap.field(frame, F.back).* = .none;
+        vm.roots.frame = back.asRef();
+        vm.depth -= 1;
+        switch (mode) {
+            .call, .iternext, .gen_call => vm.pushResult(value),
+            .send => vm.pushResult(value),
+            .discard => {},
+            .init, .import => vm.pushResult(extra),
+            .redo => {
+                vm.pushResult(value);
+                vm.setFrameInt(vm.roots.frame, F.pc, arg);
+            },
+            .method => {
+                vm.pushResult(value);
+                vm.pushResult(.empty);
+            },
+            .negate => vm.pushResult(.boolean(value != .true)),
+            .top, .report => unreachable,
+        }
+    }
+
+    fn pushResult(vm: *Vm, value: Value) void {
+        const frame = vm.roots.frame;
+        const s = vm.sp();
+        vm.frameValues(frame)[s] = value;
+        vm.setFrameInt(frame, F.sp, s + 1);
+    }
+
+    /// Unwind the current exception through handler blocks and frames.
+    fn unwind(vm: *Vm) Err!void {
+        const frame = vm.roots.frame;
+        assert(frame != 0);
+        if (!vm.reraise) try object.addTraceback(vm, vm.roots.exc, frame);
+        vm.reraise = false;
+        var bp = vm.frameInt(frame, F.bp);
+        while (bp > 0) {
+            bp -= 1;
+            const handler = vm.heap.field(frame, F.head + 2 * bp).asSmall();
+            const level: u32 = @intCast(vm.heap.field(frame, F.head + 2 * bp + 1).asSmall());
+            vm.setFrameInt(frame, F.bp, bp);
+            if (handler < 0) {
+                vm.roots.handled = vm.frameValues(frame)[level];
+                vm.setFrameInt(frame, F.sp, level);
+                continue;
+            }
+            vm.setFrameInt(frame, F.sp, level);
+            vm.unwinding = false;
+            vm.commit(0, &.{vm.roots.exc}, @intCast(handler));
+            vm.roots.exc = .none;
+            return;
+        }
+        return vm.unwindFrame(frame);
+    }
+
+    // The exception leaves `frame`. Its caller either handles a mode's StopIteration or
+    // continues unwinding.
+    fn unwindFrame(vm: *Vm, frame: u32) Err!void {
+        const mode: Mode = @fromBackingInt(@as(u8, @intCast(vm.frameInt(frame, F.mode))));
+        const e = vm.roots.exc;
+        if (vm.heap.field(frame, F.gen).* != .none) try call_mod.generatorRaised(vm, frame);
+        if (mode == .top) return vm.uncaught(frame, e);
+        if (mode == .report) {
+            // The reporter itself failed. End the run without another report.
+            vm.roots.frame = 0;
+            vm.done = .{ .status = 1 };
+            vm.unwinding = false;
+            vm.flush();
+            return;
+        }
+        const back = vm.heap.field(frame, F.back).asRef();
+        const arg = vm.frameInt(frame, F.arg);
+        vm.heap.field(frame, F.back).* = .none;
+        vm.roots.frame = back;
+        vm.depth -= 1;
+        const is_stop = object.isInstance(vm, e, vm.class(.StopIteration));
+        if (mode == .iternext and is_stop) {
+            vm.unwinding = false;
+            vm.roots.exc = .none;
+            return vm.commit(1, &.{}, arg);
+        }
+        if (mode == .send and is_stop) {
+            vm.unwinding = false;
+            vm.roots.exc = .none;
+            const value = object.stopValue(vm, e);
+            return vm.commit(1, &.{value}, arg);
+        }
+        // The caller adds its own traceback entry as the exception passes through.
+    }
+
+    fn uncaught(vm: *Vm, frame: u32, e: Value) Err!void {
+        if (object.isInstance(vm, e, vm.class(.SystemExit))) {
+            vm.unwinding = false;
+            vm.roots.exc = .none;
+            return vm.dispatchExit(frame, e);
+        }
+        vm.report_status = 1;
+        const outcome = vm.preludeCall("_report", &.{e}) catch |err| switch (err) {
+            // A retry unwinds again from the top frame, which adds no second entry.
+            error.NeedGc => {
+                vm.reraise = true;
+                return err;
+            },
+            else => return vm.reportFailed(),
+        };
+        vm.unwinding = false;
+        vm.roots.exc = .none;
+        vm.roots.frame = 0;
+        vm.depth -= 1;
+        switch (outcome) {
+            .frame => |f| {
+                vm.enter(f, .report, 0);
+                vm.heap.field(f, F.back).* = .none;
+            },
+            else => {
+                vm.flush();
+                vm.done = .{ .status = 1 };
+            },
+        }
+    }
+
+    /// The reporter could not start: end the run with status 1 and a fixed message.
+    fn reportFailed(vm: *Vm) void {
+        vm.unwinding = false;
+        vm.roots.exc = .none;
+        vm.roots.frame = 0;
+        vm.depth = 0;
+        vm.write(2, "error: the uncaught exception could not be reported\n") catch {};
+        vm.done = .{ .status = 1 };
+    }
+
+    fn dispatchExit(vm: *Vm, frame: u32, e: Value) Err!void {
+        _ = frame;
+        const code_value = object.exitCode(vm, e);
+        if (code_value.isSmall()) {
+            vm.roots.frame = 0;
+            vm.flush();
+            vm.done = .{ .status = @truncate(@as(u64, @bitCast(code_value.asSmall()))) };
+            return;
+        }
+        if (code_value == .none) {
+            vm.roots.frame = 0;
+            vm.flush();
+            vm.done = .{ .status = 0 };
+            return;
+        }
+        vm.report_status = 1;
+        const outcome = try vm.preludeCall("_report_exit", &.{code_value});
+        vm.roots.frame = 0;
+        switch (outcome) {
+            .frame => |f| {
+                vm.enter(f, .report, 0);
+                vm.heap.field(f, F.back).* = .none;
+            },
+            else => {
+                vm.flush();
+                vm.done = .{ .status = 1 };
+            },
+        }
+    }
+
+    /// Flush `sys.stdout` and `sys.stderr` buffers kept in Python. The natives write through.
+    pub fn flush(vm: *Vm) void {
+        _ = vm;
+    }
+
+    /// Write to the run's output. Output past `max_output` is dropped.
+    pub fn write(vm: *Vm, fd: u8, bytes: []const u8) Err!void {
+        const out = if (fd == 2) &vm.stderr else &vm.stdout;
+        const room = vm.max_output -| @as(u32, @intCast(vm.stdout.items.len + vm.stderr.items.len));
+        const n = @min(room, bytes.len);
+        out.appendSlice(vm.gpa, bytes[0..n]) catch return error.NeedGc;
+    }
+
+    /// Start running `source` as the `__main__` module.
+    pub fn start(vm: *Vm, source: []const u8, filename: []const u8) Err!void {
+        const module = try builtins.mainModule(vm, filename);
+        const unit = imports.compileSource(vm, source, filename, false) catch |err| switch (err) {
+            error.Raise => return vm.syntaxAtTop(),
+            else => return err,
+        };
+        const frame = try call_mod.moduleFrame(vm, unit, object.moduleDict(vm, module.asRef()));
+        vm.roots.frame = 0;
+        vm.enter(frame, .top, 0);
+        vm.heap.field(frame, F.back).* = .none;
+    }
+
+    fn syntaxAtTop(vm: *Vm) Err!void {
+        // A syntax error in the main source reports as CPython reports it, then ends the run.
+        const e = vm.roots.exc;
+        vm.roots.exc = .none;
+        const outcome = try vm.preludeCall("_report", &.{e});
+        switch (outcome) {
+            .frame => |f| {
+                vm.roots.frame = 0;
+                vm.enter(f, .report, 0);
+                vm.heap.field(f, F.back).* = .none;
+            },
+            else => vm.done = .{ .status = 1 },
+        }
+    }
+};

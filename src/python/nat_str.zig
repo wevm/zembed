@@ -1,0 +1,1286 @@
+//! Natives of `str`, `bytes` and `bytearray`: construction, searching, splitting, case and
+//! class tests, padding, and the UTF-8, ASCII and Latin-1 codecs. Rarer methods live in the
+//! prelude, which builds them on these.
+const std = @import("std");
+const assert = std.debug.assert;
+const vm_mod = @import("vm.zig");
+const heap_mod = @import("heap.zig");
+const natives = @import("natives.zig");
+const nat_num = @import("nat_num.zig");
+const object = @import("object.zig");
+const coll = @import("coll.zig");
+const text = @import("text.zig");
+const num = @import("num.zig");
+const ops = @import("ops.zig");
+const seq = @import("seq.zig");
+
+const Vm = vm_mod.Vm;
+const Value = heap_mod.Value;
+const Err = vm_mod.Err;
+const Args = natives.Args;
+const Entry = natives.Entry;
+
+fn s(comptime name: []const u8, comptime f: natives.Fn) Entry {
+    return .{ .owner = .{ .class = .str }, .name = name, .func = f };
+}
+
+fn by(comptime name: []const u8, comptime f: natives.Fn) Entry {
+    return .{ .owner = .{ .class = .bytes }, .name = name, .func = f };
+}
+
+fn ba(comptime name: []const u8, comptime f: natives.Fn) Entry {
+    return .{ .owner = .{ .class = .bytearray }, .name = name, .func = f };
+}
+
+pub const entries = [_]Entry{
+    .{ .owner = .{ .class = .str }, .name = "__new__", .func = strNew, .kind = .static },
+    s("__repr__", strRepr),
+    s("__str__", strStr),
+    s("__hash__", strHash),
+    s("__len__", strLen),
+    s("__format__", strFormat),
+    s("__getitem__", strGetitem),
+    s("__contains__", strContains),
+    s("__iter__", strIter),
+    s("__add__", nat_num.binDunder(.add, false)),
+    s("__mul__", nat_num.binDunder(.mul, false)),
+    s("__rmul__", nat_num.binDunder(.mul, true)),
+    s("__mod__", nat_num.binDunder(.mod, false)),
+    s("__lt__", nat_num.cmpDunder(.lt)),
+    s("__le__", nat_num.cmpDunder(.le)),
+    s("__eq__", nat_num.cmpDunder(.eq)),
+    s("__ne__", nat_num.cmpDunder(.ne)),
+    s("__gt__", nat_num.cmpDunder(.gt)),
+    s("__ge__", nat_num.cmpDunder(.ge)),
+    s("join", strJoin),
+    s("split", strSplit),
+    s("rsplit", strRsplit),
+    s("splitlines", strSplitlines),
+    s("strip", strStrip),
+    s("lstrip", strLstrip),
+    s("rstrip", strRstrip),
+    s("replace", strReplace),
+    s("find", strFind),
+    s("rfind", strRfind),
+    s("index", strIndex),
+    s("rindex", strRindex),
+    s("count", strCount),
+    s("startswith", strStartswith),
+    s("endswith", strEndswith),
+    s("upper", strUpper),
+    s("lower", strLower),
+    s("casefold", strCasefold),
+    s("swapcase", strSwapcase),
+    s("capitalize", strCapitalize),
+    s("title", strTitle),
+    s("isdigit", strIsdigit),
+    s("isdecimal", strIsdigit),
+    s("isnumeric", strIsnumeric),
+    s("isalpha", strIsalpha),
+    s("isalnum", strIsalnum),
+    s("isspace", strIsspace),
+    s("isupper", strIsupper),
+    s("islower", strIslower),
+    s("istitle", strIstitle),
+    s("isascii", strIsascii),
+    s("isidentifier", strIsidentifier),
+    s("isprintable", strIsprintable),
+    s("center", strCenter),
+    s("ljust", strLjust),
+    s("rjust", strRjust),
+    s("zfill", strZfill),
+    s("partition", strPartition),
+    s("rpartition", strRpartition),
+    s("expandtabs", strExpandtabs),
+    s("encode", strEncode),
+    s("removeprefix", strRemoveprefix),
+    s("removesuffix", strRemovesuffix),
+    .{ .owner = .{ .class = .bytes }, .name = "__new__", .func = bytesNew, .kind = .static },
+    by("__repr__", bytesRepr),
+    by("__str__", bytesRepr),
+    by("__hash__", strHash),
+    by("__len__", bytesLen),
+    by("__getitem__", bytesGetitem),
+    by("__contains__", bytesContains),
+    by("__iter__", strIter),
+    by("__add__", nat_num.binDunder(.add, false)),
+    by("__mul__", nat_num.binDunder(.mul, false)),
+    by("__rmul__", nat_num.binDunder(.mul, true)),
+    by("__lt__", nat_num.cmpDunder(.lt)),
+    by("__le__", nat_num.cmpDunder(.le)),
+    by("__eq__", nat_num.cmpDunder(.eq)),
+    by("__ne__", nat_num.cmpDunder(.ne)),
+    by("__gt__", nat_num.cmpDunder(.gt)),
+    by("__ge__", nat_num.cmpDunder(.ge)),
+    by("decode", bytesDecode),
+    by("hex", bytesHex),
+    by("find", bytesFind),
+    by("count", bytesCount),
+    by("startswith", bytesStartswith),
+    by("endswith", bytesEndswith),
+    .{ .owner = .{ .class = .bytearray }, .name = "__new__", .func = bytearrayNew, .kind = .static },
+    ba("__repr__", bytesRepr),
+    ba("__len__", bytesLen),
+    ba("__getitem__", bytesGetitem),
+    ba("__contains__", bytesContains),
+    ba("__iter__", strIter),
+    ba("__add__", nat_num.binDunder(.add, false)),
+    ba("__eq__", nat_num.cmpDunder(.eq)),
+    ba("__ne__", nat_num.cmpDunder(.ne)),
+    ba("__lt__", nat_num.cmpDunder(.lt)),
+    ba("__le__", nat_num.cmpDunder(.le)),
+    ba("__gt__", nat_num.cmpDunder(.gt)),
+    ba("__ge__", nat_num.cmpDunder(.ge)),
+    ba("decode", bytesDecode),
+    ba("hex", bytesHex),
+    ba("append", bytearrayAppend),
+    ba("__setitem__", bytearraySetitem),
+    ba("__delitem__", bytearrayDelitem),
+    ba("extend", bytearrayExtendNative),
+    ba("pop", bytearrayPop),
+    ba("clear", bytearrayClear),
+    .{ .owner = .native, .name = "decode", .func = decodeNative, .kind = .function },
+    .{ .owner = .native, .name = "encode", .func = encodeNative, .kind = .function },
+    .{ .owner = .native, .name = "bytes_from_list", .func = bytesFromList, .kind = .function },
+    .{ .owner = .native, .name = "bytearray_from_list", .func = bytearrayFromList, .kind = .function },
+    .{ .owner = .native, .name = "bytearray_set", .func = bytearraySet, .kind = .function },
+};
+
+fn self(vm: *Vm, a: Args, name: []const u8) Err!Value {
+    if (a.count() == 0) return vm.typeError("unbound method str.{s}() needs an argument", .{name});
+    const v = a.at(0);
+    if (!text.isStr(vm, v)) return vm.typeError("descriptor '{s}' for 'str' objects doesn't apply to a '{s}' object", .{ name, object.typeName(vm, v) });
+    return v;
+}
+
+fn strArg(vm: *Vm, v: Value, what: []const u8) Err![]const u8 {
+    if (!text.isStr(vm, v)) return vm.typeError("{s} must be str, not {s}", .{ what, object.typeName(vm, v) });
+    return text.slice(vm, v);
+}
+
+// Construction and dunders.
+
+fn strNew(vm: *Vm, a: Args) Err!Value {
+    const cls = a.at(0);
+    if (!object.isClass(vm, cls) or !object.isSubclass(vm, cls.asRef(), vm.class(.str))) return vm.typeError("str.__new__(X): X is not a subtype of str", .{});
+    var x: Value = if (a.count() > 1) a.at(1) else .empty;
+    var encoding: Value = if (a.count() > 2) a.at(2) else .empty;
+    var errors: Value = if (a.count() > 3) a.at(3) else .empty;
+    for (a.names, a.kw) |k, v| {
+        const key = text.slice(vm, k);
+        if (std.mem.eql(u8, key, "object")) x = v else if (std.mem.eql(u8, key, "encoding")) encoding = v else if (std.mem.eql(u8, key, "errors")) errors = v else return vm.typeError("str() got an unexpected keyword argument '{s}'", .{key});
+    }
+    if (x == .empty) return nat_num.boxAs(vm, cls.asRef(), try text.newStr(vm, ""));
+    if (encoding != .empty or errors != .empty) {
+        return vm.preludeTail("_str_decode", &.{ cls, x, if (encoding == .empty) Value.none else encoding, if (errors == .empty) Value.none else errors });
+    }
+    if (try ops.nativeStr(vm, x)) |r| return nat_num.boxAs(vm, cls.asRef(), r);
+    if (text.isStr(vm, x)) return nat_num.boxAs(vm, cls.asRef(), try text.newStr(vm, text.slice(vm, x)));
+    return vm.preludeTail("_str_slow", &.{ cls, x });
+}
+
+fn strRepr(vm: *Vm, a: Args) Err!Value {
+    return text.reprOf(vm, try self(vm, a, "__repr__"));
+}
+
+fn strStr(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "__str__");
+    if (text.isExactStr(vm, v)) return v;
+    return text.newStr(vm, text.slice(vm, v));
+}
+
+fn strHash(vm: *Vm, a: Args) Err!Value {
+    var v = a.at(0);
+    if (v.isRef() and vm.heap.kind(v.asRef()) == .boxed) v = vm.heap.field(v.asRef(), 0).*;
+    return num.fromI64(vm, (try ops.hashOf(vm, v)).?);
+}
+
+fn strLen(vm: *Vm, a: Args) Err!Value {
+    return Value.small(text.len(vm, try self(vm, a, "__len__"))).?;
+}
+
+fn strFormat(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "__format__");
+    try natives.methodArity(vm, a, "__format__", 1, 1);
+    return text.formatStr(vm, text.slice(vm, v), try strArg(vm, a.at(1), "format spec"));
+}
+
+fn unbox(vm: *Vm, v: Value) Value {
+    if (v.isRef() and vm.heap.kind(v.asRef()) == .boxed) return vm.heap.field(v.asRef(), 0).*;
+    return v;
+}
+
+fn strGetitem(vm: *Vm, a: Args) Err!Value {
+    const v = unbox(vm, try self(vm, a, "__getitem__"));
+    return try seq.nativeGetItem(vm, v, a.at(1)) orelse vm.preludeTail("_index_getitem", &.{ v, a.at(1) });
+}
+
+fn strContains(vm: *Vm, a: Args) Err!Value {
+    const v = unbox(vm, try self(vm, a, "__contains__"));
+    return .boolean((try seq.nativeContains(vm, v, a.at(1))).?);
+}
+
+fn strIter(vm: *Vm, a: Args) Err!Value {
+    return (try ops.nativeIter(vm, unbox(vm, a.at(0)))).?;
+}
+
+// Joining and splitting.
+
+fn strJoin(vm: *Vm, a: Args) Err!Value {
+    const sep = try self(vm, a, "join");
+    try natives.methodArity(vm, a, "join", 1, 1);
+    const it = a.at(1);
+    const items = try coll.fastItems(vm, it) orelse return vm.preludeTail("_str_join", &.{ sep, it });
+    for (items, 0..) |item, i| {
+        if (!text.isStr(vm, item)) return vm.typeError("sequence item {d}: expected str instance, {s} found", .{ i, object.typeName(vm, item) });
+    }
+    const n = items.len;
+    if (n == 0) return text.newStr(vm, "");
+    if (n == 1 and text.isExactStr(vm, items[0])) return items[0];
+    const sep_bytes = text.slice(vm, sep);
+    var total: usize = sep_bytes.len * (n - 1);
+    var chars: usize = text.len(vm, sep) * (n - 1);
+    for (items) |item| {
+        total += text.slice(vm, item).len;
+        chars += text.len(vm, item);
+    }
+    if (total > std.math.maxInt(u32) - 64) return vm.raiseMsg(.MemoryError, "");
+    const cell = try vm.heap.alloc(.str, vm.class(.str), @intCast(@sizeOf(heap_mod.Str) + total));
+    const st = vm.heap.str(cell);
+    st.len = @intCast(total);
+    st.chars = @intCast(chars);
+    st.hash = 0;
+    const out = vm.heap.text(cell);
+    var at: usize = 0;
+    const again = (try coll.fastItems(vm, it)).?;
+    const sep_now = text.slice(vm, sep);
+    for (again, 0..) |item, i| {
+        if (i > 0) {
+            @memcpy(out[at .. at + sep_now.len], sep_now);
+            at += sep_now.len;
+        }
+        const b = text.slice(vm, item);
+        @memcpy(out[at .. at + b.len], b);
+        at += b.len;
+    }
+    return .ref(cell);
+}
+
+fn maxsplitArg(vm: *Vm, a: Args, pos: usize) Err!i64 {
+    const v = natives.opt(vm, a, pos, "maxsplit", Value.small(-1).?);
+    return num.toI64(vm, unbox(vm, v)) orelse vm.typeError("'{s}' object cannot be interpreted as an integer", .{object.typeName(vm, v)});
+}
+
+fn strSplit(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "split");
+    try natives.keywords(vm, a, "split", &.{ "sep", "maxsplit" });
+    const sep = natives.opt(vm, a, 1, "sep", .none);
+    const maxsplit = try maxsplitArg(vm, a, 2);
+    const out = try coll.newList(vm, &.{});
+    if (sep == .none) {
+        var count: i64 = 0;
+        var i: usize = 0;
+        while (true) {
+            var bytes = text.slice(vm, v);
+            while (i < bytes.len) {
+                var j = i;
+                if (!text.isSpace(text.nextCp(bytes, &j))) break;
+                i = j;
+            }
+            if (i >= bytes.len) break;
+            if (maxsplit >= 0 and count >= maxsplit) {
+                var end = bytes.len;
+                while (end > i) {
+                    var k = end - 1;
+                    while (k > i and bytes[k] & 0xC0 == 0x80) k -= 1;
+                    var kk = k;
+                    if (!text.isSpace(text.nextCp(bytes, &kk))) break;
+                    end = k;
+                }
+                try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, i, end));
+                break;
+            }
+            var j = i;
+            while (j < bytes.len) {
+                var k = j;
+                if (text.isSpace(text.nextCp(bytes, &k))) break;
+                j = k;
+            }
+            try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, i, j));
+            bytes = text.slice(vm, v);
+            count += 1;
+            i = j;
+        }
+        return out;
+    }
+    const sep_text = try strArg(vm, sep, "must be str or None, not");
+    if (sep_text.len == 0) return vm.raiseMsg(.ValueError, "empty separator");
+    var count: i64 = 0;
+    var i: usize = 0;
+    while (true) {
+        const bytes = text.slice(vm, v);
+        const sep_now = text.slice(vm, sep);
+        if (maxsplit >= 0 and count >= maxsplit) {
+            try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, i, bytes.len));
+            break;
+        }
+        const at = text.find(bytes, sep_now, i) orelse {
+            try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, i, bytes.len));
+            break;
+        };
+        try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, i, at));
+        i = at + sep_now.len;
+        count += 1;
+    }
+    return out;
+}
+
+fn strRsplit(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "rsplit");
+    try natives.keywords(vm, a, "rsplit", &.{ "sep", "maxsplit" });
+    const sep = natives.opt(vm, a, 1, "sep", .none);
+    const maxsplit = try maxsplitArg(vm, a, 2);
+    if (maxsplit < 0) return strSplit(vm, a);
+    return vm.preludeTail("_str_rsplit", &.{ v, sep, try num.fromI64(vm, maxsplit) });
+}
+
+fn strSplitlines(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "splitlines");
+    const keep = ops.fastTruth(vm, natives.opt(vm, a, 1, "keepends", .false)) orelse false;
+    const out = try coll.newList(vm, &.{});
+    var i: usize = 0;
+    var start: usize = 0;
+    while (true) {
+        const bytes = text.slice(vm, v);
+        if (i >= bytes.len) break;
+        var j = i;
+        const c = text.nextCp(bytes, &j);
+        const is_break = switch (c) {
+            '\n', '\r', 0x0b, 0x0c, 0x1c, 0x1d, 0x1e, 0x85, 0x2028, 0x2029 => true,
+            else => false,
+        };
+        if (!is_break) {
+            i = j;
+            continue;
+        }
+        var end = j;
+        if (c == '\r' and end < bytes.len and bytes[end] == '\n') end += 1;
+        try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, start, if (keep) end else i));
+        i = end;
+        start = end;
+    }
+    const bytes = text.slice(vm, v);
+    if (start < bytes.len) try coll.listAppend(vm, out.asRef(), try text.newStrFromHeap(vm, v, start, bytes.len));
+    return out;
+}
+
+fn stripChars(vm: *Vm, a: Args, name: []const u8, left: bool, right: bool) Err!Value {
+    const v = try self(vm, a, name);
+    try natives.methodArity(vm, a, name, 0, 1);
+    const chars = natives.opt(vm, a, 1, "", .none);
+    if (chars != .none and !text.isStr(vm, chars)) return vm.typeError("{s} arg must be None or str", .{name});
+    const bytes = text.slice(vm, v);
+    var start: usize = 0;
+    var end: usize = bytes.len;
+    const set: ?[]const u8 = if (chars == .none) null else text.slice(vm, chars);
+    if (left) {
+        while (start < end) {
+            var j = start;
+            const c = text.nextCp(bytes, &j);
+            if (!inSet(set, c)) break;
+            start = j;
+        }
+    }
+    if (right) {
+        while (end > start) {
+            var k = end - 1;
+            while (k > start and bytes[k] & 0xC0 == 0x80) k -= 1;
+            var kk = k;
+            const c = text.nextCp(bytes, &kk);
+            if (!inSet(set, c)) break;
+            end = k;
+        }
+    }
+    if (start == 0 and end == bytes.len and text.isExactStr(vm, v)) return v;
+    return text.newStrFromHeap(vm, v, start, end);
+}
+
+fn inSet(set: ?[]const u8, c: u21) bool {
+    const chars = set orelse return text.isSpace(c);
+    var i: usize = 0;
+    while (i < chars.len) if (text.nextCp(chars, &i) == c) return true;
+    return false;
+}
+
+fn strStrip(vm: *Vm, a: Args) Err!Value {
+    return stripChars(vm, a, "strip", true, true);
+}
+
+fn strLstrip(vm: *Vm, a: Args) Err!Value {
+    return stripChars(vm, a, "lstrip", true, false);
+}
+
+fn strRstrip(vm: *Vm, a: Args) Err!Value {
+    return stripChars(vm, a, "rstrip", false, true);
+}
+
+fn strReplace(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "replace");
+    try natives.keywords(vm, a, "replace", &.{"count"});
+    if (a.count() < 3) return vm.typeError("replace expected at least 2 arguments, got {d}", .{a.count() - 1});
+    const old = try strArg(vm, a.at(1), "replace() argument 1");
+    _ = try strArg(vm, a.at(2), "replace() argument 2");
+    const count_v = natives.opt(vm, a, 3, "count", Value.small(-1).?);
+    var count = num.toI64(vm, unbox(vm, count_v)) orelse -1;
+    if (count < 0) count = std.math.maxInt(i64);
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    const bytes = text.slice(vm, v);
+    const new = text.slice(vm, a.at(2));
+    if (old.len == 0) {
+        var i: usize = 0;
+        var n: i64 = 0;
+        while (true) {
+            if (n < count) {
+                try b.add(new);
+                n += 1;
+            }
+            if (i >= bytes.len) break;
+            const j = i + text.cpLen(bytes[i]);
+            try b.add(bytes[i..j]);
+            i = j;
+        }
+        return b.toStr();
+    }
+    var i: usize = 0;
+    var n: i64 = 0;
+    while (n < count) : (n += 1) {
+        const at = text.find(bytes, old, i) orelse break;
+        try b.add(bytes[i..at]);
+        try b.add(new);
+        i = at + old.len;
+    }
+    if (n == 0 and text.isExactStr(vm, v)) return v;
+    try b.add(bytes[i..]);
+    return b.toStr();
+}
+
+const Bounds = struct { start: usize, end: usize, cstart: u32 };
+
+/// Byte bounds of the code point range `[start:end]` that find-like methods take.
+fn searchBounds(vm: *Vm, a: Args, v: Value, pos: usize) Err!?Bounds {
+    const n: i64 = text.len(vm, v);
+    var start: i64 = 0;
+    var end: i64 = n;
+    const sv = natives.opt(vm, a, pos, "", .none);
+    const ev = natives.opt(vm, a, pos + 1, "", .none);
+    if (sv != .none) start = num.toI64(vm, unbox(vm, sv)) orelse return vm.typeError("slice indices must be integers or None or have an __index__ method", .{});
+    if (ev != .none) end = num.toI64(vm, unbox(vm, ev)) orelse return vm.typeError("slice indices must be integers or None or have an __index__ method", .{});
+    if (start < 0) start = @max(0, start + n);
+    if (end < 0) end = @max(0, end + n);
+    if (end > n) end = n;
+    if (start > n) return null;
+    if (end < start) return null;
+    const bytes = text.slice(vm, v);
+    const ascii = bytes.len == n;
+    const bs: usize = if (ascii) @intCast(start) else text.offsetIn(bytes, @intCast(start));
+    const be: usize = if (ascii) @intCast(end) else text.offsetIn(bytes, @intCast(end));
+    return .{ .start = bs, .end = be, .cstart = @intCast(start) };
+}
+
+fn findImpl(vm: *Vm, a: Args, name: []const u8, reverse: bool, raise: bool) Err!Value {
+    const v = try self(vm, a, name);
+    try natives.methodArity(vm, a, name, 1, 3);
+    const sub = try strArg(vm, a.at(1), "must be str, not");
+    _ = sub;
+    const bounds = try searchBounds(vm, a, v, 2) orelse {
+        if (raise) return vm.raiseMsg(.ValueError, "substring not found");
+        return Value.small(-1).?;
+    };
+    const bytes = text.slice(vm, v)[0..bounds.end];
+    const needle = text.slice(vm, a.at(1));
+    const at = if (reverse) blk: {
+        if (needle.len > bytes.len - bounds.start) break :blk null;
+        break :blk std.mem.lastIndexOf(u8, bytes[bounds.start..], needle);
+    } else text.find(bytes, needle, bounds.start);
+    if (at) |found| {
+        const byte_at = if (reverse) bounds.start + found else found;
+        return Value.small(text.charIndex(text.slice(vm, v), byte_at)).?;
+    }
+    if (raise) return vm.raiseMsg(.ValueError, "substring not found");
+    return Value.small(-1).?;
+}
+
+fn strFind(vm: *Vm, a: Args) Err!Value {
+    return findImpl(vm, a, "find", false, false);
+}
+
+fn strRfind(vm: *Vm, a: Args) Err!Value {
+    return findImpl(vm, a, "rfind", true, false);
+}
+
+fn strIndex(vm: *Vm, a: Args) Err!Value {
+    return findImpl(vm, a, "index", false, true);
+}
+
+fn strRindex(vm: *Vm, a: Args) Err!Value {
+    return findImpl(vm, a, "rindex", true, true);
+}
+
+fn strCount(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "count");
+    try natives.methodArity(vm, a, "count", 1, 3);
+    _ = try strArg(vm, a.at(1), "must be str, not");
+    const bounds = try searchBounds(vm, a, v, 2) orelse return Value.small(0).?;
+    const bytes = text.slice(vm, v)[bounds.start..bounds.end];
+    const needle = text.slice(vm, a.at(1));
+    if (needle.len == 0) return Value.small(text.countChars(bytes) + 1).?;
+    var n: i64 = 0;
+    var i: usize = 0;
+    while (text.find(bytes, needle, i)) |at| {
+        n += 1;
+        i = at + needle.len;
+    }
+    return Value.small(n).?;
+}
+
+fn affix(vm: *Vm, a: Args, name: []const u8, end: bool) Err!Value {
+    const v = try self(vm, a, name);
+    try natives.methodArity(vm, a, name, 1, 3);
+    const want = a.at(1);
+    const bounds = try searchBounds(vm, a, v, 2) orelse return .false;
+    const bytes = text.slice(vm, v)[bounds.start..bounds.end];
+    if (want.isRef() and vm.heap.kind(want.asRef()) == .tuple) {
+        for (object.tupleItems(vm, want.asRef())) |w| {
+            if (!text.isStr(vm, w)) return vm.typeError("tuple for {s} must only contain str, not {s}", .{ name, object.typeName(vm, w) });
+            const p = text.slice(vm, w);
+            if (if (end) std.mem.endsWith(u8, bytes, p) else std.mem.startsWith(u8, bytes, p)) return .true;
+        }
+        return .false;
+    }
+    if (!text.isStr(vm, want)) return vm.typeError("{s} first arg must be str or a tuple of str, not {s}", .{ name, object.typeName(vm, want) });
+    const p = text.slice(vm, want);
+    return .boolean(if (end) std.mem.endsWith(u8, bytes, p) else std.mem.startsWith(u8, bytes, p));
+}
+
+fn strStartswith(vm: *Vm, a: Args) Err!Value {
+    return affix(vm, a, "startswith", false);
+}
+
+fn strEndswith(vm: *Vm, a: Args) Err!Value {
+    return affix(vm, a, "endswith", true);
+}
+
+// Case.
+
+const CaseMode = enum { upper, lower, swap, capitalize, title };
+
+fn mapCase(vm: *Vm, a: Args, name: []const u8, mode: CaseMode) Err!Value {
+    const v = try self(vm, a, name);
+    try natives.methodArity(vm, a, name, 0, 0);
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    const bytes = text.slice(vm, v);
+    var i: usize = 0;
+    var first = true;
+    var prev_cased = false;
+    while (i < bytes.len) {
+        const c = text.nextCp(bytes, &i);
+        const out: u21 = switch (mode) {
+            .upper => text.upperCp(c),
+            .lower => text.lowerCp(c),
+            .swap => if (text.isUpperCp(c)) text.lowerCp(c) else text.upperCp(c),
+            .capitalize => if (first) text.upperCp(c) else text.lowerCp(c),
+            .title => if (prev_cased) text.lowerCp(c) else text.upperCp(c),
+        };
+        if (c == 0xdf and (mode == .upper or (mode == .swap) or (mode == .capitalize and first) or (mode == .title and !prev_cased))) {
+            try b.add(if (mode == .title or mode == .capitalize) "Ss" else "SS");
+        } else try b.cp(out);
+        first = false;
+        prev_cased = text.isAlphaCp(c) and (text.isUpperCp(c) or text.isLowerCp(c) or c > 0x7f);
+    }
+    return b.toStr();
+}
+
+fn strUpper(vm: *Vm, a: Args) Err!Value {
+    return mapCase(vm, a, "upper", .upper);
+}
+
+fn strLower(vm: *Vm, a: Args) Err!Value {
+    return mapCase(vm, a, "lower", .lower);
+}
+
+fn strCasefold(vm: *Vm, a: Args) Err!Value {
+    const v = try mapCase(vm, a, "casefold", .lower);
+    const bytes = text.slice(vm, v);
+    if (std.mem.indexOf(u8, bytes, "\xc3\x9f") == null) return v;
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const c = text.nextCp(bytes, &i);
+        if (c == 0xdf) try b.add("ss") else try b.cp(c);
+    }
+    return b.toStr();
+}
+
+fn strSwapcase(vm: *Vm, a: Args) Err!Value {
+    return mapCase(vm, a, "swapcase", .swap);
+}
+
+fn strCapitalize(vm: *Vm, a: Args) Err!Value {
+    return mapCase(vm, a, "capitalize", .capitalize);
+}
+
+fn strTitle(vm: *Vm, a: Args) Err!Value {
+    return mapCase(vm, a, "title", .title);
+}
+
+// Class tests.
+
+fn allChars(vm: *Vm, a: Args, name: []const u8, comptime pred: fn (u21) bool) Err!Value {
+    const v = try self(vm, a, name);
+    try natives.methodArity(vm, a, name, 0, 0);
+    const bytes = text.slice(vm, v);
+    if (bytes.len == 0) return .false;
+    var i: usize = 0;
+    while (i < bytes.len) if (!pred(text.nextCp(bytes, &i))) return .false;
+    return .true;
+}
+
+fn isNumericCp(c: u21) bool {
+    if (text.isDigitCp(c)) return true;
+    return c == 0xb2 or c == 0xb3 or c == 0xb9 or (c >= 0xbc and c <= 0xbe) or (c >= 0x2150 and c <= 0x2189) or (c >= 0x2460 and c <= 0x249b) or (c >= 0x2070 and c <= 0x2079) or (c >= 0x2080 and c <= 0x2089) or c == 0x3007 or (c >= 0x4e00 and std.mem.indexOfScalar(u21, &.{ 0x4e00, 0x4e8c, 0x4e09, 0x56db, 0x4e94, 0x516d, 0x4e03, 0x516b, 0x4e5d, 0x5341 }, c) != null);
+}
+
+fn isAlnumCp(c: u21) bool {
+    return text.isAlphaCp(c) or isNumericCp(c);
+}
+
+fn isAsciiCp(c: u21) bool {
+    return c < 0x80;
+}
+
+fn isPrintableCp(c: u21) bool {
+    return text.isPrintable(c) or c == ' ';
+}
+
+fn strIsdigit(vm: *Vm, a: Args) Err!Value {
+    return allChars(vm, a, "isdigit", text.isDigitCp);
+}
+
+fn strIsnumeric(vm: *Vm, a: Args) Err!Value {
+    return allChars(vm, a, "isnumeric", isNumericCp);
+}
+
+fn strIsalpha(vm: *Vm, a: Args) Err!Value {
+    return allChars(vm, a, "isalpha", text.isAlphaCp);
+}
+
+fn strIsalnum(vm: *Vm, a: Args) Err!Value {
+    return allChars(vm, a, "isalnum", isAlnumCp);
+}
+
+fn strIsspace(vm: *Vm, a: Args) Err!Value {
+    return allChars(vm, a, "isspace", text.isSpace);
+}
+
+fn strIsascii(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "isascii");
+    const bytes = text.slice(vm, v);
+    for (bytes) |c| if (c >= 0x80) return .false;
+    return .true;
+}
+
+fn strIsprintable(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "isprintable");
+    const bytes = text.slice(vm, v);
+    var i: usize = 0;
+    while (i < bytes.len) if (!isPrintableCp(text.nextCp(bytes, &i))) return .false;
+    return .true;
+}
+
+fn strIsidentifier(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "isidentifier");
+    return .boolean(text.isIdentifier(text.slice(vm, v)));
+}
+
+fn caseTest(vm: *Vm, a: Args, name: []const u8, upper: bool) Err!Value {
+    const v = try self(vm, a, name);
+    const bytes = text.slice(vm, v);
+    var cased = false;
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const c = text.nextCp(bytes, &i);
+        if (upper and text.isLowerCp(c)) return .false;
+        if (!upper and text.isUpperCp(c)) return .false;
+        if (text.isUpperCp(c) or text.isLowerCp(c)) cased = true;
+    }
+    return .boolean(cased);
+}
+
+fn strIsupper(vm: *Vm, a: Args) Err!Value {
+    return caseTest(vm, a, "isupper", true);
+}
+
+fn strIslower(vm: *Vm, a: Args) Err!Value {
+    return caseTest(vm, a, "islower", false);
+}
+
+fn strIstitle(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "istitle");
+    const bytes = text.slice(vm, v);
+    var cased = false;
+    var prev_cased = false;
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const c = text.nextCp(bytes, &i);
+        if (text.isUpperCp(c)) {
+            if (prev_cased) return .false;
+            prev_cased = true;
+            cased = true;
+        } else if (text.isLowerCp(c)) {
+            if (!prev_cased) return .false;
+            prev_cased = true;
+            cased = true;
+        } else prev_cased = false;
+    }
+    return .boolean(cased);
+}
+
+// Padding.
+
+fn padImpl(vm: *Vm, a: Args, name: []const u8, alignment: u8) Err!Value {
+    const v = try self(vm, a, name);
+    try natives.methodArity(vm, a, name, 1, 2);
+    const width = num.toI64(vm, unbox(vm, a.at(1))) orelse return vm.typeError("'{s}' object cannot be interpreted as an integer", .{object.typeName(vm, a.at(1))});
+    var fill: u21 = ' ';
+    if (a.count() > 2) {
+        const f = a.at(2);
+        if (!text.isStr(vm, f) or text.len(vm, f) != 1) return vm.typeError("The fill character must be exactly one character long", .{});
+        var i: usize = 0;
+        fill = text.nextCp(text.slice(vm, f), &i);
+    }
+    const n = text.len(vm, v);
+    if (width <= n) {
+        if (text.isExactStr(vm, v)) return v;
+        return text.newStr(vm, text.slice(vm, v));
+    }
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    const extra: usize = @intCast(width - n);
+    var left: usize = 0;
+    switch (alignment) {
+        '<' => left = 0,
+        '>' => left = extra,
+        else => left = extra / 2 + (extra & @as(usize, @intCast(width & 1))),
+    }
+    try b.repeat(fill, left);
+    try b.add(text.slice(vm, v));
+    try b.repeat(fill, extra - left);
+    return b.toStr();
+}
+
+fn strCenter(vm: *Vm, a: Args) Err!Value {
+    return padImpl(vm, a, "center", '^');
+}
+
+fn strLjust(vm: *Vm, a: Args) Err!Value {
+    return padImpl(vm, a, "ljust", '<');
+}
+
+fn strRjust(vm: *Vm, a: Args) Err!Value {
+    return padImpl(vm, a, "rjust", '>');
+}
+
+fn strZfill(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "zfill");
+    try natives.methodArity(vm, a, "zfill", 1, 1);
+    const width = num.toI64(vm, unbox(vm, a.at(1))) orelse 0;
+    const n = text.len(vm, v);
+    const bytes = text.slice(vm, v);
+    if (width <= n) return text.newStr(vm, bytes);
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    var rest = bytes;
+    if (rest.len > 0 and (rest[0] == '+' or rest[0] == '-')) {
+        try b.byte(rest[0]);
+        rest = rest[1..];
+    }
+    try b.repeat('0', @intCast(width - n));
+    try b.add(rest);
+    return b.toStr();
+}
+
+fn partitionImpl(vm: *Vm, a: Args, name: []const u8, reverse: bool) Err!Value {
+    const v = try self(vm, a, name);
+    try natives.methodArity(vm, a, name, 1, 1);
+    const sep = try strArg(vm, a.at(1), "must be str, not");
+    if (sep.len == 0) return vm.raiseMsg(.ValueError, "empty separator");
+    const bytes = text.slice(vm, v);
+    const at = if (reverse) std.mem.lastIndexOf(u8, bytes, sep) else std.mem.indexOf(u8, bytes, sep);
+    const empty = try text.newStr(vm, "");
+    if (at) |i| {
+        const n = sep.len;
+        const before = try text.newStrFromHeap(vm, v, 0, i);
+        const after = try text.newStrFromHeap(vm, v, i + n, text.slice(vm, v).len);
+        return object.newTuple(vm, &.{ before, a.at(1), after });
+    }
+    const whole = if (text.isExactStr(vm, v)) v else try text.newStr(vm, text.slice(vm, v));
+    if (reverse) return object.newTuple(vm, &.{ empty, empty, whole });
+    return object.newTuple(vm, &.{ whole, empty, empty });
+}
+
+fn strPartition(vm: *Vm, a: Args) Err!Value {
+    return partitionImpl(vm, a, "partition", false);
+}
+
+fn strRpartition(vm: *Vm, a: Args) Err!Value {
+    return partitionImpl(vm, a, "rpartition", true);
+}
+
+fn strExpandtabs(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "expandtabs");
+    const size = num.toI64(vm, unbox(vm, natives.opt(vm, a, 1, "tabsize", Value.small(8).?))) orelse 8;
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    const bytes = text.slice(vm, v);
+    var col: i64 = 0;
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const c = text.nextCp(bytes, &i);
+        if (c == '\t') {
+            if (size > 0) {
+                const n = size - @mod(col, size);
+                try b.repeat(' ', @intCast(n));
+                col += n;
+            }
+        } else if (c == '\n' or c == '\r') {
+            try b.cp(c);
+            col = 0;
+        } else {
+            try b.cp(c);
+            col += 1;
+        }
+    }
+    return b.toStr();
+}
+
+fn strRemoveprefix(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "removeprefix");
+    const p = try strArg(vm, a.at(1), "removeprefix() argument");
+    const bytes = text.slice(vm, v);
+    if (std.mem.startsWith(u8, bytes, p)) return text.newStrFromHeap(vm, v, p.len, bytes.len);
+    return text.newStr(vm, bytes);
+}
+
+fn strRemovesuffix(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "removesuffix");
+    const p = try strArg(vm, a.at(1), "removesuffix() argument");
+    const bytes = text.slice(vm, v);
+    if (p.len > 0 and std.mem.endsWith(u8, bytes, p)) return text.newStrFromHeap(vm, v, 0, bytes.len - p.len);
+    return text.newStr(vm, bytes);
+}
+
+// Codecs.
+
+fn codecName(vm: *Vm, v: Value) Err![]const u8 {
+    if (v == .none) return "utf-8";
+    if (!text.isStr(vm, v)) return vm.typeError("encode() argument 'encoding' must be str, not {s}", .{object.typeName(vm, v)});
+    return text.slice(vm, v);
+}
+
+const Codec = enum { utf8, ascii, latin1, other };
+
+fn codecOf(name: []const u8) Codec {
+    var buf: [32]u8 = undefined;
+    if (name.len > buf.len) return .other;
+    var n: usize = 0;
+    for (name) |c| {
+        if (c == '-' or c == '_' or c == ' ') continue;
+        buf[n] = std.ascii.toLower(c);
+        n += 1;
+    }
+    const k = buf[0..n];
+    if (std.mem.eql(u8, k, "utf8") or std.mem.eql(u8, k, "u8") or std.mem.eql(u8, k, "utf")) return .utf8;
+    if (std.mem.eql(u8, k, "ascii") or std.mem.eql(u8, k, "usascii")) return .ascii;
+    if (std.mem.eql(u8, k, "latin1") or std.mem.eql(u8, k, "iso88591") or std.mem.eql(u8, k, "l1") or std.mem.eql(u8, k, "latin")) return .latin1;
+    return .other;
+}
+
+fn strEncode(vm: *Vm, a: Args) Err!Value {
+    const v = try self(vm, a, "encode");
+    try natives.keywords(vm, a, "encode", &.{ "encoding", "errors" });
+    const enc = natives.opt(vm, a, 1, "encoding", .none);
+    const errors = natives.opt(vm, a, 2, "errors", .none);
+    const codec = codecOf(try codecName(vm, enc));
+    const strict = errors == .none or std.mem.eql(u8, text.slice(vm, errors), "strict");
+    if (codec == .other or !strict) return vm.preludeTail("_encode", &.{ v, enc, errors });
+    return encodeStrict(vm, v, codec, enc);
+}
+
+fn encodeStrict(vm: *Vm, v: Value, codec: Codec, enc: Value) Err!Value {
+    const bytes = text.slice(vm, v);
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    var i: usize = 0;
+    var pos: u32 = 0;
+    while (i < bytes.len) : (pos += 1) {
+        const start = i;
+        const c = text.nextCp(bytes, &i);
+        switch (codec) {
+            .utf8 => {
+                if (c >= 0xd800 and c <= 0xdfff) return vm.preludeTail("_encode_error", &.{ try text.newStr(vm, "utf-8"), v, Value.small(pos).?, Value.small(pos + 1).?, try text.newStr(vm, "surrogates not allowed") });
+                try b.add(bytes[start..i]);
+            },
+            .ascii => {
+                if (c >= 0x80) return vm.preludeTail("_encode_error", &.{ try text.newStr(vm, "ascii"), v, Value.small(pos).?, Value.small(pos + 1).?, try text.newStr(vm, "ordinal not in range(128)") });
+                try b.byte(@intCast(c));
+            },
+            .latin1 => {
+                if (c >= 0x100) return vm.preludeTail("_encode_error", &.{ try text.newStr(vm, "latin-1"), v, Value.small(pos).?, Value.small(pos + 1).?, try text.newStr(vm, "ordinal not in range(256)") });
+                try b.byte(@intCast(c));
+            },
+            .other => unreachable,
+        }
+    }
+    _ = enc;
+    return seq.newBytes(vm, b.items());
+}
+
+fn encodeNative(vm: *Vm, a: Args) Err!Value {
+    const codec = codecOf(text.slice(vm, a.at(1)));
+    if (codec == .other) return .none;
+    return encodeStrict(vm, a.at(0), codec, a.at(1));
+}
+
+/// Decodes bytes strictly, or returns null with the failing position for Python's error path.
+fn decodeStrict(vm: *Vm, data: []const u8, codec: Codec, b: *text.Buf) Err!?struct { usize, usize, []const u8 } {
+    _ = vm;
+    switch (codec) {
+        .ascii => {
+            for (data, 0..) |c, i| {
+                if (c >= 0x80) return .{ i, i + 1, "ordinal not in range(128)" };
+            }
+            try b.add(data);
+        },
+        .latin1 => for (data) |c| try b.cp(c),
+        .utf8 => {
+            var i: usize = 0;
+            while (i < data.len) {
+                const c = data[i];
+                if (c < 0x80) {
+                    try b.byte(c);
+                    i += 1;
+                    continue;
+                }
+                const n: usize = if (c >= 0xc2 and c < 0xe0) 2 else if (c >= 0xe0 and c < 0xf0) 3 else if (c >= 0xf0 and c < 0xf5) 4 else 0;
+                if (n == 0) return .{ i, i + 1, "invalid start byte" };
+                if (i + n > data.len) {
+                    var k: usize = 1;
+                    while (i + k < data.len and data[i + k] & 0xC0 == 0x80) k += 1;
+                    if (i + k == data.len and validPrefix(data[i..])) return .{ i, data.len, "unexpected end of data" };
+                    return .{ i, i + k, "invalid continuation byte" };
+                }
+                var k: usize = 1;
+                while (k < n) : (k += 1) {
+                    if (data[i + k] & 0xC0 != 0x80) return .{ i, i + k, "invalid continuation byte" };
+                }
+                if (n == 3 and c == 0xe0 and data[i + 1] < 0xa0) return .{ i, i + 1, "invalid continuation byte" };
+                if (n == 3 and c == 0xed and data[i + 1] >= 0xa0) return .{ i, i + 1, "invalid continuation byte" };
+                if (n == 4 and c == 0xf0 and data[i + 1] < 0x90) return .{ i, i + 1, "invalid continuation byte" };
+                if (n == 4 and c == 0xf4 and data[i + 1] >= 0x90) return .{ i, i + 1, "invalid continuation byte" };
+                try b.add(data[i .. i + n]);
+                i += n;
+            }
+        },
+        .other => unreachable,
+    }
+    return null;
+}
+
+fn validPrefix(d: []const u8) bool {
+    if (d.len < 2) return true;
+    const c = d[0];
+    if (c == 0xe0 and d[1] < 0xa0) return false;
+    if (c == 0xed and d[1] >= 0xa0) return false;
+    if (c == 0xf0 and d[1] < 0x90) return false;
+    if (c == 0xf4 and d[1] >= 0x90) return false;
+    return true;
+}
+
+fn bytesDecode(vm: *Vm, a: Args) Err!Value {
+    try natives.keywords(vm, a, "decode", &.{ "encoding", "errors" });
+    const v = a.at(0);
+    const enc = natives.opt(vm, a, 1, "encoding", .none);
+    const errors = natives.opt(vm, a, 2, "errors", .none);
+    const codec = codecOf(try codecName(vm, enc));
+    const strict = errors == .none or std.mem.eql(u8, text.slice(vm, errors), "strict");
+    if (codec == .other or !strict) return vm.preludeTail("_decode", &.{ v, enc, errors });
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    if (try decodeStrict(vm, seq.bytesOf(vm, v), codec, &b)) |bad| {
+        const name: []const u8 = switch (codec) {
+            .utf8 => "utf-8",
+            .ascii => "ascii",
+            else => "latin-1",
+        };
+        return vm.preludeTail("_decode_error", &.{ try text.newStr(vm, name), v, try num.fromU64(vm, bad[0]), try num.fromU64(vm, bad[1]), try text.newStr(vm, bad[2]) });
+    }
+    return b.toStr();
+}
+
+fn decodeNative(vm: *Vm, a: Args) Err!Value {
+    // `decode(data, codec)`: the text, or None when the codec is not native or the data is bad.
+    const codec = codecOf(text.slice(vm, a.at(1)));
+    if (codec == .other) return .none;
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    if (try decodeStrict(vm, seq.bytesOf(vm, a.at(0)), codec, &b) != null) return .none;
+    return b.toStr();
+}
+
+// bytes
+
+fn bytesNew(vm: *Vm, a: Args) Err!Value {
+    const cls = a.at(0);
+    if (a.count() == 1 and a.names.len == 0) return nat_num.boxAs(vm, cls.asRef(), try seq.newBytes(vm, ""));
+    const x = natives.opt(vm, a, 1, "source", .empty);
+    const enc = natives.opt(vm, a, 2, "encoding", .none);
+    const errors = natives.opt(vm, a, 3, "errors", .none);
+    if (x != .empty and text.isStr(vm, x)) {
+        if (enc == .none) return vm.typeError("string argument without an encoding", .{});
+        const codec = codecOf(try codecName(vm, enc));
+        if (codec != .other and errors == .none) return nat_num.boxAs(vm, cls.asRef(), try encodeStrict(vm, x, codec, enc));
+        return vm.preludeTail("_bytes_new", &.{ cls, x, enc, errors });
+    }
+    if (enc != .none) return vm.typeError("encoding without a string argument", .{});
+    if (x.isSmall()) {
+        if (x.asSmall() < 0) return vm.raiseMsg(.ValueError, "negative count");
+        return nat_num.boxAs(vm, cls.asRef(), try seq.newBytesLen(vm, @intCast(x.asSmall())));
+    }
+    if (x.isRef() and vm.heap.kind(x.asRef()) == .bytes and cls.asRef() == vm.class(.bytes)) return x;
+    if (x.isRef() and (vm.heap.kind(x.asRef()) == .bytes or vm.heap.kind(x.asRef()) == .bytearray)) {
+        return nat_num.boxAs(vm, cls.asRef(), try seq.newBytes(vm, seq.bytesOf(vm, x)));
+    }
+    if (try coll.fastItems(vm, x)) |items| {
+        var b = text.Buf.init(vm);
+        defer b.deinit();
+        for (items) |item| try b.byte(try seq.byteValue(vm, item));
+        return nat_num.boxAs(vm, cls.asRef(), try seq.newBytes(vm, b.items()));
+    }
+    return vm.preludeTail("_bytes_new", &.{ cls, x, enc, errors });
+}
+
+fn bytesFromList(vm: *Vm, a: Args) Err!Value {
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    const items = (try coll.fastItems(vm, a.at(0))).?;
+    for (items) |item| try b.byte(try seq.byteValue(vm, item));
+    return seq.newBytes(vm, b.items());
+}
+
+fn bytearrayFromList(vm: *Vm, a: Args) Err!Value {
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    const items = (try coll.fastItems(vm, a.at(1))).?;
+    for (items) |item| try b.byte(try seq.byteValue(vm, item));
+    return seq.newBytearray(vm, a.at(0).asRef(), b.items());
+}
+
+fn bytesRepr(vm: *Vm, a: Args) Err!Value {
+    const v = a.at(0);
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    const is_array = v.isRef() and vm.heap.kind(v.asRef()) == .bytearray;
+    if (is_array) try b.add("bytearray(");
+    try seq.writeBytesRepr(&b, seq.bytesOf(vm, v));
+    if (is_array) try b.byte(')');
+    return b.toStr();
+}
+
+fn bytesLen(vm: *Vm, a: Args) Err!Value {
+    return num.fromU64(vm, seq.bytesOf(vm, a.at(0)).len);
+}
+
+fn bytesGetitem(vm: *Vm, a: Args) Err!Value {
+    return try seq.nativeGetItem(vm, unbox(vm, a.at(0)), a.at(1)) orelse vm.preludeTail("_index_getitem", &.{ a.at(0), a.at(1) });
+}
+
+fn bytesContains(vm: *Vm, a: Args) Err!Value {
+    return .boolean((try seq.nativeContains(vm, unbox(vm, a.at(0)), a.at(1))).?);
+}
+
+fn bytesHex(vm: *Vm, a: Args) Err!Value {
+    if (a.count() > 1) return vm.preludeTail("_bytes_hex_sep", &.{ a.at(0), a.at(1), natives.opt(vm, a, 2, "bytes_per_sep", Value.small(1).?) });
+    var b = text.Buf.init(vm);
+    defer b.deinit();
+    for (seq.bytesOf(vm, a.at(0))) |c| try b.print("{x:0>2}", .{c});
+    return b.toStr();
+}
+
+fn bytesArg(vm: *Vm, v: Value) Err![]const u8 {
+    if (v.isRef() and (vm.heap.kind(v.asRef()) == .bytes or vm.heap.kind(v.asRef()) == .bytearray)) return seq.bytesOf(vm, v);
+    return vm.typeError("a bytes-like object is required, not '{s}'", .{object.typeName(vm, v)});
+}
+
+fn bytesFind(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "find", 1, 3);
+    const data = seq.bytesOf(vm, a.at(0));
+    var sub_buf: [1]u8 = undefined;
+    const sub: []const u8 = if (a.at(1).isSmall()) blk: {
+        sub_buf[0] = try seq.byteValue(vm, a.at(1));
+        break :blk &sub_buf;
+    } else try bytesArg(vm, a.at(1));
+    const n: i64 = @intCast(data.len);
+    var start: i64 = if (a.count() > 2 and a.at(2) != .none) num.toI64(vm, a.at(2)) orelse 0 else 0;
+    var end: i64 = if (a.count() > 3 and a.at(3) != .none) num.toI64(vm, a.at(3)) orelse n else n;
+    if (start < 0) start = @max(0, start + n);
+    if (end < 0) end = @max(0, end + n);
+    end = @min(end, n);
+    if (start > end) return Value.small(-1).?;
+    const at = std.mem.indexOfPos(u8, data[0..@intCast(end)], @intCast(start), sub) orelse return Value.small(-1).?;
+    return Value.small(at).?;
+}
+
+fn bytesCount(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "count", 1, 1);
+    const data = seq.bytesOf(vm, a.at(0));
+    if (a.at(1).isSmall()) {
+        const c = try seq.byteValue(vm, a.at(1));
+        return Value.small(std.mem.count(u8, data, &.{c})).?;
+    }
+    const sub = try bytesArg(vm, a.at(1));
+    if (sub.len == 0) return Value.small(data.len + 1).?;
+    return Value.small(std.mem.count(u8, data, sub)).?;
+}
+
+fn bytesAffix(vm: *Vm, a: Args, end: bool) Err!Value {
+    const data = seq.bytesOf(vm, a.at(0));
+    const want = a.at(1);
+    if (want.isRef() and vm.heap.kind(want.asRef()) == .tuple) {
+        for (object.tupleItems(vm, want.asRef())) |w| {
+            const p = try bytesArg(vm, w);
+            if (if (end) std.mem.endsWith(u8, data, p) else std.mem.startsWith(u8, data, p)) return .true;
+        }
+        return .false;
+    }
+    const p = try bytesArg(vm, want);
+    return .boolean(if (end) std.mem.endsWith(u8, data, p) else std.mem.startsWith(u8, data, p));
+}
+
+fn bytesStartswith(vm: *Vm, a: Args) Err!Value {
+    if (a.count() > 2) return vm.preludeTail("_bytes_affix", &.{ a.at(0), a.at(1), .false, natives.opt(vm, a, 2, "", .none), natives.opt(vm, a, 3, "", .none) });
+    return bytesAffix(vm, a, false);
+}
+
+fn bytesEndswith(vm: *Vm, a: Args) Err!Value {
+    if (a.count() > 2) return vm.preludeTail("_bytes_affix", &.{ a.at(0), a.at(1), .true, natives.opt(vm, a, 2, "", .none), natives.opt(vm, a, 3, "", .none) });
+    return bytesAffix(vm, a, true);
+}
+
+// bytearray
+
+fn bytearrayNew(vm: *Vm, a: Args) Err!Value {
+    const cls = a.at(0).asRef();
+    if (a.count() == 1 and a.names.len == 0) return seq.newBytearray(vm, cls, "");
+    const x = natives.opt(vm, a, 1, "source", .empty);
+    if (x.isSmall()) {
+        if (x.asSmall() < 0) return vm.raiseMsg(.ValueError, "negative count");
+        const out = try seq.newBytearray(vm, cls, "");
+        try seq.bytearrayReserve(vm, out.asRef(), @intCast(x.asSmall()));
+        if (x.asSmall() > 0) @memset(vm.heap.data(vm.heap.field(out.asRef(), 1).asRef())[0..@intCast(x.asSmall())], 0);
+        seq.bytearraySetLen(vm, out.asRef(), @intCast(x.asSmall()));
+        return out;
+    }
+    if (x.isRef() and (vm.heap.kind(x.asRef()) == .bytes or vm.heap.kind(x.asRef()) == .bytearray)) {
+        var b = text.Buf.init(vm);
+        defer b.deinit();
+        try b.add(seq.bytesOf(vm, x));
+        return seq.newBytearray(vm, cls, b.items());
+    }
+    return vm.preludeTail("_bytearray_new", &.{ .ref(cls), x, natives.opt(vm, a, 2, "encoding", .none), natives.opt(vm, a, 3, "errors", .none) });
+}
+
+fn bytearrayAppend(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "append", 1, 1);
+    const ba_v = a.at(0);
+    const b = try seq.byteValue(vm, a.at(1));
+    const n = seq.bytesOf(vm, ba_v).len;
+    try seq.bytearrayReserve(vm, ba_v.asRef(), n + 1);
+    vm.heap.data(vm.heap.field(ba_v.asRef(), 1).asRef())[n] = b;
+    seq.bytearraySetLen(vm, ba_v.asRef(), n + 1);
+    return .none;
+}
+
+fn bytearrayExtendNative(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "extend", 1, 1);
+    const other = a.at(1);
+    if (other.isRef() and (vm.heap.kind(other.asRef()) == .bytes or vm.heap.kind(other.asRef()) == .bytearray)) {
+        try seq.bytearrayExtend(vm, a.at(0).asRef(), other);
+        return .none;
+    }
+    return vm.preludeTail("_bytearray_extend", &.{ a.at(0), other });
+}
+
+fn bytearrayPop(vm: *Vm, a: Args) Err!Value {
+    const ba_v = a.at(0);
+    const data = seq.bytesOf(vm, ba_v);
+    if (data.len == 0) return vm.raiseMsg(.IndexError, "pop from empty bytearray");
+    const n: i64 = @intCast(data.len);
+    var i: i64 = if (a.count() > 1) num.toI64(vm, a.at(1)) orelse 0 else n - 1;
+    if (i < 0) i += n;
+    if (i < 0 or i >= n) return vm.raiseMsg(.IndexError, "pop index out of range");
+    const at: usize = @intCast(i);
+    const v = data[at];
+    std.mem.copyForwards(u8, data[at .. data.len - 1], data[at + 1 ..]);
+    seq.bytearraySetLen(vm, ba_v.asRef(), data.len - 1);
+    return Value.small(v).?;
+}
+
+fn bytearrayClear(vm: *Vm, a: Args) Err!Value {
+    seq.bytearraySetLen(vm, a.at(0).asRef(), 0);
+    return .none;
+}
+
+/// `ba[i] = v` natively. A slice or an index object goes to the prelude.
+fn bytearraySetitem(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "__setitem__", 2, 2);
+    const ba_v = a.at(0);
+    const i = try seq.indexArg(vm, a.at(1)) orelse return vm.preludeTail("_ba_setitem", &.{ ba_v, a.at(1), a.at(2) });
+    const b = try seq.byteValue(vm, a.at(2));
+    const data = seq.bytesOf(vm, ba_v);
+    const n: i64 = @intCast(data.len);
+    const j = if (i < 0) i + n else i;
+    if (j < 0 or j >= n) return vm.raiseMsg(.IndexError, "bytearray index out of range");
+    vm.heap.data(vm.heap.field(ba_v.asRef(), 1).asRef())[@intCast(j)] = b;
+    return .none;
+}
+
+fn bytearrayDelitem(vm: *Vm, a: Args) Err!Value {
+    try natives.methodArity(vm, a, "__delitem__", 1, 1);
+    const ba_v = a.at(0);
+    const i = try seq.indexArg(vm, a.at(1)) orelse return vm.preludeTail("_ba_delitem", &.{ ba_v, a.at(1) });
+    const data = seq.bytesOf(vm, ba_v);
+    const n: i64 = @intCast(data.len);
+    const j = if (i < 0) i + n else i;
+    if (j < 0 or j >= n) return vm.raiseMsg(.IndexError, "bytearray index out of range");
+    const d = vm.heap.data(vm.heap.field(ba_v.asRef(), 1).asRef());
+    const k: usize = @intCast(j);
+    std.mem.copyForwards(u8, d[k .. data.len - 1], d[k + 1 .. data.len]);
+    seq.bytearraySetLen(vm, ba_v.asRef(), data.len - 1);
+    return .none;
+}
+
+fn bytearraySet(vm: *Vm, a: Args) Err!Value {
+    // `bytearray_set(ba, data)`: replace the contents with the bytes of `data`.
+    const ba_v = a.at(0).asRef();
+    const n = seq.bytesOf(vm, a.at(1)).len;
+    try seq.bytearrayReserve(vm, ba_v, n);
+    if (n > 0) {
+        const d = vm.heap.data(vm.heap.field(ba_v, 1).asRef());
+        std.mem.copyForwards(u8, d[0..n], seq.bytesOf(vm, a.at(1)));
+    }
+    seq.bytearraySetLen(vm, ba_v, n);
+    return .none;
+}

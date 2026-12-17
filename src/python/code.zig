@@ -1,0 +1,181 @@
+//! The machine's instruction set. An instruction is one opcode byte, followed by a
+//! little-endian `u32` operand when `hasArg` holds. Jump operands are absolute byte offsets
+//! into the code's bytecode.
+const std = @import("std");
+const assert = std.debug.assert;
+
+pub const Op = enum(u8) {
+    nop,
+    pop_top,
+    /// Push a copy of the item `arg` places down, 1 being the top.
+    copy,
+    /// Swap the top with the item `arg` places down.
+    swap,
+    load_const,
+    load_fast,
+    store_fast,
+    delete_fast,
+    load_deref,
+    store_deref,
+    delete_deref,
+    /// Push the cell itself, for a closure.
+    load_closure,
+    load_global,
+    store_global,
+    delete_global,
+    load_name,
+    store_name,
+    delete_name,
+    /// A class body's read of a free variable: the namespace first, then the cell.
+    load_classderef,
+    load_attr,
+    store_attr,
+    delete_attr,
+    /// Push the method and its receiver, or the attribute and `empty`, for `call_method`.
+    load_method,
+    binary_op,
+    inplace_op,
+    unary_op,
+    compare_op,
+    is_op,
+    contains_op,
+    binary_subscr,
+    store_subscr,
+    delete_subscr,
+    build_slice,
+    build_tuple,
+    build_list,
+    build_set,
+    build_map,
+    build_string,
+    /// Append the top to the list `arg` places below it.
+    list_append,
+    set_add,
+    map_add,
+    list_extend,
+    set_update,
+    dict_update,
+    /// Merge a mapping into call keywords, refusing a repeated name.
+    dict_merge,
+    list_to_tuple,
+    /// Format the top: `arg` bit 0 says a spec is above the value, bits 1 to 2 the conversion.
+    format_value,
+    unpack_sequence,
+    /// Unpack with a star: `arg` holds the count before it and, shifted by 8, after it.
+    unpack_ex,
+    jump,
+    pop_jump_if_false,
+    pop_jump_if_true,
+    jump_if_false_or_pop,
+    jump_if_true_or_pop,
+    /// Pop and jump when the top is None, as `match` compiles a failed capture.
+    pop_jump_if_none,
+    pop_jump_if_not_none,
+    get_iter,
+    for_iter,
+    /// Call with `arg` positional arguments above the callable.
+    call,
+    /// Call with `arg` arguments, the last ones named by the tuple on top.
+    call_kw,
+    /// Call with an argument tuple and, when `arg` is 1, a keyword dict above it.
+    call_ex,
+    /// Call a method pushed by `load_method` with `arg` arguments.
+    call_method,
+    /// `arg` bit 0: defaults tuple, 1: keyword defaults dict, 2: annotations, 3: closure.
+    make_function,
+    load_build_class,
+    return_value,
+    yield_value,
+    get_yield_from_iter,
+    get_awaitable,
+    get_aiter,
+    get_anext,
+    /// Send the top into the iterator below it, or jump to `arg` with its return value.
+    send,
+    /// Raise with `arg` operands: 0 reraises, 1 raises the top, 2 raises with a cause.
+    raise,
+    reraise,
+    /// Enter a handler: save the handled exception under the new one.
+    push_exc_info,
+    pop_except,
+    check_exc_match,
+    /// `except*` splits the group on top into its match and the rest.
+    check_eg_match,
+    /// Push the exception's type, value and traceback from `arg` places down.
+    exc_args,
+    before_with,
+    before_async_with,
+    setup_finally,
+    pop_block,
+    import_name,
+    import_from,
+    import_star,
+    setup_annotations,
+    load_assertion_error,
+    /// Push the length of the top, for `match`.
+    get_len,
+    match_mapping,
+    match_sequence,
+    /// Push the values of the keys tuple on top, or None, from the subject below it.
+    match_keys,
+    /// Match a class pattern with `arg` positional patterns and the keyword names on top.
+    match_class,
+    /// Raise StopIteration as a RuntimeError, as a generator's body ends with.
+    generator_check,
+    /// Pop the top and push the function's return of a value: `return_value` after cleanup.
+    return_const,
+    /// Store the top in the annotations dict under the name `arg`.
+    store_annotation,
+    /// Call `__init_subclass__` and `__set_name__` hooks after a class is built.
+    setup_class,
+    /// A `with` block's normal exit: call `__exit__(None, None, None)` and drop the result.
+    with_exit,
+    /// Delete the subscript in place for `del a[i]` with an augmented target.
+    print_expr,
+
+    pub fn hasArg(op: Op) bool {
+        return switch (op) {
+            .nop, .pop_top, .binary_subscr, .store_subscr, .delete_subscr, .list_to_tuple, .get_iter, .load_build_class, .return_value, .yield_value, .get_yield_from_iter, .get_awaitable, .get_aiter, .get_anext, .reraise, .push_exc_info, .pop_except, .check_exc_match, .check_eg_match, .before_with, .before_async_with, .pop_block, .import_star, .setup_annotations, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .generator_check, .setup_class, .with_exit, .print_expr, .dict_merge => false,
+            else => true,
+        };
+    }
+
+    pub fn size(op: Op) u32 {
+        return if (op.hasArg()) 5 else 1;
+    }
+
+    pub fn isJump(op: Op) bool {
+        return switch (op) {
+            .jump, .pop_jump_if_false, .pop_jump_if_true, .jump_if_false_or_pop, .jump_if_true_or_pop, .pop_jump_if_none, .pop_jump_if_not_none, .for_iter, .send, .setup_finally => true,
+            else => false,
+        };
+    }
+};
+
+/// The binary operators, in the order `operator` names their dunders.
+pub const BinOp = enum(u8) { add, sub, mul, matmul, truediv, floordiv, mod, pow, lshift, rshift, @"or", xor, @"and" };
+
+pub const UnaryOp = enum(u8) { neg, pos, invert, not };
+
+pub const CmpOp = enum(u8) { lt, le, eq, ne, gt, ge };
+
+/// The flags of a code object.
+pub const flags = struct {
+    pub const optimized: u32 = 1;
+    pub const newlocals: u32 = 2;
+    pub const varargs: u32 = 4;
+    pub const varkeywords: u32 = 8;
+    pub const nested: u32 = 16;
+    pub const generator: u32 = 32;
+    pub const coroutine: u32 = 128;
+    pub const async_generator: u32 = 512;
+    /// A class body, which returns its `__class__` cell.
+    pub const class_body: u32 = 1 << 16;
+    /// A module or exec body, whose names live in a dict.
+    pub const module: u32 = 1 << 17;
+};
+
+pub fn readArg(bytes: []const u8, pc: u32) u32 {
+    assert(pc + 5 <= bytes.len);
+    return std.mem.readInt(u32, bytes[pc + 1 ..][0..4], .little);
+}

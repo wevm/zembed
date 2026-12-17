@@ -1,0 +1,371 @@
+//! The Python machine's heap: one caller-supplied byte arena addressed by `u32` offsets, as the
+//! engine's heap is. Every object, from strings and lists to frames and bytecode, lives in it,
+//! so the arena bytes and the machine's roots are the whole state of a run. Offset 0 denotes
+//! no object.
+//!
+//! A cell starts with a 16-byte `Header` holding its kind, its class and its size, so the heap
+//! can be walked from the first cell to `top`. Allocation bumps `top`. When the arena is full,
+//! `alloc` returns `error.NeedGc`. The machine collects at its next safepoint and retries the
+//! instruction (`gc.zig`), so an instruction mutates machine state only after its last
+//! allocation.
+//!
+//! A cell is raw or traced. A raw cell (a string, bytes, an integer's limbs, bytecode, a hash
+//! index) holds no references. A traced cell holds only `Value`s after its header, so the
+//! collector reads every traced cell the same way.
+//!
+//! Values are NaN-boxed in a `u64`: a float, or a tagged word whose top 16 bits are `0xFFF9`
+//! with a tag in bits 44 to 47 and a 44-bit payload. Arithmetic canonicalizes NaN, so no float
+//! collides with a tagged word.
+const std = @import("std");
+const assert = std.debug.assert;
+
+pub const Tag = enum(u4) { special, boolean, int, ref };
+
+const prefix: u64 = 0xFFF9 << 48;
+const canonical_nan: u64 = 0x7FF8_0000_0000_0000;
+const payload_bits = 44;
+const payload_mask: u64 = (1 << payload_bits) - 1;
+
+fn tagged(tag: Tag, payload: u64) u64 {
+    assert(payload <= payload_mask);
+    return prefix | (@as(u64, @backingInt(tag)) << payload_bits) | payload;
+}
+
+/// The smallest and largest integers a `Value` holds without a heap cell.
+pub const min_small: i64 = -(1 << (payload_bits - 1));
+pub const max_small: i64 = (1 << (payload_bits - 1)) - 1;
+
+/// A Python value. `empty` marks an unbound local, a missing argument and a free table slot.
+/// `dummy` marks a deleted set slot, as CPython's set marks it.
+pub const Value = enum(u64) {
+    none = tagged(.special, 0),
+    not_implemented = tagged(.special, 1),
+    ellipsis = tagged(.special, 2),
+    empty = tagged(.special, 3),
+    dummy = tagged(.special, 4),
+    false = tagged(.boolean, 0),
+    true = tagged(.boolean, 1),
+    _,
+
+    pub fn float(x: f64) Value {
+        if (std.math.isNan(x)) return @fromBackingInt(canonical_nan);
+        const raw: u64 = @bitCast(x);
+        assert(raw >> 48 != 0xFFF9);
+        return @fromBackingInt(raw);
+    }
+
+    pub fn boolean(b: bool) Value {
+        return if (b) .true else .false;
+    }
+
+    /// The integer as an immediate, or null when it needs a heap cell.
+    pub fn small(n: anytype) ?Value {
+        const i = std.math.cast(i64, n) orelse return null;
+        if (i < min_small or i > max_small) return null;
+        const bits: u64 = @bitCast(i);
+        return @fromBackingInt(tagged(.int, bits & payload_mask));
+    }
+
+    pub fn ref(offset: u32) Value {
+        assert(offset != 0);
+        assert(offset % 8 == 0);
+        return @fromBackingInt(tagged(.ref, offset));
+    }
+
+    pub fn isFloat(v: Value) bool {
+        return @backingInt(v) >> 48 != 0xFFF9;
+    }
+
+    pub fn asFloat(v: Value) f64 {
+        assert(v.isFloat());
+        return @bitCast(@backingInt(v));
+    }
+
+    pub fn tag(v: Value) ?Tag {
+        if (v.isFloat()) return null;
+        const t: u4 = @truncate(@backingInt(v) >> payload_bits);
+        assert(t <= @backingInt(Tag.ref));
+        return @fromBackingInt(t);
+    }
+
+    pub fn isSmall(v: Value) bool {
+        return v.tag() == .int;
+    }
+
+    pub fn asSmall(v: Value) i64 {
+        assert(v.isSmall());
+        const raw: u64 = @backingInt(v) & payload_mask;
+        const shifted: i64 = @bitCast(raw << (64 - payload_bits));
+        return shifted >> (64 - payload_bits);
+    }
+
+    pub fn isRef(v: Value) bool {
+        return v.tag() == .ref;
+    }
+
+    pub fn asRef(v: Value) u32 {
+        assert(v.isRef());
+        return @truncate(@backingInt(v));
+    }
+
+    pub fn isBool(v: Value) bool {
+        return v == .true or v == .false;
+    }
+};
+
+comptime {
+    assert(Value.small(max_small).?.asSmall() == max_small);
+    assert(Value.small(min_small).?.asSmall() == min_small);
+    assert(Value.small(max_small + 1) == null);
+}
+
+/// The layout of a cell. The kinds up to `raw` hold bytes, and the rest hold `Value`s.
+pub const Kind = enum(u8) {
+    str,
+    bytes,
+    bigint,
+    raw,
+    /// The backing store of a list or a table: `Value`s with no class.
+    array,
+    tuple,
+    list,
+    dict,
+    set,
+    frozenset,
+    function,
+    code,
+    cell,
+    class,
+    instance,
+    method,
+    native,
+    module,
+    frame,
+    generator,
+    range,
+    slice,
+    iterator,
+    property,
+    staticmethod,
+    classmethod,
+    super,
+    complex,
+    exception,
+    bytearray,
+    /// An instance of a class that derives from `int`, `float` or `str`: the value and a dict.
+    boxed,
+    memoryview,
+    /// A dict view: the dict and which of keys, values or items it shows.
+    view,
+
+    pub fn traced(k: Kind) bool {
+        return @backingInt(k) > @backingInt(Kind.raw);
+    }
+};
+
+/// The first 24 bytes of every cell. `size` counts the header and is a multiple of 8. `cls`
+/// is the offset of the cell's class, or 0 for a backing store. `forward` belongs to the
+/// collector. `id` is the cell's identity, assigned on first use, which survives the moves
+/// of a collection.
+pub const Header = extern struct {
+    kind: Kind,
+    mark: u8,
+    flags: u16,
+    size: u32,
+    cls: u32,
+    forward: u32,
+    id: u32,
+    pad: u32,
+};
+
+comptime {
+    assert(@sizeOf(Header) == 24);
+}
+
+/// A string: UTF-8 bytes, their count, the count of code points and the cached hash.
+pub const Str = extern struct {
+    header: Header,
+    len: u32,
+    chars: u32,
+    hash: i64,
+};
+
+/// Bytes, or a raw buffer such as bytecode: `len` bytes follow the cell.
+pub const Raw = extern struct {
+    header: Header,
+    len: u32,
+    pad: u32,
+    hash: i64,
+};
+
+/// An integer outside the immediate range: `len` little-endian `u32` limbs with no high zero.
+pub const Big = extern struct {
+    header: Header,
+    len: u32,
+    negative: u32,
+};
+
+comptime {
+    assert(@sizeOf(Str) == 40);
+    assert(@sizeOf(Raw) == 40);
+    assert(@sizeOf(Big) == 32);
+}
+
+/// A string's flag: its hash is cached.
+pub const hashed: u16 = 1;
+/// A string's flag: it is interned, so equal interned strings share one cell.
+pub const interned: u16 = 2;
+/// A class's flag: its instances keep attributes in a dict, the last field of their cell.
+pub const has_dict: u16 = 4;
+/// A cell's flag: the cell is immutable after creation (a frozen set, a bytes cell).
+pub const frozen: u16 = 8;
+
+pub const Error = error{NeedGc};
+
+pub const Heap = struct {
+    /// The arena. Offsets index it, and the cells above `top` are free.
+    bytes: []align(8) u8,
+    top: u32,
+    /// The last identity handed out.
+    ids: u32 = 0,
+
+    /// The cell's identity, assigned on first use.
+    pub fn identity(h: *Heap, offset: u32) u32 {
+        const hd = h.header(offset);
+        if (hd.id == 0) {
+            h.ids +%= 1;
+            if (h.ids == 0) h.ids = 1;
+            hd.id = h.ids;
+        }
+        return hd.id;
+    }
+
+    pub const first: u32 = 8;
+
+    pub fn init(buffer: []align(8) u8) Heap {
+        assert(buffer.len >= 4096);
+        assert(buffer.len <= std.math.maxInt(u32));
+        return .{ .bytes = buffer, .top = first };
+    }
+
+    /// Allocates a cell of `size` bytes, header included, rounded up to 8. The payload is
+    /// zeroed, so a traced cell starts with every field as float zero, which callers then
+    /// set before any collection reads them.
+    pub fn alloc(h: *Heap, kind_: Kind, cls: u32, size: u32) Error!u32 {
+        assert(size >= @sizeOf(Header));
+        const rounded = std.mem.alignForward(u32, size, 8);
+        if (rounded > h.bytes.len - h.top) return error.NeedGc;
+        const offset = h.top;
+        h.top += rounded;
+        const cell = h.bytes[offset..][0..rounded];
+        @memset(cell[@sizeOf(Header)..], 0);
+        h.header(offset).* = .{ .kind = kind_, .mark = 0, .flags = 0, .size = rounded, .cls = cls, .forward = 0, .id = 0, .pad = 0 };
+        assert(h.top <= h.bytes.len);
+        return offset;
+    }
+
+    /// Allocates a traced cell of `count` values, each set to `fill`.
+    pub fn allocValues(h: *Heap, kind_: Kind, cls: u32, count: u32, fill: Value) Error!u32 {
+        assert(kind_.traced());
+        if (count > (std.math.maxInt(u32) - 64) / 8) return error.NeedGc;
+        const offset = try h.alloc(kind_, cls, @sizeOf(Header) + count * 8);
+        @memset(h.values(offset), fill);
+        return offset;
+    }
+
+    pub fn header(h: *const Heap, offset: u32) *Header {
+        assert(offset >= first);
+        assert(offset < h.top);
+        return @ptrCast(@alignCast(&h.bytes[offset]));
+    }
+
+    pub fn kind(h: *const Heap, offset: u32) Kind {
+        return h.header(offset).kind;
+    }
+
+    /// The values of a traced cell.
+    pub fn values(h: *const Heap, offset: u32) []Value {
+        const hd = h.header(offset);
+        assert(hd.kind.traced());
+        const count = (hd.size - @sizeOf(Header)) / 8;
+        const base: [*]Value = @ptrCast(@alignCast(&h.bytes[offset + @sizeOf(Header)]));
+        return base[0..count];
+    }
+
+    pub fn field(h: *const Heap, offset: u32, index: u32) *Value {
+        const all = h.values(offset);
+        assert(index < all.len);
+        return &all[index];
+    }
+
+    pub fn str(h: *const Heap, offset: u32) *Str {
+        assert(h.kind(offset) == .str);
+        return @ptrCast(@alignCast(&h.bytes[offset]));
+    }
+
+    /// The UTF-8 text of a string cell. It moves at the next collection.
+    pub fn text(h: *const Heap, offset: u32) []u8 {
+        const s = h.str(offset);
+        return h.bytes[offset + @sizeOf(Str) ..][0..s.len];
+    }
+
+    pub fn raw(h: *const Heap, offset: u32) *Raw {
+        const k = h.kind(offset);
+        assert(k == .bytes or k == .raw);
+        return @ptrCast(@alignCast(&h.bytes[offset]));
+    }
+
+    /// The bytes of a bytes or raw cell. They move at the next collection.
+    pub fn data(h: *const Heap, offset: u32) []u8 {
+        const r = h.raw(offset);
+        return h.bytes[offset + @sizeOf(Raw) ..][0..r.len];
+    }
+
+    pub fn big(h: *const Heap, offset: u32) *Big {
+        assert(h.kind(offset) == .bigint);
+        return @ptrCast(@alignCast(&h.bytes[offset]));
+    }
+
+    pub fn limbs(h: *const Heap, offset: u32) []u32 {
+        const b = h.big(offset);
+        const base: [*]u32 = @ptrCast(@alignCast(&h.bytes[offset + @sizeOf(Big)]));
+        return base[0..b.len];
+    }
+
+    /// Allocates a string cell holding `bytes`, which must be valid UTF-8.
+    pub fn newStr(h: *Heap, cls: u32, bytes: []const u8, chars: u32) Error!u32 {
+        assert(bytes.len <= std.math.maxInt(u32) - 64);
+        const offset = try h.alloc(.str, cls, @intCast(@sizeOf(Str) + bytes.len));
+        const s = h.str(offset);
+        s.len = @intCast(bytes.len);
+        s.chars = chars;
+        s.hash = 0;
+        @memcpy(h.text(offset), bytes);
+        return offset;
+    }
+
+    /// Allocates a bytes or raw cell of `len` bytes, zeroed.
+    pub fn newRaw(h: *Heap, kind_: Kind, cls: u32, len: u32) Error!u32 {
+        assert(kind_ == .bytes or kind_ == .raw);
+        assert(len <= std.math.maxInt(u32) - 64);
+        const offset = try h.alloc(kind_, cls, @sizeOf(Raw) + len);
+        h.raw(offset).len = len;
+        return offset;
+    }
+
+    /// Allocates an integer cell of `count` limbs, zeroed, for the caller to fill and trim.
+    pub fn newBig(h: *Heap, cls: u32, count: u32, negative: bool) Error!u32 {
+        assert(count <= std.math.maxInt(u32) / 8);
+        const offset = try h.alloc(.bigint, cls, @sizeOf(Big) + count * 4);
+        const b = h.big(offset);
+        b.len = count;
+        b.negative = @intFromBool(negative);
+        return offset;
+    }
+
+    /// Bytes still free above `top`.
+    pub fn free(h: *const Heap) u32 {
+        assert(h.top <= h.bytes.len);
+        return @intCast(h.bytes.len - h.top);
+    }
+};

@@ -1,0 +1,499 @@
+//! Scopes and name resolution, as CPython's `symtable.c` resolves them: a name is local to the
+//! function that binds it, free in a nested function that reads it, and a cell in the function
+//! that binds it for a nested reader. Class bodies bind names in a dict, and their nested
+//! functions skip them.
+const std = @import("std");
+const assert = std.debug.assert;
+const ast = @import("ast.zig");
+const Allocator = std.mem.Allocator;
+
+pub const Kind = enum { module, class, function, comprehension };
+
+/// What a scope does with a name.
+pub const Binding = enum { local, cell, free, global_explicit, global_implicit, name };
+
+const def_local: u8 = 1;
+const def_param: u8 = 2;
+const def_global: u8 = 4;
+const def_nonlocal: u8 = 8;
+const use: u8 = 16;
+const def_annot: u8 = 32;
+
+pub const Scope = struct {
+    kind: Kind,
+    name: []const u8,
+    parent: ?*Scope,
+    flags: std.StringArrayHashMapUnmanaged(u8) = .empty,
+    children: std.ArrayList(*Scope) = .empty,
+    /// Resolved bindings, filled by `analyze`.
+    bindings: std.StringArrayHashMapUnmanaged(Binding) = .empty,
+    /// Parameters in order, then other locals in first-binding order.
+    varnames: std.ArrayList([]const u8) = .empty,
+    cellvars: std.ArrayList([]const u8) = .empty,
+    freevars: std.ArrayList([]const u8) = .empty,
+    generator: bool = false,
+    coroutine: bool = false,
+    /// A method reads `super` or `__class__`, so it needs the class's cell.
+    needs_class: bool = false,
+    /// A class body whose methods need its `__class__` cell.
+    class_cell: bool = false,
+    line: u32 = 0,
+
+    pub fn binding(s: *const Scope, name: []const u8) Binding {
+        return s.bindings.get(name) orelse switch (s.kind) {
+            .module, .class => .name,
+            else => .global_implicit,
+        };
+    }
+
+    pub fn localIndex(s: *const Scope, name: []const u8) ?u32 {
+        for (s.varnames.items, 0..) |v, i| if (std.mem.eql(u8, v, name)) return @intCast(i);
+        return null;
+    }
+
+    pub fn derefIndex(s: *const Scope, name: []const u8) ?u32 {
+        for (s.cellvars.items, 0..) |v, i| if (std.mem.eql(u8, v, name)) return @intCast(i);
+        for (s.freevars.items, 0..) |v, i| if (std.mem.eql(u8, v, name)) return @intCast(s.cellvars.items.len + i);
+        return null;
+    }
+};
+
+pub const Error = error{ SyntaxError, OutOfMemory };
+
+pub const Table = struct {
+    gpa: Allocator,
+    /// Scopes keyed by the address of the node that opens them.
+    scopes: std.AutoHashMapUnmanaged(usize, *Scope) = .empty,
+    top: *Scope = undefined,
+    current: *Scope = undefined,
+    message: []const u8 = "",
+    line: u32 = 0,
+
+    /// Builds the scopes of `module` into `t`, which starts as `.{ .gpa = gpa }`. On a syntax
+    /// error `t.message` and `t.line` describe it.
+    pub fn build(t: *Table, module: ast.Module) Error!void {
+        t.top = try t.open(.module, "<module>", 0, 0);
+        t.current = t.top;
+        for (module.body) |s| try t.stmt(s);
+        try t.analyze(t.top, &.{});
+    }
+
+    pub fn lookup(t: *const Table, node: usize) *Scope {
+        return t.scopes.get(node).?;
+    }
+
+    fn fail(t: *Table, text: []const u8, line: u32) Error {
+        if (t.message.len == 0) {
+            t.message = text;
+            t.line = line;
+        }
+        return error.SyntaxError;
+    }
+
+    fn open(t: *Table, kind: Kind, name: []const u8, key: usize, line: u32) Error!*Scope {
+        const s = try t.gpa.create(Scope);
+        s.* = .{ .kind = kind, .name = name, .parent = if (kind == .module) null else t.current, .line = line };
+        if (kind != .module) try t.current.children.append(t.gpa, s);
+        try t.scopes.put(t.gpa, key, s);
+        return s;
+    }
+
+    fn add(t: *Table, name: []const u8, flag: u8, line: u32) Error!void {
+        const s = t.current;
+        const entry = try s.flags.getOrPut(t.gpa, name);
+        if (!entry.found_existing) entry.value_ptr.* = 0;
+        const old = entry.value_ptr.*;
+        if (flag == def_global or flag == def_nonlocal) {
+            const word = if (flag == def_global) "global" else "nonlocal";
+            if (old & def_param != 0) return t.fail(try t.gpa.print("name '{s}' is parameter and {s}", .{ name, word }), line);
+            if (old & (def_local | use | def_annot) != 0) {
+                const how = if (old & use != 0) "used" else if (old & def_annot != 0) "annotated" else "assigned to";
+                return t.fail(try t.gpa.print("name '{s}' is {s} before {s} declaration", .{ name, how, word }), line);
+            }
+        }
+        if (flag == def_param and old & def_param != 0)
+            return t.fail(try t.gpa.print("duplicate argument '{s}' in function definition", .{name}), line);
+        entry.value_ptr.* = old | flag;
+        if ((flag == def_local or flag == def_param or flag == def_annot) and t.current.kind != .module and t.current.kind != .class) {
+            if (t.current.localIndex(name) == null) try t.current.varnames.append(t.gpa, name);
+        }
+    }
+
+    fn function(t: *Table, key: usize, name: []const u8, args: *const ast.Arguments, line: u32, kind: Kind) Error!*Scope {
+        try t.defaults(args);
+        const s = try t.open(kind, name, key, line);
+        const saved = t.current;
+        t.current = s;
+        for (args.posonly) |a| try t.add(a.name, def_param, line);
+        for (args.args) |a| try t.add(a.name, def_param, line);
+        for (args.kwonly) |a| try t.add(a.name, def_param, line);
+        if (args.vararg) |a| try t.add(a.name, def_param, line);
+        if (args.kwarg) |a| try t.add(a.name, def_param, line);
+        t.current = saved;
+        return s;
+    }
+
+    fn defaults(t: *Table, args: *const ast.Arguments) Error!void {
+        for (args.defaults) |d| try t.expr(d);
+        for (args.kw_defaults) |d| if (d) |e| try t.expr(e);
+        for (args.posonly) |a| if (a.annotation) |e| try t.expr(e);
+        for (args.args) |a| if (a.annotation) |e| try t.expr(e);
+        for (args.kwonly) |a| if (a.annotation) |e| try t.expr(e);
+        if (args.vararg) |a| if (a.annotation) |e| try t.expr(e);
+        if (args.kwarg) |a| if (a.annotation) |e| try t.expr(e);
+    }
+
+    fn body(t: *Table, s: *Scope, list: []*ast.Stmt) Error!void {
+        const saved = t.current;
+        t.current = s;
+        defer t.current = saved;
+        for (list) |st| try t.stmt(st);
+    }
+
+    fn stmts(t: *Table, list: []*ast.Stmt) Error!void {
+        for (list) |s| try t.stmt(s);
+    }
+
+    fn stmt(t: *Table, s: *ast.Stmt) Error!void {
+        switch (s.kind) {
+            .expr => |e| try t.expr(e),
+            .assign => |a| {
+                try t.expr(a.value);
+                for (a.targets) |e| try t.store(e);
+            },
+            .aug_assign => |a| {
+                try t.expr(a.value);
+                try t.store(a.target);
+                if (a.target.kind == .name) try t.add(a.target.kind.name, use, s.line);
+            },
+            .ann_assign => |a| {
+                if (a.value) |v| try t.expr(v);
+                if (a.simple and a.target.kind == .name) {
+                    if (t.current.kind == .module or t.current.kind == .class) try t.expr(a.annotation);
+                    if (a.value != null) try t.store(a.target) else try t.add(a.target.kind.name, def_annot, s.line);
+                } else {
+                    try t.expr(a.annotation);
+                    try t.store(a.target);
+                }
+            },
+            .function => |f| try t.functionDef(@intFromPtr(s), f, s.line),
+            .class => |c| try t.classDef(s, c),
+            .@"return" => |v| if (v) |e| try t.expr(e),
+            .delete => |list| for (list) |e| try t.store(e),
+            .pass, .@"break", .@"continue" => {},
+            .@"if" => |i| {
+                try t.expr(i.cond);
+                try t.stmts(i.body);
+                try t.stmts(i.else_body);
+            },
+            .@"while" => |w| {
+                try t.expr(w.cond);
+                try t.stmts(w.body);
+                try t.stmts(w.else_body);
+            },
+            .@"for" => |f| {
+                try t.expr(f.iter);
+                try t.store(f.target);
+                try t.stmts(f.body);
+                try t.stmts(f.else_body);
+            },
+            .with => |w| {
+                for (w.items) |item| {
+                    try t.expr(item.context);
+                    if (item.vars) |v| try t.store(v);
+                }
+                try t.stmts(w.body);
+            },
+            .raise => |r| {
+                if (r.exc) |e| try t.expr(e);
+                if (r.cause) |e| try t.expr(e);
+            },
+            .@"try" => |tr| {
+                try t.stmts(tr.body);
+                for (tr.handlers) |h| {
+                    if (h.type) |e| try t.expr(e);
+                    if (h.name) |n| try t.add(n, def_local, h.line);
+                    try t.stmts(h.body);
+                }
+                try t.stmts(tr.else_body);
+                try t.stmts(tr.final);
+            },
+            .assert => |a| {
+                try t.expr(a.cond);
+                if (a.msg) |m| try t.expr(m);
+            },
+            .import => |names| for (names) |alias| {
+                const bound = alias.asname orelse firstPart(alias.name);
+                try t.add(bound, def_local, s.line);
+            },
+            .import_from => |f| for (f.names) |alias| {
+                if (std.mem.eql(u8, alias.name, "*")) {
+                    if (t.current.kind != .module) return t.fail("import * only allowed at module level", s.line);
+                    continue;
+                }
+                try t.add(alias.asname orelse alias.name, def_local, s.line);
+            },
+            .global => |names| for (names) |n| try t.add(n, def_global, s.line),
+            .nonlocal => |names| {
+                if (t.current.kind == .module) return t.fail("nonlocal declaration not allowed at module level", s.line);
+                for (names) |n| try t.add(n, def_nonlocal, s.line);
+            },
+            .match => |m| {
+                try t.expr(m.subject);
+                for (m.cases) |c| {
+                    try t.pattern(c.pattern);
+                    if (c.guard) |g| try t.expr(g);
+                    try t.stmts(c.body);
+                }
+            },
+        }
+    }
+
+    fn firstPart(name: []const u8) []const u8 {
+        const dot = std.mem.indexOfScalar(u8, name, '.') orelse return name;
+        return name[0..dot];
+    }
+
+    fn functionDef(t: *Table, key: usize, f: ast.Stmt.Function, line: u32) Error!void {
+        for (f.decorators) |d| try t.expr(d);
+        if (f.returns) |r| try t.expr(r);
+        const s = try t.function(key, f.name, f.args, line, .function);
+        s.coroutine = f.is_async;
+        try t.add(f.name, def_local, line);
+        try t.body(s, f.body);
+    }
+
+    fn classDef(t: *Table, s: *ast.Stmt, c: anytype) Error!void {
+        for (c.decorators) |d| try t.expr(d);
+        for (c.bases) |b| try t.expr(b);
+        for (c.keywords) |k| try t.expr(k.value);
+        const scope = try t.open(.class, c.name, @intFromPtr(s), s.line);
+        try t.add(c.name, def_local, s.line);
+        try t.body(scope, c.body);
+    }
+
+    fn pattern(t: *Table, p: *ast.Pattern) Error!void {
+        switch (p.kind) {
+            .value => |e| try t.expr(e),
+            .singleton => {},
+            .capture => |n| if (n) |name| try t.add(name, def_local, p.line),
+            .star => |n| if (n) |name| try t.add(name, def_local, p.line),
+            .sequence, .alternatives => |items| for (items) |item| try t.pattern(item),
+            .mapping => |m| {
+                for (m.keys) |k| try t.expr(k);
+                for (m.patterns) |item| try t.pattern(item);
+                if (m.rest) |r| try t.add(r, def_local, p.line);
+            },
+            .class => |c| {
+                try t.expr(c.cls);
+                for (c.patterns) |item| try t.pattern(item);
+                for (c.kw_patterns) |item| try t.pattern(item);
+            },
+            .as => |a| {
+                if (a.pattern) |inner| try t.pattern(inner);
+                if (a.name) |n| try t.add(n, def_local, p.line);
+            },
+        }
+    }
+
+    fn store(t: *Table, e: *ast.Expr) Error!void {
+        switch (e.kind) {
+            .name => |n| try t.add(n, def_local, e.line),
+            .tuple, .list => |items| for (items) |item| try t.store(item),
+            .starred => |inner| try t.store(inner),
+            .attribute => |a| try t.expr(a.value),
+            .subscript => |s| {
+                try t.expr(s.value);
+                try t.expr(s.index);
+            },
+            else => try t.expr(e),
+        }
+    }
+
+    fn expr(t: *Table, e: *ast.Expr) Error!void {
+        switch (e.kind) {
+            .name => |n| {
+                try t.add(n, use, e.line);
+                if (std.mem.eql(u8, n, "super") and t.current.kind == .function) t.current.needs_class = true;
+                if (std.mem.eql(u8, n, "__class__") and t.current.kind != .class) t.current.needs_class = true;
+            },
+            .constant => {},
+            .joined => |parts| for (parts) |part| switch (part) {
+                .literal => {},
+                .field => |f| {
+                    try t.expr(f.value);
+                    if (f.spec) |s| try t.expr(s);
+                },
+            },
+            .binop => |b| {
+                try t.expr(b.left);
+                try t.expr(b.right);
+            },
+            .unary => |u| try t.expr(u.operand),
+            .boolop => |b| for (b.values) |v| try t.expr(v),
+            .compare => |c| {
+                try t.expr(c.left);
+                for (c.rights) |r| try t.expr(r);
+            },
+            .call => |c| {
+                try t.expr(c.func);
+                for (c.args) |a| try t.expr(a);
+                for (c.keywords) |k| try t.expr(k.value);
+            },
+            .attribute => |a| try t.expr(a.value),
+            .subscript => |s| {
+                try t.expr(s.value);
+                try t.expr(s.index);
+            },
+            .slice => |s| {
+                if (s.lower) |x| try t.expr(x);
+                if (s.upper) |x| try t.expr(x);
+                if (s.step) |x| try t.expr(x);
+            },
+            .starred => |inner| try t.expr(inner),
+            .list, .tuple, .set => |items| for (items) |item| try t.expr(item),
+            .dict => |d| {
+                for (d.keys) |k| if (k) |key| try t.expr(key);
+                for (d.values) |v| try t.expr(v);
+            },
+            .list_comp, .set_comp, .generator => |c| try t.comprehension(e, c.generators, &.{c.elt}),
+            .dict_comp => |c| try t.comprehension(e, c.generators, &.{ c.key, c.value }),
+            .lambda => |l| {
+                const s = try t.function(@intFromPtr(e), "<lambda>", l.args, e.line, .function);
+                const saved = t.current;
+                t.current = s;
+                defer t.current = saved;
+                try t.expr(l.body);
+            },
+            .if_exp => |i| {
+                try t.expr(i.cond);
+                try t.expr(i.body);
+                try t.expr(i.else_body);
+            },
+            .named => |n| {
+                try t.expr(n.value);
+                // An assignment expression in a comprehension binds in the enclosing function.
+                var s = t.current;
+                while (s.kind == .comprehension) s = s.parent.?;
+                if (s.kind == .class) return t.fail("assignment expression within a comprehension cannot be used in a class body", e.line);
+                const saved = t.current;
+                t.current = s;
+                try t.add(n.target, def_local, e.line);
+                t.current = saved;
+                const global = s.kind == .module or (s.flags.get(n.target) orelse 0) & def_global != 0;
+                var c = t.current;
+                while (c != s) : (c = c.parent.?) {
+                    const entry = try c.flags.getOrPut(t.gpa, n.target);
+                    if (!entry.found_existing) entry.value_ptr.* = 0;
+                    entry.value_ptr.* |= if (global) def_global else def_nonlocal;
+                }
+            },
+            .yield => |v| {
+                t.markGenerator(e.line);
+                if (v) |x| try t.expr(x);
+            },
+            .yield_from => |v| {
+                t.markGenerator(e.line);
+                try t.expr(v);
+            },
+            .await => |v| try t.expr(v),
+        }
+    }
+
+    fn markGenerator(t: *Table, line: u32) void {
+        _ = line;
+        t.current.generator = true;
+    }
+
+    fn comprehension(t: *Table, e: *ast.Expr, gens: []ast.Comprehension, elts: []const *ast.Expr) Error!void {
+        // The first iterable runs in the enclosing scope. The rest run inside.
+        try t.expr(gens[0].iter);
+        const s = try t.open(.comprehension, switch (e.kind) {
+            .list_comp => "<listcomp>",
+            .set_comp => "<setcomp>",
+            .dict_comp => "<dictcomp>",
+            else => "<genexpr>",
+        }, @intFromPtr(e), e.line);
+        if (e.kind == .generator) s.generator = true;
+        const saved = t.current;
+        t.current = s;
+        defer t.current = saved;
+        try t.add(".0", def_param, e.line);
+        for (gens, 0..) |g, i| {
+            if (i != 0) try t.expr(g.iter);
+            try t.store(g.target);
+            for (g.ifs) |cond| try t.expr(cond);
+            if (g.is_async) s.coroutine = true;
+        }
+        for (elts) |x| try t.expr(x);
+    }
+
+    // Resolve `s` given the names its enclosing functions bind, and return its free names.
+    fn analyze(t: *Table, s: *Scope, bound: []const []const u8) Error!void {
+        var inner: std.ArrayList([]const u8) = .empty;
+        try inner.appendSlice(t.gpa, bound);
+        const function_like = s.kind == .function or s.kind == .comprehension;
+        var it = s.flags.iterator();
+        while (it.next()) |entry| {
+            const name = entry.key_ptr.*;
+            const f = entry.value_ptr.*;
+            const b: Binding = if (f & def_global != 0)
+                .global_explicit
+            else if (f & def_nonlocal != 0) b: {
+                if (!contains(bound, name)) {
+                    return t.fail(try t.gpa.print("no binding for nonlocal '{s}' found", .{name}), s.line);
+                }
+                break :b .free;
+            } else if (f & (def_local | def_param | def_annot) != 0)
+                (if (function_like) Binding.local else .name)
+            else if (contains(bound, name) and s.kind != .module)
+                .free
+            else if (function_like) .global_implicit else .name;
+            try s.bindings.put(t.gpa, name, b);
+            if (function_like and b == .local) try inner.append(t.gpa, name);
+        }
+        if (s.needs_class and function_like) {
+            if (s.parent) |p| if (p.kind == .class or contains(bound, "__class__")) {
+                try s.bindings.put(t.gpa, "__class__", .free);
+            };
+        }
+        if (s.kind == .class) try inner.append(t.gpa, "__class__");
+        for (s.children.items) |child| {
+            try t.analyze(child, inner.items);
+            try t.adopt(s, child);
+        }
+        for (s.bindings.keys(), s.bindings.values()) |name, b| {
+            if (b == .free and !contains(s.freevars.items, name)) try s.freevars.append(t.gpa, name);
+        }
+    }
+
+    // Turn this scope's locals that a child reads freely into cells, and pass other free names up.
+    fn adopt(t: *Table, s: *Scope, child: *Scope) Error!void {
+        for (child.freevars.items) |name| {
+            const current = s.bindings.get(name);
+            if (s.kind == .class and std.mem.eql(u8, name, "__class__")) {
+                s.class_cell = true;
+                if (!contains(s.cellvars.items, name)) try s.cellvars.append(t.gpa, name);
+                continue;
+            }
+            if (current == .local or current == .cell) {
+                try s.bindings.put(t.gpa, name, .cell);
+                if (!contains(s.cellvars.items, name)) try s.cellvars.append(t.gpa, name);
+                continue;
+            }
+            if (s.kind == .class and current == .name) {
+                // A method reading a class-level name it also finds outside.
+                if (!contains(s.freevars.items, name)) try s.freevars.append(t.gpa, name);
+                continue;
+            }
+            if (current == null or current == .global_implicit or current == .name) {
+                try s.bindings.put(t.gpa, name, .free);
+            }
+        }
+    }
+
+    fn contains(list: []const []const u8, name: []const u8) bool {
+        for (list) |item| if (std.mem.eql(u8, item, name)) return true;
+        return false;
+    }
+};

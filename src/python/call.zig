@@ -1,0 +1,591 @@
+//! Calls: binding arguments to a new frame, natives, class instantiation and generators.
+//! `prepare` allocates whatever a call needs and returns a value or a frame to enter, so the
+//! calling instruction commits only after every allocation succeeded.
+const std = @import("std");
+const assert = std.debug.assert;
+const vm_mod = @import("vm.zig");
+const heap_mod = @import("heap.zig");
+const object = @import("object.zig");
+const natives = @import("natives.zig");
+const text = @import("text.zig");
+const coll = @import("coll.zig");
+const code = @import("code.zig");
+
+const Vm = vm_mod.Vm;
+const Value = heap_mod.Value;
+const Err = vm_mod.Err;
+const Outcome = Vm.Outcome;
+const F = vm_mod.F;
+const C = vm_mod.C;
+const Fn = vm_mod.Fn;
+const K = vm_mod.K;
+
+/// Arguments as a native receives them. Slices point into the heap and stay valid for the
+/// instruction, since no collection runs inside one.
+pub const Args = struct {
+    self: Value = .empty,
+    pos: []const Value = &.{},
+    names: []const Value = &.{},
+    kw: []const Value = &.{},
+
+    pub fn count(a: Args) usize {
+        return a.pos.len + @intFromBool(a.self != .empty);
+    }
+
+    /// Positional argument `i`, counting a bound receiver as the first.
+    pub fn at(a: Args, i: usize) Value {
+        if (a.self != .empty) {
+            if (i == 0) return a.self;
+            return a.pos[i - 1];
+        }
+        return a.pos[i];
+    }
+
+    pub fn kwarg(a: Args, vm: *Vm, key: []const u8) ?Value {
+        for (a.names, a.kw) |n, v| {
+            if (std.mem.eql(u8, text.slice(vm, n), key)) return v;
+        }
+        return null;
+    }
+};
+
+/// Generator states.
+pub const created: i64 = 0;
+pub const suspended: i64 = 1;
+pub const running: i64 = 2;
+pub const closed: i64 = 3;
+
+/// Generator fields.
+pub const G = struct {
+    pub const frame = 0;
+    pub const name = 1;
+    pub const qualname = 2;
+    pub const state = 3;
+    pub const count = 4;
+};
+
+/// Call with arguments on the stack and keyword names in a tuple, or None.
+pub fn prepareStack(vm: *Vm, callee: Value, self: Value, args: []const Value, names: Value) Err!Outcome {
+    if (names == .none) return prepareWith(vm, callee, self, .{ .pos = args });
+    const n = object.tupleItems(vm, names.asRef());
+    const pos = args[0 .. args.len - n.len];
+    return prepareWith(vm, callee, self, .{ .pos = pos, .names = n, .kw = args[args.len - n.len ..] });
+}
+
+/// Call with keywords in a dict, or None.
+pub fn prepare(vm: *Vm, callee: Value, self: Value, args: []const Value, kwargs: Value) Err!Outcome {
+    if (kwargs == .none) return prepareWith(vm, callee, self, .{ .pos = args });
+    if (!kwargs.isRef() or vm.heap.kind(kwargs.asRef()) != .dict) {
+        return vm.typeError("argument after ** must be a mapping, not {s}", .{object.typeName(vm, kwargs)});
+    }
+    var names: [256]Value = undefined;
+    var values: [256]Value = undefined;
+    const n = coll.dictLen(vm, kwargs.asRef());
+    if (n > names.len) return vm.raiseMsg(.ValueError, "too many keyword arguments");
+    var i: u32 = 0;
+    var it = coll.DictIter.init(vm, kwargs.asRef());
+    while (it.next(vm)) |entry| {
+        if (!text.isStr(vm, entry.key)) return vm.raiseMsg(.TypeError, "keywords must be strings");
+        names[i] = entry.key;
+        values[i] = entry.value;
+        i += 1;
+    }
+    return prepareWith(vm, callee, self, .{ .pos = args, .names = names[0..i], .kw = values[0..i] });
+}
+
+pub fn prepareWith(vm: *Vm, callee: Value, self: Value, a: Args) Err!Outcome {
+    if (!callee.isRef()) return notCallable(vm, callee);
+    const off = callee.asRef();
+    switch (vm.heap.kind(off)) {
+        .function => return callFunction(vm, off, self, a),
+        .method => {
+            const f = vm.heap.field(off, 0).*;
+            const bound = vm.heap.field(off, 1).*;
+            if (self != .empty) {
+                // A bound method called with a receiver: the receiver becomes the first argument.
+                var buf: [64]Value = undefined;
+                if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
+                buf[0] = self;
+                @memcpy(buf[1 .. a.pos.len + 1], a.pos);
+                return prepareWith(vm, f, bound, .{ .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw });
+            }
+            return prepareWith(vm, f, bound, a);
+        },
+        .native => {
+            const index: u32 = @intCast(vm.heap.field(off, 0).asSmall());
+            const bound = vm.heap.field(off, 1).*;
+            var args = a;
+            if (bound != .empty) {
+                if (self != .empty) {
+                    var buf: [64]Value = undefined;
+                    if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
+                    buf[0] = self;
+                    @memcpy(buf[1 .. a.pos.len + 1], a.pos);
+                    args = .{ .self = bound, .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw };
+                    return .{ .value = try natives.call(vm, index, args) };
+                }
+                args.self = bound;
+            } else args.self = self;
+            return .{ .value = try natives.call(vm, index, args) };
+        },
+        .class => return callClass(vm, off, self, a),
+        .staticmethod => return prepareWith(vm, vm.heap.field(off, 0).*, self, a),
+        else => {
+            const method = try object.lookupSpecial(vm, callee, vm.name(.__call__)) orelse return notCallable(vm, callee);
+            if (self != .empty) {
+                var buf: [64]Value = undefined;
+                if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
+                buf[0] = self;
+                @memcpy(buf[1 .. a.pos.len + 1], a.pos);
+                return prepareWith(vm, method, .empty, .{ .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw });
+            }
+            return prepareWith(vm, method, .empty, a);
+        },
+    }
+}
+
+fn notCallable(vm: *Vm, callee: Value) Err {
+    return vm.typeError("'{s}' object is not callable", .{object.typeName(vm, callee)});
+}
+
+/// `type.__call__(cls, ...)`: `__new__` then `__init__`, skipping a metaclass `__call__`.
+pub fn callClassDirect(vm: *Vm, cls: u32, a: Args) Err!Outcome {
+    return callClassInner(vm, cls, a, false);
+}
+
+fn callClass(vm: *Vm, cls: u32, self: Value, a: Args) Err!Outcome {
+    assert(self == .empty or true);
+    if (self != .empty) {
+        var buf: [64]Value = undefined;
+        if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
+        buf[0] = self;
+        @memcpy(buf[1 .. a.pos.len + 1], a.pos);
+        return callClass(vm, cls, .empty, .{ .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw });
+    }
+    return callClassInner(vm, cls, a, true);
+}
+
+fn callClassInner(vm: *Vm, cls: u32, a: Args, use_meta: bool) Err!Outcome {
+    if (cls == vm.class(.type) and a.pos.len == 1 and a.names.len == 0) {
+        return .{ .value = .ref(object.classOf(vm, a.pos[0])) };
+    }
+    const meta = object.classOf(vm, .ref(cls));
+    if (use_meta and meta != vm.class(.type)) {
+        const custom = try object.lookupClass(vm, meta, vm.name(.__call__));
+        if (custom) |m| if (m.isRef() and vm.heap.kind(m.asRef()) == .function) {
+            var buf: [64]Value = undefined;
+            if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
+            buf[0] = .ref(cls);
+            @memcpy(buf[1 .. a.pos.len + 1], a.pos);
+            return prepareWith(vm, m, .empty, .{ .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw });
+        };
+    }
+    const new = try object.lookupClass(vm, cls, vm.name(.__new__)) orelse return vm.raiseMsg(.TypeError, "cannot create instances");
+    const init = try object.lookupClass(vm, cls, vm.name(.__init__));
+    const new_native = new.isRef() and vm.heap.kind(new.asRef()) == .native or
+        (new.isRef() and vm.heap.kind(new.asRef()) == .staticmethod and isNative(vm, vm.heap.field(new.asRef(), 0).*));
+    if (!new_native) return vm.preludeCall("_type_call", &.{ .ref(cls), try object.newTuple(vm, a.pos), try kwDict(vm, a) });
+    const new_fn = if (vm.heap.kind(new.asRef()) == .staticmethod) vm.heap.field(new.asRef(), 0).* else new;
+    const init_is_object = init == null or isObjectInit(vm, init.?);
+    const instance = try natives.construct(vm, new_fn, cls, a, init_is_object);
+    if (!object.isInstance(vm, instance, cls)) return .{ .value = instance };
+    if (init_is_object) return .{ .value = instance };
+    const init_fn = init.?;
+    if (init_fn.isRef() and vm.heap.kind(init_fn.asRef()) == .function) {
+        const outcome = try callFunction(vm, init_fn.asRef(), instance, a);
+        switch (outcome) {
+            .frame => |f| {
+                vm.setFrameInt(f, F.mode, @backingInt(vm_mod.Mode.init));
+                vm.heap.field(f, F.extra).* = instance;
+                return outcome;
+            },
+            else => return vm.raiseMsg(.TypeError, "__init__ must not be a generator"),
+        }
+    }
+    if (init_fn.isRef() and vm.heap.kind(init_fn.asRef()) == .native) {
+        var args = a;
+        args.self = instance;
+        _ = natives.call(vm, @intCast(vm.heap.field(init_fn.asRef(), 0).asSmall()), args) catch |err| switch (err) {
+            // A native `__init__` that needs Python runs it as the class call's init frame.
+            error.TailCall => {
+                const outcome = try vm.prepareTail();
+                switch (outcome) {
+                    .frame => |f| {
+                        vm.setFrameInt(f, F.mode, @backingInt(vm_mod.Mode.init));
+                        vm.heap.field(f, F.extra).* = instance;
+                        return outcome;
+                    },
+                    else => return .{ .value = instance },
+                }
+            },
+            else => return err,
+        };
+        return .{ .value = instance };
+    }
+    return vm.preludeCall("_type_call", &.{ .ref(cls), try object.newTuple(vm, a.pos), try kwDict(vm, a) });
+}
+
+fn isNative(vm: *Vm, v: Value) bool {
+    return v.isRef() and vm.heap.kind(v.asRef()) == .native;
+}
+
+fn isObjectInit(vm: *Vm, init: Value) bool {
+    if (!isNative(vm, init)) return false;
+    return natives.isObjectInit(@intCast(vm.heap.field(init.asRef(), 0).asSmall()));
+}
+
+pub fn kwDict(vm: *Vm, a: Args) Err!Value {
+    if (a.names.len == 0) return .none;
+    const d = try coll.newDict(vm, @intCast(a.names.len));
+    for (a.names, a.kw) |n, v| try coll.dictSet(vm, d.asRef(), n, v);
+    return d;
+}
+
+fn qualname(vm: *Vm, func: u32) []const u8 {
+    return text.slice(vm, vm.heap.field(func, Fn.qualname).*);
+}
+
+/// Bind arguments to a fresh frame for `func`. A generator function returns its generator.
+pub fn callFunction(vm: *Vm, func: u32, self: Value, a: Args) Err!Outcome {
+    if (vm.depth >= vm_mod.max_depth) {
+        return vm.raiseMsg(.RecursionError, "maximum recursion depth exceeded");
+    }
+    const c = vm.heap.field(func, Fn.code_).asRef();
+    const frame = try newFrame(vm, c, vm.heap.field(func, Fn.globals).asRef(), .none);
+    try bind(vm, func, c, frame, self, a);
+    try makeCells(vm, func, c, frame);
+    const flags: u32 = vm.codeInt(c, C.flags);
+    if (flags & (code.flags.generator | code.flags.coroutine | code.flags.async_generator) != 0) {
+        const cls: vm_mod.Cls = if (flags & code.flags.coroutine != 0) .coroutine else if (flags & code.flags.async_generator != 0) .async_generator else .generator;
+        const g = try vm.heap.allocValues(.generator, vm.class(cls), G.count, .none);
+        vm.heap.field(g, G.frame).* = .ref(frame);
+        vm.heap.field(g, G.name).* = vm.heap.field(func, Fn.name).*;
+        vm.heap.field(g, G.qualname).* = vm.heap.field(func, Fn.qualname).*;
+        vm.heap.field(g, G.state).* = Value.small(created).?;
+        vm.heap.field(frame, F.gen).* = .ref(g);
+        return .{ .value = .ref(g) };
+    }
+    return .{ .frame = frame };
+}
+
+pub fn newFrame(vm: *Vm, c: u32, globals: u32, locals: Value) Err!u32 {
+    const size = vm.stackBase(c) + vm.codeInt(c, C.stacksize);
+    const frame = try vm.heap.allocValues(.frame, vm.class(.frame), size, .empty);
+    const v = vm.heap.values(frame);
+    v[F.code_] = .ref(c);
+    v[F.globals] = .ref(globals);
+    v[F.locals] = locals;
+    v[F.back] = .none;
+    v[F.pc] = Value.small(0).?;
+    v[F.sp] = Value.small(vm.stackBase(c)).?;
+    v[F.bp] = Value.small(0).?;
+    v[F.mode] = Value.small(@backingInt(vm_mod.Mode.call)).?;
+    v[F.arg] = Value.small(0).?;
+    v[F.extra] = .none;
+    v[F.gen] = .none;
+    return frame;
+}
+
+pub fn moduleFrame(vm: *Vm, c: u32, globals: u32) Err!u32 {
+    return newFrame(vm, c, globals, .none);
+}
+
+fn varname(vm: *Vm, c: u32, i: u32) Value {
+    return object.tupleItems(vm, vm.heap.field(c, C.varnames).asRef())[i];
+}
+
+// Bind positional and keyword arguments, defaults, *args and **kwargs into the frame's locals.
+fn bind(vm: *Vm, func: u32, c: u32, frame: u32, self: Value, a0: Args) Err!void {
+    var a = a0;
+    if (self != .empty) {
+        assert(a.self == .empty);
+        a.self = self;
+    }
+    const argcount = vm.codeInt(c, C.argcount);
+    const posonly = vm.codeInt(c, C.posonly);
+    const kwonly = vm.codeInt(c, C.kwonly);
+    const flags = vm.codeInt(c, C.flags);
+    const base = vm.localsBase(c);
+    const npos: u32 = @intCast(a.count());
+    const take = @min(npos, argcount);
+    const locals = vm.heap.values(frame)[base..];
+    for (0..take) |i| locals[i] = a.at(i);
+    var slot = argcount + kwonly;
+    if (flags & code.flags.varargs != 0) {
+        var extra: [256]Value = undefined;
+        const n = npos -| argcount;
+        if (n > extra.len) return vm.raiseMsg(.ValueError, "too many arguments");
+        for (0..n) |i| extra[i] = a.at(argcount + i);
+        const t = try object.newTuple(vm, extra[0..n]);
+        vm.heap.values(frame)[base + slot] = t;
+        slot += 1;
+    } else if (npos > argcount) {
+        return tooMany(vm, func, c, npos);
+    }
+    var kwdict: ?u32 = null;
+    if (flags & code.flags.varkeywords != 0) {
+        const d = try coll.newDict(vm, 0);
+        kwdict = d.asRef();
+        vm.heap.values(frame)[base + slot] = d;
+    }
+    for (a.names, a.kw) |key, value| {
+        const index = findParam(vm, c, key, posonly, argcount + kwonly);
+        if (index) |i| {
+            const dest = &vm.heap.values(frame)[base + i];
+            if (dest.* != .empty) return vm.typeError("{s}() got multiple values for argument '{s}'", .{ qualname(vm, func), text.slice(vm, key) });
+            dest.* = value;
+        } else if (kwdict) |d| {
+            try coll.dictSet(vm, d, key, value);
+        } else if (findParam(vm, c, key, 0, posonly) != null) {
+            return vm.typeError("{s}() got some positional-only arguments passed as keyword arguments: '{s}'", .{ qualname(vm, func), text.slice(vm, key) });
+        } else {
+            return vm.typeError("{s}() got an unexpected keyword argument '{s}'", .{ qualname(vm, func), text.slice(vm, key) });
+        }
+    }
+    try fillDefaults(vm, func, c, frame, argcount, kwonly);
+}
+
+fn findParam(vm: *Vm, c: u32, key: Value, from: u32, to: u32) ?u32 {
+    const names = object.tupleItems(vm, vm.heap.field(c, C.varnames).asRef());
+    const k = text.slice(vm, key);
+    var i = from;
+    while (i < to) : (i += 1) {
+        if (std.mem.eql(u8, text.slice(vm, names[i]), k)) return i;
+    }
+    return null;
+}
+
+fn fillDefaults(vm: *Vm, func: u32, c: u32, frame: u32, argcount: u32, kwonly: u32) Err!void {
+    const base = vm.localsBase(c);
+    const defaults = vm.heap.field(func, Fn.defaults).*;
+    const nd: u32 = if (defaults == .none) 0 else object.tupleLen(vm, defaults.asRef());
+    var missing: [64]u32 = undefined;
+    var nmissing: u32 = 0;
+    for (0..argcount) |idx| {
+        const i: u32 = @intCast(idx);
+        const dest = &vm.heap.values(frame)[base + i];
+        if (dest.* != .empty) continue;
+        if (i >= argcount - nd) {
+            dest.* = object.tupleItems(vm, defaults.asRef())[i - (argcount - nd)];
+        } else if (nmissing < missing.len) {
+            missing[nmissing] = i;
+            nmissing += 1;
+        }
+    }
+    if (nmissing > 0) return missingArgs(vm, func, c, missing[0..nmissing], "positional");
+    const kwdefaults = vm.heap.field(func, Fn.kwdefaults).*;
+    for (argcount..argcount + kwonly) |idx| {
+        const i: u32 = @intCast(idx);
+        const dest = &vm.heap.values(frame)[base + i];
+        if (dest.* != .empty) continue;
+        if (kwdefaults != .none) {
+            if (try coll.dictGet(vm, kwdefaults.asRef(), varname(vm, c, i))) |v| {
+                dest.* = v;
+                continue;
+            }
+        }
+        if (nmissing < missing.len) {
+            missing[nmissing] = i;
+            nmissing += 1;
+        }
+    }
+    if (nmissing > 0) return missingArgs(vm, func, c, missing[0..nmissing], "keyword-only");
+}
+
+fn missingArgs(vm: *Vm, func: u32, c: u32, missing: []const u32, kind: []const u8) Err {
+    var buf: [512]u8 = undefined;
+    var w: std.Io.Writer = .fixed(&buf);
+    const plural: []const u8 = if (missing.len == 1) "" else "s";
+    w.print("{s}() missing {d} required {s} argument{s}: ", .{ qualname(vm, func), missing.len, kind, plural }) catch {};
+    for (missing, 0..) |i, n| {
+        if (n > 0) {
+            const sep: []const u8 = if (n + 1 == missing.len) (if (missing.len > 2) ", and " else " and ") else ", ";
+            w.writeAll(sep) catch {};
+        }
+        w.print("'{s}'", .{text.slice(vm, varname(vm, c, i))}) catch {};
+    }
+    return vm.raiseMsg(.TypeError, w.buffered());
+}
+
+fn tooMany(vm: *Vm, func: u32, c: u32, given: u32) Err {
+    const argcount = vm.codeInt(c, C.argcount);
+    const defaults = vm.heap.field(func, Fn.defaults).*;
+    const nd: u32 = if (defaults == .none) 0 else object.tupleLen(vm, defaults.asRef());
+    const q = qualname(vm, func);
+    const was: []const u8 = if (given == 1) "was" else "were";
+    if (nd > 0) {
+        return vm.typeError("{s}() takes from {d} to {d} positional arguments but {d} {s} given", .{ q, argcount - nd, argcount, given, was });
+    }
+    const plural: []const u8 = if (argcount == 1) "" else "s";
+    return vm.typeError("{s}() takes {d} positional argument{s} but {d} {s} given", .{ q, argcount, plural, given, was });
+}
+
+fn makeCells(vm: *Vm, func: u32, c: u32, frame: u32) Err!void {
+    const cells = vm.heap.field(c, C.cellvars).asRef();
+    const ncells = object.tupleLen(vm, cells);
+    const cbase = vm.cellsBase(c);
+    const lbase = vm.localsBase(c);
+    if (ncells > 0) {
+        const params = vm.heap.field(c, C.cell_params).*;
+        for (0..ncells) |i| {
+            const cell = try vm.heap.allocValues(.cell, vm.class(.cell), 1, .empty);
+            var start: i32 = -1;
+            if (params != .none) {
+                const bytes = vm.heap.data(params.asRef());
+                start = std.mem.readInt(i32, bytes[i * 4 ..][0..4], .little);
+            }
+            if (start >= 0) {
+                const p: u32 = @intCast(start);
+                vm.heap.field(cell, 0).* = vm.heap.values(frame)[lbase + p];
+            }
+            vm.heap.values(frame)[cbase + i] = .ref(cell);
+        }
+    }
+    const closure = vm.heap.field(func, Fn.closure).*;
+    if (closure != .none) {
+        const items = object.tupleItems(vm, closure.asRef());
+        for (items, 0..) |cell, i| vm.heap.values(frame)[cbase + ncells + i] = cell;
+    }
+}
+
+// Generators.
+
+fn genOf(vm: *Vm, frame: u32) u32 {
+    return vm.heap.field(frame, F.gen).asRef();
+}
+
+/// Resume a generator's frame with `value`. Returns the frame to enter, or null when the
+/// generator has finished.
+pub fn resumeGen(vm: *Vm, g: u32, value: Value) Err!?u32 {
+    const state = vm.heap.field(g, G.state).asSmall();
+    const frame = vm.heap.field(g, G.frame).asRef();
+    switch (state) {
+        running => return vm.raiseMsg(.ValueError, "generator already executing"),
+        closed => return null,
+        created => if (value != .none) {
+            const what = genWord(vm, g);
+            return vm.typeError("can't send non-None value to a just-started {s}", .{what});
+        },
+        else => {},
+    }
+    if (state != created) {
+        const s = vm.frameInt(frame, F.sp);
+        vm.heap.values(frame)[s] = value;
+        vm.setFrameInt(frame, F.sp, s + 1);
+    }
+    vm.heap.field(g, G.state).* = Value.small(running).?;
+    vm.setFrameInt(frame, F.mode, @backingInt(vm_mod.Mode.gen_call));
+    return frame;
+}
+
+fn genWord(vm: *Vm, g: u32) []const u8 {
+    const cls = object.classOf(vm, .ref(g));
+    if (cls == vm.class(.coroutine)) return "coroutine";
+    if (cls == vm.class(.async_generator)) return "async generator";
+    return "generator";
+}
+
+pub fn yieldValue(vm: *Vm, value: Value) Err!void {
+    const frame = vm.roots.frame;
+    const g = genOf(vm, frame);
+    const pc = vm.frameInt(frame, F.pc);
+    vm.commit(1, &.{}, pc + 1);
+    vm.heap.field(g, G.state).* = Value.small(suspended).?;
+    const back = vm.heap.field(frame, F.back).asRef();
+    vm.heap.field(frame, F.back).* = .none;
+    vm.roots.frame = back;
+    vm.depth -= 1;
+    const s = vm.sp();
+    vm.frameValues(back)[s] = value;
+    vm.setFrameInt(back, F.sp, s + 1);
+}
+
+pub fn generatorReturn(vm: *Vm, value: Value) Err!void {
+    const frame = vm.roots.frame;
+    const g = genOf(vm, frame);
+    const mode: vm_mod.Mode = @fromBackingInt(@as(u8, @intCast(vm.frameInt(frame, F.mode))));
+    const arg = vm.frameInt(frame, F.arg);
+    const is_async = object.classOf(vm, .ref(g)) == vm.class(.async_generator);
+    if (mode == .gen_call) {
+        // Build the StopIteration before leaving, so a failed allocation retries the return.
+        const cls: vm_mod.Cls = if (is_async) .StopAsyncIteration else .StopIteration;
+        const e = if (value == .none or is_async)
+            try object.newException(vm, vm.class(cls), &.{})
+        else
+            try object.newException(vm, vm.class(cls), &.{value});
+        finishGen(vm, frame, g);
+        return vm.throw(e);
+    }
+    finishGen(vm, frame, g);
+    switch (mode) {
+        .iternext => vm.commit(1, &.{}, arg),
+        .send => vm.commit(1, &.{value}, arg),
+        else => vm.commit(0, &.{value}, vm.frameInt(vm.roots.frame, F.pc)),
+    }
+}
+
+fn finishGen(vm: *Vm, frame: u32, g: u32) void {
+    vm.heap.field(g, G.state).* = Value.small(closed).?;
+    const back = vm.heap.field(frame, F.back).asRef();
+    vm.heap.field(frame, F.back).* = .none;
+    vm.roots.frame = back;
+    vm.depth -= 1;
+}
+
+/// An exception leaves a generator frame: the generator closes, and a StopIteration raised
+/// inside it becomes a RuntimeError (PEP 479).
+pub fn generatorRaised(vm: *Vm, frame: u32) Err!void {
+    const g = genOf(vm, frame);
+    const e = vm.roots.exc;
+    const stop = object.isInstance(vm, e, vm.class(.StopIteration));
+    const async_stop = object.classOf(vm, .ref(g)) == vm.class(.async_generator) and
+        object.isInstance(vm, e, vm.class(.StopAsyncIteration));
+    if (stop or async_stop) {
+        const kind = genWord(vm, g);
+        var buf: [96]u8 = undefined;
+        const what: []const u8 = if (async_stop) "StopAsyncIteration" else "StopIteration";
+        const msg = std.fmt.bufPrint(&buf, "{s} raised {s}", .{ kind, what }) catch unreachable;
+        const s = try text.newStr(vm, msg);
+        const err = try object.newException(vm, vm.class(.RuntimeError), &.{s});
+        try object.setCause(vm, err, e);
+        vm.roots.exc = err;
+    }
+    vm.heap.field(g, G.state).* = Value.small(closed).?;
+}
+
+/// `send`: drive the iterator below the top with the top value.
+pub fn send(vm: *Vm, target: u32, next: u32) Err!void {
+    const it = vm.peek(2);
+    const value = vm.peek(1);
+    if (it.isRef() and vm.heap.kind(it.asRef()) == .generator) {
+        const frame = try resumeGen(vm, it.asRef(), value) orelse return vm.commit(2, &.{.none}, target);
+        vm.commit(1, &.{}, next);
+        vm.enter(frame, .send, target);
+        return;
+    }
+    const outcome = (if (value == .none)
+        @import("ops.zig").next(vm, it)
+    else
+        callMethodByName(vm, it, vm.name(.send), &.{value})) catch |err| switch (err) {
+        error.TailCall => try vm.prepareTail(),
+        else => return err,
+    };
+    switch (outcome) {
+        .value => |v| {
+            if (v == .empty) return vm.commit(2, &.{.none}, target);
+            vm.commit(1, &.{v}, next);
+        },
+        .frame => |f| {
+            vm.commit(1, &.{}, next);
+            vm.enter(f, .send, target);
+        },
+        .none => unreachable,
+    }
+}
+
+pub fn callMethodByName(vm: *Vm, receiver: Value, key: Value, args: []const Value) Err!Outcome {
+    const m = try object.lookupSpecial(vm, receiver, key) orelse {
+        return vm.typeError("'{s}' object has no attribute '{s}'", .{ object.typeName(vm, receiver), text.slice(vm, key) });
+    };
+    return prepare(vm, m, .empty, args, .none);
+}

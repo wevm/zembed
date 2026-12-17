@@ -1,0 +1,450 @@
+//! Compiling source into code objects, and the import system. A module the machine has not
+//! loaded runs through the prelude's `_import`, which calls `import_step` until every module
+//! an import names is in `sys.modules`, running each new module's code with `exec`. Sources
+//! come from the library modules built into the machine, then from the host's files along
+//! `sys.path` or a package's `__path__`.
+const std = @import("std");
+const assert = std.debug.assert;
+const vm_mod = @import("vm.zig");
+const heap_mod = @import("heap.zig");
+const object = @import("object.zig");
+const coll = @import("coll.zig");
+const text = @import("text.zig");
+const num = @import("num.zig");
+const ops = @import("ops.zig");
+const seq = @import("seq.zig");
+const compiler = @import("compiler.zig");
+const natives = @import("natives.zig");
+
+const Vm = vm_mod.Vm;
+const Value = heap_mod.Value;
+const Err = vm_mod.Err;
+const Outcome = Vm.Outcome;
+const C = vm_mod.C;
+const F = vm_mod.F;
+
+/// Library modules written in Python and built into the machine, from `lib/<name>.py`.
+const library_names = [_][]const u8{ "array", "collections", "errno", "gc", "heapq", "io", "math", "string", "struct", "types" };
+
+const library = blk: {
+    var out: [library_names.len]struct { name: []const u8, source: []const u8 } = undefined;
+    for (library_names, 0..) |n, i| out[i] = .{ .name = n, .source = @embedFile("lib/" ++ n ++ ".py") };
+    break :blk out;
+};
+
+/// Compile `source` into a code object on the heap. A syntax error raises SyntaxError.
+pub fn compileSource(vm: *Vm, source: []const u8, filename: []const u8, eval: bool) Err!u32 {
+    var arena = std.heap.ArenaAllocator.init(vm.gpa);
+    defer arena.deinit();
+    var failure: compiler.Failure = .{};
+    const unit = (if (eval)
+        compiler.compileEval(arena.allocator(), source, &failure)
+    else
+        compiler.compileModule(arena.allocator(), source, &failure)) catch |err| switch (err) {
+        error.OutOfMemory => return vm.raiseMsg(.MemoryError, ""),
+        error.SyntaxError, error.IndentationError => return syntaxError(vm, source, filename, failure),
+    };
+    const fname = try text.newStr(vm, filename);
+    return materialize(vm, unit, fname, 0);
+}
+
+fn syntaxError(vm: *Vm, source: []const u8, filename: []const u8, failure: compiler.Failure) Err {
+    const line_text = lineOf(source, failure.line);
+    const msg = try text.newStr(vm, failure.message);
+    const fname = try text.newStr(vm, filename);
+    const lt = try text.newStr(vm, line_text);
+    const line: Value = Value.small(failure.line).?;
+    const details = try object.newTuple(vm, &.{ fname, line, .none, lt, .none, .none });
+    const cls: vm_mod.Cls = if (failure.indentation) .IndentationError else .SyntaxError;
+    const e = try object.newException(vm, vm.class(cls), &.{ msg, details });
+    try object.setExcAttr(vm, e, try text.intern(vm, "msg"), msg);
+    try object.setExcAttr(vm, e, try text.intern(vm, "filename"), fname);
+    try object.setExcAttr(vm, e, try text.intern(vm, "lineno"), line);
+    try object.setExcAttr(vm, e, try text.intern(vm, "offset"), .none);
+    try object.setExcAttr(vm, e, try text.intern(vm, "text"), lt);
+    try object.setExcAttr(vm, e, try text.intern(vm, "end_lineno"), .none);
+    try object.setExcAttr(vm, e, try text.intern(vm, "end_offset"), .none);
+    return vm.throw(e);
+}
+
+fn lineOf(source: []const u8, line: u32) []const u8 {
+    var it = std.mem.splitScalar(u8, source, '\n');
+    var n: u32 = 1;
+    while (it.next()) |l| : (n += 1) if (n == line) return l;
+    return "";
+}
+
+const max_nesting = 200;
+
+fn materialize(vm: *Vm, unit: *const compiler.Unit, filename: Value, depth: u32) Err!u32 {
+    if (depth > max_nesting) return vm.raiseMsg(.RecursionError, "too many nested scopes");
+    const c = try vm.heap.allocValues(.code, vm.class(.code), C.count, .none);
+    const bc = try vm.heap.newRaw(.raw, 0, @intCast(unit.bytecode.len));
+    @memcpy(vm.heap.data(bc), unit.bytecode);
+    const lines = try vm.heap.newRaw(.raw, 0, @intCast(unit.lines.len * 8));
+    for (unit.lines, 0..) |l, i| {
+        std.mem.writeInt(u32, vm.heap.data(lines)[i * 8 ..][0..4], l.pc, .little);
+        std.mem.writeInt(u32, vm.heap.data(lines)[i * 8 + 4 ..][0..4], l.line, .little);
+    }
+    const consts = try vm.heap.allocValues(.tuple, vm.class(.tuple), @intCast(unit.consts.len), .none);
+    for (unit.consts, 0..) |k, i| {
+        const v = try constValue(vm, k, filename, depth);
+        vm.heap.values(consts)[i] = v;
+    }
+    const cell_params = try vm.heap.newRaw(.raw, 0, @intCast(unit.cell_params.len * 4));
+    for (unit.cell_params, 0..) |p, i| std.mem.writeInt(i32, vm.heap.data(cell_params)[i * 4 ..][0..4], p, .little);
+    const v_names = try nameTuple(vm, unit.names);
+    const v_varnames = try nameTuple(vm, unit.varnames);
+    const v_cellvars = try nameTuple(vm, unit.cellvars);
+    const v_freevars = try nameTuple(vm, unit.freevars);
+    const v_name = try text.intern(vm, unit.name);
+    const v_qualname = try text.newStr(vm, unit.qualname);
+    const f = vm.heap.values(c);
+    f[C.bytecode] = .ref(bc);
+    f[C.consts] = .ref(consts);
+    f[C.names] = v_names;
+    f[C.varnames] = v_varnames;
+    f[C.cellvars] = v_cellvars;
+    f[C.freevars] = v_freevars;
+    f[C.name] = v_name;
+    f[C.qualname] = v_qualname;
+    f[C.filename] = filename;
+    f[C.first_line] = Value.small(unit.first_line).?;
+    f[C.lines] = .ref(lines);
+    f[C.flags] = Value.small(unit.flags).?;
+    f[C.argcount] = Value.small(unit.argcount).?;
+    f[C.posonly] = Value.small(unit.posonly).?;
+    f[C.kwonly] = Value.small(unit.kwonly).?;
+    f[C.nlocals] = Value.small(unit.varnames.len).?;
+    f[C.stacksize] = Value.small(unit.stacksize + 2).?;
+    f[C.blocksize] = Value.small(unit.blocksize).?;
+    f[C.cell_params] = .ref(cell_params);
+    return c;
+}
+
+fn nameTuple(vm: *Vm, names: []const []const u8) Err!Value {
+    if (names.len == 0) return object.newTuple(vm, &.{});
+    const t = try vm.heap.allocValues(.tuple, vm.class(.tuple), @intCast(names.len), .none);
+    for (names, 0..) |n, i| {
+        const s = try text.intern(vm, n);
+        vm.heap.values(t)[i] = s;
+    }
+    return .ref(t);
+}
+
+fn constValue(vm: *Vm, k: compiler.Const, filename: Value, depth: u32) Err!Value {
+    return switch (k) {
+        .none => .none,
+        .true => .true,
+        .false => .false,
+        .ellipsis => .ellipsis,
+        .int => |digits| try num.parseInt(vm, digits, 0) orelse vm.raiseMsg(.SyntaxError, "invalid integer literal"),
+        .float => |x| .float(x),
+        .imag => |x| try ops.newComplex(vm, 0, x),
+        .str => |s| if (isIdentifier(s)) try text.intern(vm, s) else try text.newStr(vm, s),
+        .bytes => |b| try seq.newBytes(vm, b),
+        .code => |u| .ref(try materialize(vm, u, filename, depth + 1)),
+        .tuple => |items| blk: {
+            const t = try vm.heap.allocValues(.tuple, vm.class(.tuple), @intCast(items.len), .none);
+            for (items, 0..) |item, i| {
+                const v = try constValue(vm, item, filename, depth + 1);
+                vm.heap.values(t)[i] = v;
+            }
+            break :blk .ref(t);
+        },
+    };
+}
+
+fn isIdentifier(s: []const u8) bool {
+    if (s.len == 0 or s.len > 64) return false;
+    for (s) |ch| if (!(std.ascii.isAlphanumeric(ch) or ch == '_')) return false;
+    return true;
+}
+
+// Imports.
+
+fn modules(vm: *Vm) u32 {
+    return vm.roots.modules;
+}
+
+fn isModule(vm: *const Vm, v: Value) bool {
+    return v.isRef() and vm.heap.kind(v.asRef()) == .module;
+}
+
+/// The absolute module name for `name` at `level` relative to the importing globals.
+fn absolute(vm: *Vm, globals: u32, name: []const u8, level: i64, out: []u8) Err![]const u8 {
+    if (level <= 0) {
+        if (name.len == 0) return vm.raiseMsg(.ValueError, "Empty module name");
+        return name;
+    }
+    var package: []const u8 = "";
+    const pkg = try coll.dictGet(vm, globals, vm.name(.__package__));
+    if (pkg != null and text.isStr(vm, pkg.?)) {
+        package = text.slice(vm, pkg.?);
+    } else if (try coll.dictGet(vm, globals, vm.name(.__name__))) |n| if (text.isStr(vm, n)) {
+        package = text.slice(vm, n);
+        if (try coll.dictGet(vm, globals, vm.name(.__path__)) == null) {
+            package = if (std.mem.lastIndexOfScalar(u8, package, '.')) |i| package[0..i] else "";
+        }
+    };
+    if (package.len == 0) return vm.raiseMsg(.ImportError, "attempted relative import with no known parent package");
+    var base = package;
+    var up = level - 1;
+    while (up > 0) : (up -= 1) {
+        const i = std.mem.lastIndexOfScalar(u8, base, '.') orelse return vm.raiseMsg(.ImportError, "attempted relative import beyond top-level package");
+        base = base[0..i];
+    }
+    if (name.len == 0) {
+        if (base.len > out.len) return vm.raiseMsg(.ImportError, "module name too long");
+        @memcpy(out[0..base.len], base);
+        return out[0..base.len];
+    }
+    const total = base.len + 1 + name.len;
+    if (total > out.len) return vm.raiseMsg(.ImportError, "module name too long");
+    @memcpy(out[0..base.len], base);
+    out[base.len] = '.';
+    @memcpy(out[base.len + 1 .. total], name);
+    return out[0..total];
+}
+
+fn loaded(vm: *Vm, name: []const u8) Err!?Value {
+    var buf: [256]u8 = undefined;
+    if (name.len > buf.len) return null;
+    @memcpy(buf[0..name.len], name);
+    const key = try text.newStr(vm, buf[0..name.len]);
+    return coll.dictGet(vm, modules(vm), key);
+}
+
+/// The import's result when every module it needs is loaded, or the first missing name.
+const Resolution = union(enum) { value: Value, missing: []const u8 };
+
+fn resolve(vm: *Vm, globals: u32, name_v: Value, fromlist: Value, level_v: Value, buf: []u8) Err!Resolution {
+    if (!text.isStr(vm, name_v)) return vm.typeError("module name must be str, not {s}", .{object.typeName(vm, name_v)});
+    const level: i64 = if (level_v.isSmall()) level_v.asSmall() else 0;
+    if (level < 0) return vm.raiseMsg(.ValueError, "level must be >= 0");
+    const name = text.slice(vm, name_v);
+    const abs = try absolute(vm, globals, name, level, buf);
+    // Each prefix of the dotted name must be loaded, parents first.
+    var end: usize = 0;
+    while (end < abs.len) {
+        end = if (std.mem.indexOfScalarPos(u8, abs, end + 1, '.')) |i| i else abs.len;
+        if (try loaded(vm, abs[0..end]) == null) return .{ .missing = abs[0..end] };
+    }
+    const module = (try loaded(vm, abs)).?;
+    const from_items = try fromItems(vm, fromlist);
+    if (from_items.len > 0) {
+        if (isModule(vm, module) and try coll.dictGet(vm, object.moduleDict(vm, module.asRef()), vm.name(.__path__)) != null) {
+            for (from_items) |item| {
+                if (!text.isStr(vm, item)) continue;
+                const sub = text.slice(vm, item);
+                if (std.mem.eql(u8, sub, "*")) continue;
+                if (try coll.dictGet(vm, object.moduleDict(vm, module.asRef()), item) != null) continue;
+                const full_len = abs.len + 1 + sub.len;
+                if (full_len > buf.len) continue;
+                // `abs` may be the name itself rather than a prefix of `buf`.
+                if (abs.ptr != buf.ptr) @memcpy(buf[0..abs.len], abs);
+                buf[abs.len] = '.';
+                @memcpy(buf[abs.len + 1 .. full_len], sub);
+                if (try loaded(vm, buf[0..full_len]) != null) continue;
+                if (try find(vm, buf[0..full_len])) |f| {
+                    if (f.owned) vm.gpa.free(f.source);
+                    return .{ .missing = buf[0..full_len] };
+                }
+            }
+        }
+        return .{ .value = module };
+    }
+    if (level > 0 and name.len == 0) return .{ .value = module };
+    // `import a.b` binds `a`, the first component after the relative base.
+    const first_end = if (level > 0) abs.len - name.len + (std.mem.indexOfScalar(u8, name, '.') orelse name.len) else std.mem.indexOfScalar(u8, abs, '.') orelse abs.len;
+    return .{ .value = (try loaded(vm, abs[0..first_end])).? };
+}
+
+fn fromItems(vm: *Vm, fromlist: Value) Err![]const Value {
+    if (fromlist == .none or !fromlist.isRef()) return &.{};
+    return switch (vm.heap.kind(fromlist.asRef())) {
+        .tuple => object.tupleItems(vm, fromlist.asRef()),
+        .list => coll.listItems(vm, fromlist.asRef()),
+        else => &.{},
+    };
+}
+
+/// `import_name`: the module, or a call to the prelude's `_import` that loads what is missing.
+pub fn importName(vm: *Vm, frame: u32, name: Value, fromlist: Value, level: Value) Err!Outcome {
+    const globals = vm.heap.field(frame, F.globals).asRef();
+    return importModule(vm, globals, name, fromlist, level);
+}
+
+pub fn importModule(vm: *Vm, globals: u32, name: Value, fromlist: Value, level: Value) Err!Outcome {
+    try vm.charge(10);
+    var buf: [512]u8 = undefined;
+    switch (try resolve(vm, globals, name, fromlist, level, &buf)) {
+        .value => |v| return .{ .value = v },
+        .missing => return vm.preludeCall("_import", &.{ name, .ref(globals), fromlist, level }),
+    }
+}
+
+/// `import_step(name, globals, fromlist, level)`: the module when the import is complete,
+/// or a tuple of the next new module and its code for the prelude to run.
+pub fn importStep(vm: *Vm, a: natives.Args) Err!Value {
+    var buf: [512]u8 = undefined;
+    const g = a.at(1);
+    const globals = if (g.isRef() and vm.heap.kind(g.asRef()) == .dict) g.asRef() else vm.heap.field(vm.roots.frame, F.globals).asRef();
+    const missing = switch (try resolve(vm, globals, a.at(0), a.at(2), a.at(3), &buf)) {
+        .value => |v| return v,
+        .missing => |m| m,
+    };
+    const found = try find(vm, missing) orelse return notFound(vm, missing);
+    defer if (found.owned) vm.gpa.free(found.source);
+    const name = try text.newStr(vm, missing);
+    const d = (try coll.newDict(vm, 16)).asRef();
+    const m = try vm.heap.allocValues(.module, vm.class(.module), 1, .none);
+    vm.heap.field(m, 0).* = .ref(d);
+    try coll.dictSet(vm, d, vm.name(.__name__), name);
+    try coll.dictSet(vm, d, vm.name(.__doc__), .none);
+    try coll.dictSet(vm, d, vm.name(.__spec__), .none);
+    try coll.dictSet(vm, d, vm.name(.__loader__), .none);
+    const parent_end = std.mem.lastIndexOfScalar(u8, missing, '.');
+    const package = if (found.package) missing else if (parent_end) |i| missing[0..i] else "";
+    try coll.dictSet(vm, d, vm.name(.__package__), try text.newStr(vm, package));
+    if (found.path.len > 0) try coll.dictSet(vm, d, vm.name(.__file__), try text.newStr(vm, found.path));
+    if (found.package) {
+        const dir = std.fs.path.dirnamePosix(found.path) orelse "";
+        const p = try coll.newList(vm, &.{try text.newStr(vm, dir)});
+        try coll.dictSet(vm, d, vm.name(.__path__), p);
+    }
+    try coll.dictSet(vm, d, vm.name(.__builtins__), (try coll.dictGet(vm, modules(vm), try text.intern(vm, "builtins"))).?);
+    const code_obj = try compileSource(vm, found.source, if (found.path.len > 0) found.path else missing, false);
+    try coll.dictSet(vm, modules(vm), name, .ref(m));
+    if (parent_end) |i| {
+        if (try loaded(vm, missing[0..i])) |parent| if (isModule(vm, parent)) {
+            try coll.dictSet(vm, object.moduleDict(vm, parent.asRef()), try text.intern(vm, missing[i + 1 ..]), .ref(m));
+        };
+    }
+    return object.newTuple(vm, &.{ .ref(m), .ref(code_obj) });
+}
+
+fn notFound(vm: *Vm, name: []const u8) Err {
+    var buf: [600]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, "No module named '{s}'", .{name}) catch "No module named";
+    const s = try text.newStr(vm, msg);
+    const e = try object.newException(vm, vm.class(.ModuleNotFoundError), &.{s});
+    try object.setExcAttr(vm, e, vm.name(.name), try text.newStr(vm, name));
+    return vm.throw(e);
+}
+
+const Found = struct { source: []const u8, path: []const u8, package: bool, owned: bool };
+
+/// Find a module's source: a library module, then a file along the search path.
+fn find(vm: *Vm, name: []const u8) Err!?Found {
+    inline for (library) |lib| {
+        if (std.mem.eql(u8, lib.name, name)) return .{ .source = lib.source, .path = "", .package = false, .owned = false };
+    }
+    const files = vm.files orelse return null;
+    const parent_end = std.mem.lastIndexOfScalar(u8, name, '.');
+    const leaf = if (parent_end) |i| name[i + 1 ..] else name;
+    const dirs: []const Value = blk: {
+        if (parent_end) |i| {
+            const parent = try loaded(vm, name[0..i]) orelse return null;
+            if (!isModule(vm, parent)) return null;
+            const p = try coll.dictGet(vm, object.moduleDict(vm, parent.asRef()), vm.name(.__path__)) orelse return null;
+            break :blk try fromItems(vm, p);
+        }
+        const p = try coll.dictGet(vm, vm.roots.sys, try text.intern(vm, "path")) orelse return null;
+        break :blk try fromItems(vm, p);
+    };
+    var path_buf: [1024]u8 = undefined;
+    for (dirs) |dir_v| {
+        if (!text.isStr(vm, dir_v)) continue;
+        const dir = text.slice(vm, dir_v);
+        const candidates = [_]struct { fmt: []const u8, package: bool }{
+            .{ .fmt = "{s}/{s}/__init__.py", .package = true },
+            .{ .fmt = "{s}/{s}.py", .package = false },
+        };
+        for (candidates) |cand| {
+            const rel = (if (cand.package)
+                std.fmt.bufPrint(&path_buf, "{s}/{s}/__init__.py", .{ dir, leaf })
+            else
+                std.fmt.bufPrint(&path_buf, "{s}/{s}.py", .{ dir, leaf })) catch continue;
+            const path = try absolutePath(vm, rel);
+            var out: std.ArrayList(u8) = .empty;
+            files.read(files.context, path, &out, vm.gpa) catch |err| {
+                out.deinit(vm.gpa);
+                switch (err) {
+                    error.OutOfMemory => return vm.raiseMsg(.MemoryError, ""),
+                    else => continue,
+                }
+            };
+            const source = out.toOwnedSlice(vm.gpa) catch return vm.raiseMsg(.MemoryError, "");
+            // The path lives in the scratch buffer, so the module records it as a string now.
+            return .{ .source = source, .path = path, .package = cand.package, .owned = true };
+        }
+    }
+    return null;
+}
+
+/// A path made absolute against the machine's working directory, in a buffer the machine owns.
+fn absolutePath(vm: *Vm, path: []const u8) Err![]const u8 {
+    const buf = &vm.path_buf;
+    if (path.len > 0 and path[0] == '/') {
+        if (path.len > buf.len) return vm.raiseMsg(.OSError, "path too long");
+        @memcpy(buf[0..path.len], path);
+        return buf[0..path.len];
+    }
+    var stripped = path;
+    while (std.mem.startsWith(u8, stripped, "./")) stripped = stripped[2..];
+    const cwd = vm.cwd;
+    const sep: usize = if (cwd.len > 0 and cwd[cwd.len - 1] == '/') 0 else 1;
+    const total = cwd.len + sep + stripped.len;
+    if (total > buf.len) return vm.raiseMsg(.OSError, "path too long");
+    @memcpy(buf[0..cwd.len], cwd);
+    if (sep == 1) buf[cwd.len] = '/';
+    @memcpy(buf[cwd.len + sep .. total], stripped);
+    return buf[0..total];
+}
+
+/// `import_from`: the attribute, or the submodule `sys.modules` holds under the full name.
+pub fn importFrom(vm: *Vm, module: Value, name: Value) Err!Outcome {
+    if (!isModule(vm, module)) return object.getAttr(vm, module, name);
+    const d = object.moduleDict(vm, module.asRef());
+    if (try coll.dictGet(vm, d, name)) |v| return .{ .value = v };
+    const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
+    if (text.isStr(vm, mname)) {
+        var buf: [512]u8 = undefined;
+        const full = std.fmt.bufPrint(&buf, "{s}.{s}", .{ text.slice(vm, mname), text.slice(vm, name) }) catch "";
+        if (full.len > 0) if (try loaded(vm, full)) |v| return .{ .value = v };
+    }
+    if (try coll.dictGet(vm, d, vm.name(.__getattr__))) |hook| {
+        return @import("call.zig").prepare(vm, hook, .empty, &.{name}, .none);
+    }
+    const shown = if (text.isStr(vm, mname)) text.slice(vm, mname) else "<unknown module name>";
+    const file = try coll.dictGet(vm, d, vm.name(.__file__));
+    var buf: [700]u8 = undefined;
+    const msg = if (file != null and text.isStr(vm, file.?))
+        std.fmt.bufPrint(&buf, "cannot import name '{s}' from '{s}' ({s})", .{ text.slice(vm, name), shown, text.slice(vm, file.?) }) catch "cannot import name"
+    else
+        std.fmt.bufPrint(&buf, "cannot import name '{s}' from '{s}' (unknown location)", .{ text.slice(vm, name), shown }) catch "cannot import name";
+    const s = try text.newStr(vm, msg);
+    const e = try object.newException(vm, vm.class(.ImportError), &.{s});
+    try object.setExcAttr(vm, e, vm.name(.name), mname);
+    try object.setExcAttr(vm, e, try text.intern(vm, "name_from"), name);
+    return vm.throw(e);
+}
+
+/// `from m import *`: the names `__all__` lists, or every public name.
+pub fn importStar(vm: *Vm, ns: u32, module: Value) Err!Outcome {
+    if (!isModule(vm, module)) return vm.preludeCall("_import_star", &.{ .ref(ns), module });
+    const d = object.moduleDict(vm, module.asRef());
+    if (try coll.dictGet(vm, d, vm.name(.__all__))) |all| {
+        _ = all;
+        return vm.preludeCall("_import_star", &.{ .ref(ns), module });
+    }
+    var it = coll.DictIter.init(vm, d);
+    while (it.next(vm)) |entry| {
+        if (!text.isStr(vm, entry.key)) continue;
+        const k = text.slice(vm, entry.key);
+        if (k.len > 0 and k[0] == '_') continue;
+        try coll.dictSet(vm, ns, entry.key, entry.value);
+    }
+    return .none;
+}
