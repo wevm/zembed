@@ -264,7 +264,12 @@ const Parser = struct {
         const body = src[p.i..close];
         assert(body.len <= src.len);
         const comma = std.mem.findScalar(u8, body, ',');
-        const lo = std.fmt.parseInt(u32, if (comma) |k| body[0..k] else body, 10) catch return null;
+        const low = if (comma) |k| body[0..k] else body;
+        // `{,n}` repeats from zero, as GNU's regex reads it.
+        const lo = if (comma != null and low.len == 0 and body.len > 1)
+            0
+        else
+            std.fmt.parseInt(u32, low, 10) catch return null;
         var hi: ?u32 = lo;
         if (comma) |k| hi = if (k + 1 == body.len) null else std.fmt.parseInt(
             u32,

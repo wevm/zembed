@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8101/8246 (98.2%). Stderr also matches in 7765.
+Matches bash 5.3: 8105/8246 (98.2%). Stderr also matches in 7770.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,16 +8,16 @@ Matches bash 5.3: 8101/8246 (98.2%). Stderr also matches in 7765.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2671 | 2732 | 97.7% | 2509 |
+| oils | 2672 | 2732 | 97.8% | 2511 |
 | brush | 3579 | 3645 | 98.1% | 3444 |
 | agent | 733 | 736 | 99.5% | 731 |
-| utils | 1118 | 1133 | 98.6% | 1081 |
+| utils | 1121 | 1133 | 98.9% | 1084 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6826 | 6937 | 98.3% | 6574 |
+| language | 6830 | 6937 | 98.4% | 6579 |
 | process | 325 | 347 | 93.6% | 309 |
 | interactive | 513 | 524 | 97.9% | 450 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -28,7 +28,6 @@ Matches bash 5.3: 8101/8246 (98.2%). Stderr also matches in 7765.
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | brush/compat/signals | 39 | 52 | 75.0% | 35 |
-| utils/rg/basic | 32 | 37 | 86.4% | 32 |
 | brush/compat/builtins/declare | 152 | 156 | 97.4% | 152 |
 | brush/compat/callstack | 45 | 49 | 91.8% | 44 |
 | oils/glob | 35 | 39 | 89.7% | 35 |
@@ -59,6 +58,7 @@ Matches bash 5.3: 8101/8246 (98.2%). Stderr also matches in 7765.
 | oils/sh-usage | 21 | 23 | 91.3% | 15 |
 | oils/var-op-patsub | 26 | 28 | 92.8% | 26 |
 | oils/var-ref | 29 | 31 | 93.5% | 28 |
+| utils/rg/basic | 35 | 37 | 94.5% | 35 |
 | utils/shell/fuzz | 11 | 13 | 84.6% | 8 |
 | agent/procs | 64 | 65 | 98.4% | 64 |
 | brush/brush/external_commands | 16 | 17 | 94.1% | 14 |
@@ -106,7 +106,6 @@ Matches bash 5.3: 8101/8246 (98.2%). Stderr also matches in 7765.
 | oils/posix | 13 | 14 | 92.8% | 13 |
 | oils/prompt | 32 | 33 | 96.9% | 30 |
 | oils/redirect | 38 | 39 | 97.4% | 32 |
-| oils/regex | 36 | 37 | 97.2% | 31 |
 | oils/sh-options | 38 | 39 | 97.4% | 37 |
 | oils/var-sub | 5 | 6 | 83.3% | 4 |
 | oils/vars-special | 39 | 40 | 97.5% | 38 |
@@ -264,7 +263,7 @@ Matches bash 5.3: 8101/8246 (98.2%). Stderr also matches in 7765.
 | oils/command-parsing | 5 | 5 | 100.0% | 5 |
 | oils/command-sub | 30 | 30 | 100.0% | 29 |
 | oils/comments | 2 | 2 | 100.0% | 2 |
-| oils/dbracket | 49 | 49 | 100.0% | 40 |
+| oils/dbracket | 49 | 49 | 100.0% | 41 |
 | oils/dparen | 15 | 15 | 100.0% | 15 |
 | oils/empty-bodies | 3 | 3 | 100.0% | 3 |
 | oils/errexit | 36 | 36 | 100.0% | 34 |
@@ -293,6 +292,7 @@ Matches bash 5.3: 8101/8246 (98.2%). Stderr also matches in 7765.
 | oils/redir-order | 5 | 5 | 100.0% | 5 |
 | oils/redirect-command | 23 | 23 | 100.0% | 23 |
 | oils/redirect-multi | 13 | 13 | 100.0% | 12 |
+| oils/regex | 37 | 37 | 100.0% | 32 |
 | oils/serialize | 10 | 10 | 100.0% | 10 |
 | oils/sh-func | 12 | 12 | 100.0% | 12 |
 | oils/sh-options-bash | 9 | 9 | 100.0% | 7 |

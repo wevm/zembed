@@ -49,7 +49,6 @@ oils/pipeline/22 stdout
 oils/posix/10 stdout
 oils/prompt/0 files
 oils/redirect/27 stdout,files
-oils/regex/16 stdout
 oils/sh-options/9 stdout
 oils/sh-usage/15 stdout
 oils/sh-usage/16 stdout,files

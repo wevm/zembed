@@ -499,6 +499,62 @@ fn binaryCond(
     return binary(sh, op, l, r, "[[");
 }
 
+/// The glibc regcomp error for a repetition with nothing before it or a malformed interval,
+/// which bash's `=~` reports where grep's extended syntax reads the brace as a literal.
+fn regexError(src: Bytes) ?Bytes {
+    assert(src.len <= max_len);
+    const preceding = "Invalid preceding regular expression";
+    var atom = false;
+    var i: u32 = 0;
+    while (i < src.len) : (i += 1) {
+        switch (src[i]) {
+            '\\' => {
+                i += 1;
+                atom = true;
+            },
+            '[' => {
+                i = bracketEnd(src, i);
+                atom = true;
+            },
+            '(', '|', '^' => atom = false,
+            '*', '+', '?' => if (!atom) return preceding,
+            '{' => {
+                if (!atom) return preceding;
+                const close = std.mem.findScalarPos(u8, src, i, '}') orelse return "Unmatched \\{";
+                const body = src[i + 1 .. close];
+                const comma = std.mem.findScalar(u8, body, ',');
+                const digits = std.mem.indexOfNone(u8, body, "0123456789,") == null;
+                const one = comma == null or std.mem.countScalar(u8, body, ',') == 1;
+                if (!digits or !one or body.len == 0 or std.mem.eql(u8, body, ",")) {
+                    return "Invalid content of \\{\\}";
+                }
+                i = @intCast(close);
+            },
+            else => atom = true,
+        }
+    }
+    assert(i >= src.len);
+    return null;
+}
+
+/// The offset of the `]` that closes the bracket expression opening at `open`, or the last
+/// offset when none does.
+fn bracketEnd(src: Bytes, open: u32) u32 {
+    assert(open < src.len);
+    assert(src[open] == '[');
+    var i = open + 1;
+    if (i < src.len and src[i] == '^') i += 1;
+    if (i < src.len and src[i] == ']') i += 1;
+    while (i < src.len and src[i] != ']') : (i += 1) {
+        const class = i + 1 < src.len and std.mem.findScalar(u8, ":.=", src[i + 1]) != null;
+        if (src[i] == '[' and class) {
+            const end = std.mem.findPos(u8, src, i + 2, &.{ src[i + 1], ']' }) orelse break;
+            i = @intCast(end + 1);
+        }
+    }
+    return @intCast(@min(i, src.len - 1));
+}
+
 fn regexMatch(sh: *Shell, subject: Bytes, f: expand.Field) Error!bool {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
@@ -512,6 +568,10 @@ fn regexMatch(sh: *Shell, subject: Bytes, f: expand.Field) Error!bool {
         ) != null) try src.append(a, '\\');
         try src.append(a, c);
         assert(src.items.len > 0);
+    }
+    if (regexError(src.items)) |why| {
+        sh.report("[[: invalid regular expression `{s}': {s}", .{ src.items, why });
+        return error.Bad;
     }
     const re = regex.compile(a, src.items, sh.env.options.nocasematch) catch |e| switch (e) {
         error.OutOfMemory => return error.OutOfMemory,
