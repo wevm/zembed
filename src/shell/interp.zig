@@ -4112,10 +4112,13 @@ pub const Shell = struct {
         const rest = words[k..];
         const declaration = rest.len > 0 and builtins.declaration_names.has(rest[0].raw) and
             !sh.env.functions.contains(rest[0].raw);
+        const aliased = rest.len > 0 and std.mem.eql(u8, rest[0].raw, "alias") and
+            !sh.env.functions.contains("alias");
+        const operands = if (aliased) try sh.aliasArrays(x.subs.items, rest) else rest;
         const argv = if (declaration)
-            try builtins.declarationArgs(sh, x.subs.items, rest)
+            try builtins.declarationArgs(sh, x.subs.items, operands)
         else
-            try expand.argFields(sh, sh.alloc(), x.subs.items, rest);
+            try expand.argFields(sh, sh.alloc(), x.subs.items, operands);
         sh.execAt(index).argv = argv;
         // Without a command, the assignments happen before the redirections, so a failed
         // redirection keeps them and an expansion error stops before opening a file.
@@ -4123,6 +4126,22 @@ pub const Shell = struct {
         if (!sh.env.options.xtrace) return;
         for (words[0..k]) |w| try sh.traceAssign(x.subs.items, w.raw);
         try sh.trace(argv);
+    }
+
+    /// Assigns each `name=(...)` operand of `alias` as an array and leaves `name` in its
+    /// place, as bash's expand_declaration_argument does for every assignment builtin.
+    fn aliasArrays(sh: *Shell, subs: []const Sub, words: []const syntax.Word) Error![]syntax.Word {
+        assert(words.len > 0);
+        assert(sh.frames.items.len <= max_frames);
+        const out = try sh.alloc().dupe(syntax.Word, words);
+        for (out[1..]) |*w| {
+            const eq = assignEq(w.raw) orelse continue;
+            const value = w.raw[eq + 1 ..];
+            if (value.len < 2 or value[0] != '(' or value[value.len - 1] != ')') continue;
+            try sh.assignWord(subs, w.raw, .{});
+            w.raw = std.mem.trimEnd(u8, w.raw[0..eq], "+");
+        }
+        return out;
     }
 
     fn assignOnly(sh: *Shell, index: u32, assigns: []const syntax.Word) Error!void {
