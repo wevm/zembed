@@ -1,6 +1,6 @@
 .{
     .name = .zembed,
-    .version = "0.0.0",
+    .version = "0.29.1",
     // Changing the fingerprint makes another package. Keep it unless forking.
     .fingerprint = 0x9ae37d0a632899f3,
     .minimum_zig_version = "0.17.1",
