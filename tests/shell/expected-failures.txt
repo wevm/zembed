@@ -86,7 +86,6 @@ brush/compat/callstack/33 stdout
 brush/compat/callstack/34 stdout
 brush/compat/callstack/35 stdout
 brush/compat/compound_cmds/coproc/28 status,stdout
-brush/compat/compound_cmds/coproc/51 stdout
 brush/compat/compound_cmds/subshell/1 status,stdout
 brush/compat/errors/66 stdout
 brush/compat/extended_tests/11 stdout

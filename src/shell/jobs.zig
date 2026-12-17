@@ -96,7 +96,13 @@ pub const Proc = struct {
     input: []u8 = &.{},
     /// A foreground nested shell, whose command counted as a child when it started.
     foreground: bool = false,
+    /// A coprocess's name, whose variables the shell unsets when it reaps the process.
+    coproc_name: [max_coproc_name]u8 = undefined,
+    coproc_len: u8 = 0,
 };
+
+/// The longest coprocess name whose variables a reap unsets.
+const max_coproc_name = 64;
 
 /// A pipe between processes: a coprocess's or a named pipe's. Writers append to `out`, and
 /// readers share `in`, whose position marks what they consumed.
@@ -325,9 +331,12 @@ pub fn coproc(sh: *Shell, cmd: *const syntax.Command) Error!void {
     const p = try spawn(sh, (&copy)[0..1]) orelse return;
     p.sh.env.fds[1] = .{ .out = &out.out };
     p.sh.env.fds[0] = .{ .in = &in.in };
-    try sh.bindCoproc(if (name.len == 0) "COPROC" else name, .{ .in = &out.in }, .{
-        .out = &in.out,
-    }, p.pid);
+    const shown = if (name.len == 0) "COPROC" else name;
+    try sh.bindCoproc(shown, .{ .in = &out.in }, .{ .out = &in.out }, p.pid);
+    if (shown.len <= max_coproc_name) {
+        @memcpy(p.coproc_name[0..shown.len], shown);
+        p.coproc_len = @intCast(shown.len);
+    }
     assert(p.pid > main_pid);
 }
 
@@ -645,10 +654,28 @@ fn reapPid(k: *Kernel, pid: u32) void {
     assert(k.procs.items.len > 0);
     for (k.procs.items, 0..) |p, i| {
         if (p.pid != pid or p.state != .done) continue;
+        unbindCoproc(k, p);
         _ = k.procs.orderedRemove(i);
         free(k, p);
         return;
     }
+}
+
+/// Unsets a reaped coprocess's `NAME` and `NAME_PID` in the shell that started it, while they
+/// still name it, as bash's coproc_reap does.
+fn unbindCoproc(k: *Kernel, p: *Proc) void {
+    assert(p.state == .done);
+    assert(p.coproc_len <= max_coproc_name);
+    if (p.coproc_len == 0) return;
+    const parent = find(k, p.ppid) orelse return;
+    const sh = parent.sh;
+    const name = p.coproc_name[0..p.coproc_len];
+    const pid_name = sh.alloc().print("{s}_PID", .{name}) catch return;
+    const text = sh.alloc().print("{d}", .{p.pid}) catch return;
+    const v = sh.env.vars.get(pid_name) orelse return;
+    if (v.value != .scalar or !eql(v.value.scalar, text)) return;
+    sh.env.vars.remove(pid_name);
+    sh.env.vars.remove(name);
 }
 
 fn reapChildren(k: *Kernel, ppid: u32) void {
@@ -657,6 +684,7 @@ fn reapChildren(k: *Kernel, ppid: u32) void {
     while (i < k.procs.items.len) {
         const p = k.procs.items[i];
         if (p.ppid == ppid and p.state == .done and p.pid != main_pid) {
+            unbindCoproc(k, p);
             _ = k.procs.orderedRemove(i);
             free(k, p);
         } else i += 1;
