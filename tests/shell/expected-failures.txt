@@ -59,7 +59,6 @@ brush/compat/builtins/jobs/12 status,stdout
 brush/compat/builtins/kill/9 stdout
 brush/compat/builtins/kill/11 stdout
 brush/compat/builtins/pwd/2 stdout
-brush/compat/builtins/pwd/3 stdout
 brush/compat/builtins/test/2 stdout
 brush/compat/callstack/31 stdout
 brush/compat/callstack/33 stdout

@@ -1237,7 +1237,12 @@ fn pwd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         true,
     )) {
         .path => |p| try sh.logical(p),
-        .err => sh.env.cwd,
+        .err => {
+            // bash's get_working_directory reports a gone directory without the shell's name.
+            const why = "getcwd: cannot access parent directories: No such file or directory";
+            try sh.print(2, "pwd: error retrieving current directory: {s}\n", .{why});
+            return 1;
+        },
     };
     try sh.print(1, "{s}\n", .{cwd});
     return 0;
