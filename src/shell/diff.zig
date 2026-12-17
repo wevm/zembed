@@ -47,6 +47,8 @@ const Options = struct {
     width: u32 = 130,
     suppress_common: bool = false,
     left_column: bool = false,
+    /// `--color=always`, which wraps each line in GNU diff's default SGR codes.
+    color: bool = false,
     labels: [2]?Bytes = .{ null, null },
     label_count: u32 = 0,
     excludes: std.ArrayList(glob.Pattern) = .empty,
@@ -189,7 +191,8 @@ fn option(sh: *Shell, o: *Options, c: u8, value: ?Bytes) Error!?u8 {
         'B' => o.blank = true,
         'a' => o.text = true,
         'R' => o.strip_cr = true,
-        'd', 't', 'K' => {},
+        'd', 't' => {},
+        'K' => o.color = value != null and eql(value.?, "always"),
         'p', 'F' => {
             const src = if (c == 'p')
                 "^[[:alpha:]$_]"
@@ -670,7 +673,7 @@ pub fn diff(sh: *Shell, argv: []const Bytes) Error!u8 {
     for (names, 0..) |name, k| dirs[k] = !eql(name, "-") and sh.isDir(a, name);
     if (dirs[0] and dirs[1]) {
         const differ = try tree(&d, names);
-        try sh.write(1, d.out.items);
+        try sh.write(1, try painted(a, &o, d.out.items));
         return if (d.status == 2) 2 else @intFromBool(differ);
     }
     // A directory against a file compares the file of the same name inside it.
@@ -685,8 +688,55 @@ pub fn diff(sh: *Shell, argv: []const Bytes) Error!u8 {
         data[k] = (try read(&d, name, names[1 - k])) orelse return 2;
     }
     const differ = try files(&d, names, data, null);
-    try sh.write(1, d.out.items);
+    try sh.write(1, try painted(a, &o, d.out.items));
     return @intFromBool(differ);
+}
+
+/// The output with each line in GNU diff's default colors under `--color=always`: headers
+/// bold, hunk lines cyan, removed lines red and added lines green.
+fn painted(a: Allocator, o: *const Options, text: Bytes) Error!Bytes {
+    assert(text.len <= max_len);
+    if (!o.color or o.format == .side) return text;
+    var out: std.ArrayList(u8) = .empty;
+    var heading = o.format != .normal;
+    var new_side = false;
+    var it = std.mem.splitScalar(u8, text, '\n');
+    while (it.next()) |line| {
+        if (it.index == null and line.len == 0) break;
+        const code: Bytes = blk: {
+            if (line.len == 0) break :blk "";
+            if (std.mem.eql(u8, line, "***************")) {
+                heading = false;
+                break :blk "";
+            }
+            if (heading and (std.mem.startsWith(u8, line, "--- ") or
+                std.mem.startsWith(u8, line, "+++ ") or std.mem.startsWith(u8, line, "*** ")))
+            {
+                break :blk "1";
+            }
+            heading = false;
+            break :blk switch (o.format) {
+                .unified => lineCode(line[0], "@-+"),
+                .context => if (line[0] == '*' or line[0] == '-') ctx: {
+                    new_side = line[0] == '-';
+                    break :ctx "36";
+                } else if (new_side) "32" else "31",
+                else => if (std.ascii.isDigit(line[0])) "36" else lineCode(line[0], "?<>"),
+            };
+        };
+        if (code.len == 0) {
+            try out.print(a, "{s}\n", .{line});
+        } else try out.print(a, "\x1b[{s}m{s}\x1b[0m\n", .{ code, line });
+    }
+    return out.items;
+}
+
+/// The color of a line by its first byte: the hunk mark, the removed mark, the added mark.
+fn lineCode(first: u8, marks: *const [3]u8) Bytes {
+    assert(marks.len == 3);
+    if (first == marks[0]) return "36";
+    if (first == marks[1]) return "31";
+    return if (first == marks[2]) "32" else "";
 }
 
 fn read(d: *Diff, name: Bytes, other: Bytes) Error!?Bytes {

@@ -130,7 +130,6 @@ agent/text/50 stdout
 agent/text/52 stdout
 utils/base64/basic/14 status,stdout,files
 utils/base64/fuzz/0 stdout
-utils/diff/side/3 stdout
 utils/expr/gen/2 stdout
 utils/fd/basic/26 stdout
 utils/fd/basic/28 files

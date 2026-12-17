@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8097/8246 (98.1%). Stderr also matches in 7761.
+Matches bash 5.3: 8101/8246 (98.2%). Stderr also matches in 7765.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,16 +9,16 @@ Matches bash 5.3: 8097/8246 (98.1%). Stderr also matches in 7761.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2671 | 2732 | 97.7% | 2509 |
-| brush | 3576 | 3645 | 98.1% | 3441 |
+| brush | 3579 | 3645 | 98.1% | 3444 |
 | agent | 733 | 736 | 99.5% | 731 |
-| utils | 1117 | 1133 | 98.5% | 1080 |
+| utils | 1118 | 1133 | 98.6% | 1081 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6824 | 6937 | 98.3% | 6572 |
-| process | 323 | 347 | 93.0% | 307 |
+| language | 6826 | 6937 | 98.3% | 6574 |
+| process | 325 | 347 | 93.6% | 309 |
 | interactive | 513 | 524 | 97.9% | 450 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | external | 164 | 164 | 100.0% | 164 |
@@ -31,8 +31,8 @@ Matches bash 5.3: 8097/8246 (98.1%). Stderr also matches in 7761.
 | utils/rg/basic | 32 | 37 | 86.4% | 32 |
 | brush/compat/builtins/declare | 152 | 156 | 97.4% | 152 |
 | brush/compat/callstack | 45 | 49 | 91.8% | 44 |
-| brush/compat/here | 83 | 87 | 95.4% | 69 |
 | oils/glob | 35 | 39 | 89.7% | 35 |
+| brush/compat/here | 84 | 87 | 96.5% | 70 |
 | oils/builtin-completion | 48 | 51 | 94.1% | 45 |
 | oils/builtin-read | 61 | 64 | 95.3% | 59 |
 | utils/fd/basic | 27 | 30 | 90.0% | 27 |
@@ -43,7 +43,6 @@ Matches bash 5.3: 8097/8246 (98.1%). Stderr also matches in 7761.
 | brush/compat/builtins/compgen | 72 | 74 | 97.2% | 71 |
 | brush/compat/builtins/kill | 33 | 35 | 94.2% | 30 |
 | brush/compat/builtins/pwd | 6 | 8 | 75.0% | 6 |
-| brush/compat/compound_cmds/coproc | 49 | 51 | 96.0% | 49 |
 | brush/compat/options/shopt-login_shell | 1 | 3 | 33.3% | 1 |
 | brush/compat/redirection | 46 | 48 | 95.8% | 43 |
 | brush/compat/special_parameters | 37 | 39 | 94.8% | 37 |
@@ -113,7 +112,6 @@ Matches bash 5.3: 8097/8246 (98.1%). Stderr also matches in 7761.
 | oils/vars-special | 39 | 40 | 97.5% | 38 |
 | utils/base64/basic | 15 | 16 | 93.7% | 15 |
 | utils/base64/fuzz | 0 | 1 | 0.0% | 0 |
-| utils/diff/side | 4 | 5 | 80.0% | 4 |
 | utils/expr/gen | 5 | 6 | 83.3% | 0 |
 | utils/sed/fuzz | 2 | 3 | 66.6% | 0 |
 | utils/tail/fuzz | 0 | 1 | 0.0% | 0 |
@@ -193,6 +191,7 @@ Matches bash 5.3: 8097/8246 (98.1%). Stderr also matches in 7761.
 | brush/compat/compound_cmds/arithmetic_for | 26 | 26 | 100.0% | 22 |
 | brush/compat/compound_cmds/brace | 1 | 1 | 100.0% | 1 |
 | brush/compat/compound_cmds/case | 17 | 17 | 100.0% | 17 |
+| brush/compat/compound_cmds/coproc | 51 | 51 | 100.0% | 51 |
 | brush/compat/compound_cmds/for | 34 | 34 | 100.0% | 34 |
 | brush/compat/compound_cmds/if | 7 | 7 | 100.0% | 7 |
 | brush/compat/compound_cmds/select | 1 | 1 | 100.0% | 1 |
@@ -338,6 +337,7 @@ Matches bash 5.3: 8097/8246 (98.1%). Stderr also matches in 7761.
 | utils/date/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/diff/basic | 18 | 18 | 100.0% | 18 |
 | utils/diff/dirs | 6 | 6 | 100.0% | 6 |
+| utils/diff/side | 5 | 5 | 100.0% | 5 |
 | utils/dirname/basic | 5 | 5 | 100.0% | 5 |
 | utils/dirname/gen | 6 | 6 | 100.0% | 6 |
 | utils/du/basic | 10 | 10 | 100.0% | 10 |
