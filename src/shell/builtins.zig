@@ -62,7 +62,7 @@ const table = std.StaticStringMap(Builtin).initComptime(.{
     .{ "help", helpFn },        .{ "history", historyFn },    .{ "ulimit", ulimitFn },
     .{ "disown", jobs.disown }, .{ "suspend", colon },        .{ "fc", fcFn },
     .{ "bind", bind.builtin },  .{ "compgen", compgenFn },    .{ "complete", completeFn },
-    .{ "compopt", compoptFn },  .{ "logout", exit },          .{ "fg", jobs.foreground },
+    .{ "compopt", compoptFn },  .{ "logout", logout },        .{ "fg", jobs.foreground },
     .{ "bg", jobs.foreground },
 });
 
@@ -872,11 +872,25 @@ fn tooMany(sh: *Shell, name: Bytes) ?u8 {
     return null;
 }
 
+/// `logout`, which ends only a login shell, as bash's logout_builtin refuses otherwise
+/// before it reads its operands.
+fn logout(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
+    assert(argv.len > 0);
+    assert(index < sh.frames.items.len);
+    if (!shoptGet(sh, "login_shell")) {
+        fail(sh, "logout", "not login shell: use `exit'", .{});
+        return 1;
+    }
+    return exit(sh, index, argv);
+}
+
 fn exit(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
-    if (argv.len > 2) return tooMany(sh, "exit");
-    sh.status = statusArg(sh, "exit", argv) orelse 2;
+    // The slice after `--` keeps the operand at index 1, where statusArg reads it.
+    const ops = if (argv.len > 1 and eql(argv[1], "--")) argv[1..] else argv;
+    if (ops.len > 2) return tooMany(sh, "exit");
+    sh.status = statusArg(sh, "exit", ops) orelse 2;
     if (sh.env.options.interactive and sh.topLevel()) try sh.write(2, "exit\n");
     sh.unwind = .{ .kind = .exit };
     return null;

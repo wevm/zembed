@@ -93,8 +93,6 @@ brush/compat/builtins/declare/112 stdout
 brush/compat/builtins/declare/144 stdout
 brush/compat/builtins/enable/0 stdout
 brush/compat/builtins/enable/6 stdout
-brush/compat/builtins/exit/15 stdout
-brush/compat/builtins/exit/17 stdout
 brush/compat/builtins/export/22 stdout
 brush/compat/builtins/fc/28 stdout,files
 brush/compat/builtins/fc/29 stdout
