@@ -216,49 +216,6 @@ await sandbox.fs.symlink('run.sh', 'latest')
 console.log((await sandbox.fs.stat('latest')).mode.toString(8)) // 100755
 ```
 
-A live mount leaves a path to one outside worker, which owns its files, revisions and journal. Guest calls never reach it. The host claims it, and a retry with the same ID returns the saved reply.
-
-```ts
-import { Sandbox } from 'zembed'
-import { live } from 'zembed/backends'
-import { fs } from 'zembed/tools'
-
-const saved = new Map<string, { bytes: Uint8Array; revision: number }>()
-const binding = { incarnation: '1', provider: 'local', tenant: 'team', workspace: 'notes' }
-await using sandbox = await Sandbox.create({
-  tools: [
-    fs({
-      mounts: {
-        '/notes': live({
-          binding,
-          maxBytes: 1024,
-          worker: {
-            binding: () => binding,
-            claim: () => 1,
-            // Save each reply under its ID, so a retry never appends twice.
-            execute: (_, request) => {
-              const reply = saved.get(request.id) ?? { bytes: request.bytes, revision: 2 }
-              saved.set(request.id, reply)
-              return reply
-            },
-          },
-        }),
-      },
-    }),
-  ],
-})
-
-const session = await sandbox.fs.claim('/notes')
-const note = {
-  bytes: new TextEncoder().encode('done'),
-  id: 'note-1',
-  op: 'append',
-  path: '/notes/log',
-} as const
-await session.execute(note)
-console.log((await session.execute(note)).revision) // 2
-```
-
 Guides: [files](https://zembed.sh/docs/files) · [edits](https://zembed.sh/docs/edits) · [Node `fs`](https://zembed.sh/docs/node-fs) · [backends](https://zembed.sh/docs/backends) · [compared to alternatives](COMPARISON.md#filesystem)
 
 ### Custom tools
