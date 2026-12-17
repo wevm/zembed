@@ -635,6 +635,13 @@ test "py: checks file grants at each call" {
     // A call whose result outgrows the room after a collection retries with a larger heap,
     // and one larger than the whole heap raises MemoryError instead of retrying forever.
     try expectPython(compute.py, "print(len(('1,2,' * 100000).split(',')))", 0, "200001\n", "");
+    // The interpreter's own program reads as an empty file, as `platform` expects, and
+    // `/dev/null` discards writes, both without the standard library's `_io`.
+    try expectPython(box.py,
+        \\import sys
+        \\print(open(sys.executable, 'rb').read())
+        \\print(open('/dev/null', 'w').write('abc'), open('/dev/null').read() == '')
+    , 0, "b''\n3 True\n", "");
     try expectPython(compute.py,
         \\try:
         \\    ('a,' * 10000000).split(',')

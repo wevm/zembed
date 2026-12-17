@@ -6,6 +6,7 @@ volume, and a write at the end appends, so another tool sees each write at once.
 signals, so those functions are absent and `os` treats them as missing."""
 
 import _native
+import sys as _sys
 
 _fs = _native.fs
 _abspath = _native.abspath
@@ -144,6 +145,11 @@ def _full(p):
     return _abspath(_path(p))
 
 
+# The interpreter's own program, which `_posixsubprocess` runs as a nested interpreter. It
+# reads as an empty, read-only executable file, as a static binary with no libc symbols does.
+_EXECUTABLE = "/usr/local/bin/python3.%d" % _sys.version_info[1]
+
+
 def getcwd():
     return _cwd[0]
 
@@ -163,6 +169,8 @@ def chdir(p):
 def stat(p, *, dir_fd=None, follow_symlinks=True):
     if isinstance(p, int):
         return fstat(p)
+    if _full(p) == _EXECUTABLE:
+        return stat_result((0o100755, 0, 0, 1, 0, 0, 0, 0, 0, 0))
     return _stat(_fs(_native.file_stat(_full(p)), p))
 
 
@@ -173,7 +181,10 @@ def lstat(p, *, dir_fd=None):
 def access(p, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=True):
     """Whether `p` exists. A directory is searchable, but no file is executable, since the
     sandbox runs no programs but nested interpreters, which `_posixsubprocess` starts."""
-    t = _native.file_stat(_full(p))
+    full = _full(p)
+    if full == _EXECUTABLE:
+        return not (mode & W_OK)
+    t = _native.file_stat(full)
     if type(t) is int:
         return False
     return not (mode & X_OK) or bool(t[0])
@@ -396,6 +407,10 @@ def _pipe_write(end, b):
 def open(p, flags, mode=0o777, *, dir_fd=None):
     full = _full(p)
     if full == "/dev/null":
+        return _new_fd(["<null>", 0, flags, False])
+    if full == _EXECUTABLE:
+        if flags & O_ACCMODE != O_RDONLY:
+            raise PermissionError(13, "Permission denied", p)
         return _new_fd(["<null>", 0, flags, False])
     t = _native.file_stat(full)
     exists = type(t) is not int

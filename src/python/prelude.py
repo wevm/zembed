@@ -4523,6 +4523,40 @@ class _File:
         return "<_io.TextIOWrapper name=%r mode=%r encoding=%r>" % (self.name, self.mode, self._encoding)
 
 
+class _VirtualFile(_File):
+    """`/dev/null` or the interpreter's own program without `_io`: both read empty, the device
+    discards writes, and the program refuses them."""
+
+    def __init__(self, path, mode, binary, encoding, errors, newline):
+        program = path in (sys.executable, sys.executable.encode())
+        if program and ("w" in mode or "a" in mode or "x" in mode or "+" in mode):
+            raise PermissionError(13, "Permission denied", path)
+        self.name = path
+        self.mode = mode
+        self._binary = binary
+        self._encoding = encoding or "utf-8"
+        self._errors = errors or "strict"
+        self._newline = newline
+        self._full = path
+        self._readable = "r" in mode or "+" in mode
+        self._writable = not program and ("w" in mode or "a" in mode or "x" in mode or "+" in mode)
+        self._append = "a" in mode
+        self._closed = False
+        self._data = b"" if binary else ""
+        self._pos = 0
+
+    def write(self, s):
+        self._check_write()
+        if self._binary and isinstance(s, str):
+            raise TypeError("a bytes-like object is required, not 'str'")
+        if not self._binary and not isinstance(s, str):
+            raise TypeError("write() argument must be str, not %s" % _tname(s))
+        return len(s)
+
+    def _rewrite(self):
+        self._data = b"" if self._binary else ""
+
+
 def _io_unsupported(msg):
     import io
     return io.UnsupportedOperation(msg)
@@ -4539,9 +4573,17 @@ def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None,
         raise ValueError("can't have text and binary mode at once")
     if binary and encoding is not None:
         raise ValueError("binary mode doesn't take an encoding argument")
-    # A descriptor or a device goes through `_io` and `posix`, which keep the descriptor table.
-    if isinstance(file, int) or _fspath(file) in ("/dev/null", b"/dev/null"):
-        import _io
+    # A descriptor, a device or the interpreter's own program goes through `_io` and `posix`,
+    # which keep the descriptor table. `_io` needs the standard library's `abc`, so without
+    # it a device or the program opens as a file of its own, and a descriptor stays unknown.
+    virtual = not isinstance(file, int) and _fspath(file) in ("/dev/null", b"/dev/null", sys.executable)
+    if isinstance(file, int) or virtual:
+        try:
+            import _io
+        except ImportError:
+            if not virtual:
+                raise OSError(9, "Bad file descriptor") from None
+            return _VirtualFile(_fspath(file), mode.replace("t", ""), binary, encoding, errors, newline)
         return _io.open(file, mode, buffering, encoding, errors, newline, closefd, opener)
     path = _fspath(file)
     return _File(path, mode.replace("t", ""), binary, encoding, errors, newline)
