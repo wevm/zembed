@@ -395,6 +395,8 @@ def _pipe_write(end, b):
 
 def open(p, flags, mode=0o777, *, dir_fd=None):
     full = _full(p)
+    if full == "/dev/null":
+        return _new_fd(["<null>", 0, flags, False])
     t = _native.file_stat(full)
     exists = type(t) is not int
     if exists and flags & O_CREAT and flags & O_EXCL:
@@ -412,7 +414,7 @@ def open(p, flags, mode=0o777, *, dir_fd=None):
 
 
 def close(fd):
-    if fd in (0, 1, 2):
+    if fd in (0, 1, 2) and fd not in _fds:
         return
     _fd(fd)
     end = _pipes.pop(fd, None)
@@ -422,7 +424,7 @@ def close(fd):
         else:
             end[0].readers -= 1
     del _fds[fd]
-    if fd < _next_fd[0]:
+    if 2 < fd < _next_fd[0]:
         _next_fd[0] = fd
 
 
@@ -439,13 +441,15 @@ def _data(f):
 
 
 def read(fd, n):
-    if fd == 0:
+    if fd == 0 and 0 not in _fds or _fds.get(fd, (None,))[0] == "<stdin>":
         if not _stdin:
             _stdin.append(_native.read_stdin(False).encode("utf-8", "surrogateescape"))
         out = _stdin[0][:n] if n >= 0 else _stdin[0]
         _stdin[0] = _stdin[0][len(out):]
         return out
     f = _fd(fd)
+    if f[0] == "<null>":
+        return b""
     if fd in _pipes:
         return _pipe_read(_pipes[fd], n)
     if f[2] & O_ACCMODE == O_WRONLY:
@@ -465,10 +469,13 @@ def readinto(fd, buffer):
 
 def write(fd, b):
     b = bytes(b)
-    if fd in (1, 2):
-        _native.write(fd, b.decode("utf-8", "surrogateescape"))
+    std = _STD.index(_fds[fd][0]) if fd in _fds and _fds[fd][0] in _STD else fd if fd in (1, 2) and fd not in _fds else 0
+    if std in (1, 2):
+        _native.write(std, b.decode("utf-8", "surrogateescape"))
         return len(b)
     f = _fd(fd)
+    if f[0] == "<null>":
+        return len(b)
     if fd in _pipes:
         return _pipe_write(_pipes[fd], b)
     if f[2] & O_ACCMODE == O_RDONLY:
@@ -488,6 +495,8 @@ def write(fd, b):
 
 def lseek(fd, pos, how):
     f = _fd(fd)
+    if f[0] == "<null>":
+        return 0
     if fd in _pipes:
         raise OSError(29, "Illegal seek")
     if how == SEEK_SET:
@@ -522,7 +531,7 @@ def truncate(p, length):
 
 
 def fstat(fd):
-    if fd in (0, 1, 2):
+    if fd in (0, 1, 2) and fd not in _fds or _fds.get(fd, (None,))[0] in ("<null>",) + _STD:
         return stat_result((0o020620, 0, 0, 1, 0, 0, 0, 0, 0, 0))
     if fd in _pipes:
         _fd(fd)
@@ -538,13 +547,24 @@ def fsync(fd):
     _fd(fd)
 
 
+# The entries that stand for the run's own stdin, stdout and stderr when another descriptor
+# refers to them.
+_STD = ("<stdin>", "<stdout>", "<stderr>")
+
+
+def _entry(fd):
+    if fd in (0, 1, 2) and fd not in _fds:
+        return [_STD[fd], 0, O_RDWR, False]
+    return list(_fd(fd))
+
+
 def dup(fd):
-    f = list(_fd(fd)) if fd not in (0, 1, 2) else None
+    f = _entry(fd)
     new = _next_fd[0]
     while new in _fds:
         new += 1
     _next_fd[0] = new + 1
-    _fds[new] = f if f is not None else ["/dev/fd/%d" % fd, 0, O_RDWR, False]
+    _fds[new] = f
     end = _pipes.get(fd)
     if end is not None:
         _pipes[new] = list(end)
@@ -553,6 +573,30 @@ def dup(fd):
         else:
             end[0].readers += 1
     return new
+
+
+def dup2(fd, fd2, inheritable=True):
+    """Make `fd2` refer to what `fd` refers to, closing it first. Pointing 0, 1 or 2 back at
+    the run's own stream restores it."""
+    f = _entry(fd)
+    if fd == fd2:
+        return fd2
+    if fd2 in _fds or fd2 > 2:
+        try:
+            close(fd2)
+        except OSError:
+            pass
+    if f[0] == _STD[fd2] if fd2 < 3 else False:
+        return fd2
+    _fds[fd2] = f
+    end = _pipes.get(fd)
+    if end is not None:
+        _pipes[fd2] = list(end)
+        if end[1]:
+            end[0].writers += 1
+        else:
+            end[0].readers += 1
+    return fd2
 
 
 def get_inheritable(fd):
@@ -922,7 +966,7 @@ def _deliver(fd, data, own):
     if not data:
         return
     if fd < 0:
-        _native.write(own, data.decode("utf-8", "surrogateescape"))
+        write(own, data)
     elif fd in (1, 2):
         write(fd, data)
     else:

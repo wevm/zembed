@@ -263,7 +263,7 @@ fn sliceBound(vm: *Vm, v: Value) Err!?i64 {
         const x = num.toI64(vm, v) orelse if (num.isNegative(vm, v)) -limit else limit;
         return std.math.clamp(x, -limit, limit);
     }
-    return vm.typeError("slice indices must be integers or None or have an __index__ method", .{});
+    return vm.typeError("slice indices must be integers or have an __index__ method", .{});
 }
 
 /// The indices a slice selects from a sequence of `n` items, as `PySlice_AdjustIndices`.

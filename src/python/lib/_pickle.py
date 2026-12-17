@@ -20,12 +20,36 @@ _names = {
 }
 
 
+class _Builtin:
+    """A function that a class body stores without binding, as a C builtin."""
+
+    __slots__ = ("_function", "__name__")
+
+    def __init__(self, function, name):
+        self._function = function
+        self.__name__ = name
+
+    def __call__(self, /, *args, **kwargs):
+        return self._function(*args, **kwargs)
+
+    def __repr__(self):
+        return "<built-in function %s>" % self.__name__
+
+    def __reduce__(self):
+        return self.__name__
+
+
+_Builtin.__module__ = "_pickle"
+
+
 def __getattr__(name):
     p = _sys.modules.get("pickle")
     target = _names.get(name)
     if target is None or p is None or not hasattr(p, target):
         raise AttributeError("module '_pickle' has no attribute '%s'" % name)
     value = getattr(p, target)
+    if name in ("dump", "dumps", "load", "loads"):
+        value = _Builtin(value, name)
     globals()[name] = value
     return value
 

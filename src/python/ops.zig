@@ -588,6 +588,13 @@ fn inplaceNative(vm: *Vm, op: BinOp, a: Value, b: Value) Err!?Value {
 
 /// The native result of `a op b` for builtin operands, or null when neither type supports it.
 pub fn nativeBinary(vm: *Vm, op: BinOp, a0: Value, b0: Value) Err!?Value {
+    // `bool.__and__`, `__or__` and `__xor__` return a bool when both operands are bools.
+    if (a0.isBool() and b0.isBool()) switch (op) {
+        .@"and" => return .boolean(a0 == .true and b0 == .true),
+        .@"or" => return .boolean(a0 == .true or b0 == .true),
+        .xor => return .boolean(a0 != b0),
+        else => {},
+    };
     const a = unbox(vm, a0);
     const b = unbox(vm, b0);
     if (isNumber(vm, a) and isNumber(vm, b)) return numBinary(vm, op, a, b);
@@ -1047,20 +1054,34 @@ pub fn lenValue(vm: *Vm, v: Value) Err!Outcome {
 
 // Subscripts.
 
+/// Whether `k` is a slice with a bound that converts through `__index__`, which a builtin
+/// sequence's native subscript cannot call, so the prelude converts the slice first.
+fn indexSlice(vm: *Vm, k: Value) bool {
+    if (!k.isRef() or vm.heap.kind(k.asRef()) != .slice) return false;
+    for (vm.heap.values(k.asRef())[0..3]) |b| {
+        if (b == .none or b.isSmall() or b.isBool() or num.isInt(vm, b)) continue;
+        return true;
+    }
+    return false;
+}
+
 pub fn getItem(vm: *Vm, o: Value, k: Value) Err!Outcome {
     try vm.charge(1);
+    if (isBuiltin(vm, o) and indexSlice(vm, k)) return vm.preludeCall("_slice_getitem", &.{ o, k });
     if (isBuiltin(vm, o)) if (try seq.nativeGetItem(vm, o, k)) |r| return .{ .value = r };
     return vm.preludeCall("_getitem", &.{ o, k });
 }
 
 pub fn setItem(vm: *Vm, o: Value, k: Value, v: Value) Err!Outcome {
     try vm.charge(1);
+    if (isBuiltin(vm, o) and indexSlice(vm, k)) return discard(try vm.preludeCall("_slice_setitem", &.{ o, k, v }));
     if (isBuiltin(vm, o)) if (try seq.nativeSetItem(vm, o, k, v)) return .none;
     return discard(try vm.preludeCall("_setitem", &.{ o, k, v }));
 }
 
 pub fn delItem(vm: *Vm, o: Value, k: Value) Err!Outcome {
     try vm.charge(1);
+    if (isBuiltin(vm, o) and indexSlice(vm, k)) return discard(try vm.preludeCall("_slice_delitem", &.{ o, k }));
     if (isBuiltin(vm, o)) if (try seq.nativeDelItem(vm, o, k)) return .none;
     return discard(try vm.preludeCall("_delitem", &.{ o, k }));
 }

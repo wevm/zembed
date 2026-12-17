@@ -483,8 +483,8 @@ fn searchBounds(vm: *Vm, a: Args, v: Value, pos: usize) Err!?Bounds {
     var end: i64 = n;
     const sv = natives.opt(vm, a, pos, "", .none);
     const ev = natives.opt(vm, a, pos + 1, "", .none);
-    if (sv != .none) start = num.toI64(vm, unbox(vm, sv)) orelse return vm.typeError("slice indices must be integers or None or have an __index__ method", .{});
-    if (ev != .none) end = num.toI64(vm, unbox(vm, ev)) orelse return vm.typeError("slice indices must be integers or None or have an __index__ method", .{});
+    if (sv != .none) start = num.toI64(vm, unbox(vm, sv)) orelse return vm.typeError("slice indices must be integers or have an __index__ method", .{});
+    if (ev != .none) end = num.toI64(vm, unbox(vm, ev)) orelse return vm.typeError("slice indices must be integers or have an __index__ method", .{});
     if (start < 0) start = @max(0, start + n);
     if (end < 0) end = @max(0, end + n);
     if (end > n) end = n;

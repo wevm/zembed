@@ -3470,7 +3470,9 @@ def _agen_aclose(self):
 
 for _n, _f in (("__aiter__", _agen_aiter), ("__anext__", _agen_anext), ("asend", _agen_asend),
                ("athrow", _agen_athrow), ("aclose", _agen_aclose),
-               ("ag_running", property(lambda self: id(self) in _agen_running))):
+               ("ag_running", property(lambda self: id(self) in _agen_running)),
+               ("ag_state", property(lambda self: "AGEN_RUNNING" if id(self) in _agen_running
+                                     else "A" + _GEN_STATES[_native.gen_state(self)]))):
     _native.class_dict_set(_async_generator_type, _n, _f)
 del _n, _f
 
@@ -4537,8 +4539,10 @@ def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None,
         raise ValueError("can't have text and binary mode at once")
     if binary and encoding is not None:
         raise ValueError("binary mode doesn't take an encoding argument")
-    if isinstance(file, int):
-        raise OSError(9, "Bad file descriptor")
+    # A descriptor or a device goes through `_io` and `posix`, which keep the descriptor table.
+    if isinstance(file, int) or _fspath(file) in ("/dev/null", b"/dev/null"):
+        import _io
+        return _io.open(file, mode, buffering, encoding, errors, newline, closefd, opener)
     path = _fspath(file)
     return _File(path, mode.replace("t", ""), binary, encoding, errors, newline)
 
@@ -4988,6 +4992,30 @@ def _unraisable(e, msg, obj):
         sys.unraisablehook(_UnraisableHookArgs(e, msg, obj))
     except BaseException:
         pass
+
+
+def _slice_indexed(s, o=None):
+    def bound(v):
+        if v is None:
+            return None
+        f = getattr(type(v), "__index__", None)
+        if f is None:
+            shown = "integers or None" if type(o) is range else "integers"
+            raise TypeError("slice indices must be %s or have an __index__ method" % shown)
+        return f(v)
+    return slice(bound(s.start), bound(s.stop), bound(s.step))
+
+
+def _slice_getitem(o, k):
+    return o[_slice_indexed(k, o)]
+
+
+def _slice_setitem(o, k, v):
+    o[_slice_indexed(k)] = v
+
+
+def _slice_delitem(o, k):
+    del o[_slice_indexed(k)]
 
 
 def _module_repr_spec(module, spec):
@@ -6367,6 +6395,8 @@ def _gen_state_name(self):
 
 
 _native.class_dict_set(_generator_type, "gi_state", property(_gen_state_name))
+_native.class_dict_set(_coroutine_type, "cr_state",
+                       property(lambda self: "CORO_" + _GEN_STATES[_native.gen_state(self)][4:]))
 _native.class_dict_set(_generator_type, "__class_getitem__", classmethod(_class_getitem))
 
 
