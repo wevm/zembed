@@ -52,7 +52,12 @@ fn syntaxError(vm: *Vm, source: []const u8, filename: []const u8, failure: compi
     const line_text = lineOf(source, failure.line);
     const msg = try text.newStr(vm, failure.message);
     const fname = try text.newStr(vm, filename);
-    const lt = try text.newStr(vm, line_text);
+    // A source refused as not UTF-8 shows its line with U+FFFD, as CPython does, since a str
+    // holds only text the machine can walk.
+    var shown: std.ArrayList(u8) = .empty;
+    defer shown.deinit(vm.gpa);
+    replaceInvalid(vm.gpa, line_text, &shown) catch return vm.raiseMsg(.MemoryError, "");
+    const lt = try text.newStr(vm, shown.items);
     const line: Value = Value.small(failure.line).?;
     const details = try object.newTuple(vm, &.{ fname, line, .none, lt, .none, .none });
     const cls: vm_mod.Cls = if (failure.indentation) .IndentationError else .SyntaxError;
@@ -65,6 +70,26 @@ fn syntaxError(vm: *Vm, source: []const u8, filename: []const u8, failure: compi
     try object.setExcAttr(vm, e, try text.intern(vm, "end_lineno"), .none);
     try object.setExcAttr(vm, e, try text.intern(vm, "end_offset"), .none);
     return vm.throw(e);
+}
+
+/// Appends `bytes` to `out` with each sequence that is not UTF-8 replaced by U+FFFD.
+fn replaceInvalid(gpa: std.mem.Allocator, bytes: []const u8, out: *std.ArrayList(u8)) error{OutOfMemory}!void {
+    try out.ensureTotalCapacity(gpa, bytes.len);
+    var i: usize = 0;
+    while (i < bytes.len) {
+        const len = std.unicode.utf8ByteSequenceLength(bytes[i]) catch 0;
+        const valid = len > 0 and i + len <= bytes.len and
+            if (std.unicode.utf8Decode(bytes[i .. i + len])) |_| true else |_| false;
+        if (valid) {
+            try out.appendSlice(gpa, bytes[i .. i + len]);
+            i += len;
+        } else {
+            try out.appendSlice(gpa, "\u{FFFD}");
+            i += 1;
+        }
+    }
+    assert(i == bytes.len);
+    assert(out.items.len >= bytes.len);
 }
 
 fn lineOf(source: []const u8, line: u32) []const u8 {

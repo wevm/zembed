@@ -575,6 +575,18 @@ test "py: runs on the files JavaScript and the shell see" {
     defer full.deinit();
     try expectEqualStrings("16\n", full.stdout);
     try expectError(error.Unsupported, box.py.exec("print(1)", .{ .argv = &many }));
+    // A source that is not UTF-8 refuses to compile, as CPython's does, so no string ends
+    // inside a code point (a fuzzed `strip` read past one).
+    var bad = try box.py.exec("print('a\xe2'.strip())", .{});
+    defer bad.deinit();
+    try expectEqual(1, bad.exit_code);
+    try expect(std.mem.endsWith(u8, bad.stderr, "SyntaxError: Non-UTF-8 code starting with '\\xe2' " ++
+        "on line 1, but no encoding declared; see https://peps.python.org/pep-0263/ for details\n"));
+    // The traceback shows the refused line with U+FFFD, as CPython's does.
+    var lone = try box.py.exec("\x9d", .{});
+    defer lone.deinit();
+    try expectEqual(1, lone.exit_code);
+    try expect(std.mem.startsWith(u8, lone.stderr, "  File \"<string>\", line 1\n    \u{FFFD}\n"));
 }
 
 test "py: checks file grants at each call" {

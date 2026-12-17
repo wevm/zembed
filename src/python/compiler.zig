@@ -59,6 +59,7 @@ pub const Failure = struct { message: []const u8 = "", line: u32 = 0, indentatio
 
 /// Parses and compiles `source` as a module. On a syntax error `failure` holds the message.
 pub fn compileModule(gpa: Allocator, source: []const u8, failure: *Failure) Error!*Unit {
+    try checkEncoding(gpa, source, failure);
     var p = parser_mod.Parser.init(gpa, source) catch |err| return fromParser(err, null, failure);
     const tree = p.module() catch |err| return fromParser(err, &p, failure);
     return compileTree(gpa, tree, failure);
@@ -66,6 +67,7 @@ pub fn compileModule(gpa: Allocator, source: []const u8, failure: *Failure) Erro
 
 /// Compiles an expression for `eval`.
 pub fn compileEval(gpa: Allocator, source: []const u8, failure: *Failure) Error!*Unit {
+    try checkEncoding(gpa, source, failure);
     var p = parser_mod.Parser.init(gpa, source) catch |err| return fromParser(err, null, failure);
     while (p.tok.kind == .newline or p.tok.kind == .indent) {
         p.tok = p.lex.next() catch |err| return fromParser(err, &p, failure);
@@ -80,6 +82,35 @@ pub fn compileEval(gpa: Allocator, source: []const u8, failure: *Failure) Error!
     s.* = .{ .line = e.line, .kind = .{ .@"return" = e } };
     const tree: ast.Module = .{ .body = try gpa.dupe(*Stmt, &.{s}) };
     return compileTree(gpa, tree, failure);
+}
+
+/// Refuses a source that is not UTF-8, as CPython does without an encoding declaration, so
+/// no string the source holds can end inside a code point. Lines end at LF, CRLF or a lone CR.
+fn checkEncoding(gpa: Allocator, source: []const u8, failure: *Failure) Error!void {
+    var i: usize = 0;
+    var line: u32 = 1;
+    while (i < source.len) {
+        const c = source[i];
+        if (c < 0x80) {
+            if (c == '\n' or (c == '\r' and (i + 1 == source.len or source[i + 1] != '\n'))) line += 1;
+            i += 1;
+            continue;
+        }
+        const len = std.unicode.utf8ByteSequenceLength(c) catch 0;
+        const valid = len > 0 and i + len <= source.len and
+            if (std.unicode.utf8Decode(source[i .. i + len])) |_| true else |_| false;
+        if (!valid) {
+            failure.* = .{
+                .message = try gpa.print("Non-UTF-8 code starting with '\\x{x:0>2}' on line {d}, " ++
+                    "but no encoding declared; see https://peps.python.org/pep-0263/ for details", .{ c, line }),
+                .line = line,
+            };
+            return error.SyntaxError;
+        }
+        i += len;
+    }
+    assert(i == source.len);
+    assert(line >= 1);
 }
 
 fn fromParser(err: anyerror, p: ?*parser_mod.Parser, failure: *Failure) Error { // tidy: vtable
