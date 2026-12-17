@@ -202,6 +202,18 @@ fn print(sh: *Shell, view: View) Error!void {
     try sh.write(1, out.items);
 }
 
+/// The stack as DIRSTACK holds it: the working directory, then the stack from its top.
+pub fn entries(sh: *Shell, a: std.mem.Allocator) Error![]const Bytes {
+    const stack = sh.env.dirs.items;
+    assert(stack.len <= max_len);
+    var out: std.ArrayList(Bytes) = .empty;
+    try out.append(a, sh.env.cwd);
+    var k = stack.len;
+    while (k > 0) : (k -= 1) try out.append(a, stack[k - 1]);
+    assert(out.items.len == stack.len + 1);
+    return out.items;
+}
+
 /// A directory with the home directory as `~`, unless `long` holds.
 fn entry(sh: *Shell, dir: Bytes, long: bool) Bytes {
     assert(dir.len <= max_len);

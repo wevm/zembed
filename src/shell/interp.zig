@@ -21,6 +21,7 @@ const arithmetic = @import("arith.zig");
 const glob = @import("glob.zig");
 const expand = @import("expand.zig");
 const builtins = @import("builtins.zig");
+const dirstack = @import("dirstack.zig");
 const metadata = @import("meta.zig");
 const printer = @import("print.zig");
 const history = @import("history.zig");
@@ -1237,11 +1238,8 @@ pub const Shell = struct {
             if (eql(u8, name, "BASH_ARGV")) break :blk try sh.argvStack(a, false);
             if (eql(u8, name, "BASH_ARGC")) break :blk try sh.argvStack(a, true);
             if (eql(u8, name, "GROUPS")) break :blk &.{"1000"};
-            if (eql(u8, name, "PIPESTATUS")) {
-                var l: std.ArrayList(Bytes) = .empty;
-                for (sh.pipestatus.items) |st| try l.append(a, try a.print("{d}", .{st}));
-                break :blk l.items;
-            }
+            if (eql(u8, name, "PIPESTATUS")) break :blk try sh.pipeList(a);
+            if (eql(u8, name, "DIRSTACK")) break :blk try dirstack.entries(sh, a);
             return null;
         };
         if (key) |k| {
@@ -1258,6 +1256,14 @@ pub const Shell = struct {
         }
         if (list.len == 0) return .{};
         return try one(a, list[0]);
+    }
+
+    fn pipeList(sh: *Shell, a: Allocator) Error![]const Bytes {
+        assert(sh.pipestatus.items.len <= max_len);
+        var l: std.ArrayList(Bytes) = .empty;
+        for (sh.pipestatus.items) |st| try l.append(a, try a.print("{d}", .{st}));
+        assert(l.items.len == sh.pipestatus.items.len);
+        return l.items;
     }
 
     /// Returns the call stack, innermost first, ending with the main program.

@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
+Matches bash 5.3: 8071/8246 (97.8%). Stderr also matches in 7734.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2656 | 2732 | 97.2% | 2495 |
-| brush | 3555 | 3645 | 97.5% | 3419 |
+| oils | 2657 | 2732 | 97.2% | 2496 |
+| brush | 3571 | 3645 | 97.9% | 3435 |
 | agent | 733 | 736 | 99.5% | 731 |
 | utils | 1110 | 1133 | 97.9% | 1072 |
 
@@ -17,9 +17,9 @@ Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6790 | 6937 | 97.8% | 6537 |
-| process | 319 | 347 | 91.9% | 303 |
-| interactive | 508 | 524 | 96.9% | 445 |
+| language | 6800 | 6937 | 98.0% | 6547 |
+| process | 322 | 347 | 92.7% | 306 |
+| interactive | 512 | 524 | 97.7% | 449 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | external | 164 | 164 | 100.0% | 164 |
 
@@ -41,13 +41,8 @@ Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
 | brush/compat/background_jobs | 19 | 21 | 90.4% | 19 |
 | brush/compat/builtins/command | 44 | 46 | 95.6% | 44 |
 | brush/compat/builtins/compgen | 72 | 74 | 97.2% | 71 |
-| brush/compat/builtins/enable | 5 | 7 | 71.4% | 5 |
-| brush/compat/builtins/fc | 29 | 31 | 93.5% | 27 |
 | brush/compat/builtins/kill | 33 | 35 | 94.2% | 30 |
 | brush/compat/builtins/pwd | 6 | 8 | 75.0% | 6 |
-| brush/compat/builtins/read | 81 | 83 | 97.5% | 79 |
-| brush/compat/builtins/shopt | 5 | 7 | 71.4% | 5 |
-| brush/compat/builtins/suspend | 0 | 2 | 0.0% | 0 |
 | brush/compat/compound_cmds/coproc | 49 | 51 | 96.0% | 49 |
 | brush/compat/extended_tests | 80 | 82 | 97.5% | 63 |
 | brush/compat/nameref | 228 | 230 | 99.1% | 226 |
@@ -61,7 +56,6 @@ Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
 | oils/arith-context | 14 | 16 | 87.5% | 14 |
 | oils/array | 76 | 78 | 97.4% | 70 |
 | oils/array-literal | 17 | 19 | 89.4% | 16 |
-| oils/background | 22 | 24 | 91.6% | 22 |
 | oils/bugs | 26 | 28 | 92.8% | 24 |
 | oils/builtin-trap | 36 | 38 | 94.7% | 33 |
 | oils/builtin-trap-err | 21 | 23 | 91.3% | 21 |
@@ -86,15 +80,9 @@ Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
 | brush/brush/external_commands | 16 | 17 | 94.1% | 14 |
 | brush/compat/arithmetic | 47 | 48 | 97.9% | 46 |
 | brush/compat/basic | 16 | 17 | 94.1% | 15 |
-| brush/compat/builtins/alias | 39 | 40 | 97.5% | 39 |
-| brush/compat/builtins/caller | 5 | 6 | 83.3% | 4 |
 | brush/compat/builtins/export | 44 | 45 | 97.7% | 44 |
 | brush/compat/builtins/jobs | 16 | 17 | 94.1% | 15 |
-| brush/compat/builtins/pushd_popd_dirs | 17 | 18 | 94.4% | 17 |
 | brush/compat/builtins/test | 47 | 48 | 97.9% | 47 |
-| brush/compat/builtins/times | 2 | 3 | 66.6% | 2 |
-| brush/compat/builtins/unset | 19 | 20 | 95.0% | 18 |
-| brush/compat/builtins/wait | 16 | 17 | 94.1% | 16 |
 | brush/compat/compound_cmds/subshell | 8 | 9 | 88.8% | 8 |
 | brush/compat/errors | 81 | 82 | 98.7% | 77 |
 | brush/compat/functions | 23 | 24 | 95.8% | 23 |
@@ -111,6 +99,7 @@ Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
 | oils/array-assoc | 41 | 42 | 97.6% | 41 |
 | oils/array-sparse | 39 | 40 | 97.5% | 33 |
 | oils/assign-deferred | 8 | 9 | 88.8% | 6 |
+| oils/background | 23 | 24 | 95.8% | 23 |
 | oils/brace-expansion | 54 | 55 | 98.1% | 53 |
 | oils/builtin-bash | 12 | 13 | 92.3% | 12 |
 | oils/builtin-bracket | 51 | 52 | 98.0% | 50 |
@@ -168,17 +157,21 @@ Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
 | brush/compat/arguments | 98 | 98 | 100.0% | 92 |
 | brush/compat/arrays | 54 | 54 | 100.0% | 52 |
 | brush/compat/assignments | 9 | 9 | 100.0% | 8 |
+| brush/compat/builtins/alias | 40 | 40 | 100.0% | 40 |
 | brush/compat/builtins/bind | 9 | 9 | 100.0% | 9 |
 | brush/compat/builtins/builtin | 21 | 21 | 100.0% | 21 |
+| brush/compat/builtins/caller | 6 | 6 | 100.0% | 5 |
 | brush/compat/builtins/cd | 17 | 17 | 100.0% | 17 |
 | brush/compat/builtins/colon | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/common | 3 | 3 | 100.0% | 3 |
 | brush/compat/builtins/complete | 50 | 50 | 100.0% | 50 |
 | brush/compat/builtins/dot | 16 | 16 | 100.0% | 15 |
 | brush/compat/builtins/echo | 10 | 10 | 100.0% | 10 |
+| brush/compat/builtins/enable | 7 | 7 | 100.0% | 7 |
 | brush/compat/builtins/eval | 14 | 14 | 100.0% | 12 |
 | brush/compat/builtins/exec | 18 | 18 | 100.0% | 16 |
 | brush/compat/builtins/exit | 18 | 18 | 100.0% | 17 |
+| brush/compat/builtins/fc | 31 | 31 | 100.0% | 29 |
 | brush/compat/builtins/getopts | 50 | 50 | 100.0% | 50 |
 | brush/compat/builtins/hash | 22 | 22 | 100.0% | 22 |
 | brush/compat/builtins/help | 5 | 5 | 100.0% | 5 |
@@ -188,10 +181,15 @@ Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
 | brush/compat/builtins/mapfile | 41 | 41 | 100.0% | 41 |
 | brush/compat/builtins/printf | 83 | 83 | 100.0% | 82 |
 | brush/compat/builtins/ps4 | 2 | 2 | 100.0% | 1 |
+| brush/compat/builtins/pushd_popd_dirs | 18 | 18 | 100.0% | 18 |
+| brush/compat/builtins/read | 83 | 83 | 100.0% | 81 |
 | brush/compat/builtins/readonly | 9 | 9 | 100.0% | 9 |
 | brush/compat/builtins/return | 17 | 17 | 100.0% | 17 |
 | brush/compat/builtins/set | 41 | 41 | 100.0% | 40 |
 | brush/compat/builtins/shift | 5 | 5 | 100.0% | 5 |
+| brush/compat/builtins/shopt | 7 | 7 | 100.0% | 7 |
+| brush/compat/builtins/suspend | 2 | 2 | 100.0% | 2 |
+| brush/compat/builtins/times | 3 | 3 | 100.0% | 3 |
 | brush/compat/builtins/trap | 122 | 122 | 100.0% | 121 |
 | brush/compat/builtins/true_false | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/type | 27 | 27 | 100.0% | 27 |
@@ -199,6 +197,8 @@ Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
 | brush/compat/builtins/ulimit | 32 | 32 | 100.0% | 32 |
 | brush/compat/builtins/umask | 5 | 5 | 100.0% | 5 |
 | brush/compat/builtins/unalias | 3 | 3 | 100.0% | 3 |
+| brush/compat/builtins/unset | 20 | 20 | 100.0% | 19 |
+| brush/compat/builtins/wait | 17 | 17 | 100.0% | 17 |
 | brush/compat/complete_commands | 3 | 3 | 100.0% | 3 |
 | brush/compat/compound_cmds/arithmetic | 3 | 3 | 100.0% | 3 |
 | brush/compat/compound_cmds/arithmetic_for | 26 | 26 | 100.0% | 22 |
