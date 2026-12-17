@@ -3857,7 +3857,7 @@ pub const Shell = struct {
         const argv = if (declaration)
             try builtins.declarationArgs(sh, x.subs.items, rest)
         else
-            try expand.fields(sh, sh.alloc(), x.subs.items, rest);
+            try expand.argFields(sh, sh.alloc(), x.subs.items, rest);
         sh.execAt(index).argv = argv;
         // Without a command, the assignments happen before the redirections, so a failed
         // redirection keeps them and an expansion error stops before opening a file.

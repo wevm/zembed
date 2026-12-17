@@ -142,7 +142,6 @@ oils/sh-usage/15 stdout
 oils/sh-usage/16 stdout,files
 oils/temp-binding/0 status,stdout
 oils/temp-binding/1 stdout
-oils/tilde/3 stdout
 oils/tilde/11 stdout
 oils/toysh-posix/21 status,stdout
 oils/var-op-bash/2 stdout
@@ -193,7 +192,6 @@ brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang
 brush/compat/basic/6 stdout
 brush/compat/builtins/alias/35 stdout
-brush/compat/builtins/builtin/19 stdout
 brush/compat/builtins/caller/1 status,stdout
 brush/compat/builtins/cd/9 status,stdout
 brush/compat/builtins/cd/15 stdout
@@ -345,7 +343,6 @@ brush/compat/word_expansion/params/39 stdout
 brush/compat/word_expansion/params/65 stdout
 brush/compat/word_expansion/tilde/3 stdout
 brush/compat/word_expansion/tilde/6 stdout
-brush/compat/word_expansion/tilde/11 stdout
 agent/procs/20 stdout
 agent/procs/61 stdout
 agent/procs/62 stdout

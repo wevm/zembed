@@ -764,10 +764,7 @@ fn compoundAllowed(before: []const Word, text: Bytes) bool {
     for (before) |w| {
         const eq = std.mem.findScalar(u8, w.raw, '=') orelse w.raw.len;
         if (eq < w.raw.len and assignment(w.raw[0 .. eq + 1])) continue;
-        const names = [_]Bytes{
-            "declare", "typeset", "local", "export", "readonly", "alias", "eval", "let",
-        };
-        for (names) |name| {
+        for (declaration_builtins) |name| {
             if (std.mem.eql(u8, w.raw, name)) return true;
         }
         return false;

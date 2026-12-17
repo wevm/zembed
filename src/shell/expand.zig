@@ -117,6 +117,8 @@ const WordTask = struct {
     at_empty: bool = false,
     /// The operand of an unquoted `${x-word}`, whose unquoted literal bytes IFS splits.
     operand: bool = false,
+    /// Past the `=` of an argument that reads as an assignment, where a tilde expands.
+    value_at: ?u32 = null,
 };
 
 const Spec = struct {
@@ -345,6 +347,7 @@ fn backslash(e: *Expander, t: *WordTask, dq: bool) Error!bool {
 fn tildeStart(t: *const WordTask) bool {
     if (t.i == 0) return true;
     assert(t.i != 0);
+    if (t.value_at) |at| if (t.i == at) return true;
     return t.assign and t.raw[t.i - 1] == ':';
 }
 
@@ -1881,11 +1884,23 @@ fn matchDir(
 }
 
 /// Runs a word through every expansion that produces fields.
-fn wordFields(e: *Expander, raw: Bytes, o: *std.ArrayList(Bytes)) Error!void {
+fn wordFields(e: *Expander, raw: Bytes, o: *std.ArrayList(Bytes), arg: bool) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(raw.len <= max_len);
     const index = try e.builder();
-    try e.run(.{ .raw = raw, .dq = false, .base = false, .out = index });
+    // Outside POSIX mode bash expands a tilde after the `=` and each `:` of an argument that
+    // reads as an assignment, as it does in an assignment.
+    const eq = std.mem.findScalar(u8, raw, '=');
+    const like = arg and !e.sh.env.options.posix and eq != null and
+        syntax.assignment(raw[0 .. eq.? + 1]);
+    try e.run(.{
+        .raw = raw,
+        .dq = false,
+        .base = false,
+        .out = index,
+        .assign = like,
+        .value_at = if (like) @as(u32, @intCast(eq.?)) + 1 else null,
+    });
     var pieces: std.ArrayList(Field) = .empty;
     const ifs = e.sh.ifs();
     for (bld(e, index).fields.items) |f| try splitField(e.a, ifs, f, &pieces);
@@ -1915,11 +1930,36 @@ pub fn fields(
 ) Error![]const Bytes {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
+    return wordsFields(sh, a, subs, words, false);
+}
+
+/// Expands a simple command's words into its arguments, where a word that reads as an
+/// assignment expands a tilde in its value.
+pub fn argFields(
+    sh: *Shell,
+    a: Allocator,
+    subs: []const interp.Sub,
+    words: []const syntax.Word,
+) Error![]const Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(words.len <= max_len);
+    return wordsFields(sh, a, subs, words, true);
+}
+
+fn wordsFields(
+    sh: *Shell,
+    a: Allocator,
+    subs: []const interp.Sub,
+    words: []const syntax.Word,
+    arg: bool,
+) Error![]const Bytes {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(words.len <= max_len);
     var e: Expander = .{ .sh = sh, .a = a, .subs = subs };
     var o: std.ArrayList(Bytes) = .empty;
     for (words) |w| {
         const list = if (sh.env.options.braceexpand) try braces(a, w.raw) else &[_]Bytes{w.raw};
-        for (list) |raw| try wordFields(&e, raw, &o);
+        for (list) |raw| try wordFields(&e, raw, &o, arg);
     }
     return o.items;
 }
