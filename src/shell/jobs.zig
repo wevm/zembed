@@ -628,6 +628,9 @@ fn complete(k: *Kernel, p: *Proc, found: Found) void {
     assert(p.sh.env.pid >= main_pid);
     p.sh.now = @max(p.sh.now, found.end_ns);
     p.sh.status = found.status;
+    // `wait` ran as a simple command, whose status PIPESTATUS holds once it returns.
+    p.sh.pipestatus.clearRetainingCapacity();
+    p.sh.pipestatus.append(p.sh.gpa, found.status) catch {};
     p.state = .run;
     if (found.pid) |pid| {
         if (p.report) |name| setPid(p.sh, name, pid);
