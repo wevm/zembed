@@ -1744,7 +1744,11 @@ pub const Shell = struct {
                     sh.timeouts[sh.timeout_count - 1].frame == sh.frames.items.len) sh.endTimeout();
             },
             .call => |*c| sh.leaveCall(c),
-            .capture => |*c| captured = sh.endCapture(c),
+            .capture => |*c| {
+                captured = sh.endCapture(c);
+                const comsub = !c.funsub and !c.psub and c.coproc == null;
+                if (comsub and !jobs.quiet(sh)) jobs.takePending(sh, false);
+            },
             .subshell => |s| {
                 if (s.uncounted) sh.subshell += 1;
                 if (s.loops) |n| sh.loops = n;
@@ -2194,7 +2198,7 @@ pub const Shell = struct {
                 sh.unwindStep();
                 continue;
             }
-            if (!jobs.quiet(sh)) jobs.takePending(sh);
+            if (!jobs.quiet(sh)) jobs.takePending(sh, true);
             if (sh.signal != 0) {
                 // The signal's unwind or trap runs before the frame on top takes a step.
                 try sh.deliverSignal();

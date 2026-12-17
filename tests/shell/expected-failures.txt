@@ -173,7 +173,6 @@ brush/compat/signals/12 status,stdout
 brush/compat/signals/13 stdout
 brush/compat/signals/15 stdout
 brush/compat/signals/16 stdout
-brush/compat/signals/26 status,stdout
 brush/compat/signals/35 stdout
 brush/compat/signals/36 stdout
 brush/compat/signals/37 status,stdout

@@ -725,8 +725,10 @@ pub fn sleep(sh: *Shell) void {
     assert(self.state == .sleep);
 }
 
-/// Returns the signal a pid's subshell left for it, once the pid runs again.
-pub fn takePending(sh: *Shell) void {
+/// Returns the signal a pid's subshell left for it, once the pid runs again. A shell that
+/// `waited` for a child ignores SIGINT, where one that read a command substitution's pipe
+/// takes it, as bash blocks in read there.
+pub fn takePending(sh: *Shell, waited: bool) void {
     const k = sh.kernel orelse return;
     assert(k.pending.items.len <= max_pending);
     assert(sh.env.pid >= main_pid);
@@ -734,7 +736,7 @@ pub fn takePending(sh: *Shell) void {
         if (p.pid != sh.env.pid) continue;
         _ = k.pending.orderedRemove(i);
         // A shell that waited for a program ignores SIGINT unless the program died of it.
-        const int = p.sig == 2 and sh.env.traps[2] == null and sh.status != 130;
+        const int = waited and p.sig == 2 and sh.env.traps[2] == null and sh.status != 130;
         if (sh.signal == 0 and !int) sh.signal = p.sig;
         return;
     }
