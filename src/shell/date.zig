@@ -508,6 +508,34 @@ fn calendar(p: *Parsed, word: Bytes) bool {
     return true;
 }
 
+/// Reads `YYYY/MM/DD`, `MM/DD/YY[YY]` or `MM/DD`, as parse_datetime's tUNUMBER `/` rules do:
+/// a first number of four digits is the year. A two-digit year below 69 is in the 2000s.
+fn slashDate(p: *Parsed, word: Bytes) bool {
+    assert(word.len <= max_len);
+    assert(p.ns >= 0);
+    var parts: [3]Bytes = undefined;
+    var n: u32 = 0;
+    var it = std.mem.splitScalar(u8, word, '/');
+    while (it.next()) |part| : (n += 1) {
+        if (n == 3 or !allDigits(part)) return false;
+        parts[n] = part;
+    }
+    if (n < 2) return false;
+    var nums: [3]i64 = .{ 0, 0, 0 };
+    for (parts[0..n], 0..) |part, k| nums[k] = std.fmt.parseInt(i64, part, 10) catch return false;
+    const year_first = n == 3 and parts[0].len >= 4;
+    const month = if (year_first) nums[1] else nums[0];
+    const day = if (year_first) nums[2] else nums[1];
+    if (month < 1 or month > 12 or day < 1 or day > 31) return false;
+    p.month = month;
+    p.day = day;
+    if (n == 2) return true;
+    const year = if (year_first) nums[0] else nums[2];
+    const short = !year_first and parts[2].len <= 2;
+    p.year = if (short) year + @as(i64, if (year < 69) 2000 else 1900) else year;
+    return true;
+}
+
 fn allDigits(s: Bytes) bool {
     assert(s.len <= max_len);
     assert(s.len < max_len);
@@ -556,7 +584,7 @@ fn parseString(a: Allocator, input: Bytes, p: *Parsed) Error!bool {
             if (dot < w.len) p.ns = fraction(w[dot + 1 ..]);
             continue;
         }
-        if (calendar(p, w)) continue;
+        if (calendar(p, w) or slashDate(p, w)) continue;
         if (std.mem.indexOfScalar(u8, w, ':') != null or isMeridian(lw)) {
             if (!clockTime(p, w)) return false;
             if (meridianWord(p, next)) {
@@ -669,6 +697,19 @@ fn quantity(p: *Parsed, list: []const Bytes, i: *u32, lw: Bytes, next: Bytes) bo
     } else if (p.year == null) p.year = n else return false;
     assert(n >= 0);
     return true;
+}
+
+/// The instant in nanoseconds a `-d` date string names from `now`, in the zone TZ names,
+/// as GNU touch reads it with parse_datetime. Null when the string names no date.
+pub fn instantOf(sh: *Shell, input: Bytes, now: i64) Error!?i64 {
+    assert(input.len <= max_len);
+    assert(sh.frames.items.len <= interp.max_frames);
+    var p: Parsed = .{};
+    if (!try parseString(sh.alloc(), input, &p)) return null;
+    const z = zone(sh.scalar("TZ") orelse "UTC");
+    const t = resolve(p, @divFloor(now, ns_per_s), z);
+    const timed = p.epoch != null or p.hour != null or p.year != null or p.day != null;
+    return t * ns_per_s + (if (timed) p.ns else @mod(now, ns_per_s));
 }
 
 /// The instant a parsed date string names, from `now` in zone `z`.

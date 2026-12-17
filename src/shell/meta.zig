@@ -11,6 +11,7 @@ const Bytes = []const u8;
 const files = @import("files");
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
+const dates = @import("date.zig");
 const Shell = interp.Shell;
 const Error = interp.Error;
 
@@ -758,7 +759,10 @@ fn touchTime(sh: *Shell, letter: u8, value: Bytes) Error!?i64 {
     assert(letter != 0);
     switch (letter) {
         't' => if (stampTime(value)) |s| return s * ns_per_s,
-        'd' => if (parseDate(value, now(sh))) |t| return t,
+        'd' => {
+            if (parseDate(value, now(sh))) |t| return t;
+            if (try dates.instantOf(sh, value, now(sh))) |t| return t;
+        },
         else => {
             const st = sh.stat(sh.alloc(), value) orelse {
                 _ = fail(
