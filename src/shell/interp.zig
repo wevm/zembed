@@ -232,6 +232,8 @@ pub const Env = struct {
     options: Options = .{},
     cwd: []u8,
     traps: [trap_count]?[]u8 = @splat(null),
+    /// The scanner of `getopts`, which a subshell copies and cannot move for its parent.
+    getopt: Getopt = .{},
     /// The children that ended since the CHLD trap last ran, whose traps run between
     /// commands.
     chld: u32 = 0,
@@ -286,6 +288,7 @@ pub const Env = struct {
             .async_ignored = self.async_ignored,
             .limits = self.limits,
             .commands = self.commands,
+            .getopt = self.getopt,
         };
         out.hashed = try self.hashed.clone(gpa);
         var fit = self.functions.iterator();
@@ -581,8 +584,6 @@ pub const Shell = struct {
     bind: ?*bind.State = null,
     /// Descriptors that `exec N>` and `{name}>` opened, the next one to try.
     next_fd: u32 = 10,
-    /// The state of `getopts`' scanner between calls.
-    getopt: Getopt = .{},
     /// A DEBUG trap runs, so commands inside it run no other.
     in_debug: bool = false,
     /// An ERR trap runs, so a failure inside it runs no other.
@@ -1434,7 +1435,7 @@ pub const Shell = struct {
         }
         const v = try sh.env.vars.ensure(n);
         if (sh.env.options.allexport) v.attrs.exported = true;
-        if (!options.getopts and std.mem.eql(u8, n, "OPTIND")) sh.getopt.reset(value);
+        if (!options.getopts and std.mem.eql(u8, n, "OPTIND")) sh.env.getopt.reset(value);
         if (options.key) |k| return sh.setElement(v, n, k, value);
         switch (v.value) {
             .indexed => try sh.env.vars.setIndex(v, 0, value),

@@ -21,7 +21,7 @@ const Scan = struct { c: ?u8, optarg: ?Bytes = null, optopt: u8 = '?' };
 fn scan(sh: *Shell, argv: []const Bytes, spec: Bytes, opterr: bool) Error!Scan {
     assert(argv.len > 0);
     assert(spec.len <= max_len);
-    const st = &sh.getopt;
+    const st = &sh.env.getopt;
     const argc: u32 = @intCast(argv.len);
     if (st.index >= argc) {
         st.index = argc;
@@ -86,10 +86,32 @@ fn bind(sh: *Shell, name: Bytes, value: Bytes) Error!u8 {
     return 0;
 }
 
-/// `getopts optstring name [arg ...]`.
-pub fn getopts(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
+/// Reads getopts' own options, as bash's no_options does: `--` ends them, `--help` prints
+/// the synopsis, and any other refuses. Returns the words after them, behind the name.
+fn ownOptions(sh: *Shell, argv: []const Bytes) Error!?[]const Bytes {
     assert(argv.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    if (argv.len < 2 or argv[1].len < 2 or argv[1][0] != '-') return argv;
+    if (std.mem.eql(u8, argv[1], "--help")) {
+        try sh.write(1, "getopts: getopts optstring name [arg ...]\n");
+        return null;
+    }
+    if (!std.mem.eql(u8, argv[1], "--")) {
+        builtins.fail(sh, "getopts", "-{c}: invalid option", .{argv[1][1]});
+        sh.usage("getopts: usage: getopts optstring name [arg ...]", .{});
+        return null;
+    }
+    const out = try sh.alloc().alloc(Bytes, argv.len - 1);
+    out[0] = argv[0];
+    @memcpy(out[1..], argv[2..]);
+    return out;
+}
+
+/// `getopts optstring name [arg ...]`.
+pub fn getopts(sh: *Shell, index: u32, all: []const Bytes) Error!?u8 {
+    assert(all.len > 0);
     assert(index < sh.frames.items.len);
+    const argv = try ownOptions(sh, all) orelse return 2;
     if (argv.len < 3) {
         sh.usage("getopts: usage: getopts optstring name [arg ...]", .{});
         return 2;
@@ -104,7 +126,8 @@ pub fn getopts(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const opterr_text = sh.scalar("OPTERR") orelse "1";
     const opterr = !silent and (std.fmt.parseInt(i64, opterr_text, 10) catch 0) != 0;
     const r = try scan(sh, words.items, spec, opterr);
-    try sh.setVar("OPTIND", .{ .value = try a.print("{d}", .{sh.getopt.index}), .getopts = true });
+    const optind = try a.print("{d}", .{sh.env.getopt.index});
+    try sh.setVar("OPTIND", .{ .value = optind, .getopts = true });
     const letter = try a.dupe(u8, &.{r.optopt});
     const c = r.c orelse {
         sh.env.vars.remove("OPTARG");

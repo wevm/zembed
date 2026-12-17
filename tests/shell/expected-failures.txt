@@ -227,10 +227,6 @@ brush/compat/builtins/exit/17 stdout
 brush/compat/builtins/export/22 stdout
 brush/compat/builtins/fc/28 stdout,files
 brush/compat/builtins/fc/29 stdout
-brush/compat/builtins/getopts/43 stdout
-brush/compat/builtins/getopts/44 status,stdout
-brush/compat/builtins/getopts/46 stdout
-brush/compat/builtins/getopts/49 stdout
 brush/compat/builtins/help/2 status
 brush/compat/builtins/help/4 stdout
 brush/compat/builtins/history/14 stdout

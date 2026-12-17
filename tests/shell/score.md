@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7844/8246 (95.1%). Stderr also matches in 7498.
+Matches bash 5.3: 7848/8246 (95.1%). Stderr also matches in 7502.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 7844/8246 (95.1%). Stderr also matches in 7498.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2560 | 2732 | 93.7% | 2398 |
-| brush | 3459 | 3645 | 94.8% | 3315 |
+| brush | 3463 | 3645 | 95.0% | 3319 |
 | agent | 729 | 736 | 99.0% | 727 |
 | utils | 1096 | 1133 | 96.7% | 1058 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 7844/8246 (95.1%). Stderr also matches in 7498.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6621 | 6937 | 95.4% | 6357 |
+| language | 6625 | 6937 | 95.5% | 6361 |
 | process | 311 | 347 | 89.6% | 295 |
 | interactive | 490 | 524 | 93.5% | 429 |
 | filesystem | 263 | 274 | 95.9% | 258 |
@@ -40,7 +40,6 @@ Matches bash 5.3: 7844/8246 (95.1%). Stderr also matches in 7498.
 | utils/fd/basic | 25 | 30 | 83.3% | 25 |
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
 | brush/compat/builtins/builtin | 17 | 21 | 80.9% | 16 |
-| brush/compat/builtins/getopts | 46 | 50 | 92.0% | 46 |
 | brush/compat/callstack | 45 | 49 | 91.8% | 44 |
 | brush/compat/interactive | 8 | 12 | 66.6% | 8 |
 | brush/compat/nameref | 226 | 230 | 98.2% | 224 |
@@ -240,6 +239,7 @@ Matches bash 5.3: 7844/8246 (95.1%). Stderr also matches in 7498.
 | brush/compat/builtins/common | 3 | 3 | 100.0% | 3 |
 | brush/compat/builtins/complete | 50 | 50 | 100.0% | 50 |
 | brush/compat/builtins/exec | 18 | 18 | 100.0% | 16 |
+| brush/compat/builtins/getopts | 50 | 50 | 100.0% | 50 |
 | brush/compat/builtins/hash | 22 | 22 | 100.0% | 22 |
 | brush/compat/builtins/mapfile | 41 | 41 | 100.0% | 41 |
 | brush/compat/builtins/ps4 | 2 | 2 | 100.0% | 1 |
