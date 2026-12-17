@@ -1084,7 +1084,7 @@ pub const Parser = struct {
             return null;
         }
         if (b.kind == .function) {
-            try p.closeFunction();
+            try p.closeFunction(tok.start);
             return p.after(tok);
         }
         switch (tok.tag) {
@@ -1540,15 +1540,17 @@ pub const Parser = struct {
         );
     }
 
-    /// Ends a function definition after its body and the body's redirections.
-    fn closeFunction(p: *Parser) Error!void {
+    /// Ends a function definition after its body and the body's redirections, before the
+    /// token at `end`, which may be a case item's `;;`.
+    fn closeFunction(p: *Parser, end: u32) Error!void {
         assert(p.lex.i <= p.lex.src.len);
+        assert(end <= p.lex.i);
         const b = p.top();
         assert(b.kind == .function);
         try p.commit(b, .end);
         const body = try p.arena.create(Command);
         body.* = b.list.items[0];
-        const end = if (p.peeked) |t| t.start else p.lex.i;
+        assert(end >= b.start);
         const source = std.mem.trim(u8, p.lex.src[b.start..end], " \t\n");
         _ = try p.emit(
             .{ .function = .{ .name = b.name, .body = body, .source = source } },

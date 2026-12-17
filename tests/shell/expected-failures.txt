@@ -24,7 +24,6 @@ oils/ble-features/1 stdout
 oils/ble-features/2 stdout
 oils/ble-features/3 stdout
 oils/ble-features/4 stdout
-oils/ble-idioms/18 stdout
 oils/ble-idioms/22 stdout
 oils/ble-idioms/23 status,stdout
 oils/ble-unset/1 stdout
