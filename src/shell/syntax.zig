@@ -1625,11 +1625,31 @@ pub const Parser = struct {
         return null;
     }
 
+    /// Takes the next token of a `for` clause. A word after the value of an alias that ends
+    /// in a blank expands, as bash's alias expansion checks every such word.
+    fn takeAliased(p: *Parser) Error!Token {
+        assert(p.lex.i <= p.lex.src.len);
+        var tok = try p.take();
+        // The first word of an alias's value stands where the alias did, so it expands too.
+        var again = false;
+        var n: u32 = 0;
+        while (n < 64) : (n += 1) {
+            const blank = p.alias_next and tok.start >= p.alias_after;
+            if (tok.tag != .word or !(blank or again)) return tok;
+            if (blank) p.alias_next = false;
+            if (!try p.expandAlias(tok)) return tok;
+            again = true;
+            tok = try p.take();
+        }
+        assert(n == 64);
+        return tok;
+    }
+
     /// Reads `for NAME [in WORDS]` or `for ((A; B; C))` up to `do`, then opens the body.
     fn openFor(p: *Parser, tok: Token) Error!?Done {
         assert(p.lex.i <= p.lex.src.len);
         assert(p.lex.line > 0);
-        const name = try p.take();
+        const name = try p.takeAliased();
         var b: Block = .{
             .kind = .for_body,
             .line = tok.line,
@@ -1650,12 +1670,12 @@ pub const Parser = struct {
             if (name.tag != .word) return p.fail(name);
             b.name = name.text;
         }
-        var t = try p.take();
+        var t = try p.takeAliased();
         while (t.tag == .newline) t = try p.take();
         if (!b.arith_for and reserved(t, "in")) {
             var words: std.ArrayList(Word) = .empty;
-            t = try p.take();
-            while (t.tag == .word) : (t = try p.take()) {
+            t = try p.takeAliased();
+            while (t.tag == .word) : (t = try p.takeAliased()) {
                 try words.append(p.arena, .{ .raw = t.text, .line = t.line });
                 assert(words.items.len > 0);
             }
