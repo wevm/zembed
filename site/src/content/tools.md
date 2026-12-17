@@ -102,3 +102,7 @@ precondition(result.output == [.text("42")])
 ```
 
 The host reads `21`, and the script prints the quote, `42`.
+
+> **One grant per caller**
+>
+> A host call, a JavaScript guest, a shell script and a Python source each run with the grants of the view that started them, so no tool widens another's access.
