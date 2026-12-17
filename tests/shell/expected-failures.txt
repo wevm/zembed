@@ -283,8 +283,6 @@ brush/compat/line_continuation/0 status,stdout
 brush/compat/line_continuation/3 status,stdout
 brush/compat/nameref/20 stdout
 brush/compat/nameref/185 stdout
-brush/compat/nameref/227 stdout
-brush/compat/nameref/228 stdout
 brush/compat/options/functrace/11 stdout
 brush/compat/options/functrace/22 stdout
 brush/compat/options/inherit-errexit/1 status,stdout

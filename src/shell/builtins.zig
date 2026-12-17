@@ -2012,6 +2012,13 @@ fn declareOne(
         _ = sh.env.vars.swapGlobal(name);
     };
     const target = if (at.on.nameref or at.off.nameref) name else sh.target(name);
+    // export and readonly refuse a nameref to an element, and their status stays 0.
+    const to_element = !(at.on.nameref or at.off.nameref) and sh.resolveRef(name).key != null;
+    if (to_element and eq == null and (eql(builtin, "export") or eql(builtin, "readonly"))) {
+        const ref = sh.resolveRef(name);
+        fail(sh, builtin, "`{s}[{s}]': not a valid identifier", .{ ref.name, ref.key.? });
+        return 0;
+    }
     const v = try sh.env.vars.ensure(target);
     if (v.attrs.readonly and (eq != null or at.off.readonly)) {
         // bash's `export` and `readonly` report an assignment error as an assignment does.
