@@ -4035,10 +4035,19 @@ pub const Shell = struct {
         var next: i64 = 0;
         if (v.value == .indexed and v.value.indexed.items.len > 0)
             next = v.value.indexed.items[v.value.indexed.items.len - 1].key + 1;
+        const subscripted = for (values) |item| {
+            if (item.key != null) break true;
+        } else false;
         var k: u32 = 0;
         while (k < values.len) : (k += 1) {
             const item = values[k];
             if (v.value == .assoc) {
+                // Pairs without subscripts are key and value only when no element has one.
+                if (item.key == null and subscripted) {
+                    const msg = "{s}: {s}: must use subscript when assigning associative array";
+                    sh.report(msg, .{ name, item.value });
+                    return error.Readonly;
+                }
                 const key = item.key orelse blk: {
                     k += 1;
                     break :blk item.value;
@@ -4050,8 +4059,8 @@ pub const Shell = struct {
                 };
                 // `[k]+=w` appends to the element, as in an indexed array.
                 const adds = item.append and item.key != null;
-                const old = if (!adds) "" else pairValue(prior, key) orelse
-                    try sh.current(a, name, key);
+                const old = if (!adds) "" else if (!append) pairValue(prior, key) orelse
+                    "" else try sh.current(a, name, key);
                 const joined = try std.mem.concat(a, u8, &.{ old, value });
                 try sh.env.vars.setKey(v, key, try sh.transform(v.attrs, joined));
                 continue;
