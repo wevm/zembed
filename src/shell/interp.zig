@@ -947,10 +947,11 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         const tree = sh.tree orelse return null;
         const full = sh.resolve(a, path) catch return null;
-        const system = for ([_]Bytes{ "/", "/dev", "/dev/null", "/dev/full", "/tmp", "/usr" }) |p| {
+        const fixed = [_]Bytes{ "/", "/dev", "/dev/null", "/dev/full", "/tmp", "/usr", "/bin" };
+        const system = for (fixed ++ [_]Bytes{"/usr/bin"}) |p| {
             if (std.mem.eql(u8, full, p)) break true;
         } else false;
-        if (system) return sh.stat(a, full);
+        if (system or sh.systemUtility(full)) return sh.stat(a, full);
         return tree.apply(sh.access_(), .{ .op = .lstat, .path = full }) catch null;
     }
 
@@ -1003,16 +1004,30 @@ pub const Shell = struct {
         const tree = sh.tree orelse return null;
         const full = sh.resolve(a, path) catch return null;
         // The system directories exist outside the volume, as on the machine bash ran on.
-        for ([_]Bytes{ "/", "/dev", "/tmp", "/usr" }) |dir| if (std.mem.eql(u8, full, dir)) {
+        const system = [_]Bytes{ "/", "/dev", "/tmp", "/usr", "/bin", "/usr/bin" };
+        for (system) |dir| if (std.mem.eql(u8, full, dir)) {
             const sticky: u32 = if (std.mem.eql(u8, dir, "/tmp")) 0o1777 else 0o755;
             const mode = files.mode_directory | sticky;
             return .{ .whole = true, .meta = .{ .mode = mode, .nlink = 2 } };
         };
+        // Each utility the shell provides is an executable file in /bin and /usr/bin.
+        if (sh.systemUtility(full)) return .{ .meta = .{ .mode = 0o100755, .nlink = 1 } };
         if (std.mem.eql(u8, full, "/dev/null") or std.mem.eql(u8, full, "/dev/full")) return .{};
         var reply = tree.apply(sh.access_(), .{ .op = .stat, .path = full }) catch return null;
         // The directory that stands for `/tmp` shows /tmp's sticky mode.
         if (sh.tmp.len > 0 and std.mem.eql(u8, full, sh.tmp)) reply.meta.mode |= 0o1777;
         return reply;
+    }
+
+    /// Whether `full` names a utility the shell provides in /bin or /usr/bin.
+    fn systemUtility(sh: *const Shell, full: Bytes) bool {
+        assert(full.len <= max_len);
+        assert(sh.hidden.len <= max_len);
+        const base = for ([_]Bytes{ "/bin/", "/usr/bin/" }) |dir| {
+            if (std.mem.startsWith(u8, full, dir)) break full[dir.len..];
+        } else return false;
+        if (base.len == 0 or std.mem.findScalar(u8, base, '/') != null) return false;
+        return sh.provides(base);
     }
 
     pub fn exists(sh: *Shell, a: Allocator, path: Bytes) bool {
@@ -4535,10 +4550,7 @@ pub const Shell = struct {
         assert(std.mem.findScalar(u8, argv[0], '/') != null);
         const a = sh.alloc();
         const name = argv[0];
-        // The system directories that hold the shell's utilities are directories too.
-        const full = try sh.resolve(a, name);
-        const system = std.mem.eql(u8, full, "/bin") or std.mem.eql(u8, full, "/usr/bin");
-        if (system or sh.isDir(a, name)) {
+        if (sh.isDir(a, name)) {
             sh.report("{s}: Is a directory", .{name});
             return sh.finish(126);
         }
@@ -4546,7 +4558,8 @@ pub const Shell = struct {
             sh.report("{s}: Permission denied", .{name});
             return sh.finish(126);
         };
-        if (sh.exists(a, name)) {
+        const full = try sh.resolve(a, name);
+        if (!sh.systemUtility(full) and sh.exists(a, name)) {
             const args = try a.alloc(Bytes, argv.len);
             assert(args.len == argv.len);
             @memcpy(args, argv);
