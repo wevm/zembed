@@ -1162,7 +1162,8 @@ fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
         const all = isAll(key) and !spec.indirect;
         if (v.array or all) return one(e.a, try e.a.print("{d}", .{v.list.len}));
         const s: Bytes = if (v.list.len > 0) v.list[0] else "";
-        return one(e.a, try e.a.print("{d}", .{chars(s)}));
+        const n: u32 = if (byteLocale(e.sh)) @intCast(s.len) else chars(s);
+        return one(e.a, try e.a.print("{d}", .{n}));
     }
     if (spec.op.len == 0) return v;
     assert(spec.op.len != 0);
@@ -1182,6 +1183,19 @@ fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
 }
 
 /// Counts the UTF-8 characters of `s`, each invalid byte as one.
+/// Whether LC_ALL, LC_CTYPE or LANG, the first one set and not empty, names the C or POSIX
+/// locale, where bash counts bytes instead of UTF-8 characters.
+fn byteLocale(sh: *Shell) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
+    for ([_]Bytes{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
+        const v = sh.scalar(name) orelse continue;
+        if (v.len == 0) continue;
+        return std.mem.eql(u8, v, "C") or std.mem.eql(u8, v, "POSIX");
+    }
+    return false;
+}
+
 pub fn chars(s: Bytes) u32 {
     assert(s.len <= max_len);
     var n: u32 = 0;

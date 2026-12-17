@@ -70,7 +70,6 @@ oils/sh-usage/16 stdout,files
 oils/toysh-posix/21 status,stdout
 oils/var-op-bash/2 stdout
 oils/var-op-bash/26 stdout
-oils/var-op-len/8 stdout
 oils/var-op-patsub/19 stdout
 oils/var-op-patsub/23 stdout
 oils/var-ref/19 stdout
