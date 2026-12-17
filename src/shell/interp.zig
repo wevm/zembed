@@ -4232,15 +4232,21 @@ pub const Shell = struct {
         while (k < words.len and assignEq(words[k].raw) != null) k += 1;
         assert(k <= words.len);
         const rest = words[k..];
-        const declaration = rest.len > 0 and builtins.declaration_names.has(rest[0].raw) and
-            !sh.env.functions.contains(rest[0].raw);
+        // In POSIX mode `command` passes a declaration builtin its assignment words whole.
+        var lead: u32 = 0;
+        if (sh.env.options.posix and !sh.env.functions.contains("command")) {
+            while (lead < rest.len and std.mem.eql(u8, rest[lead].raw, "command")) lead += 1;
+        }
+        const decl = rest[@min(lead, rest.len)..];
+        const declaration = decl.len > 0 and builtins.declaration_names.has(decl[0].raw) and
+            !sh.env.functions.contains(decl[0].raw);
         const aliased = rest.len > 0 and std.mem.eql(u8, rest[0].raw, "alias") and
             !sh.env.functions.contains("alias");
         const operands = if (aliased) try sh.aliasArrays(x.subs.items, rest) else rest;
-        const argv = if (declaration)
-            try builtins.declarationArgs(sh, x.subs.items, operands)
-        else
-            try expand.argFields(sh, sh.alloc(), x.subs.items, operands);
+        const argv = if (declaration) try std.mem.concat(sh.alloc(), Bytes, &.{
+            try expand.argFields(sh, sh.alloc(), x.subs.items, rest[0..lead]),
+            try builtins.declarationArgs(sh, x.subs.items, decl),
+        }) else try expand.argFields(sh, sh.alloc(), x.subs.items, operands);
         sh.execAt(index).argv = argv;
         // Without a command, the assignments happen before the redirections, so a failed
         // redirection keeps them and an expansion error stops before opening a file.

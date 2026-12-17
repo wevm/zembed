@@ -3027,7 +3027,13 @@ fn forwardDecl(sh: *Shell, argv: []const Bytes) Error!void {
     var raws: std.ArrayList(interp.Decl) = .empty;
     // bash parses `a=(x y)` after `builtin` or `command` as a syntax error, never as an array.
     for (argv[1..]) |f| if (Shell.assignEq(f)) |eq| if (!isCompound(f[eq + 1 ..])) {
-        try raws.append(sh.alloc(), .{ .raw = f, .value = f[eq + 1 ..], .quoted = true });
+        // An assignment word that POSIX mode passed whole keeps its value expanded up front.
+        const kept = declOf(sh, f) orelse interp.Decl{
+            .raw = f,
+            .value = f[eq + 1 ..],
+            .quoted = true,
+        };
+        try raws.append(sh.alloc(), kept);
     };
     sh.decl = raws.items;
 }
