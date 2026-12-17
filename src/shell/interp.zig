@@ -810,10 +810,19 @@ pub const Shell = struct {
     fn reportSyntax(sh: *Shell, kind: anytype, comptime fmt: []const u8, args: anytype) void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
+        const a = sh.alloc();
+        if (sh.env.options.interactive and kind == .source) {
+            // A file an interactive shell sources reads without `interactive`, so bash's
+            // parser_error names the file and the line.
+            const message = a.print(fmt, args) catch return;
+            const file = sh.currentFile();
+            const line = .{ sh.env.arg0, file, sh.line, message };
+            const text = a.print("{s}: {s}: line {d}: {s}\n", line);
+            return sh.write(2, text catch return) catch {};
+        }
         if (!(sh.env.mode_c and kind == .main) or sh.env.options.interactive) {
             return sh.report(fmt, args);
         }
-        const a = sh.alloc();
         const message = a.print(fmt, args) catch return;
         const text = a.print("{s}: -c: line {d}: {s}\n", .{ sh.env.arg0, sh.line, message });
         sh.write(2, text catch return) catch {};
