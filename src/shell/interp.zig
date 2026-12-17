@@ -383,6 +383,8 @@ const Program = struct {
     err: bool = false,
     /// A RETURN trap, which runs no RETURN trap inside itself.
     ret: bool = false,
+    /// The EXIT trap, whose bare `exit` keeps the status from before it.
+    on_exit: bool = false,
     /// A sourced file ran its RETURN trap and ends.
     returned: bool = false,
     /// `eval` text, which goes on with its next line after an error that drops the rest of a
@@ -2317,6 +2319,7 @@ pub const Shell = struct {
         defer sh.gpa.free(trap);
         try sh.pushTrap(trap);
         assert(sh.topFrame().kind == .program);
+        sh.topFrame().kind.program.on_exit = true;
         return true;
     }
 
@@ -2489,7 +2492,9 @@ pub const Shell = struct {
         if (sh.env.traps[0]) |trap| {
             sh.env.traps[0] = null;
             defer sh.gpa.free(trap);
-            return sh.pushTrap(trap);
+            try sh.pushTrap(trap);
+            sh.topFrame().kind.program.on_exit = true;
+            return;
         }
         return sh.pop();
     }

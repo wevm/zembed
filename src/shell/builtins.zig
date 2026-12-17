@@ -891,8 +891,34 @@ fn exit(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const ops = if (argv.len > 1 and eql(argv[1], "--")) argv[1..] else argv;
     if (ops.len > 2) return tooMany(sh, "exit");
     sh.status = statusArg(sh, "exit", ops) orelse 2;
+    if (ops.len < 2) if (trapStatus(sh)) |saved| {
+        sh.status = saved;
+    };
     if (sh.env.options.interactive and sh.topLevel()) try sh.write(2, "exit\n");
     sh.unwind = .{ .kind = .exit };
+    return null;
+}
+
+/// The status from before the running trap, which a bare `exit` returns: in the EXIT trap at
+/// any depth, and in another trap but DEBUG outside a function it calls (exit.def,
+/// get_exitstat).
+fn trapStatus(sh: *Shell) ?u8 {
+    assert(sh.frames.items.len <= interp.max_frames);
+    var called = false;
+    var k = sh.frames.items.len;
+    while (k > 0) {
+        k -= 1;
+        switch (sh.frames.items[k].kind) {
+            .call => called = true,
+            .program => |p| if (p.kind == .trap) {
+                if (p.on_exit) return p.status;
+                if (p.debug or called) return null;
+                return p.status;
+            },
+            else => {},
+        }
+    }
+    assert(k == 0);
     return null;
 }
 
