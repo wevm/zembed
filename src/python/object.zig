@@ -367,6 +367,26 @@ pub fn plainInstanceAttr(vm: *Vm, obj: Value, key: Value) Err!?Plain {
     return .{ .cls = cls, .at = at };
 }
 
+/// Where `obj.key = value` lands when attribute assignment writes an existing entry of the
+/// instance dict: the object's class and the entry's position. Null when a `__setattr__` in
+/// Python or a data descriptor of that name would take the store, or the dict lacks the key.
+/// The answer holds while `vm.attr_epoch` stands.
+pub fn plainInstanceStore(vm: *Vm, obj: Value, key: Value) Err!?Plain {
+    if (!obj.isRef() or vm.heap.kind(obj.asRef()) != .instance) return null;
+    const cls = classOf(vm, obj);
+    if (isBuiltinClass(vm, cls)) return null;
+    if (try lookupClass(vm, cls, vm.name(.__setattr__))) |h| if (!isKind(vm, h, .native)) return null;
+    if (try lookupClass(vm, cls, key)) |a| {
+        if (isKind(vm, a, .property) or slots.isMember(vm, a) or try isDataDescriptor(vm, a)) return null;
+    }
+    if (std.mem.eql(u8, text.slice(vm, key), "__dict__")) return null;
+    const d = instanceDict(vm, obj) orelse return null;
+    if (vm.heap.kind(d) != .dict) return null;
+    const at = try coll.dictIndex(vm, d, key) orelse return null;
+    if (coll.entries(vm, d)[at * 3 + 1] != key) return null;
+    return .{ .cls = cls, .at = at };
+}
+
 /// `object.__getattribute__`: data descriptors, the instance dict, then other class
 /// attributes. Unlike attribute access, it does not call `__getattr__`.
 pub fn genericGetAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {

@@ -925,7 +925,7 @@ pub const Vm = struct {
             const arg: u32 = if (op.hasArg()) code.readArg(r.bytes, r.pc) else 0;
             const next = r.pc + op.size();
             const cost: u64 = switch (op) {
-                .binary_op, .inplace_op, .compare_op, .for_iter, .binary_subscr, .store_subscr, .load_attr => 2,
+                .binary_op, .inplace_op, .compare_op, .for_iter, .binary_subscr, .store_subscr, .load_attr, .store_attr => 2,
                 else => 1,
             };
             if (fuel >= cost) {
@@ -991,6 +991,11 @@ pub const Vm = struct {
                 r.locals[arg] = vals[r.s];
             },
             .jump => return arg,
+            .store_attr => {
+                const slot = vm.cachedStore(vals[r.s - 1], r.code, r.pc) orelse return null;
+                slot.* = vals[r.s - 2];
+                r.s -= 2;
+            },
             .load_attr => {
                 const v = vm.cachedAttr(vals[r.s - 1], r.code, r.pc) orelse return null;
                 vals[r.s - 1] = v;
@@ -1478,7 +1483,16 @@ pub const Vm = struct {
                 try vm.rememberAttr(vm.peek(1), key, c, pc);
                 try vm.dispatch(1, object.getAttr(vm, vm.peek(1), key), next, pc);
             },
-            .store_attr => try vm.dispatchVoid(2, object.setAttr(vm, vm.peek(1), vm.nameAt(c, arg), vm.peek(2)), next),
+            .store_attr => {
+                const key = vm.nameAt(c, arg);
+                const obj = vm.peek(1);
+                try vm.dispatchVoid(2, object.setAttr(vm, obj, key, vm.peek(2)), next);
+                // After the store the key is in the dict, so the next store at this site can
+                // write the entry in place. A store that raised or ran Python leaves no site.
+                if (vm.roots.frame == frame and vm.frameInt(frame, F.pc) == next and !vm.unwinding) {
+                    try vm.rememberStore(obj, key, c, pc);
+                }
+            },
             .delete_attr => try vm.dispatchVoid(1, object.delAttr(vm, vm.peek(1), vm.nameAt(c, arg)), next),
             .load_method => try vm.loadMethod(vm.nameAt(c, arg), next, pc),
             .binary_op, .inplace_op => {
@@ -1869,6 +1883,35 @@ pub const Vm = struct {
     fn rememberAttr(vm: *Vm, obj: Value, key: Value, c: u32, pc: u32) Err!void {
         const epoch = vm.attr_epoch;
         const plain = try object.plainInstanceAttr(vm, obj, key) orelse return;
+        if (vm.attr_epoch != epoch) return;
+        vm.attrSite(c, pc).* = .{ .epoch = epoch, .code = c, .pc = pc, .key = key, .cls = plain.cls, .at = plain.at };
+    }
+
+    /// The value slot of the instance attribute a `store_attr` at `pc` wrote before, when the
+    /// object has the same class, no class dict changed, and its dict holds the same key there.
+    fn cachedStore(vm: *Vm, obj: Value, c: u32, pc: u32) ?*Value {
+        const e = vm.attrSite(c, pc);
+        if (e.epoch != vm.attr_epoch or e.code != c or e.pc != pc) return null;
+        if (!obj.isRef()) return null;
+        const off = obj.asRef();
+        const hd = vm.heap.header(off);
+        if (hd.kind != .instance or hd.cls != e.cls) return null;
+        const d = vm.heap.field(off, 0).*;
+        if (!d.isRef() or vm.heap.kind(d.asRef()) != .dict) return null;
+        const entries = coll.entries(vm, d.asRef());
+        if (e.at * 3 + 2 >= entries.len) return null;
+        if (entries[e.at * 3 + 1] != e.key) return null;
+        return &entries[e.at * 3 + 2];
+    }
+
+    /// Record the entry a `store_attr` at `pc` wrote. A site whose entry is live but missed,
+    /// as stores that insert a new key into each fresh instance do, keeps its entry, so such
+    /// stores pay for the lookup once per epoch, not once per store.
+    fn rememberStore(vm: *Vm, obj: Value, key: Value, c: u32, pc: u32) Err!void {
+        const epoch = vm.attr_epoch;
+        const e = vm.attrSite(c, pc);
+        if (e.epoch == epoch and e.code == c and e.pc == pc) return;
+        const plain = try object.plainInstanceStore(vm, obj, key) orelse return;
         if (vm.attr_epoch != epoch) return;
         vm.attrSite(c, pc).* = .{ .epoch = epoch, .code = c, .pc = pc, .key = key, .cls = plain.cls, .at = plain.at };
     }
