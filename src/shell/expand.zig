@@ -908,7 +908,17 @@ fn paramAt(e: *Expander, index: u32) *ParamTask {
 fn operand(e: *Expander, raw: Bytes, target: u32, dq: bool) Error!void {
     assert(e.tasks.items.len <= max_tasks);
     assert(raw.len <= max_len);
-    const task: WordTask = .{ .raw = raw, .dq = false, .base = dq, .out = target, .operand = !dq };
+    // An unquoted operand in an assignment's value expands a tilde after each colon too.
+    const root = e.tasks.items[0];
+    const assign = !dq and root == .word and root.word.assign;
+    const task: WordTask = .{
+        .raw = raw,
+        .dq = false,
+        .base = dq,
+        .out = target,
+        .operand = !dq,
+        .assign = assign,
+    };
     try e.push(.{ .word = task });
 }
 

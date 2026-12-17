@@ -67,7 +67,6 @@ oils/sh-options/9 stdout
 oils/sh-options/20 stdout,files
 oils/sh-usage/15 stdout
 oils/sh-usage/16 stdout,files
-oils/tilde/11 stdout
 oils/toysh-posix/21 status,stdout
 oils/var-op-bash/2 stdout
 oils/var-op-bash/26 stdout
