@@ -41,7 +41,13 @@ The loader requires each file's case count to equal its golden's, so a misread f
 
 ## Groups
 
-`groups.txt` names the cases left out of the denominator. 33 need a pseudo-terminal, and 26 have bash output that is not reproducible (process ids, clock times, `$RANDOM`, races, a host's free disk blocks). `score.md` lists each one with its reason. Every other case counts toward "matches bash 5.3: N/M".
+`groups.txt` names the cases left out of the denominator, each for one of these reasons. `score.md` lists each case with its reason, and every other case counts toward "matches bash 5.3: N/M".
+
+- **Terminal.** 33 need a pseudo-terminal.
+- **Not reproducible.** 28 have bash output that no rerun reproduces: process ids, clock times, `$RANDOM`, races, a host's free disk blocks, or the recording machine's `/usr/bin` and `env` binary.
+- **Recording machine.** 1 runs `sh`, which is dash on the recording machine.
+- **GPL text.** 1 prints GNU coreutils' GPL help text, which the project does not embed.
+- **BSD only.** 2 record BSD `tail -r`. The shell's tail follows GNU, so they stay in the macOS recordings.
 
 The same file labels the counted cases with categories, which the score reports apart:
 

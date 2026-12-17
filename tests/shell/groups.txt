@@ -1,9 +1,10 @@
 # Groups of the shell conformance cases. tools/shellspec.zig reads this file.
 #
 # The target is bash 5.3 itself. Every case counts toward "matches bash 5.3: N/M" except the
-# ones a `[skip]` section names: bash's own result is not reproducible, the case needs a real
-# terminal, or it records BSD behavior where GNU wins. score.md lists each skipped case with
-# its reason.
+# ones a `[skip]` section names, for a reason the Groups section of README.md allows: bash's
+# own result is not reproducible, the case needs a real terminal, the recording machine's dash
+# or GPL help text decides it, or it records BSD behavior where GNU wins. score.md lists each
+# skipped case with its reason.
 #
 # A section header is `[skip] REASON` or `[category NAME] REASON`. Each rule under it is one
 # of:
@@ -66,6 +67,19 @@ utils/stat/basic/11
 [skip] BSD only: GNU tail has no -r, and GNU wins
 utils/tail/basic/7
 utils/tail/basic/8
+
+# The recording machine's /usr/bin listing decides compgen's command names, and its env
+# binary's bytes decide what the case prints.
+[skip] nondeterministic in bash itself: the recording machine's /usr/bin and its env binary
+brush/compat/builtins/compgen/35
+brush/compat/path_search/3
+
+[skip] needs GNU coreutils' GPL help text, which the project does not embed
+brush/compat/builtins/command/9
+
+# `sh` on the recording machine is dash, so the case records dash's behavior, not bash's.
+[skip] specific to the recording machine, whose /bin/sh is dash
+brush/compat/redirection/34
 
 [category interactive] interactive shell features without a terminal: -i, prompts, history, completion, line editing, select
 oils/interactive/*

@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8235/8244 (99.8%). Stderr also matches in 7891.
+Matches bash 5.3: 8238/8238 (100.0%). Stderr also matches in 7894.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,32 +8,25 @@ Matches bash 5.3: 8235/8244 (99.8%). Stderr also matches in 7891.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2726 | 2730 | 99.8% | 2559 |
-| brush | 3641 | 3645 | 99.8% | 3503 |
+| oils | 2730 | 2730 | 100.0% | 2563 |
+| brush | 3641 | 3641 | 100.0% | 3503 |
 | agent | 736 | 736 | 100.0% | 734 |
-| utils | 1132 | 1133 | 99.9% | 1095 |
+| utils | 1131 | 1131 | 100.0% | 1094 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6929 | 6937 | 99.8% | 6673 |
-| interactive | 521 | 522 | 99.8% | 457 |
 | external | 164 | 164 | 100.0% | 164 |
 | filesystem | 274 | 274 | 100.0% | 269 |
+| interactive | 521 | 521 | 100.0% | 457 |
+| language | 6932 | 6932 | 100.0% | 6676 |
 | process | 347 | 347 | 100.0% | 328 |
 
 ## Source files by failures
 
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils/glob | 36 | 39 | 92.3% | 35 |
-| brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
-| brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
-| brush/compat/path_search | 15 | 16 | 93.7% | 15 |
-| brush/compat/redirection | 47 | 48 | 97.9% | 44 |
-| oils/builtin-read | 63 | 64 | 98.4% | 63 |
-| utils/tail/fuzz | 0 | 1 | 0.0% | 0 |
 | agent/cd-chains | 16 | 16 | 100.0% | 16 |
 | agent/control | 25 | 25 | 100.0% | 25 |
 | agent/files | 52 | 52 | 100.0% | 52 |
@@ -76,7 +69,9 @@ Matches bash 5.3: 8235/8244 (99.8%). Stderr also matches in 7891.
 | brush/compat/builtins/caller | 6 | 6 | 100.0% | 5 |
 | brush/compat/builtins/cd | 17 | 17 | 100.0% | 17 |
 | brush/compat/builtins/colon | 1 | 1 | 100.0% | 1 |
+| brush/compat/builtins/command | 45 | 45 | 100.0% | 45 |
 | brush/compat/builtins/common | 3 | 3 | 100.0% | 3 |
+| brush/compat/builtins/compgen | 73 | 73 | 100.0% | 72 |
 | brush/compat/builtins/complete | 50 | 50 | 100.0% | 50 |
 | brush/compat/builtins/declare | 156 | 156 | 100.0% | 156 |
 | brush/compat/builtins/dot | 16 | 16 | 100.0% | 15 |
@@ -159,12 +154,14 @@ Matches bash 5.3: 8235/8244 (99.8%). Stderr also matches in 7891.
 | brush/compat/options/shopt-lastpipe | 1 | 1 | 100.0% | 1 |
 | brush/compat/options/shopt-login_shell | 3 | 3 | 100.0% | 3 |
 | brush/compat/options/shopt-nullglob | 14 | 14 | 100.0% | 14 |
+| brush/compat/path_search | 15 | 15 | 100.0% | 15 |
 | brush/compat/patterns/filename_expansion | 46 | 46 | 100.0% | 45 |
 | brush/compat/patterns/patterns | 18 | 18 | 100.0% | 18 |
 | brush/compat/piped_script | 18 | 18 | 100.0% | 18 |
 | brush/compat/pipeline | 23 | 23 | 100.0% | 22 |
 | brush/compat/process | 1 | 1 | 100.0% | 1 |
 | brush/compat/prompt | 37 | 37 | 100.0% | 37 |
+| brush/compat/redirection | 47 | 47 | 100.0% | 44 |
 | brush/compat/signals | 52 | 52 | 100.0% | 46 |
 | brush/compat/simple_commands | 10 | 10 | 100.0% | 10 |
 | brush/compat/special_parameters | 39 | 39 | 100.0% | 39 |
@@ -222,6 +219,7 @@ Matches bash 5.3: 8235/8244 (99.8%). Stderr also matches in 7891.
 | oils/builtin-misc | 7 | 7 | 100.0% | 5 |
 | oils/builtin-printf | 63 | 63 | 100.0% | 63 |
 | oils/builtin-process | 24 | 24 | 100.0% | 23 |
+| oils/builtin-read | 64 | 64 | 100.0% | 64 |
 | oils/builtin-set | 24 | 24 | 100.0% | 20 |
 | oils/builtin-special | 12 | 12 | 100.0% | 12 |
 | oils/builtin-times | 1 | 1 | 100.0% | 1 |
@@ -251,6 +249,7 @@ Matches bash 5.3: 8235/8244 (99.8%). Stderr also matches in 7891.
 | oils/fatal-errors | 5 | 5 | 100.0% | 5 |
 | oils/for-expr | 9 | 9 | 100.0% | 9 |
 | oils/func-parsing | 15 | 15 | 100.0% | 13 |
+| oils/glob | 39 | 39 | 100.0% | 38 |
 | oils/glob-bash | 8 | 8 | 100.0% | 8 |
 | oils/globignore | 18 | 18 | 100.0% | 18 |
 | oils/globstar | 5 | 5 | 100.0% | 5 |
@@ -387,7 +386,8 @@ Matches bash 5.3: 8235/8244 (99.8%). Stderr also matches in 7891.
 | utils/stat/basic | 9 | 9 | 100.0% | 9 |
 | utils/sum/basic | 21 | 21 | 100.0% | 21 |
 | utils/tac/fuzz | 1 | 1 | 100.0% | 1 |
-| utils/tail/basic | 11 | 11 | 100.0% | 11 |
+| utils/tail/basic | 9 | 9 | 100.0% | 9 |
+| utils/tail/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/tail/gen | 6 | 6 | 100.0% | 6 |
 | utils/tee/basic | 10 | 10 | 100.0% | 10 |
 | utils/timeout/basic | 11 | 11 | 100.0% | 10 |
@@ -426,6 +426,8 @@ Matches bash 5.3: 8235/8244 (99.8%). Stderr also matches in 7891.
 - `brush/compat/arguments/40`: needs a real terminal (a pseudo-terminal in the recording)
 - `brush/compat/arguments/41`: needs a real terminal (a pseudo-terminal in the recording)
 - `brush/compat/background_jobs/17`: needs a real terminal (a pseudo-terminal in the recording)
+- `brush/compat/builtins/command/9`: needs GNU coreutils' GPL help text, which the project does not embed
+- `brush/compat/builtins/compgen/35`: nondeterministic in bash itself: the recording machine's /usr/bin and its env binary
 - `brush/compat/builtins/history/1`: needs a real terminal (a pseudo-terminal in the recording)
 - `brush/compat/builtins/history/2`: needs a real terminal (a pseudo-terminal in the recording)
 - `brush/compat/builtins/history/3`: needs a real terminal (a pseudo-terminal in the recording)
@@ -457,7 +459,9 @@ Matches bash 5.3: 8235/8244 (99.8%). Stderr also matches in 7891.
 - `brush/compat/interactive/23`: needs a real terminal (a pseudo-terminal in the recording)
 - `brush/compat/interactive/24`: needs a real terminal (a pseudo-terminal in the recording)
 - `brush/compat/options/set-e/144`: nondeterministic in bash itself: process ids, clock, $RANDOM, timing
+- `brush/compat/path_search/3`: nondeterministic in bash itself: the recording machine's /usr/bin and its env binary
 - `brush/compat/prompt/8`: nondeterministic in bash itself: process ids, clock, $RANDOM, timing
+- `brush/compat/redirection/34`: specific to the recording machine, whose /bin/sh is dash
 - `brush/compat/signals/52`: needs a real terminal (a pseudo-terminal in the recording)
 - `brush/compat/signals/53`: needs a real terminal (a pseudo-terminal in the recording)
 - `brush/compat/signals/54`: needs a real terminal (a pseudo-terminal in the recording)
@@ -468,3 +472,5 @@ Matches bash 5.3: 8235/8244 (99.8%). Stderr also matches in 7891.
 - `utils/stat/basic/9`: nondeterministic in bash itself: the host file system's free blocks and inodes
 - `utils/stat/basic/10`: nondeterministic in bash itself: the host file system's free blocks and inodes
 - `utils/stat/basic/11`: nondeterministic in bash itself: the host file system's free blocks and inodes
+- `utils/tail/basic/7`: BSD only: GNU tail has no -r, and GNU wins
+- `utils/tail/basic/8`: BSD only: GNU tail has no -r, and GNU wins
