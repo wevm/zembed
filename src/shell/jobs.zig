@@ -397,7 +397,7 @@ pub fn mkfifo(sh: *Shell, argv: []const Bytes) Error!u8 {
 /// The pipe whose read end `in` is.
 fn pipeOf(in: *interp.In) *Pipe {
     assert(in.shared);
-    const pipe: *Pipe = @fieldParentPtr("in", in);
+    const pipe: *Pipe = @alignCast(@fieldParentPtr("in", in));
     assert(pipe.out.shared);
     return pipe;
 }

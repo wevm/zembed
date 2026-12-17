@@ -59,6 +59,12 @@ pub const Out = struct {
     failed: bool = false,
     /// The `strerror` text of the failed write.
     reason: Bytes = "No space left on device",
+    /// The pipe's reader stops after this many lines, or bytes with `stop_bytes`, as
+    /// `head` does, and where in `data` it stops once the pipe holds that much.
+    stop_count: ?u64 = null,
+    stop_bytes: bool = false,
+    stop_at: ?u32 = null,
+    stop_lines: u64 = 0,
 };
 
 /// The long options bash accepts at invocation.
@@ -734,6 +740,10 @@ pub const Shell = struct {
             .discard => {},
             .full => o.failed = true,
             .capture => {
+                if (o.stop_count != null) if (readerGone(o, bytes)) |room| {
+                    try o.data.appendSlice(sh.gpa, bytes[0..room]);
+                    return sh.brokePipe(o);
+                };
                 if (o.pipe and o.data.items.len + bytes.len > pipe_limit) {
                     // The reader takes what the pipe holds, and the rest raises SIGPIPE.
                     const room = pipe_limit -| o.data.items.len;
@@ -752,6 +762,48 @@ pub const Shell = struct {
                 },
             },
         }
+    }
+
+    /// The bytes of a write a pipe takes before it breaks, or null when it takes all. A
+    /// reader that stops, as `head` does, reads in 8 KiB blocks and leaves when it has its
+    /// part, and the pipe then holds 64 KiB more until the next write breaks it.
+    fn readerGone(o: *Out, bytes: Bytes) ?u32 {
+        assert(o.stop_count != null);
+        assert(o.data.items.len <= std.math.maxInt(u32));
+        const base: u32 = @intCast(o.data.items.len);
+        const n = o.stop_count.?;
+        if (o.stop_at == null and o.stop_bytes and base + bytes.len >= n) {
+            o.stop_at = @intCast(n);
+        } else if (o.stop_at == null and n == 0) {
+            o.stop_at = 0;
+        } else if (o.stop_at == null and !o.stop_bytes) {
+            for (bytes, 0..) |c, i| if (c == '\n') {
+                o.stop_lines += 1;
+                if (o.stop_lines == n) {
+                    o.stop_at = base + @as(u32, @intCast(i)) + 1;
+                    break;
+                }
+            };
+        }
+        const at = o.stop_at orelse return null;
+        const block: u64 = 8192;
+        const read = (at + block - 1) / block * block;
+        const limit = read + (64 << 10);
+        if (base + bytes.len <= limit) return null;
+        return @intCast(@min(bytes.len, limit -| base));
+    }
+
+    /// Breaks a pipe under a writer: SIGPIPE ends it, or a trap of the signal runs and the
+    /// write fails with EPIPE, as it does when the signal is ignored.
+    fn brokePipe(sh: *Shell, o: *Out) void {
+        assert(o.kind == .capture);
+        assert(o.stop_count != null);
+        const trap = sh.env.traps[13];
+        if (sh.ignores(13) or trap != null) {
+            o.failed = true;
+            o.reason = "Broken pipe";
+        }
+        if (sh.signal == 0) sh.signal = 13;
     }
 
     /// Writes through a `<>` descriptor that has read part of its file: the bytes replace
@@ -3186,6 +3238,28 @@ pub const Shell = struct {
             !sh.env.functions.contains(name));
     }
 
+    /// Notes where a pipe's reader stops when it is `head -n N`, `head -N` or `head -c N`
+    /// with no file, so the pipe breaks under its writer as the writer runs.
+    fn headReader(o: *Out, reader: *const Command) void {
+        assert(o.pipe);
+        assert(o.stop_count == null);
+        const words = switch (reader.kind) {
+            .simple => |w| w,
+            else => return,
+        };
+        if (words.len < 2 or words.len > 3 or !std.mem.eql(u8, words[0].raw, "head")) return;
+        const opt = words[1].raw;
+        const bytes = std.mem.startsWith(u8, opt, "-c");
+        const lines = std.mem.startsWith(u8, opt, "-n");
+        if (opt.len < 2 or opt[0] != '-') return;
+        if (words.len == 3 and opt.len != 2) return;
+        if (words.len == 3 and !bytes and !lines) return;
+        const skip: u32 = if (bytes or lines) 2 else 1;
+        const value = if (words.len == 3) words[2].raw else opt[skip..];
+        o.stop_count = std.fmt.parseInt(u64, value, 10) catch return;
+        o.stop_bytes = bytes;
+    }
+
     fn stepPipeline(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -3231,6 +3305,7 @@ pub const Shell = struct {
         if (!last) {
             const o = try sh.gpa.create(Out);
             o.* = .{ .kind = .capture, .pipe = true };
+            headReader(o, &p.cmds[p.k]);
             p.out = o;
         }
         const out = p.out;
