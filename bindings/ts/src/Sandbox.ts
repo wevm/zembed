@@ -1922,8 +1922,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   const mounts = fs?.mounts
   if (
     mounts !== undefined &&
-    (store ||
-      backend !== undefined ||
+    (backend !== undefined ||
       !mounts ||
       typeof mounts !== 'object' ||
       Array.isArray(mounts) ||
@@ -1972,7 +1971,9 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     (custom.some((tool) => tool.sync) ? 8 : 0) |
     (backends.length ? 16 : 0)
   let driver = store && External.open(instance, store)
-  const heads = id === undefined ? [] : [id]
+  // Each read-only mount keeps its edits under its own head: the id, a unit separator, the path.
+  const overlays = Object.entries(mounts ?? {}).filter(([, mount]) => !mount.write)
+  const heads = id === undefined ? [] : [id, ...overlays.map(([path]) => `${id}\x1fmount:${path}`)]
   // A restore of a head older than the journal adopts the legacy journal's head once.
   const legacy = id === undefined ? [] : [`\0net:${await hex(id)}`]
   const owner = await (async (core: Core.Instance, driver: External.Driver | undefined) => {

@@ -130,6 +130,34 @@ fn checkOverlay(init: std.process.Init) !void {
     try equal("G", try copy.fs.readFile(.{ .path = "new/guide.md", .buffer = &buf }));
     const reader = try copy.scope(.{ .permissions = .{ .read = &.{"/repo"}, .write = &.{} } });
     try expectError(error.Denied, reader.fs.apply("/repo", edits));
+    try checkStoredOverlay(init, lower);
+}
+
+// A store keeps a read-only mount's edits, so a restore finds them again.
+fn checkStoredOverlay(init: std.process.Init, lower: sdk.Sandbox.Filesystem.Backend) !void {
+    var store = try sdk.stores.memory(init.gpa, init.io);
+    defer store.deinit();
+    const tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = lower }} })};
+    {
+        const create: sdk.Sandbox.Create = .{ .store = &store, .tools = tools };
+        var box = try sdk.Sandbox.createLite(init.gpa, init.io, create);
+        defer box.deinit();
+        _ = try box.fs.writeFile(.{ .path = "/repo/a.ts", .data = "kept" });
+        try box.fs.rm(.{ .path = "/repo/old.ts" });
+    }
+    var box = try sdk.Sandbox.restoreLite(init.gpa, init.io, .{ .store = &store, .tools = tools });
+    defer box.deinit();
+    var buf: [16]u8 = undefined;
+    try equal("kept", try box.fs.readFile(.{ .path = "/repo/a.ts", .buffer = &buf }));
+    try expectError(error.NotFound, box.fs.readFile(.{ .path = "/repo/old.ts", .buffer = &buf }));
+    // A writable mount keeps no receipts, so a store still refuses it.
+    var repo: Memory = .{ .gpa = init.gpa };
+    defer repo.deinit();
+    try expectError(error.Unsupported, sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .store = &store,
+        .id = "writable",
+        .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} })},
+    }));
 }
 
 fn transcript(init: std.process.Init, filesystem: sdk.Sandbox.Filesystem) !void {

@@ -304,6 +304,17 @@ describe('shared volume', () => {
     await expect(copy.fs.apply('/repo', { deleted: ['/'] })).rejects.toMatchObject({
       code: 'invalid-path',
     })
+    // A store keeps the edits, so a restore finds them again.
+    const store = memory()
+    const tools = [fs({ mounts: { '/repo': lower } })] as const
+    {
+      await using first = await Sandbox.create({ store, tools })
+      await first.fs.writeFile('/repo/a.ts', 'kept')
+      await first.fs.rm('/repo/old.ts')
+    }
+    await using next = await Sandbox.restore({ store, tools })
+    expect(await next.fs.readFile('/repo/a.ts', 'utf8')).toBe('kept')
+    await expect(next.fs.access('/repo/old.ts')).rejects.toMatchObject({ code: 'not-found' })
   })
 
   test('awaits a backend that answers later, and runs each of its calls once', async () => {

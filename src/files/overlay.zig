@@ -30,6 +30,16 @@ fn lessBytes(_: void, a: Bytes, b: Bytes) bool {
 pub const Overlay = struct {
     lower: Backend,
     upper: volume.Volume,
+    /// Publishes each edit of the private volume, as a store's owner does. Null keeps edits
+    /// in memory only.
+    commit: ?Commit = null,
+
+    pub const Commit = struct {
+        context: *anyopaque,
+        apply: *const fn (*anyopaque, *volume.Volume, volume.Request) Error!volume.Reply,
+
+        pub const Error = volume.storage.Error;
+    };
 
     /// Takes a backend whose `read`, `list` and `stat` answer, and ignores its change calls.
     pub fn init(gpa: Allocator, lower: Backend) volume.Error!Overlay {
@@ -197,8 +207,13 @@ pub const Overlay = struct {
         };
     }
 
+    // A store that refuses an edit fails the call with `Storage`, and the owner fences.
     fn apply(self: *Overlay, r: volume.Request) Failure!volume.Reply {
-        return self.upper.apply(.{}, r) catch |err| switch (err) {
+        const result: Commit.Error!volume.Reply = if (self.commit) |c|
+            c.apply(c.context, &self.upper, r)
+        else
+            self.upper.apply(.{}, r);
+        return result catch |err| switch (err) {
             error.NotFound => error.NotFound,
             error.Exists => error.Exists,
             error.NotDirectory => error.NotDirectory,

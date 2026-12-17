@@ -2581,7 +2581,51 @@ pub const Sandbox = struct {
         /// The last work token any run of this sandbox issued (006-host-abi H3).
         tokens: u64 = 0,
 
-        const Overlaid = struct { path: []const u8, overlay: *volume.overlay.Overlay };
+        const Overlaid = struct {
+            path: []const u8,
+            overlay: *volume.overlay.Overlay,
+            /// The store's owner of the overlay's edits, under the sandbox id and the path.
+            stored: ?*stores.Owner = null,
+        };
+
+        // Each overlay keeps its edits under its own head, the sandbox id, a unit separator and the
+        // mount path, so a restore finds them again.
+        fn storeOverlays(
+            self: *Shared,
+            store: *stores.Store,
+            id: []const u8,
+            claim: bool,
+        ) Admission!void {
+            for (self.overlays.items) |*item| {
+                var name_buf: [512 + volume.max_path]u8 = undefined;
+                const head = .{ id, item.path };
+                const name = std.fmt.bufPrint(&name_buf, "{s}\x1fmount:{s}", head) catch
+                    return error.Limit;
+                const upper = &item.overlay.upper;
+                const open = stores.Owner.open;
+                const gpa = self.allocator;
+                const opened = open(gpa, store, name, self.identity, .{}, upper, claim);
+                item.stored = opened catch |err| switch (err) {
+                    // A mount that a stored sandbox did not have starts empty.
+                    error.NotFound => if (claim)
+                        try open(gpa, store, name, self.identity, .{}, upper, false)
+                    else
+                        return err,
+                    else => return err,
+                };
+                try item.stored.?.publish();
+                item.overlay.commit = .{ .context = item.stored.?, .apply = commitOverlay };
+            }
+        }
+
+        fn commitOverlay(
+            context: *anyopaque,
+            upper: *volume.Volume,
+            r: volume.Request,
+        ) volume.storage.Error!volume.Reply {
+            const owner: *stores.Owner = @ptrCast(@alignCast(context));
+            return owner.apply(upper, .{}, r, null);
+        }
 
         // A backend without `write` shows through an overlay that keeps the edits.
         fn writable(
@@ -2604,7 +2648,10 @@ pub const Sandbox = struct {
         }
 
         fn dropOverlays(self: *Shared) void {
-            for (self.overlays.items) |item| item.overlay.deinit();
+            for (self.overlays.items) |item| {
+                if (item.stored) |owner| owner.deinit();
+                item.overlay.deinit();
+            }
             self.overlays.clearRetainingCapacity();
         }
 
@@ -3015,8 +3062,11 @@ pub const Sandbox = struct {
         }
         if (!files and (options.files.len != 0 or options.store != null)) return error.Unsupported;
         if (external != null and options.store != null) return error.Unsupported;
-        if (mounts.len != 0 and (external != null or options.store != null))
-            return error.Unsupported;
+        if (mounts.len != 0 and external != null) return error.Unsupported;
+        // A store keeps only a read-only mount's edits. A writable backend keeps no receipts.
+        if (options.store != null) for (mounts) |m| {
+            if (m.backend.write != null) return error.Unsupported;
+        };
         // A stored volume publishes each commit through its owner, which a script would bypass.
         if ((has_shell or has_python) and options.store != null) return error.Unsupported;
         if (external == null and !std.mem.eql(u8, fs_root, "/work")) return error.Unsupported;
@@ -3070,6 +3120,7 @@ pub const Sandbox = struct {
                 var scratch: Arena = .init(gpa);
                 defer scratch.deinit();
                 try journal.adopt(shared.stored.?, scratch.allocator());
+                try shared.storeOverlays(store, shared.stored.?.id, claim);
             }
         }
         const root_path: []const u8 = if (shared.tree) |tree| tree.root else "/work";
