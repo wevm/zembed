@@ -95,8 +95,7 @@
         .{ .name = "Proceed" },
         .{ .name = "Snapshot" },
         .{ .name = "TakeAnswers" },
-        // TypeScript iterates a cell with `for await` instead of a `next` call.
-        .{ .name = "Next", .missing = .{"ts"} },
+        .{ .name = "Next" },
         .{ .name = "Result" },
         .{ .name = "Current" },
         .{ .name = "On" },

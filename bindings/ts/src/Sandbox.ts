@@ -1052,8 +1052,21 @@ function cell(handle: Handle, job: number, release: () => void = () => {}): Cell
     machine.core.exports.zembed_job_release(job)
     release()
   }
+  async function next() {
+    if (outcome !== undefined) return undefined
+    active()
+    driving = true
+    const stop = await drive(handle, job, { idle: true, signal: handle.signal }).finally(
+      () => (driving = false),
+    )
+    if (stop && 'idle' in stop) return (latest = stop.idle as unknown as Cell.State)
+    outcome = result(stop)
+    latest = read()
+    return undefined
+  }
   return {
     close,
+    next,
     proceed: () => step(() => machine.core.exports.zembed_job_proceed(job)),
     reject: ({ id, message, now }) =>
       step(() =>
@@ -1093,19 +1106,9 @@ function cell(handle: Handle, job: number, release: () => void = () => {}): Cell
     async *[Symbol.asyncIterator]() {
       try {
         while (true) {
-          active()
-          driving = true
-          const stop = await drive(handle, job, { idle: true, signal: handle.signal }).finally(
-            () => (driving = false),
-          )
-          if (stop && 'idle' in stop) {
-            latest = stop.idle as unknown as Cell.State
-            yield latest
-            continue
-          }
-          outcome = result(stop)
-          latest = read()
-          return outcome
+          const state = await next()
+          if (!state) return outcome!
+          yield state
         }
       } finally {
         if (outcome === undefined) close()

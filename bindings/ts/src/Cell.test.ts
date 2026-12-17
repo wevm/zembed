@@ -310,6 +310,34 @@ describe('spawn', () => {
     expect(restored.result?.output).toStrictEqual([{ text, type: 'text' }])
   })
 
+  test('steps with next and closes the cell on an unanswered pass', async () => {
+    await using sandbox = await Sandbox.create({
+      tools: [tool({ name: 'math', actions: { add: (n: Json) => Number(n) + 1 } })],
+    })
+    const cell = sandbox.js.spawn(
+      'const n = await tools.math.add(1); text(n + await tools.other())',
+    )
+    // The supplied call runs inside next, so only the host's call is pending.
+    const first = await cell.next()
+    expect(first?.pending).toStrictEqual([
+      { id: 2, input: null, name: 'other', omitted: true, type: 'tool' },
+    ])
+    expect(cell.result).toBeUndefined()
+    expect(cell.snapshot().length).toBeGreaterThan(0)
+    cell.resolve({ id: 2, value: 40 })
+    expect(await cell.next()).toBeUndefined()
+    expect(cell.result?.output).toStrictEqual([{ text: '42', type: 'text' }])
+    expect(await cell.next()).toBeUndefined()
+    cell.close()
+
+    const stuck = sandbox.js.spawn('await tools.other()')
+    expect((await stuck.next())?.status).toBe('waiting')
+    await expect(stuck.next()).rejects.toThrow(expect.objectContaining({ code: 'unanswered' }))
+    expect(() => stuck.resolve({ id: 1, value: 1 })).toThrow(
+      expect.objectContaining({ code: 'closed' }),
+    )
+  })
+
   test('closes on break, refuses a busy snapshot, needs an answer each pass', async () => {
     let finish = (_value: Json) => {}
     await using sandbox = await Sandbox.create({
