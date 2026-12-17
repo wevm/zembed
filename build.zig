@@ -69,6 +69,10 @@ const packets = [_]Packet{
     .{ .name = "modules", .dir = "specs/javascript/012-modules", .labs = &.{
         .{ .config = "modules-lab", .args = &.{"2"} },
     }, .module = "src/zembed.zig" },
+    // The lab asks the owner generation and receipt decisions at every edge and state.
+    .{ .name = "takeover", .dir = "specs/core/007-takeover", .labs = &.{
+        .{ .config = "takeover-lab", .args = &.{} },
+    }, .module = "src/files/takeover.zig" },
 };
 
 const Images = struct { stored: *std.Build.Module, compressed: *std.Build.Module };
@@ -962,6 +966,42 @@ pub fn build(b: *std.Build) void {
                 offset += plantAll(b, .{ .step = mutate, .exe = mutate_exe, .table = b.fmt("{s}.mutations.json", .{table}), .name = b.fmt("sim-{s}", .{std.fs.path.basename(table)}), .check = shell_check, .after = &.{}, .shard = mutate_shard, .clean = offset == 0, .offset = offset });
             }
         }
+    }
+
+    // The store's simulation (tests/sim/store.zig): owners of one machine through the Zig SDK
+    // over a memory store, with kills before dispatch, after send and after receipt. The
+    // takeover packet's planted bugs name it through this step.
+    {
+        const StoreSim = struct { seeds: u64, gate_seeds: u64 };
+        const store_sim: StoreSim = .{ .seeds = 2000, .gate_seeds = 200 };
+        const backend = jsCellModule(b, b.graph.host, sim_mode, realm_stored);
+        const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = b.graph.host, .optimize = sim_mode });
+        const store_sdk = b.createModule(.{
+            .root_source_file = b.path("src/sdk/root.zig"),
+            .target = b.graph.host,
+            .optimize = sim_mode,
+            .imports = &.{
+                .{ .name = "backend", .module = backend },
+                .{ .name = "files", .module = files },
+                .{ .name = "shell", .module = shellModule(b, files) },
+            },
+        });
+        const exe = b.addExecutable(.{ .name = "store_sim", .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sim/store.zig"),
+            .target = b.graph.host,
+            .optimize = sim_mode,
+            .imports = &.{.{ .name = "sdk", .module = store_sdk }},
+        }) });
+        check.dependOn(&exe.step);
+        const run = b.addRunArtifact(exe);
+        run.setCwd(b.path("."));
+        run.addArg(b.fmt("{d}", .{sim_seed orelse 0}));
+        run.addArg(b.fmt("{d}", .{sim_seeds orelse if (sim_seed != null) 1 else if (full) store_sim.seeds else store_sim.gate_seeds}));
+        if (sim_seed != null and sim_seeds == null) {
+            run.addArg("--trace");
+            run.has_side_effects = true;
+        } else _ = parallel(run);
+        sim_step.dependOn(&run.step);
     }
 
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.

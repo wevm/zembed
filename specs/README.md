@@ -10,8 +10,9 @@ alone does not establish SDK support.
 - [001 · Sandbox execution](core/001-execution/README.md) defines [tools](core/001-execution/README.md#tool-admission), [scope](core/001-execution/README.md#scope), [cancellation](core/001-execution/README.md#cancellation), [limits](core/001-execution/README.md#limits) and [results](core/001-execution/README.md#results).
 - [002 · Private volume](core/002-volume/README.md#current-sdk) exposes [filesystem methods](core/002-volume/README.md#file-surfaces).
 - [003 · Private storage](core/003-files/README.md#current-private-storage) describes file data and space limits.
-- [005 · Durable store](core/005-store/README.md) covers private files and edit receipts across owners.
+- [005 · Durable store](core/005-store/README.md) covers private files, edit receipts and network receipts across owners.
 - [006 · Host ABI](core/006-host-abi/README.md) defines the core that every SDK drives by step and settle.
+- [007 · Takeover and receipts](core/007-takeover/README.md) fences earlier owners and settles lost replies from evidence.
 
 ## JavaScript
 

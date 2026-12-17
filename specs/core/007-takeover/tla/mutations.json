@@ -1,0 +1,79 @@
+{
+  "about": "Planted bugs in src/files/takeover.zig, one per law of specs/core/007-takeover/README.md, and in the code that carries out its decisions. The lab must catch each takeover.zig bug, and tests/sim/store.zig, which the sim step runs, must catch each bug that names it in `check`. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/files/takeover.zig",
+  "code": [
+    {
+      "id": "reload_token",
+      "breaks": "G1",
+      "file": "src/sdk/stores.zig",
+      "find": "        if (self.token != head.token) return error.OwnershipLost;",
+      "replace": "        self.token = head.token;",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "same_generation",
+      "breaks": "G2",
+      "find": "    const next = head + 1;\n    assert(next > head);",
+      "replace": "    const next = head;",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "resend_unsaved",
+      "breaks": "G3",
+      "find": "    return .uncertain;\n}",
+      "replace": "    return .fresh;\n}",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "hide_saved",
+      "breaks": "G4",
+      "find": "    if (receipt.saved) return .saved;",
+      "replace": "    if (receipt.saved) return .uncertain;",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "reconcile_live",
+      "breaks": "G5",
+      "find": "    if (receipt.claimant == mine) return .live;\n",
+      "replace": "",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "claimant_scoped",
+      "breaks": "G6",
+      "file": "src/sdk/journal.zig",
+      "find": "    const found = try find(owner, arena, chain, &name);\n    switch (takeover.claim(receipt(found, &plan))) {",
+      "replace": "    const any = try find(owner, arena, chain, &name);\n    const found = if (any != null and any.?.entry.generation != owner.image.generation) null else any;\n    switch (takeover.claim(receipt(found, &plan))) {",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "drop_journal",
+      "breaks": "G6",
+      "file": "src/files/storage.zig",
+      "find": "        out.writeAll(&(le(self.hops) ++ le(self.present()) ++ le(self.legacy))) catch unreachable;\n        for (self.roots) |root| if (root) |key| out.writeAll(&key) catch unreachable;",
+      "replace": "        out.writeAll(&(le(0) ++ le(0) ++ le(0))) catch unreachable;",
+      "check": [
+        "sim"
+      ]
+    },
+    {
+      "id": "finish_any_claimant",
+      "breaks": "only the claimant saves a reply",
+      "find": "        receipt.claimant == mine;",
+      "replace": "        receipt.claimant <= mine;",
+      "unreachable": "The journal finishes only a hop it claimed in its own generation, and a takeover fences every earlier owner's commit, so no host reaches a finish by another generation. The lab catches it."
+    }
+  ]
+}

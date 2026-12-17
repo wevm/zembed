@@ -1,0 +1,13 @@
+# spec	config	expect	[deep]
+Takeover	takeover	-
+Takeover	takeover-deep	-	deep
+Takeover	takeover-mutation-reload	Fenced
+Takeover	takeover-mutation-reuse	Rising
+Takeover	takeover-mutation-resend	Once
+Takeover	takeover-mutation-hide	Answered
+Takeover	takeover-mutation-live	Settled
+Takeover	takeover-mutation-rekey	Kept
+Takeover	takeover-mutation-drop	Kept
+Takeover	takeover-witness-takeover-send	NoTakeoverSend
+Takeover	takeover-witness-evidence	NoEvidence
+Takeover	takeover-witness-resend	NoResend
