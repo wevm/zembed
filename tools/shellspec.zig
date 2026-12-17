@@ -1116,6 +1116,10 @@ fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !O
     const reader = bin_dir ++ "/read_from_fd.py";
     try seed(&volume, reader, "for fd in \"$@\"; do printf '%s: ' \"$fd\"; cat <&\"$fd\"; done\n");
     _ = try volume.apply(access, .{ .op = .chmod, .path = reader, .start = 0o755 });
+    // Oils' spec/bin/foo=bar is a command whose name holds an equals sign.
+    const equals = bin_dir ++ "/foo=bar";
+    try seed(&volume, equals, "#!/bin/sh\necho HI\n");
+    _ = try volume.apply(access, .{ .op = .chmod, .path = equals, .start = 0o755 });
     const home = if (c.home_dir) |h| try resolve(arena, h) else home_default;
     if (c.tmp) _ = try volume.apply(access, .{ .op = .mkdir, .path = case_dir ++ "/_tmp" });
     for (c.files) |f| {
