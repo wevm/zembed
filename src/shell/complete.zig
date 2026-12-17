@@ -779,15 +779,32 @@ fn files(sh: *Shell, word: Bytes, dirs_only: bool) Error![]const Bytes {
     const head = if (slash) |s| word[0 .. s + 1] else "";
     const base = if (slash) |s| word[s + 1 ..] else word;
     var out: std.ArrayList(Bytes) = .empty;
-    if (slash != null and !sh.isDir(a, dir)) return out.items;
-    for (try sh.listDir(a, dir)) |n| {
+    // bash expands a tilde and variables in the directory it lists, and shows the word as
+    // typed (bashline.c, bash_directory_completion_hook).
+    const real = try expandDir(sh, dir);
+    if (slash != null and !sh.isDir(a, real)) return out.items;
+    for (try sh.listDir(a, real)) |n| {
         if (!std.mem.startsWith(u8, n, base)) continue;
         const path = try std.mem.concat(a, u8, &.{ head, n });
-        if (dirs_only and !sh.isDir(a, path)) continue;
+        const sep: Bytes = if (std.mem.endsWith(u8, real, "/")) "" else "/";
+        if (dirs_only and !sh.isDir(a, try std.mem.concat(a, u8, &.{ real, sep, n }))) continue;
         try out.append(a, path);
         assert(out.items.len > 0);
     }
     return sorted(out.items);
+}
+
+/// Returns `dir` with a leading `~` and its variables expanded.
+fn expandDir(sh: *Shell, dir: Bytes) Error!Bytes {
+    assert(dir.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const a = sh.alloc();
+    const tilde = dir[0] == '~' and (dir.len == 1 or dir[1] == '/');
+    const home = if (tilde) sh.scalar("HOME") orelse "" else "";
+    const rest = if (tilde) dir[1..] else dir;
+    if (std.mem.findScalar(u8, rest, '$') == null) return std.mem.concat(a, u8, &.{ home, rest });
+    const expanded = expand.string(sh, a, &.{}, rest, .{}) catch return dir;
+    return std.mem.concat(a, u8, &.{ home, expanded });
 }
 
 fn actionItems(sh: *Shell, name: Bytes, word: Bytes) Error![]const Bytes {
@@ -881,7 +898,13 @@ fn commands(sh: *Shell, word: Bytes, out: *std.ArrayList(Bytes)) Error!void {
             for (provided.items) |n| if (sh.provides(n)) try out.append(a, n);
             continue;
         }
-        for (try sh.listDir(a, dir)) |n| try out.append(a, n);
+        // bash lists the executable files a PATH directory holds, after following links.
+        for (try sh.listDir(a, dir)) |n| {
+            const full = try a.print("{s}/{s}", .{ dir, n });
+            const st = sh.stat(a, full) orelse continue;
+            if (st.whole or st.meta.mode & 0o111 == 0) continue;
+            try out.append(a, n);
+        }
     }
 }
 
