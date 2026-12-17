@@ -178,6 +178,13 @@ export type Filesystem = {
   readonly backend?: Backend | undefined
   /** Absolute guest path where the backend appears. Requires `backend`. @default '/work' */
   readonly root?: string | undefined
+  /**
+   * Backends by absolute guest path, beside the private `/work` tree. A path reaches the
+   * mount whose path is its longest whole-segment prefix, so `/repo` never serves `/repo2`.
+   * A rename or link across mounts fails with `EXDEV`, and removing or moving a mount point
+   * fails with `EBUSY`. Creation rejects `mounts` with `backend` or a store.
+   */
+  readonly mounts?: Readonly<Record<string, Backend>> | undefined
   /** Optional precompiled core module for a sandbox without JavaScript. */
   readonly module?: WebAssembly.Module
   /** Direct workspace namespace. */
@@ -199,7 +206,9 @@ export function fs(options: fs.Options = {}): Filesystem {
     !options ||
     typeof options !== 'object' ||
     Array.isArray(options) ||
-    Object.keys(options).some((key) => key !== 'backend' && key !== 'module' && key !== 'root')
+    Object.keys(options).some(
+      (key) => key !== 'backend' && key !== 'module' && key !== 'mounts' && key !== 'root',
+    )
   )
     throw new HostError('unsupported')
   return Object.freeze({ ...options, name: 'fs' })
@@ -208,7 +217,7 @@ export function fs(options: fs.Options = {}): Filesystem {
 /** Filesystem registration. */
 export declare namespace fs {
   /** Supply host storage or a precompiled module instead of the bundled file. */
-  type Options = Pick<Filesystem, 'backend' | 'module' | 'root'>
+  type Options = Pick<Filesystem, 'backend' | 'module' | 'mounts' | 'root'>
 }
 
 /** The embedded shell and its utilities. */

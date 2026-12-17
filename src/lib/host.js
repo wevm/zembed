@@ -9,6 +9,17 @@ function connected() {
   return workspace()?.connected === true;
 }
 
+// A file system error arrives as its Node code and throws as Node throws it.
 function ask(request) {
-  return globalThis.__zembedHost("fs", request);
+  const answer = globalThis.__zembedHost("fs", request);
+  if (typeof answer?.error !== "string") return answer;
+  const errno = { ENOENT: -2, EEXIST: -17, EXDEV: -18, ENOTDIR: -20, EISDIR: -21 }[answer.error] ??
+    { ENOTEMPTY: -39, ELOOP: -40, EBUSY: -16 }[answer.error];
+  const path = request.from ?? request.path;
+  let message = answer.error + ": " + request.op + " '" + path + "'";
+  if (request.to !== undefined) message += " -> '" + request.to + "'";
+  const error = new Error(message);
+  Object.assign(error, { code: answer.error, errno, syscall: request.op, path });
+  if (request.to !== undefined) error.dest = request.to;
+  throw error;
 }

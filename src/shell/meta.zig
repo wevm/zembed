@@ -57,6 +57,8 @@ pub fn reason(err: Error) Bytes {
         error.Denied => "Permission denied",
         error.Loop => "Too many levels of symbolic links",
         error.InvalidPath => "Invalid argument",
+        error.CrossDevice => "Invalid cross-device link",
+        error.Busy => "Device or resource busy",
         else => "Input/output error",
     };
 }

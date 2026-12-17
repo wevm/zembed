@@ -43,6 +43,7 @@ public enum HostError: Error, Equatable, Sendable {
   case reportLimit
   case invalidReport
   case busy
+  case crossDevice
   /// Image setup failed. The text holds the setup error's name and message.
   case imageSetup(String)
   /// An invoked action failed with this message.
@@ -94,6 +95,7 @@ func hostError(_ status: Int32) -> HostError? {
   case 39: return .reportLimit
   case 40: return .invalidReport
   case 41: return .busy
+  case 42: return .crossDevice
   default: return .other
   }
 }

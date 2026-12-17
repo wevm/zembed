@@ -271,18 +271,20 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
         slot[5] = true
         returned = json
       },
-      resolve(id, value, failed) {
+      resolve(id, v, failed) {
         if (slot[0] === id) overlap()
         if (dropped.delete(id)) return true
         const waiter = waiters.get(id)
         if (waiter === undefined) return false
         waiters.delete(id)
+        // A file system error reads as its Node code, which the error also carries as `code`.
+        if (failed) v = Object.assign(Error(stringify(v)), /^E[A-Z]+$/.test(v) && { code: v })
         if (waiter.timeout !== undefined) {
           timeouts.delete(waiter.timeout)
           waiter.callback()
-        } else if (waiter.promise) settle(waiter.promise, failed ? new Error(stringify(value)) : value, failed)
-        else if (failed) waiter.reject(new Error(stringify(value)))
-        else waiter.resolve(value)
+        } else if (waiter.promise) settle(waiter.promise, v, failed)
+        else if (failed) waiter.reject(v)
+        else waiter.resolve(v)
         return true
       },
       waiting() {

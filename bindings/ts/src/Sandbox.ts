@@ -1568,7 +1568,12 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
   }
   if (item.name === 'fs') {
     const fs = item as Filesystem
-    return { backend: !!fs.backend, root: fs.root ?? '/work', type: 'fs' }
+    return {
+      backend: !!fs.backend,
+      mounts: Object.keys(fs.mounts ?? {}),
+      root: fs.root ?? '/work',
+      type: 'fs',
+    }
   }
   if (item.name === 'sh') return { type: 'sh' }
   if (item.name === 'py') return { type: 'py' }
@@ -1593,11 +1598,13 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
 // Statuses and kinds match `backend` in src/abi/contract.zon.
 const failures: Readonly<Record<string, number>> = {
   EACCES: Abi.backendReplies.denied,
+  EBUSY: Abi.backendReplies.busy,
   EEXIST: Abi.backendReplies.exists,
   EISDIR: Abi.backendReplies.isDirectory,
   ENOENT: Abi.backendReplies.notFound,
   ENOTDIR: Abi.backendReplies.notDirectory,
   ENOTEMPTY: Abi.backendReplies.notEmpty,
+  EXDEV: Abi.backendReplies.crossDevice,
 }
 
 function serve(backend: Backend, op: number, name: string, arg: Uint8Array): Core.Backend {
@@ -1666,15 +1673,20 @@ function syncTool(custom: readonly Captured[], name: string, input: string) {
   }
 }
 
-function host(options: Sources, custom: readonly Captured[], backend: Backend | undefined) {
+function host(options: Sources, custom: readonly Captured[], backends: readonly Backend[]) {
   const { clock, random } = options
   return {
     ...(clock && { clock }),
     ...(random?.number && { number: random.number }),
     ...(random && { bytes: (length: number) => random.bytes(length) }),
     sync: (name: string, input: string) => syncTool(custom, name, input),
-    ...(backend && {
-      backend: (op: number, name: string, arg: Uint8Array) => serve(backend, op, name, arg),
+    // Bits 8 and up of the operation name the backend: `backend`, or a mount in key order.
+    ...(backends.length && {
+      backend: (op: number, name: string, arg: Uint8Array) => {
+        const backend = backends[op >>> 8]
+        if (!backend) return { code: Abi.backendReplies.storage }
+        return serve(backend, op & 0xff, name, arg)
+      },
     }),
   } satisfies Core.Host
 }
@@ -1750,7 +1762,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     )
       throw cellError('invalid-policy')
   }
-  if (fs) keys(fs, ['backend', 'module', 'name', 'root'])
+  if (fs) keys(fs, ['backend', 'module', 'mounts', 'name', 'root'])
   else {
     keys(options, ['clock', 'env', 'limits', 'permissions', 'random', 'tools'])
     if (options.permissions) keys(options.permissions, ['net'])
@@ -1760,6 +1772,18 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     throw new HostError('unsupported')
   if (fs?.root !== undefined && (!backend || typeof fs.root !== 'string'))
     throw new HostError('unsupported')
+  const mounts = fs?.mounts
+  if (
+    mounts !== undefined &&
+    (store ||
+      backend !== undefined ||
+      !mounts ||
+      typeof mounts !== 'object' ||
+      Array.isArray(mounts) ||
+      Object.values(mounts).some((value) => !value || typeof value !== 'object'))
+  )
+    throw new HostError('unsupported')
+  const backends = backend ? [backend] : Object.values(mounts ?? {})
   if (
     options.files !== undefined &&
     (!options.files || typeof options.files !== 'object' || Array.isArray(options.files))
@@ -1791,14 +1815,14 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   // Only `instance` and `driver` hold the module after this, and a close clears both.
   let instance: Core.Instance | undefined = await Core.instantiate(
     module,
-    host(sourced, custom, backend),
+    host(sourced, custom, backends),
   )
   const flags =
     (sourced.clock ? 1 : 0) |
     (sourced.random?.number ? 2 : 0) |
     (sourced.random ? 4 : 0) |
     (custom.some((tool) => tool.sync) ? 8 : 0) |
-    (backend ? 16 : 0)
+    (backends.length ? 16 : 0)
   let driver = store && External.open(instance, store)
   const heads = id === undefined ? [] : [id]
   // A restore of a head older than the journal adopts the legacy journal's head once.

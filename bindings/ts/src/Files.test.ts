@@ -186,6 +186,70 @@ describe('shared volume', () => {
     ).rejects.toMatchObject({ code: 'invalid-path' })
   })
 
+  test('routes each path to its longest whole-segment mount beside the tree', async () => {
+    const app = tree({ '/a.ts': 'A' })
+    const docs = tree({})
+    await expect(
+      Sandbox.create({ store: memory(), tools: [fs({ mounts: { '/repo': app.backend } })] }),
+    ).rejects.toMatchObject({ code: 'unsupported' })
+    await expect(
+      Sandbox.create({
+        tools: [fs({ backend: app.backend, mounts: { '/repo': app.backend } })],
+      }),
+    ).rejects.toMatchObject({ code: 'unsupported' })
+    await using box = await Sandbox.create({
+      cwd: '/repos/app',
+      files: { '/work/seed': 'S' },
+      tools: [
+        fs({ mounts: { '/repos/app': app.backend, '/repos/app/docs': docs.backend } }),
+        javascript({ lib: ['node'] }),
+      ],
+    })
+    expect(box.capabilities.permissions?.read).toStrictEqual([
+      '/work',
+      '/repos/app/docs',
+      '/repos/app',
+    ])
+    expect(await box.fs.readFile('a.ts', 'utf8')).toBe('A')
+    await box.fs.writeFile('docs/guide.md', 'D')
+    expect([...docs.entries.keys()]).toStrictEqual(['/guide.md'])
+    expect(await box.fs.readdir('/repos/app')).toStrictEqual(['a.ts', 'docs'])
+    expect(await box.fs.readdir('/')).toStrictEqual(['repos', 'work'])
+    // A rename across mounts fails before either side changes. A copy reads and writes.
+    await expect(box.fs.rename('a.ts', '/work/a.ts')).rejects.toMatchObject({
+      code: 'cross-device',
+    })
+    await box.fs.copyFile('docs/guide.md', '/work/guide.md')
+    expect(await box.fs.readFile('/work/guide.md', 'utf8')).toBe('D')
+    await expect(box.fs.rm('docs', { recursive: true })).rejects.toMatchObject({ code: 'busy' })
+    await expect(box.fs.rename('/repos/app', '/repos/old')).rejects.toMatchObject({
+      code: 'busy',
+    })
+    // `/repos/app` never serves `/repos/application`, and no path falls through.
+    await expect(box.fs.writeFile('/repos/application', 'x')).rejects.toMatchObject({
+      code: 'denied',
+    })
+    expect([...app.entries.keys()]).toStrictEqual(['/a.ts'])
+    const run = await box.js.exec(`
+      const codes = []
+      const node = require('node:fs')
+      for (const call of [
+        () => tools.fs.rename('a.ts', '/work/a.ts'),
+        () => tools.fs.rm('docs', { recursive: true }),
+        () => node.renameSync('docs/guide.md', 'guide.md'),
+        () => node.rmSync('/repos/app/docs', { recursive: true }),
+      ])
+        try { await call() } catch (e) { codes.push(e.code) }
+      text(JSON.stringify([codes, node.readdirSync('/repos'), process.cwd()]))
+    `)
+    expect(run.output).toStrictEqual([
+      { text: '[["EXDEV","EBUSY","EXDEV","EBUSY"],["app"],"/repos/app"]', type: 'text' },
+    ])
+    // A backend's own EXDEV and EBUSY reach the guest by name.
+    app.failNext = 'EBUSY'
+    await expect(box.fs.writeFile('b.ts', 'B')).rejects.toMatchObject({ code: 'busy' })
+  })
+
   test('rejects relative, dotted and empty backend roots before creation', async () => {
     const entries = new Map<string, Uint8Array>()
     const missing = () => {
@@ -885,3 +949,52 @@ describe('writeFile', () => {
     expect(next.paths).toStrictEqual([new TextEncoder().encode('/work/log')])
   })
 })
+
+// An in-memory backend whose next call can throw one code.
+function tree(seed: Record<string, string>) {
+  const entries = new Map<string, Uint8Array | 'directory'>(
+    Object.entries(seed).map(([path, text]) => [path, new TextEncoder().encode(text)]),
+  )
+  const state = { entries, failNext: '' }
+  const fail = (code: string) => Object.assign(new Error(code), { code })
+  const check = () => {
+    const code = state.failNext
+    state.failNext = ''
+    if (code) throw fail(code)
+  }
+  const parent = (path: string) => path.slice(0, path.lastIndexOf('/')) || '/'
+  const backend: Files.Backend = {
+    list: (path) =>
+      [...entries]
+        .filter(([key]) => parent(key) === path)
+        .map(([key, value]) => ({
+          name: key.slice(key.lastIndexOf('/') + 1),
+          type: value === 'directory' ? 'directory' : 'file',
+        })),
+    mkdir: (path) => void entries.set(path, 'directory'),
+    read(path) {
+      const value = entries.get(path)
+      if (value === undefined) throw fail('ENOENT')
+      if (value === 'directory') throw fail('EISDIR')
+      return value
+    },
+    remove: (path) => void entries.delete(path),
+    rename(path, target) {
+      const value = entries.get(path)
+      if (value === undefined) throw fail('ENOENT')
+      entries.delete(path)
+      entries.set(target, value)
+    },
+    stat(path) {
+      check()
+      if (path === '/') return { size: 0, type: 'directory' }
+      const value = entries.get(path)
+      if (value === undefined) throw fail('ENOENT')
+      return value === 'directory'
+        ? { size: 0, type: 'directory' }
+        : { size: value.length, type: 'file' }
+    },
+    write: (path, data) => void entries.set(path, data),
+  }
+  return Object.assign(state, { backend })
+}

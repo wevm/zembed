@@ -69,6 +69,12 @@ pub struct FsOptions {
     /// Absolute guest path where the backend appears. Defaults to `/work`. Creation rejects
     /// a root without a backend as [`HostError::Unsupported`].
     pub root: Option<String>,
+    /// Backends by absolute guest path, beside the private `/work` tree. A path reaches the
+    /// mount whose path is its longest whole-segment prefix, so `/repo` never serves `/repo2`.
+    /// A rename across mounts fails with [`HostError::CrossDevice`], and removing or moving
+    /// a mount point with [`HostError::Busy`]. Creation rejects `mounts` with `backend` or a
+    /// store as [`HostError::Unsupported`].
+    pub mounts: Vec<(String, Arc<dyn files::backend::Backend>)>,
 }
 
 impl From<FsOptions> for Tool {
@@ -514,6 +520,10 @@ pub enum HostError {
     Exists,
     /// A path follows more than 40 symbolic links.
     Loop,
+    /// A rename or link names two mounts.
+    CrossDevice,
+    /// A mount point, or a directory above one, cannot move or go.
+    Busy,
     /// Zero, too small or expanded resource limit.
     Limit,
     /// Malformed shell source.
@@ -624,7 +634,8 @@ struct Installed {
     tools: Vec<Value>,
     actions: BTreeMap<String, Handler>,
     sync: BTreeMap<String, SyncHandler>,
-    backend: Option<Arc<dyn files::backend::Backend>>,
+    /// The fs tool's `backend`, or its mounts in order.
+    backends: Vec<Arc<dyn files::backend::Backend>>,
     network: Option<crate::net::Transport>,
 }
 
@@ -633,7 +644,7 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
         tools: Vec::new(),
         actions: BTreeMap::new(),
         sync: BTreeMap::new(),
-        backend: None,
+        backends: Vec::new(),
         network: None,
     };
     for Tool(tool) in tools {
@@ -674,8 +685,16 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
             ToolKind::Shell => serde_json::json!({ "type": "sh" }),
             ToolKind::Filesystem(options) => {
                 let backend = options.backend.is_some();
-                out.backend = options.backend;
-                let mut fields = serde_json::json!({ "type": "fs", "backend": backend });
+                let paths: Vec<&str> = options
+                    .mounts
+                    .iter()
+                    .map(|(path, _)| path.as_str())
+                    .collect();
+                let mut fields =
+                    serde_json::json!({ "type": "fs", "backend": backend, "mounts": paths });
+                out.backends.extend(options.backend);
+                out.backends
+                    .extend(options.mounts.into_iter().map(|(_, mount)| mount));
                 if let Some(root) = options.root {
                     crate::set(&mut fields, "root", root);
                 }
@@ -917,7 +936,7 @@ impl Sandbox {
             options.clock,
             options.random,
             installed.sync,
-            installed.backend,
+            installed.backends,
         );
         let owner = Owner::open(&json.to_string(), host, options.store)?;
         let shared = Arc::new(Shared {

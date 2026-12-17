@@ -191,6 +191,8 @@ pub(crate) fn host_error(code: i32) -> Option<HostError> {
         status::INVALID_RANGE => HostError::InvalidRange,
         status::INVALID_TEXT => HostError::InvalidText,
         status::LOOP => HostError::Loop,
+        status::CROSS_DEVICE => HostError::CrossDevice,
+        status::BUSY => HostError::Busy,
         status::STORAGE => HostError::Storage,
         status::ALREADY_EXISTS => HostError::AlreadyExists,
         status::CORRUPT => HostError::Corrupt,
@@ -265,7 +267,8 @@ pub(crate) struct Host {
     pub(crate) random: Option<Random>,
     /// Synchronous actions by qualified `tool.action` name.
     pub(crate) sync: BTreeMap<String, SyncHandler>,
-    pub(crate) backend: Option<Arc<dyn Backend>>,
+    /// The fs tool's `backend`, or its mounts in order.
+    pub(crate) backends: Vec<Arc<dyn Backend>>,
     /// The last synchronous reply, which the core reads before the next call.
     reply: Mutex<Vec<u8>>,
 }
@@ -275,13 +278,13 @@ impl Host {
         clock: Option<Clock>,
         random: Option<Random>,
         sync: BTreeMap<String, SyncHandler>,
-        backend: Option<Arc<dyn Backend>>,
+        backends: Vec<Arc<dyn Backend>>,
     ) -> Self {
         Self {
             clock,
             random,
             sync,
-            backend,
+            backends,
             reply: Mutex::new(Vec::new()),
         }
     }
@@ -378,6 +381,8 @@ const fn failure(failure: Failure) -> u32 {
         Failure::NotEmpty => reply::NOT_EMPTY,
         Failure::Denied => reply::DENIED,
         Failure::Storage => reply::STORAGE,
+        Failure::CrossDevice => reply::CROSS_DEVICE,
+        Failure::Busy => reply::BUSY,
     }
 }
 
@@ -390,9 +395,14 @@ extern "C" fn serve(
     arg_len: u32,
     sink: *mut c_void,
 ) -> u32 {
-    let Some(backend) = &Host::of(context).backend else {
+    // Bits 8 and up of the operation name the backend: `backend`, or a mount in order.
+    let Some(backend) = usize::try_from(op >> 8)
+        .ok()
+        .and_then(|index| Host::of(context).backends.get(index))
+    else {
         return reply::STORAGE;
     };
+    let op = op & 0xff;
     // SAFETY: The core lends both byte ranges for this call alone.
     let (path, arg) = unsafe {
         (
@@ -480,7 +490,7 @@ impl Owner {
                 .map(|_| number as _),
             bytes: (host.random.is_some() || cfg!(target_arch = "wasm32")).then_some(bytes as _),
             sync_tool: (!host.sync.is_empty()).then_some(sync_tool as _),
-            backend: host.backend.is_some().then_some(serve as Serve),
+            backend: (!host.backends.is_empty()).then_some(serve as Serve),
         };
         let store_raw = store.as_ref().map_or(ptr::null_mut(), |s| s.0.0.as_ptr());
         let mut out = ptr::null_mut();

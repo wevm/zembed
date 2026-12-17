@@ -3,7 +3,8 @@
 //! list, stat, mkdir, remove and rename (the argument holds the target). A read reserves the
 //! file's bytes. A list reserves each entry as a kind byte (0 file, 1 directory), the name and
 //! a zero byte. A stat reserves the kind byte and a little-endian u64 size. The status is a
-//! `backend` code, and any other value reads as a storage failure.
+//! `backend` code, and any other value reads as a storage failure. Bits 8 and up of the
+//! operation hold the backend's index: 0 for `backend`, or its place in the fs tool's `mounts`.
 const std = @import("std");
 const abi = @import("abi");
 const sdk = @import("sdk");
@@ -35,6 +36,8 @@ pub const Remote = struct {
     gpa: Allocator,
     context: ?*anyopaque,
     call: Call,
+    /// The backend's place among the fs tool's mounts.
+    index: u32 = 0,
 
     /// The volume backend that forwards each operation to the host.
     pub fn backend(self: *Remote) Filesystem.Backend {
@@ -53,7 +56,10 @@ pub const Remote = struct {
     fn invoke(self: *Remote, op: u32, path: []const u8, arg: []const u8, sink: *Sink) Filesystem.Failure!void {
         assert(path.len <= std.math.maxInt(u32));
         assert(arg.len <= std.math.maxInt(u32));
-        const code = self.call(self.context, op, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink);
+        assert(op < 1 << 8);
+        assert(self.index < 1 << 24);
+        const tagged = op | self.index << 8;
+        const code = self.call(self.context, tagged, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink);
         return switch (code) {
             abi.backend.ok => {},
             abi.backend.not_found => error.NotFound,
@@ -62,6 +68,8 @@ pub const Remote = struct {
             abi.backend.is_directory => error.IsDirectory,
             abi.backend.not_empty => error.NotEmpty,
             abi.backend.denied => error.Denied,
+            abi.backend.cross_device => error.CrossDevice,
+            abi.backend.busy => error.Busy,
             else => error.Storage,
         };
     }

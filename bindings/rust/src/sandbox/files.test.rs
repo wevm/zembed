@@ -207,6 +207,7 @@ fn backend_appears_at_a_chosen_root() -> Result<(), Box<dyn std::error::Error>> 
         tools: vec![sandbox::Tool::from(sandbox::FsOptions {
             backend: Some(moved.clone()),
             root: Some("/project".into()),
+            ..Default::default()
         })],
         ..Default::default()
     })?;
@@ -226,12 +227,79 @@ fn backend_appears_at_a_chosen_root() -> Result<(), Box<dyn std::error::Error>> 
     );
     let private = Sandbox::create(sandbox::Create {
         tools: vec![sandbox::Tool::from(sandbox::FsOptions {
-            backend: None,
             root: Some("/project".into()),
+            ..Default::default()
         })],
         ..Default::default()
     });
     assert!(matches!(private, Err(HostError::Unsupported)));
+    Ok(())
+}
+
+#[test]
+fn mounts_route_each_path_to_its_longest_match() -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::HostError;
+    let app = Arc::new(Memory::default());
+    let docs = Arc::new(Memory::default());
+    app.map().insert("/a.ts".into(), Some(b"A".to_vec()));
+    let mounts = |app: &Arc<Memory>, docs: &Arc<Memory>| -> sandbox::Tool {
+        let app: Arc<dyn sandbox::files::backend::Backend> = app.clone();
+        let docs: Arc<dyn sandbox::files::backend::Backend> = docs.clone();
+        sandbox::FsOptions {
+            mounts: vec![("/repos/app".into(), app), ("/repos/app/docs".into(), docs)],
+            ..Default::default()
+        }
+        .into()
+    };
+    let refused = Sandbox::create(sandbox::Create {
+        store: Some(sandbox::Store::memory()?),
+        tools: vec![mounts(&app, &docs)],
+        ..Default::default()
+    });
+    assert!(matches!(refused, Err(HostError::Unsupported)));
+    let owner = Sandbox::create(sandbox::Create {
+        cwd: Some("/repos/app".into()),
+        files: vec![("/work/seed".into(), b"S".to_vec())],
+        tools: vec![mounts(&app, &docs)],
+        ..Default::default()
+    })?;
+    let fs = &owner.fs;
+    assert_eq!(fs.read_file_utf8(b"a.ts")?, "A");
+    fs.write_file(b"docs/guide.md", b"D", sandbox::files::Mode::Upsert)?;
+    assert_eq!(docs.get("/guide.md"), Some(Some(b"D".to_vec())));
+    assert_eq!(
+        fs.readdir(b"/repos/app")?,
+        [b"a.ts".to_vec(), b"docs".to_vec()]
+    );
+    assert_eq!(fs.readdir(b"/")?, [b"repos".to_vec(), b"work".to_vec()]);
+    // A rename across mounts fails before either side changes. A copy reads and writes.
+    assert_eq!(
+        fs.rename(b"a.ts", b"/work/a.ts"),
+        Err(HostError::CrossDevice)
+    );
+    fs.copy_file(b"docs/guide.md", b"/work/guide.md", false)?;
+    assert_eq!(fs.read_file_utf8(b"/work/guide.md")?, "D");
+    assert_eq!(fs.rm(b"docs", true, false), Err(HostError::Busy));
+    assert_eq!(
+        fs.rename(b"/repos/app", b"/repos/old"),
+        Err(HostError::Busy)
+    );
+    // `/repos/app` never serves `/repos/application`, and no path falls through.
+    assert_eq!(
+        fs.write_file(b"/repos/application", b"x", sandbox::files::Mode::Upsert),
+        Err(HostError::Denied)
+    );
+    assert_eq!(app.map().len(), 1);
+    let codes = wait(owner.js.exec(
+        r"
+        const codes = []
+        for (const call of [() => tools.fs.rename('a.ts', '/work/a.ts'),
+          () => tools.fs.rm('docs', { recursive: true })])
+          try { await call() } catch (e) { codes.push(e.code) }
+        text(codes.join())
+    ",
+    ))?;
+    assert_eq!(codes.output, vec![Output::Text("EXDEV,EBUSY".into())]);
     Ok(())
 }
 
@@ -243,7 +311,7 @@ fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>>
     let tool = |backend: &Arc<dyn Backend>| {
         sandbox::Tool::from(sandbox::FsOptions {
             backend: Some(Arc::clone(backend)),
-            root: None,
+            ..Default::default()
         })
     };
     let refused = Sandbox::create(sandbox::Create {
@@ -570,7 +638,7 @@ fn guest_file_requests_are_validated_before_the_volume() -> Result<(), Box<dyn s
         text(JSON.stringify(seen))
     ",
     ))?;
-    // Only a denial keeps its name. Every other failure, parse errors included, reads alike.
+    // A denial and each file system error keep their names. Malformed input reads alike.
     let failed = "E:Tool failed";
     let expected = json!([
         failed,
@@ -585,8 +653,8 @@ fn guest_file_requests_are_validated_before_the_volume() -> Result<(), Box<dyn s
         null,
         failed,
         failed,
-        failed,
-        failed,
+        "E:EEXIST",
+        "E:ENOENT",
         null,
         null,
         failed,
@@ -675,21 +743,21 @@ fn guest_file_actions_match_the_rust_api() -> Result<(), Box<dyn std::error::Err
         ["x"],
         "/work/d/x",
         null,
-        failed,
+        "E:ENOENT",
         true,
         null,
-        failed,
+        "E:EEXIST",
         null,
-        failed,
-        failed,
-        failed,
+        "E:EEXIST",
+        "E:EISDIR",
+        "E:EEXIST",
         null,
         null,
         null,
         "zz!",
-        failed,
-        failed,
-        failed,
+        "E:EISDIR",
+        "E:ENOTEMPTY",
+        "E:ENOENT",
         null,
         null,
         null,
@@ -1023,7 +1091,7 @@ fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
         Sandbox::create_lite(sandbox::Create::default().tools(vec![
             sandbox::FsOptions {
                 backend: Some(backend),
-                root: None,
+                ..Default::default()
             }
             .into(),
         ]))
@@ -1041,6 +1109,8 @@ fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
         Failure::NotEmpty => HostError::NotEmpty,
         Failure::Denied => HostError::Denied,
         Failure::Storage => HostError::Storage,
+        Failure::CrossDevice => HostError::CrossDevice,
+        Failure::Busy => HostError::Busy,
     };
     for failure in [
         Failure::NotFound,
@@ -1050,6 +1120,8 @@ fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
         Failure::NotEmpty,
         Failure::Denied,
         Failure::Storage,
+        Failure::CrossDevice,
+        Failure::Busy,
     ] {
         let present = serve(file, failure)?;
         assert_eq!(present.fs.read_file(b"x", None), Err(kind(failure)));
@@ -1169,17 +1241,19 @@ const GUEST_ERRORS: &str = r"
 ";
 
 #[test]
-fn guest_file_errors_hide_all_but_a_denial() -> Result<(), Box<dyn std::error::Error>> {
+fn guest_file_errors_name_their_code() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::create(sandbox::Create::default().files(vec![
         ("/work/f".into(), b"x".to_vec()),
         ("/work/d/e".into(), b"e".to_vec()),
     ]))?;
     let run = wait(owner.js.exec(GUEST_ERRORS))?;
-    // The guest reads only a denial by name, as in the TypeScript host.
+    // The guest reads a denial and each file system error by name, as in the TypeScript host.
+    // Malformed input reads alike.
     let u = "Tool failed";
+    let (dir, missing, file) = ("EISDIR", "ENOENT", "ENOTDIR");
     let expected = json!([
-        u, u, u, u, u, u, u, u, u, u, u, u, u, u, u, u, u, u, "Denied", u, u, u, u, u, u, u, u, u,
-        u, u, u, u
+        u, u, u, u, u, u, u, u, dir, missing, u, u, u, missing, missing, missing, file, file,
+        "Denied", missing, missing, "EEXIST", u, missing, u, u, u, u, u, missing, u, u
     ]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
     assert_eq!(owner.fs.read_file_utf8(b"f")?, "x");

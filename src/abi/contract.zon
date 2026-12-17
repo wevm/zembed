@@ -22,6 +22,10 @@
         .{ .code = 14, .name = "Exists", .ts = "already-exists" },
         .{ .code = 15, .name = "Syntax" },
         .{ .code = 16, .name = "Loop" },
+        // A rename or link across two mounts, as `EXDEV`.
+        .{ .code = 17, .name = "CrossDevice" },
+        // A mount point or a directory above one cannot move or go, as `EBUSY`.
+        .{ .code = 18, .name = "Busy" },
         .{ .code = 32, .name = "AlreadyExists" },
         .{ .code = 33, .name = "Corrupt" },
         .{ .code = 34, .name = "Gap" },
@@ -41,7 +45,7 @@
     // Calls to a host fs backend (`Backend` in src/files/volume.zig).
     .backend_ops = .{ "Read", "Write", "List", "Stat", "Mkdir", "Remove", "Rename" },
     // Replies of a host fs backend (`Failure` in src/files/volume.zig). Code 0 succeeds.
-    .backend_failures = .{ "Ok", "NotFound", "Exists", "NotDirectory", "IsDirectory", "NotEmpty", "Denied", "Storage" },
+    .backend_failures = .{ "Ok", "NotFound", "Exists", "NotDirectory", "IsDirectory", "NotEmpty", "Denied", "Storage", "CrossDevice", "Busy" },
     // A cell's stop after a step (`State` in src/cell/cell.zig).
     .states = .{ "Waiting", "Ok", "Failed", "Paused" },
     // The resource that stopped a run. The engine reports codes 1 and 2. TypeScript spells
@@ -70,7 +74,7 @@
         "Syntax",          "Other",         "InvalidRange",     "InvalidText",        "Loop",
         "Storage",         "AlreadyExists", "Corrupt",          "Uncertain",          "Gap",
         "Mismatch",        "OwnershipLost", "Retired",          "TimerLimit",         "ReportLimit",
-        "InvalidReport",   "Busy",
+        "InvalidReport",   "Busy",          "CrossDevice",
     },
     // The public API, by concept. `zig build abi-check` requires each SDK to declare every
     // concept in its casing, unless `missing` names it, and fails on a stale `missing`.

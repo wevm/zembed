@@ -54,6 +54,8 @@ pub(crate) mod backend {
     pub(crate) const NOT_EMPTY: u32 = 5;
     pub(crate) const DENIED: u32 = 6;
     pub(crate) const STORAGE: u32 = 7;
+    pub(crate) const CROSS_DEVICE: u32 = 8;
+    pub(crate) const BUSY: u32 = 9;
 }
 
 /// A cell's stop after a step.
@@ -117,6 +119,7 @@ pub(crate) mod status {
     pub(crate) const REPORT_LIMIT: i32 = 39;
     pub(crate) const INVALID_REPORT: i32 = 40;
     pub(crate) const BUSY: i32 = 41;
+    pub(crate) const CROSS_DEVICE: i32 = 42;
 }
 
 /// Defaults and bounds.
@@ -161,6 +164,8 @@ pub(crate) fn file_error(status: u32) -> Option<crate::sandbox::HostError> {
         14 => Some(HostError::Exists),
         15 => Some(HostError::Syntax),
         16 => Some(HostError::Loop),
+        17 => Some(HostError::CrossDevice),
+        18 => Some(HostError::Busy),
         32 => Some(HostError::AlreadyExists),
         33 => Some(HostError::Corrupt),
         34 => Some(HostError::Gap),

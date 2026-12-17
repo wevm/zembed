@@ -290,6 +290,8 @@ const api =
     \\  // Answers a synchronous action with 0 and a JSON value, or 1 and a message. The reply
     \\  // stays valid until the next call on this context.
     \\  int32_t (*sync_tool)(void *context, zembed_str name, zembed_str input, zembed_str *reply);
+    \\  // Serves an fs tool's storage. Bits 8 and up of `op` hold the backend's index: 0 for
+    \\  // `backend`, or its place in `mounts`.
     \\  uint32_t (*backend)(void *context, uint32_t op, const uint8_t *path, uint32_t path_len,
     \\                      const uint8_t *arg, uint32_t arg_len, zembed_sink *sink);
     \\} zembed_host;

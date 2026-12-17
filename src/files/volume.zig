@@ -1,4 +1,9 @@
-//! One in-memory /work tree, or a host backend at its own root. The owner serializes calls and binds versions to its identity.
+//! One in-memory /work tree beside host backends mounted at their own paths, or one host backend
+//! in place of the tree. The owner serializes calls and binds versions to its identity.
+//! A path reaches the mount whose path is its longest whole-segment prefix, then the tree. A
+//! directory above a mount or the tree lists its children and holds nothing else. A rename or a
+//! link across two of them fails with `CrossDevice`, and a mount point never moves or goes
+//! (`Busy`).
 //! Specs core/002-volume and 003-files: a read and its revision are one observation. No host
 //! I/O, reentry or suspension can intervene between the version check and publication.
 const std = @import("std");
@@ -35,6 +40,8 @@ pub const Error = blocks.Error || error{
     NotEmpty,
     Exists,
     Loop,
+    CrossDevice,
+    Busy,
 };
 
 /// Canonical roots separated by NUL. An empty list grants nothing.
@@ -113,7 +120,17 @@ pub const Status = enum(u32) { ok, conflict, no_match, ambiguous };
 pub const Kind = enum(u8) { file, directory };
 pub const Stat = struct { kind: Kind, size: u64 = 0 };
 /// `Storage` reports any other backend failure. The volume never retries a failed call.
-pub const Failure = error{ NotFound, Exists, NotDirectory, IsDirectory, NotEmpty, Denied, Storage };
+pub const Failure = error{
+    NotFound,
+    Exists,
+    NotDirectory,
+    IsDirectory,
+    NotEmpty,
+    Denied,
+    Storage,
+    CrossDevice,
+    Busy,
+};
 
 /// Names that one `list` call collects. The volume frees them after the call.
 pub const Entries = struct {
@@ -151,6 +168,9 @@ pub const Backend = struct {
     remove: *const fn (?*anyopaque, Bytes) Failure!void,
     rename: *const fn (?*anyopaque, Bytes, Bytes) Failure!void,
 };
+/// One backend at a canonical absolute guest path other than `/`.
+pub const Mount = struct { path: Bytes, backend: Backend };
+pub const max_mounts = 64;
 pub const Reply = struct {
     status: Status = .ok,
     data: Bytes = "",
@@ -185,6 +205,7 @@ pub fn milliseconds(ns: i64) f64 {
 }
 
 fn below(base: Bytes, path: Bytes) bool {
+    if (base.len == 1 and base[0] == '/') return path.len > 1 and path[0] == '/';
     return path.len > base.len and path[base.len] == '/' and std.mem.startsWith(u8, path, base);
 }
 
@@ -259,18 +280,33 @@ fn allows(roots: Bytes, path: Bytes) bool {
     if (roots.len == 0) return false;
     var it = std.mem.splitScalar(u8, roots, 0);
     while (it.next()) |prefix| {
+        if (prefix.len == 1 and prefix[0] == '/' and path.len != 0 and path[0] == '/') return true;
         if (!std.mem.startsWith(u8, path, prefix)) continue;
         if (path.len == prefix.len or path[prefix.len] == '/') return true;
     }
     return false;
 }
 
-fn subset(root: Bytes, roots: Bytes, child: Bytes) Error!void {
+// An absolute path in canonical form, or `/` itself.
+fn absolute(path: Bytes) Error!void {
+    if (path.len > max_path) return error.Limit;
+    if (path.len == 0 or path[0] != '/') return error.Denied;
+    if (path.len == 1) return;
+    return canonical("", path);
+}
+
+// Whether `child` lies strictly below `path`, so `path` lists the next component of `child`.
+fn aboveOf(path: Bytes, child: Bytes) bool {
+    assert(child.len > 1);
+    return below(path, child);
+}
+
+fn subset(volume: *const Volume, roots: Bytes, child: Bytes) Error!void {
     if (child.len > max_roots) return error.Limit;
     if (child.len == 0) return;
     var it = std.mem.splitScalar(u8, child, 0);
     while (it.next()) |path| {
-        try canonical(root, path);
+        try volume.namespaced(path);
         if (!allows(roots, path)) return error.Denied;
     }
 }
@@ -301,8 +337,13 @@ pub const Volume = struct {
     last: Entry = .{ .name = "", .slot = 0 },
     revision: u32 = 1,
     name_bytes: u32 = 0,
-    /// Replaces the tree. Versions then come from a checksum of each file's bytes.
-    backend: ?Backend = null,
+    /// Host backends by guest path, longest path first. The volume owns each path. Versions
+    /// of their files come from a checksum of each file's bytes.
+    mounts: std.ArrayList(Mount) = .empty,
+    /// Whether the in-memory tree serves `root`. A lone backend at `root` replaces it.
+    private: bool = true,
+    /// The mount the current request reaches. Remote calls read it.
+    current: Mount = undefined,
     // A remote path in a reply lasts until the next call, as reply data does.
     remote_path: std.ArrayList(u8) = .empty,
     /// Absolute guest path of the namespace. Only a backend can move it from /work.
@@ -331,14 +372,28 @@ pub const Volume = struct {
         for (self.files.items) |*file| file.blocks.deinit(gpa);
         self.files.deinit(gpa);
         self.remote_path.deinit(gpa);
+        for (self.mounts.items) |m| gpa.free(m.path);
+        self.mounts.deinit(gpa);
         if (self.root.ptr != default_root.ptr) gpa.free(self.root);
         self.space.deinit();
     }
 
-    /// Show the backend at `path`, a canonical absolute path other than `/`. Call before
-    /// the first operation. The private tree always lives at /work.
-    pub fn setRoot(self: *Volume, path: Bytes) Error!void {
-        if (self.backend == null) return error.Unsupported;
+    /// Replace the tree with `backend` at `path`, a canonical absolute path other than `/`.
+    /// Call before the first operation. The private tree always lives at /work.
+    pub fn setRoot(self: *Volume, path: Bytes, backend: Backend) Error!void {
+        assert(self.mounts.items.len == 0);
+        try self.mount(path, backend);
+        errdefer self.space.gpa.free(self.mounts.pop().?.path);
+        const copy = try self.space.gpa.dupe(u8, path);
+        if (self.root.ptr != default_root.ptr) self.space.gpa.free(self.root);
+        self.root = copy;
+        self.private = false;
+        assert(self.mounts.items.len == 1);
+    }
+
+    /// Show `backend` at `path`, a canonical absolute path other than `/`, beside the tree.
+    /// Call before the first operation. Two mounts never share a path.
+    pub fn mount(self: *Volume, path: Bytes, backend: Backend) Error!void {
         if (path.len < 2 or path.len > max_path or path[0] != '/') return error.InvalidPath;
         if (std.mem.findAny(u8, path, "\x00\\") != null) return error.InvalidPath;
         var parts = std.mem.splitScalar(u8, path[1..], '/');
@@ -346,9 +401,17 @@ pub const Volume = struct {
             if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, ".."))
                 return error.InvalidPath;
         }
+        if (self.mounts.items.len == max_mounts) return error.Limit;
+        // Longest first, so the first mount that covers a path is its longest match.
+        var at: u32 = 0;
+        for (self.mounts.items) |m| {
+            if (std.mem.eql(u8, m.path, path)) return error.Exists;
+            if (m.path.len >= path.len) at += 1;
+        }
         const copy = try self.space.gpa.dupe(u8, path);
-        if (self.root.ptr != default_root.ptr) self.space.gpa.free(self.root);
-        self.root = copy;
+        errdefer self.space.gpa.free(copy);
+        try self.mounts.insert(self.space.gpa, at, .{ .path = copy, .backend = backend });
+        assert(self.mounts.items.len <= max_mounts);
     }
 
     fn isDir(self: *const Volume, path: Bytes) bool {
@@ -450,7 +513,7 @@ pub const Volume = struct {
     // Both the literal path and its target must pass the grants, so a link never widens one.
     fn follow(self: *Volume, access: Access, r: Request, path: Bytes) Error!Bytes {
         assert(self.symlinks > 0);
-        assert(self.backend == null);
+        assert(self.private);
         try canonical(self.root, path);
         if (readsPath(r.op) and !allows(access.read, path)) return error.Denied;
         if (writesPath(r.op) and !allows(access.write, path)) return error.Denied;
@@ -706,6 +769,12 @@ pub const Volume = struct {
             if (found.items.len != 0) len += 1;
             len += @intCast(relative.len);
             try found.append(gpa, relative);
+        }
+        if (r.op == .list) {
+            const known = found.items.len;
+            try self.childNames(gpa, path, &found);
+            for (found.items[known..], known..) |name, i|
+                len += @intCast(name.len + @intFromBool(i != 0));
         }
         if (len == 0) return .{};
         const dest = switch (r.output) {
@@ -965,10 +1034,13 @@ pub const Volume = struct {
 
     fn join(buf: *[max_path]u8, cwd: Bytes, path: Bytes) Error!Bytes {
         if (path.len >= max_path or cwd.len >= max_path - path.len) return error.Limit;
-        const len = cwd.len + 1 + path.len;
-        @memcpy(buf[0..cwd.len], cwd);
-        buf[cwd.len] = '/';
-        @memcpy(buf[cwd.len + 1 .. len], path);
+        // The root joins without a second separator.
+        const base = if (cwd.len == 1) cwd[0..0] else cwd;
+        const len = base.len + 1 + path.len;
+        @memcpy(buf[0..base.len], base);
+        buf[base.len] = '/';
+        @memcpy(buf[base.len + 1 .. len], path);
+        assert(len <= max_path);
         return buf[0..len];
     }
 
@@ -981,9 +1053,9 @@ pub const Volume = struct {
             if (@import("root").volume_fault.hit(r.op)) |err| return err;
         }
         if (r.op == .scope) {
-            try subset(self.root, access.read, r.a);
-            try subset(self.root, access.write, r.b);
-            try canonical(self.root, r.path);
+            try subset(self, access.read, r.a);
+            try subset(self, access.write, r.b);
+            try self.namespaced(r.path);
             if (!std.mem.eql(u8, access.cwd, r.path) and
                 !allows(access.read, r.path) and !allows(access.write, r.path)) return error.Denied;
             if (!try self.directoryAt(r.path)) return error.NotFound;
@@ -993,8 +1065,15 @@ pub const Volume = struct {
         if (r.path.len == 0) return error.InvalidPath;
         const here = r.op == .list or r.op == .stat or r.op == .lstat;
         if (here and std.mem.eql(u8, r.path, ".")) {
-            if (self.backend != null) return self.remoteNamespace(access, r, cwd);
-            return self.namespace(access, r, cwd);
+            if (self.mounts.items.len == 0) return self.namespace(access, r, cwd);
+            switch (self.targetOf(cwd)) {
+                .tree => return self.namespace(access, r, cwd),
+                .virtual => return self.virtualPath(access, r, cwd),
+                .mount => |m| {
+                    self.current = m;
+                    return self.remoteNamespace(access, r, cwd);
+                },
+            }
         }
         const relative = r.path[0] != '/';
         if (relative) {
@@ -1016,7 +1095,190 @@ pub const Volume = struct {
     }
 
     fn applyPath(self: *Volume, access: Access, r: Request, literal: Bytes) Error!Reply {
-        if (self.backend != null) return self.remotePath(access, r, literal);
+        if (self.mounts.items.len != 0) {
+            if (try self.across(access, r, literal)) |reply| return reply;
+        }
+        return self.routed(access, r, literal);
+    }
+
+    const Target = union(enum) { mount: Mount, tree, virtual };
+
+    fn targetOf(self: *const Volume, path: Bytes) Target {
+        for (self.mounts.items) |m| {
+            if (std.mem.eql(u8, m.path, path) or below(m.path, path)) return .{ .mount = m };
+        }
+        if (!self.private) return .virtual;
+        if (std.mem.eql(u8, path, self.root) or below(self.root, path)) return .tree;
+        return .virtual;
+    }
+
+    fn sameTarget(a: Target, b: Target) bool {
+        return switch (a) {
+            .mount => |m| b == .mount and m.path.ptr == b.mount.path.ptr,
+            .tree => b == .tree,
+            .virtual => b == .virtual,
+        };
+    }
+
+    // Whether `path` lies above a mount or the tree, as a directory that only lists them.
+    fn above(self: *const Volume, path: Bytes) bool {
+        for (self.mounts.items) |m| if (aboveOf(path, m.path)) return true;
+        return self.private and aboveOf(path, self.root);
+    }
+
+    // Whether removing or moving `path` would take a mount point with it.
+    fn holdsMount(self: *const Volume, path: Bytes) bool {
+        for (self.mounts.items) |m| {
+            if (std.mem.eql(u8, m.path, path) or below(path, m.path)) return true;
+        }
+        return false;
+    }
+
+    // A path the namespace can name: in the tree or a mount, or a directory above one.
+    fn namespaced(self: *const Volume, path: Bytes) Error!void {
+        if (self.mounts.items.len == 0 or !self.private) return canonical(self.root, path);
+        try absolute(path);
+        if (self.targetOf(path) == .virtual and !self.above(path)) return error.Denied;
+    }
+
+    // Mount points and the tree directly inside `path` appear in its listing once each.
+    fn childNames(
+        self: *const Volume,
+        gpa: Allocator,
+        path: Bytes,
+        names: *std.ArrayList(Bytes),
+    ) Error!void {
+        if (!self.private) return;
+        const count = self.mounts.items.len;
+        for (0..count + 1) |i| {
+            const child = if (i < count) self.mounts.items[i].path else self.root;
+            if (!aboveOf(path, child)) continue;
+            const rest = child[(if (path.len == 1) 0 else path.len) + 1 ..];
+            const name = rest[0 .. std.mem.findScalar(u8, rest, '/') orelse rest.len];
+            assert(name.len != 0);
+            for (names.items) |known| {
+                if (std.mem.eql(u8, known, name)) break;
+            } else try names.append(gpa, name);
+        }
+    }
+
+    // Checks a call that moves a mount point or names a second mount before either changes.
+    fn across(self: *Volume, access: Access, r: Request, source: Bytes) Error!?Reply {
+        if (!self.private) return null;
+        if ((r.op == .remove or r.op == .rename) and self.holdsMount(source)) {
+            try absolute(source);
+            if (!allows(access.write, source)) return error.Denied;
+            return error.Busy;
+        }
+        if (r.op != .rename and r.op != .link and r.op != .copy) return null;
+        if (r.a.len == 0) return null;
+        var buf: [max_path]u8 = undefined;
+        const dest = if (r.a[0] == '/') r.a else try join(&buf, access.cwd, r.a);
+        try absolute(dest);
+        if (r.op == .rename and self.holdsMount(dest)) {
+            if (!allows(access.write, dest)) return error.Denied;
+            return error.Busy;
+        }
+        if (sameTarget(self.targetOf(source), self.targetOf(dest))) return null;
+        if (!allows(access.write, dest)) return error.Denied;
+        if (r.op == .copy) return try self.copyAcross(access, r, source, dest);
+        if (!allows(access.write, source)) return error.Denied;
+        return error.CrossDevice;
+    }
+
+    // A file copy across mounts reads the whole file and writes it on the far side. A
+    // directory copy fails with `CrossDevice`.
+    fn copyAcross(
+        self: *Volume,
+        access: Access,
+        r: Request,
+        source: Bytes,
+        dest: Bytes,
+    ) Error!Reply {
+        assert(r.op == .copy);
+        const st = try self.routed(access, .{ .op = .stat, .path = source }, source);
+        if (st.whole) return error.CrossDevice;
+        const bytes = try self.routed(access, .{
+            .op = .read,
+            .path = source,
+            .end = std.math.maxInt(u32),
+        }, source);
+        const gpa = self.space.gpa;
+        const data = try gpa.dupe(u8, bytes.data);
+        defer gpa.free(data);
+        const op: Operation = if (r.start & 1 != 0) .put else .upsert;
+        const reply = try self.routed(access, .{ .op = op, .path = dest, .a = data }, dest);
+        if (reply.status == .conflict) return error.Exists;
+        assert(reply.status == .ok);
+        return .{ .revision = reply.revision };
+    }
+
+    fn virtualPath(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
+        try absolute(path);
+        const here = r.op == .stat or r.op == .lstat or r.op == .list;
+        // Traversal needs the directories above a grant, which list only what leads to one.
+        if (here and self.above(path) and visible(access, path))
+            return self.aboveDirectory(access, r, path);
+        if (readsPath(r.op) and !allows(access.read, path)) return error.Denied;
+        if (writesPath(r.op) and !allows(access.write, path)) return error.Denied;
+        if (!self.above(path)) {
+            // Nothing exists outside the mounts and the tree, and nothing can be made there.
+            if (r.op == .glob) return .{};
+            if (r.op == .remove and r.start & 1 != 0) return .{};
+            if (writesPath(r.op) and r.op != .remove) return error.Denied;
+            return error.NotFound;
+        }
+        switch (r.op) {
+            .stat, .lstat, .list => return self.aboveDirectory(access, r, path),
+            .glob => return .{},
+            .mkdir => return if (r.whole) .{} else error.Exists,
+            .remove, .rename => return error.Busy,
+            .readlink => return error.InvalidPath,
+            .read, .text, .append, .overwrite, .upsert, .truncate => return error.IsDirectory,
+            else => return error.Denied,
+        }
+    }
+
+    fn aboveDirectory(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
+        assert(self.above(path));
+        if (r.op != .list) return .{
+            .path = try self.remoteName(path),
+            .whole = true,
+            .meta = .fresh(mode_directory | 0o755, self.now),
+        };
+        const gpa = self.space.gpa;
+        var names: std.ArrayList(Bytes) = .empty;
+        defer names.deinit(gpa);
+        try self.childNames(gpa, path, &names);
+        var kept: u32 = 0;
+        var buf: [max_path]u8 = undefined;
+        for (names.items) |name| {
+            if (!visible(access, try join(&buf, path, name))) continue;
+            names.items[kept] = name;
+            kept += 1;
+        }
+        return self.joinNames(names.items[0..kept], r.output);
+    }
+
+    // Whether a grant covers `path` or lies below it.
+    fn visible(access: Access, path: Bytes) bool {
+        if (allows(access.read, path) or allows(access.write, path)) return true;
+        for ([_]Bytes{ access.read, access.write }) |roots| {
+            var it = std.mem.tokenizeScalar(u8, roots, 0);
+            while (it.next()) |root| if (below(path, root)) return true;
+        }
+        return false;
+    }
+
+    fn routed(self: *Volume, access: Access, r: Request, literal: Bytes) Error!Reply {
+        if (self.mounts.items.len != 0) switch (self.targetOf(literal)) {
+            .tree => {},
+            .virtual => return self.virtualPath(access, r, literal),
+            .mount => |m| {
+                self.current = m;
+                return self.remotePath(access, r, literal);
+            },
+        };
         // A seed restores names and a pattern or a prefix names no entry yet.
         const resolving = self.symlinks != 0 and r.op != .seed and r.op != .glob and
             r.op != .mkdtemp;
@@ -1079,8 +1341,18 @@ pub const Volume = struct {
     }
 
     fn directoryAt(self: *Volume, path: Bytes) Error!bool {
-        if (self.backend == null) return self.isDir(path);
-        if (path.len == self.root.len) return true;
+        if (self.mounts.items.len == 0) return self.isDir(path);
+        switch (self.targetOf(path)) {
+            .tree => return self.isDir(path),
+            .virtual => return self.above(path),
+            .mount => |m| self.current = m,
+        }
+        return self.remoteDirectoryAt(path);
+    }
+
+    // The mount point and the directories above it are directories of the current mount.
+    fn remoteDirectoryAt(self: *Volume, path: Bytes) Error!bool {
+        if (path.len <= self.current.path.len) return true;
         const st = try self.remoteStat(path) orelse return false;
         return st.kind == .directory;
     }
@@ -1094,12 +1366,14 @@ pub const Volume = struct {
             error.NotEmpty => error.NotEmpty,
             error.Denied => error.Denied,
             error.Storage => error.Storage,
+            error.CrossDevice => error.CrossDevice,
+            error.Busy => error.Busy,
         };
     }
 
     fn hostPath(self: *const Volume, path: Bytes) Bytes {
-        assert(std.mem.startsWith(u8, path, self.root));
-        return if (path.len == self.root.len) "/" else path[self.root.len..];
+        assert(std.mem.startsWith(u8, path, self.current.path));
+        return if (path.len == self.current.path.len) "/" else path[self.current.path.len..];
     }
 
     // A version names exact bytes, so an unchanged file keeps its version across calls.
@@ -1108,8 +1382,8 @@ pub const Volume = struct {
     }
 
     fn remoteStat(self: *Volume, path: Bytes) Error!?Stat {
-        if (path.len == self.root.len) return .{ .kind = .directory };
-        const backend = self.backend.?;
+        if (path.len == self.current.path.len) return .{ .kind = .directory };
+        const backend = self.current.backend;
         const st = backend.stat(backend.context, self.hostPath(path)) catch |failure| {
             if (failure == error.NotFound) return null;
             return remoteFailure(failure);
@@ -1120,7 +1394,7 @@ pub const Volume = struct {
 
     /// The caller frees the bytes.
     fn remoteRead(self: *Volume, path: Bytes) Error![]u8 {
-        const backend = self.backend.?;
+        const backend = self.current.backend;
         var out: std.Io.Writer.Allocating = .init(self.space.gpa);
         errdefer out.deinit();
         backend.read(backend.context, self.hostPath(path), &out.writer) catch |failure|
@@ -1131,13 +1405,13 @@ pub const Volume = struct {
 
     fn remoteWrite(self: *Volume, path: Bytes, data: Bytes) Error!void {
         if (data.len > max_file) return error.Limit;
-        const backend = self.backend.?;
+        const backend = self.current.backend;
         backend.write(backend.context, self.hostPath(path), data) catch |failure|
             return remoteFailure(failure);
     }
 
     fn remoteList(self: *Volume, path: Bytes) Error!Entries {
-        const backend = self.backend.?;
+        const backend = self.current.backend;
         var entries: Entries = .{ .gpa = self.space.gpa };
         errdefer entries.deinit();
         backend.list(backend.context, self.hostPath(path), &entries) catch |failure|
@@ -1146,7 +1420,7 @@ pub const Volume = struct {
     }
 
     fn remoteMissing(self: *Volume, path: Bytes) Error {
-        var at: u32 = @intCast(self.root.len + 1);
+        var at: u32 = @intCast(self.current.path.len + 1);
         while (std.mem.findScalarPos(u8, path, at, '/')) |i| {
             const st = (self.remoteStat(path[0..i]) catch |err| return err) orelse
                 return error.NotFound;
@@ -1281,8 +1555,8 @@ pub const Volume = struct {
     }
 
     fn remoteParents(self: *Volume, path: Bytes) Error!void {
-        const backend = self.backend.?;
-        var at: u32 = @intCast(self.root.len + 1);
+        const backend = self.current.backend;
+        var at: u32 = @intCast(self.current.path.len + 1);
         while (std.mem.findScalarPos(u8, path, at, '/')) |i| {
             at = @intCast(i + 1);
             const st = try self.remoteStat(path[0..i]) orelse {
@@ -1298,11 +1572,11 @@ pub const Volume = struct {
         if (@backingInt(r.op) >= @backingInt(Operation.stat) and r.op != .truncate)
             return self.remoteNamespace(access, r, path);
         const guarded = r.op == .edit or r.op == .all or r.op == .replace;
-        try canonical(self.root, path);
+        try canonical(self.current.path, path);
         const reading = r.op == .read or r.op == .text;
         if ((reading or guarded) and !allows(access.read, path)) return error.Denied;
         if (!reading and !allows(access.write, path)) return error.Denied;
-        if (path.len == self.root.len) return if (r.op == .seed) error.InvalidPath else error.IsDirectory;
+        if (path.len == self.current.path.len) return if (r.op == .seed) error.InvalidPath else error.IsDirectory;
         if (r.a.len > max_file or r.b.len > max_file) return error.Limit;
         if (wasm and r.upload != null) {
             if (r.op != .put and r.op != .overwrite and r.op != .seed and r.op != .upsert)
@@ -1352,14 +1626,14 @@ pub const Volume = struct {
         if (guarded) return .{ .status = .conflict };
         if (r.op == .overwrite or r.op == .truncate) return self.remoteMissing(path);
         const parent = path[0..std.mem.findScalarLast(u8, path, '/').?];
-        if (!try self.directoryAt(parent)) return self.remoteMissing(path);
+        if (!try self.remoteDirectoryAt(parent)) return self.remoteMissing(path);
         try self.remoteWrite(path, input.data);
         return .{ .path = try self.remoteName(path), .revision = checksum(input.data) };
     }
 
     fn remoteNamespace(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
         if (r.op == .mkdtemp) return self.remoteTemporary(access, path);
-        try canonical(self.root, path);
+        try canonical(self.current.path, path);
         if (readsPath(r.op) and !allows(access.read, path)) return error.Denied;
         if (writesPath(r.op) and !allows(access.write, path)) return error.Denied;
         // A backend stores bytes and names only, so it holds no link and no changed metadata.
@@ -1368,7 +1642,7 @@ pub const Volume = struct {
             else => {},
         }
         if (r.op == .glob) {
-            if (path.len == self.root.len) return .{};
+            if (path.len == self.current.path.len) return .{};
             return self.remoteGlob(access, r, path);
         }
         if (r.op == .list) {
@@ -1378,9 +1652,9 @@ pub const Volume = struct {
         }
         if (r.op == .stat or r.op == .lstat or r.op == .readlink) {
             const dir = Meta.fresh(mode_directory | 0o755, self.now);
-            if (path.len == self.root.len) {
+            if (path.len == self.current.path.len) {
                 if (r.op == .readlink) return error.InvalidPath;
-                return .{ .path = self.root, .whole = true, .meta = dir };
+                return .{ .path = self.current.path, .whole = true, .meta = dir };
             }
             const st = try self.remoteStat(path) orelse return self.remoteMissing(path);
             if (r.op == .readlink) return error.InvalidPath;
@@ -1396,7 +1670,7 @@ pub const Volume = struct {
             };
         }
         if (r.op == .mkdir) return self.remoteDirectory(access, path, r.whole);
-        if (path.len == self.root.len) return error.Denied;
+        if (path.len == self.current.path.len) return error.Denied;
         if (r.op != .copy and (std.mem.eql(u8, path, access.anchor) or below(path, access.anchor)))
             return error.Denied;
         return self.remoteTransfer(access, r, path);
@@ -1414,7 +1688,7 @@ pub const Volume = struct {
                 byte.* = "0123456789abcdefghijklmnopqrstuvwxyz"[n % 36];
                 n /= 36;
             }
-            try canonical(self.root, path);
+            try canonical(self.current.path, path);
             if (!allows(access.write, path)) return error.Denied;
             if (try self.remoteStat(path) == null) return self.remoteDirectory(access, path, false);
         }
@@ -1422,13 +1696,13 @@ pub const Volume = struct {
     }
 
     fn remoteDirectory(self: *Volume, access: Access, path: Bytes, recursive: bool) Error!Reply {
-        const backend = self.backend.?;
+        const backend = self.current.backend;
         if (try self.remoteStat(path)) |st| {
             if (st.kind == .directory and recursive) return .{};
             return error.Exists;
         }
         var first = path.len;
-        while (first > self.root.len) {
+        while (first > self.current.path.len) {
             const parent = path[0..std.mem.findScalarLast(u8, path[0..first], '/').?];
             const st = try self.remoteStat(parent);
             if (st) |found| {
@@ -1455,6 +1729,7 @@ pub const Volume = struct {
         var names: std.ArrayList(Bytes) = .empty;
         defer names.deinit(gpa);
         for (entries.items.items) |item| try names.append(gpa, item.name);
+        try self.childNames(gpa, path, &names);
         return self.joinNames(names.items, output);
     }
 
@@ -1472,14 +1747,19 @@ pub const Volume = struct {
 
     // Walk breadth first with a fixed entry budget. The backend owns no recursion.
     fn remoteGlob(self: *Volume, access: Access, r: Request, path: Bytes) Error!Reply {
-        const base = if (r.path[0] == '/') self.root else access.cwd;
+        const mount_path = self.current.path;
+        const base = if (r.path[0] == '/') mount_path else access.cwd;
+        // Names stay relative to a working directory above the mount, as the pattern is.
+        const skip = if (base.len == 1) 1 else base.len + 1;
+        const inside = std.mem.eql(u8, base, mount_path) or below(mount_path, base);
+        const walk = if (inside) base else mount_path;
         const gpa = self.space.gpa;
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
         const scratch = arena.allocator();
         var queue: std.ArrayList(Bytes) = .empty;
         var found: std.ArrayList(Bytes) = .empty;
-        try queue.append(scratch, base);
+        try queue.append(scratch, walk);
         var fuel: u32 = 32 << 20;
         var seen: u32 = 0;
         var head: u32 = 0;
@@ -1494,8 +1774,8 @@ pub const Volume = struct {
                 if (child.len > max_path) return error.Limit;
                 if (item.kind == .directory) try queue.append(scratch, child);
                 if (!allows(access.read, child)) continue;
-                const relative = child[base.len + 1 ..];
-                if (try glob(path[base.len + 1 ..], relative, &fuel))
+                const relative = child[skip..];
+                if (try glob(path[skip..], relative, &fuel))
                     try found.append(scratch, relative);
             }
         }
@@ -1507,8 +1787,8 @@ pub const Volume = struct {
         const dest: Bytes = if (r.op == .remove) "" else blk: {
             if (r.a.len == 0) return error.InvalidPath;
             const path = if (r.a[0] == '/') r.a else try join(&buf, access.cwd, r.a);
-            try canonical(self.root, path);
-            if (!allows(access.write, path) or path.len == self.root.len) return error.Denied;
+            try canonical(self.current.path, path);
+            if (!allows(access.write, path) or path.len == self.current.path.len) return error.Denied;
             break :blk path;
         };
         const st = try self.remoteStat(source) orelse {
@@ -1517,7 +1797,7 @@ pub const Volume = struct {
             return err;
         };
         const dir = st.kind == .directory;
-        const backend = self.backend.?;
+        const backend = self.current.backend;
         if (r.op == .remove) {
             if (!dir and r.start & 4 != 0) return error.NotDirectory;
             if (dir and r.start & 2 != 0) return error.IsDirectory;
@@ -1536,7 +1816,7 @@ pub const Volume = struct {
             return error.Exists;
         }
         if (below(source, dest) or below(dest, source)) return error.InvalidPath;
-        if (!try self.directoryAt(dest[0..std.mem.findScalarLast(u8, dest, '/').?]))
+        if (!try self.remoteDirectoryAt(dest[0..std.mem.findScalarLast(u8, dest, '/').?]))
             return self.remoteMissing(dest);
         if (try self.remoteStat(dest)) |target| {
             if (r.op == .copy and r.start & 1 != 0) return error.Exists;
@@ -1557,7 +1837,7 @@ pub const Volume = struct {
 
     // Copy parents before children and remove children before parents, within a budget.
     fn remoteTree(self: *Volume, source: Bytes, dest: Bytes, comptime mode: enum { copy, remove }) Error!void {
-        const backend = self.backend.?;
+        const backend = self.current.backend;
         const gpa = self.space.gpa;
         var arena = std.heap.ArenaAllocator.init(gpa);
         defer arena.deinit();
@@ -1627,7 +1907,7 @@ pub const Volume = struct {
 
     /// Set the stored metadata of an existing entry. `countLinks` recounts links afterwards.
     pub fn restoreMeta(self: *Volume, path: Bytes, meta: Meta) Error!void {
-        assert(self.backend == null);
+        assert(self.private);
         const e = self.names.getEntry(path) orelse return error.NotFound;
         const slot = e.value_ptr.*;
         const kept = self.metaOf(e.key_ptr.*, slot);
@@ -1639,7 +1919,7 @@ pub const Volume = struct {
 
     /// Add another name for a stored file. `countLinks` recounts links afterwards.
     pub fn restoreLink(self: *Volume, path: Bytes, slot: u32) Error!void {
-        assert(self.backend == null);
+        assert(self.private);
         if (slot >= self.files.items.len) return error.Storage;
         try canonical(self.root, path);
         if (path.len == self.root.len or self.names.contains(path)) return error.Storage;

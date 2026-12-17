@@ -122,8 +122,6 @@ const Box = struct {
     arena: Arena,
     sandbox: Sandbox,
     host: Host,
-    /// The host's file storage, which the volume borrows while the box lives.
-    remote: backend.Remote = undefined,
     /// The job whose step runs now. Session events reach it through the JavaScript hook.
     sink: ?*Job = null,
     /// Live view handles. Each holds the box until released.
@@ -298,15 +296,24 @@ export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.San
     return 0;
 }
 
+// The host's file storage at one index, which the volume borrows while the box lives.
+fn remoteOf(owner: *anyopaque, place: u32) wire.BackendError!sdk.Sandbox.Filesystem.Backend {
+    const box: *Box = @ptrCast(@alignCast(owner));
+    const call = box.host.backend orelse return error.Unsupported;
+    if (place >= 1 << 24) return error.Unsupported;
+    const remote = try box.arena.allocator().create(backend.Remote);
+    remote.* = .{ .gpa = gpa, .context = box.host.context, .call = call, .index = place };
+    return remote.backend();
+}
+
 fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
     const arena = box.arena.allocator();
-    if (box.host.backend) |call| box.remote = .{ .gpa = gpa, .context = box.host.context, .call = call };
     const parsed = try wire.parseCreate(arena, text, .{
         .owner = box,
         .run = runAction,
         .send = unreachableSend,
         .on_event = sessionEvent,
-        .backend = if (box.host.backend != null) box.remote.backend() else null,
+        .backend = if (box.host.backend != null) remoteOf else null,
     });
     var options = parsed.create;
     options.store = store;

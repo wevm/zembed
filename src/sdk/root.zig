@@ -248,7 +248,22 @@ const Adapter = struct {
         input: std.json.Value,
         out: *Io.Writer,
     ) !void {
-        if (eql(op, "fs")) return self.fileOp(gpa, input, out);
+        if (eql(op, "fs")) return self.fileOp(gpa, input, out) catch |err| {
+            // Node reads a file system error by its code. Any other failure stays a denial.
+            const code: []const u8 = switch (err) {
+                error.NotFound => "ENOENT",
+                error.Exists => "EEXIST",
+                error.NotDirectory => "ENOTDIR",
+                error.IsDirectory => "EISDIR",
+                error.NotEmpty => "ENOTEMPTY",
+                error.Loop => "ELOOP",
+                error.CrossDevice => "EXDEV",
+                error.Busy => "EBUSY",
+                else => return err,
+            };
+            out.end = 0;
+            return out.print("{{\"error\":\"{s}\"}}", .{code});
+        };
         if (eql(op, "tool")) return self.tool(gpa, input, out);
         if (eql(op, "bytes")) {
             if (input != .integer or input.integer < 0) return error.Denied;
@@ -370,9 +385,12 @@ const Adapter = struct {
         if (eql(op, "read") or eql(op, "list")) {
             if (!allowed(s.read, path)) {
                 // Traversal needs virtual ancestors, never a listing of their siblings.
-                if (eql(op, "read") and valid(path) and
-                    (ancestor(s.read, path) or ancestor(s.write, path)))
-                    return out.writeAll("{\"kind\":\"dir\"}");
+                const above = valid(path) and (ancestor(s.read, path) or ancestor(s.write, path));
+                if (eql(op, "read") and above) return out.writeAll("{\"kind\":\"dir\"}");
+                // A directory above mounts lists the ones that lead to a grant.
+                if (above) {
+                    if (guest.workspace(files, gpa, input, out)) |_| return else |_| out.end = 0;
+                }
                 return out.writeAll("{\"kind\":\"none\",\"entries\":[]}");
             }
         } else {
@@ -2662,8 +2680,12 @@ pub const Sandbox = struct {
         backend: ?Backend = null,
         /// Absolute guest path where the backend appears. Only a backend can move it.
         root: []const u8 = "/work",
+        /// Backends at their own absolute guest paths beside the private /work tree. A path
+        /// reaches its longest whole-segment match. Excludes `backend` and `store`.
+        mounts: []const Mount = &.{},
 
         pub const Backend = volume.Backend;
+        pub const Mount = volume.Mount;
         pub const Entries = volume.Entries;
         pub const Failure = volume.Failure;
         pub const Kind = volume.Kind;
@@ -2921,6 +2943,7 @@ pub const Sandbox = struct {
         var js: ?JavaScriptOptions = null;
         var files = false;
         var external: ?Filesystem.Backend = null;
+        var mounts: []const Filesystem.Mount = &.{};
         var fs_root: []const u8 = "/work";
         var transport: ?Network = null;
         var has_shell = false;
@@ -2932,6 +2955,7 @@ pub const Sandbox = struct {
             .fs => |opts| if (files) return error.Unsupported else {
                 files = true;
                 external = opts.backend;
+                mounts = opts.mounts;
                 fs_root = opts.root;
             },
             .net => |opts| if (transport != null) return error.Unsupported else {
@@ -2955,6 +2979,8 @@ pub const Sandbox = struct {
         }
         if (!files and (options.files.len != 0 or options.store != null)) return error.Unsupported;
         if (external != null and options.store != null) return error.Unsupported;
+        if (mounts.len != 0 and (external != null or options.store != null))
+            return error.Unsupported;
         // A stored volume publishes each commit through its owner, which a script would bypass.
         if ((has_shell or has_python) and options.store != null) return error.Unsupported;
         if (external == null and !std.mem.eql(u8, fs_root, "/work")) return error.Unsupported;
@@ -2984,8 +3010,8 @@ pub const Sandbox = struct {
         if (files) {
             io.random(&shared.identity);
             shared.tree = .init(gpa);
-            shared.tree.?.backend = external;
-            if (external != null) try shared.tree.?.setRoot(fs_root);
+            if (external) |remote| try shared.tree.?.setRoot(fs_root, remote);
+            for (mounts) |m| try shared.tree.?.mount(m.path, m.backend);
             const top = shared.tree.?.root;
             for (options.files) |seed| _ = try shared.tree.?.apply(.{ .cwd = top, .read = top, .write = top }, .{
                 .op = .seed,
@@ -3008,11 +3034,18 @@ pub const Sandbox = struct {
             }
         }
         const root_path: []const u8 = if (shared.tree) |tree| tree.root else "/work";
-        const root_list = try shared.arena.allocator().dupe([]const u8, &.{root_path});
+        // Each mount joins the tree in the default grants.
+        const tree_mounts = if (shared.tree) |tree| tree.mounts.items else &.{};
+        const mounted = if (shared.tree != null and shared.tree.?.private) tree_mounts else &.{};
+        const root_list = try shared.arena.allocator().alloc([]const u8, 1 + mounted.len);
+        root_list[0] = root_path;
+        for (mounted, root_list[1..]) |m, *entry| entry.* = m.path;
+        var joined: [volume.max_roots]u8 = undefined;
+        const granted = try shared.arena.allocator().dupe(u8, try Policy.roots(&joined, root_list));
         const ceiling: Policy = .{
             .shared = shared,
             .files = files,
-            .access = .{ .cwd = root_path, .read = root_path, .write = root_path },
+            .access = .{ .cwd = root_path, .read = granted, .write = granted },
             .grants = .{
                 .cwd = if (files) root_path else null,
                 .permissions = if (files) .{ .read = root_list, .write = root_list } else null,
@@ -4449,6 +4482,22 @@ pub const Sandbox = struct {
             return answer;
         }
 
+        // A guest reads a file system error by its Node code, such as `EXDEV`.
+        fn fileRefusal(err: anytype) Answer {
+            const code: []const u8 = switch (err) {
+                error.NotFound => "ENOENT",
+                error.Exists => "EEXIST",
+                error.NotDirectory => "ENOTDIR",
+                error.IsDirectory => "EISDIR",
+                error.NotEmpty => "ENOTEMPTY",
+                error.Loop => "ELOOP",
+                error.CrossDevice => "EXDEV",
+                error.Busy => "EBUSY",
+                else => return refusal(err),
+            };
+            return .{ .message = code };
+        }
+
         // A guest reads a denial by name. Other host errors can carry private detail.
         fn refusal(err: anytype) Answer {
             const name = @errorName(err);
@@ -5052,7 +5101,8 @@ pub const Sandbox = struct {
             const result: Answer = result: {
                 m.shared.acquire(job.policy) catch |err| break :result Job.refusal(err);
                 defer m.shared.release();
-                const bytes = job.files(op, call.input) catch |err| break :result Job.refusal(err);
+                const bytes = job.files(op, call.input) catch |err|
+                    break :result Job.fileRefusal(err);
                 owned = bytes;
                 if (!job.charge(bytes.len, false)) break :result .{ .message = "Limit" };
                 break :result .{ .value = bytes };

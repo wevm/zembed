@@ -709,7 +709,7 @@ const nested = [
       const loop = await tools.fs.readFile('loop-a').then(() => 'read', error => error.message)
       text([s.mode, s.nlink, s.uid, s.gid, s.atimeMs, s.mtimeMs, l.mode, l.type, l.mtimeMs,
         await tools.fs.readlink('meta-link'), loop])`,
-    expected: '[33261,2,5,6,1000,2000,41471,"symlink",4000,"meta","Tool failed"]',
+    expected: '[33261,2,5,6,1000,2000,41471,"symlink",4000,"meta","ELOOP"]',
   },
   {
     // A failed child returns the exception text and the output before the throw.
@@ -737,13 +737,13 @@ const nested = [
     expected: '["limited","outputBytes",0]',
   },
   {
-    // A failed file request hides the host's error name, and a malformed one too.
+    // A failed file request names its Node code, and a malformed one hides its reason.
     source: `const messages = []
       for (const f of [() => tools.fs.readFile('missing'),
         () => tools.fs.readFile({ path: 'missing', range: { offset: -1 } })])
-        messages.push(await f().then(() => 'read', error => error.message))
+        messages.push(await f().then(() => 'read', error => [error.message, error.code]))
       text(JSON.stringify(messages))`,
-    expected: '["Tool failed","Tool failed"]',
+    expected: '[["ENOENT","ENOENT"],["Tool failed",null]]',
   },
   {
     // A live 2 MiB cell leaves less than the minimum heap for its own child.

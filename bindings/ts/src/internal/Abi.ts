@@ -15,6 +15,8 @@ export const fileErrors = {
   14: 'already-exists',
   15: 'syntax',
   16: 'loop',
+  17: 'cross-device',
+  18: 'busy',
   32: 'already-exists',
   33: 'corrupt',
   34: 'gap',
@@ -78,6 +80,8 @@ export const backendReplies = {
   notEmpty: 5,
   denied: 6,
   storage: 7,
+  crossDevice: 8,
+  busy: 9,
 } as const
 
 /** A cell's stop after a step. */
@@ -207,4 +211,5 @@ export const statuses = [
   'report-limit',
   'invalid-report',
   'busy',
+  'cross-device',
 ] as const

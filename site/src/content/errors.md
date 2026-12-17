@@ -132,4 +132,4 @@ The output holds `Checked 2 of 3 items`, and the message is `Error: No price for
 
 > **Diagnostics**
 >
-> A guest never sees the original exception from a host handler. It receives `Tool failed` instead, so the host logs the cause. A failed file call reads `Tool failed` in every SDK, except a refusal, which reads `Denied` in Zig and Rust.
+> A guest never sees the original exception from a host handler. It receives `Tool failed` instead, so the host logs the cause. A failed file call reads its Node code, such as `ENOENT` or `EXDEV`, which the error also carries as `code`. Malformed file input reads `Tool failed`, and a refusal reads `Denied` in Zig and Rust.

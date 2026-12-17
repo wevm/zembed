@@ -596,7 +596,7 @@ fn unreported(err: Error) bool {
     return switch (err) {
         error.Storage, error.Denied, error.InvalidPath, error.NotFound, error.Unsupported => true,
         error.NotDirectory, error.IsDirectory, error.NotEmpty, error.Exists, error.Loop => true,
-        error.InvalidText, error.InvalidRange => true,
+        error.InvalidText, error.InvalidRange, error.CrossDevice, error.Busy => true,
         else => false,
     };
 }

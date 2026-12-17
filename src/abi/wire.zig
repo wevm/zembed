@@ -27,9 +27,11 @@ pub const Hooks = struct {
     run: *const fn (?*anyopaque, Io, sdk.Invocation) Io.Cancelable!sdk.Answer,
     send: *const fn (?*anyopaque, Io, Sandbox.Network.Hop) Io.Cancelable!Sandbox.Network.Reply,
     on_event: *const fn (?*anyopaque, sdk.Event) Io.Cancelable!void,
-    /// The host's file storage, which an fs tool with `backend` uses in place of the tree.
-    backend: ?Sandbox.Filesystem.Backend = null,
+    /// The host's file storage by index: 0 for an fs tool's `backend`, or a mount's place.
+    backend: ?*const fn (*anyopaque, u32) BackendError!Sandbox.Filesystem.Backend = null,
 };
+
+pub const BackendError = error{ OutOfMemory, Unsupported };
 
 pub const Created = struct { create: Sandbox.Create, lite: bool, restore: bool };
 
@@ -51,6 +53,7 @@ const ToolJson = struct {
     actions: []const ActionJson = &.{},
     root: []const u8 = "/work",
     backend: bool = false,
+    mounts: Names = &.{},
     limits: CellLimits = .{},
     storageBytes: ?u32 = null,
 };
@@ -134,10 +137,22 @@ fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
             .on_event = hooks.on_event,
         });
     }
-    if (eql(u8, item.type, "fs")) return sdk.fs(.{
-        .root = item.root,
-        .backend = if (item.backend) hooks.backend orelse return error.Unsupported else null,
-    });
+    if (eql(u8, item.type, "fs")) {
+        const serve = hooks.backend orelse if (item.backend or item.mounts.len != 0)
+            return error.Unsupported
+        else
+            return sdk.fs(.{ .root = item.root });
+        const mounts = try arena.alloc(Sandbox.Filesystem.Mount, item.mounts.len);
+        for (item.mounts, mounts, 0..) |path, *entry, i| entry.* = .{
+            .path = path,
+            .backend = try serve(hooks.owner, @intCast(i)),
+        };
+        return sdk.fs(.{
+            .root = item.root,
+            .backend = if (item.backend) try serve(hooks.owner, 0) else null,
+            .mounts = mounts,
+        });
+    }
     if (eql(u8, item.type, "sh")) return sdk.sh();
     if (eql(u8, item.type, "py")) return sdk.python();
     if (eql(u8, item.type, "network")) return sdk.network(.{ .send = hooks.send });

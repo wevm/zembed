@@ -1,6 +1,6 @@
-//! Host storage that replaces the private tree. Paths are absolute and relative to the root
-//! (`/work` by default), so `/work/src/a` arrives as `/src/a` and the root as `/`. Calls are
-//! synchronous.
+//! Host storage that replaces the private tree or serves one mount beside it. Paths are
+//! absolute and relative to the root (`/work` by default) or the mount point, so `/work/src/a`
+//! arrives as `/src/a` and the root as `/`. Calls are synchronous.
 
 /// A backend's refusal. Every other failure maps to [`Failure::Storage`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,6 +19,10 @@ pub enum Failure {
     Denied,
     /// The storage failed.
     Storage,
+    /// The target lies on other storage.
+    CrossDevice,
+    /// The path is in use and cannot move or go.
+    Busy,
 }
 
 /// What a path names.

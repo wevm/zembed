@@ -1302,8 +1302,9 @@ fn an_invalid_timer_is_a_host_error_at_every_level() -> Result<(), Box<dyn std::
 }
 
 #[test]
-fn guest_tool_failures_name_only_a_denial() -> Result<(), Box<dyn std::error::Error>> {
-    // The guest contract names a denial, passes a handler's message through and hides the rest.
+fn guest_tool_failures_name_node_codes_and_denials() -> Result<(), Box<dyn std::error::Error>> {
+    // The guest reads a file error as its Node code and a denial by name, keeps a handler's
+    // message and hides the rest.
     let owner = Sandbox::create(sandbox::Create {
         files: vec![("/work/m".into(), b"m".to_vec())],
         tools: vec![
@@ -1322,7 +1323,7 @@ fn guest_tool_failures_name_only_a_denial() -> Result<(), Box<dyn std::error::Er
           await m(() => tools.market.fail(1)), await m(() => tools.fs.readFile('m'))]))";
     let run = wait(owner.js.exec(probe))?;
     let failed = "Tool failed";
-    let expected = json!([failed, failed, failed, "NotFound: kept verbatim", "ok"]);
+    let expected = json!(["ENOENT", failed, failed, "NotFound: kept verbatim", "ok"]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
     // The host keeps each kind that the guest reads as one message.
     assert_eq!(

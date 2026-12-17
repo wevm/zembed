@@ -14,6 +14,7 @@ pub fn main(init: std.process.Init) !void {
     try equal("A\nX", memory.files.get("/lines").?.?);
     try expect(memory.files.get("/work") == null);
     try checkRoot(init);
+    try checkMounts(init);
     try checkReserved(init);
     try checkReplacement(init);
     try checkMetadata(init);
@@ -46,6 +47,28 @@ fn checkRoot(init: std.process.Init) !void {
     try expectError(error.Unsupported, sdk.Sandbox.createLite(init.gpa, init.io, .{
         .tools = &.{sdk.fs(private)},
     }));
+}
+
+// Two repositories mount beside the private tree. A move between them changes neither.
+fn checkMounts(init: std.process.Init) !void {
+    var app: Memory = .{ .gpa = init.gpa };
+    defer app.deinit();
+    var docs: Memory = .{ .gpa = init.gpa };
+    defer docs.deinit();
+    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .tools = &.{sdk.fs(.{ .mounts = &.{
+            .{ .path = "/repos/app", .backend = app.backend() },
+            .{ .path = "/repos/docs", .backend = docs.backend() },
+        } })},
+        .cwd = "/repos/app",
+    });
+    defer box.deinit();
+    _ = try box.fs.writeFile(.{ .path = "notes.md", .data = "ship it" });
+    const move: sdk.Sandbox.Files.Rename = .{ .path = "notes.md", .dest = "/repos/docs/notes.md" };
+    try expectError(error.CrossDevice, box.fs.rename(move));
+    try box.fs.copyFile(.{ .path = "notes.md", .dest = "/repos/docs/notes.md" });
+    try expectError(error.Busy, box.fs.rm(.{ .path = "/repos/docs", .recursive = true }));
+    try equal("ship it", docs.files.get("/notes.md").?.?);
 }
 
 fn transcript(init: std.process.Init, filesystem: sdk.Sandbox.Filesystem) !void {

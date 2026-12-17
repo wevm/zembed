@@ -15,6 +15,8 @@ pub const file = struct {
     pub const exists: u32 = 14;
     pub const syntax: u32 = 15;
     pub const loop: u32 = 16;
+    pub const cross_device: u32 = 17;
+    pub const busy: u32 = 18;
     pub const already_exists: u32 = 32;
     pub const corrupt: u32 = 33;
     pub const gap: u32 = 34;
@@ -78,6 +80,8 @@ pub const backend = struct {
     pub const not_empty: u32 = 5;
     pub const denied: u32 = 6;
     pub const storage: u32 = 7;
+    pub const cross_device: u32 = 8;
+    pub const busy: u32 = 9;
 };
 
 /// A cell's stop after a step.
@@ -219,4 +223,5 @@ pub const statuses = [_][]const u8{
     "ReportLimit",
     "InvalidReport",
     "Busy",
+    "CrossDevice",
 };

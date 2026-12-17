@@ -18,7 +18,13 @@ A backend answers seven synchronous calls on paths relative to its root, `/work`
 
 **Root.** Set `root` to show the backend at another absolute path, such as the host's own project path: `fs({ backend, root: '/project' })`, `.root` in Zig and `root` in Rust. The working directory, default permissions, seeds, capabilities and Node's `process.cwd()` follow the root. Only a backend can move the root, so the in-memory tree and stores keep `/work`.
 
-A refusal names its reason. TypeScript throws an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY` or `EACCES`. Zig returns the matching `Failure` error, and Rust the matching `Failure` variant. Any other failure reports `storage`, and the sandbox never retries a failed call.
+**Mounts.** Set `mounts` to show several backends at their own paths beside the private `/work` tree: `fs({ mounts: { '/repos/app': app } })`, `.mounts` in Zig and `mounts` in Rust. The default permissions cover `/work` and every mount.
+
+A path reaches the mount whose path is its longest whole-segment prefix, so `/repos/app` never serves `/repos/application`. No path falls through to another mount. A mount point appears in its parent's listing, and a directory above the mounts lists only what leads to a grant.
+
+A rename or a link across two mounts fails with `cross-device` (`EXDEV` in the guest) before either side changes. A file copy reads one side and writes the other. Removing or renaming a mount point fails with `busy` (`EBUSY`). Creation rejects `mounts` with `backend` or a store.
+
+A refusal names its reason. TypeScript throws an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`, and a guest call rejects with the same `code`. Zig returns the matching `Failure` error, and Rust the matching `Failure` variant. Any other failure reports `storage`, and the sandbox never retries a failed call.
 
 **Metadata.** A backend keeps no [metadata](#files). `stat` and `lstat` report mode `0o100644` for a file and `0o040755` for a directory, owner and group 0, and every time at the sandbox clock. `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`, and `readlink` with `invalid-path`.
 

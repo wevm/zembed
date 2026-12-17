@@ -41,8 +41,8 @@ test "guest: lists, copies, moves and removes private files" {
         \\await fs.rm({ path: 'missing', force: true })
         \\text(JSON.stringify([found, names, typed, exclusive, stat, real, gone]))
     , "[[\"copy/sub/x.txt\",\"dir/sub/x.txt\"],[\"y.txt\"]," ++
-        "[{\"name\":\"sub\",\"type\":\"directory\"}],\"Tool failed\",{\"size\":2,\"type\":\"file\"}," ++
-        "\"/work/dir\",\"Tool failed\"]");
+        "[{\"name\":\"sub\",\"type\":\"directory\"}],\"EEXIST\",{\"size\":2,\"type\":\"file\"}," ++
+        "\"/work/dir\",\"ENOENT\"]");
 }
 
 // A fixed sandbox clock: 2023-11-14T22:13:20Z.
@@ -188,7 +188,7 @@ test "guest: reads and writes with flags, encodings, ranges and observations" {
         \\const created = await fs.writeFile({ path: 'b', data: 'y', flag: 'w', mode: 'create' })
         \\  .then(() => 'written', e => e.message)
         \\text(JSON.stringify([again, Array.from(bytes), range, created]))
-    , "[\"Tool failed\",[97,98,99,100],\"bc\",\"Tool failed\"]");
+    , "[\"EEXIST\",[97,98,99,100],\"bc\",\"EEXIST\"]");
     try host.expectRun(box.js,
         \\const fs = tools.fs
         \\const first = await fs.writeText({ path: 'n', text: 'one\ntwo\n' })
@@ -524,4 +524,92 @@ test "backend: keeps its root when the owner restores a session" {
     var turn = restored.current().?;
     try turn.resolve(.{ .id = 1 });
     try host.expectEvent(turn.state().events, 0, "21");
+}
+
+test "mounts: route each path to its longest whole-segment mount beside the tree" {
+    var app: Memory = .{};
+    defer app.deinit();
+    var docs: Memory = .{};
+    defer docs.deinit();
+    try app.put("/a.ts", "A");
+    var box = try Sandbox.create(gpa, io, .{
+        .files = &.{.{ .path = "/work/seed", .data = "S" }},
+        .tools = &.{sdk.fs(.{ .mounts = &.{
+            .{ .path = "/repos/app", .backend = app.backend() },
+            .{ .path = "/repos/app/docs", .backend = docs.backend() },
+        } })},
+        .cwd = "/repos/app",
+    });
+    defer box.deinit();
+    var buf: [64]u8 = undefined;
+    try expectEqualStrings("A", try box.fs.readFile(.{ .path = "a.ts", .buffer = &buf }));
+    _ = try box.fs.writeFile(.{ .path = "docs/guide.md", .data = "D" });
+    try expectEqualStrings("D", docs.entries.get("/guide.md").?);
+    try expectEqual(null, app.entries.get("/docs/guide.md"));
+    // Each mount point appears in its parent's listing, and a parent above holds only them.
+    var names = try box.fs.readdir(.{ .path = "/repos/app", .buffer = &buf });
+    try expectEqualStrings("a.ts", names.next().?);
+    try expectEqualStrings("docs", names.next().?);
+    try expectEqual(null, names.next());
+    try box.fs.access(.{ .path = "/repos" });
+    try expectEqualStrings("S", try box.fs.readFile(.{ .path = "/work/seed", .buffer = &buf }));
+    // A rename across mounts, or out to the tree, fails before either side changes.
+    try expectError(error.CrossDevice, box.fs.rename(.{ .path = "a.ts", .dest = "/work/a.ts" }));
+    try expectError(error.CrossDevice, box.fs.rename(.{ .path = "docs/guide.md", .dest = "g.md" }));
+    try expectEqualStrings("A", app.entries.get("/a.ts").?);
+    try expectEqualStrings("D", docs.entries.get("/guide.md").?);
+    // A copy across mounts reads one side and writes the other.
+    try box.fs.copyFile(.{ .path = "docs/guide.md", .dest = "/work/guide.md" });
+    try expectEqualStrings("D", try box.fs.readFile(.{ .path = "/work/guide.md", .buffer = &buf }));
+    const exclusive: Sandbox.Files.CopyFile = .{ .path = "a.ts", .dest = "/work/seed", .exclusive = true };
+    try expectError(error.Exists, box.fs.copyFile(exclusive));
+    // A mount point, and any directory that holds one, never moves or goes. A directory
+    // above every grant refuses first.
+    try expectError(error.Busy, box.fs.rm(.{ .path = "docs", .recursive = true }));
+    try expectError(error.Denied, box.fs.rm(.{ .path = "/repos", .recursive = true }));
+    try expectError(error.Busy, box.fs.rename(.{ .path = "/repos/app", .dest = "/repos/old" }));
+    try expectError(error.Busy, box.fs.rename(.{ .path = "a.ts", .dest = "docs" }));
+    try expectEqualStrings("D", docs.entries.get("/guide.md").?);
+    // `/repos/app` never matches `/repos/application`, which no mount serves.
+    try expectError(error.Denied, box.fs.writeFile(.{ .path = "/repos/application", .data = "x" }));
+    try expectEqual(1, app.entries.count());
+    const node = if (config.node)
+        \\const fs = require('node:fs')
+        \\try { fs.renameSync('a.ts', '/work/a.ts') } catch (e) { codes.push(e.code) }
+        \\try { fs.rmSync('docs', { recursive: true }) } catch (e) { codes.push(e.code) }
+        \\codes.push(...fs.readdirSync('/repos'))
+        \\
+    else
+        \\codes.push('EXDEV', 'EBUSY', 'app')
+        \\
+    ;
+    try host.expectRun(box.js,
+        \\const codes = []
+        \\for (const call of [() => tools.fs.rename({ path: 'a.ts', dest: '/work/a.ts' }),
+        \\  () => tools.fs.rm({ path: 'docs', recursive: true })])
+        \\  try { await call() } catch (e) { codes.push(e.code) }
+        \\
+    ++ node ++
+        \\text(JSON.stringify([codes, await tools.fs.readdir({ path: '/' })]))
+    , "[[\"EXDEV\",\"EBUSY\",\"EXDEV\",\"EBUSY\",\"app\"],[\"repos\",\"work\"]]");
+}
+
+test "mounts: exclude a lone backend and a store" {
+    var memory: Memory = .{};
+    defer memory.deinit();
+    const mounts: []const Sandbox.Filesystem.Mount = &.{
+        .{ .path = "/repo", .backend = memory.backend() },
+    };
+    try expectError(error.Unsupported, Sandbox.create(gpa, io, .{
+        .tools = &.{sdk.fs(.{ .backend = memory.backend(), .mounts = mounts })},
+    }));
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    try expectError(error.Unsupported, Sandbox.create(gpa, io, .{
+        .store = &store,
+        .tools = &.{sdk.fs(.{ .mounts = mounts })},
+    }));
+    try expectError(error.InvalidPath, Sandbox.create(gpa, io, .{
+        .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/", .backend = memory.backend() }} })},
+    }));
 }

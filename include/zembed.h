@@ -18,6 +18,8 @@
 #define ZEMBED_FILE_EXISTS 14u
 #define ZEMBED_FILE_SYNTAX 15u
 #define ZEMBED_FILE_LOOP 16u
+#define ZEMBED_FILE_CROSS_DEVICE 17u
+#define ZEMBED_FILE_BUSY 18u
 #define ZEMBED_FILE_ALREADY_EXISTS 32u
 #define ZEMBED_FILE_CORRUPT 33u
 #define ZEMBED_FILE_GAP 34u
@@ -75,6 +77,8 @@
 #define ZEMBED_BACKEND_NOT_EMPTY 5u
 #define ZEMBED_BACKEND_DENIED 6u
 #define ZEMBED_BACKEND_STORAGE 7u
+#define ZEMBED_BACKEND_CROSS_DEVICE 8u
+#define ZEMBED_BACKEND_BUSY 9u
 
 // A cell's stop after a step.
 #define ZEMBED_STATE_WAITING 0
@@ -132,6 +136,7 @@
 #define ZEMBED_STATUS_REPORT_LIMIT 39
 #define ZEMBED_STATUS_INVALID_REPORT 40
 #define ZEMBED_STATUS_BUSY 41
+#define ZEMBED_STATUS_CROSS_DEVICE 42
 
 // Defaults and bounds.
 #define ZEMBED_MEMORY_BYTES 67108864ull
@@ -187,6 +192,8 @@ typedef struct {
   // Answers a synchronous action with 0 and a JSON value, or 1 and a message. The reply
   // stays valid until the next call on this context.
   int32_t (*sync_tool)(void *context, zembed_str name, zembed_str input, zembed_str *reply);
+  // Serves an fs tool's storage. Bits 8 and up of `op` hold the backend's index: 0 for
+  // `backend`, or its place in `mounts`.
   uint32_t (*backend)(void *context, uint32_t op, const uint8_t *path, uint32_t path_len,
                       const uint8_t *arg, uint32_t arg_len, zembed_sink *sink);
 } zembed_host;

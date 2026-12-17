@@ -1,10 +1,11 @@
 /** Private files owned by a single sandbox. @module */
 
 /**
- * Host storage that replaces the private tree for `fs`, guest `tools.fs` and Node `fs`.
- * Paths are absolute and relative to the root (`/work` by default), so `/work/src/a` arrives
- * as `/src/a` and the root as `/`. Every call is synchronous. Throw an error whose `code` is
- * `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY` or `EACCES`. Any other throw reports
+ * Host storage that replaces the private tree for `fs`, guest `tools.fs` and Node `fs`, or
+ * serves one mount beside it. Paths are absolute and relative to the root (`/work` by default)
+ * or the mount point, so `/work/src/a` arrives as `/src/a` and the root as `/`. Every call is
+ * synchronous. Throw an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`,
+ * `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`. A guest reads the same code. Any other throw reports
  * `storage`. A backend stores no metadata: `stat` reports mode `0o100644` or `0o040755`, owner
  * 0 and every time at the sandbox's clock, and `chmod`, `chown`, `utimes`, `symlink` and
  * `link` throw `unsupported`.
