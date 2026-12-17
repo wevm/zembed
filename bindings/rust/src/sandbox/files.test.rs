@@ -1428,6 +1428,77 @@ fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
     Ok(())
 }
 
+// Describes `/`, the directory `/d` and the one-byte file `/f`, and leaves every other method
+// to the trait's defaults.
+struct StatOnly {
+    read_only: bool,
+}
+
+impl sandbox::files::backend::Backend for StatOnly {
+    fn stat(
+        &self,
+        path: &str,
+    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+        use sandbox::files::backend::{Failure, Kind, Stat};
+        match path {
+            "/" | "/d" => Ok(Stat {
+                kind: Kind::Directory,
+                size: 0,
+            }),
+            "/f" => Ok(Stat {
+                kind: Kind::File,
+                size: 1,
+            }),
+            _ => Err(Failure::NotFound),
+        }
+    }
+
+    fn read_only(&self) -> bool {
+        self.read_only
+    }
+}
+
+#[test]
+fn backend_defaults_refuse_what_a_backend_leaves_out() -> Result<(), sandbox::HostError> {
+    use sandbox::{HostError, files::Mode};
+    let mount = |read_only| -> Result<Sandbox, sandbox::HostError> {
+        let backend: Arc<dyn sandbox::files::backend::Backend> = Arc::new(StatOnly { read_only });
+        Sandbox::create_lite(sandbox::Create::default().tools(vec![
+            sandbox::FsOptions {
+                mounts: vec![("/repo".into(), backend)],
+                ..Default::default()
+            }
+            .into(),
+        ]))
+    };
+    // A writable backend without reads fails reads as storage and refuses each change.
+    let owner = mount(false)?;
+    let fs = &owner.fs;
+    assert_eq!(
+        fs.read_file(b"/repo/f", None).block(),
+        Err(HostError::Storage)
+    );
+    assert_eq!(fs.readdir(b"/repo/d").block(), Err(HostError::Storage));
+    let write = fs.write_file(b"/repo/new", b"n", Mode::Upsert).block();
+    assert_eq!(write.err(), Some(HostError::Denied));
+    assert_eq!(fs.mkdir(b"/repo/m", false).block(), Err(HostError::Denied));
+    assert_eq!(
+        fs.rm(b"/repo/f", false, false).block(),
+        Err(HostError::Denied)
+    );
+    assert_eq!(
+        fs.rename(b"/repo/f", b"/repo/g").block(),
+        Err(HostError::Denied)
+    );
+    // A read-only backend keeps the edit, and its default revision is none.
+    let copy = mount(true)?;
+    copy.fs.mkdir(b"/repo/m", false).block()?;
+    let changes = copy.fs.changes("/repo").block()?;
+    assert_eq!(changes.directories, ["/m"]);
+    assert_eq!(changes.version, None);
+    Ok(())
+}
+
 #[cfg(feature = "node")]
 #[test]
 fn node_fs_maps_each_request_to_the_private_volume() -> Result<(), Box<dyn std::error::Error>> {
