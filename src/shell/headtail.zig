@@ -237,7 +237,13 @@ fn run(sh: *Shell, o: *Options, argv: []const Bytes) Error!u8 {
     var follow = false;
     for (o.files.items) |path| {
         const stdin = std.mem.eql(u8, path, "-");
-        const data = if (stdin) sh.takeInput() else sh.readPath(a, path) catch |e| {
+        // GNU head reads no more bytes of a pipe than `-c N` prints.
+        const exact = !o.tail and o.bytes and !o.other_end;
+        const taken: Bytes = blk: {
+            if (!stdin) break :blk "";
+            break :blk if (exact) sh.takeSome(o.count) else sh.takeInput();
+        };
+        const data = if (stdin) taken else sh.readPath(a, path) catch |e| {
             status = 1;
             const name = o.name();
             // An empty name opens nothing, where the volume resolves it to the directory.

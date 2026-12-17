@@ -211,7 +211,6 @@ utils/fd/basic/28 files
 utils/fd/basic/29 stdout
 utils/fold/fuzz/0 stdout
 utils/grep/basic/6 status,stdout
-utils/head/gen/5 stdout
 utils/ln/gen/3 stdout,files
 utils/ln/gen/4 files
 utils/od/fuzz/0 stdout

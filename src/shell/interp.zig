@@ -766,6 +766,23 @@ pub const Shell = struct {
         return rest;
     }
 
+    /// Takes at most `n` bytes of standard input and leaves the rest, as a reader that
+    /// reads no more than it needs does.
+    pub fn takeSome(sh: *Shell, n: u64) Bytes {
+        const rest = sh.takeInput();
+        const open = sh.env.fds[0] orelse return rest;
+        const in = switch (open) {
+            .in => |i| i,
+            .both => |b| b.in,
+            .out => return rest,
+        };
+        const keep: u32 = @intCast(@min(n, rest.len));
+        in.pos -= @intCast(rest.len - keep);
+        assert(in.pos <= in.data.len);
+        assert(keep <= rest.len);
+        return rest[0..keep];
+    }
+
     /// Reports whether standard input comes from a pipe, a file or a here-document, as a
     /// tool that searches it when no path is named checks.
     pub fn stdinReadable(sh: *Shell) bool {
