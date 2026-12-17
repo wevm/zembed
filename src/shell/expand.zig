@@ -1740,8 +1740,10 @@ pub fn braces(a: Allocator, raw: Bytes) Error![]const Bytes {
     return error.Limit;
 }
 
+/// IFS whitespace, the space class of the C locale, as bash's ifs_whitespace reads it. The
+/// default IFS holds only its first three.
 fn isWhite(c: u8) bool {
-    return c == ' ' or c == '\t' or c == '\n';
+    return c == ' ' or c == '\t' or c == '\n' or c == '\r' or c == 0x0b or c == 0x0c;
 }
 
 /// The length of the IFS character at `i` that an unquoted expansion produced, or 0. A
