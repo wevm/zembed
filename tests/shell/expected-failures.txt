@@ -5,7 +5,6 @@ oils/builtin-bash/0 stdout
 oils/builtin-bracket/31 files
 oils/builtin-completion/25 status,stdout
 oils/builtin-completion/34 stdout
-oils/builtin-printf/51 stdout
 oils/builtin-read/45 stdout,files
 oils/builtin-read/48 stdout
 oils/builtin-read/63 stdout

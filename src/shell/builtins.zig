@@ -552,7 +552,8 @@ const Printf = struct {
                 const when = std.fmt.parseInt(i64, p.arg() orelse "-1", 10) catch 0;
                 var o: std.ArrayList(u8) = .empty;
                 try @import("clock.zig").strftime(p.a, &o, fmt_t, if (when < 0) 0 else when);
-                try p.text(spec, o.items);
+                // bash formats into 128 bytes, and strftime writes nothing when that is short.
+                try p.text(spec, if (o.items.len >= 128) "" else o.items);
             },
             else => {},
         }
