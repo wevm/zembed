@@ -1,0 +1,753 @@
+print(b"1" == 1)
+%%
+print([1, 2] is [1, 2])
+a = [1, 2]
+b = a
+print(b is a)
+%%
+for d in {}, {42:2}:
+    print(d.get(42))
+    print(d.get(42,2))
+%%
+print(1 < 2 < 3)
+print(1 < 2 < 3 < 4)
+print(1 > 2 < 3)
+print(1 < 2 > 3)
+%%
+# test builtin abs
+
+print(abs(False))
+print(abs(True))
+print(abs(1))
+print(abs(-1))
+%%
+# set type
+# requires: set
+
+print(set)
+
+print(type(set()) == set)
+
+print(type({None}) == set)
+%%
+# list count tests
+a = [1, 2, 3]
+a = a + a + a
+b = [0, 0, a, 0, a, 0]
+print(a.count(2))
+print(b.count(a))
+%%
+# construct a bytes object from a generator
+def gen():
+    for i in range(4):
+        yield i
+print(bytes(gen()))
+%%
+# test if-expressions
+
+print(1 if 0 else 2)
+print(3 if 1 else 4)
+
+def f(x):
+    print('a' if x else 'b')
+f([])
+f([1])
+%%
+# dict object with special methods
+
+d = {}
+d.__setitem__('2', 'two')
+print(d.__getitem__('2'))
+d.__delitem__('2')
+print(d)
+%%
+# test builtin oct function
+
+print(oct(1))
+print(oct(-1))
+print(oct(15))
+print(oct(-15))
+
+print(oct(12345))
+print(oct(0o12345))
+%%
+# MicroPython behaviour only: builtin modules are read-only
+import sys
+try:
+    sys.x = 1
+except AttributeError:
+    print("AttributeError")
+%%
+d = dict.fromkeys([1, 2, 3, 4])
+l = list(d.keys())
+l.sort()
+print(l)
+
+d = dict.fromkeys([1, 2, 3, 4], 42)
+l = list(d.values())
+l.sort()
+print(l)
+%%
+# Test subclassing built-in str
+
+class S(str):
+    pass
+
+s = S('hello')
+print(s == 'hello')
+print('hello' == s)
+print(s == 'Hello')
+print('Hello' == s)
+%%
+# to test arbitrary precision integers
+# requires: !int-big !int-64
+
+try:
+    print(int.from_bytes(b'\1' * 9))
+except OverflowError:
+    print("OverflowError")
+%%
+# test builtin "sum"
+
+tests = (
+    (),
+    [],
+    [0],
+    [1],
+    [0, 1, 2],
+    range(10),
+)
+
+for test in tests:
+    print(sum(test))
+    print(sum(test, -2))
+%%
+a = [1, 2, 3]
+print(a.remove(2))
+print(a)
+try:
+    a.remove(2)
+except ValueError:
+    print("Raised ValueError")
+else:
+    raise AssertionError("Did not raise ValueError")
+%%
+# test slicing when arguments are bignums
+# requires: int-big slice
+
+print(list(range(10))[(1<<66)>>65:])
+print(list(range(10))[:(1<<66)>>65])
+print(list(range(10))[::(1<<66)>>65])
+%%
+l = [1, 2, 3]
+print(l)
+del l[0]
+print(l)
+del l[-1]
+print(l)
+
+d = {1:2, 3:4, 5:6}
+del d[1]
+del d[3]
+print(d)
+del d[5]
+print(d)
+
+# delete nested subscr
+d = {0:{0:0}}
+del d[0][0]
+print(d)
+%%
+# dict constructor
+
+d = dict()
+print(d)
+
+d = dict({1:2})
+print(d)
+
+d = dict(a=1)
+print(d)
+
+d = dict({1:2}, a=3)
+print(d[1], d['a'])
+
+d = dict([(1, 2)], a=3, b=4)
+print(d[1], d['a'], d['b'])
+%%
+# requires: bytearray
+
+try:
+    bytearray.partition
+except AttributeError:
+    print("SKIP")
+    raise SystemExit
+
+print(bytearray(b"asdsf").partition(b"s"))
+print(bytearray(b"asdsf").rpartition(b"s"))
+%%
+# builtin type that is not iterable
+try:
+    for i in 1:
+        pass
+except TypeError:
+    print('TypeError')
+
+# builtin type that is iterable, calling __next__ explicitly
+print(iter(range(4)).__next__())
+%%
+# basic frozenset behaviour
+# requires: frozenset
+
+s = frozenset()
+print(s)
+
+s = frozenset({1})
+print(s)
+
+s = frozenset({3, 4, 3, 1})
+print(sorted(s))
+
+# frozensets are hashable unlike sets
+print({frozenset("1"): 2})
+%%
+# check modulo matches python definition
+
+# This tests compiler version
+print(123 // 7)
+print(-123 // 7)
+print(123 // -7)
+print(-123 // -7)
+
+a = 10000001
+b = 10000000
+print(a // b)
+print(a // -b)
+print(-a // b)
+print(-a // -b)
+%%
+# test builtin divmod
+
+print(divmod(0, 2))
+print(divmod(3, 4))
+print(divmod(20, 3))
+
+try:
+    divmod(1, 0)
+except ZeroDivisionError:
+    print("ZeroDivisionError")
+
+try:
+    divmod('a', 'b')
+except TypeError:
+    print("TypeError")
+%%
+# Test nesting of f-strings within f-strings.
+# requires: fstring
+
+x = 1
+
+# 2-level nesting, with padding.
+print(f"a{f'b{x:2}c':>5}d")
+
+# 4-level nesting using the different styles of quotes.
+print(f"""a{f'''b{f"c{f'd{x}e'}f"}g'''}h""")
+%%
+# Test calling non-special method inherited from native type
+
+class mytuple(tuple):
+    pass
+
+t = mytuple((1, 2, 3))
+print(t)
+print(t == (1, 2, 3))
+print((1, 2, 3) == t)
+
+print(t < (1, 2, 3), t < (1, 2, 4))
+print((1, 2, 3) <= t, (1, 2, 4) < t)
+%%
+for i in range(4):
+    print('one', i)
+    if i > 2:
+        continue
+    print('two', i)
+
+for i in range(4):
+    print('one', i)
+    if i < 2:
+        continue
+    print('two', i)
+
+for i in [1, 2, 3, 4]:
+    if i == 3:
+        continue
+    print(i)
+%%
+els = []
+d = {1:2,3:4}
+a = d.popitem()
+print(len(d))
+els.append(a)
+a = d.popitem()
+print(len(d))
+els.append(a)
+try:
+    print(d.popitem(), "!!!",)
+except KeyError:
+    print("Raised KeyError")
+else:
+    print("Did not raise KeyError")
+print(sorted(els))
+%%
+# test decorators
+
+def dec(f):
+    print('dec')
+    return f
+
+def dec_arg(x):
+    print(x)
+    return lambda f:f
+
+# plain decorator
+@dec
+def f():
+    pass
+
+# decorator with arg
+@dec_arg('dec_arg')
+def g():
+    pass
+
+# decorator of class
+@dec
+class A:
+    pass
+%%
+# test construction of bytearray from different objects
+# requires: bytearray host-endianness
+
+try:
+    from array import array
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+# arrays
+print(bytearray(array('h', [1, 2])))
+print(bytearray(array('I', [1, 2])))
+%%
+def gen():
+    yield 1
+    return 42
+
+g = gen()
+print(next(g))
+try:
+    print(next(g))
+except StopIteration as e:
+    print(type(e), e.args)
+
+# trying next again should raise StopIteration with no arguments
+try:
+    print(next(g))
+except StopIteration as e:
+    print(type(e), e.args)
+%%
+# basic sets
+# requires: set
+
+s = {1}
+print(s)
+
+s = {3, 4, 3, 1}
+print(sorted(s))
+
+# expression in constructor
+s = {1 + len(s)}
+print(s)
+
+# bools mixed with integers
+s = {False, True, 0, 1, 2}
+print(len(s))
+
+# Sets are not hashable
+try:
+    {s: 1}
+except TypeError:
+    print("TypeError")
+%%
+# basic list functionality
+x = [1, 2, 3 * 4]
+print(x)
+x[0] = 4
+print(x)
+x[1] += -4
+print(x)
+x.append(5)
+print(x)
+f = x.append
+f(4)
+print(x)
+
+x.extend([100, 200])
+print(x)
+x.extend(range(3))
+print(x)
+
+x += [2, 1]
+print(x)
+
+# unsupported type on RHS of add
+try:
+    [] + None
+except TypeError:
+    print('TypeError')
+%%
+# test array + array
+try:
+    import array
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+a1 = array.array('I', [1])
+a2 = array.array('I', [2])
+print(a1 + a2)
+
+a1 += array.array('I', [3, 4])
+print(a1)
+
+a1.extend(array.array('I', [5]))
+print(a1)
+
+a1.extend([6, 7])
+print(a1)
+
+a1.extend(i for i in (8, 9))
+print(a1)
+%%
+# test basic properties of exceptions
+
+print(repr(IndexError()))
+print(str(IndexError()))
+
+print(str(IndexError("foo")))
+
+a = IndexError(1, "test", [100, 200])
+print(repr(a))
+print(str(a))
+print(a.args)
+
+s = StopIteration()
+print(s.value)
+s = StopIteration(1, 2, 3)
+print(s.value)
+
+print(OSError().errno)
+print(OSError(1, "msg").errno)
+%%
+def f():
+    x = 1
+    y = 2
+    def g():
+        nonlocal x
+        print(y)
+        try:
+            print(x)
+        except NameError:
+            print("NameError")
+    def h():
+        nonlocal x
+        print(y)
+        try:
+            del x
+        except NameError:
+            print("NameError")
+    print(x, y)
+    del x
+    g()
+    h()
+f()
+%%
+# test sys.path
+
+import sys
+# check that this script was executed from a file of the same name
+if "__file__" not in globals() or "sys_path.py" not in __file__:
+    print("SKIP")
+    raise SystemExit
+
+# test that sys.path[0] is the directory containing this script
+with open(sys.path[0] + "/sys_path.py") as f:
+    for _ in range(4):
+        print(f.readline())
+%%
+# basic multiplication
+print('0' * 5)
+
+# check negative, 0, positive; lhs and rhs multiplication
+for i in (-4, -2, 0, 2, 4):
+    print(i * '12')
+    print('12' * i)
+
+# check that we don't modify existing object
+a = '123'
+c = a * 3
+print(a, c)
+
+# check inplace multiplication
+a = '456'
+a *= 3
+print(a)
+
+# check reverse inplace multiplication
+a = 3
+a *= '789'
+print(a)
+%%
+# Test throwing repeatedly into the same generator.
+
+
+def gen():
+    while True:
+        try:
+            print("gen received:", (yield "value"))
+        except ValueError as exc:
+            print(repr(exc))
+
+
+g = gen()
+for i in range(2):
+    print("send, got:", g.send(None))
+    print("throw, got:", g.throw(ValueError("a", i)))
+    print("throw, got:", g.throw(ValueError("b", i)))
+%%
+# requires: set
+
+l = [1, 2, 3, 4]
+s = set(l)
+outs = [s.difference(),
+        s.difference({1}),
+        s.difference({1}, [1, 2]),
+        s.difference({1}, {1, 2}, {2, 3})]
+for out in outs:
+    print(sorted(out))
+
+s = set(l)
+print(s.difference_update())
+print(sorted(s))
+print(s.difference_update({1}))
+print(sorted(s))
+print(s.difference_update({1}, [2]))
+print(sorted(s))
+
+s.difference_update(s)
+print(s)
+%%
+def f():
+    # list comprehension
+
+    print([a + 1 for a in range(5)])
+    print([(a, b) for a in range(3) for b in range(2)])
+    print([a * 2 for a in range(7) if a > 3])
+
+    print([a for a in [1, 3, 5]])
+    print([a for a in [a for a in range(4)]])
+
+    # dict comprehension
+
+    d = {a : 2 * a for a in range(5)}
+    print(d[0], d[1], d[2], d[3], d[4])
+
+    # set comprehension
+    # see set_comprehension.py
+
+f()
+%%
+# test that __getattr__ and instance members don't override builtins
+class C:
+    def __init__(self):
+        self.__add__ = lambda: print('member __add__')
+    def __add__(self, x):
+        print('__add__')
+    def __getattr__(self, attr):
+        print('__getattr__', attr)
+        return None
+
+c = C()
+c.add # should call __getattr__
+c.__add__() # should load __add__ instance directly
+c + 1 # should call __add__ method directly
+%%
+# test list slices, getting values
+# requires: slice
+
+x = list(range(10))
+
+print(x[1:])
+print(x[:-1])
+print(x[2:3])
+
+a = 2
+b = 4
+c = 3
+print(x[:])
+print(x[::])
+print(x[::c])
+print(x[:b])
+print(x[:b:])
+print(x[:b:c])
+print(x[a])
+print(x[a:])
+print(x[a::])
+print(x[a::c])
+print(x[a:b])
+print(x[a:b:])
+print(x[a:b:c])
+
+# these should not raise IndexError
+print([][1:])
+print([][-1:])
+
+try:
+    [][::0]
+except ValueError:
+    print('ValueError')
+%%
+print(b"".replace(b"a", b"b"))
+print(b"aaa".replace(b"a", b"b", 0))
+print(b"aaa".replace(b"a", b"b", -5))
+print(b"asdfasdf".replace(b"a", b"b"))
+print(b"aabbaabbaabbaa".replace(b"aa", b"cc", 3))
+print(b"a".replace(b"aa", b"bb"))
+print(b"testingtesting".replace(b"ing", b""))
+print(b"testINGtesting".replace(b"ing", b"ING!"))
+
+print(b"".replace(b"", b"1"))
+print(b"A".replace(b"", b"1"))
+print(b"AB".replace(b"", b"1"))
+print(b"AB".replace(b"", b"12"))
+%%
+# basic types
+# similar test for set type is done in set_type.py
+
+print(bool)
+print(int)
+print(tuple)
+print(list)
+print(dict)
+
+print(type(bool()) == bool)
+print(type(int()) == int)
+print(type(tuple()) == tuple)
+print(type(list()) == list)
+print(type(dict()) == dict)
+
+print(type(False) == bool)
+print(type(0) == int)
+print(type(()) == tuple)
+print(type([]) == list)
+print(type({}) == dict)
+
+try:
+    bool.foo
+except AttributeError:
+    print("AttributeError")
+%%
+# requires: int-big
+
+# tests transition from small to large int representation by multiplication
+for rhs in range(2, 11):
+    lhs = 1
+    for k in range(100):
+        res = lhs * rhs
+        print(lhs, '*', rhs, '=', res)
+        lhs = res
+
+# below tests pos/neg combinations that overflow small int
+
+# 31-bit overflow
+i = 1 << 20
+print(i * i)
+print(i * -i)
+print(-i * i)
+print(-i * -i)
+
+# 63-bit overflow
+i = 1 << 40
+print(i * i)
+print(i * -i)
+print(-i * i)
+print(-i * -i)
+%%
+# test builtin type
+
+print(type(int))
+
+try:
+    type()
+except TypeError:
+    print('TypeError')
+
+try:
+    type(1, 2)
+except TypeError:
+    print('TypeError')
+
+# second arg should be a tuple
+try:
+    type('abc', None, None)
+except TypeError:
+    print('TypeError')
+
+# third arg should be a dict
+try:
+    type('abc', (), None)
+except TypeError:
+    print('TypeError')
+
+# elements of second arg (the bases) should be types
+try:
+    type('abc', (1,), {})
+except TypeError:
+    print('TypeError')
+%%
+# basic functionality test for {} format string using large integers
+# requires: int-big
+
+
+def test(fmt, *args):
+    print("{:8s}".format(fmt) + ">" + fmt.format(*args) + "<")
+
+
+# Separator formatter
+
+test("{:,}", 123_456_789_012_345_678_901_234_567)
+test("{:,}", 23_456_789_012_345_678_901_234_567)
+test("{:,}", 3_456_789_012_345_678_901_234_567)
+test("{:,}", -123_456_789_012_345_678_901_234_567)
+test("{:,}", -23_456_789_012_345_678_901_234_567)
+test("{:,}", -3_456_789_012_345_678_901_234_567)
+%%
+# Test generator .throw() with multiple arguments.
+# Using multiple arguments is deprecated since CPython 3.12.
+
+# Generator ignores a thrown GeneratorExit (this is allowed).
+def gen():
+    try:
+        yield 123
+    except GeneratorExit as e:
+        print("GeneratorExit", repr(e.args))
+    yield 456
+
+
+# Thrown an instance with None as second arg.
+g = gen()
+print(next(g))
+print(g.throw(GeneratorExit(), None))
+
+# Thrown a class and instance.
+g = gen()
+print(next(g))
+print(g.throw(GeneratorExit, GeneratorExit(123)))

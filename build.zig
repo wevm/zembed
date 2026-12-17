@@ -724,6 +724,26 @@ pub fn build(b: *std.Build) void {
         corpora.dependOn(&shell_corpus.step);
     }
 
+    // Python's fuzz targets (tests/python/fuzz.zig), the compiler and the machine, on the same
+    // plan as the shell's: test-corpora runs both corpora, and -Dpython-fuzz=NAME builds one
+    // target for zig build fuzz-python --fuzz=N.
+    {
+        const only = b.option([]const u8, "python-fuzz", "One Python fuzz target for fuzz-python: compile or run");
+        const python_fuzz = b.addTest(.{
+            .name = "python-fuzz",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("tests/python/fuzz.zig"),
+                .target = target,
+                .optimize = .ReleaseSafe,
+                .imports = &.{.{ .name = "python", .module = pythonModule(b, target, .ReleaseSafe) }},
+            }),
+            .filters = if (only) |name| &.{b.fmt("fuzz: {s}", .{name})} else &.{},
+        });
+        const python_corpus = b.addRunArtifact(python_fuzz);
+        b.step("fuzz-python", "Fuzz Python: zig build fuzz-python -Dpython-fuzz=NAME --fuzz[=N]").dependOn(&python_corpus.step);
+        corpora.dependOn(&python_corpus.step);
+    }
+
     const type_fuzz = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/typescript.zig"),
         .target = b.graph.host,

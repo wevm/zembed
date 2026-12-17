@@ -28,3 +28,4 @@ A record is a header line, `@@ <id> status=<n> out=<bytes> err=<bytes> flaky=<0|
 
 - **`expected-failures.txt`.** Every failing counted case with what differed. A run fails on a case outside the list that fails, or a listed case that passes.
 - **`score.md`.** The recorded score by suite.
+- **`fuzz.zig` and `fuzz/`.** The fuzz targets of the compiler and the machine, with their corpora. `fuzz/compile.txt` holds 80 small MicroPython scripts from `micropython/` and `fuzz/run.txt` 50 passing `basics` scripts, copied whole under the same license. `zig build test-corpora` runs both, and `zig build fuzz-python -Dpython-fuzz=compile --fuzz=N` searches one.

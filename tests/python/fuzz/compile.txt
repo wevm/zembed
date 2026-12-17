@@ -1,0 +1,2083 @@
+print(b"1" == 1)
+%%
+var = 123
+
+
+def throw():
+    raise ValueError
+%%
+# tests list.clear
+x = [1, 2, 3, 4]
+x.clear()
+print(x)
+%%
+# requires: set
+
+s = {1, 2, 3, 4}
+l = list(s)
+l.sort()
+print(l)
+%%
+def foo(x: int, y: list) -> dict:
+    return {x: y}
+
+print(foo(1, [2, 3]))
+%%
+def foo():
+    foo()
+
+
+try:
+    foo()
+except RuntimeError:
+    print("RuntimeError")
+%%
+# set type
+# requires: set
+
+print(set)
+
+print(type(set()) == set)
+
+print(type({None}) == set)
+%%
+# calling a function from a function
+
+def f(x):
+    print(x + 1)
+
+def g(x):
+    f(2 * x)
+    f(4 * x)
+
+g(3)
+%%
+if "__file__" not in globals():
+    print("SKIP")
+    raise SystemExit
+
+import import1b
+
+print(import1b.__file__)
+%%
+# test round() with integral values
+
+tests = [
+    False, True,
+    0, 1, -1, 10
+]
+for t in tests:
+    print(round(t))
+%%
+# this file has CR line endings to test lexer's conversion of them to LF# in triple quoted stringsprint(repr("""abcdef"""))
+%%
+# test construction of bytes from different objects
+# requires: int-big
+
+# long ints
+print(ord(bytes([14953042807679334000 & 0xff])))
+%%
+# test large list sorting (should not stack overflow)
+l = list(range(2000))
+l.sort()
+print(l[0], l[-1])
+l.sort(reverse=True)
+print(l[0], l[-1])
+%%
+# test using the name "super" as a local variable
+
+class A:
+    def foo(self):
+        super = [1, 2]
+        super.pop()
+        print(super)
+
+A().foo()
+%%
+i = 'init'
+for i in range(0):
+    pass
+print(i) # should not have been modified
+
+for i in range(10):
+    pass
+print(i) # should be last successful value of loop
+%%
+# requires: set
+
+for i in 1, 2:
+    for o in {}, {1}, {2}:
+        print("{} in {}: {}".format(i, o, i in o))
+        print("{} not in {}: {}".format(i, o, i not in o))
+%%
+# test closure with lots of closed over variables
+
+def f():
+    a, b, c, d, e, f, g, h = [i for i in range(8)]
+    def x():
+        print(a, b, c, d, e, f, g, h)
+    x()
+
+f()
+%%
+# test if eval raises SyntaxError
+
+try:
+    eval
+except NameError:
+    print("SKIP")
+    raise SystemExit
+
+try:
+    print(eval("[1,,]"))
+except SyntaxError:
+    print("SyntaxError")
+%%
+# anything above 0xa0 is printed as Unicode by CPython
+# the abobe is CPython implementation detail, stick to ASCII
+for c in range(0x80):
+    print("0x{:02x}: {}".format(c, repr(chr(c))))
+%%
+# Test parsing ints.
+
+try:
+    bytearray
+    memoryview
+except NameError:
+    print("SKIP")
+    raise SystemExit
+
+print(int(b"123"))
+print(int(bytearray(b"123")))
+print(int(memoryview(b"123")))
+%%
+# test integer floor division and modulo
+
+# test all combination of +/-/0 cases
+for i in range(-2, 3):
+    for j in range(-4, 5):
+        if j != 0:
+            print(i, j, i // j, i % j, divmod(i, j))
+%%
+# requires: frozenset
+
+s = frozenset({1, 2, 3, 4})
+try:
+    print(s.add(5))
+except AttributeError:
+    print("AttributeError")
+
+try:
+    print(s.update([5]))
+except AttributeError:
+    print("AttributeError")
+%%
+# test loading from bytes and bytearray (introduced in Python 3.6)
+
+try:
+    import json
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+print(json.loads(b"[1,2]"))
+print(json.loads(bytearray(b"[null]")))
+%%
+print(id(1) == id(2))
+print(id(None) == id(None))
+# This can't be true per Python semantics, just CPython implementation detail
+#print(id([]) == id([]))
+
+l = [1, 2]
+print(id(l) == id(l))
+
+f = lambda:None
+print(id(f) == id(f))
+%%
+# test builtin divmod
+
+print(divmod(0, 2))
+print(divmod(3, 4))
+print(divmod(20, 3))
+
+try:
+    divmod(1, 0)
+except ZeroDivisionError:
+    print("ZeroDivisionError")
+
+try:
+    divmod('a', 'b')
+except TypeError:
+    print("TypeError")
+%%
+try:
+    bytes.center
+except:
+    print("SKIP")
+    raise SystemExit
+
+print(b"foo".center(0))
+print(b"foo".center(1))
+print(b"foo".center(3))
+print(b"foo".center(4))
+print(b"foo".center(5))
+print(b"foo".center(6))
+print(b"foo".center(20))
+%%
+# test async def
+# requires: async
+
+def dec(f):
+    print('decorator')
+    return f
+
+# test definition with a decorator
+@dec
+async def foo():
+    print('foo')
+
+coro = foo()
+try:
+    coro.send(None)
+except StopIteration:
+    print('StopIteration')
+%%
+els = []
+d = {1:2,3:4}
+a = d.popitem()
+print(len(d))
+els.append(a)
+a = d.popitem()
+print(len(d))
+els.append(a)
+try:
+    print(d.popitem(), "!!!",)
+except KeyError:
+    print("Raised KeyError")
+else:
+    print("Did not raise KeyError")
+print(sorted(els))
+%%
+# Test nesting of f-strings within f-strings.
+# These test rely on Python 3.12+ to use the same quote style for nesting.
+# requires: fstring
+
+x = 1
+
+# 8-level nesting using the same quote style.
+print(f"a{f"b{f"c{f"d{f"e{f"f{f"g{f"h{x}i"}j"}k"}l"}m"}n"}o"}p")
+%%
+# This tests that printing recursive data structure doesn't lead to segfault.
+try:
+    import io
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+l = [1, 2, 3, None]
+l[-1] = l
+try:
+    print(l, file=io.StringIO())
+except RuntimeError:
+    print("RuntimeError")
+%%
+# test the math functions that return ints, with very large results
+# requires: float int-big
+
+try:
+    import math
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+for fun in (math.ceil, math.floor, math.trunc):
+    for x in (-1e25, 1e25):
+        print("%.3g" % fun(x))
+%%
+# Test socket.fileno() functionality
+
+try:
+    import socket
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+if not hasattr(socket.socket, "fileno"):
+    print("SKIP")
+    raise SystemExit
+
+s = socket.socket()
+print(s.fileno() >= 0)
+
+s.close()
+print(s.fileno())  #  should print -1
+%%
+import sys
+
+try:
+    sys.settrace
+except AttributeError:
+    print("SKIP")
+    raise SystemExit
+
+
+def trace_tick_handler(frame, event, arg):
+    print("FRAME", frame)
+    print("LASTI", frame.f_lasti)
+    return None
+
+
+def f():
+    x = 3
+    return x
+
+
+sys.settrace(trace_tick_handler)
+f()
+sys.settrace(None)
+%%
+# test list.__iadd__ and list.extend (they are equivalent)
+
+l = [1, 2]
+l.extend([])
+print(l)
+
+l.extend([3])
+print(l)
+
+l.extend([4, 5])
+print(l)
+
+l.extend(range(6, 10))
+print(l)
+
+l.extend("abc")
+print(l)
+
+l = [1, 2]
+l += []
+print(l)
+
+l += [3]
+print(l)
+
+l += [4, 5]
+print(l)
+
+l += range(6, 10)
+print(l)
+
+l += "abc"
+print(l)
+%%
+# triple nested exceptions
+
+def f():
+    try:
+        foo()
+    except:
+        print("except 1")
+        try:
+            bar()
+        except:
+            print("except 2")
+            try:
+                baz()
+            except:
+                print("except 3")
+            bak()
+
+try:
+    f()
+except:
+    print("f except")
+%%
+# test deeply recursive generators
+
+
+# simple "yield from" recursion
+def gen():
+    yield from gen()
+
+
+try:
+    list(gen())
+except RuntimeError:
+    print("RuntimeError")
+
+
+# recursion via an iterator over a generator
+def gen2():
+    for x in gen2():
+        yield x
+
+
+try:
+    next(gen2())
+except RuntimeError:
+    print("RuntimeError")
+%%
+# Handling of "complicated" arg forms to generators
+# https://github.com/micropython/micropython/issues/397
+def gen(v=5):
+    for i in range(v):
+        yield i
+
+print(list(gen()))
+print(list(gen(v=10)))
+
+
+def g(*args, **kwargs):
+    for i in args:
+        yield i
+    for k, v in kwargs.items():
+        yield (k, v)
+
+print(list(g(1, 2, 3, foo="bar")))
+%%
+# test attrtuple
+# we can't test this type directly so we use sys.implementation object
+
+import sys
+t = sys.implementation
+
+# It can be just a normal tuple on small ports
+try:
+    t.name
+except AttributeError:
+    print("SKIP")
+    raise SystemExit
+
+
+# test printing of attrtuple
+print(str(t).find("version=") > 0)
+
+# test read attr
+print(isinstance(t.name, str))
+%%
+from pkg.mod import foo
+
+try:
+    pkg
+except NameError:
+    print("NameError")
+try:
+    pkg.mod
+except NameError:
+    print("NameError")
+print(foo())
+
+# Import few times, must be same module objects
+mod_1 = __import__("pkg.mod", None, None, ("foo",))
+mod_2 = __import__("pkg.mod", None, None, ("foo",))
+print(mod_1 is mod_2)
+print(mod_1.foo is mod_2.foo)
+print(foo is mod_1.foo)
+%%
+# test __dict__ attribute of a class
+
+if not hasattr(int, "__dict__"):
+    print("SKIP")
+    raise SystemExit
+
+
+# dict of a built-in type
+print("from_bytes" in int.__dict__)
+
+
+# dict of a user class
+class Foo:
+    a = 1
+    b = "bar"
+
+
+d = Foo.__dict__
+print(d["a"], d["b"])
+
+
+# dict of a class that has no locals_dict (return empty dict).
+d = type(type('')).__dict__
+print(d is not None)
+%%
+# test memoryview accessing maximum values for signed/unsigned elements
+# requires: int-big
+
+try:
+    memoryview
+except:
+    print("SKIP")
+    raise SystemExit
+try:
+    from array import array
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+print(list(memoryview(array('i', [0x7f000000, -0x80000000]))))
+print(list(memoryview(array('I', [0x7f000000, 0x80000000, 0x81000000, 0xffffffff]))))
+%%
+def f():
+    # list comprehension
+
+    print([a + 1 for a in range(5)])
+    print([(a, b) for a in range(3) for b in range(2)])
+    print([a * 2 for a in range(7) if a > 3])
+
+    print([a for a in [1, 3, 5]])
+    print([a for a in [a for a in range(4)]])
+
+    # dict comprehension
+
+    d = {a : 2 * a for a in range(5)}
+    print(d[0], d[1], d[2], d[3], d[4])
+
+    # set comprehension
+    # see set_comprehension.py
+
+f()
+%%
+# test that __getattr__ and instance members don't override builtins
+class C:
+    def __init__(self):
+        self.__add__ = lambda: print('member __add__')
+    def __add__(self, x):
+        print('__add__')
+    def __getattr__(self, attr):
+        print('__getattr__', attr)
+        return None
+
+c = C()
+c.add # should call __getattr__
+c.__add__() # should load __add__ instance directly
+c + 1 # should call __add__ method directly
+%%
+# requires: slice
+
+x = list(range(2))
+
+l = list(x)
+l[0:0] = [10]
+print(l)
+l = list(x)
+l[:0] = [10, 20]
+print(l)
+l = list(x)
+l[0:0] = [10, 20, 30, 40]
+print(l)
+
+l = list(x)
+l[1:1] = [10, 20, 30, 40]
+print(l)
+
+l = list(x)
+l[2:] = [10, 20, 30, 40]
+print(l)
+
+# Weird cases
+l = list(x)
+l[1:0] = [10, 20, 30, 40]
+print(l)
+
+l = list(x)
+l[100:100] = [10, 20, 30, 40]
+print(l)
+
+# growing by using itself on RHS
+l = list(range(10))
+l[4:] = l
+print(l)
+%%
+# test % operation on big integers
+# requires: int-big
+
+delta = 100000000000000000000000000000012345
+
+for i in range(11):
+    for j in range(11):
+        x = delta * (i - 5)
+        y = delta * (j - 5)
+        if y != 0:
+            print(x % y)
+
+# these check an edge case on 64-bit machines where two mpz limbs
+# are used and the most significant one has the MSB set
+x = 0x8000000000000000
+print((x + 1) % x)
+x = 0x86c60128feff5330
+print((x + 1) % x)
+%%
+# Parse 64-bit integers from JSON payloads.
+#
+# This also exercises parsing integers from strings
+# where the value may not be null terminated (last line)
+try:
+    import json
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+
+print(json.loads("9111222333444555666"))
+print(json.loads("-9111222333444555666"))
+print(json.loads("9111222333444555666"))
+print(json.loads("-9111222333444555666"))
+print(json.loads('["9111222333444555666777",9111222333444555666]'))
+%%
+# test os.uname() attrtuple, if available
+try:
+    import os
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+try:
+    u = os.uname()
+except AttributeError:
+    print("SKIP")
+    raise SystemExit
+
+# test printing of attrtuple
+print(str(u).find("machine=") > 0)
+
+# test read attr
+print(isinstance(u.machine, str))
+
+# test str modulo operator for attrtuple
+impl_str = ("%s " * len(u)) % u
+test_str = ""
+for val in u:
+    test_str += val + " "
+print(impl_str == test_str)
+%%
+# requires: slice
+
+"""
+1
+"""
+
+def _f(): pass
+FunctionType = type(_f)
+LambdaType = type(lambda: None)
+CodeType = None
+MappingProxyType = None
+SimpleNamespace = None
+
+def _g():
+    yield 1
+GeneratorType = type(_g())
+
+class _C:
+    def _m(self): pass
+MethodType = type(_C()._m)
+
+BuiltinFunctionType = type(len)
+BuiltinMethodType = type([].append)
+
+del _f
+
+# print only the first 8 chars, since we have different str rep to CPython
+print(str(FunctionType)[:8])
+print(str(BuiltinFunctionType)[:8])
+%%
+def f():
+    n = 0
+    while True:
+        n = yield n + 1
+        print(n)
+
+g = f()
+try:
+    g.send(1)
+except TypeError:
+    print("caught")
+
+print(g.send(None))
+print(g.send(100))
+print(g.send(200))
+
+
+def f2():
+    print("entering")
+    for i in range(3):
+        print(i)
+        yield
+    print("returning 1")
+    print("returning 2")
+
+g = f2()
+g.send(None)
+g.send(1)
+g.send(1)
+try:
+    g.send(1)
+except StopIteration:
+    print("caught")
+try:
+    g.send(1)
+except StopIteration:
+    print("caught")
+%%
+# Test generator .throw() with multiple arguments.
+# Using multiple arguments is deprecated since CPython 3.12.
+
+# Generator ignores a thrown GeneratorExit (this is allowed).
+def gen():
+    try:
+        yield 123
+    except GeneratorExit as e:
+        print("GeneratorExit", repr(e.args))
+    yield 456
+
+
+# Thrown an instance with None as second arg.
+g = gen()
+print(next(g))
+print(g.throw(GeneratorExit(), None))
+
+# Thrown a class and instance.
+g = gen()
+print(next(g))
+print(g.throw(GeneratorExit, GeneratorExit(123)))
+%%
+# test the __globals__ attribute of a function
+
+
+def foo():
+    pass
+
+
+if not hasattr(foo, "__globals__"):
+    print("SKIP")
+    raise SystemExit
+
+print(type(foo.__globals__))
+print(foo.__globals__ is globals())
+
+foo.__globals__["bar"] = 123
+print(bar)
+
+try:
+    foo.__globals__ = None
+except AttributeError:
+    print("AttributeError")
+
+# test closures have the __globals__ attribute
+
+
+def outer():
+    x = 1
+
+    def inner():
+        return x
+
+    return inner
+
+
+print(outer.__globals__ is globals())
+print(outer().__globals__ is globals())
+%%
+x = 1
+print(+x)
+print(-x)
+print(~x)
+
+print(not None)
+print(not False)
+print(not True)
+print(not 0)
+print(not 1)
+print(not -1)
+print(not ())
+print(not (1,))
+print(not [])
+print(not [1,])
+print(not {})
+print(not {1:1})
+
+# check user instance
+class A: pass
+print(not A())
+
+# check user instances derived from builtins
+class B(int): pass
+print(not B())
+print(True if B() else False)
+class C(list): pass
+print(not C())
+print(True if C() else False)
+# type doesn't define unary_op
+class D(type): pass
+d = D("foo", (), {})
+print(not d)
+print(True if d else False)
+%%
+# test __float__ function support
+# requires: float
+
+
+class TestFloat:
+    def __float__(self):
+        return 10.0
+
+
+class TestStrFloat:
+    def __float__(self):
+        return "a"
+
+
+class TestNonFloat:
+    def __float__(self):
+        return 6
+
+
+class Test:
+    pass
+
+
+print("%.1f" % float(TestFloat()))
+print("%.1f" % TestFloat())
+
+
+try:
+    print(float(TestStrFloat()))
+except TypeError:
+    print("TypeError")
+
+
+try:
+    print(float(TestNonFloat()))
+except TypeError:
+    print("TypeError")
+
+
+try:
+    print(float(Test()))
+except TypeError:
+    print("TypeError")
+%%
+# parser tests
+
+try:
+    compile
+except NameError:
+    print("SKIP")
+    raise SystemExit
+
+# completely empty string
+# MPy and CPy differ for this case
+#try:
+#    compile("", "stdin", "single")
+#except SyntaxError:
+#    print("SyntaxError")
+try:
+    compile("", "stdin", "eval")
+except SyntaxError:
+    print("SyntaxError")
+compile("", "stdin", "exec")
+
+# empty continued line
+try:
+    compile("\\\n", "stdin", "single")
+except SyntaxError:
+    print("SyntaxError")
+try:
+    compile("\\\n", "stdin", "eval")
+except SyntaxError:
+    print("SyntaxError")
+compile("\\\n", "stdin", "exec")
+%%
+# test builtin min and max functions with float args
+# requires: float
+
+try:
+    min
+    max
+except:
+    print("SKIP")
+    raise SystemExit
+
+print(min(0, 1.0))
+print(min(1.0, 0))
+print(min(0, -1.0))
+print(min(-1.0, 0))
+
+print(max(0, 1.0))
+print(max(1.0, 0))
+print(max(0, -1.0))
+print(max(-1.0, 0))
+
+print(min(1.5, -1.5))
+print(min(-1.5, 1.5))
+
+print(max(1.5, -1.5))
+print(max(-1.5, 1.5))
+
+print(min([1, 2.9, 4, 0, -1, 2]))
+print(max([1, 2.9, 4, 0, -1, 2]))
+
+print(min([1, 2.9, 4, 6.5, -1, 2]))
+print(max([1, 2.9, 4, 6.5, -1, 2]))
+print(min([1, 2.9, 4, -6.5, -1, 2]))
+print(max([1, 2.9, 4, -6.5, -1, 2]))
+%%
+# test calling builtin import function
+
+# basic test
+__import__("builtins")
+
+# first arg should be a string
+try:
+    __import__(1)
+except TypeError:
+    print("TypeError")
+
+# module name should not be empty
+try:
+    __import__("")
+except ValueError:
+    print("ValueError")
+
+# level argument should be non-negative
+try:
+    __import__("xyz", None, None, None, -1)
+except ValueError:
+    print("ValueError")
+
+# globals is not checked for level=0
+__import__("builtins", "globals")
+
+# globals must be a dict (or None) for level>0
+try:
+    __import__("builtins", "globals", None, None, 1)
+except TypeError:
+    print("TypeError")
+%%
+def gen():
+    try:
+        yield 1
+    except ValueError as e:
+        print("got ValueError from upstream!", repr(e.args))
+    yield "str1"
+    raise TypeError
+
+def gen2():
+    print((yield from gen()))
+
+g = gen2()
+print(next(g))
+print(g.throw(ValueError))
+try:
+    print(next(g))
+except TypeError:
+    print("got TypeError from downstream!")
+
+# thrown value is caught and then generator returns normally
+def gen():
+    try:
+        yield 123
+    except ValueError:
+        print('ValueError')
+    # return normally after catching thrown exception
+def gen2():
+    yield from gen()
+    yield 789
+g = gen2()
+print(next(g))
+print(g.throw(ValueError))
+%%
+# Test deprecation of co_lnotab
+
+try:
+    (lambda: 0).__code__.co_code
+except AttributeError:
+    print("SKIP")
+    raise SystemExit
+
+
+import unittest
+import sys
+
+
+mpy_is_v2 = getattr(sys.implementation, '_v2', False)
+
+
+def f():
+    pass
+
+
+class Test(unittest.TestCase):
+
+    @unittest.skipIf(mpy_is_v2, "Removed in MicroPython v2 and later.")
+    def test_co_lnotab_exists(self):
+        self.assertIsInstance(f.__code__.co_lnotab, bytes)
+
+    @unittest.skipUnless(mpy_is_v2, "Not removed before MicroPython v2.")
+    def test_co_lnotab_removed(self):
+        with self.assertRaises(AttributeError):
+            f.__code__.co_lnotab
+
+
+if __name__ == "__main__":
+    unittest.main()
+%%
+try:
+    import binascii
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+try:
+    binascii.crc32
+except AttributeError:
+    print("SKIP")
+    raise SystemExit
+
+print(hex(binascii.crc32(b"The quick brown fox jumps over the lazy dog")))
+print(hex(binascii.crc32(b"\x00" * 32)))
+print(hex(binascii.crc32(b"\xff" * 32)))
+print(hex(binascii.crc32(bytes(range(32)))))
+
+print(hex(binascii.crc32(b" over the lazy dog", binascii.crc32(b"The quick brown fox jumps"))))
+print(hex(binascii.crc32(b"\x00" * 16, binascii.crc32(b"\x00" * 16))))
+print(hex(binascii.crc32(b"\xff" * 16, binascii.crc32(b"\xff" * 16))))
+print(hex(binascii.crc32(bytes(range(16, 32)), binascii.crc32(bytes(range(16))))))
+%%
+# test non-blocking UDP sockets
+
+try:
+    import socket, errno
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+# Some targets (eg PYBV10) have the socket module but are unable to create
+# UDP sockets without a registered NIC.
+try:
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.bind(socket.getaddrinfo("127.0.0.1", 8000)[0][-1])
+except OSError:
+    print("SKIP")
+    raise SystemExit
+
+import unittest
+
+
+class Test(unittest.TestCase):
+    def test_nonblocking(self):
+        s.settimeout(0)
+
+        with self.assertRaises(OSError) as ctx:
+            s.recv(1)
+        self.assertEqual(ctx.exception.errno, errno.EAGAIN)
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+s.close()
+%%
+# test match.span(), and nested spans
+
+try:
+    import re
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+try:
+    m = re.match(".", "a")
+    m.span
+except AttributeError:
+    print("SKIP")
+    raise SystemExit
+
+
+def print_spans(match):
+    print("----")
+    try:
+        i = 0
+        while True:
+            print(match.span(i), match.start(i), match.end(i))
+            i += 1
+    except IndexError:
+        pass
+
+
+m = re.match(r"(([0-9]*)([a-z]*)[0-9]*)", "1234hello567")
+print_spans(m)
+
+m = re.match(r"([0-9]*)(([a-z]*)([0-9]*))", "1234hello567")
+print_spans(m)
+
+# optional span that matches
+print_spans(re.match(r"(a)?b(c)", "abc"))
+
+# optional span that doesn't match
+print_spans(re.match(r"(a)?b(c)", "bc"))
+%%
+# Reraise not the latest occurred exception
+def f():
+    try:
+        raise ValueError("val", 3)
+    except:
+        try:
+            print(1)
+            raise TypeError
+        except:
+            print(2)
+            try:
+                print(3)
+                try:
+                    print(4)
+                    raise AttributeError
+                except:
+                    print(5)
+                    pass
+                print(6)
+                raise
+            except TypeError:
+                print(7)
+                pass
+            print(8)
+        print(9)
+        # This should raise original ValueError, not the most recently occurred AttributeError
+        raise
+
+try:
+    f()
+except ValueError as e:
+    print(repr(e))
+%%
+# Test that a failed poll.register() leaves the poll object usable.
+
+try:
+    import select
+
+    select.poll  # Raises AttributeError for CPython implementations without poll()
+except (ImportError, AttributeError):
+    print("SKIP")
+    raise SystemExit
+
+poller = select.poll()
+obj = object()
+
+# Registering a non-stream object must fail.
+try:
+    poller.register(obj, select.POLLIN)
+except OSError:
+    print("OSError")
+
+# The failed object must not be registered.
+print(poller.poll(0))
+try:
+    poller.modify(obj, select.POLLOUT)
+except OSError:
+    print("OSError")
+poller.unregister(obj)
+print(poller.poll(0))
+
+# Try again, the result must be the same.
+try:
+    poller.register(obj, select.POLLIN)
+except OSError:
+    print("OSError")
+print(poller.poll(0))
+%%
+# Test struct pack/unpack with 'e' typecode.
+# requires: float-64bit
+
+try:
+    import struct
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+test_values = (
+    1e-7,
+    2e-7,
+    1e-6,
+    1e-5,
+    1e-4,
+    1e-3,
+    1e-2,
+    0.1,
+    0,
+    1,
+    2,
+    4,
+    8,
+    10,
+    100,
+    1e3,
+    1e4,
+    6e4,
+    float("inf"),
+)
+
+for j in test_values:
+    for i in (j, -j):
+        x = struct.pack("<e", i)
+        v = struct.unpack("<e", x)[0]
+        print("%.7f %s %.15f %s" % (i, x, v, i == v))
+
+# In CPython, packing a float that doesn't fit into a half-float raises OverflowError.
+# But in MicroPython it does not, but rather stores the value as inf.
+# This test is here for coverage.
+try:
+    struct.pack("e", 1e15)
+except OverflowError:
+    pass
+%%
+# test memoryview retains pointer to original object/buffer
+# requires: slice
+
+try:
+    memoryview
+except:
+    print("SKIP")
+    raise SystemExit
+
+b = bytearray(10)
+m = memoryview(b)[1:]
+for i in range(len(m)):
+    m[i] = i
+
+# reclaim b, but hopefully not the buffer
+b = None
+import gc
+gc.collect()
+
+# allocate lots of memory
+for i in range(100000):
+    [42, 42, 42, 42]
+
+# check that the memoryview is still what we want
+print(list(m))
+
+# check that creating a memoryview of a memoryview retains the underlying data
+m = None
+gc.collect()  # cleanup from previous test
+m = memoryview(memoryview(bytearray(i for i in range(50)))[5:-5])
+print(sum(m), list(m[:10]))
+gc.collect()
+for i in range(10):
+    list(range(10))  # allocate memory to overwrite any reclaimed heap
+print(sum(m), list(m[:10]))
+%%
+# case where generator doesn't intercept the thrown/injected exception
+def gen():
+    yield 123
+    yield 456
+
+g = gen()
+print(next(g))
+try:
+    g.throw(KeyError)
+except KeyError:
+    print('got KeyError from downstream!')
+
+# case where a thrown exception is caught and stops the generator
+def gen():
+    try:
+        yield 1
+        yield 2
+    except:
+        pass
+g = gen()
+print(next(g))
+try:
+    g.throw(ValueError)
+except StopIteration:
+    print('got StopIteration')
+
+# generator ignores a thrown GeneratorExit (this is allowed)
+def gen():
+    try:
+        yield 123
+    except GeneratorExit as e:
+        print('GeneratorExit', repr(e.args))
+    yield 456
+
+# thrown a class
+g = gen()
+print(next(g))
+print(g.throw(GeneratorExit))
+
+# thrown an instance
+g = gen()
+print(next(g))
+print(g.throw(GeneratorExit()))
+%%
+# test that fixed dictionaries cannot be modified
+
+try:
+    import errno
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+# Save a copy of errno.errorcode, so we can check later
+# that it hasn't been modified.
+errorcode_copy = errno.errorcode.copy()
+
+try:
+    errno.errorcode.popitem()
+except TypeError:
+    print("TypeError")
+
+try:
+    errno.errorcode.pop(0)
+except TypeError:
+    print("TypeError")
+
+try:
+    errno.errorcode.setdefault(0, 0)
+except TypeError:
+    print("TypeError")
+
+try:
+    errno.errorcode.update([(1, 2)])
+except TypeError:
+    print("TypeError")
+
+try:
+    del errno.errorcode[1]
+except TypeError:
+    print("TypeError")
+
+try:
+    errno.errorcode[1] = 'foo'
+except TypeError:
+    print("TypeError")
+
+try:
+    errno.errorcode.clear()
+except TypeError:
+    print("TypeError")
+
+assert errno.errorcode == errorcode_copy
+%%
+# test builtin slice
+#
+# ensures that slices passed to user types are heap-allocated and can be
+# safely stored as well as not overriden by subsequent slices.
+#
+# requires: slice
+
+# print slice
+class A:
+    def __getitem__(self, idx):
+        print("get", idx)
+        print("abc"[1:])
+        print("get", idx)
+        return idx
+
+    def __setitem__(self, idx, value):
+        print("set", idx)
+        print("abc"[1:])
+        print("set", idx)
+        self.saved_idx = idx
+        return idx
+
+    def __delitem__(self, idx):
+        print("del", idx)
+        print("abc"[1:])
+        print("del", idx)
+        return idx
+
+
+a = A()
+s = a[1:2:3]
+a[4:5:6] = s
+del a[7:8:9]
+
+print(a.saved_idx)
+
+# nested slicing
+print(A()[1 : A()[A()[2:3:4] : 5]])
+
+# tuple slicing
+a[1:2, 4:5, 7:8]
+a[1, 4:5, 7:8, 2]
+a[1:2, a[3:4], 5:6]
+
+# check type
+print(type(s) is slice)
+%%
+# Test proper handling of exceptions within generator across yield
+def gen():
+    try:
+        yield 1
+        raise ValueError
+    except ValueError:
+        print("Caught")
+    yield 2
+
+for i in gen():
+    print(i)
+
+
+# Test throwing exceptions out of generator
+def gen2():
+    yield 1
+    raise ValueError
+    yield 2
+    yield 3
+
+g = gen2()
+print(next(g))
+try:
+    print(next(g))
+except ValueError:
+    print("ValueError")
+
+try:
+    print(next(g))
+except StopIteration:
+    print("StopIteration")
+
+
+# Test throwing exception into generator
+def gen3():
+    yield 1
+    try:
+        yield 2
+    except ValueError:
+        print("ValueError received")
+        yield 3
+    yield 4
+    yield 5
+
+g = gen3()
+print(next(g))
+print(next(g))
+print("out of throw:", g.throw(ValueError))
+print(next(g))
+try:
+    print("out of throw2:", g.throw(ValueError))
+except ValueError:
+    print("Boomerang ValueError caught")
+%%
+try:
+    import socket, select, errno
+
+    select.poll  # Raises AttributeError for CPython implementations without poll()
+except (ImportError, AttributeError):
+    print("SKIP")
+    raise SystemExit
+
+
+poller = select.poll()
+
+s = socket.socket()
+
+poller.register(s)
+# https://docs.python.org/3/library/select.html#select.poll.register
+# "Registering a file descriptor that’s already registered is not an error,
+# and has the same effect as registering the descriptor exactly once."
+poller.register(s)
+poller.register(s, select.POLLIN | select.POLLOUT)
+
+# 2 args are mandatory unlike register()
+try:
+    poller.modify(s)
+except TypeError:
+    print("modify:TypeError")
+
+poller.modify(s, select.POLLIN)
+
+poller.unregister(s)
+
+try:
+    poller.modify(s, select.POLLIN)
+except OSError as e:
+    assert e.errno == errno.ENOENT
+
+# poll after closing the socket, should return POLLNVAL
+poller.register(s)
+s.close()
+p = poller.poll(0)
+print(len(p), p[0][-1])
+%%
+l = [1, 3, 2, 5]
+
+print(l)
+print(sorted(l))
+l.sort()
+print(l)
+print(l == sorted(l))
+
+print(sorted(l, key=lambda x: -x))
+l.sort(key=lambda x: -x)
+print(l)
+print(l == sorted(l, key=lambda x: -x))
+
+print(sorted(l, key=lambda x: -x, reverse=True))
+l.sort(key=lambda x: -x, reverse=True)
+print(l)
+print(l == sorted(l, key=lambda x: -x, reverse=True))
+
+print(sorted(l, reverse=True))
+l.sort(reverse=True)
+print(l)
+print(l == sorted(l, reverse=True))
+
+print(sorted(l, reverse=False))
+l.sort(reverse=False)
+print(l)
+print(l == sorted(l, reverse=False))
+
+# test large lists (should not stack overflow)
+l = list(range(200))
+l.sort()
+print(l[0], l[-1])
+l.sort(reverse=True)
+print(l[0], l[-1])
+
+# test user-defined ordering
+class A:
+    def __init__(self, x):
+        self.x = x
+    def __lt__(self, other):
+        return self.x > other.x
+    def __repr__(self):
+        return str(self.x)
+l = [A(5), A(2), A(1), A(3), A(4)]
+print(l)
+l.sort()
+print(l)
+l.sort(reverse=True)
+print(l)
+%%
+# Test reverse operators.
+# requires: reverse-op
+
+# Test user type with integers.
+class A:
+    def __init__(self, v):
+        self.v = v
+
+    def __add__(self, o):
+        if isinstance(o, A):
+            return A(self.v + o.v)
+        return A(self.v + o)
+
+    def __radd__(self, o):
+        return A(self.v + o)
+
+    def __repr__(self):
+        return "A({})".format(self.v)
+
+
+print(A(3) + 1)
+print(2 + A(5))
+
+
+# Test user type with strings.
+class B:
+    def __init__(self, v):
+        self.v = v
+
+    def __repr__(self):
+        return "B({})".format(self.v)
+
+    def __ror__(self, o):
+        return B(o + "|" + self.v)
+
+    def __radd__(self, o):
+        return B(o + "+" + self.v)
+
+    def __rmul__(self, o):
+        return B(o + "*" + self.v)
+
+    def __rtruediv__(self, o):
+        return B(o + "/" + self.v)
+
+
+print("a" | B("b"))
+print("a" + B("b"))
+print("a" * B("b"))
+print("a" / B("b"))
+
+x = "a"; x |= B("b"); print(x)
+x = "a"; x += B("b"); print(x)
+x = "a"; x *= B("b"); print(x)
+x = "a"; x /= B("b"); print(x)
+%%
+# basic dictionary
+
+d = {}
+print(d)
+d[2] = 123
+print(d)
+d = {1:2}
+d[3] = 3
+print(len(d), d[1], d[3])
+d[1] = 0
+print(len(d), d[1], d[3])
+print(str(d) == '{1: 0, 3: 3}' or str(d) == '{3: 3, 1: 0}')
+
+x = 1
+while x < 100:
+    d[x] = x
+    x += 1
+print(d[50])
+
+# equality operator on dicts of different size
+print({} == {1:1})
+
+# equality operator on dicts of same size but with different keys
+print({1:1} == {2:1})
+
+# 0 replacing False's item
+d = {}
+d[False] = 'false'
+d[0] = 'zero'
+print(d)
+
+# False replacing 0's item
+d = {}
+d[0] = 'zero'
+d[False] = 'false'
+print(d)
+
+# 1 replacing True's item
+d = {}
+d[True] = 'true'
+d[1] = 'one'
+print(d)
+
+# True replacing 1's item
+d = {}
+d[1] = 'one'
+d[True] = 'true'
+print(d)
+
+# mixed bools and integers
+d = {False:10, True:11, 2:12}
+print(d[0], d[1], d[2])
+
+# value not found
+try:
+    {}[0]
+except KeyError as er:
+    print('KeyError', er, er.args)
+
+# unsupported unary op
+try:
+    +{}
+except TypeError:
+    print('TypeError')
+
+# unsupported binary op
+try:
+    {} + {}
+except TypeError:
+    print('TypeError')
+%%
+# object.__new__(cls) is the only way in Python to allocate empty
+# (non-initialized) instance of class.
+# See e.g. http://infohost.nmt.edu/tcc/help/pubs/python/web/new-new-method.html
+# TODO: Find reference in CPython docs
+try:
+    # If we don't expose object.__new__ (small ports), there's
+    # nothing to test.
+    object.__new__
+except AttributeError:
+    print("SKIP")
+    raise SystemExit
+
+class Foo:
+
+    def __new__(cls):
+        # Should not be called in this test
+        print("in __new__")
+        raise RuntimeError
+
+    def __init__(self):
+        print("in __init__")
+        self.attr = "something"
+
+
+o = object.__new__(Foo)
+#print(o)
+print("Result of __new__ has .attr:", hasattr(o, "attr"))
+print("Result of __new__ is already a Foo:", isinstance(o, Foo))
+
+o.__init__()
+#print(dir(o))
+print("After __init__ has .attr:", hasattr(o, "attr"))
+print(".attr:", o.attr)
+
+# should only be able to call __new__ on user types
+try:
+    object.__new__(1)
+except TypeError:
+    print("TypeError")
+try:
+    object.__new__(int)
+except TypeError:
+    print("TypeError")
+%%
+# test math.isclose (appeared in Python 3.5)
+# requires: float
+
+try:
+    from math import isclose
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+
+def test(a, b, **kwargs):
+    print(isclose(a, b, **kwargs))
+
+
+def test_combinations(a, b, **kwargs):
+    test(a, a, **kwargs)
+    test(a, b, **kwargs)
+    test(b, a, **kwargs)
+    test(b, b, **kwargs)
+
+
+# Special numbers
+test_combinations(float("nan"), 1)
+test_combinations(float("inf"), 1)
+test_combinations(float("-inf"), 1)
+
+# Equality
+test(1.0, 1.0, rel_tol=0.0, abs_tol=0.0)
+test(2.35e-100, 2.35e-100, rel_tol=0.0, abs_tol=0.0)
+test(2.1234e100, 2.1234e100, rel_tol=0.0, abs_tol=0.0)
+
+# Relative tolerance
+test(1000.0, 1001.0, rel_tol=1e-3)
+test(1000.0, 1001.0, rel_tol=1e-4)
+test(1000, 1001, rel_tol=1e-3)
+test(1000, 1001, rel_tol=1e-4)
+test_combinations(0, 1, rel_tol=1.0)
+
+# Absolute tolerance
+test(0.0, 1e-10, abs_tol=1e-10, rel_tol=0.1)
+test(0.0, 1e-10, abs_tol=0.0, rel_tol=0.1)
+
+# Bad parameters
+try:
+    isclose(0, 0, abs_tol=-1)
+except ValueError:
+    print("ValueError")
+try:
+    isclose(0, 0, rel_tol=-1)
+except ValueError:
+    print("ValueError")
+%%
+try:
+    import binascii
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+print(binascii.a2b_base64(b""))
+print(binascii.a2b_base64(b"Zg=="))
+print(binascii.a2b_base64(b"Zm8="))
+print(binascii.a2b_base64(b"Zm9v"))
+print(binascii.a2b_base64(b"Zm9vYg=="))
+print(binascii.a2b_base64(b"Zm9vYmE="))
+print(binascii.a2b_base64(b"Zm9vYmFy"))
+
+print(binascii.a2b_base64(b"AAECAwQFBgc="))
+print(binascii.a2b_base64(b"CAkKCwwNDg8="))
+print(binascii.a2b_base64(b"f4D/"))
+print(binascii.a2b_base64(b"f4D+"))  # convert '+'
+print(binascii.a2b_base64(b"MTIzNEFCQ0RhYmNk"))
+
+# Ignore invalid characters and pad sequences
+print(binascii.a2b_base64(b"Zm9v\n"))
+print(binascii.a2b_base64(b"Zm\x009v\n"))
+print(binascii.a2b_base64(b"Zm9v=="))
+print(binascii.a2b_base64(b"Zm9v==="))
+print(binascii.a2b_base64(b"Zm9v===YmFy"))
+
+try:
+    print(binascii.a2b_base64(b"abc"))
+except ValueError:
+    print("ValueError")
+try:
+    print(binascii.a2b_base64(b"abcde="))
+except ValueError:
+    print("ValueError")
+try:
+    print(binascii.a2b_base64(b"ab*d"))
+except ValueError:
+    print("ValueError")
+try:
+    print(binascii.a2b_base64(b"ab=cdef="))
+except ValueError:
+    print("ValueError")
+%%
+# test try-else-finally statement
+
+# base case
+try:
+    print(1)
+except:
+    print(2)
+else:
+    print(3)
+finally:
+    print(4)
+
+# basic case that should skip else
+try:
+    print(1)
+    raise Exception
+except:
+    print(2)
+else:
+    print(3)
+finally:
+    print(4)
+
+# uncaught exception should skip else
+try:
+    try:
+        print(1)
+        raise ValueError
+    except TypeError:
+        print(2)
+    else:
+        print(3)
+    finally:
+        print(4)
+except:
+    print('caught')
+
+# nested within outer try
+try:
+    print(1)
+    try:
+        print(2)
+        raise Exception
+    except:
+        print(3)
+    else:
+        print(4)
+    finally:
+        print(5)
+except:
+    print(6)
+else:
+    print(7)
+finally:
+    print(8)
+
+# nested within outer except, one else should be skipped
+try:
+    print(1)
+    raise Exception
+except:
+    print(2)
+    try:
+        print(3)
+    except:
+        print(4)
+    else:
+        print(5)
+    finally:
+        print(6)
+else:
+    print(7)
+finally:
+    print(8)
+
+# nested within outer except, both else should be skipped
+try:
+    print(1)
+    raise Exception
+except:
+    print(2)
+    try:
+        print(3)
+        raise Exception
+    except:
+        print(4)
+    else:
+        print(5)
+    finally:
+        print(6)
+else:
+    print(7)
+finally:
+    print(8)
+%%
+# Test asyncio.gather() function, features that are not implemented.
+# requires: async float
+
+try:
+    import asyncio
+except ImportError:
+    print("SKIP")
+    raise SystemExit
+
+
+def custom_handler(loop, context):
+    print(repr(context["exception"]))
+
+
+async def task(id):
+    print("task start", id)
+    await asyncio.sleep(0.01)
+    print("task end", id)
+    return id
+
+
+async def gather_task(t0, t1):
+    print("gather_task start")
+    await asyncio.gather(t0, t1)
+    print("gather_task end")
+
+
+async def main():
+    loop = asyncio.get_event_loop()
+    loop.set_exception_handler(custom_handler)
+
+    # Test case where can't wait on a task being gathered.
+    tasks = [asyncio.create_task(task(1)), asyncio.create_task(task(2))]
+    gt = asyncio.create_task(gather_task(tasks[0], tasks[1]))
+    await asyncio.sleep(0)  # let the gather start
+    try:
+        await tasks[0]  # can't await because this task is part of the gather
+    except RuntimeError as er:
+        print(repr(er))
+    await gt
+
+    print("====")
+
+    # Test case where can't gather on a task being waited.
+    tasks = [asyncio.create_task(task(1)), asyncio.create_task(task(2))]
+    asyncio.create_task(gather_task(tasks[0], tasks[1]))
+    await tasks[0]  # wait on this task before the gather starts
+    await tasks[1]
+
+
+asyncio.run(main())
+%%
+# test for correct binding of self when accessing attr of an instance
+
+class A:
+    def __init__(self, arg):
+        self.val = arg
+    def __str__(self):
+        return 'A.__str__ ' + str(self.val)
+    def __call__(self, arg):
+        return 'A.__call__', arg
+    def foo(self, arg):
+        return 'A.foo', self.val, arg
+
+def make_closure(x_in):
+    x = x_in
+    def closure(y):
+        return x, y is c
+    return closure
+
+class C:
+    # these act like methods and bind self
+
+    def f1(self, arg):
+        return 'C.f1', self is c, arg
+    f2 = lambda self, arg: ('C.f2', self is c, arg)
+    f3 = make_closure('f3') # closure
+    def f4(self, arg): # generator
+        yield self is c, arg
+
+    # these act like simple variables and don't bind self
+
+    f5 = int # builtin type
+    f6 = abs # builtin function
+    f7 = A # user type
+    f8 = A(8) # user instance which is callable
+    f9 = A(9).foo # user bound method
+
+c = C()
+print(c.f1(1))
+print(c.f2(2))
+print(c.f3())
+print(next(c.f4(4)))
+print(c.f5(5))
+print(c.f6(-6))
+print(c.f7(7))
+print(c.f8(8))
+print(c.f9(9))
+
+# test calling the functions accessed via the class itself
+print(C.f5(10))
+print(C.f6(-11))
+print(C.f7(12))
+print(C.f8(13))
+print(C.f9(14))
+
+# not working in MicroPython
+#class C(list):
+#    # this acts like a method and binds self
+#    f1 = list.extend
+#c = C()
+#c.f1([3, 1, 2])
+#print(c)
+%%
+# requires: tstring
+
+from string.templatelib import Template, Interpolation
+
+print("\n=== Binary operations ===")
+t1 = t"template"
+
+try:
+    t1 + "string"
+except TypeError as e:
+    print(f"Template+str: TypeError")
+
+try:
+    "string" + t1
+except TypeError as e:
+    print(f"str+Template: TypeError")
+
+try:
+    42 + t1
+except TypeError:
+    print("int+Template: TypeError")
+
+for op in ["-", "*", "/", "%", "**", "&", "|", "^", "<<", ">>"]:
+    try:
+        eval(f"t1 {op} t1")
+    except TypeError:
+        print(f"{op}: unsupported")
+
+print("\n=== Template.__add__ with multiple interpolations ===")
+try:
+    exprs = ["a", "b", "c", "d", "e"]
+    interps1 = [Interpolation(i, exprs[i % len(exprs)]) for i in range(20)]
+    strings1 = [""] * 21
+    t1 = Template(*strings1, *interps1)
+
+    interps2 = [Interpolation(i + 20, exprs[i % len(exprs)]) for i in range(20)]
+    strings2 = [""] * 21
+    t2 = Template(*strings2, *interps2)
+
+    result = t1 + t2
+    print(f"Template.__add__: OK ({len(result.interpolations)} interpolations)")
+except Exception as e:
+    print(f"Template.__add__: {type(e).__name__}")
+
+print("\n=== Template + non-string object ===")
+try:
+
+    class CustomObj:
+        pass
+
+    t1 = t"hello"
+    result = t1 + CustomObj()
+    print("ERROR: Should have raised TypeError")
+except TypeError as e:
+    print(f"Template + custom object: TypeError (correct)")
+
+print("\n=== 2-tuple constructor overflow ===")
