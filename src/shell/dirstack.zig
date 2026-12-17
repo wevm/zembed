@@ -109,6 +109,11 @@ pub fn pushd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     if (turn) |n| return try rotate(sh, n, cd);
     if (i >= argv.len) return 0;
+    // bash refuses a second directory, though `-n` reads only the first.
+    if (cd and i + 1 < argv.len) {
+        builtins.fail(sh, "pushd", "too many arguments", .{});
+        return 1;
+    }
     const dir = argv[i];
     const saved = try sh.gpa.dupe(u8, if (cd) sh.env.cwd else dir);
     if (cd and !try change(sh, "pushd", dir)) {
