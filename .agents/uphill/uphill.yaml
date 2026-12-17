@@ -120,6 +120,37 @@ wasm:
   js-bytes: { title: "JavaScript bundle", description: "Keep the JavaScript module within its byte budget." }
   ts-bytes: { title: "TypeScript bundle", description: "Keep the module with both parsers within its byte budget." }
 
+shells:
+  title: "Shells"
+  description: "Run shell scripts in Zembed's sandbox through the native Zig SDK: startup, interpreter work, agent tools, pipelines, and errors."
+  # `zig build shell-metrics` runs the cases bench/shells/cases.txt marks `metric`, each in a fresh
+  # process, and checks stdout and status against bash 5.3. A case that differs writes no value. A
+  # revision without the shell benchmark records nothing.
+  run: |
+    set -e
+    if [ -n "$METRIC_TOOLS" ]; then
+      bin="$METRIC_TOOLS/$(git rev-parse HEAD)/bin"
+      if [ -x "$bin/shell-metrics" ]; then
+        "$bin/shell-metrics" --zembed "$bin/bench-shell-host" --metrics
+      fi
+    else
+      "${ZIG:-zig}" build shell-metrics -j4
+    fi
+  # Sandbox creation and the script for a cold case, or the median later run for a warm one.
+  shell-exec:
+    title: "Shell execution"
+    description: "Run each shell workload within its budget. Create the sandbox and start the script without filling memory it does not use."
+  # Spawn to exit of the host process, including seeding the fixture's files.
+  shell-wall:
+    title: "Shell wall time"
+    weight: 0
+    description: "Bound each shell workload's time from spawn to exit, including the files the sandbox seeds."
+  shell-rss:
+    title: "Shell peak RSS"
+    varies: true
+    weight: 0
+    description: "Keep the peak resident memory of each shell workload small."
+
 # The packs' categories merge with these by name. Each `false` drops a pack metric that misreads
 # zembed or contradicts AGENTS.md, for the reason above it.
 correctness:

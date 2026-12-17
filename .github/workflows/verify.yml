@@ -425,7 +425,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           export PATH="$(dirname "$ZIG"):$PATH"
-          yq -i 'del(.cells, .benchmarks, .wasm)' .agents/uphill/uphill.yaml
+          yq -i 'del(.cells, .benchmarks, .wasm, .shells)' .agents/uphill/uphill.yaml
           npx --yes uphill@0.0.14 --compare "$BASE"
           cat .uphill/comment.md >> "$GITHUB_STEP_SUMMARY"
 

@@ -1197,6 +1197,46 @@ pub fn build(b: *std.Build) void {
     b.step("bench", "Compare workload time and peak memory on local JS engines").dependOn(&bench.step);
     smoke.addArgs(&.{ "--bench", "1" });
     benchmarks.dependOn(&smoke.step);
+    // The shell benchmark (bench/shells): Zembed's shell through the Zig SDK, ReleaseSafe and
+    // stripped whatever the command line's mode, beside bash, dash, psh and just-bash.
+    const shell_files = b.createModule(.{
+        .root_source_file = b.path("src/files/volume.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+    });
+    const shell_sdk = b.createModule(.{
+        .root_source_file = b.path("src/sdk/root.zig"),
+        .target = b.graph.host,
+        .optimize = .ReleaseSafe,
+        .imports = &.{
+            .{ .name = "backend", .module = host_cell },
+            .{ .name = "files", .module = shell_files },
+            .{ .name = "shell", .module = shellModule(b, shell_files) },
+            .{ .name = "python", .module = pythonNone(b) },
+        },
+    });
+    const shell_host = hostTool(b, "bench-shell-host", "bench/shells/host.zig", &.{
+        .{ .name = "sdk", .module = shell_sdk },
+    });
+    shell_host.root_module.strip = true;
+    const shell_runner = hostTool(b, "shell-metrics", "bench/shells/runner.zig", &.{});
+    for ([_]*std.Build.Step.Compile{ shell_host, shell_runner }) |exe| {
+        binaries.dependOn(&b.addInstallArtifact(exe, .{}).step);
+    }
+    const shell_bench = b.addRunArtifact(shell_runner);
+    const shell_metrics = b.addRunArtifact(shell_runner);
+    for ([_]*std.Build.Step.Run{ shell_bench, shell_metrics }) |run| {
+        run.addArg("--zembed");
+        run.addArtifactArg(shell_host);
+        run.setCwd(b.path("."));
+        run.has_side_effects = true;
+    }
+    shell_bench.addPassthruArgs();
+    const shell_bench_step = b.step("bench-shells", "Compare Zembed's shell with four shells");
+    shell_bench_step.dependOn(&shell_bench.step);
+    shell_metrics.addArg("--metrics");
+    const shell_metrics_step = b.step("shell-metrics", "Time Zembed's shell for Uphill");
+    shell_metrics_step.dependOn(&shell_metrics.step);
     const density = hostTool(b, "cell-memory", "bench/memory.zig", &.{.{ .name = "backend", .module = host_cell }});
     const measure = b.addRunArtifact(density);
     measure.addArg(b.option([]const u8, "cells", "Number of concurrent cells") orelse "100");

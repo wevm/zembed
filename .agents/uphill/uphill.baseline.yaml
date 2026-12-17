@@ -284,6 +284,64 @@ benchmarks:
     stream-pages: { target: 87MB }
     stream-search: { target: 70MB }
 
+# Zembed's native shell host at 586f339: the highest of three runs, plus 50%, rounded up to two
+# significant digits.
+shells:
+  shell-exec:
+    start-empty: { target: 630us }
+    start-empty-warm: { target: 56us }
+    start-repo: { target: 13ms }
+    psh-subst: { target: 8.2ms }
+    psh-sort: { target: 41ms }
+    jb-find-name: { target: 30ms }
+    while-test: { target: 290ms }
+    expansion: { target: 730ms }
+    heredoc: { target: 92ms }
+    rg-search: { target: 530ms }
+    find-wc: { target: 28ms }
+    awk-csv: { target: 53ms }
+    jq-select: { target: 46ms }
+    sort-uniq: { target: 45ms }
+    git: { target: 210ms }
+    subst-paths: { target: 65ms }
+    err-not-found: { target: 4.4ms }
+  shell-wall:
+    start-empty: { target: 2.1ms }
+    start-empty-warm: { target: 3ms }
+    start-repo: { target: 36ms }
+    psh-subst: { target: 15ms }
+    psh-sort: { target: 43ms }
+    jb-find-name: { target: 51ms }
+    while-test: { target: 290ms }
+    expansion: { target: 730ms }
+    heredoc: { target: 93ms }
+    rg-search: { target: 550ms }
+    find-wc: { target: 50ms }
+    awk-csv: { target: 82ms }
+    jq-select: { target: 65ms }
+    sort-uniq: { target: 64ms }
+    git: { target: 230ms }
+    subst-paths: { target: 86ms }
+    err-not-found: { target: 5.8ms }
+  shell-rss:
+    start-empty: { target: 4.3MB }
+    start-empty-warm: { target: 4.3MB }
+    start-repo: { target: 34MB }
+    psh-subst: { target: 4.4MB }
+    psh-sort: { target: 12MB }
+    jb-find-name: { target: 36MB }
+    while-test: { target: 4.4MB }
+    expansion: { target: 4.4MB }
+    heredoc: { target: 4.4MB }
+    rg-search: { target: 37MB }
+    find-wc: { target: 37MB }
+    awk-csv: { target: 49MB }
+    jq-select: { target: 64MB }
+    sort-uniq: { target: 47MB }
+    git: { target: 59MB }
+    subst-paths: { target: 35MB }
+    err-not-found: { target: 4.3MB }
+
 wasm:
   js-bytes: { baseline: 867314B, target: 780000B }
   ts-bytes: { baseline: 886956B, target: 796000B }

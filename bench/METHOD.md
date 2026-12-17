@@ -204,3 +204,39 @@ The [output](measurements.txt) starts with the 12-round benchmark, then the sing
 Each native fleet uses 64 MiB heap limits. Node 26.13.1 runs two fleets with 1 MiB limits in one Wasm instance. The [compiler probe](compilation.mjs) alternates modes, discards seven warm-up pairs and reports the median of 25 ratios of 40-run medians.
 
 CI alternates builds for 12 pairs. A median regression must exceed both 20% and an absolute threshold of 0.25 ms CPU or 0.5 MiB RSS. `--session-baseline` requires at least nine rounds.
+
+## Reproduce the shell results
+
+The shell benchmark ran on the same Linux 6.1.190+ x86-64 Xeon at 2.60 GHz with four virtual CPUs, on 17 December 2026. `taskset` pinned the runner and every child to logical CPUs 2 and 3, since Node, Bun and native pipelines use more than one thread. Nothing else ran. [`bench/shells/README.md`](shells/README.md) pins each shell, its build, the imported cases and their licenses.
+
+```sh
+# Build bash 5.3 at patch 9, psh and its Wasm module, then the TypeScript SDK's core.
+curl -fsSLO https://ftp.gnu.org/gnu/bash/bash-5.3.tar.gz && tar xzf bash-5.3.tar.gz
+for i in 1 2 3 4 5 6 7 8 9; do
+  curl -fsSL "https://ftp.gnu.org/gnu/bash/bash-5.3-patches/bash53-00$i" | patch -d bash-5.3 -p0
+done
+(cd bash-5.3 && ./configure --prefix="$PWD/../bash53" && make && make install)
+git clone https://github.com/earendil-works/psh ../psh
+git -C ../psh checkout 234d9a999dd82bed91046b018feedb2a2016a123
+cargo build --manifest-path ../psh/Cargo.toml --release -p psh
+(cd ../psh && rustup target add wasm32-unknown-unknown && scripts/build-wasm)
+zig build core-wasm -Dcore-lib=esnext -Dcore-intl=false -Dwasm-opt="$WASM_OPT"
+cp zig-out/core-wasm/*.wasm bindings/ts/src/internal/
+pnpm --dir bindings/ts exec tsc --noEmit false --declaration false --outDir /tmp/zembed-ts
+cp bindings/ts/src/internal/*.wasm /tmp/zembed-ts/src/internal/
+pnpm --dir bench/shells install
+
+# Record bash's results, run ten rounds, trace four cases and rebuild the tables.
+zig build bench-shells -- --record "$PWD/bash53/bin/bash"
+export ZEMBED_BENCH_PSH="$PWD/../psh" ZEMBED_BENCH_TS=/tmp/zembed-ts
+taskset -c 2,3 zig build bench-shells -- --bash "$PWD/bash53/bin/bash" --dash /usr/bin/dash \
+  --psh ../psh/target/release/psh --node "$(which node)" --bun "$(which bun)" \
+  --psh-checkout ../psh --rounds 10 --samples bench/shells.csv
+zig build metric-tools
+taskset -c 2,3 python3 bench/shells/trace.py /tmp/zembed-shells \
+  zembed=native=zig-out/bin/bench-shell-host bash=native="$PWD/bash53/bin/bash" \
+  psh=native=../psh/target/release/psh zembed=node=node just-bash=node=node psh=node=node
+uv run --with matplotlib==3.11.2 python bench/shells/plot.py > bench/shells.md
+```
+
+The samples in `bench/shells.csv` hold one row per run: spawn-to-exit wall time, child CPU and peak RSS from `wait4`, and the host's own sandbox creation and script times. Native rows have no host times, so their script time is the wall time. A warm case's row also holds the median of its later runs. The traces in `bench/shells/trace.csv` sum RSS and cumulative CPU over each process tree every 5 ms.
