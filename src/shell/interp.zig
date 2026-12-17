@@ -5150,6 +5150,12 @@ pub const Shell = struct {
         }
         const cwd = try gpa.dupe(u8, sh.env.cwd);
         assert(cwd.len == sh.env.cwd.len);
+        // A new shell imports each exported function, as bash reads BASH_FUNC_NAME%%.
+        var functions: std.StringHashMapUnmanaged(Function) = .empty;
+        var fit = sh.env.functions.iterator();
+        while (fit.next()) |e| if (e.value_ptr.exported) {
+            try functions.put(gpa, try gpa.dupe(u8, e.key_ptr.*), e.value_ptr.*);
+        };
         const fds = sh.env.fds;
         const pid = sh.env.pid;
         const ppid = sh.env.ppid;
@@ -5165,6 +5171,7 @@ pub const Shell = struct {
         sh.env.deinit(gpa);
         sh.env = .{
             .vars = store,
+            .functions = functions,
             .cwd = cwd,
             .fds = fds,
             .options = options,

@@ -76,7 +76,6 @@ oils/vars-special/4 stdout
 oils/vars-special/15 stdout
 brush/brush/completion/0 stdout
 brush/brush/completion/1 status,stdout
-brush/brush/external_commands/10 status,stdout
 brush/brush/external_commands/11 stdout
 brush/compat/arguments/77 stdout
 brush/compat/arguments/94 stdout
@@ -133,7 +132,6 @@ brush/compat/compound_cmds/subshell/1 status,stdout
 brush/compat/errors/66 stdout
 brush/compat/extended_tests/11 stdout
 brush/compat/extended_tests/15 stdout
-brush/compat/functions/9 status,stdout
 brush/compat/functions/15 status,stdout
 brush/compat/here/31 stdout
 brush/compat/here/72 status,stdout
