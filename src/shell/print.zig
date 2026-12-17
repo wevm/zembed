@@ -371,7 +371,9 @@ fn ifCommand(
         const inner: Task = if (rest.len > 0) blk: {
             // Bash's parser turns `elif` into an `if` inside `else`.
             const nested_if = try p.a.create(Command);
-            const kind: syntax.Kind = .{ .@"if" = .{ .clauses = rest, .otherwise = otherwise } };
+            const fields = try p.a.create(syntax.If);
+            fields.* = .{ .clauses = rest, .otherwise = otherwise };
+            const kind: syntax.Kind = .{ .@"if" = fields };
             nested_if.* = .{ .kind = kind, .line = c.line };
             break :blk .{ .command = nested_if };
         } else .{ .list = .{ .cmds = otherwise.?, .at = 0 } };

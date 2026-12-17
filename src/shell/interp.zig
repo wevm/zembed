@@ -2085,13 +2085,14 @@ pub const Shell = struct {
         var f = sh.frames.pop().?;
         var captured: ?[]u8 = null;
         switch (f.kind) {
-            .program => |p| {
+            .program => |*p| {
                 // A trap leaves PIPESTATUS as it found it, as bash's run_trap restores it.
                 if (p.kind == .trap) {
                     sh.pipestatus.clearRetainingCapacity();
                     sh.pipestatus.appendSlice(sh.gpa, p.pipestatus) catch {};
                     sh.gpa.free(p.pipestatus);
                 }
+                p.parser.release();
                 p.arena.deinit();
                 sh.gpa.destroy(p.arena);
                 p.scratch.deinit();
@@ -2828,6 +2829,7 @@ pub const Shell = struct {
         scratch.* = .init(sh.gpa);
         var parser = syntax.Parser.init(arena.allocator(), src);
         parser.scratch = scratch;
+        parser.gpa = sh.gpa;
         if (kind != .main and kind != .source) parser.lex.line = @max(sh.line, 1);
         sh.push(.{ .program = .{
             .arena = arena,
@@ -3225,8 +3227,10 @@ pub const Shell = struct {
                 const nl = std.mem.findScalarPos(u8, src, offset, '\n') orelse src.len;
                 offset = @intCast(@min(nl + 1, src.len));
             }
+            p.parser.release();
             p.parser = syntax.Parser.init(p.arena.allocator(), src);
             p.parser.scratch = p.scratch;
+            p.parser.gpa = sh.gpa;
             p.parser.lex.i = @intCast(offset);
             p.parser.lex.line = f.line + 1;
             return;

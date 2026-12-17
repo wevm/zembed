@@ -61,16 +61,25 @@ pub const CaseItem = struct {
 /// One token of a `[[ ]]` expression. Operators are `!`, `(`, `)`, `&&` and `||`.
 pub const CondToken = struct { word: Word, op: bool };
 
+pub const If = struct { clauses: []const Clause, otherwise: ?[]const Command };
+pub const Loop = struct { until: bool, cond: []const Command, body: []const Command };
+pub const For = struct { name: Bytes, words: ?[]const Word, body: []const Command, select: bool };
+pub const ArithFor = struct { init: Bytes, cond: Bytes, step: Bytes, body: []const Command };
+pub const Case = struct { word: Word, items: []const CaseItem };
+pub const Function = struct { name: Bytes, body: *const Command, source: Bytes };
+
+/// A command's kind. The compound kinds sit behind pointers, so a `Command` takes 64 bytes
+/// and a line of 100,000 simple commands fits the shell's memory.
 pub const Kind = union(enum) {
     simple: []const Word,
     group: []const Command,
     subshell: []const Command,
-    @"if": struct { clauses: []const Clause, otherwise: ?[]const Command },
-    loop: struct { until: bool, cond: []const Command, body: []const Command },
-    @"for": struct { name: Bytes, words: ?[]const Word, body: []const Command, select: bool },
-    arith_for: struct { init: Bytes, cond: Bytes, step: Bytes, body: []const Command },
-    case: struct { word: Word, items: []const CaseItem },
-    function: struct { name: Bytes, body: *const Command, source: Bytes },
+    @"if": *const If,
+    loop: *const Loop,
+    @"for": *const For,
+    arith_for: *const ArithFor,
+    case: *const Case,
+    function: *const Function,
     cond: []const CondToken,
     arith: Bytes,
 };
@@ -1107,6 +1116,12 @@ pub const Parser = struct {
     /// A closed list moves to `arena` at its exact size, so a long line of commands leaves
     /// no outgrown copies there. Without it the lists grow in `arena`.
     scratch: ?*std.heap.ArenaAllocator = null,
+    /// Where the root block grows its list, which the next root block takes over, so a
+    /// line of 100,000 commands grows one buffer instead of arena nodes. `release` frees it.
+    gpa: ?Allocator = null,
+    /// The root list's buffer in `gpa` between calls to `next`. The parser owns it here, so
+    /// an owner that resets `arena`, and with it `blocks`, keeps it.
+    root: std.ArrayList(Command) = .empty,
 
     pub fn init(arena: Allocator, src: Bytes) Parser {
         assert(src.len <= max_len);
@@ -1168,9 +1183,36 @@ pub const Parser = struct {
     /// The commands of block `b` in `arena`, which leaves the block's list empty.
     fn takeList(p: *Parser, b: *Block) Error![]const Command {
         assert(b.list.items.len <= max_len);
-        if (p.scratch == null) return b.list.toOwnedSlice(p.arena);
+        if (p.scratch == null and p.gpa == null) return b.list.toOwnedSlice(p.arena);
         const out = try p.arena.dupe(Command, b.list.items);
-        b.list = .empty;
+        // The root block keeps its buffer, which `next` returns to `root`.
+        if (b.kind == .root and p.gpa != null) b.list.clearRetainingCapacity() else b.list = .empty;
+        assert(out.len <= max_len);
+        return out;
+    }
+
+    /// Frees the root list's buffer in `gpa`.
+    pub fn release(p: *Parser) void {
+        assert(p.blocks.items.len <= max_len);
+        const gpa = p.gpa orelse return;
+        p.root.deinit(gpa);
+        p.root = .empty;
+        assert(p.root.capacity == 0);
+    }
+
+    /// Where the open blocks grow their lists: `scratch` when the parser has one.
+    fn lists(p: *Parser) Allocator {
+        assert(p.lex.i <= p.lex.src.len);
+        return if (p.scratch) |sc| sc.allocator() else p.arena;
+    }
+
+    /// The words of block `b`'s simple command in `arena`. The block keeps its list's
+    /// capacity in `scratch` for the next command.
+    fn takeWords(p: *Parser, b: *Block) Error![]const Word {
+        assert(b.words.items.len <= max_len);
+        if (p.scratch == null) return b.words.toOwnedSlice(p.arena);
+        const out = try p.arena.dupe(Word, b.words.items);
+        b.words.clearRetainingCapacity();
         assert(out.len <= max_len);
         return out;
     }
@@ -1182,8 +1224,19 @@ pub const Parser = struct {
         assert(p.lex.line > 0);
         // No block outlives a complete command, so its lists' memory is free again.
         if (p.scratch) |sc| _ = sc.reset(.retain_capacity);
+        var root = p.root;
+        root.clearRetainingCapacity();
+        p.root = .empty;
         p.blocks.clearRetainingCapacity();
-        try p.blocks.append(p.arena, .{ .kind = .root, .line = p.lex.line });
+        p.blocks.append(p.arena, .{ .kind = .root, .line = p.lex.line, .list = root }) catch |e| {
+            p.root = root;
+            return e;
+        };
+        // Every exit returns the root block's buffer, which may have grown, to `root`.
+        defer if (p.gpa != null) {
+            p.root = p.blocks.items[0].list;
+            p.blocks.items[0].list = .empty;
+        };
         const bound = p.lex.src.len * 4 + 16;
         for (0..bound) |_| {
             const b = p.top();
@@ -1265,7 +1318,7 @@ pub const Parser = struct {
                     return p.fail(.{ .tag = .lparen, .text = "(", .line = tok.line });
                 }
                 if (arrayOperator(tok.text, p.extglob)) |at| return p.failArray(tok, at);
-                try b.words.append(p.arena, .{ .raw = tok.text, .line = tok.line });
+                try b.words.append(p.lists(), .{ .raw = tok.text, .line = tok.line });
                 assert(b.words.items.len > 0);
                 return true;
             },
@@ -1334,7 +1387,7 @@ pub const Parser = struct {
             break :blk p.lex.line;
         };
         b.pending = .{
-            .kind = .{ .simple = try b.words.toOwnedSlice(p.arena) },
+            .kind = .{ .simple = try p.takeWords(b) },
             .line = line,
             .negate = b.negate,
             .time = b.time,
@@ -1364,7 +1417,8 @@ pub const Parser = struct {
         }
         b.redirects.clearRetainingCapacity();
         assert(b.redirects.items.len == 0);
-        try b.list.append(if (p.scratch) |sc| sc.allocator() else p.arena, cmd);
+        const into = if (b.kind == .root) p.gpa orelse p.lists() else p.lists();
+        try b.list.append(into, cmd);
         b.need = link == .pipe or link == .pipe_both or link == .and_if or link == .or_if;
     }
 
@@ -1507,7 +1561,7 @@ pub const Parser = struct {
         if (std.mem.eql(u8, t, "[[")) return p.openCond(b, tok);
         if (arrayOperator(t, p.extglob)) |at| return p.failArray(tok, at);
         b.building = true;
-        try b.words.append(p.arena, .{ .raw = t, .line = tok.line });
+        try b.words.append(p.lists(), .{ .raw = t, .line = tok.line });
         assert(b.words.items.len > 0);
         return null;
     }
@@ -1612,14 +1666,16 @@ pub const Parser = struct {
             try b.clauses.append(p.arena, .{ .cond = b.cond, .body = list });
             assert(b.clauses.items.len > 0);
             if (t[0] == 'f') return p.emit(
-                .{ .@"if" = .{ .clauses = b.clauses.items, .otherwise = null } },
+                .{ .@"if" = try p.box(If, .{ .clauses = b.clauses.items, .otherwise = null }) },
                 b.line,
             );
             b.kind = if (t[2] == 'i') .if_cond else .else_body;
             return null;
         }
         if (std.mem.eql(u8, t, "fi") and k == .else_body and !empty) {
-            return p.emit(.{ .@"if" = .{ .clauses = b.clauses.items, .otherwise = list } }, b.line);
+            const fields: If = .{ .clauses = b.clauses.items, .otherwise = list };
+            const kind: Kind = .{ .@"if" = try p.box(If, fields) };
+            return p.emit(kind, b.line);
         }
         if (std.mem.eql(u8, t, "do") and k == .loop_cond and !empty) {
             b.cond = list;
@@ -1627,7 +1683,9 @@ pub const Parser = struct {
             return null;
         }
         if (std.mem.eql(u8, t, "done") and k == .loop_body and !empty) {
-            return p.emit(.{ .loop = .{ .until = b.until, .cond = b.cond, .body = list } }, b.line);
+            const fields: Loop = .{ .until = b.until, .cond = b.cond, .body = list };
+            const kind: Kind = .{ .loop = try p.box(Loop, fields) };
+            return p.emit(kind, b.line);
         }
         const end: Bytes = if (b.brace) "}" else "done";
         if (std.mem.eql(u8, t, end) and k == .for_body and !empty) return p.emitFor(b, list);
@@ -1661,30 +1719,38 @@ pub const Parser = struct {
         if (b.arith_for) {
             return p.emit(
                 .{
-                    .arith_for = .{
+                    .arith_for = try p.box(ArithFor, .{
                         .init = b.arith[0],
                         .cond = b.arith[1],
                         .step = b.arith[2],
                         .body = list,
-                    },
+                    }),
                 },
                 b.line,
             );
         }
         return p.emit(
             .{
-                .@"for" = .{
+                .@"for" = try p.box(For, .{
                     .name = b.name,
                     .words = b.for_words,
                     .body = list,
                     .select = b.select,
-                },
+                }),
             },
             b.line,
         );
     }
 
     /// Pops the innermost block and leaves `kind` pending in its parent.
+    /// A compound kind's fields in `arena`.
+    fn box(p: *Parser, comptime T: type, value: T) Error!*const T {
+        assert(p.blocks.items.len > 1);
+        const out = try p.arena.create(T);
+        out.* = value;
+        return out;
+    }
+
     fn emit(p: *Parser, kind: Kind, line: u32) Error!?Done {
         assert(p.blocks.items.len > 1);
         _ = p.blocks.pop();
@@ -1714,7 +1780,8 @@ pub const Parser = struct {
             b = p.top();
         }
         assert(b.kind == .case_items);
-        return p.emit(.{ .case = .{ .word = b.word, .items = b.items.items } }, b.line);
+        const fields: Case = .{ .word = b.word, .items = b.items.items };
+        return p.emit(.{ .case = try p.box(Case, fields) }, b.line);
     }
 
     fn endItem(p: *Parser, b: *Block, tok: Token) Error!?Done {
@@ -1909,7 +1976,10 @@ pub const Parser = struct {
         assert(end >= b.start);
         const source = std.mem.trim(u8, p.lex.src[b.start..end], " \t\n");
         _ = try p.emit(
-            .{ .function = .{ .name = b.name, .body = body, .source = source } },
+            .{ .function = try p.box(
+                Function,
+                .{ .name = b.name, .body = body, .source = source },
+            ) },
             b.line,
         );
     }
