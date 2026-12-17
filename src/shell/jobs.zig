@@ -26,7 +26,7 @@ const Error = interp.Error;
 
 /// The pid of the shell a case starts, and of its parent.
 pub const main_pid: u32 = 4242;
-pub const parent_pid: u32 = 4241;
+pub const parent_pid: u32 = 1;
 /// The most processes the kernel holds at once, finished or not.
 pub const max_procs = 256;
 /// The most signals that wait for a pid's subshell to return.

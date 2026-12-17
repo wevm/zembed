@@ -59,7 +59,6 @@ oils/var-ref/19 stdout
 oils/var-ref/26 stdout,files
 oils/var-sub/1 stdout
 oils/vars-special/4 stdout
-oils/vars-special/15 stdout
 brush/brush/completion/0 stdout
 brush/brush/completion/1 status,stdout
 brush/brush/external_commands/11 stdout
