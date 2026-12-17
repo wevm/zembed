@@ -2721,8 +2721,17 @@ pub const Shell = struct {
     ) expand.Error!Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(raw.len <= max_len);
+        const subs = try sh.runtimeSubs(a, raw, mode == .heredoc);
+        return expand.string(sh, a, subs, raw, .{ .mode = mode });
+    }
+
+    /// Runs the command substitutions of a string read at run time in a nested shell, keyed
+    /// by their place in `raw` as a parse keys them.
+    pub fn runtimeSubs(sh: *Shell, a: Allocator, raw: Bytes, heredoc: bool) Error![]const Sub {
+        assert(sh.frames.items.len <= max_frames);
+        assert(raw.len <= max_len);
         var list: std.ArrayList(Bytes) = .empty;
-        try scanSubs(a, raw, &list, mode == .heredoc);
+        try scanSubs(a, raw, &list, heredoc);
         var subs: std.ArrayList(Sub) = .empty;
         for (list.items) |sub| {
             const body = if (sub[0] == '`')
@@ -2734,7 +2743,7 @@ pub const Shell = struct {
             assert(subs.items.len > 0);
         }
         assert(subs.items.len == list.items.len);
-        return expand.string(sh, a, subs.items, raw, .{ .mode = mode });
+        return subs.items;
     }
 
     /// Runs a command line to its end in a nested shell on the same volume, with the

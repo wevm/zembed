@@ -667,10 +667,16 @@ fn generate(sh: *Shell, spec: Spec, word: Bytes, ran: []const Bytes) Error!Match
 fn wordItems(sh: *Shell, list: Bytes, word: Bytes, out: *std.ArrayList(Bytes)) Error!void {
     assert(sh.frames.items.len <= interp.max_frames);
     const a = sh.alloc();
+    // The words split at IFS but expand no pathnames, as bash's expand_words_shellexp.
+    const noglob = sh.env.options.noglob;
+    sh.env.options.noglob = true;
+    defer sh.env.options.noglob = noglob;
     for (try splitWords(a, list, sh.ifs())) |piece| {
         for (try expand.braces(a, piece)) |b| {
-            const item = try expand.string(sh, a, &.{}, b, .{});
-            if (std.mem.startsWith(u8, item, word)) try out.append(a, item);
+            const subs = try sh.runtimeSubs(a, b, false);
+            for (try expand.fields(sh, a, subs, &.{.{ .raw = b, .line = sh.line }})) |item| {
+                if (std.mem.startsWith(u8, item, word)) try out.append(a, item);
+            }
         }
     }
     assert(out.items.len <= std.math.maxInt(u32));
