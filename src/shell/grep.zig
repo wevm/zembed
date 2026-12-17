@@ -12,6 +12,7 @@ const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const glob = @import("glob.zig");
+const scan = @import("scan.zig");
 const meta = @import("meta.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -373,6 +374,14 @@ const Matcher = struct {
         return m.findFixed(line, from);
     }
 
+    /// Whether a match exists in `line` at or after `from`.
+    fn has(m: *const Matcher, line: Bytes, from: u32) Error!bool {
+        assert(line.len <= max_len);
+        if (m.none) return false;
+        if (m.re) |re| return from <= line.len and try regex.matches(m.a, re, line, from);
+        return m.findFixed(line, from) != null;
+    }
+
     fn findFixed(m: *const Matcher, line: Bytes, from: u32) ?regex.Span {
         assert(line.len <= max_len);
         var best: ?regex.Span = null;
@@ -426,7 +435,11 @@ fn compile(sh: *Shell, o: *const Options) Error!?Matcher {
         m.none = true;
         return m;
     }
-    if (o.syntax == .fixed) {
+    // A single pattern without metacharacters matches as the string it spells, in every
+    // syntax, so it skips the regular expression machine.
+    const plain = pats.items.len == 1 and !o.word and !o.line and
+        std.mem.findAny(u8, pats.items[0], "\\.[]*^$+?(){}|") == null;
+    if (o.syntax == .fixed or plain) {
         m.fixed = pats.items;
         return m;
     }
@@ -650,8 +663,7 @@ fn colorOf(r: *Run, comptime field: []const u8) Bytes {
 fn selects(r: *Run, line: Bytes) Error!bool {
     assert(r.sh.frames.items.len <= interp.max_frames);
     assert(r.out.items.len <= max_len);
-    const hit = (try r.m.find(line, 0)) != null;
-    return hit != r.o.invert;
+    return (try r.m.has(line, 0)) != r.o.invert;
 }
 
 fn prefix(r: *Run, name: ?Bytes, n: u32, offset: u32, sep: u8) Error!void {
@@ -702,6 +714,11 @@ fn search(r: *Run, data: Bytes, name: ?Bytes) Error!u64 {
     const delim: u8 = if (o.null_data) 0 else '\n';
     const ends = data.len > 0 and data[data.len - 1] == delim;
     const body = if (ends) data[0 .. data.len - 1] else data;
+    if (anchor(r)) |at| {
+        var st: Scan = .{};
+        if (data.len > 0) try scanLines(r, body, name, at, &st);
+        return st.count;
+    }
     var lines: std.ArrayList(Bytes) = .empty;
     if (data.len > 0) {
         var it = std.mem.splitScalar(u8, body, delim);
@@ -745,6 +762,125 @@ fn search(r: *Run, data: Bytes, name: ?Bytes) Error!u64 {
     }
     if (last_printed != null) r.printed = true;
     return count;
+}
+
+/// The text every selected line contains, and whether every match starts with it.
+const Anchor = struct { text: Bytes, starts: bool };
+
+/// The anchor of a search over the whole input, when one can find the selected lines: no
+/// inverted match, context or case folding.
+fn anchor(r: *Run) ?Anchor {
+    const o = r.o;
+    const m = r.m;
+    assert(o.before <= max_len);
+    // A context option prints group separators even at zero lines, as `-A0` does.
+    if (o.invert or o.context or o.before != 0 or o.after != 0 or m.none) return null;
+    if (o.fold and m.re != null) return null;
+    const found: Anchor = blk: {
+        if (m.re) |re| {
+            // A prefix half as long as the longest required text filters about as well.
+            const starts = re.prefix.len > 0 and re.prefix.len * 2 >= re.required.len;
+            break :blk .{ .text = if (starts) re.prefix else re.required, .starts = starts };
+        }
+        break :blk .{ .text = if (m.fixed.len == 1) m.fixed[0] else "", .starts = true };
+    };
+    if (found.text.len == 0) return null;
+    const delim: u8 = if (o.null_data) 0 else '\n';
+    if (std.mem.findScalar(u8, found.text, delim) != null) return null;
+    return found;
+}
+
+/// Where a search over successive runs of lines stands.
+const Scan = struct {
+    count: u64 = 0,
+    /// The lines before the current run, counted only for `-n`.
+    lines: u32 = 0,
+    /// The byte offset of the current run in its input.
+    base: u32 = 0,
+    binary: bool = false,
+};
+
+/// Selects lines as `search` does in `body`, a run of whole lines without its last
+/// delimiter, by finding `anchor` at vector speed and checking only the lines it lands in.
+fn scanLines(r: *Run, body: Bytes, name: ?Bytes, at: Anchor, st: *Scan) Error!void {
+    assert(body.len <= max_len);
+    const o = r.o;
+    const text = at.text;
+    const exact = r.m.re == null and !o.word and !o.line;
+    const delim: u8 = if (o.null_data) 0 else '\n';
+    const quiet = o.quiet or o.count or o.list != 0;
+    const a = r.sh.alloc();
+    var k = st.lines;
+    var counted: u32 = 0;
+    var pos: u32 = 0;
+    while (pos <= body.len) {
+        if (o.max) |max| if (st.count >= max) break;
+        const found = if (o.fold) scan.findFold(body, pos, text) else scan.find(body, pos, text);
+        const hit = found orelse break;
+        const start = scan.after(body, pos, hit, delim);
+        const end: u32 = @intCast(std.mem.findScalarPos(u8, body, hit, delim) orelse body.len);
+        assert(start <= hit);
+        pos = end + 1;
+        const line = body[start..end];
+        // No match starts before the first occurrence of a text that every match starts with.
+        const from = if (at.starts) hit - start else 0;
+        if (!exact and !try r.m.has(line, from)) continue;
+        st.count += 1;
+        if (quiet) continue;
+        if (o.number) k += scan.count(body[counted..start], delim);
+        counted = start;
+        if (o.only) {
+            try printOnly(r, line, name, k + 1, st.base + start);
+        } else {
+            try prefix(r, name, k + 1, st.base + start, ':');
+            try lineText(r, line, true);
+            try r.out.append(a, delim);
+        }
+        r.printed = true;
+    }
+    if (o.number) st.lines = k + scan.count(body[counted..], delim) + 1;
+    st.base += @intCast(body.len + 1);
+}
+
+/// The bytes a chunked search asks the volume for at once, which stay in cache between
+/// requests instead of faulting in a copy of the whole file.
+const chunk_bytes = 128 << 10;
+
+/// Searches the volume file `full` in chunks as `scanLines` searches one buffer. A line
+/// that spans two chunks moves to a buffer of its own.
+fn searchChunks(r: *Run, full: Bytes, name: ?Bytes, at: Anchor) Error!Scan {
+    assert(full.len > 0);
+    const o = r.o;
+    const delim: u8 = if (o.null_data) 0 else '\n';
+    const binary_check = !o.text and !o.null_data;
+    const settled = (o.quiet or o.list != 0) and !o.count;
+    var st: Scan = .{};
+    var carry: std.ArrayList(u8) = .empty;
+    var offset: u32 = 0;
+    for (0..max_len / chunk_bytes + 1) |_| {
+        const data = try r.sh.readRange(full, offset, chunk_bytes);
+        offset += @intCast(data.len);
+        if (binary_check and !st.binary) st.binary = std.mem.findScalar(u8, data, 0) != null;
+        if (st.binary and o.skip_binary) return st;
+        var rest = data;
+        if (carry.items.len > 0) {
+            const head = std.mem.findScalar(u8, rest, delim) orelse rest.len;
+            try carry.appendSlice(r.sh.alloc(), rest[0..head]);
+            if (head < rest.len) {
+                try scanLines(r, carry.items, name, at, &st);
+                carry.clearRetainingCapacity();
+                rest = rest[head + 1 ..];
+            } else rest = "";
+        }
+        const cut = scan.after(rest, 0, @intCast(rest.len), delim);
+        if (cut > 0) try scanLines(r, rest[0 .. cut - 1], name, at, &st);
+        try carry.appendSlice(r.sh.alloc(), rest[cut..]);
+        const done = if (o.max) |max| st.count >= max else false;
+        if (done or (settled and st.count > 0)) return st;
+        if (data.len < chunk_bytes) break;
+    }
+    if (carry.items.len > 0) try scanLines(r, carry.items, name, at, &st);
+    return st;
 }
 
 fn separator(r: *Run, k: u32, last: ?u32) Error!void {
@@ -906,33 +1042,55 @@ pub fn grep(sh: *Shell, argv: []const Bytes) Error!u8 {
             failed = true;
             continue;
         }
-        const data = if (stdin) sh.takeInput() else sh.readPath(a, f) catch {
+        const show = o.names orelse many;
+        const mark = r.out.items.len;
+        const at = anchor(&r);
+        const full = if (stdin or at == null) null else sh.volumeFile(a, f);
+        if (full) |path| {
+            const st = try searchChunks(&r, path, if (show) label else null, at.?);
+            if (st.binary and o.skip_binary) {
+                r.out.shrinkRetainingCapacity(mark);
+                continue;
+            }
+            if (try settle(&r, label, show, st.count, st.binary, mark)) status = 0;
+            if (o.quiet and st.count > 0) break;
+            continue;
+        }
+        // Nothing below asks the volume for more until the next input.
+        const data = if (stdin) sh.takeInput() else sh.viewPath(a, f) catch {
             const text = "grep: {s}: No such file or directory\n";
             if (!o.silent) write(sh, 2, try a.print(text, .{f}));
             failed = true;
             continue;
         };
-        const show = o.names orelse many;
         const binary = !o.text and !o.null_data and std.mem.findScalar(u8, data, 0) != null;
         if (binary and o.skip_binary) continue;
-        const mark = r.out.items.len;
         const count = try search(&r, data, if (show) label else null);
-        const lines = !(o.count or o.quiet or o.list != 0);
-        if (binary and lines and count > 0) {
-            // GNU grep 3.11 reports a match in a binary file instead of its lines.
-            r.out.shrinkRetainingCapacity(mark);
-            try sh.write(1, r.out.items);
-            r.out.clearRetainingCapacity();
-            assert(r.out.items.len == 0);
-            write(sh, 2, try a.print("grep: {s}: binary file matches\n", .{label}));
-        }
-        if (count > 0) status = 0;
-        try report(&r, label, show, count);
+        if (try settle(&r, label, show, count, binary, mark)) status = 0;
         if (o.quiet and count > 0) break;
     }
     try sh.write(1, r.out.items);
     if (failed and !(o.quiet and status == 0)) return 2;
     return status;
+}
+
+/// Finishes one input: a binary file's match replaces its lines, then the count or name.
+/// Returns whether the input had a selected line.
+fn settle(r: *Run, label: Bytes, show: bool, count: u64, binary: bool, mark: usize) Error!bool {
+    assert(mark <= r.out.items.len);
+    const o = r.o;
+    const lines = !(o.count or o.quiet or o.list != 0);
+    if (binary and lines and count > 0) {
+        // GNU grep 3.11 reports a match in a binary file instead of its lines.
+        r.out.shrinkRetainingCapacity(mark);
+        try r.sh.write(1, r.out.items);
+        r.out.clearRetainingCapacity();
+        assert(r.out.items.len == 0);
+        const text = try r.sh.alloc().print("grep: {s}: binary file matches\n", .{label});
+        write(r.sh, 2, text);
+    }
+    try report(r, label, show, count);
+    return count > 0;
 }
 
 fn report(r: *Run, label: Bytes, show: bool, count: u64) Error!void {

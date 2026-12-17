@@ -501,6 +501,7 @@ pub fn cat(sh: *Shell, argv: []const Bytes) Error!u8 {
     var state: CatState = .{};
     var status: u8 = 0;
     for (paths.items) |path| {
+        if (plain and try catStream(sh, path)) continue;
         const data = input(sh, "cat", path) orelse {
             status = 1;
             continue;
@@ -514,6 +515,29 @@ pub fn cat(sh: *Shell, argv: []const Bytes) Error!u8 {
         try sh.write(1, out.items);
     }
     return status;
+}
+
+/// The bytes plain `cat` passes on at once from a volume file.
+const cat_chunk = 256 << 10;
+
+/// Copies a volume file to a captured standard output in borrowed chunks, so no copy of the
+/// whole file lands in fresh memory first. Returns false when `path` is no volume file or
+/// standard output is a file, which a chunk could be read back from.
+fn catStream(sh: *Shell, path: Bytes) Error!bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(path.len > 0);
+    const open = sh.env.fds[1] orelse return false;
+    if (open != .out or open.out.kind != .capture) return false;
+    if (std.mem.eql(u8, path, "-")) return false;
+    const full = sh.volumeFile(sh.alloc(), path) orelse return false;
+    var offset: u32 = 0;
+    for (0..std.math.maxInt(u32) / cat_chunk + 1) |_| {
+        const data = try sh.readRange(full, offset, cat_chunk);
+        offset += @intCast(data.len);
+        try sh.write(1, data);
+        if (sh.signal == 13 or data.len < cat_chunk) break;
+    }
+    return true;
 }
 
 fn catFlag(f: *CatFlags, c: u8) bool {

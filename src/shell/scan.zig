@@ -1,0 +1,110 @@
+//! Byte scans over whole buffers with SIMD vectors: substring search, byte counts and line
+//! starts. The utilities search a file in one pass with these instead of splitting it into
+//! lines first, so a line without a match costs a few vector compares. Targets without
+//! vectors, such as wasm without simd128, take the scalar loops.
+const std = @import("std");
+const assert = std.debug.assert;
+
+const max_len = std.math.maxInt(u32);
+const lanes = std.simd.suggestVectorLength(u8) orelse 1;
+const vectors = std.simd.suggestVectorLength(u8) != null;
+const Block = @Vector(lanes, u8);
+const Bits = @Int(.unsigned, lanes);
+
+/// The first offset at or after `from` where `pin` starts in `hay`, or null. Each vector
+/// step compares the bytes at the pin's first and last offsets for every start at once,
+/// and only starts where both match compare the bytes between (W. Muła, "SIMD-friendly
+/// algorithms for substring searching", 2016).
+pub fn find(hay: []const u8, from: u32, pin: []const u8) ?u32 {
+    assert(hay.len <= max_len);
+    assert(pin.len > 0);
+    if (pin.len > hay.len or from > hay.len - pin.len) return null;
+    if (pin.len == 1) {
+        const at = std.mem.findScalarPos(u8, hay, from, pin[0]) orelse return null;
+        return @intCast(at);
+    }
+    const m: u32 = @intCast(pin.len);
+    const end: u32 = @intCast(hay.len - pin.len + 1);
+    const first: Block = @splat(pin[0]);
+    const last: Block = @splat(pin[m - 1]);
+    var pos = from;
+    if (vectors) while (pos + lanes <= end) : (pos += lanes) {
+        const a: Block = hay[pos..][0..lanes].*;
+        const b: Block = hay[pos + m - 1 ..][0..lanes].*;
+        var mask = @as(Bits, @bitCast(a == first)) & @as(Bits, @bitCast(b == last));
+        while (mask != 0) : (mask &= mask - 1) {
+            const i = pos + @ctz(mask);
+            if (std.mem.eql(u8, hay[i + 1 ..][0 .. m - 2], pin[1 .. m - 1])) return i;
+        }
+    };
+    while (pos < end) : (pos += 1) {
+        if (hay[pos] == pin[0] and std.mem.eql(u8, hay[pos..][0..m], pin)) return pos;
+    }
+    assert(pos == end);
+    return null;
+}
+
+/// The first offset at or after `from` where `pin` starts in `hay` with ASCII letters of
+/// either case, or null, as `find` searches. Each vector lowers its ASCII capitals with a
+/// subtract, a compare and an OR before the comparison.
+pub fn findFold(hay: []const u8, from: u32, pin: []const u8) ?u32 {
+    assert(hay.len <= max_len);
+    assert(pin.len > 0);
+    if (pin.len > hay.len or from > hay.len - pin.len) return null;
+    const m: u32 = @intCast(pin.len);
+    const end: u32 = @intCast(hay.len - pin.len + 1);
+    const first: Block = @splat(std.ascii.toLower(pin[0]));
+    const last: Block = @splat(std.ascii.toLower(pin[m - 1]));
+    var pos = from;
+    if (vectors) while (pos + lanes <= end) : (pos += lanes) {
+        const a = lower(hay[pos..][0..lanes].*);
+        const b = lower(hay[pos + m - 1 ..][0..lanes].*);
+        var mask = @as(Bits, @bitCast(a == first)) & @as(Bits, @bitCast(b == last));
+        while (mask != 0) : (mask &= mask - 1) {
+            const i = pos + @ctz(mask);
+            if (std.ascii.eqlIgnoreCase(hay[i..][0..m], pin)) return i;
+        }
+    };
+    while (pos < end) : (pos += 1) {
+        if (std.ascii.eqlIgnoreCase(hay[pos..][0..m], pin)) return pos;
+    }
+    assert(pos == end);
+    return null;
+}
+
+fn lower(v: Block) Block {
+    const upper = (v -% @as(Block, @splat('A'))) < @as(Block, @splat(26));
+    return @select(u8, upper, v | @as(Block, @splat(0x20)), v);
+}
+
+/// The number of `byte` in `hay`.
+pub fn count(hay: []const u8, byte: u8) u32 {
+    assert(hay.len <= max_len);
+    const want: Block = @splat(byte);
+    var n: u32 = 0;
+    var pos: usize = 0;
+    if (vectors) while (pos + lanes <= hay.len) : (pos += lanes) {
+        const a: Block = hay[pos..][0..lanes].*;
+        n += @popCount(@as(Bits, @bitCast(a == want)));
+    };
+    for (hay[pos..]) |c| n += @intFromBool(c == byte);
+    assert(n <= hay.len);
+    return n;
+}
+
+/// The offset after the last `byte` in `hay[floor..at]`, or `floor` when it holds none.
+pub fn after(hay: []const u8, floor: u32, at: u32, byte: u8) u32 {
+    assert(floor <= at);
+    assert(at <= hay.len);
+    const want: Block = @splat(byte);
+    var pos = at;
+    if (vectors) while (pos >= floor + lanes) {
+        const a: Block = hay[pos - lanes ..][0..lanes].*;
+        const mask: Bits = @bitCast(a == want);
+        if (mask != 0) return pos - @as(u32, @clz(mask));
+        pos -= lanes;
+    };
+    while (pos > floor) : (pos -= 1) if (hay[pos - 1] == byte) return pos;
+    assert(pos == floor);
+    return floor;
+}

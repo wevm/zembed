@@ -1210,12 +1210,70 @@ pub const Shell = struct {
         return reply.data;
     }
 
+    /// The resolved path of `path` when it names a regular file in the volume, or null for
+    /// any other path, including the devices, /proc and /etc/passwd that `readPath` serves.
+    pub fn volumeFile(sh: *Shell, a: Allocator, path: Bytes) ?Bytes {
+        assert(sh.frames.items.len <= max_frames);
+        const tree = sh.tree orelse return null;
+        const full = sh.resolve(a, path) catch return null;
+        if (std.mem.startsWith(u8, full, "/dev/") or std.mem.startsWith(u8, full, "/proc/")) {
+            return null;
+        }
+        if (std.mem.eql(u8, full, "/etc/passwd")) return null;
+        const reply = tree.apply(sh.access_(), .{ .op = .stat, .path = full }) catch return null;
+        if (reply.meta.mode & files.mode_type != files.mode_file) return null;
+        return full;
+    }
+
+    /// Up to `len` bytes of the volume file `full` from `from`, fewer at its end. The bytes
+    /// stay the volume's until the next volume request, so a reader in chunks touches no
+    /// memory beyond one chunk.
+    pub fn readRange(sh: *Shell, full: Bytes, from: u32, len: u32) Error!Bytes {
+        assert(len > 0);
+        assert(full.len > 0);
+        const tree = sh.tree orelse return error.Denied;
+        const req: files.Request = .{ .op = .read, .path = full, .start = from, .end = len };
+        const reply = try tree.apply(sh.access_(), req);
+        assert(reply.data.len <= len);
+        return reply.data;
+    }
+
     pub fn readFile(sh: *Shell, a: Allocator, path: Bytes) Error!Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
-        const data = try sh.fileOp(.read, path, "");
-        return a.dupe(u8, data);
+        const tree = sh.tree orelse return error.Denied;
+        const full = try sh.resolve(sh.alloc(), path);
+        // A file in several runs of pages is copied once, straight into `a`'s memory, and a
+        // file in one run is borrowed and copied here. Raw memory skips the safe-mode fill.
+        var sink: Sink = .{ .a = a };
+        const into: files.Reserve = .{ .context = &sink, .allocate = Sink.allocate };
+        const req: files.Request = .{
+            .op = .read,
+            .path = full,
+            .end = 64 << 20,
+            .output = .{ .reserve = &into },
+        };
+        const data = (try tree.apply(sh.access_(), req)).data;
+        if (data.len == 0) return "";
+        if (sink.buf) |buf| if (buf.ptr == data.ptr) return data;
+        const raw = a.rawAlloc(data.len, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+        @memcpy(raw[0..data.len], data);
+        return raw[0..data.len];
     }
+
+    /// Takes the memory the volume copies a read into from an allocator, without a fill.
+    const Sink = struct {
+        a: Allocator,
+        buf: ?[]u8 = null,
+
+        fn allocate(context: *anyopaque, len: u32) callconv(.c) ?[*]u8 {
+            const self: *Sink = @ptrCast(@alignCast(context));
+            assert(self.buf == null);
+            const raw = self.a.rawAlloc(len, .@"1", @returnAddress()) orelse return null;
+            self.buf = raw[0..len];
+            return raw;
+        }
+    };
 
     pub fn stat(sh: *Shell, a: Allocator, path: Bytes) ?files.Reply {
         assert(sh.frames.items.len <= max_frames);
@@ -3989,6 +4047,17 @@ pub const Shell = struct {
 
     /// Reads a file a command names, including `/dev/null` and `/dev/fd/N`.
     pub fn readPath(sh: *Shell, a: Allocator, path: Bytes) Error!Bytes {
+        return sh.sourcePath(a, path, false);
+    }
+
+    /// Reads `path` as `readPath` does, but a volume file's bytes stay the volume's, valid
+    /// only until the next volume request. A reader that scans a file once skips the copy
+    /// and the page faults of fresh scratch.
+    pub fn viewPath(sh: *Shell, a: Allocator, path: Bytes) Error!Bytes {
+        return sh.sourcePath(a, path, true);
+    }
+
+    fn sourcePath(sh: *Shell, a: Allocator, path: Bytes, borrow: bool) Error!Bytes {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         if (std.mem.eql(u8, path, "/dev/null")) return "";
@@ -4023,6 +4092,7 @@ pub const Shell = struct {
             return rest;
         }
         if (sh.isDir(a, path)) return error.IsDirectory;
+        if (borrow) return sh.fileOp(.read, path, "");
         return sh.readFile(a, path);
     }
 

@@ -17,7 +17,8 @@ const Storage = struct {
     fn release(self: Storage) void {
         assert(self.bytes.len > 0);
         assert(self.bytes.len <= std.math.maxInt(u32));
-        self.allocator.free(self.bytes);
+        // The safe-mode fill of `free` would write every byte once more.
+        self.allocator.rawFree(self.bytes, .@"1", @returnAddress());
     }
 };
 
@@ -147,10 +148,25 @@ pub fn process(allocator: Allocator, invocation: Invocation) Error!Execution {
         error.OutOfMemory => error.OutOfMemory,
         else => error.Limit,
     };
+    // Output with nothing on stderr becomes the storage as it is, without a copy. The budget
+    // only counts, so the caller's allocator frees what it handed out.
+    if (result.stderr.len == 0 and result.stdout.len > 0) {
+        return .{
+            .stdout = result.stdout,
+            .stderr = result.stdout[result.stdout.len..],
+            .exit_code = result.status,
+            .signal = result.signal,
+            .elapsed_ns = result.elapsed_ns,
+            .storage = .{ .allocator = allocator, .bytes = result.stdout },
+        };
+    }
     defer gpa.free(result.stdout);
     defer gpa.free(result.stderr);
     const total = result.stdout.len + result.stderr.len;
-    const bytes = try allocator.alloc(u8, @max(total, 1));
+    // Raw memory: both copies below fill it, so the safe-mode fill of `alloc` is waste.
+    const raw = allocator.rawAlloc(@max(total, 1), .@"1", @returnAddress()) orelse
+        return error.OutOfMemory;
+    const bytes = raw[0..@max(total, 1)];
     @memcpy(bytes[0..result.stdout.len], result.stdout);
     @memcpy(bytes[result.stdout.len..total], result.stderr);
     assert(total <= bytes.len);

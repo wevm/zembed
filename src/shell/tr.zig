@@ -359,6 +359,7 @@ fn run(sh: *Shell, plan: *const Plan) Error!u8 {
     assert(o.operands.items.len > 0);
     const a = sh.alloc();
     const data = sh.takeInput();
+    if (bytePlan(plan)) |bytes| return runBytes(sh, &bytes, data);
     var out: std.ArrayList(u8) = .empty;
     try out.ensureTotalCapacity(a, data.len);
     var prev: ?u32 = null;
@@ -377,6 +378,70 @@ fn run(sh: *Shell, plan: *const Plan) Error!u8 {
         try encode(a, &out, u);
     }
     try sh.write(1, out.items);
+    return 0;
+}
+
+/// A plan over single bytes: what happens to each of the 256 byte values.
+const Bytes256 = struct {
+    map: [256]u8,
+    delete: [256]bool,
+    squeeze: [256]bool,
+};
+
+/// The plan as byte tables, when every character it names is ASCII and no set is a
+/// complement. Then a byte of a UTF-8 sequence is in no set and passes through as the
+/// character it belongs to would, so the run needs no decoding.
+fn bytePlan(plan: *const Plan) ?Bytes256 {
+    const o = plan.o;
+    assert(o.operands.items.len > 0);
+    if (o.complement or plan.squeeze_complement) return null;
+    var t: Bytes256 = .{
+        .map = undefined,
+        .delete = @splat(false),
+        .squeeze = @splat(false),
+    };
+    for (&t.map, 0..) |*m, c| m.* = @intCast(c);
+    for (0..128) |c| {
+        const in_first = plan.first.get(@intCast(c)) != null;
+        if (o.delete and in_first) t.delete[c] = true;
+        if (plan.map) |m| if (m.get(@intCast(c))) |v| {
+            if (v >= 128) return null;
+            t.map[c] = @intCast(v);
+        };
+        if (o.squeeze and plan.squeezed.get(@intCast(c)) != null) t.squeeze[c] = true;
+    }
+    // A key or value past ASCII needs the decoding run.
+    for ([_]*const Table{ plan.first, plan.squeezed }) |table| {
+        for (128..256) |c| if (table.fast[c] != null) return null;
+        if (table.keys.items.len > 0) return null;
+    }
+    if (plan.map) |m| {
+        for (128..256) |c| if (m.fast[c] != null) return null;
+        if (m.keys.items.len > 0) return null;
+    }
+    return t;
+}
+
+/// Runs a byte plan in one pass: a table lookup per byte and no decoding.
+fn runBytes(sh: *Shell, t: *const Bytes256, data: Bytes) Error!u8 {
+    assert(data.len <= max_len);
+    if (data.len == 0) return 0;
+    // Raw memory: every byte is written before it is read, so the safe-mode fill is waste.
+    const raw = sh.alloc().rawAlloc(data.len, .@"1", @returnAddress()) orelse
+        return error.OutOfMemory;
+    const out = raw[0..data.len];
+    var n: usize = 0;
+    var prev: ?u8 = null;
+    for (data) |c| {
+        if (t.delete[c]) continue;
+        const u = t.map[c];
+        if (t.squeeze[u] and prev == u) continue;
+        prev = u;
+        out[n] = u;
+        n += 1;
+    }
+    assert(n <= data.len);
+    try sh.write(1, out[0..n]);
     return 0;
 }
 

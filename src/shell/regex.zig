@@ -3,6 +3,7 @@
 //! construction turns that into a program, and a Pike VM runs it with captures. The VM keeps
 //! the longest match at the leftmost start, as POSIX requires, so no input backtracks.
 const std = @import("std");
+const scan = @import("scan.zig");
 const assert = std.debug.assert;
 /// The longest slice the shell holds: its offsets and lengths fit in 32 bits.
 const max_len = std.math.maxInt(u32);
@@ -37,6 +38,11 @@ pub const Regex = struct {
     first: Set = .full,
     /// Text that every match contains, so a subject without it cannot match.
     required: Bytes = "",
+    /// Text that every match starts with, so no match starts before its first occurrence.
+    prefix: Bytes = "",
+    /// The sets of a program that reads one byte per set in a straight line, with no
+    /// choice or assertion, so a start matches when each byte is in its set.
+    linear: []const u32 = &.{},
 };
 
 pub const Span = struct { start: u32, end: u32 };
@@ -544,11 +550,42 @@ pub fn compileWith(a: Allocator, src: Bytes, options: Options) Error!Regex {
         .backrefs = p.backrefs,
     };
     re.first = try firstBytes(a, re);
-    re.required = try requiredText(a, p.out.items, p.sets.items);
+    re.linear = try linearSets(a, re);
+    if (try fixedText(a, p.out.items, p.sets.items)) |fixed| {
+        re.required = fixed.req;
+        re.prefix = fixed.pre;
+    }
     return re;
 }
 
-/// What `requiredText` knows about a fragment: the whole text it matches when that is fixed,
+/// The sets the program reads from its start to its match, when it reads them in a straight
+/// line through captures only. Empty when it branches, asserts or matches empty text.
+fn linearSets(a: Allocator, re: Regex) Error![]const u32 {
+    assert(re.code.len > 0);
+    var out: std.ArrayList(u32) = .empty;
+    var pc: u32 = @intCast(re.code.len - 1);
+    for (0..re.code.len) |_| {
+        if (pc == dangling) break;
+        const inst = re.code[pc];
+        switch (inst.op) {
+            .save => pc = inst.x,
+            .set => {
+                try out.append(a, inst.arg);
+                pc = inst.x;
+            },
+            .match => return out.toOwnedSlice(a),
+            // A split to one place is a jump, as the program's entry is.
+            .split => if (inst.x == inst.y) {
+                pc = inst.x;
+            } else break,
+            .bol, .eol, .word, .backref => break,
+        }
+    }
+    out.deinit(a);
+    return &.{};
+}
+
+/// What `fixedText` knows about a fragment: the whole text it matches when that is fixed,
 /// the fixed text it starts and ends with, and the longest text it always contains.
 const Fixed = struct { exact: ?Bytes, pre: Bytes, suf: Bytes, req: Bytes };
 
@@ -556,9 +593,9 @@ fn longest(a: Bytes, b: Bytes) Bytes {
     return if (b.len > a.len) b else a;
 }
 
-/// The longest text every match of the postfix program contains, or empty when none is
-/// known. Alternation and optional parts contribute nothing, which only weakens the filter.
-fn requiredText(a: Allocator, toks: []const Tok, sets: []const Set) Error!Bytes {
+/// The fixed texts of the whole postfix program, or null when its shape is unknown.
+/// Alternation and optional parts contribute nothing, which only weakens the filters.
+fn fixedText(a: Allocator, toks: []const Tok, sets: []const Set) Error!?Fixed {
     assert(toks.len <= max_program);
     var stack: std.ArrayList(Fixed) = .empty;
     defer stack.deinit(a);
@@ -573,8 +610,8 @@ fn requiredText(a: Allocator, toks: []const Tok, sets: []const Set) Error!Bytes 
             .empty => .{ .exact = "", .pre = "", .suf = "", .req = "" },
             .bol, .eol, .word, .backref => none,
             .cat => blk: {
-                const y = stack.pop() orelse return "";
-                const x = stack.pop() orelse return "";
+                const y = stack.pop() orelse return null;
+                const x = stack.pop() orelse return null;
                 if (x.exact != null and y.exact != null) {
                     const e = try std.mem.concat(a, u8, &.{ x.exact.?, y.exact.? });
                     break :blk .{ .exact = e, .pre = e, .suf = e, .req = e };
@@ -590,29 +627,29 @@ fn requiredText(a: Allocator, toks: []const Tok, sets: []const Set) Error!Bytes 
                 };
             },
             .alt => blk: {
-                _ = stack.pop() orelse return "";
-                _ = stack.pop() orelse return "";
+                _ = stack.pop() orelse return null;
+                _ = stack.pop() orelse return null;
                 break :blk none;
             },
             .star, .quest => blk: {
-                _ = stack.pop() orelse return "";
+                _ = stack.pop() orelse return null;
                 break :blk none;
             },
             .plus => blk: {
-                const x = stack.pop() orelse return "";
+                const x = stack.pop() orelse return null;
                 break :blk .{ .exact = null, .pre = x.pre, .suf = x.suf, .req = x.req };
             },
             .repeat => |r| blk: {
-                const x = stack.pop() orelse return "";
+                const x = stack.pop() orelse return null;
                 if (r.min == 0) break :blk none;
                 break :blk .{ .exact = null, .pre = x.pre, .suf = x.suf, .req = x.req };
             },
-            .group => stack.pop() orelse return "",
+            .group => stack.pop() orelse return null,
         };
         try stack.append(a, f);
     }
-    if (stack.items.len != 1) return "";
-    return stack.items[0].req;
+    if (stack.items.len != 1) return null;
+    return stack.items[0];
 }
 
 /// The union of the sets the program can read first, or every byte when it can reach a
@@ -669,6 +706,8 @@ const Vm = struct {
     slots: []i32,
     best: []i32,
     found: bool = false,
+    /// The first match ends the run, for a caller that only asks whether one exists.
+    exists: bool = false,
     /// The expression can start with any byte, so no start is skipped.
     any: bool,
 
@@ -801,6 +840,7 @@ const Vm = struct {
                         (caps[0] == vm.best[0] and caps[1] > vm.best[1]);
                     if (better) @memcpy(vm.best, caps);
                     vm.found = true;
+                    if (vm.exists) return;
                     continue;
                 }
                 if (pos < s.len and vm.re.sets[inst.arg].isSet(s[pos])) {
@@ -1011,7 +1051,7 @@ pub fn searchInto(a: Allocator, re: Regex, s: Bytes, from: u32, out: []?Span) Er
     assert(from <= s.len);
     assert(out.len == re.groups + 1);
     const ncap = (re.groups + 1) * 2;
-    if (re.required.len > 0 and std.mem.find(u8, s[from..], re.required) == null) return false;
+    if (re.required.len > 0 and scan.find(s, from, re.required) == null) return false;
     if (re.backrefs) {
         var start: u32 = @intCast(from);
         while (start <= s.len) : (start += 1) {
@@ -1032,6 +1072,44 @@ pub fn searchInto(a: Allocator, re: Regex, s: Bytes, from: u32, out: []?Span) Er
     if (!vm.found) return false;
     _ = fill(out, vm.best);
     return true;
+}
+
+/// Whether `re` matches in `s` at or after `from`, as `searchAt` finds. Tracks only the
+/// whole match and stops at the first one, so a line filter pays no captures.
+pub fn matches(a: Allocator, re: Regex, s: Bytes, from: u32) Error!bool {
+    assert(s.len <= max_len);
+    assert(from <= s.len);
+    if (re.backrefs) return (try searchAt(a, re, s, from)) != null;
+    if (re.linear.len > 0) return linearMatch(re, s, from);
+    if (re.required.len > 0 and scan.find(s, from, re.required) == null) return false;
+    const len = Vm.words(re, 2);
+    const raw = a.rawAlloc(len * 4, .of(i32), @returnAddress()) orelse return error.OutOfMemory;
+    const mem: []i32 = @as([*]i32, @ptrCast(@alignCast(raw)))[0..len];
+    defer a.rawFree(@ptrCast(mem), .of(i32), @returnAddress());
+    var vm: Vm = .init(re, s, 2, mem);
+    vm.exists = true;
+    try vm.run(from);
+    return vm.found;
+}
+
+/// Whether a straight-line program matches at some start at or after `from`. Starts come
+/// from a vector search for the prefix when the program has one.
+fn linearMatch(re: Regex, s: Bytes, from: u32) bool {
+    assert(re.linear.len > 0);
+    assert(from <= s.len);
+    const n: u32 = @intCast(re.linear.len);
+    if (s.len < n) return false;
+    const last: u32 = @intCast(s.len - n);
+    var start = from;
+    while (start <= last) : (start += 1) {
+        if (re.prefix.len > 0) start = scan.find(s, start, re.prefix) orelse return false;
+        if (start > last) return false;
+        const hit = for (re.linear, 0..) |k, i| {
+            if (!re.sets[k].isSet(s[start + i])) break false;
+        } else true;
+        if (hit) return true;
+    }
+    return false;
 }
 
 /// Writes each group's span from a match's captures into `out`.
