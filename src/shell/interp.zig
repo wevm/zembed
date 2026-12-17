@@ -5379,10 +5379,17 @@ pub const Shell = struct {
     fn utility(sh: *Shell, index: u32, argv: []const Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
-        _ = index;
         const a = sh.alloc();
         const name = argv[0];
-        const args = argv[1..];
+        var args = argv[1..];
+        // BSD base64's `-o FILE` writes where `> FILE` would, and GNU's has no -o.
+        if (std.mem.eql(u8, name, "base64")) if (try outputOperand(a, args)) |o| {
+            sh.openPath(index, 1, .write, o.path) catch |e| {
+                if (e != error.Redirect) return e;
+                return sh.finish(1);
+            };
+            args = o.rest;
+        };
         var entries: std.ArrayList(utils.Entry) = .empty;
         // A utility may not read the input a shell reads its program from, so it leaves it.
         const in = sh.input();
@@ -5405,6 +5412,24 @@ pub const Shell = struct {
         }
         const status = try sh.runUtility(name, args, sh.takeInput(), null, entries.items);
         sh.finish(status);
+    }
+
+    const Output = struct { path: Bytes, rest: []const Bytes };
+
+    /// Splits BSD's `-o FILE` from a utility's arguments, before any `--`.
+    fn outputOperand(a: Allocator, args: []const Bytes) Error!?Output {
+        assert(args.len <= max_len);
+        var i: u32 = 0;
+        while (i < args.len) : (i += 1) {
+            if (std.mem.eql(u8, args[i], "--")) return null;
+            if (!std.mem.eql(u8, args[i], "-o") or i + 1 >= args.len) continue;
+            var rest: std.ArrayList(Bytes) = .empty;
+            try rest.appendSlice(a, args[0..i]);
+            try rest.appendSlice(a, args[i + 2 ..]);
+            assert(rest.items.len + 2 == args.len);
+            return .{ .path = args[i + 1], .rest = rest.items };
+        }
+        return null;
     }
 
     /// Runs a filter over each file operand in turn, after reporting the files it cannot

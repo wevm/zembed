@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8233/8244 (99.8%). Stderr also matches in 7889.
+Matches bash 5.3: 8234/8244 (99.8%). Stderr also matches in 7890.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,13 +11,13 @@ Matches bash 5.3: 8233/8244 (99.8%). Stderr also matches in 7889.
 | oils | 2726 | 2730 | 99.8% | 2559 |
 | brush | 3641 | 3645 | 99.8% | 3503 |
 | agent | 736 | 736 | 100.0% | 734 |
-| utils | 1130 | 1133 | 99.7% | 1093 |
+| utils | 1131 | 1133 | 99.8% | 1094 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6928 | 6937 | 99.8% | 6672 |
+| language | 6929 | 6937 | 99.8% | 6673 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | interactive | 521 | 522 | 99.8% | 457 |
 | external | 164 | 164 | 100.0% | 164 |
@@ -33,7 +33,6 @@ Matches bash 5.3: 8233/8244 (99.8%). Stderr also matches in 7889.
 | brush/compat/path_search | 15 | 16 | 93.7% | 15 |
 | brush/compat/redirection | 47 | 48 | 97.9% | 44 |
 | oils/builtin-read | 63 | 64 | 98.4% | 63 |
-| utils/base64/basic | 15 | 16 | 93.7% | 15 |
 | utils/fd/basic | 29 | 30 | 96.6% | 29 |
 | utils/tail/fuzz | 0 | 1 | 0.0% | 0 |
 | agent/cd-chains | 16 | 16 | 100.0% | 16 |
@@ -318,6 +317,7 @@ Matches bash 5.3: 8233/8244 (99.8%). Stderr also matches in 7889.
 | utils/awk/functions | 16 | 16 | 100.0% | 16 |
 | utils/awk/fuzz | 2 | 2 | 100.0% | 1 |
 | utils/awk/io | 16 | 16 | 100.0% | 16 |
+| utils/base64/basic | 16 | 16 | 100.0% | 16 |
 | utils/base64/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/basename/basic | 9 | 9 | 100.0% | 9 |
 | utils/basename/gen | 6 | 6 | 100.0% | 6 |
