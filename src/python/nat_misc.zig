@@ -1545,14 +1545,8 @@ fn candidates(vm: *Vm, a: Args) Err!Value {
     const want = coll.fold(num.toI64(vm, a.at(1)) orelse return vm.raiseMsg(.OverflowError, "hash out of range"));
     const out = try coll.newList(vm, &.{});
     switch (vm.heap.kind(c)) {
-        .dict => {
-            var it = coll.DictIter.init(vm, c);
-            while (it.next(vm)) |e| if (e.hash == want) try coll.listAppend(vm, out.asRef(), e.key);
-        },
-        .set, .frozenset => {
-            var it: coll.SetIter = .{ .s = c };
-            while (it.next(vm)) |e| if (e.hash == want) try coll.listAppend(vm, out.asRef(), e.key);
-        },
+        .dict => if (coll.dictLen(vm, c) != 0) try coll.dictCandidates(vm, c, want, out.asRef()),
+        .set, .frozenset => try coll.setCandidates(vm, c, want, out.asRef()),
         else => return vm.typeError("candidates() needs a dict or a set", .{}),
     }
     return out;

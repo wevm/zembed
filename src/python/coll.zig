@@ -238,6 +238,30 @@ fn find(vm: *Vm, d: u32, key: Value, hash_in: i64) Err!?u32 {
     }
 }
 
+/// Append to `out` the keys along the probe sequence of the folded `hash` whose stored hash
+/// matches, in probe order, for a lookup whose keys compare in Python. Only that sequence can
+/// hold the key, so the work is the chain's length, not the dict's.
+pub fn dictCandidates(vm: *Vm, d: u32, hash: i64, out: u32) Err!void {
+    const table = slots(vm, d);
+    if (table.len == 0) return;
+    const mask: u64 = table.len - 1;
+    var perturb: u64 = @bitCast(hash);
+    var i: u64 = perturb & mask;
+    // Once `perturb` reaches zero, after 13 rounds, the probe visits every slot, and a table
+    // always keeps an empty one, so `mask + 64` rounds reach the end of the chain.
+    var round: u64 = 0;
+    while (round <= mask + 64) : (round += 1) {
+        const at = table[@intCast(i)];
+        if (at == 0) return;
+        if (at != deleted) {
+            const e = entries(vm, d);
+            if (e[(at - 1) * 3].asSmall() == hash) try listAppend(vm, out, e[(at - 1) * 3 + 1]);
+        }
+        perturb >>= 5;
+        i = (i * 5 + perturb + 1) & mask;
+    }
+}
+
 /// Store `value` under `key` unless a key of the same hash needs a Python `__eq__` to tell,
 /// and report whether it stored. A false return leaves the dict unchanged.
 pub fn dictSetIfNative(vm: *Vm, d: u32, key: Value, value: Value, hash: i64) Err!bool {
@@ -689,6 +713,31 @@ pub fn setDiscardHashed(vm: *Vm, s: u32, key: Value, hash_in: i64) Err!bool {
 }
 
 /// Iterates a set's keys in table order.
+/// Append to `out` the keys along the probe sequence of the folded `hash` whose stored hash
+/// matches, in the order `setFind` visits them.
+pub fn setCandidates(vm: *Vm, s: u32, hash: i64, out: u32) Err!void {
+    const mask: u64 = sInt(vm, s, S.mask);
+    var perturb: u64 = @bitCast(hash);
+    var i: u64 = perturb & mask;
+    // The rounds reach an empty slot for the reason `dictCandidates` states.
+    var round: u64 = 0;
+    while (round <= mask + 64) : (round += 1) {
+        var probes: u32 = if (i + linear_probes <= mask) linear_probes else 0;
+        var j = i;
+        while (true) {
+            const table = setTable(vm, s);
+            const k = table[@intCast(2 * j + 1)];
+            if (k == .empty) return;
+            if (k != .dummy and table[@intCast(2 * j)].asSmall() == hash) try listAppend(vm, out, k);
+            if (probes == 0) break;
+            probes -= 1;
+            j += 1;
+        }
+        perturb >>= 5;
+        i = (i * 5 + 1 + perturb) & mask;
+    }
+}
+
 pub const SetIter = struct {
     s: u32,
     i: u32 = 0,
