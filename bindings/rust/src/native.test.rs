@@ -4,7 +4,7 @@ mod support;
 
 use support::{Block, wait};
 use zembed::{
-    Output, Sandbox,
+    Error, Output, Sandbox,
     sandbox::{
         self, Create, HostError, Scope, Store,
         files::{Commit, EditRequest, File, Mode, Permissions, Version},
@@ -188,6 +188,33 @@ fn a_saved_observation_survives_restore() -> Result<(), HostError> {
         Commit::Conflict
     );
     assert_eq!(next.fs.read_text("log", None).block()?.text, "B");
+    Ok(())
+}
+
+#[test]
+fn checkpoint_fences_the_old_owner_and_a_stale_reply() -> Result<(), Box<dyn std::error::Error>> {
+    let store = Store::memory()?;
+    let first = Sandbox::create(stored(&store))?;
+    let mut cell = first
+        .js
+        .spawn("await tools.build(); await tools.fs.appendFile('log', 'P')")?;
+    let id = wait(cell.next())?
+        .and_then(|state| state.pending.first())
+        .ok_or("missing build")?
+        .id();
+    let saved = cell.checkpoint()?;
+    let next = Sandbox::restore(stored(&store))?;
+    assert_eq!(cell.checkpoint(), Err(Error::OwnershipLost));
+    assert_eq!(wait(cell.next()), Err(Error::OwnershipLost));
+
+    let mut resumed = next.js.restore_checkpoint(&saved, &[])?;
+    resumed.resolve(id, true)?;
+    assert!(wait(resumed.next())?.is_none());
+    assert!(matches!(
+        next.js.restore_checkpoint(&saved, &[]),
+        Err(Error::StaleSnapshot)
+    ));
+    assert_eq!(next.fs.read_file(b"log", None).block()?, b"P");
     Ok(())
 }
 

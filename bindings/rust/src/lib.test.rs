@@ -8,7 +8,7 @@ use std::sync::{
 };
 use support::wait;
 use zembed::{
-    Answer, Call, Clock, Deterministic, Error, Event, ExecOptions, Limits, Output, RunError,
+    Answer, Call, Clock, Deterministic, Error, Event, ExecOptions, Limits, Output, Reply, RunError,
     Sandbox, SessionOptions, SpawnOptions, Status, Timers, Value, json, sandbox,
 };
 
@@ -196,6 +196,52 @@ fn restore_reports_stored_values_and_keeps_them_in_the_result()
     assert_eq!(run.output, [Output::Text("done".into())]);
     assert_eq!(run.stored.get("k"), Some(&json!("kept")));
     assert_eq!(run.stored.get("n"), Some(&json!(2)));
+    Ok(())
+}
+
+#[test]
+fn checkpoint_delivers_replies_in_journal_order() -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create {
+        clock: Some(low_clock()),
+        ..Default::default()
+    })?;
+    let mut cell = sandbox.js.spawn_with(
+        "const first = tools.first().catch(e => e.message), second = tools.second()
+         const winner = await Promise.race([first, second])
+         return [winner, await first, await second, Date.now()]",
+        SpawnOptions::default().deterministic(7, 1000.0),
+    )?;
+    assert_eq!(cell.checkpoint(), Err(Error::NotPaused));
+    let waiters = wait(cell.next())?.ok_or("missing wait")?;
+    let [first, second] = waiters.pending.as_slice() else {
+        return Err("expected two calls".into());
+    };
+    let (first, second) = (first.id(), second.id());
+    let saved = cell.checkpoint()?;
+
+    // Both replies land in the same millisecond. Only their order picks the winner.
+    cell.settle_json_at(second, serde_json::from_str("42")?, false, 1010.0)?;
+    cell.reject_at(first, "late", 1010.0)?;
+    assert!(wait(cell.next())?.is_none());
+    let replies = [
+        Reply::Resolve {
+            id: second,
+            value: json!(42),
+            now: Some(1010.0),
+        },
+        Reply::Reject {
+            id: first,
+            message: "late".into(),
+            now: Some(1010.0),
+        },
+    ];
+    let mut resumed = sandbox.js.restore_checkpoint(&saved, &replies)?;
+    assert_eq!(resumed.resolve(second, 0), Err(Error::Busy));
+    assert!(wait(resumed.next())?.is_none());
+    let result = resumed.result().ok_or("missing result")??;
+    assert_eq!(result.value, Some(json!([42, "late", 42, 1010])));
+    assert_eq!(cell.result(), Some(Ok(result)));
+    assert_eq!(resumed.take_answers(), cell.take_answers());
     Ok(())
 }
 
@@ -633,10 +679,13 @@ fn errors_read_as_distinct_lowercase_messages() {
         Error::Limit,
         Error::Open,
         Error::Restore,
+        Error::Diverged,
+        Error::StaleSnapshot,
         Error::Snapshot,
         Error::SessionUnavailable,
         Error::UnknownCall,
         Error::NotPaused,
+        Error::InvalidJson,
         Error::InvalidReport,
         Error::ReportLimit,
         Error::Canceled,
@@ -644,6 +693,11 @@ fn errors_read_as_distinct_lowercase_messages() {
         Error::TimerLimit,
         Error::Unanswered,
         Error::Busy,
+        Error::OwnershipLost,
+        Error::Storage,
+        Error::Uncertain,
+        Error::Corrupt,
+        Error::Unsupported,
     ];
     let messages: std::collections::BTreeSet<String> =
         errors.iter().map(ToString::to_string).collect();

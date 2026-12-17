@@ -1408,6 +1408,75 @@ fn shell_wait_needs_a_checkpoint() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 #[test]
+fn python_checkpoint_keeps_prior_writes_after_taking_answers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let owner = Sandbox::with_tool(sandbox::python())?;
+    let source = "open('log', 'a').write('A')\nprint(tools.quote('Lisbon'))";
+    let options = || sandbox::ScriptOptions {
+        deterministic: Some(zembed::Deterministic {
+            seed: 7,
+            started_at: 0.0,
+        }),
+        ..Default::default()
+    };
+    let mut cell = owner.py.spawn_with(source, options())?;
+    let id = wait(cell.next())?
+        .and_then(|s| s.pending.first())
+        .ok_or("missing quote")?
+        .id();
+    let mut answers = cell.take_answers();
+    let saved = cell.checkpoint()?;
+    drop(cell);
+    let mut resumed = owner.py.restore_checkpoint(&saved, &[])?;
+    assert_eq!(resumed.resolve(id, 7), Err(Error::InvalidJson));
+    assert_eq!(resumed.take_answers(), [] as [zembed::Answer; 0]);
+    resumed.resolve(id, "7")?;
+    assert!(wait(resumed.next())?.is_none());
+    let result = resumed.result().ok_or("missing result")??;
+    assert_eq!(
+        result.value,
+        Some(json!({"exitCode":0,"stdout":"7\n","stderr":""}))
+    );
+    answers.extend(resumed.take_answers());
+    let mut replay = owner.py.spawn_with(
+        source,
+        sandbox::ScriptOptions {
+            answers,
+            ..options()
+        },
+    )?;
+    assert!(wait(replay.next())?.is_none());
+    assert_eq!(replay.result(), Some(Ok(result)));
+    assert_eq!(owner.fs.read_file(b"log", None).block()?, b"A");
+    Ok(())
+}
+
+#[test]
+fn python_checkpoint_stops_on_a_non_text_action_reply() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Sandbox::create(sandbox::Create::default().tools(vec![
+        sandbox::python(),
+        sandbox::tool("freight").action("quote", |_, _: String| async { Ok(json!(7)) }),
+    ]))?;
+    let mut cell = owner
+        .py
+        .spawn("tools.freight.quote(tools.city())\nopen('log', 'w').write('quoted')")?;
+    let id = wait(cell.next())?
+        .and_then(|state| state.pending.first())
+        .ok_or("missing city")?
+        .id();
+    let saved = cell.checkpoint()?;
+    drop(cell);
+    let mut resumed = owner.py.restore_checkpoint(&saved, &[])?;
+    resumed.resolve(id, "Lisbon")?;
+    assert_eq!(wait(resumed.next()), Err(Error::InvalidJson));
+    assert_eq!(
+        owner.fs.read_file(b"log", None).block(),
+        Err(sandbox::HostError::NotFound)
+    );
+    Ok(())
+}
+
+#[test]
 fn shell_runs_pipelines_and_redirections_on_private_files() -> Result<(), sandbox::HostError> {
     let owner = Sandbox::create(
         sandbox::Create::default()
