@@ -1,8 +1,8 @@
 //! The `fd` command, as fd 10.5.1 behaves when its output is not a terminal: a regex or
 //! glob on each name below the search paths, the ignore rules of `walk.zig`, and results
 //! in path order with a `/` after each directory. Commands from `-x` and `-X` run in a
-//! nested shell on the same volume. The volume keeps no modes, links or times, so the
-//! executable, link and time filters match nothing.
+//! nested shell on the same volume. Symbolic links stay names of their own unless `-L`
+//! follows them. The volume keeps no times, so the time filters match nothing.
 const std = @import("std");
 const assert = std.debug.assert;
 /// The longest slice a command holds: its offsets and lengths fit in 32 bits.
@@ -105,7 +105,8 @@ fn valued(sh: *Shell, a: Allocator, o: *Options, name: Bytes, v: Bytes) Error!?u
     assert(sh.timeout_count <= interp.max_timeouts);
     const eql = std.mem.eql;
     if (eql(u8, name, "type")) {
-        const t: u8 = if (v.len > 0) v[0] else 0;
+        // Each type is its first letter, except `executable`, which `x` names.
+        const t: u8 = if (eql(u8, v, "executable")) 'x' else if (v.len > 0) v[0] else 0;
         if (std.mem.findScalar(
             u8,
             "fdlxespbc",
@@ -196,11 +197,9 @@ fn flag(o: *Options, name: Bytes) bool {
         "strip-cwd-prefix",
     )) {
         o.strip = true;
-    } else return eql(u8, name, "follow") or eql(u8, name, "no-follow") or eql(
-        u8,
-        name,
-        "one-file-system",
-    );
+    } else if (eql(u8, name, "follow") or eql(u8, name, "no-follow")) {
+        o.walk.follow = name[0] == 'f';
+    } else return eql(u8, name, "one-file-system");
     return true;
 }
 
@@ -462,19 +461,7 @@ fn passes(
     if (e.depth < o.min_depth) return false;
     assert(e.depth >= o.min_depth);
     const name = basename(e.path);
-    if (o.types.items.len > 0) {
-        var any = false;
-        for (o.types.items) |t| switch (t) {
-            'f' => any = any or !e.dir,
-            'd' => any = any or e.dir,
-            'e' => any = any or (if (e.dir) (try sh.listDir(a, abs)).len == 0 else blk: {
-                const data: Bytes = sh.readPath(a, abs) catch "";
-                break :blk data.len == 0;
-            }),
-            else => {},
-        };
-        if (!any) return false;
-    }
+    if (o.types.items.len > 0 and !try typed(sh, a, o.types.items, e, abs)) return false;
     if (o.exts.items.len > 0) {
         const ok = for (o.exts.items) |x| {
             if (name.len > x.len + 1 and name[name.len - x.len - 1] == '.' and
@@ -495,6 +482,39 @@ fn passes(
     const subject = if (o.full) abs else name;
     for (c.patterns) |re| if (try regex.search(a, re, subject) == null) return false;
     return true;
+}
+
+/// Whether an entry has one of the types, and is empty when `e` is among them, since fd
+/// takes `--type empty` as a filter on the other types.
+fn typed(sh: *Shell, a: Allocator, types: []const u8, e: walk.Entry, abs: Bytes) Error!bool {
+    assert(types.len > 0);
+    assert(abs.len > 0);
+    var any = false;
+    var others = false;
+    for (types) |t| {
+        if (t != 'e') others = true;
+        switch (t) {
+            'f' => any = any or (!e.dir and !e.link),
+            'd' => any = any or e.dir,
+            'l' => any = any or e.link,
+            'x' => any = any or (!e.dir and !e.link and executable(sh, a, abs)),
+            else => {},
+        }
+    }
+    if (others and !any) return false;
+    if (std.mem.findScalar(u8, types, 'e') == null) return true;
+    if (e.link) return false;
+    if (e.dir) return (try sh.listDir(a, abs)).len == 0;
+    const data: Bytes = sh.readPath(a, abs) catch "";
+    return data.len == 0;
+}
+
+/// Whether a file has an execute bit, as fd's `--type executable` checks.
+fn executable(sh: *Shell, a: Allocator, abs: Bytes) bool {
+    assert(abs.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const st = sh.stat(a, abs) orelse return false;
+    return st.meta.mode & 0o111 != 0;
 }
 
 fn excluded(a: Allocator, c: Compiled, rel: Bytes) Error!bool {

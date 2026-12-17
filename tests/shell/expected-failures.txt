@@ -232,8 +232,6 @@ utils/diff/basic/7 stdout
 utils/diff/dirs/2 stdout
 utils/diff/side/3 stdout
 utils/expr/gen/2 stdout
-utils/fd/basic/10 stdout
-utils/fd/basic/11 stdout
 utils/fd/basic/26 stdout
 utils/fd/basic/28 files
 utils/fd/basic/29 stdout
@@ -244,7 +242,6 @@ utils/ln/gen/3 stdout,files
 utils/ln/gen/4 files
 utils/od/fuzz/0 stdout
 utils/rev/fuzz/0 stdout
-utils/rg/basic/26 stdout
 utils/rg/basic/31 files
 utils/rg/basic/32 stdout
 utils/rg/basic/34 stdout

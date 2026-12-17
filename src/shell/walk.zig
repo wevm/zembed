@@ -15,6 +15,7 @@ const assert = std.debug.assert;
 const max_len = std.math.maxInt(u32);
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
+const files = @import("files");
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const Shell = interp.Shell;
@@ -34,9 +35,12 @@ pub const Options = struct {
     extra: []const Bytes = &.{},
     /// Whether to list directories as entries.
     dirs: bool = false,
+    /// Whether to follow symbolic links, as `-L` asks. A dangling link stays a link.
+    follow: bool = false,
 };
 
-pub const Entry = struct { path: Bytes, dir: bool, depth: u32 };
+/// One walked name. `link` marks a symbolic link the walk did not follow.
+pub const Entry = struct { path: Bytes, dir: bool, depth: u32, link: bool = false };
 
 const Rule = struct { re: regex.Regex, negate: bool, dir_only: bool };
 
@@ -52,6 +56,7 @@ const Frame = struct {
     chain: ?*const Chain,
     git: bool,
     dir: bool,
+    link: bool = false,
 };
 
 /// Appends the regular expression of one glob to `out`: `**` crosses directories, `*` and
@@ -320,8 +325,9 @@ pub fn walk(
     });
     for (0..1 << 22) |_| {
         const f = stack.pop() orelse return;
-        if (f.depth > 0 and (!f.dir or o.dirs))
-            try out.append(a, .{ .path = f.shown, .dir = f.dir, .depth = f.depth });
+        if (f.depth > 0 and (!f.dir or o.dirs)) {
+            try out.append(a, .{ .path = f.shown, .dir = f.dir, .depth = f.depth, .link = f.link });
+        }
         if (out.items.len > 1 << 20) return error.Limit;
         const deeper = if (o.max_depth) |m| f.depth < m else true;
         if (!f.dir or !deeper) continue;
@@ -334,7 +340,12 @@ pub fn walk(
             const name = names[k];
             if (!o.hidden and name[0] == '.') continue;
             const child = try join(a, f.abs, name);
-            const dir = sh.isDir(a, child);
+            // The walk takes a link as a name of its own unless it follows links, as the
+            // `ignore` crate's WalkBuilder::follow_links decides.
+            const l = sh.lstat(a, child);
+            const is_link = if (l) |r| r.meta.mode & files.mode_type == files.mode_link else false;
+            const link = is_link and (!o.follow or sh.stat(a, child) == null);
+            const dir = !link and sh.isDir(a, child);
             const ignored = decide(a, chain, child, dir) catch null;
             if (ignored orelse false) continue;
             try stack.append(a, .{
@@ -344,6 +355,7 @@ pub fn walk(
                 .chain = chain,
                 .git = git,
                 .dir = dir,
+                .link = link,
             });
         }
     }

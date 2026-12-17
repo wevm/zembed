@@ -213,7 +213,9 @@ fn flag2(o: *Options, name: Bytes) bool {
         o.color = true;
         o.heading = true;
         o.number = true;
-    } else return eql(u8, name, "follow") or eql(u8, name, "line-buffered") or
+    } else if (eql(u8, name, "follow") or eql(u8, name, "no-follow")) {
+        o.walk.follow = name[0] == 'f';
+    } else return eql(u8, name, "line-buffered") or
         eql(u8, name, "block-buffered") or eql(u8, name, "pcre2") or eql(u8, name, "no-pcre2") or
         eql(u8, name, "crlf") or eql(u8, name, "search-zip") or eql(u8, name, "mmap") or
         eql(u8, name, "no-mmap");
@@ -951,6 +953,8 @@ fn walkRoot(st: *State, out: *std.ArrayList(Target), root: Bytes, shown: Bytes) 
     const skip = if (shown.len == 0) 0 else shown.len + @intFromBool(shown[shown.len - 1] != '/');
     var list: std.ArrayList(Target) = .empty;
     for (entries.items) |e| {
+        // ripgrep skips a symbolic link it does not follow.
+        if (e.link) continue;
         if (!try allowed(st, e.path[@min(skip, e.path.len)..])) continue;
         try list.append(a, .{ .shown = e.path, .path = e.path, .explicit = false });
         assert(list.items.len > 0);
