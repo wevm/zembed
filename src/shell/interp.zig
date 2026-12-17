@@ -3915,6 +3915,17 @@ pub const Shell = struct {
         direct: bool = false,
     };
 
+    /// The variable an assignment before a command sets: a nameref puts its target in the
+    /// command's environment, unless the target names an element.
+    fn tempTarget(sh: *Shell, name: Bytes) Bytes {
+        assert(name.len > 0);
+        assert(sh.frames.items.len <= max_frames);
+        const v = sh.env.vars.get(name) orelse return name;
+        if (!v.attrs.nameref or v.attrs.unset) return name;
+        const r = sh.resolveRef(name);
+        return if (r.key == null) r.name else name;
+    }
+
     /// Performs one `name=value`, `name+=value`, `name[key]=value` or `name=(...)`.
     pub fn assignWord(sh: *Shell, subs: []const Sub, raw: Bytes, mode: AssignMode) Error!void {
         assert(sh.frames.items.len <= max_frames);
@@ -3936,6 +3947,7 @@ pub const Shell = struct {
             key = try expand.string(sh, a, subs, sub, .{ .mode = sub_mode });
             name = name[0..open];
         }
+        if (mode.local and key == null) name = sh.tempTarget(name);
         // `NAME+=VALUE` before a command appends to the value outside, as bash's
         // assign_in_env reads it, with arithmetic for an integer variable.
         var prev: ?Bytes = null;
