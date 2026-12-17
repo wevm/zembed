@@ -27,8 +27,9 @@
     .core_wasm_bytes = 1_360_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
-    // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes.
-    .core_sh_wasm_bytes = 2_800_000,
+    // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in
+    // the core and 8,220 of 8,244 cases took it to 2,805,888 bytes.
+    .core_sh_wasm_bytes = 2_880_000,
     // The same core with the shell and Python, which `python()` selects. It was 3,188,598 bytes
     // packed when Python landed, 479,967 bytes over the shell module, with the shell's room.
     .core_py_wasm_bytes = 3_350_000,
