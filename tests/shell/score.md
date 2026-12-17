@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8015/8246 (97.1%). Stderr also matches in 7677.
+Matches bash 5.3: 8019/8246 (97.2%). Stderr also matches in 7681.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,13 +11,13 @@ Matches bash 5.3: 8015/8246 (97.1%). Stderr also matches in 7677.
 | oils | 2648 | 2732 | 96.9% | 2487 |
 | brush | 3531 | 3645 | 96.8% | 3394 |
 | agent | 733 | 736 | 99.5% | 731 |
-| utils | 1103 | 1133 | 97.3% | 1065 |
+| utils | 1107 | 1133 | 97.7% | 1069 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6753 | 6937 | 97.3% | 6499 |
+| language | 6757 | 6937 | 97.4% | 6503 |
 | process | 317 | 347 | 91.3% | 301 |
 | interactive | 508 | 524 | 96.9% | 445 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -37,7 +37,6 @@ Matches bash 5.3: 8015/8246 (97.1%). Stderr also matches in 7677.
 | oils/builtin-completion | 48 | 51 | 94.1% | 45 |
 | oils/builtin-read | 61 | 64 | 95.3% | 59 |
 | utils/fd/basic | 27 | 30 | 90.0% | 27 |
-| utils/sed/regex | 15 | 18 | 83.3% | 15 |
 | agent/text | 51 | 53 | 96.2% | 51 |
 | brush/brush/completion | 0 | 2 | 0.0% | 0 |
 | brush/brush/external_commands | 15 | 17 | 88.2% | 13 |
@@ -93,6 +92,7 @@ Matches bash 5.3: 8015/8246 (97.1%). Stderr also matches in 7677.
 | oils/var-ref | 29 | 31 | 93.5% | 28 |
 | oils/vars-special | 38 | 40 | 95.0% | 37 |
 | utils/ln/gen | 4 | 6 | 66.6% | 1 |
+| utils/sed/regex | 16 | 18 | 88.8% | 16 |
 | utils/shell/fuzz | 11 | 13 | 84.6% | 8 |
 | agent/procs | 64 | 65 | 98.4% | 64 |
 | brush/compat/basic | 16 | 17 | 94.1% | 15 |
@@ -151,12 +151,9 @@ Matches bash 5.3: 8015/8246 (97.1%). Stderr also matches in 7677.
 | utils/awk/fuzz | 1 | 2 | 50.0% | 0 |
 | utils/base64/basic | 15 | 16 | 93.7% | 14 |
 | utils/base64/fuzz | 0 | 1 | 0.0% | 0 |
-| utils/diff/basic | 17 | 18 | 94.4% | 17 |
-| utils/diff/dirs | 5 | 6 | 83.3% | 5 |
 | utils/diff/side | 4 | 5 | 80.0% | 4 |
 | utils/expr/gen | 5 | 6 | 83.3% | 0 |
 | utils/fold/fuzz | 0 | 1 | 0.0% | 0 |
-| utils/grep/basic | 34 | 35 | 97.1% | 34 |
 | utils/od/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/rev/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/sed/fuzz | 2 | 3 | 66.6% | 0 |
@@ -346,12 +343,15 @@ Matches bash 5.3: 8015/8246 (97.1%). Stderr also matches in 7677.
 | utils/cut/gen | 6 | 6 | 100.0% | 6 |
 | utils/date/basic | 17 | 17 | 100.0% | 17 |
 | utils/date/fuzz | 1 | 1 | 100.0% | 1 |
+| utils/diff/basic | 18 | 18 | 100.0% | 18 |
+| utils/diff/dirs | 6 | 6 | 100.0% | 6 |
 | utils/dirname/basic | 5 | 5 | 100.0% | 5 |
 | utils/dirname/gen | 6 | 6 | 100.0% | 6 |
 | utils/du/basic | 10 | 10 | 100.0% | 10 |
 | utils/env/basic | 8 | 8 | 100.0% | 7 |
 | utils/env/flags | 4 | 4 | 100.0% | 4 |
 | utils/find/basic | 47 | 47 | 100.0% | 47 |
+| utils/grep/basic | 35 | 35 | 100.0% | 35 |
 | utils/head/basic | 13 | 13 | 100.0% | 13 |
 | utils/head/gen | 6 | 6 | 100.0% | 6 |
 | utils/jq/basic | 44 | 44 | 100.0% | 40 |

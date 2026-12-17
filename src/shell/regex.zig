@@ -15,7 +15,7 @@ const Set = std.StaticBitSet(256);
 
 /// One instruction. `x` is the next instruction, and `y` the second branch of a split.
 const Inst = struct {
-    op: enum { set, split, save, bol, eol, word, match },
+    op: enum { set, split, save, bol, eol, word, backref, match },
     arg: u32 = 0,
     x: u32 = dangling,
     y: u32 = dangling,
@@ -23,7 +23,14 @@ const Inst = struct {
 
 const dangling = std.math.maxInt(u32);
 
-pub const Regex = struct { code: []const Inst, sets: []const Set, groups: u32 };
+/// A compiled expression. `backrefs` marks a program that compares a captured text, which
+/// runs on the backtracking matcher.
+pub const Regex = struct {
+    code: []const Inst,
+    sets: []const Set,
+    groups: u32,
+    backrefs: bool = false,
+};
 
 pub const Span = struct { start: u32, end: u32 };
 
@@ -33,6 +40,8 @@ const Tok = union(enum) {
     eol,
     /// A word assertion: 0 is `\b`, 1 `\B`, 2 `\<` and 3 `\>`.
     word: u32,
+    /// `\1` to `\9`, which match the text the group captured.
+    backref: u32,
     empty,
     cat,
     alt,
@@ -83,6 +92,7 @@ const Parser = struct {
     out: std.ArrayList(Tok) = .empty,
     ops: std.ArrayList(Tok) = .empty,
     groups: u32 = 0,
+    backrefs: bool = false,
     /// The previous token ends an operand, so the next operand concatenates.
     operand: bool = false,
 
@@ -199,6 +209,12 @@ const Parser = struct {
             'B' => return .{ .word = 1 },
             '<' => return .{ .word = 2 },
             '>' => return .{ .word = 3 },
+            '1'...'9' => {
+                // glibc refuses a reference to a group that has not opened.
+                if (c - '0' > p.groups) return error.Syntax;
+                p.backrefs = true;
+                return .{ .backref = c - '0' };
+            },
             else => return p.single(c),
         }
     }
@@ -413,6 +429,10 @@ fn generate(g: *Gen, toks: []const Tok) Error!Frag {
             .bol => try stack.append(g.a, try g.single(.{ .op = .bol }, lo)),
             .eol => try stack.append(g.a, try g.single(.{ .op = .eol }, lo)),
             .word => |k| try stack.append(g.a, try g.single(.{ .op = .word, .arg = k }, lo)),
+            .backref => |n| try stack.append(
+                g.a,
+                try g.single(.{ .op = .backref, .arg = n }, lo),
+            ),
             .empty => try stack.append(g.a, try emptyFrag(g)),
             .cat, .alt => {
                 const f2 = stack.pop() orelse return error.Syntax;
@@ -468,7 +488,12 @@ pub fn compile(a: Allocator, src: Bytes, fold: bool) Error!Regex {
     g.patch(f.outs.items, done);
     const entry = try g.emit(.{ .op = .split, .x = f.start, .y = f.start });
     assert(entry + 1 == g.code.items.len);
-    return .{ .code = g.code.items, .sets = p.sets.items, .groups = p.groups };
+    return .{
+        .code = g.code.items,
+        .sets = p.sets.items,
+        .groups = p.groups,
+        .backrefs = p.backrefs,
+    };
 }
 
 const Thread = struct { pc: u32, caps: []i32 };
@@ -513,7 +538,7 @@ const Vm = struct {
                     vm.a,
                     .{ .pc = inst.x, .caps = t.caps },
                 ),
-                .set, .match => try list.append(vm.a, t),
+                .set, .match, .backref => try list.append(vm.a, t),
             }
         }
         return error.Limit;
@@ -523,18 +548,10 @@ const Vm = struct {
         return std.ascii.isAlphanumeric(c) or c == '_';
     }
 
-    /// Whether a word assertion holds between `s[pos - 1]` and `s[pos]`.
     fn atWord(vm: *Vm, pos: u32, kind: u32) bool {
         assert(vm.s.len <= max_len);
         assert(pos <= vm.s.len);
-        const before = pos > 0 and wordChar(vm.s[pos - 1]);
-        const after = pos < vm.s.len and wordChar(vm.s[pos]);
-        return switch (kind) {
-            0 => before != after,
-            1 => before == after,
-            2 => !before and after,
-            else => before and !after,
-        };
+        return wordHolds(vm.s, pos, kind);
     }
 
     fn run(vm: *Vm, start: u32) Error!void {
@@ -572,6 +589,80 @@ const Vm = struct {
         }
     }
 };
+
+/// Whether a word assertion holds between `s[pos - 1]` and `s[pos]`.
+fn wordHolds(s: Bytes, pos: u32, kind: u32) bool {
+    assert(s.len <= max_len);
+    assert(pos <= s.len);
+    const before = pos > 0 and Vm.wordChar(s[pos - 1]);
+    const after = pos < s.len and Vm.wordChar(s[pos]);
+    return switch (kind) {
+        0 => before != after,
+        1 => before == after,
+        2 => !before and after,
+        else => before and !after,
+    };
+}
+
+const Frame = struct { pc: u32, pos: u32, caps: []i32 };
+
+/// The most paths the backtracking matcher walks at one start before it gives up.
+const max_steps = 1 << 20;
+
+/// Matches a program with back-references at `start` by walking every path, since a Pike
+/// VM cannot compare a captured text. Keeps the longest match, as POSIX requires.
+fn backtrack(a: Allocator, re: Regex, s: Bytes, start: u32) Error!?[]i32 {
+    assert(s.len <= max_len);
+    assert(start <= s.len);
+    const caps0 = try a.alloc(i32, (re.groups + 1) * 2);
+    @memset(caps0, -1);
+    var stack: std.ArrayList(Frame) = .empty;
+    try stack.append(a, .{ .pc = @intCast(re.code.len - 1), .pos = start, .caps = caps0 });
+    var best: ?[]i32 = null;
+    for (0..max_steps) |_| {
+        const f = stack.pop() orelse return best;
+        if (f.pc == dangling) continue;
+        const inst = re.code[f.pc];
+        const next: Frame = .{ .pc = inst.x, .pos = f.pos, .caps = f.caps };
+        switch (inst.op) {
+            .split => {
+                try stack.append(a, .{ .pc = inst.y, .pos = f.pos, .caps = f.caps });
+                try stack.append(a, next);
+            },
+            .save => {
+                const caps = try a.dupe(i32, f.caps);
+                if (inst.arg < caps.len) caps[inst.arg] = @intCast(f.pos);
+                try stack.append(a, .{ .pc = inst.x, .pos = f.pos, .caps = caps });
+            },
+            .bol => if (f.pos == 0) try stack.append(a, next),
+            .eol => if (f.pos == s.len) try stack.append(a, next),
+            .word => if (wordHolds(s, f.pos, inst.arg)) try stack.append(a, next),
+            .set => if (f.pos < s.len and re.sets[inst.arg].isSet(s[f.pos])) {
+                try stack.append(a, .{ .pc = inst.x, .pos = f.pos + 1, .caps = f.caps });
+            },
+            .backref => if (captured(s, f.caps, inst.arg)) |text| {
+                if (std.mem.startsWith(u8, s[f.pos..], text)) try stack.append(
+                    a,
+                    .{ .pc = inst.x, .pos = f.pos + @as(u32, @intCast(text.len)), .caps = f.caps },
+                );
+            },
+            .match => if (best == null or f.caps[1] > best.?[1]) {
+                best = f.caps;
+            },
+        }
+    }
+    return error.Limit;
+}
+
+/// The text group `n` captured, or null while it is unset, where a reference fails.
+fn captured(s: Bytes, caps: []const i32, n: u32) ?Bytes {
+    assert(s.len <= max_len);
+    assert(n * 2 + 1 < caps.len);
+    const lo = caps[n * 2];
+    const hi = caps[n * 2 + 1];
+    if (lo < 0 or hi < lo) return null;
+    return s[@intCast(lo)..@intCast(hi)];
+}
 
 /// Rewrites a POSIX basic regular expression in the extended syntax `compile` reads, as
 /// GNU grep's `-G` reads it: `\(`, `\{`, `\|`, `\+` and `\?` are operators, the bare
@@ -653,19 +744,28 @@ pub fn searchAt(a: Allocator, re: Regex, s: Bytes, from: u32) Error!?[]const ?Sp
     var vm: Vm = .{ .a = a, .re = re, .s = s, .marks = marks, .ncap = ncap };
     var start: u32 = @intCast(from);
     while (start <= s.len) : (start += 1) {
-        try vm.run(start);
-        if (vm.best) |caps| {
-            const out = try a.alloc(?Span, re.groups + 1);
-            for (out, 0..) |*o, k| {
-                const lo = caps[k * 2];
-                const hi = caps[k * 2 + 1];
-                o.* = if (lo < 0 or hi < 0) null else .{
-                    .start = @intCast(lo),
-                    .end = @intCast(hi),
-                };
-            }
-            return out;
+        if (re.backrefs) {
+            if (try backtrack(a, re, s, start)) |caps| return try spans(a, re, caps);
+            continue;
         }
+        try vm.run(start);
+        if (vm.best) |caps| return try spans(a, re, caps);
     }
     return null;
+}
+
+/// Each group's span from a match's captures, null for an unset group.
+fn spans(a: Allocator, re: Regex, caps: []const i32) Error![]const ?Span {
+    assert(caps.len == (re.groups + 1) * 2);
+    const out = try a.alloc(?Span, re.groups + 1);
+    for (out, 0..) |*o, k| {
+        const lo = caps[k * 2];
+        const hi = caps[k * 2 + 1];
+        o.* = if (lo < 0 or hi < 0) null else .{
+            .start = @intCast(lo),
+            .end = @intCast(hi),
+        };
+    }
+    assert(out.len == re.groups + 1);
+    return out;
 }

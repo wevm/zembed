@@ -208,7 +208,6 @@ utils/fd/basic/26 stdout
 utils/fd/basic/28 files
 utils/fd/basic/29 stdout
 utils/fold/fuzz/0 stdout
-utils/grep/basic/6 status,stdout
 utils/ln/gen/3 stdout,files
 utils/ln/gen/4 files
 utils/od/fuzz/0 stdout
@@ -220,7 +219,6 @@ utils/rg/basic/35 stdout
 utils/rg/basic/36 stdout
 utils/sed/fuzz/2 stdout
 utils/sed/options/13 stdout,files
-utils/sed/regex/0 stdout
 utils/sed/regex/15 stdout
 utils/sed/regex/17 stdout
 utils/shell/fuzz/11 stdout

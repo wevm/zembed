@@ -431,6 +431,8 @@ fn compile(sh: *Shell, o: *const Options) Error!?Matcher {
         return m;
     }
     var src: std.ArrayList(u8) = .empty;
+    // Each pattern sits in a group of its own, after the `-x` or `-w` group.
+    var groups: u32 = @intFromBool(o.line or o.word);
     for (pats.items, 0..) |raw, k| {
         if (patternError(o.syntax, raw)) |text| {
             write(sh, 2, try a.print("grep: {s}\n", .{text}));
@@ -448,7 +450,13 @@ fn compile(sh: *Shell, o: *const Options) Error!?Matcher {
             .perl => try @import("rg.zig").perlToEre(a, p) orelse p,
             else => p,
         };
-        try src.print(a, "({s})", .{ere});
+        groups += 1;
+        const shifted = try shiftRefs(a, ere, groups) orelse {
+            write(sh, 2, "grep: Invalid back reference\n");
+            return null;
+        };
+        groups += shifted.groups;
+        try src.print(a, "({s})", .{shifted.text});
     }
     const body = src.items;
     const wrapped = if (o.line)
@@ -463,6 +471,57 @@ fn compile(sh: *Shell, o: *const Options) Error!?Matcher {
         return null;
     };
     return m;
+}
+
+const Shifted = struct { text: Bytes, groups: u32 };
+
+/// Moves each back-reference of an extended expression past the `offset` groups before it,
+/// and counts the expression's own groups. Returns null for a reference past `\9`.
+fn shiftRefs(a: Allocator, ere: Bytes, offset: u32) Error!?Shifted {
+    assert(ere.len <= max_len);
+    assert(offset > 0);
+    var out: std.ArrayList(u8) = .empty;
+    var groups: u32 = 0;
+    var bracket = false;
+    var i: u32 = 0;
+    while (i < ere.len) : (i += 1) {
+        const c = ere[i];
+        if (bracket) {
+            if (c == ']') bracket = false;
+            try out.append(a, c);
+            continue;
+        }
+        if (c == '\\' and i + 1 < ere.len) {
+            const n = ere[i + 1];
+            i += 1;
+            if (n < '1' or n > '9') {
+                try out.appendSlice(a, &.{ c, n });
+                continue;
+            }
+            const ref = n - '0' + offset;
+            if (n - '0' > groups or ref > 9) return null;
+            try out.appendSlice(a, &.{ '\\', @intCast('0' + ref) });
+            continue;
+        }
+        if (c == '[') {
+            bracket = true;
+            // A `]` first in the set is a member, not its end.
+            if (i + 1 < ere.len and ere[i + 1] == '^') {
+                try out.append(a, c);
+                i += 1;
+            }
+            try out.append(a, ere[i]);
+            if (i + 1 < ere.len and ere[i + 1] == ']') {
+                try out.append(a, ']');
+                i += 1;
+            }
+            continue;
+        }
+        if (c == '(') groups += 1;
+        try out.append(a, c);
+    }
+    assert(out.items.len >= ere.len);
+    return .{ .text = out.items, .groups = groups };
 }
 
 /// The error GNU grep 3.11 reports for a malformed pattern, or null. It checks groups,
