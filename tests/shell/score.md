@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8230/8244 (99.8%). Stderr also matches in 7886.
+Matches bash 5.3: 8232/8244 (99.8%). Stderr also matches in 7888.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,13 +11,13 @@ Matches bash 5.3: 8230/8244 (99.8%). Stderr also matches in 7886.
 | oils | 2725 | 2730 | 99.8% | 2558 |
 | brush | 3641 | 3645 | 99.8% | 3503 |
 | agent | 736 | 736 | 100.0% | 734 |
-| utils | 1128 | 1133 | 99.5% | 1091 |
+| utils | 1130 | 1133 | 99.7% | 1093 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6925 | 6937 | 99.8% | 6669 |
+| language | 6927 | 6937 | 99.8% | 6671 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | interactive | 521 | 522 | 99.8% | 457 |
 | external | 164 | 164 | 100.0% | 164 |
@@ -28,7 +28,6 @@ Matches bash 5.3: 8230/8244 (99.8%). Stderr also matches in 7886.
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils/glob | 36 | 39 | 92.3% | 35 |
-| utils/fd/basic | 28 | 30 | 93.3% | 28 |
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
 | brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
 | brush/compat/path_search | 15 | 16 | 93.7% | 15 |
@@ -36,7 +35,7 @@ Matches bash 5.3: 8230/8244 (99.8%). Stderr also matches in 7886.
 | oils/builtin-read | 63 | 64 | 98.4% | 63 |
 | oils/introspect | 12 | 13 | 92.3% | 12 |
 | utils/base64/basic | 15 | 16 | 93.7% | 15 |
-| utils/rg/basic | 36 | 37 | 97.2% | 36 |
+| utils/fd/basic | 29 | 30 | 96.6% | 29 |
 | utils/tail/fuzz | 0 | 1 | 0.0% | 0 |
 | agent/cd-chains | 16 | 16 | 100.0% | 16 |
 | agent/control | 25 | 25 | 100.0% | 25 |
@@ -365,6 +364,7 @@ Matches bash 5.3: 8230/8244 (99.8%). Stderr also matches in 7886.
 | utils/readlink/basic | 11 | 11 | 100.0% | 10 |
 | utils/realpath/basic | 13 | 13 | 100.0% | 13 |
 | utils/rev/fuzz | 1 | 1 | 100.0% | 1 |
+| utils/rg/basic | 37 | 37 | 100.0% | 37 |
 | utils/rg/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/rm/basic | 16 | 16 | 100.0% | 16 |
 | utils/rm/fuzz | 1 | 1 | 100.0% | 1 |

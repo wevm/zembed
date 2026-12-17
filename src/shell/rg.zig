@@ -16,6 +16,7 @@ const Bytes = []const u8;
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const walk = @import("walk.zig");
+const texts = @import("texts.zig");
 const types = @import("rg_types.zig");
 const Shell = interp.Shell;
 const Error = interp.Error;
@@ -451,7 +452,7 @@ fn longArg(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *u32) 
         return 0;
     }
     if (std.mem.eql(u8, name, "help")) {
-        try sh.write(1, "ripgrep 15.2.0\nUSAGE:\n    rg [OPTIONS] PATTERN [PATH ...]\n");
+        try texts.write(sh, texts.rg_long);
         return 0;
     }
     if (!takesValue(name)) {
@@ -483,7 +484,10 @@ fn shortArgs(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *u32
     var k: u32 = 1;
     while (k < arg.len) : (k += 1) {
         const c = arg[k];
-        if (c == 'h') return longArg(sh, a, o, &.{"--help"}, @constCast(&@as(u32, 0)));
+        if (c == 'h') {
+            try texts.write(sh, texts.rg_short);
+            return 0;
+        }
         if (c == 'V') {
             try sh.write(1, "ripgrep 15.2.0\n");
             return 0;

@@ -12,6 +12,7 @@ const Bytes = []const u8;
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const walk = @import("walk.zig");
+const texts = @import("texts.zig");
 const Shell = interp.Shell;
 const Error = interp.Error;
 
@@ -304,6 +305,14 @@ fn option(sh: *Shell, a: Allocator, o: *Options, argv: []const Bytes, i: *u32) E
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
     const arg = argv[i.*];
+    if (std.mem.eql(u8, arg, "-h") or std.mem.eql(u8, arg, "--help")) {
+        try texts.write(sh, if (arg.len == 2) texts.fd_short else texts.fd_long);
+        return 0;
+    }
+    if (std.mem.eql(u8, arg, "-V")) {
+        try sh.write(1, "fd 10.5.1\n");
+        return 0;
+    }
     if (arg[1] != '-') {
         var k: u32 = 1;
         while (k < arg.len) : (k += 1) {

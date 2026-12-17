@@ -9,6 +9,4 @@ brush/compat/path_search/3 stdout,files
 brush/compat/redirection/34 stdout
 utils/base64/basic/14 status,stdout,files
 utils/fd/basic/26 stdout
-utils/fd/basic/29 stdout
-utils/rg/basic/32 stdout
 utils/tail/fuzz/0 stdout
