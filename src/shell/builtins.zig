@@ -2583,17 +2583,7 @@ fn splitRead(a: Allocator, ifs: Bytes, s: Bytes, lit: []const bool, max: u32) Er
     while (i < n and isSep(ifs, s[i], lit[i]) and isIfsWhite(ifs, s[i])) i += 1;
     while (i < n) {
         if (fields.items.len + 1 == max) {
-            var end = n;
-            while (end > i and isSep(
-                ifs,
-                s[end - 1],
-                lit[end - 1],
-            ) and isIfsWhite(
-                ifs,
-                s[end - 1],
-            )) end -= 1;
-            try fields.append(a, s[i..end]);
-            assert(fields.items.len > 0);
+            try fields.append(a, lastField(ifs, s, lit, i));
             assert(fields.items.len > 0);
             return fields.items;
         }
@@ -2610,6 +2600,32 @@ fn splitRead(a: Allocator, ifs: Bytes, s: Bytes, lit: []const bool, max: u32) Er
         }
     }
     return fields.items;
+}
+
+/// The rest of a record from `i` for the last variable: one field alone, without the
+/// delimiter after it, or else the rest without trailing IFS whitespace, as bash's read
+/// checks with get_word_from_string.
+fn lastField(ifs: Bytes, s: Bytes, lit: []const bool, from: u32) Bytes {
+    assert(from <= s.len);
+    assert(lit.len == s.len);
+    const n: u32 = @intCast(s.len);
+    const sep = struct {
+        fn f(chars: Bytes, c: u8, l: bool) bool {
+            return !l and std.mem.findScalar(u8, chars, c) != null;
+        }
+    }.f;
+    var i = from;
+    while (i < n and !sep(ifs, s[i], lit[i])) i += 1;
+    const word_end = i;
+    while (i < n and sep(ifs, s[i], lit[i]) and isIfsWhite(ifs, s[i])) i += 1;
+    if (i < n and sep(ifs, s[i], lit[i])) i += 1;
+    while (i < n and sep(ifs, s[i], lit[i]) and isIfsWhite(ifs, s[i])) i += 1;
+    if (i == n) return s[from..word_end];
+    var end = n;
+    while (end > from and sep(ifs, s[end - 1], lit[end - 1]) and isIfsWhite(ifs, s[end - 1])) {
+        end -= 1;
+    }
+    return s[from..end];
 }
 
 /// The reserved words, in the order `compgen -k` lists them.

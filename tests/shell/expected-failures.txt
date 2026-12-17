@@ -29,7 +29,6 @@ oils/builtin-misc/1 stdout
 oils/builtin-printf/51 stdout
 oils/builtin-read/45 stdout,files
 oils/builtin-read/48 stdout
-oils/builtin-read/61 stdout
 oils/builtin-read/63 stdout
 oils/builtin-special/10 stdout
 oils/builtin-trap/25 status
