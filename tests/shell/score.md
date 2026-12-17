@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8044/8246 (97.5%). Stderr also matches in 7706.
+Matches bash 5.3: 8049/8246 (97.6%). Stderr also matches in 7712.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 8044/8246 (97.5%). Stderr also matches in 7706.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2656 | 2732 | 97.2% | 2495 |
-| brush | 3545 | 3645 | 97.2% | 3408 |
+| brush | 3550 | 3645 | 97.3% | 3414 |
 | agent | 733 | 736 | 99.5% | 731 |
 | utils | 1110 | 1133 | 97.9% | 1072 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 8044/8246 (97.5%). Stderr also matches in 7706.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6780 | 6937 | 97.7% | 6526 |
+| language | 6785 | 6937 | 97.8% | 6532 |
 | process | 319 | 347 | 91.9% | 303 |
 | interactive | 508 | 524 | 96.9% | 445 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -38,9 +38,6 @@ Matches bash 5.3: 8044/8246 (97.5%). Stderr also matches in 7706.
 | utils/fd/basic | 27 | 30 | 90.0% | 27 |
 | agent/text | 51 | 53 | 96.2% | 51 |
 | brush/brush/completion | 0 | 2 | 0.0% | 0 |
-| brush/compat/arguments | 96 | 98 | 97.9% | 90 |
-| brush/compat/arithmetic | 46 | 48 | 95.8% | 45 |
-| brush/compat/arrays | 52 | 54 | 96.2% | 50 |
 | brush/compat/background_jobs | 19 | 21 | 90.4% | 19 |
 | brush/compat/builtins/command | 44 | 46 | 95.6% | 44 |
 | brush/compat/builtins/compgen | 72 | 74 | 97.2% | 71 |
@@ -88,6 +85,7 @@ Matches bash 5.3: 8044/8246 (97.5%). Stderr also matches in 7706.
 | utils/shell/fuzz | 11 | 13 | 84.6% | 8 |
 | agent/procs | 64 | 65 | 98.4% | 64 |
 | brush/brush/external_commands | 16 | 17 | 94.1% | 14 |
+| brush/compat/arithmetic | 47 | 48 | 97.9% | 46 |
 | brush/compat/basic | 16 | 17 | 94.1% | 15 |
 | brush/compat/builtins/alias | 39 | 40 | 97.5% | 39 |
 | brush/compat/builtins/caller | 5 | 6 | 83.3% | 4 |
@@ -171,6 +169,8 @@ Matches bash 5.3: 8044/8246 (97.5%). Stderr also matches in 7706.
 | brush/brush/tracing | 1 | 1 | 100.0% | 1 |
 | brush/brush/zsh_hooks | 36 | 36 | 100.0% | 34 |
 | brush/compat/and_or | 12 | 12 | 100.0% | 12 |
+| brush/compat/arguments | 98 | 98 | 100.0% | 92 |
+| brush/compat/arrays | 54 | 54 | 100.0% | 52 |
 | brush/compat/assignments | 9 | 9 | 100.0% | 8 |
 | brush/compat/builtins/bind | 9 | 9 | 100.0% | 9 |
 | brush/compat/builtins/builtin | 21 | 21 | 100.0% | 21 |
@@ -234,7 +234,7 @@ Matches bash 5.3: 8044/8246 (97.5%). Stderr also matches in 7706.
 | brush/compat/word_expansion/arrays | 8 | 8 | 100.0% | 8 |
 | brush/compat/word_expansion/braces | 30 | 30 | 100.0% | 30 |
 | brush/compat/word_expansion/param_transformation | 12 | 12 | 100.0% | 12 |
-| brush/compat/word_expansion/params | 66 | 66 | 100.0% | 64 |
+| brush/compat/word_expansion/params | 66 | 66 | 100.0% | 65 |
 | brush/compat/word_expansion/quotes | 7 | 7 | 100.0% | 7 |
 | brush/compat/word_expansion/tilde | 12 | 12 | 100.0% | 12 |
 | brush/compat/word_expansion/vars | 10 | 10 | 100.0% | 10 |

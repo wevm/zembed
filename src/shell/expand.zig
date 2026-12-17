@@ -505,9 +505,20 @@ fn dollarOpen(e: *Expander, index: u32) Error!bool {
     }
     const inner = raw[i + 2 .. end - 1];
     assert(inner.len <= raw.len);
-    const spec = parseSpec(inner) orelse return badSub(e, raw[i..end]);
+    const spec = parseSpec(inner) orelse return badSub(e, badContext(raw, i, end, dq));
     try e.push(.{ .param = .{ .spec = spec, .out = t.out, .dq = dq } });
     return true;
+}
+
+/// The text bash names in a bad substitution's message: the double-quoted string that holds
+/// it, or else the whole word, as bash reports the string it expands.
+fn badContext(raw: Bytes, i: u32, end: u32, dq: bool) Bytes {
+    assert(i < end);
+    assert(end <= raw.len);
+    if (!dq) return raw;
+    const open = if (std.mem.findScalarLast(u8, raw[0..i], '"')) |k| k + 1 else 0;
+    const close = std.mem.findScalarPos(u8, raw, end, '"') orelse raw.len;
+    return raw[open..close];
 }
 
 /// Reports an expansion with no closing delimiter, as bash's string extractors do.
@@ -811,6 +822,8 @@ fn parseSpec(inner: Bytes) ?Spec {
     var k = j;
     if (k < inner.len and inner[k] == '[') {
         const end = subEnd(inner, k) orelse return null;
+        // An empty subscript is a bad substitution.
+        if (end == k + 2) return null;
         s.sub = inner[k + 1 .. end - 1];
         k = end;
     }
