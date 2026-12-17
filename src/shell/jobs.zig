@@ -323,6 +323,12 @@ pub fn coproc(sh: *Shell, cmd: *const syntax.Command) Error!void {
     assert(cmd.coproc != null);
     const k = sh.kernel.?;
     const name = cmd.coproc.?;
+    if (name.len > 0 and !syntax.isName(name)) {
+        sh.line = cmd.line;
+        sh.report("`{s}': not a valid identifier", .{name});
+        sh.status = 1;
+        return;
+    }
     const out = try newPipe(k);
     const in = try newPipe(k);
     var copy = cmd.*;

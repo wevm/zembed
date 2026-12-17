@@ -1319,9 +1319,9 @@ pub const Parser = struct {
         const save_line = p.lex.line;
         const save_peek = p.peeked;
         const first = try p.take();
-        if (first.tag == .word and isName(first.text) and !opens(first.text) and
-            !isCloser(first.text))
-        {
+        // Any word names the coprocess, and running it checks the name, as bash's grammar
+        // takes `coproc WORD compound_command`.
+        if (first.tag == .word and !opens(first.text) and !isCloser(first.text)) {
             const after_i = p.lex.i;
             const after_line = p.lex.line;
             const second = try p.take();
