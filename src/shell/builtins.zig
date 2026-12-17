@@ -860,8 +860,13 @@ fn exit(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     assert(argv.len > 0);
     assert(index < sh.frames.items.len);
     if (argv.len > 2) {
+        // bash's no_args sets status 2 and drops the rest of the line, which ends a `-c`
+        // command with status 1, as parse_and_execute fails on DISCARD.
         fail(sh, "exit", "too many arguments", .{});
-        return 1;
+        const ends = sh.env.mode_c and !sh.env.options.interactive;
+        sh.status = if (ends) 1 else 2;
+        sh.unwind = .{ .kind = if (ends) .exit else .discard };
+        return null;
     }
     sh.status = statusArg(sh, "exit", argv) orelse 2;
     if (sh.env.options.interactive and sh.topLevel()) try sh.write(2, "exit\n");
