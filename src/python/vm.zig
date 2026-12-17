@@ -915,8 +915,12 @@ pub const Vm = struct {
     fn hot(vm: *Vm, floor: u64) Err!void {
         assert(vm.fuel > floor);
         if (vm.throw_into != .none) return vm.step1();
+        // The registers and the fuel stay in locals, which the compiler keeps in machine
+        // registers. Each goes back to the Vm before an instruction runs through `exec` and
+        // when the loop ends, so the slow path and the caller see the same state.
         var r = Regs.load(vm);
-        while (vm.fuel > floor) {
+        var fuel = vm.fuel;
+        while (fuel > floor) {
             const op: Op = @fromBackingInt(r.bytes[r.pc]);
             const arg: u32 = if (op.hasArg()) code.readArg(r.bytes, r.pc) else 0;
             const next = r.pc + op.size();
@@ -924,24 +928,31 @@ pub const Vm = struct {
                 .binary_op, .inplace_op, .compare_op, .for_iter, .binary_subscr, .store_subscr, .load_attr => 2,
                 else => 1,
             };
-            if (vm.fuel >= cost) {
+            if (fuel >= cost) {
                 const quick = switch (op) {
-                    .call, .call_method => vm.quickCall(&r, arg, op == .call_method, next),
-                    .return_value, .return_const => vm.quickReturn(&r, if (op == .return_value) r.vals[r.s - 1] else r.consts[arg]),
+                    .call, .call_method => if (vm.quickCall(r, arg, op == .call_method, next)) |n| blk: {
+                        r = n;
+                        break :blk true;
+                    } else false,
+                    .return_value, .return_const => if (vm.quickReturn(r, if (op == .return_value) r.vals[r.s - 1] else r.consts[arg])) |n| blk: {
+                        r = n;
+                        break :blk true;
+                    } else false,
                     else => if (vm.quickOp(&r, op, arg, next)) |pc| blk: {
                         r.pc = pc;
                         break :blk true;
                     } else false,
                 };
                 if (quick) {
-                    vm.fuel -= cost;
-                    vm.retry_after_gc = false;
+                    fuel -= cost;
+                    if (vm.retry_after_gc) vm.retry_after_gc = false;
                     continue;
                 }
             }
             r.save(vm);
-            vm.fuel -= 1;
+            vm.fuel = fuel - 1;
             try vm.exec(r.frame, r.code, op, arg, r.pc, next);
+            fuel = vm.fuel;
             vm.retry_after_gc = false;
             if (vm.done != null or vm.unwinding or vm.throw_into != .none or vm.switch_pending or vm.trace_set) return;
             if (vm.roots.frame == r.frame) {
@@ -949,12 +960,13 @@ pub const Vm = struct {
                 r.s = vm.frameInt(r.frame, F.sp);
             } else r = Regs.load(vm);
         }
+        vm.fuel = fuel;
         r.save(vm);
     }
 
     /// One instruction that touches only the current frame, or null to leave it to `step`.
     /// Returns the next program counter.
-    fn quickOp(vm: *Vm, r: *Regs, op: Op, arg: u32, next: u32) ?u32 {
+    inline fn quickOp(vm: *Vm, r: *Regs, op: Op, arg: u32, next: u32) ?u32 {
         const vals = r.vals;
         switch (op) {
             .nop => {},
@@ -982,6 +994,19 @@ pub const Vm = struct {
             .load_attr => {
                 const v = vm.cachedAttr(vals[r.s - 1], r.code, r.pc) orelse return null;
                 vals[r.s - 1] = v;
+            },
+            .load_name => {
+                if (!vm.namesAreGlobals(r.frame)) return null;
+                const globals = vm.heap.field(r.frame, F.globals).asRef();
+                vals[r.s] = vm.cachedGlobal(globals, r.code, r.pc) orelse return null;
+                r.s += 1;
+            },
+            .store_name, .store_global => {
+                if (op == .store_name and !vm.namesAreGlobals(r.frame)) return null;
+                const globals = vm.heap.field(r.frame, F.globals).asRef();
+                const slot = vm.cachedSlot(globals, r.code, r.pc) orelse return null;
+                r.s -= 1;
+                slot.* = vals[r.s];
             },
             .load_global => {
                 const globals = vm.heap.field(r.frame, F.globals).asRef();
@@ -1073,22 +1098,23 @@ pub const Vm = struct {
     /// Enter a plain function called with exactly its positional parameters, or return false
     /// and change nothing. `call_method` keeps the receiver beside the arguments, so both
     /// forms pass one contiguous slice.
-    fn quickCall(vm: *Vm, r: *Regs, argc: u32, method: bool, next: u32) bool {
+    fn quickCall(vm: *Vm, r0: Regs, argc: u32, method: bool, next: u32) ?Regs {
+        var r = r0;
         const base = r.s - argc - 1 - @intFromBool(method);
         const callee = r.vals[base];
         const first = if (method and r.vals[base + 1] == .empty) base + 2 else base + 1;
         const args = r.vals[first..r.s];
-        if (!callee.isRef() or vm.heap.kind(callee.asRef()) != .function) return false;
-        if (vm.depth >= max_depth) return false;
+        if (!callee.isRef() or vm.heap.kind(callee.asRef()) != .function) return null;
+        if (vm.depth >= max_depth) return null;
         const func = callee.asRef();
         const c = vm.heap.field(func, Fn.code_).asRef();
         const lay = vm.layoutOf(c);
         const slow = code.flags.varargs | code.flags.varkeywords | code.flags.generator |
             code.flags.coroutine | code.flags.async_generator;
-        if (lay.flags & slow != 0) return false;
-        if (lay.argcount != args.len or lay.kwonly != 0 or lay.ncells != 0) return false;
+        if (lay.flags & slow != 0) return null;
+        if (lay.argcount != args.len or lay.kwonly != 0 or lay.ncells != 0) return null;
         const globals = vm.heap.field(func, Fn.globals).asRef();
-        const frame = call_mod.newFrame(vm, c, globals, .none) catch return false;
+        const frame = call_mod.newFrame(vm, c, globals, .none) catch return null;
         const v = vm.heap.values(frame);
         @memcpy(v[lay.locals_base..][0..args.len], args);
         const closure = vm.heap.field(func, Fn.closure).*;
@@ -1100,25 +1126,24 @@ pub const Vm = struct {
         r.s = base;
         r.save(vm);
         vm.enter(frame, .call, 0);
-        r.* = Regs.load(vm);
-        return true;
+        return Regs.load(vm);
     }
 
     /// Return to a caller that pushes the result, or return false and change nothing.
-    fn quickReturn(vm: *Vm, r: *Regs, value: Value) bool {
+    fn quickReturn(vm: *Vm, r: Regs, value: Value) ?Regs {
         const frame = r.frame;
-        if (vm.heap.field(frame, F.gen).* != .none) return false;
-        if (vm.frameInt(frame, F.mode) != @backingInt(Mode.call)) return false;
+        if (vm.heap.field(frame, F.gen).* != .none) return null;
+        if (vm.frameInt(frame, F.mode) != @backingInt(Mode.call)) return null;
         const back = vm.heap.field(frame, F.back).*;
-        if (back == .none) return false;
+        if (back == .none) return null;
         vm.heap.field(frame, F.back).* = .none;
         vm.roots.frame = back.asRef();
         vm.depth -= 1;
         vm.reclaim(frame);
-        r.* = Regs.load(vm);
-        r.vals[r.s] = value;
-        r.s += 1;
-        return true;
+        var caller = Regs.load(vm);
+        caller.vals[caller.s] = value;
+        caller.s += 1;
+        return caller;
     }
 
     /// The truth of a value whose truth needs no lookup, or null.
@@ -1408,7 +1433,10 @@ pub const Vm = struct {
             },
             .load_global => try vm.loadGlobal(frame, vm.nameAt(c, arg), .{ .code = c, .pc = pc, .next = next }),
             .store_global => {
-                try coll.dictSet(vm, vm.heap.field(frame, F.globals).asRef(), vm.nameAt(c, arg), vm.peek(1));
+                const globals = vm.heap.field(frame, F.globals).asRef();
+                const key = vm.nameAt(c, arg);
+                try coll.dictSet(vm, globals, key, vm.peek(1));
+                if (vm.heap.header(globals).cls == vm.class(.dict)) try vm.rememberGlobal(globals, .{ .code = c, .pc = pc, .next = next }, key);
                 vm.commit(1, &.{}, next);
             },
             .delete_global => {
@@ -1416,8 +1444,8 @@ pub const Vm = struct {
                 if (!try coll.dictDelete(vm, vm.heap.field(frame, F.globals).asRef(), key)) return vm.nameError(key);
                 vm.commit(0, &.{}, next);
             },
-            .load_name => try vm.loadName(frame, vm.nameAt(c, arg), next),
-            .store_name => try vm.storeName(frame, vm.nameAt(c, arg), next),
+            .load_name => try vm.loadName(frame, vm.nameAt(c, arg), .{ .code = c, .pc = pc, .next = next }),
+            .store_name => try vm.storeName(frame, vm.nameAt(c, arg), .{ .code = c, .pc = pc, .next = next }),
             .delete_name => {
                 const key = vm.nameAt(c, arg);
                 const ns = vm.namesDict(frame);
@@ -1756,6 +1784,26 @@ pub const Vm = struct {
         return b[e.builtin_at * 3 + 2];
     }
 
+    /// The value slot a store at `pc` wrote before, when the globals still hold its key there.
+    fn cachedSlot(vm: *Vm, globals: u32, c: u32, pc: u32) ?*Value {
+        const e = vm.globalEntry(c, pc);
+        if (e.epoch != vm.move_epoch or e.code != c or e.pc != pc or e.globals != globals) return null;
+        if (e.at == in_builtins) return null;
+        const ge = vm.heap.field(globals, coll.D.entries).*;
+        if (ge == .none or ge.asRef() != e.entries) return null;
+        const g = vm.heap.values(e.entries);
+        assert(e.at * 3 + 2 < g.len);
+        if (g[e.at * 3 + 1] != e.key) return null;
+        return &g[e.at * 3 + 2];
+    }
+
+    /// Whether a frame's names dict is its globals, as in module code, where `load_name` and
+    /// `store_name` act as `load_global` and `store_global`.
+    fn namesAreGlobals(vm: *Vm, frame: u32) bool {
+        const l = vm.heap.field(frame, F.locals).*;
+        return !l.isRef() or l == vm.heap.field(frame, F.globals).*;
+    }
+
     /// The dict a `__builtins__` value names: a module's dict or the dict itself, else 0.
     fn builtinsDict(vm: *Vm, v: Value) u32 {
         if (!v.isRef()) return 0;
@@ -1872,21 +1920,32 @@ pub const Vm = struct {
         return vm.heap.field(frame, F.globals).asRef();
     }
 
-    fn loadName(vm: *Vm, frame: u32, key: Value, next: u32) Err!void {
+    fn loadName(vm: *Vm, frame: u32, key: Value, site: Site) Err!void {
+        const next = site.next;
         const ns = vm.namesDict(frame);
-        if (try coll.dictGetAny(vm, ns, key)) |v| return vm.push1(0, v, next);
         const globals = vm.heap.field(frame, F.globals).asRef();
+        // Module code reads its globals, so the `load_global` cache serves it too.
+        const cacheable = ns == globals and vm.heap.header(globals).cls == vm.class(.dict);
+        if (try coll.dictGetAny(vm, ns, key)) |v| {
+            if (cacheable) try vm.rememberGlobal(globals, site, key);
+            return vm.push1(0, v, next);
+        }
         if (ns != globals) {
             if (try coll.dictGet(vm, globals, key)) |v| return vm.push1(0, v, next);
         }
-        if (try vm.builtinsGet(globals, key)) |v| return vm.push1(0, v, next);
+        if (try vm.builtinsGet(globals, key)) |v| {
+            if (cacheable) try vm.rememberGlobal(globals, site, key);
+            return vm.push1(0, v, next);
+        }
         return vm.nameError(key);
     }
 
-    fn storeName(vm: *Vm, frame: u32, key: Value, next: u32) Err!void {
+    fn storeName(vm: *Vm, frame: u32, key: Value, site: Site) Err!void {
+        const next = site.next;
         const ns = vm.namesDict(frame);
         if (vm.heap.kind(ns) == .dict and object.classOf(vm, .ref(ns)) == vm.class(.dict)) {
             try coll.dictSet(vm, ns, key, vm.peek(1));
+            if (ns == vm.heap.field(frame, F.globals).asRef()) try vm.rememberGlobal(ns, site, key);
             return vm.commit(1, &.{}, next);
         }
         // A metaclass `__prepare__` namespace runs its own `__setitem__`.
