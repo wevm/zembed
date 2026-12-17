@@ -545,6 +545,26 @@ const FrameKind = union(enum) {
 /// One construct in progress, with the scratch mark and condition depth it restores.
 const Frame = struct { mark: u32, cond: u32, kind: FrameKind };
 
+/// Copies an associative array's pairs into `a`, so they outlive the array's clearing.
+fn copyPairs(a: Allocator, v: *const vars.Var) Error![]const vars.Pair {
+    assert(v.value == .assoc);
+    const items = v.value.assoc.items;
+    const out = try a.alloc(vars.Pair, items.len);
+    for (items, out) |p, *o| {
+        o.* = .{ .key = try a.dupe(u8, p.key), .value = try a.dupe(u8, p.value) };
+    }
+    assert(out.len == items.len);
+    return out;
+}
+
+/// The value of `key` among `pairs`, or null when no pair holds it.
+fn pairValue(pairs: []const vars.Pair, key: Bytes) ?Bytes {
+    assert(pairs.len <= max_len);
+    assert(key.len <= max_len);
+    for (pairs) |p| if (std.mem.eql(u8, p.key, key)) return p.value;
+    return null;
+}
+
 fn ioMessage(err: Error) Bytes {
     return switch (err) {
         error.NotFound => "No such file or directory",
@@ -3956,6 +3976,8 @@ pub const Shell = struct {
         }
         const values = try sh.arrayValues(subs, raws.items);
         const v = try sh.env.vars.ensure(name);
+        // bash reads an associative element's old value for `[k]+=` after `m=(...)` clears.
+        const prior = if (!append and v.value == .assoc) try copyPairs(a, v) else &.{};
         if (!append) try sh.env.vars.clearArray(v);
         if (v.value == .scalar) try sh.env.vars.toIndexed(v);
         var next: i64 = 0;
@@ -3974,7 +3996,12 @@ pub const Shell = struct {
                     assert(item.key == null);
                     break :blk if (k < values.len) values[k].value else "";
                 };
-                try sh.env.vars.setKey(v, key, try sh.transform(v.attrs, value));
+                // `[k]+=w` appends to the element, as in an indexed array.
+                const adds = item.append and item.key != null;
+                const old = if (!adds) "" else pairValue(prior, key) orelse
+                    try sh.current(a, name, key);
+                const joined = try std.mem.concat(a, u8, &.{ old, value });
+                try sh.env.vars.setKey(v, key, try sh.transform(v.attrs, joined));
                 continue;
             }
             if (item.key) |key| next = try sh.arith(a, key);
