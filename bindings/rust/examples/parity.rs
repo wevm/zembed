@@ -877,7 +877,7 @@ impl sandbox::files::live::Worker for Journal {
 
     fn claim(
         &self,
-        _: &sandbox::files::live::Binding,
+        _: Option<&sandbox::files::live::Binding>,
         grants: sandbox::files::live::Grants,
     ) -> sandbox::files::live::Answer<u32> {
         let mut state = self.lock();
@@ -971,11 +971,9 @@ fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
             sandbox::FsOptions {
                 mounts: vec![(
                     "/w".into(),
-                    Arc::new(zembed::backends::live(
-                        journal_binding(),
-                        16,
-                        journal.clone(),
-                    )),
+                    Arc::new(
+                        zembed::backends::live(16, journal.clone()).binding(journal_binding()),
+                    ),
                 )],
                 ..Default::default()
             }
@@ -1044,11 +1042,7 @@ fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
             sandbox::FsOptions {
                 mounts: vec![(
                     "/x".into(),
-                    Arc::new(zembed::backends::live(
-                        journal_binding(),
-                        16,
-                        epochs.clone(),
-                    )),
+                    Arc::new(zembed::backends::live(16, epochs.clone())),
                 )],
                 ..Default::default()
             }

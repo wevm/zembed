@@ -514,7 +514,7 @@ const Journal = struct {
         return binding;
     }
 
-    fn claim(context: ?*anyopaque, _: L.Binding, grants: L.Grants) L.Error!u32 {
+    fn claim(context: ?*anyopaque, _: ?L.Binding, grants: L.Grants) L.Error!u32 {
         const self = of(context);
         try self.call("claim {} {} {d}", .{ grants.read, grants.write, grants.max_bytes });
         self.epoch += 1;

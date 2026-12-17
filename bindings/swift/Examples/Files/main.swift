@@ -61,9 +61,7 @@ actor Notes: LiveWorker {
 // A live mount leaves a file to one outside worker. A claim fences older sessions, and a retry
 // with the same ID returns the saved reply instead of appending twice.
 let shared = try await Sandbox.createLite(
-  Create(tools: [fs(mounts: ["/notes": live(
-    binding: LiveBinding(tenant: "team", provider: "local", workspace: "notes", incarnation: "1"),
-    maxBytes: 1024, worker: Notes())])]))
+  Create(tools: [fs(mounts: ["/notes": live(maxBytes: 1024, worker: Notes())])]))
 let session = try await shared.fs.claim("/notes")
 let note = LiveRequest(id: "note-1", path: "/notes/log", op: .append, bytes: Array("done\n".utf8))
 _ = try await session.execute(note)

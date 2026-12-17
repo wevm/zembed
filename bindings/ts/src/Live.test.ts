@@ -215,7 +215,7 @@ describe('claim', () => {
       execute: (epoch) => (epochs.push(epoch), { bytes: encoder.encode('A'), revision: 1 }),
     }
     await using box = await Sandbox.create({
-      tools: [fs({ mounts: { '/w': live({ binding, maxBytes: 16, worker }) } })],
+      tools: [fs({ mounts: { '/w': live({ maxBytes: 16, worker }) } })],
     })
     const old = await box.fs.claim('/w')
     const current = await box.fs.claim('/w')

@@ -184,8 +184,9 @@ pub trait Worker: Send + Sync {
     }
     /// Verify the binding and grants, fence every older epoch and return a positive epoch. The
     /// default answers [`Refusal::Unsupported`], and the core then issues epochs and fences
-    /// older sessions of this sandbox itself.
-    fn claim(&self, _expected: &Binding, _grants: Grants) -> Answer<u32> {
+    /// older sessions of this sandbox itself. `expected` is `None` for a mount without a
+    /// binding.
+    fn claim(&self, _expected: Option<&Binding>, _grants: Grants) -> Answer<u32> {
         Answer::Now(Err(Refusal::Unsupported))
     }
     /// Check the epoch, binding and grants within the effect's transaction.
@@ -196,9 +197,20 @@ pub trait Worker: Send + Sync {
 /// and only [`super::Files::claim`] reaches its worker.
 #[derive(Clone)]
 pub struct Live {
-    pub(crate) binding: Binding,
+    pub(crate) binding: Option<Binding>,
     pub(crate) max_bytes: u32,
     pub(crate) worker: Arc<dyn Worker>,
+}
+
+impl Live {
+    /// Adds the identity the worker must report, which the core compares before and after
+    /// every call. Without it, the core skips the identity check. Create refuses an empty part
+    /// with [`HostError::Unsupported`].
+    #[must_use]
+    pub fn binding(mut self, binding: Binding) -> Self {
+        self.binding = Some(binding);
+        self
+    }
 }
 
 impl super::backend::Backend for Live {

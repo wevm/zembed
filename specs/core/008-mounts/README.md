@@ -21,7 +21,7 @@ A live mount sits in `fs({ mounts })` beside backends, so one routing rule appli
 
 Creation claims nothing. A claim compares tenant, provider, workspace and incarnation against the worker's binding before and after the worker advances the epoch. A revision change alone does not change identity. A worker must reject exhausted epochs without wrapping.
 
-A worker needs only `execute`. A worker without `binding`, or one that answers it with `Unsupported`, skips the identity check. A worker without `claim` takes the core's epochs: the core counts past the last epoch it saw, refuses an exhausted counter with `Limit`, and fails an older session's effect with `Fenced` before it reaches the worker. That fencing holds within one sandbox. The core keeps each `Unsupported` answer per mount, so it asks each hook at most once.
+A worker needs only `execute`, and the mount's binding is optional. A mount without a binding, a worker without `binding`, or one that answers it with `Unsupported` skips the identity check, and a claim then receives no expected binding. A worker without `claim` takes the core's epochs: the core counts past the last epoch it saw, refuses an exhausted counter with `Limit`, and fails an older session's effect with `Fenced` before it reaches the worker. That fencing holds within one sandbox. The core keeps each `Unsupported` answer per mount, so it asks each hook at most once.
 
 The claiming view's own permissions grant the mount. A read needs a read grant on the file. An append or a replacement needs read and write grants, since its reply holds the file's bytes. A view without the fs tool claims nothing. A scope only narrows permissions, and the mount's byte cap never grows.
 

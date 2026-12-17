@@ -18,7 +18,7 @@ actor Journal: LiveWorker {
 
   func binding() async throws -> LiveBinding { actual }
 
-  func claim(_ expected: LiveBinding, grants: LiveGrants) async throws -> UInt32 {
+  func claim(_ expected: LiveBinding?, grants: LiveGrants) async throws -> UInt32 {
     calls.append("claim \(grants.read) \(grants.write) \(grants.maxBytes)")
     guard expected == actual else { throw LiveError.denied }
     epoch += 1
@@ -146,7 +146,7 @@ actor Plain: LiveWorker {
 @Test func liveWorkersWithOnlyExecuteTakeTheCoresEpochs() async throws {
   let worker = Plain()
   let sandbox = try await Sandbox.create(
-    Create(tools: [fs(mounts: ["/w": live(binding: original, maxBytes: 16, worker: worker)])]))
+    Create(tools: [fs(mounts: ["/w": live(maxBytes: 16, worker: worker)])]))
   let old = try await sandbox.fs.claim("/w")
   let current = try await sandbox.fs.claim("/w")
   await #expect(throws: HostError.fenced) { try await old.execute(readLog) }

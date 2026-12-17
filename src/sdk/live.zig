@@ -112,8 +112,9 @@ pub const Worker = struct {
     /// skips the identity check.
     binding: ?*const fn (?*anyopaque, Allocator) Error!Binding = null,
     /// Verifies the binding and grants, fences every older epoch and returns a positive epoch.
-    /// Without it, the core issues epochs and fences older sessions itself.
-    claim: ?*const fn (?*anyopaque, Binding, Grants) Error!u32 = null,
+    /// Without it, the core issues epochs and fences older sessions itself. The expected
+    /// binding is null for a mount without one.
+    claim: ?*const fn (?*anyopaque, ?Binding, Grants) Error!u32 = null,
     /// Checks the epoch, binding and grants within the effect's transaction. The reply's
     /// bytes live in the arena.
     execute: *const fn (?*anyopaque, Allocator, u32, Request) Error!Reply,
@@ -123,8 +124,9 @@ pub const Worker = struct {
 
 /// A live mount in `fs({ mounts })`.
 pub const Live = struct {
-    /// The identity the worker must report, compared before and after every call.
-    binding: Binding,
+    /// The identity the worker must report, compared before and after every call. Without
+    /// it, the core skips the identity check.
+    binding: ?Binding = null,
     /// The largest request body and reply, positive and at most 16 MiB.
     max_bytes: u32,
     worker: Worker,
@@ -133,10 +135,11 @@ pub const Live = struct {
     /// with `Unsupported` and a cap of zero or above 16 MiB with `Limit`.
     pub fn owned(self: Live, arena: Allocator) error{ OutOfMemory, Unsupported, Limit }!Live {
         if (self.max_bytes == 0 or self.max_bytes > max_bytes) return error.Limit;
-        if (!self.binding.valid()) return error.Unsupported;
         var copy = self;
+        const binding = self.binding orelse return copy;
+        if (!binding.valid()) return error.Unsupported;
         inline for (@typeInfo(Binding).@"struct".field_names) |name| {
-            @field(copy.binding, name) = try arena.dupe(u8, @field(self.binding, name));
+            @field(copy.binding.?, name) = try arena.dupe(u8, @field(binding, name));
         }
         return copy;
     }
@@ -163,6 +166,7 @@ fn verify(gate: Gate, mount: Bytes, live: *const Live, state: *State, arena: All
     const rights = try gate.check(gate.context, mount);
     if (!rights.read) return error.Denied;
     const w = live.worker;
+    const expected = live.binding orelse return rights;
     const hook = w.binding orelse return rights;
     if (state.no_binding) return rights;
     const current = hook(w.context, arena) catch |err| {
@@ -170,7 +174,7 @@ fn verify(gate: Gate, mount: Bytes, live: *const Live, state: *State, arena: All
         state.no_binding = true;
         return rights;
     };
-    if (!live.binding.matches(current)) return error.Denied;
+    if (!expected.matches(current)) return error.Denied;
     return rights;
 }
 

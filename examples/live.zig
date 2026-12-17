@@ -105,18 +105,23 @@ fn restrictions(box: *sdk.Sandbox, arena: std.mem.Allocator) !void {
 
 // A worker with only `execute`, or one that answers `binding` and `claim` with `Unsupported`,
 // takes the core's epochs. The core fences the older session before its effect reaches the
-// worker, and asks each refusing hook once.
+// worker, and asks each refusing hook once. A mount without a binding never asks `binding`.
 fn defaults(init: std.process.Init, arena: std.mem.Allocator) !void {
-    for ([_]bool{ false, true }) |refusing| {
+    const Case = struct { hooks: bool, bound: bool, refusals: u32 };
+    for ([_]Case{
+        .{ .hooks = false, .bound = false, .refusals = 0 },
+        .{ .hooks = true, .bound = true, .refusals = 2 },
+        .{ .hooks = true, .bound = false, .refusals = 1 },
+    }) |case| {
         var worker: Plain = .{};
         var adapter: L.Worker = .{ .context = &worker, .execute = Plain.execute };
-        if (refusing) {
+        if (case.hooks) {
             adapter.binding = Plain.binding;
             adapter.claim = Plain.claim;
         }
         var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
             .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/w", .live = .{
-                .binding = original,
+                .binding = if (case.bound) original else null,
                 .max_bytes = 16,
                 .worker = adapter,
             } }} })},
@@ -129,7 +134,7 @@ fn defaults(init: std.process.Init, arena: std.mem.Allocator) !void {
         _ = try current.execute(arena, read);
         _ = try (try box.fs.claim("/w")).execute(arena, read);
         try std.testing.expectEqualSlices(u32, &.{ 2, 3 }, worker.epochs.slice());
-        try expect(worker.refusals == @as(u32, if (refusing) 2 else 0));
+        try expect(worker.refusals == case.refusals);
     }
 }
 
@@ -148,7 +153,7 @@ const Plain = struct {
         return error.Unsupported;
     }
 
-    fn claim(context: ?*anyopaque, _: L.Binding, _: L.Grants) L.Error!u32 {
+    fn claim(context: ?*anyopaque, _: ?L.Binding, _: L.Grants) L.Error!u32 {
         @as(*Plain, @ptrCast(@alignCast(context.?))).refusals += 1;
         return error.Unsupported;
     }
@@ -229,9 +234,9 @@ const Worker = struct {
         return of(context).actual;
     }
 
-    fn claim(context: ?*anyopaque, expected: L.Binding, grants: L.Grants) L.Error!u32 {
+    fn claim(context: ?*anyopaque, expected: ?L.Binding, grants: L.Grants) L.Error!u32 {
         const self = of(context);
-        if (!expected.matches(self.actual)) return error.Denied;
+        if (!(expected orelse return error.Denied).matches(self.actual)) return error.Denied;
         if (self.epoch == std.math.maxInt(u32)) return error.Limit;
         self.grants = grants;
         self.epoch += 1;

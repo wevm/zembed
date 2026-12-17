@@ -212,9 +212,11 @@ fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
         for (item.mounts, mounts, 0..) |path, *entry, i| entry.* = for (item.live, 0..) |place, n| {
             if (place != i) continue;
             const worker = hooks.worker orelse return error.Unsupported;
+            // Four empty parts name a mount without a binding.
             const parts = item.liveBindings[n * 4 ..][0..4];
+            const bound = parts[0].len + parts[1].len + parts[2].len + parts[3].len != 0;
             break .{ .path = path, .live = .{
-                .binding = .{ .tenant = parts[0], .provider = parts[1], .workspace = parts[2], .incarnation = parts[3] },
+                .binding = if (bound) .{ .tenant = parts[0], .provider = parts[1], .workspace = parts[2], .incarnation = parts[3] } else null,
                 .max_bytes = item.liveBytes[n],
                 .worker = try worker(hooks.owner, @intCast(i)),
             } };

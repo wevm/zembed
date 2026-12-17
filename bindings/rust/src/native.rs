@@ -479,7 +479,7 @@ fn work(live: &live::Live, op: u32, path: &str, arg: &[u8]) -> Result<Encoded, P
         }),
         backend_op::CLAIM => match claim_of(arg) {
             // An epoch and a revision cross as little-endian u32s.
-            Some((binding, grants)) => worker(worker_.claim(&binding, grants), |epoch| {
+            Some((binding, grants)) => worker(worker_.claim(binding.as_ref(), grants), |epoch| {
                 epoch.to_le_bytes().to_vec()
             }),
             None => Ok((reply::INVALID, Vec::new())),
@@ -612,13 +612,20 @@ fn word(bytes: &[u8], at: usize) -> Option<u32> {
 }
 
 // A claim's argument: read and write as one byte each, the cap as a u32, then the binding.
-fn claim_of(arg: &[u8]) -> Option<(live::Binding, live::Grants)> {
+// A claim without binding parts belongs to a mount without a binding.
+fn claim_of(arg: &[u8]) -> Option<(Option<live::Binding>, live::Grants)> {
     let grants = live::Grants {
         read: *arg.first()? != 0,
         write: *arg.get(1)? != 0,
         max_bytes: word(arg, 2)?,
     };
-    Some((binding_of(arg.get(6..)?)?, grants))
+    let parts = arg.get(6..)?;
+    let binding = if parts.is_empty() {
+        None
+    } else {
+        Some(binding_of(parts)?)
+    };
+    Some((binding, grants))
 }
 
 // An effect's argument: the epoch, op, expected revision and ID length as u32s, the ID, then

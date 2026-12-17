@@ -6,7 +6,7 @@ use std::{
     task::{Context, Poll, Wake},
     thread::{self, Thread},
 };
-use zembed::sandbox::files::live::{self, Binding, Op, Reply, Request, Worker};
+use zembed::sandbox::files::live::{self, Op, Reply, Request, Worker};
 use zembed::{Sandbox, sandbox};
 
 fn main() -> Result<(), sandbox::HostError> {
@@ -129,16 +129,7 @@ async fn notes_log() -> Result<(), sandbox::HostError> {
         sandbox::FsOptions {
             mounts: vec![(
                 "/notes".into(),
-                Arc::new(zembed::backends::live(
-                    Binding {
-                        tenant: "team".into(),
-                        provider: "local".into(),
-                        workspace: "notes".into(),
-                        incarnation: "1".into(),
-                    },
-                    1024,
-                    worker,
-                )),
+                Arc::new(zembed::backends::live(1024, worker)),
             )],
             ..Default::default()
         }

@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use crate::sandbox::files::backend::{Answer, Backend, Failure, Repository, Request};
-use crate::sandbox::files::live::{Binding, Live, Worker};
+use crate::sandbox::files::live::{Live, Worker};
 
 /// Performs one GET: the URL and its headers in order. Return [`Answer::Later`] to answer from
 /// an async HTTP client.
@@ -48,13 +48,12 @@ impl Backend for GitHub {
     }
 }
 
-/// A live mount over `worker`, which must report `binding`. Each request body and reply holds
-/// at most `max_bytes`. Create refuses a cap of zero or above 16 MiB with
-/// [`crate::sandbox::HostError::Limit`], and an empty binding part with
-/// [`crate::sandbox::HostError::Unsupported`].
-pub fn live(binding: Binding, max_bytes: u32, worker: impl Worker + 'static) -> Live {
+/// A live mount over `worker`. Each request body and reply holds at most `max_bytes`, and
+/// create refuses a cap of zero or above 16 MiB with [`crate::sandbox::HostError::Limit`].
+/// [`Live::binding`] adds the identity the worker must report.
+pub fn live(max_bytes: u32, worker: impl Worker + 'static) -> Live {
     Live {
-        binding,
+        binding: None,
         max_bytes,
         worker: Arc::new(worker),
     }

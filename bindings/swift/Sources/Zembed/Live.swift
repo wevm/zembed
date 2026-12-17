@@ -148,15 +148,15 @@ public protocol LiveWorker: Sendable {
   func binding() async throws -> LiveBinding
   /// Verifies the binding and grants, fences every older epoch and returns a positive epoch.
   /// The default throws `LiveError.unsupported`, and the core then issues epochs and fences
-  /// older sessions of this sandbox itself.
-  func claim(_ expected: LiveBinding, grants: LiveGrants) async throws -> UInt32
+  /// older sessions of this sandbox itself. `expected` is nil for a mount without a binding.
+  func claim(_ expected: LiveBinding?, grants: LiveGrants) async throws -> UInt32
   /// Checks the epoch, binding and grants within the effect's transaction.
   func execute(epoch: UInt32, _ request: LiveRequest) async throws -> LiveReply
 }
 
 extension LiveWorker {
   public func binding() async throws -> LiveBinding { throw LiveError.unsupported }
-  public func claim(_ expected: LiveBinding, grants: LiveGrants) async throws -> UInt32 {
+  public func claim(_ expected: LiveBinding?, grants: LiveGrants) async throws -> UInt32 {
     throw LiveError.unsupported
   }
 }
@@ -164,11 +164,13 @@ extension LiveWorker {
 /// A live mount for `fs`. Guest calls never reach it, and only `Files.claim` reaches its
 /// worker. Each request body and reply holds at most `maxBytes`, positive and at most 16 MiB.
 public struct Live: Backend {
-  public let binding: LiveBinding
+  /// The identity the worker must report, compared before and after every call. Without it,
+  /// the core skips the identity check.
+  public let binding: LiveBinding?
   public let maxBytes: UInt32
   let worker: any LiveWorker
 
-  public init(binding: LiveBinding, maxBytes: UInt32, worker: some LiveWorker) {
+  public init(binding: LiveBinding? = nil, maxBytes: UInt32, worker: some LiveWorker) {
     self.binding = binding
     self.maxBytes = maxBytes
     self.worker = worker
@@ -188,7 +190,10 @@ public struct Live: Backend {
         return (UInt32(ZEMBED_BACKEND_OK), try await worker.binding().bytes)
       // A claim's argument: read and write as one byte each, the cap as a u32, then the binding.
       case UInt32(ZEMBED_BACKEND_OP_CLAIM):
-        guard arg.count >= 6, let expected = LiveBinding(bytes: arg[6...]) else { throw LiveError.invalid }
+        // A claim without binding parts belongs to a mount without a binding.
+        guard arg.count >= 6 else { throw LiveError.invalid }
+        let expected = arg.count == 6 ? nil : LiveBinding(bytes: arg[6...])
+        guard arg.count == 6 || expected != nil else { throw LiveError.invalid }
         let grants = LiveGrants(read: arg[0] != 0, write: arg[1] != 0, maxBytes: word(arg, 2))
         let epoch = try await worker.claim(expected, grants: grants)
         return (UInt32(ZEMBED_BACKEND_OK), withUnsafeBytes(of: epoch.littleEndian) { Array($0) })
@@ -222,8 +227,9 @@ public struct Live: Backend {
   }
 }
 
-/// A live mount over `worker`, which must report `binding`, as the other SDKs' `live` builds it.
-public func live(binding: LiveBinding, maxBytes: UInt32, worker: some LiveWorker) -> Live {
+/// A live mount over `worker`, as the other SDKs' `live` builds it. With `binding`, the worker
+/// must report that identity.
+public func live(binding: LiveBinding? = nil, maxBytes: UInt32, worker: some LiveWorker) -> Live {
   Live(binding: binding, maxBytes: maxBytes, worker: worker)
 }
 

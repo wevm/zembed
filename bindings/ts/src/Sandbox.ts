@@ -1786,6 +1786,8 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
       live: backends.flatMap(({ live }, place) => (live ? [place] : [])),
       liveBindings: backends.flatMap(({ live }) => {
         if (!live) return []
+        // Four empty parts name a mount without a binding.
+        if (!live.binding) return ['', '', '', '']
         const { incarnation, provider, tenant, workspace } = live.binding
         return [tenant, provider, workspace, incarnation]
       }),
@@ -1929,7 +1931,9 @@ function work(worker: Live.Worker, op: number, name: string, arg: Uint8Array) {
       .decode(arg.subarray(6))
       .split('\0') as [string, string, string, string]
     const grants = { maxBytes: view.getUint32(2, true), read: !!arg[0], write: !!arg[1] }
-    return worker.claim({ incarnation, provider, tenant, workspace }, grants)
+    // A claim without binding parts belongs to a mount without a binding.
+    const expected = arg.length > 6 ? { incarnation, provider, tenant, workspace } : undefined
+    return worker.claim(expected, grants)
   }
   const [epoch, code, revision, size] = [0, 4, 8, 12].map((at) => view.getUint32(at, true))
   const request = {

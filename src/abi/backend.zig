@@ -429,8 +429,8 @@ pub const Remote = struct {
     }
 
     // A claim's argument is read and write as one byte each, the cap as a little-endian u32,
-    // then the expected binding as `binding` replies with it.
-    fn claim(context: ?*anyopaque, expected: sdk.live.Binding, grants: sdk.live.Grants) sdk.live.Error!u32 {
+    // then the expected binding as `binding` replies with it, or nothing for none.
+    fn claim(context: ?*anyopaque, expected_binding: ?sdk.live.Binding, grants: sdk.live.Grants) sdk.live.Error!u32 {
         const self = of(context);
         var arena: std.heap.ArenaAllocator = .init(self.gpa);
         defer arena.deinit();
@@ -439,10 +439,10 @@ pub const Remote = struct {
         w.writeByte(@intFromBool(grants.read)) catch return error.OutOfMemory;
         w.writeByte(@intFromBool(grants.write)) catch return error.OutOfMemory;
         w.writeInt(u32, grants.max_bytes, .little) catch return error.OutOfMemory;
-        inline for (@typeInfo(sdk.live.Binding).@"struct".field_names) |name| {
+        if (expected_binding) |expected| inline for (@typeInfo(sdk.live.Binding).@"struct".field_names) |name| {
             w.writeAll(@field(expected, name)) catch return error.OutOfMemory;
             w.writeByte(0) catch return error.OutOfMemory;
-        }
+        };
         const reply = try self.work(arena.allocator(), abi.backend_op.claim, "/", arg.written());
         if (reply.len != 4) return error.Invalid;
         return std.mem.readInt(u32, reply[0..4], .little);

@@ -71,17 +71,21 @@ export type Worker = {
   binding?: (() => Binding | Promise<Binding>) | undefined
   /**
    * Verify the binding and grants, fence every older epoch and return a positive epoch.
-   * Without it, the core issues epochs and fences older sessions of this sandbox itself.
+   * Without it, the core issues epochs and fences older sessions of this sandbox itself. The
+   * expected binding is `undefined` for a mount without one.
    */
-  claim?: ((expected: Binding, grants: Grants) => number | Promise<number>) | undefined
+  claim?: ((expected: Binding | undefined, grants: Grants) => number | Promise<number>) | undefined
   /** Check the epoch, binding and grants within the effect's transaction. */
   execute(epoch: number, request: Request): Reply | Promise<Reply>
 }
 
 /** A live mount's options, as `live()` from `zembed/backends` takes them. */
 export type Options = {
-  /** The identity the worker must report, compared before and after every call. */
-  readonly binding: Binding
+  /**
+   * The identity the worker must report, compared before and after every call. Without it, the
+   * core skips the identity check.
+   */
+  readonly binding?: Binding | undefined
   /** The largest request body and reply, positive and at most 16 MiB. */
   readonly maxBytes: number
   /** The adapter to the journal. */

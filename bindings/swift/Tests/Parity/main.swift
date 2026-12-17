@@ -442,7 +442,7 @@ actor ParityJournal: LiveWorker {
 
   func binding() async throws -> LiveBinding { Self.identity }
 
-  func claim(_ expected: LiveBinding, grants: LiveGrants) async throws -> UInt32 {
+  func claim(_ expected: LiveBinding?, grants: LiveGrants) async throws -> UInt32 {
     calls.append("claim \(grants.read) \(grants.write) \(grants.maxBytes)")
     epoch += 1
     return epoch
@@ -498,7 +498,7 @@ func liveMount() async throws {
   // A worker with only `execute` takes the core's epochs, and the core fences the old session.
   let epochs = ParityPlain()
   let plain = try await Sandbox.create(
-    Create(tools: [fs(mounts: ["/x": live(binding: ParityJournal.identity, maxBytes: 16, worker: epochs)])]))
+    Create(tools: [fs(mounts: ["/x": live(maxBytes: 16, worker: epochs)])]))
   let old = try await plain.fs.claim("/x")
   let current = try await plain.fs.claim("/x")
   let atX = LiveRequest(id: "x", path: "/x/log", op: .append)

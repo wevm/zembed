@@ -49,7 +49,7 @@ export declare namespace github {
  * import { fs } from 'zembed/tools'
  *
  * await using sandbox = await Sandbox.create({
- *   tools: [fs({ mounts: { '/w': live({ binding, maxBytes: 1024, worker }) } })],
+ *   tools: [fs({ mounts: { '/w': live({ maxBytes: 1024, worker }) } })],
  * })
  * const session = await sandbox.fs.claim('/w')
  * await session.execute({ bytes: new TextEncoder().encode('A'), id: 'a', op: 'append', path: '/w/log' })
@@ -57,8 +57,12 @@ export declare namespace github {
  */
 export function live(options: Live.Options): Backend {
   const { binding, maxBytes, worker } = options
-  if (!binding || typeof binding !== 'object' || !worker || typeof worker !== 'object')
-    throw new TypeError('live() takes a binding and a worker')
+  if (
+    (binding !== undefined && (!binding || typeof binding !== 'object')) ||
+    !worker ||
+    typeof worker !== 'object'
+  )
+    throw new TypeError('live() takes a worker and an optional binding')
   if (!Number.isInteger(maxBytes) || maxBytes <= 0 || maxBytes > Abi.bounds.maxLiveBytes)
     throw new TypeError('live() takes a positive maxBytes of at most 16 MiB')
   const refuse = () => {

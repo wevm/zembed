@@ -726,14 +726,19 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                 let mut live_bytes = Vec::new();
                 for (place, backend) in given.iter().enumerate() {
                     if let Some(found) = backend.live() {
-                        let binding = &found.binding;
                         live.push(place);
-                        live_bindings.extend([
-                            binding.tenant.clone(),
-                            binding.provider.clone(),
-                            binding.workspace.clone(),
-                            binding.incarnation.clone(),
-                        ]);
+                        // Four empty parts name a mount without a binding.
+                        live_bindings.extend(found.binding.as_ref().map_or_else(
+                            || [String::new(), String::new(), String::new(), String::new()],
+                            |binding| {
+                                [
+                                    binding.tenant.clone(),
+                                    binding.provider.clone(),
+                                    binding.workspace.clone(),
+                                    binding.incarnation.clone(),
+                                ]
+                            },
+                        ));
                         live_bytes.push(found.max_bytes);
                     }
                 }

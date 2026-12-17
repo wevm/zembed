@@ -174,7 +174,8 @@ public struct Tool: Sendable {
         "live": .array(live.map { .number(Double($0.0)) }),
         "liveBindings": .array(
           live.flatMap { entry -> [Json] in
-            let b = entry.1.binding
+            // Four empty parts name a mount without a binding.
+            guard let b = entry.1.binding else { return Array(repeating: Json.string(""), count: 4) }
             return [b.tenant, b.provider, b.workspace, b.incarnation].map { Json.string($0) }
           }),
         "liveBytes": .array(live.map { .number(Double($0.1.maxBytes)) }),

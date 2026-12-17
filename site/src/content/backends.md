@@ -46,7 +46,7 @@ The pin happens during create, so listings and `stat` answer at once. `preload` 
 
 TypeScript sends each request through `fetch`, which defaults to the global one. Rust takes `zembed::backends::github(Repository, fetch)` and creates through `Sandbox::create_async`. Swift takes `GitHub(Repository(...))` over `URLSession` by default, and every Swift create is async. Zig takes `sdk.github.GitHub.init` with a `Fetcher`, and its create pins at once. A tree GitHub truncates loads one directory at a time.
 
-**Live mounts.** `live({ binding, maxBytes, worker })` from `zembed/backends` leaves a mount to one outside worker, which owns its files, revisions and effect journal. Guest `tools.fs`, Node `fs` and the shell receive `Denied` there, and a rename across it fails with `cross-device`. Zig sets `.live` on the mount, Rust calls `zembed::backends::live` and Swift calls `live(binding:maxBytes:worker:)`.
+**Live mounts.** `live({ maxBytes, worker, binding })` from `zembed/backends` leaves a mount to one outside worker, which owns its files, revisions and effect journal. Guest `tools.fs`, Node `fs` and the shell receive `Denied` there, and a rename across it fails with `cross-device`. Zig sets `.live` on the mount, Rust calls `zembed::backends::live(max_bytes, worker)` and Swift calls `live(maxBytes:worker:)`. The optional `binding` names the workspace the worker must report, set with `.binding(...)` in Rust. Without it, the core skips the identity check, and a claim receives no expected binding.
 
 Only the host reaches the worker, through `sandbox.fs.claim(mount)`. A claim asks for the view's read and write rights on the mount and fences every older session with a new epoch. Each effect reads, appends or replaces one file and carries a caller-stable ID. A retry of the same request returns the saved reply at its original position, and a changed request under that ID fails with `conflict`.
 
@@ -68,12 +68,6 @@ await using sandbox = await Sandbox.create({
     fs({
       mounts: {
         '/notes': live({
-          binding: {
-            incarnation: '1',
-            provider: 'local',
-            tenant: 'team',
-            workspace: 'notes',
-          },
           maxBytes: 1024,
           worker: {
             execute: (_, request) => {
@@ -114,12 +108,6 @@ const Log = struct {
 };
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/notes", .live = .{
-        .binding = .{
-            .tenant = "team",
-            .provider = "local",
-            .workspace = "notes",
-            .incarnation = "1",
-        },
         .max_bytes = 1024,
         .worker = .{ .execute = Log.execute },
     } }} })},
@@ -140,7 +128,7 @@ std.debug.print("{s}\n", .{reply.bytes}); // Paid invoice 42
 // Append to a notes log that an outside worker owns.
 use std::sync::{Arc, Mutex};
 use zembed::sandbox::files::live::{
-    Answer, Binding, Op, Reply, Request, Worker,
+    Answer, Op, Reply, Request, Worker,
 };
 
 struct Log(Mutex<Vec<u8>>);
@@ -160,12 +148,6 @@ let sandbox = Sandbox::with_tool(sandbox::FsOptions {
     mounts: vec![(
         "/notes".into(),
         Arc::new(zembed::backends::live(
-            Binding {
-                tenant: "team".into(),
-                provider: "local".into(),
-                workspace: "notes".into(),
-                incarnation: "1".into(),
-            },
             1024,
             Log(Mutex::default()),
         )),
@@ -203,11 +185,7 @@ actor Log: LiveWorker {
 
 let sandbox = try await Sandbox.with(
   fs(mounts: [
-    "/notes": live(
-      binding: LiveBinding(
-        tenant: "team", provider: "local", workspace: "notes",
-        incarnation: "1"),
-      maxBytes: 1024, worker: Log())
+    "/notes": live(maxBytes: 1024, worker: Log())
   ]))
 
 let session = try await sandbox.fs.claim("/notes") // [!code highlight]

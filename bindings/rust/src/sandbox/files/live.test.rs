@@ -114,13 +114,13 @@ impl live::Worker for Journal {
         self.answer(Ok(actual))
     }
 
-    fn claim(&self, expected: &Binding, grants: Grants) -> Answer<u32> {
+    fn claim(&self, expected: Option<&Binding>, grants: Grants) -> Answer<u32> {
         let mut state = self.lock();
         state.calls.push(format!(
             "claim {} {} {}",
             grants.read, grants.write, grants.max_bytes
         ));
-        let result = if *expected == state.actual {
+        let result = if expected == Some(&state.actual) {
             state.epoch += 1;
             Ok(state.epoch)
         } else {
@@ -142,7 +142,7 @@ fn create(journal: &Journal, max_bytes: u32) -> Result<Sandbox, HostError> {
             sandbox::FsOptions {
                 mounts: vec![(
                     "/w".into(),
-                    Arc::new(backends::live(binding(), max_bytes, journal.clone())),
+                    Arc::new(backends::live(max_bytes, journal.clone()).binding(binding())),
                 )],
                 ..Default::default()
             }
@@ -346,10 +346,7 @@ fn issues_epochs_and_fences_in_the_core_for_a_worker_with_only_execute() -> Resu
     let owner = Sandbox::create(sandbox::Create {
         tools: vec![
             sandbox::FsOptions {
-                mounts: vec![(
-                    "/w".into(),
-                    Arc::new(backends::live(binding(), 16, worker.clone())),
-                )],
+                mounts: vec![("/w".into(), Arc::new(backends::live(16, worker.clone())))],
                 ..Default::default()
             }
             .into(),
