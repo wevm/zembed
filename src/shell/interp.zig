@@ -2331,18 +2331,23 @@ pub const Shell = struct {
         assert(sh.frames.items.len > 0);
     }
 
+    /// Runs the EXIT trap of a main program that ended, then ends the program.
+    fn endProgram(sh: *Shell) Error!void {
+        assert(sh.frames.items.len > 0);
+        assert(sh.topFrame().kind == .program);
+        if (sh.env.traps[0]) |trap| {
+            sh.env.traps[0] = null;
+            defer sh.gpa.free(trap);
+            return sh.pushTrap(trap);
+        }
+        return sh.pop();
+    }
+
     fn stepProgram(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         const p = &sh.frames.items[index].kind.program;
-        if (p.ending) {
-            if (sh.env.traps[0]) |trap| {
-                sh.env.traps[0] = null;
-                defer sh.gpa.free(trap);
-                return sh.pushTrap(trap);
-            }
-            return sh.pop();
-        }
+        if (p.ending) return sh.endProgram();
         // A sourced file that ran its RETURN trap ends, also after `return`.
         if (p.returned) return sh.pop();
         if (p.started and p.parser.lex.src.ptr == p.src.ptr) {
@@ -2371,7 +2376,9 @@ pub const Shell = struct {
         }
         if (reads and sh.env.options.histexpand) try sh.expandHistory(index);
         const from = feedIn(p);
-        const cmds = nextFed(p) catch |e| switch (e) {
+        // A shell that reads its commands from standard input reads no more once it closes.
+        const closed = p.feed != null and sh.env.fds[0] == null;
+        const cmds = if (closed) null else nextFed(p) catch |e| switch (e) {
             error.Syntax => return sh.syntaxError(index),
             else => |x| return x,
         };

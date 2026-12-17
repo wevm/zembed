@@ -217,8 +217,6 @@ brush/compat/compound_cmds/arithmetic_for/24 status,stdout
 brush/compat/compound_cmds/coproc/28 status,stdout
 brush/compat/compound_cmds/coproc/51 stdout
 brush/compat/compound_cmds/subshell/1 status,stdout
-brush/compat/errors/42 stdout
-brush/compat/errors/43 stdout
 brush/compat/errors/66 stdout
 brush/compat/errors/68 stdout
 brush/compat/extended_tests/11 stdout
