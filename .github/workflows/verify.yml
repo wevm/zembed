@@ -149,10 +149,6 @@ jobs:
           path: ${{ runner.temp }}/core-wasm
           pattern: core-wasm-*
 
-      # Parallel Cargo steps would each install the pinned toolchain and race in rustup.
-      - name: Install Rust
-        run: rustup toolchain install
-
       # Leave slots for rustup and Cargo while pnpm and both library builds run.
       - name: Run tests
         run: |
