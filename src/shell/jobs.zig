@@ -430,7 +430,7 @@ const readers = std.StaticStringMap(void).initComptime(.{
 });
 
 /// Blocks `sh` before `cmd` runs while its standard input is a pipe a process still writes.
-pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command) bool {
+pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command, argv: ?[]const Bytes) bool {
     const k = sh.kernel orelse return false;
     const self = sh.proc.?;
     assert(self.state == .run);
@@ -440,6 +440,7 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command) bool {
     if (cmd.kind != .simple or cmd.kind.simple.len == 0) return false;
     const name = cmd.kind.simple[0].raw;
     if (!readers.has(name)) return false;
+    if (namesFile(sh, name, argv)) return false;
     const pipe = pipeOf(in);
     self.line = eql(name, "read");
     if (readable(k, self, pipe)) {
@@ -450,6 +451,26 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command) bool {
     self.state = .{ .read = pipe };
     return true;
 }
+
+/// Whether a filter names a file it reads in place of standard input: an operand that
+/// exists, other than `-`. read, tr, xargs, tee and the shells always read their input.
+fn namesFile(sh: *Shell, name: Bytes, argv: ?[]const Bytes) bool {
+    assert(name.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const args = argv orelse return false;
+    if (args.len < 2 or always_read.has(name)) return false;
+    for (args[1..]) |arg| if (eql(arg, "-")) return false;
+    for (args[1..]) |arg| {
+        if (arg.len == 0 or arg[0] == '-') continue;
+        if (std.mem.startsWith(u8, arg, "/proc/") or sh.exists(sh.alloc(), arg)) return true;
+    }
+    return false;
+}
+
+/// The readers that read standard input whatever their operands.
+const always_read = std.StaticStringMap(void).initComptime(.{
+    .{"read"}, .{"mapfile"}, .{"readarray"}, .{"tr"}, .{"xargs"}, .{"tee"}, .{"bash"}, .{"sh"},
+});
 
 fn nextJob(k: *Kernel, ppid: u32) u32 {
     assert(k.procs.items.len <= max_procs);

@@ -3232,12 +3232,12 @@ pub const Shell = struct {
                     return sh.finish(127);
                 };
                 x.phase = 3;
-                if (jobs.readBlocks(sh, x.cmd)) return;
+                if (jobs.readBlocks(sh, x.cmd, sh.execAt(index).argv)) return;
                 x.phase = 4;
                 return sh.begin(index);
             },
             3 => {
-                if (jobs.readBlocks(sh, x.cmd)) return;
+                if (jobs.readBlocks(sh, x.cmd, sh.execAt(index).argv)) return;
                 x.phase = 4;
                 return sh.begin(index);
             },
