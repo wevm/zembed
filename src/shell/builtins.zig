@@ -2824,7 +2824,9 @@ fn kindOf(sh: *Shell, name: Bytes, functions: bool) Kind {
     if (name.len == 0) return .none;
     if (sh.env.options.expand_aliases and sh.env.aliases.contains(name)) return .alias;
     if (keywords.has(name)) return .keyword;
-    if (functions and sh.env.functions.contains(name)) return .function;
+    // POSIX mode finds a special builtin before a function (execute_cmd.c).
+    const special = sh.env.options.posix and isSpecial(name) and !completion.disabled(sh, name);
+    if (functions and !special and sh.env.functions.contains(name)) return .function;
     // A builtin that `enable -n` turned off is not found, as bash's find_shell_builtin skips it.
     if (isBuiltin(name) and !completion.disabled(sh, name)) return .builtin;
     if (commandPath(sh, name) != null) return .file;

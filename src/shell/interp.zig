@@ -4377,12 +4377,12 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(argv.len > 0);
         const name = argv[0];
-        // bash finds a function before it looks at a slash in the name (execute_cmd.c).
-        if (options.functions) if (sh.env.functions.get(name)) |f| return sh.callFunction(
-            index,
-            f,
-            argv,
-        );
+        // bash finds a function before it looks at a slash in the name, but POSIX mode finds
+        // a special builtin first (execute_cmd.c).
+        const special = sh.env.options.posix and builtins.isSpecial(name) and
+            !completion.disabled(sh, name);
+        const function = if (options.functions and !special) sh.env.functions.get(name) else null;
+        if (function) |f| return sh.callFunction(index, f, argv);
         if (std.mem.findScalar(u8, name, '/') == null) {
             const on = !completion.disabled(sh, name);
             if (options.builtins and on) if (builtins.find(name)) |b| {
