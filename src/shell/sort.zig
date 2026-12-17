@@ -543,6 +543,12 @@ pub fn sort(sh: *Shell, argv: []const Bytes) Error!u8 {
         } else if (try option(sh, a, &o, argv, &i)) |status| return status;
     }
     if (o.files.items.len == 0) try o.files.append(a, "-");
+    if (o.check != 0 and o.files.items.len > 1) {
+        // GNU sort checks one file and names the first operand past it.
+        const fmt = "sort: extra operand '{s}' not allowed with -{c}\n";
+        try sh.write(2, try a.print(fmt, .{ o.files.items[1], o.check }));
+        return 2;
+    }
     const term: u8 = if (o.zero) 0 else '\n';
     var lines: std.ArrayList(Bytes) = .empty;
     for (o.files.items) |path| {
