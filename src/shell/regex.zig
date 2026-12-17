@@ -90,6 +90,8 @@ const Parser = struct {
     src: Bytes,
     i: u32 = 0,
     fold: bool,
+    /// `.` matches one UTF-8 character, as in a UTF-8 locale.
+    utf8: bool = false,
     sets: std.ArrayList(Set) = .empty,
     out: std.ArrayList(Tok) = .empty,
     ops: std.ArrayList(Tok) = .empty,
@@ -221,6 +223,32 @@ const Parser = struct {
         }
     }
 
+    /// Appends `.` in a UTF-8 locale as one operand: an ASCII byte, or a lead byte and its
+    /// continuation bytes. A byte outside a valid sequence matches nothing, as in glibc.
+    fn anyChar(p: *Parser) Error!void {
+        assert(p.i <= p.src.len);
+        assert(p.utf8);
+        if (p.operand) try p.pushOp(.cat);
+        // ASCII, continuation bytes, then the lead bytes of two, three and four bytes.
+        const ranges = [_][2]u8{
+            .{ 0x00, 0x7f }, .{ 0x80, 0xbf }, .{ 0xc2, 0xdf }, .{ 0xe0, 0xef }, .{ 0xf0, 0xf4 },
+        };
+        var ids: [ranges.len]Tok = undefined;
+        for (ranges, 0..) |r, k| {
+            var set: Set = .empty;
+            set.setRangeValue(.{ .start = r[0], .end = @as(u32, r[1]) + 1 }, true);
+            try p.sets.append(p.a, set);
+            ids[k] = .{ .set = @intCast(p.sets.items.len - 1) };
+        }
+        try p.out.append(p.a, ids[0]);
+        for (1..4) |width| {
+            try p.out.append(p.a, ids[width + 1]);
+            for (0..width) |_| try p.out.appendSlice(p.a, &.{ ids[1], .cat });
+            try p.out.append(p.a, .alt);
+        }
+        p.operand = true;
+    }
+
     fn postfix(p: *Parser, t: Tok) Error!void {
         assert(p.i <= p.src.len);
         assert(p.src.len <= max_len);
@@ -276,7 +304,7 @@ const Parser = struct {
                 '^' => try p.atom(.bol),
                 '$' => try p.atom(.eol),
                 // POSIX `.` without REG_NEWLINE matches a newline too.
-                '.' => try p.atom(try p.addSet(.full)),
+                '.' => if (p.utf8) try p.anyChar() else try p.atom(try p.addSet(.full)),
                 '[' => try p.atom(try p.bracket()),
                 '\\' => try p.atom(try p.escape()),
                 else => try p.atom(try p.single(c)),
@@ -480,7 +508,16 @@ fn generate(g: *Gen, toks: []const Tok) Error!Frag {
 /// Compiles an extended regular expression. `fold` ignores case.
 pub fn compile(a: Allocator, src: Bytes, fold: bool) Error!Regex {
     assert(src.len <= max_len);
-    var p: Parser = .{ .a = a, .src = src, .fold = fold };
+    return compileWith(a, src, .{ .fold = fold });
+}
+
+/// How `compileWith` reads an expression.
+pub const Options = struct { fold: bool = false, utf8: bool = false };
+
+/// Compiles an extended regular expression with a choice of case folding and locale.
+pub fn compileWith(a: Allocator, src: Bytes, options: Options) Error!Regex {
+    assert(src.len <= max_len);
+    var p: Parser = .{ .a = a, .src = src, .fold = options.fold, .utf8 = options.utf8 };
     try p.parse();
     try p.out.append(a, .{ .group = 0 });
     assert(p.out.items.len > 0);

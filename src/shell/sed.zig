@@ -145,7 +145,8 @@ const Parser = struct {
         const a = p.sh.alloc();
         const ere = if (p.o.extended) text else try regex.fromBasic(a, text);
         const translated = try escapes(a, ere, true);
-        const re = regex.compile(a, translated, fold) catch return error.Bad;
+        const options: regex.Options = .{ .fold = fold, .utf8 = utf8Locale(p.sh) };
+        const re = regex.compileWith(a, translated, options) catch return error.Bad;
         p.last_re = re;
         return re;
     }
@@ -189,6 +190,19 @@ const Parser = struct {
         return null;
     }
 };
+
+/// Whether the locale that LC_ALL, LC_CTYPE or LANG names, in that order, is UTF-8.
+fn utf8Locale(sh: *Shell) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
+    for ([_]Bytes{ "LC_ALL", "LC_CTYPE", "LANG" }) |name| {
+        const v = sh.scalar(name) orelse continue;
+        if (v.len == 0) continue;
+        return std.ascii.findIgnoreCase(v, "utf-8") != null or
+            std.ascii.findIgnoreCase(v, "utf8") != null;
+    }
+    return false;
+}
 
 fn bracketEnd(src: Bytes, open: u32) u32 {
     assert(src.len <= max_len);
