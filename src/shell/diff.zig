@@ -590,9 +590,13 @@ fn header(d: *Diff, names: [2]Bytes) Error!void {
     for (names, 0..) |name, k| {
         if (d.o.labels[k]) |label| {
             try d.out.print(d.a, "{s} {s}\n", .{ marks[k], label });
-        } else try d.out.print(d.a, "{s} {s}\t1970-01-01 00:00:00.000000000 +0000\n", .{
-            marks[k], name,
-        });
+        } else {
+            // The header shows each file's modification time, as GNU diff prints it.
+            const st = if (std.mem.eql(u8, name, "-")) null else d.sh.stat(d.a, name);
+            const ns: i64 = if (st) |r| r.meta.mtime else 0;
+            const when = try @import("meta.zig").fullTime(d.a, ns);
+            try d.out.print(d.a, "{s} {s}\t{s}\n", .{ marks[k], name, when });
+        }
     }
 }
 
