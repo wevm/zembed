@@ -2873,8 +2873,10 @@ pub const Shell = struct {
             sh.reportSyntax(p.kind, "`{s}'", .{std.mem.trimEnd(u8, text, "\n")});
         }
         sh.status = 2;
-        if (p.kind == .main and sh.env.options.interactive and sh.topLevel() and !f.eof) {
-            // An interactive shell drops the rest of the line and reads the next one.
+        const drops = sh.env.options.interactive and sh.topLevel() and !f.eof;
+        if (p.kind == .main and (drops or f.goes_on)) {
+            // An interactive shell drops the rest of the line and reads the next one, as
+            // any shell does after an error in a compound assignment.
             const src = p.parser.lex.src;
             var offset: u32 = 0;
             for (0..f.line) |_| {

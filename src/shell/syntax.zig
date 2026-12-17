@@ -101,6 +101,9 @@ pub const Failure = struct {
     /// The token closed a command substitution early, which bash names with the `)` it
     /// looked for.
     in_sub: bool = false,
+    /// The token sits in a compound assignment, after which bash's parser reads on from the
+    /// next line.
+    goes_on: bool = false,
 };
 
 fn isMeta(c: u8) bool {
@@ -882,6 +885,34 @@ fn declares(b: *const Block) bool {
 }
 
 /// Reports whether `prefix` is `NAME=`, `NAME+=` or `NAME[...]=`.
+/// Returns where an unquoted operator stands in the value of the compound assignment
+/// `word`, which bash's parse_compound_assignment refuses, or null.
+fn arrayOperator(word: Bytes, extglob: bool) ?u32 {
+    assert(word.len <= max_len);
+    const eq = std.mem.find(u8, word, "=(") orelse return null;
+    if (!assignment(word[0 .. eq + 1]) or word[word.len - 1] != ')') return null;
+    const end: u32 = @intCast(word.len - 1);
+    var i: u32 = @intCast(eq + 2);
+    while (i < end) {
+        const c = word[i];
+        const prev: u8 = word[i - 1];
+        const blank = prev == ' ' or prev == '\t' or prev == '\n' or prev == '(';
+        if (c == ' ' or c == '\t' or c == '\n') {
+            i += 1;
+        } else if (c == '#' and blank) {
+            i = @intCast(std.mem.findScalarPos(u8, word, i, '\n') orelse end);
+        } else if ((c == '<' or c == '>') and word[i + 1] == '(') {
+            i = balanced(word, i + 1) catch return null;
+        } else if (c == '(' and extglob and std.mem.findScalar(u8, "@!?*+", prev) != null) {
+            i = balanced(word, i) catch return null;
+        } else if (std.mem.findScalar(u8, "&;|<>()", c) != null) {
+            return i;
+        } else i = skipOne(word, i, false) catch return null;
+    }
+    assert(i >= end);
+    return null;
+}
+
 pub fn assignment(prefix: Bytes) bool {
     assert(prefix.len <= max_len);
     if (prefix.len < 2 or prefix[prefix.len - 1] != '=') return false;
@@ -1011,6 +1042,22 @@ pub const Parser = struct {
         return error.Syntax;
     }
 
+    /// Fails on the operator at `at` in the compound assignment `tok`.
+    fn failArray(p: *Parser, tok: Token, at: u32) Error {
+        assert(at < tok.text.len);
+        assert(tok.line > 0);
+        const rest = tok.text[at..];
+        var len: u32 = 1;
+        for (operators) |o| {
+            const n: u32 = @intCast(o.text.len);
+            if (std.mem.startsWith(u8, rest, o.text)) len = @max(len, n);
+        }
+        const line = tok.line + @as(u32, @intCast(std.mem.countScalar(u8, tok.text[0..at], '\n')));
+        const e = p.fail(.{ .tag = .word, .text = rest[0..len], .line = line });
+        p.failure.goes_on = true;
+        return e;
+    }
+
     /// Returns the next complete command list, or null at the end of input. On a syntax
     /// error, `failure` names the token.
     pub fn next(p: *Parser) Error!?[]const Command {
@@ -1094,6 +1141,7 @@ pub const Parser = struct {
                 if (!compoundAllowed(b.words.items, tok.text)) {
                     return p.fail(.{ .tag = .lparen, .text = "(", .line = tok.line });
                 }
+                if (arrayOperator(tok.text, p.extglob)) |at| return p.failArray(tok, at);
                 try b.words.append(p.arena, .{ .raw = tok.text, .line = tok.line });
                 assert(b.words.items.len > 0);
                 return true;
@@ -1328,6 +1376,7 @@ pub const Parser = struct {
         if (std.mem.eql(u8, t, "case")) return p.openCase(tok);
         if (std.mem.eql(u8, t, "function")) return p.openKeywordFunction(tok);
         if (std.mem.eql(u8, t, "[[")) return p.openCond(b, tok);
+        if (arrayOperator(t, p.extglob)) |at| return p.failArray(tok, at);
         b.building = true;
         try b.words.append(p.arena, .{ .raw = t, .line = tok.line });
         assert(b.words.items.len > 0);
