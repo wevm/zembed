@@ -226,7 +226,7 @@ pub fn neg(vm: *Vm, a: Int) Err!Value {
 pub fn shl(vm: *Vm, a: Int, n: u64) Err!Value {
     if (a.isZero()) return Value.small(0).?;
     if (n > max_bits or big.bitLen(a.mag) + n > max_bits) return vm.raiseMsg(.MemoryError, "");
-    const off = try newMag(vm, a.mag.len + n / 32 + 1, a.neg);
+    const off = try newMag(vm, a.mag.len + @as(usize, @intCast(n / 32)) + 1, a.neg);
     big.shl(vm.heap.limbs(off), a.mag, n);
     return finish(vm, off);
 }
@@ -523,7 +523,7 @@ pub fn writeBase(vm: *Vm, b: *text.Buf, v: Value, base: u8) Err!void {
         16 => 4,
         else => unreachable,
     };
-    const n = big.bitLen(i.mag) / bits + 2;
+    const n: usize = @intCast(big.bitLen(i.mag) / bits + 2);
     const out = vm.gpa.alloc(u8, n) catch return vm.raiseMsg(.MemoryError, "");
     defer vm.gpa.free(out);
     try b.add(big.toBase2k(out, i.mag, bits));

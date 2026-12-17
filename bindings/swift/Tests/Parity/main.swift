@@ -341,6 +341,12 @@ case "--declarations": try declarations()
 case "--sources": try await sources(rest.first ?? "")
 case "--rules": try await rules()
 case "--busy": try await busy()
+case "--python":
+  // Python reads and writes the seeded file with `x` on stdin.
+  let sandbox = try Sandbox.create(
+    Create(tools: [fs(), python()], files: [("/work/data.txt", Array("3\n4\n".utf8))]))
+  let result = try sandbox.py.exec(rest.first ?? "", stdin: "x")
+  write("\(result.exitCode)|\(result.stdout)|\(result.stderr)")
 default:
   let sandbox = try Sandbox.create()
   guard let second = rest.first else { throw ParityError("missing slice") }

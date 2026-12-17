@@ -24,7 +24,7 @@ const C = vm_mod.C;
 const F = vm_mod.F;
 
 /// Library modules written in Python and built into the machine, from `lib/<name>.py`.
-const library_names = [_][]const u8{ "array", "collections", "errno", "gc", "heapq", "io", "math", "string", "struct", "types" };
+const library_names = [_][]const u8{ "array", "collections", "errno", "gc", "heapq", "io", "math", "os", "posixpath", "string", "struct", "types" };
 
 const library = blk: {
     var out: [library_names.len]struct { name: []const u8, source: []const u8 } = undefined;

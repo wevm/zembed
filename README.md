@@ -165,9 +165,9 @@ console.log(result.output) // [{ type: 'text', text: 'https://zembed.sh/docs' }]
 | [Custom tools](#custom-tools) | Expose application actions | 🔌 |
 | [Network](#network) | Let scripts fetch from granted hosts | 🔌 |
 | [Shell](#shell) | Run commands in a virtual shell | 🔌 |
-| [Python](#python) | Run code | 🚧 |
+| [Python](#python) | Run Python on the private files | 🔌 |
 
-✅ Included by default · 🔌 Register in the application · 🚧 Planned
+✅ Included by default · 🔌 Register in the application
 
 ### JavaScript
 
@@ -354,7 +354,20 @@ Guides: [shell](https://zembed.sh/docs/shell)
 
 ### Python
 
-**Planned.** The sandbox will run Python code, without a host Python installation.
+Sources run on the private files as `python -c` runs them in CPython 3.14, with Zembed's own interpreter. `open` and `os` reach only the view's files, and guests run Python through `tools.py.exec`.
+
+```ts
+import { Sandbox } from 'zembed'
+import { python } from 'zembed/tools'
+
+await using sandbox = await Sandbox.create({ tools: [python()] })
+
+// Sum the squares from 1 to 10.
+const result = await sandbox.py.exec('print(sum(n * n for n in range(1, 11)))')
+console.log(result.stdout) // '385\n'
+```
+
+Guides: [Python](https://zembed.sh/docs/python)
 
 ---
 

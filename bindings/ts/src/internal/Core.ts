@@ -12,6 +12,8 @@ export type Selection = {
   readonly intl: boolean
   /** 0 for esnext, 1 for web and 2 for node. */
   readonly lib: number
+  /** Python, in a module that also carries the shell. */
+  readonly python: boolean
   /** The shell and its utilities. */
   readonly shell: boolean
 }
@@ -71,6 +73,7 @@ export type Exports = {
     out: number,
   ): number
   zembed_sandbox_sh(view: number, source: number, out: number): number
+  zembed_sandbox_py(view: number, source: number, options: number, out: number): number
   zembed_sandbox_exec(view: number, source: number, options: number, out: number): number
   zembed_sandbox_invoke(view: number, name: number, input: number, out: number): number
   zembed_sandbox_spawn(view: number, source: number, options: number, out: number): number
@@ -107,12 +110,13 @@ export function statusOf(status: number): Status {
 /** The file of the module a selection names. */
 export function file(selection: Selection) {
   const lib = ['', '-web', '-node'][selection.lib]
-  return `zembed-core${lib}${selection.intl ? '-intl' : ''}${selection.shell ? '-sh' : ''}.wasm`
+  const interpreters = selection.python ? '-py' : selection.shell ? '-sh' : ''
+  return `zembed-core${lib}${selection.intl ? '-intl' : ''}${interpreters}.wasm`
 }
 
 /** Fetches and compiles one packaged module, without importing Node APIs in a browser. */
 // The one module-scope cache, a departure from the rule that keeps only constants at module
-// scope. It holds at most one compiled module per file, twelve in all, and no sandbox state,
+// scope. It holds at most one compiled module per file, eighteen in all, and no sandbox state,
 // so every sandbox and `prefetch` share each download and compilation.
 const compiled = new Map<string, Promise<WebAssembly.Module>>()
 

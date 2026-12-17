@@ -537,6 +537,141 @@ test "sh: reports failed commands as bash does" {
     try expectError(error.Unsupported, Sandbox.create(gpa, io, .{ .store = &store, .tools = &.{sdk.sh()} }));
 }
 
+fn expectPython(view: Sandbox.Python, source: []const u8, code: u8, stdout: []const u8, stderr: []const u8) !void {
+    var result = try view.exec(source, .{});
+    defer result.deinit();
+    try expectEqualStrings(stdout, result.stdout);
+    try expectEqualStrings(stderr, result.stderr);
+    try expectEqual(code, result.exit_code);
+}
+
+test "py: runs on the files JavaScript and the shell see" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
+        .files = &.{.{ .path = "/work/names", .data = "Zoe\nAda\n" }},
+    });
+    defer box.deinit();
+    try expectEqual(3, box.capabilities.languages.len);
+    try expectEqualStrings("py", box.capabilities.languages[2]);
+    // A relative path starts at /work, and the shell reads what Python wrote.
+    try expectPython(box.py, "open('sorted', 'w').write(''.join(sorted(open('names'))))", 0, "", "");
+    try expectScript(box.sh, "cat /work/sorted", 0, "Ada\nZoe\n", "");
+    try host.expectRun(box.js, "await tools.fs.appendFile('sorted', 'Bo\\n'); text('ok')", "ok");
+    try expectPython(box.py, "import os\nprint(os.listdir('.'), open('sorted').read().split())", 0, "['names', 'sorted'] ['Ada', 'Zoe', 'Bo']\n", "");
+    // An uncaught exception prints its traceback and exits 1, as `python -c` does.
+    try expectPython(box.py, "print('a')\n1/0", 1, "a\n",
+        \\Traceback (most recent call last):
+        \\  File "<string>", line 2, in <module>
+        \\ZeroDivisionError: division by zero
+        \\
+    );
+    try expectPython(box.py, "import sys\nsys.exit(3)", 3, "", "");
+    var piped = try box.py.exec("import sys\nprint(sys.argv, sys.stdin.read().upper())", .{ .stdin = "hi", .argv = &.{"x"} });
+    defer piped.deinit();
+    try expectEqualStrings("['-c', 'x'] HI\n", piped.stdout);
+    // Fifteen arguments follow `-c`, and a sixteenth refuses before the run starts.
+    const many: [16][]const u8 = @splat("a");
+    var full = try box.py.exec("import sys\nprint(len(sys.argv))", .{ .argv = many[0..15] });
+    defer full.deinit();
+    try expectEqualStrings("16\n", full.stdout);
+    try expectError(error.Unsupported, box.py.exec("print(1)", .{ .argv = &many }));
+}
+
+test "py: checks file grants at each call" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.fs(.{}), sdk.python() },
+        .files = &.{
+            .{ .path = "/work/log", .data = "" },
+            .{ .path = "/work/secret/key", .data = "k" },
+        },
+    });
+    defer box.deinit();
+    // A narrower view loses the secret, so the read raises and the next write lands.
+    const narrow = try box.scope(.{ .permissions = .{ .read = &.{"/work/log"}, .write = &.{"/work"} } });
+    const probe =
+        \\try:
+        \\    open('secret/key')
+        \\except PermissionError as e:
+        \\    print(e)
+        \\open('log', 'a').write('B')
+    ;
+    try expectPython(narrow.py, probe, 0, "[Errno 13] Permission denied: 'secret/key'\n", "");
+    var buf: [4]u8 = undefined;
+    try expectEqualStrings("B", try box.fs.readFile(.{ .path = "log", .buffer = &buf }));
+    try expectPython(box.py, "print(open('secret/key').read())", 0, "k\n", "");
+    try expectPython(box.py, "open('/etc/passwd')", 1, "",
+        \\Traceback (most recent call last):
+        \\  File "<string>", line 1, in <module>
+        \\PermissionError: [Errno 13] Permission denied: '/etc/passwd'
+        \\
+    );
+    // Without fs a source computes but names no file. Without py it cannot run.
+    const compute = try box.scope(.{ .tools = &.{"py"} });
+    try expectPython(compute.py, "print(sum(range(10)))", 0, "45\n", "");
+    try expectPython(compute.py, "import os\nprint(os.path.exists('log'))", 0, "False\n", "");
+    const files = try box.scope(.{ .tools = &.{"fs"} });
+    try expectEqual(0, files.capabilities.languages.len);
+    try expectError(error.Denied, files.py.exec("print(1)", .{}));
+    // A view's fuel limit stops a loop that never ends.
+    const short = try box.scope(.{ .limits = .{ .fuel = 1_000_000 } });
+    try expectError(error.Limit, short.py.exec("while True: pass", .{}));
+    // Guests see `py.exec` in the declarations of a view that grants it.
+    const text = try compute.declarations(gpa);
+    defer gpa.free(text);
+    try expect(std.mem.find(u8, text, "  py: {") != null);
+    try expect(std.mem.find(u8, text, "  js: {") == null);
+    // A stored volume publishes through its owner, which a source would bypass.
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    try expectError(error.Unsupported, Sandbox.create(gpa, io, .{ .store = &store, .tools = &.{sdk.python()} }));
+}
+
+test "py: guests run Python with their own view" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.python() },
+        .files = &.{.{ .path = "/work/prices.csv", .data = "apple,3\npear,5\n" }},
+    });
+    defer box.deinit();
+    const source =
+        \\const run = await tools.py.exec(
+        \\  "print(sum(int(r.split(',')[1]) for r in open('prices.csv')))")
+        \\text(JSON.stringify(run))
+    ;
+    try host.expectRun(box.js, source, "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"8\\n\"}");
+    try host.expectRun(box.js, "const r = await tools.py.exec('print(input())', { stdin: 'hi' }); text(r.stdout)", "hi\n");
+    // A view without py denies the call.
+    const js_only = try box.scope(.{ .tools = &.{ "js", "fs" } });
+    var diag = sdk.Diagnostics.init(gpa);
+    defer diag.deinit();
+    try expectExecError(error.Denied, js_only.js.exec("await tools.py.exec('print(1)')", .{
+        .diagnostics = &diag,
+    }));
+    try expectEqualStrings("py.exec", diag.tool.?);
+}
+
+test "py: close ends a run between slices" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.fs(.{}), sdk.python() } });
+    defer box.deinit();
+    var active = try io.concurrent(Sandbox.Python.exec, .{
+        box.py, "open('started', 'w').close()\nwhile True: pass", Sandbox.Python.Input{},
+    });
+    defer if (active.cancel(io)) |result| {
+        var owned = result;
+        owned.deinit();
+    } else |_| {};
+    // The run releases the owner between slices, so the host reads the file it wrote.
+    var buf: [1]u8 = undefined;
+    var tries: u32 = 0;
+    while (box.fs.readFile(.{ .path = "started", .buffer = &buf })) |_| break else |err| {
+        try expectEqual(error.NotFound, err);
+        tries += 1;
+        try expect(tries < 100_000_000);
+    }
+    box.close();
+    try expectError(error.Closed, active.await(io));
+    try expectError(error.Closed, box.py.exec("print(1)", .{}));
+}
+
 test "registration: grants the named tool and nothing else" {
     var box = try Sandbox.create(gpa, io, .{
         .tools = &.{sdk.tool(.{

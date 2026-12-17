@@ -109,6 +109,7 @@ unsafe extern "C" {
         out: *mut Buf,
     ) -> i32;
     fn zembed_sandbox_sh(view: *mut c_void, source: Str, out: *mut Buf) -> i32;
+    fn zembed_sandbox_py(view: *mut c_void, source: Str, options: Str, out: *mut Buf) -> i32;
     fn zembed_sandbox_exec(
         view: *mut c_void,
         source: Str,
@@ -675,6 +676,21 @@ impl Handle {
         // SAFETY: The handle is live, and the source outlives the call.
         let (code, out) =
             filled(|out| unsafe { zembed_sandbox_sh(self.ptr(), Str::of(source.as_bytes()), out) });
+        check(code)?;
+        Ok(json(&out))
+    }
+
+    pub(crate) fn py(&self, source: &str, options: &str) -> Result<Value, HostError> {
+        let _steps = self.owner.lock();
+        // SAFETY: The handle is live, and the source and options outlive the call.
+        let (code, out) = filled(|out| unsafe {
+            zembed_sandbox_py(
+                self.ptr(),
+                Str::of(source.as_bytes()),
+                Str::of(options.as_bytes()),
+                out,
+            )
+        });
         check(code)?;
         Ok(json(&out))
     }

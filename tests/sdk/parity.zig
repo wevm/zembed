@@ -7,6 +7,7 @@ pub fn main(init: std.process.Init) !void {
     const args = try init.minimal.args.toSlice(arena);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--sources")) return sources(init, args[2]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--fresh")) return fresh(init, args[2]);
+    if (args.len == 3 and std.mem.eql(u8, args[1], "--python")) return python(init, args[2]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--lib")) return library(init, args[2..]);
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--image-build")) return buildImage(init, args[2..]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--image-run")) return runImage(init, args[2]);
@@ -249,6 +250,21 @@ fn fresh(init: std.process.Init, source: []const u8) !void {
     defer run.deinit();
     for (run.output) |item| try out.print("text:{s}", .{item.text});
     try out.flush();
+}
+
+// Python reads and writes the seeded file with `x` on stdin and prints `code|stdout|stderr`.
+fn python(init: std.process.Init, source: []const u8) !void {
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{ sdk.fs(.{}), sdk.python() },
+        .files = &.{.{ .path = "/work/data.txt", .data = "3\n4\n" }},
+    });
+    defer box.deinit();
+    var result = try box.py.exec(source, .{ .stdin = "x" });
+    defer result.deinit();
+    var buffer: [4096]u8 = undefined;
+    var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
+    try stdout.interface.print("{d}|{s}|{s}", .{ result.exit_code, result.stdout, result.stderr });
+    try stdout.interface.flush();
 }
 
 // Decode comma-separated `name:hex` pairs into the cell's byte handles.

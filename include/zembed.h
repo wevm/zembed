@@ -154,6 +154,7 @@
 #define ZEMBED_MAX_REDIRECTS 5ull
 #define ZEMBED_MAX_BODY_BYTES 1048576ull
 #define ZEMBED_MAX_RUN_NAME 255ull
+#define ZEMBED_MAX_PYTHON_ARGV 15ull
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -209,6 +210,8 @@ int32_t zembed_sandbox_fs(zembed_sandbox *view, zembed_str action, zembed_str in
 int32_t zembed_sandbox_net(zembed_sandbox *sandbox, zembed_str action, zembed_str input, zembed_buf *out);
 int32_t zembed_sandbox_fs_bytes(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_str data, zembed_buf *out);
 int32_t zembed_sandbox_sh(zembed_sandbox *view, zembed_str source, zembed_buf *out);
+// Runs Python as `python -c`. `options` is JSON {"stdin", "argv"}, both optional, or empty.
+int32_t zembed_sandbox_py(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_buf *out);
 int32_t zembed_sandbox_exec(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);
 int32_t zembed_sandbox_invoke(zembed_sandbox *view, zembed_str name, zembed_str input, zembed_job **out);
 int32_t zembed_sandbox_spawn(zembed_sandbox *sandbox, zembed_str source, zembed_str options, zembed_job **out);

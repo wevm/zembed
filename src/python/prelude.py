@@ -3381,3 +3381,284 @@ for _n, _f in (("insert", _ba_insert), ("remove", _ba_remove), ("reverse", _ba_r
                ("__rmul__", _ba_mul), ("__imul__", _ba_imul)):
     if _n not in bytearray.__dict__:
         _native.class_dict_set(bytearray, _n, _f)
+
+
+# Files. Paths resolve against the working directory here, and the natives take absolute
+# paths. A native returns an errno as an int, which `_fs` raises as the matching OSError.
+
+_ERRNO_TEXT = {2: "No such file or directory", 12: "Cannot allocate memory", 13: "Permission denied",
+               17: "File exists", 20: "Not a directory", 21: "Is a directory", 22: "Invalid argument",
+               28: "No space left on device", 39: "Directory not empty"}
+_cwd = [_native.getcwd()]
+
+
+def _fs(r, path, path2=None):
+    if type(r) is int:
+        if path2 is None:
+            raise OSError(r, _ERRNO_TEXT.get(r, "Unknown error"), path)
+        raise OSError(r, _ERRNO_TEXT.get(r, "Unknown error"), path, None, path2)
+    return r
+
+
+def _fspath(p):
+    if isinstance(p, (str, bytes)):
+        return p.decode() if isinstance(p, bytes) else p
+    f = _lookup(type(p), "__fspath__", _MISSING)
+    if f is _MISSING:
+        raise TypeError("expected str, bytes or os.PathLike object, not %s" % _tname(p))
+    r = _call_dunder(f, p)
+    if not isinstance(r, (str, bytes)):
+        raise TypeError("expected %s.__fspath__() to return str or bytes, not %s" % (_tname(p), _tname(r)))
+    return r.decode() if isinstance(r, bytes) else r
+
+
+def _abspath(p):
+    p = _fspath(p)
+    if not p.startswith("/"):
+        p = _cwd[0].rstrip("/") + "/" + p
+    out = []
+    for part in p.split("/"):
+        if part == "" or part == ".":
+            continue
+        if part == "..":
+            if out:
+                out.pop()
+            continue
+        out.append(part)
+    return "/" + "/".join(out)
+
+
+class _File:
+    def __init__(self, path, mode, binary, encoding, errors, newline):
+        self.name = path
+        self.mode = mode
+        self._binary = binary
+        self._encoding = encoding or "utf-8"
+        self._errors = errors or "strict"
+        self._newline = newline
+        self._full = _abspath(path)
+        self._readable = "r" in mode or "+" in mode
+        self._writable = "w" in mode or "a" in mode or "x" in mode or "+" in mode
+        self._append = "a" in mode
+        self._closed = False
+        if "r" in mode:
+            data = _fs(_native.file_read(self._full), path)
+        else:
+            if "x" in mode and type(_native.file_stat(self._full)) is not int:
+                raise FileExistsError(17, "File exists", path)
+            if self._append:
+                st = _native.file_stat(self._full)
+                if type(st) is not int and st[0]:
+                    raise IsADirectoryError(21, "Is a directory", path)
+                if type(st) is int:
+                    _fs(_native.file_write(self._full, b"", True), path)
+                    data = b""
+                else:
+                    data = _fs(_native.file_read(self._full), path)
+            else:
+                _fs(_native.file_write(self._full, b"", False), path)
+                data = b""
+        self._data = data if binary else self._decode(data)
+        self._pos = 0
+
+    def _decode(self, data):
+        s = data.decode(self._encoding, self._errors)
+        if self._newline is None:
+            s = s.replace("\r\n", "\n").replace("\r", "\n")
+        return s
+
+    def _check(self):
+        if self._closed:
+            raise ValueError("I/O operation on closed file.")
+
+    def _check_read(self):
+        self._check()
+        if not self._readable:
+            raise _io_unsupported("not readable")
+
+    def _check_write(self):
+        self._check()
+        if not self._writable:
+            raise _io_unsupported("not writable")
+
+    @property
+    def closed(self):
+        return self._closed
+
+    @property
+    def encoding(self):
+        return None if self._binary else self._encoding
+
+    def readable(self):
+        self._check()
+        return self._readable
+
+    def writable(self):
+        self._check()
+        return self._writable
+
+    def seekable(self):
+        self._check()
+        return True
+
+    def isatty(self):
+        self._check()
+        return False
+
+    def fileno(self):
+        raise _io_unsupported("fileno")
+
+    def read(self, size=-1):
+        self._check_read()
+        if size is None or size < 0:
+            r = self._data[self._pos:]
+        else:
+            r = self._data[self._pos:self._pos + size]
+        self._pos += len(r)
+        return r
+
+    def readline(self, size=-1):
+        self._check_read()
+        nl = b"\n" if self._binary else "\n"
+        i = self._data.find(nl, self._pos)
+        end = len(self._data) if i < 0 else i + 1
+        if size is not None and size >= 0:
+            end = min(end, self._pos + size)
+        r = self._data[self._pos:end]
+        self._pos = end
+        return r
+
+    def readlines(self, hint=-1):
+        out = []
+        total = 0
+        while True:
+            line = self.readline()
+            if not line:
+                return out
+            out.append(line)
+            total += len(line)
+            if 0 < hint <= total:
+                return out
+
+    def __iter__(self):
+        self._check()
+        return self
+
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+
+    def write(self, s):
+        # Each write reaches the volume at once, so a file that is never closed keeps its data.
+        # A write at the end appends only its bytes, and one inside the file rewrites it.
+        self._check_write()
+        if self._binary:
+            if isinstance(s, str):
+                raise TypeError("a bytes-like object is required, not 'str'")
+            s = bytes(s)
+        elif not isinstance(s, str):
+            raise TypeError("write() argument must be str, not %s" % _tname(s))
+        if self._append:
+            self._pos = len(self._data)
+        if self._pos == len(self._data):
+            _fs(_native.file_write(self._full, self._encode(s), True), self.name)
+            self._data += s
+            self._pos += len(s)
+            return len(s)
+        d = self._data
+        if self._pos > len(d):
+            d = d + ((b"\0" if self._binary else "\0") * (self._pos - len(d)))
+        self._data = d[:self._pos] + s + d[self._pos + len(s):]
+        self._pos += len(s)
+        self._rewrite()
+        return len(s)
+
+    def _encode(self, s):
+        return s if self._binary else s.encode(self._encoding, self._errors)
+
+    def _rewrite(self):
+        _fs(_native.file_write(self._full, self._encode(self._data), False), self.name)
+
+    def writelines(self, lines):
+        for line in lines:
+            self.write(line)
+
+    def seek(self, pos, whence=0):
+        self._check()
+        if whence == 0:
+            if pos < 0:
+                raise ValueError("negative seek position %d" % pos)
+            self._pos = pos
+        elif whence == 1:
+            self._pos = max(0, self._pos + pos)
+        elif whence == 2:
+            self._pos = max(0, len(self._data) + pos)
+        else:
+            raise ValueError("invalid whence (%d, should be 0, 1 or 2)" % whence)
+        return self._pos
+
+    def tell(self):
+        self._check()
+        return self._pos
+
+    def truncate(self, size=None):
+        self._check_write()
+        if size is None:
+            size = self._pos
+        self._data = self._data[:size]
+        self._rewrite()
+        return size
+
+    def flush(self):
+        self._check()
+
+    def close(self):
+        if not self._closed:
+            self._closed = True
+
+    def __enter__(self):
+        self._check()
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+    def __del__(self):
+        pass
+
+    def __repr__(self):
+        if self._binary:
+            kind = "_io.BufferedReader" if self.mode == "rb" else "_io.BufferedWriter" if "+" not in self.mode else "_io.BufferedRandom"
+            return "<%s name=%r>" % (kind, self.name)
+        return "<_io.TextIOWrapper name=%r mode=%r encoding=%r>" % (self.name, self.mode, self._encoding)
+
+
+def _io_unsupported(msg):
+    import io
+    return io.UnsupportedOperation(msg)
+
+
+def open(file, mode="r", buffering=-1, encoding=None, errors=None, newline=None, closefd=True, opener=None):
+    if not isinstance(mode, str):
+        raise TypeError("open() argument 'mode' must be str, not %s" % _tname(mode))
+    kinds = [c for c in mode if c in "rwax"]
+    if len(kinds) != 1 or any(c not in "rwaxbt+" for c in mode) or len(set(mode)) != len(mode):
+        raise ValueError("invalid mode: '%s'" % mode)
+    binary = "b" in mode
+    if binary and "t" in mode:
+        raise ValueError("can't have text and binary mode at once")
+    if binary and encoding is not None:
+        raise ValueError("binary mode doesn't take an encoding argument")
+    if isinstance(file, int):
+        raise OSError(9, "Bad file descriptor")
+    path = _fspath(file)
+    return _File(path, mode.replace("t", ""), binary, encoding, errors, newline)
+
+
+_B.open = open
+_native.fs = _fs
+_native.abspath = _abspath
+_native.fspath = _fspath
+_native.cwd = _cwd

@@ -1504,3 +1504,155 @@ fn shell_installs_alone_and_refuses_a_store() -> Result<(), sandbox::HostError> 
     assert!(matches!(stored, Err(sandbox::HostError::Unsupported)));
     Ok(())
 }
+
+fn python(view: &sandbox::View, source: &str) -> Result<sandbox::PythonResult, sandbox::HostError> {
+    view.py.exec(source, &sandbox::PythonOptions::default())
+}
+
+#[test]
+fn python_runs_on_the_files_javascript_and_the_shell_see() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::create(
+        sandbox::Create::default()
+            .tools(vec![
+                sandbox::javascript(),
+                sandbox::fs(),
+                sandbox::sh(),
+                sandbox::python(),
+            ])
+            .files(vec![("/work/names".into(), b"Zoe\nAda\n".to_vec())]),
+    )?;
+    assert_eq!(owner.capabilities().languages, ["js", "sh", "py"]);
+    // A relative path starts at /work, and the shell reads what Python wrote.
+    let sorted = python(
+        &owner,
+        "open('sorted', 'w').write(''.join(sorted(open('names'))))",
+    )?;
+    assert_eq!((sorted.exit_code, sorted.stdout.as_str()), (0, ""));
+    assert_eq!(script(&owner, "cat /work/sorted")?.stdout, "Ada\nZoe\n");
+    wait(
+        owner
+            .js
+            .exec("await tools.fs.appendFile('sorted', 'Bo\\n')"),
+    )
+    .map_err(|_| sandbox::HostError::Storage)?;
+    assert_eq!(
+        python(
+            &owner,
+            "import os\nprint(os.listdir('.'), open('sorted').read().split())"
+        )?
+        .stdout,
+        "['names', 'sorted'] ['Ada', 'Zoe', 'Bo']\n"
+    );
+    // An uncaught exception prints its traceback and exits 1, as `python -c` does.
+    assert_eq!(
+        python(&owner, "print('a')\n1/0")?,
+        sandbox::PythonResult {
+            exit_code: 1,
+            stdout: "a\n".into(),
+            stderr: "Traceback (most recent call last):\n  File \"<string>\", line 2, in \
+                     <module>\nZeroDivisionError: division by zero\n"
+                .into(),
+        }
+    );
+    assert_eq!(python(&owner, "import sys\nsys.exit(3)")?.exit_code, 3);
+    let piped = owner.py.exec(
+        "import sys\nprint(sys.argv, sys.stdin.read().upper())",
+        &sandbox::PythonOptions::default()
+            .stdin("hi")
+            .argv(vec!["x".into()]),
+    )?;
+    assert_eq!(piped.stdout, "['-c', 'x'] HI\n");
+    Ok(())
+}
+
+#[test]
+fn python_checks_file_grants_at_each_call() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::create(
+        sandbox::Create::default()
+            .tools(vec![sandbox::fs(), sandbox::python()])
+            .files(vec![
+                ("/work/log".into(), Vec::new()),
+                ("/work/secret/key".into(), b"k".to_vec()),
+            ]),
+    )?;
+    // A narrower view loses the secret, so the read raises and the next write lands.
+    let narrow = owner.scope(sandbox::Scope {
+        permissions: Some(sandbox::files::Permissions {
+            read: Some(vec!["/work/log".into()]),
+            write: Some(vec!["/work".into()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    let probe = "try:\n    open('secret/key')\nexcept PermissionError as e:\n    print(e)\n\
+                 open('log', 'a').write('B')";
+    assert_eq!(
+        python(&narrow, probe)?.stdout,
+        "[Errno 13] Permission denied: 'secret/key'\n"
+    );
+    assert_eq!(owner.fs.read_file(b"log", None)?, b"B");
+    assert_eq!(
+        python(&owner, "print(open('secret/key').read())")?.stdout,
+        "k\n"
+    );
+    // Without fs a source computes but names no file. Without py it cannot run.
+    let compute = owner.scope(sandbox::Scope::default().tools(vec!["py".into()]))?;
+    assert_eq!(python(&compute, "print(sum(range(10)))")?.stdout, "45\n");
+    assert_eq!(
+        python(&compute, "import os\nprint(os.path.exists('log'))")?.stdout,
+        "False\n"
+    );
+    let files = owner.scope(sandbox::Scope::default().tools(vec!["fs".into()]))?;
+    assert_eq!(files.capabilities().languages, Vec::<String>::new());
+    assert_eq!(
+        python(&files, "print(1)").err(),
+        Some(sandbox::HostError::Denied)
+    );
+    // A view's fuel limit stops a loop that never ends.
+    let short = owner.scope(sandbox::Scope::default().fuel(1_000_000))?;
+    assert_eq!(
+        python(&short, "while True: pass").err(),
+        Some(sandbox::HostError::Limit)
+    );
+    // A revoked view runs nothing, and a stored volume refuses Python.
+    narrow.revoke();
+    assert_eq!(
+        python(&narrow, "print(1)").err(),
+        Some(sandbox::HostError::Closed)
+    );
+    let stored = Sandbox::create(sandbox::Create {
+        store: Some(sandbox::Store::memory()?),
+        tools: vec![sandbox::python()],
+        ..Default::default()
+    });
+    assert!(matches!(stored, Err(sandbox::HostError::Unsupported)));
+    Ok(())
+}
+
+#[test]
+fn python_serves_guests_through_tools_py_exec() -> Result<(), sandbox::HostError> {
+    let owner = Sandbox::create(
+        sandbox::Create::default()
+            .tools(vec![
+                sandbox::javascript(),
+                sandbox::fs(),
+                sandbox::python(),
+            ])
+            .files(vec![(
+                "/work/prices.csv".into(),
+                b"apple,3\npear,5\n".to_vec(),
+            )]),
+    )?;
+    assert!(owner.declarations()?.contains("  py: {"));
+    let source = "const r = await tools.py.exec(\"print(sum(int(l.split(',')[1]) for l in \
+                  open('prices.csv')))\")\ntext(JSON.stringify(r))";
+    assert_eq!(
+        wait(owner.js.exec(source))
+            .map_err(|_| sandbox::HostError::Storage)?
+            .output,
+        [Output::Text(
+            "{\"exitCode\":0,\"stderr\":\"\",\"stdout\":\"8\\n\"}".into()
+        )]
+    );
+    Ok(())
+}

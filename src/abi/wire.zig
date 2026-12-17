@@ -139,6 +139,7 @@ fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
         .backend = if (item.backend) hooks.backend orelse return error.Unsupported else null,
     });
     if (eql(u8, item.type, "sh")) return sdk.sh();
+    if (eql(u8, item.type, "py")) return sdk.python();
     if (eql(u8, item.type, "network")) return sdk.network(.{ .send = hooks.send });
     if (!eql(u8, item.type, "tool")) return error.Unsupported;
     // The core marks a whole tool synchronous, so its actions agree or the tool fails.

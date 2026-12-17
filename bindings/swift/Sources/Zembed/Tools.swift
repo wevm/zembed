@@ -90,12 +90,14 @@ struct ActionSpec: Sendable {
   var sync: SyncHandler? = nil
 }
 
-/// A tool a sandbox registers: JavaScript, files, the shell, the network or custom actions.
+/// A tool a sandbox registers: JavaScript, files, the shell, Python, the network or custom
+/// actions.
 public struct Tool: Sendable {
   enum Kind: Sendable {
     case javascript(JavaScriptOptions)
     case fs(root: String?, backend: (any Backend)?)
     case sh
+    case py
     case network(Transport)
     case custom(name: String, actions: [ActionSpec])
   }
@@ -164,6 +166,7 @@ public struct Tool: Sendable {
       if let root { fields["root"] = .string(root) }
       return .object(fields)
     case .sh: return ["type": "sh"]
+    case .py: return ["type": "py"]
     case .network: return ["type": "network"]
     case .custom(let name, let actions):
       return [
@@ -206,6 +209,12 @@ public func fs(root: String? = nil, backend: (any Backend)? = nil) -> Tool {
 /// The shell, which runs scripts on the private files.
 public func sh() -> Tool {
   Tool(kind: .sh)
+}
+
+/// Python, which runs sources on the private files and serves guests as `tools.py.exec`.
+/// Creation rejects it with a store.
+public func python() -> Tool {
+  Tool(kind: .py)
 }
 
 /// Guest `fetch` through `transport`, checked against the sandbox's `net` grant at every hop.

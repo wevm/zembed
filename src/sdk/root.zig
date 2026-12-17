@@ -4,6 +4,7 @@ const std = @import("std");
 const backend = @import("backend");
 const volume = @import("files");
 const shell = @import("shell");
+const sdk_python = @import("python.zig");
 const guest = @import("guest_files.zig").Guest(Sandbox.Files);
 const net = @import("net.zig");
 /// Network receipts beside private files. The Rust bridge reuses it for its own hosts.
@@ -2462,6 +2463,13 @@ pub fn sh() Sandbox.Tool {
     return .sh;
 }
 
+/// Install Python. A source reaches files only with `fs` in its view, through the same volume
+/// the host, JavaScript and the shell use. A core built without Python, and a sandbox with a
+/// store, refuse it with `error.Unsupported`.
+pub fn python() Sandbox.Tool {
+    return .py;
+}
+
 /// A machine owns its tools. Only the owner can create sessions and restore snapshots.
 /// Close requests cancellation. Await active calls before deinit, which invalidates all borrows.
 pub const Sandbox = struct {
@@ -2470,6 +2478,7 @@ pub const Sandbox = struct {
     js: *const JavaScript,
     fs: Files,
     sh: Shell,
+    py: Python,
     /// The network receipts of named runs on a stored sandbox (specs/core/007-takeover).
     net: Net,
     capabilities: Capabilities,
@@ -2620,6 +2629,7 @@ pub const Sandbox = struct {
         js: JavaScriptOptions,
         fs: Filesystem,
         sh,
+        py,
         net: Network,
         custom: Custom,
     };
@@ -2859,8 +2869,8 @@ pub const Sandbox = struct {
             if (entry != .custom) continue;
             const spec = entry.custom;
             if (!validName(spec.name) or spec.actions.len == 0 or contains(&.{
-                "js",           "fs", "sh",     "net",    "scope", "close", "capabilities",
-                "declarations", "id", "invoke", "revoke",
+                "js",           "fs",           "sh", "py",     "net",    "scope", "close",
+                "capabilities", "declarations", "id", "invoke", "revoke",
             }, spec.name) or contains(names.items, spec.name)) return error.Unsupported;
             const name = try gpa.dupe(u8, spec.name);
             const actions = try gpa.dupe(Action, spec.actions);
@@ -2914,6 +2924,7 @@ pub const Sandbox = struct {
         var fs_root: []const u8 = "/work";
         var transport: ?Network = null;
         var has_shell = false;
+        var has_python = false;
         for (options.tools) |entry| switch (entry) {
             .js => |opts| if (js != null) return error.Unsupported else {
                 js = opts;
@@ -2930,6 +2941,9 @@ pub const Sandbox = struct {
             .sh => if (has_shell or @hasDecl(shell, "unavailable")) return error.Unsupported else {
                 has_shell = true;
             },
+            .py => if (has_python or !sdk_python.available) return error.Unsupported else {
+                has_python = true;
+            },
             .custom => {},
         };
         const allowed = if (options.permissions) |p| p.net orelse &.{} else &.{};
@@ -2942,7 +2956,7 @@ pub const Sandbox = struct {
         if (!files and (options.files.len != 0 or options.store != null)) return error.Unsupported;
         if (external != null and options.store != null) return error.Unsupported;
         // A stored volume publishes each commit through its owner, which a script would bypass.
-        if (has_shell and options.store != null) return error.Unsupported;
+        if ((has_shell or has_python) and options.store != null) return error.Unsupported;
         if (external == null and !std.mem.eql(u8, fs_root, "/work")) return error.Unsupported;
         const javascript_options = js orelse JavaScriptOptions{};
         for (javascript_options.lib) |name| if (!linked(name)) return error.Unsupported;
@@ -3002,9 +3016,7 @@ pub const Sandbox = struct {
             .grants = .{
                 .cwd = if (files) root_path else null,
                 .permissions = if (files) .{ .read = root_list, .write = root_list } else null,
-                .languages = if (js != null and has_shell)
-                    &.{ "js", "sh" }
-                else if (js != null) &.{"js"} else if (has_shell) &.{"sh"} else &.{},
+                .languages = try languageNames(shared.arena.allocator(), js != null, has_shell, has_python),
                 .tools = names,
                 .env = try environment(shared, options.env),
                 .net = try hosts(shared, allowed),
@@ -3022,10 +3034,20 @@ pub const Sandbox = struct {
             .js = &shared.js,
             .fs = root.fs,
             .sh = root.sh,
+            .py = root.py,
             .net = .{ .owner = shared },
             .capabilities = root.capabilities,
             .owner = shared,
         };
+    }
+
+    fn languageNames(arena: Allocator, js: bool, sh_tool: bool, py_tool: bool) Allocator.Error!Names {
+        var out: std.ArrayList([]const u8) = .empty;
+        if (js) try out.append(arena, "js");
+        if (sh_tool) try out.append(arena, "sh");
+        if (py_tool) try out.append(arena, "py");
+        assert(out.items.len <= 3);
+        return out.items;
     }
 
     fn configure(scoped: Scoped, javascript_options: JavaScriptOptions) JavaScript {
@@ -3087,6 +3109,7 @@ pub const Sandbox = struct {
         assert(tools.items.len <= capabilities.tools.len);
         const text = sdk_declarations.write(scratch, .{
             .js = contains(capabilities.languages, "js"),
+            .py = contains(capabilities.languages, "py"),
             .fs = capabilities.permissions != null,
             .net = if (contains(capabilities.tools, "net")) capabilities.net else null,
             .tools = tools.items,
@@ -3133,6 +3156,7 @@ pub const Sandbox = struct {
         fs: Files,
         js: Scoped,
         sh: Shell,
+        py: Python,
         capabilities: Capabilities,
 
         pub fn scope(self: View, options: Scope) Admission!View {
@@ -3326,12 +3350,14 @@ pub const Sandbox = struct {
 
         fn toolNames(self: Policy, gpa: Allocator) Allocator.Error!Names {
             const tools = self.grants.tools;
-            // Guests reach JavaScript, not the shell, through `sandbox`.
+            // Guests reach JavaScript and Python, not the shell, through `sandbox`.
             const js: u32 = @intFromBool(contains(self.grants.languages, "js"));
-            const count = js + @intFromBool(self.files) + tools.len;
+            const py: u32 = @intFromBool(contains(self.grants.languages, "py"));
+            const count = js + py + @intFromBool(self.files) + tools.len;
             const result = try gpa.alloc([]const u8, count);
             if (js != 0) result[0] = "js";
-            if (self.files) result[js] = "fs";
+            if (py != 0) result[js] = "py";
+            if (self.files) result[js + py] = "fs";
             @memcpy(result[result.len - tools.len ..], tools);
             return result;
         }
@@ -3447,6 +3473,7 @@ pub const Sandbox = struct {
                 .js = .{ .link = child.branch.? },
                 .fs = .{ .view = child.branch.? },
                 .sh = .{ .link = child.branch.? },
+                .py = .{ .link = child.branch.? },
                 .capabilities = child.grants,
             };
         }
@@ -3511,6 +3538,79 @@ pub const Sandbox = struct {
                 .stderr = execution.stderr,
                 .execution = execution,
             };
+        }
+    };
+
+    /// Sources run on the view's private files, with its file grants, fuel and memory.
+    pub const Python = struct {
+        link: Link,
+
+        pub const Input = struct {
+            /// The bytes `sys.stdin` reads.
+            stdin: []const u8 = "",
+            /// `sys.argv` after `-c`, at most 15 entries. More refuse with `error.Unsupported`.
+            argv: []const []const u8 = &.{},
+        };
+        /// A finished run. Both streams borrow from the result until deinit.
+        pub const Result = sdk_python.Execution;
+
+        /// Run `source` to its end as `python -c` runs it. An uncaught exception prints its
+        /// traceback to stderr and ends with status 1. The owner's lock is released between
+        /// slices of fuel, so `close` ends a long run with `error.Closed`.
+        pub fn exec(self: Python, source: []const u8, options: Input) Admission!Result {
+            const b = self.link.branch();
+            const owner = b.shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            if (!self.link.valid()) return error.Closed;
+            const p = b.policy.?;
+            if (p.closedLocked()) return error.Closed;
+            if (!contains(p.grants.languages, "py")) return error.Denied;
+            return runPython(self.link, source, options);
+        }
+
+        /// Runs with the owner's lock held, and releases it only between slices. More than
+        /// `sdk_python.max_argv` arguments refuse with `error.Unsupported`.
+        fn runPython(link: Link, source: []const u8, options: Input) Admission!Result {
+            if (options.argv.len > sdk_python.max_argv) return error.Unsupported;
+            if (comptime !sdk_python.available) {
+                return error.Unsupported;
+            } else {
+                const b = link.branch();
+                const owner = b.shared;
+                const p = b.policy.?;
+                assert(owner.stored == null);
+                const Gate = struct {
+                    link: Link,
+
+                    fn between(context: *anyopaque) bool {
+                        const gate: *@This() = @ptrCast(@alignCast(context));
+                        const shared = gate.link.branch().shared;
+                        shared.mutex.unlock(shared.io);
+                        shared.mutex.lockUncancelable(shared.io);
+                        if (!gate.link.valid()) return false;
+                        return !gate.link.branch().policy.?.closedLocked();
+                    }
+                };
+                var gate: Gate = .{ .link = link };
+                const limits = p.grants.limits;
+                const files = p.files and owner.tree != null;
+                return sdk_python.run(owner.allocator, .{
+                    .source = source,
+                    .tree = if (files) &owner.tree.? else null,
+                    .access = p.access,
+                    .fuel = limits.fuel,
+                    .memory = limits.memory_bytes,
+                    .stdin = options.stdin,
+                    .argv = options.argv,
+                    .time = owner.fileTime(),
+                    .between = .{ .context = &gate, .call = Gate.between },
+                }) catch |err| switch (err) {
+                    error.OutOfMemory => error.OutOfMemory,
+                    error.Limit => error.Limit,
+                    error.Closed => error.Closed,
+                };
+            }
         }
     };
 
@@ -4235,7 +4335,7 @@ pub const Sandbox = struct {
             assert(shared.active.first != &self.node);
         }
 
-        const Route = union(enum) { files: guest.Action, exec, net, custom: Action };
+        const Route = union(enum) { files: guest.Action, exec, python, net, custom: Action };
 
         fn output(self: *Job, amount: u64) bool {
             self.shared.mutex.lockUncancelable(self.shared.io);
@@ -4268,6 +4368,8 @@ pub const Sandbox = struct {
             const name = call.tool[0..dot];
             if (contains(self.policy.grants.languages, "js") and std.mem.eql(u8, call.tool, "js.exec"))
                 return .exec;
+            if (contains(self.policy.grants.languages, "py") and std.mem.eql(u8, call.tool, "py.exec"))
+                return .python;
             if (self.policy.files and std.mem.eql(u8, name, "fs")) {
                 const action_name = call.tool[dot + 1 ..];
                 const op = std.meta.stringToEnum(guest.Action, action_name) orelse return null;
@@ -4466,6 +4568,45 @@ pub const Sandbox = struct {
             var encoded = Io.Writer.Allocating.init(gpa);
             defer encoded.deinit();
             try dispatcher.dispatch(op, input, &encoded.writer);
+            return encoded.toOwnedSlice();
+        }
+
+        /// `py.exec` from a guest: `{source, stdin?, argv?}` in, and `{exitCode, stdout, stderr}`
+        /// out, as `Sandbox.Python.exec` runs it with the job's view.
+        fn python(self: *Job, input: []const u8) ![]const u8 {
+            const gpa = self.shared.allocator;
+            var arena = Arena.init(gpa);
+            defer arena.deinit();
+            const PyRequest = struct {
+                source: []const u8,
+                stdin: []const u8 = "",
+                argv: []const []const u8 = &.{},
+            };
+            const request = std.json.parseFromSliceLeaky(PyRequest, arena.allocator(), input, .{
+                .ignore_unknown_fields = true,
+            }) catch |err| return switch (err) {
+                error.OutOfMemory => error.OutOfMemory,
+                else => error.Unsupported,
+            };
+            const owner = self.shared;
+            const link = self.policy.branch.?;
+            var result = result: {
+                owner.mutex.lockUncancelable(owner.io);
+                defer owner.mutex.unlock(owner.io);
+                if (!link.valid() or self.policy.closedLocked()) return error.Closed;
+                break :result try Sandbox.Python.runPython(link, request.source, .{
+                    .stdin = request.stdin,
+                    .argv = request.argv,
+                });
+            };
+            defer result.deinit();
+            var encoded = Io.Writer.Allocating.init(gpa);
+            defer encoded.deinit();
+            try std.json.Stringify.value(.{
+                .exitCode = result.exit_code,
+                .stderr = result.stderr,
+                .stdout = result.stdout,
+            }, .{}, &encoded.writer);
             return encoded.toOwnedSlice();
         }
 
@@ -4884,6 +5025,7 @@ pub const Sandbox = struct {
                 const settled = switch (route) {
                     .files => |op| try m.files(node, call, op),
                     .exec => try m.spawn(node, call),
+                    .python => try m.python(node, call),
                     .net => try m.fetch(node, call),
                     .custom => |handler| try m.tool(node, call, handler),
                 };
@@ -4911,6 +5053,23 @@ pub const Sandbox = struct {
                 m.shared.acquire(job.policy) catch |err| break :result Job.refusal(err);
                 defer m.shared.release();
                 const bytes = job.files(op, call.input) catch |err| break :result Job.refusal(err);
+                owned = bytes;
+                if (!job.charge(bytes.len, false)) break :result .{ .message = "Limit" };
+                break :result .{ .value = bytes };
+            };
+            try m.answer(node, call.id, result);
+            return true;
+        }
+
+        fn python(m: *Machine, node: *Node, call: Call) (Error || Io.Cancelable)!bool {
+            const job = node.job;
+            const gpa = m.shared.allocator;
+            var owned: ?[]const u8 = null;
+            defer if (owned) |bytes| gpa.free(bytes);
+            const result: Answer = result: {
+                m.shared.acquire(job.policy) catch |err| break :result Job.refusal(err);
+                defer m.shared.release();
+                const bytes = job.python(call.input) catch |err| break :result Job.refusal(err);
                 owned = bytes;
                 if (!job.charge(bytes.len, false)) break :result .{ .message = "Limit" };
                 break :result .{ .value = bytes };

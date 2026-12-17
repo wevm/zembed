@@ -194,6 +194,7 @@ pub fn build(b: *std.Build) void {
             .{ .name = "backend", .module = cell },
             .{ .name = "files", .module = volume },
             .{ .name = "shell", .module = shell },
+            .{ .name = "python", .module = pythonImport(b) },
         },
     });
     const zembed_cell = b.addExecutable(.{ .name = "zembed-cell", .root_module = b.createModule(.{ .root_source_file = b.path("src/cell/main.zig"), .target = target, .optimize = optimize, .imports = &.{.{ .name = "backend", .module = cell }} }) });
@@ -231,8 +232,9 @@ pub fn build(b: *std.Build) void {
     const ts_wasm = b.step("ts-wasm", "Build every Wasm module the TypeScript package stages");
     const prebuilt = b.option([]const u8, "core-wasm", "Stage core modules from this directory");
     const intl_budget = b.step("budget-intl", "Check the Intl and Temporal core module against bench/budgets.zon");
-    // The default core module, its shell variant and its Intl variant, which `budget` checks.
-    var core_wasm_paths: [3]?std.Build.LazyPath = .{ null, null, null };
+    // The default core module, its shell variant, its Intl variant and its Python variant,
+    // which `budget` checks.
+    var core_wasm_paths: [4]?std.Build.LazyPath = .{ null, null, null, null };
     if (lib != .esnext or intl or custom or contract.len != 0) {
         const fail = &b.addFail("ts-wasm builds the default library: drop -Dlib, -Dintl, -Dimage-script and -Dimage-contract").step;
         ts_wasm.dependOn(fail);
@@ -244,7 +246,7 @@ pub fn build(b: *std.Build) void {
     // The sandbox core's C ABI (src/abi/exports.zig, include/zembed.h), which the Rust and Swift
     // SDKs link.
     // Bare Wasm decompresses its image at start instead of linking the larger stored form.
-    const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite, true, false);
+    const core_lib = coreLibrary(b, target, optimize, if (bare_wasm) realm_image else realm_stored, abi_module, with_sqlite, true, true, false);
     const core_step = b.step("core", "Build the sandbox core's static C library and header");
     core_step.dependOn(&b.addInstallArtifact(core_lib, .{}).step);
     core_step.dependOn(&b.addInstallFile(b.path("include/zembed.h"), "include/zembed.h").step);
@@ -266,7 +268,7 @@ pub fn build(b: *std.Build) void {
     // default esnext image keeps snapshots and images compatible with the other default SDKs.
     for (swift_targets) |entry| {
         // Apple platforms ship libsqlite3, which the modulemap links, so Swift opens SQLite stores.
-        const swift_lib = coreLibrary(b, b.resolveTargetQuery(entry.query), .safe, realm_stored, abi_module, true, true, false);
+        const swift_lib = coreLibrary(b, b.resolveTargetQuery(entry.query), .safe, realm_stored, abi_module, true, true, true, false);
         const install = b.addInstallArtifact(swift_lib, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("swift/{s}", .{entry.name}) } } });
         swift_step.dependOn(&install.step);
         if (entry.query.os_tag == .macos) {
@@ -291,8 +293,9 @@ pub fn build(b: *std.Build) void {
     }).step);
 
     // The sandbox core for JavaScript hosts: the C ABI as a freestanding wasm reactor, one
-    // module per library, Intl choice and shell choice, each through `wasm-opt -Oz`. The
-    // TypeScript SDK loads only the module a sandbox's options select.
+    // module per library, Intl choice and interpreter choice, each through `wasm-opt -Oz`. The
+    // `-py` module carries the shell and Python. The TypeScript SDK loads only the module a
+    // sandbox's options select.
     {
         const wasm_core_target = b.resolveTargetQuery(.{
             .cpu_arch = .wasm32,
@@ -318,19 +321,31 @@ pub fn build(b: *std.Build) void {
                 images
             else
                 buildImages(b, jsimage, imageScripts(b, other, &.{}), "", other);
-            for ([_]bool{ false, true }) |with_shell| {
+            for ([_]Interpreters{ .none, .sh, .py }) |interpreters| {
+                const with_shell = interpreters != .none;
+                const with_python = interpreters == .py;
                 const name = b.fmt("zembed-core{s}{s}{s}", .{
                     if (other.lib == .esnext) "" else b.fmt("-{t}", .{other.lib}),
                     if (other.intl) "-intl" else "",
-                    if (with_shell) "-sh" else "",
+                    switch (interpreters) {
+                        .none => "",
+                        .sh => "-sh",
+                        .py => "-py",
+                    },
                 });
                 const file = b.fmt("{s}.wasm", .{name});
                 const output = if (prebuilt) |dir|
                     std.Build.LazyPath{ .cwd_relative = b.pathJoin(&.{ dir, file }) }
                 else
-                    coreWasm(b, wasm_core_target, wasm_opt, pack, other_images.compressed, abi_module, name, with_shell);
+                    coreWasm(b, wasm_core_target, wasm_opt, pack, other_images.compressed, abi_module, name, with_shell, with_python);
                 core_wasm_step.dependOn(&b.addInstallFileWithDir(output, .{ .custom = "core-wasm" }, file).step);
-                if (other.lib == .esnext and !other.intl) core_wasm_paths[@intFromBool(with_shell)] = output;
+                if (other.lib == .esnext and !other.intl) core_wasm_paths[
+                    switch (interpreters) {
+                        .none => 0,
+                        .sh => 1,
+                        .py => 3,
+                    }
+                ] = output;
                 if (other.lib == .esnext and other.intl and !with_shell) core_wasm_paths[2] = output;
             }
         }
@@ -392,7 +407,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "replay", "declarations", "shell" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "replay", "declarations", "shell", "python" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
@@ -413,6 +428,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "backend", .module = engine },
                 .{ .name = "files", .module = files },
                 .{ .name = "shell", .module = shellModule(b, files) },
+                .{ .name = "python", .module = pythonModule(b, target, .ReleaseSafe) },
             },
         });
         const suite_options = b.addOptions();
@@ -515,6 +531,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "backend", .module = backend },
                 .{ .name = "files", .module = files },
                 .{ .name = "shell", .module = shellModule(b, files) },
+                .{ .name = "python", .module = pythonNone(b) },
             },
         });
         image_test.addArtifactArg(b.addExecutable(.{
@@ -1023,6 +1040,7 @@ pub fn build(b: *std.Build) void {
                 .{ .name = "backend", .module = backend },
                 .{ .name = "files", .module = files },
                 .{ .name = "shell", .module = shellModule(b, files) },
+                .{ .name = "python", .module = pythonNone(b) },
             },
         });
         const exe = b.addExecutable(.{ .name = "store_sim", .root_module = b.createModule(.{
@@ -1086,6 +1104,10 @@ pub fn build(b: *std.Build) void {
     }
     if (core_wasm_paths[1]) |path| {
         budget_run.addArg("core_sh_wasm_bytes");
+        budget_run.addFileArg(path);
+    }
+    if (core_wasm_paths[3]) |path| {
+        budget_run.addArg("core_py_wasm_bytes");
         budget_run.addFileArg(path);
     }
     const budget = b.step("budget", "Check the sizes of zembed-cell and zembed-cell.wasm against bench/budgets.zon");
@@ -1385,6 +1407,16 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
     return out;
 }
 
+/// The Python interpreter for a module that imports it, which sets its target and mode.
+fn pythonImport(b: *std.Build) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("src/python/root.zig") });
+}
+
+/// The stand-in for Python in a build without it. The SDK refuses `py` there.
+fn pythonNone(b: *std.Build) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("src/python/none.zig") });
+}
+
 /// The Python interpreter (src/python), which only builds that select it import.
 fn pythonModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("src/python/root.zig"), .target = target, .optimize = optimize });
@@ -1413,8 +1445,9 @@ fn coreWasm(
     abi: *std.Build.Module,
     name: []const u8,
     with_shell: bool,
+    with_python: bool,
 ) std.Build.LazyPath {
-    const lib = coreLibrary(b, target, .small, realm, abi, false, with_shell, true);
+    const lib = coreLibrary(b, target, .small, realm, abi, false, with_shell, with_python, true);
     const core_wasm = b.addExecutable(.{ .name = name, .root_module = lib.root_module });
     core_wasm.entry = .disabled;
     core_wasm.rdynamic = true;
@@ -1444,6 +1477,7 @@ fn coreLibrary(
     abi: *std.Build.Module,
     sqlite: bool,
     with_shell: bool,
+    with_python: bool,
     js_host: bool,
 ) *std.Build.Step.Compile {
     const engine = b.createModule(.{ .root_source_file = b.path("src/zembed.zig"), .target = target, .optimize = optimize });
@@ -1470,6 +1504,7 @@ fn coreLibrary(
                 .root_source_file = b.path("src/shell/none.zig"),
                 .imports = &.{.{ .name = "files", .module = volume }},
             }) },
+            .{ .name = "python", .module = if (with_python) pythonImport(b) else pythonNone(b) },
         },
     });
     const lib = b.addLibrary(.{ .name = "zembedcore", .root_module = b.createModule(.{
@@ -1490,6 +1525,9 @@ fn coreLibrary(
     lib.bundle_compiler_rt = true;
     return lib;
 }
+
+/// The interpreters a core module for JavaScript hosts links beside JavaScript.
+const Interpreters = enum { none, sh, py };
 
 fn shellModule(b: *std.Build, volume: *std.Build.Module) *std.Build.Module {
     return b.createModule(.{ .root_source_file = b.path("src/shell/root.zig"), .imports = &.{

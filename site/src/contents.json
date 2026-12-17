@@ -61,7 +61,7 @@
     { "planned": "Checkpoints" }
   ],
   "Python": [
-    { "planned": "Run Python" }
+    "python"
   ],
   "Network": [
     "network"

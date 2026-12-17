@@ -4,7 +4,7 @@ Tools decide what an agent can do inside a sandbox. A harness installs the tools
 
 A tool is a named namespace of actions on the sandbox. The host calls an action as `sandbox.<tool>.<action>()`, and a script calls the same action under the same name. Both callers reach one implementation, with the grants of the view that runs them.
 
-Two tools ship built in. `javascript()` installs the interpreter under the namespace `js`, and `fs()` installs the [virtual filesystem](#files) under `fs`. `sh()` adds the [shell](#shell) under `sh`. `network()` lets guest `fetch` reach [granted hosts](#network) through the application's transport. The application registers [custom tools](#custom-tools) for its own actions.
+Two tools ship built in. `javascript()` installs the interpreter under the namespace `js`, and `fs()` installs the [virtual filesystem](#files) under `fs`. `sh()` adds the [shell](#shell) under `sh`, and `python()` adds [Python](#python) under `py`. `network()` lets guest `fetch` reach [granted hosts](#network) through the application's transport. The application registers [custom tools](#custom-tools) for its own actions.
 
 |Tool|Namespace|Status|
 |---|---|---|
@@ -13,7 +13,7 @@ Two tools ship built in. `javascript()` installs the interpreter under the names
 |[Custom tools](#custom-tools)|Chosen by the application|Registered by the application|
 |[Network](#network)|`net`|Registered by the application with a transport|
 |[Shell](#shell)|`sh`|Registered by the application|
-|Python|None yet|Planned|
+|[Python](#python)|`py`|Registered by the application|
 
 [Install tools](#install-tools) explains the defaults and the lite entry point. [Call tools from code](#guest-tools) covers the guest side, and [permissions](#permissions) covers grants.
 
@@ -102,7 +102,3 @@ precondition(result.output == [.text("42")])
 ```
 
 The host reads `21`, and the script prints the quote, `42`.
-
-> **Planned tools**
->
-> Python has no tool at this revision. Until it ships, a custom tool can expose one narrow host operation to scripts.

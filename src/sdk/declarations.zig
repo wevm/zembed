@@ -62,6 +62,7 @@ pub const Tool = struct {
 /// What a sandbox or a view grants. `writeJson` reads a JSON document with these fields.
 pub const Grants = struct {
     js: bool = false,
+    py: bool = false,
     fs: bool = false,
     /// The hosts guest `fetch` reaches, or null without `net`.
     net: ?[]const []const u8 = null,
@@ -72,8 +73,9 @@ pub const Grants = struct {
 pub fn write(arena: Allocator, grants: Grants) Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "declare const tools: {");
-    if (grants.js or grants.fs or grants.tools.len > 0) try out.append(arena, '\n');
+    if (grants.js or grants.py or grants.fs or grants.tools.len > 0) try out.append(arena, '\n');
     if (grants.js) try out.appendSlice(arena, js_declaration);
+    if (grants.py) try out.appendSlice(arena, py_declaration);
     if (grants.fs) try out.appendSlice(arena, fs_declaration);
     for (grants.tools) |tool| try appendTool(arena, &out, tool);
     try out.appendSlice(arena, "};\n");
@@ -121,6 +123,7 @@ pub fn writeJson(arena: Allocator, document: []const u8) Error![]const u8 {
     } else null;
     return write(arena, .{
         .js = try boolOf(root, "js"),
+        .py = try boolOf(root, "py"),
         .fs = try boolOf(root, "fs"),
         .net = net,
         .tools = tools,
@@ -234,6 +237,19 @@ const js_declaration =
     \\      | { status: "denied"; tool: string }
     \\      | { limit: "fuel" | "memoryBytes" | "operations" | "outputBytes"; status: "limited" }
     \\    )>;
+    \\  };
+    \\
+;
+
+/// `tools.py` as `py.exec` accepts its request and replies (`Job.python` in root.zig).
+const py_declaration =
+    \\  py: {
+    \\    /** Runs `source` as `python -c` runs it, on the caller's files. */
+    \\    exec(source: string, options?: { argv?: string[]; stdin?: string }): Promise<{
+    \\      exitCode: number;
+    \\      stderr: string;
+    \\      stdout: string;
+    \\    }>;
     \\  };
     \\
 ;

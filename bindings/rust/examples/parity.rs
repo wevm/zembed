@@ -29,6 +29,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--rules") {
         return rules(&mut out);
     }
+    if source.as_deref() == Some("--python") {
+        // Python reads and writes the seeded file with `x` on stdin.
+        let sandbox = Sandbox::create(
+            sandbox::Create::default()
+                .tools(vec![sandbox::fs(), sandbox::python()])
+                .files(vec![("/work/data.txt".into(), b"3\n4\n".to_vec())]),
+        )?;
+        let result = sandbox.py.exec(
+            &args.next().ok_or("missing source")?,
+            &sandbox::PythonOptions::default().stdin("x"),
+        )?;
+        let line = format!("{}|{}|{}", result.exit_code, result.stdout, result.stderr);
+        out.write_all(line.as_bytes())?;
+        return Ok(());
+    }
     let sandbox = Sandbox::new()?;
     let slice = args.next();
     if source.as_deref() == Some("--sources") {

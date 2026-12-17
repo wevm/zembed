@@ -48,15 +48,21 @@
     "./zembed-core.wasm": "./src/internal/zembed-core.wasm",
     "./zembed-core-intl.wasm": "./src/internal/zembed-core-intl.wasm",
     "./zembed-core-intl-sh.wasm": "./src/internal/zembed-core-intl-sh.wasm",
+    "./zembed-core-intl-py.wasm": "./src/internal/zembed-core-intl-py.wasm",
     "./zembed-core-node.wasm": "./src/internal/zembed-core-node.wasm",
     "./zembed-core-node-intl.wasm": "./src/internal/zembed-core-node-intl.wasm",
     "./zembed-core-node-intl-sh.wasm": "./src/internal/zembed-core-node-intl-sh.wasm",
+    "./zembed-core-node-intl-py.wasm": "./src/internal/zembed-core-node-intl-py.wasm",
     "./zembed-core-node-sh.wasm": "./src/internal/zembed-core-node-sh.wasm",
+    "./zembed-core-node-py.wasm": "./src/internal/zembed-core-node-py.wasm",
     "./zembed-core-sh.wasm": "./src/internal/zembed-core-sh.wasm",
+    "./zembed-core-py.wasm": "./src/internal/zembed-core-py.wasm",
     "./zembed-core-web.wasm": "./src/internal/zembed-core-web.wasm",
     "./zembed-core-web-intl.wasm": "./src/internal/zembed-core-web-intl.wasm",
     "./zembed-core-web-intl-sh.wasm": "./src/internal/zembed-core-web-intl-sh.wasm",
-    "./zembed-core-web-sh.wasm": "./src/internal/zembed-core-web-sh.wasm"
+    "./zembed-core-web-intl-py.wasm": "./src/internal/zembed-core-web-intl-py.wasm",
+    "./zembed-core-web-sh.wasm": "./src/internal/zembed-core-web-sh.wasm",
+    "./zembed-core-web-py.wasm": "./src/internal/zembed-core-web-py.wasm"
   },
   "engines": {
     "node": ">=23.6"

@@ -11,6 +11,7 @@ import * as Abi from './internal/Abi.js'
 import * as Core from './internal/Core.js'
 import * as External from './internal/External.js'
 import * as Errors from './Errors.js'
+import type * as PythonTypes from './Python.js'
 import type * as ShellTypes from './Shell.js'
 import type {
   Definition,
@@ -18,6 +19,7 @@ import type {
   Invocation,
   JavaScript,
   Network,
+  Python,
   Shell,
   StandardSchema,
   Tool,
@@ -36,8 +38,8 @@ export type Capabilities = {
   readonly permissions?: Readonly<Required<Omit<Permissions, 'env' | 'net'>>>
   /** Custom namespaces available to this view, and `net` when `network()` is installed. */
   readonly tools: readonly string[]
-  /** Interpreters this view can run. Guests reach only `js` through `sandbox`. */
-  readonly languages: readonly ('js' | 'sh')[]
+  /** Interpreters this view can run. Guests reach `js` and `py` through `tools`, not `sh`. */
+  readonly languages: readonly ('js' | 'sh' | 'py')[]
 }
 
 /** Options for a fresh JavaScript module. */
@@ -191,11 +193,14 @@ type Builtins =
   | readonly [Filesystem, JavaScript]
   | readonly [JavaScript, Filesystem]
 type Default = Builtins[number]['name']
-type Name = Default | 'sh'
-type Tools = readonly (Filesystem | JavaScript | Network | Shell | Tool)[]
+type Name = Default | 'sh' | 'py'
+type Tools = readonly (Filesystem | JavaScript | Network | Python | Shell | Tool)[]
 type Valid<P extends Tools> =
-  Extract<P[number], Network | Shell | Tool> extends never ? Builtins : Tools
-type Selected<P extends Tools> = Extract<P[number], Filesystem | JavaScript | Shell>['name']
+  Extract<P[number], Network | Python | Shell | Tool> extends never ? Builtins : Tools
+type Selected<P extends Tools> = Extract<
+  P[number],
+  Filesystem | JavaScript | Python | Shell
+>['name']
 type Namespaces = {
   /** Private files without a JavaScript interpreter. */
   readonly fs: Files
@@ -204,6 +209,8 @@ type Namespaces = {
     /** Reject invalid requests before dispatch. Guest failures return receipts. */
     exec(source: string, options?: Exec): Promise<Result>
   }
+  /** Python on the view's private files. */
+  readonly py: PythonTypes.Python
   /** Shell scripts on the view's private files. */
   readonly sh: ShellTypes.Shell
 }
@@ -245,6 +252,7 @@ type Machine = {
   /** The installed namespaces. A scope that drops one still lists it and refuses its calls. */
   files: boolean
   js: boolean
+  python: boolean
   shell: boolean
   transport: Network['transport'] | undefined
 }
@@ -275,7 +283,7 @@ function capture(tools: Tools) {
   const result: Captured[] = []
   for (const item of tools) {
     if (!item || typeof item !== 'object') throw new HostError('unsupported')
-    if (['fs', 'js', 'net', 'sh'].includes(item.name)) continue
+    if (['fs', 'js', 'net', 'py', 'sh'].includes(item.name)) continue
     if (
       !('actions' in item) ||
       !item.actions ||
@@ -964,6 +972,25 @@ function shell(handle: Handle): ShellTypes.Shell {
   }
 }
 
+function python(handle: Handle): PythonTypes.Python {
+  return {
+    async exec(source, options = {}) {
+      live(handle)
+      if (typeof source !== 'string') throw new HostError('invalid-text')
+      keys(options, ['argv', 'stdin'])
+      const { core } = handle.machine
+      const json = JSON.stringify({ argv: options.argv, stdin: options.stdin })
+      const { bytes, status } = await call(handle.machine, () =>
+        core.with([source, json], (text, input) =>
+          core.buffer((out) => core.exports.zembed_sandbox_py(handle.raw, text, input, out)),
+        ),
+      )
+      check(status)
+      return decode(bytes) as PythonTypes.Result
+    },
+  }
+}
+
 async function invoke(handle: Handle, name: string, input: Json | undefined) {
   live(handle)
   const { core } = handle.machine
@@ -1044,6 +1071,7 @@ function view(handle: Handle): Installed {
     },
     ...(machine.files && { fs: files(handle) }),
     ...(machine.js && { js: javascript(handle) }),
+    ...(machine.python && { py: python(handle) }),
     ...(machine.shell && { sh: shell(handle) }),
     scope(options) {
       live(handle)
@@ -1476,10 +1504,11 @@ function sources(options: Sources): Sources {
   return { ...(clock && { clock }), ...(random && { random }) }
 }
 
-/** The module a sandbox's tools select: its library, Intl and shell. */
+/** The module a sandbox's tools select: its library, Intl and interpreters. */
 function select(tools: Tools): Core.Selection {
   const js = tools.find((item): item is JavaScript => item?.name === 'js')
   const shell = tools.some((item) => item?.name === 'sh')
+  const python = tools.some((item) => item?.name === 'py')
   let lib = 0
   let intl = false
   for (const name of js?.cells.lib ?? []) {
@@ -1497,9 +1526,9 @@ function select(tools: Tools): Core.Selection {
     if (!recorded) throw new Errors.HostError('invalid-image', 'Invalid image.')
     if (js.cells.lib && (lib !== recorded.lib || (intl && !recorded.intl)))
       throw new TypeError('Library mismatch.')
-    return { intl: recorded.intl, lib: recorded.lib, shell }
+    return { intl: recorded.intl, lib: recorded.lib, python, shell }
   }
-  return { intl, lib, shell }
+  return { intl, lib, python, shell }
 }
 
 /**
@@ -1542,6 +1571,7 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
     return { backend: !!fs.backend, root: fs.root ?? '/work', type: 'fs' }
   }
   if (item.name === 'sh') return { type: 'sh' }
+  if (item.name === 'py') return { type: 'py' }
   if (item.name === 'net') return { type: 'network' }
   const tool = custom.find((entry) => entry.name === item.name)!
   return {
@@ -1690,12 +1720,15 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
   let fs = tools.find((p): p is Filesystem => p?.name === 'fs')
   const net = tools.find((p): p is Network => p?.name === 'net')
   const sh = tools.find((p): p is Shell => p?.name === 'sh')
+  const py = tools.find((p): p is Python => p?.name === 'py')
   const custom = capture(tools)
-  const counted = Number(!!fs) + Number(!!js) + Number(!!net) + Number(!!sh) + custom.length
+  const counted =
+    Number(!!fs) + Number(!!js) + Number(!!net) + Number(!!sh) + Number(!!py) + custom.length
   if (counted !== tools.length) throw new HostError('unsupported')
   if (sh) keys(sh, ['name'])
+  if (py) keys(py, ['name'])
   // A stored volume publishes each commit through its owner, which a script would bypass.
-  if (sh && store) throw new HostError('unsupported')
+  if ((sh || py) && store) throw new HostError('unsupported')
   if (net) keys(net, ['name', 'transport'])
   if (net && typeof net.transport !== 'function') throw new HostError('unsupported')
   const allowed = hosts(options.permissions?.net)
@@ -1753,7 +1786,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     restore: claim,
     tools: installed.map((item) => toolJson(item, custom)),
   })
-  const selection = select([...(js ? [js] : []), ...(sh ? [sh] : [])])
+  const selection = select([...(js ? [js] : []), ...(sh ? [sh] : []), ...(py ? [py] : [])])
   const module = js?.cells.module ?? fs?.module ?? (await Core.compile(selection))
   // Only `instance` and `driver` hold the module after this, and a close clears both.
   let instance: Core.Instance | undefined = await Core.instantiate(
@@ -1798,6 +1831,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     files: !!fs,
     heads,
     js: !!js,
+    python: !!py,
     shell: !!sh,
     get store() {
       return driver

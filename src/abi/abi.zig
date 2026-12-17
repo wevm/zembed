@@ -119,6 +119,7 @@ pub const bounds = struct {
     pub const max_redirects: u64 = 5;
     pub const max_body_bytes: u64 = 1_048_576;
     pub const max_run_name: u64 = 255;
+    pub const max_python_argv: u64 = 15;
 };
 
 /// Libraries a JavaScript tool selects.
@@ -148,6 +149,7 @@ pub const reserved_tools = [_][]const u8{
     "js",
     "fs",
     "sh",
+    "py",
     "net",
     "scope",
     "close",

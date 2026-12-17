@@ -50,6 +50,7 @@ enum ToolKind {
     Invalid,
     JavaScript(Box<JavaScriptOptions>),
     Network(crate::net::Transport),
+    Python,
     Shell,
     Filesystem(FsOptions),
 }
@@ -82,6 +83,15 @@ impl From<FsOptions> for Tool {
 #[must_use]
 pub fn sh() -> Tool {
     Tool(ToolKind::Shell)
+}
+
+/// Install Python. `open` and `os` reach files only with `fs` in its view, through the files
+/// the host, JavaScript and the shell see, and no source reaches the host. Guests run it
+/// through `tools.py.exec`. Creation rejects `python` with a store as
+/// [`HostError::Unsupported`].
+#[must_use]
+pub fn python() -> Tool {
+    Tool(ToolKind::Python)
 }
 
 /// Let guest `fetch` reach the hosts in `permissions.net` through `transport`. The sandbox
@@ -660,6 +670,7 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                 out.network = Some(transport);
                 serde_json::json!({ "type": "network" })
             }
+            ToolKind::Python => serde_json::json!({ "type": "py" }),
             ToolKind::Shell => serde_json::json!({ "type": "sh" }),
             ToolKind::Filesystem(options) => {
                 let backend = options.backend.is_some();
@@ -954,6 +965,8 @@ pub struct View {
     pub fs: files::Files,
     /// Scoped JavaScript interpreter.
     pub js: Scoped,
+    /// Python, when the view grants `py`.
+    pub py: Python,
     /// The shell, when the view grants `sh`.
     pub sh: Shell,
     capabilities: Capabilities,
@@ -987,6 +1000,75 @@ impl Shell {
     pub fn exec(&self, source: &str) -> Result<ShellResult, HostError> {
         let result = self.handle.sh(source)?;
         Ok(ShellResult {
+            exit_code: result
+                .get("exitCode")
+                .and_then(Value::as_u64)
+                .and_then(|code| u8::try_from(code).ok())
+                .unwrap_or(u8::MAX),
+            stdout: result
+                .get("stdout")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into(),
+            stderr: result
+                .get("stderr")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .into(),
+        })
+    }
+}
+
+/// One Python run's exit status and output.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PythonResult {
+    /// 0 at the end of the source, 1 after an uncaught exception, or the code of `sys.exit`.
+    pub exit_code: u8,
+    /// Standard output.
+    pub stdout: String,
+    /// Standard error, with the traceback of an uncaught exception.
+    pub stderr: String,
+}
+
+/// The inputs of one Python run.
+#[derive(Clone, Debug, Default)]
+pub struct PythonOptions {
+    stdin: String,
+    argv: Vec<String>,
+}
+
+impl PythonOptions {
+    /// Set the text `sys.stdin` and `input()` read.
+    #[must_use]
+    pub fn stdin(mut self, stdin: impl Into<String>) -> Self {
+        self.stdin = stdin.into();
+        self
+    }
+
+    /// Set `sys.argv` after `-c`, at most 15 entries.
+    #[must_use]
+    pub fn argv(mut self, argv: Vec<String>) -> Self {
+        self.argv = argv;
+        self
+    }
+}
+
+/// Python on one view.
+pub struct Python {
+    handle: Arc<Handle>,
+}
+
+impl Python {
+    /// Run a source to its end as `python -c` runs it, with the view's file grants, fuel and
+    /// memory. A path outside the grants raises `PermissionError` in the source.
+    ///
+    /// # Errors
+    /// Returns [`HostError::Denied`] without `py` in the view, [`HostError::Limit`] when the
+    /// run exhausts its fuel or memory, and [`HostError::Closed`] after close.
+    pub fn exec(&self, source: &str, options: &PythonOptions) -> Result<PythonResult, HostError> {
+        let input = serde_json::json!({ "stdin": options.stdin, "argv": options.argv });
+        let result = self.handle.py(source, &input.to_string())?;
+        Ok(PythonResult {
             exit_code: result
                 .get("exitCode")
                 .and_then(Value::as_u64)
@@ -1051,6 +1133,9 @@ impl View {
             js: Scoped {
                 handle: Arc::clone(&handle),
                 shared: Arc::clone(&shared),
+            },
+            py: Python {
+                handle: Arc::clone(&handle),
             },
             sh: Shell {
                 handle: Arc::clone(&handle),

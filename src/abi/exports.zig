@@ -150,6 +150,11 @@ const Handle = struct {
         if (self.view) |view| return view.sh;
         return self.box.sandbox.sh;
     }
+
+    fn python(self: *const Handle) Sandbox.Python {
+        if (self.view) |view| return view.py;
+        return self.box.sandbox.py;
+    }
 };
 
 const Session = struct { box: *Box, session: sdk.Session };
@@ -494,8 +499,32 @@ export fn zembed_sandbox_sh(handle: *Handle, source: Str, out: *Buf) i32 {
     defer writer.deinit();
     std.json.Stringify.value(.{
         .exitCode = result.exit_code,
-        .stdout = result.stdout,
         .stderr = result.stderr,
+        .stdout = result.stdout,
+    }, .{}, &writer.writer) catch return comptime index("OutOfMemory");
+    return written(&writer, out);
+}
+
+/// `options` is `{"stdin":string,"argv":[string]}` with both fields optional, or empty.
+export fn zembed_sandbox_py(handle: *Handle, source: Str, options: Str, out: *Buf) i32 {
+    var arena = std.heap.ArenaAllocator.init(gpa);
+    defer arena.deinit();
+    const Options = struct { stdin: []const u8 = "", argv: []const []const u8 = &.{} };
+    const parsed: Options = if (options.slice().len == 0) .{} else std.json.parseFromSliceLeaky(
+        Options,
+        arena.allocator(),
+        options.slice(),
+        .{ .ignore_unknown_fields = true },
+    ) catch return comptime index("InvalidJson");
+    var result = handle.python().exec(source.slice(), .{ .stdin = parsed.stdin, .argv = parsed.argv }) catch |err|
+        return status(err);
+    defer result.deinit();
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    std.json.Stringify.value(.{
+        .exitCode = result.exit_code,
+        .stderr = result.stderr,
+        .stdout = result.stdout,
     }, .{}, &writer.writer) catch return comptime index("OutOfMemory");
     return written(&writer, out);
 }

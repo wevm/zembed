@@ -347,6 +347,7 @@ globalThis.__zc_boot = function (g, exit, slot, callHost, settle, imageImport) {
             }))
             return call({ ...options, bytes, source })
           }
+          if (name === 'py' && action === 'exec') return (source, options) => call({ ...options, source })
           if (name !== 'fs') return call
           return (path, value, options) => {
             const object = path !== null && typeof path === 'object'

@@ -401,6 +401,7 @@ pub const Files = struct {
     read: *const fn (context: *anyopaque, path: []const u8, out: *std.ArrayList(u8), gpa: std.mem.Allocator) FileError!void,
     write: *const fn (context: *anyopaque, path: []const u8, data: []const u8, append: bool) FileError!void,
     stat: *const fn (context: *anyopaque, path: []const u8) FileError!Stat,
+    /// Append the names in a directory to `out`, each allocated with `gpa`, which the caller frees.
     list: *const fn (context: *anyopaque, path: []const u8, out: *std.ArrayList([]const u8), gpa: std.mem.Allocator) FileError!void,
     remove: *const fn (context: *anyopaque, path: []const u8, directory: bool) FileError!void,
     mkdir: *const fn (context: *anyopaque, path: []const u8) FileError!void,

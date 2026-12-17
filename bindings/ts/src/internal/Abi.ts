@@ -113,6 +113,7 @@ export const bounds = {
   maxRedirects: 5,
   maxBodyBytes: 1048576,
   maxRunName: 255,
+  maxPythonArgv: 15,
 } as const
 
 /** Libraries a JavaScript tool selects. */
@@ -136,6 +137,7 @@ export const reservedTools = [
   'js',
   'fs',
   'sh',
+  'py',
   'net',
   'scope',
   'close',

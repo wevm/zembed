@@ -52,7 +52,7 @@
     // Event types in a report, by their TypeScript spelling.
     .events = .{ "tool", "timer", "timer-cleared", "message", "text", "image", "audio", "store", "log", "notice", "yield" },
     // Names a custom tool cannot take, since the sandbox or the guest proxy owns them.
-    .reserved_tools = .{ "js", "fs", "sh", "net", "scope", "close", "capabilities", "declarations", "id", "invoke", "revoke" },
+    .reserved_tools = .{ "js", "fs", "sh", "py", "net", "scope", "close", "capabilities", "declarations", "id", "invoke", "revoke" },
     .reserved_names = .{
         "then",             "__proto__",        "constructor",          "toString",
         "valueOf",          "hasOwnProperty",   "propertyIsEnumerable", "isPrototypeOf",
@@ -162,5 +162,6 @@
         .{ .name = "max_redirects", .value = 5 },
         .{ .name = "max_body_bytes", .value = 1048576 },
         .{ .name = "max_run_name", .value = 255 },
+        .{ .name = "max_python_argv", .value = 15 },
     },
 }

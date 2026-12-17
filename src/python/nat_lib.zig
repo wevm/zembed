@@ -1,12 +1,18 @@
-//! Natives behind the library modules: the `math` functions on floats, and the bit patterns
-//! of floats that `struct`, `array` and `math.frexp` read and write. Each takes floats that
-//! the module's Python code has already converted, and raises as CPython's `math` does.
+//! Natives behind the library modules: the `math` functions on floats, the bit patterns of
+//! floats that `struct`, `array` and `math.frexp` read and write, and the host's files that
+//! `open` and `os` reach. The math natives take floats the module's Python code converted and
+//! raise as CPython's `math` does. A file native takes an absolute path and returns an errno
+//! as a small int on failure, which the prelude raises as the matching OSError.
 const std = @import("std");
 const assert = std.debug.assert;
 const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
 const natives = @import("natives.zig");
 const num = @import("num.zig");
+const text = @import("text.zig");
+const seq = @import("seq.zig");
+const coll = @import("coll.zig");
+const object = @import("object.zig");
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -24,7 +30,134 @@ pub const entries = [_]Entry{
     native("float_bits", floatBits),
     native("bits_float", bitsFloat),
     native("gc_collect", gcCollect),
+    native("file_read", fileRead),
+    native("file_write", fileWrite),
+    native("file_stat", fileStat),
+    native("file_list", fileList),
+    native("file_remove", fileRemove),
+    native("file_mkdir", fileMkdir),
+    native("file_rename", fileRename),
+    native("getcwd", getcwd),
 };
+
+/// The errno CPython reports for each failure of the host's files.
+fn errno(err: vm_mod.FileError) Value {
+    const code: i64 = switch (err) {
+        error.NotFound => 2,
+        error.Denied => 13,
+        error.Exists => 17,
+        error.NotDirectory => 20,
+        error.IsDirectory => 21,
+        error.Invalid => 22,
+        error.NoSpace => 28,
+        error.NotEmpty => 39,
+        error.OutOfMemory => 12,
+    };
+    return Value.small(code).?;
+}
+
+/// A machine without files denies every path, as a sandbox without `fs` does.
+fn filesOf(vm: *Vm) ?vm_mod.Files {
+    return vm.files;
+}
+
+fn pathArg(vm: *Vm, v: Value) Err![]const u8 {
+    if (!text.isStr(vm, v)) return vm.typeError("path must be str", .{});
+    const p = text.slice(vm, v);
+    assert(p.len == 0 or p[0] == '/');
+    return p;
+}
+
+/// `file_read(path)`: the file's bytes, or an errno.
+fn fileRead(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_read", 1, 1);
+    const path = try pathArg(vm, a.at(0));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    var out: std.ArrayList(u8) = .empty;
+    defer out.deinit(vm.gpa);
+    files.read(files.context, path, &out, vm.gpa) catch |err| return errno(err);
+    return seq.newBytes(vm, out.items);
+}
+
+/// `file_write(path, data, append)`: None, or an errno.
+fn fileWrite(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_write", 3, 3);
+    const path = try pathArg(vm, a.at(0));
+    const data = seq.bytesOf(vm, a.at(1));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    files.write(files.context, path, data, a.at(2) == .true) catch |err| return errno(err);
+    return .none;
+}
+
+/// `file_stat(path)`: `(is_dir, size, mtime_ns, mode)`, or an errno.
+fn fileStat(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_stat", 1, 1);
+    const path = try pathArg(vm, a.at(0));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    const st = files.stat(files.context, path) catch |err| return errno(err);
+    return object.newTuple(vm, &.{
+        .boolean(st.directory),
+        try num.fromI64(vm, @intCast(@min(st.size, std.math.maxInt(i64)))),
+        try num.fromI64(vm, st.mtime_ns),
+        try num.fromI64(vm, st.mode),
+    });
+}
+
+/// `file_list(path)`: the names in a directory, sorted, or an errno.
+fn fileList(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_list", 1, 1);
+    const path = try pathArg(vm, a.at(0));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    var names: std.ArrayList([]const u8) = .empty;
+    defer {
+        for (names.items) |n| vm.gpa.free(n);
+        names.deinit(vm.gpa);
+    }
+    files.list(files.context, path, &names, vm.gpa) catch |err| return errno(err);
+    std.mem.sort([]const u8, names.items, {}, lessThan);
+    const list = try coll.newList(vm, &.{});
+    for (names.items) |n| try coll.listAppend(vm, list.asRef(), try text.newStr(vm, n));
+    return list;
+}
+
+fn lessThan(_: void, x: []const u8, y: []const u8) bool {
+    return std.mem.order(u8, x, y) == .lt;
+}
+
+/// `file_remove(path, directory)`: None, or an errno.
+fn fileRemove(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_remove", 2, 2);
+    const path = try pathArg(vm, a.at(0));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    files.remove(files.context, path, a.at(1) == .true) catch |err| return errno(err);
+    return .none;
+}
+
+/// `file_mkdir(path)`: None, or an errno.
+fn fileMkdir(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_mkdir", 1, 1);
+    const path = try pathArg(vm, a.at(0));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    files.mkdir(files.context, path) catch |err| return errno(err);
+    return .none;
+}
+
+/// `file_rename(from, to)`: None, or an errno.
+fn fileRename(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "file_rename", 2, 2);
+    const from = try pathArg(vm, a.at(0));
+    const to = try pathArg(vm, a.at(1));
+    const files = filesOf(vm) orelse return Value.small(13).?;
+    files.rename(files.context, from, to) catch |err| return errno(err);
+    return .none;
+}
+
+/// `getcwd()`: the directory the machine started in.
+fn getcwd(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "getcwd", 0, 0);
+    assert(vm.cwd.len > 0);
+    return text.newStr(vm, vm.cwd);
+}
 
 /// `gc_collect()`: the first call asks the run loop for a collection, which reruns the call.
 fn gcCollect(vm: *Vm, a: Args) Err!Value {

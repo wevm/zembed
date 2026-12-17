@@ -233,6 +233,28 @@ export function sh(): Shell {
   return Object.freeze({ name: 'sh' })
 }
 
+/** The embedded Python interpreter. */
+export type Python = {
+  /** Python namespace. */
+  readonly name: 'py'
+}
+
+/**
+ * Install Python. `open` and `os` reach files only with `fs` in its view, through the files the
+ * host, JavaScript and the shell see, and no source reaches the host. Guests run it through
+ * `tools.py.exec`. Creation rejects `python()` with a store.
+ * @example
+ * ```ts
+ * import { Sandbox } from 'zembed'
+ * import { python } from 'zembed/tools'
+ * await using sandbox = await Sandbox.create({ tools: [python()] })
+ * await sandbox.py.exec('print(6 * 7)')
+ * ```
+ */
+export function python(): Python {
+  return Object.freeze({ name: 'py' })
+}
+
 /**
  * Send one HTTPS request and return its response without following redirects. The sandbox
  * builds each `Request` with `redirect: 'manual'` and `credentials: 'omit'`, so `fetch` fits.

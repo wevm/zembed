@@ -151,6 +151,11 @@ const Volume = struct {
         }
     }
 
+    fn deinit(v: *Volume) void {
+        v.reset();
+        v.overlay.deinit(v.gpa);
+    }
+
     fn reset(v: *Volume) void {
         var it = v.overlay.iterator();
         while (it.next()) |e| {
@@ -232,7 +237,11 @@ const Volume = struct {
         for (names.items) |n| {
             if (std.mem.eql(u8, n, prev)) continue;
             prev = n;
-            out.append(gpa, n) catch return error.OutOfMemory;
+            const owned = gpa.dupe(u8, n) catch return error.OutOfMemory;
+            out.append(gpa, owned) catch {
+                gpa.free(owned);
+                return error.OutOfMemory;
+            };
         }
     }
 
@@ -354,6 +363,8 @@ fn worker(io: std.Io, gpa: Allocator, root: Bytes, list_path: Bytes, out_path: B
         try fw.interface.print("{s}\n", .{verdict});
         try fw.interface.flush();
     }
+    var loaded = volumes.valueIterator();
+    while (loaded.next()) |v| v.*.deinit();
 }
 
 const Share = struct {
@@ -596,8 +607,8 @@ fn showCase(io: std.Io, gpa: Allocator, arena: Allocator, root: Bytes, id: Bytes
         defer gpa.free(memory);
         const marks = try gpa.alloc(u32, mark_slots);
         defer gpa.free(marks);
+        defer vol.deinit();
         const run = try runCase(gpa, arena, &vol, case, memory, marks);
-        vol.reset();
         std.debug.print("== status {d}, CPython {d}\n== stdout\n{s}== CPython stdout\n{s}== stderr\n{s}== CPython's last stderr line\n{s}\n", .{ run.status, case.status, run.stdout, case.stdout, run.stderr, case.stderr_last });
         return;
     }

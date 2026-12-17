@@ -384,6 +384,8 @@ public final class Sandbox: @unchecked Sendable {
   public let fs: Files
   /// The shell on the private files.
   public let sh: Shell
+  /// Python on the private files.
+  public let py: Python
   /// The network receipts in the store.
   public let net: Net
   /// The machine's name in the store, or nil without one.
@@ -425,6 +427,7 @@ public final class Sandbox: @unchecked Sendable {
     js = JavaScript(handle: handle)
     fs = Files(handle: handle)
     sh = Shell(handle: handle)
+    py = Python(handle: handle)
     net = Net(handle: handle)
     let named = try Core.buffer { zembed_sandbox_id(raw, $0) }
     if case .string(let name) = Json(parsing: Data(named)) { id = name } else { id = nil }
@@ -464,12 +467,14 @@ public struct View: Sendable {
   public let js: Scoped
   public let fs: Files
   public let sh: Shell
+  public let py: Python
 
   init(handle: Handle) {
     self.handle = handle
     js = Scoped(handle: handle)
     fs = Files(handle: handle)
     sh = Shell(handle: handle)
+    py = Python(handle: handle)
   }
 
   static func scope(_ parent: Handle, _ options: Scope) throws -> View {
@@ -525,6 +530,35 @@ public struct Shell: Sendable {
     }
     let json = Json(parsing: Data(bytes)) ?? .null
     return ShellResult(
+      exitCode: UInt8(json["exitCode"]?.number ?? 0), stdout: json["stdout"]?.string ?? "",
+      stderr: json["stderr"]?.string ?? "")
+  }
+}
+
+/// A finished Python run.
+public struct PythonResult: Sendable, Equatable {
+  /// 0 at the end of the source, 1 after an uncaught exception, or the code of `sys.exit`.
+  public var exitCode: UInt8
+  public var stdout: String
+  /// Standard error, with the traceback of an uncaught exception.
+  public var stderr: String
+}
+
+/// Python on a view's private files.
+public struct Python: Sendable {
+  let handle: Handle
+
+  /// Runs `source` to its end as `python -c` runs it. `stdin` is the text `sys.stdin` reads,
+  /// and `argv` follows `-c` in `sys.argv`, at most 15 entries.
+  public func exec(_ source: String, stdin: String = "", argv: [String] = []) throws -> PythonResult {
+    let options = Json.object(["stdin": .string(stdin), "argv": .array(argv.map { .string($0) })]).text
+    let bytes = try Core.with(source) { text in
+      try Core.with(options) { input in
+        try Core.buffer { zembed_sandbox_py(handle.raw, text, input, $0) }
+      }
+    }
+    let json = Json(parsing: Data(bytes)) ?? .null
+    return PythonResult(
       exitCode: UInt8(json["exitCode"]?.number ?? 0), stdout: json["stdout"]?.string ?? "",
       stderr: json["stderr"]?.string ?? "")
   }

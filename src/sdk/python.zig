@@ -1,0 +1,211 @@
+//! Python on the sandbox's private volume. `run` builds a fresh machine in a heap the size of
+//! the view's memory limit, compiles the source as `__main__`, and runs it in slices of fuel.
+//! Every file operation goes through the volume with the view's access, so Python sees the
+//! files the host, JavaScript and the shell see, and a denied path fails as the volume
+//! denies it. Between slices the caller may stop the run, which ends it with `error.Closed`.
+const std = @import("std");
+const assert = std.debug.assert;
+const python = @import("python");
+const volume = @import("files");
+
+const Allocator = std.mem.Allocator;
+
+/// A core built without Python links `src/python/none.zig`, and installation refuses `py`.
+pub const available = !@hasDecl(python, "unavailable");
+
+pub const Error = error{ OutOfMemory, Limit, Closed };
+
+/// The most arguments after `-c` a run takes, `max_python_argv` in src/abi/contract.zon.
+pub const max_argv = 15;
+/// Fuel between two calls of `Invocation.between`.
+const slice_fuel: u64 = 1 << 20;
+/// The collector's mark stack, in offsets.
+const mark_slots: usize = 1 << 16;
+/// Offsets are 32 bits, so the heap stays below 4 GiB.
+const max_heap: u64 = 1 << 31;
+/// The prelude and builtins need this much heap before a script runs.
+const min_heap: u64 = 4 << 20;
+
+pub const Invocation = struct {
+    source: []const u8,
+    tree: ?*volume.Volume,
+    access: volume.Access,
+    fuel: u64,
+    memory: u64,
+    stdin: []const u8 = "",
+    argv: []const []const u8 = &.{},
+    /// The modification time each write stamps, in nanoseconds since the Unix epoch.
+    time: i64 = 0,
+    /// Runs between slices and returns false to stop the run.
+    between: ?Between = null,
+};
+
+pub const Between = struct {
+    context: *anyopaque,
+    call: *const fn (*anyopaque) bool,
+};
+
+/// A finished run. Both streams borrow from `bytes` until deinit.
+pub const Execution = struct {
+    exit_code: u8,
+    stdout: []const u8,
+    stderr: []const u8,
+    bytes: []u8,
+    allocator: Allocator,
+
+    pub fn deinit(self: *Execution) void {
+        self.allocator.free(self.bytes);
+        self.* = undefined;
+    }
+};
+
+pub fn run(gpa: Allocator, invocation: Invocation) Error!Execution {
+    comptime assert(available);
+    assert(invocation.fuel > 0);
+    if (invocation.memory < min_heap) return error.Limit;
+    const heap_len: usize = @intCast(@min(invocation.memory, max_heap));
+    const memory = try gpa.alignedAlloc(u8, .@"8", heap_len);
+    defer gpa.free(memory);
+    const marks = try gpa.alloc(u32, mark_slots);
+    defer gpa.free(marks);
+    var bridge: Bridge = .{ .tree = invocation.tree, .access = invocation.access, .time = invocation.time };
+    var argv: [max_argv + 1][]const u8 = undefined;
+    argv[0] = "-c";
+    assert(invocation.argv.len <= max_argv);
+    const extra = invocation.argv.len;
+    @memcpy(argv[1 .. 1 + extra], invocation.argv[0..extra]);
+    var machine: python.Machine = undefined;
+    machine.init(.{
+        .memory = memory,
+        .marks = marks,
+        .gpa = gpa,
+        .fuel = invocation.fuel,
+        .files = if (invocation.tree != null) bridge.files() else null,
+        .stdin = invocation.stdin,
+        .cwd = invocation.access.cwd,
+        .argv = argv[0 .. 1 + extra],
+    }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.PreludeFailed => error.Limit,
+    };
+    defer machine.deinit();
+    try machine.start(invocation.source, "<string>");
+    const result = while (true) {
+        switch (machine.run(slice_fuel)) {
+            .done => |r| break r,
+            .paused => if (invocation.between) |b| if (!b.call(b.context)) return error.Closed,
+        }
+    };
+    if (result.limited) |_| return error.Limit;
+    const out = machine.stdout();
+    const err = machine.stderr();
+    const bytes = try gpa.alloc(u8, @max(out.len + err.len, 1));
+    @memcpy(bytes[0..out.len], out);
+    @memcpy(bytes[out.len .. out.len + err.len], err);
+    assert(out.len + err.len <= bytes.len);
+    return .{
+        .exit_code = result.status,
+        .stdout = bytes[0..out.len],
+        .stderr = bytes[out.len .. out.len + err.len],
+        .bytes = bytes,
+        .allocator = gpa,
+    };
+}
+
+/// The machine's `Files` over the volume, with one view's access.
+const Bridge = struct {
+    tree: ?*volume.Volume,
+    access: volume.Access,
+    time: i64,
+
+    fn files(self: *Bridge) python.Files {
+        assert(self.tree != null);
+        return .{
+            .context = self,
+            .read = read,
+            .write = write,
+            .stat = stat,
+            .list = list,
+            .remove = remove,
+            .mkdir = mkdir,
+            .rename = rename,
+        };
+    }
+
+    fn of(context: *anyopaque) *Bridge {
+        const self: *Bridge = @ptrCast(@alignCast(context));
+        assert(self.tree != null);
+        return self;
+    }
+
+    fn apply(self: *Bridge, request: volume.Request) python.FileError!volume.Reply {
+        var stamped = request;
+        stamped.time = self.time;
+        return self.tree.?.apply(self.access, stamped) catch |err| return mapError(err);
+    }
+
+    fn read(context: *anyopaque, path: []const u8, out: *std.ArrayList(u8), gpa: Allocator) python.FileError!void {
+        const self = of(context);
+        const reply = try self.apply(.{ .op = .read, .path = path, .end = volume.max_file });
+        try out.appendSlice(gpa, reply.data);
+    }
+
+    fn write(context: *anyopaque, path: []const u8, data: []const u8, append: bool) python.FileError!void {
+        const self = of(context);
+        _ = try self.apply(.{ .op = if (append) .append else .upsert, .path = path, .a = data });
+    }
+
+    fn stat(context: *anyopaque, path: []const u8) python.FileError!python.Stat {
+        const self = of(context);
+        const reply = try self.apply(.{ .op = .stat, .path = path });
+        return .{
+            .directory = reply.whole,
+            .size = reply.count,
+            .mtime_ns = reply.meta.mtime,
+            .mode = reply.meta.mode,
+        };
+    }
+
+    fn list(context: *anyopaque, path: []const u8, out: *std.ArrayList([]const u8), gpa: Allocator) python.FileError!void {
+        const self = of(context);
+        const reply = try self.apply(.{ .op = .list, .path = path });
+        if (reply.count == 0) return;
+        var it = std.mem.splitScalar(u8, reply.data, 0);
+        while (it.next()) |name| {
+            if (name.len == 0) continue;
+            const owned = try gpa.dupe(u8, name);
+            errdefer gpa.free(owned);
+            try out.append(gpa, owned);
+        }
+    }
+
+    fn remove(context: *anyopaque, path: []const u8, directory: bool) python.FileError!void {
+        const self = of(context);
+        // Bit 4 removes only an empty directory and bit 2 only a file, as rmdir and unlink do.
+        _ = try self.apply(.{ .op = .remove, .path = path, .start = if (directory) 4 else 2 });
+    }
+
+    fn mkdir(context: *anyopaque, path: []const u8) python.FileError!void {
+        const self = of(context);
+        _ = try self.apply(.{ .op = .mkdir, .path = path, .whole = false });
+    }
+
+    fn rename(context: *anyopaque, from: []const u8, to: []const u8) python.FileError!void {
+        const self = of(context);
+        _ = try self.apply(.{ .op = .rename, .path = from, .a = to });
+    }
+
+    fn mapError(err: volume.Error) python.FileError {
+        return switch (err) {
+            error.NotFound => error.NotFound,
+            error.Exists => error.Exists,
+            error.Denied => error.Denied,
+            error.IsDirectory => error.IsDirectory,
+            error.NotDirectory => error.NotDirectory,
+            error.NotEmpty => error.NotEmpty,
+            error.OutOfMemory => error.OutOfMemory,
+            error.Limit => error.NoSpace,
+            else => error.Invalid,
+        };
+    }
+};

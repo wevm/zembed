@@ -55,7 +55,7 @@ async function instance(options: {
     if (!recorded) throw new Errors.HostError('invalid-image', 'Invalid image.')
     ;({ intl, lib } = recorded)
   }
-  const module = options.module ?? (await Core.compile({ intl, lib, shell: false }))
+  const module = options.module ?? (await Core.compile({ intl, lib, python: false, shell: false }))
   return Core.instantiate(module, {})
 }
 

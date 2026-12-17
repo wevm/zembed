@@ -313,6 +313,8 @@ const api =
     \\int32_t zembed_sandbox_net(zembed_sandbox *sandbox, zembed_str action, zembed_str input, zembed_buf *out);
     \\int32_t zembed_sandbox_fs_bytes(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_str data, zembed_buf *out);
     \\int32_t zembed_sandbox_sh(zembed_sandbox *view, zembed_str source, zembed_buf *out);
+    \\// Runs Python as `python -c`. `options` is JSON {"stdin", "argv"}, both optional, or empty.
+    \\int32_t zembed_sandbox_py(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_buf *out);
     \\int32_t zembed_sandbox_exec(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);
     \\int32_t zembed_sandbox_invoke(zembed_sandbox *view, zembed_str name, zembed_str input, zembed_job **out);
     \\int32_t zembed_sandbox_spawn(zembed_sandbox *sandbox, zembed_str source, zembed_str options, zembed_job **out);

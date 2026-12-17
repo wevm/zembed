@@ -7,7 +7,7 @@ import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import { Image, Sandbox, type State } from '../../bindings/ts/dist/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
-import { javascript, network, tool } from '../../bindings/ts/dist/tools/index.js'
+import { fs, javascript, network, python, tool } from '../../bindings/ts/dist/tools/index.js'
 
 await using os = await Sandbox.create({ tools: [javascript({ typescript: true })] })
 const cases = [
@@ -528,6 +528,39 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     }
   }
   process.stdout.write(`Differential (${count}): inputs, messages and timers in fresh and child runs.\n`)
+}
+
+// Python reads and writes the private files, reads stdin and reports exceptions and exit codes
+// the same way on every host. The expected lines follow CPython 3.14's output, with /etc outside
+// the grants.
+{
+  const runs = [
+    {
+      source: `n = sum(int(line) for line in open('data.txt'))
+open('out.txt', 'w').write(str(n))
+print(n, input(), open('out.txt').read())`,
+      expected: '0|7 x 7\n|',
+    },
+    {
+      source: "open('/etc/passwd')",
+      expected: '1||Traceback (most recent call last):\n  File "<string>", line 1, in <module>\n' +
+        "PermissionError: [Errno 13] Permission denied: '/etc/passwd'\n",
+    },
+    { source: 'import sys\nprint(sys.argv)\nsys.exit(4)', expected: "4|['-c']\n|" },
+  ]
+  await using box = await Sandbox.create({
+    files: { '/work/data.txt': '3\n4\n' },
+    tools: [fs(), python()],
+  })
+  for (const { source, expected } of runs) {
+    const result = await box.py.exec(source, { stdin: 'x' })
+    assert.equal(`${result.exitCode}|${result.stdout}|${result.stderr}`, expected)
+    for (const path of Object.values(natives)) {
+      const answer = child.execFileSync(path, ['--python', source], { encoding: 'utf8', input: '' })
+      assert.equal(answer, expected, path)
+    }
+  }
+  process.stdout.write(`Differential (${count}): Python files, stdin, exceptions and exit codes.\n`)
 }
 
 // Each host builds the same image from the same setup, and every host runs every image.

@@ -85,7 +85,6 @@ basics/subclass_native_specmeth.py	stdout differs at line 3
 basics/syntaxerror.py	status 1, want 0: TypeError: 'int' object can't be awaited
 basics/sys_exit.py	stdout differs at line 2
 basics/sys_getsizeof.py	stdout differs at line 1
-basics/sys_path.py	status 1, want 0: NameError: name 'open' is not defined
 basics/sys_stdio.py	stdout differs at line 1
 basics/sys_tracebacklimit.py	status 1, want 0: ModuleNotFoundError: No module named 'traceback'
 basics/try_except_break.py	status 0, want 1: 
@@ -156,7 +155,7 @@ extmod/json_loads_int_64.py	stdout differs at line 1
 extmod/marshal_basic.py	stdout differs at line 1
 extmod/marshal_fun_nested.py	stdout differs at line 1
 extmod/marshal_stress.py	stdout differs at line 1
-extmod/os_urandom.py	stdout differs at line 1
+extmod/os_urandom.py	status 1, want 0: NotImplementedError: os.urandom is not available in the sandbox
 extmod/platform_basic.py	stdout differs at line 1
 extmod/random_basic.py	stdout differs at line 1
 extmod/random_extra.py	stdout differs at line 1
@@ -197,18 +196,8 @@ import/import_override.py	stdout differs at line 1
 import/import_override2.py	stdout differs at line 4
 import/import_pkg8.py	status 1, want 0: ModuleNotFoundError: No module named 'pkg8'
 import/import_star.py	stdout differs at line 22
-io/file1.py	status 1, want 0: NameError: name 'open' is not defined
-io/file_iter.py	status 1, want 0: NameError: name 'open' is not defined
-io/file_long_read.py	status 1, want 0: NameError: name 'open' is not defined
-io/file_long_read2.py	status 1, want 0: NameError: name 'open' is not defined
-io/file_long_read3.py	status 1, want 0: NameError: name 'open' is not defined
-io/file_readinto.py	status 1, want 0: NameError: name 'open' is not defined
-io/file_readline.py	status 1, want 0: NameError: name 'open' is not defined
-io/file_seek.py	status 1, want 0: NameError: name 'open' is not defined
+io/file_readinto.py	status 1, want 0: AttributeError: '_File' object has no attribute 'readinto'
 io/file_stdio2.py	status 1, want 0: AttributeError: '_BinaryOut' object has no attribute 'fileno'
-io/file_with.py	status 1, want 0: NameError: name 'open' is not defined
-io/open_append.py	status 1, want 0: ModuleNotFoundError: No module named 'os'
-io/open_plus.py	status 1, want 0: ModuleNotFoundError: No module named 'os'
 misc/non_compliant_lexer.py	stdout differs at line 1
 misc/print_exception.py	status 1, want 0: ModuleNotFoundError: No module named 'traceback'
 misc/sys_settrace_features.py	stdout differs at line 1
@@ -219,9 +208,6 @@ stress/qstr_limit.py	stdout differs at line 11
 unicode/ascii.py	stdout differs at line 2
 unicode/bytes_decode_ignore.py	status 1, want 0: TypeError: sequence item 0: expected str instance, NoneType found
 unicode/bytes_decode_replace.py	status 1, want 0: TypeError: sequence item 0: expected str instance, NoneType found
-unicode/file1.py	status 1, want 0: NameError: name 'open' is not defined
-unicode/file2.py	status 1, want 0: NameError: name 'open' is not defined
-unicode/file_invalid.py	status 1, want 0: NameError: name 'open' is not defined
 unicode/str_from_buffer_errors.py	status 1, want 0: TypeError: memoryview() takes no arguments
 unicode/str_from_buffer_snapshot.py	status 1, want 0: TypeError: decoding to str: need a bytes-like object, array found
 unicode/unicode.py	status 1, want 0: TypeError: memoryview() takes no arguments
