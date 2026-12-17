@@ -45,14 +45,16 @@ const Lab = struct {
     deep: bool = false,
 };
 
-// A model precedes its core. Move its entry to packets when the lab can walk real code.
-const models = [_]struct { name: []const u8, dir: []const u8 }{
+// A model precedes its core. Move its entry to packets when the lab can walk real code. A
+// model whose core landed without a lab sets `mutants`: its integration checks catch its bugs.
+const models = [_]struct { name: []const u8, dir: []const u8, mutants: bool = false }{
     .{ .name = "execution", .dir = "specs/core/001-execution" },
     .{ .name = "volume", .dir = "specs/core/002-volume" },
     .{ .name = "files", .dir = "specs/core/003-files" },
     .{ .name = "handoff", .dir = "specs/core/004-handoff" },
     .{ .name = "store", .dir = "specs/core/005-store" },
     .{ .name = "abi", .dir = "specs/core/006-host-abi" },
+    .{ .name = "durability", .dir = "specs/core/009-durability", .mutants = true },
 };
 
 const packets = [_]Packet{
@@ -839,8 +841,18 @@ pub fn build(b: *std.Build) void {
         });
         const run = parallel(b.addRunArtifact(trace_exe));
         run.setCwd(b.path("."));
-        run.addArgs(&.{ model.dir, "--model" });
+        run.addArg(model.dir);
+        if (!model.mutants) run.addArg("--model");
         trace.dependOn(&run.step);
+        if (!model.mutants) continue;
+        const tree_run = b.addRunArtifact(mutate_exe);
+        tree_run.setCwd(b.path("."));
+        tree_run.addArgs(&.{ b.fmt("{s}/tla/mutations.json", .{model.dir}), "--tree", b.graph.zig_exe, "--shard", b.fmt("{d}/{d}", .{ mutate_shard.index, mutate_shard.count }) });
+        tree_run.has_side_effects = true;
+        // One tree copy at a time: every packet's run writes `/tmp/zembed-mutant-tree`.
+        if (last_tree_run) |prev| tree_run.step.dependOn(&prev.step);
+        last_tree_run = tree_run;
+        mutants.dependOn(&tree_run.step);
     }
     for (packets) |packet| {
         if (!selected(only_packets, packet.name)) continue;
@@ -1111,6 +1123,43 @@ pub fn build(b: *std.Build) void {
             run.has_side_effects = true;
         } else _ = parallel(run);
         sim_step.dependOn(&run.step);
+    }
+
+    // The durable handoff simulation (tests/sim/durability.zig): one Brain step with a kill at
+    // each boundary, over JavaScript, shell and Python cells and a stored apply. Its seeds
+    // cover every schedule, and the durability packet's planted bugs name `sim-durability`.
+    {
+        const seeds: u64 = 20;
+        const backend = jsCellModule(b, b.graph.host, sim_mode, realm_stored);
+        const files = b.createModule(.{ .root_source_file = b.path("src/files/volume.zig"), .target = b.graph.host, .optimize = sim_mode });
+        const durable_sdk = b.createModule(.{
+            .root_source_file = b.path("src/sdk/root.zig"),
+            .target = b.graph.host,
+            .optimize = sim_mode,
+            .imports = &.{
+                .{ .name = "backend", .module = backend },
+                .{ .name = "files", .module = files },
+                .{ .name = "shell", .module = shellModule(b, files) },
+                .{ .name = "python", .module = pythonModule(b, b.graph.host, sim_mode) },
+            },
+        });
+        const exe = b.addExecutable(.{ .name = "durability_sim", .root_module = b.createModule(.{
+            .root_source_file = b.path("tests/sim/durability.zig"),
+            .target = b.graph.host,
+            .optimize = sim_mode,
+            .imports = &.{.{ .name = "sdk", .module = durable_sdk }},
+        }) });
+        check.dependOn(&exe.step);
+        const run = b.addRunArtifact(exe);
+        run.setCwd(b.path("."));
+        run.addArg(b.fmt("{d}", .{sim_seed orelse 0}));
+        run.addArg(b.fmt("{d}", .{sim_seeds orelse if (sim_seed != null) 1 else seeds}));
+        if (sim_seed != null and sim_seeds == null) {
+            run.addArg("--trace");
+            run.has_side_effects = true;
+        } else _ = parallel(run);
+        sim_step.dependOn(&run.step);
+        b.step("sim-durability", "Kill one Brain step at each boundary across JavaScript, shell and Python").dependOn(&run.step);
     }
 
     // Sizes against bench/budgets.zon: the stripped ReleaseSafe cell and the wasm module.

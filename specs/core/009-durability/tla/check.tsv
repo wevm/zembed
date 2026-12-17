@@ -1,0 +1,9 @@
+# spec	config	expect	[deep]
+Durability	durability	-
+Durability	durability-deep	-	deep
+Durability	durability-mutation-rekey	Once
+Durability	durability-mutation-early	Durable
+Durability	durability-mutation-split	Whole
+Durability	durability-mutation-blind	Kept
+Durability	durability-witness-recovered-send	NoRecoveredSend
+Durability	durability-witness-kept-edit	NoKeptEdit

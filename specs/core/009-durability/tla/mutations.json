@@ -1,0 +1,44 @@
+{
+  "about": "Planted bugs, one per law of specs/core/009-durability/README.md, in the code that names operations and applies a Hand's edits. tests/sim/durability.zig, which the sim-durability step runs, must catch each one. tools/mutate.zig applies one at a time to a copy of the tree and requires a failure.",
+  "file": "src/files/overlay.zig",
+  "code": [
+    {
+      "id": "fresh_run_id",
+      "breaks": "D1",
+      "file": "src/sdk/root.zig",
+      "find": "        cell.run_id = try runtime.allocator.dupe(u8, saved.run);",
+      "replace": "        try cell.nameRun(null);",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "apply_unpublished",
+      "breaks": "D2",
+      "file": "src/sdk/root.zig",
+      "find": "            try owner.image.create(upper);\n            try owner.publish();",
+      "replace": "            try owner.image.create(upper);",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "apply_per_edit",
+      "breaks": "D3",
+      "find": "        const commit = self.commit;\n        self.commit = null;",
+      "replace": "        const commit = self.commit;\n        self.commit = commit;",
+      "check": [
+        "sim-durability"
+      ]
+    },
+    {
+      "id": "merge_blind",
+      "breaks": "D4",
+      "find": "            if (next.eql(was)) continue;\n",
+      "replace": "",
+      "check": [
+        "sim-durability"
+      ]
+    }
+  ]
+}

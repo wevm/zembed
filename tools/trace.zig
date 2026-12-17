@@ -148,12 +148,15 @@ pub fn main(init: std.process.Init) !void {
             continue;
         }
         // Where the test is defined, and what the mutation's check must hold to run it.
-        const where: struct { file: []const u8, holds: []const u8, runs: []const u8 } =
+        // A sim with its own step, such as `sim-durability`, may run alone.
+        const Where = struct { file: []const u8, holds: []const u8, runs: []const u8, alone: []const u8 = "" };
+        const where: Where =
             if (std.mem.eql(u8, kind, "sim"))
                 .{
                     .file = try arena.print("tests/sim/{s}.zig", .{name}),
                     .holds = "",
                     .runs = "sim",
+                    .alone = try arena.print("sim-{s}", .{name}),
                 }
             else if (std.mem.eql(u8, kind, "jsdiff"))
                 .{
@@ -188,7 +191,9 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.indexOf(u8, source, where.holds) == null)
             problems += say(law, "names test {s}, which does not exist", test_name);
         if (code_mut) |m| {
-            if (!checkRuns(arena, mutations, m, where.runs)) problems += say(
+            const runs = checkRuns(arena, mutations, m, where.runs) or
+                (where.alone.len != 0 and checkRuns(arena, mutations, m, where.alone));
+            if (!runs) problems += say(
                 law,
                 "code mutation {s} does not run its test in its check",
                 m,
