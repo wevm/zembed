@@ -1141,7 +1141,7 @@ pub const Shell = struct {
         return .{ .list = list.items, .set = true, .array = true, .star = k[0] == '*' };
     }
 
-    /// Variables the shell computes when read.
+    /// Variables the shell computes when read. An empty stack expands as an empty array.
     fn dynamic(sh: *Shell, a: Allocator, name: Bytes, key: ?Bytes) expand.Error!?expand.Val {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -1197,18 +1197,19 @@ pub const Shell = struct {
             }
             return null;
         };
-        if (list.len == 0) return .{};
         if (key) |k| {
             if (eql(u8, k, "@") or eql(u8, k, "*")) return .{
                 .list = list,
-                .set = true,
+                .set = list.len > 0,
                 .array = true,
                 .star = k[0] == '*',
             };
+            if (list.len == 0) return .{};
             const index = try sh.arith(a, k);
             if (index < 0 or index >= list.len) return .{};
             return try one(a, list[@intCast(index)]);
         }
+        if (list.len == 0) return .{};
         return try one(a, list[0]);
     }
 
@@ -1263,6 +1264,11 @@ pub const Shell = struct {
     fn stackField(sh: *Shell, a: Allocator, field: u8) Error![]const Bytes {
         assert(sh.frames.items.len <= max_frames);
         const stack = try sh.callStack(a);
+        // FUNCNAME stays empty outside functions, even in a sourced file (variables.c).
+        const calls = for (stack) |e| {
+            if (!std.mem.eql(u8, e.name, "source") and !std.mem.eql(u8, e.name, "main")) break true;
+        } else false;
+        if (field == 'n' and !calls) return &.{};
         var n = stack.len;
         if (n == 1 or !sh.env.script) n -= 1;
         const list = try a.alloc(Bytes, n);
