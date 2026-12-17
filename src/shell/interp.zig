@@ -4500,7 +4500,10 @@ pub const Shell = struct {
         assert(std.mem.findScalar(u8, argv[0], '/') != null);
         const a = sh.alloc();
         const name = argv[0];
-        if (sh.isDir(a, name)) {
+        // The system directories that hold the shell's utilities are directories too.
+        const full = try sh.resolve(a, name);
+        const system = std.mem.eql(u8, full, "/bin") or std.mem.eql(u8, full, "/usr/bin");
+        if (system or sh.isDir(a, name)) {
             sh.report("{s}: Is a directory", .{name});
             return sh.finish(126);
         }
