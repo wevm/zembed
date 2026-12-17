@@ -1,0 +1,169 @@
+@@ import/builtin_import.py status=0 out=42 err=0 flaky=0
+TypeError
+ValueError
+ValueError
+TypeError
+
+@@ import/gen_context.py status=0 out=7 err=0 flaky=0
+GLOBAL
+
+@@ import/gen_context2.py status=0 out=0 err=0 flaky=0
+
+@@ import/import1a.py status=0 out=4 err=0 flaky=0
+123
+
+@@ import/import1b.py status=0 out=0 err=0 flaky=0
+
+@@ import/import2a.py status=0 out=8 err=0 flaky=0
+123
+123
+
+@@ import/import3a.py status=0 out=4 err=0 flaky=0
+123
+
+@@ import/import_broken.py status=0 out=82 err=0 flaky=0
+True
+ZeroDivisionError
+False
+ZeroDivisionError
+in mod2
+True
+True
+True
+False
+False
+
+@@ import/import_circular.py status=0 out=3 err=0 flaky=0
+21
+
+@@ import/import_file.py status=0 out=36 err=0 flaky=1
+/tmp/tmpchn59855/import/import1b.py
+
+@@ import/import_long_dyn.py status=0 out=0 err=0 flaky=0
+
+@@ import/import_long_dyn2.py status=0 out=0 err=0 flaky=0
+
+@@ import/import_override.py status=0 out=27 err=0 flaky=0
+import import1b None 0
+456
+
+@@ import/import_override2.py status=0 out=184 err=0 flaky=0
+pkg __name__: pkg7
+pkg __name__: pkg7.subpkg1
+pkg __name__: pkg7.subpkg1.subpkg2
+import  ('mod1',) 3
+mod1
+import mod2 ('bar',) 3
+mod2
+mod1.foo
+mod2.bar
+import  ('mod1',) 4
+ImportError
+
+@@ import/import_pkg1.py status=0 out=38 err=0 flaky=0
+pkg
+pkg.mod
+42
+True
+True
+True
+True
+42
+
+@@ import/import_pkg2.py status=0 out=38 err=0 flaky=0
+NameError
+NameError
+42
+True
+True
+True
+
+@@ import/import_pkg3.py status=0 out=8 err=0 flaky=0
+42
+True
+
+@@ import/import_pkg4.py status=0 out=8 err=0 flaky=0
+in mod2
+
+@@ import/import_pkg5.py status=0 out=160 err=0 flaky=0
+pkg __name__: pkg3
+mod1 __name__: pkg3.mod1
+mod2 __name__: pkg3.mod2
+in mod2
+subpkg1 __name__: pkg3.subpkg1
+subpkg1.mod1 __name__: pkg3.subpkg1.mod1
+mod2.foo()
+
+@@ import/import_pkg6.py status=0 out=9 err=0 flaky=0
+y
+x
+init
+
+@@ import/import_pkg7.py status=0 out=121 err=0 flaky=0
+pkg __name__: pkg7
+pkg __name__: pkg7.subpkg1
+pkg __name__: pkg7.subpkg1.subpkg2
+mod1
+mod2
+mod1.foo
+mod2.bar
+ImportError
+
+@@ import/import_pkg8.py status=0 out=4 err=0 flaky=0
+foo
+
+@@ import/import_pkg9.py status=0 out=52 err=0 flaky=0
+mod1
+mod2
+mod1
+mod2
+mod1
+pkg9.mod2 <class 'module'>
+
+@@ import/import_star.py status=0 out=284 err=0 flaky=0
+True
+True
+False
+False
+42
+True
+True
+False
+False
+False
+False
+1
+True
+777
+True
+True
+False
+False
+2
+AttributeError triggered for bad __all__ definition
+TypeError triggered for bad __all__ definition
+__getattr__ __all__
+True
+3
+__getattr__ __all__
+ValueError triggered with args ('__all__',)
+
+@@ import/import_star_error.py status=0 out=39 err=0 flaky=0
+function SyntaxError
+class SyntaxError
+
+@@ import/module_dict.py status=0 out=20 err=0 flaky=0
+123
+123
+hello
+hello
+
+@@ import/module_getattr.py status=0 out=6 err=0 flaky=0
+False
+
+@@ import/rel_import_inv.py status=0 out=31 err=0 flaky=0
+Invalid relative import caught
+
+@@ import/try_module.py status=0 out=6 err=0 flaky=0
+func1
+

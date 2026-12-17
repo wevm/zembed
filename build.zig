@@ -650,6 +650,31 @@ pub fn build(b: *std.Build) void {
         b.step("shellgen", "Write seeded shell cases: zig build shellgen -- script SEED COUNT").dependOn(&gen_run.step);
     }
 
+    // Run the Python conformance corpus (tests/python) against its CPython 3.14 goldens, and
+    // check the outcome against tests/python/expected-failures.txt (tools/pyspec.zig).
+    {
+        const spec_exe = hostTool(b, "pyspec", "tools/pyspec.zig", &.{
+            .{ .name = "python", .module = pythonModule(b, b.graph.host, .ReleaseSafe) },
+        });
+        spec_exe.root_module.link_libc = true;
+        tools.dependOn(&spec_exe.step);
+        const spec_run = b.addRunArtifact(spec_exe);
+        spec_run.setCwd(b.path("."));
+        spec_run.has_side_effects = true;
+        spec_run.addArg("tests/python");
+        if (b.option(bool, "python-update", "Rewrite the Python expected failures and score") orelse false) spec_run.addArg("--update");
+        if (b.option([]const u8, "python-only", "Run the Python cases whose id starts with PREFIX")) |prefix| spec_run.addArgs(&.{ "--only", prefix });
+        if (b.option([]const u8, "python-jobs", "Python conformance workers (default 2)")) |jobs| spec_run.addArgs(&.{ "--jobs", jobs });
+        if (b.option([]const u8, "python-shard", "Run one shard of the Python cases: K/N")) |shard| spec_run.addArgs(&.{ "--shard", shard });
+        b.step("test:python:conformance", "Run the Python cases against CPython 3.14 goldens").dependOn(&spec_run.step);
+        const case_run = b.addRunArtifact(spec_exe);
+        case_run.setCwd(b.path("."));
+        case_run.has_side_effects = true;
+        case_run.addArgs(&.{ "--case", "tests/python" });
+        case_run.addArg(b.option([]const u8, "python-case", "One Python case id for python-case") orelse "basics/0prelim.py");
+        b.step("python-case", "Show one Python case: -Dpython-case=ID").dependOn(&case_run.step);
+    }
+
     // The snapshot reader reads bytes from outside the process, so it is fuzzed past the
     // checksum (src/snapshot_fuzz.zig). `test` runs its corpus once, and an input reads and
     // collects a whole realm, about 100 ms under the fuzzer's coverage, so the search has its own
@@ -1358,6 +1383,11 @@ fn capitalized(b: *std.Build, name: []const u8) []const u8 {
     const out = b.allocator.dupe(u8, name) catch @panic("out of memory");
     out[0] = std.ascii.toUpper(out[0]);
     return out;
+}
+
+/// The Python interpreter (src/python), which only builds that select it import.
+fn pythonModule(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode) *std.Build.Module {
+    return b.createModule(.{ .root_source_file = b.path("src/python/root.zig"), .target = target, .optimize = optimize });
 }
 
 /// The shell on one volume module, with its utilities.

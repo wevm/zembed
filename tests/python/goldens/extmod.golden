@@ -1,0 +1,1386 @@
+@@ extmod/asyncio_await_return.py status=0 out=6 err=0 flaky=0
+42
+42
+
+@@ extmod/asyncio_basic.py status=0 out=53 err=0 flaky=0
+start
+after sleep
+short
+long
+negative
+took 200 400 0
+
+@@ extmod/asyncio_basic2.py status=0 out=38 err=0 flaky=0
+main start
+forever start
+main done
+42
+
+@@ extmod/asyncio_cancel_fair.py status=0 out=232 err=0 flaky=0
+start 0
+start 1
+start 2
+done 0
+0 cancels 1
+start 0
+cancelled 1
+1 cancels 0
+start 1
+done 2
+start 2
+cancelled 0
+0 cancels 1
+start 0
+cancelled 1
+1 cancels 0
+start 1
+done 2
+start 2
+cancelled 0
+0 cancels 1
+cancelled 1
+1 cancels 0
+done 2
+
+@@ extmod/asyncio_cancel_fair2.py status=0 out=77 err=0 flaky=0
+sleep a
+sleep b 0
+sleep b 1
+sleep b 2
+cancelled a
+done b 0
+done b 1
+done b 2
+
+@@ extmod/asyncio_cancel_self.py status=0 out=33 err=0 flaky=0
+task start
+main cancel
+main done
+
+@@ extmod/asyncio_cancel_task.py status=0 out=301 err=0 flaky=0
+True
+task start
+True
+main sleep
+task cancel
+task start
+True
+True
+True
+True
+main sleep
+task cancel
+main wait
+main got CancelledError
+task start
+task done
+False
+----
+task 2
+task start
+main cancel
+main sleep
+task cancel
+task 2 cancel
+----
+task 2
+task start
+main cancel
+main sleep
+task cancel
+task 2 done
+
+@@ extmod/asyncio_cancel_wait_on_finished.py status=0 out=97 err=0 flaky=0
+main sleep
+sleep_task sleep
+wait_task wait
+main sleep
+sleep_task wake
+main wait
+CancelledError()
+
+@@ extmod/asyncio_current_task.py status=0 out=31 err=0 flaky=0
+RuntimeError
+True
+RuntimeError
+
+@@ extmod/asyncio_event.py status=0 out=227 err=0 flaky=0
+False
+True
+False
+----
+yield
+start 1
+start 2
+set event
+yield
+True
+end 1
+True
+end 2
+----
+yield
+start 3
+True
+end 3
+----
+clear event
+start 4
+set event
+True
+end 4
+----
+start 5
+----
+start 6
+----
+set event
+----
+TimeoutError
+set event
+
+@@ extmod/asyncio_event_fair.py status=0 out=120 err=0 flaky=0
+sleep 0
+wait 2
+sleep 1
+wait 3
+sleep 0
+sleep 1
+wait 2
+sleep 0
+sleep 1
+wait 3
+sleep 0
+sleep 1
+wait 2
+wait 3
+wait 2
+wait 3
+
+@@ extmod/asyncio_event_queue.py status=1 out=0 err=50 flaky=0
+ModuleNotFoundError: No module named 'micropython'
+@@ extmod/asyncio_exception.py status=0 out=83 err=0 flaky=0
+main start
+ValueError 1
+main start
+task start
+ValueError 2
+main start
+ValueError 3
+
+@@ extmod/asyncio_fair.py status=0 out=155 err=0 flaky=0
+task start 1
+task start 2
+task work 2
+task start 3
+task work 3
+task start 4
+task work 2
+task work 3
+task work 2
+task work 2
+task work 3
+task work 2
+finish
+
+@@ extmod/asyncio_gather.py status=0 out=742 err=0 flaky=0
+Task A: Compute factorial(2)...
+Task B: Compute factorial(2)...
+Task C: Compute factorial(2)...
+Task A: factorial(2) = 2
+Task B: Compute factorial(3)...
+Task C: Compute factorial(3)...
+Task B: factorial(3) = 6
+Task C: Compute factorial(4)...
+Task C: factorial(4) = 24
+[2, 6, 24]
+====
+[]
+====
+start 2
+end 2
+[CancelledError(''), 2]
+====
+start 1
+task_raise start 2
+end 1
+task_raise raise 2
+[1, ValueError(2)]
+====
+task_loop start 1
+task_raise start 2
+task_loop loop 1
+task_raise raise 2
+ValueError(2)
+False True
+====
+task_raise start 1
+task_raise start 2
+task_raise raise 1
+task_raise raise 2
+ValueError(1)
+True True
+====
+gather_task
+start 1
+start 2
+====
+gather_task
+====
+gather_task
+start 1
+start 2
+====
+gather_task
+start 1
+start 2
+end 1
+end 2
+
+@@ extmod/asyncio_gather_finished_early.py status=0 out=1426 err=0 flaky=0
+== start False False False
+task_that_finishes_early a
+task_that_finishes_early b
+('complete', [None, None])
+== start False False True
+task_that_finishes_early a
+task_that_finishes_early b
+('complete', [None, None])
+== start False True False
+task_that_finishes_early a
+task_that_finishes_early b
+('exception', ValueError('intentional exception', 'a'), False)
+== start False True True
+task_that_finishes_early a
+task_that_finishes_early b
+('complete', [ValueError('intentional exception', 'a'), ValueError('intentional exception', 'b')])
+== start True False False
+task_that_runs 0
+task_that_finishes_early a
+task_that_finishes_early b
+task_that_runs 1
+task_that_runs 2
+task_that_runs 3
+task_that_runs 4
+('complete', [None, None, None])
+== start True False True
+task_that_runs 0
+task_that_finishes_early a
+task_that_finishes_early b
+task_that_runs 1
+task_that_runs 2
+task_that_runs 3
+task_that_runs 4
+('complete', [None, None, None])
+== start True True False
+task_that_runs 0
+task_that_finishes_early a
+task_that_finishes_early b
+task_that_runs 1
+task_that_runs 2
+task_that_runs 3
+task_that_runs 4
+('exception', ValueError('intentional exception', 'a'), False)
+== start True True True
+task_that_runs 0
+task_that_finishes_early a
+task_that_finishes_early b
+task_that_runs 1
+task_that_runs 2
+task_that_runs 3
+task_that_runs 4
+('complete', [None, ValueError('intentional exception', 'a'), ValueError('intentional exception', 'b')])
+
+@@ extmod/asyncio_gather_notimpl.py status=0 out=169 err=0 flaky=0
+task start 1
+task start 2
+gather_task start
+task end 1
+task end 2
+gather_task end
+====
+task start 1
+task start 2
+gather_task start
+task end 1
+task end 2
+gather_task end
+
+@@ extmod/asyncio_get_event_loop.py status=0 out=10 err=0 flaky=0
+start
+end
+
+@@ extmod/asyncio_iterator_event.py status=1 out=0 err=50 flaky=0
+ModuleNotFoundError: No module named 'micropython'
+@@ extmod/asyncio_lock.py status=0 out=488 err=0 flaky=0
+False
+True
+False
+have lock
+----
+task start 1
+task start 2
+task start 3
+task have 1 0
+task have 2 0
+task have 3 0
+task have 1 1
+task have 2 1
+task have 3 1
+task have 1 2
+task end 1
+task have 2 2
+task end 2
+task have 3 2
+task end 3
+----
+task have True
+task release False
+task have True
+task release False
+task have again
+task have again
+----
+task got 0
+task release 0
+task cancel 1
+task got 2
+task release 2
+False
+----
+task got 0
+task cancel 1
+task release 0
+task got 2
+task cancel 2
+False
+
+@@ extmod/asyncio_lock_cancel.py status=0 out=156 err=0 flaky=0
+task 0 start
+task 1 start
+task 2 start
+task 3 start
+task 1 cancel
+task 2 cancel
+task 0 lock_flag False
+task 0 done
+task 3 lock_flag False
+task 3 done
+False
+
+@@ extmod/asyncio_loop_stop.py status=0 out=39 err=0 flaky=0
+run 0
+start
+sleep
+run 1
+run 2
+task
+end
+
+@@ extmod/asyncio_micropython.py status=1 out=0 err=57 flaky=0
+AttributeError: module 'time' has no attribute 'ticks_ms'
+@@ extmod/asyncio_new_event_loop.py status=0 out=36 err=0 flaky=0
+start
+task 0
+stop
+start
+task 0
+stop
+
+@@ extmod/asyncio_queue.py status=0 out=217 err=0 flaky=0
+0 True False
+3 False False
+1 2 3
+0 True False
+QueueEmpty
+True
+QueueFull
+----
+put 0
+put 1
+got 0
+got 1
+put 2
+put 3
+got 2
+got 3
+put 4
+got 4
+producer done
+----
+getter 0 got a
+getter 1 got b
+getter 2 got c
+----
+ValueError
+
+@@ extmod/asyncio_queue_cancel.py status=0 out=267 err=0 flaky=0
+getter 0 start
+getter 1 start
+getter 2 start
+getter 1 cancel
+getter 0 got x
+getter 2 got y
+----
+putter 0 start
+putter 1 start
+putter 2 start
+putter 1 cancel
+putter 0 done
+putter 2 done
+----
+joiner 0 start
+joiner 1 start
+joiner 0 cancel
+joiner 1 done
+----
+still works
+
+@@ extmod/asyncio_set_exception_handler.py status=0 out=140 err=0 flaky=0
+None
+True
+sleep
+custom_handler ValueError(0, 1)
+sleep
+custom_handler ValueError(1, 2)
+custom_handler ValueError(2, 3)
+ValueError(3, 4)
+done
+
+@@ extmod/asyncio_task_done.py status=0 out=200 err=0 flaky=0
+==========
+False
+task start
+task done
+True
+True
+==========
+False
+task start
+False
+task done
+True
+==========
+False
+task start
+True
+ValueError()
+True
+==========
+False
+task start
+False
+ValueError()
+True
+
+@@ extmod/asyncio_threadsafeflag.py status=1 out=0 err=50 flaky=0
+ModuleNotFoundError: No module named 'micropython'
+@@ extmod/asyncio_wait_for.py status=1 out=632 err=14 flaky=0
+task start 1
+task end 1
+2
+----------
+task start 2
+timeout
+----------
+task_catch start
+ignore cancel
+task_catch done
+None
+----------
+task start
+ValueError
+----------
+task start 3
+task end 3
+6
+----------
+task start 4
+task_cancel_other start
+task_cancel_other cancel
+CancelledError()
+----------
+task_wait_for_cancel start
+task start 4
+task_wait_for_cancel cancelled
+----------
+task_wait_for_cancel_ignore start
+task_catch start
+ignore cancel
+task_catch done
+----------
+task_wait_for_cancel start
+task start 5
+cancel wait_for
+task_wait_for_cancel cancelled
+CancelledError()
+----------
+task_wait_for_cancel start
+task start 6
+task end 6
+AssertionError
+@@ extmod/asyncio_wait_for_fwd.py status=0 out=348 err=0 flaky=0
+----------
+awaiting started
+cancel started
+cancel wait()
+awaiting canceled
+Got canceled
+waiting got cancelled
+----------
+awaiting started
+cancel started
+cancel wait()
+awaiting canceled
+----------
+awaiting started
+cancel started
+cancel wait()
+awaiting canceled
+----------
+awaiting started
+cancel started
+cancel wait()
+awaiting canceled
+Got canceled
+
+@@ extmod/asyncio_wait_for_linked_task.py status=0 out=211 err=0 flaky=0
+--- async test
+task0 work completed
+-> task0 done
+task1 work completed
+task2 work completed
+-> task2 done
+--- sync test
+task0 work completed
+-> task0 done
+task1 work completed
+task2 work completed
+-> task2 done
+
+@@ extmod/asyncio_wait_for_timeout_race.py status=0 out=86 err=0 flaky=0
+return -> result
+raise -> ValueError
+cancel -> CancelledError
+timeout -> TimeoutError
+
+@@ extmod/asyncio_wait_task.py status=0 out=100 err=0 flaky=0
+start
+task 1
+task 2
+----
+start
+hello
+world
+took 200 200
+task_raise
+ValueError
+task_raise
+ValueError
+
+@@ extmod/binascii_a2b_base64.py status=0 out=245 err=0 flaky=0
+b''
+b'f'
+b'fo'
+b'foo'
+b'foob'
+b'fooba'
+b'foobar'
+b'\x00\x01\x02\x03\x04\x05\x06\x07'
+b'\x08\t\n\x0b\x0c\r\x0e\x0f'
+b'\x7f\x80\xff'
+b'\x7f\x80\xfe'
+b'1234ABCDabcd'
+b'foo'
+b'foo'
+b'foo'
+b'foo'
+b'foobar'
+ValueError
+ValueError
+ValueError
+ValueError
+
+@@ extmod/binascii_b2a_base64.py status=0 out=182 err=0 flaky=0
+b'\n'
+b'Zg==\n'
+b'Zm8=\n'
+b'Zm9v\n'
+b'Zm9vYg==\n'
+b'Zm9vYmE=\n'
+b'Zm9vYmFy\n'
+b'AAECAwQFBgc=\n'
+b'CAkKCwwNDg8=\n'
+b'f4D/\n'
+b'MTIzNEFCQ0RhYmNk\n'
+b'AAA+\n'
+b'Zm9vYmFy\n'
+b'Zm9vYmFy'
+
+@@ extmod/binascii_crc32.py status=0 out=88 err=0 flaky=0
+0x414fa339
+0x190a55ad
+0xff6cab0b
+0x91267e8a
+0x414fa339
+0x190a55ad
+0xff6cab0b
+0x91267e8a
+
+@@ extmod/binascii_hexlify.py status=0 out=94 err=0 flaky=0
+b'0001020304050607'
+b'08090a0b0c0d0e0f'
+b'7f80ff'
+b'313233344142434461626364'
+b'31:32:33'
+b''
+
+@@ extmod/binascii_unhexlify.py status=0 out=120 err=0 flaky=0
+b'\x00\x01\x02\x03\x04\x05\x06\x07'
+b'\x08\t\n\x0b\x0c\r\x0e\x0f'
+b'\x7f\x80\xff'
+b'1234ABCDabcd'
+ValueError
+ValueError
+
+@@ extmod/hashlib_final.py status=0 out=35 err=0 flaky=0
+fail
+fail
+fail
+fail
+fail
+fail
+done
+
+@@ extmod/hashlib_md5.py status=0 out=47 err=0 flaky=0
+b'\xfc^\x03\x8d8\xa5p2\x08TA\xe7\xfep\x10\xb0'
+
+@@ extmod/hashlib_sha1.py status=0 out=69 err=0 flaky=0
+b'j\xdf\xb1\x83\xa4\xa2\xc9J/\x92\xda\xb5\xad\xe7b\xa4x\x89\xa5\xa1'
+
+@@ extmod/hashlib_sha256.py status=0 out=477 err=0 flaky=0
+b"\xe3\xb0\xc4B\x98\xfc\x1c\x14\x9a\xfb\xf4\xc8\x99o\xb9$'\xaeA\xe4d\x9b\x93L\xa4\x95\x99\x1bxR\xb8U"
+b'\xa6e\xa4Y B/\x9dA~Hg\xef\xdcO\xb8\xa0J\x1f?\xff\x1f\xa0~\x99\x8e\x86\xf7\xf7\xa2z\xe3'
+b'\xa7\x94\xd32.X\xf5)%\x8e\r\x931\xaa\x9a\x17\xee\xcen\x05\x84\x8a\xa8\x9f\xe1\xe6\xff\xa0\x06#\x19W'
+b'\x86g\xe7\x18)N\x9e\r\xf1\xd3\x06\x00\xba>\xeb \x1fvJ\xad-\xadrt\x86C\xe4\xa2\x85\xe1\xd1\xf7'
+b'R\x8f\xf5\n\xb0^w\xbb\xbd"J\x9e\xc8ae\xdb\xb6\x82J\x9a\x9e\xfbTK\xe0\xa1\xd5}[AdW'
+
+@@ extmod/heapq1.py status=0 out=134 err=0 flaky=0
+IndexError
+TypeError
+[1, 3, 2]
+1 2 3
+[2, 3, 4, 5, 10, 8, 7, 11, 9]
+[1, 2, 4, 5, 3, 8, 7, 11, 9, 10, 6, 12]
+1 2 3 4 5 6 7 8 9 10 11 12
+
+@@ extmod/json_dump.py status=0 out=48 err=0 flaky=0
+false
+{"a": [2, [3, null]]}
+Exception
+Exception
+
+@@ extmod/json_dump_iobase.py status=0 out=10 err=0 flaky=0
+[123, {}]
+
+@@ extmod/json_dump_separators.py status=0 out=396 err=0 flaky=0
+false
+{"a": [2, [3, null]]}
+Exception
+Exception
+false
+{"a": [2, [3, null]]}
+Exception
+Exception
+false
+{"a": [2,[3,null]]}
+Exception
+Exception
+false
+{"a":[2,[3,null]]}
+Exception
+Exception
+false
+{"a": [2, [3, null]]}
+Exception
+Exception
+false
+{"a": [2,[3,null]]}
+Exception
+Exception
+false
+{"a":[2,[3,null]]}
+Exception
+Exception
+Exception
+Exception
+Exception
+Exception
+Exception
+Exception
+Exception
+
+@@ extmod/json_dumps.py status=0 out=203 err=0 flaky=0
+false
+true
+null
+1
+"abc"
+"\u0000\u0001~"
+[]
+[1]
+[1, 2]
+[1, true]
+[]
+[1]
+[1, 2]
+[1, [2, 3]]
+{}
+{"a": 1}
+{"a": [2, [3, null]]}
+"\"quoted\""
+"space\n\r\tspace"
+{"null": -1}
+{"false": 0}
+{"true": 1}
+{"1": 2}
+
+@@ extmod/json_dumps_extra.py status=1 out=0 err=56 flaky=0
+TypeError: Object of type bytes is not JSON serializable
+@@ extmod/json_dumps_float.py status=0 out=18 err=0 flaky=0
+1.2
+{"1.5": "hi"}
+
+@@ extmod/json_dumps_ordereddict.py status=0 out=17 err=0 flaky=0
+{"1": 2, "3": 4}
+
+@@ extmod/json_dumps_separators.py status=0 out=1451 err=0 flaky=0
+false
+true
+null
+1
+"abc"
+"\u0000\u0001~"
+[]
+[1]
+[1, 2]
+[1, true]
+[]
+[1]
+[1, 2]
+[1, [2, 3]]
+{}
+{"a": 1}
+{"a": [2, [3, null]]}
+"\"quoted\""
+"space\n\r\tspace"
+{"null": -1}
+{"false": 0}
+{"true": 1}
+{"1": 2}
+false
+true
+null
+1
+"abc"
+"\u0000\u0001~"
+[]
+[1]
+[1, 2]
+[1, true]
+[]
+[1]
+[1, 2]
+[1, [2, 3]]
+{}
+{"a": 1}
+{"a": [2, [3, null]]}
+"\"quoted\""
+"space\n\r\tspace"
+{"null": -1}
+{"false": 0}
+{"true": 1}
+{"1": 2}
+false
+true
+null
+1
+"abc"
+"\u0000\u0001~"
+[]
+[1]
+[1,2]
+[1,true]
+[]
+[1]
+[1,2]
+[1,[2,3]]
+{}
+{"a": 1}
+{"a": [2,[3,null]]}
+"\"quoted\""
+"space\n\r\tspace"
+{"null": -1}
+{"false": 0}
+{"true": 1}
+{"1": 2}
+false
+true
+null
+1
+"abc"
+"\u0000\u0001~"
+[]
+[1]
+[1,2]
+[1,true]
+[]
+[1]
+[1,2]
+[1,[2,3]]
+{}
+{"a":1}
+{"a":[2,[3,null]]}
+"\"quoted\""
+"space\n\r\tspace"
+{"null":-1}
+{"false":0}
+{"true":1}
+{"1":2}
+false
+true
+null
+1
+"abc"
+"\u0000\u0001~"
+[]
+[1]
+[1, 2]
+[1, true]
+[]
+[1]
+[1, 2]
+[1, [2, 3]]
+{}
+{"a": 1}
+{"a": [2, [3, null]]}
+"\"quoted\""
+"space\n\r\tspace"
+{"null": -1}
+{"false": 0}
+{"true": 1}
+{"1": 2}
+false
+true
+null
+1
+"abc"
+"\u0000\u0001~"
+[]
+[1]
+[1,2]
+[1,true]
+[]
+[1]
+[1,2]
+[1,[2,3]]
+{}
+{"a": 1}
+{"a": [2,[3,null]]}
+"\"quoted\""
+"space\n\r\tspace"
+{"null": -1}
+{"false": 0}
+{"true": 1}
+{"1": 2}
+false
+true
+null
+1
+"abc"
+"\u0000\u0001~"
+[]
+[1]
+[1,2]
+[1,true]
+[]
+[1]
+[1,2]
+[1,[2,3]]
+{}
+{"a":1}
+{"a":[2,[3,null]]}
+"\"quoted\""
+"space\n\r\tspace"
+{"null":-1}
+{"false":0}
+{"true":1}
+{"1":2}
+Exception
+Exception
+Exception
+Exception
+Exception
+Exception
+Exception
+
+@@ extmod/json_load.py status=0 out=44 err=0 flaky=0
+None
+abcde
+[False, True, 1, -2]
+{'a': True}
+
+@@ extmod/json_loads.py status=0 out=434 err=0 flaky=0
+None
+False
+True
+1
+-2
+abcde
+[]
+[None]
+[None, False, True]
+[None, False, True]
+sorted dict []
+sorted dict [('a', True)]
+sorted dict [('a', None), ('b', False), ('c', True)]
+sorted dict [('a', []), ('b', [1]), ('c', {'3': 4})]
+abcdef
+abcdef
+abc
+def
+abcdef
+abc	def
+abcꯍ
+sorted dict [('a', []), ('b', [1]), ('c', {'3': 4})]
+ValueError
+ValueError
+ValueError
+ValueError
+ValueError
+ValueError
+ValueError
+ValueError
+ValueError
+ValueError
+
+@@ extmod/json_loads_bytes.py status=0 out=14 err=0 flaky=0
+[1, 2]
+[None]
+
+@@ extmod/json_loads_float.py status=0 out=48 err=0 flaky=0
+1.200
+100.000
+-2.300
+-2000.000
+-2000.000
+-0.002
+
+@@ extmod/json_loads_int_64.py status=0 out=130 err=0 flaky=0
+9111222333444555666
+-9111222333444555666
+9111222333444555666
+-9111222333444555666
+['9111222333444555666777', 9111222333444555666]
+
+@@ extmod/marshal_basic.py status=0 out=42 err=0 flaky=0
+4
+5
+3
+arg
+(None, Ellipsis)
+1 2
+ValueError
+
+@@ extmod/marshal_fun_nested.py status=0 out=144 err=0 flaky=0
+global
+default
+non-default
+closure 2
+('closure defargs 1', 'defargs default')
+('closure defargs 1', 'defargs non-default')
+[10, 11, 12, 13]
+arg
+
+@@ extmod/marshal_stress.py status=0 out=45 err=0 flaky=0
+0 1 2 3
+1234
+-20
+loop 0
+loop 1
+loop 0
+loop 1
+
+@@ extmod/os_urandom.py status=0 out=128 err=0 flaky=0
+-2 ValueError
+-1 ValueError
+0 <class 'bytes'> 0
+1 <class 'bytes'> 1
+2 <class 'bytes'> 2
+3 <class 'bytes'> 3
+4 <class 'bytes'> 4
+
+@@ extmod/platform_basic.py status=0 out=30 err=0 flaky=0
+<class 'str'>
+<class 'tuple'>
+
+@@ extmod/random_basic.py status=0 out=23 err=0 flaky=0
+True
+True
+0
+ValueError
+
+@@ extmod/random_extra.py status=0 out=91 err=0 flaky=0
+randrange
+ValueError
+ValueError
+ValueError
+ValueError
+randint
+ValueError
+choice
+IndexError
+
+@@ extmod/random_extra_float.py status=0 out=15 err=0 flaky=0
+random
+uniform
+
+@@ extmod/random_seed_default.py status=0 out=12 err=0 flaky=0
+False
+False
+
+@@ extmod/re1.py status=0 out=347 err=0 flaky=0
+abc
+IndexError
+xyz781
+xyz78
+IndexError
+a
+z
+None
+None
+===
+None
+None
+d
+A
+===
+-a
+-a
+===
+oo
+IndexError
+foo
+wor
+a
+
+ab
+b
+c
+None
+Caught invalid regex
+b'a'
+===
+a.c
+True
+True
+a
+.].]
+.]+.]
+abxcd1-23
+a\aa\bb\bbab
+-
+True
+a
+['foo', 'b', 'r']
+['foo', 'b', 'r']
+['foo', 'b', 'r']
+['foo', 'b', 'r']
+['foo', 'b', 'r']
+===
+f
+b'f'
+f
+TypeError
+f
+b'f'
+f
+TypeError
+===
+
+@@ extmod/re_debug.py status=0 out=471 err=38 flaky=0
+BRANCH
+  AT AT_BEGINNING
+  LITERAL 97
+OR
+  LITERAL 98
+  IN
+    RANGE (48, 57)
+  IN
+    CATEGORY CATEGORY_WORD
+  AT AT_END
+
+ 0. INFO 4 0b0 1 3 (to 5)
+ 5: BRANCH 7 (to 13)
+ 7.   AT BEGINNING
+ 9.   LITERAL 0x61 ('a')
+11.   JUMP 20 (to 32)
+13: branch 18 (to 31)
+14.   LITERAL 0x62 ('b')
+16.   IN 5 (to 22)
+18.     RANGE 0x30 0x39 ('0'-'9')
+21.     FAILURE
+22:   IN 4 (to 27)
+24.     CATEGORY UNI_WORD
+26.     FAILURE
+27:   AT END
+29.   JUMP 2 (to 32)
+31: FAILURE
+32: SUCCESS
+  re.compile("^a|b[0-9]\w$", re.DEBUG)
+@@ extmod/re_error.py status=0 out=48 err=0 flaky=0
+Error
+Error
+Error
+Error
+Error
+Error
+Error
+Error
+
+@@ extmod/re_group.py status=0 out=112 err=0 flaky=0
+----
+1234hello567
+1234hello567
+1234
+hello
+----
+1234hello567
+1234
+hello567
+hello
+567
+----
+abc
+a
+c
+----
+bc
+None
+c
+
+@@ extmod/re_groups.py status=0 out=97 err=0 flaky=0
+('1234hello567', '1234', 'hello')
+('1234', 'hello567', 'hello', '567')
+('a', 'c')
+(None, 'c')
+()
+
+@@ extmod/re_limit.py status=0 out=0 err=0 flaky=0
+
+@@ extmod/re_namedclass.py status=0 out=195 err=0 flaky=0
+----
+1234hello567
+----
+ABC 	1234hello567
+ABC
+1234hello567
+----
+ABC 	hello abc
+ABC
+hello abc
+----
+1234hello567
+1234hello567
+1234
+hello
+----
+1 23
+1
+23
+----
+1  2-+=
+1  2
+-+=
+----
+ a_1 23
+ 
+a_1
+ 
+23
+
+@@ extmod/re_span.py status=0 out=199 err=0 flaky=0
+----
+(0, 12) 0 12
+(0, 12) 0 12
+(0, 4) 0 4
+(4, 9) 4 9
+----
+(0, 12) 0 12
+(0, 4) 0 4
+(4, 12) 4 12
+(4, 9) 4 9
+(9, 12) 9 12
+----
+(0, 3) 0 3
+(0, 1) 0 1
+(2, 3) 2 3
+----
+(0, 2) 0 2
+(-1, -1) -1 -1
+(1, 2) 1 2
+
+@@ extmod/re_split.py status=0 out=172 err=0 flaky=0
+['a', 'b', 'c', 'foobar']
+['a', 'b', 'c', 'foobar']
+['a', 'b    c   foobar']
+['a', 'b', 'c   foobar']
+['0', '3', '9']
+[b'foo', b'bar']
+['', 'ababcabab']
+['', 'abab', 'ab']
+
+@@ extmod/re_split_empty.py status=0 out=118 err=0 flaky=0
+['', 'a', '', 'b', '', 'c', '', 'f', 'o', 'o', 'b', 'a', 'r', '']
+['', 'f', 'o', 'o', '']
+['', 'a', '', 'b', 'c', '']
+
+@@ extmod/re_split_notimpl.py status=0 out=0 err=0 flaky=0
+
+@@ extmod/re_stack_overflow.py status=0 out=0 err=0 flaky=0
+
+@@ extmod/re_stack_overflow2.py status=0 out=6 err=0 flaky=0
+Error
+
+@@ extmod/re_start_end_pos.py status=0 out=94 err=0 flaky=0
+----
+----
+o
+----
+----
+----
+----
+----
+----
+----
+o
+----
+--search
+----
+o
+----
+o
+----
+----
+o
+----
+
+@@ extmod/re_sub.py status=0 out=328 err=0 flaky=0
+20 40 60 80 100
+5 10 15 20 25
+ABCBABCDAbcdA.
+
+
+static PyObject*
+py_myfunc(void){
+  return;
+}
+
+
+static PyObject*
+py_myfunc1(void){
+  return;
+}
+
+
+static PyObject*
+py_myfunc2(void){
+  return;
+}
+
+calzino colore blu con scarpa colore verde? ...
+abcabc
+c
+1b2b3a
+invalid group
+invalid group
+a
+b'a'
+a
+TypeError
+a\bc
+*ababcabab
+*abab*ab
+
+@@ extmod/re_sub_unmatched.py status=0 out=5 err=0 flaky=0
+1-a2
+
+@@ extmod/select_ipoll.py status=1 out=0 err=109 flaky=1
+<sys>:0: ResourceWarning: unclosed <socket.socket fd=3, family=2, type=2, proto=0, laddr=('127.0.0.1', 8000)>
+@@ extmod/select_poll_basic.py status=0 out=22 err=0 flaky=0
+modify:TypeError
+1 32
+
+@@ extmod/select_poll_custom.py status=1 out=0 err=50 flaky=0
+ModuleNotFoundError: No module named 'micropython'
+@@ extmod/select_poll_custom_fd.py status=1 out=0 err=50 flaky=0
+ModuleNotFoundError: No module named 'micropython'
+@@ extmod/select_poll_eintr.py status=0 out=58 err=0 flaky=1
+poll
+thread gc start
+thread gc end
+result: []
+dt in range
+
+@@ extmod/select_poll_fd.py status=1 out=26 err=14 flaky=0
+ValueError
+[]
+[(1, 4)]
+[]
+AssertionError
+@@ extmod/select_poll_register_error.py status=1 out=0 err=62 flaky=0
+TypeError: argument must be an int, or have a fileno() method.
+@@ extmod/select_poll_udp.py status=0 out=5 err=0 flaky=0
+SKIP
+
+@@ extmod/socket_badconstructor.py status=0 out=30 err=0 flaky=0
+TypeError
+TypeError
+TypeError
+
+@@ extmod/socket_fileno.py status=0 out=8 err=0 flaky=0
+True
+-1
+
+@@ extmod/socket_tcp_basic.py status=0 out=15 err=0 flaky=0
+ENOTCONN: True
+
+@@ extmod/socket_udp_nonblock.py status=0 out=5 err=0 flaky=1
+SKIP
+
+@@ extmod/ssl_basic.py status=1 out=0 err=59 flaky=0
+AttributeError: module 'ssl' has no attribute 'wrap_socket'
+@@ extmod/ssl_ioctl.py status=1 out=0 err=59 flaky=0
+AttributeError: module 'ssl' has no attribute 'wrap_socket'
+@@ extmod/ssl_keycert.py status=1 out=0 err=59 flaky=0
+AttributeError: module 'ssl' has no attribute 'wrap_socket'
+@@ extmod/ssl_poll.py status=1 out=0 err=50 flaky=0
+ModuleNotFoundError: No module named 'micropython'
+@@ extmod/ssl_sslcontext.py status=0 out=5 err=0 flaky=0
+True
+
+@@ extmod/ssl_sslcontext_verify_mode.py status=0 out=10 err=0 flaky=0
+True
+True
+
+@@ extmod/ssl_sslcontext_verify_mode2.py status=0 out=10 err=0 flaky=0
+True
+True
+
+@@ extmod/time_mktime.py status=0 out=87 err=0 flaky=0
+tested from (1970, 1, 1) to (2100, 1, 1)
+(1970, 1, 1) wday is 0
+(2100, 1, 1) wday is 4
+
+@@ extmod/time_res.py status=1 out=0 err=57 flaky=0
+AttributeError: module 'time' has no attribute 'ticks_ms'

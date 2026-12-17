@@ -1,0 +1,413 @@
+@@ unicode/ascii.py status=0 out=39 err=0 flaky=0
+UnicodeError
+UnicodeError
+UnicodeError
+
+@@ unicode/bytes_decode_encoding.py status=1 out=99 err=97 flaky=0
+hello
+hello
+hello
+b'hello'
+b'hello'
+b'hello'
+test
+©
+b'\xc2\xa9'
+👍
+b'\xf0\x9f\x91\x8d'
+b'abcde'
+UnicodeDecodeError: 'utf-8' codec can't decode byte 0xf4 in position 0: invalid continuation byte
+@@ unicode/bytes_decode_ignore.py status=0 out=182 err=0 flaky=0
+''
+UnicodeError
+UnicodeError
+'hello'
+'hello'
+'helloworld'
+''
+' '
+'hello'
+'©'
+''
+'一'
+'😀'
+''
+''
+''
+''
+''
+' '
+' '
+' '
+' '
+' '
+'helloworld'
+'helloworld'
+'©'
+'一'
+''
+''
+'aef\x01'
+
+@@ unicode/bytes_decode_replace.py status=0 out=326 err=0 flaky=0
+'��'
+UnicodeError
+UnicodeError
+'hello'
+'hello'
+'hello�world'
+'���'
+'� '
+'hello�'
+'©'
+'��'
+'��'
+'hello'
+'hello�world'
+'一'
+'😀'
+'�©'
+'�一'
+'�'
+'�'
+'�'
+'�'
+'�'
+'� �'
+'� '
+'� ��'
+'� �'
+'� '
+'hello�world'
+'hello�world'
+'���'
+'���'
+'a���ef\x01'
+
+@@ unicode/file1.py status=0 out=16 err=0 flaky=0
+Привет
+
+7
+
+@@ unicode/file2.py status=0 out=100 err=0 flaky=0
+b'a'
+b'\xce'
+b'\xb1b'
+b'\xce\xb2c\xce'
+b'\xe3\x81\x81'
+b'\xf0\x9f\x99\x90'
+a
+α
+bβ
+cγdδ
+ぁ
+🙐
+
+@@ unicode/file_invalid.py status=0 out=13 err=0 flaky=0
+UnicodeError
+
+@@ unicode/str_center.py status=0 out=130 err=0 flaky=0
+  hello   
+  héllo   
+    你好    
+  🎉  
+    München    
+   Москва   
+test
+test
+x
+     
+   café   
+  hello世界   
+
+@@ unicode/str_from_buffer_errors.py status=0 out=54 err=0 flaky=0
+'a�b�c'
+'abc'
+'x�(y'
+'x(y'
+UnicodeError
+'café'
+
+@@ unicode/str_from_buffer_snapshot.py status=0 out=107 err=0 flaky=0
+array ünicode 🐍 target!
+b'array \xc3\xbcnicode \xf0\x9f\x90\x8d target!'
+memoryview över 🐍 python!
+
+@@ unicode/str_from_bytearray.py status=0 out=222 err=0 flaky=0
+the quick brown fox jumped over!
+t
+café naïve 🐍 snapshot!
+snapshot test one two three four!
+grow test alpha bravo charlie delta!
+b'bytes snapshot alpha bravo charlie!'
+b'bytes \xc3\xbcnicode \xf0\x9f\x90\x8d snakes!'
+
+@@ unicode/unicode.py status=0 out=3873 err=0 flaky=0
+s[0]: a   61
+s[1]: s   73
+s[2]: d   64
+s[3]: f   66
+s[4]: ©   A9
+s[5]: q   71
+s[6]: w   77
+s[7]: e   65
+s[8]: r   72
+s[-7]: a   61
+s[:-7]: 0 chars, ''
+s[-7:-7]: 0 chars, ''
+s[-7:-6]: 1 chars, 'a'
+s[-7:-5]: 2 chars, 'a©'
+s[-7:-4]: 3 chars, 'a©ÿ'
+s[-7:-3]: 4 chars, 'a©ÿģ'
+s[-7:-2]: 5 chars, 'a©ÿģࠀ'
+s[-7:-1]: 6 chars, 'a©ÿģࠀ￮'
+s[-7:0]: 0 chars, ''
+s[-7:1]: 1 chars, 'a'
+s[-7:2]: 2 chars, 'a©'
+s[-7:3]: 3 chars, 'a©ÿ'
+s[-7:4]: 4 chars, 'a©ÿģ'
+s[-7:5]: 5 chars, 'a©ÿģࠀ'
+s[-7:6]: 6 chars, 'a©ÿģࠀ￮'
+s[-7:]: 7 chars, 'a©ÿģࠀ￮👌'
+s[-6]: ©   A9
+s[:-6]: 1 chars, 'a'
+s[-6:-6]: 0 chars, ''
+s[-6:-5]: 1 chars, '©'
+s[-6:-4]: 2 chars, '©ÿ'
+s[-6:-3]: 3 chars, '©ÿģ'
+s[-6:-2]: 4 chars, '©ÿģࠀ'
+s[-6:-1]: 5 chars, '©ÿģࠀ￮'
+s[-6:0]: 0 chars, ''
+s[-6:1]: 0 chars, ''
+s[-6:2]: 1 chars, '©'
+s[-6:3]: 2 chars, '©ÿ'
+s[-6:4]: 3 chars, '©ÿģ'
+s[-6:5]: 4 chars, '©ÿģࠀ'
+s[-6:6]: 5 chars, '©ÿģࠀ￮'
+s[-6:]: 6 chars, '©ÿģࠀ￮👌'
+s[-5]: ÿ   FF
+s[:-5]: 2 chars, 'a©'
+s[-5:-5]: 0 chars, ''
+s[-5:-4]: 1 chars, 'ÿ'
+s[-5:-3]: 2 chars, 'ÿģ'
+s[-5:-2]: 3 chars, 'ÿģࠀ'
+s[-5:-1]: 4 chars, 'ÿģࠀ￮'
+s[-5:0]: 0 chars, ''
+s[-5:1]: 0 chars, ''
+s[-5:2]: 0 chars, ''
+s[-5:3]: 1 chars, 'ÿ'
+s[-5:4]: 2 chars, 'ÿģ'
+s[-5:5]: 3 chars, 'ÿģࠀ'
+s[-5:6]: 4 chars, 'ÿģࠀ￮'
+s[-5:]: 5 chars, 'ÿģࠀ￮👌'
+s[-4]: ģ   123
+s[:-4]: 3 chars, 'a©ÿ'
+s[-4:-4]: 0 chars, ''
+s[-4:-3]: 1 chars, 'ģ'
+s[-4:-2]: 2 chars, 'ģࠀ'
+s[-4:-1]: 3 chars, 'ģࠀ￮'
+s[-4:0]: 0 chars, ''
+s[-4:1]: 0 chars, ''
+s[-4:2]: 0 chars, ''
+s[-4:3]: 0 chars, ''
+s[-4:4]: 1 chars, 'ģ'
+s[-4:5]: 2 chars, 'ģࠀ'
+s[-4:6]: 3 chars, 'ģࠀ￮'
+s[-4:]: 4 chars, 'ģࠀ￮👌'
+s[-3]: ࠀ   800
+s[:-3]: 4 chars, 'a©ÿģ'
+s[-3:-3]: 0 chars, ''
+s[-3:-2]: 1 chars, 'ࠀ'
+s[-3:-1]: 2 chars, 'ࠀ￮'
+s[-3:0]: 0 chars, ''
+s[-3:1]: 0 chars, ''
+s[-3:2]: 0 chars, ''
+s[-3:3]: 0 chars, ''
+s[-3:4]: 0 chars, ''
+s[-3:5]: 1 chars, 'ࠀ'
+s[-3:6]: 2 chars, 'ࠀ￮'
+s[-3:]: 3 chars, 'ࠀ￮👌'
+s[-2]: ￮   FFEE
+s[:-2]: 5 chars, 'a©ÿģࠀ'
+s[-2:-2]: 0 chars, ''
+s[-2:-1]: 1 chars, '￮'
+s[-2:0]: 0 chars, ''
+s[-2:1]: 0 chars, ''
+s[-2:2]: 0 chars, ''
+s[-2:3]: 0 chars, ''
+s[-2:4]: 0 chars, ''
+s[-2:5]: 0 chars, ''
+s[-2:6]: 1 chars, '￮'
+s[-2:]: 2 chars, '￮👌'
+s[-1]: 👌   1F44C
+s[:-1]: 6 chars, 'a©ÿģࠀ￮'
+s[-1:-1]: 0 chars, ''
+s[-1:0]: 0 chars, ''
+s[-1:1]: 0 chars, ''
+s[-1:2]: 0 chars, ''
+s[-1:3]: 0 chars, ''
+s[-1:4]: 0 chars, ''
+s[-1:5]: 0 chars, ''
+s[-1:6]: 0 chars, ''
+s[-1:]: 1 chars, '👌'
+s[0]: a   61
+s[:0]: 0 chars, ''
+s[0:0]: 0 chars, ''
+s[0:1]: 1 chars, 'a'
+s[0:2]: 2 chars, 'a©'
+s[0:3]: 3 chars, 'a©ÿ'
+s[0:4]: 4 chars, 'a©ÿģ'
+s[0:5]: 5 chars, 'a©ÿģࠀ'
+s[0:6]: 6 chars, 'a©ÿģࠀ￮'
+s[0:]: 7 chars, 'a©ÿģࠀ￮👌'
+s[1]: ©   A9
+s[:1]: 1 chars, 'a'
+s[1:1]: 0 chars, ''
+s[1:2]: 1 chars, '©'
+s[1:3]: 2 chars, '©ÿ'
+s[1:4]: 3 chars, '©ÿģ'
+s[1:5]: 4 chars, '©ÿģࠀ'
+s[1:6]: 5 chars, '©ÿģࠀ￮'
+s[1:]: 6 chars, '©ÿģࠀ￮👌'
+s[2]: ÿ   FF
+s[:2]: 2 chars, 'a©'
+s[2:2]: 0 chars, ''
+s[2:3]: 1 chars, 'ÿ'
+s[2:4]: 2 chars, 'ÿģ'
+s[2:5]: 3 chars, 'ÿģࠀ'
+s[2:6]: 4 chars, 'ÿģࠀ￮'
+s[2:]: 5 chars, 'ÿģࠀ￮👌'
+s[3]: ģ   123
+s[:3]: 3 chars, 'a©ÿ'
+s[3:3]: 0 chars, ''
+s[3:4]: 1 chars, 'ģ'
+s[3:5]: 2 chars, 'ģࠀ'
+s[3:6]: 3 chars, 'ģࠀ￮'
+s[3:]: 4 chars, 'ģࠀ￮👌'
+s[4]: ࠀ   800
+s[:4]: 4 chars, 'a©ÿģ'
+s[4:4]: 0 chars, ''
+s[4:5]: 1 chars, 'ࠀ'
+s[4:6]: 2 chars, 'ࠀ￮'
+s[4:]: 3 chars, 'ࠀ￮👌'
+s[5]: ￮   FFEE
+s[:5]: 5 chars, 'a©ÿģࠀ'
+s[5:5]: 0 chars, ''
+s[5:6]: 1 chars, '￮'
+s[5:]: 2 chars, '￮👌'
+s[6]: 👌   1F44C
+s[:6]: 6 chars, 'a©ÿģࠀ￮'
+s[6:6]: 0 chars, ''
+s[6:]: 1 chars, '👌'
+b'a\xc2\xa9\xc3\xbf\xc4\xa3\xe0\xa0\x80\xef\xbf\xae\xf0\x9f\x91\x8c' True
+SyntaxError
+ValueError
+UnicodeError
+UnicodeError
+UnicodeError
+UnicodeError
+'\ud800'
+hello
+UnicodeError
+
+@@ unicode/unicode_char_format.py status=0 out=102 err=0 flaky=0
+μ🐍
+A
+
+©
+ÿ
+一
+😀
+©
+一
+μ🐍
+􏿿
+OverflowError
+OverflowError
+OverflowError
+OverflowError
+
+@@ unicode/unicode_char_format_fstring.py status=0 out=8 err=0 flaky=0
+©
+😀
+
+@@ unicode/unicode_chr.py status=0 out=12 err=0 flaky=0
+α
+ࠀ
+𐀀
+
+@@ unicode/unicode_id.py status=0 out=18 err=0 flaky=0
+1 2 3 4
+1 2 3
+123
+
+@@ unicode/unicode_index.py status=0 out=12 err=0 flaky=0
+5
+0
+5
+0
+5
+0
+
+@@ unicode/unicode_iter.py status=0 out=28 err=0 flaky=0
+H
+e
+l
+l
+o
+П
+р
+и
+в
+е
+т
+
+@@ unicode/unicode_ord.py status=0 out=4 err=0 flaky=0
+945
+
+@@ unicode/unicode_pos.py status=0 out=15 err=0 flaky=0
+True
+True
+4
+-1
+
+@@ unicode/unicode_slice.py status=0 out=72 err=0 flaky=0
+Привет
+ивет
+Приве
+иве
+иве
+ивет
+вет
+ивет
+
+@@ unicode/unicode_str_format.py status=0 out=5 err=0 flaky=0
+α
+1
+
+@@ unicode/unicode_str_modulo.py status=0 out=3 err=0 flaky=0
+α
+
+@@ unicode/unicode_subscr.py status=0 out=70 err=0 flaky=0
+¢ ¢
+п п
+р р
+IndexError
+
+р
+п п
+¢ ¢
+IndexError
+
+¢п
+пр
+р
+
+@@ unicode/unicode_ure.py status=0 out=60 err=0 flaky=0
+----
+(0, 4) 0 4
+(0, 4) 0 4
+(4, 4) 4 4
+(4, 4) 4 4
+(4, 4) 4 4
+

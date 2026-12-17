@@ -1,0 +1,25 @@
+# Cases left out of the score, each with its reason. Every other case counts.
+# Format: id<TAB>reason.
+extmod/select_ipoll.py	needs host sockets, which a sandbox never opens
+extmod/select_poll_basic.py	needs host sockets, which a sandbox never opens
+extmod/select_poll_custom.py	needs host sockets, which a sandbox never opens
+extmod/select_poll_custom_fd.py	needs host sockets, which a sandbox never opens
+extmod/select_poll_eintr.py	needs host sockets, which a sandbox never opens
+extmod/select_poll_fd.py	needs host sockets, which a sandbox never opens
+extmod/select_poll_register_error.py	needs host sockets, which a sandbox never opens
+extmod/select_poll_udp.py	needs host sockets, which a sandbox never opens
+extmod/socket_badconstructor.py	needs host sockets, which a sandbox never opens
+extmod/socket_fileno.py	needs host sockets, which a sandbox never opens
+extmod/socket_tcp_basic.py	needs host sockets, which a sandbox never opens
+extmod/socket_udp_nonblock.py	needs host sockets, which a sandbox never opens
+extmod/ssl_basic.py	needs host sockets, which a sandbox never opens
+extmod/ssl_ioctl.py	needs host sockets, which a sandbox never opens
+extmod/ssl_keycert.py	needs host sockets, which a sandbox never opens
+extmod/ssl_poll.py	needs host sockets, which a sandbox never opens
+extmod/ssl_sslcontext.py	needs host sockets, which a sandbox never opens
+extmod/ssl_sslcontext_verify_mode.py	needs host sockets, which a sandbox never opens
+extmod/ssl_sslcontext_verify_mode2.py	needs host sockets, which a sandbox never opens
+float/complex1_micropython.py	not reproducible: CPython prints its temporary directory in a warning
+import/import_file.py	not reproducible: CPython prints its temporary directory
+misc/sys_settrace_cov.py	not reproducible: CPython output differs between runs
+stress/recursive_iternext.py	CPython overflows its C stack and crashes

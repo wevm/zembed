@@ -1,0 +1,264 @@
+@@ io/argv.py status=0 out=12 err=0 flaky=0
+['argv.py']
+
+@@ io/builtin_print_file.py status=0 out=12 err=0 flaky=0
+
+test
+Error
+
+@@ io/file1.py status=0 out=271 err=0 flaky=0
+longe
+r line1
+
+line2
+line3
+
+['longer line1\n', 'line2\n', 'line3\n']
+['longer line1\n', 'line2\n', 'line3\n']
+[b'longer line1\n', b'line2\n', b'line3\n']
+['longer line1\n', 'line2\n', 'line3\n']
+[b'longer line1\n', b'line2\n', b'line3\n']
+OSError
+OSError
+OSError
+OSError
+
+@@ io/file_iter.py status=0 out=28 err=0 flaky=0
+longer line1
+
+line2
+
+line3
+
+
+@@ io/file_long_read.py status=0 out=3 err=0 flaky=0
+25
+
+@@ io/file_long_read2.py status=0 out=5889 err=0 flaky=0
+5883
+{
+    "info": {
+        "maintainer": null,
+        "docs_url": "",
+        "requires_python": null,
+        "maintainer_email": null,
+        "cheesecake_code_kwalitee_id": null,
+        "keywords": null,
+        "package_url": "http://pypi.python.org/pypi/micropython-uasyncio",
+        "author": "MicroPython Developers",
+        "author_email": "micro-python@googlegroups.com",
+        "download_url": "UNKNOWN",
+        "platform": "UNKNOWN",
+        "version": "0.8.1",
+        "cheesecake_documentation_id": null,
+        "_pypi_hidden": false,
+        "description": "Lightweight asyncio-like library built around native Python coroutines, not around un-Python devices like callback mess.",
+        "release_url": "http://pypi.python.org/pypi/micropython-uasyncio/0.8.1",
+        "downloads": {
+            "last_month": 942,
+            "last_week": 173,
+            "last_day": 29
+        },
+        "_pypi_ordering": 6,
+        "classifiers": [],
+        "name": "micropython-uasyncio",
+        "bugtrack_url": null,
+        "license": "MIT",
+        "summary": "uasyncio module for MicroPython",
+        "home_page": "https://github.com/micropython/micropython/issues/405",
+        "stable_version": null,
+        "cheesecake_installability_id": null
+    },
+    "releases": {
+        "0.8": [
+            {
+                "has_sig": false,
+                "upload_time": "2015-01-01T23:52:41",
+                "comment_text": "",
+                "python_version": "source",
+                "url": "https://pypi.python.org/packages/source/m/micropython-uasyncio/micropython-uasyncio-0.8.tar.gz",
+                "md5_digest": "5df4d0d6b5fdb7c05fc418e5785e1336",
+                "downloads": 352,
+                "filename": "micropython-uasyncio-0.8.tar.gz",
+                "packagetype": "sdist",
+                "size": 2476
+            }
+        ],
+        "0.6.2": [
+            {
+                "has_sig": false,
+                "upload_time": "2014-10-18T11:26:52",
+                "comment_text": "",
+                "python_version": "source",
+                "url": "https://pypi.python.org/packages/source/m/micropython-uasyncio/micropython-uasyncio-0.6.2.tar.gz",
+                "md5_digest": "c85fa7c11ef437f4e73c1fcd639db066",
+                "downloads": 475,
+                "filename": "micropython-uasyncio-0.6.2.tar.gz",
+                "packagetype": "sdist",
+                "size": 3262
+            }
+        ],
+        "0.6.1": [
+            {
+                "has_sig": false,
+                "upload_time": "2014-10-11T02:21:17",
+                "comment_text": "",
+                "python_version": "source",
+                "url": "https://pypi.python.org/packages/source/m/micropython-uasyncio/micropython-uasyncio-0.6.1.tar.gz",
+                "md5_digest": "48cb0db7d8249d5f4a86db9c4b302d03",
+                "downloads": 507,
+                "filename": "micropython-uasyncio-0.6.1.tar.gz",
+                "packagetype": "sdist",
+                "size": 3237
+            }
+        ],
+        "0.8.1": [
+            {
+                "has_sig": false,
+                "upload_time": "2015-01-04T20:02:03",
+                "comment_text": "",
+                "python_version": "source",
+                "url": "https://pypi.python.org/packages/source/m/micropython-uasyncio/micropython-uasyncio-0.8.1.tar.gz",
+                "md5_digest": "940d2647b8355289d54de543ff710b05",
+                "downloads": 249,
+                "filename": "micropython-uasyncio-0.8.1.tar.gz",
+                "packagetype": "sdist",
+                "size": 2484
+            }
+        ],
+        "0.7": [
+            {
+                "has_sig": false,
+                "upload_time": "2014-10-23T22:02:11",
+                "comment_text": "",
+                "python_version": "source",
+                "url": "https://pypi.python.org/packages/source/m/micropython-uasyncio/micropython-uasyncio-0.7.tar.gz",
+                "md5_digest": "81250a0ee6649b5117878d5788ba96d3",
+                "downloads": 457,
+                "filename": "micropython-uasyncio-0.7.tar.gz",
+                "packagetype": "sdist",
+                "size": 2277
+            }
+        ],
+        "0.7.1": [
+            {
+                "has_sig": false,
+                "upload_time": "2014-11-04T00:56:16",
+                "comment_text": "",
+                "python_version": "source",
+                "url": "https://pypi.python.org/packages/source/m/micropython-uasyncio/micropython-uasyncio-0.7.1.tar.gz",
+                "md5_digest": "21eda0501142830730cd82e1b0fa1a33",
+                "downloads": 412,
+                "filename": "micropython-uasyncio-0.7.1.tar.gz",
+                "packagetype": "sdist",
+                "size": 2474
+            }
+        ],
+        "0.6": [
+            {
+                "has_sig": false,
+                "upload_time": "2014-08-27T00:17:45",
+                "comment_text": "",
+                "python_version": "source",
+                "url": "https://pypi.python.org/packages/source/m/micropython-uasyncio/micropython-uasyncio-0.6.tar.gz",
+                "md5_digest": "9d0b15108c5ade3a6902c9370c9dacf1",
+                "downloads": 668,
+                "filename": "micropython-uasyncio-0.6.tar.gz",
+                "packagetype": "sdist",
+                "size": 3246
+            }
+        ]
+    },
+    "urls": [
+        {
+            "has_sig": false,
+            "upload_time": "2015-01-04T20:02:03",
+            "comment_text": "",
+            "python_version": "source",
+            "url": "https://pypi.python.org/packages/source/m/micropython-uasyncio/micropython-uasyncio-0.8.1.tar.gz",
+            "md5_digest": "940d2647b8355289d54de543ff710b05",
+            "downloads": 249,
+            "filename": "micropython-uasyncio-0.8.1.tar.gz",
+            "packagetype": "sdist",
+            "size": 2484
+        }
+    ]
+}
+
+@@ io/file_long_read3.py status=0 out=534 err=0 flaky=0
+512
+b'{\n    "info": {\n        "maintainer": null,\n        "docs_url": "",\n        "requires_python": null,\n        "maintainer_email": null,\n        "cheesecake_code_kwalitee_id": null,\n        "keywords": null,\n        "package_url": "http://pypi.python.org/pypi/micropython-uasyncio",\n        "author": "MicroPython Developers",\n        "author_email": "micro-python@googlegroups.com",\n        "download_url": "UNKNOWN",\n        "platform": "UNKNOWN",\n        "version": "0.8.1",\n        "cheesecake_documentation_id'
+
+@@ io/file_readinto.py status=0 out=139 err=0 flaky=0
+25
+bytearray(b'longer line1\nline2\nline3\n\x00\x00\x00\x00\x00')
+4
+bytearray(b'1234er line1\nline2\nline3\n\x00\x00\x00\x00\x00')
+OSError
+
+@@ io/file_readinto_len.py status=1 out=0 err=73 flaky=0
+TypeError: BufferedReader.readinto() takes exactly one argument (2 given)
+@@ io/file_readline.py status=0 out=38 err=0 flaky=0
+longer line1
+
+lin
+e2
+
+line3
+
+
+OSError
+
+@@ io/file_seek.py status=0 out=92 err=0 flaky=0
+6
+b' line'
+11
+11
+b'1\nli'
+15
+19
+b'line3\n'
+25
+0
+b'longe'
+5
+6
+ line
+11
+OSError or ValueError
+
+@@ io/file_stdio.py status=0 out=6 err=0 flaky=0
+0
+1
+2
+
+@@ io/file_stdio2.py status=0 out=170 err=43 flaky=0
+==stdin==
+0
+==stdout==
+1
+The quick brown fox jumps over the lazy dog
+The quick brown fox jumps over the lazy dog
+n_text:44 n_binary:44
+==stderr==
+2
+n_text:44 n_binary:44
+The quick brown fox jumps over the lazy dog
+@@ io/file_with.py status=0 out=61 err=0 flaky=0
+longer line1
+line2
+line3
+
+can't read file after with
+OSError
+
+@@ io/open_append.py status=0 out=11 err=0 flaky=0
+foo
+foobar
+
+@@ io/open_plus.py status=0 out=53 err=0 flaky=0
+Expected OSError
+b'1234567890'
+b'abcdefg'
+b'1234efg'
+

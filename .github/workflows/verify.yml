@@ -67,7 +67,7 @@ jobs:
     if: >-
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.changed == 'true'
-    needs: [changes, core, coverage, sdk, sdks, shell, swift, test262, verify]
+    needs: [changes, core, coverage, python, sdk, sdks, shell, swift, test262, verify]
     permissions:
       contents: write
       id-token: write
@@ -629,6 +629,38 @@ jobs:
           name: shell-coverage-${{ matrix.suite }}
           path: zig-out/coverage/shell
           retention-days: 1
+
+  # The Python corpus against its CPython 3.14 goldens, in shards as test262 runs.
+  python:
+    name: Python conformance (${{ matrix.shard }}/2)
+    needs: changes
+    if: github.event_name == 'pull_request' || needs.changes.outputs.changed == 'true'
+    concurrency:
+      cancel-in-progress: true
+      group: verify-python-${{ github.event_name == 'push' && github.run_id || github.ref }}-${{ matrix.shard }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1]
+    timeout-minutes: 15
+
+    steps:
+      - name: Clone repository
+        if: needs.changes.outputs.changed == 'true'
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        if: needs.changes.outputs.changed == 'true'
+        uses: ./.github/actions/tools
+        with:
+          cache: python
+
+      - name: Run tests
+        if: needs.changes.outputs.changed == 'true'
+        run: |
+          "$ZIG" build test:python:conformance -Dpython-shard=${{ matrix.shard }}/2 \
+            -Dpython-jobs=2 --error-style minimal
 
   # The Zig SDK suites, the simulation and module graphs under kcov, beside the other shards.
   zig-coverage:
