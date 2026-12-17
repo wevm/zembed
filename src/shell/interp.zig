@@ -51,9 +51,11 @@ pub const Out = struct {
     kind: enum { capture, file, discard, full },
     data: std.ArrayList(u8) = .empty,
     path: Bytes = "",
-    /// A pipe to a later command. Past `pipe_limit` bytes its writer receives SIGPIPE, as a
+    /// A pipe to a later command. Past `limit` bytes its writer receives SIGPIPE, as a
     /// reader that stopped reading leaves it, so a writer that never ends still stops.
     pipe: bool = false,
+    /// The bytes the pipe holds before its writer receives SIGPIPE.
+    limit: u32 = pipe_limit,
     /// The write end of a kernel pipe, which the kernel frees.
     shared: bool = false,
     /// A write to /dev/full or to a file failed since the command started.
@@ -145,6 +147,11 @@ pub const etc_passwd = "root:x:0:0:root:/root:/bin/bash\n" ++
 /// after another, so a pipe holds the whole output of a writer whose reader reads it all:
 /// 16 MiB lets `cat` pass a large log through while a writer that never ends still stops.
 const pipe_limit = 16 << 20;
+
+/// The bytes a pipe holds when a compound command writes it. A loop pays a command per
+/// line, so `while true; do echo y; done | read x` stops after 1 MiB instead of after 8
+/// million commands. A loop whose reader reads more than 1 MiB loses the rest.
+const loop_pipe_limit = 1 << 20;
 
 /// The bytes an endless device such as /dev/zero reads as: a little more than a reader in
 /// 8 KiB blocks takes past 1 MiB, which every bounded reader stops within.
@@ -809,9 +816,9 @@ pub const Shell = struct {
                 };
                 // A writer that passed on a whole endless device never ends on its own.
                 const drained = sh.endless and o.data.items.len + bytes.len >= 1 << 20;
-                if (o.pipe and (drained or o.data.items.len + bytes.len > pipe_limit)) {
+                if (o.pipe and (drained or o.data.items.len + bytes.len > o.limit)) {
                     // The reader takes what the pipe holds, and the rest raises SIGPIPE.
-                    const room = pipe_limit -| o.data.items.len;
+                    const room = o.limit -| o.data.items.len;
                     try o.data.appendSlice(sh.gpa, bytes[0..@min(room, bytes.len)]);
                     if (sh.signal == 0) sh.signal = 13;
                     return;
@@ -3534,7 +3541,8 @@ pub const Shell = struct {
         p.k += 1;
         if (!last) {
             const o = try sh.gpa.create(Out);
-            o.* = .{ .kind = .capture, .pipe = true };
+            const limit: u32 = if (cmd.kind == .simple) pipe_limit else loop_pipe_limit;
+            o.* = .{ .kind = .capture, .pipe = true, .limit = limit };
             headReader(o, &p.cmds[p.k]);
             p.out = o;
         }

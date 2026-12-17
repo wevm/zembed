@@ -39,4 +39,5 @@ wc; echo "st=$?"
 #### utils 41106
 ## expect: gnu
 yes 'agent output line' | head -n 200000 | wc -l
+seq 400000 | wc -l
 seq 400000 | sort -rn | tail -n 1; echo "st=$?"
