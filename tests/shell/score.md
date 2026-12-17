@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8228/8244 (99.8%). Stderr also matches in 7882.
+Matches bash 5.3: 8230/8244 (99.8%). Stderr also matches in 7886.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 8228/8244 (99.8%). Stderr also matches in 7882.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2723 | 2730 | 99.7% | 2554 |
+| oils | 2725 | 2730 | 99.8% | 2558 |
 | brush | 3641 | 3645 | 99.8% | 3503 |
 | agent | 736 | 736 | 100.0% | 734 |
 | utils | 1128 | 1133 | 99.5% | 1091 |
@@ -17,7 +17,7 @@ Matches bash 5.3: 8228/8244 (99.8%). Stderr also matches in 7882.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6923 | 6937 | 99.7% | 6665 |
+| language | 6925 | 6937 | 99.8% | 6669 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | interactive | 521 | 522 | 99.8% | 457 |
 | external | 164 | 164 | 100.0% | 164 |
@@ -28,13 +28,12 @@ Matches bash 5.3: 8228/8244 (99.8%). Stderr also matches in 7882.
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils/glob | 36 | 39 | 92.3% | 35 |
-| oils/builtin-read | 62 | 64 | 96.8% | 60 |
 | utils/fd/basic | 28 | 30 | 93.3% | 28 |
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
 | brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
 | brush/compat/path_search | 15 | 16 | 93.7% | 15 |
 | brush/compat/redirection | 47 | 48 | 97.9% | 44 |
-| oils/builtin-bash | 12 | 13 | 92.3% | 12 |
+| oils/builtin-read | 63 | 64 | 98.4% | 63 |
 | oils/introspect | 12 | 13 | 92.3% | 12 |
 | utils/base64/basic | 15 | 16 | 93.7% | 15 |
 | utils/rg/basic | 36 | 37 | 97.2% | 36 |
@@ -210,6 +209,7 @@ Matches bash 5.3: 8228/8244 (99.8%). Stderr also matches in 7882.
 | oils/bool-parse | 8 | 8 | 100.0% | 7 |
 | oils/brace-expansion | 55 | 55 | 100.0% | 54 |
 | oils/bugs | 28 | 28 | 100.0% | 26 |
+| oils/builtin-bash | 13 | 13 | 100.0% | 13 |
 | oils/builtin-bind | 9 | 9 | 100.0% | 9 |
 | oils/builtin-bracket | 52 | 52 | 100.0% | 51 |
 | oils/builtin-cd | 30 | 30 | 100.0% | 29 |

@@ -173,6 +173,8 @@ pub const In = struct {
     feed: bool = false,
     /// A pipe that a process substitution or a coprocess reads, which `test -p` reports.
     pipe: bool = false,
+    /// A directory, which opens for reading and fails each read with EISDIR.
+    directory: bool = false,
 };
 
 pub const Open = union(enum) { out: *Out, in: *In, both: struct { in: *In, out: *Out } };
@@ -4056,6 +4058,29 @@ pub const Shell = struct {
         return true;
     }
 
+    /// Opens a file for `<` or `<>`. A directory opens for reading, as open(2) allows,
+    /// and its reads fail.
+    fn openRead(sh: *Shell, index: u32, fd: u32, op: syntax.RedirectOp, path: Bytes) Error!void {
+        assert(op == .read or op == .read_write);
+        assert(fd < max_fd);
+        const a = sh.alloc();
+        if (op == .read and sh.isDir(a, path)) {
+            const in = try sh.newIn(index, "");
+            in.directory = true;
+            return sh.setFd(index, fd, .{ .in = in });
+        }
+        const data = sh.readPath(a, path) catch |e| blk: {
+            if (op == .read_write and e == error.NotFound) break :blk "";
+            sh.report("{s}: {s}", .{ path, ioMessage(sh.openError(path, e, false)) });
+            return error.Redirect;
+        };
+        const in = try sh.newIn(index, data);
+        if (op == .read) return sh.setFd(index, fd, .{ .in = in });
+        _ = sh.fileOp(.append, path, "") catch {};
+        const o = try sh.newOut(index, .file, try sh.gpa.dupe(u8, path));
+        return sh.setFd(index, fd, .{ .both = .{ .in = in, .out = o } });
+    }
+
     fn openPath(sh: *Shell, index: u32, fd: u32, op: syntax.RedirectOp, path: Bytes) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -4095,18 +4120,7 @@ pub const Shell = struct {
             }
             return sh.setFd(index, fd, .{ .out = &pipe.out });
         }
-        if (op == .read or op == .read_write) {
-            const data = sh.readPath(a, path) catch |e| blk: {
-                if (op == .read_write and e == error.NotFound) break :blk "";
-                sh.report("{s}: {s}", .{ path, ioMessage(sh.openError(path, e, false)) });
-                return error.Redirect;
-            };
-            const in = try sh.newIn(index, data);
-            if (op == .read) return sh.setFd(index, fd, .{ .in = in });
-            _ = sh.fileOp(.append, path, "") catch {};
-            const o = try sh.newOut(index, .file, try sh.gpa.dupe(u8, path));
-            return sh.setFd(index, fd, .{ .both = .{ .in = in, .out = o } });
-        }
+        if (op == .read or op == .read_write) return sh.openRead(index, fd, op, path);
         if (sh.isDir(a, path)) {
             sh.report("{s}: Is a directory", .{path});
             return error.Redirect;

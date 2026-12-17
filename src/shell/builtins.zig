@@ -2758,6 +2758,10 @@ fn read(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     };
     // A zero timeout reads nothing: the input is there, or at its end, at once.
     if (o.poll) return 0;
+    if (in.directory) {
+        fail(sh, "read", "{d}: read error: Is a directory", .{o.fd});
+        return 1;
+    }
     var bytes: std.ArrayList(u8) = .empty;
     var lit: std.ArrayList(bool) = .empty;
     const complete = try readRecord(sh, in, o, &bytes, &lit);
