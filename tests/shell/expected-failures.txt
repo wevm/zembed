@@ -5,7 +5,6 @@ oils/builtin-completion/34 stdout
 oils/builtin-read/45 stdout,files
 oils/builtin-read/48 stdout
 oils/builtin-read/63 stdout
-oils/builtin-trap-err/18 stdout
 oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files
 oils/divergence/3 stdout

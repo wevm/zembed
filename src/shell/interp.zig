@@ -683,6 +683,8 @@ pub const Shell = struct {
     bare: bool = false,
     /// The status before a `return` ran, which the RETURN trap reads as `$?`.
     before_return: ?u8 = null,
+    /// The line of the last simple command, subshell, `((` or `[[`, outside the ERR trap.
+    err_line: u32 = 0,
     /// The IFS that splits a declaration's compound value, which `ifs` returns while set.
     split_ifs: ?Bytes = null,
     /// Descriptor targets that outlive the command that opened them, as `exec 3>f` does.
@@ -3003,7 +3005,9 @@ pub const Shell = struct {
             l.i = l.end;
             l.exit_after = sh.env.options.errexit;
             // The trap reads the failed command's line, as a function call restores its own.
+            // A compound command whose redirection failed set none, so the last one stays.
             if (last.kind == .simple) sh.line = last.line;
+            if (last.kind != .simple and redirect_failed) sh.line = sh.err_line;
             try sh.pushErr(trap);
             return true;
         };
@@ -3189,6 +3193,12 @@ pub const Shell = struct {
                 }
                 x.phase = 2;
                 sh.line = sh.commandLine(x.cmd.line);
+                // bash's SET_LINE_NUMBER keeps the line of these for the ERR trap.
+                const counted = switch (x.cmd.kind) {
+                    .simple, .subshell, .arith, .cond => true,
+                    else => false,
+                };
+                if (counted and !sh.in_err) sh.err_line = sh.line;
                 if (x.cmd.kind == .simple) try sh.expandSimple(index);
                 const y = sh.execAt(index);
                 if (!y.redirected) for (y.cmd.redirects) |r| sh.redirect(index, r) catch |e| {
