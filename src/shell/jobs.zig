@@ -644,6 +644,11 @@ pub fn schedule(sh: *Shell) Error!void {
             p.sh.abort();
             p.sh.status = 2;
         };
+        if (sh.host) |host| if (host.stopped) |stop| if (stop.*) {
+            // A substitution releases its pending jobs while the kernel still owns them.
+            sh.abort();
+            return;
+        };
         if (p.sh.frames.items.len == 0) finish(k, p);
     }
     assert(k.procs.items.len > 0);

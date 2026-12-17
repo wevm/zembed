@@ -126,12 +126,9 @@ export type Files = {
   access(path: string): Promise<void>
   /**
    * Edit the read-only mount at `mount` as `changes` describes: remove each deleted path, make
-   * each directory, then write each file. The backend never changes.
+   * each directory, then write each file. A supplied version must match before any edit.
    */
-  apply(
-    mount: string,
-    changes: Partial<Pick<Changes, 'deleted' | 'directories' | 'files'>>,
-  ): Promise<void>
+  apply(mount: string, changes: Partial<Changes>): Promise<void>
   /** Read back the edits to the read-only mount at `mount`. */
   changes(mount: string): Promise<Changes>
   /**

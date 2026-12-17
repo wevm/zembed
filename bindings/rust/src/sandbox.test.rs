@@ -1394,6 +1394,20 @@ fn script(view: &sandbox::View, source: &str) -> Result<sandbox::ShellResult, sa
 }
 
 #[test]
+fn shell_wait_needs_a_checkpoint() -> Result<(), Box<dyn std::error::Error>> {
+    let owner = Sandbox::with_tool(sandbox::sh())?;
+    let mut cell = owner.sh.spawn("test-runner")?;
+    assert!(wait(cell.next())?.is_some());
+    assert_eq!(cell.snapshot(), Err(Error::Unsupported));
+    let mut restored = owner.sh.restore_checkpoint(&cell.checkpoint()?, &[])?;
+    assert_eq!(
+        wait(restored.next())?.map(|s| &s.pending),
+        Some(&cell.state().pending)
+    );
+    Ok(())
+}
+
+#[test]
 fn shell_runs_pipelines_and_redirections_on_private_files() -> Result<(), sandbox::HostError> {
     let owner = Sandbox::create(
         sandbox::Create::default()
@@ -1498,8 +1512,9 @@ fn shell_installs_alone_and_refuses_a_store() -> Result<(), sandbox::HostError> 
         script(&owner, "cat x")?.stderr,
         "cat: x: Permission denied\n"
     );
-    // Guests do not reach the shell, so a sandbox with only `sh` declares no `js`.
-    assert!(!owner.declarations()?.contains("  js: {"));
+    let declarations = owner.declarations()?;
+    assert!(declarations.contains("  sh: {"));
+    assert!(!declarations.contains("  js: {"));
     // A stored volume publishes through its owner, which a script would bypass.
     let stored = Sandbox::create(sandbox::Create {
         store: Some(sandbox::Store::memory()?),

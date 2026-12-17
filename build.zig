@@ -399,6 +399,15 @@ pub fn build(b: *std.Build) void {
     b.step("fuzz-store", "Fuzz stored file recovery through the Zig SDK").dependOn(&b.addRunArtifact(store_fuzz).step);
     corpora.dependOn(&b.addRunArtifact(store_fuzz).step);
 
+    const checkpoint_fuzz = b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/sdk/checkpoint_fuzz.zig"),
+        .target = target,
+        .optimize = .ReleaseSafe,
+        .imports = &.{.{ .name = "sdk", .module = sdk }},
+    }) });
+    b.step("fuzz-checkpoint", "Fuzz manual cell recovery").dependOn(&b.addRunArtifact(checkpoint_fuzz).step);
+    corpora.dependOn(&b.addRunArtifact(checkpoint_fuzz).step);
+
     const file_bench = b.addExecutable(.{ .name = "bench-files", .root_module = b.createModule(.{
         .root_source_file = b.path("bench/files.zig"),
         .target = target,
@@ -411,7 +420,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "replay", "declarations", "shell", "python", "live" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "checkpoint", "replay", "declarations", "shell", "python", "shipping", "live" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
@@ -1487,11 +1496,14 @@ fn coreWasm(
     core_wasm.stack_size = 16 << 20;
     core_wasm.root_module.single_threaded = true;
     core_wasm.root_module.unwind_tables = .none;
+    // Data and host buffers start above the 16 MiB downward stack. Leave the bottom
+    // KiB unused and hoist repeated constants before the final function ordering.
     const run = b.addSystemCommand(&.{
         wasm_opt,                          "-Oz",                     "--converge",                        "--strip-debug",
         "--strip-producers",               "--enable-simd",           "--enable-bulk-memory",              "--enable-sign-ext",
         "--enable-mutable-globals",        "--enable-extended-const", "--enable-nontrapping-float-to-int", "--enable-multivalue",
-        "--enable-call-indirect-overlong",
+        "--enable-call-indirect-overlong", "--const-hoisting",        "--reorder-functions",               "--reorder-locals",
+        "--low-memory-unused",
     });
     run.addArtifactArg(core_wasm);
     run.addArg("-o");

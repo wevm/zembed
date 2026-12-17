@@ -48,7 +48,7 @@ export type Capabilities = {
   readonly permissions?: Readonly<Required<Omit<Permissions, 'env' | 'net'>>>
   /** Custom namespaces available to this view, and `net` when `network()` is installed. */
   readonly tools: readonly string[]
-  /** Interpreters this view can run. Guests reach `js` and `py` through `tools`, not `sh`. */
+  /** Interpreters this view can run. Manual JavaScript cells can also call `tools.sh.exec`. */
   readonly languages: readonly ('js' | 'sh' | 'py')[]
 }
 
@@ -93,7 +93,10 @@ export type Sandbox<name extends Name = Default, custom extends Tool = never> = 
   readonly id?: string
   /** The network receipts of named runs. Each call throws `unsupported` without a store. */
   readonly net: Net
-} & Pick<{ readonly js: Cells }, Extract<name, 'js'>>
+} & Pick<
+    { readonly js: Cells; readonly py: PythonTypes.Python; readonly sh: ShellTypes.Shell },
+    Extract<name, 'js' | 'py' | 'sh'>
+  >
 
 /**
  * The owner's network receipts. A hop is claimed before it leaves and saved when its reply
@@ -220,9 +223,9 @@ type Namespaces = {
     exec(source: string, options?: Exec): Promise<Result>
   }
   /** Python on the view's private files. */
-  readonly py: PythonTypes.Python
+  readonly py: Pick<PythonTypes.Python, 'exec'>
   /** Shell scripts on the view's private files. */
-  readonly sh: ShellTypes.Shell
+  readonly sh: Pick<ShellTypes.Shell, 'exec'>
 }
 
 /** Revoking a view also revokes its descendants, without closing siblings. */
@@ -384,7 +387,7 @@ const messages: Readonly<Record<string, string>> = {
   'out-of-memory': 'Cannot open the cell.',
   'report-limit': 'Report exceeds 16 MiB.',
   'session-unavailable': 'Restore a checkpoint.',
-  'stale-snapshot': 'Another build or image wrote the snapshot.',
+  'stale-snapshot': 'The build, image, workspace or grants changed.',
   'timer-limit': 'Invalid timer delay.',
   unanswered: 'Answer a pending call before the next pass.',
   'unknown-call': 'No such pending call.',
@@ -494,21 +497,18 @@ async function call<T>(machine: Machine, run: () => T): Promise<T> {
   if (!store) return run()
   return store.serial(async () => {
     await store.refresh(...machine.heads)
-    const result = run()
-    await store.flush()
-    return result
+    try {
+      return run()
+    } finally {
+      await store.flush()
+    }
   })
-}
-
-// A synchronous cell call cannot wait for the store, so its commits leave right after it.
-function later(machine: Machine) {
-  const { store } = machine
-  if (store) void store.serial(() => store.flush()).catch(() => {})
 }
 
 function jobOf(handle: Handle, run: (out: number) => number, cell = false) {
   const { core } = handle.machine
   const { handle: job, status } = core.handle(run)
+  if (cell) handle.machine.store?.defer()
   check(status, cell)
   return job
 }
@@ -550,11 +550,15 @@ async function drive(
       // A settle can commit, as a fetch reply finishes its receipt, so it shares the step's call.
       const replies = settled.splice(0)
       const { bytes, status } = await call(machine, () => {
-        for (const [token, reply] of replies)
-          core.with([reply], (text) => core.exports.zembed_job_settle(job, token, text))
+        for (const [token, reply] of replies) {
+          const code = core.with([reply], (text) =>
+            core.exports.zembed_job_settle(job, token, text),
+          )
+          check(code, options.idle)
+        }
         return core.buffer((out) => core.exports.zembed_job_step(job, out))
       })
-      check(status)
+      check(status, options.idle)
       const step = decode(bytes) as {
         events?: Cell.CellEvent[]
         progress?: string
@@ -842,6 +846,7 @@ function files(handle: Handle): Files {
             path: name,
           })),
           path: mount,
+          version: changes.version,
         }),
       ),
     claim: async (mount) => {
@@ -1074,7 +1079,55 @@ async function block(store: External.Driver, id: string, name: string) {
   return bytes
 }
 
-function shell(handle: Handle): ShellTypes.Shell {
+function restoreCheckpoint(handle: Handle, options: Cell.Recovery & { language: Name }) {
+  live(handle)
+  const { core, store } = handle.machine
+  store?.ready()
+  if (!(options.checkpoint instanceof Uint8Array)) throw cellError('invalid-snapshot')
+  const job = jobOf(
+    handle,
+    (out) =>
+      core.with(
+        [options.language, options.checkpoint, JSON.stringify(options.replies ?? [])],
+        (language, bytes, replies) =>
+          core.exports.zembed_sandbox_restore_checkpoint(handle.raw, language, bytes, replies, out),
+      ),
+    true,
+  )
+  return cell(handle, job)
+}
+
+function scripts(handle: Handle, language: 'sh' | 'py'): Cell.Scripts<ShellTypes.Result> {
+  return {
+    restore(input) {
+      policy(input, ['checkpoint', 'replies'])
+      return restoreCheckpoint(handle, { ...input, language }) as Cell.Script<ShellTypes.Result>
+    },
+    spawn(source, options = {}) {
+      live(handle)
+      if (typeof source !== 'string') throw new HostError('invalid-text')
+      policy(options, ['answers', 'argv', 'deterministic', 'stdin'])
+      const { deterministic } = options
+      const json = JSON.stringify({
+        ...options,
+        deterministic: deterministic && { ...deterministic, seed: Number(deterministic.seed) },
+        language,
+      })
+      const { core } = handle.machine
+      const job = jobOf(
+        handle,
+        (out) =>
+          core.with([source, json], (s, o) =>
+            core.exports.zembed_sandbox_spawn(handle.raw, s, o, out),
+          ),
+        true,
+      )
+      return cell(handle, job) as Cell.Script<ShellTypes.Result>
+    },
+  }
+}
+
+function shell(handle: Handle): Namespaces['sh'] {
   return {
     async exec(source) {
       live(handle)
@@ -1091,7 +1144,7 @@ function shell(handle: Handle): ShellTypes.Shell {
   }
 }
 
-function python(handle: Handle): PythonTypes.Python {
+function python(handle: Handle): Namespaces['py'] {
   return {
     async exec(source, options = {}) {
       live(handle)
@@ -1283,55 +1336,79 @@ function snapshotOf(input: { snapshot: Uint8Array }) {
 }
 
 // A manual cell over one job. Every method checks the cell and its sandbox first.
-function cell(handle: Handle, job: number, release: () => void = () => {}): Cell.Cell {
+function cell(handle: Handle, job: number, release?: (state: Cell.State) => void): Cell.Cell {
   const { machine } = handle
   // A released job has no state, so a closed cell keeps the one it read last.
-  let closed: { state: Cell.State; result: Result | undefined } | undefined
-  // The core has no cancel call yet, so an aborted pass ends the cell here.
-  let aborted = false
+  let closed: Cell.State | undefined
+  // The core may finish before the asynchronous store rejects its final write. Only the
+  // step returned by the driver has crossed the publication boundary.
+  let outcome: Result | undefined
+  let running = false
   function read(): Cell.State {
-    if (closed) return closed.state
+    if (closed) return closed
     const { bytes, status } = machine.core.buffer((out) =>
       machine.core.exports.zembed_job_state(job, out),
     )
     check(status, true)
     return decode(bytes) as unknown as Cell.State
   }
-  function done(): Result | undefined {
-    if (closed) return closed.result
-    if (aborted) return cancelled
-    const { bytes, status } = machine.core.buffer((out) =>
-      machine.core.exports.zembed_job_result(job, out),
-    )
-    if (Abi.statuses[status] === 'not-paused') return undefined
-    check(status, true)
-    return result({ done: decode(bytes) })
-  }
   function active() {
-    if (machine.core.busy()) throw cellError('busy')
+    if (running || machine.core.busy()) throw cellError('busy')
     if (closed || machine.controller.signal.aborted) throw cellError('closed')
   }
   function step(run: () => number) {
     active()
-    check(run(), true)
-    later(machine)
-    return read()
+    machine.store?.ready()
+    const status = run()
+    const published = machine.store?.defer()
+    check(status, true)
+    const report = read()
+    // A synchronous caller may ignore the report and await next(). Reading it directly
+    // must observe the same publication barrier as cell.state, even after close().
+    if (published) {
+      for (const [key, value] of Object.entries(report))
+        Object.defineProperty(report, key, {
+          get() {
+            published()
+            return value
+          },
+        })
+    }
+    return report
   }
   function close() {
     if (closed) return
-    closed = { result: done(), state: read() }
+    if (running) throw cellError('busy')
+    closed = read()
     machine.core.exports.zembed_job_release(job)
-    release()
+    release?.(closed)
   }
   async function next() {
-    if (done() !== undefined) return undefined
+    if (outcome !== undefined) return undefined
     active()
-    const stop = await drive(handle, job, { idle: true, signal: handle.signal })
-    if (stop && 'idle' in stop) return stop.idle as unknown as Cell.State
-    aborted = stop === undefined
-    return undefined
+    running = true
+    try {
+      const stop = await drive(handle, job, { idle: true, signal: handle.signal })
+      if (stop && 'idle' in stop) return stop.idle as unknown as Cell.State
+      outcome = result(stop)
+      return undefined
+    } finally {
+      running = false
+    }
   }
   return {
+    [Symbol.dispose]: close,
+    async checkpoint() {
+      active()
+      return call(machine, () => {
+        active()
+        const { bytes, status } = machine.core.buffer((out) =>
+          machine.core.exports.zembed_job_checkpoint(job, out),
+        )
+        check(status, true)
+        return bytes
+      })
+    },
     close,
     next,
     proceed: () => step(() => machine.core.exports.zembed_job_proceed(job)),
@@ -1348,10 +1425,11 @@ function cell(handle: Handle, job: number, release: () => void = () => {}): Cell
         ),
       ),
     get result() {
-      return done()
+      return outcome
     },
     snapshot() {
       active()
+      machine.store?.ready()
       const { bytes, status } = machine.core.buffer((out) =>
         machine.core.exports.zembed_job_snapshot(job, out),
       )
@@ -1359,10 +1437,13 @@ function cell(handle: Handle, job: number, release: () => void = () => {}): Cell
       return bytes
     },
     get state() {
+      if (machine.controller.signal.aborted) throw cellError('closed')
+      machine.store?.ready()
       return read()
     },
     takeAnswers() {
       active()
+      machine.store?.ready()
       const { bytes, status } = machine.core.buffer((out) =>
         machine.core.exports.zembed_job_answers(job, out),
       )
@@ -1373,11 +1454,11 @@ function cell(handle: Handle, job: number, release: () => void = () => {}): Cell
       try {
         while (true) {
           const state = await next()
-          if (!state) return done()!
+          if (!state) return outcome!
           yield state
         }
       } finally {
-        if (done() === undefined) close()
+        if (outcome === undefined) close()
       }
     },
   }
@@ -1447,8 +1528,8 @@ function session(handle: Handle, raw: number): Cell.Session {
   function claim(job: number) {
     // Closing an unfinished turn discards the session, as its realm stopped mid-turn.
     const entry = {
-      cell: cell(handle, job, () => {
-        if (pending()) discarded = true
+      cell: cell(handle, job, (state) => {
+        if (state.status === 'waiting' || state.status === 'paused') discarded = true
         current = undefined
       }),
       job,
@@ -1513,6 +1594,7 @@ function session(handle: Handle, raw: number): Cell.Session {
     removeEventListener: off as never,
     snapshot() {
       active()
+      machine.store?.ready()
       const { bytes, status } = machine.core.buffer((out) =>
         machine.core.exports.zembed_session_snapshot(raw, out),
       )
@@ -1523,6 +1605,7 @@ function session(handle: Handle, raw: number): Cell.Session {
       if (typeof source !== 'string') throw new HostError('unsupported')
       const json = turn(options)
       idle()
+      machine.store?.ready()
       const job = jobOf(
         handle,
         (out) =>
@@ -1531,7 +1614,6 @@ function session(handle: Handle, raw: number): Cell.Session {
           ),
         true,
       )
-      later(machine)
       return claim(job)
     },
   }
@@ -1541,6 +1623,10 @@ function cells(handle: Handle): Cells {
   return {
     restore(input) {
       live(handle)
+      if (input && typeof input === 'object' && 'checkpoint' in input) {
+        policy(input, ['checkpoint', 'replies'])
+        return restoreCheckpoint(handle, { ...input, language: 'js' })
+      }
       const job = jobOf(
         handle,
         (out) =>
@@ -1595,6 +1681,7 @@ function cells(handle: Handle): Cells {
     spawn(source, options = {}) {
       live(handle)
       if (typeof source !== 'string') throw new HostError('unsupported')
+      handle.machine.store?.ready()
       const job = jobOf(
         handle,
         (out) =>
@@ -1603,7 +1690,6 @@ function cells(handle: Handle): Cells {
           ),
         true,
       )
-      later(handle.machine)
       return cell(handle, job)
     },
   }
@@ -2178,10 +2264,13 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     if (machine.controller.signal.aborted) return
     machine.controller.abort()
     for (const wake of machine.drivers) wake()
-    await driver?.close()
-    instance?.exports.zembed_sandbox_close(handle.raw)
-    instance = undefined
-    driver = undefined
+    try {
+      await driver?.close()
+    } finally {
+      instance?.exports.zembed_sandbox_close(handle.raw)
+      instance = undefined
+      driver = undefined
+    }
   }
   // Each repository pins its commit, loads its file list and preloads before create returns.
   if (backends.some(({ repository }) => repository))
@@ -2198,6 +2287,8 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     close,
     ...(root.js && { js: { ...root.js, ...cells(handle) } }),
     net: receipts(machine, handle),
+    ...(root.py && { py: { ...root.py, ...scripts(handle, 'py') } }),
+    ...(root.sh && { sh: { ...root.sh, ...scripts(handle, 'sh') } }),
   }
 }
 

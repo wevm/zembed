@@ -2,7 +2,7 @@
 import { Live } from 'zembed'
 import { live } from 'zembed/backends'
 import { Sandbox } from 'zembed/lite'
-import { fs, javascript } from 'zembed/tools'
+import { fs, javascript, sh } from 'zembed/tools'
 
 const binding = { incarnation: 'one', provider: 'local', tenant: 'team', workspace: 'project' }
 const encoder = new TextEncoder()
@@ -66,6 +66,24 @@ const read = { bytes: new Uint8Array(), id: 'read', op: 'read', path: '/w/log' }
 const decided = { append: false, binding: true, epoch: true, exact: false, revision: true }
 
 describe('claim', () => {
+  test('refuses checkpoints and script replay without claiming a live mount', async () => {
+    const { state, worker } = journal()
+    await using box = await Sandbox.create({
+      tools: [
+        fs({ mounts: { '/w': live({ binding, maxBytes: 16, worker }) } }),
+        javascript(),
+        sh(),
+      ],
+    })
+    using cell = box.js.spawn('await tools.approve()')
+    expect((await cell.next())?.pending).toHaveLength(1)
+    await expect(cell.checkpoint()).rejects.toMatchObject({ code: 'unsupported' })
+    expect(() => box.sh.spawn('echo P >> /w/log; test-runner')).toThrow(
+      expect.objectContaining({ code: 'unsupported' }),
+    )
+    expect(state.calls).toStrictEqual([])
+  })
+
   test('fences older claims and replays a saved reply after a peer writes', async () => {
     const { state, worker } = journal()
     await using box = await Sandbox.create({

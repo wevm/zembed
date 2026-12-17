@@ -1,0 +1,228 @@
+//! A shell or Python pass reconstructs its local frames up to the next unanswered call.
+//! The journal supplies every prior file observation, including failed writes. A pass owns
+//! no interpreter heap between waits and never calls a host handler under the volume lock.
+const std = @import("std");
+const volume = @import("files");
+const shell = @import("shell");
+const python = @import("python.zig");
+const assert = std.debug.assert;
+const Bytes = []const u8;
+const Writer = std.Io.Writer;
+
+pub const Language = enum { sh, py };
+pub const Kind = enum { command, text, file };
+pub const Request = struct { source: Bytes, stdin: Bytes = "", argv: []const Bytes = &.{} };
+pub const Reply = struct { value: Bytes, failed: bool = false };
+pub const Command = struct { status: u8, stderr: Bytes = "", stdout: Bytes = "" };
+pub const Error = error{ OutOfMemory, Limit, InvalidJson, Unsupported, Diverged, Closed, Storage };
+
+pub const Pass = struct {
+    gpa: std.mem.Allocator,
+    arena: std.mem.Allocator,
+    tree: ?*volume.Volume,
+    access: volume.Access,
+    fuel: u64,
+    memory: u32,
+    py: bool,
+    context: *anyopaque,
+    request: *const fn (*anyopaque, Kind, Bytes, Bytes) Error!?Reply,
+    record: *const fn (*anyopaque, Reply) Error!void,
+    registered: *const fn (*anyopaque, Bytes) bool,
+    stopped: bool = false,
+    failure: ?Error = null,
+
+    pub fn run(p: *Pass, language: Language, input: Request) Error!?Bytes {
+        if (input.argv.len > python.max_argv) return error.Unsupported;
+        if (p.tree) |tree| {
+            assert(tree.private);
+            assert(tree.trace == null);
+            tree.trace = .{ .context = p, .before = before, .after = after };
+        }
+        defer if (p.tree) |tree| {
+            tree.trace = null;
+        };
+        return switch (language) {
+            .sh => if (comptime @hasDecl(shell, "unavailable")) error.Unsupported else blk: {
+                var argv: [python.max_argv + 2]Bytes = undefined;
+                argv[0] = "-c";
+                argv[1] = input.source;
+                @memcpy(argv[2..][0..input.argv.len], input.argv);
+                var result = try shell.process(p.gpa, .{
+                    .argv = argv[0 .. input.argv.len + 2],
+                    .stdin = input.stdin,
+                    .tree = p.tree,
+                    .access = p.access,
+                    .fuel = p.fuel,
+                    .memory = p.memory,
+                    .host = .{ .context = p, .command = command, .stopped = &p.stopped },
+                });
+                defer result.deinit();
+                break :blk p.finish(result.exit_code, result.stdout, result.stderr);
+            },
+            .py => if (comptime python.available) blk: {
+                var result = try p.runPython(input, p.access.cwd);
+                defer result.deinit();
+                break :blk p.finish(result.exit_code, result.stdout, result.stderr);
+            } else error.Unsupported,
+        };
+    }
+
+    fn finish(p: *Pass, status: u8, stdout: Bytes, stderr: Bytes) Error!?Bytes {
+        if (p.failure) |err| return err;
+        if (p.stopped) return null;
+        return try std.json.Stringify.valueAlloc(p.arena, .{
+            .exitCode = status,
+            .stderr = stderr,
+            .stdout = stdout,
+        }, .{});
+    }
+
+    fn stop(p: *Pass, err: ?Error) void {
+        if (!p.stopped) p.failure = err;
+        p.stopped = true;
+    }
+
+    fn runPython(p: *Pass, input: Request, cwd: Bytes) Error!python.Execution {
+        if (input.argv.len > python.max_argv) return error.Unsupported;
+        var access = p.access;
+        access.cwd = cwd;
+        return python.run(p.gpa, .{
+            .source = input.source,
+            .stdin = input.stdin,
+            .argv = input.argv,
+            .tree = p.tree,
+            .access = access,
+            .fuel = p.fuel,
+            .memory = p.memory,
+            .tools = .{ .context = p, .call = tool },
+        });
+    }
+
+    fn tool(ctx: *anyopaque, name: Bytes, arg: ?Bytes, failed: *bool) ?Bytes {
+        const p: *Pass = @ptrCast(@alignCast(ctx));
+        if (p.stopped) return null;
+        const input = std.json.Stringify.valueAlloc(p.arena, arg, .{}) catch {
+            p.stop(error.OutOfMemory);
+            return null;
+        };
+        const answer = p.request(p.context, .text, name, input) catch |err| {
+            p.stop(err);
+            return null;
+        } orelse {
+            p.stop(null);
+            return null;
+        };
+        failed.* = answer.failed;
+        return std.json.parseFromSliceLeaky(Bytes, p.arena, answer.value, .{}) catch {
+            p.stop(error.InvalidJson);
+            return null;
+        };
+    }
+
+    fn command(ctx: ?*anyopaque, call: shell.Call, out: *Writer, err: *Writer) ?u8 {
+        const p: *Pass = @ptrCast(@alignCast(ctx.?));
+        if (p.stopped) return 0;
+        return p.execute(call, out, err) catch |failure| {
+            p.stop(if (failure == error.WriteFailed) error.Limit else @errorCast(failure));
+            return 0;
+        };
+    }
+
+    fn execute(p: *Pass, call: shell.Call, out: *Writer, err: *Writer) (Error || Writer.Error)!u8 {
+        const argv = call.argv;
+        const name = argv[0];
+        if (comptime python.available) {
+            const py = std.mem.eql(u8, name, "python") or std.mem.eql(u8, name, "python3");
+            if (p.py and py and argv.len >= 3 and std.mem.eql(u8, argv[1], "-c")) {
+                var result = try p.runPython(.{
+                    .source = argv[2],
+                    .argv = argv[3..],
+                    .stdin = call.stdin,
+                }, call.cwd);
+                defer result.deinit();
+                try err.writeAll(result.stderr);
+                try out.writeAll(result.stdout);
+                return result.exit_code;
+            }
+        }
+        var data = Writer.Allocating.init(p.arena);
+        const w = &data.writer;
+        try w.print("{{\"argv\":{f},\"cwd\":{f},\"stdin\":{f},\"env\":{{", .{
+            std.json.fmt(argv, .{}), std.json.fmt(call.cwd, .{}), std.json.fmt(call.stdin, .{}),
+        });
+        for (call.env, 0..) |entry, i| {
+            if (i != 0) try w.writeByte(',');
+            try w.print("{f}:{f}", .{ std.json.fmt(entry.name, .{}), std.json.fmt(entry.value, .{}) });
+        }
+        try w.writeAll("}}");
+        const route = if (p.registered(p.context, name)) name else "sh.command";
+        const reply = try p.request(p.context, .command, route, data.written()) orelse {
+            p.stop(null);
+            return 0;
+        };
+        if (reply.failed) {
+            const message = std.json.parseFromSliceLeaky(Bytes, p.arena, reply.value, .{}) catch
+                return error.InvalidJson;
+            try err.print("{s}\n", .{message});
+            return 127;
+        }
+        const result = std.json.parseFromSliceLeaky(Command, p.arena, reply.value, .{}) catch
+            return error.InvalidJson;
+        try err.writeAll(result.stderr);
+        try out.writeAll(result.stdout);
+        return result.status;
+    }
+
+    // The request digest covers binary payloads and the current directory. Absolute host
+    // times and the allocator for the result do not participate in command identity.
+    fn before(ctx: *anyopaque, access: volume.Access, r: volume.Request) volume.Error!?volume.Reply {
+        const p: *Pass = @ptrCast(@alignCast(ctx));
+        if (p.stopped) return error.Busy;
+        const bytes = std.json.Stringify.valueAlloc(p.arena, .{
+            access, r.op, r.path, r.a, r.b, r.revision, r.start, r.end, r.whole, r.atime, r.mtime,
+        }, .{}) catch {
+            p.stop(error.OutOfMemory);
+            return error.OutOfMemory;
+        };
+        const digest = std.fmt.bytesToHex(volume.storage.digest(bytes), .lower);
+        const answer = p.request(p.context, .file, "script.fs", "\"" ++ digest ++ "\"") catch |failure| {
+            p.stop(failure);
+            return error.Busy;
+        } orelse return null;
+        if (answer.failed) {
+            inline for (@typeInfo(volume.Error).error_set.error_names.?) |name| {
+                if (std.mem.eql(u8, answer.value, "\"" ++ name ++ "\""))
+                    return @field(volume.Error, name);
+            }
+            p.stop(error.Diverged);
+            return error.Busy;
+        }
+        return std.json.parseFromSliceLeaky(volume.Reply, p.arena, answer.value, .{}) catch {
+            p.stop(error.Diverged);
+            return error.Busy;
+        };
+    }
+
+    fn after(ctx: *anyopaque, result: volume.Error!volume.Reply) volume.Error!void {
+        const p: *Pass = @ptrCast(@alignCast(ctx));
+        // An offline mount cannot become a recorded missing file or a successful fallback.
+        if (result) |_| {} else |err| switch (err) {
+            error.Storage => return p.stop(error.Storage),
+            error.Pending => return p.stop(error.Unsupported),
+            error.OutOfMemory => return p.stop(error.OutOfMemory),
+            else => {},
+        }
+        const value = if (result) |reply|
+            std.json.Stringify.valueAlloc(p.arena, reply, .{})
+        else |err|
+            std.json.Stringify.valueAlloc(p.arena, @errorName(err), .{});
+        const json = value catch {
+            p.stop(error.OutOfMemory);
+            return error.OutOfMemory;
+        };
+        p.record(p.context, .{ .value = json, .failed = if (result) |_| false else |_| true }) catch |err| {
+            p.stop(err);
+            return error.Busy;
+        };
+    }
+};

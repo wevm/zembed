@@ -21,6 +21,8 @@ export type {
   Limits,
   Log,
   Output,
+  Recovery,
+  Reply,
   Result,
   Session,
   State,

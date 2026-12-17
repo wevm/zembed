@@ -8,7 +8,7 @@ import * as child from 'node:child_process'
 import { Image, type Live, Sandbox, type State } from '../../bindings/ts/dist/index.js'
 import { github, live } from '../../bindings/ts/dist/backends/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
-import { fs, javascript, network, python, tool } from '../../bindings/ts/dist/tools/index.js'
+import { fs, javascript, network, python, sh, tool } from '../../bindings/ts/dist/tools/index.js'
 
 await using os = await Sandbox.create({ tools: [javascript({ typescript: true })] })
 const cases = [
@@ -267,19 +267,24 @@ process.stdout.write(`Differential (${count}): ${cases.length} scenarios across 
 // SDK restores a checkpoint taken in another SDK's loop body and finishes it the same way.
 {
   const source = `
+    text('started')
     const t = await new Promise(r => setTimeout(() => r('t'), 1))
-    const n = await tools.a(1)
+    const a = tools.a(1).catch(error => error.message)
+    const b = tools.b(2).catch(error => error.message)
+    const winner = await Promise.race([a, b])
     const child = await tools.js.exec('6 * 7')
-    text([t, n, child.value, child.logs.length])`
-  const start = 'waiting[2,]setTimeout:1:1|a:2:1|'
-  const resume = 'waiting[2,]result:text:["t",42,42,0]|'
-  const run = async (snapshot?: Uint8Array) => {
-    const cell = snapshot ? os.js.restore({ snapshot }) : os.js.spawn(source)
+    text([t, winner, await a, child.value, child.logs.length])`
+  const start = 'waiting[2,3,]text:started|setTimeout:1:1|a:2:1|b:3:2|'
+  const resume = 'result:text:started|text:["t","late",42,42,0]|'
+  const run = async (checkpoint?: Uint8Array) => {
+    using cell = checkpoint ? os.js.restore({
+      checkpoint, replies: [{ id: 3, message: 'late' }, { id: 2, value: 42 }],
+    }) : os.js.spawn(source)
     let line = ''
     for await (const state of cell) {
       line += describe(state)
-      if (!snapshot) {
-        const bytes = cell.snapshot()
+      if (!checkpoint) {
+        const bytes = await cell.checkpoint()
         cell.close()
         return { bytes, line }
       }
@@ -304,6 +309,60 @@ process.stdout.write(`Differential (${count}): ${cases.length} scenarios across 
       assert.equal((await then(checkpoint.bytes)).line, resume, `${from} to ${to}`)
   }
   process.stdout.write(`Differential (${count}): the next loop across ${pairs}.\n`)
+}
+
+// Each interpreter stops at one leaf. The receiver must finish the original expression,
+// including the shell's failure branch, without a second call or a repeated event.
+const quote = 'await tools.sh.exec(`python -c \'print(48 + int(tools.quote("Lisbon")))\'`)'
+for (const [language, source] of [
+  ['sh', 'echo delayed > status; freight Lisbon || cat status'],
+  ['py', 'print(48 + int(tools.quote("Lisbon")))'],
+  ['js', quote],
+  ['js', `return (await tools.js.exec(${JSON.stringify(quote)})).value`],
+] as const) {
+  const name = language === 'sh' ? 'sh.command' : 'quote'
+  const expected = language === 'sh'
+    ? { exitCode: 0, stderr: 'late\n', stdout: 'delayed\n' }
+    : { exitCode: 0, stderr: '', stdout: '55\n' }
+  const hosts = ['wasm', ...Object.keys(natives)]
+  async function drive(host: string, checkpoint?: Uint8Array): Promise<Uint8Array> {
+    if (host !== 'wasm') {
+      const reply = child.execFileSync(natives[host]!, ['--manual', language, source], {
+        input: checkpoint ?? new Uint8Array(), maxBuffer: 9 << 20, timeout: 10000,
+      })
+      if (!checkpoint) {
+        const end = reply.indexOf(10)
+        assert.equal(reply.toString('utf8', 0, end), name)
+        return reply.subarray(end + 1)
+      }
+      assert.deepEqual(JSON.parse(reply.toString()), expected, `${language} on ${host}`)
+      return new Uint8Array()
+    }
+    await using box = await Sandbox.create({ tools: [javascript(), fs(), sh(), python()] })
+    const cell = checkpoint ? box[language].restore({ checkpoint }) : box[language].spawn(source)
+    try {
+      const wait = await cell.next()
+      assert.equal(wait?.pending.length, 1)
+      const call = wait!.pending[0]!
+      assert.equal(call.type === 'tool' && call.name, name)
+      if (!checkpoint) return await cell.checkpoint()
+      assert.deepEqual(wait!.events, [])
+      assert.throws(() => cell.reject({ id: call.id + 1, message: 'late' }), { code: 'unknown-call' })
+      cell.resolve({ id: call.id, value: language === 'sh' ? { status: 1, stderr: 'late\n' } : '7' })
+      assert.equal(await cell.next(), undefined)
+      assert.equal(cell.result?.status, 'ok')
+      assert.deepEqual(cell.result.value, expected)
+      return new Uint8Array()
+    } finally {
+      cell.close()
+    }
+  }
+  for (const from of hosts) {
+    const checkpoint = await drive(from)
+    assert.ok(checkpoint.length > 0)
+    for (const to of hosts) await drive(to, checkpoint)
+  }
+  process.stdout.write(`Differential (${count}): ${language} checkpoint across ${pairs}.\n`)
 }
 
 // Answers a TypeScript cell recorded replay to the same stop in every SDK, and the Rust SDK

@@ -49,7 +49,7 @@ enum Driver {
           }
           continue
         }
-        _ = Core.with(reply) { zembed_job_settle(job, token, $0) }
+        try Core.check(Core.with(reply) { zembed_job_settle(job, token, $0) })
       }
     }
   }
@@ -214,6 +214,100 @@ public struct SpawnOptions: Sendable {
   }
 }
 
+/// A reply to a saved call. The first pass delivers replies in array order.
+public enum Reply: Sendable {
+  /// Fulfill a call or fire a timer.
+  case resolve(UInt32, Json, now: Double? = nil)
+  /// Throw an error in the guest.
+  case reject(UInt32, String, now: Double? = nil)
+
+  var json: Json {
+    var item: JsonObject
+    switch self {
+    case .resolve(let id, let value, let now):
+      item = ["id": .number(Double(id)), "value": value]
+      if let now { item["now"] = .number(now) }
+    case .reject(let id, let message, let now):
+      item = ["id": .number(Double(id)), "message": .string(message)]
+      if let now { item["now"] = .number(now) }
+    }
+    return .object(item)
+  }
+}
+
+extension Handle {
+  func spawn(_ source: String, options: Json) throws -> Cell {
+    var job: OpaquePointer?
+    let status = Core.with(source) { text in
+      Core.with(options.text) { zembed_sandbox_spawn(raw, text, $0, &job) }
+    }
+    try Core.check(status)
+    return Cell(job: job!, handle: self)
+  }
+
+  func restore(_ checkpoint: [UInt8], language: String, replies: [Reply]) throws -> Cell {
+    var job: OpaquePointer?
+    try Core.check(Core.with(language) { name in
+      Core.with(checkpoint) { bytes in
+        Core.with(Json.array(replies.map(\.json)).text) {
+          zembed_sandbox_restore_checkpoint(raw, name, bytes, $0, &job)
+        }
+      }
+    })
+    return Cell(job: job!, handle: self)
+  }
+}
+
+/// Inputs for a manual shell or Python cell.
+public struct ScriptOptions: Sendable {
+  public var stdin: String
+  public var argv: [String]
+  public var deterministic: Deterministic?
+  public var answers: [Answer]
+
+  public init(stdin: String = "", argv: [String] = [], deterministic: Deterministic? = nil, answers: [Answer] = []) {
+    self.stdin = stdin
+    self.argv = argv
+    self.deterministic = deterministic
+    self.answers = answers
+  }
+
+  func json(_ language: String) -> Json {
+    var fields: JsonObject = [
+      "language": .string(language), "stdin": .string(stdin), "argv": .array(argv.map(Json.string)),
+      "answers": .array(answers.map(\.json)),
+    ]
+    if let deterministic {
+      fields["deterministic"] = ["seed": .number(Double(deterministic.seed)), "startedAt": .number(deterministic.startedAt)]
+    }
+    return .object(fields)
+  }
+}
+
+extension Shell {
+  /// Run until a command needs a host reply.
+  public func spawn(_ source: String, _ options: ScriptOptions = ScriptOptions()) throws -> Cell {
+    try handle.spawn(source, options: options.json("sh"))
+  }
+
+  /// Resume the saved shell wait without running commands.
+  public func restore(checkpoint: [UInt8], replies: [Reply] = []) throws -> Cell {
+    try handle.restore(checkpoint, language: "sh", replies: replies)
+  }
+}
+
+extension Python {
+  /// Run until a Python tool needs a host reply.
+  public func spawn(_ source: String, _ options: ScriptOptions = ScriptOptions()) throws -> Cell {
+    try handle.spawn(source, options: options.json("py"))
+  }
+
+  /// Resume the saved Python wait without running tools.
+  public func restore(checkpoint: [UInt8], replies: [Reply] = []) throws -> Cell {
+    try handle.restore(checkpoint, language: "py", replies: replies)
+  }
+}
+
 /// Fresh runs, manual cells and sessions on the owner's view.
 public struct JavaScript: Sendable {
   let handle: Handle
@@ -227,12 +321,12 @@ public struct JavaScript: Sendable {
 
   /// Starts a manual cell, which runs until its first stop.
   public func spawn(_ source: String, _ options: SpawnOptions = SpawnOptions()) throws -> Cell {
-    var job: OpaquePointer?
-    let status = Core.with(source) { text in
-      Core.with(options.json.text) { zembed_sandbox_spawn(handle.raw, text, $0, &job) }
-    }
-    try Core.check(status)
-    return Cell(job: job!, handle: handle)
+    try handle.spawn(source, options: options.json)
+  }
+
+  /// Restores a clean wait with matching grants and workspace, without repeating its events.
+  public func restore(checkpoint: [UInt8], replies: [Reply] = []) throws -> Cell {
+    try handle.restore(checkpoint, language: "js", replies: replies)
   }
 
   /// Restores a cell's snapshot. Outstanding calls stay pending and never run again. The limits
@@ -287,6 +381,12 @@ public final class Cell: @unchecked Sendable {
   public func proceed() throws -> State {
     try Core.check(zembed_job_proceed(job))
     return state
+  }
+
+  /// Copies a wait from `next`, including accumulated results and unread answers.
+  /// Authenticate the bytes before restoring them.
+  public func checkpoint() throws -> [UInt8] {
+    try Core.buffer { zembed_job_checkpoint(job, $0) }
   }
 
   /// The cell's snapshot at a pause or wait. Throws `busy` while the host still runs one of

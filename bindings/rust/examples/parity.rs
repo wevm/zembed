@@ -98,6 +98,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut input = Vec::new();
     io::stdin().take(8 << 20).read_to_end(&mut input)?;
+    if source.as_deref() == Some("--manual") {
+        return manual(
+            &slice.ok_or("missing language")?,
+            &args.next().ok_or("missing source")?,
+            &input,
+            &mut out,
+        );
+    }
     if source.as_deref() == Some("--loop") {
         return looped(&sandbox, &slice.ok_or("missing source")?, &input, &mut out);
     }
@@ -296,7 +304,52 @@ fn sources(source: &str, out: &mut impl Write) -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
-// The private file actions resolve immediately. The driver yields between replies.
+// Exchange one unresolved script call with another SDK.
+fn manual(
+    language: &str,
+    source: &str,
+    saved: &[u8],
+    out: &mut impl Write,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create::default().tools(vec![
+        sandbox::javascript(),
+        sandbox::fs(),
+        sandbox::sh(),
+        sandbox::python(),
+    ]))?;
+    let mut cell = match (language, saved.is_empty()) {
+        ("js", true) => sandbox.js.spawn(source)?,
+        ("sh", true) => sandbox.sh.spawn(source)?,
+        ("py", true) => sandbox.py.spawn(source)?,
+        ("js", false) => sandbox.js.restore_checkpoint(saved, &[])?,
+        ("sh", false) => sandbox.sh.restore_checkpoint(saved, &[])?,
+        ("py", false) => sandbox.py.restore_checkpoint(saved, &[])?,
+        _ => return Err("unknown language".into()),
+    };
+    let wait = block(cell.next())?.ok_or("missing wait")?;
+    let [Call::Tool { id, tool, .. }] = wait.pending.as_slice() else {
+        return Err("expected one tool".into());
+    };
+    if saved.is_empty() {
+        writeln!(out, "{tool}")?;
+        out.write_all(&cell.checkpoint()?)?;
+        return Ok(());
+    }
+    assert_eq!(wait.events, [] as [Event; 0]);
+    let id = *id;
+    assert_eq!(cell.reject(id + 1, "late"), Err(Error::UnknownCall));
+    let answer = if language == "sh" {
+        json!({"status":1,"stderr":"late\n"})
+    } else {
+        json!("7")
+    };
+    cell.resolve(id, answer)?;
+    assert!(block(cell.next())?.is_none());
+    let value = cell.result().ok_or("no result")??.value.ok_or("no value")?;
+    write!(out, "{value}")?;
+    Ok(())
+}
+
 // Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.
 fn looped(
     sandbox: &Sandbox,
@@ -307,14 +360,28 @@ fn looped(
     let mut cell = if input.is_empty() {
         sandbox.js.spawn(source)?
     } else {
-        sandbox.js.restore(input)?
+        sandbox.js.restore_checkpoint(
+            input,
+            &[
+                zembed::Reply::Reject {
+                    id: 3,
+                    message: "late".into(),
+                    now: None,
+                },
+                zembed::Reply::Resolve {
+                    id: 2,
+                    value: json!(42),
+                    now: None,
+                },
+            ],
+        )?
     };
     while let Some(state) = block(cell.next())? {
         describe(state, out)?;
         let id = state.pending.first().ok_or("no call")?.id();
         if input.is_empty() {
             writeln!(out)?;
-            out.write_all(&cell.snapshot()?)?;
+            out.write_all(&cell.checkpoint()?)?;
             return Ok(());
         }
         cell.resolve(id, json!(42))?;

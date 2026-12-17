@@ -3662,3 +3662,17 @@ _native.fs = _fs
 _native.abspath = _abspath
 _native.fspath = _fspath
 _native.cwd = _cwd
+
+
+if _native.tool():
+    class _Tool:
+        def __init__(self, path):
+            self._path = path
+
+        def __getattr__(self, name):
+            return _Tool(self._path + "." + name if self._path else name)
+
+        def __call__(self, value=None):
+            return _native.tool(self._path, value)
+
+    _B.tools = _Tool("")

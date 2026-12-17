@@ -78,6 +78,13 @@ export type Exports = {
   zembed_sandbox_invoke(view: number, name: number, input: number, out: number): number
   zembed_sandbox_spawn(view: number, source: number, options: number, out: number): number
   zembed_sandbox_restore(view: number, snapshot: number, options: number, out: number): number
+  zembed_sandbox_restore_checkpoint(
+    view: number,
+    language: number,
+    checkpoint: number,
+    replies: number,
+    out: number,
+  ): number
   zembed_session_create(view: number, options: number, out: number): number
   zembed_session_restore(view: number, snapshot: number, options: number, out: number): number
   zembed_session_exec(session: number, source: number, options: number, out: number): number
@@ -88,7 +95,6 @@ export type Exports = {
   zembed_job_step(job: number, out: number): number
   zembed_job_settle(job: number, token: bigint, reply: number): number
   zembed_job_state(job: number, out: number): number
-  zembed_job_result(job: number, out: number): number
   zembed_backend_answer(
     sandbox: number,
     op: number,
@@ -104,6 +110,7 @@ export type Exports = {
   zembed_job_resolve(job: number, id: number, value: number, now: number): number
   zembed_job_reject(job: number, id: number, message: number, now: number): number
   zembed_job_proceed(job: number): number
+  zembed_job_checkpoint(job: number, out: number): number
   zembed_job_snapshot(job: number, out: number): number
   zembed_job_answers(job: number, out: number): number
   zembed_job_release(job: number): void

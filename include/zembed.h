@@ -257,8 +257,13 @@ int32_t zembed_sandbox_sh(zembed_sandbox *view, zembed_str source, zembed_buf *o
 int32_t zembed_sandbox_py(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_buf *out);
 int32_t zembed_sandbox_exec(zembed_sandbox *view, zembed_str source, zembed_str options, zembed_job **out);
 int32_t zembed_sandbox_invoke(zembed_sandbox *view, zembed_str name, zembed_str input, zembed_job **out);
+// Spawn options select language "js" (default), "sh" or "py". Scripts accept stdin, argv,
+// deterministic and answers. Only JavaScript supports raw snapshot restore.
 int32_t zembed_sandbox_spawn(zembed_sandbox *sandbox, zembed_str source, zembed_str options, zembed_job **out);
 int32_t zembed_sandbox_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_str options, zembed_job **out);
+// Restore a checkpoint with the same language. Step delivers replies in order.
+// Replies are a JSON array of {id, value or message, now?}, or empty.
+int32_t zembed_sandbox_restore_checkpoint(zembed_sandbox *sandbox, zembed_str language, zembed_str checkpoint, zembed_str replies, zembed_job **out);
 int32_t zembed_session_create(zembed_sandbox *sandbox, zembed_str options, zembed_session **out);
 int32_t zembed_session_restore(zembed_sandbox *sandbox, zembed_str snapshot, zembed_str options, zembed_session **out);
 int32_t zembed_session_exec(zembed_session *session, zembed_str source, zembed_str options, zembed_job **out);
@@ -278,6 +283,7 @@ int32_t zembed_job_result(zembed_job *job, zembed_buf *out);
 int32_t zembed_job_resolve(zembed_job *job, uint32_t id, zembed_str value, double now);
 int32_t zembed_job_reject(zembed_job *job, uint32_t id, zembed_str message, double now);
 int32_t zembed_job_proceed(zembed_job *job);
+int32_t zembed_job_checkpoint(zembed_job *job, zembed_buf *out);
 int32_t zembed_job_snapshot(zembed_job *job, zembed_buf *out);
 int32_t zembed_job_answers(zembed_job *job, zembed_buf *out);
 void zembed_job_release(zembed_job *job);

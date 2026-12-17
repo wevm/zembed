@@ -83,6 +83,7 @@ pub const entries = [_]Entry{
     .{ .owner = .builtins, .name = "__import__", .func = import_, .kind = .function },
     .{ .owner = .native, .name = "write", .func = write, .kind = .function },
     .{ .owner = .native, .name = "read_stdin", .func = readStdin, .kind = .function },
+    .{ .owner = .native, .name = "tool", .func = tool, .kind = .function },
     .{ .owner = .native, .name = "new_class", .func = newClassNative, .kind = .function },
     .{ .owner = .native, .name = "native_repr", .func = nativeRepr, .kind = .function },
     .{ .owner = .native, .name = "object_repr", .func = objectRepr, .kind = .function },
@@ -738,6 +739,22 @@ fn write(vm: *Vm, a: Args) Err!Value {
     const data: []const u8 = if (text.isStr(vm, s)) text.slice(vm, s) else seq.bytesOf(vm, s);
     try vm.write(@intCast(fd.asSmall()), data);
     return num.fromU64(vm, if (text.isStr(vm, s)) text.len(vm, s) else data.len);
+}
+
+fn tool(vm: *Vm, a: Args) Err!Value {
+    if (a.count() == 0) return .boolean(vm.tools != null);
+    const tools = vm.tools orelse return vm.raiseMsg(.RuntimeError, "No tool host");
+    if (a.count() != 2 or !text.isStr(vm, a.at(0))) return vm.typeError("Invalid tool", .{});
+    const arg = a.at(1);
+    if (arg != .none and !text.isStr(vm, arg)) return vm.typeError("Expected text", .{});
+    const input = if (arg == .none) null else text.slice(vm, arg);
+    var failed = false;
+    const result = tools.call(tools.context, text.slice(vm, a.at(0)), input, &failed) orelse {
+        vm.done = .{ .status = 0 };
+        return .none;
+    };
+    if (failed) return vm.raiseMsg(.RuntimeError, result);
+    return text.newStr(vm, result);
 }
 
 fn readStdin(vm: *Vm, a: Args) Err!Value {

@@ -137,6 +137,13 @@ unsafe extern "C" {
         options: Str,
         out: *mut *mut c_void,
     ) -> i32;
+    fn zembed_sandbox_restore_checkpoint(
+        sandbox: *mut c_void,
+        language: Str,
+        checkpoint: Str,
+        replies: Str,
+        out: *mut *mut c_void,
+    ) -> i32;
     fn zembed_session_create(sandbox: *mut c_void, options: Str, out: *mut *mut c_void) -> i32;
     fn zembed_session_restore(
         sandbox: *mut c_void,
@@ -166,6 +173,7 @@ unsafe extern "C" {
     fn zembed_job_resolve(job: *mut c_void, id: u32, value: Str, now: f64) -> i32;
     fn zembed_job_reject(job: *mut c_void, id: u32, message: Str, now: f64) -> i32;
     fn zembed_job_proceed(job: *mut c_void) -> i32;
+    fn zembed_job_checkpoint(job: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_job_snapshot(job: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_job_answers(job: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_job_release(job: *mut c_void);
@@ -244,8 +252,14 @@ pub(crate) fn cell_error(code: i32) -> Error {
         status::CANCELED => Error::Canceled,
         status::TIMER_LIMIT => Error::TimerLimit,
         status::REPORT_LIMIT => Error::ReportLimit,
+        status::INVALID_JSON => Error::InvalidJson,
         status::INVALID_REPORT => Error::InvalidReport,
         status::BUSY => Error::Busy,
+        status::OWNERSHIP_LOST => Error::OwnershipLost,
+        status::STORAGE => Error::Storage,
+        status::UNCERTAIN => Error::Uncertain,
+        status::CORRUPT => Error::Corrupt,
+        status::UNSUPPORTED => Error::Unsupported,
         _ => Error::Open,
     }
 }
@@ -1154,6 +1168,27 @@ impl Handle {
         .map_err(restore_error)
     }
 
+    pub(crate) fn restore_checkpoint(
+        &self,
+        language: &str,
+        bytes: &[u8],
+        replies: &[crate::Reply],
+    ) -> Result<Job, Error> {
+        let json = crate::json!(replies).to_string();
+        let _steps = self.owner.lock();
+        // SAFETY: The live handle borrows the bytes only until the core returns.
+        self.job(|out| unsafe {
+            zembed_sandbox_restore_checkpoint(
+                self.ptr(),
+                Str::of(language.as_bytes()),
+                Str::of(bytes),
+                Str::of(json.as_bytes()),
+                out,
+            )
+        })
+        .map_err(restore_error)
+    }
+
     pub(crate) fn session(&self, options: &str) -> Result<Session, Error> {
         let mut out = ptr::null_mut();
         // SAFETY: The handle is live, and the options outlive the call.
@@ -1334,7 +1369,8 @@ impl Job {
     pub(crate) fn settle(&self, token: u64, reply: &str) -> Result<(), HostError> {
         let _steps = self.owner.lock();
         // SAFETY: The job is live, and the reply outlives the call.
-        check(unsafe { zembed_job_settle(self.ptr(), token, Str::of(reply.as_bytes())) })
+        checked(unsafe { zembed_job_settle(self.ptr(), token, Str::of(reply.as_bytes())) })
+            .map_err(HostError::Driver)
     }
 
     pub(crate) fn state(&self) -> Result<Value, Error> {
@@ -1388,9 +1424,17 @@ impl Job {
         // SAFETY: The job is live, and the core fills `out`.
         let (code, bytes) = filled(|out| unsafe { zembed_job_snapshot(self.ptr(), out) });
         checked(code).map_err(|error| match error {
-            Error::Closed | Error::Busy => error,
+            Error::Closed | Error::Busy | Error::Unsupported => error,
             _ => Error::Snapshot,
         })?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn checkpoint(&self) -> Result<Vec<u8>, Error> {
+        let _steps = self.owner.lock();
+        // SAFETY: The job is live, and the core fills the owned buffer.
+        let (code, bytes) = filled(|out| unsafe { zembed_job_checkpoint(self.ptr(), out) });
+        checked(code)?;
         Ok(bytes)
     }
 

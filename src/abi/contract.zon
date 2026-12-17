@@ -122,6 +122,7 @@
         .{ .name = "Resolve" },
         .{ .name = "Reject" },
         .{ .name = "Proceed" },
+        .{ .name = "Checkpoint" },
         .{ .name = "Snapshot" },
         .{ .name = "TakeAnswers" },
         .{ .name = "Next" },

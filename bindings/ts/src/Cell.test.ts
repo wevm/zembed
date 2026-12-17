@@ -13,7 +13,7 @@ import {
   type Session,
 } from 'zembed'
 import { memory } from 'zembed/stores'
-import { javascript, network, tool } from 'zembed/tools'
+import { javascript, network, python, sh, tool } from 'zembed/tools'
 
 // Each case owns its realm, even when several cases share an image and host policy.
 async function turn(
@@ -356,6 +356,7 @@ describe('spawn', () => {
 
     const busy = sandbox.js.spawn('text(await tools.slow.get())')
     const step = busy[Symbol.asyncIterator]().next()
+    await expect(busy.checkpoint()).rejects.toMatchObject({ code: 'busy' })
     await new Promise((resolve) => setTimeout(resolve, 1))
     expect(() => busy.snapshot()).toThrow(expect.objectContaining({ code: 'busy' }))
     finish(9)
@@ -482,7 +483,302 @@ describe('spawn', () => {
   })
 })
 
+describe('manual scripts', () => {
+  test('keeps the order of sibling requests when an earlier script advances', async () => {
+    await using box = await Sandbox.create({ tools: [sh()] })
+    const cell = box.js.spawn(`
+      const left = tools.sh.exec('pack; label')
+      const right = tools.sh.exec('quote')
+      const winner = await Promise.race([left, right])
+      text(winner.stdout)
+      await Promise.all([left, right])
+      text('packed')
+      await tools.send()`)
+    const first = await cell.next()
+    cell.resolve({ id: first!.pending[0]!.id, value: { status: 0 } })
+    const wait = await cell.next()
+    expect(wait?.pending).toMatchObject([
+      { input: { argv: ['quote'] } },
+      { input: { argv: ['label'] } },
+    ])
+    expect(() => cell.snapshot()).toThrow(expect.objectContaining({ code: 'unsupported' }))
+    const checkpoint = await cell.checkpoint()
+    cell.close()
+
+    const resumed = box.js.restore({ checkpoint })
+    const next = await resumed.next()
+    expect(next?.pending).toStrictEqual(wait?.pending)
+    resumed.resolve({ id: next!.pending[0]!.id, value: { status: 0, stdout: 'quote' } })
+    resumed.resolve({ id: next!.pending[1]!.id, value: { status: 0, stdout: 'label' } })
+    const send = await resumed.next()
+    const output = [
+      { text: 'quote', type: 'text' },
+      { text: 'packed', type: 'text' },
+    ]
+    expect(send?.events).toStrictEqual([...output, send!.pending[0]])
+    const last = box.js.restore({ checkpoint: await resumed.checkpoint() })
+    resumed.close()
+    expect((await last.next())?.events).toStrictEqual([])
+    last.resolve({ id: send!.pending[0]!.id, value: true })
+    expect(await last.next()).toBeUndefined()
+    expect(last.result?.output).toStrictEqual(output)
+    last.close()
+  })
+
+  test('runs only reached commands and replays the original file observations', async () => {
+    const deterministic = { seed: 42, startedAt: 1 }
+    const source = `false && skip; echo once >> log; export CITY=Lisbon
+      printf box | freight quote 2>&1 | tail -1; cat log`
+    await using box = await Sandbox.create({ tools: [sh()] })
+    const order = box.sh.spawn(source, { deterministic })
+    const wait = await order.next()
+    expect(wait?.pending).toMatchObject([
+      {
+        input: { argv: ['freight', 'quote'], cwd: '/work', env: { CITY: 'Lisbon' }, stdin: 'box' },
+        name: 'sh.command',
+      },
+    ])
+    const checkpoint = await order.checkpoint()
+    order.close()
+    const resumed = box.sh.restore({ checkpoint })
+    expect(await resumed.next()).toStrictEqual({ ...wait, events: [] })
+    const id = wait!.pending[0]!.id
+    expect(() => resumed.resolve({ id, value: { status: 256 } })).toThrow()
+    resumed.resolve({ id, value: { status: 0, stdout: '3\n7\n' } })
+    expect(await resumed.next()).toBeUndefined()
+    expect(resumed.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: '7\nonce\n' })
+    const answers = resumed.takeAnswers()
+    resumed.close()
+
+    await using next = await Sandbox.create({ tools: [sh()] })
+    const replay = next.sh.spawn(source, { answers, deterministic })
+    expect(await replay.next()).toBeUndefined()
+    expect(replay.result?.value).toStrictEqual(resumed.result?.value)
+    replay.close()
+    expect((await next.sh.exec('test -f log')).exitCode).toBe(1)
+    expect(() => next.sh.spawn(source.replace('quote', 'buy'), { answers, deterministic })).toThrow(
+      expect.objectContaining({ code: 'diverged' }),
+    )
+    expect((await next.sh.exec('freight quote')).exitCode).toBe(127)
+  })
+
+  test('preserves both delivery orders across every restart between two script replies', async () => {
+    const source = `
+      const build = tools.sh.exec('printf B >> log; build')
+      const lint = tools.sh.exec(\`python -c 'print(tools.lint("src"))'\`)
+      const first = await Promise.race([build, lint])
+      text(first.stdout.trim())
+      await Promise.all([build, lint])
+      return await tools.fs.readFile('log', 'utf8')`
+    const open = () => Sandbox.create({ tools: [sh(), python()] })
+    // Bit i replaces the Brain after it journals reply i but before it delivers it.
+    for (const winner of ['build', 'lint']) {
+      for (let restarts = 0; restarts < 4; restarts++) {
+        let box = await open()
+        let cell = box.js.spawn(source)
+        try {
+          const calls = (await cell.next())!.pending
+          expect(calls).toMatchObject([{ name: 'sh.command' }, { name: 'lint' }])
+          const replies = [
+            { id: calls[0]!.id, value: { status: 0, stdout: 'build' } },
+            { id: calls[1]!.id, value: 'lint' },
+          ]
+          if (winner === 'lint') replies.reverse()
+          for (const [i, reply] of replies.entries()) {
+            if (restarts & (1 << i)) {
+              const checkpoint = await cell.checkpoint()
+              cell.close()
+              await box.close()
+              box = await open()
+              cell = box.js.restore({ checkpoint, replies: [reply] })
+            } else cell.resolve(reply)
+            const wait = await cell.next()
+            if (i === 0) expect(wait?.pending).toMatchObject([{ id: replies[1]!.id }])
+            else expect(wait).toBeUndefined()
+          }
+          expect(cell.result).toStrictEqual({
+            logs: [],
+            output: [{ text: winner, type: 'text' }],
+            status: 'ok',
+            stored: {},
+            value: 'B',
+          })
+        } finally {
+          cell.close()
+          await box.close()
+        }
+      }
+    }
+  })
+
+  test('reports a non-text Python reply before another action can run', async () => {
+    const sent: string[] = []
+    await using box = await Sandbox.create({
+      tools: [
+        python(),
+        tool({ name: 'freight', actions: { quote: () => 7, send: () => sent.push('sent') } }),
+      ],
+    })
+    const order = box.py.spawn(`tools.freight.send(tools.freight.quote('Lisbon'))`)
+    await expect(order.next()).rejects.toMatchObject({ code: 'invalid-json' })
+    expect(sent).toStrictEqual([])
+    order.close()
+  })
+
+  test('settles registered Python actions once before yielding a Hand request', async () => {
+    const quoted: string[] = []
+    await using box = await Sandbox.create({
+      tools: [
+        python(),
+        tool({
+          name: 'freight',
+          actions: {
+            quote: (city: string) => {
+              quoted.push(city)
+              return '7'
+            },
+          },
+        }),
+      ],
+    })
+    const order = box.py.spawn(
+      `fee = tools.freight.quote(input())
+try:
+    print(tools.approve(fee))
+except RuntimeError as error:
+    print(error)`,
+      { stdin: 'Lisbon\n' },
+    )
+    const wait = await order.next()
+    expect(wait?.pending).toMatchObject([{ input: '7', name: 'approve' }])
+    const checkpoint = await order.checkpoint()
+    order.close()
+    const resumed = box.py.restore({ checkpoint })
+    for await (const state of resumed)
+      resumed.reject({ id: state.pending[0]!.id, message: 'declined' })
+    expect(quoted).toStrictEqual(['Lisbon'])
+    expect(resumed.result?.value?.stdout).toBe('declined\n')
+    resumed.close()
+  })
+})
+
 describe('restore', () => {
+  test('keeps the same leaf across two restarts without exposing parent waiters', async () => {
+    const child = `
+      const first = tools.check('a'), second = tools.check('b')
+      text(await first)
+      return [await second, await tools.check('c').catch(e => e.message)]`
+    const parent = `return (await tools.js.exec(${JSON.stringify(child)}))`
+    await using box = await Sandbox.create()
+    using cell = box.js.spawn(`return (await tools.js.exec(${JSON.stringify(parent)})).value`)
+    const [a, b] = (await cell.next())!.pending
+    expect(a).toMatchObject({ input: 'a', name: 'check' })
+    expect(b).toMatchObject({ input: 'b', name: 'check' })
+    expect(() => cell.snapshot()).toThrow('unsupported')
+    const saved = await cell.checkpoint()
+    expect(() => box.js.restore({ checkpoint: saved, replies: [{ id: 1, value: 0 }] })).toThrow(
+      expect.objectContaining({ code: 'unknown-call' }),
+    )
+
+    await using next = await Sandbox.create()
+    using resumed = next.js.restore({ checkpoint: saved, replies: [{ id: a!.id, value: 'ok' }] })
+    expect((await resumed.next())?.pending).toStrictEqual([b])
+    const checkpoint = await resumed.checkpoint()
+    await using last = await Sandbox.create()
+    using final = last.js.restore({ checkpoint })
+    expect(await final.next()).toStrictEqual({ events: [], pending: [b], status: 'waiting' })
+    final.resolve({ id: b!.id, value: 7 })
+    const c = (await final.next())!.pending[0]!
+    expect(c).toMatchObject({ input: 'c', name: 'check' })
+    expect([a!.id, b!.id]).not.toContain(c.id)
+    final.reject({ id: c.id, message: 'late' })
+    expect(await final.next()).toBeUndefined()
+    expect(final.result).toMatchObject({
+      status: 'ok',
+      value: { output: [{ text: 'ok', type: 'text' }], status: 'ok', value: [7, 'late'] },
+    })
+  })
+
+  test('checks every reply before delivery and preserves the winner of a race', async () => {
+    const winners: string[] = []
+    await using box = await Sandbox.create({
+      tools: [tool({ name: 'audit', actions: { record: (name: string) => winners.push(name) } })],
+    })
+    using cell = box.js.spawn(`
+      const first = tools.left().catch(error => error.message)
+      const second = tools.right().catch(error => error.message)
+      const winner = await Promise.race([first, second])
+      await tools.audit.record(winner)
+      return [winner, await first]`)
+    await cell.next()
+    const checkpoint = await cell.checkpoint()
+    const right = { id: 2, value: 'right' }
+    for (const id of [2, 3]) {
+      expect(() => box.js.restore({ checkpoint, replies: [right, { id, value: null }] })).toThrow(
+        expect.objectContaining({ code: 'unknown-call' }),
+      )
+    }
+    using resumed = box.js.restore({ checkpoint, replies: [right, { id: 1, message: 'no' }] })
+    right.value = 'changed'
+    expect(() => resumed.resolve(right)).toThrow(expect.objectContaining({ code: 'busy' }))
+    expect(winners).toStrictEqual([])
+    expect(await resumed.next()).toBeUndefined()
+    expect(winners).toStrictEqual(['right'])
+    expect(resumed.result).toMatchObject({ status: 'ok', value: ['right', 'no'] })
+  })
+
+  test('restores a clean wait without repeating output or invoking a new registration', async () => {
+    await using sandbox = await Sandbox.create()
+    const order = sandbox.js.spawn(`text('draft'); text(48 + await tools.freight.quote('Lisbon'))`)
+    await expect(order.checkpoint()).rejects.toMatchObject({ code: 'not-paused' })
+    const wait = await order.next()
+    const checkpoint = await order.checkpoint()
+    order.close()
+
+    const quotes: string[] = []
+    await using changed = await Sandbox.create({
+      tools: [tool({ name: 'freight', actions: { quote: () => quotes.push('sent') } })],
+    })
+    expect(() => changed.js.restore({ checkpoint })).toThrow(
+      expect.objectContaining({ code: 'stale-snapshot' }),
+    )
+    expect(quotes).toStrictEqual([])
+
+    await using next = await Sandbox.create()
+    const resumed = next.js.restore({ checkpoint })
+    checkpoint.fill(0)
+    expect(() => next.js.restore({ checkpoint })).toThrow(
+      expect.objectContaining({ code: 'invalid-snapshot' }),
+    )
+    expect(await resumed.next()).toStrictEqual({ ...wait, events: [] })
+    resumed.resolve({ id: 1, value: 7 })
+    expect(await resumed.next()).toBeUndefined()
+    expect(resumed.result?.output).toStrictEqual([
+      { text: 'draft', type: 'text' },
+      { text: '55', type: 'text' },
+    ])
+    resumed.close()
+  })
+
+  test('refuses a stale workspace before capturing or repeating a private append', async () => {
+    const store = memory()
+    await using sandbox = await Sandbox.create({ store })
+    const cell = sandbox.js.spawn(`
+      await tools.build(); await tools.fs.appendFile('log', 'P'); await tools.review()`)
+    await cell.next()
+    const checkpoint = await cell.checkpoint()
+    cell.resolve({ id: 1, value: null })
+    expect((await cell.next())?.pending[0]).toMatchObject({ name: 'review' })
+    await sandbox.fs.appendFile('log', 'Q')
+    await expect(cell.checkpoint()).rejects.toMatchObject({ code: 'stale-snapshot' })
+    cell.close()
+    await using next = await Sandbox.restore({ store })
+    expect(() => next.js.restore({ checkpoint })).toThrow(
+      expect.objectContaining({ code: 'stale-snapshot' }),
+    )
+    expect(await next.fs.readFile('log', 'utf8')).toBe('PQ')
+  })
+
   test('reads the restoring sandbox workspace and respects a tighter fuel ceiling', async () => {
     const node = () => Sandbox.create({ tools: [javascript({ lib: ['node'] })] })
     await using first = await node()
@@ -591,6 +887,85 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
     expect(() => sandbox.js.spawn('', { deterministic: { seed: 1, startedAt: -1 } })).toThrow(
       expect.objectContaining({ code: 'invalid-limit' }),
     )
+  })
+
+  test('replays Node observations without reading or appending again', async () => {
+    await using sandbox = await Sandbox.create({
+      files: { '/work/log': 'A' },
+      tools: [javascript({ lib: ['node'] })],
+    })
+    const deterministic = { seed: 7, startedAt: 1000 }
+    const source = `const fs = require('fs')
+      const before = fs.readFileSync('log', 'utf8')
+      fs.appendFileSync('log', 'B')
+      await tools.review(before)`
+    const cell = sandbox.js.spawn(source, { deterministic })
+    const answers = JSON.parse(JSON.stringify(cell.takeAnswers())) as Answer[]
+    cell.close()
+    await sandbox.fs.appendFile('log', 'C')
+    const again = sandbox.js.spawn(source, { answers, deterministic })
+    expect(again.state.pending).toStrictEqual([{ id: 1, input: 'A', name: 'review', type: 'tool' }])
+    expect(again.takeAnswers()).toStrictEqual(answers)
+    again.close()
+    expect(() =>
+      sandbox.js.spawn(source.replace("'B'", "'X'"), { answers, deterministic }),
+    ).toThrow(expect.objectContaining({ code: 'diverged' }))
+    expect(() =>
+      sandbox.js.spawn(source, { answers: answers.slice(0, -1), deterministic }),
+    ).toThrow(expect.objectContaining({ code: 'diverged' }))
+    expect(await sandbox.fs.readFile('log', 'utf8')).toBe('ABC')
+  })
+
+  test('checkpoints a wait after a file call clears an automatic timer', async () => {
+    await using box = await Sandbox.create()
+    using cell = box.js.spawn(`const timer = setTimeout(() => {}, 5000)
+      await tools.fs.writeFile('log', 'A')
+      clearTimeout(timer)
+      await tools.check()`)
+    const wait = await cell.next()
+    expect(wait?.pending).toMatchObject([{ name: 'check' }])
+    using resumed = box.js.restore({ checkpoint: await cell.checkpoint() })
+    expect((await resumed.next())?.pending).toStrictEqual(wait?.pending)
+  })
+
+  test('replays a completed JavaScript child without running its tools again', async () => {
+    const deterministic = { seed: 7, startedAt: 1000 }
+    const source = `const child = await tools.js.exec(\`
+      await tools.fs.appendFile('log', 'P')
+      return await tools.build()\`)
+      await tools.sh.exec('test-runner')
+      await tools.review(child.value)`
+    await using box = await Sandbox.create({ tools: [javascript(), sh()] })
+    using first = box.js.spawn(source, { deterministic })
+    const build = (await first.next())!.pending[0]!
+    expect(build).toMatchObject({ name: 'build' })
+    const checkpoint = await first.checkpoint()
+
+    await using next = await Sandbox.create({ tools: [javascript(), sh()] })
+    using resumed = next.js.restore({ checkpoint, replies: [{ id: build.id, value: 'passed' }] })
+    const shell = (await resumed.next())!.pending[0]!
+    expect(shell).toMatchObject({ name: 'sh.command' })
+    expect(shell.id).not.toBe(build.id)
+    const prefix = resumed.takeAnswers()
+    // Command lookup records its own file observations after the child returns.
+    expect(prefix.slice(0, 3)).toMatchObject([
+      { call: { input: 1, name: 'js.leaf' }, sync: true },
+      { call: { id: 1, name: 'js.exec' }, value: { value: 'passed' } },
+      { call: { name: 'script.start' }, sync: true },
+    ])
+    expect(() => next.js.spawn(source, { answers: prefix.slice(0, 1), deterministic })).toThrow(
+      expect.objectContaining({ code: 'diverged' }),
+    )
+    using atShell = next.js.spawn(source, { answers: prefix, deterministic })
+    expect((await atShell.next())?.pending).toStrictEqual([shell])
+    expect(atShell.takeAnswers()).toStrictEqual(prefix)
+    resumed.resolve({ id: shell.id, value: { status: 0 } })
+    const wait = await resumed.next()
+    expect(wait?.pending).toMatchObject([{ input: 'passed', name: 'review' }])
+    const answers = [...prefix, ...resumed.takeAnswers()]
+    using replay = next.js.spawn(source, { answers, deterministic })
+    expect((await replay.next())?.pending).toStrictEqual(wait?.pending)
+    expect(await next.fs.readFile('log', 'utf8')).toBe('P')
   })
 
   test('replays a deterministic cell from its answers or reports where it diverged', async () => {

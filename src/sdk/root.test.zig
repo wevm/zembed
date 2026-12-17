@@ -528,9 +528,10 @@ test "sh: reports failed commands as bash does" {
     const files = try box.scope(.{ .tools = &.{"fs"} });
     try expectEqual(0, files.capabilities.languages.len);
     try expectError(error.Denied, files.sh.exec("echo hi"));
-    // Guests do not reach the shell, so a view with only `sh` declares no `js`.
+    // The shell grant exposes the manual action but no JavaScript interpreter.
     const text = try streams.declarations(gpa);
     defer gpa.free(text);
+    try expect(std.mem.find(u8, text, "  sh: {") != null);
     try expect(std.mem.find(u8, text, "  js: {") == null);
     // A stored volume publishes through its owner, which a script would bypass.
     var store = try sdk.stores.memory(gpa, io);
@@ -1701,6 +1702,247 @@ fn snapshotOf(cell: *sdk.Cell, bytes: *std.Io.Writer.Allocating) !void {
     bytes.clearRetainingCapacity();
     try cell.snapshot(&bytes.writer);
     try expect(bytes.written().len != 0);
+}
+
+test "manual scripts: pipe, substitution, conditional and append across a checkpoint" {
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{ sdk.sh(), sdk.fs(.{}) } });
+    defer box.deinit();
+    const source =
+        \\echo once >> notes
+        \\cargo test 2>&1 | tail -2
+        \\out=$(git-lfs pull); echo "$out"
+        \\npm test || echo failed
+        \\cat notes
+    ;
+    const seed: sdk.Deterministic = .{ .seed = 7, .started_at = 0 };
+    var cell = try box.sh.spawn(source, .{ .deterministic = seed });
+    defer cell.deinit();
+    const first = (try cell.next()).?.pending[0];
+    try expectEqualStrings("sh.command", first.tool);
+    try expect(std.mem.containsAtLeast(u8, first.input, 1, "[\"cargo\",\"test\"]"));
+    try expectError(error.InvalidJson, cell.resolve(.{ .id = first.id, .value = "1" }));
+    try cell.resolve(.{ .id = first.id, .value =
+        \\{"status":1,"stdout":"last\n","stderr":"skip\nerror\n"}
+    });
+    const second = (try cell.next()).?.pending[0];
+    try expect(second.id != first.id);
+    const saved = try cell.checkpoint();
+    defer gpa.free(saved);
+    var resumed = try box.sh.restoreCheckpoint(saved, &.{});
+    defer resumed.deinit();
+    const again = (try resumed.next()).?.pending[0];
+    try expectEqualStrings(second.input, again.input);
+    try resumed.resolve(.{ .id = again.id, .value = "{\"status\":0,\"stdout\":\"pulled\\n\"}" });
+    const third = (try resumed.next()).?.pending[0];
+    try resumed.resolve(.{ .id = third.id, .value = "{\"status\":42}" });
+    try expect(try resumed.next() == null);
+    var result = try resumed.result(null);
+    defer result.deinit();
+    try expectEqualStrings(
+        \\{"exitCode":0,"stderr":"","stdout":"error\nlast\npulled\nfailed\nonce\n"}
+    , result.value.?);
+    var answers = resumed.takeAnswers();
+    defer answers.deinit();
+    var replay = try box.sh.spawn(source, .{ .deterministic = seed, .answers = answers.items });
+    defer replay.deinit();
+    try expect(try replay.next() == null);
+    try expectEqualStrings(result.value.?, replay.state().value.?);
+    try expectError(error.Diverged, box.sh.spawn("echo twice >> notes", .{
+        .deterministic = seed,
+        .answers = answers.items,
+    }));
+    try expectScript(box.sh, "cat notes", 0, "once\n", "");
+}
+
+test "manual scripts: restore a Python tool through shell and JavaScript" {
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.sh(), sdk.python() },
+    });
+    defer box.deinit();
+    const source =
+        \\const result = await tools.sh.exec(`python -c 'print(tools.quote("Lisbon"))'`)
+        \\text(result.stdout.trim())
+    ;
+    var cell = try box.js.spawn(source, .{ .deterministic = .{ .seed = 1, .started_at = 0 } });
+    defer cell.deinit();
+    const leaf = (try cell.next()).?.pending[0];
+    try expectEqualStrings("quote", leaf.tool);
+    try expectEqualStrings("\"Lisbon\"", leaf.input);
+    const saved = try cell.checkpoint();
+    defer gpa.free(saved);
+    var resumed = try box.js.restoreCheckpoint(saved, &.{});
+    defer resumed.deinit();
+    const wait = (try resumed.next()).?;
+    try expectEqual(0, wait.events.len);
+    try expectEqual(leaf.id, wait.pending[0].id);
+    try resumed.resolve(.{ .id = leaf.id, .value = "\"7 EUR\"" });
+    try expect(try resumed.next() == null);
+    var result = try resumed.result(null);
+    defer result.deinit();
+    try expectEqualStrings("7 EUR", result.output[0].text);
+    var answers = resumed.takeAnswers();
+    defer answers.deinit();
+    var replay = try box.js.spawn(source, .{
+        .deterministic = .{ .seed = 1, .started_at = 0 },
+        .answers = answers.items,
+    });
+    defer replay.deinit();
+    try expect(try replay.next() == null);
+}
+
+test "checkpoint: preserve child realms, sibling reply order and the parent wait" {
+    if (config.intl) return error.SkipZigTest;
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    const source =
+        \\const observe = name => tools.js.exec(`
+        \\  text('before'); await tools.fs.appendFile('log', '${name}')
+        \\  const answer = await tools.inspect('${name}'); text('after'); return answer`)
+        \\const left = observe('A'), right = observe('B')
+        \\const first = await Promise.race([left, right])
+        \\await Promise.all([left, right])
+        \\return [first.value, first.output.map(o => o.text), await tools.fs.readFile('log','utf8')]
+    ;
+    var cell = try box.js.spawn(source, .{});
+    defer cell.deinit();
+    const wait = (try cell.next()) orelse return error.MissingWait;
+    try expectEqual(2, wait.pending.len);
+    const a = wait.pending[0];
+    const b = wait.pending[1];
+    try expect(a.id != b.id);
+    try expectEqualStrings("inspect", a.tool);
+    try expectEqualStrings("inspect", b.tool);
+    try expectError(error.UnknownCall, cell.resolve(.{ .id = 1 }));
+    const saved = try cell.checkpoint();
+    defer gpa.free(saved);
+    for ([_]bool{ false, true }) |reverse| {
+        var next = try Sandbox.create(gpa, io, .{});
+        defer next.deinit();
+        var resumed = try next.js.restoreCheckpoint(saved, &.{
+            .{ .resolve = .{ .id = if (reverse) b.id else a.id, .value = "7" } },
+            .{ .resolve = .{ .id = if (reverse) a.id else b.id, .value = "9" } },
+        });
+        defer resumed.deinit();
+        try expect(try resumed.next() == null);
+        var run = try resumed.result(null);
+        defer run.deinit();
+        // The machine steps sibling nodes from last to first. The log must not grow on thaw.
+        try expectEqualStrings("[7,[\"before\",\"after\"],\"BA\"]", run.value.?);
+    }
+}
+
+test "checkpoint: restore the yielded wait, order, timer policy, result and answer cursor" {
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    var cell = try box.js.spawn(
+        \\text('draft'); console.log('one'); store('stage', 1)
+        \\const a = tools.review('A'), b = tools.review('B')
+        \\const winner = await Promise.race([a, b])
+        \\await new Promise(r => setTimeout(r, 5000))
+        \\text(winner)
+    , .{ .timers = .manual, .deterministic = .{ .seed = 42, .started_at = 1 } });
+    defer cell.deinit();
+    try expectError(error.NotPaused, cell.checkpoint());
+    try expectEqual(2, (try cell.next()).?.pending.len);
+    try cell.resolve(.{ .id = 2, .value = "\"second\"" });
+    try expectError(error.NotPaused, cell.checkpoint());
+    const wait = (try cell.next()).?;
+    try expectEqual(2, wait.pending.len);
+    const bytes = try cell.checkpoint();
+    defer gpa.free(bytes);
+    var answers = cell.takeAnswers();
+    defer answers.deinit();
+    try expectEqual(2, answers.items[0].call.id);
+    var resumed = try box.js.restoreCheckpoint(bytes, &.{});
+    defer resumed.deinit();
+    bytes[bytes.len - 1] ^= 1;
+    try expectError(error.InvalidSnapshot, box.js.restoreCheckpoint(bytes, &.{}));
+    const first = (try resumed.next()).?;
+    try expectEqual(0, first.events.len);
+    try expectEqual(1, first.pending[0].id);
+    try expectEqual(5000, first.pending[1].timer_ms.?);
+    try expectError(error.UnknownCall, resumed.resolve(.{ .id = 2 }));
+    try resumed.resolve(.{ .id = 1 });
+    try expectEqual(1, (try resumed.next()).?.pending.len);
+    try resumed.resolve(.{ .id = 3 });
+    try expect(try resumed.next() == null);
+    var run = try resumed.result(null);
+    defer run.deinit();
+    try expectEqual(2, run.output.len);
+    try expectEqualStrings("draft", run.output[0].text);
+    try expectEqualStrings("second", run.output[1].text);
+    try expectEqualStrings("one", run.logs[0].text);
+    try expectEqualStrings("stage", run.stored[0].key);
+    var taken = resumed.takeAnswers();
+    defer taken.deinit();
+    try expectEqual(2, taken.items[0].call.id);
+    try expectError(error.NotPaused, resumed.checkpoint());
+}
+
+test "checkpoint: a restart drops uncommitted writes and keeps guarded observations" {
+    var first = try Sandbox.create(gpa, io, .{
+        .files = &.{.{ .path = "/work/log", .data = "report:" }},
+    });
+    defer first.deinit();
+    var cell = try first.js.spawn(
+        \\const {file} = await tools.fs.readText('log')
+        \\const code = await tools.build()
+        \\const edit = await tools.fs.edit(file, {oldText: ':', newText: ':' + code})
+        \\if (edit.status !== 'committed') throw new Error(edit.status)
+        \\await tools.fs.appendFile('log', '!')
+        \\await tools.review(await tools.fs.readFile('log', 'utf8'))
+    , .{});
+    defer cell.deinit();
+    const id = (try cell.next()).?.pending[0].id;
+    const saved = try cell.checkpoint();
+    defer gpa.free(saved);
+    try cell.resolve(.{ .id = id, .value = "\"P\"" });
+    try expectEqualStrings("\"report:P!\"", (try cell.next()).?.pending[0].input);
+    try expectError(error.StaleSnapshot, first.js.restoreCheckpoint(saved, &.{}));
+
+    var next = try Sandbox.create(gpa, io, .{});
+    defer next.deinit();
+    var resumed = try next.js.restoreCheckpoint(saved, &.{
+        .{ .resolve = .{ .id = id, .value = "\"P\"" } },
+    });
+    defer resumed.deinit();
+    try expectError(error.Busy, resumed.resolve(.{ .id = id }));
+    try expectEqualStrings("\"report:P!\"", (try resumed.next()).?.pending[0].input);
+    var buf: [16]u8 = undefined;
+    try expectEqualStrings("report:P!", try next.fs.readFile(.{ .path = "log", .buffer = &buf }));
+}
+
+test "checkpoint: takeover fences the old cell and a later append invalidates the wait" {
+    var store = try sdk.stores.memory(gpa, io);
+    defer store.deinit();
+    var box = try Sandbox.create(gpa, io, .{ .store = &store });
+    defer box.deinit();
+    var cell = try box.js.spawn(
+        \\await tools.build(); await tools.fs.appendFile('log', 'P'); await tools.review()
+    , .{});
+    defer cell.deinit();
+    try expect(try cell.next() != null);
+    const bytes = try cell.checkpoint();
+    defer gpa.free(bytes);
+    var next = try Sandbox.restore(gpa, io, .{ .store = &store });
+    defer next.deinit();
+    try expectError(error.OwnershipLost, cell.checkpoint());
+    // A duplicate can open the same checkpoint before the first copy advances the root.
+    var duplicate = try next.js.restoreCheckpoint(bytes, &.{});
+    defer duplicate.deinit();
+    try expect(try duplicate.next() != null);
+    var queued = try next.js.restoreCheckpoint(bytes, &.{});
+    defer queued.deinit();
+    try queued.resolve(.{ .id = 1 });
+    var resumed = try next.js.restoreCheckpoint(bytes, &.{});
+    defer resumed.deinit();
+    try resumed.resolve(.{ .id = 1 });
+    try expectEqualStrings("review", (try resumed.next()).?.pending[0].tool);
+    try expectError(error.StaleSnapshot, next.js.restoreCheckpoint(bytes, &.{}));
+    try expectError(error.StaleSnapshot, duplicate.resolve(.{ .id = 1 }));
+    try expectError(error.StaleSnapshot, queued.next());
+    var buf: [2]u8 = undefined;
+    try expectEqualStrings("P", try next.fs.readFile(.{ .path = "log", .buffer = &buf }));
 }
 
 test "spawn: distinguishes missing inputs from null and orders every effect" {

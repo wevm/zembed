@@ -135,15 +135,43 @@ func fresh(_ sandbox: Sandbox, _ source: String) async throws {
   write(line.value)
 }
 
+func manual(_ language: String, _ source: String, _ saved: [UInt8]) async throws {
+  let sandbox = try await Sandbox.create(Create(tools: [javascript(), fs(), sh(), python()]))
+  let cell: Cell
+  switch language {
+  case "js": cell = try saved.isEmpty ? sandbox.js.spawn(source) : sandbox.js.restore(checkpoint: saved)
+  case "sh": cell = try saved.isEmpty ? sandbox.sh.spawn(source) : sandbox.sh.restore(checkpoint: saved)
+  case "py": cell = try saved.isEmpty ? sandbox.py.spawn(source) : sandbox.py.restore(checkpoint: saved)
+  default: throw ParityError("unknown language")
+  }
+  guard let wait = try await cell.next(), wait.pending.count == 1,
+    case .tool(let id, let name, _, _) = wait.pending[0] else { throw ParityError("expected one tool") }
+  if saved.isEmpty {
+    write(name + "\n")
+    return write(try cell.checkpoint())
+  }
+  guard wait.events.isEmpty else { throw ParityError("repeated events") }
+  do {
+    try cell.reject(id + 1, "late")
+    throw ParityError("accepted a reply for another call")
+  } catch HostError.unknownCall {}
+  try cell.resolve(id, language == "sh" ? ["status": 1, "stderr": "late\n"] : "7")
+  guard try await cell.next() == nil, let value = try cell.result()?.get().value else {
+    throw ParityError("expected a result")
+  }
+  write(value.text)
+}
+
 // Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.
 func looped(_ sandbox: Sandbox, _ source: String, _ input: [UInt8]) async throws {
-  let cell = try input.isEmpty ? sandbox.js.spawn(source) : sandbox.js.restore(input)
+  let cell = try input.isEmpty ? sandbox.js.spawn(source) : sandbox.js.restore(
+    checkpoint: input, replies: [.reject(3, "late"), .resolve(2, 42)])
   while let state = try await cell.next() {
     write(describe(state))
     guard let call = state.pending.first else { throw ParityError("no call") }
     if input.isEmpty {
       write("\n")
-      return write(try cell.snapshot())
+      return write(try cell.checkpoint())
     }
     try cell.resolve(call.id, 42)
   }
@@ -503,6 +531,7 @@ case "--image-run": try await runImage(rest.first ?? "")
 case "--declarations": try await declarations()
 case "--sources": try await sources(rest.first ?? "")
 case "--rules": try await rules()
+case "--manual": try await manual(rest[0], rest[1], stdin())
 case "--busy": try await busy()
 case "--python":
   // Python reads and writes the seeded file with `x` on stdin.

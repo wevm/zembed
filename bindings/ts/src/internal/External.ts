@@ -27,6 +27,19 @@ export function open(core: Core.Instance, store: Store) {
   // The head bytes each refresh read, by id.
   const heads = new Map<string, Uint8Array | null>()
   let tail: Promise<unknown> = Promise.resolve()
+  let pending = 0
+  let failure: HostError | undefined
+  let fenced = false
+
+  // Surface a deferred publication error once, then refuse further work on this cache.
+  function check() {
+    if (failure) {
+      const error = failure
+      failure = undefined
+      throw error
+    }
+    if (fenced) throw new HostError('ownership-lost')
+  }
 
   function table(id: string) {
     let entry = tokens.get(id)
@@ -86,9 +99,47 @@ export function open(core: Core.Instance, store: Store) {
       throw new HostError('storage')
   }
 
+  function outbox() {
+    const { bytes, status } = core.buffer((out) => exports.zembed_store_outbox(raw, out))
+    if (status) throw new HostError('storage')
+    return bytes
+  }
+
+  // Detach each proposal before yielding to another synchronous step.
+  function defer() {
+    const bytes = outbox()
+    if (!bytes.length) return
+    let committed = false
+    pending++
+    tail = tail.then(async () => {
+      try {
+        if (fenced) return
+        await flush(bytes)
+        committed = true
+      } catch (error) {
+        failure = error instanceof HostError ? error : new HostError('storage')
+      } finally {
+        pending--
+      }
+    })
+    // A report belongs to this publication. Later writes cannot invalidate it.
+    return () => {
+      if (!committed) throw new HostError(fenced ? 'ownership-lost' : 'busy')
+    }
+  }
+
   /** Sends the outbox in order. A refused proposal fences the cache and throws. */
-  async function flush() {
-    const { bytes } = core.buffer((out) => exports.zembed_store_outbox(raw, out))
+  async function flush(bytes = outbox()) {
+    try {
+      await publish(bytes)
+    } catch (error) {
+      fenced = true
+      exports.zembed_store_fence(raw)
+      throw error
+    }
+  }
+
+  async function publish(bytes: Uint8Array) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
     let at = 0
     const u32 = () => ((at += 4), view.getUint32(at - 4, true))
@@ -136,13 +187,13 @@ export function open(core: Core.Instance, store: Store) {
         throw new HostError('uncertain')
       bind(id, local, result.token)
     } catch (error) {
-      exports.zembed_store_fence(raw)
       if (error instanceof HostError) throw error
       throw new HostError('uncertain')
     }
   }
 
   return {
+    defer,
     feed,
     fill,
     /** The head bytes the last refresh of `id` read. */
@@ -156,18 +207,28 @@ export function open(core: Core.Instance, store: Store) {
     flush,
     raw,
     refresh,
-    /** Runs store work one call at a time. A refusal never blocks the next call. */
+    /** A synchronous snapshot cannot wait for a publication. */
+    ready() {
+      check()
+      if (pending) throw new HostError('busy')
+    },
+    /** Runs store work one call at a time, after earlier publications. */
     serial<T>(run: () => Promise<T>): Promise<T> {
-      const result = tail.then(run)
-      tail = result.then(
-        () => {},
-        () => {},
-      )
+      pending++
+      const result = tail.then(() => {
+        check()
+        return run()
+      })
+      const finish = () => {
+        pending--
+      }
+      tail = result.then(finish, finish)
       return result
     },
     /** Waits for queued work before the instance goes. */
     async close() {
       await tail
+      if (failure) throw failure
     },
   }
 }

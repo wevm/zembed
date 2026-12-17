@@ -1,5 +1,5 @@
 /**
- * Describes JavaScript cells, their effects and persistent sessions.
+ * Describes manual cells, their effects and checkpoints, and JavaScript sessions.
  * @module
  */
 
@@ -41,7 +41,9 @@ export type Call =
  * answer with `sync: true`, in order with the others. Its call has id 0 and the name
  * `tool.action`, and a failed one records the message `Tool failed`. The `Date` and
  * `performance.now()` reads between two other answers form one answer with the call type
- * `clock`. Synchronous file reads and crypto bytes are not answers.
+ * `clock`. Node file calls record `fs.sync` answers. Crypto bytes draw from the seed.
+ * Keep synchronous `js.leaf` entries with the completed child's `js.exec` answer. They
+ * reserve the IDs of the child's requests. Use a checkpoint for an unfinished child.
  */
 export type Answer =
   | {
@@ -202,51 +204,78 @@ export type State = Stop<'ok' | 'paused' | 'waiting'> & {
   readonly value?: Json
 }
 
+/** One recorded resolution or rejection of a pending call, in delivery order. */
+export type Reply = {
+  /** ID from this checkpoint's pending set. */
+  id: number
+  /** Optional deterministic clock advance in milliseconds. */
+  now?: number
+} & ({ message?: never; value: Json } | { message: string; value?: never })
+
+/** Inputs to restore a clean wait. */
+export type Recovery = {
+  /** Authenticated bytes from `cell.checkpoint()`. */
+  checkpoint: Uint8Array
+  /** Deliver these replies on the first `next()`. Omit to inspect the saved wait. */
+  replies?: readonly Reply[]
+}
+
 /**
  * A cell the host drives by hand, with `next()` or with `for await`. Close it even after a
  * failure.
  *
  * `next()` and the loop proceed through pauses and run the tools and timers the sandbox
- * supplies. They stop only when every pending call is the host's, so a `snapshot()` there is
- * always clean. The host answers at least one call before the next pass. Leaving the loop early
+ * supplies. They stop only when every pending call is the host's. Save a standalone cell at
+ * that wait with `checkpoint()`. Answer at least one call before the next pass. Leaving early
  * closes the cell, and `result` holds the outcome once the cell ends.
+ *
+ * With a store, a synchronous write can outlive `resolve`, `reject` or `proceed`. Reading the
+ * returned report or `state` throws `busy` until publication. Await `next()` before reading.
  */
-export type Cell = AsyncIterable<State, Result, undefined> & {
-  /** Release the cell. Closing a pending turn discards its session. Idempotent. */
-  close(): void
-  /**
-   * Run the sandbox's tools and timers until every pending call is the host's, then return the
-   * state, or undefined once the cell ends and `result` holds its outcome. Answer at least one
-   * call before the next `next`, or it throws `unanswered` and closes the cell.
-   */
-  next(): Promise<State | undefined>
-  /** Continue a paused cell for another slice. */
-  proceed(): State
-  /**
-   * Reject an outstanding tool call with an Error inside the cell. `now` moves a deterministic
-   * cell's clock first, in milliseconds since the Unix epoch. Other cells ignore it.
-   */
-  reject(options: { id: number; message: string; now?: number }): State
-  /**
-   * Fulfill a call or fire a timer. `now` moves a deterministic cell's clock first, in
-   * milliseconds since the Unix epoch. The clock never runs backwards. Other cells ignore it.
-   */
-  resolve(options: { id: number; value: Json; now?: number }): State
-  /** The outcome once `next()` returns undefined or `for await` ends, or undefined before. */
-  readonly result: Result | undefined
-  /**
-   * Copy a paused or waiting cell into an independent byte array. Throws `busy` while a
-   * supplied call or timer runs.
-   */
-  snapshot(): Uint8Array
-  /** Most recent stop. */
-  readonly state: State
-  /**
-   * Remove and return the answers settled since the last take, oldest first, including the
-   * loop's and those a replay settled. Empty unless the cell is deterministic.
-   */
-  takeAnswers(): Answer[]
-}
+export type Cell = AsyncIterable<State, Result, undefined> &
+  Disposable & {
+    /**
+     * Copy a standalone cell at a wait returned by `next()`. Includes its accumulated result,
+     * remaining limits and unread answers. Authenticate the bytes before restoring them.
+     * Without a store, the bytes carry private files and edits over versioned read-only mounts.
+     * With a store, restore requires the same committed roots. Live writable mounts refuse.
+     */
+    checkpoint(): Promise<Uint8Array>
+    /** Release the cell. Closing a pending turn discards its session. Idempotent. */
+    close(): void
+    /**
+     * Run the sandbox's tools and timers until every pending call is the host's, then return the
+     * state, or undefined once the cell ends and `result` holds its outcome. Answer at least one
+     * call before the next `next`, or it throws `unanswered` and closes the cell.
+     */
+    next(): Promise<State | undefined>
+    /** Continue a paused cell for another slice. */
+    proceed(): State
+    /**
+     * Reject an outstanding tool call with an Error inside the cell. `now` moves a deterministic
+     * cell's clock first, in milliseconds since the Unix epoch. Other cells ignore it.
+     */
+    reject(options: { id: number; message: string; now?: number }): State
+    /**
+     * Fulfill a call or fire a timer. `now` moves a deterministic cell's clock first, in
+     * milliseconds since the Unix epoch. The clock never runs backwards. Other cells ignore it.
+     */
+    resolve(options: { id: number; value: Json; now?: number }): State
+    /** The outcome once `next()` returns undefined or `for await` ends, or undefined before. */
+    readonly result: Result | undefined
+    /**
+     * Copy a paused or waiting cell into an independent byte array. Throws `busy` while a
+     * supplied call, timer or store publication runs.
+     */
+    snapshot(): Uint8Array
+    /** Most recent stop. */
+    readonly state: State
+    /**
+     * Remove and return the answers settled since the last take, oldest first, including the
+     * loop's and those a replay settled. Empty unless the cell is deterministic.
+     */
+    takeAnswers(): Answer[]
+  }
 
 /** Cell limits from src/cell/cell.zig. */
 export type Limits = {
@@ -321,11 +350,11 @@ export type Result = {
  */
 export type Cells = {
   /**
-   * Resume without dispatch. Rebind only grants from the host's authenticated journal. The
-   * first wait reports the values the cell stored before the snapshot as `store` events, and
-   * the cell keeps waiting when nothing is pending, as under manual timers.
+   * Resume without running tools. A checkpoint requires matching grants and workspace and
+   * returns the saved wait without repeating events. A raw snapshot adopts the host's grants,
+   * reports stored values as `store` events and keeps waiting when nothing is pending.
    */
-  restore(options: Restore): Cell
+  restore(options: Restore | Recovery): Cell
   /** Create or resume a realm for sequential turns. */
   session: {
     /** Allocate a fixed heap and initialize the realm. */
@@ -335,6 +364,28 @@ export type Cells = {
   }
   /** Execute the module until it pauses, waits, or ends. */
   spawn(source: string, options?: spawn.Options): Cell
+}
+
+/** A shell or Python run uses the same loop, with both streams in the final value. */
+export type Script<Streams> = Cell & {
+  /** A successful script returns its exit code and both streams, even for a nonzero exit. */
+  readonly result: (Result & { value?: Streams }) | undefined
+}
+
+/** Manual execution on the sandbox owner. */
+export type Scripts<Streams> = {
+  /** Resume at the saved call without starting the interpreter or a tool. */
+  restore(options: Recovery): Script<Streams>
+  /** Run until a command or tool needs a reply. */
+  spawn(source: string, options?: ScriptOptions): Script<Streams>
+}
+
+/** Inputs for manual shell and Python runs. */
+export type ScriptOptions = Pick<spawn.Options, 'answers' | 'deterministic'> & {
+  /** Arguments after the source, including `$0` for the shell. */
+  argv?: readonly string[]
+  /** Standard input for the script. */
+  stdin?: string
 }
 
 type Restore = {

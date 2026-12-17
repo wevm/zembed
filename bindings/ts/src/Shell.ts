@@ -2,6 +2,7 @@
  * Shell scripts on a sandbox's private files.
  * @module
  */
+import type { Scripts } from './Cell.js'
 
 /** A finished script: its exit code and both streams. */
 export type Result = {
@@ -14,7 +15,7 @@ export type Result = {
 }
 
 /** The `sh` namespace of a sandbox or view. */
-export type Shell = {
+export type Shell = Scripts<Result> & {
   /**
    * Run a script to its end as `sh -c` runs it, with the view's file grants, fuel and
    * memory. A failed command, an unknown one, malformed source and a path outside the grants

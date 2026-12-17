@@ -3,7 +3,7 @@ import { github } from 'zembed/backends'
 import { Sandbox } from 'zembed/lite'
 import { memory } from 'zembed/stores'
 import type { Files } from 'zembed'
-import { fs, javascript } from 'zembed/tools'
+import { fs, javascript, sh } from 'zembed/tools'
 
 const denied = new Sandbox.HostError('denied')
 const encoder = new TextEncoder()
@@ -255,6 +255,126 @@ describe('shared volume', () => {
     await expect(box.fs.writeFile('b\\c.ts', 'B')).rejects.toMatchObject({
       code: 'invalid-path',
     })
+  })
+
+  test('applies a Hand edit at a shell wait without repeating the earlier append', async () => {
+    const repo = tree({ '/order': '48' })
+    const { list, read, stat } = repo.backend
+    await using box = await Sandbox.create({
+      cwd: '/repo',
+      tools: [fs({ mounts: { '/repo': { list, read, stat } } }), sh()],
+    })
+    const order = box.sh.spawn('printf +7 >> order; total && cat invoice')
+    try {
+      const wait = await order.next()
+      expect(wait?.pending).toMatchObject([{ name: 'sh.command', input: { argv: ['total'] } }])
+      await expect(order.checkpoint()).rejects.toMatchObject({ code: 'unsupported' })
+      const edits = await box.fs.changes('/repo')
+      expect(edits.files).toStrictEqual({ '/order': encoder.encode('48+7') })
+      await box.fs.apply('/repo', { files: { '/invoice': encoder.encode('55') } })
+      order.resolve({ id: wait!.pending[0]!.id, value: { status: 0 } })
+      expect(await order.next()).toBeUndefined()
+      expect(order.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: '55' })
+      expect(await box.fs.readFile('order', 'utf8')).toBe('48+7')
+      expect(repo.entries.get('/order')).toStrictEqual(encoder.encode('48'))
+    } finally {
+      order.close()
+    }
+
+    // A writable backend would publish the append outside the Brain's private edits.
+    await using direct = await Sandbox.create({
+      cwd: '/repo',
+      tools: [fs({ mounts: { '/repo': repo.backend } }), sh()],
+    })
+    expect(() => direct.sh.spawn('printf +7 >> order; total')).toThrow(
+      expect.objectContaining({ code: 'unsupported' }),
+    )
+    expect(repo.entries.get('/order')).toStrictEqual(encoder.encode('48'))
+  })
+
+  test('restores the pinned overlay and applies a Hand reply before the script continues', async () => {
+    const { list, read, stat } = tree({ '/order': '48', '/draft': 'old' }).backend
+    const open = (version: string) =>
+      Sandbox.create({
+        cwd: '/repo',
+        tools: [fs({ mounts: { '/repo': { list, read, stat, version } } }), sh()],
+      })
+    await using first = await open('commit1')
+    using order = first.sh.spawn('rm draft; printf +7 >> order; total && cat invoice')
+    const { id } = (await order.next())!.pending[0]!
+    const checkpoint = await order.checkpoint()
+    const edits = await first.fs.changes('/repo')
+    expect(edits.files).toStrictEqual({ '/order': encoder.encode('48+7') })
+    expect(edits.deleted).toStrictEqual(['/draft'])
+    expect(edits.version).toBe('commit1')
+
+    await using changed = await open('commit2')
+    expect(() => changed.sh.restore({ checkpoint })).toThrow(
+      expect.objectContaining({ code: 'stale-snapshot' }),
+    )
+    await using next = await open('commit1')
+    using resumed = next.sh.restore({ checkpoint, replies: [{ id, value: { status: 0 } }] })
+    expect(await next.fs.changes('/repo')).toStrictEqual(edits)
+    const files = { '/invoice': encoder.encode('55') }
+    await expect(next.fs.apply('/repo', { files, version: 'commit2' })).rejects.toMatchObject({
+      code: 'mismatch',
+    })
+    expect(await next.fs.changes('/repo')).toStrictEqual(edits)
+    await next.fs.apply('/repo', { files, version: 'commit1' })
+    expect(await resumed.next()).toBeUndefined()
+    expect(resumed.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: '55' })
+    expect(await next.fs.readFile('order', 'utf8')).toBe('48+7')
+
+    await using other = await open('commit1')
+    using stale = other.sh.restore({ checkpoint, replies: [{ id, value: { status: 0 } }] })
+    await other.fs.writeFile('order', 'different')
+    await other.fs.apply('/repo', { files, version: 'commit1' })
+    await expect(stale.next()).rejects.toMatchObject({ code: 'stale-snapshot' })
+  })
+
+  test('keeps the last partial page, hard links and guarded edits across a checkpoint', async () => {
+    // The last word crosses the boundary between two leaves of 32 pages each.
+    const prefix = 'a'.repeat(32 * 4096 - 2)
+    const tools = [fs(), javascript()] as const
+    await using first = await Sandbox.create({ tools })
+    await first.fs.writeFile('book', `${prefix}draft`)
+    await first.fs.link('book', 'copy')
+    using cell = first.js.spawn(`
+      const { file } = await tools.fs.readText('book')
+      const newText = await tools.review()
+      return (await tools.fs.edit(file, { oldText: 'draft', newText })).status`)
+    const { id } = (await cell.next())!.pending[0]!
+    const checkpoint = await cell.checkpoint()
+    await first.fs.appendFile('copy', '!')
+
+    await using next = await Sandbox.create({ tools })
+    using resumed = next.js.restore({ checkpoint, replies: [{ id, value: 'final' }] })
+    expect(await next.fs.readFile('book', 'utf8')).toBe(`${prefix}draft`)
+    expect(await resumed.next()).toBeUndefined()
+    expect(resumed.result).toMatchObject({ status: 'ok', value: 'committed' })
+    expect((await next.fs.stat('copy')).nlink).toBe(2)
+    expect(await next.fs.readFile('copy', 'utf8')).toBe(`${prefix}final`)
+    expect(await first.fs.readFile('book', 'utf8')).toBe(`${prefix}draft!`)
+  })
+
+  test('fences a checkpoint when only the stored overlay advances', async () => {
+    const { list, read, stat } = tree({ '/order': '48' }).backend
+    const store = memory()
+    const lower = { list, read, stat, version: 'base' }
+    const tools = [fs({ mounts: { '/repo': lower } }), javascript()] as const
+    await using first = await Sandbox.create({ store, tools })
+    using cell = first.js.spawn('await tools.review()')
+    await cell.next()
+    const checkpoint = await cell.checkpoint()
+    await using second = await Sandbox.restore({ store, tools })
+    using restored = second.js.restore({ checkpoint })
+    expect((await restored.next())?.pending).toMatchObject([{ name: 'review' }])
+    await second.fs.writeFile('/repo/order', '55')
+    expect(() => second.js.restore({ checkpoint })).toThrow(
+      expect.objectContaining({ code: 'stale-snapshot' }),
+    )
+    await expect(cell.checkpoint()).rejects.toMatchObject({ code: 'ownership-lost' })
+    expect(await second.fs.readFile('/repo/order', 'utf8')).toBe('55')
   })
 
   test('keeps edits to a read-only backend in the private tree', async () => {

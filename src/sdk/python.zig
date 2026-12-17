@@ -34,6 +34,7 @@ pub const Invocation = struct {
     memory: u64,
     stdin: []const u8 = "",
     argv: []const []const u8 = &.{},
+    tools: if (available) @FieldType(python.Options, "tools") else void = if (available) null else {},
     /// The modification time each write stamps, in nanoseconds since the Unix epoch.
     time: i64 = 0,
     /// Runs between slices and returns false to stop the run.
@@ -81,6 +82,7 @@ pub fn run(gpa: Allocator, invocation: Invocation) Error!Execution {
         .gpa = gpa,
         .fuel = invocation.fuel,
         .files = if (invocation.tree != null) bridge.files() else null,
+        .tools = invocation.tools,
         .stdin = invocation.stdin,
         .cwd = invocation.access.cwd,
         .argv = argv[0 .. 1 + extra],

@@ -402,6 +402,7 @@ impl Files {
                 "files": files,
                 "directories": changes.directories,
                 "deleted": changes.deleted,
+                "version": changes.version,
             }),
         )
         .await?;

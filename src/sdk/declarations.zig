@@ -63,6 +63,7 @@ pub const Tool = struct {
 pub const Grants = struct {
     js: bool = false,
     py: bool = false,
+    sh: bool = false,
     fs: bool = false,
     /// The hosts guest `fetch` reaches, or null without `net`.
     net: ?[]const []const u8 = null,
@@ -73,9 +74,11 @@ pub const Grants = struct {
 pub fn write(arena: Allocator, grants: Grants) Error![]const u8 {
     var out: std.ArrayList(u8) = .empty;
     try out.appendSlice(arena, "declare const tools: {");
-    if (grants.js or grants.py or grants.fs or grants.tools.len > 0) try out.append(arena, '\n');
+    if (grants.js or grants.py or grants.sh or grants.fs or grants.tools.len > 0)
+        try out.append(arena, '\n');
     if (grants.js) try out.appendSlice(arena, js_declaration);
     if (grants.py) try out.appendSlice(arena, py_declaration);
+    if (grants.sh) try out.appendSlice(arena, sh_declaration);
     if (grants.fs) try out.appendSlice(arena, fs_declaration);
     for (grants.tools) |tool| try appendTool(arena, &out, tool);
     try out.appendSlice(arena, "};\n");
@@ -124,6 +127,7 @@ pub fn writeJson(arena: Allocator, document: []const u8) Error![]const u8 {
     return write(arena, .{
         .js = try boolOf(root, "js"),
         .py = try boolOf(root, "py"),
+        .sh = try boolOf(root, "sh"),
         .fs = try boolOf(root, "fs"),
         .net = net,
         .tools = tools,
@@ -237,6 +241,18 @@ const js_declaration =
     \\      | { status: "denied"; tool: string }
     \\      | { limit: "fuel" | "memoryBytes" | "operations" | "outputBytes"; status: "limited" }
     \\    )>;
+    \\  };
+    \\
+;
+
+const sh_declaration =
+    \\  sh: {
+    \\    /** Runs a shell script inside a manual cell driven by next(). */
+    \\    exec(source: string): Promise<{
+    \\      exitCode: number;
+    \\      stderr: string;
+    \\      stdout: string;
+    \\    }>;
     \\  };
     \\
 ;

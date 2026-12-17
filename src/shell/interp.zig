@@ -421,8 +421,15 @@ pub const Unwind = struct { kind: enum { brk, cont, ret, exit, discard }, count:
 pub const Host = struct {
     context: ?*anyopaque = null,
     command: *const fn (?*anyopaque, HostCall, *std.Io.Writer, *std.Io.Writer) ?u8,
+    /// A manual run stops all its processes before the next command or file effect.
+    stopped: ?*const bool = null,
 };
-pub const HostCall = struct { argv: []const Bytes, stdin: Bytes, env: []const utils.Entry };
+pub const HostCall = struct {
+    argv: []const Bytes,
+    cwd: Bytes,
+    stdin: Bytes,
+    env: []const utils.Entry,
+};
 
 const Program = struct {
     arena: *std.heap.ArenaAllocator,
@@ -2509,6 +2516,7 @@ pub const Shell = struct {
     pub fn run(sh: *Shell) Error!void {
         assert(sh.frames.items.len <= max_frames);
         while (sh.frames.items.len > 0) {
+            if (sh.host) |host| if (host.stopped) |stop| if (stop.*) return;
             if (sh.proc) |p| if (p.state != .run) return;
             if (sh.fuel == 0) return error.Limit;
             assert(sh.fuel != 0);
@@ -5356,6 +5364,7 @@ pub const Shell = struct {
         const pos: u32 = if (sh.input()) |i| i.pos else 0;
         const call: HostCall = .{
             .argv = argv,
+            .cwd = sh.env.cwd,
             .stdin = sh.takeInput(),
             .env = try sh.exported(a),
         };
@@ -5364,6 +5373,7 @@ pub const Shell = struct {
             _ = in;
             return false;
         };
+        if (host.stopped) |stop| if (stop.*) return true;
         if (sh.input()) |i| if (i.feed) {
             i.pos = pos;
         };

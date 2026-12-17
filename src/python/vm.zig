@@ -411,6 +411,12 @@ pub const Files = struct {
 pub const Stat = struct { directory: bool, size: u64, mtime_ns: i64 = 0, mode: u32 = 0o644 };
 pub const FileError = error{ NotFound, Exists, Denied, IsDirectory, NotDirectory, NotEmpty, NoSpace, OutOfMemory, Invalid };
 
+/// A manual tool exchanges text. A missing answer ends this pass before the next instruction.
+pub const Tools = struct {
+    context: *anyopaque,
+    call: *const fn (*anyopaque, []const u8, ?[]const u8, *bool) ?[]const u8,
+};
+
 pub const Options = struct {
     /// The heap arena. It bounds the machine's memory.
     memory: []align(8) u8,
@@ -420,6 +426,7 @@ pub const Options = struct {
     gpa: std.mem.Allocator,
     fuel: u64 = 10_000_000,
     files: ?Files = null,
+    tools: ?Tools = null,
     argv: []const []const u8 = &.{""},
     stdin: []const u8 = "",
     /// The directory a relative path starts from.
@@ -435,6 +442,7 @@ pub const Vm = struct {
     roots: Roots = .{},
     fuel: u64,
     files: ?Files,
+    tools: ?Tools = null,
     stdin: []const u8,
     stdin_pos: u32 = 0,
     cwd: []const u8,

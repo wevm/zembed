@@ -35,6 +35,7 @@ pub const Machine = struct {
             .gpa = options.gpa,
             .fuel = prelude_fuel,
             .files = options.files,
+            .tools = options.tools,
             .stdin = options.stdin,
             .cwd = options.cwd,
             .argv = options.argv,

@@ -37,6 +37,17 @@ session.on('progress', () => {})
 session.off('timer', (item: Extract<CellEvent, { type: 'text' }>) => void item.text)
 expectTypeOf(os.js.spawn('')).toEqualTypeOf<Cell>()
 expectTypeOf(session.spawn('')).toEqualTypeOf<Cell>()
+declare const owner: Sandbox.Sandbox<'js' | 'py' | 'sh'>
+declare const checkpoint: Uint8Array
+expectTypeOf(owner.js.restore({ checkpoint })).toEqualTypeOf<Cell>()
+expectTypeOf(owner.py.spawn('').checkpoint()).toEqualTypeOf<Promise<Uint8Array>>()
+expectTypeOf(owner.sh.restore({ checkpoint }).result?.value?.stdout).toEqualTypeOf<
+  string | undefined
+>()
+expectTypeOf(owner.scope({}).sh).not.toHaveProperty('spawn')
+expectTypeOf(owner.scope({}).py).not.toHaveProperty('restore')
+// @ts-expect-error A raw JavaScript snapshot cannot restore a shell script.
+owner.sh.restore({ snapshot: checkpoint })
 // @ts-expect-error Only positional source is valid.
 os.js.spawn({ source: '' })
 // @ts-expect-error Sessions reject duplicate sources.

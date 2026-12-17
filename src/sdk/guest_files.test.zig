@@ -338,6 +338,34 @@ test "node: sees the volume's metadata and stamps the cell's clock" {
     try expectEqual(1_800_000_000_000, (try box.fs.stat(.{ .path = "e" })).mtime_ms);
 }
 
+test "node: replay reads the original file and never repeats a synchronous append" {
+    if (!config.node) return error.SkipZigTest;
+    var box = try Sandbox.create(gpa, io, .{});
+    defer box.deinit();
+    _ = try box.fs.writeFile(.{ .path = "log", .data = "A" });
+    const source =
+        \\const fs = require('fs')
+        \\const before = fs.readFileSync('log', 'utf8')
+        \\fs.appendFileSync('log', 'B')
+        \\await tools.review(before)
+    ;
+    const seed: sdk.Deterministic = .{ .seed = 7, .started_at = 1000 };
+    var cell = try box.js.spawn(source, .{ .deterministic = seed });
+    defer cell.deinit();
+    var answers = cell.takeAnswers();
+    defer answers.deinit();
+    _ = try box.fs.appendFile(.{ .path = "log", .data = "C" });
+    const replay: sdk.Options = .{ .deterministic = seed, .answers = answers.items };
+    var again = try box.js.spawn(source, replay);
+    defer again.deinit();
+    try expectEqualStrings("\"A\"", again.state().pending[0].input);
+    try expectError(error.Diverged, box.js.spawn(
+        \\require('fs').appendFileSync('log', 'X')
+    , replay));
+    var buf: [8]u8 = undefined;
+    try expectEqualStrings("ABC", try box.fs.readFile(.{ .path = "log", .buffer = &buf }));
+}
+
 test "node: commits synchronous writes to a stored volume" {
     // Native stores answer synchronously, unlike the asynchronous stores of JavaScript hosts.
     if (!config.node) return error.SkipZigTest;
@@ -475,6 +503,37 @@ test "backend: serves host files, guest tools.fs and Node fs from one backend" {
     try expectError(error.IsDirectory, box.fs.readFile(.{ .path = "seed", .buffer = &buf }));
     memory.offline = true;
     try expectError(error.Storage, box.fs.stat(.{ .path = "seed" }));
+    var nested = try box.js.spawn(
+        \\await tools.js.exec("await tools.fs.stat('seed')").catch(() => 'offline')
+        \\await tools.publish()
+    , .{});
+    defer nested.deinit();
+    try expectError(error.Storage, nested.next());
+    try expectError(error.Closed, nested.checkpoint());
+}
+
+test "mounts: a failed lookup cannot release a fallback command to the host" {
+    var memory: Memory = .{};
+    defer memory.deinit();
+    var read_only = memory.backend();
+    read_only.write = null;
+    read_only.mkdir = null;
+    read_only.remove = null;
+    read_only.rename = null;
+    var box = try Sandbox.create(gpa, io, .{
+        .tools = &.{ sdk.sh(), sdk.fs(.{ .mounts = &.{.{
+            .path = "/repo",
+            .backend = read_only,
+        }} }) },
+        .cwd = "/repo",
+    });
+    defer box.deinit();
+    const source = "test -e seed || publish";
+    var online = try box.sh.spawn(source, .{});
+    defer online.deinit();
+    try expectEqualStrings("sh.command", (try online.next()).?.pending[0].tool);
+    memory.offline = true;
+    try expectError(error.Storage, box.sh.spawn(source, .{}));
 }
 
 test "backend: keeps /tmp private even at a root of /tmp" {

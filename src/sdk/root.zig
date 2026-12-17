@@ -5,6 +5,9 @@ const backend = @import("backend");
 const volume = @import("files");
 const shell = @import("shell");
 const sdk_python = @import("python.zig");
+const script = @import("script.zig");
+const checkpoint_wire = @import("checkpoint.zig");
+const has_scripts = !@hasDecl(shell, "unavailable") or sdk_python.available;
 const guest = @import("guest_files.zig").Guest(Sandbox.Files);
 const net = @import("net.zig");
 /// Network receipts beside private files. The Rust bridge reuses it for its own hosts.
@@ -101,7 +104,7 @@ const Tape = struct {
     /// A synchronous call or a clock read differed from the answer at the cursor. The replay
     /// fails after the step.
     diverged: bool = false,
-    /// A clock reading failed to record, so the answers no longer repeat the run.
+    /// A synchronous observation failed to record, so the answers no longer repeat the run.
     lost: bool = false,
     /// The readings of the open clock run, the last answer, until another answer or a take.
     readings: std.ArrayList(Cell.Reading) = .empty,
@@ -123,6 +126,21 @@ const Tape = struct {
         if (answer.message) |message| kept.message = try arena.dupe(u8, message);
         tape.answers.appendAssumeCapacity(kept);
         assert(tape.answers.items.len != 0);
+    }
+
+    // Synchronous calls can follow the last settlement in the same VM step. Until spawn
+    // returns, an extra call means divergence, never permission to run a new effect.
+    fn syncReply(tape: *Tape, gpa: Allocator, made: Call) !Cell.Answered {
+        assert(made.id == 0);
+        assert(tape.replay.len != 0);
+        errdefer tape.diverged = true;
+        if (tape.diverged or tape.cursor == tape.replay.len) return error.Diverged;
+        const recorded = tape.replay[tape.cursor];
+        if (!recorded.sync or recorded.call.id != 0) return error.Diverged;
+        if (!try Cell.sameCall(gpa, made, recorded.call)) return error.Diverged;
+        try tape.keep(recorded);
+        tape.cursor += 1;
+        return recorded;
     }
 
     // The engine reads a deterministic cell's clock here at each `Date` or `performance.now()`
@@ -212,6 +230,8 @@ const Adapter = struct {
     kept: ?[]bool = null,
     /// The deterministic cell's answers, which record and replay its synchronous tool calls.
     tape: ?*Tape = null,
+    /// A storage failure ends the host step even if the guest catches the file exception.
+    failure: ?Error = null,
 
     // A session turn that names its tools keeps only those synchronous tools.
     fn keep(self: *Adapter, gpa: Allocator, tools: ?Sandbox.Names) Allocator.Error!void {
@@ -241,7 +261,16 @@ const Adapter = struct {
         const request = std.json.parseFromSliceLeaky(Request, gpa, input[0..len], .{}) catch
             return 0;
         var writer = Io.Writer.fixed(output[0..capacity]);
-        self.answer(gpa, request[0], request[1], &writer) catch return 0;
+        self.answer(gpa, request[0], request[1], &writer) catch |err| {
+            switch (err) {
+                error.Storage, error.OwnershipLost, error.Uncertain, error.Corrupt => |failure| self.failure = failure,
+                error.WriteFailed, error.OutOfMemory => if (self.tape) |tape| {
+                    tape.lost = true;
+                },
+                else => {},
+            }
+            return 0;
+        };
         return @intCast(writer.buffered().len);
     }
 
@@ -252,7 +281,33 @@ const Adapter = struct {
         input: std.json.Value,
         out: *Io.Writer,
     ) !void {
-        if (eql(op, "fs")) return self.fileOp(gpa, input, out) catch |err| {
+        if (self.failure) |err| return err;
+        if (eql(op, "fs")) return self.file(gpa, input, out);
+        if (eql(op, "tool")) return self.tool(gpa, input, out);
+        return self.source(gpa, op, input, out);
+    }
+
+    fn file(self: Adapter, gpa: Allocator, input: std.json.Value, out: *Io.Writer) !void {
+        const tape = self.tape orelse return self.fileReply(gpa, input, out);
+        const made: Call = .{
+            .id = 0,
+            .tool = "fs.sync",
+            .input = try std.json.Stringify.valueAlloc(gpa, input, .{}),
+        };
+        if (tape.replay.len != 0) {
+            const reply = try tape.syncReply(gpa, made);
+            if (reply.message != null) return error.Denied;
+            return out.writeAll(reply.value);
+        }
+        self.fileReply(gpa, input, out) catch |err| {
+            try tape.keep(.{ .call = made, .sync = true, .message = "File failed" });
+            return err;
+        };
+        try tape.keep(.{ .call = made, .sync = true, .value = out.buffered() });
+    }
+
+    fn fileReply(self: Adapter, gpa: Allocator, input: std.json.Value, out: *Io.Writer) !void {
+        self.fileOp(gpa, input, out) catch |err| {
             // Node reads a file system error by its code. Any other failure stays a denial.
             const code: []const u8 = switch (err) {
                 error.NotFound => "ENOENT",
@@ -269,7 +324,15 @@ const Adapter = struct {
             out.end = 0;
             return out.print("{{\"error\":\"{s}\"}}", .{code});
         };
-        if (eql(op, "tool")) return self.tool(gpa, input, out);
+    }
+
+    fn source(
+        self: Adapter,
+        gpa: Allocator,
+        op: []const u8,
+        input: std.json.Value,
+        out: *Io.Writer,
+    ) !void {
         if (eql(op, "bytes")) {
             if (input != .integer or input.integer < 0) return error.Denied;
             if (input.integer > out.buffer.len / 2) return error.Denied;
@@ -330,16 +393,8 @@ const Adapter = struct {
             };
             const tape = self.tape orelse return self.run(handler, made, gpa, out);
             // A replay returns the recorded reply without running the action.
-            if (tape.cursor < tape.replay.len) {
-                const recorded = tape.replay[tape.cursor];
-                const same = recorded.sync and eql(recorded.call.tool, made.tool) and
-                    (Cell.jsonEqual(gpa, recorded.call.input, made.input) catch false);
-                if (!same) {
-                    tape.diverged = true;
-                    return out.writeAll("{\"failed\":true}");
-                }
-                tape.cursor += 1;
-                try tape.keep(recorded);
+            if (tape.replay.len != 0) {
+                const recorded = try tape.syncReply(gpa, made);
                 if (recorded.message != null) return out.writeAll("{\"failed\":true}");
                 return out.print("{{\"value\":{s}}}", .{recorded.value});
             }
@@ -548,17 +603,23 @@ pub const Diagnostics = struct {
 };
 
 pub const Error = backend.Error || backend.ImageError || error{
+    Busy,
     CapabilityDenied,
     Closed,
+    Corrupt,
     Diverged,
     InvalidJson,
     InvalidReport,
     InvalidSnapshot,
     Limit,
+    OwnershipLost,
     ReportLimit,
     SessionUnavailable,
     StaleSnapshot,
+    Storage,
     TimerLimit,
+    Uncertain,
+    Unsupported,
 };
 
 /// Values and tool inputs use JSON text. Keys, names and error messages use plain UTF-8.
@@ -746,6 +807,7 @@ const CellContext = struct {
     shared: *Sandbox.Shared,
     policy: *const Sandbox.Policy,
     config: Config = .{},
+    interpreter: ?script.Language = null,
 
     const Config = struct {
         host: Host = .{},
@@ -762,8 +824,28 @@ const CellContext = struct {
 
     fn check(runtime: CellContext) Error!void {
         if (runtime.shared.closed.isSet()) return error.Closed;
+        if (runtime.interpreter != null) return;
         if (!runtime.shared.has_js) return error.CapabilityDenied;
         if (runtime.config.limits.max_checks == 0) return error.Limit;
+    }
+
+    fn owner(runtime: CellContext, job: ?*Sandbox.Job) Error!void {
+        const shared = runtime.shared;
+        if (shared.stored == null and job == null) return;
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        if (shared.stored) |store| try current(store);
+        for (shared.overlays.items) |item| if (item.stored) |store| try current(store);
+        if (job) |run| if (run.recovery_revision) |saved| {
+            if (shared.revision() != saved) return error.StaleSnapshot;
+        };
+    }
+
+    fn current(store: *stores.Owner) Error!void {
+        store.current() catch |err| switch (err) {
+            error.OwnershipLost, error.Uncertain, error.Corrupt, error.OutOfMemory => |e| return e,
+            else => return error.Storage,
+        };
     }
 
     fn scope(runtime: CellContext, request: ?Host) Error!Host {
@@ -823,15 +905,15 @@ const CellContext = struct {
             if (turn.deterministic) |seeded| {
                 if (seeded.seed == 0) return error.Limit;
                 if (!std.math.isFinite(seeded.started_at) or seeded.started_at < 0) return error.Limit;
-                cell.raw.setDeterministic(seeded.seed, seeded.started_at);
+                cell.raw.?.setDeterministic(seeded.seed, seeded.started_at);
                 // The tape replays before the first step, which can make synchronous calls.
                 (try cell.record()).replay = turn.answers;
             }
             // The first step already decides whether an idle cell keeps waiting.
             cell.timers = turn.timers;
-            try cell.update(cell.raw.startWithLanguage(context, turn.source, runtime.language(turn.typescript)));
+            try cell.update(cell.raw.?.startWithLanguage(context, turn.source, runtime.language(turn.typescript)));
         } else {
-            if (cell.raw.initSession(context) != .done) return error.SessionUnavailable;
+            if (cell.raw.?.initSession(context) != .done) return error.SessionUnavailable;
             cell.current.status = .ok;
         }
         return cell;
@@ -914,16 +996,16 @@ const CellContext = struct {
         var cell = try Cell.init(runtime, raw);
         errdefer cell.deinit();
         // Thaw recovers both halves of the unspent budget, including a paused slice.
-        const vm = cell.raw.vm;
-        vm.fuel = @min(vm.fuel, cell.raw.fuel);
-        vm.fuel_overdraft = @min(vm.fuel_overdraft, cell.raw.fuel - vm.fuel);
-        cell.raw.run.slice = Limits.cap(cell.raw.run.slice, limits.slice);
-        assert(vm.fuel + vm.fuel_overdraft <= cell.raw.fuel);
+        const vm = cell.raw.?.vm;
+        vm.fuel = @min(vm.fuel, cell.raw.?.fuel);
+        vm.fuel_overdraft = @min(vm.fuel_overdraft, cell.raw.?.fuel - vm.fuel);
+        cell.raw.?.run.slice = Limits.cap(cell.raw.?.run.slice, limits.slice);
+        assert(vm.fuel + vm.fuel_overdraft <= cell.raw.?.fuel);
         // A session turn reports only its own writes, so only a cell recovers its stores.
         cell.restored = !session;
-        switch (cell.raw.run.phase) {
+        switch (cell.raw.?.run.phase) {
             .waiting => {
-                if (!cell.raw.writeWaiting()) return error.InvalidReport;
+                if (!cell.raw.?.writeWaiting()) return error.InvalidReport;
                 try cell.update(.waiting);
                 // The pending list carries the calls. Only the stored values become events.
                 var kept: std.ArrayList(Event) = .empty;
@@ -1052,7 +1134,7 @@ pub const Steps = struct {
     fn drive(steps: *Steps) (Error || Io.Cancelable)!void {
         if (steps.outcome != null) return;
         const m = &steps.machine.?;
-        var driver = try Driver.init(steps.shared.allocator, steps.shared.io, &steps.wake);
+        var driver = Driver.init(steps.shared.allocator, steps.shared.io, &steps.wake);
         defer driver.deinit();
         while (true) {
             try driver.io.checkCancel();
@@ -1094,7 +1176,7 @@ pub const Steps = struct {
         if (steps.session) |session| {
             // A driver stop leaves the turn mid-run. A fuel or heap stop fails the session phase.
             const ended = steps.job.stop == null and steps.machine != null;
-            if (ended and session.cell.raw.run.phase == .done) session.unavailable = false;
+            if (ended and session.cell.raw.?.run.phase == .done) session.unavailable = false;
             assert(outcome.ending != .ok or !session.unavailable);
         }
         return outcome;
@@ -1247,7 +1329,7 @@ pub const Session = struct {
     fn start(self: *Session, source: []const u8, options: TurnOptions, automatic: bool) Error!void {
         const cell = &self.cell;
         try cell.runtime.check();
-        if (self.unavailable or cell.raw.run.phase != .done) return error.SessionUnavailable;
+        if (self.unavailable or cell.raw.?.run.phase != .done) return error.SessionUnavailable;
         const caps = cell.runtime.config.limits;
         const limits = try caps.effective(.{
             .max_checks = options.limits.max_checks,
@@ -1265,7 +1347,7 @@ pub const Session = struct {
         const gpa = cell.runtime.allocator;
         const names = if (options.tools) |tools| try gpa.print("{f}", .{std.json.fmt(tools, .{})}) else "";
         defer gpa.free(names);
-        const status = cell.raw.turn(
+        const status = cell.raw.?.turn(
             source,
             cell.runtime.language(options.typescript),
             limits.max_checks,
@@ -1293,8 +1375,8 @@ pub const Session = struct {
     pub fn snapshot(self: *Session, writer: *Io.Writer) Io.Writer.Error!void {
         if (self.cell.runtime.shared.closed.isSet()) return error.WriteFailed;
         if (self.unavailable) return error.WriteFailed;
-        if (self.cell.raw.run.phase != .done and self.current() == null) return error.WriteFailed;
-        try self.cell.raw.snapshot(writer);
+        if (self.cell.raw.?.run.phase != .done and self.current() == null) return error.WriteFailed;
+        try self.cell.raw.?.snapshot(writer);
     }
 };
 
@@ -1368,13 +1450,465 @@ pub const Turn = struct {
     }
 };
 
+/// A manual interpreter takes the same replay prefix as a JavaScript cell.
+pub const ScriptOptions = struct {
+    deterministic: ?Deterministic = null,
+    answers: []const Cell.Answered = &.{},
+    stdin: []const u8 = "",
+    argv: []const []const u8 = &.{},
+};
+
+// Each live script owns its journal independently of takeAnswers. Only the parent waiter
+// lives in the JavaScript heap. The driver sees its current leaf in place of that waiter.
+const Script = struct {
+    arena: Arena,
+    language: script.Language,
+    parent: ?u32,
+    input: []const u8,
+    history: std.ArrayList(Effect) = .empty,
+    bytes: u32 = 0,
+    leaf: Call = undefined,
+    kind: script.Kind = undefined,
+
+    const Effect = struct { key: stores.Digest, reply: script.Reply };
+    const Saved = struct {
+        language: script.Language,
+        parent: ?u32,
+        input: []const u8,
+        history: []const Effect,
+        leaf: Call,
+        kind: script.Kind,
+    };
+
+    fn create(cell: *Cell, lang: script.Language, parent: ?u32, input: []const u8) Error!*Script {
+        if (!Sandbox.contains(cell.runtime.policy.grants.languages, @tagName(lang)))
+            return error.CapabilityDenied;
+        const gpa = cell.runtime.allocator;
+        const s = try gpa.create(Script);
+        s.* = .{ .arena = .init(gpa), .language = lang, .parent = parent, .input = "" };
+        errdefer s.destroy();
+        s.input = try s.arena.allocator().dupe(u8, input);
+        try cell.scripts.append(gpa, s);
+        return s;
+    }
+
+    fn destroy(s: *Script) void {
+        const gpa = s.arena.child_allocator;
+        s.arena.deinit();
+        gpa.destroy(s);
+    }
+
+    fn save(s: *Script) Saved {
+        return .{
+            .language = s.language,
+            .parent = s.parent,
+            .input = s.input,
+            .history = s.history.items,
+            .leaf = s.leaf,
+            .kind = s.kind,
+        };
+    }
+
+    fn restore(cell: *Cell, saved: Saved) Error!void {
+        if (saved.kind == .file or saved.leaf.timer_ms != null) return error.InvalidSnapshot;
+        if (saved.leaf.id < 0x80000000) return error.InvalidSnapshot;
+        if (!try std.json.validate(cell.runtime.allocator, saved.leaf.input)) return error.InvalidSnapshot;
+        if (saved.leaf.id >= cell.next_leaf or cell.find(saved.leaf.id) != null)
+            return error.InvalidSnapshot;
+        if (saved.parent) |id| {
+            const index = cell.find(id) orelse return error.InvalidSnapshot;
+            const call = cell.calls.items[index];
+            if (languageOf(call) != saved.language) return error.InvalidSnapshot;
+            if (!std.mem.eql(u8, call.input, saved.input)) return error.InvalidSnapshot;
+            cell.remove(index);
+        } else if (cell.raw != null) return error.InvalidSnapshot;
+        const s = try create(cell, saved.language, saved.parent, saved.input);
+        for (saved.history) |effect| try s.append(effect.key, effect.reply);
+        try cell.remember(saved.leaf);
+        s.leaf = cell.calls.items[cell.calls.items.len - 1];
+        s.kind = saved.kind;
+        cell.current.pending = cell.calls.items;
+    }
+
+    fn languageOf(call: Call) ?script.Language {
+        if (!has_scripts) return null;
+        if (std.mem.eql(u8, call.tool, "sh.exec")) return .sh;
+        if (std.mem.eql(u8, call.tool, "py.exec")) return .py;
+        return null;
+    }
+
+    fn append(s: *Script, key: stores.Digest, reply: script.Reply) script.Error!void {
+        // Charge the digest, flag and wire length, independent of native pointer size.
+        const cost = @sizeOf(stores.Digest) + 1 + 4 + reply.value.len;
+        if (cost > max_bytes - s.bytes) return error.Limit;
+        const arena = s.arena.allocator();
+        try s.history.append(arena, .{ .key = key, .reply = .{
+            .value = try arena.dupe(u8, reply.value),
+            .failed = reply.failed,
+        } });
+        s.bytes += @intCast(cost);
+    }
+
+    fn keyOf(kind: script.Kind, name: []const u8, input: []const u8) stores.Digest {
+        var hash = std.crypto.hash.sha2.Sha256.init(.{});
+        hash.update(@tagName(kind));
+        hash.update(name);
+        hash.update(&.{0});
+        hash.update(input);
+        return hash.finalResult();
+    }
+
+    const Frame = struct {
+        cell: *Cell,
+        s: *Script,
+        cursor: u32 = 0,
+        key: stores.Digest = undefined,
+        file: Call = undefined,
+
+        fn registered(ctx: *anyopaque, name: []const u8) bool {
+            const f: *Frame = @ptrCast(@alignCast(ctx));
+            const runtime = f.cell.runtime;
+            var job: Sandbox.Job = .{ .shared = runtime.shared, .policy = runtime.policy };
+            const route = job.action(.{ .id = 0, .tool = name, .input = "null" }) orelse return false;
+            return route == .custom;
+        }
+
+        fn request(ctx: *anyopaque, kind: script.Kind, name: []const u8, input: []const u8) script.Error!?script.Reply {
+            const f: *Frame = @ptrCast(@alignCast(ctx));
+            const s = f.s;
+            const cell = f.cell;
+            const key = keyOf(kind, name, input);
+            if (f.cursor < s.history.items.len) {
+                const effect = s.history.items[f.cursor];
+                if (!std.mem.eql(u8, &key, &effect.key)) return error.Diverged;
+                f.cursor += 1;
+                return effect.reply;
+            }
+            if (kind == .file) {
+                f.key = key;
+                f.file = .{ .id = 0, .tool = name, .input = try cell.scratch.allocator().dupe(u8, input) };
+                if (cell.tape) |tape| if (tape.replay.len != 0) {
+                    const answer = tape.syncReply(cell.runtime.allocator, f.file) catch return error.Diverged;
+                    const reply = std.json.parseFromSliceLeaky(script.Reply, cell.scratch.allocator(), answer.value, .{}) catch return error.Diverged;
+                    try s.append(key, reply);
+                    f.cursor += 1;
+                    return reply;
+                };
+                return null;
+            }
+            if (cell.next_leaf - 0x80000000 >= max_pending) return error.Limit;
+            if (input.len > max_bytes) return error.Limit;
+            const call: Call = .{ .id = cell.next_leaf, .tool = name, .input = input };
+            cell.next_leaf += 1;
+            try cell.remember(call);
+            s.leaf = cell.calls.items[cell.calls.items.len - 1];
+            s.kind = kind;
+            return null;
+        }
+
+        fn record(ctx: *anyopaque, reply: script.Reply) script.Error!void {
+            const f: *Frame = @ptrCast(@alignCast(ctx));
+            try f.s.append(f.key, reply);
+            f.cursor += 1;
+            if (f.cell.tape) |tape| {
+                const gpa = f.cell.runtime.allocator;
+                const bytes = try std.json.Stringify.valueAlloc(gpa, reply, .{});
+                defer gpa.free(bytes);
+                try tape.keep(.{ .call = f.file, .sync = true, .value = bytes });
+            }
+        }
+    };
+
+    fn run(s: *Script, cell: *Cell) Error!?[]const u8 {
+        const runtime = cell.runtime;
+        const shared = runtime.shared;
+        const policy = runtime.policy;
+        const limits = policy.grants.limits;
+        var scratch = Arena.init(runtime.allocator);
+        defer scratch.deinit();
+        const parse = std.json.parseFromSliceLeaky;
+        const input: script.Request = if (s.language == .sh and s.parent != null)
+            .{ .source = parse([]const u8, scratch.allocator(), s.input, .{}) catch return error.InvalidJson }
+        else
+            parse(script.Request, scratch.allocator(), s.input, .{}) catch return error.InvalidJson;
+        var frame: Frame = .{ .cell = cell, .s = s };
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        if (policy.closedLocked()) return error.Closed;
+        // A live wait can exchange edits through private overlays. A writable backend
+        // would publish effects outside the journal.
+        const tree = if (policy.files and shared.tree != null) &shared.tree.? else null;
+        if (tree) |files| {
+            if (!files.private or files.mounts.items.len != shared.overlays.items.len)
+                return error.Unsupported;
+        }
+        var pass: script.Pass = .{
+            .gpa = runtime.allocator,
+            .arena = scratch.allocator(),
+            .tree = tree,
+            .access = policy.access,
+            .fuel = limits.fuel,
+            .memory = limits.memory_bytes,
+            .py = Sandbox.contains(policy.grants.languages, "py"),
+            .context = &frame,
+            .request = Frame.request,
+            .record = Frame.record,
+            .registered = Frame.registered,
+        };
+        const result = try pass.run(s.language, input);
+        if (frame.cursor != s.history.items.len) return error.Diverged;
+        if (result) |value| return try cell.scratch.allocator().dupe(u8, value);
+        return null;
+    }
+};
+
+// A checkpoint adds the driver's state to a VM snapshot. The VM already owns the pending
+// calls, clock, generator, input handles and unused fuel. No event or call needs redelivery.
+const Checkpoint = struct {
+    binding: stores.Digest,
+    workspace: []const u8,
+    parent: u32,
+    call: u32,
+    loan: ?u64,
+    links: []const Link,
+    vm: []const u8 = "",
+    pending: []const u32,
+    scripts: []const Script.Saved,
+    next_leaf: u32,
+    deterministic: bool,
+    memory: u32,
+    timers: Cell.Timers,
+    settled: u64,
+    calls: u32,
+    bytes: u64,
+    remaining: u32,
+    output: []const Output,
+    logs: []const Log,
+    stored: []const Stored,
+    answers: []const Cell.Answered,
+
+    const Link = struct { local: u32, id: u32 };
+    const magic = "ZCP3";
+    const checksum = volume.storage.digest;
+
+    // The caller holds the file lock. A takeover changes the token, not the committed roots.
+    fn bind(runtime: CellContext) Error!stores.Digest {
+        const shared = runtime.shared;
+        if (runtime.policy.closedLocked()) return error.Closed;
+        var data = Io.Writer.Allocating.init(runtime.allocator);
+        defer data.deinit();
+        const out = &data.writer;
+        runtime.policy.grants.write(out) catch return error.OutOfMemory;
+        checkpoint_wire.bindings(out, shared) catch return error.OutOfMemory;
+        if (shared.tree) |*tree| {
+            if (!tree.private or tree.mounts.items.len != shared.overlays.items.len)
+                return error.Unsupported;
+            if (shared.stored) |owner| try storedRoot(out, owner);
+            for (shared.overlays.items) |item| {
+                checkpoint_wire.string(out, item.path) catch return error.OutOfMemory;
+                defer Sandbox.Files.attempted(item.overlay, false);
+                var scratch = Arena.init(runtime.allocator);
+                defer scratch.deinit();
+                const version = item.overlay.lowerVersion(scratch.allocator()) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    else => return error.Storage,
+                };
+                const pin = version orelse return error.Unsupported;
+                if (pin.len == 0) return error.Unsupported;
+                checkpoint_wire.string(out, pin) catch return error.OutOfMemory;
+                if (item.stored) |owner| try storedRoot(out, owner);
+            }
+        }
+        return checksum(data.written());
+    }
+
+    fn storedRoot(out: *Io.Writer, owner: *stores.Owner) Error!void {
+        try CellContext.current(owner);
+        out.writeAll(&owner.image.machine) catch return error.OutOfMemory;
+        out.writeAll(&owner.image.binding) catch return error.OutOfMemory;
+        out.writeAll(&owner.image.root) catch return error.OutOfMemory;
+        out.writeInt(u32, owner.image.revision, .little) catch return error.OutOfMemory;
+    }
+
+    fn capture(shared: *Sandbox.Shared) Error![]const u8 {
+        if (shared.stored != null or shared.tree == null or shared.revision() == 1) return "";
+        return checkpoint_wire.workspace(shared, backend.Cell.max_snapshot_bytes);
+    }
+
+    // Never roll back a live tree. A fresh Brain may adopt the entire record only after
+    // all other checks and allocations succeed, while no other driver uses the sandbox.
+    fn attach(saved: Checkpoint, cell: *Cell) Error!void {
+        const shared = cell.runtime.shared;
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        if (!std.mem.eql(u8, &saved.binding, &try bind(cell.runtime))) return error.StaleSnapshot;
+        if (shared.tree == null or shared.stored != null) {
+            if (saved.workspace.len != 0) return error.StaleSnapshot;
+        } else if (shared.revision() != 1) {
+            const current = try capture(shared);
+            defer shared.allocator.free(current);
+            if (!std.mem.eql(u8, current, saved.workspace)) return error.StaleSnapshot;
+        } else if (saved.workspace.len != 0) {
+            if (shared.active.first != shared.active.last or shared.pending != 0) return error.Busy;
+            try checkpoint_wire.install(shared, saved.workspace);
+        }
+        cell.loop.?.job.recovery_revision = shared.revision();
+        cell.recovering = shared.tree != null;
+    }
+
+    fn encode(saved: Checkpoint, cell: *Cell, data: *Io.Writer.Allocating) Error!void {
+        checkpoint_wire.write(&data.writer, saved, has_scripts) catch return error.OutOfMemory;
+        const at = data.written().len;
+        if (at > backend.Cell.max_snapshot_bytes) return error.Limit;
+        data.writer.writeInt(u32, 0, .little) catch return error.OutOfMemory;
+        if (cell.raw) |*raw| raw.snapshotBranch(&data.writer) catch return error.Limit;
+        const end = data.written().len;
+        if (end + 32 > backend.Cell.max_snapshot_bytes) return error.Limit;
+        std.mem.writeInt(u32, data.written()[at..][0..4], @intCast(end - at - 4), .little);
+    }
+
+    fn restore(runtime: CellContext, data: []const u8, replies: []const Cell.Delivery) Error!Cell {
+        try runtime.check();
+        if (data.len < 40 or data.len > backend.Cell.max_snapshot_bytes) return error.InvalidSnapshot;
+        if (!std.mem.startsWith(u8, data, magic)) return error.InvalidSnapshot;
+        const end = data.len - 32;
+        if (!std.mem.eql(u8, &checksum(data[0..end]), data[end..])) return error.InvalidSnapshot;
+        const count = std.mem.readInt(u32, data[4..8], .little);
+        var rest = data[8..end];
+        var arena = Arena.init(runtime.allocator);
+        defer arena.deinit();
+        const saved = try checkpoint_wire.read(Checkpoint, arena.allocator(), &rest, has_scripts);
+        if (count == 0 or count - 1 > saved.calls) return error.InvalidSnapshot;
+        if (saved.call != 0 or saved.parent != 0 or saved.links.len != 0) return error.InvalidSnapshot;
+        var cell = try saved.open(runtime);
+        errdefer cell.deinit();
+        const loop = try cell.start();
+        const m = &loop.machine;
+        try saved.recover(m.root());
+        const limits = runtime.policy.grants.limits;
+        var available = limits.fuel;
+        if (saved.loan) |fuel| {
+            if (fuel > available or cell.raw == null) return error.InvalidSnapshot;
+            available -= fuel;
+            loop.job.meter.tree = try backend.Cell.Tree.create(limits.memory_bytes, fuel, runtime.shared.image);
+        }
+        // Recover the policy from the actual parent waiter, never from a serialized grant.
+        while (m.nodes.items.len < count) {
+            const frame = try checkpoint_wire.read(Checkpoint, arena.allocator(), &rest, has_scripts);
+            if (frame.parent >= m.nodes.items.len or frame.workspace.len != 0) return error.InvalidSnapshot;
+            const parent = m.nodes.items[frame.parent];
+            const index = parent.cell.find(frame.call) orelse return error.InvalidSnapshot;
+            const call = parent.cell.calls.items[index];
+            if (!std.mem.eql(u8, call.tool, "js.exec") or m.flying(parent, call.id)) return error.InvalidSnapshot;
+            const loan = frame.loan orelse return error.InvalidSnapshot;
+            if (loan > available or parent.job.meter.tree == null) return error.InvalidSnapshot;
+            available -= loan;
+            if (parent.job.policy.depth >= 16) return error.InvalidSnapshot;
+            if (!std.mem.eql(u8, &frame.binding, &saved.binding)) return error.InvalidSnapshot;
+            const refused = m.spawn(parent, call, &frame) catch |err| switch (err) {
+                error.Canceled => unreachable,
+                else => |failure| return failure,
+            };
+            if (refused) return error.InvalidSnapshot;
+        }
+        if (rest.len != 0) return error.InvalidSnapshot;
+        try loop.expose(true);
+        if (replies.len != 0) try cell.queue(replies);
+        try saved.attach(&cell);
+        return cell;
+    }
+
+    fn open(saved: Checkpoint, runtime: CellContext) Error!Cell {
+        if (saved.calls > max_pending or saved.bytes > 64 << 20 or saved.remaining > max_output)
+            return error.InvalidSnapshot;
+        if (saved.settled > std.math.maxInt(u32)) return error.InvalidSnapshot;
+        if (saved.next_leaf < 0x80000000 or saved.next_leaf > 0x80000000 + max_pending)
+            return error.InvalidSnapshot;
+        if (saved.pending.len > max_pending or saved.scripts.len > saved.pending.len)
+            return error.InvalidSnapshot;
+        var cell = if (has_scripts and runtime.interpreter != null) blk: {
+            if (saved.vm.len != 0 or saved.scripts.len != 1) return error.InvalidSnapshot;
+            if (saved.scripts[0].language != runtime.interpreter.?) return error.InvalidSnapshot;
+            break :blk Cell{
+                .runtime = runtime,
+                .scratch = .init(runtime.allocator),
+                .current = .{ .status = .waiting },
+                .steps = 1,
+            };
+        } else try runtime.thaw(saved.vm, false, .{ .memory_bytes = saved.memory });
+        errdefer cell.deinit();
+        if (cell.current.status != .waiting) return error.InvalidSnapshot;
+        if (has_scripts and cell.raw == null and saved.deterministic) _ = try cell.record();
+        if ((cell.tape != null) != saved.deterministic) return error.InvalidSnapshot;
+        cell.next_leaf = saved.next_leaf;
+        if (has_scripts) for (saved.scripts) |s| try Script.restore(&cell, s);
+        // A sibling can advance more than once. Its new leaf follows all older calls,
+        // regardless of the order in which the parent started its children.
+        if (cell.calls.items.len != saved.pending.len) return error.InvalidSnapshot;
+        for (saved.pending, 0..) |id, i| {
+            const at_call = cell.find(id) orelse return error.InvalidSnapshot;
+            if (at_call < i) return error.InvalidSnapshot;
+            std.mem.swap(Call, &cell.calls.items[i], &cell.calls.items[at_call]);
+        }
+        cell.current.events = &.{};
+        cell.restored = false;
+        cell.manual = true;
+        cell.timers = saved.timers;
+        cell.settled = saved.settled;
+        return cell;
+    }
+
+    fn recover(saved: Checkpoint, node: *Sandbox.Machine.Node) Error!void {
+        const cell = node.cell;
+        // Skip the saved report on the first pass, including command lookup. The first
+        // settlement advances the report number and makes the next one eligible.
+        node.seen = cell.steps;
+        const meter = &node.job.meter;
+        meter.calls = saved.calls;
+        meter.bytes = saved.bytes;
+        meter.remaining = saved.remaining;
+        if (saved.links.len > saved.pending.len) return error.InvalidSnapshot;
+        try node.links.appendSlice(cell.runtime.allocator, saved.links);
+        const outcome = &node.outcome;
+        const gpa = outcome.arena.allocator();
+        for (saved.output) |item| try outcome.items.append(gpa, try Outcome.copy(gpa, item));
+        for (saved.logs) |line| try outcome.lines.append(gpa, .{
+            .level = line.level,
+            .text = try gpa.dupe(u8, line.text),
+        });
+        for (saved.stored) |entry| {
+            if (!try std.json.validate(gpa, entry.value)) return error.InvalidSnapshot;
+            try outcome.store(entry);
+        }
+        for (saved.answers) |answer| {
+            const tape = cell.tape orelse return error.InvalidSnapshot;
+            if (!try std.json.validate(gpa, answer.call.input)) return error.InvalidSnapshot;
+            if (!try std.json.validate(gpa, answer.value)) return error.InvalidSnapshot;
+            if (answer.clock.len == 0) {
+                try tape.keep(answer);
+            } else {
+                const alloc = tape.arena.allocator();
+                try tape.answers.append(alloc, .{ .clock = try alloc.dupe(Cell.Reading, answer.clock) });
+            }
+        }
+    }
+};
+
 pub const Cell = struct {
     runtime: CellContext,
-    raw: backend.Cell,
+    raw: ?backend.Cell = null,
+    scripts: std.ArrayList(*Script) = .empty,
+    next_leaf: u32 = 0x80000000,
+    poisoned: bool = false,
     scratch: Arena,
     calls: std.ArrayList(Call) = .empty,
     current: State = .{ .status = .paused },
     recover_pending: bool = false,
+    /// A manual cell checks ownership before host-driven steps. Named automatic runs report
+    /// a fenced network request through its promise instead.
+    manual: bool = false,
+    /// Guard the workspace through the first step after a restored reply.
+    recovering: bool = false,
     /// Set by `restore`. The cell waits without a pending call instead of failing, and its
     /// first wait reports the values it stored before the snapshot as store events.
     restored: bool = false,
@@ -1388,6 +1922,69 @@ pub const Cell = struct {
     /// Only a deterministic cell records, since only its run repeats from the same answers.
     tape: ?*Tape = null,
 
+    fn spawnScript(runtime: CellContext, source: []const u8, options: ScriptOptions) Error!Cell {
+        if (!has_scripts) return error.Unsupported;
+        try runtime.check();
+        if (options.answers.len != 0 and options.deterministic == null) return error.Limit;
+        const gpa = runtime.allocator;
+        var cell: Cell = .{ .runtime = runtime, .scratch = .init(gpa), .manual = true };
+        errdefer cell.deinit();
+        if (options.deterministic) |seeded| {
+            if (seeded.seed == 0 or !std.math.isFinite(seeded.started_at) or seeded.started_at < 0)
+                return error.Limit;
+            (try cell.record()).replay = options.answers;
+        }
+        const input = try std.json.Stringify.valueAlloc(gpa, script.Request{
+            .source = source,
+            .stdin = options.stdin,
+            .argv = options.argv,
+        }, .{});
+        defer gpa.free(input);
+        const s = try Script.create(&cell, runtime.interpreter.?, null, input);
+        try cell.runScript(s);
+        if (options.answers.len != 0) try cell.replay();
+        return cell;
+    }
+
+    fn enter(cell: *Cell, index: u32, lang: script.Language) Error!void {
+        const call = cell.calls.items[index];
+        const s = try Script.create(cell, lang, call.id, call.input);
+        if (cell.tape) |tape| {
+            const gpa = cell.runtime.allocator;
+            const input = try std.json.Stringify.valueAlloc(gpa, call, .{});
+            defer gpa.free(input);
+            const start_call: Call = .{ .id = 0, .tool = "script.start", .input = input };
+            if (tape.replay.len == 0) {
+                try tape.keep(.{ .sync = true, .call = start_call });
+            } else _ = try tape.syncReply(gpa, start_call);
+        }
+        cell.remove(index);
+        try cell.runScript(s);
+    }
+
+    fn runScript(cell: *Cell, s: *Script) Error!void {
+        errdefer cell.poisoned = true;
+        _ = cell.scratch.reset(.retain_capacity);
+        cell.current = .{ .status = .waiting };
+        const streams = try s.run(cell) orelse {
+            const events = try cell.scratch.allocator().alloc(Event, 1);
+            events[0] = .{ .call = s.leaf };
+            cell.current = .{ .status = .waiting, .pending = cell.calls.items, .events = events };
+            cell.steps += 1;
+            return;
+        };
+        const parent = s.parent;
+        const at = std.mem.indexOfScalar(*Script, cell.scripts.items, s).?;
+        _ = cell.scripts.orderedRemove(at);
+        s.destroy();
+        if (parent) |id| {
+            try cell.update(try cell.raw.?.resolve(id, streams, false));
+        } else {
+            cell.current = .{ .status = .ok, .value = streams };
+            cell.steps += 1;
+        }
+    }
+
     fn init(runtime: CellContext, raw: backend.Cell) Error!Cell {
         var cell: Cell = .{
             .runtime = runtime,
@@ -1397,13 +1994,13 @@ pub const Cell = struct {
         errdefer cell.deinit();
         // A thawed deterministic cell keeps recording. `create` records for a fresh one.
         if (raw.vm.deterministic) _ = try cell.record();
-        cell.raw.setSources(runtime.shared.sources());
+        cell.raw.?.setSources(runtime.shared.sources());
         // Web and Node images supply a module loader before the prelude starts. A custom esnext
         // image can supply one too, but it has no binding to take the adapter.
         const policy = runtime.policy;
         const private = policy.files and raw.vm.realm.modules != 0 and backend.image_library.lib != 0;
         // Web and Node images take the adapter, so their crypto reads the sandbox's random source.
-        if (!private and !cell.raw.bindable()) return cell;
+        if (!private and !cell.raw.?.bindable()) return cell;
         const adapter = try runtime.allocator.create(Adapter);
         adapter.* = .{
             .allocator = runtime.allocator,
@@ -1424,7 +2021,7 @@ pub const Cell = struct {
             };
         }
         cell.adapter = adapter;
-        cell.raw.setHost(adapter, Adapter.call);
+        cell.raw.?.setHost(adapter, Adapter.call);
         return cell;
     }
 
@@ -1438,7 +2035,9 @@ pub const Cell = struct {
             tape.arena.deinit();
             cell.runtime.allocator.destroy(tape);
         }
-        cell.raw.close();
+        for (cell.scripts.items) |s| s.destroy();
+        cell.scripts.deinit(cell.runtime.allocator);
+        if (cell.raw) |*raw| raw.close();
         if (cell.adapter) |adapter| {
             if (adapter.kept) |kept| cell.runtime.allocator.free(kept);
             cell.runtime.allocator.destroy(adapter);
@@ -1449,19 +2048,72 @@ pub const Cell = struct {
     /// The cell owns these slices until the next step or deinit. After a report error only
     /// deinit remains valid. Invalid JSON, unknown calls and wrong phases do not advance it.
     pub fn state(cell: *const Cell) State {
-        return cell.current;
+        var view = cell.current;
+        if (cell.loop) |loop| {
+            if (loop.machine.nodes.items.len > 1) view.pending = loop.pending.items;
+        }
+        return view;
     }
 
     /// `now` moves a deterministic cell's clock before it reads the answer. Other cells ignore it.
     pub const Resolution = struct { id: u32, value: []const u8 = "null", now: ?f64 = null };
     pub const Rejection = struct { id: u32, message: []const u8, now: ?f64 = null };
 
+    /// A journaled reply to a saved call. The first pass delivers these in slice order.
+    pub const Delivery = union(enum) { resolve: Resolution, reject: Rejection };
+
+    // Validate the whole suffix against the saved wait before any guest code or write.
+    fn queue(cell: *Cell, replies: []const Delivery) Error!void {
+        const pending = cell.state().pending;
+        if (replies.len > pending.len) return error.UnknownCall;
+        const loop = cell.loop.?;
+        loop.begin();
+        const arena = loop.arena.allocator();
+        const owned = try arena.alloc(Delivery, replies.len);
+        var seen: std.StaticBitSet(max_pending) = .empty;
+        for (replies, owned) |reply, *copy| {
+            const id = switch (reply) {
+                inline else => |item| item.id,
+            };
+            const index = for (pending, 0..) |call, i| {
+                if (call.id == id) break i;
+            } else return error.UnknownCall;
+            if (seen.isSet(index)) return error.UnknownCall;
+            seen.set(index);
+            switch (reply) {
+                .resolve => |item| {
+                    if (!try std.json.validate(arena, item.value)) return error.InvalidJson;
+                    if (has_scripts) {
+                        const target = loop.target(id);
+                        for (target.node.cell.scripts.items) |s| {
+                            if (s.leaf.id == target.id) try checkScript(s, item.value);
+                        }
+                    }
+                    copy.* = .{ .resolve = .{
+                        .id = id,
+                        .value = try arena.dupe(u8, item.value),
+                        .now = item.now,
+                    } };
+                },
+                .reject => |item| {
+                    if (!std.unicode.utf8ValidateSlice(item.message)) return error.InvalidJson;
+                    copy.* = .{ .reject = .{
+                        .id = id,
+                        .message = try arena.dupe(u8, item.message),
+                        .now = item.now,
+                    } };
+                },
+            }
+        }
+        loop.replies = owned;
+    }
+
     /// One settled call of a deterministic cell, named apart from the action result `Answer`.
     /// A rejection sets `message`, and `value` stays `null`. `now` is the clock the host passed
     /// with the answer. A synchronous tool call sets `sync`: its call has id 0 and the name
     /// `tool.action`, and a failure records the message `Tool failed`. A run of clock reads
     /// between two other answers sets `clock`, and its other fields keep their defaults.
-    /// Synchronous file reads and crypto bytes are not answers.
+    /// Node file calls use `fs.sync`. Crypto bytes draw from the seed.
     pub const Answered = struct {
         call: Call = .{ .id = 0, .tool = "", .input = "null" },
         value: []const u8 = "null",
@@ -1528,7 +2180,7 @@ pub const Cell = struct {
         tape.* = .{ .arena = .init(gpa), .clock = shared.clock, .io = shared.io };
         cell.tape = tape;
         if (cell.adapter) |adapter| adapter.tape = tape;
-        cell.raw.setClock(Tape.read, tape);
+        if (cell.raw) |*raw| raw.setClock(Tape.read, tape);
         assert(cell.tape != null);
         return tape;
     }
@@ -1549,6 +2201,18 @@ pub const Cell = struct {
                 continue;
             }
             const answer = answers[tape.cursor];
+            if (answer.sync and std.mem.eql(u8, answer.call.tool, "js.leaf")) {
+                try cell.replayLeaf(answer);
+                continue;
+            }
+            if (has_scripts and answer.sync and std.mem.eql(u8, answer.call.tool, "script.start")) {
+                if (cell.raw == null or cell.current.status != .waiting) return error.Diverged;
+                const parent = std.json.parseFromSliceLeaky(Call, cell.scratch.allocator(), answer.call.input, .{}) catch return error.Diverged;
+                const index = cell.find(parent.id) orelse return error.Diverged;
+                const lang = Script.languageOf(cell.calls.items[index]) orelse return error.Diverged;
+                try cell.enter(index, lang);
+                continue;
+            }
             // A sync answer or a clock run at the cursor while the run waits is a call or a read
             // the run never made.
             if (answer.sync or answer.clock.len != 0) return error.Diverged;
@@ -1567,14 +2231,30 @@ pub const Cell = struct {
         // As after a thaw, the stop reports the pending list and the values the cell holds, not
         // the replayed effects. A store after the last answer is among the held values.
         cell.current.events = &.{};
-        if (cell.current.status == .waiting) {
-            if (!cell.raw.writeWaiting()) return error.InvalidReport;
+        if (cell.current.status == .waiting and cell.raw != null) {
+            if (!cell.raw.?.writeWaiting()) return error.InvalidReport;
             const held = try cell.readReport();
             const events = try cell.scratch.allocator().alloc(Event, held.stores.len);
             for (held.stores, events) |entry, *event| event.* = .{ .store = entry };
             cell.current.events = events;
         }
         assert(tape.cursor == answers.len);
+    }
+
+    // A completed child replays as one js.exec result. Reserve the IDs its leaves took
+    // between sibling answers. Without that result only a checkpoint can resume the child.
+    fn replayLeaf(cell: *Cell, answer: Answered) Error!void {
+        const tape = cell.tape.?;
+        const id = std.fmt.parseInt(u32, answer.call.input, 10) catch return error.Diverged;
+        const index = cell.find(id) orelse return error.Diverged;
+        if (!std.mem.eql(u8, cell.calls.items[index].tool, "js.exec")) return error.Diverged;
+        if (answer.call.id != 0 or cell.next_leaf - 0x80000000 >= max_pending) return error.Diverged;
+        for (tape.replay[tape.cursor + 1 ..]) |later| {
+            if (later.call.id == id and !later.sync) break;
+        } else return error.Diverged;
+        try tape.keep(answer);
+        tape.cursor += 1;
+        cell.next_leaf += 1;
     }
 
     fn sameCall(gpa: std.mem.Allocator, call: Call, recorded: Call) Error!bool {
@@ -1603,19 +2283,103 @@ pub const Cell = struct {
     pub fn proceed(cell: *Cell) Error!void {
         try cell.runtime.check();
         if (cell.closed()) return error.Closed;
-        try cell.update(try cell.raw.proceed());
+        if (cell.manual) try cell.runtime.owner(if (cell.recovering) &cell.loop.?.job else null);
+        if (cell.raw == null) return error.NotPaused;
+        try cell.update(try cell.raw.?.proceed());
     }
 
     /// Writes only the backend snapshot. The caller owns and flushes the writer.
     pub fn snapshot(cell: *Cell, writer: *Io.Writer) Io.Writer.Error!void {
         if (cell.runtime.shared.closed.isSet()) return error.WriteFailed;
         if (cell.closed()) return error.WriteFailed;
+        if (cell.busy()) return error.WriteFailed;
+        if (cell.loop) |loop| if (loop.machine.nodes.items.len > 1) return error.WriteFailed;
         if (cell.current.status != .paused and cell.current.status != .waiting)
             return error.WriteFailed;
-        try cell.raw.snapshot(writer);
+        if (cell.scripts.items.len != 0 or cell.raw == null) return error.WriteFailed;
+        try cell.raw.?.snapshot(writer);
+    }
+
+    /// Copy the last clean wait, including the accumulated result and unread answers. The
+    /// caller owns the bytes and frees them with the sandbox allocator. Authenticate them
+    /// with the run's identity before restore. The checksum detects damage, not substitution.
+    pub fn checkpoint(cell: *Cell) Error![]u8 {
+        try cell.runtime.check();
+        if (cell.closed()) return error.Closed;
+        if (cell.raw) |raw| if (raw.session) return error.Unsupported;
+        const loop = cell.loop orelse return error.NotPaused;
+        if (cell.busy()) return error.Busy;
+        if (cell.current.status != .waiting or !loop.returned or loop.yielded != cell.settled)
+            return error.NotPaused;
+        const shared = cell.runtime.shared;
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        if (shared.revision() != loop.revision) return error.StaleSnapshot;
+        const binding = try Checkpoint.bind(cell.runtime);
+        const workspace = try Checkpoint.capture(shared);
+        defer shared.allocator.free(workspace);
+        var data = Io.Writer.Allocating.init(shared.allocator);
+        defer data.deinit();
+        data.writer.writeAll(Checkpoint.magic) catch return error.OutOfMemory;
+        const count: u32 = @intCast(loop.machine.nodes.items.len);
+        data.writer.writeInt(u32, count, .little) catch return error.OutOfMemory;
+        loop.machine.root().cell = cell;
+        for (loop.machine.nodes.items) |node| {
+            const parent = if (node.parent) |p|
+                std.mem.indexOfScalar(*Sandbox.Machine.Node, loop.machine.nodes.items, p).?
+            else
+                0;
+            try saveFrame(node, @intCast(parent), binding, if (node.parent == null) workspace else "", &data);
+        }
+        const hash = Checkpoint.checksum(data.written());
+        data.writer.writeAll(&hash) catch return error.OutOfMemory;
+        return data.toOwnedSlice();
+    }
+
+    fn saveFrame(
+        node: *Sandbox.Machine.Node,
+        parent: u32,
+        binding: stores.Digest,
+        workspace: []const u8,
+        data: *Io.Writer.Allocating,
+    ) Error!void {
+        const cell = node.cell;
+        const outcome = &node.outcome;
+        const meter = &node.job.meter;
+        const scripts = try cell.runtime.allocator.alloc(Script.Saved, cell.scripts.items.len);
+        defer cell.runtime.allocator.free(scripts);
+        for (cell.scripts.items, scripts) |s, *slot| slot.* = s.save();
+        var pending: [max_pending]u32 = undefined;
+        assert(cell.calls.items.len <= pending.len);
+        assert(cell.current.status == .waiting);
+        for (cell.calls.items, 0..) |call, i| pending[i] = call.id;
+        const saved: Checkpoint = .{
+            .parent = parent,
+            .call = node.call,
+            .loan = if (meter.tree) |tree| tree.fuel else null,
+            .links = node.links.items,
+            .pending = pending[0..cell.calls.items.len],
+            .scripts = scripts,
+            .next_leaf = cell.next_leaf,
+            .deterministic = cell.tape != null,
+            .binding = binding,
+            .workspace = workspace,
+            .memory = if (cell.raw) |raw| @intCast(raw.memory.len) else 0,
+            .timers = cell.timers,
+            .settled = cell.settled,
+            .calls = meter.calls,
+            .bytes = meter.bytes,
+            .remaining = meter.remaining,
+            .output = outcome.items.items,
+            .logs = outcome.lines.items,
+            .stored = outcome.entries.items,
+            .answers = if (cell.tape) |tape| tape.answers.items else &.{},
+        };
+        try saved.encode(cell, data);
     }
 
     fn closed(cell: *const Cell) bool {
+        if (cell.poisoned) return true;
         const loop = cell.loop orelse return false;
         return loop.broken;
     }
@@ -1659,19 +2423,33 @@ pub const Cell = struct {
         const loop = try cell.start();
         if (loop.broken) return error.Closed;
         if (loop.done) return .done;
-        if (loop.returned) {
-            _ = loop.arena.reset(.retain_capacity);
-            loop.events = .empty;
-            loop.returned = false;
-        }
+        try cell.runtime.owner(if (cell.recovering) &loop.job else null);
         errdefer loop.broken = true;
+        const replies = loop.replies;
+        loop.replies = &.{};
+        for (replies) |reply| switch (reply) {
+            .resolve => |item| try cell.resolve(item),
+            .reject => |item| try cell.reject(item),
+        };
+        if (cell.recovering) for (loop.machine.nodes.items) |node| {
+            if (node.seen != node.cell.steps) {
+                cell.recovering = false;
+                break;
+            }
+        };
+        loop.begin();
         const progress = try loop.machine.step();
         switch (progress) {
             .done => loop.done = true,
             .idle => {
                 // Only the host's calls remain. Each pass needs at least one answer.
                 if (loop.yielded == cell.settled) return error.Unanswered;
+                try loop.expose(false);
                 loop.yielded = cell.settled;
+                const shared = cell.runtime.shared;
+                shared.mutex.lockUncancelable(shared.io);
+                defer shared.mutex.unlock(shared.io);
+                loop.revision = shared.revision();
                 loop.returned = true;
             },
             .waiting, .slice => {},
@@ -1689,10 +2467,7 @@ pub const Cell = struct {
     /// then would miss that call's answer.
     pub fn busy(cell: *const Cell) bool {
         const loop = cell.loop orelse return false;
-        for (loop.machine.flights.items) |flight| {
-            if (flight.kind != .child) return true;
-        }
-        return false;
+        return loop.replies.len != 0 or loop.machine.waiting();
     }
 
     /// Mark the reported work as taken.
@@ -1711,7 +2486,7 @@ pub const Cell = struct {
     /// The state of a pass that returned `idle`, with every event since the last pass. The cell
     /// owns it until the next pass or deinit.
     pub fn pass(cell: *const Cell) State {
-        var view = cell.current;
+        var view = cell.state();
         if (cell.loop) |loop| view.events = loop.events.items;
         return view;
     }
@@ -1739,7 +2514,12 @@ pub const Cell = struct {
     }
 
     fn start(cell: *Cell) Error!*Loop {
-        if (cell.loop) |loop| return loop;
+        if (cell.poisoned) return error.Closed;
+        if (cell.loop) |loop| {
+            // A restored cell moves to its caller after the loop recovers its result.
+            loop.machine.root().cell = cell;
+            return loop;
+        }
         try cell.runtime.check();
         const gpa = cell.runtime.allocator;
         const shared = cell.runtime.shared;
@@ -1752,7 +2532,8 @@ pub const Cell = struct {
             .arena = .init(gpa),
             .timers = cell.timers,
         };
-        loop.driver = try Driver.init(gpa, shared.io, &loop.wake);
+        loop.job.meter.limits = cell.runtime.policy.grants.limits;
+        loop.driver = Driver.init(gpa, shared.io, &loop.wake);
         errdefer loop.driver.deinit();
         loop.machine = try Sandbox.Machine.init(shared, &loop.job, cell);
         loop.machine.loop = loop;
@@ -1767,6 +2548,7 @@ pub const Cell = struct {
         const gpa = cell.runtime.allocator;
         loop.driver.deinit();
         loop.machine.deinit();
+        loop.pending.deinit(gpa);
         loop.job.detach();
         if (loop.job.meter.tree) |tree| tree.release();
         loop.arena.deinit();
@@ -1786,12 +2568,109 @@ pub const Cell = struct {
         /// Copies of the events since the last return.
         arena: Arena,
         events: std.ArrayList(Event) = .empty,
+        replies: []const Delivery = &.{},
+        pending: std.ArrayList(Call) = .empty,
         timers: Timers,
         yielded: ?u64 = null,
+        revision: ?u64 = null,
         done: bool = false,
         taken: bool = false,
         /// Set when a pass fails. Only deinit remains valid.
         broken: bool = false,
+
+        fn begin(loop: *Loop) void {
+            if (!loop.returned) return;
+            _ = loop.arena.reset(.retain_capacity);
+            loop.events = .empty;
+            loop.returned = false;
+        }
+
+        const Target = struct { node: *Sandbox.Machine.Node, id: u32 };
+
+        fn target(loop: *Loop, id: u32) Target {
+            for (loop.machine.nodes.items[1..]) |node| {
+                for (node.links.items) |link| {
+                    if (link.id == id) return .{ .node = node, .id = link.local };
+                }
+            }
+            return .{ .node = loop.machine.root(), .id = id };
+        }
+
+        // Each realm numbers calls independently. Publish only leaves, with a stable ID
+        // from the root's sequence, even if another sibling finishes between two waits.
+        fn expose(loop: *Loop, restoring: bool) Error!void {
+            const m = &loop.machine;
+            const root = m.root().cell;
+            const gpa = root.runtime.allocator;
+            loop.pending.clearRetainingCapacity();
+            if (m.nodes.items.len == 1) return;
+            for (m.nodes.items) |node| {
+                var count: u32 = 0;
+                for (node.cell.calls.items) |call| {
+                    if (m.flying(node, call.id)) continue;
+                    var leaf = call;
+                    if (node.parent != null) {
+                        count += 1;
+                        leaf.id = for (node.links.items) |link| {
+                            if (link.local == call.id) break link.id;
+                        } else id: {
+                            if (restoring) return error.InvalidSnapshot;
+                            if (root.next_leaf - 0x80000000 >= max_pending) return error.Limit;
+                            if (root.tape) |tape| {
+                                var child = node;
+                                while (child.parent.?.parent != null) child = child.parent.?;
+                                var buf: [10]u8 = undefined;
+                                const input = std.fmt.bufPrint(&buf, "{d}", .{child.call}) catch unreachable;
+                                try tape.keep(.{ .sync = true, .call = .{ .id = 0, .tool = "js.leaf", .input = input } });
+                            }
+                            const id = root.next_leaf;
+                            root.next_leaf += 1;
+                            try node.links.append(gpa, .{ .local = call.id, .id = id });
+                            break :id id;
+                        };
+                        if (leaf.id < 0x80000000 or leaf.id >= root.next_leaf) return error.InvalidSnapshot;
+                        for (loop.pending.items) |other| if (other.id == leaf.id) return error.InvalidSnapshot;
+                    }
+                    if (loop.pending.items.len == max_pending) return error.Limit;
+                    try loop.pending.append(gpa, leaf);
+                }
+                if (restoring and node.links.items.len != count) return error.InvalidSnapshot;
+            }
+        }
+
+        // A reply can clear other timers or finish an entire subtree. Drop every borrowed
+        // call whose owner went away before another host can inspect the state.
+        fn prune(loop: *Loop) void {
+            for (loop.machine.nodes.items[1..]) |node| {
+                var i = node.links.items.len;
+                while (i > 0) {
+                    i -= 1;
+                    if (node.cell.find(node.links.items[i].local) == null) _ = node.links.orderedRemove(i);
+                }
+            }
+            var i = loop.pending.items.len;
+            while (i > 0) {
+                i -= 1;
+                const to = loop.target(loop.pending.items[i].id);
+                if (to.node.cell.find(to.id) == null) _ = loop.pending.orderedRemove(i);
+            }
+        }
+
+        fn collect(loop: *Loop, node: *Sandbox.Machine.Node) Error!bool {
+            assert(node.parent != null);
+            const events = node.cell.current.events;
+            defer node.cell.current.events = &.{};
+            for (events) |event| {
+                if (event == .message) {
+                    const gpa = loop.arena.allocator();
+                    try loop.events.append(gpa, try copy(gpa, event));
+                } else if (!try node.outcome.take(event, node.job)) {
+                    node.job.stop = .{ .limited = .output_bytes };
+                    return false;
+                }
+            }
+            return true;
+        }
 
         fn gather(loop: *Loop, outcome: *Outcome, job: *Sandbox.Job, events: []const Event) Error!bool {
             const scratch = loop.arena.allocator();
@@ -1833,23 +2712,104 @@ pub const Cell = struct {
         }
     };
 
+    fn checkScript(s: *Script, value: []const u8) Error!void {
+        var arena = Arena.init(s.arena.child_allocator);
+        defer arena.deinit();
+        const parse = std.json.parseFromSliceLeaky;
+        switch (s.kind) {
+            .text => _ = parse([]const u8, arena.allocator(), value, .{}) catch return error.InvalidJson,
+            .command => _ = parse(script.Command, arena.allocator(), value, .{}) catch return error.InvalidJson,
+            .file => unreachable,
+        }
+    }
+
     fn settle(cell: *Cell, id: u32, value: []const u8, failed: bool, now: ?f64) Error!void {
+        const loop = cell.loop orelse return cell.local(id, value, failed, now);
+        if (loop.broken) return error.Closed;
+        if (loop.replies.len != 0) return error.Busy;
+        const m = &loop.machine;
+        m.root().cell = cell;
+        const to = loop.target(id);
+        if (m.flying(to.node, to.id)) return error.UnknownCall;
+        defer loop.prune();
+        if (to.node.parent == null) return cell.local(id, value, failed, now);
+        if (cell.current.status != .waiting) return error.UnknownCall;
+        try cell.runtime.owner(if (cell.recovering) &loop.job else null);
+        const child = to.node.cell;
+        const before = child.settled;
+        child.local(to.id, value, failed, now) catch |err| {
+            if (child.settled != before or child.poisoned) loop.broken = true;
+            return err;
+        };
+        errdefer loop.broken = true;
+        cell.settled += 1;
+        loop.begin();
+        // Publish completed children in delivery order, before a later sibling can win
+        // the same Promise.race. No new host work starts until the next pass.
+        var node = to.node;
+        while (node.parent) |parent| {
+            if (try loop.collect(node) and switch (node.cell.current.status) {
+                .waiting, .paused => true,
+                else => false,
+            }) break;
+            try m.end(node);
+            if (cell.recovering) cell.markRevision();
+            try m.sweep();
+            node = parent;
+        }
+        if (cell.recovering) cell.markRevision();
+    }
+
+    fn markRevision(cell: *Cell) void {
+        const shared = cell.runtime.shared;
+        shared.mutex.lockUncancelable(shared.io);
+        defer shared.mutex.unlock(shared.io);
+        cell.loop.?.job.recovery_revision = shared.revision();
+    }
+
+    fn local(cell: *Cell, id: u32, value: []const u8, failed: bool, now: ?f64) Error!void {
         try cell.runtime.check();
         if (cell.closed()) return error.Closed;
         if (cell.current.status != .waiting) return error.UnknownCall;
         const index = cell.find(id) orelse return error.UnknownCall;
+        if (cell.manual) try cell.runtime.owner(if (cell.recovering) &cell.loop.?.job else null);
+        const before = cell.settled;
+        defer if (cell.recovering and cell.settled != before) cell.markRevision();
         // The answer is copied before the engine reads it, so a failed copy settles nothing. It
         // enters the tape before the step, whose synchronous calls follow it.
         const at = if (cell.tape) |tape| tape.answers.items.len else 0;
         if (cell.tape) |tape| try keepReply(tape, cell.calls.items[index], .{ .value = value, .failed = failed, .now = now });
         errdefer if (cell.tape) |tape| {
-            _ = tape.answers.orderedRemove(at);
+            if (cell.settled == before) _ = tape.answers.orderedRemove(at);
         };
-        if (now) |time| cell.raw.advance(time);
-        const status = try cell.raw.resolve(id, value, failed);
-        cell.remove(index);
-        cell.settled += 1;
+        if (has_scripts) for (cell.scripts.items) |s| {
+            if (s.leaf.id != id) continue;
+            if (!failed) try checkScript(s, value);
+            try s.append(Script.keyOf(s.kind, s.leaf.tool, s.leaf.input), .{ .value = value, .failed = failed });
+            try cell.consume(index);
+            if (now) |time| if (cell.raw) |*raw| raw.advance(time);
+            return cell.runScript(s);
+        };
+        if (now) |time| if (cell.raw) |*raw| raw.advance(time);
+        const status = try cell.raw.?.resolve(id, value, failed);
+        try cell.consume(index);
         try cell.update(status);
+    }
+
+    // Two replies can land before the next pass. Keep the earlier report before the new
+    // one replaces its scratch space. The driver still queues calls from the pending list.
+    fn consume(cell: *Cell, index: u32) Error!void {
+        cell.settled += 1;
+        errdefer cell.poisoned = true;
+        if (cell.loop) |loop| {
+            const root = loop.machine.root();
+            if (root.seen != cell.steps and cell.current.events.len != 0) {
+                loop.begin();
+                if (!try loop.gather(&root.outcome, root.job, cell.current.events))
+                    return error.ReportLimit;
+            }
+        }
+        cell.remove(index);
     }
 
     const Reply = struct { value: []const u8, failed: bool, now: ?f64 };
@@ -1878,7 +2838,7 @@ pub const Cell = struct {
     }
 
     // Workers borrow these strings until settlement, even across intervening reports.
-    fn remember(cell: *Cell, call: Call) Error!void {
+    fn remember(cell: *Cell, call: Call) Allocator.Error!void {
         const gpa = cell.runtime.allocator;
         const name = try gpa.dupe(u8, call.tool);
         errdefer gpa.free(name);
@@ -1894,6 +2854,12 @@ pub const Cell = struct {
     }
 
     fn update(cell: *Cell, stop: backend.State) Error!void {
+        // Once the VM consumes an answer, a failed report cannot leave the old wait live.
+        errdefer {
+            cell.poisoned = true;
+            cell.current = .{ .status = .failed };
+        }
+        if (cell.adapter) |adapter| if (adapter.failure) |err| return err;
         if (cell.tape) |tape| if (tape.lost) return error.OutOfMemory;
         _ = cell.scratch.reset(.retain_capacity);
         cell.steps += 1;
@@ -1913,9 +2879,9 @@ pub const Cell = struct {
         if (report.@"error") |text| cell.current.@"error" = .from(text);
         if (stop == .done) cell.current.value = report.value;
         // The engine records a hard stop apart from the guest's exception text.
-        if (stop == .failed and cell.raw.limit != .none) {
+        if (stop == .failed and cell.raw.?.limit != .none) {
             cell.current.status = .limited;
-            cell.current.limit = if (cell.raw.limit == .fuel) .fuel else .memory_bytes;
+            cell.current.limit = if (cell.raw.?.limit == .fuel) .fuel else .memory_bytes;
             cell.current.@"error" = null;
         }
         assert(cell.current.status != .limited or cell.current.limit != null);
@@ -1923,7 +2889,7 @@ pub const Cell = struct {
 
         if (cell.recover_pending) {
             // The VM cannot enumerate waiters in the middle of an instruction.
-            if (!cell.raw.writeWaiting()) return error.InvalidReport;
+            if (!cell.raw.?.writeWaiting()) return error.InvalidReport;
             const waiting = try cell.readReport();
             for (waiting.calls) |call| try cell.remember(try call.decode());
             cell.recover_pending = false;
@@ -1966,7 +2932,7 @@ pub const Cell = struct {
     }
 
     fn readReport(cell: *Cell) Error!Report {
-        const bytes = cell.raw.report();
+        const bytes = cell.raw.?.report();
         if (bytes.len > cell.runtime.config.max_report_bytes) return error.ReportLimit;
         return std.json.parseFromSliceLeaky(Report, cell.scratch.allocator(), bytes, .{
             .allocate = .alloc_always,
@@ -2340,9 +3306,8 @@ const Driver = struct {
     const Timer = struct { token: u64, deadline: Io.Clock.Timestamp };
     const Completion = struct { token: u64, reply: Io.Cancelable!WorkReply };
 
-    fn init(gpa: Allocator, io: Io, wake: *Io.Event) Error!Driver {
-        const buffer = try gpa.alloc(Completion, max_pending);
-        return .{ .gpa = gpa, .io = io, .wake = wake, .answers = .init(buffer), .buffer = buffer };
+    fn init(gpa: Allocator, io: Io, wake: *Io.Event) Driver {
+        return .{ .gpa = gpa, .io = io, .wake = wake, .answers = .init(&.{}), .buffer = &.{} };
     }
 
     fn deinit(driver: *Driver) void {
@@ -2376,6 +3341,12 @@ const Driver = struct {
     // cancellation, so workers must run concurrently.
     fn launch(driver: *Driver, m: *Machine) (Error || Io.Cancelable)!void {
         defer m.work.clearRetainingCapacity();
+        // A host-driven wait needs no worker queue. Allocate once before any worker can
+        // publish, and never move its buffer while a worker can hold it.
+        if (driver.buffer.len == 0 and m.work.items.len != 0) {
+            driver.buffer = try driver.gpa.alloc(Completion, max_pending);
+            driver.answers = .init(driver.buffer);
+        }
         for (m.work.items) |item| switch (item.kind) {
             .timer => |delay| try driver.timers.append(driver.gpa, .{
                 .token = item.token,
@@ -2592,9 +3563,17 @@ pub const Sandbox = struct {
         const Overlaid = struct {
             path: []const u8,
             overlay: *volume.overlay.Overlay,
+            initial: u32,
             /// The store's owner of the overlay's edits, under the sandbox id and the path.
             stored: ?*stores.Owner = null,
         };
+
+        // Each revision advances monotonically. Even all 64 mounts at their u32 limit fit.
+        fn revision(self: *const Shared) ?u64 {
+            var total: u64 = if (self.tree) |*tree| tree.revision else return null;
+            for (self.overlays.items) |item| total += item.overlay.upper.revision - item.initial;
+            return total;
+        }
 
         // Each overlay keeps its edits under its own head, the sandbox id, a unit separator and the
         // mount path, so a restore finds them again.
@@ -2651,7 +3630,11 @@ pub const Sandbox = struct {
                 else => return error.Storage,
             };
             const name = try arena.dupe(u8, path);
-            self.overlays.appendAssumeCapacity(.{ .path = name, .overlay = overlay });
+            self.overlays.appendAssumeCapacity(.{
+                .path = name,
+                .overlay = overlay,
+                .initial = overlay.upper.revision,
+            });
             return overlay.backend();
         }
 
@@ -2857,6 +3840,19 @@ pub const Sandbox = struct {
         languages: Names,
         /// Custom tool names in registration order.
         tools: Names,
+
+        /// The ABI and checkpoint identity use the same effective grants in the same order.
+        pub fn write(caps: Capabilities, out: *Io.Writer) Io.Writer.Error!void {
+            try std.json.Stringify.value(.{
+                .cwd = caps.cwd,
+                .env = caps.env,
+                .languages = caps.languages,
+                .limits = .{ .fuel = caps.limits.fuel, .memoryBytes = caps.limits.memory_bytes },
+                .net = caps.net,
+                .permissions = caps.permissions,
+                .tools = caps.tools,
+            }, .{}, out);
+        }
     };
     /// Each omitted list inherits its parent. An empty list disables that category.
     pub const Scope = struct {
@@ -3260,6 +4256,7 @@ pub const Sandbox = struct {
         const text = sdk_declarations.write(scratch, .{
             .js = contains(capabilities.languages, "js"),
             .py = contains(capabilities.languages, "py"),
+            .sh = contains(capabilities.languages, "sh"),
             .fs = capabilities.permissions != null,
             .net = if (contains(capabilities.tools, "net")) capabilities.net else null,
             .tools = tools.items,
@@ -3453,6 +4450,18 @@ pub const Sandbox = struct {
         ptr: *anyopaque,
         generation: u64,
 
+        fn interpreter(self: Link, lang: script.Language) Error!CellContext {
+            if (!has_scripts) return error.CapabilityDenied;
+            const b = self.branch();
+            const shared = b.shared;
+            shared.mutex.lockUncancelable(shared.io);
+            defer shared.mutex.unlock(shared.io);
+            if (!self.valid()) return error.Closed;
+            if (b.parent != null) return error.Unsupported;
+            if (!contains(b.policy.?.grants.languages, @tagName(lang))) return error.CapabilityDenied;
+            return .{ .allocator = shared.allocator, .shared = shared, .policy = b.policy.?, .interpreter = lang };
+        }
+
         fn branch(self: Link) *Branch {
             return @ptrCast(@alignCast(self.ptr));
         }
@@ -3645,6 +4654,16 @@ pub const Sandbox = struct {
     pub const Shell = struct {
         link: Link,
 
+        /// Unknown commands wait for the host. The caller owns the cell.
+        pub fn spawn(self: Shell, source: []const u8, options: ScriptOptions) Error!Cell {
+            return Cell.spawnScript(try self.link.interpreter(.sh), source, options);
+        }
+
+        /// Recover a shell wait without running the script or any command.
+        pub fn restoreCheckpoint(self: Shell, bytes: []const u8, replies: []const Cell.Delivery) Error!Cell {
+            return Checkpoint.restore(try self.link.interpreter(.sh), bytes, replies);
+        }
+
         pub const ScriptError = Admission || error{Syntax};
         /// A finished script. Both streams borrow from the result until deinit.
         pub const Result = struct {
@@ -3695,6 +4714,16 @@ pub const Sandbox = struct {
     /// Sources run on the view's private files, with its file grants, fuel and memory.
     pub const Python = struct {
         link: Link,
+
+        /// Python calls tools by name and exchanges text. The caller owns the cell.
+        pub fn spawn(self: Python, source: []const u8, options: ScriptOptions) Error!Cell {
+            return Cell.spawnScript(try self.link.interpreter(.py), source, options);
+        }
+
+        /// Recover a Python wait without running the script or any tool.
+        pub fn restoreCheckpoint(self: Python, bytes: []const u8, replies: []const Cell.Delivery) Error!Cell {
+            return Checkpoint.restore(try self.link.interpreter(.py), bytes, replies);
+        }
 
         pub const Input = struct {
             /// The bytes `sys.stdin` reads.
@@ -3909,9 +4938,29 @@ pub const Sandbox = struct {
             owner.mutex.lockUncancelable(owner.io);
             defer owner.mutex.unlock(owner.io);
             const overlay = try self.overlayOf(mount, .mkdir);
+            if (edits.version) |expected| {
+                var arena = Arena.init(owner.allocator);
+                defer arena.deinit();
+                const version = overlay.lowerVersion(arena.allocator()) catch |err| {
+                    attempted(overlay, err == error.Pending);
+                    return err;
+                };
+                if (version == null or !std.mem.eql(u8, version.?, expected)) {
+                    attempted(overlay, false);
+                    return error.Mismatch;
+                }
+            }
+            const before = owner.revision();
             const result = overlay.applyChanges(edits);
             attempted(overlay, if (result) |_| false else |err| err == error.Pending);
-            return result;
+            try result;
+            // Only the sole driver of this view can adopt a versioned Hand edit. An
+            // unrelated write or a partial apply must still invalidate the checkpoint.
+            if (edits.version == null or owner.active.first != owner.active.last) return;
+            const node = owner.active.first orelse return;
+            const run: *Job = @alignCast(@fieldParentPtr("node", node));
+            if (run.policy == b.policy and run.recovery_revision == before)
+                run.recovery_revision = owner.revision();
         }
 
         /// Runs each read-only mount's `prepare`, so a repository pins its commit, loads its
@@ -4384,6 +5433,7 @@ pub const Sandbox = struct {
 
         /// The caller owns the manual cell. The machine and grants must outlive it.
         pub fn spawn(self: *const JavaScript, source: []const u8, options: Options) Error!Cell {
+            try self.session.runtime.owner(null);
             if (options.answers.len != 0 and options.deterministic == null) return error.Limit;
             // A sync answer's value reaches the guest as is, so it must be JSON.
             for (options.answers) |answer| if (answer.sync) {
@@ -4404,6 +5454,7 @@ pub const Sandbox = struct {
                 .timers = options.timers,
             });
             errdefer cell.deinit();
+            cell.manual = true;
             if (options.answers.len != 0) try cell.replay();
             return cell;
         }
@@ -4418,7 +5469,15 @@ pub const Sandbox = struct {
 
         /// Restore with a heap size and tighter budgets within the runtime's ceilings.
         pub fn restoreWith(self: *const JavaScript, snapshot: []const u8, limits: Limits) Error!Cell {
-            return self.session.runtime.thaw(snapshot, false, limits);
+            var cell = try self.session.runtime.thaw(snapshot, false, limits);
+            cell.manual = true;
+            return cell;
+        }
+
+        /// The first `next` delivers journaled replies in order, or returns the saved wait
+        /// without repeating its events. Changes to the workspace or grants refuse it.
+        pub fn restoreCheckpoint(self: *const JavaScript, bytes: []const u8, replies: []const Cell.Delivery) Error!Cell {
+            return Checkpoint.restore(self.session.runtime, bytes, replies);
         }
     };
 
@@ -4505,6 +5564,8 @@ pub const Sandbox = struct {
     // Link a wait only while its driver's wake address remains stable. Close takes the same lock.
     const Job = struct {
         shared: *Shared,
+        /// The workspace at restore, advanced only under the file lock.
+        recovery_revision: ?u64 = null,
         session: ?*Session = null,
         policy: *const Policy,
         actions: bool = true,
@@ -4606,7 +5667,7 @@ pub const Sandbox = struct {
                 .names = names,
                 .policy = self.policy,
             }) catch return error.OutOfMemory;
-            try cell.update(cell.raw.startWithLanguage(init.written(), source, language));
+            try cell.update(cell.raw.?.startWithLanguage(init.written(), source, language));
         }
 
         fn attach(self: *Job, wake: *Io.Event) void {
@@ -4994,11 +6055,32 @@ pub const Sandbox = struct {
             broken: bool = false,
             /// Admitted calls not yet dispatched, in report order.
             queued: std.ArrayList(u32) = .empty,
+            links: std.ArrayList(Checkpoint.Link) = .empty,
             child: ?*Child = null,
         };
 
         // A nested run owns its job, policy, cell and request copies.
-        const Child = struct { arena: Arena, policy: Policy, job: Job, cell: Cell };
+        const Child = struct {
+            arena: Arena,
+            policy: Policy,
+            job: Job,
+            cell: Cell,
+
+            fn restore(child: *Child, saved: *const Checkpoint) Error!void {
+                const limits = child.policy.grants.limits;
+                const fuel = saved.loan orelse return error.InvalidSnapshot;
+                if (fuel > limits.fuel or saved.memory > limits.memory_bytes) return error.InvalidSnapshot;
+                child.cell = try saved.open(.{
+                    .allocator = child.job.shared.allocator,
+                    .shared = child.job.shared,
+                    .policy = &child.policy,
+                });
+                errdefer child.cell.deinit();
+                const raw = &child.cell.raw.?;
+                try raw.rejoin(child.policy.parent_tree.?, limits.memory_bytes, fuel);
+                child.job.meter.tree = raw.tree;
+            }
+        };
 
         const Flight = struct {
             token: u64,
@@ -5150,6 +6232,7 @@ pub const Sandbox = struct {
         fn destroy(m: *Machine, node: *Node) void {
             const gpa = m.shared.allocator;
             node.queued.deinit(gpa);
+            node.links.deinit(gpa);
             node.outcome.deinit();
             if (node.child) |child| {
                 child.cell.deinit();
@@ -5239,6 +6322,7 @@ pub const Sandbox = struct {
             assert(node.parent != null);
             if (node.done) return;
             node.job.stop = switch (err) {
+                error.Storage, error.OwnershipLost, error.Uncertain, error.Corrupt, error.StaleSnapshot => return err,
                 error.Closed => .cancelled,
                 error.ReportLimit => .{ .limited = .output_bytes },
                 else => null,
@@ -5279,7 +6363,7 @@ pub const Sandbox = struct {
             }
             // The next loop never lends the cell's budget, since a lending cell cannot snapshot.
             const lends = m.loop == null or node.parent != null;
-            if (lends and job.meter.tree == null) job.meter.tree = try cell.raw.share();
+            if (lends and job.meter.tree == null) job.meter.tree = try cell.raw.?.share();
             try m.queue(node);
             try m.dispatch(node);
             return true;
@@ -5289,7 +6373,10 @@ pub const Sandbox = struct {
         fn deliver(m: *Machine, node: *Node) (Error || Io.Cancelable)!bool {
             const job = node.job;
             const events = node.cell.current.events;
-            if (node.parent == null) if (m.loop) |loop| return loop.gather(&node.outcome, job, events);
+            if (m.loop) |loop| {
+                if (node.parent == null) return loop.gather(&node.outcome, job, events);
+                if (node.cell.manual) return loop.collect(node);
+            }
             const gpa = m.shared.allocator;
             for (events) |event| {
                 if (event == .call) {
@@ -5307,14 +6394,14 @@ pub const Sandbox = struct {
             return true;
         }
 
-        // A `next` loop's root reads every pending call, since a restored cell reports none.
+        // A restored wait has no call events. Manual nodes dispatch from the live list.
         fn queue(m: *Machine, node: *Node) Error!void {
             const gpa = m.shared.allocator;
             for (m.flights.items) |*flight| {
                 if (flight.node != node or flight.kind != .timer) continue;
                 if (node.cell.find(flight.id) == null) flight.node = null;
             }
-            if (node.parent != null or m.loop == null) return;
+            if (m.loop == null or (node.parent != null and !node.cell.manual)) return;
             for (node.cell.calls.items) |call| {
                 if (m.flying(node, call.id)) continue;
                 if (std.mem.indexOfScalar(u32, node.queued.items, call.id) != null) continue;
@@ -5334,7 +6421,7 @@ pub const Sandbox = struct {
         fn dispatch(m: *Machine, node: *Node) (Error || Io.Cancelable)!void {
             const job = node.job;
             const cell = node.cell;
-            const owner = node.parent == null and m.loop != null;
+            const owner = m.loop != null and (node.parent == null or cell.manual);
             while (node.queued.items.len != 0) {
                 const id = node.queued.orderedRemove(0);
                 const index = cell.find(id) orelse continue;
@@ -5344,8 +6431,26 @@ pub const Sandbox = struct {
                     try m.issue(node, id, .timer, .{ .timer = delay });
                     continue;
                 }
+                if (owner and cell.manual and cell.raw != null and id < 0x80000000) {
+                    if (Script.languageOf(call)) |lang| {
+                        if (contains(job.policy.grants.languages, @tagName(lang))) {
+                            if (!job.charge(call.input.len, true)) {
+                                job.stop = .{ .limited = .operations };
+                                return m.end(node);
+                            }
+                            return cell.enter(index, lang);
+                        }
+                    }
+                }
                 const route = job.action(call) orelse {
-                    if (owner or !cell.raw.session) continue;
+                    // A child cannot route a withheld grant to the Brain as a new tool.
+                    if (owner and node.parent != null and (m.root().job.action(call) != null or
+                        (Script.languageOf(call) != null and call.id < 0x80000000)))
+                    {
+                        job.stop = .{ .denied = call.tool };
+                        return m.end(node);
+                    }
+                    if (owner or !cell.raw.?.session) continue;
                     const gpa = m.shared.allocator;
                     const message = try gpa.print("Unknown tool: {s}", .{call.tool});
                     defer gpa.free(message);
@@ -5358,7 +6463,7 @@ pub const Sandbox = struct {
                         try m.wait(node, call, null);
                         break :blk true;
                     },
-                    .exec => try m.spawn(node, call),
+                    .exec => try m.spawn(node, call, null),
                     .python => try m.python(node, call),
                     .net => try m.fetch(node, call),
                     .custom => |handler| try m.tool(node, call, handler),
@@ -5367,13 +6472,13 @@ pub const Sandbox = struct {
             }
         }
 
-        fn answer(m: *Machine, node: *Node, id: u32, reply: Answer) (Error || Io.Cancelable)!void {
+        fn answer(m: *Machine, node: *Node, id: u32, reply: Answer) Error!void {
             const result = switch (reply) {
                 .value => |value| node.cell.resolve(.{ .id = id, .value = value }),
                 .message => |message| node.cell.reject(.{ .id = id, .message = message }),
             };
             result catch |err| {
-                if (node.parent == null) return err;
+                if (node.parent == null or node.cell.manual) return err;
                 try m.fail(node, err);
             };
         }
@@ -5387,6 +6492,7 @@ pub const Sandbox = struct {
                 m.shared.acquire(job.policy) catch |err| break :result Job.refusal(err);
                 defer m.shared.release();
                 const bytes = job.files(op, call.input) catch |err| switch (err) {
+                    error.Storage, error.OwnershipLost, error.Uncertain, error.Corrupt => |failure| return failure,
                     error.Pending => {
                         try m.wait(node, call, op);
                         return true;
@@ -5466,12 +6572,13 @@ pub const Sandbox = struct {
         }
 
         // A nested `js.exec` runs as a child job. Its host calls reach the owner like the root's.
-        fn spawn(m: *Machine, node: *Node, call: Call) (Error || Io.Cancelable)!bool {
+        fn spawn(m: *Machine, node: *Node, call: Call, frame: ?*const Checkpoint) (Error || Io.Cancelable)!bool {
             const gpa = m.shared.allocator;
             const parent = node.job;
             var arena = Arena.init(gpa);
             const request = parent.requestFor(arena.allocator(), call.input) catch |err| {
                 arena.deinit();
+                if (frame != null) return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidSnapshot;
                 try m.answer(node, call.id, Job.refusal(err));
                 return true;
             };
@@ -5490,27 +6597,34 @@ pub const Sandbox = struct {
                 .policy = &child.policy,
                 .inputs = .{ .context = request.context, .bytes = request.bytes },
             };
-            const ending = child.job.open(request.source, &child.cell) catch |err| {
+            var adopted = false;
+            defer if (!adopted) {
                 child.arena.deinit();
                 gpa.destroy(child);
-                if (err == error.Canceled) return error.Canceled;
-                try m.answer(node, call.id, Job.refusal(err));
-                return true;
             };
-            if (ending) |stop| {
-                child.arena.deinit();
-                gpa.destroy(child);
-                var stopped: Outcome = .stopped(gpa, stop);
-                defer stopped.deinit();
-                try m.respond(node, call.id, &stopped);
-                return true;
+            if (frame) |saved| {
+                try child.restore(saved);
+            } else {
+                const ending = child.job.open(request.source, &child.cell) catch |err| {
+                    switch (err) {
+                        error.Canceled, error.Storage, error.Uncertain, error.Corrupt, error.OwnershipLost => |e| return e,
+                        else => try m.answer(node, call.id, Job.refusal(err)),
+                    }
+                    return true;
+                };
+                if (ending) |stop| {
+                    var stopped: Outcome = .stopped(gpa, stop);
+                    defer stopped.deinit();
+                    try m.respond(node, call.id, &stopped);
+                    return true;
+                }
+                child.cell.manual = m.loop != null and node.cell.manual;
+                child.cell.timers = node.cell.timers;
             }
-            const kid = gpa.create(Node) catch |err| {
-                child.cell.deinit();
-                child.arena.deinit();
-                gpa.destroy(child);
-                return err;
-            };
+            errdefer if (!adopted) child.cell.deinit();
+            try m.nodes.ensureUnusedCapacity(gpa, 1);
+            try m.flights.ensureUnusedCapacity(gpa, 1);
+            const kid = try gpa.create(Node);
             kid.* = .{
                 .job = &child.job,
                 .cell = &child.cell,
@@ -5519,21 +6633,16 @@ pub const Sandbox = struct {
                 .call = call.id,
                 .child = child,
             };
-            m.nodes.append(gpa, kid) catch |err| {
-                m.destroy(kid);
-                return err;
-            };
+            m.nodes.appendAssumeCapacity(kid);
             const flight: Flight = .{ .token = m.nextToken(), .node = node, .id = call.id, .kind = .{ .child = kid } };
-            m.flights.append(gpa, flight) catch |err| {
-                _ = m.nodes.pop();
-                m.destroy(kid);
-                return err;
-            };
+            m.flights.appendAssumeCapacity(flight);
+            adopted = true;
+            if (frame) |saved| try saved.recover(kid);
             return false;
         }
 
         // The parent reads the child's result in JavaScript's spelling, charged as a reply.
-        fn respond(m: *Machine, node: *Node, id: u32, outcome: *const Outcome) (Error || Io.Cancelable)!void {
+        fn respond(m: *Machine, node: *Node, id: u32, outcome: *const Outcome) Error!void {
             var encoded = Io.Writer.Allocating.init(m.shared.allocator);
             defer encoded.deinit();
             outcome.write(&encoded.writer) catch return error.OutOfMemory;
@@ -5560,7 +6669,7 @@ pub const Sandbox = struct {
         }
 
         // Cancel the children of ended jobs, then answer each live parent and free the child.
-        fn sweep(m: *Machine) (Error || Io.Cancelable)!void {
+        fn sweep(m: *Machine) Error!void {
             for (m.nodes.items[1..]) |node| {
                 if (node.done or !node.parent.?.done) continue;
                 node.job.stop = .cancelled;

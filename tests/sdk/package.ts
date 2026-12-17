@@ -31,6 +31,7 @@ function run(source: string) {
 }
 
 run('bindings/ts/examples/basic.ts')
+run('bindings/ts/examples/checkpoint.ts')
 run('bindings/ts/examples/declarations.ts')
 run('bindings/ts/examples/deterministic.ts')
 run('bindings/ts/examples/loop.ts')
@@ -38,6 +39,7 @@ run('bindings/ts/examples/replay.ts')
 run('bindings/ts/examples/inputs.ts')
 run('bindings/ts/examples/network.ts')
 run('bindings/ts/examples/shell.ts')
+run('bindings/ts/examples/shipping.ts')
 run('bindings/ts/examples/images.ts')
 run('bindings/ts/examples/os.ts')
 run('bindings/ts/examples/prefetch.ts')

@@ -25,6 +25,8 @@ pub fn main(init: std.process.Init) !void {
         return admission(init.gpa, box, args[2], args[3]);
     var stdin = std.Io.File.stdin().readerStreaming(init.io, &.{});
     const input = try stdin.interface.allocRemaining(arena, .limited(8 << 20));
+    if (args.len == 4 and std.mem.eql(u8, args[1], "--manual"))
+        return manual(init, args[2], args[3], input);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--loop")) return loop(init, box, args[2], input);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--replay")) return replay(init, box, args[2], input);
     if (args.len == 4) {
@@ -80,9 +82,52 @@ pub fn main(init: std.process.Init) !void {
     try out.flush();
 }
 
+fn manual(init: std.process.Init, lang: []const u8, source: []const u8, saved: []const u8) !void {
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{}), sdk.sh(), sdk.python() },
+    });
+    defer box.deinit();
+    const language = std.meta.stringToEnum(enum { js, sh, py }, lang) orelse return error.Unexpected;
+    var cell = switch (language) {
+        inline else => |tag| blk: {
+            const runner = @field(box, @tagName(tag));
+            if (saved.len == 0) break :blk try runner.spawn(source, .{});
+            break :blk try runner.restoreCheckpoint(saved, &.{});
+        },
+    };
+    defer cell.deinit();
+    const wait = (try cell.next()) orelse return error.Unexpected;
+    try std.testing.expectEqual(1, wait.pending.len);
+    const call = wait.pending[0];
+    const out = std.Io.File.stdout();
+    if (saved.len == 0) {
+        try out.writeStreamingAll(init.io, call.tool);
+        try out.writeStreamingAll(init.io, "\n");
+        const bytes = try cell.checkpoint();
+        defer init.gpa.free(bytes);
+        return out.writeStreamingAll(init.io, bytes);
+    }
+    try std.testing.expectEqual(0, wait.events.len);
+    try std.testing.expectError(error.UnknownCall, cell.reject(.{ .id = call.id + 1, .message = "late" }));
+    try cell.resolve(.{ .id = call.id, .value = if (language == .sh)
+        \\{"status":1,"stderr":"late\n"}
+    else
+        "\"7\"" });
+    try std.testing.expect(try cell.next() == null);
+    var result = try cell.result(null);
+    defer result.deinit();
+    try out.writeStreamingAll(init.io, result.value orelse return error.Unexpected);
+}
+
 // Start a cell with `next` and checkpoint it, or restore one and answer each pass with 42.
 fn loop(init: std.process.Init, box: sdk.Sandbox, source: []const u8, input: []const u8) !void {
-    var cell = if (input.len == 0) try box.js.spawn(source, .{}) else try box.js.restore(input);
+    var cell = if (input.len == 0)
+        try box.js.spawn(source, .{})
+    else
+        try box.js.restoreCheckpoint(input, &.{
+            .{ .reject = .{ .id = 3, .message = "late" } },
+            .{ .resolve = .{ .id = 2, .value = "42" } },
+        });
     defer cell.deinit();
     var buffer: [4096]u8 = undefined;
     var stdout = std.Io.File.stdout().writerStreaming(init.io, &buffer);
@@ -91,7 +136,9 @@ fn loop(init: std.process.Init, box: sdk.Sandbox, source: []const u8, input: []c
         try describe(state, out);
         if (input.len == 0) {
             try out.writeByte('\n');
-            try cell.snapshot(out);
+            const bytes = try cell.checkpoint();
+            defer init.gpa.free(bytes);
+            try out.writeAll(bytes);
             return out.flush();
         }
         try cell.resolve(.{ .id = state.pending[0].id, .value = "42" });

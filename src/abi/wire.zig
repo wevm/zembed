@@ -314,16 +314,21 @@ pub fn parseExec(arena: Allocator, text: []const u8) !Sandbox.Exec {
 }
 
 const CellLimits = struct { memoryBytes: ?u64 = null, maxChecks: ?u64 = null, slice: ?u64 = null };
+/// Both start and restore accept exactly these language names on the wire.
+pub const Language = enum { js, sh, py };
 const SpawnJson = struct {
+    language: []const u8 = "js",
+    stdin: ?[]const u8 = null,
+    argv: ?[]const []const u8 = null,
     allTools: ?Value = null,
     context: ?Value = null,
     bytes: ?Value = null,
     deterministic: ?struct { seed: u64, startedAt: f64 } = null,
     typescript: ?bool = null,
-    limits: CellLimits = .{},
+    limits: ?CellLimits = null,
     stored: ?Value = null,
     storageBytes: ?u32 = null,
-    timers: []const u8 = "auto",
+    timers: ?[]const u8 = null,
     answers: []const Value = &.{},
 };
 
@@ -341,23 +346,43 @@ fn storedValues(arena: Allocator, value: ?Value) ![]const sdk.Stored {
     return result;
 }
 
-/// Parse `zembed_sandbox_spawn` options.
-pub fn parseSpawn(arena: Allocator, text: []const u8) !sdk.Options {
+/// Start a manual cell with the selected interpreter and the common answer journal.
+pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []const u8) !sdk.Cell {
     const json = try parseOr(SpawnJson, arena, text);
     const answers = try arena.alloc(sdk.Cell.Answered, json.answers.len);
     for (json.answers, answers) |item, *answer| answer.* = try parseAnswer(arena, item);
-    return .{
+    const seed: ?sdk.Deterministic = if (json.deterministic) |d|
+        .{ .seed = d.seed, .started_at = d.startedAt }
+    else
+        null;
+    const language = std.meta.stringToEnum(Language, json.language) orelse return error.Unsupported;
+    if (language != .js) {
+        if (json.allTools != null or json.context != null or json.bytes != null or
+            json.typescript != null or json.limits != null or json.stored != null or
+            json.storageBytes != null or json.timers != null) return error.Unsupported;
+        const options: sdk.ScriptOptions = .{
+            .deterministic = seed,
+            .answers = answers,
+            .stdin = json.stdin orelse "",
+            .argv = json.argv orelse &.{},
+        };
+        if (language == .sh) return box.sh.spawn(source, options);
+        return box.py.spawn(source, options);
+    }
+    if (json.stdin != null or json.argv != null) return error.Unsupported;
+    const limits = json.limits orelse CellLimits{};
+    return box.js.spawn(source, .{
         .all_tools = try context(arena, json.allTools) orelse "[]",
         .context = try context(arena, json.context),
         .bytes = try handles(arena, json.bytes),
-        .deterministic = if (json.deterministic) |d| .{ .seed = d.seed, .started_at = d.startedAt } else null,
+        .deterministic = seed,
         .typescript = json.typescript,
-        .limits = .{ .memory_bytes = json.limits.memoryBytes, .max_checks = json.limits.maxChecks, .slice = json.limits.slice },
+        .limits = .{ .memory_bytes = limits.memoryBytes, .max_checks = limits.maxChecks, .slice = limits.slice },
         .stored = try storedValues(arena, json.stored),
         .storage_bytes = json.storageBytes,
-        .timers = if (std.mem.eql(u8, json.timers, "manual")) .manual else .auto,
+        .timers = if (std.mem.eql(u8, json.timers orelse "auto", "manual")) .manual else .auto,
         .answers = answers,
-    };
+    });
 }
 
 fn field(object: std.json.ObjectMap, key: []const u8) !Value {
@@ -383,17 +408,28 @@ fn parseAnswer(arena: Allocator, item: Value) !sdk.Cell.Answered {
     if (std.mem.eql(u8, kind.string, "clock")) return .{ .clock = try readings(arena, try field(object, "value")) };
     const id = try field(call.object, "id");
     if (id != .integer) return error.InvalidJson;
-    var answer: sdk.Cell.Answered = .{ .call = if (std.mem.eql(u8, kind.string, "timer")) .{
-        .id = @intCast(id.integer),
-        .tool = "setTimeout",
-        .input = "null",
-        .timer_ms = @intFromFloat(try number(try field(call.object, "delayMs"))),
-    } else .{
-        .id = @intCast(id.integer),
-        .tool = (try field(call.object, "name")).string,
-        .input = try std.json.Stringify.valueAlloc(arena, try field(call.object, "input"), .{}),
-        .omitted = call.object.get("omitted") != null,
-    } };
+    const key = std.math.cast(u32, id.integer) orelse return error.InvalidJson;
+    var answer: sdk.Cell.Answered = .{};
+    if (std.mem.eql(u8, kind.string, "timer")) {
+        const ms = try field(call.object, "delayMs");
+        if (ms != .integer) return error.InvalidJson;
+        answer.call = .{
+            .id = key,
+            .tool = "setTimeout",
+            .input = "null",
+            .timer_ms = std.math.cast(u32, ms.integer) orelse return error.InvalidJson,
+        };
+    } else {
+        if (!std.mem.eql(u8, kind.string, "tool")) return error.InvalidJson;
+        const name = try field(call.object, "name");
+        if (name != .string) return error.InvalidJson;
+        answer.call = .{
+            .id = key,
+            .tool = name.string,
+            .input = try std.json.Stringify.valueAlloc(arena, try field(call.object, "input"), .{}),
+            .omitted = call.object.get("omitted") != null,
+        };
+    }
     if (object.get("message")) |message| {
         if (message != .string) return error.InvalidJson;
         answer.message = message.string;
@@ -416,6 +452,32 @@ fn readings(arena: Allocator, value: Value) ![]const sdk.Cell.Reading {
         reading.* = .{ .ms = try number(item.array.items[0]), .count = @intCast(count.integer) };
     }
     return run;
+}
+
+/// A recovery suffix contains replies to existing calls, never replay inputs or new calls.
+pub fn deliveries(arena: Allocator, text: []const u8) ![]const sdk.Cell.Delivery {
+    if (text.len == 0) return &.{};
+    const list = std.json.parseFromSliceLeaky(Value, arena, text, parse_options) catch |err|
+        return if (err == error.OutOfMemory) error.OutOfMemory else error.InvalidJson;
+    if (list != .array) return error.InvalidJson;
+    const result = try arena.alloc(sdk.Cell.Delivery, list.array.items.len);
+    for (list.array.items, result) |item, *entry| {
+        if (item != .object) return error.InvalidJson;
+        const object = item.object;
+        const key = try field(object, "id");
+        if (key != .integer) return error.InvalidJson;
+        const id = std.math.cast(u32, key.integer) orelse return error.InvalidJson;
+        const now = if (object.get("now")) |time| try number(time) else null;
+        if (object.count() != 2 + @as(u32, @intFromBool(now != null))) return error.InvalidJson;
+        if (object.get("message")) |message| {
+            if (message != .string) return error.InvalidJson;
+            entry.* = .{ .reject = .{ .id = id, .message = message.string, .now = now } };
+        } else {
+            const value = try std.json.Stringify.valueAlloc(arena, try field(object, "value"), .{});
+            entry.* = .{ .resolve = .{ .id = id, .value = value, .now = now } };
+        }
+    }
+    return result;
 }
 
 const RestoreJson = struct { limits: CellLimits = .{} };

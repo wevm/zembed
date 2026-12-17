@@ -473,15 +473,7 @@ export fn zembed_sandbox_capabilities(handle: *Handle, out: *Buf) i32 {
     const caps = if (handle.view) |v| v.capabilities else handle.box.sandbox.capabilities;
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
-    std.json.Stringify.value(.{
-        .cwd = caps.cwd,
-        .env = caps.env,
-        .languages = caps.languages,
-        .limits = .{ .fuel = caps.limits.fuel, .memoryBytes = caps.limits.memory_bytes },
-        .net = caps.net,
-        .permissions = caps.permissions,
-        .tools = caps.tools,
-    }, .{}, &writer.writer) catch return comptime index("OutOfMemory");
+    caps.write(&writer.writer) catch return comptime index("OutOfMemory");
     return written(&writer, out);
 }
 
@@ -612,11 +604,7 @@ export fn zembed_sandbox_spawn(handle: *Handle, source: Str, options: Str, out: 
     const box = handle.box;
     if (handle.view != null) return comptime index("Unsupported");
     const job = newJob(box) catch return comptime index("OutOfMemory");
-    const spawn = wire.parseSpawn(job.arena.allocator(), options.slice()) catch |err| {
-        dropJob(job);
-        return status(err);
-    };
-    const cell = box.sandbox.js.spawn(source.slice(), spawn) catch |err| {
+    const cell = wire.spawn(&box.sandbox, job.arena.allocator(), source.slice(), options.slice()) catch |err| {
         dropJob(job);
         return status(err);
     };
@@ -635,6 +623,35 @@ export fn zembed_sandbox_restore(handle: *Handle, snapshot: Str, options: Str, o
         return status(err);
     };
     const cell = box.sandbox.js.restoreWith(snapshot.slice(), limits) catch |err| {
+        dropJob(job);
+        return status(err);
+    };
+    job.kind = .{ .cell = cell };
+    out.* = job;
+    return 0;
+}
+
+export fn zembed_sandbox_restore_checkpoint(
+    handle: *Handle,
+    language: Str,
+    bytes: Str,
+    replies: Str,
+    out: *?*Job,
+) i32 {
+    out.* = null;
+    if (handle.view != null) return comptime index("Unsupported");
+    const lang = std.meta.stringToEnum(wire.Language, language.slice()) orelse
+        return comptime index("Unsupported");
+    var arena = Arena.init(gpa);
+    defer arena.deinit();
+    const queued = wire.deliveries(arena.allocator(), replies.slice()) catch |err| return status(err);
+    const job = newJob(handle.box) catch return comptime index("OutOfMemory");
+    const sandbox = &handle.box.sandbox;
+    const cell = switch (lang) {
+        .js => sandbox.js.restoreCheckpoint(bytes.slice(), queued),
+        .sh => sandbox.sh.restoreCheckpoint(bytes.slice(), queued),
+        .py => sandbox.py.restoreCheckpoint(bytes.slice(), queued),
+    } catch |err| {
         dropJob(job);
         return status(err);
     };
@@ -947,6 +964,11 @@ export fn zembed_job_proceed(job: *Job) i32 {
     return 0;
 }
 
+export fn zembed_job_checkpoint(job: *Job, out: *Buf) i32 {
+    if (job.kind != .cell) return comptime index("Unsupported");
+    return give(job.kind.cell.checkpoint() catch |err| return status(err), out);
+}
+
 export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
@@ -962,6 +984,8 @@ export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
         return comptime index("NotPaused");
     // A call the host still runs would answer into a cell the snapshot no longer holds.
     if (cell.busy()) return comptime index("Busy");
+    if (cell.raw == null or cell.scripts.items.len != 0) return comptime index("Unsupported");
+    if (cell.loop) |loop| if (loop.machine.nodes.items.len > 1) return comptime index("Unsupported");
     cell.snapshot(&writer.writer) catch return comptime index("Limit");
     return snapshotted(&writer, out);
 }

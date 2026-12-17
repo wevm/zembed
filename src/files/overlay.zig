@@ -133,8 +133,13 @@ pub const Overlay = struct {
         };
     }
 
-    // The backend's revision, owned by `arena`. A backend that names none returns null.
-    fn lowerVersion(self: *Overlay, arena: Allocator) (Failure || Allocator.Error)!?Bytes {
+    /// Check the two private roots before installing a checkpoint's edits.
+    pub fn validUpper(upper: *const volume.Volume) bool {
+        return upper.dirs.contains(files_root) and upper.dirs.contains(whiteout_root);
+    }
+
+    /// The backend's revision, owned by `arena`. A backend that names none returns null.
+    pub fn lowerVersion(self: *Overlay, arena: Allocator) (Failure || Allocator.Error)!?Bytes {
         const version = self.lower.version orelse return null;
         var out: std.Io.Writer.Allocating = .init(arena);
         version(self.lower.context, &out.writer) catch |err| switch (err) {

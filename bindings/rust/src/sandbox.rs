@@ -1133,12 +1133,71 @@ pub struct ShellResult {
     pub stderr: String,
 }
 
+/// Inputs for a manual shell or Python cell.
+#[derive(Debug, Default)]
+pub struct ScriptOptions {
+    /// Arguments after the source, including the shell's `$0`.
+    pub argv: Vec<String>,
+    /// Standard input for the script.
+    pub stdin: String,
+    /// Record tool replies and file observations for replay.
+    pub deterministic: Option<crate::Deterministic>,
+    /// Replies to replay before the first wait.
+    pub answers: Vec<crate::Answer>,
+}
+
+impl ScriptOptions {
+    fn json(self, language: &str) -> String {
+        let seed = self.deterministic.map(|d| {
+            serde_json::json!({
+                "seed": d.seed, "startedAt": d.started_at,
+            })
+        });
+        serde_json::json!({
+            "language": language, "argv": self.argv, "stdin": self.stdin,
+            "deterministic": seed, "answers": self.answers,
+        })
+        .to_string()
+    }
+}
+
 /// The shell of one view.
 pub struct Shell {
     handle: Arc<Handle>,
+    shared: Arc<Shared>,
 }
 
 impl Shell {
+    /// Run until a command needs a host reply.
+    ///
+    /// # Errors
+    /// Returns a core error on refusal or allocation failure.
+    pub fn spawn(&self, source: &str) -> Result<crate::Cell, Error> {
+        self.spawn_with(source, ScriptOptions::default())
+    }
+
+    /// Start a script with explicit inputs and replay options.
+    ///
+    /// # Errors
+    /// Returns a core error on refusal, divergence or allocation failure.
+    pub fn spawn_with(&self, source: &str, options: ScriptOptions) -> Result<crate::Cell, Error> {
+        let job = self.handle.spawn(source, &options.json("sh"))?;
+        crate::Cell::new(job, Arc::clone(&self.shared))
+    }
+
+    /// Resume the saved shell wait without running commands.
+    ///
+    /// # Errors
+    /// Returns a core error for damaged or stale checkpoints.
+    pub fn restore_checkpoint(
+        &self,
+        bytes: &[u8],
+        replies: &[crate::Reply],
+    ) -> Result<crate::Cell, Error> {
+        let job = self.handle.restore_checkpoint("sh", bytes, replies)?;
+        crate::Cell::new(job, Arc::clone(&self.shared))
+    }
+
     /// Run one script on the view's files. The shell runs its utilities in the sandbox and
     /// never starts a host program.
     ///
@@ -1204,9 +1263,40 @@ impl PythonOptions {
 /// Python on one view.
 pub struct Python {
     handle: Arc<Handle>,
+    shared: Arc<Shared>,
 }
 
 impl Python {
+    /// Run until a Python tool needs a host reply.
+    ///
+    /// # Errors
+    /// Returns a core error on refusal or allocation failure.
+    pub fn spawn(&self, source: &str) -> Result<crate::Cell, Error> {
+        self.spawn_with(source, ScriptOptions::default())
+    }
+
+    /// Start Python with explicit inputs and replay options.
+    ///
+    /// # Errors
+    /// Returns a core error on refusal, divergence or allocation failure.
+    pub fn spawn_with(&self, source: &str, options: ScriptOptions) -> Result<crate::Cell, Error> {
+        let job = self.handle.spawn(source, &options.json("py"))?;
+        crate::Cell::new(job, Arc::clone(&self.shared))
+    }
+
+    /// Resume the saved Python wait without running tools.
+    ///
+    /// # Errors
+    /// Returns a core error for damaged or stale checkpoints.
+    pub fn restore_checkpoint(
+        &self,
+        bytes: &[u8],
+        replies: &[crate::Reply],
+    ) -> Result<crate::Cell, Error> {
+        let job = self.handle.restore_checkpoint("py", bytes, replies)?;
+        crate::Cell::new(job, Arc::clone(&self.shared))
+    }
+
     /// Run a source to its end as `python -c` runs it, with the view's file grants, fuel and
     /// memory. A path outside the grants raises `PermissionError` in the source.
     ///
@@ -1288,9 +1378,11 @@ impl View {
             },
             py: Python {
                 handle: Arc::clone(&handle),
+                shared: Arc::clone(&shared),
             },
             sh: Shell {
                 handle: Arc::clone(&handle),
+                shared: Arc::clone(&shared),
             },
             capabilities: capabilities(&handle.capabilities()),
             shared,

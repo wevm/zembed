@@ -13,6 +13,7 @@ let package = Package(
     // The transcript host of tests/sdk/parity.ts, which no product exports.
     .executableTarget(name: "Parity", dependencies: ["Zembed"], path: "Tests/Parity"),
     .executableTarget(name: "Cell", dependencies: ["Zembed"], path: "Examples/Cell"),
+    .executableTarget(name: "Checkpoint", dependencies: ["Zembed"], path: "Examples/Checkpoint"),
     .executableTarget(name: "Declarations", dependencies: ["Zembed"], path: "Examples/Declarations"),
     .executableTarget(name: "Defaults", dependencies: ["Zembed"], path: "Examples/Defaults"),
     .executableTarget(name: "Deterministic", dependencies: ["Zembed"], path: "Examples/Deterministic"),
@@ -25,6 +26,7 @@ let package = Package(
     .executableTarget(name: "Replay", dependencies: ["Zembed"], path: "Examples/Replay"),
     .executableTarget(name: "SandboxExample", dependencies: ["Zembed"], path: "Examples/Sandbox"),
     .executableTarget(name: "SessionExample", dependencies: ["Zembed"], path: "Examples/Session"),
+    .executableTarget(name: "Shipping", dependencies: ["Zembed"], path: "Examples/Shipping"),
     .executableTarget(name: "StoreExample", dependencies: ["Zembed"], path: "Examples/Store"),
     .executableTarget(name: "Shell", dependencies: ["Zembed"], path: "Examples/Shell"),
     .executableTarget(name: "PythonExample", dependencies: ["Zembed"], path: "Examples/Python"),

@@ -5,7 +5,7 @@ import * as Path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { fs } from 'zembed/tools'
+import { fs, javascript, tool } from 'zembed/tools'
 import { memory, sqlite } from 'zembed/stores'
 
 // The two latest heads witness a retry. Any other stale token reports an uncertain outcome.
@@ -221,6 +221,94 @@ describe('sqlite', () => {
     using peer = new DatabaseSync(path)
     await using next = await Sandbox.restore({ store: sqlite(peer, { key }) })
     expect((await next.fs.readText('log')).text).toBe('A')
+  })
+
+  test('stops a manual cell before a refused write exposes work or a snapshot', async () => {
+    using dir = Fs.mkdtempDisposableSync(Path.join(Host.tmpdir(), 'zembed-store-'))
+    using db = new DatabaseSync(Path.join(dir.path, 'files.db'))
+    const store = sqlite(db, { key: crypto.getRandomValues(new Uint8Array(32)) })
+    const sent: string[] = []
+    const os = await Sandbox.create({
+      files: { '/work/log': 'A' },
+      store,
+      tools: [
+        javascript({ lib: ['node'] }),
+        tool({ name: 'build', actions: { start: () => sent.push('build') } }),
+      ],
+    })
+    db.exec(`CREATE TEMP TRIGGER stop BEFORE UPDATE ON zembed_heads
+             BEGIN SELECT RAISE(ABORT, 'refuse commit'); END`)
+    const cell = os.js.spawn(`require('fs').appendFileSync('log', 'B')
+      await tools.build.start(); await tools.review()`)
+    try {
+      expect(() => cell.state).toThrow(expect.objectContaining({ code: 'busy' }))
+      expect(() => cell.snapshot()).toThrow(expect.objectContaining({ code: 'busy' }))
+      await expect(cell.next()).rejects.toMatchObject({ code: 'uncertain' })
+      await expect(cell.next()).rejects.toMatchObject({ code: 'ownership-lost' })
+      expect(() => cell.state).toThrow(expect.objectContaining({ code: 'ownership-lost' }))
+      expect(() => cell.snapshot()).toThrow(expect.objectContaining({ code: 'ownership-lost' }))
+      expect(sent).toStrictEqual([])
+    } finally {
+      cell.close()
+      await os.close()
+    }
+    db.exec('DROP TRIGGER stop')
+    await using next = await Sandbox.restore({ store })
+    expect(await next.fs.readFile('log', 'utf8')).toBe('A')
+  })
+
+  test('holds a synchronous reply report until its write commits', async () => {
+    using dir = Fs.mkdtempDisposableSync(Path.join(Host.tmpdir(), 'zembed-store-'))
+    using db = new DatabaseSync(Path.join(dir.path, 'files.db'))
+    const store = sqlite(db, { key: crypto.getRandomValues(new Uint8Array(32)) })
+    await using box = await Sandbox.create({ store, tools: [javascript({ lib: ['node'] })] })
+    for (const refuse of [false, true]) {
+      using cell = box.js.spawn(`await tools.approve()
+        require('fs').appendFileSync('log', 'P'); return 'published'`)
+      const id = (await cell.next())!.pending[0]!.id
+      if (refuse)
+        db.exec(`CREATE TEMP TRIGGER stop BEFORE UPDATE ON zembed_heads
+                 BEGIN SELECT RAISE(ABORT, 'refuse commit'); END`)
+      const report = cell.resolve({ id, value: true })
+      expect(() => report.status).toThrow(expect.objectContaining({ code: 'busy' }))
+      if (refuse) {
+        await expect(cell.next()).rejects.toMatchObject({ code: 'uncertain' })
+        expect(() => report.value).toThrow(expect.objectContaining({ code: 'ownership-lost' }))
+      } else {
+        expect(await cell.next()).toBeUndefined()
+        expect(report.value).toBe('published')
+        expect(await box.fs.readFile('log', 'utf8')).toBe('P')
+      }
+    }
+  })
+
+  test('never returns a terminal success if the last file commit fails', async () => {
+    using dir = Fs.mkdtempDisposableSync(Path.join(Host.tmpdir(), 'zembed-store-'))
+    using db = new DatabaseSync(Path.join(dir.path, 'files.db'))
+    const store = sqlite(db, { key: crypto.getRandomValues(new Uint8Array(32)) })
+    await using box = await Sandbox.create({ store })
+    using cell = box.js.spawn(`await tools.fs.appendFile('log', 'P'); return 'published'`)
+    db.exec(`CREATE TEMP TRIGGER stop BEFORE UPDATE ON zembed_heads
+             BEGIN SELECT RAISE(ABORT, 'refuse commit'); END`)
+    await expect(cell.next()).rejects.toMatchObject({ code: 'uncertain' })
+    expect(cell.result).toBeUndefined()
+    await expect(cell.next()).rejects.toMatchObject({ code: 'ownership-lost' })
+    cell.close()
+    expect(cell.result).toBeUndefined()
+  })
+
+  test('reports a refused deferred write on close even without a next step', async () => {
+    using dir = Fs.mkdtempDisposableSync(Path.join(Host.tmpdir(), 'zembed-store-'))
+    using db = new DatabaseSync(Path.join(dir.path, 'files.db'))
+    const store = sqlite(db, { key: crypto.getRandomValues(new Uint8Array(32)) })
+    const box = await Sandbox.create({ store, tools: [javascript({ lib: ['node'] })] })
+    db.exec(`CREATE TEMP TRIGGER stop BEFORE UPDATE ON zembed_heads
+             BEGIN SELECT RAISE(ABORT, 'refuse commit'); END`)
+    const cell = box.js.spawn(`require('fs').appendFileSync('log', 'lost'); return 'published'`)
+    cell.close()
+    await expect(box.close()).rejects.toMatchObject({ code: 'uncertain' })
+    expect(() => cell.state).toThrow(expect.objectContaining({ code: 'closed' }))
+    expect(cell.result).toBeUndefined()
   })
 
   test('checks even an unrelated file before replacing the previous owner', async () => {

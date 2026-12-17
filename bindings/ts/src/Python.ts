@@ -2,6 +2,7 @@
  * Python on a sandbox's private files.
  * @module
  */
+import type { Scripts } from './Cell.js'
 
 /** A finished run: its exit code and both streams. */
 export type Result = {
@@ -22,7 +23,7 @@ export type Options = {
 }
 
 /** The `py` namespace of a sandbox or view. */
-export type Python = {
+export type Python = Scripts<Result> & {
   /**
    * Run a source to its end as `python -c` runs it, with the view's file grants, fuel and
    * memory. `open` and `os` reach only the view's files, and a path outside them raises

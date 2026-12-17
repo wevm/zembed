@@ -387,6 +387,7 @@ public struct Files: Sendable {
           }),
         "directories": .array(changes.directories.map { .string($0) }),
         "deleted": .array(changes.deleted.map { .string($0) }),
+        "version": changes.version.map { .string($0) } ?? .null,
       ])
   }
 }

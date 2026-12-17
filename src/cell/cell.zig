@@ -579,6 +579,23 @@ pub const Cell = struct {
         return tree;
     }
 
+    /// Rejoin a waiting child to its private, unpublished tree. Its loan already came out
+    /// of the parent's saved fuel. Reserve live heap bytes against every enclosing ceiling.
+    pub fn rejoin(cell: *Cell, parent: *Tree, memory: u64, fuel: u64) (Error || ThawError)!void {
+        assert(cell.tree == null);
+        assert(cell.run.phase == .waiting);
+        if (parent.depth >= 16 or memory < cell.memory.len) return error.InvalidSnapshot;
+        const tree = try Tree.create(memory, fuel, parent.image);
+        parent.retain();
+        tree.parent = parent;
+        tree.root = parent.root;
+        tree.depth = parent.depth + 1;
+        cell.tree = tree;
+        const required = cell.vm.heap.top +| js.heap.reserve;
+        cell.held = tree.resize(0, required);
+        if (cell.held != required) return error.InvalidSnapshot;
+    }
+
     pub fn openChild(parent: *Tree, memory: u64, fuel: u64) (Error || error{NoFuel})!Cell {
         if (parent.depth >= 16) return error.NoFuel;
         const tree = try Tree.create(memory, 0, parent.image);
@@ -1263,6 +1280,11 @@ pub const Cell = struct {
     pub fn snapshot(cell: *Cell, w: *std.Io.Writer) std.Io.Writer.Error!void {
         // A single image cannot represent another cell's outstanding calls or loans.
         if (cell.tree != null and cell.run.phase != .done) return error.WriteFailed;
+        try cell.snapshotBranch(w);
+    }
+
+    /// The enclosing checkpoint must preserve every sibling, waiter and fuel loan together.
+    pub fn snapshotBranch(cell: *Cell, w: *std.Io.Writer) std.Io.Writer.Error!void {
         if (cell.session and cell.run.phase == .failed) return error.WriteFailed;
         if (cellrun.step(&cell.run, .snapshot) != .write) return error.WriteFailed;
         // The heap goes out up to its top, so garbage would travel too: a cell holding 20,000

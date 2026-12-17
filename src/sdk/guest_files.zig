@@ -284,6 +284,7 @@ pub fn Guest(comptime Files: type) type {
             const File = struct { path: Bytes, data: Bytes };
             const Apply = struct {
                 path: Bytes,
+                version: ?Bytes = null,
                 files: []const File = &.{},
                 directories: []const Bytes = &.{},
                 deleted: []const Bytes = &.{},
@@ -298,6 +299,7 @@ pub fn Guest(comptime Files: type) type {
                 entry.* = .{ .path = file.path, .data = data };
             }
             try self.files.apply(r.path, .{
+                .version = r.version,
                 .files = files,
                 .directories = r.directories,
                 .deleted = r.deleted,

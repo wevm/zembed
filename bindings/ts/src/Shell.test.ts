@@ -4,8 +4,42 @@
  */
 import { Sandbox } from 'zembed'
 import { Sandbox as Lite } from 'zembed/lite'
-import { fs, javascript, sh } from 'zembed/tools'
+import { fs, javascript, sh, tool } from 'zembed/tools'
 import { memory } from 'zembed/stores'
+
+describe('spawn', () => {
+  test('pipes the registered quote into a pending command exactly once across restore', async () => {
+    const quotes: string[] = []
+    await using box = await Sandbox.create({
+      tools: [
+        sh(),
+        tool({
+          name: 'freight',
+          actions: {
+            quote: (input: { argv: string[] }) => {
+              quotes.push(input.argv.join(' '))
+              return { status: 0, stdout: '7\n' }
+            },
+          },
+        }),
+      ],
+    })
+    const order = box.sh.spawn('freight.quote Lisbon | approve || echo held')
+    const wait = await order.next()
+    expect(wait?.pending).toMatchObject([
+      { name: 'sh.command', input: { argv: ['approve'], stdin: '7\n' } },
+    ])
+    const checkpoint = await order.checkpoint()
+    order.close()
+
+    const resumed = box.sh.restore({ checkpoint })
+    resumed.resolve({ id: wait!.pending[0]!.id, value: { status: 1 } })
+    expect(await resumed.next()).toBeUndefined()
+    expect(resumed.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: 'held\n' })
+    expect(quotes).toStrictEqual(['freight.quote Lisbon'])
+    resumed.close()
+  })
+})
 
 describe('exec', () => {
   test('runs pipelines and redirections on the private files', async () => {
@@ -32,7 +66,7 @@ describe('exec', () => {
     // A JavaScript write is visible to the next script, and an append sends only its suffix.
     await box.js.exec("await tools.fs.writeFile('log', 'A')")
     expect((await box.sh.exec('printf B >> log; cat log')).stdout).toBe('AB')
-    // Guests do not reach the shell through `sandbox`.
+    // Only a manual JavaScript cell can yield a command to the harness.
     const guest = await box.js.exec("await tools.sh.exec('echo hi')")
     expect(guest.status).toBe('denied')
   })
@@ -89,8 +123,9 @@ describe('create', () => {
     await using box = await Lite.create({ tools: [sh()] })
     expect(box).not.toHaveProperty('fs')
     expect(box.capabilities.languages).toStrictEqual(['sh'])
-    // Guests do not reach the shell, so a sandbox with only `sh` declares no `js`.
-    expect(await box.declarations()).not.toContain('  js: {')
+    const declarations = await box.declarations()
+    expect(declarations).toContain('  sh: {')
+    expect(declarations).not.toContain('  js: {')
     expect((await box.sh.exec('seq 3 | wc -l')).stdout).toBe('3\n')
     expect((await box.sh.exec('cat x')).stderr).toBe('cat: x: Permission denied\n')
     // A stored volume publishes through its owner, which a script would bypass.

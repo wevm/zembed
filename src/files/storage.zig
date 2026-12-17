@@ -219,6 +219,51 @@ pub const Image = struct {
         return key;
     }
 
+    // A portable checkpoint owns its blocks. Emit them in the order the store reader
+    // requests them, so a restore needs neither a hash table nor a second copy of the data.
+    pub fn pack(tree: *fs.Volume, out: *std.Io.Writer) (Error || std.Io.Writer.Error)!void {
+        var image = try Image.init(tree.space.gpa, @splat(0), @splat(0), "cell", .{});
+        defer image.deinit();
+        try image.create(tree);
+        try out.writeAll(&le(tree.revision));
+        try out.writeAll(&le(@intCast(image.catalog.items.len)));
+        try out.writeAll(image.catalog.items);
+        var leaves: Bytes = image.leaves.items;
+        for (image.indexes.items, tree.files.items) |index, file| {
+            var start: u32 = 0;
+            for (index.leaves.items) |leaf| {
+                assert(leaf.end > start);
+                const n = 4 + (leaf.end - start) * @sizeOf(Ref);
+                try out.writeAll(&le(n));
+                try out.writeAll(leaves[0..n]);
+                leaves = leaves[n..];
+                while (start < leaf.end) : (start += 1) {
+                    const data = file.bytes(start);
+                    try out.writeAll(&le(@intCast(data.len)));
+                    try out.writeAll(data);
+                }
+            }
+        }
+        assert(leaves.len == 0);
+    }
+
+    /// Read one private tree into an empty volume. The caller discards it on any error.
+    pub fn unpack(tree: *fs.Volume, bytes: *Bytes) Error!void {
+        assert(tree.revision == 1);
+        assert(tree.mounts.items.len == 0);
+        var r = Reader{ .rest = bytes.* };
+        var image = try Image.init(tree.space.gpa, @splat(0), @splat(0), "cell", .{});
+        defer image.deinit();
+        image.target_revision = try r.int();
+        image.reading_catalog = true;
+        const catalog = try r.take(try r.int());
+        image.root = digest(catalog);
+        image.need = image.root;
+        try image.feed(tree, catalog);
+        while (image.need != null) try image.feed(tree, try r.take(try r.int()));
+        bytes.* = r.rest;
+    }
+
     fn directory(self: *Image, tree: *fs.Volume) Error!void {
         const buf = &self.catalog;
         buf.clearRetainingCapacity();

@@ -350,9 +350,18 @@ const Names = std.HashMapUnmanaged(Bytes, u32, NameContext, std.hash_map.default
 const Metas = std.HashMapUnmanaged(Bytes, Meta, NameContext, std.hash_map.default_max_load_percentage);
 
 pub const Volume = struct {
+    /// A manual interpreter rebuilds its frames from earlier replies before it resumes.
+    /// The owner installs this hook only under the volume lock, for one interpreter step.
+    pub const Trace = struct {
+        context: *anyopaque,
+        before: *const fn (*anyopaque, Access, Request) Error!?Reply,
+        after: *const fn (*anyopaque, Error!Reply) Error!void,
+    };
+
     // Borrowed names outlive removal. Charge them to the owner's name budget.
     const Entry = struct { name: Bytes, slot: u32 };
 
+    trace: ?Trace = null,
     space: blocks.Space,
     names: Names = .empty,
     retired: std.ArrayList(Bytes) = .empty,
@@ -1071,7 +1080,10 @@ pub const Volume = struct {
 
     /// Reply data lasts until the next call. Names remain valid until volume teardown.
     pub fn apply(self: *Volume, access: Access, r: Request) Error!Reply {
-        const reply = self.applyOnce(access, r) catch |err| {
+        if (self.trace) |t| if (try t.before(t.context, access, r)) |reply| return reply;
+        const result = self.applyOnce(access, r);
+        if (self.trace) |t| try t.after(t.context, result);
+        const reply = result catch |err| {
             self.attempted(err == error.Pending);
             return err;
         };

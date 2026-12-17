@@ -180,13 +180,39 @@ pub struct SpawnOptions<'a> {
     pub answers: Vec<Answer>,
 }
 
+/// One journaled response to a pending call. The first pass delivers replies in slice order.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[serde(untagged)]
+pub enum Reply {
+    /// Fulfill a call or fire a timer.
+    Resolve {
+        /// Pending call ID.
+        id: u32,
+        /// Result, or null for a timer.
+        value: Value,
+        /// Deterministic clock advance in milliseconds.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        now: Option<f64>,
+    },
+    /// Reject a call with an error inside the guest.
+    Reject {
+        /// Pending call ID.
+        id: u32,
+        /// Error message.
+        message: String,
+        /// Deterministic clock advance in milliseconds.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        now: Option<f64>,
+    },
+}
+
 /// One settled call of a deterministic cell. Its JSON form matches the TypeScript `Answer`,
 /// so answers move between the TypeScript and Rust SDKs. A synchronous tool call sets `sync`:
 /// its call has id 0 and the name `tool.action`, and a failure records the message
 /// `Tool failed`. The clock reads between two other answers form one answer with
 /// [`Call::Clock`], whose value lists `[milliseconds, count]` readings: whole milliseconds since
-/// the Unix epoch and the consecutive reads that returned them. Synchronous file reads and
-/// crypto bytes are not answers.
+/// the Unix epoch and the consecutive reads that returned them. Node file calls record
+/// `fs.sync` answers. Crypto bytes draw from the seed.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Answer {
     /// The call as the cell made it.
@@ -509,7 +535,7 @@ pub enum Error {
     Restore,
     /// A replayed answer finds another call, or the run ended before the answers did.
     Diverged,
-    /// Another build or image wrote the snapshot. Restore it with the release that wrote it.
+    /// The build, image, workspace or grants changed.
     StaleSnapshot,
     /// The cell cannot write a snapshot.
     Snapshot,
@@ -519,6 +545,8 @@ pub enum Error {
     UnknownCall,
     /// Only a paused cell accepts `proceed`.
     NotPaused,
+    /// The value does not match the pending call's reply format.
+    InvalidJson,
     /// Native data does not match the report format.
     InvalidReport,
     /// One native report exceeds 16 MiB.
@@ -533,6 +561,16 @@ pub enum Error {
     Unanswered,
     /// The host still runs a call of the cell, so a snapshot would miss its answer.
     Busy,
+    /// A later owner claimed the workspace.
+    OwnershipLost,
+    /// The store failed to read or write a block.
+    Storage,
+    /// The store could not confirm a commit.
+    Uncertain,
+    /// The stored workspace failed validation.
+    Corrupt,
+    /// This operation cannot capture the cell or its workspace.
+    Unsupported,
 }
 
 impl fmt::Display for Error {
@@ -544,11 +582,12 @@ impl fmt::Display for Error {
             Self::Open => "cannot allocate cell",
             Self::Restore => "cannot restore snapshot",
             Self::Diverged => "replay diverged from its answers",
-            Self::StaleSnapshot => "snapshot from another build",
+            Self::StaleSnapshot => "the build, image, workspace or grants changed",
             Self::Snapshot => "cannot snapshot cell",
             Self::SessionUnavailable => "session unavailable",
             Self::UnknownCall => "cell does not wait on this call",
             Self::NotPaused => "cell is not paused",
+            Self::InvalidJson => "invalid reply for pending call",
             Self::InvalidReport => "invalid cell report",
             Self::ReportLimit => "report exceeds 16 MiB",
             Self::Canceled => "run canceled",
@@ -556,6 +595,11 @@ impl fmt::Display for Error {
             Self::TimerLimit => "invalid timer delay",
             Self::Unanswered => "no call answered since the last pass",
             Self::Busy => "cell runs a host call",
+            Self::OwnershipLost => "workspace ownership lost",
+            Self::Storage => "storage failed",
+            Self::Uncertain => "storage outcome uncertain",
+            Self::Corrupt => "corrupt workspace",
+            Self::Unsupported => "unsupported cell operation",
         })
     }
 }
@@ -707,6 +751,15 @@ impl sandbox::JavaScript {
         self.restore_with_limits(snapshot, Limits::default())
     }
 
+    /// Restore a clean wait without running tools or repeating events.
+    ///
+    /// # Errors
+    /// Returns an error if the checkpoint, workspace, image or grants do not match.
+    pub fn restore_checkpoint(&self, bytes: &[u8], replies: &[Reply]) -> Result<Cell, Error> {
+        let job = self.view.handle.restore_checkpoint("js", bytes, replies)?;
+        Cell::new(job, Arc::clone(&self.view.shared))
+    }
+
     /// Restore with a heap size and tighter budgets within the tool's ceilings. Fields at their
     /// defaults inherit the tool's.
     ///
@@ -854,6 +907,15 @@ impl Cell {
         self.refresh()
     }
 
+    /// Copy a clean wait, including accumulated results and unread answers.
+    /// Authenticate the bytes before restoring them.
+    ///
+    /// # Errors
+    /// Returns an error outside a wait from `next`, on mounts or on storage failure.
+    pub fn checkpoint(&mut self) -> Result<Vec<u8>, Error> {
+        self.job.checkpoint()
+    }
+
     /// Return the raw portable snapshot of a waiting or paused cell.
     ///
     /// # Errors
@@ -878,6 +940,12 @@ impl Cell {
             Ok(run::Stop::Idle) => self.refresh().map(Some),
             Ok(run::Stop::Done(_)) => Ok(None),
             Err(RunError::Host(sandbox::HostError::Driver(error))) => Err(error),
+            Err(RunError::Host(sandbox::HostError::Storage)) => Err(Error::Storage),
+            Err(RunError::Host(sandbox::HostError::Corrupt)) => Err(Error::Corrupt),
+            Err(RunError::Host(sandbox::HostError::Uncertain)) => Err(Error::Uncertain),
+            Err(RunError::Host(sandbox::HostError::OwnershipLost)) => Err(Error::OwnershipLost),
+            Err(RunError::Host(sandbox::HostError::Unsupported)) => Err(Error::Unsupported),
+            Err(RunError::Host(sandbox::HostError::Limit)) => Err(Error::Limit),
             Err(RunError::Cancelled { .. }) => Err(Error::Canceled),
             Err(_) => Err(Error::Closed),
         }
