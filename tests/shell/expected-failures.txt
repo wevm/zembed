@@ -24,7 +24,6 @@ brush/compat/redirection/34 stdout
 brush/compat/signals/6 stdout
 brush/compat/signals/11 stdout
 brush/compat/signals/12 status,stdout
-brush/compat/signals/36 stdout
 utils/base64/basic/14 status,stdout,files
 utils/expr/gen/2 stdout
 utils/fd/basic/26 stdout

@@ -458,6 +458,9 @@ const Pipeline = struct {
     saved: ?[3]?Open = null,
     /// The DEBUG trap ran for the next command, which the shell runs before it forks.
     debugged: bool = false,
+    /// A signal to the process group, which reaches the later stages too, since bash runs
+    /// them at once.
+    group_sig: u32 = 0,
 };
 
 /// Saved state a command restores when it ends: a descriptor or a variable.
@@ -3310,8 +3313,10 @@ pub const Shell = struct {
         }
         const out = p.out;
         const in = p.input;
+        const group_sig = p.group_sig;
         if (forks) {
             const saved = try sh.enterSubshell();
+            sh.setSignal(group_sig);
             sh.debug_ran = cmd.kind == .simple and sh.env.traps[trap_debug] != null;
             const uncounted = cmd.kind == .subshell and cmd.redirects.len == 0;
             if (uncounted) sh.subshell -= 1;

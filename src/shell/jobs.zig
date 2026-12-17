@@ -866,18 +866,28 @@ pub fn sendGroup(sh: *Shell, sig: u32) Error!void {
         if (p.state == .done or p == sh.proc.?) continue;
         deliver(p, sig);
     }
-    // A subshell's process holds the shell it runs in, whose pid takes the signal when the
-    // subshell returns. A stop or SIGCONT already reaches the whole process.
-    const base = sh.proc.?.pid;
-    const waiting = for (k.pending.items) |q| {
-        if (q.pid == base and q.sig == sig) break true;
-    } else false;
-    const room = k.pending.items.len < max_pending;
+    // A subshell's process holds each shell it runs in, whose pid takes the signal when the
+    // subshell returns to it. A stop or SIGCONT already reaches the whole process.
     const whole = stops(sig) or sig == 18;
-    if (sig != 0 and !whole and sh.env.pid != base and room and !waiting) {
-        try k.pending.append(k.gpa, .{ .pid = base, .sig = sig });
-    }
+    if (sig != 0 and !whole) for (sh.frames.items) |*f| {
+        if (f.kind == .pipeline) f.kind.pipeline.group_sig = sig;
+        const saved = switch (f.kind) {
+            .subshell => |*x| &x.saved,
+            .capture => |*x| &x.saved,
+            else => continue,
+        };
+        try queueGroup(k, saved.pid, sh.env.pid, sig);
+    };
     sh.setSignal(sig);
+}
+
+/// Queues `sig` for the shell `pid` a subshell runs in, once, unless `pid` is the subshell's.
+fn queueGroup(k: *Kernel, pid: u32, current: u32, sig: u32) Error!void {
+    assert(sig != 0);
+    assert(pid >= main_pid);
+    if (pid == current or k.pending.items.len >= max_pending) return;
+    for (k.pending.items) |q| if (q.pid == pid and q.sig == sig) return;
+    try k.pending.append(k.gpa, .{ .pid = pid, .sig = sig });
 }
 
 /// Hands a signal to another process: its trap runs when it next runs, a trapped signal
