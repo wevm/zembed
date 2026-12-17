@@ -101,6 +101,8 @@ pub const Proc = struct {
     fg_wait: bool = false,
     /// SIGINT reached it while it waited for a foreground job.
     fg_int: bool = false,
+    /// The trapped signal that ended its blocked `read`, or 0.
+    interrupt: u8 = 0,
     /// A coprocess's name, whose variables the shell unsets when it reaps the process.
     coproc_name: [max_coproc_name]u8 = undefined,
     coproc_len: u8 = 0,
@@ -324,6 +326,37 @@ fn giveInput(sh: *Shell, p: *Proc) Error!void {
 /// and sets `$!` to its pid. bash's process_substitute forks it the same way.
 pub fn spawnText(sh: *Shell, text: Bytes, input: []u8) Error!void {
     assert(text.len <= std.math.maxInt(u32));
+    assert(sh.kernel != null);
+    const p = try substitute(sh, text, 1);
+    p.input = input;
+    p.stdin = .{ .data = input };
+    assert(p.pid > main_pid);
+}
+
+/// Starts the command of a `<(cmd)` process substitution, which runs beside the shell
+/// and writes to the pipe it returns. Readers of the pipe wait for its line or its end.
+pub fn spawnReader(sh: *Shell, text: Bytes) Error!*Pipe {
+    assert(text.len <= std.math.maxInt(u32));
+    const k = sh.kernel.?;
+    const pipe = try newPipe(k);
+    pipe.in.pipe = true;
+    const p = try substitute(sh, text, sh.line);
+    try giveInput(sh, p);
+    p.sh.env.fds[1] = .{ .out = &pipe.out };
+    // Unlike an asynchronous list, the substitution keeps the loops around it, which
+    // `break` and `continue` leave by ending it.
+    p.sh.loops = sh.loops;
+    // Without job control a process substitution is an asynchronous list, which ignores
+    // SIGINT and SIGQUIT, and with it the substitution ignores the terminal stop signals.
+    if (sh.env.options.monitor) p.sh.env.tty_ignored = true;
+    if (!sh.env.options.monitor) p.sh.env.async_ignored |= (1 << 2) | (1 << 3);
+    assert(pipe.out.shared);
+    return pipe;
+}
+
+/// Forks a process substitution's process to run `text` from `line`, and sets `$!`.
+fn substitute(sh: *Shell, text: Bytes, line: u32) Error!*Proc {
+    assert(text.len <= std.math.maxInt(u32));
     const k = sh.kernel.?;
     assert(k.procs.items.len <= max_procs);
     if (k.procs.items.len >= max_procs) return error.Limit;
@@ -347,11 +380,10 @@ pub fn spawnText(sh: *Shell, text: Bytes, input: []u8) Error!void {
     p.sh.proc = p;
     try k.procs.append(gpa, p);
     errdefer _ = k.procs.pop();
-    try p.sh.startJob(owned, 1);
-    p.input = input;
-    p.stdin = .{ .data = input };
+    try p.sh.startJob(owned, line);
     sh.last_bg = p.pid;
     assert(p.pid > main_pid);
+    return p;
 }
 
 fn newPipe(k: *Kernel) Error!*Pipe {
@@ -481,12 +513,17 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command, argv: ?[]const Bytes) 
     const k = sh.kernel orelse return false;
     const self = sh.proc.?;
     assert(self.state == .run);
-    const in = sh.input() orelse return false;
+    if (argBlocks(sh, argv)) return true;
+    if (cmd.kind != .simple or cmd.kind.simple.len == 0) return false;
+    // The expanded name, after any assignments, such as `IFS= read`.
+    const first = [_]Bytes{cmd.kind.simple[0].raw};
+    const words = argv orelse &first;
+    if (words.len == 0) return false;
+    const name = words[0];
+    if (!readers.has(name)) return false;
+    const in = descriptorRead(sh, name, argv) orelse sh.input() orelse return false;
     if (!in.shared) return false;
     assert(in.pos <= std.math.maxInt(u32));
-    if (cmd.kind != .simple or cmd.kind.simple.len == 0) return false;
-    const name = cmd.kind.simple[0].raw;
-    if (!readers.has(name)) return false;
     if (namesFile(sh, name, argv)) return false;
     const pipe = pipeOf(in);
     self.line = eql(name, "read");
@@ -497,6 +534,65 @@ pub fn readBlocks(sh: *Shell, cmd: *const syntax.Command, argv: ?[]const Bytes) 
     }
     self.state = .{ .read = pipe };
     return true;
+}
+
+/// Returns the status of a `read` that a trapped signal ended while it waited, once.
+pub fn interrupted(sh: *Shell) ?u8 {
+    const p = sh.proc orelse return null;
+    assert(p.state == .run);
+    if (p.interrupt == 0) return null;
+    const sig = p.interrupt;
+    p.interrupt = 0;
+    assert(sig < 128);
+    return 128 + sig;
+}
+
+/// Blocks `sh` while an operand names `/dev/fd/N` of a pipe that a process still
+/// writes, so the command reads all a process substitution writes.
+fn argBlocks(sh: *Shell, argv: ?[]const Bytes) bool {
+    const k = sh.kernel.?;
+    const self = sh.proc.?;
+    assert(self.state == .run);
+    const args = argv orelse return false;
+    if (args.len < 2) return false;
+    for (args[1..]) |arg| {
+        if (!std.mem.startsWith(u8, arg, "/dev/fd/")) continue;
+        const open = sh.openFd(arg) orelse continue;
+        if (open != .in or !open.in.shared) continue;
+        const pipe = pipeOf(open.in);
+        self.line = false;
+        if (readable(k, self, pipe)) continue;
+        self.state = .{ .read = pipe };
+        return true;
+    }
+    assert(self.state == .run);
+    return false;
+}
+
+/// The descriptor `read -u N` or `mapfile -u N` reads in place of standard input.
+fn descriptorRead(sh: *Shell, name: Bytes, argv: ?[]const Bytes) ?*interp.In {
+    assert(name.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const args = argv orelse return null;
+    if (!eql(name, "read") and !eql(name, "mapfile") and !eql(name, "readarray")) return null;
+    var i: u32 = 1;
+    while (i < args.len) : (i += 1) {
+        const arg = args[i];
+        if (eql(arg, "--") or arg.len < 2 or arg[0] != '-') return null;
+        // Each option letter of the builtin that takes a value, `u` among them.
+        const valued = if (eql(name, "read")) "adinNptu" else "dnOsuCc";
+        const at = std.mem.indexOfAny(u8, arg[1..], valued) orelse continue;
+        const inline_value = at + 2 < arg.len;
+        const next = if (i + 1 < args.len) args[i + 1] else "";
+        const text = if (inline_value) arg[at + 2 ..] else next;
+        if (!inline_value) i += 1;
+        if (arg[at + 1] != 'u') continue;
+        const fd = std.fmt.parseInt(u32, text, 10) catch return null;
+        if (fd >= interp.max_fd) return null;
+        const open = sh.env.fds[fd] orelse return null;
+        return if (open == .in) open.in else null;
+    }
+    return null;
 }
 
 /// Whether a filter names a file it reads in place of standard input: an operand that
@@ -983,6 +1079,11 @@ fn deliver(p: *Proc, sig: u32) void {
         p.sig = sig;
         p.state = .run;
         return;
+    }
+    // In POSIX mode a trapped signal ends a `read` that waits for its line.
+    if (p.state == .read and p.line and p.sh.env.options.posix) {
+        p.interrupt = @intCast(sig);
+        p.state = .run;
     }
     if (p.state == .wait and !p.fg_wait) {
         p.targets.clearRetainingCapacity();

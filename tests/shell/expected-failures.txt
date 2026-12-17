@@ -10,10 +10,7 @@ brush/compat/builtins/command/9 status,stdout
 brush/compat/builtins/compgen/35 stdout
 brush/compat/here/31 stdout
 brush/compat/path_search/3 stdout,files
-brush/compat/redirection/23 status,stdout
 brush/compat/redirection/34 stdout
-brush/compat/signals/6 stdout
-brush/compat/signals/12 status,stdout
 utils/base64/basic/14 status,stdout,files
 utils/fd/basic/26 stdout
 utils/fd/basic/29 stdout

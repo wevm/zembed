@@ -186,6 +186,7 @@ fn copyOne(sh: *Shell, o: *const Options, src: Bytes, dest: Bytes) Error!u8 {
     assert(src.len <= max_len);
     assert(dest.len <= max_len);
     const a = sh.alloc();
+    if (sh.openFd(src) != null or sh.openFd(dest) != null) return copyDevice(sh, src, dest);
     const st = sh.stat(a, src) orelse if (sh.lstat(a, src)) |l| l else return fail(
         sh,
         "cp",
@@ -211,6 +212,22 @@ fn copyOne(sh: *Shell, o: *const Options, src: Bytes, dest: Bytes) Error!u8 {
     };
     if (!st.whole) return copyEntry(sh, o, src, dest, true);
     return copyTree(sh, o, src, dest);
+}
+
+/// Copies the bytes a descriptor's path reads, or writes them to one, as cp opens
+/// `/dev/fd/N` like any file.
+fn copyDevice(sh: *Shell, src: Bytes, dest: Bytes) Error!u8 {
+    assert(src.len <= max_len);
+    assert(dest.len <= max_len);
+    const data = sh.readPath(sh.alloc(), src) catch |e| {
+        if (e == error.OutOfMemory or e == error.Limit) return e;
+        return fail(sh, "cp", "cannot stat '{s}': No such file or directory", .{src});
+    };
+    sh.writePath(dest, data, false) catch |e| {
+        if (e == error.OutOfMemory or e == error.Limit) return e;
+        return fail(sh, "cp", "cannot create regular file '{s}': {s}", .{ dest, meta.reason(e) });
+    };
+    return 0;
 }
 
 /// Copies a tree: directories first, then their entries, in name order.

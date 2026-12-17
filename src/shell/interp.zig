@@ -3512,6 +3512,7 @@ pub const Shell = struct {
                     const raw = x.pending[x.next_sub];
                     x.next_sub += 1;
                     if (raw[0] == '>' and sh.kernel != null) return sh.startOutSub(index, raw);
+                    if (raw[0] == '<' and sh.kernel != null) return sh.startInSub(index, raw);
                     return sh.startCapture(index, raw);
                 }
                 x.phase = 2;
@@ -3536,6 +3537,7 @@ pub const Shell = struct {
                 return sh.begin(index);
             },
             3 => {
+                if (jobs.interrupted(sh)) |status| return sh.finish(status);
                 if (jobs.readBlocks(sh, x.cmd, sh.execAt(index).argv)) return;
                 x.phase = 4;
                 return sh.begin(index);
@@ -3629,6 +3631,20 @@ pub const Shell = struct {
         };
         try sh.setFd(index, fd, .{ .out = o });
         const name = try sh.alloc().print("/dev/fd/{d}", .{fd});
+        try x.subs.append(sh.alloc(), .{ .at = @intFromPtr(raw.ptr), .text = name, .src = raw });
+        assert(fd < max_fd);
+    }
+
+    /// Starts the command of `<(cmd)` beside the shell, on a pipe that `/dev/fd/N` names.
+    fn startInSub(sh: *Shell, index: u32, raw: Bytes) Error!void {
+        assert(raw.len >= 3);
+        assert(sh.kernel != null);
+        var fd: u32 = 63;
+        while (fd > 10 and sh.env.fds[fd] != null) fd -= 1;
+        const pipe = try jobs.spawnReader(sh, raw[2 .. raw.len - 1]);
+        try sh.setFd(index, fd, .{ .in = &pipe.in });
+        const name = try sh.alloc().print("/dev/fd/{d}", .{fd});
+        const x = sh.execAt(index);
         try x.subs.append(sh.alloc(), .{ .at = @intFromPtr(raw.ptr), .text = name, .src = raw });
         assert(fd < max_fd);
     }
