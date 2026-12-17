@@ -1,6 +1,5 @@
 oils/alias/24 status,stdout
 oils/arith-context/6 status,stdout
-oils/arith-context/15 stdout
 oils/array/5 status,stdout
 oils/array/73 status
 oils/array-assign/4 stdout

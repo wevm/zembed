@@ -3944,6 +3944,10 @@ pub const Shell = struct {
             const assoc = stored != null and stored.?.value == .assoc;
             const sub_mode: expand.Mode = if (assoc) .string else .arith;
             const sub = name[open + 1 .. name.len - 1];
+            if (sub.len == 0) {
+                sh.report("{s}: bad array subscript", .{name});
+                return error.Readonly;
+            }
             key = try expand.string(sh, a, subs, sub, .{ .mode = sub_mode });
             name = name[0..open];
         }
