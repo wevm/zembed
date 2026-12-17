@@ -4,7 +4,7 @@ pub mod backend;
 use super::HostError;
 use crate::native::Handle;
 use serde_json::{Value, json};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 /// Naming `read` or `write` replaces both file lists. `None` for `env` and `net` inherits.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -308,11 +308,94 @@ fn names(value: &Value) -> Vec<Vec<u8>> {
 #[derive(Clone)]
 pub struct Files {
     handle: Arc<Handle>,
+    shared: Arc<crate::sandbox::Shared>,
+}
+
+/// A read-only mount's edits, from [`Files::changes`] or for [`Files::apply`]. Paths are
+/// absolute below the mount, and each list is sorted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changes {
+    /// Each path removed from the backend's view, with everything below it.
+    pub deleted: Vec<String>,
+    /// Each directory made that the backend lacks.
+    pub directories: Vec<String>,
+    /// Each file written, with its bytes.
+    pub files: BTreeMap<String, Vec<u8>>,
+    /// The backend's [`Backend::version`](backend::Backend::version) when the edits were read.
+    pub version: Option<String>,
 }
 
 impl Files {
-    pub(crate) const fn new(handle: Arc<Handle>) -> Self {
-        Self { handle }
+    pub(crate) const fn new(handle: Arc<Handle>, shared: Arc<crate::sandbox::Shared>) -> Self {
+        Self { handle, shared }
+    }
+
+    /// Read back the edits to the read-only backend at `mount`, which the sandbox keeps in
+    /// its private tree.
+    /// # Errors
+    /// Fails with [`HostError::NotFound`] when `mount` names no read-only mount, and with
+    /// [`HostError::Denied`] without a read grant on it.
+    pub fn changes(&self, mount: &str) -> Result<Changes, HostError> {
+        let reply = self.call("changes", &json!({ "path": mount }))?;
+        let list = |key: &str| -> Vec<String> {
+            reply
+                .get(key)
+                .and_then(Value::as_array)
+                .map(|items| {
+                    items
+                        .iter()
+                        .filter_map(|item| item.as_str().map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+        let mut files = BTreeMap::new();
+        for file in reply
+            .get("files")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+        {
+            let name = file.get("path").and_then(Value::as_str).unwrap_or_default();
+            let data = file.get("data").and_then(Value::as_str).unwrap_or_default();
+            files.insert(
+                name.to_owned(),
+                crate::unbase64(data).ok_or(HostError::Storage)?,
+            );
+        }
+        Ok(Changes {
+            deleted: list("deleted"),
+            directories: list("directories"),
+            files,
+            version: self
+                .shared
+                .mounts
+                .get(mount)
+                .and_then(|backend| backend.version()),
+        })
+    }
+
+    /// Edit the read-only mount at `mount` as `changes` describes: remove each deleted path,
+    /// make each directory, then write each file. The backend never changes.
+    /// # Errors
+    /// Fails with [`HostError::Denied`] without a write grant on the mount, and with
+    /// [`HostError::InvalidPath`] for a path that is not absolute and canonical.
+    pub fn apply(&self, mount: &str, changes: &Changes) -> Result<(), HostError> {
+        let files: Vec<Value> = changes
+            .files
+            .iter()
+            .map(|(name, data)| json!({ "path": name, "data": crate::base64(data) }))
+            .collect();
+        self.call(
+            "apply",
+            &json!({
+                "path": mount,
+                "files": files,
+                "directories": changes.directories,
+                "deleted": changes.deleted,
+            }),
+        )?;
+        Ok(())
     }
 
     fn call(&self, action: &str, input: &Value) -> Result<Value, HostError> {

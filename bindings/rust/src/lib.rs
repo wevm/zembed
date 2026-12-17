@@ -103,6 +103,44 @@ pub(crate) fn base64(data: &[u8]) -> String {
     text
 }
 
+// Decodes standard base64 with padding, as the core writes it. Any other text returns `None`.
+pub(crate) fn unbase64(text: &str) -> Option<Vec<u8>> {
+    let bytes = text.as_bytes();
+    if bytes.len() % 4 != 0 {
+        return None;
+    }
+    let value = |symbol: u8| -> Option<u32> {
+        match symbol {
+            b'A'..=b'Z' => Some(u32::from(symbol - b'A')),
+            b'a'..=b'z' => Some(u32::from(symbol - b'a') + 26),
+            b'0'..=b'9' => Some(u32::from(symbol - b'0') + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    let last = bytes.len() / 4;
+    for (index, chunk) in bytes.chunks(4).enumerate() {
+        let pad = chunk
+            .iter()
+            .rev()
+            .take_while(|&&symbol| symbol == b'=')
+            .count();
+        if pad > 2 || (pad != 0 && index + 1 != last) {
+            return None;
+        }
+        let mut word = 0_u32;
+        for &symbol in chunk.get(..4 - pad)? {
+            word = word << 6 | value(symbol)?;
+        }
+        word <<= 6 * u32::try_from(pad).ok()?;
+        let [_, a, b, c] = word.to_be_bytes();
+        out.extend_from_slice([a, b, c].get(..3 - pad)?);
+    }
+    Some(out)
+}
+
 /// Persistent JSON values by key, in the guest's insertion order, as `Object.entries` lists them.
 pub type Stored = serde_json::Map<String, Value>;
 

@@ -66,7 +66,10 @@ pub trait Backend: Send + Sync {
     /// # Errors
     ///
     /// Returns the storage's refusal as a [`Failure`].
-    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure>;
+    fn write(&self, path: &str, data: &[u8]) -> Result<(), Failure> {
+        let _ = (path, data);
+        Err(Failure::Denied)
+    }
     /// List a directory.
     ///
     /// # Errors
@@ -84,17 +87,36 @@ pub trait Backend: Send + Sync {
     /// # Errors
     ///
     /// Returns the storage's refusal as a [`Failure`].
-    fn mkdir(&self, path: &str) -> Result<(), Failure>;
+    fn mkdir(&self, path: &str) -> Result<(), Failure> {
+        let _ = path;
+        Err(Failure::Denied)
+    }
     /// Remove a file or an empty directory.
     ///
     /// # Errors
     ///
     /// Returns the storage's refusal as a [`Failure`].
-    fn remove(&self, path: &str) -> Result<(), Failure>;
+    fn remove(&self, path: &str) -> Result<(), Failure> {
+        let _ = path;
+        Err(Failure::Denied)
+    }
     /// Move a path, replacing a file or an empty directory at the target.
     ///
     /// # Errors
     ///
     /// Returns the storage's refusal as a [`Failure`].
-    fn rename(&self, source: &str, target: &str) -> Result<(), Failure>;
+    fn rename(&self, source: &str, target: &str) -> Result<(), Failure> {
+        let _ = (source, target);
+        Err(Failure::Denied)
+    }
+    /// Whether the backend is read-only. The sandbox then keeps every edit in its private
+    /// tree, never calls `write`, `mkdir`, `remove` or `rename`, and reports the edits through
+    /// `Files::changes`. A backend that leaves out the change calls returns `true`.
+    fn read_only(&self) -> bool {
+        false
+    }
+    /// The revision the backend serves, such as a commit. `Files::changes` reports it.
+    fn version(&self) -> Option<String> {
+        None
+    }
 }

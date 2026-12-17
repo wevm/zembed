@@ -15,6 +15,7 @@ pub fn main(init: std.process.Init) !void {
     try expect(memory.files.get("/work") == null);
     try checkRoot(init);
     try checkMounts(init);
+    try checkOverlay(init);
     try checkReserved(init);
     try checkReplacement(init);
     try checkMetadata(init);
@@ -69,6 +70,66 @@ fn checkMounts(init: std.process.Init) !void {
     try box.fs.copyFile(.{ .path = "notes.md", .dest = "/repos/docs/notes.md" });
     try expectError(error.Busy, box.fs.rm(.{ .path = "/repos/docs", .recursive = true }));
     try equal("ship it", docs.files.get("/notes.md").?.?);
+}
+
+// A backend without change calls stays read-only, and the sandbox keeps the edits.
+fn checkOverlay(init: std.process.Init) !void {
+    var repo: Memory = .{ .gpa = init.gpa };
+    defer repo.deinit();
+    const seed = repo.backend();
+    try seed.mkdir.?(&repo, "/docs");
+    for ([_][2][]const u8{
+        .{ "/docs/guide.md", "G" }, .{ "/old.ts", "O" }, .{ "/a.ts", "A" },
+    }) |file| try seed.write.?(&repo, file[0], file[1]);
+    var lower = repo.backend();
+    lower.write = null;
+    lower.mkdir = null;
+    lower.remove = null;
+    lower.rename = null;
+    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = lower }} })},
+        .cwd = "/repo",
+    });
+    defer box.deinit();
+    _ = try box.fs.writeFile(.{ .path = "a.ts", .data = "B" });
+    try box.fs.rm(.{ .path = "old.ts" });
+    try box.fs.mkdir(.{ .path = "new" });
+    try box.fs.rename(.{ .path = "docs/guide.md", .dest = "new/guide.md" });
+    // A directory the backend holds cannot move, as in Linux overlayfs.
+    try expectError(error.CrossDevice, box.fs.rename(.{ .path = "docs", .dest = "manual" }));
+    try equal("A", repo.files.get("/a.ts").?.?);
+    try equal("G", repo.files.get("/docs/guide.md").?.?);
+    var buf: [64]u8 = undefined;
+    try equal("B", try box.fs.readFile(.{ .path = "a.ts", .buffer = &buf }));
+    var names = try box.fs.readdir(.{ .path = ".", .buffer = &buf });
+    for ([_][]const u8{ "a.ts", "docs", "new" }) |name| try equal(name, names.next().?);
+    try expect(names.next() == null);
+    try expectError(error.NotFound, box.fs.readFile(.{ .path = "old.ts", .buffer = &buf }));
+    var arena: std.heap.ArenaAllocator = .init(init.gpa);
+    defer arena.deinit();
+    const edits = try box.fs.changes(arena.allocator(), "/repo");
+    try expect(edits.files.len == 2);
+    try equal("/a.ts", edits.files[0].path);
+    try equal("B", edits.files[0].data);
+    try equal("/new/guide.md", edits.files[1].path);
+    try expect(edits.directories.len == 1);
+    try equal("/new", edits.directories[0]);
+    try expect(edits.deleted.len == 2);
+    try equal("/docs/guide.md", edits.deleted[0]);
+    try equal("/old.ts", edits.deleted[1]);
+    try expectError(error.NotFound, box.fs.changes(arena.allocator(), "/work"));
+    // Another sandbox over the same backend reaches the same view by applying the edits.
+    var copy = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = lower }} })},
+        .cwd = "/repo",
+    });
+    defer copy.deinit();
+    try copy.fs.apply("/repo", edits);
+    var again = try copy.fs.readdir(.{ .path = "docs", .buffer = &buf });
+    try expect(again.next() == null);
+    try equal("G", try copy.fs.readFile(.{ .path = "new/guide.md", .buffer = &buf }));
+    const reader = try copy.scope(.{ .permissions = .{ .read = &.{"/repo"}, .write = &.{} } });
+    try expectError(error.Denied, reader.fs.apply("/repo", edits));
 }
 
 fn transcript(init: std.process.Init, filesystem: sdk.Sandbox.Filesystem) !void {

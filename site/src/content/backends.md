@@ -26,6 +26,42 @@ A rename or a link across two mounts fails with `cross-device` (`EXDEV` in the g
 
 A refusal names its reason. TypeScript throws an error whose `code` is `ENOENT`, `EEXIST`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY`, `EACCES`, `EXDEV` or `EBUSY`, and a guest call rejects with the same `code`. Zig returns the matching `Failure` error, and Rust the matching `Failure` variant. Any other failure reports `storage`, and the sandbox never retries a failed call.
 
+**Read-only backends.** A backend without `write` stays read-only, such as a repository at a pinned commit. Leave out `write`, `mkdir`, `remove` and `rename` in TypeScript, set them to null in Zig, or return `true` from `read_only` in Rust. The sandbox keeps every write, removal and rename on that backend in its private tree, so the backend never changes.
+
+A file moves by copy. A directory the backend holds cannot move and fails with `cross-device`, as in Linux overlayfs, so `cp -r` and `rm -r` replace it. A removed path stays hidden, and a directory made again in its place lists only its new entries.
+
+`sandbox.fs.changes(mount)` returns the edits: `files` with their bytes, `directories` the backend lacks, `deleted` paths and the backend's `version`. `sandbox.fs.apply(mount, changes)` sets edits the same way, such as the files another machine changed. It removes the deleted paths first, then makes the directories and writes the files. Zig names them `fs.changes` and `fs.apply`, and Rust `fs.changes` and `fs.apply`.
+
+```ts
+// Edit a pinned repository, then read the edits back.
+import { Sandbox } from 'zembed'
+import { fs } from 'zembed/tools'
+
+const files = new Map([['/README.md', 'Prices\n']])
+await using sandbox = await Sandbox.create({
+  tools: [
+    fs({
+      mounts: {
+        '/repo': {
+          list: () => [{ name: 'README.md', type: 'file' }],
+          read: (path) => new TextEncoder().encode(files.get(path)),
+          stat: (path) =>
+            path === '/'
+              ? { size: 0, type: 'directory' }
+              : { size: files.get(path)!.length, type: 'file' },
+          version: 'c0ffee',
+        },
+      },
+    }),
+  ],
+})
+
+await sandbox.fs.appendFile('/repo/README.md', 'Total: 42\n')
+const changes = await sandbox.fs.changes('/repo') // [!code highlight]
+console.log(Object.keys(changes.files), changes.version)
+// [ '/README.md' ] c0ffee
+```
+
 **Promises.** A TypeScript backend may return a promise from any call, as a database or a remote API would. The host API, guest `tools.fs` and `node:fs/promises` wait for the answer. A retried operation replays the answers it already holds, so each backend call runs once.
 
 A synchronous Node call such as `readFileSync` cannot wait. On a path whose answer has not landed, it throws `EAGAIN` before any effect, and the backend loads the answer meanwhile. A read, list or stat answer then serves later calls, synchronous ones too, until the next change through a backend. Zig and Rust backends answer synchronously.

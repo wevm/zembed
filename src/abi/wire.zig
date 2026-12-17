@@ -54,6 +54,8 @@ const ToolJson = struct {
     root: []const u8 = "/work",
     backend: bool = false,
     mounts: Names = &.{},
+    /// The places of the read-only backends: 0 for `backend`, or a mount's index.
+    readOnly: []const u32 = &.{},
     limits: CellLimits = .{},
     storageBytes: ?u32 = null,
 };
@@ -117,6 +119,22 @@ fn schemaText(arena: Allocator, value: ?Value) !?[]const u8 {
     return try std.json.Stringify.valueAlloc(arena, schema, .{});
 }
 
+// A read-only backend has no change calls, so the sandbox mounts an overlay over it.
+fn served(
+    serve: *const fn (*anyopaque, u32) BackendError!Sandbox.Filesystem.Backend,
+    owner: *anyopaque,
+    place: u32,
+    read_only: []const u32,
+) BackendError!Sandbox.Filesystem.Backend {
+    var backend = try serve(owner, place);
+    if (std.mem.findScalar(u32, read_only, place) == null) return backend;
+    backend.write = null;
+    backend.mkdir = null;
+    backend.remove = null;
+    backend.rename = null;
+    return backend;
+}
+
 fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
     const eql = std.mem.eql;
     if (eql(u8, item.type, "javascript")) {
@@ -145,11 +163,11 @@ fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
         const mounts = try arena.alloc(Sandbox.Filesystem.Mount, item.mounts.len);
         for (item.mounts, mounts, 0..) |path, *entry, i| entry.* = .{
             .path = path,
-            .backend = try serve(hooks.owner, @intCast(i)),
+            .backend = try served(serve, hooks.owner, @intCast(i), item.readOnly),
         };
         return sdk.fs(.{
             .root = item.root,
-            .backend = if (item.backend) try serve(hooks.owner, 0) else null,
+            .backend = if (item.backend) try served(serve, hooks.owner, 0, item.readOnly) else null,
             .mounts = mounts,
         });
     }

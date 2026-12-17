@@ -250,6 +250,8 @@ type Machine = {
   readonly store: External.Driver | undefined
   /** The answers fs backends still owe, which a file call that pended waits on. */
   readonly loads: Loads
+  /** Each fs backend by the guest path it shows at, for its `version`. */
+  readonly mounts: ReadonlyMap<string, Backend>
   tools: readonly Captured[]
   /** The installed namespaces. A scope that drops one still lists it and refuses its calls. */
   files: boolean
@@ -768,6 +770,37 @@ function files(handle: Handle): Files {
   }
   return {
     access: (p) => done(fs('access', { path: p })),
+    apply: (mount, changes) =>
+      done(
+        fs('apply', {
+          deleted: changes.deleted ?? [],
+          directories: changes.directories ?? [],
+          files: Object.entries(changes.files ?? {}).map(([name, data]) => ({
+            data: base64(data),
+            path: name,
+          })),
+          path: mount,
+        }),
+      ),
+    changes: async (mount) => {
+      const reply = (await fs('changes', { path: mount })) as {
+        deleted: string[]
+        directories: string[]
+        files: { data: string; path: string }[]
+      }
+      const version = machine.mounts.get(mount)?.version
+      return {
+        deleted: reply.deleted,
+        directories: reply.directories,
+        files: Object.fromEntries(
+          reply.files.map((file) => [
+            file.path,
+            Uint8Array.from(atob(file.data), (c) => c.charCodeAt(0)),
+          ]),
+        ),
+        ...(version !== undefined && { version }),
+      }
+    },
     appendFile: async (p, d) => (await write('appendFile', { path: path(p) }, d)) as never,
     chmod: (p, mode) => done(fs('chmod', { mode, path: p })),
     chown: (p, uid, gid) => done(fs('chown', { gid, path: p, uid })),
@@ -1580,6 +1613,10 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
     return {
       backend: !!fs.backend,
       mounts: Object.keys(fs.mounts ?? {}),
+      // A backend without `write` is read-only, and the sandbox keeps its edits.
+      readOnly: (fs.backend ? [fs.backend] : Object.values(fs.mounts ?? {}))
+        .map((backend, place) => (backend.write ? -1 : place))
+        .filter((place) => place >= 0),
       root: fs.root ?? '/work',
       type: 'fs',
     }
@@ -1699,14 +1736,17 @@ function serve(backend: Backend, state: Loads, tagged: number, name: string, arg
   return { code: Abi.backendReplies.pending }
 }
 
+// The core sends a change call only to a backend with `write`, which an overlay never is.
 function dispatch(backend: Backend, op: number, name: string, arg: Uint8Array): unknown {
+  const { mkdir, remove, rename, write } = backend
   if (op === Abi.backendOps.read) return backend.read(name)
-  if (op === Abi.backendOps.write) return backend.write(name, arg)
   if (op === Abi.backendOps.list) return backend.list(name)
   if (op === Abi.backendOps.stat) return backend.stat(name)
-  if (op === Abi.backendOps.mkdir) return backend.mkdir(name)
-  if (op === Abi.backendOps.remove) return backend.remove(name)
-  if (op === Abi.backendOps.rename) return backend.rename(name, new TextDecoder().decode(arg))
+  if (op === Abi.backendOps.write && write) return write.call(backend, name, arg)
+  if (op === Abi.backendOps.mkdir && mkdir) return mkdir.call(backend, name)
+  if (op === Abi.backendOps.remove && remove) return remove.call(backend, name)
+  if (op === Abi.backendOps.rename && rename)
+    return rename.call(backend, name, new TextDecoder().decode(arg))
   throw new TypeError('operation')
 }
 
@@ -1964,6 +2004,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     heads,
     js: !!js,
     loads: pending,
+    mounts: new Map(backend ? [[fs?.root ?? '/work', backend]] : Object.entries(mounts ?? {})),
     python: !!py,
     shell: !!sh,
     get store() {

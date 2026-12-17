@@ -2563,6 +2563,9 @@ pub const Sandbox = struct {
         js: JavaScript,
         has_js: bool,
         tree: ?volume.Volume = null,
+        /// The copy-on-write overlay of each read-only backend, by the guest path it shows at,
+        /// in the arena. Each overlay keeps its edits on the heap.
+        overlays: std.ArrayList(Overlaid) = .empty,
         stored: ?*stores.Owner = null,
         env: []const Variable = &.{},
         clock: ?Clock = null,
@@ -2577,6 +2580,33 @@ pub const Sandbox = struct {
         slots: [max_pending]?*Branch = @splat(null),
         /// The last work token any run of this sandbox issued (006-host-abi H3).
         tokens: u64 = 0,
+
+        const Overlaid = struct { path: []const u8, overlay: *volume.overlay.Overlay };
+
+        // A backend without `write` shows through an overlay that keeps the edits.
+        fn writable(
+            self: *Shared,
+            path: []const u8,
+            lower: volume.Backend,
+        ) Admission!volume.Backend {
+            if (lower.write != null) return lower;
+            const arena = self.arena.allocator();
+            try self.overlays.ensureUnusedCapacity(arena, 1);
+            const overlay = try arena.create(volume.overlay.Overlay);
+            const made = volume.overlay.Overlay.init(self.allocator, lower);
+            overlay.* = made catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.Storage,
+            };
+            const name = try arena.dupe(u8, path);
+            self.overlays.appendAssumeCapacity(.{ .path = name, .overlay = overlay });
+            return overlay.backend();
+        }
+
+        fn dropOverlays(self: *Shared) void {
+            for (self.overlays.items) |item| item.overlay.deinit();
+            self.overlays.clearRetainingCapacity();
+        }
 
         // The same lock orders file commits, handler admission and revocation.
         fn acquire(self: *Shared, policy: *const Policy) error{ Closed, Limit }!void {
@@ -3012,12 +3042,15 @@ pub const Sandbox = struct {
         }
         const names = try register(shared, options.tools);
         errdefer if (shared.tree) |*tree| tree.deinit();
+        errdefer shared.dropOverlays();
         errdefer if (shared.stored) |store| store.deinit();
         if (files) {
             io.random(&shared.identity);
             shared.tree = .init(gpa);
-            if (external) |remote| try shared.tree.?.setRoot(fs_root, remote);
-            for (mounts) |m| try shared.tree.?.mount(m.path, m.backend);
+            if (external) |remote|
+                try shared.tree.?.setRoot(fs_root, try shared.writable(fs_root, remote));
+            for (mounts) |m|
+                try shared.tree.?.mount(m.path, try shared.writable(m.path, m.backend));
             const top = shared.tree.?.root;
             for (options.files) |seed| _ = try shared.tree.?.apply(.{ .cwd = top, .read = top, .write = top }, .{
                 .op = .seed,
@@ -3186,6 +3219,7 @@ pub const Sandbox = struct {
         assert(shared.pending == 0);
         if (shared.stored) |store| store.deinit();
         if (shared.tree) |*tree| tree.deinit();
+        shared.dropOverlays();
         shared.arena.deinit();
         shared.allocator.destroy(shared);
         self.* = undefined;
@@ -3769,6 +3803,61 @@ pub const Sandbox = struct {
             if (owner.stored) |store| return store.apply(&owner.tree.?, p.access, stamped, retry);
             if (retry != null) return error.Unsupported;
             return owner.tree.?.apply(p.access, stamped);
+        }
+
+        /// One read-only mount's edits, from `changes` or for `apply`.
+        pub const Changes = volume.overlay.Overlay.Changes;
+
+        /// The edits to the read-only backend at `mount`, which the sandbox keeps in its
+        /// private tree. The arena owns the result. A path that names no read-only mount fails
+        /// with `NotFound`, and a view without a read grant on it with `Denied`.
+        pub fn changes(self: *const Files, arena: Allocator, mount: []const u8) Admission!Changes {
+            const b = self.view.branch();
+            const owner = b.shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            const overlay = try self.overlayOf(mount, .stat);
+            const result = overlay.changes(arena);
+            attempted(overlay, if (result) |_| false else |err| err == error.Pending);
+            return result;
+        }
+
+        /// Edits the read-only mount at `mount` as `edits` describes: removes each deleted path,
+        /// makes each directory, then writes each file. The backend never changes. A view
+        /// without a write grant on the mount fails with `Denied`.
+        pub fn apply(self: *const Files, mount: []const u8, edits: Changes) Admission!void {
+            const b = self.view.branch();
+            const owner = b.shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            const overlay = try self.overlayOf(mount, .mkdir);
+            const result = overlay.applyChanges(edits);
+            attempted(overlay, if (result) |_| false else |err| err == error.Pending);
+            return result;
+        }
+
+        // A call outside the volume ends the backend's operation as a volume call would.
+        fn attempted(overlay: *volume.overlay.Overlay, pending: bool) void {
+            if (overlay.lower.attempt) |hook| hook(overlay.lower.context, pending);
+        }
+
+        // The overlay at `mount`, once the grant that `op` checks on the mount point allows it.
+        fn overlayOf(
+            self: *const Files,
+            mount: []const u8,
+            op: volume.Operation,
+        ) Admission!*volume.overlay.Overlay {
+            const b = self.view.branch();
+            const owner = b.shared;
+            if (!self.view.valid()) return error.Closed;
+            const p = b.policy.?;
+            if (p.closedLocked()) return error.Closed;
+            if (!p.files) return error.Denied;
+            const found = for (owner.overlays.items) |item| {
+                if (std.mem.eql(u8, item.path, mount)) break item.overlay;
+            } else return error.NotFound;
+            _ = try owner.tree.?.apply(p.access, .{ .op = op, .path = mount, .whole = true });
+            return found;
         }
 
         /// Read at most buffer.len bytes. A range past EOF returns an empty slice.

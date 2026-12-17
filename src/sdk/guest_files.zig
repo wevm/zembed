@@ -27,6 +27,8 @@ pub fn Guest(comptime Files: type) type {
         pub const Action = enum {
             access,
             appendFile,
+            apply,
+            changes,
             chmod,
             chown,
             copyFile,
@@ -240,8 +242,59 @@ pub fn Guest(comptime Files: type) type {
                     return send(try self.utf8(data), .{}, out);
                 },
                 .writeFile, .appendFile => return self.write(action, input, out),
+                // Only the host reads and sets a mount's edits.
+                .changes, .apply => {
+                    if (!self.host) return error.Unsupported;
+                    if (action == .apply) try self.apply(input) else {
+                        const r = try parse(Files.Path, gpa, input, .{});
+                        return changes(try files.changes(gpa, r.path), out);
+                    }
+                },
             }
             try out.writeAll("null");
+        }
+
+        // File bytes cross as base64, since a mount's edits can hold any bytes.
+        fn changes(edits: Files.Changes, out: *Writer) !void {
+            const encoder = std.base64.standard.Encoder;
+            try out.writeAll("{\"files\":[");
+            for (edits.files, 0..) |file, i| {
+                if (i != 0) try out.writeByte(',');
+                try out.writeAll("{\"path\":");
+                try send(file.path, .{}, out);
+                try out.writeAll(",\"data\":\"");
+                try encoder.encodeWriter(out, file.data);
+                try out.writeAll("\"}");
+            }
+            try out.writeAll("],\"directories\":");
+            try send(edits.directories, .{}, out);
+            try out.writeAll(",\"deleted\":");
+            try send(edits.deleted, .{}, out);
+            try out.writeByte('}');
+        }
+
+        fn apply(self: Self, input: Bytes) !void {
+            const File = struct { path: Bytes, data: Bytes };
+            const Apply = struct {
+                path: Bytes,
+                files: []const File = &.{},
+                directories: []const Bytes = &.{},
+                deleted: []const Bytes = &.{},
+            };
+            const r = try parse(Apply, self.scratch, input, .{});
+            const decoder = std.base64.standard.Decoder;
+            const files = try self.scratch.alloc(Files.Changes.File, r.files.len);
+            for (r.files, files) |file, *entry| {
+                const size = decoder.calcSizeForSlice(file.data) catch return error.Unsupported;
+                const data = try self.scratch.alloc(u8, size);
+                decoder.decode(data, file.data) catch return error.Unsupported;
+                entry.* = .{ .path = file.path, .data = data };
+            }
+            try self.files.apply(r.path, .{
+                .files = files,
+                .directories = r.directories,
+                .deleted = r.deleted,
+            });
         }
 
         // Guests read Node's `Stats` names, which every host writes in this order.

@@ -141,6 +141,9 @@
         .{ .name = "Mkdtemp" },
         .{ .name = "Glob" },
         .{ .name = "Access" },
+        // Swift has no fs backends yet, so it has no read-only mounts to report or edit.
+        .{ .name = "Changes", .missing = .{"swift"} },
+        .{ .name = "Apply", .missing = .{"swift"} },
         .{ .name = "Invoke" },
         .{ .name = "Capabilities", .kind = .field },
         .{ .name = "Store", .kind = .type },

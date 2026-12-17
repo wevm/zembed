@@ -16,17 +16,35 @@ export type Backend = {
   /** List a directory. Order does not matter. */
   readonly list: (path: string) => Answer<readonly Entry[]>
   /** Create one directory. The parent exists. */
-  readonly mkdir: (path: string) => Answer<void>
+  readonly mkdir?: ((path: string) => Answer<void>) | undefined
   /** Return a file's bytes. */
   readonly read: (path: string) => Answer<Uint8Array>
   /** Remove a file or an empty directory. */
-  readonly remove: (path: string) => Answer<void>
+  readonly remove?: ((path: string) => Answer<void>) | undefined
   /** Move a path, replacing a file or an empty directory at the target. */
-  readonly rename: (path: string, target: string) => Answer<void>
+  readonly rename?: ((path: string, target: string) => Answer<void>) | undefined
   /** Describe a path, or throw `ENOENT`. Directories report size zero. */
   readonly stat: (path: string) => Answer<Stat>
-  /** Create or replace a file. The parent exists. */
-  readonly write: (path: string, data: Uint8Array) => Answer<void>
+  /** The revision the backend serves, such as a commit. `changes` reports it. */
+  readonly version?: string | undefined
+  /**
+   * Create or replace a file. The parent exists. A backend without `write` is read-only: the
+   * sandbox keeps every edit in its private tree and never calls `mkdir`, `remove` or
+   * `rename`. `changes` reads the edits back and `apply` sets them.
+   */
+  readonly write?: ((path: string, data: Uint8Array) => Answer<void>) | undefined
+}
+
+/** A read-only mount's edits. Paths are absolute below the mount. */
+export type Changes = {
+  /** Each path removed from the backend's view, with everything below it. */
+  deleted: readonly string[]
+  /** Each directory made that the backend lacks. */
+  directories: readonly string[]
+  /** Each file written, with its bytes. */
+  files: Readonly<Record<string, Uint8Array>>
+  /** The backend's `version` when the edits were read. */
+  version?: string
 }
 
 /** A backend's answer, now or later. */
@@ -78,6 +96,16 @@ export type File = {
 export type Files = {
   /** Check that a readable path exists. */
   access(path: string): Promise<void>
+  /**
+   * Edit the read-only mount at `mount` as `changes` describes: remove each deleted path, make
+   * each directory, then write each file. The backend never changes.
+   */
+  apply(
+    mount: string,
+    changes: Partial<Pick<Changes, 'deleted' | 'directories' | 'files'>>,
+  ): Promise<void>
+  /** Read back the edits to the read-only mount at `mount`. */
+  changes(mount: string): Promise<Changes>
   /** Append a suffix, creating a missing file under an existing directory. */
   appendFile(path: Bytes, data: Bytes): Promise<Committed<Uint8Array>>
   /** Replace the permission bits, such as `0o755`, and keep the type bits. */

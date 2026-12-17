@@ -236,6 +236,100 @@ fn backend_appears_at_a_chosen_root() -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
+/// A repository that serves reads only, with its commit.
+struct Repository(Memory);
+
+impl sandbox::files::backend::Backend for Repository {
+    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+        self.0.read(path)
+    }
+
+    fn list(
+        &self,
+        path: &str,
+    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
+        self.0.list(path)
+    }
+
+    fn stat(
+        &self,
+        path: &str,
+    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+        self.0.stat(path)
+    }
+
+    fn read_only(&self) -> bool {
+        true
+    }
+
+    fn version(&self) -> Option<String> {
+        Some("c0ffee".into())
+    }
+}
+
+#[test]
+fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::{HostError, files::Mode};
+    let repo = Arc::new(Repository(Memory::default()));
+    for (path, value) in [
+        ("/a.ts", Some(b"A".to_vec())),
+        ("/old.ts", Some(b"O".to_vec())),
+        ("/docs", None),
+        ("/docs/guide.md", Some(b"G".to_vec())),
+    ] {
+        repo.0.map().insert(path.into(), value);
+    }
+    let mount = |repo: &Arc<Repository>| -> sandbox::Tool {
+        let repo: Arc<dyn sandbox::files::backend::Backend> = repo.clone();
+        sandbox::FsOptions {
+            mounts: vec![("/repo".into(), repo)],
+            ..Default::default()
+        }
+        .into()
+    };
+    let owner = Sandbox::create(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![mount(&repo)],
+        ..Default::default()
+    })?;
+    let fs = &owner.fs;
+    fs.write_file(b"a.ts", b"B", Mode::Upsert)?;
+    fs.rm(b"old.ts", false, false)?;
+    fs.mkdir(b"new", false)?;
+    fs.rename(b"docs/guide.md", b"new/guide.md")?;
+    assert_eq!(fs.rename(b"docs", b"manual"), Err(HostError::CrossDevice));
+    assert_eq!(repo.0.get("/a.ts"), Some(Some(b"A".to_vec())));
+    assert_eq!(fs.read_file_utf8(b"a.ts")?, "B");
+    assert_eq!(
+        fs.readdir(b".")?,
+        [b"a.ts".to_vec(), b"docs".to_vec(), b"new".to_vec()]
+    );
+    let changes = fs.changes("/repo")?;
+    assert_eq!(
+        changes,
+        sandbox::files::Changes {
+            deleted: vec!["/docs/guide.md".into(), "/old.ts".into()],
+            directories: vec!["/new".into()],
+            files: [
+                ("/a.ts".to_owned(), b"B".to_vec()),
+                ("/new/guide.md".to_owned(), b"G".to_vec()),
+            ]
+            .into(),
+            version: Some("c0ffee".into()),
+        }
+    );
+    assert_eq!(fs.changes("/work"), Err(HostError::NotFound));
+    // Another sandbox over the same backend reaches the same view by applying the edits.
+    let copy = Sandbox::create(sandbox::Create {
+        tools: vec![mount(&repo)],
+        ..Default::default()
+    })?;
+    copy.fs.apply("/repo", &changes)?;
+    assert_eq!(copy.fs.readdir(b"/repo/docs")?, Vec::<Vec<u8>>::new());
+    assert_eq!(copy.fs.read_file_utf8(b"/repo/new/guide.md")?, "G");
+    Ok(())
+}
+
 #[test]
 fn mounts_route_each_path_to_its_longest_match() -> Result<(), Box<dyn std::error::Error>> {
     use sandbox::HostError;

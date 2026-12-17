@@ -10,6 +10,7 @@ const std = @import("std");
 const blocks = @import("blocks.zig");
 pub const storage = @import("storage.zig");
 pub const takeover = @import("takeover.zig");
+pub const overlay = @import("overlay.zig");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -152,7 +153,7 @@ pub const Entries = struct {
         };
     }
 
-    fn deinit(self: *Entries) void {
+    pub fn deinit(self: *Entries) void {
         for (self.items.items) |item| self.gpa.free(item.name);
         self.items.deinit(self.gpa);
     }
@@ -165,12 +166,14 @@ pub const Entries = struct {
 pub const Backend = struct {
     context: ?*anyopaque = null,
     read: *const fn (?*anyopaque, Bytes, *std.Io.Writer) Failure!void,
-    write: *const fn (?*anyopaque, Bytes, Bytes) Failure!void,
     list: *const fn (?*anyopaque, Bytes, *Entries) Failure!void,
     stat: *const fn (?*anyopaque, Bytes) Failure!Stat,
-    mkdir: *const fn (?*anyopaque, Bytes) Failure!void,
-    remove: *const fn (?*anyopaque, Bytes) Failure!void,
-    rename: *const fn (?*anyopaque, Bytes, Bytes) Failure!void,
+    /// A backend without `write` is read-only, and its owner mounts an overlay over it that
+    /// keeps the edits. A volume mounts only a backend with all four change calls.
+    write: ?*const fn (?*anyopaque, Bytes, Bytes) Failure!void = null,
+    mkdir: ?*const fn (?*anyopaque, Bytes) Failure!void = null,
+    remove: ?*const fn (?*anyopaque, Bytes) Failure!void = null,
+    rename: ?*const fn (?*anyopaque, Bytes, Bytes) Failure!void = null,
     /// Called after every volume call, with whether the call ended with `Pending`. A backend
     /// that can pend keeps the call's answers until a call ends otherwise.
     attempt: ?*const fn (?*anyopaque, bool) void = null,
@@ -408,6 +411,8 @@ pub const Volume = struct {
             if (part.len == 0 or std.mem.eql(u8, part, ".") or std.mem.eql(u8, part, ".."))
                 return error.InvalidPath;
         }
+        if (backend.write == null or backend.mkdir == null or backend.remove == null or
+            backend.rename == null) return error.Unsupported;
         if (self.mounts.items.len == max_mounts) return error.Limit;
         // Longest first, so the first mount that covers a path is its longest match.
         var at: u32 = 0;
@@ -1429,7 +1434,7 @@ pub const Volume = struct {
     fn remoteWrite(self: *Volume, path: Bytes, data: Bytes) Error!void {
         if (data.len > max_file) return error.Limit;
         const backend = self.current.backend;
-        backend.write(backend.context, self.hostPath(path), data) catch |failure|
+        backend.write.?(backend.context, self.hostPath(path), data) catch |failure|
             return remoteFailure(failure);
     }
 
@@ -1583,7 +1588,7 @@ pub const Volume = struct {
         while (std.mem.findScalarPos(u8, path, at, '/')) |i| {
             at = @intCast(i + 1);
             const st = try self.remoteStat(path[0..i]) orelse {
-                backend.mkdir(backend.context, self.hostPath(path[0..i])) catch |failure|
+                backend.mkdir.?(backend.context, self.hostPath(path[0..i])) catch |failure|
                     return remoteFailure(failure);
                 continue;
             };
@@ -1738,7 +1743,7 @@ pub const Volume = struct {
         }
         var at = first;
         while (true) {
-            backend.mkdir(backend.context, self.hostPath(path[0..at])) catch |failure|
+            backend.mkdir.?(backend.context, self.hostPath(path[0..at])) catch |failure|
                 return remoteFailure(failure);
             if (at == path.len) return .{ .path = try self.remoteName(path), .revision = 1 };
             at = std.mem.findScalarPos(u8, path, at + 1, '/') orelse path.len;
@@ -1852,7 +1857,8 @@ pub const Volume = struct {
             }
         }
         if (r.op == .rename) {
-            backend.rename(backend.context, self.hostPath(source), self.hostPath(dest)) catch |failure|
+            const move = backend.rename.?;
+            move(backend.context, self.hostPath(source), self.hostPath(dest)) catch |failure|
                 return remoteFailure(failure);
         } else try self.remoteTree(source, dest, .copy);
         return .{ .revision = 1 };
@@ -1886,7 +1892,8 @@ pub const Volume = struct {
             var i = order.items.len;
             while (i > 0) {
                 i -= 1;
-                backend.remove(backend.context, self.hostPath(order.items[i].path)) catch |failure|
+                const drop = backend.remove.?;
+                drop(backend.context, self.hostPath(order.items[i].path)) catch |failure|
                     return remoteFailure(failure);
             }
             return;
@@ -1897,7 +1904,7 @@ pub const Volume = struct {
             const target = try std.mem.concat(scratch, u8, &.{ dest, suffix });
             if (item.kind == .directory) {
                 if (try self.remoteStat(target) == null)
-                    backend.mkdir(backend.context, self.hostPath(target)) catch |failure|
+                    backend.mkdir.?(backend.context, self.hostPath(target)) catch |failure|
                         return remoteFailure(failure);
                 continue;
             }

@@ -5,6 +5,7 @@ import type { Files } from 'zembed'
 import { fs, javascript } from 'zembed/tools'
 
 const denied = new Sandbox.HostError('denied')
+const encoder = new TextEncoder()
 
 describe('shared volume', () => {
   test('shares files across nested modules, sync Node, manual cells and sessions', async () => {
@@ -248,6 +249,61 @@ describe('shared volume', () => {
     // A backend's own EXDEV and EBUSY reach the guest by name.
     app.failNext = 'EBUSY'
     await expect(box.fs.writeFile('b.ts', 'B')).rejects.toMatchObject({ code: 'busy' })
+  })
+
+  test('keeps edits to a read-only backend in the private tree', async () => {
+    const repo = tree({ '/a.ts': 'A', '/old.ts': 'O', '/docs/guide.md': 'G' })
+    repo.entries.set('/docs', 'directory')
+    const { list, read, stat } = repo.backend
+    const lower: Files.Backend = {
+      // Reads may answer later, as a remote repository does.
+      list: async (path) => list(path),
+      read,
+      stat,
+      version: 'c0ffee',
+    }
+    await using box = await Sandbox.create({
+      cwd: '/repo',
+      tools: [fs({ mounts: { '/repo': lower } }), javascript({ lib: ['node'] })],
+    })
+    await box.fs.writeFile('a.ts', 'B')
+    await box.fs.rm('old.ts')
+    await box.fs.mkdir('new')
+    await box.fs.rename('docs/guide.md', 'new/guide.md')
+    await expect(box.fs.rename('docs', 'manual')).rejects.toMatchObject({ code: 'cross-device' })
+    const run = await box.js.exec(`
+      const node = require('node:fs')
+      node.appendFileSync('a.ts', '+node')
+      const names = await require('node:fs/promises').readdir('.')
+      text(JSON.stringify([names, node.existsSync('old.ts')]))
+    `)
+    expect(run.output).toStrictEqual([{ text: '[["a.ts","docs","new"],false]', type: 'text' }])
+    expect(await box.fs.readFile('a.ts', 'utf8')).toBe('B+node')
+    expect([...repo.entries.keys()].sort()).toStrictEqual([
+      '/a.ts',
+      '/docs',
+      '/docs/guide.md',
+      '/old.ts',
+    ])
+    const changes = await box.fs.changes('/repo')
+    expect(changes).toStrictEqual({
+      deleted: ['/docs/guide.md', '/old.ts'],
+      directories: ['/new'],
+      files: { '/a.ts': encoder.encode('B+node'), '/new/guide.md': encoder.encode('G') },
+      version: 'c0ffee',
+    })
+    await expect(box.fs.changes('/work')).rejects.toMatchObject({ code: 'not-found' })
+    // Another sandbox over the same backend reaches the same view by applying the edits.
+    await using copy = await Sandbox.create({ tools: [fs({ mounts: { '/repo': lower } })] })
+    await copy.fs.apply('/repo', changes)
+    expect(await copy.fs.readdir('/repo')).toStrictEqual(['a.ts', 'docs', 'new'])
+    expect(await copy.fs.readdir('/repo/docs')).toStrictEqual([])
+    expect(await copy.fs.readFile('/repo/a.ts', 'utf8')).toBe('B+node')
+    const reader = copy.scope({ permissions: { read: ['/repo'], write: [] } })
+    await expect(reader.fs.apply('/repo', changes)).rejects.toMatchObject({ code: 'denied' })
+    await expect(copy.fs.apply('/repo', { deleted: ['/'] })).rejects.toMatchObject({
+      code: 'invalid-path',
+    })
   })
 
   test('awaits a backend that answers later, and runs each of its calls once', async () => {
