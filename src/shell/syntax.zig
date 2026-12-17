@@ -249,7 +249,9 @@ fn stepIn(src: Bytes, i: u32, top: *Context) Step {
         else => {},
     }
     if (c == '\\') return .{ .advance = @min(2, @as(u32, @intCast(src.len - i))) };
-    const in_dquote = top.kind == .dquote or (top.kind == .brace and top.quoted);
+    // Quotes inside `${...}` quote again, even within double quotes, as bash 5.3 matches
+    // the braces (parse_matched_pair).
+    const in_dquote = top.kind == .dquote;
     if (top.kind == .dquote and c == '"') return .{ .pop = 1 };
     if (top.kind == .brace and c == '}') return .{ .pop = 1 };
     if (top.kind == .list and c == '[') top.count += 1;
