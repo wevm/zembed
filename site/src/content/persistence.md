@@ -158,8 +158,7 @@ The retry returns `committed` at the original version, and the file holds `final
 |Node.js|Pass a `DatabaseSync` from `node:sqlite` to `sqlite(db, { key })` from `zembed/stores`.|
 |Zig|Link `sqlite3` and call `try sdk.stores.sqlite(path, key)`. Call `store.deinit()` last.|
 |Rust|Enable the `sqlite` feature and call `sandbox::Store::sqlite(path, &key)?`.|
-|Swift|Not yet. `Store.memory()` keeps files within one process.|
-|Swift|No stores yet. The files last until the owner closes.|
+|Swift|Call `try Store.sqlite(path: path, key: key)`. Apple platforms ship `sqlite3`.|
 
 **Example: recover a file in a second process.** The first run creates the sandbox and the second restores it. Both print `ready`.
 
@@ -233,10 +232,15 @@ println!("{}", sandbox.fs.read_text("status", None)?.text); // ready
 ```
 
 ```swift
-// Swift has no stores yet, so the files end with the process.
-// [!code highlight:2]
-let sandbox = try Sandbox.create(
-  Create(files: [("/work/status", Array("ready".utf8))]))
+// Create the sandbox on the first run, and restore it after.
+// `key` holds 32 bytes, and `create` is true only on the first run.
+let store = try Store.sqlite(path: "project.db", key: key)
+
+let sandbox =
+  create
+  ? try Sandbox.create(
+    Create(store: store, files: [("/work/status", Array("ready".utf8))]))
+  : try Sandbox.restore(Create(store: store)) // [!code highlight]
 
 print(try sandbox.fs.readText("status").text) // ready
 ```

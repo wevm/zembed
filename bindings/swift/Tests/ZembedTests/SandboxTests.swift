@@ -186,3 +186,66 @@ final class Recorder: @unchecked Sendable {
   let view = try sandbox.scope(Scope(tools: []))
   await #expect(throws: HostError.denied) { try await view.invoke("market.price") }
 }
+
+final class Counter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  func add() { lock.withLock { count += 1 } }
+  var value: Int { lock.withLock { count } }
+}
+
+@Test func aTakeoverFencesTheOldOwnerAndEvidenceSettlesALostReply() async throws {
+  let store = try Store.memory()
+  let sent = Counter()
+  let options = Create(
+    store: store,
+    tools: [network { _ in sent.add(); throw ToolError("Tool failed") }],
+    permissions: Permissions(net: ["api.example.org"]))
+  func run(_ sandbox: Sandbox, _ id: String) async throws -> [Output] {
+    let source = """
+      text(await tools.net.fetch({ url: 'https://api.example.org/lost' })
+        .then((r) => r.body, (e) => e.message))
+      """
+    return try await sandbox.js.exec(source, Exec(id: id)).output
+  }
+  let first = try Sandbox.create(options)
+  #expect(try await run(first, "job-1") == [.text("Tool failed")])
+  #expect(try first.net.uncertain() == [])
+  let second = try Sandbox.restore(options)
+  // The takeover fences the first owner's receipts together with its files.
+  #expect(try await run(first, "job-2") == [.text("OwnershipLost")])
+  let lost = try second.net.uncertain()
+  try #require(lost.count == 1)
+  #expect(
+    lost[0]
+      == Uncertain(
+        id: lost[0].id, run: "job-1", sequence: 0, hop: 0, url: "https://api.example.org/lost",
+        generation: 1))
+  #expect(throws: HostError.notFound) {
+    try second.net.reconcile(String(repeating: "0", count: 64), nil)
+  }
+  #expect(throws: HostError.ownershipLost) { try first.net.reconcile(lost[0].id, nil) }
+  try second.net.reconcile(lost[0].id, Response(status: 200, body: Array("34".utf8)))
+  #expect(throws: HostError.alreadyExists) { try second.net.reconcile(lost[0].id, nil) }
+  #expect(try await run(second, "job-1") == [.text("34")])
+  #expect(sent.value == 1)
+}
+
+@Test func aSqliteStoreKeepsFilesAcrossProcesses() async throws {
+  let path = FileManager.default.temporaryDirectory
+    .appendingPathComponent("zembed-\(UUID().uuidString).db").path
+  defer { try? FileManager.default.removeItem(atPath: path) }
+  let key = [UInt8](repeating: 7, count: 32)
+  let first = try Sandbox.create(Create(store: try Store.sqlite(path: path, key: key), tools: [fs()]))
+  try first.fs.writeFile("notes.txt", "kept")
+  first.close()
+  // A second store on the same file stands for a new process.
+  let second = try Sandbox.restore(Create(store: try Store.sqlite(path: path, key: key), tools: [fs()]))
+  #expect(try second.fs.readFile("notes.txt", encoding: "utf8") == "kept")
+  second.close()
+  let wrong = [UInt8](repeating: 8, count: 32)
+  #expect(throws: HostError.corrupt) {
+    try Sandbox.restore(Create(store: try Store.sqlite(path: path, key: wrong), tools: [fs()]))
+  }
+  #expect(throws: HostError.invalidJson) { try Store.sqlite(path: path, key: [1]) }
+}

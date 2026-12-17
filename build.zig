@@ -255,12 +255,13 @@ pub fn build(b: *std.Build) void {
     const swift_step = b.step("swift", "Build the Swift SDK's static libraries and xcframework");
     const swift_headers = b.addWriteFiles();
     _ = swift_headers.addCopyFile(b.path("include/zembed.h"), "zembed.h");
-    _ = swift_headers.add("module.modulemap", "module CZembed {\n  header \"zembed.h\"\n  link \"zembedcore\"\n  export *\n}\n");
+    _ = swift_headers.add("module.modulemap", "module CZembed {\n  header \"zembed.h\"\n  link \"zembedcore\"\n  link \"sqlite3\"\n  export *\n}\n");
     const swift_xcframework = b.addSystemCommand(&.{ "xcodebuild", "-create-xcframework" });
     // The xcframework links the image `-Dlib` selects, as Cargo features select Rust's. Its
     // default esnext image keeps snapshots and images compatible with the other default SDKs.
     for (swift_targets) |entry| {
-        const swift_lib = coreLibrary(b, b.resolveTargetQuery(entry.query), .safe, realm_stored, abi_module, false, true, false);
+        // Apple platforms ship libsqlite3, which the modulemap links, so Swift opens SQLite stores.
+        const swift_lib = coreLibrary(b, b.resolveTargetQuery(entry.query), .safe, realm_stored, abi_module, true, true, false);
         const install = b.addInstallArtifact(swift_lib, .{ .dest_dir = .{ .override = .{ .custom = b.fmt("swift/{s}", .{entry.name}) } } });
         swift_step.dependOn(&install.step);
         swift_xcframework.addArg("-library");

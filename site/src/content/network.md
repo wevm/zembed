@@ -126,7 +126,7 @@ precondition(result.output == [.text("42")])
 
 The transport sees one request, and the script prints `42`.
 
-**A store keeps network receipts.** A sandbox with a [store](#persistence) keeps them beside its private files. Name a run with `exec(source, { id })`, `.id` in Zig or `Exec::id` in Rust. Each hop of that run is saved under the name, the order of its `fetch` calls and the hop.
+**A store keeps network receipts.** A sandbox with a [store](#persistence) keeps them beside its private files. Name a run with `exec(source, { id })`, `.id` in Zig, `Exec::id` in Rust or `Exec(id:)` in Swift. Each hop of that run is saved under the name, the order of its `fetch` calls and the hop.
 
 The sandbox claims a hop in the store before the transport sends it, then saves the reply before the script reads it. A rerun with the same name, even on a new owner after `Sandbox.restore`, follows these rules:
 
@@ -220,9 +220,10 @@ assert_eq!(result.output, [zembed::Output::Text("21".into())]);
 ```
 
 ```swift
-// Swift has no stores yet, so each owner sends the hop again.
+// Save the hop under a name, then replay it on a new owner.
 // `price` is a transport like the one above.
 let options = Create(
+  store: try Store.memory(),
   tools: [
     javascript(JavaScriptOptions(lib: [.web])), network(price),
   ],
@@ -232,11 +233,11 @@ let job = """
   """
 
 let first = try Sandbox.create(options)
-_ = try await first.js.exec(job) // [!code highlight]
+_ = try await first.js.exec(job, Exec(id: "job-1")) // [!code highlight]
 first.close()
 
-let second = try Sandbox.create(options)
-let result = try await second.js.exec(job) // [!code highlight]
+let second = try Sandbox.restore(options)
+let result = try await second.js.exec(job, Exec(id: "job-1")) // [!code highlight]
 precondition(result.output == [.text("21")])
 ```
 
@@ -252,7 +253,7 @@ The second owner prints `21` from the store, and the transport counts one reques
 |`sandbox.net.reconcile(id, reply)`|Saves the reply the host confirms.|
 |`sandbox.net.reconcile(id, null)`|Releases a request that never arrived.|
 
-The live owner cannot settle its own claim (`Denied`). Rust calls them through `sandbox.net()`. Swift has no stores yet.
+The live owner cannot settle its own claim (`Denied`). Rust calls them through `sandbox.net()`, and Swift's `reconcile` takes a `Response`.
 
 > **A transport carries authority**
 >

@@ -62,6 +62,18 @@ public final class Store: @unchecked Sendable {
     return Store(raw: raw!)
   }
 
+  /// A store in the SQLite database at `path`, which outlives the process. `key` authenticates
+  /// each stored head and block, so a reopen needs the same 32 bytes.
+  public static func sqlite(path: String, key: [UInt8]) throws -> Store {
+    guard key.count == 32 else { throw HostError.invalidJson }
+    var raw: OpaquePointer?
+    let status = key.withUnsafeBufferPointer { secret in
+      path.withCString { zembed_store_open($0, secret.baseAddress, &raw) }
+    }
+    try Core.check(status)
+    return Store(raw: raw!)
+  }
+
   deinit { zembed_store_release(raw) }
 }
 
@@ -94,7 +106,7 @@ public struct Capabilities: Sendable, Equatable {
 
 /// A sandbox's tools, files, grants and sources.
 public struct Create: Sendable {
-  /// Keeps private files and edit receipts across `restore`.
+  /// Keeps private files, edit receipts and network receipts across `restore`.
   public var store: Store? = nil
   /// Names the machine in the store. Defaults to `default` with a store.
   public var id: String? = nil
@@ -353,6 +365,8 @@ public final class Sandbox: @unchecked Sendable {
   public let fs: Files
   /// The shell on the private files.
   public let sh: Shell
+  /// The network receipts in the store.
+  public let net: Net
 
   /// Creates a sandbox. Creation throws for invalid registrations and refused images.
   public static func create(_ options: Create = Create()) throws -> Sandbox {
@@ -390,6 +404,7 @@ public final class Sandbox: @unchecked Sendable {
     js = JavaScript(handle: handle)
     fs = Files(handle: handle)
     sh = Shell(handle: handle)
+    net = Net(handle: handle)
   }
 
   /// A narrower view of this sandbox.
@@ -489,6 +504,79 @@ public struct Shell: Sendable {
     return ShellResult(
       exitCode: UInt8(json["exitCode"]?.number ?? 0), stdout: json["stdout"]?.string ?? "",
       stderr: json["stderr"]?.string ?? "")
+  }
+}
+
+/// A hop whose reply an earlier owner lost.
+public struct Uncertain: Sendable, Equatable {
+  /// The stable effect ID: hex SHA-256 of the run name, fetch call and hop.
+  public var id: String
+  /// The run name. Receipts an older SDK wrote lack it and the fields below.
+  public var run: String?
+  /// The fetch call's position in the run, from 0.
+  public var sequence: UInt32?
+  /// The fetch call's hop: 0 for the request, then one per redirect.
+  public var hop: UInt8?
+  public var url: String?
+  /// The generation of the owner that claimed it. Each takeover raises it by one.
+  public var generation: UInt64
+
+  public init(
+    id: String, run: String? = nil, sequence: UInt32? = nil, hop: UInt8? = nil,
+    url: String? = nil, generation: UInt64
+  ) {
+    self.id = id
+    self.run = run
+    self.sequence = sequence
+    self.hop = hop
+    self.url = url
+    self.generation = generation
+  }
+
+  init(_ json: Json) {
+    id = json["id"]?.string ?? ""
+    run = json["run"]?.string
+    sequence = json["sequence"]?.number.map { UInt32($0) }
+    hop = json["hop"]?.number.map { UInt8($0) }
+    url = json["url"]?.string
+    generation = UInt64(json["generation"]?.number ?? 0)
+  }
+}
+
+/// The owner's network receipts. A named run claims each hop in the store before the transport
+/// sends it and saves the reply before the script reads it. A hop whose owner died between the
+/// two stays uncertain until the host settles it from the provider's own records.
+public struct Net: Sendable {
+  let handle: Handle
+
+  /// Lists the hops whose reply an owner lost before a newer owner took over. The live owner's
+  /// own claims are absent, since they may still finish. Throws `unsupported` without a store
+  /// and a network tool.
+  public func uncertain() throws -> [Uncertain] {
+    let bytes = try Core.with("uncertain") { action in
+      try Core.with("") { input in try Core.buffer { zembed_sandbox_net(handle.raw, action, input, $0) } }
+    }
+    guard case .array(let items) = Json(parsing: Data(bytes)) else { throw HostError.corrupt }
+    return items.map(Uncertain.init)
+  }
+
+  /// Settles one uncertain hop with the provider's reply, or nil when the request never reached
+  /// it, so the next run may send it. Throws `notFound` for an unknown hop, `alreadyExists` for
+  /// a settled one and `denied` for a hop this owner claimed.
+  public func reconcile(_ id: String, _ reply: Response?) throws {
+    let settled: Json = reply.map { reply in
+      var fields: [String: Json] = [
+        "status": .number(Double(reply.status)), "body": .string(Base64.encode(reply.body)),
+      ]
+      if !reply.location.isEmpty { fields["location"] = .string(reply.location) }
+      return .object(fields)
+    } ?? .null
+    let input = Json.object(["id": .string(id), "reply": settled])
+    _ = try Core.with("reconcile") { action in
+      try Core.with(input.text) { input in
+        try Core.buffer { zembed_sandbox_net(handle.raw, action, input, $0) }
+      }
+    }
   }
 }
 
