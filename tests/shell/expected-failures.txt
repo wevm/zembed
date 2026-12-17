@@ -1,8 +1,6 @@
 oils/builtin-bash/0 stdout
 oils/builtin-read/45 stdout,files
 oils/builtin-read/48 stdout
-oils/command-sub-ksh/1 status,stdout
-oils/command-sub-ksh/2 status,stdout,files
 oils/glob/32 stdout,files
 oils/glob/35 files
 oils/glob/36 files

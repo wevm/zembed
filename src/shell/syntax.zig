@@ -142,6 +142,9 @@ const Context = struct {
     /// of the bodies that follow it, which the scan skips.
     doc_nl: u32 = 0,
     doc_end: u32 = 0,
+    /// A `${ cmd; }` or `${| cmd; }`, which only a `}` in a reserved word's place closes, as
+    /// bash 5.3 parses its body as commands. `count` holds the `{` groups open inside.
+    funsub: bool = false,
 };
 
 /// Returns the length of the opener of a nested construct at `src[i]`, or zero.
@@ -158,7 +161,11 @@ fn opener(src: Bytes, i: u32, in_dquote: bool) struct { len: u32, ctx: ?Context 
     if (next == '$') return .{ .len = 2, .ctx = null };
     if (next == '(' and third == '(') return .{ .len = 3, .ctx = .{ .kind = .arith } };
     if (next == '(') return .{ .len = 2, .ctx = .{ .kind = .paren } };
-    if (next == '{') return .{ .len = 2, .ctx = .{ .kind = .brace, .quoted = in_dquote } };
+    if (next == '{') return .{ .len = 2, .ctx = .{
+        .kind = .brace,
+        .quoted = in_dquote,
+        .funsub = funsub(src, i),
+    } };
     // Inside double quotes bash matches no brackets, so a quote there ends the string.
     if (next == '[' and !in_dquote) return .{ .len = 2, .ctx = .{ .kind = .list, .count = 0 } };
     if (next == '\'' and !in_dquote) return .{ .len = 2, .ctx = .{ .kind = .ansi } };
@@ -265,6 +272,7 @@ fn stepIn(src: Bytes, i: u32, top: *Context) Step {
     // the braces (parse_matched_pair).
     const in_dquote = top.kind == .dquote;
     if (top.kind == .dquote and c == '"') return .{ .pop = 1 };
+    if (top.funsub and (c == '{' or c == '}')) return funsubBrace(src, i, top);
     if (top.kind == .brace and c == '}') return .{ .pop = 1 };
     if (top.kind == .list and c == '[') top.count += 1;
     if (top.kind == .list and c == ']') {
@@ -281,6 +289,27 @@ fn stepIn(src: Bytes, i: u32, top: *Context) Step {
     // `$$` steps over as one parameter, so a quote after it opens no `$'...'`.
     if (o.len > 0) return .{ .advance = o.len };
     if (top.kind == .paren or top.kind == .arith) return parens(src, i, top, next);
+    return .{ .advance = 1 };
+}
+
+/// A brace inside a function substitution's body: a `{` group opens and a `}` closes the
+/// innermost group or the substitution, each only in a reserved word's place.
+fn funsubBrace(src: Bytes, i: u32, top: *Context) Step {
+    assert(top.funsub);
+    assert(src[i] == '{' or src[i] == '}');
+    var k = i;
+    while (k > 0 and (src[k - 1] == ' ' or src[k - 1] == '\t')) k -= 1;
+    const before: u8 = if (k > 0) src[k - 1] else ';';
+    const after: u8 = if (i + 1 < src.len) src[i + 1] else ' ';
+    if (src[i] == '{') {
+        const opens = std.mem.findScalar(u8, ";\n&|({", before) != null and
+            std.mem.findScalar(u8, " \t\n", after) != null;
+        if (opens) top.count += 1;
+        return .{ .advance = 1 };
+    }
+    if (std.mem.findScalar(u8, ";\n&", before) == null) return .{ .advance = 1 };
+    if (top.count == 0) return .{ .pop = 1 };
+    top.count -= 1;
     return .{ .advance = 1 };
 }
 

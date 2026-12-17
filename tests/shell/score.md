@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8215/8244 (99.6%). Stderr also matches in 7870.
+Matches bash 5.3: 8218/8244 (99.6%). Stderr also matches in 7872.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 8215/8244 (99.6%). Stderr also matches in 7870.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2719 | 2730 | 99.5% | 2551 |
+| oils | 2722 | 2730 | 99.7% | 2553 |
 | brush | 3632 | 3645 | 99.6% | 3494 |
 | agent | 736 | 736 | 100.0% | 734 |
 | utils | 1128 | 1133 | 99.5% | 1091 |
@@ -17,7 +17,7 @@ Matches bash 5.3: 8215/8244 (99.6%). Stderr also matches in 7870.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6915 | 6937 | 99.6% | 6658 |
+| language | 6918 | 6937 | 99.7% | 6660 |
 | process | 342 | 347 | 98.5% | 323 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | interactive | 521 | 522 | 99.8% | 457 |
@@ -28,11 +28,10 @@ Matches bash 5.3: 8215/8244 (99.6%). Stderr also matches in 7870.
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | brush/compat/signals | 49 | 52 | 94.2% | 43 |
-| oils/builtin-read | 61 | 64 | 95.3% | 59 |
 | oils/glob | 36 | 39 | 92.3% | 36 |
 | brush/compat/background_jobs | 19 | 21 | 90.4% | 19 |
 | brush/compat/redirection | 46 | 48 | 95.8% | 43 |
-| oils/command-sub-ksh | 2 | 4 | 50.0% | 2 |
+| oils/builtin-read | 62 | 64 | 96.8% | 60 |
 | utils/fd/basic | 28 | 30 | 93.3% | 28 |
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
 | brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
@@ -241,6 +240,7 @@ Matches bash 5.3: 8215/8244 (99.6%). Stderr also matches in 7870.
 | oils/case_ | 13 | 13 | 100.0% | 13 |
 | oils/command-parsing | 5 | 5 | 100.0% | 5 |
 | oils/command-sub | 30 | 30 | 100.0% | 29 |
+| oils/command-sub-ksh | 4 | 4 | 100.0% | 3 |
 | oils/command_ | 16 | 16 | 100.0% | 16 |
 | oils/comments | 2 | 2 | 100.0% | 2 |
 | oils/dbracket | 49 | 49 | 100.0% | 41 |
