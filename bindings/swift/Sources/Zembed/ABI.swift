@@ -42,12 +42,11 @@ public enum HostError: Error, Equatable, Sendable {
   case timerLimit
   case reportLimit
   case invalidReport
+  case busy
   /// Image setup failed. The text holds the setup error's name and message.
   case imageSetup(String)
   /// An invoked action failed with this message.
   case action(String)
-  /// A snapshot ran while `next` drove the cell, as TypeScript's `busy` reports.
-  case busy
 }
 
 /// The error a C ABI status names, or nil when it succeeds.
@@ -94,6 +93,7 @@ func hostError(_ status: Int32) -> HostError? {
   case 38: return .timerLimit
   case 39: return .reportLimit
   case 40: return .invalidReport
+  case 41: return .busy
   default: return .other
   }
 }

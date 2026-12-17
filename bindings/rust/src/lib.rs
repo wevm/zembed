@@ -492,6 +492,8 @@ pub enum Error {
     TimerLimit,
     /// [`Cell::next`] found no call settled since its last return.
     Unanswered,
+    /// The host still runs a call of the cell, so a snapshot would miss its answer.
+    Busy,
 }
 
 impl fmt::Display for Error {
@@ -514,6 +516,7 @@ impl fmt::Display for Error {
             Self::Timer => "cannot start timer",
             Self::TimerLimit => "invalid timer delay",
             Self::Unanswered => "no call answered since the last pass",
+            Self::Busy => "cell runs a host call",
         })
     }
 }
@@ -681,21 +684,14 @@ impl sandbox::JavaScript {
 pub struct Cell {
     job: native::Job,
     shared: Arc<sandbox::Shared>,
+    /// The core's state as of the last call, which the borrows below read.
     state: State,
-    outcome: Option<Result<Run, RunError>>,
-    ended: bool,
 }
 
 impl Cell {
     fn new(job: native::Job, shared: Arc<sandbox::Shared>) -> Result<Self, Error> {
         let state = State::parse(&job.state()?);
-        Ok(Self {
-            job,
-            shared,
-            state,
-            outcome: None,
-            ended: false,
-        })
+        Ok(Self { job, shared, state })
     }
 
     fn refresh(&mut self) -> Result<&State, Error> {
@@ -835,28 +831,22 @@ impl Cell {
     /// # Errors
     /// Returns an error on close, an unanswered pass or an invalid report.
     pub async fn next(&mut self) -> Result<Option<&State>, Error> {
-        if self.ended {
+        if self.job.result().is_some() {
             return Ok(None);
         }
         let stop = run::drive(&self.job, &self.shared, |_| (), None).await;
         match stop {
-            Ok(run::Stop::Idle(state)) => {
-                self.state = State::parse(&state);
-                Ok(Some(&self.state))
-            }
-            Ok(run::Stop::Done(result)) => {
-                self.ended = true;
-                self.outcome = Some(run::outcome(&result));
-                Ok(None)
-            }
+            Ok(run::Stop::Idle) => self.refresh().map(Some),
+            Ok(run::Stop::Done(_)) => Ok(None),
             Err(RunError::Host(sandbox::HostError::Driver(error))) => Err(error),
             Err(RunError::Cancelled { .. }) => Err(Error::Canceled),
             Err(_) => Err(Error::Closed),
         }
     }
 
-    /// Take the outcome once [`Cell::next`] returns `None`, as an automatic run returns it.
+    /// Return the outcome once [`Cell::next`] returns `None`, as an automatic run returns it.
+    /// Every later call returns the same outcome.
     pub fn result(&mut self) -> Option<Result<Run, RunError>> {
-        self.outcome.take()
+        self.job.result().map(|result| run::outcome(&result))
     }
 }

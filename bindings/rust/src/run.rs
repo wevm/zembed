@@ -333,8 +333,8 @@ pub(crate) fn outcome(result: &Value) -> Result<Run, RunError> {
 pub(crate) enum Stop {
     /// The job ended with this result.
     Done(Value),
-    /// Only the host's own calls remain, with the cell's state.
-    Idle(Value),
+    /// Only the host's own calls remain. `zembed_job_state` reports the pass.
+    Idle,
 }
 
 type Reply = Pin<Box<dyn Future<Output = String> + Send>>;
@@ -482,7 +482,7 @@ pub(crate) async fn drive(
         match step.get("progress").and_then(Value::as_str) {
             Some("done") => return Ok(Stop::Done(step.get("result").cloned().unwrap_or_default())),
             Some("idle") if step.get("state").is_some() => {
-                return Ok(Stop::Idle(step.get("state").cloned().unwrap_or_default()));
+                return Ok(Stop::Idle);
             }
             _ => (),
         }

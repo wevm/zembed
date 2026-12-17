@@ -225,7 +225,7 @@ impl<'r> Session<'r> {
         .await?;
         match stop {
             Stop::Done(result) => run::outcome(&result),
-            Stop::Idle(_) => Err(RunError::Host(HostError::Driver(Error::NotPaused))),
+            Stop::Idle => Err(RunError::Host(HostError::Driver(Error::NotPaused))),
         }
     }
 

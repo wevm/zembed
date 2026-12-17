@@ -246,7 +246,7 @@ final class HostBox: @unchecked Sendable {
   init(create: Create) {
     var sync: [String: SyncHandler] = [:]
     for tool in create.tools {
-      guard case .custom(let name, let actions, _) = tool.kind else { continue }
+      guard case .custom(let name, let actions) = tool.kind else { continue }
       for action in actions { if let handler = action.sync { sync["\(name).\(action.name)"] = handler } }
     }
     self.sync = sync
@@ -326,7 +326,7 @@ final class Shared: @unchecked Sendable {
     var transport: Transport?
     for tool in create.tools {
       switch tool.kind {
-      case .custom(let name, let specs, _):
+      case .custom(let name, let specs):
         // A host's `invoke` of a sync action runs its handler as an async one, as Rust's does.
         for spec in specs {
           if let handler = spec.handler { actions["\(name).\(spec.name)"] = handler }
@@ -410,11 +410,10 @@ public final class Sandbox: @unchecked Sendable {
 
   /// A sandbox with one tool besides JavaScript.
   public static func with(_ tool: Tool) throws -> Sandbox {
-    try create(Create(tools: [javascript(), tool]))
+    try create(Create(tools: [tool]))
   }
 
   private init(_ options: Create, lite: Bool, restore: Bool) throws {
-    for tool in options.tools { try tool.check() }
     let shared = Shared(create: options)
     var host = shared.host.host()
     var raw: OpaquePointer?
@@ -427,7 +426,8 @@ public final class Sandbox: @unchecked Sendable {
     fs = Files(handle: handle)
     sh = Shell(handle: handle)
     net = Net(handle: handle)
-    id = options.store == nil ? nil : options.id ?? "default"
+    let named = try Core.buffer { zembed_sandbox_id(raw, $0) }
+    if case .string(let name) = Json(parsing: Data(named)) { id = name } else { id = nil }
   }
 
   /// A narrower view of this sandbox.
@@ -611,20 +611,16 @@ enum Invoker {
     }
     if let error = hostError(status) { throw error }
     defer { zembed_job_release(job!) }
-    // As in Rust, an idle stop is unsupported and any other stop of the run closes the call.
+    // The core reports a closed view or an exhausted budget as the step's status. Task
+    // cancellation closes the call, as a dropped future does in Rust.
     let stop: Driver.Stop
     do {
       stop = try await Driver.run(job!, handle: handle, onEvent: nil)
-    } catch RunError.host(let error) {
-      throw error
-    } catch {
+    } catch RunError.cancelled {
       throw HostError.closed
     }
     guard case .done(let result) = stop else { throw HostError.unsupported }
-    if let message = result["message"]?.string {
-      if message == "Limit" { throw HostError.limit }
-      throw HostError.action(message)
-    }
+    if let message = result["message"]?.string { throw HostError.action(message) }
     return result["value"] ?? .null
   }
 }

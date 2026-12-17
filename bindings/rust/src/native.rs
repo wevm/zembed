@@ -158,6 +158,7 @@ unsafe extern "C" {
     fn zembed_job_step(job: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_job_settle(job: *mut c_void, token: u64, reply: Str) -> i32;
     fn zembed_job_state(job: *mut c_void, out: *mut Buf) -> i32;
+    fn zembed_job_result(job: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_job_resolve(job: *mut c_void, id: u32, value: Str, now: f64) -> i32;
     fn zembed_job_reject(job: *mut c_void, id: u32, message: Str, now: f64) -> i32;
     fn zembed_job_proceed(job: *mut c_void) -> i32;
@@ -166,6 +167,8 @@ unsafe extern "C" {
     fn zembed_job_release(job: *mut c_void);
     fn zembed_images_build(scripts: Str, out: *mut Buf) -> i32;
     fn zembed_images_check(image: Str) -> i32;
+    fn zembed_libraries(out: *mut Buf) -> i32;
+    fn zembed_sandbox_id(view: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_free(buf: Buf);
 }
 
@@ -219,6 +222,7 @@ pub(crate) fn cell_error(code: i32) -> Error {
         status::TIMER_LIMIT => Error::TimerLimit,
         status::REPORT_LIMIT => Error::ReportLimit,
         status::INVALID_REPORT => Error::InvalidReport,
+        status::BUSY => Error::Busy,
         _ => Error::Open,
     }
 }
@@ -594,6 +598,16 @@ impl Handle {
         unsafe { zembed_sandbox_revoke(self.ptr()) };
     }
 
+    /// The sandbox's store id, or `None` without a store.
+    pub(crate) fn id(&self) -> Option<String> {
+        // SAFETY: The handle is live, and the core fills `out`.
+        let (code, out) = filled(|out| unsafe { zembed_sandbox_id(self.ptr(), out) });
+        if code != 0 {
+            return None;
+        }
+        serde_json::from_slice(&out).ok().flatten()
+    }
+
     pub(crate) fn capabilities(&self) -> Value {
         // SAFETY: The handle is live, and the core fills `out`.
         json(&filled(|out| unsafe { zembed_sandbox_capabilities(self.ptr(), out) }).1)
@@ -892,6 +906,13 @@ impl Job {
         Ok(json(&out))
     }
 
+    /// The result the done step reported, or `None` before it.
+    pub(crate) fn result(&self) -> Option<Value> {
+        // SAFETY: The job is live, and the core fills `out`.
+        let (code, out) = filled(|out| unsafe { zembed_job_result(self.ptr(), out) });
+        (code == 0).then(|| json(&out))
+    }
+
     pub(crate) fn resolve(&self, id: u32, value: &str, now: Option<f64>) -> Result<(), Error> {
         let _steps = self.owner.lock();
         // SAFETY: The job is live, and the value outlives the call.
@@ -929,7 +950,7 @@ impl Job {
         // SAFETY: The job is live, and the core fills `out`.
         let (code, bytes) = filled(|out| unsafe { zembed_job_snapshot(self.ptr(), out) });
         checked(code).map_err(|error| match error {
-            Error::Closed => Error::Closed,
+            Error::Closed | Error::Busy => error,
             _ => Error::Snapshot,
         })?;
         Ok(bytes)
@@ -1115,4 +1136,14 @@ const fn wasm_monotonic() -> f64 {
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
 const fn wasm_bytes(_: &mut [u8]) -> bool {
     false
+}
+
+/// The libraries this build's image links, by their `lib` names.
+pub(crate) fn libraries() -> Vec<String> {
+    // SAFETY: The core fills `out`.
+    let (code, out) = filled(|out| unsafe { zembed_libraries(out) });
+    if code != 0 {
+        return Vec::new();
+    }
+    serde_json::from_slice(&out).unwrap_or_default()
 }

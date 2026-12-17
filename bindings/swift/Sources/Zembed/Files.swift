@@ -313,8 +313,13 @@ public struct Files: Sendable {
   }
 
   /// Copies a file or, with `recursive`, a directory tree. `force` allows replacement.
-  public func cp(_ path: String, to dest: String, recursive: Bool = false, force: Bool = false) throws {
-    try call("cp", ["path": .string(path), "dest": .string(dest), "recursive": .bool(recursive), "force": .bool(force)])
+  /// Copies `path` to `dest`. An option left nil takes the core's default, as Node's `cp`
+  /// does: `recursive` false and `force` true.
+  public func cp(_ path: String, to dest: String, recursive: Bool? = nil, force: Bool? = nil) throws {
+    var input: JsonObject = ["path": .string(path), "dest": .string(dest)]
+    if let recursive { input["recursive"] = .bool(recursive) }
+    if let force { input["force"] = .bool(force) }
+    try call("cp", .object(input))
   }
 
   public func truncate(_ path: String, length: UInt64 = 0) throws {

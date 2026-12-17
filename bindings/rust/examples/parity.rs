@@ -26,6 +26,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--declarations") {
         return declarations(&mut out);
     }
+    if source.as_deref() == Some("--rules") {
+        return rules(&mut out);
+    }
     let sandbox = Sandbox::new()?;
     let slice = args.next();
     if source.as_deref() == Some("--sources") {
@@ -462,5 +465,66 @@ fn declarations(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
         ..sandbox::Create::default()
     })?;
     write!(out, "{}", sandbox.declarations()?)?;
+    Ok(())
+}
+
+// The core-owned rules case of tests/sdk/parity.ts: a handler's own "Limit" message, a result
+// that every read repeats, the store's default id, a tool that mixes sync and async actions,
+// and the libraries the image links.
+fn rules(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::javascript(),
+            sandbox::tool("t").action("a", |_, _: zembed::Value| async {
+                Err(zembed::ActionError::from("Limit"))
+            }),
+        ],
+        ..sandbox::Create::default()
+    })?;
+    match block(sandbox.invoke("t.a", json!(null))) {
+        Err(sandbox::HostError::Action(error)) => write!(out, "message:action:{error}|")?,
+        other => write!(out, "message:{other:?}|")?,
+    }
+    let mut cell = sandbox.js.spawn("text(1)")?;
+    while block(cell.next())?.is_some() {}
+    write!(out, "result:")?;
+    for _ in 0..2 {
+        let run = cell.result().ok_or("no result")??;
+        let Some(Output::Text(text)) = run.output.first() else {
+            return Err("expected text".into());
+        };
+        write!(out, "{text},")?;
+    }
+    let stored = Sandbox::create(sandbox::Create {
+        store: Some(sandbox::Store::memory()?),
+        ..sandbox::Create::default()
+    })?;
+    write!(out, "|id:{}|", stored.id.as_deref().unwrap_or("none"))?;
+    let mixed = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::tool("m")
+                .action("a", |_, _: zembed::Value| async { Ok(json!(null)) })
+                .sync_action("b", |_: zembed::Value| Ok(json!(null))),
+        ],
+        ..sandbox::Create::default()
+    });
+    match mixed {
+        Err(sandbox::HostError::Unsupported) => write!(out, "mixed:unsupported|")?,
+        Err(error) => write!(out, "mixed:{error:?}|")?,
+        Ok(_) => write!(out, "mixed:created|")?,
+    }
+    let names = [
+        (sandbox::Library::Esnext, "esnext"),
+        (sandbox::Library::EsnextIntl, "esnext.intl"),
+        (sandbox::Library::EsnextTemporal, "esnext.temporal"),
+        (sandbox::Library::Node, "node"),
+        (sandbox::Library::Web, "web"),
+    ];
+    let linked: Vec<&str> = names
+        .iter()
+        .filter(|(library, _)| library.linked())
+        .map(|(_, name)| *name)
+        .collect();
+    write!(out, "libraries:{}", linked.join(","))?;
     Ok(())
 }

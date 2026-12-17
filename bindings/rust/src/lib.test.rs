@@ -643,6 +643,7 @@ fn errors_read_as_distinct_lowercase_messages() {
         Error::Timer,
         Error::TimerLimit,
         Error::Unanswered,
+        Error::Busy,
     ];
     let messages: std::collections::BTreeSet<String> =
         errors.iter().map(ToString::to_string).collect();
@@ -694,7 +695,8 @@ fn next_runs_supplied_tools_and_timers_and_returns_only_host_calls()
     }
     assert_eq!(passes, 1);
     assert_eq!(cell.result().ok_or("no result")??.output, want);
-    assert!(cell.result().is_none());
+    // The core keeps the result, so a second read returns it again.
+    assert_eq!(cell.result().ok_or("no result")??.output, want);
     assert_eq!(ticks.load(Ordering::SeqCst), 1);
     // The snapshot holds no supplied call in flight, so the restored cell runs each one once.
     let mut restored = sandbox.js.restore(&snapshot)?;

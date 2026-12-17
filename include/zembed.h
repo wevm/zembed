@@ -131,6 +131,7 @@
 #define ZEMBED_STATUS_TIMER_LIMIT 38
 #define ZEMBED_STATUS_REPORT_LIMIT 39
 #define ZEMBED_STATUS_INVALID_REPORT 40
+#define ZEMBED_STATUS_BUSY 41
 
 // Defaults and bounds.
 #define ZEMBED_MEMORY_BYTES 67108864ull
@@ -200,6 +201,8 @@ int32_t zembed_sandbox_scope(zembed_sandbox *view, zembed_str options, zembed_sa
 void zembed_sandbox_revoke(zembed_sandbox *view);
 void zembed_sandbox_close(zembed_sandbox *sandbox);
 void zembed_sandbox_release(zembed_sandbox *view);
+// The sandbox's store id as a JSON string, or null without a store.
+int32_t zembed_sandbox_id(zembed_sandbox *view, zembed_buf *out);
 int32_t zembed_sandbox_declarations(zembed_sandbox *view, zembed_buf *out);
 int32_t zembed_sandbox_fs(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_buf *out);
 // The owner's network receipts: "uncertain" lists lost hops, "reconcile" settles one.
@@ -221,7 +224,10 @@ void zembed_session_release(zembed_session *session);
 int32_t zembed_job_step(zembed_job *job, zembed_buf *out);
 // Settles one work token with {value}, {message}, {fired} or {status, location, body}.
 int32_t zembed_job_settle(zembed_job *job, uint64_t token, zembed_str reply);
+// The last idle pass with its events, or the stop after a call.
 int32_t zembed_job_state(zembed_job *job, zembed_buf *out);
+// The result the done step reported, which every later step repeats.
+int32_t zembed_job_result(zembed_job *job, zembed_buf *out);
 // A NaN `now` leaves a deterministic cell's clock where it is.
 int32_t zembed_job_resolve(zembed_job *job, uint32_t id, zembed_str value, double now);
 int32_t zembed_job_reject(zembed_job *job, uint32_t id, zembed_str message, double now);
@@ -231,6 +237,8 @@ int32_t zembed_job_answers(zembed_job *job, zembed_buf *out);
 void zembed_job_release(zembed_job *job);
 int32_t zembed_images_build(zembed_str scripts, zembed_buf *out);
 int32_t zembed_images_check(zembed_str image);
+// The JSON list of the libraries this build's image links, by their `lib` names.
+int32_t zembed_libraries(zembed_buf *out);
 void zembed_free(zembed_buf buf);
 
 #endif

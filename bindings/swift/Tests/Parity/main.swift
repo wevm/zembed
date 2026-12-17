@@ -272,6 +272,64 @@ func cell(_ sandbox: Sandbox, _ source: String, _ slice: UInt64, _ input: [UInt8
   throw ParityError("too many steps")
 }
 
+// The core-owned rules case of tests/sdk/parity.ts, as the Rust worker writes it.
+func rules() async throws {
+  let sandbox = try Sandbox.create(
+    Create(tools: [javascript(), tool("t").action("a") { _, _ in throw ToolError("Limit") }]))
+  var line = ""
+  do {
+    _ = try await sandbox.invoke("t.a")
+    line += "message:none|"
+  } catch HostError.action(let message) {
+    line += "message:action:\(message)|"
+  }
+  let cell = try sandbox.js.spawn("text(1)")
+  while try await cell.next() != nil {}
+  line += "result:"
+  for _ in 0..<2 {
+    guard case .success(let run)? = cell.result() else { throw ParityError("no result") }
+    line += try firstText(run.output) + ","
+  }
+  let stored = try Sandbox.create(Create(store: try Store.memory()))
+  line += "|id:\(stored.id ?? "none")|"
+  do {
+    _ = try Sandbox.create(
+      Create(tools: [
+        tool("m").action("a") { _, _ in .null }.syncAction("b") { _ in .null }
+      ]))
+    line += "mixed:created|"
+  } catch HostError.unsupported {
+    line += "mixed:unsupported|"
+  }
+  let all: [Library] = [.esnext, .esnextIntl, .esnextTemporal, .node, .web]
+  line += "libraries:" + all.filter(\.linked).map(\.rawValue).joined(separator: ",")
+  write(line)
+}
+
+// A snapshot taken while the host still runs one of the cell's calls fails as busy.
+final class CellBox: @unchecked Sendable { var cell: Cell? }
+
+func busy() async throws {
+  let box = CellBox()
+  let line = Line()
+  let sandbox = try Sandbox.create(
+    Create(tools: [
+      javascript(),
+      tool("t").action("wait") { _, _ in
+        do {
+          _ = try box.cell?.snapshot()
+          line.add("busy:none")
+        } catch HostError.busy {
+          line.add("busy:busy")
+        }
+        return 1
+      },
+    ]))
+  box.cell = try sandbox.js.spawn("text(await tools.t.wait())")
+  while try await box.cell?.next() != nil {}
+  write(line.value)
+}
+
 let args = Array(CommandLine.arguments.dropFirst())
 guard let mode = args.first else { throw ParityError("missing source") }
 let rest = Array(args.dropFirst())
@@ -281,6 +339,8 @@ case "--image-build": try buildImage(rest)
 case "--image-run": try await runImage(rest.first ?? "")
 case "--declarations": try declarations()
 case "--sources": try await sources(rest.first ?? "")
+case "--rules": try await rules()
+case "--busy": try await busy()
 default:
   let sandbox = try Sandbox.create()
   guard let second = rest.first else { throw ParityError("missing slice") }

@@ -85,6 +85,7 @@ export type Exports = {
   zembed_job_step(job: number, out: number): number
   zembed_job_settle(job: number, token: bigint, reply: number): number
   zembed_job_state(job: number, out: number): number
+  zembed_job_result(job: number, out: number): number
   zembed_job_resolve(job: number, id: number, value: number, now: number): number
   zembed_job_reject(job: number, id: number, message: number, now: number): number
   zembed_job_proceed(job: number): number

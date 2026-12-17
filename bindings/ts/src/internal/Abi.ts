@@ -204,4 +204,5 @@ export const statuses = [
   'timer-limit',
   'report-limit',
   'invalid-report',
+  'busy',
 ] as const

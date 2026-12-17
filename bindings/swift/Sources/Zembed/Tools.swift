@@ -1,3 +1,4 @@
+import CZembed
 import Foundation
 
 /// One call of a custom action. The view carries the caller's grants and expires when the
@@ -96,14 +97,15 @@ public struct Tool: Sendable {
     case fs(root: String?, backend: (any Backend)?)
     case sh
     case network(Transport)
-    case custom(name: String, actions: [ActionSpec], sync: Bool)
+    case custom(name: String, actions: [ActionSpec])
   }
 
   var kind: Kind
 
   /// Adds an action that guests await. `schema` is JSON Schema text, whose key order the
   /// declarations keep. The handler runs concurrently with other actions. Creation throws
-  /// `unsupported` for schema text that is not JSON and for a tool that mixes sync actions.
+  /// `unsupported` for a tool without actions, schema text that is not JSON and a tool that
+  /// mixes sync actions.
   public func action(
     _ name: String, description: String = "", schema: String? = nil, _ handler: @escaping ActionHandler
   ) -> Tool {
@@ -137,20 +139,9 @@ public struct Tool: Sendable {
   }
 
   private func adding(_ spec: ActionSpec) -> Tool {
-    guard case .custom(let tool, var actions, _) = kind else { return self }
+    guard case .custom(let tool, var actions) = kind else { return self }
     actions.append(spec)
-    return Tool(kind: .custom(name: tool, actions: actions, sync: actions.contains { $0.sync != nil }))
-  }
-
-  /// Rejects what Rust's installation rejects: a custom tool without actions, one that mixes
-  /// sync and async actions, and schema text that is not JSON.
-  func check() throws {
-    guard case .custom(_, let actions, let sync) = kind else { return }
-    if actions.isEmpty { throw HostError.unsupported }
-    if sync && actions.contains(where: { $0.sync == nil }) { throw HostError.unsupported }
-    for action in actions {
-      if let schema = action.schema, Json(parsing: schema) == nil { throw HostError.unsupported }
-    }
+    return Tool(kind: .custom(name: tool, actions: actions))
   }
 
   var json: Json {
@@ -174,13 +165,14 @@ public struct Tool: Sendable {
       return .object(fields)
     case .sh: return ["type": "sh"]
     case .network: return ["type": "network"]
-    case .custom(let name, let actions, let sync):
+    case .custom(let name, let actions):
       return [
-        "type": "tool", "name": .string(name), "sync": .bool(sync),
+        "type": "tool", "name": .string(name),
         "actions": .array(
           actions.map { action in
             var fields: JsonObject = ["name": .string(action.name), "description": .string(action.description)]
             if let schema = action.schema { fields["schema"] = .string(schema) }
+            if action.sync != nil { fields["sync"] = true }
             return .object(fields)
           }),
       ]
@@ -189,14 +181,13 @@ public struct Tool: Sendable {
 }
 
 extension Library {
-  /// Whether this build links the library, so creation with it succeeds. The xcframework
+  /// Whether this build links the library, as the core's image reports it. The xcframework
   /// links the libraries `zig build swift -Dlib` selects.
   public var linked: Bool {
-    guard let probe = try? Sandbox.create(Create(tools: [javascript(JavaScriptOptions(lib: [self]))])) else {
-      return false
-    }
-    probe.close()
-    return true
+    guard let bytes = try? Core.buffer({ zembed_libraries($0) }),
+      case .array(let names) = Json(parsing: Data(bytes))
+    else { return false }
+    return names.contains(.string(rawValue))
   }
 }
 
@@ -224,7 +215,7 @@ public func network(_ transport: @escaping Transport) -> Tool {
 
 /// A custom tool. Add its actions with `action` and `syncAction`.
 public func tool(_ name: String) -> Tool {
-  Tool(kind: .custom(name: name, actions: [], sync: false))
+  Tool(kind: .custom(name: name, actions: []))
 }
 
 // Reads a guest's argument into `T`, or rejects the call as Rust's serde parse does.

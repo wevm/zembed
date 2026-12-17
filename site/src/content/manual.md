@@ -159,7 +159,7 @@ The guest catches the error, emits `CRM offline` and ends with `ok`. An uncaught
 
 **A snapshot in the loop body is always clean.** Supplied calls run only inside the loop, never between passes, so a checkpoint holds no half-done tool. A snapshot taken while a supplied call runs throws `busy`. Zig and Rust return only after the work settles, so their snapshots cannot see it.
 
-**Answer at least one call in each pass.** A pass that answers nothing fails with `unanswered`, `error.Unanswered` or `Error::Unanswered`, and closes the cell. Leaving the loop early also closes it. Once the loop ends, `cell.result` holds the status and output that `exec` returns. Zig reads it with `cell.result(diagnostics)`, and Rust and Swift with `cell.result()`.
+**Answer at least one call in each pass.** A pass that answers nothing fails with `unanswered`, `error.Unanswered` or `Error::Unanswered`, and closes the cell. Leaving the loop early also closes it. Once the loop ends, `cell.result` holds the status and output that `exec` returns. Rust and Swift read it with `cell.result()`, and every read returns it again. Zig takes it once with `cell.result(diagnostics)`.
 
 **Example: run the weather tool, ask the harness to approve.** The sandbox supplies `weather`, so the loop runs it. Only `approve` reaches the harness.
 

@@ -383,11 +383,12 @@ fn bytes(_: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.
     // The input bytes leave room for 63 replies of one MiB, not 64.
     if (!call.omitted) return .{ .message = &message };
     for (0..64) |i| {
+        // The reply over budget fails the invoke with `error.Limit`, apart from any message.
         const reply = call.sandbox.invoke(.{ .name = call.name, .input = "0" }) catch |err| {
             if (err == error.Canceled) return error.Canceled;
+            if (i == 63 and err == error.Limit) return .{ .value = "63" };
             return .{ .message = @errorName(err) };
         };
-        if (i == 63 and std.mem.eql(u8, reply.message, "Limit")) return .{ .value = "63" };
         if (reply.message.len != message.len) return .{ .message = "Premature limit" };
     }
     return .{ .message = "Unbounded bytes" };

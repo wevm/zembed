@@ -216,4 +216,5 @@ pub const statuses = [_][]const u8{
     "TimerLimit",
     "ReportLimit",
     "InvalidReport",
+    "Busy",
 };

@@ -116,6 +116,7 @@ pub(crate) mod status {
     pub(crate) const TIMER_LIMIT: i32 = 38;
     pub(crate) const REPORT_LIMIT: i32 = 39;
     pub(crate) const INVALID_REPORT: i32 = 40;
+    pub(crate) const BUSY: i32 = 41;
 }
 
 /// Defaults and bounds.

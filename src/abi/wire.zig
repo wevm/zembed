@@ -36,14 +36,18 @@ pub const Created = struct { create: Sandbox.Create, lite: bool, restore: bool }
 const Permissions = struct { read: ?Names = null, write: ?Names = null, env: ?Names = null, net: ?Names = null };
 const ScopeLimits = struct { fuel: ?u64 = null, memoryBytes: ?u32 = null };
 
-const ActionJson = struct { name: []const u8, description: []const u8 = "", schema: ?Value = null };
+const ActionJson = struct {
+    name: []const u8,
+    description: []const u8 = "",
+    schema: ?Value = null,
+    sync: bool = false,
+};
 const ToolJson = struct {
     type: []const u8,
     typescript: bool = true,
     lib: Names = &.{},
     image: ?[]const u8 = null,
     name: []const u8 = "",
-    sync: bool = false,
     actions: []const ActionJson = &.{},
     root: []const u8 = "/work",
     backend: bool = false,
@@ -137,8 +141,11 @@ fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
     if (eql(u8, item.type, "sh")) return sdk.sh();
     if (eql(u8, item.type, "network")) return sdk.network(.{ .send = hooks.send });
     if (!eql(u8, item.type, "tool")) return error.Unsupported;
+    // The core marks a whole tool synchronous, so its actions agree or the tool fails.
+    const sync = item.actions.len != 0 and item.actions[0].sync;
     const actions = try arena.alloc(Sandbox.Action, item.actions.len);
     for (item.actions, actions) |spec, *action| {
+        if (spec.sync != sync) return error.Unsupported;
         const owner = try arena.create(Action);
         owner.* = .{ .owner = hooks.owner, .qualified = try arena.print("{s}.{s}", .{ item.name, spec.name }) };
         action.* = .{
@@ -149,7 +156,7 @@ fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
             .run = hooks.run,
         };
     }
-    return sdk.tool(.{ .name = item.name, .actions = actions, .sync = item.sync });
+    return sdk.tool(.{ .name = item.name, .actions = actions, .sync = sync });
 }
 
 const ScopeJson = struct {

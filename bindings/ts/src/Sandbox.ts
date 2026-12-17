@@ -269,17 +269,10 @@ function keys(input: object, allowed: readonly string[]) {
     throw new HostError('unsupported')
 }
 
+// The core checks names, reserved words, empty tools and duplicates. Only JavaScript values
+// that cannot cross as JSON fail here.
 function capture(tools: Tools) {
   const result: Captured[] = []
-  const reserved = new Set([
-    'capabilities',
-    'close',
-    'declarations',
-    'id',
-    'invoke',
-    'revoke',
-    'scope',
-  ])
   for (const item of tools) {
     if (!item || typeof item !== 'object') throw new HostError('unsupported')
     if (['fs', 'js', 'net', 'sh'].includes(item.name)) continue
@@ -293,19 +286,8 @@ function capture(tools: Tools) {
     const { name } = item
     const actions: Record<string, Handler> = {}
     for (const [key, action] of Object.entries(item.actions)) actions[key] = handler(action)
-    if (reserved.has(name) || !Object.keys(actions).length) throw new HostError('unsupported')
-    for (const key of [name, ...Object.keys(actions)]) {
-      if (
-        typeof key !== 'string' ||
-        !/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(key) ||
-        key === 'then' ||
-        Object.hasOwn(Object.prototype, key)
-      )
-        throw new HostError('unsupported')
-    }
     if (item.sync !== undefined && typeof item.sync !== 'boolean')
       throw new HostError('unsupported')
-    reserved.add(name)
     result.push({ actions, name, ...(item.sync && { sync: true }) })
   }
   return result
@@ -351,6 +333,7 @@ function parse(schema: StandardSchema, run: Definition['run']) {
 
 // Statuses that name a cell's host failure keep the `Errors.HostError` codes.
 const cellCodes: readonly string[] = [
+  'busy',
   'diverged',
   'invalid-image',
   'invalid-json',
@@ -1000,7 +983,6 @@ async function invoke(handle: Handle, name: string, input: Json | undefined) {
     const answer = stop.done as { message?: string; value?: Json }
     if (answer.message === undefined) return answer.value ?? null
     if (thrown) throw thrown.error
-    if (answer.message === 'Limit') throw new HostError('limit')
     throw new Errors.ActionError(answer.message)
   } finally {
     core.exports.zembed_job_release(job)
@@ -1156,17 +1138,27 @@ function snapshotOf(input: { snapshot: Uint8Array }) {
 // A manual cell over one job. Every method checks the cell and its sandbox first.
 function cell(handle: Handle, job: number, release: () => void = () => {}): Cell.Cell {
   const { machine } = handle
-  let closed = false
-  // A `for await` pass runs supplied calls, so a snapshot then would miss their answers.
-  let driving = false
-  let outcome: Result | undefined
-  let latest = read()
+  // A released job has no state, so a closed cell keeps the one it read last.
+  let closed: { state: Cell.State; result: Result | undefined } | undefined
+  // The core has no cancel call yet, so an aborted pass ends the cell here.
+  let aborted = false
   function read(): Cell.State {
+    if (closed) return closed.state
     const { bytes, status } = machine.core.buffer((out) =>
       machine.core.exports.zembed_job_state(job, out),
     )
     check(status, true)
     return decode(bytes) as unknown as Cell.State
+  }
+  function done(): Result | undefined {
+    if (closed) return closed.result
+    if (aborted) return cancelled
+    const { bytes, status } = machine.core.buffer((out) =>
+      machine.core.exports.zembed_job_result(job, out),
+    )
+    if (Abi.statuses[status] === 'not-paused') return undefined
+    check(status, true)
+    return result({ done: decode(bytes) })
   }
   function active() {
     if (machine.core.busy()) throw cellError('busy')
@@ -1176,24 +1168,20 @@ function cell(handle: Handle, job: number, release: () => void = () => {}): Cell
     active()
     check(run(), true)
     later(machine)
-    return (latest = read())
+    return read()
   }
   function close() {
     if (closed) return
-    closed = true
+    closed = { result: done(), state: read() }
     machine.core.exports.zembed_job_release(job)
     release()
   }
   async function next() {
-    if (outcome !== undefined) return undefined
+    if (done() !== undefined) return undefined
     active()
-    driving = true
-    const stop = await drive(handle, job, { idle: true, signal: handle.signal }).finally(
-      () => (driving = false),
-    )
-    if (stop && 'idle' in stop) return (latest = stop.idle as unknown as Cell.State)
-    outcome = result(stop)
-    latest = read()
+    const stop = await drive(handle, job, { idle: true, signal: handle.signal })
+    if (stop && 'idle' in stop) return stop.idle as unknown as Cell.State
+    aborted = stop === undefined
     return undefined
   }
   return {
@@ -1213,11 +1201,10 @@ function cell(handle: Handle, job: number, release: () => void = () => {}): Cell
         ),
       ),
     get result() {
-      return outcome
+      return done()
     },
     snapshot() {
       active()
-      if (driving) throw cellError('busy')
       const { bytes, status } = machine.core.buffer((out) =>
         machine.core.exports.zembed_job_snapshot(job, out),
       )
@@ -1225,7 +1212,7 @@ function cell(handle: Handle, job: number, release: () => void = () => {}): Cell
       return bytes
     },
     get state() {
-      return latest
+      return read()
     },
     takeAnswers() {
       active()
@@ -1239,11 +1226,11 @@ function cell(handle: Handle, job: number, release: () => void = () => {}): Cell
       try {
         while (true) {
           const state = await next()
-          if (!state) return outcome!
+          if (!state) return done()!
           yield state
         }
       } finally {
-        if (outcome === undefined) close()
+        if (done() === undefined) close()
       }
     },
   }
@@ -1562,13 +1549,13 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
       const schema =
         input && (input['~standard'].jsonSchema?.input({ target: 'draft-2020-12' }) ?? {})
       return {
-        description: description ?? '',
         name,
+        ...(description !== undefined && { description }),
         ...(schema && { schema: JSON.stringify(schema) }),
+        ...(tool.sync && { sync: true }),
       }
     }),
     name: tool.name,
-    sync: !!tool.sync,
     type: 'tool',
   }
 }

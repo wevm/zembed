@@ -36,6 +36,8 @@ struct Declared {
     description: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     schema: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    sync: bool,
 }
 
 enum ToolKind {
@@ -112,16 +114,13 @@ pub enum Library {
 }
 
 impl Library {
-    /// Report whether this build links the library. The `web`, `node` and `intl` features
-    /// select the one image a native build holds.
+    /// Report whether this build links the library, as the core's image reports it. The
+    /// `web`, `node` and `intl` features select the one image a native build holds.
     #[must_use]
-    pub const fn linked(self) -> bool {
-        match self {
-            Self::Esnext => true,
-            Self::EsnextIntl | Self::EsnextTemporal => cfg!(feature = "intl"),
-            Self::Node => cfg!(feature = "node"),
-            Self::Web => cfg!(feature = "web"),
-        }
+    pub fn linked(self) -> bool {
+        crate::native::libraries()
+            .iter()
+            .any(|name| name == self.name())
     }
 }
 
@@ -214,6 +213,7 @@ impl Tool {
         let name = name.into();
         declared.push(Declared {
             name: name.clone(),
+            sync: true,
             ..Declared::default()
         });
         let handler: SyncHandler = Arc::new(move |input| handler(parse(input)?));
@@ -250,9 +250,6 @@ impl Tool {
     #[must_use]
     pub fn schema(mut self, json: impl Into<String>) -> Self {
         let json = json.into();
-        if serde_json::from_str::<Value>(&json).is_err() {
-            return Self(ToolKind::Invalid);
-        }
         match &mut self.0 {
             ToolKind::Custom(_, _, _, declared) if !declared.is_empty() => {
                 if let Some(last) = declared.last_mut() {
@@ -633,12 +630,7 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
         let json = match tool {
             ToolKind::Invalid => return Err(HostError::Unsupported),
             ToolKind::Custom(name, handlers, sync, declared) => {
-                // The core marks a whole tool synchronous, so one tool cannot mix both kinds.
-                // Each sync action also registers an async wrapper in `handlers`.
-                let synchronous = !sync.is_empty();
-                if synchronous && sync.len() != handlers.len() {
-                    return Err(HostError::Unsupported);
-                }
+                // The core refuses a tool whose actions mix both kinds.
                 for (action, handler) in sync {
                     out.sync.insert(format!("{name}.{action}"), handler);
                 }
@@ -646,7 +638,7 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                     out.actions.insert(format!("{name}.{action}"), handler);
                 }
                 serde_json::json!({
-                    "type": "tool", "name": name, "sync": synchronous, "actions": declared,
+                    "type": "tool", "name": name, "actions": declared,
                 })
             }
             ToolKind::JavaScript(options) => {
@@ -910,10 +902,6 @@ impl Sandbox {
         if let Some(id) = &options.id {
             crate::set(&mut json, "id", id.clone());
         }
-        let id = options
-            .store
-            .as_ref()
-            .map(|_| options.id.clone().unwrap_or_else(|| "default".into()));
         let host = Host::new(
             options.clock,
             options.random,
@@ -928,7 +916,7 @@ impl Sandbox {
         });
         let view = View::new(Handle::owner(&owner), shared);
         Ok(Self {
-            id,
+            id: view.handle.id(),
             js: JavaScript { view },
         })
     }
@@ -1089,12 +1077,11 @@ impl View {
         let job = self.handle.invoke(name, &input.to_string())?;
         let result = match run::drive(&job, &self.shared, |_| (), None).await {
             Ok(Stop::Done(result)) => result,
-            Ok(Stop::Idle(_)) => return Err(HostError::Unsupported),
+            Ok(Stop::Idle) => return Err(HostError::Unsupported),
             Err(RunError::Host(error)) => return Err(error),
             Err(_) => return Err(HostError::Closed),
         };
         match result.get("message").and_then(Value::as_str) {
-            Some("Limit") => Err(HostError::Limit),
             Some(message) => Err(HostError::Action(ActionError(message.to_owned()))),
             None => Ok(result.get("value").cloned().unwrap_or_default()),
         }
@@ -1185,7 +1172,7 @@ impl Scoped {
         .await?;
         match stop {
             Stop::Done(result) => run::outcome(&result),
-            Stop::Idle(_) => Err(RunError::Host(HostError::Driver(Error::NotPaused))),
+            Stop::Idle => Err(RunError::Host(HostError::Driver(Error::NotPaused))),
         }
     }
 }

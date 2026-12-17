@@ -1661,6 +1661,16 @@ pub const Cell = struct {
         return loop.machine.work.items;
     }
 
+    /// Whether the host holds a work token of this cell that it has not settled. A snapshot
+    /// then would miss that call's answer.
+    pub fn busy(cell: *const Cell) bool {
+        const loop = cell.loop orelse return false;
+        for (loop.machine.flights.items) |flight| {
+            if (flight.kind != .child) return true;
+        }
+        return false;
+    }
+
     /// Mark the reported work as taken.
     pub fn take(cell: *Cell) void {
         if (cell.loop) |loop| loop.machine.work.clearRetainingCapacity();
@@ -2877,7 +2887,8 @@ pub const Sandbox = struct {
         return names.items;
     }
 
-    fn linked(name: Library) bool {
+    /// Whether this build's image links `name`, so a JavaScript tool can select it.
+    pub fn linked(name: Library) bool {
         const image = backend.image_library;
         assert(image.lib <= 2);
         return switch (name) {
@@ -3221,7 +3232,8 @@ pub const Sandbox = struct {
             return self.policy.closed();
         }
 
-        /// Charge the handler's reply to the call tree. A reply over budget answers `Limit`.
+        /// Charge the handler's reply to the call tree. A reply over budget fails with
+        /// `error.Limit`, apart from any message the handler chose.
         pub fn finish(self: *Invoking, answer: Answer) Admission!Answer {
             assert(self.bound);
             const size = switch (answer) {
@@ -3229,7 +3241,7 @@ pub const Sandbox = struct {
             };
             if (!self.job.charge(size, false)) {
                 if (self.policy.closed()) return error.Closed;
-                return .{ .message = "Limit" };
+                return error.Limit;
             }
             return answer;
         }

@@ -161,6 +161,11 @@ const Job = struct {
     kind: union(enum) { steps: *sdk.Steps, cell: sdk.Cell, turn: sdk.Turn, invoke: Invoke },
     events: Io.Writer.Allocating,
     count: u32 = 0,
+    /// The last step stopped at `idle`, so `zembed_job_state` reports that pass with its
+    /// events until the next call changes the cell.
+    idle: bool = false,
+    /// The result the `done` step wrote, which every later step repeats.
+    result: ?[]const u8 = null,
 
     fn cell(job: *Job) sdk.Error!*sdk.Cell {
         return switch (job.kind) {
@@ -718,6 +723,7 @@ export fn zembed_job_step(job: *Job, out: *Buf) i32 {
 
 fn stepInvoke(job: *Job, out: *Io.Writer) !void {
     const invoke = &job.kind.invoke;
+    if (job.result) |result| return writeDone(out, result);
     const answer = invoke.answer orelse {
         // A revocation, a close or the expiry of the calling view ends the wait.
         if (invoke.pending.closed()) return error.Closed;
@@ -729,15 +735,23 @@ fn stepInvoke(job: *Job, out: *Io.Writer) !void {
         return out.writeAll("],\"events\":[]}");
     };
     const final = try invoke.pending.finish(answer);
-    try out.writeAll("{\"progress\":\"done\",\"work\":[],\"events\":[],\"result\":");
-    switch (final) {
-        .value => |value| try out.print("{{\"value\":{s}}}}}", .{value}),
-        .message => |message| try out.print("{{\"message\":{f}}}}}", .{std.json.fmt(message, .{})}),
-    }
+    const arena = job.arena.allocator();
+    const result = switch (final) {
+        .value => |value| try arena.print("{{\"value\":{s}}}", .{value}),
+        .message => |message| try arena.print("{{\"message\":{f}}}", .{std.json.fmt(message, .{})}),
+    };
+    job.result = result;
+    return writeDone(out, result);
+}
+
+fn writeDone(out: *Io.Writer, result: []const u8) !void {
+    try out.print("{{\"progress\":\"done\",\"work\":[],\"events\":[],\"result\":{s}}}", .{result});
 }
 
 fn step(job: *Job, out: *Io.Writer) !void {
+    job.idle = false;
     if (job.kind == .invoke) return stepInvoke(job, out);
+    if (job.result) |result| return writeDone(out, result);
     const progress, const work = switch (job.kind) {
         .steps => |steps| .{ try steps.step(), steps.work() },
         else => progress: {
@@ -760,15 +774,18 @@ fn step(job: *Job, out: *Io.Writer) !void {
     job.count = 0;
     try out.writeByte(']');
     if (progress == .idle and job.kind != .steps) {
+        job.idle = true;
         try out.writeAll(",\"state\":");
         try wire.writeState(out, (try job.cell()).pass());
     }
     if (progress == .done) {
-        try out.writeAll(",\"result\":");
+        var result = Io.Writer.Allocating.init(job.arena.allocator());
         switch (job.kind) {
-            .steps => |steps| try steps.writeResult(out),
-            else => try (try job.cell()).writeResult(out),
+            .steps => |steps| try steps.writeResult(&result.writer),
+            else => try (try job.cell()).writeResult(&result.writer),
         }
+        job.result = result.written();
+        try out.print(",\"result\":{s}", .{job.result.?});
     }
     try out.writeByte('}');
 }
@@ -808,11 +825,20 @@ export fn zembed_job_settle(job: *Job, token: u64, reply: Str) i32 {
     return 0;
 }
 
+/// Writes the result the `done` step reported, or fails with `NotPaused` before it.
+export fn zembed_job_result(job: *Job, out: *Buf) i32 {
+    const result = job.result orelse return comptime index("NotPaused");
+    const bytes = gpa.dupe(u8, result) catch return comptime index("OutOfMemory");
+    return give(bytes, out);
+}
+
+/// Writes the cell's state: the last `idle` pass with its events, or the stop after a call.
 export fn zembed_job_state(job: *Job, out: *Buf) i32 {
     const cell = job.cell() catch |err| return status(err);
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
-    wire.writeState(&writer.writer, cell.state()) catch return comptime index("OutOfMemory");
+    const state = if (job.idle) cell.pass() else cell.state();
+    wire.writeState(&writer.writer, state) catch return comptime index("OutOfMemory");
     return written(&writer, out);
 }
 
@@ -822,6 +848,7 @@ fn moment(now: f64) ?f64 {
 
 export fn zembed_job_resolve(job: *Job, id: u32, value: Str, now: f64) i32 {
     const cell = job.cell() catch |err| return status(err);
+    job.idle = false;
     const text = value.slice();
     cell.resolve(.{ .id = id, .value = if (text.len == 0) "null" else text, .now = moment(now) }) catch |err|
         return status(err);
@@ -830,12 +857,14 @@ export fn zembed_job_resolve(job: *Job, id: u32, value: Str, now: f64) i32 {
 
 export fn zembed_job_reject(job: *Job, id: u32, message: Str, now: f64) i32 {
     const cell = job.cell() catch |err| return status(err);
+    job.idle = false;
     cell.reject(.{ .id = id, .message = message.slice(), .now = moment(now) }) catch |err| return status(err);
     return 0;
 }
 
 export fn zembed_job_proceed(job: *Job) i32 {
     const cell = job.cell() catch |err| return status(err);
+    job.idle = false;
     cell.proceed() catch |err| return status(err);
     return 0;
 }
@@ -853,6 +882,8 @@ export fn zembed_job_snapshot(job: *Job, out: *Buf) i32 {
     if (cell.loop) |loop| if (loop.broken) return comptime index("Closed");
     if (cell.current.status != .paused and cell.current.status != .waiting)
         return comptime index("NotPaused");
+    // A call the host still runs would answer into a cell the snapshot no longer holds.
+    if (cell.busy()) return comptime index("Busy");
     cell.snapshot(&writer.writer) catch return comptime index("Limit");
     return snapshotted(&writer, out);
 }
@@ -864,6 +895,37 @@ export fn zembed_job_answers(job: *Job, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
     wire.writeAnswers(&writer.writer, answers.items) catch return comptime index("OutOfMemory");
+    return written(&writer, out);
+}
+
+/// Writes the libraries this build's image links as a JSON list of `lib` names.
+export fn zembed_libraries(out: *Buf) i32 {
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    writeLibraries(&writer.writer) catch return comptime index("OutOfMemory");
+    return written(&writer, out);
+}
+
+fn writeLibraries(out: *Io.Writer) Io.Writer.Error!void {
+    try out.writeByte('[');
+    var first = true;
+    inline for (abi.libraries) |name| {
+        const library = comptime std.meta.stringToEnum(sdk.Sandbox.Library, name).?;
+        if (Sandbox.linked(library)) {
+            if (!first) try out.writeByte(',');
+            first = false;
+            try out.print("\"{s}\"", .{name});
+        }
+    }
+    try out.writeByte(']');
+}
+
+/// Writes the sandbox's store id as a JSON string, or `null` without a store.
+export fn zembed_sandbox_id(handle: *Handle, out: *Buf) i32 {
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    std.json.Stringify.value(handle.box.sandbox.id, .{}, &writer.writer) catch
+        return comptime index("OutOfMemory");
     return written(&writer, out);
 }
 

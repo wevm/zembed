@@ -305,6 +305,8 @@ const api =
     \\void zembed_sandbox_revoke(zembed_sandbox *view);
     \\void zembed_sandbox_close(zembed_sandbox *sandbox);
     \\void zembed_sandbox_release(zembed_sandbox *view);
+    \\// The sandbox's store id as a JSON string, or null without a store.
+    \\int32_t zembed_sandbox_id(zembed_sandbox *view, zembed_buf *out);
     \\int32_t zembed_sandbox_declarations(zembed_sandbox *view, zembed_buf *out);
     \\int32_t zembed_sandbox_fs(zembed_sandbox *view, zembed_str action, zembed_str input, zembed_buf *out);
     \\// The owner's network receipts: "uncertain" lists lost hops, "reconcile" settles one.
@@ -326,7 +328,10 @@ const api =
     \\int32_t zembed_job_step(zembed_job *job, zembed_buf *out);
     \\// Settles one work token with {value}, {message}, {fired} or {status, location, body}.
     \\int32_t zembed_job_settle(zembed_job *job, uint64_t token, zembed_str reply);
+    \\// The last idle pass with its events, or the stop after a call.
     \\int32_t zembed_job_state(zembed_job *job, zembed_buf *out);
+    \\// The result the done step reported, which every later step repeats.
+    \\int32_t zembed_job_result(zembed_job *job, zembed_buf *out);
     \\// A NaN `now` leaves a deterministic cell's clock where it is.
     \\int32_t zembed_job_resolve(zembed_job *job, uint32_t id, zembed_str value, double now);
     \\int32_t zembed_job_reject(zembed_job *job, uint32_t id, zembed_str message, double now);
@@ -336,6 +341,8 @@ const api =
     \\void zembed_job_release(zembed_job *job);
     \\int32_t zembed_images_build(zembed_str scripts, zembed_buf *out);
     \\int32_t zembed_images_check(zembed_str image);
+    \\// The JSON list of the libraries this build's image links, by their `lib` names.
+    \\int32_t zembed_libraries(zembed_buf *out);
     \\void zembed_free(zembed_buf buf);
     \\
 ;
@@ -475,8 +482,7 @@ fn writeSwift(out: *Writer, c: Contract) Writer.Error!void {
     for (c.statuses[1..]) |name| try out.print("  case {f}\n", .{cased(name, .camel)});
     try out.writeAll("  /// Image setup failed. The text holds the setup error's name and message.\n");
     try out.writeAll("  case imageSetup(String)\n");
-    try out.writeAll("  /// An invoked action failed with this message.\n  case action(String)\n");
-    try out.writeAll("  /// A snapshot ran while `next` drove the cell, as TypeScript's `busy` reports.\n  case busy\n}\n\n");
+    try out.writeAll("  /// An invoked action failed with this message.\n  case action(String)\n}\n\n");
     try out.writeAll("/// The error a C ABI status names, or nil when it succeeds.\nfunc hostError(_ status: Int32) -> HostError? {\n  switch status {\n  case 0: return nil\n");
     for (c.statuses[1..], 1..) |name, i| try out.print("  case {d}: return .{f}\n", .{ i, cased(name, .camel) });
     try out.writeAll("  default: return .other\n  }\n}\n\n");

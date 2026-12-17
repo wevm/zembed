@@ -247,11 +247,6 @@ public struct JavaScript: Sendable {
 public final class Cell: @unchecked Sendable {
   let job: OpaquePointer
   let handle: Handle
-  private var outcome: Result<Run, RunError>?
-  private let lock = NSLock()
-  /// The state `next` returned, with the events it gathered, until a settlement changes it.
-  private var latest: State?
-  private var driving = false
 
   init(job: OpaquePointer, handle: Handle) {
     self.job = job
@@ -260,19 +255,16 @@ public final class Cell: @unchecked Sendable {
 
   deinit { zembed_job_release(job) }
 
-  /// The latest stop, with the events of the last step or of the last `next`.
+  /// The core's state: the last `next` pass with the events it gathered, or the stop after a
+  /// settlement.
   public var state: State {
-    if let latest = lock.withLock({ latest }) { return latest }
-    return State(Json(parsing: Data((try? Core.buffer { zembed_job_state(job, $0) }) ?? [])) ?? .null)
+    State(Json(parsing: Data((try? Core.buffer { zembed_job_state(job, $0) }) ?? [])) ?? .null)
   }
-
-  private func settled() { lock.withLock { latest = nil } }
 
   /// Settles one call with a JSON value. A timer needs only its id.
   @discardableResult
   public func resolve(_ id: UInt32, _ value: Json = .null, now: Double? = nil) throws -> State {
     try Core.check(Core.with(value.text) { zembed_job_resolve(job, id, $0, now ?? .nan) })
-    settled()
     return state
   }
 
@@ -280,7 +272,6 @@ public final class Cell: @unchecked Sendable {
   @discardableResult
   public func reject(_ id: UInt32, _ message: String, now: Double? = nil) throws -> State {
     try Core.check(Core.with(message) { zembed_job_reject(job, id, $0, now ?? .nan) })
-    settled()
     return state
   }
 
@@ -288,14 +279,13 @@ public final class Cell: @unchecked Sendable {
   @discardableResult
   public func proceed() throws -> State {
     try Core.check(zembed_job_proceed(job))
-    settled()
     return state
   }
 
-  /// The cell's snapshot at a pause or wait. Throws `busy` while `next` runs supplied work.
+  /// The cell's snapshot at a pause or wait. Throws `busy` while the host still runs one of
+  /// its calls.
   public func snapshot() throws -> [UInt8] {
-    if lock.withLock({ driving }) { throw HostError.busy }
-    return try Core.buffer { zembed_job_snapshot(job, $0) }
+    try Core.buffer { zembed_job_snapshot(job, $0) }
   }
 
   /// Moves out the answers a deterministic cell recorded.
@@ -307,22 +297,19 @@ public final class Cell: @unchecked Sendable {
   /// Runs the sandbox's tools and timers until only the host's calls remain, then returns the
   /// state, or nil once the cell ends. Settle at least one call before the next `next`.
   public func next() async throws -> State? {
-    if outcome != nil { return nil }
-    lock.withLock { driving = true }
-    defer { lock.withLock { driving = false } }
+    if result() != nil { return nil }
     switch try await Driver.run(job, handle: handle, onEvent: nil) {
-    case .idle(let json):
-      let state = State(json)
-      lock.withLock { latest = state }
-      return state
-    case .done(let result):
-      outcome = RunError.result(result)
-      return nil
+    case .idle: return state
+    case .done: return nil
     }
   }
 
-  /// The outcome once `next` returns nil, as `exec` returns it.
-  public func result() -> Result<Run, RunError>? { outcome }
+  /// The outcome once `next` returns nil, as `exec` returns it. Every later call returns it
+  /// again.
+  public func result() -> Result<Run, RunError>? {
+    guard let bytes = try? Core.buffer({ zembed_job_result(job, $0) }) else { return nil }
+    return RunError.result(Json(parsing: Data(bytes)) ?? .null)
+  }
 }
 
 /// The session's host stays fixed for its life.

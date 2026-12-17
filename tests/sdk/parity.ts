@@ -6,6 +6,7 @@
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import { Image, Sandbox, type State } from '../../bindings/ts/dist/index.js'
+import { memory } from '../../bindings/ts/dist/stores/index.js'
 import { javascript, network, tool } from '../../bindings/ts/dist/tools/index.js'
 
 await using os = await Sandbox.create({ tools: [javascript({ typescript: true })] })
@@ -422,6 +423,52 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
     ])
   }
   process.stdout.write(`Differential (${count}): ${cases.length} library selections.\n`)
+}
+
+// The core decides these rules, so every SDK on the C ABI reports them alike: a handler's own
+// "Limit" message stays an action error, every read of a cell's result repeats it, and a
+// store names its machine `default`. Rust and Swift also refuse a tool that mixes sync and
+// async actions, which the TypeScript and Zig APIs cannot express, and report the image's
+// libraries. The Zig SDK skips the case: its result transfers ownership once.
+{
+  await using box = await Sandbox.create({
+    tools: [javascript(), tool({ name: 't', actions: { a: () => { throw new Error('Limit') } } })],
+  })
+  const message = await box.t.a().then(
+    () => 'none',
+    (error: Error & { code?: string }) => error.code ?? `action:${error.message}`,
+  )
+  const cell = box.js.spawn('text(1)')
+  for await (const _ of cell) assert.fail('Unexpected pass.')
+  const texts = [cell.result, cell.result].map((run) =>
+    run?.output[0]?.type === 'text' ? run.output[0].text : 'none')
+  cell.close()
+  await using stored = await Sandbox.create({ store: memory() })
+  const line = `message:${message}|result:${texts.map((text) => `${text},`).join('')}|id:${stored.id}|`
+  assert.equal(line, 'message:action:Limit|result:1,1,|id:default|')
+  for (const path of [rust, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--rules'], { encoding: 'utf8', input: '' }),
+      `${line}mixed:unsupported|libraries:esnext`,
+      path,
+    )
+  // A snapshot while the host still runs one of the cell's calls fails as busy. Rust's
+  // `&mut` borrow and Zig's blocking `next` rule it out at compile time.
+  let seen = 'none'
+  const holder: { cell?: ReturnType<typeof box.js.spawn> } = {}
+  await using busy = await Sandbox.create({
+    tools: [javascript(), tool({ name: 't', actions: { wait: () => {
+      try { holder.cell?.snapshot() } catch (error) { seen = (error as { code: string }).code }
+      return 1
+    } } })],
+  })
+  holder.cell = busy.js.spawn('text(await tools.t.wait())')
+  for await (const _ of holder.cell) assert.fail('Unexpected pass.')
+  holder.cell.close()
+  assert.equal(`busy:${seen}`, 'busy:busy')
+  if (swift)
+    assert.equal(child.execFileSync(swift, ['--busy'], { encoding: 'utf8', input: '' }), 'busy:busy')
+  process.stdout.write(`Differential (${count}): core rules for results, ids, tools and snapshots.\n`)
 }
 
 // A fresh run takes context and bytes, and its messages reach only the event hook.
