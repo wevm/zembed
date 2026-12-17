@@ -1084,7 +1084,7 @@ pub const Shell = struct {
         if (std.mem.findAny(u8, raw, "'\"$`\\") == null) return raw;
         const v = sh.env.vars.get(sh.resolveRef(name).name) orelse return raw;
         if (v.value != .assoc) return raw;
-        return expand.string(sh, a, &.{}, raw, .{});
+        return sh.runtimeString(a, raw, .string);
     }
 
     pub fn ifs(sh: *Shell) Bytes {
@@ -1172,9 +1172,9 @@ pub const Shell = struct {
                 break :blk s;
             },
             .indexed => |l| blk: {
-                var index: i64 = if (key) |k| try sh.arith(a, k) else 0;
-                if (index < 0 and l.items.len > 0) index += l.items[l.items.len - 1].key + 1;
-                for (l.items) |e| if (e.key == index) break :blk e.value;
+                var at: i64 = if (key) |k| try sh.subscriptIndex(a, k) else 0;
+                if (at < 0 and l.items.len > 0) at += l.items[l.items.len - 1].key + 1;
+                for (l.items) |e| if (e.key == at) break :blk e.value;
                 break :blk null;
             },
             .assoc => |l| blk: {
@@ -1454,6 +1454,26 @@ pub const Shell = struct {
         return v.value == .assoc;
     }
 
+    fn arithExpand(ctx: *anyopaque, raw: Bytes) arithmetic.Error!Bytes {
+        assert(raw.len <= max_len);
+        const sh: *Shell = @ptrCast(@alignCast(ctx));
+        assert(sh.frames.items.len <= max_frames);
+        return sh.runtimeString(sh.alloc(), raw, .arith) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Limit => error.Limit,
+            else => error.Arith,
+        };
+    }
+
+    /// Evaluates an indexed array's subscript read from a string at run time, which
+    /// expands before it evaluates, as bash's array_expand_index does.
+    pub fn subscriptIndex(sh: *Shell, a: Allocator, key: Bytes) expand.Error!i64 {
+        assert(sh.frames.items.len <= max_frames);
+        assert(key.len <= max_len);
+        if (std.mem.findAny(u8, key, "$`") == null) return sh.arith(a, key);
+        return sh.arith(a, try sh.runtimeString(a, key, .arith));
+    }
+
     /// Evaluates arithmetic. A failure reports bash's message and discards the command.
     pub fn arith(sh: *Shell, a: Allocator, text: Bytes) expand.Error!i64 {
         assert(sh.frames.items.len <= max_frames);
@@ -1463,6 +1483,7 @@ pub const Shell = struct {
             .get = arithGet,
             .set = arithSet,
             .assoc = arithAssoc,
+            .expand = arithExpand,
         };
         var m: arithmetic.Machine = .{ .arena = a, .env = env };
         const expr = std.mem.trimStart(u8, text, " \t\n");
@@ -2676,8 +2697,25 @@ pub const Shell = struct {
             .editing = sh.env.options.interactive,
         });
         if (!vars_on) return decoded;
+        return sh.runtimeString(a, decoded, .heredoc) catch |e| switch (e) {
+            error.OutOfMemory => error.OutOfMemory,
+            error.Limit => error.Limit,
+            else => decoded,
+        };
+    }
+
+    /// Expands a string read at run time, running its command substitutions in a nested
+    /// shell, since no parse precomputed them.
+    pub fn runtimeString(
+        sh: *Shell,
+        a: Allocator,
+        raw: Bytes,
+        mode: expand.Mode,
+    ) expand.Error!Bytes {
+        assert(sh.frames.items.len <= max_frames);
+        assert(raw.len <= max_len);
         var list: std.ArrayList(Bytes) = .empty;
-        try scanSubs(a, decoded, &list, true);
+        try scanSubs(a, raw, &list, mode == .heredoc);
         var subs: std.ArrayList(Sub) = .empty;
         for (list.items) |sub| {
             const body = if (sub[0] == '`')
@@ -2689,12 +2727,7 @@ pub const Shell = struct {
             assert(subs.items.len > 0);
         }
         assert(subs.items.len == list.items.len);
-        return expand.string(sh, a, subs.items, decoded, .{ .mode = .heredoc }) catch |e|
-            switch (e) {
-                error.OutOfMemory => error.OutOfMemory,
-                error.Limit => error.Limit,
-                else => decoded,
-            };
+        return expand.string(sh, a, subs.items, raw, .{ .mode = mode });
     }
 
     /// Runs a command line to its end in a nested shell on the same volume, with the

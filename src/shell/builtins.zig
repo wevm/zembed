@@ -1327,9 +1327,9 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
             return 1;
         }
         switch (v.value) {
-            .assoc => sh.env.vars.unsetKey(v, try expand.string(sh, sh.alloc(), &.{}, k, .{})),
+            .assoc => sh.env.vars.unsetKey(v, try sh.runtimeString(sh.alloc(), k, .string)),
             .indexed => |l| {
-                var i = try sh.arith(sh.alloc(), k);
+                var i = try sh.subscriptIndex(sh.alloc(), k);
                 if (i < 0 and l.items.len > 0) i += l.items[l.items.len - 1].key + 1;
                 if (i < 0) {
                     fail(sh, "unset", "[{s}]: bad array subscript", .{k});

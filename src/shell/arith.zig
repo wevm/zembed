@@ -33,6 +33,8 @@ pub const Env = struct {
     set: *const fn (*anyopaque, Bytes, Key, i64) Error!void,
     /// Reports whether `name` is an associative array, whose subscripts are text.
     assoc: *const fn (*anyopaque, Bytes) bool,
+    /// Expands the parameters and command substitutions of a subscript read at run time.
+    expand: *const fn (*anyopaque, Bytes) Error!Bytes,
 };
 
 const Op = enum(u8) {
@@ -40,6 +42,7 @@ const Op = enum(u8) {
     load, // a variable's value, evaluated
     ref, // a variable as the target of an assignment
     load_elem, // an array element: the subscript is on the stack
+    expand, // a subscript with expansions: `arg` expands and evaluates as a nested expression
     ref_elem,
     unary_minus,
     unary_plus,
@@ -337,6 +340,17 @@ const Compiler = struct {
                 .{ .op = .load_elem, .name = tok.text, .arg = key, .value = 1, .at = tok.at },
             );
             return false;
+        }
+        // bash's array_expand_index expands a subscript before it evaluates it, which matters
+        // for one read from a variable's value, such as `x='a[$i]'` in `$(( x ))`.
+        if (closeBracket(src, c.lex.i)) |close| {
+            const key = src[c.lex.i + 1 .. close];
+            if (std.mem.findAny(u8, key, "$`") != null) {
+                c.lex.i = close + 1;
+                try c.emit(.{ .op = .expand, .arg = key, .at = tok.at });
+                try c.emit(.{ .op = .load_elem, .name = tok.text, .at = tok.at });
+                return false;
+            }
         }
         c.lex.i += 1;
         try c.ops.append(c.arena, .{ .kind = .bracket, .name = tok.text, .at = tok.at });
@@ -649,6 +663,13 @@ pub const Machine = struct {
         assert(m.stack.items.len <= max_len);
         assert(name.len <= max_len);
         const text = try m.env.get(m.env.context, name, key) orelse return m.push(0);
+        return m.nest(f, text, at);
+    }
+
+    /// Pushes the value of `text`, compiling it as a nested expression when needed.
+    fn nest(m: *Machine, f: Frame, text: Bytes, at: u32) Error!void {
+        assert(m.stack.items.len <= max_len);
+        assert(text.len <= max_len);
         if (literal(text)) |v| return m.push(v);
         if (m.frames.items.len >= max_nesting) return m.fail(
             "expression recursion level exceeded",
@@ -674,6 +695,7 @@ pub const Machine = struct {
                 try m.load(f, target.name, target.key, inst.at);
             },
             .ref => try m.stack.append(m.arena, .{ .value = 0, .name = inst.name, .ref = true }),
+            .expand => try m.nest(f, try m.env.expand(m.env.context, inst.arg), inst.at),
             .load_elem, .ref_elem => {
                 const key: Key = if (inst.value == 1) .{ .text = inst.arg } else .{
                     .index = m.pop().value,
