@@ -28,8 +28,6 @@ oils/redirect/27 stdout,files
 oils/sh-usage/16 stdout,files
 oils/var-op-patsub/23 stdout
 oils/var-sub/1 stdout
-brush/brush/completion/0 stdout
-brush/brush/completion/1 status,stdout
 brush/brush/external_commands/11 stdout
 brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang

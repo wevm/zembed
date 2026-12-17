@@ -672,7 +672,7 @@ fn wordItems(sh: *Shell, list: Bytes, word: Bytes, out: *std.ArrayList(Bytes)) E
     sh.env.options.noglob = true;
     defer sh.env.options.noglob = noglob;
     for (try splitWords(a, list, sh.ifs())) |piece| {
-        for (try expand.braces(a, piece)) |b| {
+        for (try expand.braces(a, try plainDollars(a, piece))) |b| {
             const subs = try sh.runtimeSubs(a, b, false);
             for (try expand.fields(sh, a, subs, &.{.{ .raw = b, .line = sh.line }})) |item| {
                 if (std.mem.startsWith(u8, item, word)) try out.append(a, item);
@@ -680,6 +680,44 @@ fn wordItems(sh: *Shell, list: Bytes, word: Bytes, out: *std.ArrayList(Bytes)) E
         }
     }
     assert(out.items.len <= std.math.maxInt(u32));
+}
+
+/// Escapes each unquoted `$` before a quote, since the words of a `-W` list expand without
+/// the parser that reads `$'...'` and `$"..."`, so bash keeps that `$` as text.
+fn plainDollars(a: Allocator, word: Bytes) Error!Bytes {
+    assert(word.len <= max_len);
+    if (std.mem.findScalar(u8, word, '$') == null) return word;
+    var out: std.ArrayList(u8) = .empty;
+    var quote: u8 = 0;
+    var depth: u32 = 0;
+    var tick = false;
+    var i: u32 = 0;
+    while (i < word.len) : (i += 1) {
+        const c = word[i];
+        const next: u8 = if (i + 1 < word.len) word[i + 1] else 0;
+        if (c == '\\' and quote != '\'' and next != 0) {
+            try out.appendSlice(a, word[i .. i + 2]);
+            i += 1;
+            continue;
+        }
+        if (quote == 0 and c == '$' and next == '$') {
+            try out.appendSlice(a, "$$");
+            i += 1;
+            continue;
+        }
+        // A substitution's own parser reads its `$'...'`, so its text stays as it is.
+        if (quote == 0 and c == '`') tick = !tick;
+        if (quote == 0 and c == '$' and next == '(') depth += 1;
+        if (quote == 0 and c == ')' and depth > 0) depth -= 1;
+        const plain = quote == 0 and depth == 0 and !tick;
+        if (plain and c == '$' and (next == '\'' or next == '"')) try out.append(a, '\\');
+        if (depth == 0 and !tick and (c == '\'' or c == '"')) {
+            if (quote == 0) quote = c else if (quote == c) quote = 0;
+        }
+        try out.append(a, c);
+    }
+    assert(out.items.len >= word.len);
+    return out.items;
 }
 
 /// Splits a `-W` word list at IFS characters outside quotes and substitutions, as bash's
