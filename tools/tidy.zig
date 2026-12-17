@@ -14,6 +14,8 @@
 //!    which `zig build examples` runs, so each example in the README runs as shown.
 //! 8. Each numbered spec follows the section order in `specs/template.md`.
 //! 9. Each TypeScript example in the README creates its own machine.
+//! 10. The README holds only Overview, Quick Prompt, Usage (one example per SDK), Installation
+//!     and Tools (one example per tool). Guides go in the manual under `site`.
 //!
 //! zempo's `src/tidy.zig` does the same job.
 const std = @import("std");
@@ -86,11 +88,9 @@ pub fn main(init: std.process.Init) !void {
             .{ .path = path, .text = try std.mem.concat(arena, u8, &.{ "\n", text }) },
         );
     }
-    problems += try checkReadme(
-        arena,
-        try std.Io.Dir.cwd().readFileAlloc(io, "README.md", arena, .limited(16 << 20)),
-        sources.items,
-    );
+    const readme = try std.Io.Dir.cwd().readFileAlloc(io, "README.md", arena, .limited(16 << 20));
+    problems += try checkReadme(arena, readme, sources.items);
+    problems += checkReadmeShape(readme);
     std.debug.print("tidy: {d} files, {d} problems\n", .{ files, problems });
     if (problems != 0) std.process.exit(1);
 }
@@ -200,6 +200,61 @@ fn checkProse(path: []const u8, text: []const u8, template: ?[]const u8) usize {
     }
     if (nextSection(&sections)) |missing| problems += report(path, number, missing, "end of spec");
     return problems;
+}
+
+const readme_sections = [_][]const u8{
+    "Overview", "Quick Prompt", "Usage", "Installation", "Tools",
+};
+const usage_sections = [_][]const u8{ "TypeScript", "Zig", "Rust", "Swift" };
+
+/// The README holds only these sections, the usage example per SDK and one example per tool.
+/// Guides, recovery, manual cells and other features belong in the manual under `site`.
+fn checkReadmeShape(readme: []const u8) usize {
+    var problems: usize = 0;
+    var lines = std.mem.splitScalar(u8, readme, '\n');
+    var number: usize = 0;
+    var section: []const u8 = "";
+    var examples: usize = 0;
+    var fenced = false;
+    while (lines.next()) |line| {
+        number += 1;
+        if (std.mem.startsWith(u8, line, "```")) {
+            if (!fenced and std.mem.eql(u8, section, "Tools") and line.len > 3) examples += 1;
+            fenced = !fenced;
+            if (fenced and examples == 2) problems += report(
+                "README.md",
+                number,
+                "a tool shows one example; move the rest to its guide in site",
+                line,
+            );
+            continue;
+        }
+        if (fenced) continue;
+        if (std.mem.startsWith(u8, line, "## ")) {
+            section = line[3..];
+            if (!listed(&readme_sections, section)) problems += report(
+                "README.md",
+                number,
+                "the README holds Overview, Quick Prompt, Usage, Installation and Tools",
+                line,
+            );
+        } else if (std.mem.startsWith(u8, line, "### ")) {
+            examples = 0;
+            if (std.mem.eql(u8, section, "Usage") and !listed(&usage_sections, line[4..]))
+                problems += report(
+                    "README.md",
+                    number,
+                    "Usage shows one example per SDK; put guides in site",
+                    line,
+                );
+        }
+    }
+    return problems;
+}
+
+fn listed(names: []const []const u8, name: []const u8) bool {
+    for (names) |entry| if (std.mem.eql(u8, entry, name)) return true;
+    return false;
 }
 
 const Source = struct { path: []const u8, text: []const u8 };

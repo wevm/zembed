@@ -67,7 +67,7 @@ Do not say the work is ready, done, or complete until every item holds:
 4. Any difference from an oracle is stated in the code that makes it, in the commit body, and, for a recorded reply, in `tests/js/departures.txt`.
 5. Sizes still meet `bench/budgets.zon`, or the entry explains why a budget moved.
 6. A change that moves test262 in CI updates `tests/test262/zembed-failures.txt` only for intended changes.
-7. A user-facing feature has an example in `examples/`, which `zig build examples` runs, and a README section whose `zig` block is lines copied whole from it, which `zig build tidy` checks.
+7. A user-facing feature has an example in `examples/`, which `zig build examples` runs, and a section in its guide under `site/src/content`. It changes the README only when it adds a tool (see Docs, README).
 
 ## Review questions
 
@@ -330,7 +330,7 @@ Citation keys:
 - **Reply order.** When a host checkpoints queued results, save their delivery order and cursor with the cell. Sorting by call ID can change the winner of `Promise.race` and the next tool call, even when every call receives the right value.
 - **Shared conformance.** Ship each new or changed sandbox primitive with shared success and failure cases in the same change. Extend [the SDK suite](tests/sdk/parity.ts) across TypeScript, Zig, Rust and Swift. The Swift worker runs only where `ZEMBED_SWIFT_PARITY` names it, as the Swift CI job does. Exercise each affected public path. Manual settlement does not test automatic dispatch.
 - **One comparison.** Use identical sources, limits and host replies. Compare each stop, output, pending call, stored value and host effect. At a limit, check both sides of the boundary and which effects never ran. Explain each normalization. Test snapshot transfer across hosts, not just round trips on one host.
-- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/`, `bindings/rust/examples/` and `bindings/swift/Examples/`. Show the call through `Sandbox` in the README. Copy whole lines from the examples.
+- **Examples.** Pair each shared feature with runnable examples in `examples/`, `bindings/ts/examples/`, `bindings/rust/examples/` and `bindings/swift/Examples/`. Show the call through `Sandbox` in the feature's guide under `site/src/content`, not in the README. Copy whole lines from the examples.
 - **Uphill.** Apply the language rules in `.agents/uphill/rules.md` to their own bindings. Run `npx --yes uphill@0.0.14` from the root with Bun, Cargo, Clippy and rustfmt available. The TypeScript pack reads the Git index. The Rust pack requires a root Cargo workspace with `bindings/rust` as a member.
 
 ```sh
@@ -403,8 +403,8 @@ Apply its writing rules, not its dictionary.
 - **Research diagrams.** Open each research paper and supporting study with a concrete ASCII diagram after the problem statement. In the paper, trace one example through the design before `## Evidence`. In a study, show the experiment and its control. Label the decision, what changes and the observable result. Distinguish proposals and rejected paths from current behavior.
 - **Diagram review.** Use a `text` fence, spaces and at most 76 columns. Read the diagram without the surrounding prose. Check arrow alignment, values and outcomes against the cited source.
 - **Evidence.** Put sources, experiments and measurements under `## Evidence` at the end of the paper. Link longer studies in `research/evidence/` from that section. Cite primary sources and revisions. Include the workload, controls, results, limits and reproduction steps. Distinguish prototypes from SDK behavior.
-- **README.** Show usage and installation. Link the manual for guides on scoped access and recovery.
-- **Tools.** Show each tool inline in the README. Mark future tools as planned in the table and in each placeholder snippet.
+- **README.** It holds only Overview, Quick Prompt, Usage (one example per SDK), Installation and Tools. Each tool gets one example and a `Guides:` line of links. Every other feature, guide, recipe, recovery flow, manual-cell loop or second example goes in the manual under `site/src/content`, and the README at most links it. Moving a section out of the README is the fix, never adding a heading. `zig build tidy` rejects any other section or a second example per tool.
+- **Tools.** Show each tool inline in the README with one example. Mark future tools as planned in the table and in each placeholder snippet.
 - **Usage examples.** Each TypeScript example must stand alone. Include imports, `await using sandbox = await Sandbox.create({ ... })` with inline options and the tool call. Copy each `zig` block verbatim from a program in `examples/`.
 - Keep a paragraph to one topic. In a record, at most six sentences. In a guide or README, two or three sentences and at most 50 words.
 - Use bullets for enumerable content, tables for comparisons and mappings, and a numbered list for steps. Start each item of a list of topics with a bold label.

@@ -100,82 +100,6 @@ let result = try await sandbox.js.exec("6 * 7")
 print(result.value!) // 42
 ```
 
-### Let the harness answer calls
-
-`spawn` returns a cell. The loop runs the tools the sandbox supplies and yields only the calls the harness owns. JavaScript, shell and Python share this loop.
-
-```ts
-import { Sandbox } from 'zembed'
-import { tool } from 'zembed/tools'
-
-await using sandbox = await Sandbox.create({
-  tools: [tool({ name: 'weather', actions: { today: () => 'sunny' } })],
-})
-
-// The sandbox runs `weather`. Only `approve` reaches the harness.
-using cell = sandbox.js.spawn(`
-  const ok = await tools.approve({ sky: await tools.weather.today() })
-  text(ok ? 'picnic is on' : 'stay in')`)
-for await (const state of cell)
-  for (const call of state.pending) cell.resolve({ id: call.id, value: true })
-// { output: [{ text: 'picnic is on', type: 'text' }], status: 'ok', stored: {} }
-console.log(cell.result)
-```
-
-### Resume a pending order
-
-At a wait from `next()`, the Brain saves the checkpoint and the authorized request together. A Hand receives only the request and its operation ID. The Brain records the reply before it resumes the cell.
-
-```ts
-// Save the wait before sending the freight request.
-import { Sandbox } from 'zembed'
-
-await using sandbox = await Sandbox.create()
-using order = sandbox.js.spawn(`
-  const subtotal = 48
-  return subtotal + await tools.freight('Lisbon')`)
-
-const { id } = (await order.next())!.pending[0]!
-const checkpoint = await order.checkpoint()
-
-// A new Brain process needs only the checkpoint and recorded replies.
-await using next = await Sandbox.create()
-using resumed = next.js.restore({ checkpoint, replies: [{ id, value: 7 }] })
-await resumed.next()
-
-const result = resumed.result
-if (result?.status === 'ok') console.log(result.value) // 55
-```
-
-Without a store, the checkpoint carries private files and edits over pinned read-only mounts. With a store, restore requires the same committed workspace. Authenticate the checkpoint before restore. The [recovery guide](https://zembed.sh/docs/recovery) covers missing replies and stale workspaces.
-
-The [coding agent](bindings/ts/examples/brain.ts) journals both model edits and test runs. The Brain keeps the sandbox and sends the test runner one file, the base revision and an operation ID. After a crash, the [journal](bindings/ts/examples/support/Journal.ts) looks up a missing receipt before it resumes the cell.
-
-### Answer a call inside a script
-
-The shell runs Python. Only the destination leaves the script for a quote. The same loop can save the entire wait with `order.checkpoint()`.
-
-```ts
-// Quote the destination without passing the carrier the order.
-import { Sandbox } from 'zembed'
-import { python, sh } from 'zembed/tools'
-
-await using sandbox = await Sandbox.create({ tools: [sh(), python()] })
-using order = sandbox.sh.spawn(`
-  python -c 'print(48 + int(tools.freight("Lisbon")))'`)
-
-for await (const state of order) {
-  const call = state.pending[0]!
-  if (call.type === 'tool' && call.name === 'freight' && call.input === 'Lisbon')
-    order.resolve({ id: call.id, value: '7' })
-  else order.reject({ id: call.id, message: 'No quote' })
-}
-
-console.log(order.result?.value?.stdout.trim()) // 55
-```
-
-`sh.exec()` still returns status 127 for an unknown command. `sh.spawn()` yields `sh.command` when the shell reaches one. [Shell](https://zembed.sh/docs/shell) describes the request and reply.
-
 ## Installation
 
 The SDKs share one [release](https://github.com/wevm/zembed/releases). The [TypeScript example](bindings/ts/examples/hello.ts) uses `await using` (Node.js 24+). [Zig](examples/hello.zig), [Rust](bindings/rust/examples/sandbox.rs) and [Swift](bindings/swift/Examples/Sandbox/main.swift) require Zig 0.17.1 on `PATH`. Swift needs Xcode 16 on macOS 14 or iOS 17.
@@ -235,7 +159,7 @@ const result = await sandbox.js.exec('const price: number = 21; text(price * 2)'
 console.log(result.output)
 ```
 
-Guides: [libraries](https://zembed.sh/docs/libraries) · [images](https://zembed.sh/docs/images) · [sessions](https://zembed.sh/docs/sessions) · [inputs](https://zembed.sh/docs/inputs) · [manual cells](https://zembed.sh/docs/manual) · [snapshots](https://zembed.sh/docs/snapshots) · [calling tools from code](https://zembed.sh/docs/guest-tools) · [compared to alternatives](COMPARISON.md#javascript)
+Guides: [libraries](https://zembed.sh/docs/libraries) · [images](https://zembed.sh/docs/images) · [sessions](https://zembed.sh/docs/sessions) · [inputs](https://zembed.sh/docs/inputs) · [manual cells](https://zembed.sh/docs/manual) · [snapshots](https://zembed.sh/docs/snapshots) · [recovery](https://zembed.sh/docs/recovery) · [calling tools from code](https://zembed.sh/docs/guest-tools) · [compared to alternatives](COMPARISON.md#javascript)
 
 ### Filesystem
 
@@ -253,19 +177,6 @@ const { file } = await sandbox.fs.readText('price.txt')
 // Reject the edit if the file changed since the read.
 await sandbox.fs.edit(file, { oldText: '21', newText: '24' })
 console.log(await sandbox.fs.readFile('price.txt', 'utf8'))
-```
-
-Files keep modes, times, owners and links, so `stat`, `ls -l` and `test -x` agree in every SDK, script and shell.
-
-```ts
-import { Sandbox } from 'zembed'
-
-await using sandbox = await Sandbox.create({ files: { '/work/run.sh': 'echo hi' } })
-
-// Mark a script executable and point a link at it.
-await sandbox.fs.chmod('run.sh', 0o755)
-await sandbox.fs.symlink('run.sh', 'latest')
-console.log((await sandbox.fs.stat('latest')).mode.toString(8)) // 100755
 ```
 
 Guides: [files](https://zembed.sh/docs/files) · [edits](https://zembed.sh/docs/edits) · [Node `fs`](https://zembed.sh/docs/node-fs) · [backends](https://zembed.sh/docs/backends) · [compared to alternatives](COMPARISON.md#filesystem)
@@ -290,78 +201,7 @@ const result = await sandbox.js.exec('text(2 * await tools.market.price())')
 console.log(result.output)
 ```
 
-Guides: [custom tools](https://zembed.sh/docs/custom-tools) · [install tools](https://zembed.sh/docs/install-tools)
-
-### Tool declarations
-
-`declarations()` returns one TypeScript declaration of the tools a sandbox grants, built-ins included. Show it to a model, or check host code against it. Cells erase types and never check them.
-
-```ts
-import { Sandbox } from 'zembed/lite'
-import { tool } from 'zembed/tools'
-import { z } from 'zod'
-
-await using sandbox = await Sandbox.create({
-  tools: [
-    tool({
-      actions: {
-        quote: {
-          description: 'Returns the price of `units` units in cents.',
-          input: z.object({ units: z.number().int() }),
-          run: (input) => input.units * 21,
-        },
-      },
-      name: 'market',
-    }),
-  ],
-})
-
-// Each action's schema becomes its input type, and its description a doc comment.
-process.stdout.write(await sandbox.declarations())
-```
-
-```zig
-const std = @import("std");
-const sdk = @import("sdk");
-
-const Market = struct {
-    fn quote(_: ?*anyopaque, _: std.Io, _: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
-        return .{ .value = "42" };
-    }
-};
-
-pub fn main(init: std.process.Init) !void {
-    var sandbox = try sdk.Sandbox.createLite(init.gpa, init.io, .{
-        .tools = &.{sdk.tool(.{ .name = "market", .actions = &.{.{
-            .name = "quote",
-            .description = "Returns the price of `units` units in cents.",
-            .schema =
-            \\{"type":"object","properties":{"units":{"type":"integer"}},"required":["units"]}
-            ,
-            .run = Market.quote,
-        }} })},
-    });
-    defer sandbox.deinit();
-
-    // Each action's schema becomes its input type, and its description a doc comment.
-    const declarations = try sandbox.declarations(init.gpa);
-    defer init.gpa.free(declarations);
-    std.debug.print("{s}", .{declarations});
-}
-```
-
-Both print the same declaration from the renderer every SDK shares:
-
-```text
-declare const tools: {
-  market: {
-    /** Returns the price of `units` units in cents. */
-    quote(input: { units: number; }): Promise<unknown>;
-  };
-};
-```
-
-Guides: [custom tools](https://zembed.sh/docs/custom-tools)
+Guides: [custom tools and declarations](https://zembed.sh/docs/custom-tools) · [install tools](https://zembed.sh/docs/install-tools)
 
 ### Network
 
