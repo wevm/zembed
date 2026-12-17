@@ -2011,8 +2011,47 @@ fn pathnames(e: *Expander, f: Field) Error!?[]const Bytes {
     if (check) paths = try existing(e, paths.items);
     if (!check) try globIgnore(e, &paths);
     if (paths.items.len == 0) return null;
-    std.mem.sort(Bytes, paths.items, {}, lessThan);
+    if (dictionaryLocale(e.sh)) {
+        std.mem.sort(Bytes, paths.items, {}, dictionaryLess);
+    } else std.mem.sort(Bytes, paths.items, {}, lessThan);
     return paths.items;
+}
+
+/// Whether matches sort as glibc's en_US locale collates them, which LC_ALL, then
+/// LC_COLLATE, then LANG selects. The host that recorded the goldens had no other locale.
+fn dictionaryLocale(sh: *Shell) bool {
+    assert(sh.frames.items.len <= interp.max_frames);
+    assert(sh.timeout_count <= interp.max_timeouts);
+    for ([_]Bytes{ "LC_ALL", "LC_COLLATE", "LANG" }) |name| {
+        const v = sh.scalar(name) orelse continue;
+        if (v.len == 0) continue;
+        return std.mem.startsWith(u8, v, "en_US");
+    }
+    return false;
+}
+
+/// Orders as glibc's ISO 14651 table does for ASCII: letters and digits first, case
+/// folded and punctuation ignored, then lowercase before uppercase, then the bytes.
+fn dictionaryLess(_: void, x: Bytes, y: Bytes) bool {
+    assert(x.len <= max_len);
+    assert(y.len <= max_len);
+    var i: u32 = 0;
+    var j: u32 = 0;
+    var case: i8 = 0;
+    while (true) {
+        while (i < x.len and !std.ascii.isAlphanumeric(x[i])) i += 1;
+        while (j < y.len and !std.ascii.isAlphanumeric(y[j])) j += 1;
+        if (i == x.len or j == y.len) break;
+        const a = std.ascii.toLower(x[i]);
+        const b = std.ascii.toLower(y[j]);
+        if (a != b) return a < b;
+        if (case == 0 and x[i] != y[j]) case = if (std.ascii.isLower(x[i])) -1 else 1;
+        i += 1;
+        j += 1;
+    }
+    if (i != x.len or j != y.len) return j != y.len;
+    if (case != 0) return case < 0;
+    return std.mem.lessThan(u8, x, y);
 }
 
 /// The colon-separated patterns of GLOBIGNORE, or empty when it is unset or null.
