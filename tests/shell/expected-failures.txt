@@ -13,7 +13,6 @@ oils/builtin-vars/32 stdout
 oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files
 oils/divergence/3 stdout
-oils/for-expr/6 status
 oils/glob/31 stdout
 oils/glob/32 stdout,files
 oils/glob/35 files

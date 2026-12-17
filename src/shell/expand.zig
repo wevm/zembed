@@ -420,6 +420,11 @@ fn dollar(e: *Expander, index: u32) Error!bool {
     const dq = t.base or t.dq;
     assert(raw[i] == '$');
     const n: u8 = if (i + 1 < raw.len) raw[i + 1] else 0;
+    // Arithmetic text drops the `$` of `$'...'` and `$"..."` and reads the quotes after it.
+    if (e.mode == .arith and !t.dq and (n == '\'' or n == '"')) {
+        t.i += 1;
+        return false;
+    }
     // bash's extquote reads `$'...'` in the word of a double-quoted `${...}` too.
     const extquote = t.base and !t.dq and e.sh.env.options.extquote;
     if (n == '\'' and (!dq or extquote)) {
