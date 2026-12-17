@@ -2361,6 +2361,28 @@ pub const Shell = struct {
         assert(sh.frames.items.len > 0);
     }
 
+    /// Starts PROMPT_COMMAND, each element of an array in turn, each with the status before
+    /// the first, as bash 5.3's execute_prompt_command runs them. Returns whether one started.
+    fn promptCommand(sh: *Shell) Error!bool {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.timeout_count <= max_timeouts);
+        // Bash ignores an associative PROMPT_COMMAND.
+        const named = sh.env.vars.get("PROMPT_COMMAND");
+        if (named != null and named.?.value == .assoc) return false;
+        const v = try sh.lookupVar(sh.alloc(), "PROMPT_COMMAND", "@");
+        const last = try sh.alloc().dupe(u8, sh.scalar("_") orelse "");
+        var started = false;
+        var k = v.list.len;
+        while (k > 0) {
+            k -= 1;
+            if (v.list[k].len == 0) continue;
+            try sh.pushTrap(v.list[k]);
+            sh.topFrame().kind.program.underscore = last;
+            started = true;
+        }
+        return started;
+    }
+
     /// Runs the EXIT trap of a main program that ended, then ends the program.
     fn endProgram(sh: *Shell) Error!void {
         assert(sh.frames.items.len > 0);
@@ -2395,14 +2417,7 @@ pub const Shell = struct {
         const reads = p.kind == .main and (p.prompts or recorded);
         if (p.kind == .main and p.prompts and !p.prompted) {
             p.prompted = true;
-            const v = try sh.lookupVar(sh.alloc(), "PROMPT_COMMAND", null);
-            const text = try std.mem.join(sh.alloc(), "\n", v.list);
-            if (text.len > 0) {
-                const last = try sh.alloc().dupe(u8, sh.scalar("_") orelse "");
-                try sh.pushTrap(text);
-                sh.topFrame().kind.program.underscore = last;
-                return;
-            }
+            if (try sh.promptCommand()) return;
         }
         if (reads and sh.env.options.histexpand) try sh.expandHistory(index);
         const from = feedIn(p);

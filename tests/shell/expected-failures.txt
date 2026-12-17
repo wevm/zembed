@@ -167,10 +167,6 @@ brush/compat/here/72 status,stdout
 brush/compat/here/82 stdout
 brush/compat/here/84 stdout
 brush/compat/ifs/60 stdout
-brush/compat/interactive/10 stdout
-brush/compat/interactive/11 stdout
-brush/compat/interactive/12 status,stdout
-brush/compat/interactive/14 stdout
 brush/compat/line_continuation/0 status,stdout
 brush/compat/line_continuation/3 status,stdout
 brush/compat/nameref/20 stdout
