@@ -5,8 +5,8 @@ import PackageDescription
 // release's zipped xcframework, which the release workflow writes into the two lines below.
 // Between releases they name no release, so depend on a version, not on `main`. A checkout
 // builds against its own `zig build swift` through `bindings/swift/Package.swift`.
-let xcframework = "https://github.com/wevm/zembed/releases/download/v0.0.0/Zembed-v0.0.0.xcframework.zip"
-let checksum = "0000000000000000000000000000000000000000000000000000000000000000"
+let xcframework = "https://github.com/wevm/zembed/releases/download/v0.27.1/Zembed-v0.27.1.xcframework.zip"
+let checksum = "5d6be92ff8d49c0a4c3fef0c8f27dd029ea549ec750eab1bd7c89c8c020ef6d1"
 
 let package = Package(
   name: "Zembed",
