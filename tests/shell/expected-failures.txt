@@ -66,7 +66,6 @@ brush/compat/signals/15 stdout
 brush/compat/signals/16 stdout
 brush/compat/signals/35 stdout
 brush/compat/signals/36 stdout
-brush/compat/signals/37 status,stdout
 brush/compat/signals/40 stdout
 brush/compat/signals/49 status,stdout,files
 brush/compat/signals/50 status,stdout,files
