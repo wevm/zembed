@@ -10,7 +10,6 @@ oils/glob/32 stdout,files
 oils/glob/35 files
 oils/glob/36 files
 oils/introspect/8 status,stdout
-oils/nameref/29 stdout
 oils/pipeline/22 stdout
 oils/redirect/27 stdout,files
 oils/sh-usage/16 stdout,files

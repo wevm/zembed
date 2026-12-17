@@ -4133,6 +4133,11 @@ pub const Shell = struct {
         const split = try sh.elementKey(subs, name, mode);
         name = split.name;
         const key = split.key;
+        // An element of a nameref to an element names `arr[0][0]`, which bash refuses.
+        if (key != null and !mode.direct) if (sh.resolveRef(name).key) |inner| {
+            sh.report("`{s}[{s}]': not a valid identifier", .{ sh.resolveRef(name).name, inner });
+            return error.Readonly;
+        };
         if (mode.local and key == null) name = sh.tempTarget(name);
         // `NAME+=VALUE` before a command appends to the value outside, as bash's
         // assign_in_env reads it, with arithmetic for an integer variable.
