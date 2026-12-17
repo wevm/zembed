@@ -52,10 +52,10 @@ Only the host reaches the worker, through `sandbox.fs.claim(mount)`. A claim ask
 
 The core checks the binding before and after each worker call, so a worker that reports another workspace never delivers its reply. It also rejects paths outside the mount, `.` and `..` components, and bodies past `maxBytes`, at most 16 MiB. `Live.decide` returns the decision a worker applies within its transaction, as the core computes it in every SDK.
 
-**Example: keep a notes log with a live worker.** The worker saves each reply under its ID, so watch the retry of `note-1`.
+**Example: append to a notes log.** The host claims `/notes`, and the append reaches the worker, which returns the file.
 
 ```ts
-// Leave /notes to a worker that saves each reply under its ID.
+// Append to a notes log that an outside worker owns.
 import { Sandbox } from 'zembed'
 import { live } from 'zembed/backends'
 import { fs } from 'zembed/tools'
@@ -66,11 +66,7 @@ const binding = {
   tenant: 'team',
   workspace: 'notes',
 }
-const saved = new Map<
-  string,
-  { bytes: Uint8Array; revision: number }
->()
-let log = { bytes: new Uint8Array(), revision: 1 }
+let log = new Uint8Array()
 await using sandbox = await Sandbox.create({
   tools: [
     fs({
@@ -82,15 +78,8 @@ await using sandbox = await Sandbox.create({
             binding: () => binding,
             claim: () => 1,
             execute: (_, request) => {
-              const prior = saved.get(request.id)
-              if (prior) return prior
-              const bytes = [...log.bytes, ...request.bytes]
-              log = {
-                bytes: new Uint8Array(bytes),
-                revision: log.revision + 1,
-              }
-              saved.set(request.id, log)
-              return log
+              log = new Uint8Array([...log, ...request.bytes])
+              return { bytes: log, revision: 2 }
             },
           },
         }),
@@ -100,19 +89,17 @@ await using sandbox = await Sandbox.create({
 })
 
 const session = await sandbox.fs.claim('/notes') // [!code highlight]
-const note = {
-  bytes: new TextEncoder().encode('Paid invoice 42\n'),
+const reply = await session.execute({
+  bytes: new TextEncoder().encode('Paid invoice 42'),
   id: 'note-1',
   op: 'append',
   path: '/notes/log',
-} as const
-await session.execute(note)
-const retry = await session.execute(note) // [!code highlight]
-console.log(retry.revision) // 2
+})
+console.log(new TextDecoder().decode(reply.bytes)) // Paid invoice 42
 ```
 
 ```zig
-// Leave /notes to a worker that saves each reply under its ID.
+// Append to a notes log that an outside worker owns.
 const live = sdk.live;
 const notes: live.Binding = .{
     .tenant = "team",
@@ -120,77 +107,62 @@ const notes: live.Binding = .{
     .workspace = "notes",
     .incarnation = "1",
 };
-const Notes = struct {
-    log: [256]u8 = undefined,
-    len: usize = 0,
-    revision: u32 = 1,
-    saved: [32]u8 = undefined,
-    saved_len: usize = 0,
-
-    fn binding(_: ?*anyopaque, _: std.mem.Allocator) live.Error!live.Binding {
+const Log = struct {
+    fn binding(
+        _: ?*anyopaque,
+        _: std.mem.Allocator,
+    ) live.Error!live.Binding {
         return notes;
     }
 
-    fn claim(_: ?*anyopaque, _: live.Binding, _: live.Grants) live.Error!u32 {
+    fn claim(
+        _: ?*anyopaque,
+        _: live.Binding,
+        _: live.Grants,
+    ) live.Error!u32 {
         return 1;
     }
 
-    // The example holds one saved reply, for its one ID.
+    // The log holds only this append, so the reply returns it.
     fn execute(
-        context: ?*anyopaque,
+        _: ?*anyopaque,
         arena: std.mem.Allocator,
         _: u32,
         request: live.Request,
     ) live.Error!live.Reply {
-        const self: *@This() = @ptrCast(@alignCast(context.?));
-        const saved = self.saved[0..self.saved_len];
-        if (!std.mem.eql(u8, saved, request.id)) {
-            @memcpy(self.log[self.len..][0..request.bytes.len], request.bytes);
-            self.len += request.bytes.len;
-            self.revision += 1;
-            @memcpy(self.saved[0..request.id.len], request.id);
-            self.saved_len = request.id.len;
-        }
-        const bytes = try arena.dupe(u8, self.log[0..self.len]);
-        return .{ .bytes = bytes, .revision = self.revision };
+        const bytes = try arena.dupe(u8, request.bytes);
+        return .{ .bytes = bytes, .revision = 2 };
     }
 };
-var worker: Notes = .{};
 var sandbox = try sdk.Sandbox.create(init.gpa, init.io, .{
     .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/notes", .live = .{
         .binding = notes,
         .max_bytes = 1024,
         .worker = .{
-            .context = &worker,
-            .binding = Notes.binding,
-            .claim = Notes.claim,
-            .execute = Notes.execute,
+            .binding = Log.binding,
+            .claim = Log.claim,
+            .execute = Log.execute,
         },
     } }} })},
 });
 defer sandbox.deinit();
 
-var arena: std.heap.ArenaAllocator = .init(init.gpa);
-defer arena.deinit();
 const session = try sandbox.fs.claim("/notes"); // [!code highlight]
-const note: live.Request = .{
+const reply = try session.execute(init.arena.allocator(), .{
     .id = "note-1",
     .path = "/notes/log",
     .op = .append,
-    .bytes = "Paid invoice 42\n",
-};
-_ = try session.execute(arena.allocator(), note);
-const retry = try session.execute(arena.allocator(), note); // [!code highlight]
-std.debug.print("{d}\n", .{retry.revision}); // 2
+    .bytes = "Paid invoice 42",
+});
+std.debug.print("{s}\n", .{reply.bytes}); // Paid invoice 42
 ```
 
 ```rust
-// Leave /notes to a worker that saves each reply under its ID.
+// Append to a notes log that an outside worker owns.
 use std::sync::{Arc, Mutex};
 use zembed::sandbox::files::live::{
     Answer, Binding, Grants, Op, Reply, Request, Worker,
 };
-use zembed::{Sandbox, backends, sandbox};
 
 fn notes() -> Binding {
     Binding {
@@ -201,10 +173,9 @@ fn notes() -> Binding {
     }
 }
 
-#[derive(Default)]
-struct Notes(Mutex<(Reply, Vec<(String, Reply)>)>);
+struct Log(Mutex<Vec<u8>>);
 
-impl Worker for Notes {
+impl Worker for Log {
     fn binding(&self) -> Answer<Binding> {
         Answer::Now(Ok(notes()))
     }
@@ -212,60 +183,50 @@ impl Worker for Notes {
         Answer::Now(Ok(1))
     }
     fn execute(&self, _: u32, request: &Request) -> Answer<Reply> {
-        let mut state = self.0.lock().unwrap();
-        let (log, saved) = &mut *state;
-        if let Some((_, prior)) =
-            saved.iter().find(|(id, _)| *id == request.id)
-        {
-            return Answer::Now(Ok(prior.clone()));
-        }
-        log.bytes.extend_from_slice(&request.bytes);
-        log.revision += 1;
-        saved.push((request.id.clone(), log.clone()));
-        Answer::Now(Ok(log.clone()))
+        let mut log = self.0.lock().unwrap();
+        log.extend_from_slice(&request.bytes);
+        Answer::Now(Ok(Reply {
+            bytes: log.clone(),
+            revision: 2,
+        }))
     }
 }
 
-let worker = Notes::default();
-worker.0.lock().unwrap().0.revision = 1;
-let sandbox = Sandbox::create(sandbox::Create {
-    tools: vec![
-        sandbox::FsOptions {
-            mounts: vec![(
-                "/notes".into(),
-                Arc::new(backends::live(notes(), 1024, worker)),
-            )],
-            ..Default::default()
-        }
-        .into(),
-    ],
+let sandbox = Sandbox::with_tool(sandbox::FsOptions {
+    mounts: vec![(
+        "/notes".into(),
+        Arc::new(zembed::backends::live(
+            notes(),
+            1024,
+            Log(Mutex::default()),
+        )),
+    )],
     ..Default::default()
 })?;
 
 let session = sandbox.fs.claim("/notes").await?; // [!code highlight]
-let note = Request {
-    id: "note-1".into(),
-    path: "/notes/log".into(),
-    op: Op::Append,
-    bytes: b"Paid invoice 42\n".to_vec(),
-    expected_revision: None,
-};
-session.execute(&note).await?;
-let retry = session.execute(&note).await?; // [!code highlight]
-println!("{}", retry.revision); // 2
+let reply = session
+    .execute(&Request {
+        id: "note-1".into(),
+        path: "/notes/log".into(),
+        op: Op::Append,
+        bytes: b"Paid invoice 42".to_vec(),
+        expected_revision: None,
+    })
+    .await?;
+println!("{}", String::from_utf8_lossy(&reply.bytes)); // Paid invoice 42
 ```
 
 ```swift
-// Leave /notes to a worker that saves each reply under its ID.
+// Append to a notes log that an outside worker owns.
 import Zembed
 
 let notes = LiveBinding(
   tenant: "team", provider: "local", workspace: "notes",
   incarnation: "1")
 
-actor Notes: LiveWorker {
-  var log = LiveReply(bytes: [], revision: 1)
-  var saved: [String: LiveReply] = [:]
+actor Log: LiveWorker {
+  var bytes: [UInt8] = []
 
   func binding() async throws -> LiveBinding { notes }
   func claim(
@@ -274,29 +235,25 @@ actor Notes: LiveWorker {
   func execute(
     epoch: UInt32, _ request: LiveRequest
   ) async throws -> LiveReply {
-    if let prior = saved[request.id] { return prior }
-    log = LiveReply(
-      bytes: log.bytes + request.bytes, revision: log.revision + 1)
-    saved[request.id] = log
-    return log
+    bytes += request.bytes
+    return LiveReply(bytes: bytes, revision: 2)
   }
 }
 
 let sandbox = try await Sandbox.with(
   fs(mounts: [
-    "/notes": live(binding: notes, maxBytes: 1024, worker: Notes())
+    "/notes": live(binding: notes, maxBytes: 1024, worker: Log())
   ]))
 
 let session = try await sandbox.fs.claim("/notes") // [!code highlight]
-let note = LiveRequest(
-  id: "note-1", path: "/notes/log", op: .append,
-  bytes: Array("Paid invoice 42\n".utf8))
-_ = try await session.execute(note)
-let retry = try await session.execute(note) // [!code highlight]
-print(retry.revision) // 2
+let reply = try await session.execute(
+  LiveRequest(
+    id: "note-1", path: "/notes/log", op: .append,
+    bytes: Array("Paid invoice 42".utf8)))
+print(String(decoding: reply.bytes, as: UTF8.self)) // Paid invoice 42
 ```
 
-The retry returns revision 2 again, and the log holds `Paid invoice 42` once.
+The reply holds `Paid invoice 42`. A retry with ID `note-1` would return the saved reply, if the worker keeps a journal.
 
 **Metadata.** A backend keeps no [metadata](#files). `stat` and `lstat` report mode `0o100644` for a file and `0o040755` for a directory, owner and group 0, and every time at the sandbox clock. `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`, and `readlink` with `invalid-path`.
 
