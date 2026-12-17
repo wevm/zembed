@@ -30,5 +30,4 @@ utils/fd/basic/26 stdout
 utils/fd/basic/29 stdout
 utils/rg/basic/32 stdout
 utils/sed/fuzz/2 stdout
-utils/shell/fuzz/12 stdout,files
 utils/tail/fuzz/0 stdout

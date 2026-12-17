@@ -59,6 +59,9 @@ pub const Out = struct {
     failed: bool = false,
     /// The `strerror` text of the failed write.
     reason: Bytes = "No space left on device",
+    /// The offset of a file opened without O_APPEND, where its next write lands, as one
+    /// open file description keeps it. Null appends.
+    offset: ?u64 = null,
     /// The pipe's reader stops after this many lines, or bytes with `stop_bytes`, as
     /// `head` does, and where in `data` it stops once the pipe holds that much.
     stop_count: ?u64 = null,
@@ -757,7 +760,11 @@ pub const Shell = struct {
                 if (o.data.items.len + bytes.len > 64 << 20) return error.Limit;
                 try o.data.appendSlice(sh.gpa, bytes);
             },
-            .file => _ = sh.fileOp(.append, o.path, bytes) catch |e| switch (e) {
+            .file => _ = (if (o.offset != null) sh.writeOffset(o, bytes) else sh.fileOp(
+                .append,
+                o.path,
+                bytes,
+            )) catch |e| switch (e) {
                 error.OutOfMemory, error.Limit => return e,
                 else => {
                     o.failed = true;
@@ -807,6 +814,25 @@ pub const Shell = struct {
             o.reason = "Broken pipe";
         }
         if (sh.signal == 0) sh.signal = 13;
+    }
+
+    /// Writes at a file's own offset. Another descriptor may have cut the file since, so a
+    /// write past its end leaves a hole of zero bytes, as write(2) does.
+    fn writeOffset(sh: *Shell, o: *Out, bytes: Bytes) Error!Bytes {
+        assert(o.kind == .file);
+        assert(o.offset != null);
+        const off = o.offset.?;
+        o.offset = off + bytes.len;
+        const a = sh.alloc();
+        const size: u64 = if (sh.stat(a, o.path)) |st| st.count else 0;
+        if (size == off) return sh.fileOp(.append, o.path, bytes);
+        const old = try sh.readPath(a, o.path);
+        const at: u32 = @intCast(@min(off, old.len));
+        const hole = try a.alloc(u8, @intCast(off -| old.len));
+        @memset(hole, 0);
+        const tail = old[@min(off + bytes.len, old.len)..];
+        const new = try std.mem.concat(a, u8, &.{ old[0..at], hole, bytes, tail });
+        return sh.fileOp(.put, o.path, new);
     }
 
     /// Writes through a `<>` descriptor that has read part of its file: the bytes replace
@@ -3952,17 +3978,17 @@ pub const Shell = struct {
             return error.Redirect;
         }
         const append = op == .append or op == .both_append;
-        if (op == .write or op == .both) {
-            if (sh.env.options.noclobber and sh.exists(a, path)) {
-                sh.report("{s}: cannot overwrite existing file", .{path});
-                return error.Redirect;
-            }
+        const clobbers = op == .write or op == .both;
+        if (clobbers and sh.env.options.noclobber and sh.exists(a, path)) {
+            sh.report("{s}: cannot overwrite existing file", .{path});
+            return error.Redirect;
         }
         _ = sh.fileOp(if (append) .append else .put, path, "") catch |e| {
             sh.report("{s}: {s}", .{ path, ioMessage(sh.openError(path, e, true)) });
             return error.Redirect;
         };
         const o = try sh.newOut(index, .file, try sh.gpa.dupe(u8, try sh.resolve(a, path)));
+        if (!append) o.offset = 0;
         try sh.setFd(index, fd, .{ .out = o });
         if (op == .both or op == .both_append) try sh.setFd(index, 2, .{ .out = o });
     }

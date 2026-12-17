@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8208/8244 (99.5%). Stderr also matches in 7863.
+Matches bash 5.3: 8211/8244 (99.5%). Stderr also matches in 7866.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,13 +11,13 @@ Matches bash 5.3: 8208/8244 (99.5%). Stderr also matches in 7863.
 | oils | 2718 | 2730 | 99.5% | 2550 |
 | brush | 3631 | 3645 | 99.6% | 3493 |
 | agent | 736 | 736 | 100.0% | 734 |
-| utils | 1123 | 1133 | 99.1% | 1086 |
+| utils | 1126 | 1133 | 99.3% | 1089 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6909 | 6937 | 99.5% | 6652 |
+| language | 6912 | 6937 | 99.6% | 6655 |
 | process | 342 | 347 | 98.5% | 323 |
 | interactive | 520 | 522 | 99.6% | 456 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -30,11 +30,10 @@ Matches bash 5.3: 8208/8244 (99.5%). Stderr also matches in 7863.
 | brush/compat/signals | 49 | 52 | 94.2% | 43 |
 | oils/builtin-read | 61 | 64 | 95.3% | 59 |
 | oils/glob | 36 | 39 | 92.3% | 36 |
-| utils/fd/basic | 27 | 30 | 90.0% | 27 |
 | brush/compat/background_jobs | 19 | 21 | 90.4% | 19 |
 | brush/compat/redirection | 46 | 48 | 95.8% | 43 |
 | oils/command-sub-ksh | 2 | 4 | 50.0% | 2 |
-| utils/rg/basic | 35 | 37 | 94.5% | 35 |
+| utils/fd/basic | 28 | 30 | 93.3% | 28 |
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
 | brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
 | brush/compat/builtins/export | 44 | 45 | 97.7% | 44 |
@@ -48,8 +47,8 @@ Matches bash 5.3: 8208/8244 (99.5%). Stderr also matches in 7863.
 | oils/sh-usage | 22 | 23 | 95.6% | 16 |
 | utils/base64/basic | 15 | 16 | 93.7% | 15 |
 | utils/expr/gen | 5 | 6 | 83.3% | 0 |
+| utils/rg/basic | 36 | 37 | 97.2% | 36 |
 | utils/sed/fuzz | 2 | 3 | 66.6% | 0 |
-| utils/shell/fuzz | 12 | 13 | 92.3% | 9 |
 | utils/tail/fuzz | 0 | 1 | 0.0% | 0 |
 | agent/cd-chains | 16 | 16 | 100.0% | 16 |
 | agent/control | 25 | 25 | 100.0% | 25 |
@@ -380,6 +379,7 @@ Matches bash 5.3: 8208/8244 (99.5%). Stderr also matches in 7863.
 | utils/seq/basic | 27 | 27 | 100.0% | 27 |
 | utils/seq/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/seq/gen | 6 | 6 | 100.0% | 6 |
+| utils/shell/fuzz | 13 | 13 | 100.0% | 10 |
 | utils/sleep/basic | 5 | 5 | 100.0% | 5 |
 | utils/sleep/fuzz | 2 | 2 | 100.0% | 2 |
 | utils/sort/basic | 43 | 43 | 100.0% | 42 |
