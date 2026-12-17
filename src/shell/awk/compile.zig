@@ -16,7 +16,7 @@ const code = @import("code.zig");
 const Tag = lex.Tag;
 const Op = code.Op;
 
-pub const Error = error{ OutOfMemory, Syntax };
+pub const Error = error{ OutOfMemory, Syntax, DivZero, ModZero };
 
 const prec = struct {
     const assign: u8 = 1;
@@ -689,7 +689,10 @@ pub const Compiler = struct {
         const e = c.ops.pop().?;
         assert(!e.marker());
         switch (e.kind) {
-            .binary, .prefix => _ = try c.emit(e.op, 0, 0),
+            .binary, .prefix => {
+                if (e.kind == .binary and (e.op == .div or e.op == .mod)) try c.foldZero(e.op);
+                _ = try c.emit(e.op, 0, 0);
+            },
             .assign => _ = try c.emit(
                 if (e.op == .assign) .assign else .assign_op,
                 @backingInt(e.op),
@@ -703,6 +706,19 @@ pub const Compiler = struct {
             .question => return error.Syntax,
             else => unreachable,
         }
+    }
+
+    /// Refuses a constant division by zero, as gawk's parser folds two constants and
+    /// reports the error before the program runs.
+    fn foldZero(c: *Compiler, op: Op) Error!void {
+        assert(op == .div or op == .mod);
+        const out = c.out.items;
+        if (out.len < 2) return;
+        assert(out.len >= 2);
+        const x = out[out.len - 2];
+        const y = out[out.len - 1];
+        if (x.op != .push_num or y.op != .push_num or c.nums.items[y.a] != 0) return;
+        return if (op == .div) error.DivZero else error.ModZero;
     }
 
     /// Pops operators that bind tighter than `p`, or as tight when `left` associates.

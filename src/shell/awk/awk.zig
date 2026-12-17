@@ -108,6 +108,14 @@ pub fn awk(sh: *Shell, argv: []const Bytes) interp.Error!u8 {
             try sh.write(2, msg);
             return 1;
         },
+        error.DivZero, error.ModZero => {
+            const at: Bytes = if (e == error.ModZero) " in `%'" else "";
+            const msg = try a.print("awk: cmd. line:1: error: division by zero attempted{s}\n", .{
+                at,
+            });
+            try sh.write(2, msg);
+            return 1;
+        },
     };
     return execute(sh, a, &prog, &o) catch |e| switch (e) {
         error.Fatal => 2,
