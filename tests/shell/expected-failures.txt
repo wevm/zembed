@@ -62,7 +62,6 @@ brush/compat/options/functrace/11 stdout
 brush/compat/path_search/3 status,stdout,files
 brush/compat/pipeline/8 stdout
 brush/compat/process/0 status,stdout
-brush/compat/prompt/16 stdout
 brush/compat/redirection/23 status,stdout
 brush/compat/redirection/34 stdout
 brush/compat/signals/6 stdout

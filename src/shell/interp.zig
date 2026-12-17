@@ -2591,7 +2591,8 @@ pub const Shell = struct {
             }
             return sh.pop();
         };
-        if (p.kind == .main and !sh.env.mode_c) sh.env.commands +|= 1;
+        // A blank or comment-only line runs no command, so the command number stays.
+        if (p.kind == .main and !sh.env.mode_c and list.len > 0) sh.env.commands +|= 1;
         if (sh.env.options.noexec) return;
         const src = p.parser.lex.src;
         const rest = std.mem.trim(u8, src[@min(p.parser.lex.i, src.len)..], " \t\n");
