@@ -90,8 +90,8 @@ The cell emits `$42.00` from a formatter it never defined.
 
 |Step|TypeScript|Zig|Rust|Swift|
 |---|---|---|---|---|
-|Build|`Image.build({ scripts, lib, memoryBytes })`|`sdk.images.build(gpa, .{ .scripts, .memory_bytes, .diagnostic })`|`image::build(&BuildOptions { scripts, memory_bytes })`|`Images.build(scripts)`|
-|Check|`Image.validate(image)`|`sdk.images.validate(image)`|`image::validate(&image)`|None yet|
+|Build|`Image.build({ scripts, lib, memoryBytes })`|`sdk.images.build(gpa, .{ .scripts, .memory_bytes, .diagnostic })`|`image::build(&BuildOptions { scripts, memory_bytes })`|`Images.build(scripts, memoryBytes:)`|
+|Check|`Image.validate(image)`|`sdk.images.validate(image)`|`image::validate(&image)`|`Images.validate(image)`|
 |Use|`javascript({ image })`|`sdk.javascript(.{ .image = image })`|`JavaScriptOptions { image: Some(..) }`|`JavaScriptOptions(image:)`|
 |Setup failure|`image-setup`|`error.ClockDuringSetup` and the other setup errors|`HostError::ImageSetup(text)`|`HostError.imageSetup(text)`|
 |Rejected image|`invalid-image`|`error.InvalidImage`|`HostError::InvalidImage`|`HostError.invalidImage`|

@@ -17,4 +17,4 @@ let retry = try next.fs.edit(file, oldText: "A", newText: "B", request: request)
 precondition(retry == first)
 let log = try next.fs.readFile("log")
 precondition(log == Array("BC".utf8))
-print(first.rawValue) // committed
+print(first) // committed

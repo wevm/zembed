@@ -163,12 +163,18 @@ public struct SpawnOptions: Sendable {
   /// Answers from `Cell.takeAnswers` to replay before `spawn` returns. A waiting first stop
   /// reports the values the cell holds as store events, as a restore does, and no other events.
   public var answers: [Answer] = []
+  /// Initial entries for `load`.
+  public var stored: [String: Json] = [:]
+  /// Room for `store` writes in bytes. Defaults to 1 MiB.
+  public var storageBytes: UInt32? = nil
 
   public init(
     allTools: Json? = nil, context: Json? = nil, bytes: [String: [UInt8]] = [:], deterministic: Deterministic? = nil,
     typescript: Bool? = nil, memoryBytes: UInt64? = nil, maxChecks: UInt64? = nil, slice: UInt64? = nil,
-    timers: Timers = .auto, answers: [Answer] = []
+    timers: Timers = .auto, answers: [Answer] = [], stored: [String: Json] = [:], storageBytes: UInt32? = nil
   ) {
+    self.stored = stored
+    self.storageBytes = storageBytes
     self.allTools = allTools
     self.context = context
     self.bytes = bytes
@@ -188,8 +194,9 @@ public struct SpawnOptions: Sendable {
     if let slice { limits["slice"] = .number(Double(slice)) }
     var fields: [String: Json] = [
       "bytes": handles(bytes), "limits": .object(limits), "timers": .string(timers.rawValue),
-      "answers": .array(answers.map(\.json)),
+      "answers": .array(answers.map(\.json)), "stored": .object(stored),
     ]
+    if let storageBytes { fields["storageBytes"] = .number(Double(storageBytes)) }
     if let allTools { fields["allTools"] = allTools }
     if let context { fields["context"] = context }
     if let typescript { fields["typescript"] = .bool(typescript) }
@@ -241,6 +248,10 @@ public final class Cell: @unchecked Sendable {
   let job: OpaquePointer
   let handle: Handle
   private var outcome: Result<Run, RunError>?
+  private let lock = NSLock()
+  /// The state `next` returned, with the events it gathered, until a settlement changes it.
+  private var latest: State?
+  private var driving = false
 
   init(job: OpaquePointer, handle: Handle) {
     self.job = job
@@ -249,15 +260,19 @@ public final class Cell: @unchecked Sendable {
 
   deinit { zembed_job_release(job) }
 
-  /// The latest stop, with the events of the last step.
+  /// The latest stop, with the events of the last step or of the last `next`.
   public var state: State {
-    State(Json(parsing: Data((try? Core.buffer { zembed_job_state(job, $0) }) ?? [])) ?? .null)
+    if let latest = lock.withLock({ latest }) { return latest }
+    return State(Json(parsing: Data((try? Core.buffer { zembed_job_state(job, $0) }) ?? [])) ?? .null)
   }
+
+  private func settled() { lock.withLock { latest = nil } }
 
   /// Settles one call with a JSON value. A timer needs only its id.
   @discardableResult
   public func resolve(_ id: UInt32, _ value: Json = .null, now: Double? = nil) throws -> State {
     try Core.check(Core.with(value.text) { zembed_job_resolve(job, id, $0, now ?? .nan) })
+    settled()
     return state
   }
 
@@ -265,6 +280,7 @@ public final class Cell: @unchecked Sendable {
   @discardableResult
   public func reject(_ id: UInt32, _ message: String, now: Double? = nil) throws -> State {
     try Core.check(Core.with(message) { zembed_job_reject(job, id, $0, now ?? .nan) })
+    settled()
     return state
   }
 
@@ -272,12 +288,14 @@ public final class Cell: @unchecked Sendable {
   @discardableResult
   public func proceed() throws -> State {
     try Core.check(zembed_job_proceed(job))
+    settled()
     return state
   }
 
-  /// The cell's snapshot at a pause or wait.
+  /// The cell's snapshot at a pause or wait. Throws `busy` while `next` runs supplied work.
   public func snapshot() throws -> [UInt8] {
-    try Core.buffer { zembed_job_snapshot(job, $0) }
+    if lock.withLock({ driving }) { throw HostError.busy }
+    return try Core.buffer { zembed_job_snapshot(job, $0) }
   }
 
   /// Moves out the answers a deterministic cell recorded.
@@ -290,8 +308,13 @@ public final class Cell: @unchecked Sendable {
   /// state, or nil once the cell ends. Settle at least one call before the next `next`.
   public func next() async throws -> State? {
     if outcome != nil { return nil }
+    lock.withLock { driving = true }
+    defer { lock.withLock { driving = false } }
     switch try await Driver.run(job, handle: handle, onEvent: nil) {
-    case .idle(let state): return State(state)
+    case .idle(let json):
+      let state = State(json)
+      lock.withLock { latest = state }
+      return state
     case .done(let result):
       outcome = RunError.result(result)
       return nil
@@ -306,10 +329,41 @@ public final class Cell: @unchecked Sendable {
 public struct SessionOptions: Sendable {
   public var context: Json? = nil
   public var bytes: [String: [UInt8]] = [:]
+  /// Initial entries for `load`.
+  public var stored: [String: Json] = [:]
+  /// JSON the guest reads as `ALL_TOOLS`.
+  public var allTools: Json? = nil
+  /// The heap and the per-turn ceilings that each turn's options can only lower.
+  public var memoryBytes: UInt64? = nil
+  public var maxChecks: UInt64? = nil
+  public var slice: UInt64? = nil
+  /// Room for `store` writes across all turns. Defaults to 1 MiB.
+  public var storageBytes: UInt32? = nil
 
-  public init(context: Json? = nil, bytes: [String: [UInt8]] = [:]) {
+  public init(
+    context: Json? = nil, bytes: [String: [UInt8]] = [:], stored: [String: Json] = [:], allTools: Json? = nil,
+    memoryBytes: UInt64? = nil, maxChecks: UInt64? = nil, slice: UInt64? = nil, storageBytes: UInt32? = nil
+  ) {
     self.context = context
     self.bytes = bytes
+    self.stored = stored
+    self.allTools = allTools
+    self.memoryBytes = memoryBytes
+    self.maxChecks = maxChecks
+    self.slice = slice
+    self.storageBytes = storageBytes
+  }
+
+  var json: Json {
+    var limits: [String: Json] = [:]
+    if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
+    if let maxChecks { limits["maxChecks"] = .number(Double(maxChecks)) }
+    if let slice { limits["slice"] = .number(Double(slice)) }
+    var fields: [String: Json] = ["bytes": handles(bytes), "limits": .object(limits), "stored": .object(stored)]
+    if let storageBytes { fields["storageBytes"] = .number(Double(storageBytes)) }
+    if let allTools { fields["allTools"] = allTools }
+    if let context { fields["context"] = context }
+    return .object(fields)
   }
 }
 
@@ -358,10 +412,8 @@ public struct Sessions: Sendable {
   let handle: Handle
 
   public func create(_ options: SessionOptions = SessionOptions()) throws -> Session {
-    var fields: [String: Json] = ["bytes": handles(options.bytes)]
-    if let context = options.context { fields["context"] = context }
     var raw: OpaquePointer?
-    let status = Core.with(Json.object(fields).text) { zembed_session_create(handle.raw, $0, &raw) }
+    let status = Core.with(options.json.text) { zembed_session_create(handle.raw, $0, &raw) }
     try Core.check(status)
     return Session(raw: raw!, handle: handle)
   }
@@ -453,9 +505,12 @@ public enum EventKind: String, Sendable {
   case tool, timer, text, image, audio, store
   case timerCleared = "timer-cleared"
   case message, log, notice, yield
+  /// Every event, in order.
+  case all
 
   func matches(_ event: Event) -> Bool {
     switch (self, event) {
+    case (.all, _): return true
     case (.tool, .call(.tool)), (.timer, .call(.timer)), (.text, .output(.text)), (.image, .output(.image)),
       (.audio, .output(.audio)), (.store, .store), (.timerCleared, .timerCleared), (.message, .message),
       (.log, .log), (.notice, .notice), (.yield, .yield):
@@ -474,15 +529,25 @@ public final class Subscription: Sendable {
 
 /// Runtime images: the linked realm after trusted setup scripts ran once.
 public enum Images {
-  /// Runs the scripts once and returns the image every cell of a sandbox can restore.
-  public static func build(_ scripts: [String]) throws -> [UInt8] {
+  /// Runs the scripts once, in order, as sloppy-mode global code, and returns the image every
+  /// cell of a sandbox can restore. `memoryBytes` sizes the setup heap, at least 2 MiB. Throws
+  /// `imageSetup` when a script throws, reads the clock or `Math.random`, or leaves a job.
+  public static func build(_ scripts: [String], memoryBytes: UInt64 = 64 << 20) throws -> [UInt8] {
     var out = zembed_buf(ptr: nil, len: 0)
-    let list = Json.array(scripts.map { .string($0) }).text
-    let status = Core.with(list) { zembed_images_build($0, &out) }
+    let options = Json.object([
+      "scripts": .array(scripts.map { .string($0) }), "memoryBytes": .number(Double(memoryBytes)),
+    ]).text
+    let status = Core.with(options) { zembed_images_build($0, &out) }
     let bytes = Core.take(out)
     if status == 0 { return bytes }
     if status == 2 { throw HostError.imageSetup(String(decoding: bytes, as: UTF8.self)) }
     try Core.check(status)
     return bytes
+  }
+
+  /// Accepts an image that `build` wrote for this build's realm and library. Throws
+  /// `invalidImage` for another build's image and for damaged bytes.
+  public static func validate(_ image: [UInt8]) throws {
+    try Core.check(Core.with(image) { zembed_images_check($0) })
   }
 }

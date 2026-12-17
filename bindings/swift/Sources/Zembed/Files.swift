@@ -29,10 +29,68 @@ public struct Stat: Sendable, Equatable {
   }
 }
 
-/// A file as `readText` observed it. `edit` refuses a file that changed since.
-public struct Observation: Sendable, Equatable {
-  let json: Json
-  public var path: String { json["path"]?.string ?? "" }
+/// One private volume revision: the machine's 16-byte incarnation and a revision number.
+public struct Version: Sendable, Hashable, Codable {
+  public var incarnation: [UInt8]
+  public var revision: UInt32
+
+  public init(incarnation: [UInt8], revision: UInt32) {
+    self.incarnation = incarnation
+    self.revision = revision
+  }
+
+  // The core's token: 32 lowercase hex digits, a colon and the decimal revision.
+  init(token: String) {
+    let parts = token.split(separator: ":", maxSplits: 1)
+    let hex = Array(parts.first ?? "")
+    incarnation = (0..<16).map { i in
+      guard i * 2 + 1 < hex.count else { return 0 }
+      return UInt8(String(hex[i * 2...i * 2 + 1]), radix: 16) ?? 0
+    }
+    revision = parts.count == 2 ? UInt32(parts[1]) ?? 0 : 0
+  }
+
+  var token: String {
+    incarnation.map { String(format: "%02x", $0) }.joined() + ":\(revision)"
+  }
+}
+
+/// A file as `readText` observed it, never a grant. `edit` refuses a file that changed since.
+/// Save it with its `Codable` form to retry an edit after a restart.
+public struct Observation: Sendable, Equatable, Codable {
+  /// Canonical absolute name.
+  public var path: String
+  /// The volume revision at read time.
+  public var version: Version
+  /// First observed byte.
+  public var startByte: UInt32
+  /// First excluded byte.
+  public var endByte: UInt32
+  /// Whether the window covers the whole file.
+  public var whole: Bool
+
+  public init(path: String, version: Version, startByte: UInt32, endByte: UInt32, whole: Bool) {
+    self.path = path
+    self.version = version
+    self.startByte = startByte
+    self.endByte = endByte
+    self.whole = whole
+  }
+
+  init(_ json: Json) {
+    path = json["path"]?.string ?? ""
+    version = Version(token: json["version"]?.string ?? "")
+    startByte = UInt32(json["startByte"]?.number ?? 0)
+    endByte = UInt32(json["endByte"]?.number ?? 0)
+    whole = json["whole"] == .bool(true)
+  }
+
+  var json: Json {
+    [
+      "path": .string(path), "version": .string(version.token), "startByte": .number(Double(startByte)),
+      "endByte": .number(Double(endByte)), "whole": .bool(whole),
+    ]
+  }
 }
 
 /// A window of a file's lines.
@@ -44,7 +102,7 @@ public struct TextWindow: Sendable, Equatable {
   public var truncated: Bool
 
   init(_ json: Json) {
-    file = Observation(json: json["file"] ?? .null)
+    file = Observation(json["file"] ?? .null)
     text = json["text"]?.string ?? ""
     startLine = UInt32(json["startLine"]?.number ?? 1)
     lineCount = UInt32(json["lineCount"]?.number ?? 0)
@@ -52,13 +110,54 @@ public struct TextWindow: Sendable, Equatable {
   }
 }
 
-/// The outcome of a checked write.
-public enum Commit: String, Sendable, Equatable {
-  case committed, conflict
-  case noMatch = "no-match"
+/// The outcome of a write. A mutation either publishes a new version or changes nothing.
+public enum Commit: Sendable, Equatable, CustomStringConvertible {
+  /// The change is published, with the changed paths and the version after it.
+  case committed(paths: [String], version: Version)
+  /// A stale observation or a name already in use.
+  case conflict
+  /// No exact match.
+  case noMatch
+  /// Several non-overlapping matches.
   case ambiguous
 
-  init(_ json: Json) { self = Commit(rawValue: json["status"]?.string ?? "") ?? .conflict }
+  init(_ json: Json) {
+    switch json["status"]?.string {
+    case "committed":
+      self = .committed(
+        paths: (json["paths"]?.array ?? []).compactMap(\.string),
+        version: Version(token: json["version"]?.string ?? ""))
+    case "no-match": self = .noMatch
+    case "ambiguous": self = .ambiguous
+    default: self = .conflict
+    }
+  }
+
+  /// The core's status name, such as `committed` or `no-match`.
+  public var description: String {
+    switch self {
+    case .committed: "committed"
+    case .conflict: "conflict"
+    case .noMatch: "no-match"
+    case .ambiguous: "ambiguous"
+    }
+  }
+
+  public var isCommitted: Bool {
+    if case .committed = self { return true }
+    return false
+  }
+}
+
+/// One directory entry with its type.
+public struct Dirent: Sendable, Equatable {
+  public var name: String
+  public var type: Stat.Kind
+
+  public init(name: String, type: Stat.Kind) {
+    self.name = name
+    self.type = type
+  }
 }
 
 /// Names a guarded edit in a stream, so a repeated request returns its first result.
@@ -100,8 +199,13 @@ public struct Files: Sendable {
     }
   }
 
-  public func readFile(_ path: String) throws -> [UInt8] {
-    try bytes("readFile", ["path": .string(path), "encoding": "buffer"], [])
+  /// Reads the whole file, or up to `length` bytes at `offset`.
+  public func readFile(_ path: String, offset: UInt64? = nil, length: UInt32? = nil) throws -> [UInt8] {
+    var input: [String: Json] = ["path": .string(path), "encoding": "buffer"]
+    if offset != nil || length != nil {
+      input["range"] = ["offset": .number(Double(offset ?? 0)), "length": .number(Double(length ?? UInt32.max))]
+    }
+    return try bytes("readFile", .object(input), [])
   }
 
   /// Reads a whole file as UTF-8.
@@ -141,20 +245,27 @@ public struct Files: Sendable {
     Commit(try call("writeText", ["path": .string(path), "text": .string(text)]))
   }
 
-  public func writeFile(_ path: String, _ text: String, mode: WriteMode = .upsert) throws {
-    try call("writeFile", ["path": .string(path), "data": .string(text), "mode": .string(mode.rawValue)])
+  /// Creates or replaces a file. `create` returns `conflict` for an existing file.
+  @discardableResult
+  public func writeFile(_ path: String, _ text: String, mode: WriteMode = .upsert) throws -> Commit {
+    try writeFile(path, bytes: Array(text.utf8), mode: mode)
   }
 
-  public func writeFile(_ path: String, bytes: [UInt8], mode: WriteMode = .upsert) throws {
-    _ = try self.bytes("writeFile", ["path": .string(path), "mode": .string(mode.rawValue)], bytes)
+  @discardableResult
+  public func writeFile(_ path: String, bytes: [UInt8], mode: WriteMode = .upsert) throws -> Commit {
+    let reply = try self.bytes("writeFile", ["path": .string(path), "mode": .string(mode.rawValue)], bytes)
+    return Commit(Json(parsing: Data(reply)) ?? .null)
   }
 
-  public func appendFile(_ path: String, _ text: String) throws {
-    try call("appendFile", ["path": .string(path), "data": .string(text)])
+  /// Appends at the end of a file, creating a missing file under an existing directory.
+  @discardableResult
+  public func appendFile(_ path: String, _ text: String) throws -> Commit {
+    try appendFile(path, bytes: Array(text.utf8))
   }
 
-  public func appendFile(_ path: String, bytes: [UInt8]) throws {
-    _ = try self.bytes("appendFile", ["path": .string(path)], bytes)
+  @discardableResult
+  public func appendFile(_ path: String, bytes: [UInt8]) throws -> Commit {
+    Commit(Json(parsing: Data(try self.bytes("appendFile", ["path": .string(path)], bytes))) ?? .null)
   }
 
   public func stat(_ path: String) throws -> Stat { Stat(try call("stat", ["path": .string(path)])) }
@@ -166,6 +277,13 @@ public struct Files: Sendable {
 
   public func readdir(_ path: String) throws -> [String] {
     (try call("readdir", ["path": .string(path)]).array ?? []).compactMap(\.string)
+  }
+
+  /// Lists a directory with each entry's type, as Node's `withFileTypes` does.
+  public func readdirWithFileTypes(_ path: String) throws -> [Dirent] {
+    (try call("readdir", ["path": .string(path), "withFileTypes": true]).array ?? []).map { entry in
+      Dirent(name: entry["name"]?.string ?? "", type: Stat.Kind(rawValue: entry["type"]?.string ?? "") ?? .file)
+    }
   }
 
   public func glob(_ pattern: String) throws -> [String] {
@@ -180,15 +298,23 @@ public struct Files: Sendable {
     try call("rm", ["path": .string(path), "recursive": .bool(recursive), "force": .bool(force)])
   }
 
-  public func rmdir(_ path: String) throws { try call("rmdir", ["path": .string(path)]) }
+  public func rmdir(_ path: String, recursive: Bool = false) throws {
+    try call("rmdir", ["path": .string(path), "recursive": .bool(recursive)])
+  }
   public func unlink(_ path: String) throws { try call("unlink", ["path": .string(path)]) }
 
   public func rename(_ from: String, to: String) throws {
     try call("rename", ["path": .string(from), "dest": .string(to)])
   }
 
-  public func copyFile(_ path: String, to dest: String) throws {
-    try call("copyFile", ["path": .string(path), "dest": .string(dest)])
+  /// Copies one file. `exclusive` refuses to replace the destination.
+  public func copyFile(_ path: String, to dest: String, exclusive: Bool = false) throws {
+    try call("copyFile", ["path": .string(path), "dest": .string(dest), "exclusive": .bool(exclusive)])
+  }
+
+  /// Copies a file or, with `recursive`, a directory tree. `force` allows replacement.
+  public func cp(_ path: String, to dest: String, recursive: Bool = false, force: Bool = false) throws {
+    try call("cp", ["path": .string(path), "dest": .string(dest), "recursive": .bool(recursive), "force": .bool(force)])
   }
 
   public func truncate(_ path: String, length: UInt64 = 0) throws {

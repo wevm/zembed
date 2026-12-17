@@ -65,7 +65,7 @@ public final class Store: @unchecked Sendable {
   /// A store in the SQLite database at `path`, which outlives the process. `key` authenticates
   /// each stored head and block, so a reopen needs the same 32 bytes.
   public static func sqlite(path: String, key: [UInt8]) throws -> Store {
-    guard key.count == 32 else { throw HostError.invalidJson }
+    guard key.count == 32 else { throw HostError.unsupported }
     var raw: OpaquePointer?
     let status = key.withUnsafeBufferPointer { secret in
       path.withCString { zembed_store_open($0, secret.baseAddress, &raw) }
@@ -239,6 +239,7 @@ final class HostBox: @unchecked Sendable {
   let sync: [String: SyncHandler]
   let clock: Clock?
   let random: Random?
+  let backend: (any Backend)?
   /// The last synchronous reply, which the core copies before the next call.
   var reply: [UInt8] = []
 
@@ -251,6 +252,10 @@ final class HostBox: @unchecked Sendable {
     self.sync = sync
     clock = create.clock
     random = create.random
+    backend = create.tools.lazy.compactMap { tool -> (any Backend)? in
+      guard case .fs(_, let backend) = tool.kind else { return nil }
+      return backend
+    }.first
   }
 
   static func of(_ context: UnsafeMutableRawPointer?) -> HostBox {
@@ -272,6 +277,16 @@ final class HostBox: @unchecked Sendable {
         guard HostBox.of(context).random!.bytes(&bytes) else { return false }
         bytes.withUnsafeBufferPointer { out!.update(from: $0.baseAddress!, count: len) }
         return true
+      }
+    }
+    if backend != nil {
+      host.backend = { context, op, path, pathLength, arg, argLength, sink in
+        guard
+          let path = String(
+            bytes: UnsafeBufferPointer(start: path, count: Int(pathLength)), encoding: .utf8)
+        else { return ZEMBED_BACKEND_STORAGE }
+        let arg = Array(UnsafeBufferPointer(start: arg, count: Int(argLength)))
+        return serve(HostBox.of(context).backend!, op, path, arg, sink)
       }
     }
     host.sync_tool = { context, name, input, reply in
@@ -312,7 +327,11 @@ final class Shared: @unchecked Sendable {
     for tool in create.tools {
       switch tool.kind {
       case .custom(let name, let specs, _):
-        for spec in specs { if let handler = spec.handler { actions["\(name).\(spec.name)"] = handler } }
+        // A host's `invoke` of a sync action runs its handler as an async one, as Rust's does.
+        for spec in specs {
+          if let handler = spec.handler { actions["\(name).\(spec.name)"] = handler }
+          if let sync = spec.sync { actions["\(name).\(spec.name)"] = { _, input in try sync(input) } }
+        }
       case .network(let send): transport = send
       default: break
       }
@@ -367,6 +386,8 @@ public final class Sandbox: @unchecked Sendable {
   public let sh: Shell
   /// The network receipts in the store.
   public let net: Net
+  /// The machine's name in the store, or nil without one.
+  public let id: String?
 
   /// Creates a sandbox. Creation throws for invalid registrations and refused images.
   public static func create(_ options: Create = Create()) throws -> Sandbox {
@@ -393,6 +414,7 @@ public final class Sandbox: @unchecked Sendable {
   }
 
   private init(_ options: Create, lite: Bool, restore: Bool) throws {
+    for tool in options.tools { try tool.check() }
     let shared = Shared(create: options)
     var host = shared.host.host()
     var raw: OpaquePointer?
@@ -405,6 +427,7 @@ public final class Sandbox: @unchecked Sendable {
     fs = Files(handle: handle)
     sh = Shell(handle: handle)
     net = Net(handle: handle)
+    id = options.store == nil ? nil : options.id ?? "default"
   }
 
   /// A narrower view of this sandbox.
@@ -588,9 +611,16 @@ enum Invoker {
     }
     if let error = hostError(status) { throw error }
     defer { zembed_job_release(job!) }
-    guard case .done(let result) = try await Driver.run(job!, handle: handle, onEvent: nil) else {
-      throw HostError.notPaused
+    // As in Rust, an idle stop is unsupported and any other stop of the run closes the call.
+    let stop: Driver.Stop
+    do {
+      stop = try await Driver.run(job!, handle: handle, onEvent: nil)
+    } catch RunError.host(let error) {
+      throw error
+    } catch {
+      throw HostError.closed
     }
+    guard case .done(let result) = stop else { throw HostError.unsupported }
     if let message = result["message"]?.string {
       if message == "Limit" { throw HostError.limit }
       throw HostError.action(message)
