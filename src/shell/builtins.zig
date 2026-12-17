@@ -1331,6 +1331,10 @@ fn unsetVar(sh: *Shell, raw: Bytes, nameref: bool) Error!u8 {
             .indexed => |l| {
                 var i = try sh.arith(sh.alloc(), k);
                 if (i < 0 and l.items.len > 0) i += l.items[l.items.len - 1].key + 1;
+                if (i < 0) {
+                    fail(sh, "unset", "[{s}]: bad array subscript", .{k});
+                    return 1;
+                }
                 sh.env.vars.unsetIndex(v, i);
             },
             .scalar => if (try sh.arith(sh.alloc(), k) == 0) sh.env.vars.remove(n),

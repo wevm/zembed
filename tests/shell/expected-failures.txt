@@ -1,10 +1,8 @@
 oils/alias/24 status,stdout
 oils/arith-context/6 status,stdout
 oils/array/5 status,stdout
-oils/array/73 status
 oils/array-assign/4 stdout
 oils/array-assoc/30 stdout
-oils/array-sparse/11 status
 oils/assign-deferred/3 stdout
 oils/background/13 stdout
 oils/brace-expansion/14 stdout
