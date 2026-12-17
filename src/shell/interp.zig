@@ -2371,6 +2371,44 @@ pub const Shell = struct {
         sh.report("{s}: {s}", .{ argv[0], ioMessage(err) });
     }
 
+    /// Defines a function, unless bash refuses its name or a readonly function holds it.
+    fn defineFunction(sh: *Shell, f: @FieldType(syntax.Kind, "function")) Error!void {
+        assert(sh.frames.items.len <= max_frames);
+        assert(f.name.len > 0);
+        // bash's valid_function_word refuses a name with an expansion or a quote.
+        if (std.mem.findAny(u8, f.name, "$'\"\\`") != null) {
+            sh.report("`{s}': not a valid identifier", .{f.name});
+            const exits = sh.env.options.posix and !sh.env.options.interactive;
+            sh.status = if (exits) 2 else 1;
+            if (exits) sh.unwind = .{ .kind = .exit };
+            return sh.pop();
+        }
+        // POSIX interpretation 383: a function may not shadow a special builtin.
+        if (sh.env.options.posix and builtins.isSpecial(f.name)) {
+            sh.report("`{s}': is a special builtin", .{f.name});
+            sh.status = 2;
+            sh.unwind = .{ .kind = if (sh.env.options.interactive) .discard else .exit };
+            return sh.pop();
+        }
+        const old = sh.env.functions.get(f.name);
+        if (old != null and old.?.readonly) {
+            sh.report("{s}: readonly function", .{f.name});
+            sh.status = 1;
+            return sh.pop();
+        }
+        try sh.define(f.name, try sh.withDocs(f.body, f.source));
+        sh.status = 0;
+        return sh.pop();
+    }
+
+    /// Whether bash forks to run `argv`: a program, not a function or a builtin.
+    fn runsProgram(sh: *Shell, argv: []const Bytes) bool {
+        assert(sh.frames.items.len > 0);
+        assert(argv.len <= max_len);
+        if (argv.len == 0) return false;
+        return !builtins.isBuiltin(argv[0]) and !sh.env.functions.contains(argv[0]);
+    }
+
     /// Whether the command of the top frame names a special builtin in a non-interactive
     /// POSIX shell.
     fn namesSpecial(sh: *Shell) Error!bool {
@@ -3651,25 +3689,7 @@ pub const Shell = struct {
                 sh.loops = 0;
                 return sh.push(.{ .list = .{ .cmds = body } });
             },
-            .function => |f| {
-                // bash's valid_function_word refuses a name with an expansion or a quote.
-                if (std.mem.findAny(u8, f.name, "$'\"\\`") != null) {
-                    sh.report("`{s}': not a valid identifier", .{f.name});
-                    const exits = sh.env.options.posix and !sh.env.options.interactive;
-                    sh.status = if (exits) 2 else 1;
-                    if (exits) sh.unwind = .{ .kind = .exit };
-                    return sh.pop();
-                }
-                const old = sh.env.functions.get(f.name);
-                if (old != null and old.?.readonly) {
-                    sh.report("{s}: readonly function", .{f.name});
-                    sh.status = 1;
-                    return sh.pop();
-                }
-                try sh.define(f.name, try sh.withDocs(f.body, f.source));
-                sh.status = 0;
-                return sh.pop();
-            },
+            .function => |f| return sh.defineFunction(f),
             .cond => |tokens| {
                 sh.status = try builtins.condition(sh, x.subs.items, tokens);
                 return sh.pop();
