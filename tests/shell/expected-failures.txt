@@ -10,7 +10,6 @@ brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang
 brush/compat/builtins/command/9 status,stdout
 brush/compat/builtins/compgen/35 stdout
-brush/compat/builtins/pwd/2 stdout
 brush/compat/here/31 stdout
 brush/compat/path_search/3 stdout,files
 brush/compat/redirection/23 status,stdout

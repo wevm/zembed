@@ -344,7 +344,7 @@ pub fn canonical(sh: *Shell, path: Bytes, need: Need, follow: bool) Error!Resolv
     const a = sh.alloc();
     const full = if (path.len > 0 and path[0] == '/') path else try a.print(
         "{s}/{s}",
-        .{ sh.env.cwd, path },
+        .{ sh.env.phys orelse sh.env.cwd, path },
     );
     var rest: std.ArrayList(Bytes) = .empty;
     try pushParts(a, &rest, full);

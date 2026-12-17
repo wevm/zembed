@@ -387,6 +387,7 @@ fn moveOne(sh: *Shell, o: *const Options, src: Bytes, dest: Bytes) Error!u8 {
         .{ .op = .rename, .path = src, .a = dest, .whole = true, .start = 2 },
     ) catch |e|
         return fail(sh, "mv", "cannot move '{s}' to '{s}': {s}", .{ src, dest, meta.reason(e) });
+    try sh.followRename(try sh.resolve(a, src), try sh.resolve(a, dest));
     if (o.verbose) try sh.print(1, "renamed '{s}' -> '{s}'\n", .{ src, dest });
     assert(from.len > 0);
     return 0;

@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8218/8244 (99.6%). Stderr also matches in 7872.
+Matches bash 5.3: 8220/8244 (99.7%). Stderr also matches in 7874.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 8218/8244 (99.6%). Stderr also matches in 7872.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2722 | 2730 | 99.7% | 2553 |
-| brush | 3632 | 3645 | 99.6% | 3494 |
+| brush | 3634 | 3645 | 99.6% | 3496 |
 | agent | 736 | 736 | 100.0% | 734 |
 | utils | 1128 | 1133 | 99.5% | 1091 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 8218/8244 (99.6%). Stderr also matches in 7872.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6918 | 6937 | 99.7% | 6660 |
+| language | 6920 | 6937 | 99.7% | 6662 |
 | process | 342 | 347 | 98.5% | 323 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | interactive | 521 | 522 | 99.8% | 457 |
@@ -35,8 +35,6 @@ Matches bash 5.3: 8218/8244 (99.6%). Stderr also matches in 7872.
 | utils/fd/basic | 28 | 30 | 93.3% | 28 |
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
 | brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
-| brush/compat/builtins/export | 44 | 45 | 97.7% | 44 |
-| brush/compat/builtins/pwd | 7 | 8 | 87.5% | 7 |
 | brush/compat/here | 86 | 87 | 98.8% | 72 |
 | brush/compat/path_search | 15 | 16 | 93.7% | 15 |
 | oils/builtin-bash | 12 | 13 | 92.3% | 12 |
@@ -95,6 +93,7 @@ Matches bash 5.3: 8218/8244 (99.6%). Stderr also matches in 7872.
 | brush/compat/builtins/eval | 14 | 14 | 100.0% | 12 |
 | brush/compat/builtins/exec | 18 | 18 | 100.0% | 16 |
 | brush/compat/builtins/exit | 18 | 18 | 100.0% | 17 |
+| brush/compat/builtins/export | 45 | 45 | 100.0% | 45 |
 | brush/compat/builtins/fc | 31 | 31 | 100.0% | 29 |
 | brush/compat/builtins/getopts | 50 | 50 | 100.0% | 50 |
 | brush/compat/builtins/hash | 22 | 22 | 100.0% | 22 |
@@ -108,6 +107,7 @@ Matches bash 5.3: 8218/8244 (99.6%). Stderr also matches in 7872.
 | brush/compat/builtins/printf | 83 | 83 | 100.0% | 82 |
 | brush/compat/builtins/ps4 | 2 | 2 | 100.0% | 1 |
 | brush/compat/builtins/pushd_popd_dirs | 18 | 18 | 100.0% | 18 |
+| brush/compat/builtins/pwd | 8 | 8 | 100.0% | 8 |
 | brush/compat/builtins/read | 83 | 83 | 100.0% | 81 |
 | brush/compat/builtins/readonly | 9 | 9 | 100.0% | 9 |
 | brush/compat/builtins/return | 17 | 17 | 100.0% | 17 |

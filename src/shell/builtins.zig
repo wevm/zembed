@@ -1143,6 +1143,8 @@ pub fn setPwd(sh: *Shell, resolved: Bytes) Error!void {
     const old = try sh.alloc().dupe(u8, sh.env.cwd);
     sh.gpa.free(sh.env.cwd);
     sh.env.cwd = try sh.gpa.dupe(u8, dir);
+    if (sh.env.phys) |p| sh.gpa.free(p);
+    sh.env.phys = null;
     try sh.setVar("OLDPWD", .{ .value = old });
     try sh.setVar("PWD", .{ .value = dir });
 }

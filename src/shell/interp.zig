@@ -301,6 +301,10 @@ pub const Env = struct {
     async_ignored: u64 = 0,
     /// The process group, which a job control shell gives each job of its own.
     pgid: u32 = jobs.main_pid,
+    /// Where the working directory now is after a rename moved it, which relative paths
+    /// and `pwd -P` follow, as the kernel's working directory follows its inode. `cwd`
+    /// keeps the logical name.
+    phys: ?[]u8 = null,
     /// A substitution under job control ignores SIGTSTP, SIGTTIN and SIGTTOU, as bash's
     /// make_child does for a child it puts in no process group of its own.
     tty_ignored: bool = false,
@@ -318,6 +322,7 @@ pub const Env = struct {
         var out: Env = .{
             .vars = try self.vars.clone(gpa),
             .cwd = try gpa.dupe(u8, self.cwd),
+            .phys = if (self.phys) |p| try gpa.dupe(u8, p) else null,
             .options = self.options,
             .fds = self.fds,
             .umask = self.umask,
@@ -381,6 +386,7 @@ pub const Env = struct {
         self.dirs.deinit(gpa);
         self.hashed.deinit(gpa);
         gpa.free(self.cwd);
+        if (self.phys) |p| gpa.free(p);
         gpa.free(self.arg0);
         self.* = undefined;
     }
@@ -874,6 +880,30 @@ pub const Shell = struct {
         return @intFromBool(len == 0);
     }
 
+    /// Moves the working directory of each shell state with a renamed directory that holds
+    /// it, as each process's working directory follows its inode.
+    pub fn followRename(sh: *Shell, from: Bytes, to: Bytes) Error!void {
+        assert(from.len > 0);
+        assert(to.len > 0);
+        try movePhys(sh.gpa, &sh.env, from, to);
+        for (sh.frames.items) |*f| switch (f.kind) {
+            .subshell => |*x| try movePhys(sh.gpa, &x.saved, from, to),
+            .capture => |*x| if (!x.funsub) try movePhys(sh.gpa, &x.saved, from, to),
+            else => {},
+        };
+    }
+
+    fn movePhys(gpa: Allocator, env: *Env, from: Bytes, to: Bytes) Error!void {
+        assert(from.len > 0);
+        assert(env.cwd.len > 0);
+        const here = env.phys orelse env.cwd;
+        if (!std.mem.startsWith(u8, here, from)) return;
+        if (here.len > from.len and here[from.len] != '/') return;
+        const moved = try std.mem.concat(gpa, u8, &.{ to, here[from.len..] });
+        if (env.phys) |p| gpa.free(p);
+        env.phys = moved;
+    }
+
     /// Writes at a file's own offset. Another descriptor may have cut the file since, so a
     /// write past its end leaves a hole of zero bytes, as write(2) does.
     fn writeOffset(sh: *Shell, o: *Out, bytes: Bytes) Error!Bytes {
@@ -1042,7 +1072,7 @@ pub const Shell = struct {
         const full = if (path.len > 0 and path[0] == '/')
             path
         else
-            try std.mem.concat(a, u8, &.{ sh.env.cwd, "/", path });
+            try std.mem.concat(a, u8, &.{ sh.env.phys orelse sh.env.cwd, "/", path });
         var parts: std.ArrayList(Bytes) = .empty;
         var it = std.mem.tokenizeScalar(u8, full, '/');
         while (it.next()) |part| {
@@ -1114,7 +1144,7 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         var acc = sh.access;
-        acc.cwd = sh.env.cwd;
+        acc.cwd = sh.env.phys orelse sh.env.cwd;
         return acc;
     }
 
@@ -3010,7 +3040,7 @@ pub const Shell = struct {
     pub fn runSync(sh: *Shell, a: Allocator, cmd: Bytes, stdin: Bytes) Error!Result {
         assert(sh.frames.items.len <= max_frames);
         var access = sh.access;
-        access.cwd = sh.env.cwd;
+        access.cwd = sh.env.phys orelse sh.env.cwd;
         const r = try process(sh.gpa, .{
             .argv = &.{ "-c", cmd },
             .name = "sh",
