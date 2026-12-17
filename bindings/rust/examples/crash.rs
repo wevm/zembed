@@ -6,7 +6,7 @@ use std::{
     io::{self, Write},
     path::Path,
 };
-use zembed::{Call, Error, Event, Output, Sandbox, State, Status, Value, json};
+use zembed::{Call, Error, Event, Output, Sandbox, SpawnOptions, State, Status, Value, json};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -22,14 +22,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-/// The one Code Mode call that every case waits on.
-fn call() -> Call {
+/// The one Code Mode call that every case waits on. A raw snapshot keeps no operation ID.
+fn call(operation_id: &str) -> Call {
     Call::Tool {
         id: 1,
         tool: "append".into(),
         input: json!("42"),
         omitted: false,
-        operation_id: String::new(),
+        operation_id: operation_id.into(),
     }
 }
 
@@ -71,11 +71,17 @@ fn print(events: &[Event]) -> io::Result<()> {
 // Std has no portable way to send itself SIGKILL, so each cut aborts with SIGABRT.
 fn worker(cut: &str) -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
-    let mut cell = sandbox.js.spawn("text(await tools.append('42'))")?;
+    let mut cell = sandbox.js.spawn_with(
+        "text(await tools.append('42'))",
+        SpawnOptions {
+            id: Some("crash".into()),
+            ..Default::default()
+        },
+    )?;
     let waiting = State {
         status: Status::Waiting,
-        events: vec![Event::Call(call())],
-        pending: vec![call()],
+        events: vec![Event::Call(call("crash/1"))],
+        pending: vec![call("crash/1")],
         error: None,
         value: None,
     };
@@ -106,7 +112,7 @@ fn resume(dir: &Path, peer: &str, policy: &str) -> Result<(), Box<dyn std::error
     let restored = State {
         status: Status::Waiting,
         events: vec![],
-        pending: vec![call()],
+        pending: vec![call("")],
         error: None,
         value: None,
     };

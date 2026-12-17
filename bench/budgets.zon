@@ -27,7 +27,9 @@
     // 1,327,786 to 1,352,947 bytes. Live mounts (claims, effects, the guard, the worker calls
     // and `zembed_live_decide`) took it from 1,352,954 to 1,363,807 bytes, both built on the
     // same machine. Binary worker and effect encodings in place of JSON saved 4,582 bytes.
-    .core_wasm_bytes = 1_366_000,
+    // Operation IDs on every call and `apply` against a required base (the staged copy, the
+    // one swap and the conflict report) took it from 1,363,471 to 1,373,435 bytes.
+    .core_wasm_bytes = 1_377_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes. The GitHub mount in

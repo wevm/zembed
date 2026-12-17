@@ -42,9 +42,9 @@ async function capture(start: string) {
     return Buffer.from(wait.snapshot, 'base64')
   }
   await using machine = await Sandbox.create({ tools: [javascript()] })
-  const cell = machine.js.spawn(source)
+  const cell = machine.js.spawn(source, { id: effect.job })
   try {
-    assert.deepEqual(cell.state.pending, pending)
+    assert.deepEqual(cell.state.pending, [{ ...pending[0], operationId: 'run-8/1' }])
     return cell.snapshot()
   } finally {
     cell.close()

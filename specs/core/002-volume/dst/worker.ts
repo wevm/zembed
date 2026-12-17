@@ -65,13 +65,13 @@ async function prepare(view: Observation, useNative: boolean) {
   }
 
   await using machine = await Sandbox.create({ tools: [javascript()] })
-  const cell = machine.js.spawn(source)
+  const cell = machine.js.spawn(source, { id: 'edit' })
   try {
     assert.deepEqual(cell.state.pending, [
-      { id: 1, input: '/w/log', name: 'readVersioned', type: 'tool' },
+      { id: 1, input: '/w/log', name: 'readVersioned', operationId: 'edit/1', type: 'tool' },
     ])
     const state = cell.resolve({ id: 1, value: view })
-    assert.deepEqual(state.events, [call])
+    assert.deepEqual(state.events, [{ ...call, operationId: 'edit/2' }])
     const event = state.events[0]
     assert.equal(event?.type, 'tool')
     return { input: event.input as Observation, snapshot: cell.snapshot() }
