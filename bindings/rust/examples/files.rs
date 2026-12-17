@@ -6,6 +6,7 @@ use std::{
     task::{Context, Poll, Wake},
     thread::{self, Thread},
 };
+use zembed::sandbox::files::live::{self, Binding, Grants, Op, Reply, Request, Worker};
 use zembed::{Sandbox, sandbox};
 
 fn main() -> Result<(), sandbox::HostError> {
@@ -42,7 +43,8 @@ async fn run() -> Result<(), sandbox::HostError> {
     );
     let link = sandbox.fs.lstat(b"latest").await?;
     assert_eq!(link.kind, sandbox::files::FileType::Symlink);
-    github().await
+    github().await?;
+    notes_log().await
 }
 
 // A GitHub mount pins its tree and preloads at an async create. A harness routes its requests,
@@ -85,6 +87,81 @@ async fn github() -> Result<(), sandbox::HostError> {
         .await?;
     let changes = sandbox.fs.changes("/repo").await?;
     assert_eq!(changes.version.as_deref(), Some(commit));
+    Ok(())
+}
+
+/// A notes journal that saves each effect's reply under its ID.
+#[derive(Default)]
+struct Notes(std::sync::Mutex<(Reply, Vec<(String, Reply)>)>);
+
+impl Worker for Notes {
+    fn binding(&self) -> live::Answer<Binding> {
+        live::Answer::Now(Ok(notes()))
+    }
+
+    fn claim(&self, _: &Binding, _: Grants) -> live::Answer<u32> {
+        live::Answer::Now(Ok(1))
+    }
+
+    fn execute(&self, _: u32, request: &Request) -> live::Answer<Reply> {
+        let mut state = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (log, saved) = &mut *state;
+        if let Some((_, reply)) = saved.iter().find(|(id, _)| *id == request.id) {
+            return live::Answer::Now(Ok(reply.clone()));
+        }
+        log.bytes.extend_from_slice(&request.bytes);
+        log.revision += 1;
+        saved.push((request.id.clone(), log.clone()));
+        live::Answer::Now(Ok(log.clone()))
+    }
+}
+
+fn notes() -> Binding {
+    Binding {
+        tenant: "team".into(),
+        provider: "local".into(),
+        workspace: "notes".into(),
+        incarnation: "1".into(),
+    }
+}
+
+// A live mount leaves a file to one outside worker. A claim fences older sessions, and a retry
+// with the same ID returns the saved reply instead of appending twice.
+async fn notes_log() -> Result<(), sandbox::HostError> {
+    let worker = Notes::default();
+    *worker
+        .0
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = (
+        Reply {
+            bytes: b"started\n".to_vec(),
+            revision: 1,
+        },
+        Vec::new(),
+    );
+    let sandbox = Sandbox::create_lite(sandbox::Create::default().tools(vec![
+        sandbox::FsOptions {
+            mounts: vec![(
+                "/notes".into(),
+                Arc::new(zembed::backends::live(notes(), 1024, worker)),
+            )],
+            ..Default::default()
+        }
+        .into(),
+    ]))?;
+    let session = sandbox.fs.claim("/notes").await?;
+    let note = Request {
+        id: "note-1".into(),
+        path: "/notes/log".into(),
+        op: Op::Append,
+        bytes: b"done\n".to_vec(),
+        expected_revision: None,
+    };
+    session.execute(&note).await?;
+    assert_eq!(session.execute(&note).await?.revision, 2);
     Ok(())
 }
 

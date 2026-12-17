@@ -47,6 +47,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--async-backend") {
         return async_backend(&mut out);
     }
+    if source.as_deref() == Some("--live") {
+        return live(&mut out);
+    }
     if source.as_deref() == Some("--github") {
         return github(&mut out);
     }
@@ -782,5 +785,195 @@ fn rules(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
         .map(|(_, name)| *name)
         .collect();
     write!(out, "libraries:{}", linked.join(","))?;
+    Ok(())
+}
+
+/// The live mount worker of the shared case: one file `/log`, a journal keyed by ID, and an epoch
+/// check before the journal. Every answer lands later.
+#[derive(Clone, Default)]
+struct Journal {
+    state: std::sync::Arc<std::sync::Mutex<JournalState>>,
+}
+
+#[derive(Default)]
+struct JournalState {
+    epoch: u32,
+    file: sandbox::files::live::Reply,
+    entries: Vec<(sandbox::files::live::Request, sandbox::files::live::Reply)>,
+    calls: Vec<String>,
+}
+
+impl sandbox::files::live::Worker for Journal {
+    fn binding(&self) -> sandbox::files::live::Answer<sandbox::files::live::Binding> {
+        sandbox::files::live::Answer::Later(Box::pin(async { Ok(journal_binding()) }))
+    }
+
+    fn claim(
+        &self,
+        _: &sandbox::files::live::Binding,
+        grants: sandbox::files::live::Grants,
+    ) -> sandbox::files::live::Answer<u32> {
+        let mut state = self.lock();
+        let (read, write, max) = (grants.read, grants.write, grants.max_bytes);
+        state.calls.push(format!("claim {read} {write} {max}"));
+        state.epoch += 1;
+        let epoch = state.epoch;
+        sandbox::files::live::Answer::Later(Box::pin(async move { Ok(epoch) }))
+    }
+
+    fn execute(
+        &self,
+        epoch: u32,
+        request: &sandbox::files::live::Request,
+    ) -> sandbox::files::live::Answer<sandbox::files::live::Reply> {
+        let result = self.effect(epoch, request);
+        sandbox::files::live::Answer::Later(Box::pin(async move { result }))
+    }
+}
+
+impl Journal {
+    fn lock(&self) -> std::sync::MutexGuard<'_, JournalState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn effect(
+        &self,
+        epoch: u32,
+        request: &sandbox::files::live::Request,
+    ) -> Result<sandbox::files::live::Reply, sandbox::files::live::Refusal> {
+        use sandbox::files::live::{Op, Refusal, Reply};
+        let mut state = self.lock();
+        let op = format!("{:?}", request.op).to_lowercase();
+        state
+            .calls
+            .push(format!("{op} {} {}", request.id, request.path));
+        if epoch != state.epoch {
+            return Err(Refusal::Fenced);
+        }
+        if let Some((prior, reply)) = state
+            .entries
+            .iter()
+            .find(|(prior, _)| prior.id == request.id)
+        {
+            return if prior.op == request.op && prior.bytes == request.bytes {
+                Ok(reply.clone())
+            } else {
+                Err(Refusal::Conflict)
+            };
+        }
+        if request.op == Op::Replace && request.expected_revision != Some(state.file.revision) {
+            return Err(Refusal::Conflict);
+        }
+        let mut bytes = if request.op == Op::Replace {
+            Vec::new()
+        } else {
+            state.file.bytes.clone()
+        };
+        bytes.extend_from_slice(&request.bytes);
+        let revision = state.file.revision + u32::from(request.op != Op::Read);
+        state.file = Reply { bytes, revision };
+        let reply = state.file.clone();
+        state.entries.push((request.clone(), reply.clone()));
+        Ok(reply)
+    }
+}
+
+fn journal_binding() -> sandbox::files::live::Binding {
+    sandbox::files::live::Binding {
+        tenant: "team".into(),
+        provider: "local".into(),
+        workspace: "project".into(),
+        incarnation: "one".into(),
+    }
+}
+
+// A live mount's claims, fencing and saved replies, as the TypeScript case records them.
+fn live(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::files::live::{Op, Reply, Request};
+    use std::sync::Arc;
+    let journal = Journal::default();
+    journal.lock().file = Reply {
+        bytes: b"A".to_vec(),
+        revision: 1,
+    };
+    let sandbox = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::javascript(),
+            sandbox::FsOptions {
+                mounts: vec![(
+                    "/w".into(),
+                    Arc::new(zembed::backends::live(
+                        journal_binding(),
+                        16,
+                        journal.clone(),
+                    )),
+                )],
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    })?;
+    let code = |result: Result<Reply, sandbox::HostError>| match result {
+        Ok(_) => "none".to_owned(),
+        Err(error) => format!("{error:?}").to_lowercase(),
+    };
+    let shown = |reply: &Reply| {
+        format!(
+            "{}@{}",
+            String::from_utf8_lossy(&reply.bytes),
+            reply.revision
+        )
+    };
+    let append = |id: &str, text: &str| Request {
+        id: id.into(),
+        path: "/w/log".into(),
+        op: Op::Append,
+        bytes: text.as_bytes().to_vec(),
+        expected_revision: None,
+    };
+    let guest =
+        block(sandbox.js.exec(
+            "try { await tools.fs.readFile('/w/log', 'utf8') } catch (e) { text(e.message) }",
+        ))?;
+    let first = block(sandbox.fs.claim("/w"))?;
+    let one = shown(&block(first.execute(&append("b", "B")))?);
+    let stale = code(block(first.execute(&Request {
+        id: "stale".into(),
+        op: Op::Replace,
+        expected_revision: Some(1),
+        ..append("stale", "X")
+    })));
+    let second = block(sandbox.fs.claim("/w"))?;
+    let fenced = code(block(first.execute(&append("b", "B"))));
+    let bulk = block(second.bulk(&[append("c", "C"), append("b", "B")]))?
+        .iter()
+        .map(shown)
+        .collect::<Vec<_>>()
+        .join(",");
+    let reused = code(block(second.execute(&append("b", "D"))));
+    let reader = sandbox.scope(sandbox::Scope {
+        permissions: Some(sandbox::files::Permissions {
+            read: Some(vec!["/w".into()]),
+            write: Some(Vec::new()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })?;
+    let denied = code(block(
+        block(reader.fs.claim("/w"))?.execute(&append("e", "E")),
+    ));
+    let text = match guest.output.first() {
+        Some(Output::Text(text)) => text.clone(),
+        _ => "none".into(),
+    };
+    let calls = journal.lock().calls.join(",");
+    let line = format!(
+        "guest:{text}|first:{one}|stale:{stale}|fenced:{fenced}|bulk:{bulk}|reused:{reused}\
+         |reader:{denied}|calls:{calls}"
+    );
+    out.write_all(line.as_bytes())?;
     Ok(())
 }

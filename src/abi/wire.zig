@@ -31,6 +31,8 @@ pub const Hooks = struct {
     backend: ?*const fn (*anyopaque, u32) BackendError!Sandbox.Filesystem.Backend = null,
     /// A GitHub repository the core serves itself at a place, fetching through the host.
     github: ?*const fn (*anyopaque, u32, sdk.github.Options) BackendError!Sandbox.Filesystem.Backend = null,
+    /// The worker of a live mount at a place, which the host's backend callback answers.
+    worker: ?*const fn (*anyopaque, u32) BackendError!sdk.live.Worker = null,
 };
 
 pub const BackendError = error{ OutOfMemory, Unsupported };
@@ -60,6 +62,12 @@ const ToolJson = struct {
     readOnly: []const u32 = &.{},
     /// The places the core serves as GitHub repositories. Their host only fetches.
     github: []const GitHubJson = &.{},
+    /// The places of the live mounts. Their host answers only the worker calls. Each takes
+    /// four strings of `liveBindings` (tenant, provider, workspace, incarnation) and its cap
+    /// from `liveBytes`, in order. Flat lists reuse the parsers other fields already need.
+    live: []const u32 = &.{},
+    liveBindings: Names = &.{},
+    liveBytes: []const u32 = &.{},
     limits: CellLimits = .{},
     storageBytes: ?u32 = null,
 };
@@ -197,11 +205,20 @@ fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
             if (repo.place >= places) return error.Unsupported;
             if (repo.owner.len == 0 or repo.repo.len == 0 or repo.ref.len == 0) return error.Unsupported;
         }
+        if (item.liveBindings.len != item.live.len * 4 or item.liveBytes.len != item.live.len)
+            return error.Unsupported;
+        for (item.live) |place| if (item.backend or place >= places) return error.Unsupported;
         const mounts = try arena.alloc(Sandbox.Filesystem.Mount, item.mounts.len);
-        for (item.mounts, mounts, 0..) |path, *entry, i| entry.* = .{
-            .path = path,
-            .backend = try mounted(serve, hooks, item, @intCast(i)),
-        };
+        for (item.mounts, mounts, 0..) |path, *entry, i| entry.* = for (item.live, 0..) |place, n| {
+            if (place != i) continue;
+            const worker = hooks.worker orelse return error.Unsupported;
+            const parts = item.liveBindings[n * 4 ..][0..4];
+            break .{ .path = path, .live = .{
+                .binding = .{ .tenant = parts[0], .provider = parts[1], .workspace = parts[2], .incarnation = parts[3] },
+                .max_bytes = item.liveBytes[n],
+                .worker = try worker(hooks.owner, @intCast(i)),
+            } };
+        } else .{ .path = path, .backend = try mounted(serve, hooks, item, @intCast(i)) };
         return sdk.fs(.{
             .root = item.root,
             .backend = if (item.backend) try mounted(serve, hooks, item, 0) else null,

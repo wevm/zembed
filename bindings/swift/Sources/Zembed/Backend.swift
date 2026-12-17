@@ -95,6 +95,9 @@ public protocol Backend: Sendable {
   /// A GitHub repository the sandbox serves itself, as `GitHub` reports. The sandbox then
   /// sends the backend only `BackendRequest.fetch` and keeps the backend read-only.
   var repository: Repository? { get }
+  /// A live mount, as `live` returns. The sandbox then calls none of the methods above and
+  /// reaches its worker only for a claim.
+  var live: Live? { get }
 }
 
 extension Backend {
@@ -105,6 +108,7 @@ extension Backend {
   public var isReadOnly: Bool { false }
   public var version: String? { nil }
   public var repository: Repository? { nil }
+  public var live: Live? { nil }
 }
 
 /// A GitHub repository at one ref, which the sandbox serves itself. An async create pins the
@@ -239,6 +243,10 @@ func serve(
   let index = Int(op >> 8)
   guard index < backends.count else { return UInt32(ZEMBED_BACKEND_STORAGE) }
   let backend = backends[index]
+  if let live = backend.live {
+    loads.start(op: op, path: path, arg: arg) { await live.work(op & 0xff, path: path, arg: arg) }
+    return UInt32(ZEMBED_BACKEND_PENDING)
+  }
   let request: BackendRequest
   switch op & 0xff {
   case UInt32(ZEMBED_BACKEND_OP_READ): request = .read(path)
@@ -263,7 +271,11 @@ func serve(
   default: return UInt32(ZEMBED_BACKEND_STORAGE)
   }
   if let remote = backend as? any AsyncBackend {
-    loads.start(op: op, path: path, arg: arg) { try await remote.load(request) }
+    loads.start(op: op, path: path, arg: arg) {
+      do { return encode(op & 0xff, .success(try await remote.load(request))) } catch {
+        return encode(op & 0xff, .failure(error))
+      }
+    }
     return UInt32(ZEMBED_BACKEND_PENDING)
   }
   let (code, data) = encode(op & 0xff, Result { try answer(backend, request) })
@@ -346,15 +358,14 @@ final class Loads: @unchecked Sendable {
   func close() { lock.withLock { owner = nil } }
 
   // Starts one load. A request the core asks again while its answer is owed stays one call.
-  func start(op: UInt32, path: String, arg: [UInt8], _ load: @escaping @Sendable () async throws -> BackendReply) {
+  // The load returns the reply code and bytes the core reads.
+  func start(op: UInt32, path: String, arg: [UInt8], _ load: @escaping @Sendable () async -> (UInt32, [UInt8])) {
     let key = Key(op: op, path: path, arg: arg)
     lock.lock()
     defer { lock.unlock() }
     guard tasks[key] == nil else { return }
     tasks[key] = Task {
-      let result: Result<BackendReply, any Error>
-      do { result = .success(try await load()) } catch { result = .failure(error) }
-      let (code, data) = encode(op & 0xff, result)
+      let (code, data) = await load()
       // The answer lands under the lock, so a waiter that sees no load left retries after
       // every answer reached the core.
       lock.withLock {

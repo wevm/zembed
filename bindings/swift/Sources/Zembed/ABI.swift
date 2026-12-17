@@ -45,6 +45,10 @@ public enum HostError: Error, Equatable, Sendable {
   case busy
   case crossDevice
   case pending
+  case conflict
+  case fenced
+  case unavailable
+  case invalid
   /// Image setup failed. The text holds the setup error's name and message.
   case imageSetup(String)
   /// An invoked action failed with this message.
@@ -98,6 +102,10 @@ func hostError(_ status: Int32) -> HostError? {
   case 41: return .busy
   case 42: return .crossDevice
   case 43: return .pending
+  case 44: return .conflict
+  case 45: return .fenced
+  case 46: return .unavailable
+  case 47: return .invalid
   default: return .other
   }
 }
@@ -109,6 +117,24 @@ public enum Library: String, Sendable {
   case esnextTemporal = "esnext.temporal"
   case node = "node"
   case web = "web"
+}
+
+/// A live mount worker's journal entry for an effect's ID.
+public enum LiveRecord: UInt32, Sendable {
+  case vacant = 0
+  case intent = 1
+  case saved = 2
+}
+
+/// What a live mount worker does with one request.
+public enum LiveAction: Int32, Sendable {
+  case rejectBinding = 0
+  case fenced = 1
+  case conflict = 2
+  case uncertain = 3
+  case replay = 4
+  case retry = 5
+  case commit = 6
 }
 
 /// Defaults and bounds.
@@ -135,5 +161,7 @@ public enum Bounds {
   public static let maxRunName: UInt64 = 255
   public static let maxPythonArgv: UInt64 = 15
   public static let maxBackendRetries: UInt64 = 64
+  public static let maxLiveBytes: UInt64 = 16_777_216
+  public static let maxLivePath: UInt64 = 4096
   public static let imageHeapOffset: UInt64 = 32_768
 }

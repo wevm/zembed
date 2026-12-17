@@ -73,6 +73,10 @@ const packets = [_]Packet{
     .{ .name = "takeover", .dir = "specs/core/007-takeover", .labs = &.{
         .{ .config = "takeover-lab", .args = &.{} },
     }, .module = "src/files/takeover.zig" },
+    // The lab asks a live mount worker's journal decision at every request edge.
+    .{ .name = "mounts", .dir = "specs/core/008-mounts", .labs = &.{
+        .{ .config = "mounts", .args = &.{} },
+    }, .module = "src/files/live.zig" },
 };
 
 const Images = struct { stored: *std.Build.Module, compressed: *std.Build.Module };
@@ -407,7 +411,7 @@ pub fn build(b: *std.Build) void {
 
     // Each program in examples/, built against the public modules and run.
     const examples = b.step("examples", "Build and run each example");
-    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "replay", "declarations", "shell", "python" }) |name| {
+    for ([_][]const u8{ "evaluate", "cell", "sdk", "os", "files", "hello", "store", "inputs", "images", "network", "deterministic", "loop", "replay", "declarations", "shell", "python", "live" }) |name| {
         const exe = b.addExecutable(.{ .name = b.fmt("example-{s}", .{name}), .root_module = b.createModule(.{ .root_source_file = b.path(b.fmt("examples/{s}.zig", .{name})), .target = target, .optimize = optimize, .imports = &.{ .{ .name = "zembed", .module = zembed }, .{ .name = "cell", .module = cell }, .{ .name = "sdk", .module = sdk } } }) });
         check.dependOn(&exe.step);
         examples.dependOn(&parallel(b.addRunArtifact(exe)).step);
@@ -894,6 +898,15 @@ pub fn build(b: *std.Build) void {
             .table = "specs/javascript/032-sandbox/lean/mutations.json",
             .name = "proofs-sandbox",
             .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, "specs/javascript/032-sandbox/lean/Sandbox.lean" },
+            .after = &.{},
+            .shard = mutate_shard,
+        });
+        _ = plantAll(b, .{
+            .step = proofs,
+            .exe = mutate_exe,
+            .table = "specs/core/008-mounts/lean/mutations.json",
+            .name = "proofs-mounts",
+            .check = &.{ "specs/javascript/018-cells/lean/proofs_check.sh", lean_exe, "specs/core/008-mounts/lean/Mounts.lean" },
             .after = &.{},
             .shard = mutate_shard,
         });

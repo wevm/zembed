@@ -164,11 +164,20 @@ public struct Tool: Sendable {
     case .fs(let root, let backend, let mounts):
       let given = backend.map { [$0] } ?? mounts.map(\.backend)
       // A backend without its change calls is read-only, and the sandbox keeps its edits.
-      let readOnly = given.indices.filter { given[$0].isReadOnly }
+      let readOnly = given.indices.filter { given[$0].isReadOnly && given[$0].live == nil }
+      // A live mount's worker answers only the claim's calls. Each takes four binding parts.
+      let live = given.indices.compactMap { place in given[place].live.map { (place, $0) } }
       var fields: JsonObject = [
         "type": "fs", "backend": .bool(backend != nil),
         "mounts": .array(mounts.map { .string($0.path) }),
         "readOnly": .array(readOnly.map { .number(Double($0)) }),
+        "live": .array(live.map { .number(Double($0.0)) }),
+        "liveBindings": .array(
+          live.flatMap { entry -> [Json] in
+            let b = entry.1.binding
+            return [b.tenant, b.provider, b.workspace, b.incarnation].map { Json.string($0) }
+          }),
+        "liveBytes": .array(live.map { .number(Double($0.1.maxBytes)) }),
         // The core serves each repository itself, and the host only fetches for it.
         "github": .array(
           given.indices.compactMap { place in

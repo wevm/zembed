@@ -5,8 +5,8 @@
  */
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
-import { Image, Sandbox, type State } from '../../bindings/ts/dist/index.js'
-import { github } from '../../bindings/ts/dist/backends/index.js'
+import { Image, type Live, Sandbox, type State } from '../../bindings/ts/dist/index.js'
+import { github, live } from '../../bindings/ts/dist/backends/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
 import { fs, javascript, network, python, tool } from '../../bindings/ts/dist/tools/index.js'
 
@@ -578,6 +578,79 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       path,
     )
   process.stdout.write(`Differential (${count}): a GitHub repository at an async create.\n`)
+}
+
+// A live mount fences older claims, replays saved replies and bounds a reader's claim in every
+// SDK, against the same worker: one file `/log` at "A" revision 1, a journal keyed by ID, and an
+// epoch check before the journal. Every answer lands later.
+{
+  const binding = { incarnation: 'one', provider: 'local', tenant: 'team', workspace: 'project' }
+  const calls: string[] = []
+  const journal = new Map<string, { bytes: string; op: string; reply: { bytes: Uint8Array; revision: number } }>()
+  let epoch = 0
+  let file = { bytes: new TextEncoder().encode('A'), revision: 1 }
+  const refuse = (code: string) => Object.assign(new Error(code), { code })
+  const worker = {
+    binding: async () => binding,
+    claim: async (_: typeof binding, grants: { maxBytes: number; read: boolean; write: boolean }) => {
+      calls.push(`claim ${grants.read} ${grants.write} ${grants.maxBytes}`)
+      return ++epoch
+    },
+    execute: async (at: number, request: Parameters<Live.Worker['execute']>[1]) => {
+      calls.push(`${request.op} ${request.id} ${request.path}`)
+      if (at !== epoch) throw refuse('fenced')
+      const bytes = new TextDecoder().decode(request.bytes)
+      const prior = journal.get(request.id)
+      if (prior) {
+        if (prior.op === request.op && prior.bytes === bytes) return prior.reply
+        throw refuse('conflict')
+      }
+      if (request.op === 'replace' && request.expectedRevision !== file.revision)
+        throw refuse('conflict')
+      const base = request.op === 'replace' ? new Uint8Array() : file.bytes
+      file = {
+        bytes: new Uint8Array([...base, ...request.bytes]),
+        revision: file.revision + (request.op === 'read' ? 0 : 1),
+      }
+      journal.set(request.id, { bytes, op: request.op, reply: file })
+      return file
+    },
+  }
+  await using box = await Sandbox.create({
+    tools: [javascript(), fs({ mounts: { '/w': live({ binding, maxBytes: 16, worker }) } })],
+  })
+  const code = (promise: Promise<unknown>) =>
+    promise.then(() => 'none', (error: { code: string }) => error.code)
+  const shown = (reply: { bytes: Uint8Array; revision: number }) =>
+    `${new TextDecoder().decode(reply.bytes)}@${reply.revision}`
+  const append = (id: string, text: string) =>
+    ({ bytes: new TextEncoder().encode(text), id, op: 'append', path: '/w/log' }) as const
+  const guest = await box.js.exec(
+    "try { await tools.fs.readFile('/w/log', 'utf8') } catch (e) { text(e.message) }",
+  )
+  const first = await box.fs.claim('/w')
+  const one = shown(await first.execute(append('b', 'B')))
+  const stale = await code(first.execute({
+    bytes: new TextEncoder().encode('X'), expectedRevision: 1, id: 'stale', op: 'replace', path: '/w/log',
+  }))
+  const second = await box.fs.claim('/w')
+  const fenced = await code(first.execute(append('b', 'B')))
+  const bulk = (await second.bulk([append('c', 'C'), append('b', 'B')])).map(shown).join(',')
+  const reused = await code(second.execute(append('b', 'D')))
+  const reader = box.scope({ permissions: { read: ['/w'], write: [] } })
+  const denied = await code((await reader.fs.claim('/w')).execute(append('e', 'E')))
+  const text = guest.output[0]?.type === 'text' ? guest.output[0].text : 'none'
+  const line = `guest:${text}|first:${one}|stale:${stale}|fenced:${fenced}|bulk:${bulk}` +
+    `|reused:${reused}|reader:${denied}|calls:${calls.join(',')}`
+  assert.equal(
+    line,
+    'guest:Denied|first:AB@2|stale:conflict|fenced:fenced|bulk:ABC@3,AB@2|reused:conflict' +
+      '|reader:denied|calls:claim true true 16,append b /log,replace stale /log,' +
+      'claim true true 16,append b /log,append c /log,append b /log,append b /log,claim true false 16',
+  )
+  for (const path of [rust, zig, ...(swift ? [swift] : [])])
+    assert.equal(child.execFileSync(path, ['--live'], { encoding: 'utf8', input: '' }), line, path)
+  process.stdout.write(`Differential (${count}): a live mount's claims and saved replies.\n`)
 }
 
 // A fresh run takes context and bytes, and its messages reach only the event hook.

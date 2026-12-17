@@ -1,4 +1,5 @@
 /** Private files owned by a single sandbox. @module */
+import type * as Live from './Live.js'
 
 /**
  * Host storage that replaces the private tree for `fs`, guest `tools.fs` and Node `fs`, or
@@ -16,6 +17,11 @@
 export type Backend = {
   /** List a directory. Order does not matter. */
   readonly list: (path: string) => Answer<readonly Entry[]>
+  /**
+   * A live mount, as `live()` from `zembed/backends` returns. Guest calls never reach it, and
+   * the sandbox calls none of the other methods. Only `claim` reaches its worker.
+   */
+  readonly live?: Live.Options | undefined
   /** Create one directory. The parent exists. */
   readonly mkdir?: ((path: string) => Answer<void>) | undefined
   /** Return a file's bytes. */
@@ -128,6 +134,12 @@ export type Files = {
   ): Promise<void>
   /** Read back the edits to the read-only mount at `mount`. */
   changes(mount: string): Promise<Changes>
+  /**
+   * Claim the live mount at `mount` for this view, which fences every earlier claim. The
+   * view's grants on the mount point bound the claim. Throws `not-found` for a path that names
+   * no live mount and `denied` for a view that cannot read it.
+   */
+  claim(mount: string): Promise<Live.Session>
   /** Append a suffix, creating a missing file under an existing directory. */
   appendFile(path: Bytes, data: Bytes): Promise<Committed<Uint8Array>>
   /** Replace the permission bits, such as `0o755`, and keep the type bits. */

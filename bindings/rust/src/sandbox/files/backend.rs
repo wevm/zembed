@@ -207,6 +207,11 @@ pub trait Backend: Send + Sync {
     fn repository(&self) -> Option<Repository> {
         None
     }
+    /// A live mount, as [`crate::backends::live`] returns. The sandbox then calls none of the
+    /// methods above and reaches its worker only for a claim.
+    fn live(&self) -> Option<&super::live::Live> {
+        None
+    }
     /// Answer one request. The default answers at once through the methods above. Return
     /// [`Answer::Later`] to answer from storage that needs a wait, such as a network call. A
     /// synchronous guest call on a request still waiting fails, as a guest's sync Node call

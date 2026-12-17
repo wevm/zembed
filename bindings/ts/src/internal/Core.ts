@@ -97,6 +97,10 @@ export type Exports = {
     code: number,
     reply: number,
   ): number
+  zembed_live_claim(view: number, mount: number, out: number): number
+  zembed_live_decide(flags: number, record: number): number
+  zembed_live_execute(live: number, requests: number, out: number): number
+  zembed_live_release(live: number): void
   zembed_job_resolve(job: number, id: number, value: number, now: number): number
   zembed_job_reject(job: number, id: number, message: number, now: number): number
   zembed_job_proceed(job: number): number

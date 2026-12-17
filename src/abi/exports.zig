@@ -308,6 +308,13 @@ fn remoteOf(owner: *anyopaque, place: u32) wire.BackendError!sdk.Sandbox.Filesys
     return remote.backend();
 }
 
+// The worker of a live mount at one index, which the host's backend callback answers.
+fn workerOf(owner: *anyopaque, place: u32) wire.BackendError!sdk.live.Worker {
+    const box: *Box = @ptrCast(@alignCast(owner));
+    const remote = try remoteAt(box, place);
+    return remote.worker();
+}
+
 // A GitHub repository the core serves at one index. Its host only fetches.
 fn githubOf(owner: *anyopaque, place: u32, options: sdk.github.Options) wire.BackendError!sdk.Sandbox.Filesystem.Backend {
     const box: *Box = @ptrCast(@alignCast(owner));
@@ -347,6 +354,7 @@ fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
         .on_event = sessionEvent,
         .backend = if (box.host.backend != null) remoteOf else null,
         .github = if (box.host.backend != null) githubOf else null,
+        .worker = if (box.host.backend != null) workerOf else null,
     });
     var options = parsed.create;
     options.store = store;
@@ -978,6 +986,96 @@ export fn zembed_backend_answer(handle: *Handle, op: u32, path: Str, arg: Str, c
     } else return comptime index("UnknownCall");
     remote.answer(op & 0xff, path.slice(), arg.slice(), code, reply.slice()) catch |err| return status(err);
     return 0;
+}
+
+/// One claim of a live mount, which holds its box until released.
+const Live = struct { box: *Box, session: Sandbox.Files.LiveSession };
+
+/// Claims the live mount at `mount` for the view. A worker that answers later fails with
+/// `Pending`, and the host retries the same call once its answers land.
+export fn zembed_live_claim(handle: *Handle, mount: Str, out: *?*Live) i32 {
+    out.* = null;
+    const files = handle.files();
+    const session = files.claim(mount.slice()) catch |err| return status(err);
+    const live = gpa.create(Live) catch return comptime index("OutOfMemory");
+    live.* = .{ .box = handle.box, .session = session };
+    handle.box.views += 1;
+    out.* = live;
+    return 0;
+}
+
+export fn zembed_live_release(live: *Live) void {
+    const box = live.box;
+    box.views -= 1;
+    gpa.destroy(live);
+    retire(box);
+}
+
+/// Runs effects in order. `requests` holds each request as its operation, expected revision
+/// (0 for none), ID length, path length and byte count, little-endian u32s, then its ID, path
+/// and bytes. Each reply is its revision and its length as little-endian u32s, then its bytes.
+/// Malformed requests fail with `Invalid` before any effect.
+export fn zembed_live_execute(live: *Live, requests: Str, out: *Buf) i32 {
+    var arena = Arena.init(gpa);
+    defer arena.deinit();
+    const scratch = arena.allocator();
+    var list: std.ArrayList(sdk.live.Request) = .empty;
+    var rest = requests.slice();
+    while (rest.len != 0) {
+        if (rest.len < 20) return comptime index("Invalid");
+        var words: [5]u32 = undefined;
+        for (&words, 0..) |*word, i| word.* = std.mem.readInt(u32, rest[i * 4 ..][0..4], .little);
+        rest = rest[20..];
+        if (words[2] > rest.len or words[3] > rest.len - words[2]) return comptime index("Invalid");
+        if (words[4] > rest.len - words[2] - words[3]) return comptime index("Invalid");
+        const op: sdk.live.Op = switch (words[0]) {
+            0 => .read,
+            1 => .append,
+            2 => .replace,
+            else => return comptime index("Invalid"),
+        };
+        list.append(scratch, .{
+            .op = op,
+            .expected_revision = if (words[1] == 0) null else words[1],
+            .id = rest[0..words[2]],
+            .path = rest[words[2]..][0..words[3]],
+            .bytes = rest[words[2] + words[3] ..][0..words[4]],
+        }) catch return comptime index("OutOfMemory");
+        rest = rest[words[2] + words[3] + words[4] ..];
+    }
+    const replies = live.session.bulk(scratch, list.items) catch |err| return status(err);
+    var writer = Io.Writer.Allocating.init(gpa);
+    defer writer.deinit();
+    for (replies) |reply| {
+        writer.writer.writeInt(u32, reply.revision, .little) catch return comptime index("OutOfMemory");
+        writer.writer.writeInt(u32, @intCast(reply.bytes.len), .little) catch return comptime index("OutOfMemory");
+        writer.writer.writeAll(reply.bytes) catch return comptime index("OutOfMemory");
+    }
+    return written(&writer, out);
+}
+
+/// A live mount worker's journal decision. Bits 0 to 4 of `flags` hold whether the binding,
+/// the epoch, the request and the revision match, and whether the request appends. A record
+/// past the table returns -1.
+export fn zembed_live_decide(flags: u32, entry_code: u32) i32 {
+    comptime for (@typeInfo(sdk.live.Action).@"enum".field_names, 0..) |name, i| {
+        assert(@field(abi.live_action, name) == i);
+    };
+    const entry: sdk.live.Record = switch (entry_code) {
+        abi.live_record.vacant => .vacant,
+        abi.live_record.intent => .intent,
+        abi.live_record.saved => .saved,
+        else => return -1,
+    };
+    const action = sdk.live.decide(.{
+        .binding = flags & 1 != 0,
+        .epoch = flags & 2 != 0,
+        .exact = flags & 4 != 0,
+        .record = entry,
+        .revision = flags & 8 != 0,
+        .append = flags & 16 != 0,
+    });
+    return @backingInt(action);
 }
 
 /// Writes the libraries this build's image links as a JSON list of `lib` names.

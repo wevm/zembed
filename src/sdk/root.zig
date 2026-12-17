@@ -15,6 +15,8 @@ const sdk_declarations = @import("declarations.zig");
 pub const stores = @import("stores.zig");
 /// A read-only fs backend that serves a GitHub repository at a pinned commit.
 pub const github = @import("github.zig");
+/// A mount whose files an outside worker owns, with claim epochs and effect IDs.
+pub const live = @import("live.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -2568,6 +2570,8 @@ pub const Sandbox = struct {
         /// The copy-on-write overlay of each read-only backend, by the guest path it shows at,
         /// in the arena. Each overlay keeps its edits on the heap.
         overlays: std.ArrayList(Overlaid) = .empty,
+        /// Each live mount by its guest path, in the arena.
+        lives: std.ArrayList(Lived) = .empty,
         stored: ?*stores.Owner = null,
         env: []const Variable = &.{},
         clock: ?Clock = null,
@@ -2582,6 +2586,8 @@ pub const Sandbox = struct {
         slots: [max_pending]?*Branch = @splat(null),
         /// The last work token any run of this sandbox issued (006-host-abi H3).
         tokens: u64 = 0,
+
+        const Lived = struct { path: []const u8, live: live.Live };
 
         const Overlaid = struct {
             path: []const u8,
@@ -2770,7 +2776,12 @@ pub const Sandbox = struct {
         mounts: []const Mount = &.{},
 
         pub const Backend = volume.Backend;
-        pub const Mount = volume.Mount;
+        /// One mount: a backend, or a live mount whose worker only `Files.claim` reaches.
+        pub const Mount = struct {
+            path: []const u8,
+            backend: ?Backend = null,
+            live: ?live.Live = null,
+        };
         pub const Entries = volume.Entries;
         pub const Failure = volume.Failure;
         pub const Kind = volume.Kind;
@@ -3066,8 +3077,10 @@ pub const Sandbox = struct {
         if (external != null and options.store != null) return error.Unsupported;
         if (mounts.len != 0 and external != null) return error.Unsupported;
         // A store keeps only a read-only mount's edits. A writable backend keeps no receipts.
+        for (mounts) |m| if ((m.backend == null) == (m.live == null)) return error.Unsupported;
         if (options.store != null) for (mounts) |m| {
-            if (m.backend.write != null) return error.Unsupported;
+            const lower = m.backend orelse continue;
+            if (lower.write != null) return error.Unsupported;
         };
         // A stored volume publishes each commit through its owner, which a script would bypass.
         if ((has_shell or has_python) and options.store != null) return error.Unsupported;
@@ -3101,8 +3114,18 @@ pub const Sandbox = struct {
             shared.tree = .init(gpa);
             if (external) |remote|
                 try shared.tree.?.setRoot(fs_root, try shared.writable(fs_root, remote));
-            for (mounts) |m|
-                try shared.tree.?.mount(m.path, try shared.writable(m.path, m.backend));
+            for (mounts) |m| {
+                const lower = m.backend orelse {
+                    try shared.tree.?.mount(m.path, live.refusing());
+                    const arena = shared.arena.allocator();
+                    try shared.lives.append(arena, .{
+                        .path = try arena.dupe(u8, m.path),
+                        .live = try m.live.?.owned(arena),
+                    });
+                    continue;
+                };
+                try shared.tree.?.mount(m.path, try shared.writable(m.path, lower));
+            }
             const top = shared.tree.?.root;
             for (options.files) |seed| _ = try shared.tree.?.apply(.{ .cwd = top, .read = top, .write = top }, .{
                 .op = .seed,
@@ -3905,6 +3928,77 @@ pub const Sandbox = struct {
                 attempted(item.overlay, if (result) |_| false else |err| err == error.Pending);
                 try result;
             }
+        }
+
+        /// Claims the live mount at `mount` for this view, which fences every earlier session
+        /// of it. A path that names no live mount fails with `NotFound`, and a view without a
+        /// read grant on it or the fs tool with `Denied`. A worker that answers later fails
+        /// with `Pending`, and a retry once the answer lands continues where it stopped.
+        pub fn claim(self: *const Files, mount: []const u8) live.Error!LiveSession {
+            const owner = self.view.branch().shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            const index: u32 = for (owner.lives.items, 0..) |item, i| {
+                if (std.mem.eql(u8, item.path, mount)) break @intCast(i);
+            } else return error.NotFound;
+            const item = &owner.lives.items[index];
+            var scratch: Arena = .init(owner.allocator);
+            defer scratch.deinit();
+            const result = live.claim(self.gate(), item.path, &item.live, scratch.allocator());
+            if (item.live.worker.attempt) |hook| hook(item.live.worker.context, if (result) |_| false else |err| err == error.Pending);
+            return .{ .files = self.*, .index = index, .epoch = try result };
+        }
+
+        /// One claim of a live mount. A later claim of the same mount fences it, and closing
+        /// or revoking its view ends it.
+        pub const LiveSession = struct {
+            files: Files,
+            index: u32,
+            epoch: u32,
+
+            /// Runs one effect. The reply's bytes live in `arena`. A request whose ID the worker
+            /// saved returns the saved reply, even after the file changed.
+            pub fn execute(self: LiveSession, arena: Allocator, request: live.Request) live.Error!live.Reply {
+                const replies = try self.bulk(arena, &.{request});
+                return replies[0];
+            }
+
+            /// Runs each effect in order and stops at the first failure. After an interruption,
+            /// run the same list with the same IDs: the saved prefix replays. A worker that
+            /// answers later fails the call with `Pending`, and the same call retried once the
+            /// answers land replays the answers it already has.
+            pub fn bulk(self: LiveSession, arena: Allocator, requests: []const live.Request) live.Error![]live.Reply {
+                const owner = self.files.view.branch().shared;
+                owner.mutex.lockUncancelable(owner.io);
+                defer owner.mutex.unlock(owner.io);
+                const item = &owner.lives.items[self.index];
+                const result = self.run(arena, item, requests);
+                if (item.live.worker.attempt) |hook| hook(item.live.worker.context, if (result) |_| false else |err| err == error.Pending);
+                return result;
+            }
+
+            fn run(self: LiveSession, arena: Allocator, item: *const Shared.Lived, requests: []const live.Request) live.Error![]live.Reply {
+                const replies = try arena.alloc(live.Reply, requests.len);
+                for (requests, replies) |request, *reply| {
+                    reply.* = try live.execute(self.files.gate(), item.path, &item.live, self.epoch, arena, request);
+                }
+                return replies;
+            }
+        };
+
+        // The view's rights on a path, checked with the owner's lock held.
+        fn gate(self: *const Files) live.Gate {
+            const Check = struct {
+                fn check(context: *anyopaque, path: []const u8) live.Error!volume.live.Rights {
+                    const files: *const Files = @ptrCast(@alignCast(context));
+                    if (!files.view.valid()) return error.Closed;
+                    const p = files.view.branch().policy.?;
+                    if (p.closedLocked()) return error.Closed;
+                    if (!p.files) return error.Denied;
+                    return .{ .read = volume.allows(p.access.read, path), .write = volume.allows(p.access.write, path) };
+                }
+            };
+            return .{ .context = @constCast(self), .check = Check.check };
         }
 
         // A call outside the volume ends the backend's operation as a volume call would.

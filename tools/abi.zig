@@ -13,6 +13,8 @@ const Contract = struct {
     backend_ops: []const []const u8,
     backend_failures: []const []const u8,
     states: []const []const u8,
+    live_records: []const []const u8,
+    live_actions: []const []const u8,
     limits: []const []const u8,
     libraries: []const []const u8,
     events: []const []const u8,
@@ -273,6 +275,7 @@ const api =
     \\// A sandbox or one of its scoped views.
     \\typedef struct zembed_sandbox zembed_sandbox;
     \\typedef struct zembed_session zembed_session;
+    \\typedef struct zembed_live zembed_live;
     \\typedef struct zembed_store zembed_store;
     \\typedef struct zembed_sink zembed_sink;
     \\// A fresh run, a session turn or a cell, which the host drives by step and settle.
@@ -348,6 +351,16 @@ const api =
     \\// Keeps a backend's late answer to a request it answered Pending. `op` holds the place
     \\// in bits 8 and up, as the callback received it. An unawaited answer fails UnknownCall.
     \\int32_t zembed_backend_answer(zembed_sandbox *sandbox, uint32_t op, zembed_str path, zembed_str arg, uint32_t code, zembed_str reply);
+    \\// Claims the live mount at `mount` for the view. Each claim fences the earlier ones.
+    \\int32_t zembed_live_claim(zembed_sandbox *view, zembed_str mount, zembed_live **out);
+    \\// Runs effects in order and stops at the first failure. Each request is its op, expected
+    \\// revision, ID length, path length and byte count as little-endian u32s, then the ID,
+    \\// path and bytes. Each reply is its revision and length as u32s, then its bytes.
+    \\int32_t zembed_live_execute(zembed_live *live, zembed_str requests, zembed_buf *out);
+    \\void zembed_live_release(zembed_live *live);
+    \\// A worker's decision: bits 0 to 4 of `flags` hold whether the binding, the epoch, the
+    \\// request, the revision match and whether it appends. Returns a ZEMBED_LIVE_ACTION, or -1.
+    \\int32_t zembed_live_decide(uint32_t flags, uint32_t record);
     \\// The JSON list of the libraries this build's image links, by their `lib` names.
     \\int32_t zembed_libraries(zembed_buf *out);
     \\void zembed_free(zembed_buf buf);
@@ -368,6 +381,9 @@ fn writeC(out: *Writer, c: Contract) Writer.Error!void {
     for (c.backend_failures, 0..) |name, i| try out.print("#define ZEMBED_BACKEND_{f} {d}u\n", .{ cased(name, .upper), i });
     try out.writeAll("\n// A cell's stop after a step.\n");
     for (c.states, 0..) |name, i| try out.print("#define ZEMBED_STATE_{f} {d}\n", .{ cased(name, .upper), i });
+    try out.writeAll("\n// A live mount worker's journal entry, and its decision.\n");
+    for (c.live_records, 0..) |name, i| try out.print("#define ZEMBED_LIVE_RECORD_{f} {d}u\n", .{ cased(name, .upper), i });
+    for (c.live_actions, 0..) |name, i| try out.print("#define ZEMBED_LIVE_ACTION_{f} {d}\n", .{ cased(name, .upper), i });
     try out.writeAll("\n// The resource that stopped a run.\n");
     for (c.limits, 0..) |name, i| try out.print("#define ZEMBED_LIMIT_{f} {d}u\n", .{ cased(name, .upper), i });
     try out.writeAll("\n// Results of a C ABI call.\n");
@@ -390,6 +406,10 @@ fn writeZig(out: *Writer, c: Contract) Writer.Error!void {
     for (c.backend_failures, 0..) |name, i| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(name, .snake), i });
     try out.writeAll("};\n\n/// A cell's stop after a step.\npub const state = struct {\n");
     for (c.states, 0..) |name, i| try out.print("    pub const {f}: i32 = {d};\n", .{ cased(name, .snake), i });
+    try out.writeAll("};\n\n/// A live mount worker's journal entry.\npub const live_record = struct {\n");
+    for (c.live_records, 0..) |name, i| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(name, .snake), i });
+    try out.writeAll("};\n\n/// A live mount worker's decision.\npub const live_action = struct {\n");
+    for (c.live_actions, 0..) |name, i| try out.print("    pub const {f}: i32 = {d};\n", .{ cased(name, .snake), i });
     try out.writeAll("};\n\n/// The resource that stopped a run.\npub const limit = struct {\n");
     for (c.limits, 0..) |name, i| try out.print("    pub const {f}: u32 = {d};\n", .{ cased(name, .snake), i });
     try out.writeAll("};\n\n/// Defaults and bounds.\npub const bounds = struct {\n");
@@ -420,6 +440,10 @@ fn writeRust(out: *Writer, c: Contract) Writer.Error!void {
     for (c.backend_failures, 0..) |name, i| try out.print("    pub(crate) const {f}: u32 = {d};\n", .{ cased(name, .upper), i });
     try out.writeAll("}\n\n/// A cell's stop after a step.\npub(crate) mod state {\n");
     for (c.states, 0..) |name, i| try out.print("    pub(crate) const {f}: i32 = {d};\n", .{ cased(name, .upper), i });
+    try out.writeAll("}\n\n/// A live mount worker's journal entry.\npub(crate) mod live_record {\n");
+    for (c.live_records, 0..) |name, i| try out.print("    pub(crate) const {f}: u32 = {d};\n", .{ cased(name, .upper), i });
+    try out.writeAll("}\n\n/// A live mount worker's decision.\npub(crate) mod live_action {\n");
+    for (c.live_actions, 0..) |name, i| try out.print("    pub(crate) const {f}: i32 = {d};\n", .{ cased(name, .upper), i });
     try out.writeAll("}\n\n/// The resource that stopped a run.\npub(crate) mod limit {\n");
     for (c.limits, 0..) |name, i| try out.print("    pub(crate) const {f}: u32 = {d};\n", .{ cased(name, .upper), i });
     try out.writeAll("}\n\n/// Results of a C ABI call, by code.\npub(crate) mod status {\n");
@@ -453,7 +477,10 @@ fn writeTs(out: *Writer, c: Contract) Writer.Error!void {
     for (c.backend_failures, 0..) |name, i| try out.print("  {f}: {d},\n", .{ cased(name, .camel), i });
     try out.writeAll("} as const\n\n/** A cell's stop after a step. */\nexport const states = {\n");
     for (c.states, 0..) |name, i| try out.print("  {f}: {d},\n", .{ cased(name, .camel), i });
-    try out.writeAll("} as const\n\n/** The resource that stopped a run, as the guest wire spells it. */\nexport const limits = [");
+    try out.writeAll("} as const\n\n");
+    try writeTsNames(out, "A live mount worker's journal entry, by code.", "liveRecords", c.live_records);
+    try writeTsNames(out, "A live mount worker's decision, by code.", "liveActions", c.live_actions);
+    try out.writeAll("\n/** The resource that stopped a run, as the guest wire spells it. */\nexport const limits = [");
     for (c.limits, 0..) |name, i| try out.print("{s}'{f}'", .{ if (i == 0) "" else ", ", cased(name, .camel) });
     try out.writeAll("] as const\n\n/** Defaults and bounds. */\nexport const bounds = {\n");
     for (c.bounds) |b| try out.print("  {f}: {d},\n", .{ cased(b.name, .camel), b.value });
@@ -495,6 +522,10 @@ fn writeSwift(out: *Writer, c: Contract) Writer.Error!void {
     try out.writeAll("  default: return .other\n  }\n}\n\n");
     try out.writeAll("/// Libraries a JavaScript tool selects, by their tsconfig `lib` names.\npublic enum Library: String, Sendable {\n");
     for (c.libraries) |name| try out.print("  case {f} = \"{s}\"\n", .{ cased(name, .camel), name });
+    try out.writeAll("}\n\n/// A live mount worker's journal entry for an effect's ID.\npublic enum LiveRecord: UInt32, Sendable {\n");
+    for (c.live_records, 0..) |name, i| try out.print("  case {f} = {d}\n", .{ cased(name, .camel), i });
+    try out.writeAll("}\n\n/// What a live mount worker does with one request.\npublic enum LiveAction: Int32, Sendable {\n");
+    for (c.live_actions, 0..) |name, i| try out.print("  case {f} = {d}\n", .{ cased(name, .camel), i });
     try out.writeAll("}\n\n/// Defaults and bounds.\npublic enum Bounds {\n");
     for (c.bounds) |b| try out.print("  public static let {f}: UInt64 = {f}\n", .{ cased(b.name, .camel), grouped(b.value) });
     try out.writeAll("}\n");

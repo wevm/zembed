@@ -11,6 +11,7 @@ const blocks = @import("blocks.zig");
 pub const storage = @import("storage.zig");
 pub const takeover = @import("takeover.zig");
 pub const overlay = @import("overlay.zig");
+pub const live = @import("live.zig");
 const wasm = @import("builtin").cpu.arch.isWasm();
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
@@ -297,7 +298,8 @@ fn canonical(root: Bytes, path: Bytes) Error!void {
     }
 }
 
-fn allows(roots: Bytes, path: Bytes) bool {
+/// Whether one of `roots`, canonical paths separated by NUL, holds `path`.
+pub fn allows(roots: Bytes, path: Bytes) bool {
     if (roots.len == 0) return false;
     var it = std.mem.splitScalar(u8, roots, 0);
     while (it.next()) |prefix| {

@@ -90,6 +90,11 @@ pub const Remote = struct {
         };
     }
 
+    /// The worker of a live mount, which forwards each call to the host.
+    pub fn worker(self: *Remote) sdk.live.Worker {
+        return .{ .context = self, .binding = binding, .claim = claim, .execute = execute, .attempt = attempt };
+    }
+
     /// The fetcher of a GitHub mount, which forwards each GET to the host as a `Fetch` call.
     pub fn fetcher(self: *Remote) sdk.github.Fetcher {
         return .{ .context = self, .get = fetch, .attempt = attempt };
@@ -149,6 +154,12 @@ pub const Remote = struct {
             op == abi.backend_op.remove or op == abi.backend_op.rename;
     }
 
+    // A fetched body and a worker's answers serve one request each.
+    fn once(op: u32) bool {
+        return op == abi.backend_op.fetch or op == abi.backend_op.binding or
+            op == abi.backend_op.claim or op == abi.backend_op.execute;
+    }
+
     // The table's answer to this request, moved into `sink`. A change answer serves once.
     fn kept(self: *Remote, op: u32, path: []const u8, arg: []const u8, sink: *Sink) ?u32 {
         self.acquire();
@@ -159,7 +170,7 @@ pub const Remote = struct {
         const record = self.answers.items[index];
         sink.bytes.appendSlice(self.gpa, record.reply) catch return abi.backend.storage;
         // A fetched body serves one request, since the GitHub backend keeps what it needs.
-        if (change(op) or op == abi.backend_op.fetch) free(self.gpa, self.answers.orderedRemove(index));
+        if (change(op) or once(op)) free(self.gpa, self.answers.orderedRemove(index));
         return record.code;
     }
 
@@ -221,6 +232,11 @@ pub const Remote = struct {
     }
 
     fn invoke(self: *Remote, op: u32, path: []const u8, arg: []const u8, sink: *Sink) Filesystem.Failure!void {
+        return codeOf(try self.askHost(op, path, arg, sink));
+    }
+
+    // The host's status for one request, from a replayed record, the table or the host.
+    fn askHost(self: *Remote, op: u32, path: []const u8, arg: []const u8, sink: *Sink) error{ Pending, Storage }!u32 {
         assert(path.len <= std.math.maxInt(u32));
         assert(arg.len <= std.math.maxInt(u32));
         assert(op < 1 << 8);
@@ -233,7 +249,7 @@ pub const Remote = struct {
                 self.touched = true;
                 self.cursor += 1;
                 sink.bytes.appendSlice(self.gpa, record.reply) catch return error.Storage;
-                return codeOf(record.code);
+                return record.code;
             }
             // Another request ran since the answers were kept, so they no longer apply.
             self.forget(self.cursor);
@@ -252,7 +268,7 @@ pub const Remote = struct {
             return error.Pending;
         }
         if (self.recording) self.keep(op, path, arg, code, sink.bytes.items) catch return error.Storage;
-        return codeOf(code);
+        return code;
     }
 
     fn keep(self: *Remote, op: u32, path: []const u8, arg: []const u8, code: u32, reply: []const u8) Allocator.Error!void {
@@ -370,5 +386,80 @@ pub const Remote = struct {
         defer sink.bytes.deinit(self.gpa);
         try self.invoke(abi.backend_op.version, "/", "", &sink);
         out.writeAll(sink.bytes.items) catch return error.Storage;
+    }
+
+    fn liveCode(code: u32) sdk.live.Error!void {
+        return switch (code) {
+            abi.backend.ok => {},
+            abi.backend.not_found => error.NotFound,
+            abi.backend.denied => error.Denied,
+            abi.backend.conflict => error.Conflict,
+            abi.backend.fenced => error.Fenced,
+            abi.backend.uncertain => error.Uncertain,
+            abi.backend.limit => error.Limit,
+            abi.backend.invalid => error.Invalid,
+            abi.backend.unsupported => error.Unsupported,
+            else => error.Unavailable,
+        };
+    }
+
+    // One worker call. Its reply lands in `arena`.
+    fn work(self: *Remote, arena: Allocator, op: u32, path: []const u8, arg: []const u8) sdk.live.Error![]u8 {
+        var sink: Sink = .{ .gpa = self.gpa };
+        defer sink.bytes.deinit(self.gpa);
+        const code = self.askHost(op, path, arg, &sink) catch |err| return switch (err) {
+            error.Pending => error.Pending,
+            error.Storage => error.Unavailable,
+        };
+        try liveCode(code);
+        return arena.dupe(u8, sink.bytes.items);
+    }
+
+    // A binding crosses as its four parts in declaration order, each ending in a zero byte.
+    fn binding(context: ?*anyopaque, arena: Allocator) sdk.live.Error!sdk.live.Binding {
+        var rest = try of(context).work(arena, abi.backend_op.binding, "/", "");
+        var result: sdk.live.Binding = undefined;
+        inline for (@typeInfo(sdk.live.Binding).@"struct".field_names) |name| {
+            const end = std.mem.findScalar(u8, rest, 0) orelse return error.Invalid;
+            @field(result, name) = rest[0..end];
+            rest = rest[end + 1 ..];
+        }
+        if (rest.len != 0) return error.Invalid;
+        return result;
+    }
+
+    // A claim's argument is read and write as one byte each, the cap as a little-endian u32,
+    // then the expected binding as `binding` replies with it.
+    fn claim(context: ?*anyopaque, expected: sdk.live.Binding, grants: sdk.live.Grants) sdk.live.Error!u32 {
+        const self = of(context);
+        var arena: std.heap.ArenaAllocator = .init(self.gpa);
+        defer arena.deinit();
+        var arg: std.Io.Writer.Allocating = .init(arena.allocator());
+        const w = &arg.writer;
+        w.writeByte(@intFromBool(grants.read)) catch return error.OutOfMemory;
+        w.writeByte(@intFromBool(grants.write)) catch return error.OutOfMemory;
+        w.writeInt(u32, grants.max_bytes, .little) catch return error.OutOfMemory;
+        inline for (@typeInfo(sdk.live.Binding).@"struct".field_names) |name| {
+            w.writeAll(@field(expected, name)) catch return error.OutOfMemory;
+            w.writeByte(0) catch return error.OutOfMemory;
+        }
+        const reply = try self.work(arena.allocator(), abi.backend_op.claim, "/", arg.written());
+        if (reply.len != 4) return error.Invalid;
+        return std.mem.readInt(u32, reply[0..4], .little);
+    }
+
+    // An effect's argument is the epoch, the operation, the expected revision (0 for none) and
+    // the ID's length as little-endian u32s, then the ID, then the bytes.
+    fn execute(context: ?*anyopaque, arena: Allocator, epoch: u32, request: sdk.live.Request) sdk.live.Error!sdk.live.Reply {
+        const self = of(context);
+        var arg: std.Io.Writer.Allocating = .init(arena);
+        const w = &arg.writer;
+        const words = [_]u32{ epoch, @backingInt(request.op), request.expected_revision orelse 0, @intCast(request.id.len) };
+        for (words) |word| w.writeInt(u32, word, .little) catch return error.OutOfMemory;
+        w.writeAll(request.id) catch return error.OutOfMemory;
+        w.writeAll(request.bytes) catch return error.OutOfMemory;
+        const reply = try self.work(arena, abi.backend_op.execute, request.path, arg.written());
+        if (reply.len < 4) return error.Invalid;
+        return .{ .revision = std.mem.readInt(u32, reply[0..4], .little), .bytes = reply[4..] };
     }
 };

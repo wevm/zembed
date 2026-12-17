@@ -538,6 +538,14 @@ pub enum HostError {
     /// Image setup failed. The text holds the setup error's name and message, for example
     /// `ClockDuringSetup: ...`.
     ImageSetup(String),
+    /// A live mount's worker refused: the ID names another request, or the revision is stale.
+    Conflict,
+    /// A newer claim of the live mount fenced this session.
+    Fenced,
+    /// A live mount's worker cannot answer now.
+    Unavailable,
+    /// A live mount request or reply is malformed.
+    Invalid,
     /// Underlying host failure.
     Driver(Error),
 }
@@ -708,9 +716,27 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                 let read_only: Vec<usize> = given
                     .iter()
                     .enumerate()
-                    .filter(|(_, backend)| backend.read_only())
+                    .filter(|(_, backend)| backend.read_only() && backend.live().is_none())
                     .map(|(place, _)| place)
                     .collect();
+                // A live mount's worker answers only the claim's calls. Each takes four binding
+                // parts and its cap.
+                let mut live = Vec::new();
+                let mut live_bindings = Vec::new();
+                let mut live_bytes = Vec::new();
+                for (place, backend) in given.iter().enumerate() {
+                    if let Some(found) = backend.live() {
+                        let binding = &found.binding;
+                        live.push(place);
+                        live_bindings.extend([
+                            binding.tenant.clone(),
+                            binding.provider.clone(),
+                            binding.workspace.clone(),
+                            binding.incarnation.clone(),
+                        ]);
+                        live_bytes.push(found.max_bytes);
+                    }
+                }
                 // The core serves each repository itself, and the host only fetches for it.
                 let github: Vec<Value> = given
                     .iter()
@@ -742,6 +768,9 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                     "mounts": paths,
                     "readOnly": read_only,
                     "github": github,
+                    "live": live,
+                    "liveBindings": live_bindings,
+                    "liveBytes": live_bytes,
                 });
                 out.backends.extend(given);
                 if let Some(root) = options.root {

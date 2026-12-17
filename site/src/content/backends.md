@@ -72,6 +72,12 @@ The pin happens during create, so listings and `stat` answer at once. `preload` 
 
 TypeScript sends each request through `fetch`, which defaults to the global one. Rust takes `zembed::backends::github(Repository, fetch)` and creates through `Sandbox::create_async`. Swift takes `GitHub(Repository(...))` over `URLSession` by default, and every Swift create is async. Zig takes `sdk.github.GitHub.init` with a `Fetcher`, and its create pins at once. A tree GitHub truncates loads one directory at a time.
 
+**Live mounts.** `live({ binding, maxBytes, worker })` from `zembed/backends` leaves a mount to one outside worker, which owns its files, revisions and effect journal. Guest `tools.fs`, Node `fs` and the shell receive `Denied` there, and a rename across it fails with `cross-device`. Zig sets `.live` on the mount, Rust calls `zembed::backends::live` and Swift calls `live(binding:maxBytes:worker:)`.
+
+Only the host reaches the worker, through `sandbox.fs.claim(mount)`. A claim asks for the view's read and write rights on the mount and fences every older session with a new epoch. Each effect reads, appends or replaces one file and carries a caller-stable ID. A retry of the same request returns the saved reply at its original position, and a changed request under that ID fails with `conflict`.
+
+The core checks the binding before and after each worker call, so a worker that reports another workspace never delivers its reply. It also rejects paths outside the mount, `.` and `..` components, and bodies past `maxBytes`, at most 16 MiB. `Live.decide` returns the decision a worker applies within its transaction, as the core computes it in every SDK.
+
 **Metadata.** A backend keeps no [metadata](#files). `stat` and `lstat` report mode `0o100644` for a file and `0o040755` for a directory, owner and group 0, and every time at the sandbox clock. `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`, and `readlink` with `invalid-path`.
 
 Versions come from a CRC32 of each file's bytes. An edit whose observation names the same bytes as the file commits, even after a reset to those bytes. Creation rejects a backend together with a [store](#persistence) as `unsupported`, since edits through a backend keep no receipts. [Permissions](#permissions) and `cwd` still apply on top of the backend.

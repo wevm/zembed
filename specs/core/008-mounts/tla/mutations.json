@@ -1,0 +1,62 @@
+{
+  "about": "Planted bugs in src/files/live.zig, one per law of specs/core/008-mounts/README.md. The lab must catch each, and examples/live.zig, which the examples step runs, must catch each through its worker. tools/mutate.zig applies one at a time to a copy and requires a failure.",
+  "file": "src/files/live.zig",
+  "code": [
+    {
+      "id": "skip_binding",
+      "breaks": "M1",
+      "find": "if (!binding_matches) return .reject_binding;",
+      "replace": "_ = binding_matches;",
+      "check": ["examples"]
+    },
+    {
+      "id": "skip_epoch",
+      "breaks": "M2",
+      "find": "if (!epoch_matches) return .fenced;",
+      "replace": "_ = epoch_matches;",
+      "check": ["examples"]
+    },
+    {
+      "id": "alias",
+      "breaks": "M3",
+      "find": "if (record != .vacant and !exact) return .conflict;",
+      "replace": "_ = exact;",
+      "check": ["examples"]
+    },
+    {
+      "id": "repeat",
+      "breaks": "M4",
+      "find": "return .uncertain;",
+      "replace": "return .commit;",
+      "check": ["examples"]
+    },
+    {
+      "id": "forget",
+      "breaks": "M5",
+      "find": "return .replay;",
+      "replace": "return .commit;",
+      "check": ["examples"]
+    },
+    {
+      "id": "drop_append",
+      "breaks": "M6",
+      "find": "if (append) .retry else .conflict",
+      "replace": "if (append) .conflict else .conflict",
+      "check": ["examples"]
+    },
+    {
+      "id": "overwrite",
+      "breaks": "M7",
+      "find": "if (append) .retry else .conflict",
+      "replace": "if (append) .retry else .commit",
+      "check": ["examples"]
+    },
+    {
+      "id": "stall",
+      "breaks": "M8",
+      "find": "return .commit;",
+      "replace": "return .retry;",
+      "check": ["examples"]
+    }
+  ]
+}

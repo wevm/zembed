@@ -69,6 +69,9 @@
 #define ZEMBED_BACKEND_OP_RENAME 6u
 #define ZEMBED_BACKEND_OP_VERSION 7u
 #define ZEMBED_BACKEND_OP_FETCH 8u
+#define ZEMBED_BACKEND_OP_BINDING 9u
+#define ZEMBED_BACKEND_OP_CLAIM 10u
+#define ZEMBED_BACKEND_OP_EXECUTE 11u
 
 // Replies of a host fs backend.
 #define ZEMBED_BACKEND_OK 0u
@@ -83,12 +86,31 @@
 #define ZEMBED_BACKEND_BUSY 9u
 #define ZEMBED_BACKEND_PENDING 10u
 #define ZEMBED_BACKEND_INVALID_PATH 11u
+#define ZEMBED_BACKEND_CONFLICT 12u
+#define ZEMBED_BACKEND_FENCED 13u
+#define ZEMBED_BACKEND_UNCERTAIN 14u
+#define ZEMBED_BACKEND_LIMIT 15u
+#define ZEMBED_BACKEND_UNAVAILABLE 16u
+#define ZEMBED_BACKEND_INVALID 17u
+#define ZEMBED_BACKEND_UNSUPPORTED 18u
 
 // A cell's stop after a step.
 #define ZEMBED_STATE_WAITING 0
 #define ZEMBED_STATE_OK 1
 #define ZEMBED_STATE_FAILED 2
 #define ZEMBED_STATE_PAUSED 3
+
+// A live mount worker's journal entry, and its decision.
+#define ZEMBED_LIVE_RECORD_VACANT 0u
+#define ZEMBED_LIVE_RECORD_INTENT 1u
+#define ZEMBED_LIVE_RECORD_SAVED 2u
+#define ZEMBED_LIVE_ACTION_REJECT_BINDING 0
+#define ZEMBED_LIVE_ACTION_FENCED 1
+#define ZEMBED_LIVE_ACTION_CONFLICT 2
+#define ZEMBED_LIVE_ACTION_UNCERTAIN 3
+#define ZEMBED_LIVE_ACTION_REPLAY 4
+#define ZEMBED_LIVE_ACTION_RETRY 5
+#define ZEMBED_LIVE_ACTION_COMMIT 6
 
 // The resource that stopped a run.
 #define ZEMBED_LIMIT_NONE 0u
@@ -142,6 +164,10 @@
 #define ZEMBED_STATUS_BUSY 41
 #define ZEMBED_STATUS_CROSS_DEVICE 42
 #define ZEMBED_STATUS_PENDING 43
+#define ZEMBED_STATUS_CONFLICT 44
+#define ZEMBED_STATUS_FENCED 45
+#define ZEMBED_STATUS_UNAVAILABLE 46
+#define ZEMBED_STATUS_INVALID 47
 
 // Defaults and bounds.
 #define ZEMBED_MEMORY_BYTES 67108864ull
@@ -166,6 +192,8 @@
 #define ZEMBED_MAX_RUN_NAME 255ull
 #define ZEMBED_MAX_PYTHON_ARGV 15ull
 #define ZEMBED_MAX_BACKEND_RETRIES 64ull
+#define ZEMBED_MAX_LIVE_BYTES 16777216ull
+#define ZEMBED_MAX_LIVE_PATH 4096ull
 #define ZEMBED_IMAGE_HEAP_OFFSET 32768ull
 
 #include <stdbool.h>
@@ -182,6 +210,7 @@ typedef struct { uint8_t *ptr; size_t len; } zembed_buf;
 // A sandbox or one of its scoped views.
 typedef struct zembed_sandbox zembed_sandbox;
 typedef struct zembed_session zembed_session;
+typedef struct zembed_live zembed_live;
 typedef struct zembed_store zembed_store;
 typedef struct zembed_sink zembed_sink;
 // A fresh run, a session turn or a cell, which the host drives by step and settle.
@@ -257,6 +286,16 @@ int32_t zembed_images_check(zembed_str image);
 // Keeps a backend's late answer to a request it answered Pending. `op` holds the place
 // in bits 8 and up, as the callback received it. An unawaited answer fails UnknownCall.
 int32_t zembed_backend_answer(zembed_sandbox *sandbox, uint32_t op, zembed_str path, zembed_str arg, uint32_t code, zembed_str reply);
+// Claims the live mount at `mount` for the view. Each claim fences the earlier ones.
+int32_t zembed_live_claim(zembed_sandbox *view, zembed_str mount, zembed_live **out);
+// Runs effects in order and stops at the first failure. Each request is its op, expected
+// revision, ID length, path length and byte count as little-endian u32s, then the ID,
+// path and bytes. Each reply is its revision and length as u32s, then its bytes.
+int32_t zembed_live_execute(zembed_live *live, zembed_str requests, zembed_buf *out);
+void zembed_live_release(zembed_live *live);
+// A worker's decision: bits 0 to 4 of `flags` hold whether the binding, the epoch, the
+// request, the revision match and whether it appends. Returns a ZEMBED_LIVE_ACTION, or -1.
+int32_t zembed_live_decide(uint32_t flags, uint32_t record);
 // The JSON list of the libraries this build's image links, by their `lib` names.
 int32_t zembed_libraries(zembed_buf *out);
 void zembed_free(zembed_buf buf);

@@ -1,6 +1,7 @@
 //! Private /work files through the core's host calls. A version names one machine
 //! incarnation and its revision, never a permission.
 pub mod backend;
+pub mod live;
 use super::HostError;
 use crate::native::Handle;
 use serde_json::{Value, json};
@@ -327,6 +328,16 @@ pub struct Changes {
 impl Files {
     pub(crate) const fn new(handle: Arc<Handle>) -> Self {
         Self { handle }
+    }
+
+    /// Claim the live mount at `mount` for this view, which fences every earlier claim. The
+    /// view's grants on the mount point bound the claim.
+    /// # Errors
+    /// Fails with [`HostError::NotFound`] when `mount` names no live mount, with
+    /// [`HostError::Denied`] when the view cannot read it, and with the worker's refusal.
+    pub async fn claim(&self, mount: &str) -> Result<live::Session, HostError> {
+        let handle = self.handle.live_claim(mount).await?;
+        Ok(live::Session { handle })
     }
 
     /// Read back the edits to the read-only backend at `mount`, which the sandbox keeps in

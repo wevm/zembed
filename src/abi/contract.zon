@@ -47,14 +47,27 @@
     // `Fetch` asks a GitHub mount's host for one GET: the path holds the URL and the argument
     // the headers, one `Name: value` line each. The reply holds the status as a little-endian
     // u16, then the body.
-    .backend_ops = .{ "Read", "Write", "List", "Stat", "Mkdir", "Remove", "Rename", "Version", "Fetch" },
+    // A live mount's worker answers the last three. `Binding` replies with tenant, provider,
+    // workspace and incarnation, each ending in a zero byte. `Claim` takes read and write as one
+    // byte each, the cap as a little-endian u32, then the binding, and replies with the epoch
+    // as a u32. `Execute` takes the path below the mount point, and an argument of the epoch,
+    // op, expected revision (0 for none) and ID length as u32s, the ID, then the bytes. Its
+    // reply holds the revision as a u32, then the file's bytes. Each answer serves once.
+    .backend_ops = .{ "Read", "Write", "List", "Stat", "Mkdir", "Remove", "Rename", "Version", "Fetch", "Binding", "Claim", "Execute" },
     // Replies of a host fs backend (`Failure` in src/files/volume.zig). Code 0 succeeds.
     // `Pending` means the host awaits the answer, and the core retries the operation later.
     // `InvalidPath` refuses a name the backend's host cannot store.
     .backend_failures = .{
-        "Ok",     "NotFound", "Exists",      "NotDirectory", "IsDirectory", "NotEmpty",
-        "Denied", "Storage",  "CrossDevice", "Busy",         "Pending",     "InvalidPath",
+        "Ok",          "NotFound", "Exists",      "NotDirectory", "IsDirectory", "NotEmpty",
+        "Denied",      "Storage",  "CrossDevice", "Busy",         "Pending",     "InvalidPath",
+        // A live mount's worker refusals, as `MountError` codes name them.
+        "Conflict",    "Fenced",   "Uncertain",   "Limit",        "Unavailable", "Invalid",
+        "Unsupported",
     },
+    // A live mount worker's journal entry for an effect's ID, and its decision (`Record` and
+    // `Action` in src/files/live.zig). `zembed_live_decide` takes and returns these codes.
+    .live_records = .{ "Vacant", "Intent", "Saved" },
+    .live_actions = .{ "RejectBinding", "Fenced", "Conflict", "Uncertain", "Replay", "Retry", "Commit" },
     // A cell's stop after a step (`State` in src/cell/cell.zig).
     .states = .{ "Waiting", "Ok", "Failed", "Paused" },
     // The resource that stopped a run. The engine reports codes 1 and 2. TypeScript spells
@@ -84,6 +97,9 @@
         "Storage",         "AlreadyExists", "Corrupt",          "Uncertain",          "Gap",
         "Mismatch",        "OwnershipLost", "Retired",          "TimerLimit",         "ReportLimit",
         "InvalidReport",   "Busy",          "CrossDevice",      "Pending",
+        // A live mount's refusals.
+                   "Conflict",
+        "Fenced",          "Unavailable",   "Invalid",
     },
     // The public API, by concept. `zig build abi-check` requires each SDK to declare every
     // concept in its casing, unless `missing` names it, and fails on a stale `missing`.
@@ -154,6 +170,12 @@
         // Swift's `net` grant would match a `Net` field, so the calls stand for the namespace.
         .{ .name = "Uncertain" },
         .{ .name = "Reconcile" },
+        // A live mount: its factory, a claim's session and the worker's journal decision.
+        .{ .name = "Live" },
+        .{ .name = "Claim" },
+        .{ .name = "Execute" },
+        .{ .name = "Bulk" },
+        .{ .name = "Decide" },
     },
     // Defaults and bounds, by their Rust and Zig names.
     .bounds = .{
@@ -180,6 +202,9 @@
         .{ .name = "max_python_argv", .value = 15 },
         // Times a host retries a file call whose backend answered `Pending`.
         .{ .name = "max_backend_retries", .value = 64 },
+        // The largest body and reply of one live mount effect, and the longest path it names.
+        .{ .name = "max_live_bytes", .value = 16777216 },
+        .{ .name = "max_live_path", .value = 4096 },
         // The offset of a stored image's heap. A runtime image records its library just before
         // it, which TypeScript reads to pick a core module before it loads one.
         .{ .name = "image_heap_offset", .value = 32768 },

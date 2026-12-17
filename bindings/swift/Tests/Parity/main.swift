@@ -403,6 +403,75 @@ func githubRepository() async throws {
   write("readme:\(trim(readme))|a:\(trim(a))|version:\(version)|gone:\(code)|asked:\(log)")
 }
 
+/// The live mount worker of the shared case: one file `/log`, a journal keyed by ID, and an
+/// epoch check before the journal.
+actor ParityJournal: LiveWorker {
+  static let identity = LiveBinding(tenant: "team", provider: "local", workspace: "project", incarnation: "one")
+  var epoch: UInt32 = 0
+  var file = LiveReply(bytes: Array("A".utf8), revision: 1)
+  var entries: [String: (request: LiveRequest, reply: LiveReply)] = [:]
+  var calls: [String] = []
+
+  func binding() async throws -> LiveBinding { Self.identity }
+
+  func claim(_ expected: LiveBinding, grants: LiveGrants) async throws -> UInt32 {
+    calls.append("claim \(grants.read) \(grants.write) \(grants.maxBytes)")
+    epoch += 1
+    return epoch
+  }
+
+  func execute(epoch: UInt32, _ request: LiveRequest) async throws -> LiveReply {
+    calls.append("\(request.op) \(request.id) \(request.path)")
+    guard epoch == self.epoch else { throw LiveError.fenced }
+    if let prior = entries[request.id] {
+      guard prior.request.op == request.op, prior.request.bytes == request.bytes else { throw LiveError.conflict }
+      return prior.reply
+    }
+    if request.op == .replace, request.expectedRevision != file.revision { throw LiveError.conflict }
+    let base = request.op == .replace ? [] : file.bytes
+    file = LiveReply(bytes: base + request.bytes, revision: file.revision + (request.op == .read ? 0 : 1))
+    entries[request.id] = (request, file)
+    return file
+  }
+}
+
+// A live mount's claims, fencing and saved replies, as the TypeScript case records them.
+func liveMount() async throws {
+  let journal = ParityJournal()
+  let sandbox = try await Sandbox.create(
+    Create(tools: [
+      javascript(), fs(mounts: ["/w": live(binding: ParityJournal.identity, maxBytes: 16, worker: journal)]),
+    ]))
+  func code(_ effect: () async throws -> LiveReply) async -> String {
+    do {
+      _ = try await effect()
+      return "none"
+    } catch let error as HostError {
+      return "\(error)"
+    } catch { return "other" }
+  }
+  let shown = { (reply: LiveReply) in "\(String(decoding: reply.bytes, as: UTF8.self))@\(reply.revision)" }
+  let append = { (id: String, text: String) in LiveRequest(id: id, path: "/w/log", op: .append, bytes: Array(text.utf8)) }
+  let guest = try await sandbox.js.exec(
+    "try { await tools.fs.readFile('/w/log', 'utf8') } catch (e) { text(e.message) }")
+  let first = try await sandbox.fs.claim("/w")
+  let one = shown(try await first.execute(append("b", "B")))
+  let stale = await code {
+    try await first.execute(LiveRequest(id: "stale", path: "/w/log", op: .replace, bytes: [88], expectedRevision: 1))
+  }
+  let second = try await sandbox.fs.claim("/w")
+  let fenced = await code { try await first.execute(append("b", "B")) }
+  let bulk = try await second.bulk([append("c", "C"), append("b", "B")]).map(shown).joined(separator: ",")
+  let reused = await code { try await second.execute(append("b", "D")) }
+  let reader = try sandbox.scope(Scope(permissions: Permissions(read: ["/w"], write: [])))
+  let session = try await reader.fs.claim("/w")
+  let denied = await code { try await session.execute(append("e", "E")) }
+  let calls = await journal.calls.joined(separator: ",")
+  write(
+    "guest:\(try firstText(guest.output))|first:\(one)|stale:\(stale)|fenced:\(fenced)|bulk:\(bulk)"
+      + "|reused:\(reused)|reader:\(denied)|calls:\(calls)")
+}
+
 func busy() async throws {
   let box = CellBox()
   let line = Line()
@@ -443,6 +512,7 @@ case "--python":
   write("\(result.exitCode)|\(result.stdout)|\(result.stderr)")
 case "--async-backend": try await asyncBackend()
 case "--github": try await githubRepository()
+case "--live": try await liveMount()
 default:
   let sandbox = try await Sandbox.create()
   guard let second = rest.first else { throw ParityError("missing slice") }

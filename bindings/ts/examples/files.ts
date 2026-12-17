@@ -1,5 +1,5 @@
 /** Edit one observed file without starting an interpreter, then read its metadata. @module */
-import { github } from 'zembed/backends'
+import { github, live } from 'zembed/backends'
 import { Sandbox } from 'zembed/lite'
 import { fs } from 'zembed/tools'
 
@@ -47,3 +47,44 @@ await using mounted = await Sandbox.create({
 })
 await mounted.fs.writeFile('/repo/README.md', 'edited')
 console.log((await mounted.fs.changes('/repo')).version === commit)
+
+// A live mount leaves a file to one outside worker. A claim fences older sessions, and a retry
+// with the same ID returns the saved reply instead of appending twice.
+const saved = new Map<string, { bytes: Uint8Array; revision: number }>()
+let log = { bytes: new TextEncoder().encode('started\n'), revision: 1 }
+const binding = { incarnation: '1', provider: 'local', tenant: 'team', workspace: 'notes' }
+await using shared = await Sandbox.create({
+  tools: [
+    fs({
+      mounts: {
+        '/notes': live({
+          binding,
+          maxBytes: 1024,
+          worker: {
+            binding: () => binding,
+            claim: () => 1,
+            execute: (_, request) => {
+              const prior = saved.get(request.id)
+              if (prior) return prior
+              log = {
+                bytes: new Uint8Array([...log.bytes, ...request.bytes]),
+                revision: log.revision + 1,
+              }
+              saved.set(request.id, log)
+              return log
+            },
+          },
+        }),
+      },
+    }),
+  ],
+})
+const session = await shared.fs.claim('/notes')
+const note = {
+  bytes: new TextEncoder().encode('done\n'),
+  id: 'note-1',
+  op: 'append',
+  path: '/notes/log',
+} as const
+await session.execute(note)
+console.log((await session.execute(note)).revision)

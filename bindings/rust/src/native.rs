@@ -7,12 +7,15 @@
 use crate::abi::{backend as reply, backend_op, status};
 use crate::sandbox::{
     HostError, SyncHandler,
-    files::backend::{Answer, Backend, Failure, Kind, Later, Reply, Request},
+    files::backend::{Answer, Backend, Failure, Kind, Reply, Request},
+    files::live,
 };
 use crate::{Clock, Error, Random, Value};
 use std::{
     collections::BTreeMap,
     ffi::{CString, c_char, c_void},
+    future::Future,
+    pin::Pin,
     ptr::{self, NonNull},
     slice,
     sync::{
@@ -178,6 +181,10 @@ unsafe extern "C" {
         reply: Str,
     ) -> i32;
     fn zembed_sandbox_id(view: *mut c_void, out: *mut Buf) -> i32;
+    fn zembed_live_claim(view: *mut c_void, mount: Str, out: *mut *mut c_void) -> i32;
+    fn zembed_live_execute(live: *mut c_void, requests: Str, out: *mut Buf) -> i32;
+    fn zembed_live_release(live: *mut c_void);
+    fn zembed_live_decide(flags: u32, record: u32) -> i32;
     fn zembed_free(buf: Buf);
 }
 
@@ -210,6 +217,10 @@ pub(crate) fn host_error(code: i32) -> Option<HostError> {
         status::MISMATCH => HostError::Mismatch,
         status::OWNERSHIP_LOST => HostError::OwnershipLost,
         status::RETIRED => HostError::Retired,
+        status::CONFLICT => HostError::Conflict,
+        status::FENCED => HostError::Fenced,
+        status::UNAVAILABLE => HostError::Unavailable,
+        status::INVALID => HostError::Invalid,
         status::UNSUPPORTED | status::OTHER | status::INVALID_JSON | status::FAILED => {
             HostError::Unsupported
         }
@@ -399,6 +410,79 @@ const fn failure(failure: Failure) -> u32 {
     }
 }
 
+const fn refusal(refusal: live::Refusal) -> u32 {
+    match refusal {
+        live::Refusal::Denied => reply::DENIED,
+        live::Refusal::NotFound => reply::NOT_FOUND,
+        live::Refusal::Conflict => reply::CONFLICT,
+        live::Refusal::Fenced => reply::FENCED,
+        live::Refusal::Uncertain => reply::UNCERTAIN,
+        live::Refusal::Limit => reply::LIMIT,
+        live::Refusal::Unavailable => reply::UNAVAILABLE,
+        live::Refusal::Invalid => reply::INVALID,
+        live::Refusal::Unsupported => reply::UNSUPPORTED,
+    }
+}
+
+/// An encoded answer: its reply code and the bytes the core reads.
+type Encoded = (u32, Vec<u8>);
+
+/// A future that settles one request, encoded for the core.
+type Pending = Pin<Box<dyn Future<Output = Encoded> + Send>>;
+
+/// The encoded answer to a worker call, now or later.
+fn worker<T: Send + 'static>(
+    answer: live::Answer<T>,
+    write: fn(T) -> Vec<u8>,
+) -> Result<Encoded, Pending> {
+    let settle = move |result: Result<T, live::Refusal>| match result {
+        Ok(value) => (reply::OK, write(value)),
+        Err(refused) => (refusal(refused), Vec::new()),
+    };
+    match answer {
+        live::Answer::Now(result) => Ok(settle(result)),
+        live::Answer::Later(future) => Err(Box::pin(async move { settle(future.await) })),
+    }
+}
+
+/// The answer of a live mount's worker to one call the core sent.
+fn work(live: &live::Live, op: u32, path: &str, arg: &[u8]) -> Result<Encoded, Pending> {
+    let worker_ = live.worker.as_ref();
+    match op {
+        backend_op::BINDING => worker(worker_.binding(), |binding| {
+            let mut out = Vec::new();
+            let parts = [
+                binding.tenant,
+                binding.provider,
+                binding.workspace,
+                binding.incarnation,
+            ];
+            for part in parts {
+                out.extend_from_slice(part.as_bytes());
+                out.push(0);
+            }
+            out
+        }),
+        backend_op::CLAIM => match claim_of(arg) {
+            // An epoch and a revision cross as little-endian u32s.
+            Some((binding, grants)) => worker(worker_.claim(&binding, grants), |epoch| {
+                epoch.to_le_bytes().to_vec()
+            }),
+            None => Ok((reply::INVALID, Vec::new())),
+        },
+        // A reply's bytes follow its revision.
+        backend_op::EXECUTE => match effect_of(path, arg) {
+            Some((epoch, effect)) => worker(worker_.execute(epoch, &effect), |effect| {
+                let mut out = effect.revision.to_le_bytes().to_vec();
+                out.extend_from_slice(&effect.bytes);
+                out
+            }),
+            None => Ok((reply::INVALID, Vec::new())),
+        },
+        _ => Ok((reply::DENIED, Vec::new())),
+    }
+}
+
 extern "C" fn serve(
     context: *mut c_void,
     op: u32,
@@ -427,6 +511,40 @@ extern "C" fn serve(
     let Ok(path) = std::str::from_utf8(path) else {
         return reply::STORAGE;
     };
+    let answer = match backend.live() {
+        Some(found) => guard(Ok((reply::UNAVAILABLE, Vec::new())), || {
+            work(found, op, path, arg)
+        }),
+        None => match call(backend.as_ref(), op, path, arg) {
+            Some(answer) => answer,
+            None => return reply::STORAGE,
+        },
+    };
+    let (code, data) = match answer {
+        Ok(encoded) => encoded,
+        Err(future) => {
+            Host::of(context).loads.push(Load {
+                op: tagged,
+                path: path.to_owned(),
+                arg: arg.to_vec(),
+                future,
+            });
+            return reply::PENDING;
+        }
+    };
+    if code == reply::OK && !data.is_empty() && !fill(sink, &data) {
+        return reply::STORAGE;
+    }
+    code
+}
+
+/// A plain backend's answer to one request, or `None` for a request it cannot read.
+fn call(
+    backend: &dyn Backend,
+    op: u32,
+    path: &str,
+    arg: &[u8],
+) -> Option<Result<Encoded, Pending>> {
     let request = match op {
         backend_op::READ => Request::Read(path.to_owned()),
         backend_op::WRITE => Request::Write(path.to_owned(), arg.to_vec()),
@@ -436,7 +554,7 @@ extern "C" fn serve(
         backend_op::REMOVE => Request::Remove(path.to_owned()),
         backend_op::RENAME => match std::str::from_utf8(arg) {
             Ok(target) => Request::Rename(path.to_owned(), target.to_owned()),
-            Err(_) => return reply::STORAGE,
+            Err(_) => return None,
         },
         backend_op::VERSION => Request::Version,
         // The argument holds one `Name: value` header per line.
@@ -448,35 +566,77 @@ extern "C" fn serve(
                     .map(|(name, value)| (name.to_owned(), value.trim().to_owned()))
                     .collect(),
             ),
-            Err(_) => return reply::STORAGE,
+            Err(_) => return None,
         },
-        _ => return reply::STORAGE,
+        _ => return None,
     };
     let answer = guard(Answer::Now(Err(Failure::Storage)), || {
         backend.call(&request)
     });
-    let result = match answer {
-        Answer::Now(result) => result,
-        Answer::Later(future) => {
-            Host::of(context).loads.push(Load {
-                op: tagged,
-                path: path.to_owned(),
-                arg: arg.to_vec(),
-                future,
-            });
-            return reply::PENDING;
-        }
+    Some(match answer {
+        Answer::Now(result) => Ok(encode(op, result)),
+        Answer::Later(future) => Err(Box::pin(async move { encode(op, future.await) })),
+    })
+}
+
+// A binding crosses as its four parts in order, each ending in a zero byte.
+fn binding_of(bytes: &[u8]) -> Option<live::Binding> {
+    let text = std::str::from_utf8(bytes).ok()?;
+    let mut parts = text.split_terminator('\0').map(str::to_owned);
+    let binding = live::Binding {
+        tenant: parts.next()?,
+        provider: parts.next()?,
+        workspace: parts.next()?,
+        incarnation: parts.next()?,
     };
-    let (code, data) = encode(op, result);
-    if code == reply::OK && !data.is_empty() && !fill(sink, &data) {
-        return reply::STORAGE;
-    }
-    code
+    parts.next().is_none().then_some(binding)
+}
+
+fn word(bytes: &[u8], at: usize) -> Option<u32> {
+    let four: [u8; 4] = bytes.get(at..at + 4)?.try_into().ok()?;
+    Some(u32::from_le_bytes(four))
+}
+
+// A claim's argument: read and write as one byte each, the cap as a u32, then the binding.
+fn claim_of(arg: &[u8]) -> Option<(live::Binding, live::Grants)> {
+    let grants = live::Grants {
+        read: *arg.first()? != 0,
+        write: *arg.get(1)? != 0,
+        max_bytes: word(arg, 2)?,
+    };
+    Some((binding_of(arg.get(6..)?)?, grants))
+}
+
+// An effect's argument: the epoch, op, expected revision and ID length as u32s, the ID, then
+// the bytes.
+fn effect_of(path: &str, arg: &[u8]) -> Option<(u32, live::Request)> {
+    let size = usize::try_from(word(arg, 12)?).ok()?;
+    let op = match word(arg, 4)? {
+        0 => live::Op::Read,
+        1 => live::Op::Append,
+        _ => live::Op::Replace,
+    };
+    let effect = live::Request {
+        id: std::str::from_utf8(arg.get(16..16 + size)?)
+            .ok()?
+            .to_owned(),
+        path: path.to_owned(),
+        op,
+        bytes: arg.get(16 + size..)?.to_vec(),
+        expected_revision: Some(word(arg, 8)?).filter(|&revision| revision != 0),
+    };
+    Some((word(arg, 0)?, effect))
+}
+
+/// The worker decision the core computes for `flags` and `record`.
+pub(crate) fn live_decide(flags: u32, record: u32) -> i32 {
+    // SAFETY: The call reads two integers and touches no memory.
+    unsafe { zembed_live_decide(flags, record) }
 }
 
 /// The reply code and bytes the core reads for one answer to `op`. An answer of another kind
 /// than the request names reads as a storage failure.
-fn encode(op: u32, result: Result<Reply, Failure>) -> (u32, Vec<u8>) {
+fn encode(op: u32, result: Result<Reply, Failure>) -> Encoded {
     let reply = match result {
         Ok(reply) => reply,
         Err(refusal) => return (failure(refusal), Vec::new()),
@@ -518,7 +678,7 @@ struct Load {
     op: u32,
     path: String,
     arg: Vec<u8>,
-    future: Later,
+    future: Pending,
 }
 
 /// The backend requests that answer later, and the drives that await them.
@@ -684,15 +844,14 @@ impl Owner {
         let mut pending = loads.pending.lock().unwrap_or_else(PoisonError::into_inner);
         let mut index = 0;
         while let Some(load) = pending.get_mut(index) {
-            let polled = guard(Poll::Ready(Err(Failure::Storage)), || {
+            let polled = guard(Poll::Ready((reply::STORAGE, Vec::new())), || {
                 load.future.as_mut().poll(&mut inner)
             });
-            let Poll::Ready(result) = polled else {
+            let Poll::Ready((code, data)) = polled else {
                 index += 1;
                 continue;
             };
             let load = pending.remove(index);
-            let (code, data) = encode(load.op & 0xff, result);
             // The answer lands under the lock, so a drive that sees an empty set retries
             // after every answer reached the core. A closed sandbox drops it.
             // SAFETY: The owner handle stays valid until drop, and every slice outlives the
@@ -814,6 +973,22 @@ impl Handle {
                 other => return other,
             }
         }
+    }
+
+    /// Claims the live mount at `mount` for this view.
+    pub(crate) async fn live_claim(&self, mount: &str) -> Result<LiveHandle, HostError> {
+        self.pended(|| {
+            let mut out = ptr::null_mut();
+            // SAFETY: The handle is live, and the mount outlives the call.
+            check(unsafe {
+                zembed_live_claim(self.ptr(), Str::of(mount.as_bytes()), &raw mut out)
+            })?;
+            Ok(LiveHandle {
+                raw: NonNull::new(out).ok_or(HostError::Invalid)?,
+                owner: Arc::clone(&self.owner),
+            })
+        })
+        .await
     }
 
     pub(crate) async fn fs(&self, action: &str, input: &str) -> Result<Value, HostError> {
@@ -1091,6 +1266,42 @@ impl Drop for Session {
         let _steps = self.owner.lock();
         // SAFETY: The session has one owner, this one.
         unsafe { zembed_session_release(self.raw.as_ptr()) };
+    }
+}
+
+/// One claim of a live mount. It holds its sandbox's core until dropped.
+pub(crate) struct LiveHandle {
+    raw: NonNull<c_void>,
+    owner: Arc<Owner>,
+}
+
+// SAFETY: A claim has one owner, and the owner lock serializes its calls.
+unsafe impl Send for LiveHandle {}
+// SAFETY: As above.
+unsafe impl Sync for LiveHandle {}
+
+impl LiveHandle {
+    /// Runs the encoded effects and returns the encoded replies.
+    pub(crate) async fn execute(&self, requests: &[u8]) -> Result<Vec<u8>, HostError> {
+        let handle = Handle::owner(&self.owner);
+        handle
+            .pended(|| {
+                // SAFETY: The claim is live, and the requests outlive the call.
+                let (code, out) = filled(|out| unsafe {
+                    zembed_live_execute(self.raw.as_ptr(), Str::of(requests), out)
+                });
+                check(code)?;
+                Ok(out)
+            })
+            .await
+    }
+}
+
+impl Drop for LiveHandle {
+    fn drop(&mut self) {
+        let _steps = self.owner.lock();
+        // SAFETY: The claim has one owner, this one.
+        unsafe { zembed_live_release(self.raw.as_ptr()) };
     }
 }
 

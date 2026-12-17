@@ -70,6 +70,9 @@ export const backendOps = {
   rename: 6,
   version: 7,
   fetch: 8,
+  binding: 9,
+  claim: 10,
+  execute: 11,
 } as const
 
 /** Replies of a host fs backend. */
@@ -86,6 +89,13 @@ export const backendReplies = {
   busy: 9,
   pending: 10,
   invalidPath: 11,
+  conflict: 12,
+  fenced: 13,
+  uncertain: 14,
+  limit: 15,
+  unavailable: 16,
+  invalid: 17,
+  unsupported: 18,
 } as const
 
 /** A cell's stop after a step. */
@@ -95,6 +105,19 @@ export const states = {
   failed: 2,
   paused: 3,
 } as const
+
+/** A live mount worker's journal entry, by code. */
+export const liveRecords = ['Vacant', 'Intent', 'Saved'] as const
+/** A live mount worker's decision, by code. */
+export const liveActions = [
+  'RejectBinding',
+  'Fenced',
+  'Conflict',
+  'Uncertain',
+  'Replay',
+  'Retry',
+  'Commit',
+] as const
 
 /** The resource that stopped a run, as the guest wire spells it. */
 export const limits = ['none', 'fuel', 'memoryBytes', 'operations', 'outputBytes'] as const
@@ -123,6 +146,8 @@ export const bounds = {
   maxRunName: 255,
   maxPythonArgv: 15,
   maxBackendRetries: 64,
+  maxLiveBytes: 16777216,
+  maxLivePath: 4096,
   imageHeapOffset: 32768,
 } as const
 
@@ -219,4 +244,8 @@ export const statuses = [
   'busy',
   'cross-device',
   'pending',
+  'conflict',
+  'fenced',
+  'unavailable',
+  'invalid',
 ] as const

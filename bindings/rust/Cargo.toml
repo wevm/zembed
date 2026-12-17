@@ -39,6 +39,10 @@ name = "files"
 path = "src/sandbox/files.test.rs"
 
 [[test]]
+name = "live"
+path = "src/sandbox/files/live.test.rs"
+
+[[test]]
 name = "image"
 path = "src/image.test.rs"
 

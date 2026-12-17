@@ -44,6 +44,9 @@ pub(crate) mod backend_op {
     pub(crate) const RENAME: u32 = 6;
     pub(crate) const VERSION: u32 = 7;
     pub(crate) const FETCH: u32 = 8;
+    pub(crate) const BINDING: u32 = 9;
+    pub(crate) const CLAIM: u32 = 10;
+    pub(crate) const EXECUTE: u32 = 11;
 }
 
 /// Replies of a host fs backend.
@@ -60,6 +63,13 @@ pub(crate) mod backend {
     pub(crate) const BUSY: u32 = 9;
     pub(crate) const PENDING: u32 = 10;
     pub(crate) const INVALID_PATH: u32 = 11;
+    pub(crate) const CONFLICT: u32 = 12;
+    pub(crate) const FENCED: u32 = 13;
+    pub(crate) const UNCERTAIN: u32 = 14;
+    pub(crate) const LIMIT: u32 = 15;
+    pub(crate) const UNAVAILABLE: u32 = 16;
+    pub(crate) const INVALID: u32 = 17;
+    pub(crate) const UNSUPPORTED: u32 = 18;
 }
 
 /// A cell's stop after a step.
@@ -68,6 +78,24 @@ pub(crate) mod state {
     pub(crate) const OK: i32 = 1;
     pub(crate) const FAILED: i32 = 2;
     pub(crate) const PAUSED: i32 = 3;
+}
+
+/// A live mount worker's journal entry.
+pub(crate) mod live_record {
+    pub(crate) const VACANT: u32 = 0;
+    pub(crate) const INTENT: u32 = 1;
+    pub(crate) const SAVED: u32 = 2;
+}
+
+/// A live mount worker's decision.
+pub(crate) mod live_action {
+    pub(crate) const REJECT_BINDING: i32 = 0;
+    pub(crate) const FENCED: i32 = 1;
+    pub(crate) const CONFLICT: i32 = 2;
+    pub(crate) const UNCERTAIN: i32 = 3;
+    pub(crate) const REPLAY: i32 = 4;
+    pub(crate) const RETRY: i32 = 5;
+    pub(crate) const COMMIT: i32 = 6;
 }
 
 /// The resource that stopped a run.
@@ -125,6 +153,10 @@ pub(crate) mod status {
     pub(crate) const BUSY: i32 = 41;
     pub(crate) const CROSS_DEVICE: i32 = 42;
     pub(crate) const PENDING: i32 = 43;
+    pub(crate) const CONFLICT: i32 = 44;
+    pub(crate) const FENCED: i32 = 45;
+    pub(crate) const UNAVAILABLE: i32 = 46;
+    pub(crate) const INVALID: i32 = 47;
 }
 
 /// Defaults and bounds.
@@ -151,6 +183,8 @@ pub(crate) mod bounds {
     pub(crate) const MAX_RUN_NAME: u64 = 255;
     pub(crate) const MAX_PYTHON_ARGV: u64 = 15;
     pub(crate) const MAX_BACKEND_RETRIES: u64 = 64;
+    pub(crate) const MAX_LIVE_BYTES: u64 = 16_777_216;
+    pub(crate) const MAX_LIVE_PATH: u64 = 4096;
     pub(crate) const IMAGE_HEAP_OFFSET: u64 = 32_768;
 }
 

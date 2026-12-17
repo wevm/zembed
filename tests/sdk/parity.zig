@@ -12,6 +12,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len >= 2 and std.mem.eql(u8, args[1], "--image-build")) return buildImage(init, args[2..]);
     if (args.len == 3 and std.mem.eql(u8, args[1], "--image-run")) return runImage(init, args[2]);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--declarations")) return declarations(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--live")) return live(init);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
@@ -433,4 +434,134 @@ fn declarations(init: std.process.Init) !void {
     const text = try box.declarations(init.gpa);
     defer init.gpa.free(text);
     return std.Io.File.stdout().writeStreamingAll(init.io, text);
+}
+
+// The live mount worker of the shared case: one file `/log`, a journal keyed by ID, and an epoch
+// check before the journal. The journal copies each request into the run's arena.
+const Journal = struct {
+    const L = sdk.live;
+    const Entry = struct { id: []const u8, op: L.Op, bytes: []const u8, reply: L.Reply };
+    arena: std.mem.Allocator,
+    epoch: u32 = 0,
+    file: L.Reply = .{ .bytes = "A", .revision = 1 },
+    entries: std.ArrayList(Entry) = .empty,
+    calls: std.ArrayList(u8) = .empty,
+
+    const binding: L.Binding = .{
+        .tenant = "team",
+        .provider = "local",
+        .workspace = "project",
+        .incarnation = "one",
+    };
+
+    fn of(context: ?*anyopaque) *Journal {
+        return @ptrCast(@alignCast(context.?));
+    }
+
+    fn call(self: *Journal, comptime format: []const u8, values: anytype) L.Error!void {
+        if (self.calls.items.len > 0) try self.calls.append(self.arena, ',');
+        try self.calls.print(self.arena, format, values);
+    }
+
+    fn bound(_: ?*anyopaque, _: std.mem.Allocator) L.Error!L.Binding {
+        return binding;
+    }
+
+    fn claim(context: ?*anyopaque, _: L.Binding, grants: L.Grants) L.Error!u32 {
+        const self = of(context);
+        try self.call("claim {} {} {d}", .{ grants.read, grants.write, grants.max_bytes });
+        self.epoch += 1;
+        return self.epoch;
+    }
+
+    fn execute(context: ?*anyopaque, arena: std.mem.Allocator, epoch: u32, r: L.Request) L.Error!L.Reply {
+        const self = of(context);
+        try self.call("{t} {s} {s}", .{ r.op, r.id, r.path });
+        if (epoch != self.epoch) return error.Fenced;
+        for (self.entries.items) |entry| if (std.mem.eql(u8, entry.id, r.id)) {
+            if (entry.op != r.op or !std.mem.eql(u8, entry.bytes, r.bytes)) return error.Conflict;
+            return .{ .bytes = try arena.dupe(u8, entry.reply.bytes), .revision = entry.reply.revision };
+        };
+        if (r.op == .replace and r.expected_revision != self.file.revision) return error.Conflict;
+        const base = if (r.op == .replace) "" else self.file.bytes;
+        self.file = .{
+            .bytes = try std.mem.concat(self.arena, u8, &.{ base, r.bytes }),
+            .revision = self.file.revision + @intFromBool(r.op != .read),
+        };
+        try self.entries.append(self.arena, .{
+            .id = try self.arena.dupe(u8, r.id),
+            .op = r.op,
+            .bytes = try self.arena.dupe(u8, r.bytes),
+            .reply = self.file,
+        });
+        return .{ .bytes = try arena.dupe(u8, self.file.bytes), .revision = self.file.revision };
+    }
+};
+
+// A live mount's claims, fencing and saved replies, as the TypeScript case records them.
+fn live(init: std.process.Init) !void {
+    const L = sdk.live;
+    const arena = init.arena.allocator();
+    var journal: Journal = .{ .arena = arena };
+    var box = try sdk.Sandbox.create(init.gpa, init.io, .{
+        .tools = &.{ sdk.javascript(.{}), sdk.fs(.{ .mounts = &.{.{ .path = "/w", .live = .{
+            .binding = Journal.binding,
+            .max_bytes = 16,
+            .worker = .{
+                .context = &journal,
+                .binding = Journal.bound,
+                .claim = Journal.claim,
+                .execute = Journal.execute,
+            },
+        } }} }) },
+    });
+    defer box.deinit();
+    var guest = try box.js.exec(
+        \\try { await tools.fs.readFile('/w/log', 'utf8') } catch (e) { text(e.message) }
+    , .{});
+    defer guest.deinit();
+    const append = struct {
+        fn of(id: []const u8, text: []const u8) L.Request {
+            return .{ .id = id, .path = "/w/log", .op = .append, .bytes = text };
+        }
+    }.of;
+    const first = try box.fs.claim("/w");
+    const one = try first.execute(arena, append("b", "B"));
+    const stale = code(first.execute(arena, .{
+        .id = "stale",
+        .path = "/w/log",
+        .op = .replace,
+        .bytes = "X",
+        .expected_revision = 1,
+    }));
+    const second = try box.fs.claim("/w");
+    const fenced = code(first.execute(arena, append("b", "B")));
+    const bulk = try second.bulk(arena, &.{ append("c", "C"), append("b", "B") });
+    const reused = code(second.execute(arena, append("b", "D")));
+    const reader = try box.scope(.{ .permissions = .{ .read = &.{"/w"}, .write = &.{} } });
+    const denied = code((try reader.fs.claim("/w")).execute(arena, append("e", "E")));
+    const text = if (guest.output.len > 0 and guest.output[0] == .text) guest.output[0].text else "none";
+    var buffer: [1024]u8 = undefined;
+    const line = try std.fmt.bufPrint(
+        &buffer,
+        "guest:{s}|first:{s}@{d}|stale:{s}|fenced:{s}|bulk:{s}@{d},{s}@{d}|reused:{s}" ++
+            "|reader:{s}|calls:{s}",
+        .{
+            text,          one.bytes,           one.revision,  stale,            fenced,
+            bulk[0].bytes, bulk[0].revision,    bulk[1].bytes, bulk[1].revision, reused,
+            denied,        journal.calls.items,
+        },
+    );
+    try std.Io.File.stdout().writeStreamingAll(init.io, line);
+}
+
+// The lowercase name of an effect's refusal, as every SDK's case reports it.
+fn code(result: sdk.live.Error!sdk.live.Reply) []const u8 {
+    _ = result catch |failure| return switch (failure) {
+        error.Conflict => "conflict",
+        error.Fenced => "fenced",
+        error.Denied => "denied",
+        else => "other",
+    };
+    return "none";
 }

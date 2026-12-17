@@ -20,6 +20,7 @@ import * as Abi from './internal/Abi.js'
 import * as Core from './internal/Core.js'
 import * as External from './internal/External.js'
 import * as Errors from './Errors.js'
+import type * as Live from './Live.js'
 import type * as PythonTypes from './Python.js'
 import type * as ShellTypes from './Shell.js'
 import type {
@@ -754,6 +755,60 @@ function bytePaths(commit: Json) {
   return { ...value, paths: value.paths.map((item) => encoder.encode(item)) }
 }
 
+// One claim of a live mount. Each call sends its requests as JSON and their bytes in one run.
+function liveSession(handle: Handle, raw: number): Live.Session {
+  const { machine } = handle
+  let open = true
+  async function run(requests: readonly Live.Request[]) {
+    if (!open) throw new HostError('closed')
+    live(handle)
+    if (!Array.isArray(requests) || requests.some((r) => !(r?.bytes instanceof Uint8Array)))
+      throw new HostError('invalid')
+    // Each request is five little-endian u32s, then its ID, path and bytes.
+    const parts = requests.map(({ bytes, expectedRevision = 0, id, op, path }) => {
+      const name = encoder.encode(id)
+      const place = encoder.encode(path)
+      const head = new Uint8Array(20)
+      const words = [['read', 'append', 'replace'].indexOf(op), expectedRevision, name.length]
+      ;[...words, place.length, bytes.length].forEach((word, i) =>
+        new DataView(head.buffer).setUint32(i * 4, word, true),
+      )
+      return [head, name, place, bytes]
+    })
+    const data = new Uint8Array(parts.flat().reduce((size, part) => size + part.length, 0))
+    parts.flat().reduce((at, part) => (data.set(part, at), at + part.length), 0)
+    const reply = await pended(machine, () =>
+      call(machine, () => {
+        const { core } = machine
+        const result = core.with([data], (bytes) =>
+          core.buffer((out) => core.exports.zembed_live_execute(raw, bytes, out)),
+        )
+        check(result.status)
+        return result.bytes
+      }),
+    )
+    // Each reply is its revision and its length as little-endian u32s, then its bytes.
+    const view = new DataView(reply.buffer, reply.byteOffset, reply.byteLength)
+    const replies: Live.Reply[] = []
+    for (let at = 0; at < reply.length;) {
+      const revision = view.getUint32(at, true)
+      const length = view.getUint32(at + 4, true)
+      replies.push({ bytes: reply.slice(at + 8, at + 8 + length), revision })
+      at += 8 + length
+    }
+    return replies
+  }
+  return {
+    bulk: run,
+    close() {
+      if (!open) return
+      open = false
+      if (!machine.controller.signal.aborted) machine.core.exports.zembed_live_release(raw)
+    },
+    execute: async (request) => (await run([request]))[0]!,
+  }
+}
+
 function files(handle: Handle): Files {
   const { machine } = handle
   const fs = (action: string, input: Record<string, unknown>) => {
@@ -789,6 +844,20 @@ function files(handle: Handle): Files {
           path: mount,
         }),
       ),
+    claim: async (mount) => {
+      live(handle)
+      const raw = await pended(machine, () =>
+        call(machine, () => {
+          const { core } = machine
+          const claimed = core.handle((out) =>
+            core.with([mount], (text) => core.exports.zembed_live_claim(handle.raw, text, out)),
+          )
+          check(claimed.status)
+          return claimed.handle
+        }),
+      )
+      return liveSession(handle, raw)
+    },
     changes: async (mount) => {
       const reply = (await fs('changes', { path: mount })) as {
         deleted: string[]
@@ -1627,10 +1696,18 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
         const { owner, preload = [], ref, repo, token } = repository
         return [{ owner, place, preload, ref: ref ?? 'HEAD', repo, ...(token && { token }) }]
       }),
+      // A live mount's worker answers only the claim's calls. Each takes four binding parts.
+      live: backends.flatMap(({ live }, place) => (live ? [place] : [])),
+      liveBindings: backends.flatMap(({ live }) => {
+        if (!live) return []
+        const { incarnation, provider, tenant, workspace } = live.binding
+        return [tenant, provider, workspace, incarnation]
+      }),
+      liveBytes: backends.flatMap(({ live }) => (live ? [live.maxBytes] : [])),
       mounts: Object.keys(fs.mounts ?? {}),
       // A backend without `write` is read-only, and the sandbox keeps its edits.
       readOnly: backends
-        .map((backend, place) => (backend.write ? -1 : place))
+        .map((backend, place) => (backend.write || backend.live ? -1 : place))
         .filter((place) => place >= 0),
       root: fs.root ?? '/work',
       type: 'fs',
@@ -1667,6 +1744,15 @@ const failures: Readonly<Record<string, number>> = {
   ENOTDIR: Abi.backendReplies.notDirectory,
   ENOTEMPTY: Abi.backendReplies.notEmpty,
   EXDEV: Abi.backendReplies.crossDevice,
+  // A live mount's worker throws its refusal by name.
+  conflict: Abi.backendReplies.conflict,
+  denied: Abi.backendReplies.denied,
+  fenced: Abi.backendReplies.fenced,
+  invalid: Abi.backendReplies.invalid,
+  limit: Abi.backendReplies.limit,
+  'not-found': Abi.backendReplies.notFound,
+  uncertain: Abi.backendReplies.uncertain,
+  unsupported: Abi.backendReplies.unsupported,
 }
 
 /** The answers fs backends still owe. The core keeps each one once it lands. */
@@ -1709,13 +1795,13 @@ function serve(backend: Backend, state: Loads, tagged: number, name: string, arg
   try {
     value = dispatch(backend, op, name, arg)
   } catch (error) {
-    return refusal(error)
+    return refusal(error, op)
   }
   if (!(value instanceof Promise)) return reply(op, value)
   const copy = arg.slice()
   const settled: Promise<void> = value.then(
     (result) => land(reply(op, result)),
-    (error) => land(refusal(error)),
+    (error) => land(refusal(error, op)),
   )
   function land(answer: Core.Backend) {
     state.waiting.delete(settled)
@@ -1727,8 +1813,9 @@ function serve(backend: Backend, state: Loads, tagged: number, name: string, arg
 
 // The core sends a change call only to a backend with `write`, which an overlay never is.
 function dispatch(backend: Backend, op: number, name: string, arg: Uint8Array): unknown {
-  const { mkdir, remove, rename, repository, write } = backend
+  const { live, mkdir, remove, rename, repository, write } = backend
   if (op === Abi.backendOps.fetch && repository) return fetched(repository, name, arg)
+  if (op >= Abi.backendOps.binding && live) return work(live.worker, op, name, arg)
   if (op === Abi.backendOps.read) return backend.read(name)
   if (op === Abi.backendOps.list) return backend.list(name)
   if (op === Abi.backendOps.stat) return backend.stat(name)
@@ -1739,6 +1826,29 @@ function dispatch(backend: Backend, op: number, name: string, arg: Uint8Array): 
   if (op === Abi.backendOps.rename && rename)
     return rename.call(backend, name, new TextDecoder().decode(arg))
   throw new TypeError('operation')
+}
+
+// Runs one worker call the core asks for: the binding, a claim or one effect. A binding crosses
+// as its four parts, each ending in a zero byte, and numbers as little-endian u32s.
+function work(worker: Live.Worker, op: number, name: string, arg: Uint8Array) {
+  const view = new DataView(arg.buffer, arg.byteOffset, arg.byteLength)
+  if (op === Abi.backendOps.binding) return worker.binding()
+  if (op === Abi.backendOps.claim) {
+    const [tenant, provider, workspace, incarnation] = new TextDecoder()
+      .decode(arg.subarray(6))
+      .split('\0') as [string, string, string, string]
+    const grants = { maxBytes: view.getUint32(2, true), read: !!arg[0], write: !!arg[1] }
+    return worker.claim({ incarnation, provider, tenant, workspace }, grants)
+  }
+  const [epoch, code, revision, size] = [0, 4, 8, 12].map((at) => view.getUint32(at, true))
+  const request = {
+    bytes: arg.slice(16 + size!),
+    id: new TextDecoder().decode(arg.subarray(16, 16 + size!)),
+    op: (['read', 'append', 'replace'] as const)[code!],
+    path: name,
+    ...(revision && { expectedRevision: revision }),
+  }
+  return worker.execute(epoch!, request as Live.Request)
 }
 
 // Sends one GET the core asks for. The argument holds one `Name: value` header per line.
@@ -1774,6 +1884,28 @@ function reply(op: number, value: unknown): Core.Backend {
       if (!(value instanceof Uint8Array)) throw new TypeError('bytes')
       return { code: Abi.backendReplies.ok, reply: value }
     }
+    if (op === Abi.backendOps.binding) {
+      const { incarnation, provider, tenant, workspace } = value as Live.Binding
+      const parts = [tenant, provider, workspace, incarnation]
+      return {
+        code: Abi.backendReplies.ok,
+        reply: encoder.encode(parts.map((p) => `${p}\0`).join('')),
+      }
+    }
+    // An epoch and a revision cross as little-endian u32s, a reply's bytes after its revision.
+    if (op === Abi.backendOps.claim) {
+      const bytes = new Uint8Array(4)
+      new DataView(bytes.buffer).setUint32(0, Number(value), true)
+      return { code: Abi.backendReplies.ok, reply: bytes }
+    }
+    if (op === Abi.backendOps.execute) {
+      const { bytes, revision } = value as Live.Reply
+      if (!(bytes instanceof Uint8Array)) throw new TypeError('bytes')
+      const out = new Uint8Array(4 + bytes.length)
+      new DataView(out.buffer).setUint32(0, revision, true)
+      out.set(bytes, 4)
+      return { code: Abi.backendReplies.ok, reply: out }
+    }
     if (op === Abi.backendOps.list) {
       const parts: number[] = []
       for (const entry of value as readonly Entry[]) {
@@ -1797,17 +1929,17 @@ function reply(op: number, value: unknown): Core.Backend {
     }
     return { code: Abi.backendReplies.ok }
   } catch (error) {
-    return refusal(error)
+    return refusal(error, op)
   }
 }
 
-function refusal(error: unknown): Core.Backend {
+// Any other throw is a storage failure, or for a worker an unavailable one.
+function refusal(error: unknown, op: number): Core.Backend {
   const code = (error as { code?: unknown } | null)?.code
+  if (typeof code === 'string' && Object.hasOwn(failures, code)) return { code: failures[code]! }
   return {
     code:
-      typeof code === 'string' && Object.hasOwn(failures, code)
-        ? failures[code]!
-        : Abi.backendReplies.storage,
+      op >= Abi.backendOps.binding ? Abi.backendReplies.unavailable : Abi.backendReplies.storage,
   }
 }
 
@@ -1990,7 +2122,7 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     (backends.length ? 16 : 0)
   let driver = store && External.open(instance, store)
   // Each read-only mount keeps its edits under its own head: the id, a unit separator, the path.
-  const overlays = Object.entries(mounts ?? {}).filter(([, mount]) => !mount.write)
+  const overlays = Object.entries(mounts ?? {}).filter(([, mount]) => !mount.write && !mount.live)
   const heads = id === undefined ? [] : [id, ...overlays.map(([path]) => `${id}\x1fmount:${path}`)]
   // A restore of a head older than the journal adopts the legacy journal's head once.
   const legacy = id === undefined ? [] : [`\0net:${await hex(id)}`]
@@ -2258,10 +2390,13 @@ export class HostError extends Error {
     | 'already-exists'
     | 'busy'
     | 'closed'
+    | 'conflict'
     | 'corrupt'
     | 'cross-device'
     | 'denied'
+    | 'fenced'
     | 'gap'
+    | 'invalid'
     | 'invalid-path'
     | 'invalid-range'
     | 'invalid-text'
@@ -2277,6 +2412,7 @@ export class HostError extends Error {
     | 'retired'
     | 'storage'
     | 'syntax'
+    | 'unavailable'
     | 'uncertain'
     | 'unsupported'
   /** Error class identifier. */

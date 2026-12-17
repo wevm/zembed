@@ -1,0 +1,11 @@
+# spec	config	expect
+Mounts	mounts	-
+Mounts	mounts-mutation-skip-binding	BindingFirst
+Mounts	mounts-mutation-skip-epoch	EpochFirst
+Mounts	mounts-mutation-alias	ExactOnly
+Mounts	mounts-mutation-repeat	NoRepeat
+Mounts	mounts-mutation-forget	SavedWins
+Mounts	mounts-mutation-drop-append	AppendRetries
+Mounts	mounts-mutation-overwrite	ReplacementConflicts
+Mounts	mounts-mutation-stall	FreshCommits
+Mounts	mounts-witness-replay	WitnessReplay

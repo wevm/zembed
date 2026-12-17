@@ -70,6 +70,9 @@ pub const backend_op = struct {
     pub const rename: u32 = 6;
     pub const version: u32 = 7;
     pub const fetch: u32 = 8;
+    pub const binding: u32 = 9;
+    pub const claim: u32 = 10;
+    pub const execute: u32 = 11;
 };
 
 /// Replies of a host fs backend.
@@ -86,6 +89,13 @@ pub const backend = struct {
     pub const busy: u32 = 9;
     pub const pending: u32 = 10;
     pub const invalid_path: u32 = 11;
+    pub const conflict: u32 = 12;
+    pub const fenced: u32 = 13;
+    pub const uncertain: u32 = 14;
+    pub const limit: u32 = 15;
+    pub const unavailable: u32 = 16;
+    pub const invalid: u32 = 17;
+    pub const unsupported: u32 = 18;
 };
 
 /// A cell's stop after a step.
@@ -94,6 +104,24 @@ pub const state = struct {
     pub const ok: i32 = 1;
     pub const failed: i32 = 2;
     pub const paused: i32 = 3;
+};
+
+/// A live mount worker's journal entry.
+pub const live_record = struct {
+    pub const vacant: u32 = 0;
+    pub const intent: u32 = 1;
+    pub const saved: u32 = 2;
+};
+
+/// A live mount worker's decision.
+pub const live_action = struct {
+    pub const reject_binding: i32 = 0;
+    pub const fenced: i32 = 1;
+    pub const conflict: i32 = 2;
+    pub const uncertain: i32 = 3;
+    pub const replay: i32 = 4;
+    pub const retry: i32 = 5;
+    pub const commit: i32 = 6;
 };
 
 /// The resource that stopped a run.
@@ -129,6 +157,8 @@ pub const bounds = struct {
     pub const max_run_name: u64 = 255;
     pub const max_python_argv: u64 = 15;
     pub const max_backend_retries: u64 = 64;
+    pub const max_live_bytes: u64 = 16_777_216;
+    pub const max_live_path: u64 = 4096;
     pub const image_heap_offset: u64 = 32_768;
 };
 
@@ -231,4 +261,8 @@ pub const statuses = [_][]const u8{
     "Busy",
     "CrossDevice",
     "Pending",
+    "Conflict",
+    "Fenced",
+    "Unavailable",
+    "Invalid",
 };
