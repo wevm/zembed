@@ -103,8 +103,8 @@ pub(crate) fn base64(data: &[u8]) -> String {
     text
 }
 
-/// Persistent JSON values by key.
-pub type Stored = BTreeMap<String, Value>;
+/// Persistent JSON values by key, in the guest's insertion order, as `Object.entries` lists them.
+pub type Stored = serde_json::Map<String, Value>;
 
 /// Inputs for one module with optional top-level await.
 #[derive(Debug, Clone)]

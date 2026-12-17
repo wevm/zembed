@@ -7,8 +7,9 @@ rust-version = "1.85"
 
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
-# The bridge carries nested JSON values and escaped guest strings in each cell report.
-serde_json = { version = "1", features = ["raw_value"] }
+# The bridge carries nested JSON values and escaped guest strings in each cell report. Objects keep
+# their keys in the guest's order, as JSON.stringify writes them.
+serde_json = { version = "1", features = ["preserve_order", "raw_value"] }
 
 [workspace.lints.rust]
 missing_docs = "warn"

@@ -31,6 +31,8 @@ The build options choose the linked library, as Cargo features do for Rust. A Sw
 
 An action is an `async` closure that takes the invocation and the input and returns a `Json` value. Throw `ToolError` to reject the guest's call with its message. Task cancellation stops a run at its next check.
 
+`Json` carries values as `JSON.parse` and `JSON.stringify` do. A `JsonObject` keeps keys in insertion order, and `text` writes numbers as `Number.prototype.toString`, such as `1e-7` and `1e+21`. Values from the core round-trip byte for byte.
+
 **Errors.** A request that cannot start throws `HostError`, such as `.denied`, `.closed` or `.staleSnapshot`. A run that stops early throws `RunError`: `.failed`, `.denied`, `.limited`, `.cancelled` or `.host`.
 
 **Gaps.** The Swift SDK has memory and SQLite stores but no custom file backends yet. A scoped view runs fresh scripts but does not spawn or restore cells and sessions. Those stay on the owner.

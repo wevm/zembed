@@ -10,7 +10,7 @@ use std::{
     future::{Future, poll_fn},
     pin::Pin,
     sync::{
-        Arc,
+        Arc, LazyLock,
         mpsc::{RecvTimeoutError, SyncSender, TrySendError, sync_channel},
     },
     task::{Context, Poll, Waker},
@@ -102,8 +102,9 @@ pub enum RunError {
         output: Vec<Output>,
         /// `console` lines before the failure.
         logs: Vec<Log>,
-        /// This session turn's writes before the failure. Empty elsewhere.
-        stored: Stored,
+        /// This session turn's writes before the failure. Empty elsewhere. Boxed, since an
+        /// ordered map would make every `Result` with this error large.
+        stored: Box<Stored>,
     },
     /// The guest called a tool outside its grants.
     Denied {
@@ -113,8 +114,9 @@ pub enum RunError {
         output: Vec<Output>,
         /// `console` lines before the call.
         logs: Vec<Log>,
-        /// This session turn's writes before the call. Empty elsewhere.
-        stored: Stored,
+        /// This session turn's writes before the call. Empty elsewhere. Boxed, since an
+        /// ordered map would make every `Result` with this error large.
+        stored: Box<Stored>,
     },
     /// The run reached a resource ceiling.
     Limited {
@@ -124,8 +126,9 @@ pub enum RunError {
         output: Vec<Output>,
         /// `console` lines before the stop.
         logs: Vec<Log>,
-        /// This session turn's writes before the stop. Empty elsewhere.
-        stored: Stored,
+        /// This session turn's writes before the stop. Empty elsewhere. Boxed, since an
+        /// ordered map would make every `Result` with this error large.
+        stored: Box<Stored>,
     },
     /// Caller cancellation, revocation or owner close. The output and logs are always empty.
     Cancelled {
@@ -163,7 +166,7 @@ impl RunError {
 
     /// Borrow this session turn's writes before the stop. Cancellations and host failures have none.
     pub fn stored(&self) -> &Stored {
-        static EMPTY: Stored = Stored::new();
+        static EMPTY: LazyLock<Stored> = LazyLock::new(Stored::new);
         match self {
             Self::Failed { stored, .. }
             | Self::Denied { stored, .. }
@@ -209,7 +212,7 @@ impl From<Error> for RunError {
                 logs: vec![],
             },
             Error::ReportLimit => Self::Limited {
-                stored: Stored::new(),
+                stored: Box::default(),
                 limit: Limit::OutputBytes,
                 output: vec![],
                 logs: vec![],
@@ -292,7 +295,7 @@ pub(crate) fn outcome(result: &Value) -> Result<Run, RunError> {
     let stored: Stored = result
         .get("stored")
         .and_then(Value::as_object)
-        .map(|fields| fields.clone().into_iter().collect())
+        .cloned()
         .unwrap_or_default();
     match result.get("status").and_then(Value::as_str) {
         Some("ok") => Ok(Run {
@@ -305,19 +308,19 @@ pub(crate) fn outcome(result: &Value) -> Result<Run, RunError> {
             error: failure(result.get("error")),
             output,
             logs,
-            stored,
+            stored: Box::new(stored),
         }),
         Some("denied") => Err(RunError::Denied {
             tool: text(result.get("tool")),
             output,
             logs,
-            stored,
+            stored: Box::new(stored),
         }),
         Some("limited") => Err(RunError::Limited {
             limit: limit(result.get("limit")),
             output,
             logs,
-            stored,
+            stored: Box::new(stored),
         }),
         _ => Err(RunError::Cancelled {
             output: vec![],

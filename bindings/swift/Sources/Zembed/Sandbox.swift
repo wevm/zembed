@@ -18,7 +18,7 @@ public struct Permissions: Sendable {
   }
 
   var json: Json {
-    var fields: [String: Json] = [:]
+    var fields: JsonObject = [:]
     if let read { fields["read"] = .array(read.map { .string($0) }) }
     if let write { fields["write"] = .array(write.map { .string($0) }) }
     if let env { fields["env"] = .array(env.map { .string($0) }) }
@@ -142,10 +142,10 @@ public struct Create: Sendable {
   }
 
   func json(lite: Bool, restore: Bool) -> Json {
-    var limits: [String: Json] = [:]
+    var limits: JsonObject = [:]
     if let fuel { limits["fuel"] = .number(Double(fuel)) }
     if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
-    var fields: [String: Json] = [
+    var fields: JsonObject = [
       "tools": .array(tools.map(\.json)),
       "files": .array(files.map { ["path": .string($0.path), "data": .string(Base64.encode($0.data))] }),
       "limits": .object(limits),
@@ -179,10 +179,10 @@ public struct Scope: Sendable {
   }
 
   var json: Json {
-    var limits: [String: Json] = [:]
+    var limits: JsonObject = [:]
     if let fuel { limits["fuel"] = .number(Double(fuel)) }
     if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
-    var fields: [String: Json] = ["limits": .object(limits)]
+    var fields: JsonObject = ["limits": .object(limits)]
     if let cwd { fields["cwd"] = .string(cwd) }
     if let permissions { fields["permissions"] = permissions.json }
     if let tools { fields["tools"] = .array(tools.map { .string($0) }) }
@@ -218,10 +218,10 @@ public struct Exec: Sendable {
   }
 
   var json: Json {
-    var limits: [String: Json] = [:]
+    var limits: JsonObject = [:]
     if let fuel { limits["fuel"] = .number(Double(fuel)) }
     if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
-    var fields: [String: Json] = ["limits": .object(limits), "bytes": handles(bytes)]
+    var fields: JsonObject = ["limits": .object(limits), "bytes": handles(bytes)]
     if let id { fields["id"] = .string(id) }
     if let context { fields["context"] = context }
     if let tools { fields["tools"] = .array(tools.map { .string($0) }) }
@@ -230,7 +230,7 @@ public struct Exec: Sendable {
 }
 
 func handles(_ bytes: [String: [UInt8]]) -> Json {
-  .object(bytes.mapValues { .string(Base64.encode($0)) })
+  .object(JsonObject(bytes.sorted { $0.key < $1.key }.map { ($0.key, .string(Base64.encode($0.value))) }))
 }
 
 /// The C ABI's view of the host: synchronous actions, the clock and random sources. The sandbox
@@ -565,7 +565,7 @@ public struct Net: Sendable {
   /// a settled one and `denied` for a hop this owner claimed.
   public func reconcile(_ id: String, _ reply: Response?) throws {
     let settled: Json = reply.map { reply in
-      var fields: [String: Json] = [
+      var fields: JsonObject = [
         "status": .number(Double(reply.status)), "body": .string(Base64.encode(reply.body)),
       ]
       if !reply.location.isEmpty { fields["location"] = .string(reply.location) }

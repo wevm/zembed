@@ -111,7 +111,7 @@ public struct Files: Sendable {
 
   /// Reads a window of lines with the observation that `edit` and `writeText` check.
   public func readText(_ path: String, startLine: UInt32 = 1, lineCount: UInt32? = nil) throws -> TextWindow {
-    var input: [String: Json] = ["path": .string(path), "startLine": .number(Double(startLine))]
+    var input: JsonObject = ["path": .string(path), "startLine": .number(Double(startLine))]
     if let lineCount { input["lineCount"] = .number(Double(lineCount)) }
     return TextWindow(try call("readText", .object(input)))
   }
@@ -122,7 +122,7 @@ public struct Files: Sendable {
     _ file: Observation, oldText: String, newText: String, replaceAll: Bool = false,
     request: EditRequest? = nil
   ) throws -> Commit {
-    var input: [String: Json] = [
+    var input: JsonObject = [
       "file": file.json, "oldText": .string(oldText), "newText": .string(newText), "replaceAll": .bool(replaceAll),
     ]
     if let request {

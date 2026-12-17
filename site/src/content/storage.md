@@ -48,10 +48,12 @@ std.debug.print("{s}={s}\n", .{ write.key, write.value });
 ```rust
 // Seed two keys, change one, and merge the turn's writes.
 use zembed::{SessionOptions, Stored, json};
-let mut saved = Stored::from([
+let mut saved: Stored = [
     ("currency".into(), json!("EUR")),
     ("invoices".into(), json!(41)),
-]);
+]
+.into_iter()
+.collect();
 // [!code highlight:4]
 let mut session = sandbox
     .js
@@ -77,7 +79,7 @@ var saved = seed.stored
 let turn = try await session.exec(
   "store('invoices', load('invoices') + 1)")
 
-saved.merge(turn.stored) { _, new in new } // [!code highlight]
+for field in turn.stored { saved[field.key] = field.value } // [!code highlight]
 print(Json.object(saved)) // {"currency":"EUR","invoices":42}
 ```
 

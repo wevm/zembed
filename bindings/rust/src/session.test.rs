@@ -14,10 +14,13 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
     let sandbox = Sandbox::with_tool(
         sandbox::tool("market").action("echo", |_, input| async move { Ok(input) }),
     )?;
-    let mut session = sandbox
-        .js
-        .session()
-        .create(SessionOptions::default().stored([("seed".into(), json!(3))].into()))?;
+    let mut session = sandbox.js.session().create(
+        SessionOptions::default().stored(
+            [("seed".into(), json!(3))]
+                .into_iter()
+                .collect::<zembed::Stored>(),
+        ),
+    )?;
     let mut stores = Vec::new();
     let first = wait(session.exec_with(
         "let n: number = await tools.market.echo(load('seed'));
@@ -33,7 +36,7 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
         first,
         zembed::Run {
             output: vec![],
-            stored: [("a".into(), json!(4))].into(),
+            stored: [("a".into(), json!(4))].into_iter().collect(),
             logs: vec![],
             value: None,
         }
@@ -55,7 +58,7 @@ fn session_exec_preserves_bindings_and_reports_only_turn_writes()
         next,
         zembed::Run {
             output: vec![Output::Text("4".into())],
-            stored: [("b".into(), json!(6))].into(),
+            stored: [("b".into(), json!(6))].into_iter().collect(),
             logs: vec![],
             value: None,
         }
@@ -149,7 +152,7 @@ fn session_exhaustion_requires_restore() -> Result<(), Box<dyn std::error::Error
         Err(RunError::Limited {
             limit: sandbox::Limit::Fuel,
             output: vec![],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );

@@ -381,7 +381,9 @@ fn admission(
     };
     assert_eq!(
         failed.stored(),
-        &[("checkpoint".into(), zembed::json!(42))].into()
+        &[("checkpoint".into(), zembed::json!(42))]
+            .into_iter()
+            .collect::<zembed::Stored>()
     );
     let after = block(session.exec("text(load('checkpoint'))"))?;
     assert_eq!(after.output, [Output::Text("42".into())]);
@@ -393,7 +395,7 @@ fn admission(
             limit: sandbox::Limit::Operations,
             output: vec![Output::Text("before".into())],
             logs: vec![],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
         })
     );
     let probe = sandbox

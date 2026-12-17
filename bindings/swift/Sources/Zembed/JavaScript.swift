@@ -159,6 +159,10 @@ public struct SpawnOptions: Sendable {
   public var maxChecks: UInt64? = nil
   /// Zero means no slicing.
   public var slice: UInt64? = nil
+  /// Initial values for `load`, in the order `Object.entries` lists them.
+  public var stored: JsonObject = [:]
+  /// Room in bytes for additional writes. Defaults to the sandbox's, 1,048,576 bytes.
+  public var storageBytes: UInt32? = nil
   public var timers: Timers = .auto
   /// Answers from `Cell.takeAnswers` to replay before `spawn` returns. A waiting first stop
   /// reports the values the cell holds as store events, as a restore does, and no other events.
@@ -167,7 +171,7 @@ public struct SpawnOptions: Sendable {
   public init(
     allTools: Json? = nil, context: Json? = nil, bytes: [String: [UInt8]] = [:], deterministic: Deterministic? = nil,
     typescript: Bool? = nil, memoryBytes: UInt64? = nil, maxChecks: UInt64? = nil, slice: UInt64? = nil,
-    timers: Timers = .auto, answers: [Answer] = []
+    stored: JsonObject = [:], storageBytes: UInt32? = nil, timers: Timers = .auto, answers: [Answer] = []
   ) {
     self.allTools = allTools
     self.context = context
@@ -177,19 +181,22 @@ public struct SpawnOptions: Sendable {
     self.memoryBytes = memoryBytes
     self.maxChecks = maxChecks
     self.slice = slice
+    self.stored = stored
+    self.storageBytes = storageBytes
     self.timers = timers
     self.answers = answers
   }
 
   var json: Json {
-    var limits: [String: Json] = [:]
+    var limits: JsonObject = [:]
     if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
     if let maxChecks { limits["maxChecks"] = .number(Double(maxChecks)) }
     if let slice { limits["slice"] = .number(Double(slice)) }
-    var fields: [String: Json] = [
+    var fields: JsonObject = [
       "bytes": handles(bytes), "limits": .object(limits), "timers": .string(timers.rawValue),
-      "answers": .array(answers.map(\.json)),
+      "answers": .array(answers.map(\.json)), "stored": .object(stored),
     ]
+    if let storageBytes { fields["storageBytes"] = .number(Double(storageBytes)) }
     if let allTools { fields["allTools"] = allTools }
     if let context { fields["context"] = context }
     if let typescript { fields["typescript"] = .bool(typescript) }
@@ -334,10 +341,10 @@ public struct TurnOptions: Sendable {
   }
 
   var json: Json {
-    var limits: [String: Json] = [:]
+    var limits: JsonObject = [:]
     if let maxChecks { limits["maxChecks"] = .number(Double(maxChecks)) }
     if let slice { limits["slice"] = .number(Double(slice)) }
-    var fields: [String: Json] = ["limits": .object(limits)]
+    var fields: JsonObject = ["limits": .object(limits)]
     if let typescript { fields["typescript"] = .bool(typescript) }
     if let tools { fields["tools"] = .array(tools.map { .string($0) }) }
     return .object(fields)
@@ -346,7 +353,7 @@ public struct TurnOptions: Sendable {
 
 /// Restore options in the core's form.
 func restoreOptions(memoryBytes: UInt64?, maxChecks: UInt64?, slice: UInt64?) -> String {
-  var limits: [String: Json] = [:]
+  var limits: JsonObject = [:]
   if let memoryBytes { limits["memoryBytes"] = .number(Double(memoryBytes)) }
   if let maxChecks { limits["maxChecks"] = .number(Double(maxChecks)) }
   if let slice { limits["slice"] = .number(Double(slice)) }
@@ -358,7 +365,7 @@ public struct Sessions: Sendable {
   let handle: Handle
 
   public func create(_ options: SessionOptions = SessionOptions()) throws -> Session {
-    var fields: [String: Json] = ["bytes": handles(options.bytes)]
+    var fields: JsonObject = ["bytes": handles(options.bytes)]
     if let context = options.context { fields["context"] = context }
     var raw: OpaquePointer?
     let status = Core.with(Json.object(fields).text) { zembed_session_create(handle.raw, $0, &raw) }

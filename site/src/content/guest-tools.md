@@ -159,7 +159,7 @@ assert_eq!(
     Err(zembed::RunError::Denied {
         tool: "market.price".into(),
         output: vec![zembed::Output::Text("start".into())],
-        stored: zembed::Stored::new(),
+        stored: Box::default(),
     })
 );
 ```

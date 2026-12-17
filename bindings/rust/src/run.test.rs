@@ -28,10 +28,13 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
             .action("slow", slow)
             .action("echo", |_, input| async move { Ok(input) }),
     )?;
-    let mut session = sandbox
-        .js
-        .session()
-        .create(SessionOptions::default().stored([("seed".into(), json!(9))].into()))?;
+    let mut session = sandbox.js.session().create(
+        SessionOptions::default().stored(
+            [("seed".into(), json!(9))]
+                .into_iter()
+                .collect::<zembed::Stored>(),
+        ),
+    )?;
     let result = wait(session.exec(
         r"
             const timer = setTimeout(() => text('bad'), 1000);
@@ -42,7 +45,12 @@ fn concurrent_tools_and_timers() -> Result<(), Box<dyn std::error::Error>> {
             try { await tools.missing() } catch (e) { text(e.message) }
         ",
     ))?;
-    assert_eq!(result.stored, [("answer".to_owned(), json!(9))].into());
+    assert_eq!(
+        result.stored,
+        [("answer".to_owned(), json!(9))]
+            .into_iter()
+            .collect::<zembed::Stored>()
+    );
     assert_eq!(
         result.output,
         [
@@ -105,7 +113,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
         Err(RunError::Denied {
             tool: "market.price".into(),
             output: vec![Output::Text("0".into())],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -128,7 +136,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
         Err(RunError::Denied {
             tool: "js.exec".into(),
             output: vec![Output::Text("0".into())],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -142,7 +150,7 @@ fn run_errors_match_the_guest_wire_form() -> Result<(), Box<dyn std::error::Erro
                 stack: None,
             },
             output: vec![Output::Text("0".into())],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -214,7 +222,7 @@ fn cancellation_and_limits() -> Result<(), Box<dyn std::error::Error>> {
         Err(RunError::Limited {
             limit: sandbox::Limit::Operations,
             output: vec![Output::Text("1".into())],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -299,7 +307,7 @@ fn simultaneous_replies_and_timers_reach_the_guest_in_order()
         Err(RunError::Limited {
             limit: sandbox::Limit::Fuel,
             output: vec![],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -344,7 +352,12 @@ fn run_errors_expose_their_output_writes_and_cause() -> Result<(), Box<dyn std::
         return Err("expected a failure".into());
     };
     assert_eq!(failed.output(), [Output::Text("a".into())]);
-    assert_eq!(failed.stored(), &[("k".into(), json!(1))].into());
+    assert_eq!(
+        failed.stored(),
+        &[("k".into(), json!(1))]
+            .into_iter()
+            .collect::<zembed::Stored>()
+    );
     assert!(failed.source().is_none());
     assert!(failed.to_string().contains("Error: boom"));
     let limited = wait(session.exec_with(
@@ -375,7 +388,7 @@ fn run_errors_expose_their_output_writes_and_cause() -> Result<(), Box<dyn std::
         Err(RunError::Limited {
             limit: sandbox::Limit::Fuel,
             output: vec![Output::Text("c".into())],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -442,7 +455,7 @@ fn a_heap_below_the_image_is_a_memory_limit() -> Result<(), Box<dyn std::error::
         Err(RunError::Limited {
             limit: sandbox::Limit::MemoryBytes,
             output: vec![],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );

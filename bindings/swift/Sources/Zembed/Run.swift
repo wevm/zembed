@@ -145,7 +145,7 @@ public struct Run: Sendable, Equatable {
   /// `console` lines in order.
   public var logs: [Log]
   /// Only this turn's writes, with the last value for each key. Empty outside sessions.
-  public var stored: [String: Json]
+  public var stored: JsonObject
   /// The top-level `return` value, or else the last expression statement's.
   public var value: Json?
 }
@@ -153,11 +153,11 @@ public struct Run: Sendable, Equatable {
 /// A run that did not finish normally. Every guest stop keeps the output emitted before it.
 public enum RunError: Error, Sendable, Equatable {
   /// An uncaught guest exception or a syntax error.
-  case failed(error: Failure, output: [Output], logs: [Log], stored: [String: Json])
+  case failed(error: Failure, output: [Output], logs: [Log], stored: JsonObject)
   /// The guest called a tool outside its grants.
-  case denied(tool: String, output: [Output], logs: [Log], stored: [String: Json])
+  case denied(tool: String, output: [Output], logs: [Log], stored: JsonObject)
   /// The run reached a resource ceiling.
-  case limited(limit: Limit, output: [Output], logs: [Log], stored: [String: Json])
+  case limited(limit: Limit, output: [Output], logs: [Log], stored: JsonObject)
   /// Close, revocation or task cancellation stopped the run.
   case cancelled
   /// The host could not drive the run.
@@ -169,7 +169,7 @@ public enum RunError: Error, Sendable, Equatable {
     let logs = (json["logs"]?.array ?? []).map {
       Log(level: Log.Level(rawValue: $0["level"]?.string ?? "") ?? .log, text: $0["text"]?.string ?? "")
     }
-    var stored: [String: Json] = [:]
+    var stored: JsonObject = [:]
     if case .object(let fields) = json["stored"] ?? .null { stored = fields }
     switch json["status"]?.string {
     case "ok": return .success(Run(output: output, logs: logs, stored: stored, value: json["value"]))
@@ -215,7 +215,7 @@ public struct Answer: Sendable, Equatable {
 
   /// The answer's stored JSON form.
   public var json: Json {
-    var fields: [String: Json] = ["call": call.json]
+    var fields: JsonObject = ["call": call.json]
     if let message { fields["message"] = .string(message) } else { fields["value"] = value ?? .null }
     if let now { fields["now"] = .number(now) }
     if sync { fields["sync"] = true }

@@ -85,7 +85,7 @@ assert_eq!(
     Err(zembed::RunError::Denied {
         tool: "approve".into(),
         output: vec![zembed::Output::Text("sunny".into())],
-        stored: zembed::Stored::new(),
+        stored: Box::default(),
     })
 );
 ```

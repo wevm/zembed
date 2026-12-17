@@ -262,7 +262,7 @@ fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
                 stack: None,
             },
             output: vec![Output::Text("before".into())],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -427,7 +427,7 @@ fn nested_actions_share_one_budget() -> Result<(), sandbox::HostError> {
         Err(RunError::Limited {
             limit: sandbox::Limit::Operations,
             output: vec![Output::Text("ok".into())],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -493,7 +493,7 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
         Err(RunError::Denied {
             tool: "market.price".into(),
             output: vec![],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -524,7 +524,7 @@ fn machine_scopes_and_stops() -> Result<(), sandbox::HostError> {
         Err(RunError::Denied {
             tool: "market.price".into(),
             output: vec![],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -598,7 +598,7 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
                     stack: None,
                 },
                 output: vec![],
-                stored: zembed::Stored::new(),
+                stored: Box::default(),
                 logs: vec![],
             },
         ),
@@ -607,7 +607,7 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
             RunError::Limited {
                 limit: sandbox::Limit::Fuel,
                 output: vec![],
-                stored: zembed::Stored::new(),
+                stored: Box::default(),
                 logs: vec![],
             },
         ),
@@ -616,7 +616,7 @@ fn machine_limits_differ_from_guest_errors() -> Result<(), sandbox::HostError> {
             RunError::Limited {
                 limit: sandbox::Limit::MemoryBytes,
                 output: vec![],
-                stored: zembed::Stored::new(),
+                stored: Box::default(),
                 logs: vec![],
             },
         ),
@@ -927,7 +927,7 @@ fn machine_budgets_survive_zero_and_restore() -> Result<(), Box<dyn std::error::
             Err(RunError::Limited {
                 limit: sandbox::Limit::Fuel,
                 output: vec![],
-                stored: zembed::Stored::new(),
+                stored: Box::default(),
                 logs: vec![],
             })
         );
@@ -1056,7 +1056,7 @@ fn handler_runs_narrow_their_children() -> Result<(), sandbox::HostError> {
             let expected = Err(RunError::Denied {
                 tool: "market.echo".into(),
                 output: vec![Output::Text("7".into())],
-                stored: zembed::Stored::new(),
+                stored: Box::default(),
                 logs: vec![],
             });
             if result != expected {
@@ -1116,7 +1116,7 @@ fn guest_js_exec_returns_the_wire_form() -> Result<(), Box<dyn std::error::Error
                     stack: None,
                 },
                 output: vec![],
-                stored: zembed::Stored::new(),
+                stored: Box::default(),
                 logs: vec![],
             })
         );

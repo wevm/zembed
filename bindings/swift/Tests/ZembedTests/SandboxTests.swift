@@ -249,3 +249,50 @@ final class Counter: @unchecked Sendable {
   }
   #expect(throws: HostError.invalidJson) { try Store.sqlite(path: path, key: [1]) }
 }
+
+@Test func jsonKeepsKeyOrderAndJavaScriptNumbers() throws {
+  // Unsorted keys and an exponent catch a sorted writer and Swift's `1e-07`.
+  let sandbox = try Sandbox.create()
+  let cell = try sandbox.js.spawn(
+    "const v = await tools.lookup({z: 1, a: 2}); text(JSON.stringify(v))",
+    SpawnOptions(deterministic: Deterministic(seed: 1, startedAt: 1_797_292_800_000)))
+  guard case .tool(let id, "lookup", let input, _)? = cell.state.pending.first else {
+    Issue.record("expected the lookup call")
+    return
+  }
+  #expect(input.text == #"{"z":1,"a":2}"#)
+  let state = try cell.resolve(id, try #require(Json(parsing: #"{"b":1,"a":0.0000001}"#)))
+  #expect(state.events.last == .output(.text(#"{"b":1,"a":1e-7}"#)))
+  let answer = try #require(try cell.takeAnswers().first { if case .tool = $0.call { true } else { false } })
+  #expect(answer.value?.text == #"{"b":1,"a":1e-7}"#)
+  #expect(answer.json.text.hasPrefix(#"{"call":{"type":"tool","id":1,"name":"lookup","input":{"z":1,"a":2}}"#))
+
+  // Number::toString from ECMA-262, written by hand: each form and both sides of its bounds.
+  let numbers = "[1e21,1e20,5e-324,-0,0.000001,1.5e-7,123.456,-1e-7,0.1,1.7976931348623157e308]"
+  let written = "[1e+21,100000000000000000000,5e-324,0,0.000001,1.5e-7,123.456,-1e-7,0.1,1.7976931348623157e+308]"
+  #expect(try #require(Json(parsing: numbers)).text == written)
+  #expect(Json(parsing: #"{"a":1,"b":2,"a":3}"#)?.text == #"{"a":3,"b":2}"#)
+  #expect(Json(parsing: #""\b\f\u0001\ud83d\ude00""#)?.text == "\"\\b\\f\\u0001\u{1F600}\"")
+  #expect(Json(parsing: "01") == nil)
+  #expect(Json(parsing: "[1,]") == nil)
+}
+
+@Test func spawnSeedsStoredValuesAndBoundsNewWrites() async throws {
+  // `z` before `y` catches a sorted `stored`, and 100 bytes cross the 64-byte room.
+  let sandbox = try Sandbox.create()
+  let cell = try sandbox.js.spawn(
+    "store('z', load('b')); store('y', load('a')); text(JSON.stringify([load('b'), load('a')]))",
+    SpawnOptions(stored: ["b": 1, "a": 2], storageBytes: 64))
+  #expect(try await cell.next() == nil)
+  let run = try #require(try cell.result()?.get())
+  #expect(run.output == [.text("[1,2]")])
+  #expect(Array(run.stored.keys) == ["z", "y"])
+  #expect(Json.object(run.stored).text == #"{"z":1,"y":2}"#)
+
+  let full = try sandbox.js.spawn("store('k', 'x'.repeat(100))", SpawnOptions(storageBytes: 64))
+  #expect(try await full.next() == nil)
+  guard case .failure(.failed)? = full.result() else {
+    Issue.record("expected the store to fail")
+    return
+  }
+}

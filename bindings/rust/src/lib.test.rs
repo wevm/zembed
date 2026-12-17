@@ -109,7 +109,7 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
             const b = tools.b().catch(e => e.message); text([await a, await b]);
         ",
         SpawnOptions {
-            stored: [("n".into(), json!(3))].into(),
+            stored: [("n".into(), json!(3))].into_iter().collect(),
             ..Default::default()
         },
     )?;
@@ -617,7 +617,7 @@ fn oversized_snapshots_and_reports_fail_with_their_limit() -> Result<(), Box<dyn
         Err(zembed::RunError::Limited {
             limit: sandbox::Limit::OutputBytes,
             output: vec![],
-            stored: zembed::Stored::new(),
+            stored: Box::default(),
             logs: vec![],
         })
     );
@@ -1039,5 +1039,53 @@ fn a_cell_state_holds_its_value_once_the_run_ends() -> Result<(), Box<dyn std::e
             value: Some(json!(42)),
         }
     );
+    Ok(())
+}
+
+#[test]
+fn json_keeps_the_guests_key_order() -> Result<(), Box<dyn std::error::Error>> {
+    // Unsorted keys catch a sorted map in a pending input, a resolve value and an answer.
+    let sandbox = Sandbox::create(sandbox::Create::default())?;
+    let source = "const v = await tools.lookup({z: 1, a: 2}); text(JSON.stringify(v))";
+    let options = SpawnOptions::default().deterministic(1, 1_797_292_800_000.0);
+    let mut cell = sandbox.js.spawn_with(source, options)?;
+    let Some(Call::Tool { input, .. }) = cell.state().pending.first() else {
+        return Err("expected the lookup call".into());
+    };
+    assert_eq!(serde_json::to_string(input)?, r#"{"z":1,"a":2}"#);
+    let value: Value = serde_json::from_str(r#"{"b":1,"a":0.0000001}"#)?;
+    let output = vec![Event::Output(Output::Text(r#"{"b":1,"a":1e-7}"#.into()))];
+    assert_eq!(cell.resolve(1, value)?.events, output);
+    let answers = serde_json::to_string(&cell.take_answers())?;
+    let expected = r#"[{"call":{"type":"tool","id":1,"name":"lookup","input":{"z":1,"a":2}},"#;
+    assert!(answers.starts_with(expected), "{answers}");
+    assert!(answers.contains(r#""value":{"b":1,"a":1e-7}"#), "{answers}");
+    Ok(())
+}
+
+#[test]
+fn spawn_seeds_stored_values_and_keeps_write_order() -> Result<(), Box<dyn std::error::Error>> {
+    // `z` before `y` catches a sorted map, and 100 bytes cross the 64-byte room.
+    let sandbox = Sandbox::create(sandbox::Create::default())?;
+    let mut stored = zembed::Stored::new();
+    stored.insert("b".into(), json!(1));
+    stored.insert("a".into(), json!(2));
+    let source = "store('z', load('b')); store('y', load('a'))";
+    let options = SpawnOptions {
+        stored,
+        storage_bytes: 64,
+        ..Default::default()
+    };
+    let mut cell = sandbox.js.spawn_with(source, options)?;
+    assert!(wait(cell.next())?.is_none());
+    let run = cell.result().ok_or("expected a result")??;
+    assert_eq!(serde_json::to_string(&run.stored)?, r#"{"z":1,"y":2}"#);
+    let full = SpawnOptions {
+        storage_bytes: 64,
+        ..Default::default()
+    };
+    let mut cell = sandbox.js.spawn_with("store('k', 'x'.repeat(100))", full)?;
+    assert!(wait(cell.next())?.is_none());
+    assert!(matches!(cell.result(), Some(Err(RunError::Failed { .. }))));
     Ok(())
 }

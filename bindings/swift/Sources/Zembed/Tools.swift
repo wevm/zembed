@@ -110,7 +110,7 @@ public struct Tool: Sendable {
   var json: Json {
     switch kind {
     case .javascript(let options):
-      var fields: [String: Json] = [
+      var fields: JsonObject = [
         "type": "javascript", "typescript": .bool(options.typescript),
         "lib": .array(options.lib.map { .string($0.rawValue) }),
       ]
@@ -124,7 +124,7 @@ public struct Tool: Sendable {
         "type": "tool", "name": .string(name), "sync": .bool(sync),
         "actions": .array(
           actions.map { action in
-            var fields: [String: Json] = ["name": .string(action.name), "description": .string(action.description)]
+            var fields: JsonObject = ["name": .string(action.name), "description": .string(action.description)]
             if let schema = action.schema { fields["schema"] = .string(schema) }
             return .object(fields)
           }),
