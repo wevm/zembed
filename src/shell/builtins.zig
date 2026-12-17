@@ -397,7 +397,7 @@ const Printf = struct {
             p.status = 1;
         } else if (r.range) {
             // The text goes in as an argument: this format with one argument cost 27 KB of
-            // wasm, measured with `zig build wasm-fs`.
+            // wasm in the fs module the core replaced.
             p.warn("printf: {s}: Numerical result {s}", .{ s, "out of range" });
             p.status = 1;
         }
