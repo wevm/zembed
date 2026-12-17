@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8049/8246 (97.6%). Stderr also matches in 7712.
+Matches bash 5.3: 8054/8246 (97.6%). Stderr also matches in 7717.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 8049/8246 (97.6%). Stderr also matches in 7712.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2656 | 2732 | 97.2% | 2495 |
-| brush | 3550 | 3645 | 97.3% | 3414 |
+| brush | 3555 | 3645 | 97.5% | 3419 |
 | agent | 733 | 736 | 99.5% | 731 |
 | utils | 1110 | 1133 | 97.9% | 1072 |
 
@@ -17,7 +17,7 @@ Matches bash 5.3: 8049/8246 (97.6%). Stderr also matches in 7712.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6785 | 6937 | 97.8% | 6532 |
+| language | 6790 | 6937 | 97.8% | 6537 |
 | process | 319 | 347 | 91.9% | 303 |
 | interactive | 508 | 524 | 96.9% | 445 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -42,7 +42,6 @@ Matches bash 5.3: 8049/8246 (97.6%). Stderr also matches in 7712.
 | brush/compat/builtins/command | 44 | 46 | 95.6% | 44 |
 | brush/compat/builtins/compgen | 72 | 74 | 97.2% | 71 |
 | brush/compat/builtins/enable | 5 | 7 | 71.4% | 5 |
-| brush/compat/builtins/exit | 16 | 18 | 88.8% | 15 |
 | brush/compat/builtins/fc | 29 | 31 | 93.5% | 27 |
 | brush/compat/builtins/kill | 33 | 35 | 94.2% | 30 |
 | brush/compat/builtins/pwd | 6 | 8 | 75.0% | 6 |
@@ -91,12 +90,9 @@ Matches bash 5.3: 8049/8246 (97.6%). Stderr also matches in 7712.
 | brush/compat/builtins/caller | 5 | 6 | 83.3% | 4 |
 | brush/compat/builtins/export | 44 | 45 | 97.7% | 44 |
 | brush/compat/builtins/jobs | 16 | 17 | 94.1% | 15 |
-| brush/compat/builtins/local | 3 | 4 | 75.0% | 3 |
 | brush/compat/builtins/pushd_popd_dirs | 17 | 18 | 94.4% | 17 |
-| brush/compat/builtins/readonly | 8 | 9 | 88.8% | 8 |
 | brush/compat/builtins/test | 47 | 48 | 97.9% | 47 |
 | brush/compat/builtins/times | 2 | 3 | 66.6% | 2 |
-| brush/compat/builtins/type | 26 | 27 | 96.2% | 26 |
 | brush/compat/builtins/unset | 19 | 20 | 95.0% | 18 |
 | brush/compat/builtins/wait | 16 | 17 | 94.1% | 16 |
 | brush/compat/compound_cmds/subshell | 8 | 9 | 88.8% | 8 |
@@ -182,19 +178,23 @@ Matches bash 5.3: 8049/8246 (97.6%). Stderr also matches in 7712.
 | brush/compat/builtins/echo | 10 | 10 | 100.0% | 10 |
 | brush/compat/builtins/eval | 14 | 14 | 100.0% | 12 |
 | brush/compat/builtins/exec | 18 | 18 | 100.0% | 16 |
+| brush/compat/builtins/exit | 18 | 18 | 100.0% | 17 |
 | brush/compat/builtins/getopts | 50 | 50 | 100.0% | 50 |
 | brush/compat/builtins/hash | 22 | 22 | 100.0% | 22 |
 | brush/compat/builtins/help | 5 | 5 | 100.0% | 5 |
 | brush/compat/builtins/history | 67 | 67 | 100.0% | 62 |
 | brush/compat/builtins/let | 7 | 7 | 100.0% | 7 |
+| brush/compat/builtins/local | 4 | 4 | 100.0% | 4 |
 | brush/compat/builtins/mapfile | 41 | 41 | 100.0% | 41 |
 | brush/compat/builtins/printf | 83 | 83 | 100.0% | 82 |
 | brush/compat/builtins/ps4 | 2 | 2 | 100.0% | 1 |
+| brush/compat/builtins/readonly | 9 | 9 | 100.0% | 9 |
 | brush/compat/builtins/return | 17 | 17 | 100.0% | 17 |
 | brush/compat/builtins/set | 41 | 41 | 100.0% | 40 |
 | brush/compat/builtins/shift | 5 | 5 | 100.0% | 5 |
 | brush/compat/builtins/trap | 122 | 122 | 100.0% | 121 |
 | brush/compat/builtins/true_false | 1 | 1 | 100.0% | 1 |
+| brush/compat/builtins/type | 27 | 27 | 100.0% | 27 |
 | brush/compat/builtins/typeset | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/ulimit | 32 | 32 | 100.0% | 32 |
 | brush/compat/builtins/umask | 5 | 5 | 100.0% | 5 |

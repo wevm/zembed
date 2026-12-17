@@ -2818,6 +2818,12 @@ fn typeAll(sh: *Shell, name: Bytes, mode: u8, functions: bool) Error!bool {
         if (mode == 't') try sh.print(1, "{s}\n", .{@tagName(kind)});
         if (mode == 0) try describe(sh, name, kind);
     };
+    // `type -P -a` lists a hashed path before the PATH search, as bash's file_status pass.
+    const hashed = if (std.mem.findScalar(u8, name, '/') == null) sh.env.hashed.get(name) else null;
+    if (mode == 'P') if (hashed) |h| {
+        found = true;
+        try sh.print(1, "{s}\n", .{h.path});
+    };
     const paths = try sh.lookPaths(sh.alloc(), name);
     for (paths) |path| {
         found = true;

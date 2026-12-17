@@ -110,7 +110,6 @@ brush/compat/builtins/suspend/0 stdout
 brush/compat/builtins/suspend/1 stdout
 brush/compat/builtins/test/2 stdout
 brush/compat/builtins/times/2 stdout
-brush/compat/builtins/type/20 stdout
 brush/compat/builtins/unset/18 status,stdout
 brush/compat/builtins/wait/11 stdout
 brush/compat/callstack/31 stdout
