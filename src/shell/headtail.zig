@@ -282,12 +282,28 @@ fn run(sh: *Shell, o: *Options, argv: []const Bytes) Error!u8 {
             try out.print(a, "==> {s} <==\n", .{if (stdin) "standard input" else path});
         }
         shown += 1;
-        try out.appendSlice(a, try slice(sh, o, data));
+        const part = try slice(sh, o, data);
+        try out.appendSlice(a, part);
+        if (stdin and !o.tail and !o.other_end and !o.bytes) sh.giveBack(unread(sh, data, part));
         try sh.write(1, out.items);
     }
     if (o.follow and follow) return timeout.sleep(sh, &.{ "sleep", "inf" });
     assert(shown <= o.files.items.len);
     return status;
+}
+
+/// The bytes of standard input after what head printed that it leaves unread: none of a
+/// pipe's last 8 KiB read, as GNU head reads a pipe in blocks, and the rest of a file,
+/// which GNU head seeks back to.
+fn unread(sh: *Shell, data: Bytes, part: Bytes) u32 {
+    assert(part.len <= data.len);
+    assert(data.len <= max_len);
+    const in = sh.input() orelse return 0;
+    const used: u32 = @intCast(part.len);
+    if (!in.pipe) return @intCast(data.len - used);
+    const block: u32 = 8192;
+    const read = @min(data.len, (used + block - 1) / block * block);
+    return @intCast(data.len - read);
 }
 
 /// The offset after the first `n` records.

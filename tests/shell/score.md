@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8202/8244 (99.4%). Stderr also matches in 7858.
+Matches bash 5.3: 8203/8244 (99.5%). Stderr also matches in 7859.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -10,14 +10,14 @@ Matches bash 5.3: 8202/8244 (99.4%). Stderr also matches in 7858.
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2718 | 2730 | 99.5% | 2550 |
 | brush | 3626 | 3645 | 99.4% | 3489 |
-| agent | 735 | 736 | 99.8% | 733 |
+| agent | 736 | 736 | 100.0% | 734 |
 | utils | 1123 | 1133 | 99.1% | 1086 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6907 | 6937 | 99.5% | 6650 |
+| language | 6908 | 6937 | 99.5% | 6651 |
 | process | 338 | 347 | 97.4% | 320 |
 | interactive | 520 | 522 | 99.6% | 456 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -35,7 +35,6 @@ Matches bash 5.3: 8202/8244 (99.4%). Stderr also matches in 7858.
 | brush/compat/redirection | 46 | 48 | 95.8% | 43 |
 | oils/command-sub-ksh | 2 | 4 | 50.0% | 2 |
 | utils/rg/basic | 35 | 37 | 94.5% | 35 |
-| agent/procs | 64 | 65 | 98.4% | 64 |
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
 | brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
 | brush/compat/builtins/export | 44 | 45 | 97.7% | 44 |
@@ -61,6 +60,7 @@ Matches bash 5.3: 8202/8244 (99.4%). Stderr also matches in 7858.
 | agent/heredocs | 18 | 18 | 100.0% | 17 |
 | agent/nested-shells | 26 | 26 | 100.0% | 25 |
 | agent/pipes | 24 | 24 | 100.0% | 24 |
+| agent/procs | 65 | 65 | 100.0% | 65 |
 | agent/redirects | 19 | 19 | 100.0% | 19 |
 | agent/scripts | 54 | 54 | 100.0% | 54 |
 | agent/search | 74 | 74 | 100.0% | 74 |

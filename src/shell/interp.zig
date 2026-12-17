@@ -851,6 +851,14 @@ pub const Shell = struct {
         return rest;
     }
 
+    /// Returns the last `n` bytes standard input took, which the next reader reads.
+    pub fn giveBack(sh: *Shell, n: u32) void {
+        assert(sh.frames.items.len <= max_frames);
+        const in = sh.input() orelse return;
+        assert(n <= in.pos);
+        in.pos -= n;
+    }
+
     /// Takes at most `n` bytes of standard input and leaves the rest, as a reader that
     /// reads no more than it needs does.
     pub fn takeSome(sh: *Shell, n: u64) Bytes {
@@ -3128,6 +3136,27 @@ pub const Shell = struct {
         return true;
     }
 
+    /// Ends the stage before the one that just ended with SIGPIPE when the pipe between them
+    /// held more unread bytes than its 64 KiB buffer: the writer blocked on the full pipe,
+    /// and the reader's exit broke it. A simple command dies of the signal, where a
+    /// compound stage goes on and keeps its own status. ripgrep, and a writer that ignores
+    /// the signal, stop at the broken pipe instead.
+    fn brokenPipe(sh: *const Shell, p: *Pipeline, in: *const In) void {
+        assert(p.statuses.items.len >= 2);
+        assert(p.k >= 2);
+        const unread = in.data.len -| in.pos;
+        const writer = p.statuses.items.len - 2;
+        if (unread <= 64 << 10 or p.statuses.items[writer] != 0) return;
+        const words = switch (p.cmds[p.k - 2].kind) {
+            .simple => |w| w,
+            else => return,
+        };
+        if (words.len > 0 and std.mem.eql(u8, words[0].raw, "rg")) return;
+        const trap = sh.env.traps[13];
+        if (sh.ignores(13) or (trap != null and trap.?.len == 0)) return;
+        p.statuses.items[writer] = 141;
+    }
+
     fn stepPipeline(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -3137,6 +3166,7 @@ pub const Shell = struct {
             if (p.out) |o| if (jobs.hold(sh, o)) return;
             try p.statuses.append(sh.alloc(), sh.status);
             assert(p.statuses.items.len > 0);
+            if (p.input) |i| sh.brokenPipe(p, i);
             if (p.input) |i| sh.freeIn(i);
             p.input = null;
             if (p.out) |o| {
@@ -3144,7 +3174,7 @@ pub const Shell = struct {
                 sh.gpa.destroy(o);
                 p.out = null;
                 const i = try sh.gpa.create(In);
-                i.* = .{ .data = data };
+                i.* = .{ .data = data, .pipe = true };
                 p.input = i;
             }
         }

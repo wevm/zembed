@@ -29,7 +29,6 @@ brush/compat/signals/13 stdout
 brush/compat/signals/15 stdout
 brush/compat/signals/16 stdout
 brush/compat/signals/36 stdout
-agent/procs/20 stdout
 utils/base64/basic/14 status,stdout,files
 utils/expr/gen/2 stdout
 utils/fd/basic/26 stdout
