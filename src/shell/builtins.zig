@@ -1208,6 +1208,11 @@ fn cd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     };
     if (dir.len == 0) return 0;
     assert(dir.len != 0);
+    var shown = dash;
+    if (!dash) if (try cdPath(sh, dir)) |found| {
+        dir = found.dir;
+        shown = found.shown;
+    };
     const full = try sh.resolve(a, dir);
     if (!sh.isDir(a, full) or !try dotsValid(sh, dir)) {
         const missing = "No such file or directory";
@@ -1221,8 +1226,28 @@ fn cd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         .err => full,
     };
     try setPwd(sh, target);
-    if (dash) try sh.print(1, "{s}\n", .{try sh.logical(target)});
+    if (shown) try sh.print(1, "{s}\n", .{try sh.logical(target)});
     return 0;
+}
+
+/// The directory that CDPATH finds for a relative operand, and whether cd prints it: it does
+/// unless the entry is empty or `.`. Returns null when no entry holds the directory.
+fn cdPath(sh: *Shell, dir: Bytes) Error!?struct { dir: Bytes, shown: bool } {
+    assert(dir.len > 0);
+    assert(sh.frames.items.len <= interp.max_frames);
+    const cdpath = sh.scalar("CDPATH") orelse return null;
+    // bash's absolute_pathname: `/`, `.`, `..`, `./` and `../` skip CDPATH.
+    const dots = eql(dir, ".") or eql(dir, "..") or std.mem.startsWith(u8, dir, "./") or
+        std.mem.startsWith(u8, dir, "../");
+    if (dir[0] == '/' or dots or cdpath.len == 0) return null;
+    const a = sh.alloc();
+    var it = std.mem.splitScalar(u8, cdpath, ':');
+    while (it.next()) |entry| {
+        const here = entry.len == 0 or eql(entry, ".");
+        const path = if (entry.len == 0) dir else try std.mem.concat(a, u8, &.{ entry, "/", dir });
+        if (sh.isDir(a, try sh.resolve(a, path))) return .{ .dir = path, .shown = !here };
+    }
+    return null;
 }
 
 fn pwd(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
