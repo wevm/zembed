@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8227/8244 (99.7%). Stderr also matches in 7882.
+Matches bash 5.3: 8228/8244 (99.8%). Stderr also matches in 7882.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 8227/8244 (99.7%). Stderr also matches in 7882.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2722 | 2730 | 99.7% | 2554 |
+| oils | 2723 | 2730 | 99.7% | 2554 |
 | brush | 3641 | 3645 | 99.8% | 3503 |
 | agent | 736 | 736 | 100.0% | 734 |
 | utils | 1128 | 1133 | 99.5% | 1091 |
@@ -17,7 +17,7 @@ Matches bash 5.3: 8227/8244 (99.7%). Stderr also matches in 7882.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6922 | 6937 | 99.7% | 6665 |
+| language | 6923 | 6937 | 99.7% | 6665 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | interactive | 521 | 522 | 99.8% | 457 |
 | external | 164 | 164 | 100.0% | 164 |
@@ -27,7 +27,7 @@ Matches bash 5.3: 8227/8244 (99.7%). Stderr also matches in 7882.
 
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils/glob | 36 | 39 | 92.3% | 36 |
+| oils/glob | 36 | 39 | 92.3% | 35 |
 | oils/builtin-read | 62 | 64 | 96.8% | 60 |
 | utils/fd/basic | 28 | 30 | 93.3% | 28 |
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
@@ -36,7 +36,6 @@ Matches bash 5.3: 8227/8244 (99.7%). Stderr also matches in 7882.
 | brush/compat/redirection | 47 | 48 | 97.9% | 44 |
 | oils/builtin-bash | 12 | 13 | 92.3% | 12 |
 | oils/introspect | 12 | 13 | 92.3% | 12 |
-| oils/sh-usage | 22 | 23 | 95.6% | 16 |
 | utils/base64/basic | 15 | 16 | 93.7% | 15 |
 | utils/rg/basic | 36 | 37 | 97.2% | 36 |
 | utils/tail/fuzz | 0 | 1 | 0.0% | 0 |
@@ -288,6 +287,7 @@ Matches bash 5.3: 8227/8244 (99.7%). Stderr also matches in 7882.
 | oils/sh-func | 12 | 12 | 100.0% | 12 |
 | oils/sh-options | 39 | 39 | 100.0% | 37 |
 | oils/sh-options-bash | 9 | 9 | 100.0% | 7 |
+| oils/sh-usage | 23 | 23 | 100.0% | 17 |
 | oils/smoke | 18 | 18 | 100.0% | 18 |
 | oils/subshell | 2 | 2 | 100.0% | 2 |
 | oils/temp-binding | 4 | 4 | 100.0% | 4 |

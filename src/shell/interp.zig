@@ -4931,6 +4931,56 @@ pub const Shell = struct {
         sh.pop();
     }
 
+    /// Warns of a locale that a program's assignment names and the C library lacks. With
+    /// LC_ALL and LANG unset, the child bash forks calls setlocale with an empty name, which
+    /// reads the exported value, and names the empty value it passed. The line is where the
+    /// shell read the complete command up to.
+    fn localeWarning(sh: *Shell, index: u32) void {
+        assert(index < sh.frames.items.len);
+        assert(sh.frames.items.len <= max_frames);
+        const f = &sh.frames.items[index];
+        if (f.kind != .exec or f.kind.exec.cmd.kind != .simple) return;
+        if (sh.env.vars.get("LC_ALL")) |v| if (!v.attrs.unset) return;
+        if (sh.scalar("LANG")) |lang| if (lang.len > 0) return;
+        for (f.kind.exec.cmd.kind.simple) |w| {
+            const eq = std.mem.findScalar(u8, w.raw, '=') orelse return;
+            const name = w.raw[0..eq];
+            if (!syntax.isName(name)) return;
+            if (!std.mem.startsWith(u8, name, "LC_") or std.mem.eql(u8, name, "LC_ALL")) continue;
+            const value = sh.scalar(name) orelse continue;
+            if (knownLocale(value)) continue;
+            const saved = sh.line;
+            sh.line = sh.readLine();
+            sh.report("warning: setlocale: {s}: cannot change locale (): " ++
+                "No such file or directory", .{name});
+            sh.line = saved;
+        }
+    }
+
+    /// The line the innermost program's parser reached, as bash's line_number holds it.
+    fn readLine(sh: *Shell) u32 {
+        assert(sh.frames.items.len <= max_frames);
+        var k = sh.frames.items.len;
+        while (k > 0) {
+            k -= 1;
+            const f = &sh.frames.items[k];
+            if (f.kind != .program) continue;
+            // The newline that ended the command belongs to its last line.
+            const lex = &f.kind.program.parser.lex;
+            const ended = lex.i > 0 and lex.i <= lex.src.len and lex.src[lex.i - 1] == '\n';
+            return lex.line - @intFromBool(ended and lex.line > 1);
+        }
+        return sh.line;
+    }
+
+    /// Whether the C library of the machine the goldens came from has the locale `name`.
+    fn knownLocale(name: Bytes) bool {
+        assert(name.len <= max_len);
+        const known = [_]Bytes{ "", "C", "POSIX", "C.UTF-8", "C.utf8" };
+        for (known) |k| if (std.mem.eql(u8, name, k)) return true;
+        return false;
+    }
+
     /// Whether the command of `top` is `exec`, whose program takes the shell's place.
     fn replaces(sh: *const Shell, top: *const Frame) bool {
         assert(sh.frames.items.len > 0);
@@ -4999,6 +5049,7 @@ pub const Shell = struct {
             sh.report(": command not found", .{});
             return sh.finish(127);
         }
+        sh.localeWarning(index);
         if (isShell(name)) {
             const named: Found = .{ .path = name, .script = false };
             const path = std.mem.findScalar(u8, name, '/') != null;
