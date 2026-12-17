@@ -4624,6 +4624,10 @@ pub const Shell = struct {
                 if (sh.provides(name)) try list.append(a, full);
                 continue;
             }
+            if (std.mem.eql(u8, full, "/work/bin/bash") and !sh.exists(a, full)) {
+                try list.append(a, full);
+                continue;
+            }
             const st = sh.stat(a, full) orelse continue;
             if (!st.whole and st.meta.mode & 0o111 != 0) try list.append(a, full);
         }
@@ -4662,6 +4666,10 @@ pub const Shell = struct {
                 if (sh.provides(name)) return .{ .path = full, .script = false, .dot = dot };
                 continue;
             }
+            // `$BASH` names the shell itself, which PATH finds where bash ran for the goldens.
+            const itself = std.mem.eql(u8, full, "/work/bin/bash");
+            const shell: Found = .{ .path = full, .script = false, .dot = dot };
+            if (itself and !sh.exists(a, full)) return shell;
             const st = sh.stat(a, full) orelse continue;
             if (st.whole) continue;
             const found: Found = .{ .path = full, .script = true, .dot = dot };

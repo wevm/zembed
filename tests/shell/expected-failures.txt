@@ -31,7 +31,6 @@ oils/var-sub/1 stdout
 brush/brush/external_commands/11 stdout
 brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang
-brush/compat/basic/6 stdout
 brush/compat/builtins/command/9 status,stdout
 brush/compat/builtins/compgen/35 stdout
 brush/compat/builtins/declare/98 stdout
