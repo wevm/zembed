@@ -57,7 +57,6 @@ oils/prompt/0 files
 oils/quote/19 stdout
 oils/quote/33 stdout
 oils/redirect/27 stdout,files
-oils/redirect/30 files
 oils/regex/16 stdout
 oils/regex/31 stdout
 oils/sh-options/9 stdout

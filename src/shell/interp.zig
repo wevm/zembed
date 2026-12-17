@@ -4595,8 +4595,10 @@ pub const Shell = struct {
         if (sh.input()) |i| if (i.feed) {
             i.pos = pos;
         };
-        try sh.write(1, out.written());
+        // A host program's stderr is unbuffered and its stdout leaves at exit, as a
+        // program's stdio does when stdout is no terminal.
         try sh.write(2, err.written());
+        try sh.write(1, out.written());
         sh.finish(status);
         assert(sh.frames.items.len <= index);
         return true;
