@@ -937,6 +937,14 @@ fn loopControl(sh: *Shell, argv: []const Bytes, kind: @FieldType(interp.Unwind, 
         }
         count = @intCast(@min(v, 1 << 20));
     }
+    if (args.len > 1) {
+        // bash's get_numeric_arg drops the rest of the line, as `exit` does.
+        fail(sh, name, "too many arguments", .{});
+        const ends = sh.env.mode_c and !sh.env.options.interactive;
+        sh.status = if (ends) 1 else 2;
+        sh.unwind = .{ .kind = if (ends) .exit else .discard };
+        return null;
+    }
     sh.status = 0;
     sh.unwind = .{ .kind = kind, .count = @min(count, sh.loops) };
     return null;

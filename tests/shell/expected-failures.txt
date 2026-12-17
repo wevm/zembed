@@ -1,6 +1,5 @@
 oils/alias/24 status,stdout
 oils/arg-parse/1 stdout
-oils/arg-parse/2 stdout
 oils/arith-context/6 status,stdout
 oils/arith-context/15 stdout
 oils/array/5 status,stdout
@@ -49,7 +48,6 @@ oils/glob/36 files
 oils/interactive/10 status,stdout,files
 oils/interactive/15 stdout
 oils/introspect/8 status,stdout
-oils/loop/17 stdout
 oils/nameref/26 status,stdout
 oils/nameref/29 stdout
 oils/paren-ambiguity/1 status,stdout
