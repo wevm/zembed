@@ -24,8 +24,6 @@ oils/ble-features/1 stdout
 oils/ble-features/2 stdout
 oils/ble-features/3 stdout
 oils/ble-features/4 stdout
-oils/ble-idioms/10 stdout
-oils/ble-idioms/12 stdout
 oils/ble-idioms/18 stdout
 oils/ble-idioms/22 stdout
 oils/ble-idioms/23 status,stdout
@@ -256,7 +254,6 @@ brush/compat/errors/68 stdout
 brush/compat/extended_tests/11 stdout
 brush/compat/extended_tests/15 stdout
 brush/compat/functions/9 status,stdout
-brush/compat/functions/10 status,stdout
 brush/compat/functions/15 status,stdout
 brush/compat/here/31 stdout
 brush/compat/here/57 stdout

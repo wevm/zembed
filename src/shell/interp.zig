@@ -3975,12 +3975,13 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(argv.len > 0);
         const name = argv[0];
+        // bash finds a function before it looks at a slash in the name (execute_cmd.c).
+        if (options.functions) if (sh.env.functions.get(name)) |f| return sh.callFunction(
+            index,
+            f,
+            argv,
+        );
         if (std.mem.findScalar(u8, name, '/') == null) {
-            if (options.functions) if (sh.env.functions.get(name)) |f| return sh.callFunction(
-                index,
-                f,
-                argv,
-            );
             const on = !completion.disabled(sh, name);
             if (options.builtins and on) if (builtins.find(name)) |b| {
                 sh.special_error = false;
