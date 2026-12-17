@@ -95,7 +95,7 @@ struct ActionSpec: Sendable {
 public struct Tool: Sendable {
   enum Kind: Sendable {
     case javascript(JavaScriptOptions)
-    case fs(root: String?, backend: (any Backend)?)
+    case fs(root: String?, backend: (any Backend)?, mounts: [(path: String, backend: any Backend)])
     case sh
     case py
     case network(Transport)
@@ -161,8 +161,15 @@ public struct Tool: Sendable {
       fields["limits"] = .object(limits)
       if let storageBytes = options.storageBytes { fields["storageBytes"] = .number(Double(storageBytes)) }
       return .object(fields)
-    case .fs(let root, let backend):
-      var fields: JsonObject = ["type": "fs", "backend": .bool(backend != nil)]
+    case .fs(let root, let backend, let mounts):
+      let given = backend.map { [$0] } ?? mounts.map(\.backend)
+      // A backend without its change calls is read-only, and the sandbox keeps its edits.
+      let readOnly = given.indices.filter { given[$0].isReadOnly }
+      var fields: JsonObject = [
+        "type": "fs", "backend": .bool(backend != nil),
+        "mounts": .array(mounts.map { .string($0.path) }),
+        "readOnly": .array(readOnly.map { .number(Double($0)) }),
+      ]
       if let root { fields["root"] = .string(root) }
       return .object(fields)
     case .sh: return ["type": "sh"]
@@ -200,10 +207,13 @@ public func javascript(_ options: JavaScriptOptions = JavaScriptOptions()) -> To
 }
 
 /// Private files, which guests reach as `tools.fs`. A `backend` replaces the private tree and
-/// appears at `root`, `/work` by default. Creation throws `unsupported` for a backend with a
-/// store and for a root without a backend.
-public func fs(root: String? = nil, backend: (any Backend)? = nil) -> Tool {
-  Tool(kind: .fs(root: root, backend: backend))
+/// appears at `root`, `/work` by default. Each of `mounts` shows a backend at its own absolute path beside the private
+/// `/work` tree: a path reaches its longest whole-segment match, a rename across mounts throws
+/// `HostError.crossDevice`, and removing or moving a mount point `HostError.busy`. Creation
+/// rejects `mounts` with `backend`, and a store with a writable mount.
+public func fs(root: String? = nil, backend: (any Backend)? = nil, mounts: [String: any Backend] = [:]) -> Tool {
+  let ordered = mounts.keys.sorted().map { (path: $0, backend: mounts[$0]!) }
+  return Tool(kind: .fs(root: root, backend: backend, mounts: ordered))
 }
 
 /// The shell, which runs scripts on the private files.

@@ -351,4 +351,38 @@ public struct Files: Sendable {
   public func link(_ existing: String, path: String) throws {
     try call("link", ["path": .string(existing), "dest": .string(path)])
   }
+
+  /// The edits to the read-only backend at `mount`, which the sandbox keeps in its private
+  /// tree. Throws `HostError.notFound` for a path that names no read-only mount, and
+  /// `HostError.denied` without a read grant on it.
+  public func changes(_ mount: String) throws -> Changes {
+    let reply = try call("changes", ["path": .string(mount)])
+    let names = { (key: String) in (reply[key]?.array ?? []).compactMap(\.string) }
+    var files: [String: [UInt8]] = [:]
+    for file in reply["files"]?.array ?? [] {
+      guard let path = file["path"]?.string, let data = Data(base64Encoded: file["data"]?.string ?? "")
+      else { throw HostError.storage }
+      files[path] = Array(data)
+    }
+    return Changes(
+      deleted: names("deleted"), directories: names("directories"), files: files,
+      version: handle.shared.host.mounts[mount]?.version)
+  }
+
+  /// Edits the read-only mount at `mount` as `changes` describes: removes each deleted path,
+  /// makes each directory, then writes each file. The backend never changes. Throws
+  /// `HostError.denied` without a write grant on the mount.
+  public func apply(_ mount: String, _ changes: Changes) throws {
+    try call(
+      "apply",
+      [
+        "path": .string(mount),
+        "files": .array(
+          changes.files.keys.sorted().map { path in
+            ["path": .string(path), "data": .string(Base64.encode(changes.files[path] ?? []))]
+          }),
+        "directories": .array(changes.directories.map { .string($0) }),
+        "deleted": .array(changes.deleted.map { .string($0) }),
+      ])
+  }
 }

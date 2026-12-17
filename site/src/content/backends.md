@@ -462,8 +462,8 @@ final class Memory: Backend, @unchecked Sendable {
   }
 
   func read(_ path: String) throws -> [UInt8] {
-    guard let item = self[path] else { throw BackendFailure.notFound }
-    guard let data = item else { throw BackendFailure.isDirectory }
+    guard let item = self[path] else { throw BackendError.notFound }
+    guard let data = item else { throw BackendError.isDirectory }
     return data
   }
 
@@ -488,18 +488,18 @@ final class Memory: Backend, @unchecked Sendable {
 
   func stat(_ path: String) throws -> BackendStat {
     if path == "/" { return BackendStat(kind: .directory) }
-    guard let item = self[path] else { throw BackendFailure.notFound }
+    guard let item = self[path] else { throw BackendError.notFound }
     guard let data = item else { return BackendStat(kind: .directory) }
     return BackendStat(kind: .file, size: UInt64(data.count))
   }
 
   func mkdir(_ path: String) throws {
-    if self[path] != nil { throw BackendFailure.exists }
+    if self[path] != nil { throw BackendError.exists }
     self[path] = .some(nil)
   }
 
   func remove(_ path: String) throws {
-    guard self[path] != nil else { throw BackendFailure.notFound }
+    guard self[path] != nil else { throw BackendError.notFound }
     self[path] = nil
   }
 

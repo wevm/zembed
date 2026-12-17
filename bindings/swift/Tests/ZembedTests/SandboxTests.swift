@@ -267,8 +267,8 @@ final class MemoryBackend: Backend, @unchecked Sendable {
   func read(_ path: String) throws -> [UInt8] {
     switch self[path] {
     case .some(.some(let data)): return data
-    case .some(.none): throw BackendFailure.isDirectory
-    case .none: throw BackendFailure.notFound
+    case .some(.none): throw BackendError.isDirectory
+    case .none: throw BackendError.notFound
     }
   }
   func write(_ path: String, _ data: [UInt8]) throws { set(path, data) }
@@ -286,7 +286,7 @@ final class MemoryBackend: Backend, @unchecked Sendable {
     switch self[path] {
     case .some(.some(let data)): return BackendStat(kind: .file, size: UInt64(data.count))
     case .some(.none): return BackendStat(kind: .directory)
-    case .none: throw BackendFailure.notFound
+    case .none: throw BackendError.notFound
     }
   }
   func mkdir(_ path: String) throws { lock.withLock { items[path] = .some(nil) } }

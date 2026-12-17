@@ -239,7 +239,10 @@ final class HostBox: @unchecked Sendable {
   let sync: [String: SyncHandler]
   let clock: Clock?
   let random: Random?
-  let backend: (any Backend)?
+  /// The fs tool's `backend`, or its mounts in order.
+  let backends: [any Backend]
+  /// Each backend by the guest path it shows at, for its `version`.
+  let mounts: [String: any Backend]
   /// The last synchronous reply, which the core copies before the next call.
   var reply: [UInt8] = []
 
@@ -252,10 +255,17 @@ final class HostBox: @unchecked Sendable {
     self.sync = sync
     clock = create.clock
     random = create.random
-    backend = create.tools.lazy.compactMap { tool -> (any Backend)? in
-      guard case .fs(_, let backend) = tool.kind else { return nil }
-      return backend
-    }.first
+    var backends: [any Backend] = []
+    var mounts: [String: any Backend] = [:]
+    for tool in create.tools {
+      guard case .fs(let root, let backend, let given) = tool.kind else { continue }
+      for (path, backend) in backend.map({ [(path: root ?? "/work", backend: $0)] }) ?? given {
+        backends.append(backend)
+        mounts[path] = backend
+      }
+    }
+    self.backends = backends
+    self.mounts = mounts
   }
 
   static func of(_ context: UnsafeMutableRawPointer?) -> HostBox {
@@ -279,14 +289,15 @@ final class HostBox: @unchecked Sendable {
         return true
       }
     }
-    if backend != nil {
+    if !backends.isEmpty {
       host.backend = { context, op, path, pathLength, arg, argLength, sink in
+        let box = HostBox.of(context)
         guard
-          let path = String(
+          let name = String(
             bytes: UnsafeBufferPointer(start: path, count: Int(pathLength)), encoding: .utf8)
-        else { return ZEMBED_BACKEND_STORAGE }
-        let arg = Array(UnsafeBufferPointer(start: arg, count: Int(argLength)))
-        return serve(HostBox.of(context).backend!, op, path, arg, sink)
+        else { return UInt32(ZEMBED_BACKEND_STORAGE) }
+        let bytes = arg.map { Array(UnsafeBufferPointer(start: $0, count: Int(argLength))) } ?? []
+        return serve(box.backends, op: op, path: name, arg: bytes, sink: sink)
       }
     }
     host.sync_tool = { context, name, input, reply in
