@@ -697,6 +697,9 @@ pub const Shell = struct {
     /// The builtin that ran met an error that ends a non-interactive POSIX shell even when
     /// its status is tested, if the builtin is a special one.
     special_error: bool = false,
+    /// The last builtin failed an assignment, bash's EX_BADASSIGN, which a forked stage
+    /// exits with as 260, that is 4.
+    bad_assign: bool = false,
     /// A builtin wrote to a standard output open only for reading.
     bad_write: bool = false,
     /// The command an arithmetic error names before the expression: `((` or `let`.
@@ -3347,6 +3350,18 @@ pub const Shell = struct {
         o.stop_bytes = bytes;
     }
 
+    /// The status of the stage that just ended. A forked builtin that failed an assignment
+    /// exits with EX_BADASSIGN, 260, which its parent reads as 4.
+    fn stageStatus(sh: *Shell, p: *const Pipeline) u8 {
+        assert(p.k > 0);
+        assert(p.k <= p.cmds.len);
+        const forked_simple = p.cmds[p.k - 1].kind == .simple and
+            !(p.k == p.cmds.len and sh.env.options.lastpipe);
+        const bad = sh.bad_assign and forked_simple and sh.status == 1;
+        sh.bad_assign = false;
+        return if (bad) 4 else sh.status;
+    }
+
     fn stepPipeline(sh: *Shell, index: u32) Error!void {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
@@ -3354,7 +3369,7 @@ pub const Shell = struct {
         // After the DEBUG trap of the next stage, the stage before it is already collected.
         if (p.k > 0 and !p.debugged) {
             if (p.out) |o| if (jobs.hold(sh, o)) return;
-            try p.statuses.append(sh.alloc(), sh.status);
+            try p.statuses.append(sh.alloc(), sh.stageStatus(p));
             assert(p.statuses.items.len > 0);
             if (p.input) |i| sh.brokenPipe(p, i);
             if (p.input) |i| sh.freeIn(i);
@@ -3414,6 +3429,7 @@ pub const Shell = struct {
             sh.env.fds[1] = .{ .out = o };
             if (cmd.next == .pipe_both) sh.env.fds[2] = .{ .out = o };
         }
+        sh.bad_assign = false;
         try sh.push(.{ .exec = .{ .cmd = cmd } });
     }
     fn execAt(sh: *Shell, index: u32) *Exec {

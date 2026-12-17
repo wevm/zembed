@@ -2185,6 +2185,7 @@ fn declareOne(
     const subscripted: ?u32 = if (std.mem.findScalar(u8, name, '[')) |k| @intCast(k) else null;
     if (subscripted != null and (eql(builtin, "export") or eql(builtin, "readonly"))) {
         fail(sh, builtin, "`{s}': not a valid identifier", .{name});
+        sh.bad_assign = eq != null;
         return 1;
     }
     const closed = if (subscripted) |open| subscriptEnd(name, open) == name.len else true;
