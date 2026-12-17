@@ -118,9 +118,7 @@ oils/var-ref/26 stdout,files
 oils/var-sub/1 stdout
 oils/var-sub-quote/31 status,stdout
 oils/var-sub-quote/38 status,stdout
-oils/vars-special/2 stdout,files
 oils/vars-special/4 stdout
-oils/vars-special/5 stdout
 oils/vars-special/15 stdout
 oils/whitespace/0 status
 oils/whitespace/1 stdout
