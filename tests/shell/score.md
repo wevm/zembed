@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8221/8244 (99.7%). Stderr also matches in 7875.
+Matches bash 5.3: 8223/8244 (99.7%). Stderr also matches in 7877.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -9,7 +9,7 @@ Matches bash 5.3: 8221/8244 (99.7%). Stderr also matches in 7875.
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | oils | 2722 | 2730 | 99.7% | 2553 |
-| brush | 3635 | 3645 | 99.7% | 3497 |
+| brush | 3637 | 3645 | 99.7% | 3499 |
 | agent | 736 | 736 | 100.0% | 734 |
 | utils | 1128 | 1133 | 99.5% | 1091 |
 
@@ -18,7 +18,7 @@ Matches bash 5.3: 8221/8244 (99.7%). Stderr also matches in 7875.
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
 | language | 6920 | 6937 | 99.7% | 6662 |
-| process | 343 | 347 | 98.8% | 324 |
+| process | 345 | 347 | 99.4% | 326 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | interactive | 521 | 522 | 99.8% | 457 |
 | external | 164 | 164 | 100.0% | 164 |
@@ -27,12 +27,11 @@ Matches bash 5.3: 8221/8244 (99.7%). Stderr also matches in 7875.
 
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| brush/compat/signals | 49 | 52 | 94.2% | 43 |
 | oils/glob | 36 | 39 | 92.3% | 36 |
 | brush/compat/redirection | 46 | 48 | 95.8% | 43 |
+| brush/compat/signals | 50 | 52 | 96.1% | 44 |
 | oils/builtin-read | 62 | 64 | 96.8% | 60 |
 | utils/fd/basic | 28 | 30 | 93.3% | 28 |
-| brush/compat/background_jobs | 20 | 21 | 95.2% | 20 |
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
 | brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
 | brush/compat/here | 86 | 87 | 98.8% | 72 |
@@ -77,6 +76,7 @@ Matches bash 5.3: 8221/8244 (99.7%). Stderr also matches in 7875.
 | brush/compat/arithmetic | 48 | 48 | 100.0% | 47 |
 | brush/compat/arrays | 54 | 54 | 100.0% | 52 |
 | brush/compat/assignments | 9 | 9 | 100.0% | 8 |
+| brush/compat/background_jobs | 21 | 21 | 100.0% | 21 |
 | brush/compat/basic | 17 | 17 | 100.0% | 16 |
 | brush/compat/builtins/alias | 40 | 40 | 100.0% | 40 |
 | brush/compat/builtins/bind | 9 | 9 | 100.0% | 9 |

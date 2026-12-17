@@ -96,6 +96,11 @@ pub const Proc = struct {
     input: []u8 = &.{},
     /// A foreground nested shell, whose command counted as a child when it started.
     foreground: bool = false,
+    /// It waits for a foreground job, which a trapped signal does not interrupt and whose
+    /// end decides whether an untrapped SIGINT ends the shell.
+    fg_wait: bool = false,
+    /// SIGINT reached it while it waited for a foreground job.
+    fg_int: bool = false,
     /// A coprocess's name, whose variables the shell unsets when it reaps the process.
     coproc_name: [max_coproc_name]u8 = undefined,
     coproc_len: u8 = 0,
@@ -245,16 +250,20 @@ pub fn spawn(sh: *Shell, cmds: []const syntax.Command) Error!?*Proc {
     return p;
 }
 
-/// Runs a nested shell under job control as a foreground job of its own, which the shell
-/// waits for, so a stop signal stops only the job and `fg` or `kill` reach it later.
-/// Returns false when the shell runs it in place: outside job control, or in a job.
+/// Runs a nested shell as a foreground job of its own, which the shell waits for, so a
+/// stop signal stops only the job and `fg` or `kill` reach it later, and a signal that
+/// ends the shell leaves it running. Returns false when the shell runs it in place: in a
+/// subshell, in a process that runs only this command, or in a job under job control.
 pub fn runForeground(sh: *Shell, cmd: *const syntax.Command, argv: []const Bytes) Error!bool {
     assert(argv.len > 0);
     assert(sh.frames.items.len <= interp.max_frames);
-    if (!sh.env.options.monitor) return false;
     const k = sh.kernel orelse return false;
     const self = sh.proc orelse return false;
-    if (self.pid != main_pid or sh.env.pid != main_pid) return false;
+    if (sh.env.options.monitor) {
+        if (self.pid != main_pid or sh.env.pid != main_pid) return false;
+    }
+    // A process that runs only this command becomes the nested shell, as bash execs it.
+    if (sh.env.pid != self.pid or sh.env.exec) return false;
     if (k.procs.items.len >= max_procs) return false;
     const a = sh.alloc();
     var run: std.ArrayList(u8) = .empty;
@@ -275,19 +284,40 @@ pub fn runForeground(sh: *Shell, cmd: *const syntax.Command, argv: []const Bytes
     p.pid = p.sh.env.pid;
     p.job = nextJob(k, sh.env.pid);
     p.sh.env.exec = true;
-    p.sh.env.pgid = p.pid;
+    if (sh.env.options.monitor) p.sh.env.pgid = p.pid;
     p.foreground = true;
-    if (sh.env.fds[0]) |in| p.sh.env.fds[0] = in;
+    try giveInput(sh, p);
+    // The shell ran the DEBUG trap and traced the command, which the job runs as given.
+    if (p.sh.env.traps[interp.trap_debug]) |t| gpa.free(t);
+    p.sh.env.traps[interp.trap_debug] = null;
+    p.sh.env.options.xtrace = false;
     p.sh.proc = p;
     try k.procs.append(gpa, p);
     errdefer _ = k.procs.pop();
     try p.sh.startJob(run.items, cmd.line);
+    self.fg_wait = true;
     self.targets.clearRetainingCapacity();
     try self.targets.append(gpa, p.pid);
     self.any = false;
     self.state = .wait;
     assert(p.pid > main_pid);
     return true;
+}
+
+/// Gives a foreground job the shell's standard input: a pipe it shares, or a copy of
+/// what is left of other input, which the command's redirection frees once it returns.
+fn giveInput(sh: *Shell, p: *Proc) Error!void {
+    assert(p.pid > main_pid);
+    assert(p.input.len == 0);
+    const open = sh.env.fds[0] orelse return;
+    if (open != .in or open.in.shared) {
+        p.sh.env.fds[0] = open;
+        return;
+    }
+    const in = open.in;
+    p.input = try sh.gpa.dupe(u8, in.data[@min(in.pos, in.data.len)..]);
+    p.stdin = .{ .data = p.input };
+    p.sh.env.fds[0] = .{ .in = &p.stdin };
 }
 
 /// Starts the command of a `>(cmd)` process substitution on `input`, which it then owns,
@@ -667,6 +697,12 @@ fn complete(k: *Kernel, p: *Proc, found: Found) void {
     assert(p.sh.env.pid >= main_pid);
     p.sh.now = @max(p.sh.now, found.end_ns);
     p.sh.status = found.status;
+    if (p.fg_int and found.status == 128 + 2) {
+        p.sh.signal = 2;
+        p.sig = 2;
+    }
+    p.fg_wait = false;
+    p.fg_int = false;
     // `wait` ran as a simple command, whose status PIPESTATUS holds once it returns.
     p.sh.pipestatus.clearRetainingCapacity();
     p.sh.pipestatus.append(p.sh.gpa, found.status) catch {};
@@ -937,13 +973,18 @@ fn deliver(p: *Proc, sig: u32) void {
     }
     if (trap == null and Shell.ignoredByDefault(sig)) return;
     if (trap == null and catchable and p.sh.asyncIgnores(sig)) return;
+    // bash's wait_for ends the shell on SIGINT only when the foreground job died of it.
+    if (trap == null and sig == 2 and p.state == .wait and p.fg_wait) {
+        p.fg_int = true;
+        return;
+    }
     p.sh.signal = sig;
     if (trap == null) {
         p.sig = sig;
         p.state = .run;
         return;
     }
-    if (p.state == .wait) {
+    if (p.state == .wait and !p.fg_wait) {
         p.targets.clearRetainingCapacity();
         p.sh.status = @intCast(128 + sig);
         p.state = .run;

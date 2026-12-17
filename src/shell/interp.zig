@@ -2480,7 +2480,7 @@ pub const Shell = struct {
             return false;
         };
         if (text.len == 0) return false;
-        try sh.pushTrap(text);
+        try sh.pushSignalTrap(text);
         return true;
     }
 
@@ -3076,6 +3076,16 @@ pub const Shell = struct {
         prog.pipestatus = try sh.gpa.dupe(u8, sh.pipestatus.items);
         sh.topFrame().kind.program.status = sh.status;
         assert(sh.topFrame().kind == .program);
+    }
+
+    /// Runs a signal's trap, whose lines count from 1, as bash's run_pending_traps parses
+    /// the text as a new string.
+    fn pushSignalTrap(sh: *Shell, text: Bytes) Error!void {
+        assert(text.len > 0);
+        try sh.pushTrap(text);
+        const prog = &sh.topFrame().kind.program;
+        prog.parser.lex.line = 1;
+        assert(prog.kind == .trap);
     }
 
     fn syntaxError(sh: *Shell, index: u32) Error!void {
@@ -4905,6 +4915,15 @@ pub const Shell = struct {
         sh.pop();
     }
 
+    /// Whether the command of `top` is `exec`, whose program takes the shell's place.
+    fn replaces(sh: *const Shell, top: *const Frame) bool {
+        assert(sh.frames.items.len > 0);
+        assert(sh.frames.items.len <= max_frames);
+        if (top.kind != .exec) return false;
+        const argv = top.kind.exec.argv orelse return false;
+        return argv.len > 0 and std.mem.eql(u8, argv[0], "exec");
+    }
+
     fn isShell(name: Bytes) bool {
         assert(name.len <= max_len);
         const base = if (std.mem.findScalarLast(u8, name, '/')) |s| name[s + 1 ..] else name;
@@ -5889,7 +5908,10 @@ pub const Shell = struct {
         );
         if (l.fail) |n| return sh.finish(n);
         const top = sh.topFrame();
-        if (top.kind == .exec) {
+        // Outside job control only `sh -c` runs apart, whose text the job runs as given.
+        const apart = (sh.env.options.monitor or (l.mode_c and isShell(invoked))) and
+            !sh.replaces(top);
+        if (top.kind == .exec and apart) {
             const argv = try sh.alloc().alloc(Bytes, args.len + 1);
             argv[0] = invoked;
             @memcpy(argv[1..], args);
@@ -6146,7 +6168,7 @@ pub const Shell = struct {
         if (sh.ignores(sig)) return;
         if (sh.env.traps[sig]) |text| {
             if (text.len == 0) return;
-            return sh.pushTrap(text);
+            return sh.pushSignalTrap(text);
         }
         if (jobs.stopSelf(sh, sig)) return;
         if (ignoredByDefault(sig) or sh.asyncIgnores(sig)) return;
