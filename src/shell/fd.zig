@@ -13,6 +13,8 @@ const interp = @import("interp.zig");
 const regex = @import("regex.zig");
 const walk = @import("walk.zig");
 const texts = @import("texts.zig");
+const lscolors = @import("lscolors.zig");
+const meta = @import("meta.zig");
 const Shell = interp.Shell;
 const Error = interp.Error;
 
@@ -44,6 +46,8 @@ const Options = struct {
     max_depth: bool = false,
     walk: walk.Options = .{ .own = ".fdignore", .dirs = true },
     extra: std.ArrayList(Bytes) = .empty,
+    /// `--color=always`. The shell's output is no terminal, so `auto` never colors.
+    color: bool = false,
 };
 
 const Size = struct { op: enum { at_least, at_most, exactly }, bytes: u64 };
@@ -157,6 +161,8 @@ fn valued(sh: *Shell, a: Allocator, o: *Options, name: Bytes, v: Bytes) Error!?u
         o.before = true;
     } else if (eql(u8, name, "strip-cwd-prefix")) {
         o.strip = !eql(u8, v, "never");
+    } else if (eql(u8, name, "color")) {
+        o.color = eql(u8, v, "always");
     }
     return null;
 }
@@ -733,6 +739,39 @@ fn display(a: Allocator, o: *const Options, h: Hit, implicit: bool) Allocator.Er
     return p;
 }
 
+/// Appends a result as fd's print_entry_colorized does: the parent in the directory style,
+/// the name in its own style, and a directory's trailing slash in the directory style.
+fn colored(
+    sh: *Shell,
+    out: *std.ArrayList(u8),
+    c: *const lscolors.Colors,
+    text: Bytes,
+    h: Hit,
+) Error!void {
+    assert(text.len > 0);
+    assert(out.items.len <= max_len);
+    const a = sh.alloc();
+    const shown = if (h.dir) text[0 .. text.len - 1] else text;
+    const cut = if (std.mem.findScalarLast(u8, shown, '/')) |k| k + 1 else 0;
+    const dir_style = c.directory() orelse lscolors.Style{};
+    if (cut > 0) {
+        try lscolors.prefix(a, out, dir_style);
+        try out.appendSlice(a, shown[0..cut]);
+        try lscolors.suffix(a, out, dir_style);
+    }
+    const l = sh.lstat(a, h.path);
+    const mode: u32 = if (l) |st| st.meta.mode else 0o100644;
+    const dangling = meta.isLink(mode) and sh.stat(a, h.path) == null;
+    const style = c.entry(shown[cut..], mode, dangling) orelse lscolors.Style{};
+    try lscolors.prefix(a, out, style);
+    try out.appendSlice(a, shown[cut..]);
+    try lscolors.suffix(a, out, style);
+    if (!h.dir) return;
+    try lscolors.prefix(a, out, dir_style);
+    try out.appendSlice(a, text[text.len - 1 ..]);
+    try lscolors.suffix(a, out, dir_style);
+}
+
 fn checkPatterns(sh: *Shell, o: *const Options) ?u8 {
     assert(sh.frames.items.len <= interp.max_frames);
     assert(sh.timeout_count <= interp.max_timeouts);
@@ -912,7 +951,16 @@ fn finish(sh: *Shell, a: Allocator, o: *const Options, hits: []const Hit, implic
         return execEach(sh, a, o, paths.items);
     }
     var out: std.ArrayList(u8) = .empty;
+    const colors: ?lscolors.Colors = if (o.color) try lscolors.Colors.parse(
+        a,
+        sh.scalar("LS_COLORS") orelse lscolors.fd_default,
+    ) else null;
     for (hits) |h| {
+        if (o.format == null and !o.absolute) if (colors) |c| {
+            try colored(sh, &out, &c, try display(a, o, h, implicit), h);
+            try out.append(a, if (o.print0) 0 else '\n');
+            continue;
+        };
         if (o.format) |f| {
             try out.appendSlice(a, try formatted(a, f, h.path));
         } else if (o.absolute) {
