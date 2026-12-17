@@ -5,12 +5,10 @@ oils/builtin-read/48 stdout
 oils/builtin-read/63 stdout
 oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files
-oils/divergence/3 stdout
 oils/glob/32 stdout,files
 oils/glob/35 files
 oils/glob/36 files
 oils/introspect/8 status,stdout
-oils/pipeline/22 stdout
 oils/sh-usage/16 stdout,files
 brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang

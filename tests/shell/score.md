@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8200/8244 (99.4%). Stderr also matches in 7856.
+Matches bash 5.3: 8202/8244 (99.4%). Stderr also matches in 7858.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,7 +8,7 @@ Matches bash 5.3: 8200/8244 (99.4%). Stderr also matches in 7856.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2716 | 2730 | 99.4% | 2548 |
+| oils | 2718 | 2730 | 99.5% | 2550 |
 | brush | 3626 | 3645 | 99.4% | 3489 |
 | agent | 735 | 736 | 99.8% | 733 |
 | utils | 1123 | 1133 | 99.1% | 1086 |
@@ -17,7 +17,7 @@ Matches bash 5.3: 8200/8244 (99.4%). Stderr also matches in 7856.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6905 | 6937 | 99.5% | 6648 |
+| language | 6907 | 6937 | 99.5% | 6650 |
 | process | 338 | 347 | 97.4% | 320 |
 | interactive | 520 | 522 | 99.6% | 456 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -46,9 +46,7 @@ Matches bash 5.3: 8200/8244 (99.4%). Stderr also matches in 7856.
 | brush/compat/pipeline | 22 | 23 | 95.6% | 21 |
 | oils/builtin-bash | 12 | 13 | 92.3% | 12 |
 | oils/builtin-completion | 50 | 51 | 98.0% | 47 |
-| oils/divergence | 3 | 4 | 75.0% | 3 |
 | oils/introspect | 12 | 13 | 92.3% | 12 |
-| oils/pipeline | 25 | 26 | 96.1% | 25 |
 | oils/sh-usage | 22 | 23 | 95.6% | 16 |
 | utils/base64/basic | 15 | 16 | 93.7% | 15 |
 | utils/expr/gen | 5 | 6 | 83.3% | 0 |
@@ -249,6 +247,7 @@ Matches bash 5.3: 8200/8244 (99.4%). Stderr also matches in 7856.
 | oils/command_ | 16 | 16 | 100.0% | 16 |
 | oils/comments | 2 | 2 | 100.0% | 2 |
 | oils/dbracket | 49 | 49 | 100.0% | 41 |
+| oils/divergence | 4 | 4 | 100.0% | 4 |
 | oils/dparen | 15 | 15 | 100.0% | 15 |
 | oils/empty-bodies | 3 | 3 | 100.0% | 3 |
 | oils/errexit | 36 | 36 | 100.0% | 34 |
@@ -277,6 +276,7 @@ Matches bash 5.3: 8200/8244 (99.4%). Stderr also matches in 7856.
 | oils/osh-bugs | 4 | 4 | 100.0% | 1 |
 | oils/paren-ambiguity | 9 | 9 | 100.0% | 6 |
 | oils/parse-errors | 27 | 27 | 100.0% | 23 |
+| oils/pipeline | 26 | 26 | 100.0% | 26 |
 | oils/posix | 14 | 14 | 100.0% | 14 |
 | oils/print-source-code | 4 | 4 | 100.0% | 4 |
 | oils/process-sub | 9 | 9 | 100.0% | 8 |

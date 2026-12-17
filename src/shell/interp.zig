@@ -3590,11 +3590,20 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         if (std.mem.eql(u8, path, "/dev/null")) return "";
         if (std.mem.startsWith(u8, path, "/proc/")) return procfs.read(sh, a, path);
-        // An endless device reads as its first MiB, which every bounded reader stops within.
-        if (std.mem.eql(u8, path, "/dev/zero")) {
-            const zeros = a.alloc(u8, 1 << 20) catch |e| return e;
-            @memset(zeros, 0);
-            return zeros;
+        // An endless device reads as a little more than a pipe holds, which every bounded
+        // reader stops within and which raises SIGPIPE in a writer whose reader stops.
+        const random = std.mem.eql(u8, path, "/dev/urandom") or
+            std.mem.eql(u8, path, "/dev/random");
+        if (random or std.mem.eql(u8, path, "/dev/zero")) {
+            const bytes = a.alloc(u8, pipe_limit + 4096) catch |e| return e;
+            @memset(bytes, 0);
+            // The random devices give fixed bytes, since no golden holds what they read.
+            var state: u32 = 0x5eed;
+            if (random) for (bytes) |*b| {
+                state = state *% 1103515245 +% 12345;
+                b.* = @truncate(state >> 16);
+            };
+            return bytes;
         }
         if (devFd(path)) |fd| {
             if (fd >= max_fd) return error.NotFound;
@@ -4618,6 +4627,11 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         sh.status = status;
+        // SIGPIPE ends a program the shell forked, not the shell, which reads its status.
+        if (sh.signal == 13 and sh.forkedProgram() != null) {
+            sh.signal = 0;
+            sh.status = 141;
+        }
         sh.pop();
     }
 
