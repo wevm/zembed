@@ -938,6 +938,10 @@ fn lnOne(sh: *Shell, o: *const LnOptions, target: Bytes, name: Bytes) Error!u8 {
             .{target},
         );
     }
+    // GNU ln refuses to replace a file with a hard link to itself.
+    if (!o.symbolic) if (sh.stat(a, name)) |d| if (sameEntry(sh, target, d.path)) {
+        return fail(sh, "ln", 1, "'{s}' and '{s}' are the same file", .{ target, name });
+    };
     if (sh.lstat(a, name)) |l| {
         if (!o.force) return fail(
             sh,
@@ -963,6 +967,14 @@ fn lnOne(sh: *Shell, o: *const LnOptions, target: Bytes, name: Bytes) Error!u8 {
         .{ name, if (o.symbolic) "->" else "=>", stored },
     );
     return 0;
+}
+
+/// Whether `path`, followed through links, is the file at `resolved`.
+fn sameEntry(sh: *Shell, path: Bytes, resolved: Bytes) bool {
+    assert(path.len <= max_len);
+    assert(resolved.len <= max_len);
+    const st = sh.stat(sh.alloc(), path) orelse return false;
+    return eql(st.path, resolved);
 }
 
 /// `ln -r`: the target as a path from the link's directory.
