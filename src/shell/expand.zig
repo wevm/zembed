@@ -1522,26 +1522,142 @@ fn replacement(e: *Expander, p: ParamTask, matched: Bytes, o: *std.ArrayList(u8)
     }
 }
 
+/// The fixed length in characters of a pattern, or null when it can match more than one
+/// length, as bash's umatchlen counts it. Its bracket scan takes the byte after `[` whole,
+/// so `[^]]` counts two characters and pattern substitution then matches nothing.
+fn fixedLen(f: *const Field, bytes_mode: bool) ?u32 {
+    assert(f.bytes.items.len == f.flags.items.len);
+    const t = f.bytes.items;
+    assert(t.len <= max_len);
+    var n: u32 = 0;
+    var i: u32 = 0;
+    while (i < t.len) {
+        const c = t[i];
+        const bare = f.flags.items[i] & quoted == 0;
+        const paren = i + 1 < t.len and t[i + 1] == '(';
+        i += 1;
+        if (!bare) {
+            if (bytes_mode or c & 0xc0 != 0x80) n += 1;
+            continue;
+        }
+        switch (c) {
+            '*' => return null,
+            '\\' => {
+                if (i < t.len) i += 1;
+                n += 1;
+            },
+            '?', '+', '!', '@' => if (paren) return null else {
+                n += 1;
+            },
+            '[' => {
+                const end = bracketEnd(f, i) orelse return n + @as(u32, @intCast(t.len - i + 1));
+                i = end;
+                n += 1;
+            },
+            else => if (bytes_mode or c & 0xc0 != 0x80) {
+                n += 1;
+            },
+        }
+    }
+    return n;
+}
+
+/// Where bash's umatchlen finds the `]` of a bracket that opens before `t[from]`, past it.
+/// It takes the first byte whole and steps over `[:class:]`, `[.sym.]` and `[=eq=]`.
+fn bracketEnd(f: *const Field, from: u32) ?u32 {
+    const t = f.bytes.items;
+    assert(from <= t.len);
+    assert(t.len <= max_len);
+    var open: u8 = 0;
+    var i = from;
+    while (i < t.len) {
+        const c = t[i];
+        const next: u8 = if (i + 1 < t.len) t[i + 1] else 0;
+        i += 1;
+        if (f.flags.items[i - 1] & quoted != 0) continue;
+        // A backslash quotes the byte after it, as bash's `\c` in the pattern does.
+        if (c == '\\') {
+            i += 1;
+            continue;
+        }
+        if (i > from + 1 and c == ']' and open == 0) return i;
+        if (open == 0 and c == '[' and (next == ':' or next == '.' or next == '=')) {
+            open = next;
+            i += 1;
+            // A `]` right after `[.` or `[=` belongs to the symbol.
+            if (next != ':' and i < t.len and t[i] == ']') i += 1;
+        } else if (open != 0 and c == open and next == ']') {
+            open = 0;
+            i += 1;
+        }
+    }
+    return null;
+}
+
+/// The end of a match at `from`: the longest, or for a fixed length only that length.
+fn matchEnd(e: *Expander, pat: glob.Pattern, s: Bytes, from: u32, fixed: ?u32) Error!?u32 {
+    assert(from <= s.len);
+    assert(s.len <= max_len);
+    const nocase = e.sh.env.options.nocasematch;
+    const n = fixed orelse return longestAt(e.a, pat, s, from, nocase);
+    const end = advanceChars(s, from, n, pat.bytes) orelse return null;
+    var ends: std.ArrayList(u32) = .empty;
+    try glob.endsOf(e.a, pat, s, from, nocase, &ends);
+    return if (std.mem.findScalar(u32, ends.items, end) != null) end else null;
+}
+
+/// The index `n` characters before the end of `s`, or null before its start.
+fn backChars(s: Bytes, n: u32, bytes_mode: bool) ?u32 {
+    assert(s.len <= max_len);
+    var i: u32 = @intCast(s.len);
+    for (0..n) |_| {
+        if (i == 0) return null;
+        i -= 1;
+        while (!bytes_mode and i > 0 and s[i] & 0xc0 == 0x80) i -= 1;
+    }
+    assert(i <= s.len);
+    return i;
+}
+
+/// The index `n` characters after `from` in `s`, or null past its end.
+fn advanceChars(s: Bytes, from: u32, n: u32, bytes_mode: bool) ?u32 {
+    assert(from <= s.len);
+    assert(s.len <= max_len);
+    var i = from;
+    for (0..n) |_| {
+        if (i >= s.len) return null;
+        const len: u32 = if (bytes_mode) 1 else std.unicode.utf8ByteSequenceLength(s[i]) catch 1;
+        i = @min(i + len, @as(u32, @intCast(s.len)));
+    }
+    return i;
+}
+
 fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes {
     assert(e.tasks.items.len <= max_tasks);
     assert(s.len <= max_len);
     const op = p.spec.op;
     const anchor: u8 = if (op.len == 2) op[1] else 0;
     var o: std.ArrayList(u8) = .empty;
-    const empty_pat = (try bld(e, p.tmp).joined(e.a)).bytes.items.len == 0;
+    const pat_field = try bld(e, p.tmp).joined(e.a);
+    const empty_pat = pat_field.bytes.items.len == 0;
     if (empty_pat and anchor != '#' and anchor != '%') return s;
+    const fixed = fixedLen(&pat_field, pat.bytes);
     // bash's pattern substitution honours nocasematch, where # and % do not.
     const nocase = e.sh.env.options.nocasematch;
     if (anchor == '#') {
-        const end = try longestAt(e.a, pat, s, 0, nocase) orelse return s;
+        const end = try matchEnd(e, pat, s, 0, fixed) orelse return s;
         try replacement(e, p, s[0..end], &o);
         try o.appendSlice(e.a, s[end..]);
         return o.items;
     }
     if (anchor == '%') {
-        var k: u32 = 0;
+        // A fixed length tests only the suffix of that length, as bash's MATCH_END does.
+        var k: u32 = if (fixed) |n| backChars(s, n, pat.bytes) orelse return s else 0;
         while (k <= s.len) : (k += 1) {
-            if (!try matchesFrom(e.a, pat, s, k, nocase)) continue;
+            if (!try matchesFrom(e.a, pat, s, k, nocase)) {
+                if (fixed != null) return s;
+                continue;
+            }
             try o.appendSlice(e.a, s[0..k]);
             try replacement(e, p, s[k..], &o);
             return o.items;
@@ -1556,7 +1672,7 @@ fn replace(e: *Expander, p: ParamTask, pat: glob.Pattern, s: Bytes) Error!Bytes 
     var i: u32 = 0;
     var done = false;
     while (i < s.len) {
-        const end = if (done) null else try longestAt(e.a, pat, s, i, nocase);
+        const end = if (done) null else try matchEnd(e, pat, s, i, fixed);
         if (end == null or end.? == i) {
             try o.append(e.a, s[i]);
             assert(o.items.len > 0);

@@ -13,7 +13,6 @@ oils/introspect/8 status,stdout
 oils/pipeline/22 stdout
 oils/redirect/27 stdout,files
 oils/sh-usage/16 stdout,files
-oils/var-op-patsub/23 stdout
 brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang
 brush/compat/builtins/command/9 status,stdout
