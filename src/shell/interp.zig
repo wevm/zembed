@@ -5030,6 +5030,8 @@ pub const Shell = struct {
             sh.env.ppid = saved.ppid;
         }
         try sh.freshEnv(l.name, l.rest, l.options, l.mode_c);
+        // A new shell process starts with $? at 0, so an empty program exits 0.
+        sh.status = 0;
         sh.env.script = l.script;
         try sh.pushProgram(l.src, .main);
         sh.feedProgram(l);

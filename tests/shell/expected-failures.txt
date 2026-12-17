@@ -54,7 +54,6 @@ oils/nameref/26 status,stdout
 oils/nameref/29 stdout
 oils/paren-ambiguity/1 status,stdout
 oils/paren-ambiguity/8 status,stdout
-oils/parse-errors/1 stdout
 oils/parse-errors/22 stdout
 oils/pipeline/10 stdout
 oils/pipeline/22 stdout
@@ -89,9 +88,6 @@ oils/var-ref/26 stdout,files
 oils/var-sub/1 stdout
 oils/vars-special/4 stdout
 oils/vars-special/15 stdout
-oils/whitespace/0 status
-oils/whitespace/1 stdout
-oils/whitespace/3 status
 brush/brush/completion/0 stdout
 brush/brush/completion/1 status,stdout
 brush/brush/external_commands/10 status,stdout
