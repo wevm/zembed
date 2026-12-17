@@ -539,6 +539,14 @@ fn words(out: *Writer, row: Bytes, kind: Bytes, od: bool) c.Error!void {
             'x' => try out.print(" {x:0>[1]}", .{ n, size * 2 }),
             'o' => try out.print(" {o:0>[1]}", .{ n, (size * 8 + 2) / 3 }),
             'u' => try out.print(" {d: >[1]}", .{ n, @max(3, size * 5 / 2) }),
+            'd' => {
+                // The field's top bit is its sign, as GNU od reads a signed type.
+                const shift: u5 = @intCast(32 - size * 8);
+                const v: i32 = @as(i32, @bitCast(n << shift)) >> shift;
+                var text: [12]u8 = undefined;
+                const digits = std.fmt.bufPrint(&text, "{d}", .{v}) catch unreachable;
+                try out.print(" {s: >[1]}", .{ digits, if (size == 1) 4 else size * 5 / 2 + 1 });
+            },
             else => unreachable,
         }
     }
@@ -571,6 +579,7 @@ fn fieldOf(kind: Bytes) struct { size: u32, width: u32 } {
     const width: u32 = switch (kind[0]) {
         'x' => size * 2,
         'o' => (size * 8 + 2) / 3,
+        'd' => if (size == 1) 4 else size * 5 / 2 + 1,
         else => @max(3, size * 5 / 2),
     };
     return .{ .size = size, .width = width };
@@ -627,9 +636,18 @@ fn kindOf(od: bool, flag: u8, args: *Flags) c.Error!Bytes {
     };
     if (!od or eq(k, "c")) return k;
     if (k.len != 2) return error.Unsupported;
-    if (std.mem.findScalar(u8, "xou", k[0]) == null) return error.Unsupported;
+    if (std.mem.findScalar(u8, "xoud", k[0]) == null) return error.Unsupported;
     if (std.mem.findScalar(u8, "124", k[1]) == null) return error.Unsupported;
     return k;
+}
+
+/// The bytes of one od line that -w names. Several formats keep GNU od's 16-byte block.
+fn lineWidth(args: *Flags) c.Error!u32 {
+    assert(args.args.len <= max_len);
+    const width = try number(try args.value());
+    if (width == 0 or width > 256) return error.Unsupported;
+    assert(width <= 256);
+    return width;
 }
 
 fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
@@ -643,9 +661,12 @@ fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
     var verbose = false;
     var skip: u32 = 0;
     var length: u32 = std.math.maxInt(u32);
+    var width: u32 = 16;
     while (try args.next(.{})) |flag| {
         if (flag == 'v') {
             verbose = true;
+        } else if (od and flag == 'w') {
+            width = try lineWidth(args);
         } else if (flag == (if (od) @as(u8, 'j') else 's')) {
             skip = try number(try args.value());
         } else if (flag == (if (od) @as(u8, 'N') else 'n')) {
@@ -666,6 +687,7 @@ fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
             count += 1;
         }
     }
+    if (width != 16 and count > 1) return error.Unsupported;
     const ctx = context orelse return 0;
     if (!od and length == 0) return 0;
     if (skip > ctx.stdin.len and od) {
@@ -675,9 +697,9 @@ fn dump(od: bool, args: *Flags, context: ?c.Context) c.Error!u8 {
     const end: u32 = @intCast(@min(ctx.stdin.len, skip +| length));
     var pos = skip;
     var repeat = false;
-    while (pos < end) : (pos +|= 16) {
-        const row = ctx.stdin[pos..@min(pos +| 16, end)];
-        if (!verbose and pos != skip and eq(row, ctx.stdin[pos - 16 .. pos])) {
+    while (pos < end) : (pos +|= width) {
+        const row = ctx.stdin[pos..@min(pos +| width, end)];
+        if (!verbose and pos != skip and eq(row, ctx.stdin[pos - width .. pos])) {
             if (!repeat) try ctx.out.writeAll("*\n");
             repeat = true;
             continue;
