@@ -38,7 +38,7 @@ const Word = syntax.Word;
 pub const Error = expand.Error;
 
 /// The most open descriptors. Descriptors 10 and above hold `{name}>` and `exec N>`.
-pub const max_fd = 64;
+pub const max_fd = 256;
 /// The deepest stack of frames: nested calls, substitutions and compound commands.
 pub const max_frames = 4096;
 
@@ -3204,7 +3204,9 @@ pub const Shell = struct {
         } else true;
         // Digits past the int range name no descriptor (redir.c sets the target to -1).
         const from = std.fmt.parseInt(u32, digits, 10) catch if (all_digits) max_fd else {
-            if (r.op == .dup_out and r.fd == null) return sh.openPath(index, 1, .both, word);
+            // redir.c sends `>&FILE` and `1>&FILE` to r_err_and_out, as `&>FILE` does.
+            const stdout = r.fd_var == null and (r.fd orelse 1) == 1;
+            if (r.op == .dup_out and stdout) return sh.openPath(index, 1, .both, word);
             sh.report("{s}: ambiguous redirect", .{r.target.raw});
             return error.Redirect;
         };

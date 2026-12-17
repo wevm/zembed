@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 7857/8246 (95.2%). Stderr also matches in 7511.
+Matches bash 5.3: 7866/8246 (95.3%). Stderr also matches in 7520.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 7857/8246 (95.2%). Stderr also matches in 7511.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2562 | 2732 | 93.7% | 2400 |
-| brush | 3470 | 3645 | 95.1% | 3326 |
+| oils | 2564 | 2732 | 93.8% | 2402 |
+| brush | 3477 | 3645 | 95.3% | 3333 |
 | agent | 729 | 736 | 99.0% | 727 |
 | utils | 1096 | 1133 | 96.7% | 1058 |
 
@@ -17,9 +17,9 @@ Matches bash 5.3: 7857/8246 (95.2%). Stderr also matches in 7511.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6633 | 6937 | 95.6% | 6369 |
+| language | 6640 | 6937 | 95.7% | 6376 |
 | process | 311 | 347 | 89.6% | 295 |
-| interactive | 490 | 524 | 93.5% | 429 |
+| interactive | 492 | 524 | 93.8% | 431 |
 | filesystem | 264 | 274 | 96.3% | 259 |
 | external | 159 | 164 | 96.9% | 159 |
 
@@ -30,7 +30,6 @@ Matches bash 5.3: 7857/8246 (95.2%). Stderr also matches in 7511.
 | brush/compat/signals | 38 | 52 | 73.0% | 34 |
 | utils/rg/basic | 31 | 37 | 83.7% | 31 |
 | agent/procs | 60 | 65 | 92.3% | 60 |
-| brush/compat/arguments | 93 | 98 | 94.8% | 87 |
 | brush/compat/builtins/compgen | 69 | 74 | 93.2% | 68 |
 | brush/compat/builtins/declare | 151 | 156 | 96.7% | 151 |
 | brush/compat/errors | 77 | 82 | 93.9% | 73 |
@@ -41,7 +40,6 @@ Matches bash 5.3: 7857/8246 (95.2%). Stderr also matches in 7511.
 | brush/brush/help | 0 | 4 | 0.0% | 0 |
 | brush/compat/callstack | 45 | 49 | 91.8% | 44 |
 | brush/compat/interactive | 8 | 12 | 66.6% | 8 |
-| brush/compat/nameref | 226 | 230 | 98.2% | 224 |
 | oils/ble-unset | 1 | 5 | 20.0% | 1 |
 | oils/builtin-eval-source | 19 | 23 | 82.6% | 15 |
 | oils/builtin-process | 20 | 24 | 83.3% | 19 |
@@ -51,7 +49,6 @@ Matches bash 5.3: 7857/8246 (95.2%). Stderr also matches in 7511.
 | oils/errexit-osh | 31 | 35 | 88.5% | 27 |
 | oils/glob | 35 | 39 | 89.7% | 35 |
 | oils/here-doc | 32 | 36 | 88.8% | 31 |
-| oils/redirect | 35 | 39 | 89.7% | 29 |
 | oils/vars-special | 36 | 40 | 90.0% | 35 |
 | brush/compat/builtins/cd | 14 | 17 | 82.3% | 13 |
 | brush/compat/builtins/exit | 15 | 18 | 83.3% | 14 |
@@ -80,9 +77,9 @@ Matches bash 5.3: 7857/8246 (95.2%). Stderr also matches in 7511.
 | oils/whitespace | 2 | 5 | 40.0% | 2 |
 | utils/sed/regex | 15 | 18 | 83.3% | 15 |
 | agent/text | 51 | 53 | 96.2% | 51 |
-| brush/brush/cli | 42 | 44 | 95.4% | 31 |
 | brush/brush/completion | 0 | 2 | 0.0% | 0 |
 | brush/brush/external_commands | 15 | 17 | 88.2% | 13 |
+| brush/compat/arguments | 96 | 98 | 97.9% | 90 |
 | brush/compat/arithmetic | 46 | 48 | 95.8% | 45 |
 | brush/compat/arrays | 52 | 54 | 96.2% | 50 |
 | brush/compat/background_jobs | 19 | 21 | 90.4% | 19 |
@@ -100,6 +97,7 @@ Matches bash 5.3: 7857/8246 (95.2%). Stderr also matches in 7511.
 | brush/compat/compound_cmds/coproc | 49 | 51 | 96.0% | 49 |
 | brush/compat/extended_tests | 80 | 82 | 97.5% | 62 |
 | brush/compat/line_continuation | 5 | 7 | 71.4% | 5 |
+| brush/compat/nameref | 228 | 230 | 99.1% | 226 |
 | brush/compat/options/functrace | 22 | 24 | 91.6% | 22 |
 | brush/compat/options/shopt-login_shell | 1 | 3 | 33.3% | 1 |
 | brush/compat/pipeline | 21 | 23 | 91.3% | 21 |
@@ -127,6 +125,7 @@ Matches bash 5.3: 7857/8246 (95.2%). Stderr also matches in 7511.
 | oils/parse-errors | 25 | 27 | 92.5% | 21 |
 | oils/pipeline | 24 | 26 | 92.3% | 24 |
 | oils/quote | 33 | 35 | 94.2% | 32 |
+| oils/redirect | 37 | 39 | 94.8% | 31 |
 | oils/regex | 35 | 37 | 94.5% | 31 |
 | oils/sh-usage | 21 | 23 | 91.3% | 15 |
 | oils/temp-binding | 2 | 4 | 50.0% | 2 |
@@ -224,6 +223,7 @@ Matches bash 5.3: 7857/8246 (95.2%). Stderr also matches in 7511.
 | agent/vars-quotes | 22 | 22 | 100.0% | 22 |
 | agent/view | 62 | 62 | 100.0% | 62 |
 | brush/brush/brushctl | 8 | 8 | 100.0% | 8 |
+| brush/brush/cli | 44 | 44 | 100.0% | 33 |
 | brush/brush/command_substitution | 17 | 17 | 100.0% | 17 |
 | brush/brush/here_documents | 11 | 11 | 100.0% | 11 |
 | brush/brush/pipelines | 24 | 24 | 100.0% | 24 |

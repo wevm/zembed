@@ -126,10 +126,8 @@ oils/quote/33 stdout
 oils/redir-order/2 stdout,files
 oils/redir-order/3 stdout,files
 oils/redir-order/4 stdout
-oils/redirect/8 stdout,files
 oils/redirect/27 stdout,files
 oils/redirect/30 files
-oils/redirect/32 status,stdout
 oils/regex/16 stdout
 oils/regex/31 stdout
 oils/sh-options/9 stdout
