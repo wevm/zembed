@@ -219,7 +219,7 @@ pub fn spawn(sh: *Shell, cmds: []const syntax.Command) Error!?*Proc {
     if (!sh.env.options.monitor) {
         // An asynchronous list ignores SIGINT and SIGQUIT without job control.
         p.sh.env.async_ignored |= (1 << 2) | (1 << 3);
-    }
+    } else p.sh.env.pgid = p.pid;
     p.sh.proc = p;
     try k.procs.append(gpa, p);
     errdefer _ = k.procs.pop();
@@ -259,6 +259,7 @@ pub fn runForeground(sh: *Shell, cmd: *const syntax.Command, argv: []const Bytes
     p.pid = p.sh.env.pid;
     p.job = nextJob(k, sh.env.pid);
     p.sh.env.exec = true;
+    p.sh.env.pgid = p.pid;
     p.foreground = true;
     if (sh.env.fds[0]) |in| p.sh.env.fds[0] = in;
     p.sh.proc = p;

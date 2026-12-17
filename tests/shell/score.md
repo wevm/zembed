@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8192/8244 (99.3%). Stderr also matches in 7849.
+Matches bash 5.3: 8200/8244 (99.4%). Stderr also matches in 7856.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 8192/8244 (99.3%). Stderr also matches in 7849.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2714 | 2730 | 99.4% | 2547 |
-| brush | 3620 | 3645 | 99.3% | 3483 |
+| oils | 2716 | 2730 | 99.4% | 2548 |
+| brush | 3626 | 3645 | 99.4% | 3489 |
 | agent | 735 | 736 | 99.8% | 733 |
 | utils | 1123 | 1133 | 99.1% | 1086 |
 
@@ -17,8 +17,8 @@ Matches bash 5.3: 8192/8244 (99.3%). Stderr also matches in 7849.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6904 | 6937 | 99.5% | 6647 |
-| process | 331 | 347 | 95.3% | 314 |
+| language | 6905 | 6937 | 99.5% | 6648 |
+| process | 338 | 347 | 97.4% | 320 |
 | interactive | 520 | 522 | 99.6% | 456 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | external | 164 | 164 | 100.0% | 164 |
@@ -27,7 +27,7 @@ Matches bash 5.3: 8192/8244 (99.3%). Stderr also matches in 7849.
 
 | File | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| brush/compat/signals | 41 | 52 | 78.8% | 36 |
+| brush/compat/signals | 45 | 52 | 86.5% | 40 |
 | oils/builtin-read | 61 | 64 | 95.3% | 59 |
 | oils/glob | 36 | 39 | 92.3% | 36 |
 | utils/fd/basic | 27 | 30 | 90.0% | 27 |
@@ -39,21 +39,17 @@ Matches bash 5.3: 8192/8244 (99.3%). Stderr also matches in 7849.
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
 | brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
 | brush/compat/builtins/export | 44 | 45 | 97.7% | 44 |
-| brush/compat/builtins/jobs | 16 | 17 | 94.1% | 15 |
 | brush/compat/builtins/pwd | 7 | 8 | 87.5% | 7 |
 | brush/compat/errors | 81 | 82 | 98.7% | 77 |
 | brush/compat/here | 86 | 87 | 98.8% | 72 |
 | brush/compat/path_search | 15 | 16 | 93.7% | 15 |
 | brush/compat/pipeline | 22 | 23 | 95.6% | 21 |
-| brush/compat/process | 0 | 1 | 0.0% | 0 |
 | oils/builtin-bash | 12 | 13 | 92.3% | 12 |
 | oils/builtin-completion | 50 | 51 | 98.0% | 47 |
 | oils/divergence | 3 | 4 | 75.0% | 3 |
 | oils/introspect | 12 | 13 | 92.3% | 12 |
 | oils/pipeline | 25 | 26 | 96.1% | 25 |
-| oils/redirect | 38 | 39 | 97.4% | 32 |
 | oils/sh-usage | 22 | 23 | 95.6% | 16 |
-| oils/var-op-patsub | 27 | 28 | 96.4% | 27 |
 | utils/base64/basic | 15 | 16 | 93.7% | 15 |
 | utils/expr/gen | 5 | 6 | 83.3% | 0 |
 | utils/sed/fuzz | 2 | 3 | 66.6% | 0 |
@@ -113,6 +109,7 @@ Matches bash 5.3: 8192/8244 (99.3%). Stderr also matches in 7849.
 | brush/compat/builtins/hash | 22 | 22 | 100.0% | 22 |
 | brush/compat/builtins/help | 5 | 5 | 100.0% | 5 |
 | brush/compat/builtins/history | 67 | 67 | 100.0% | 62 |
+| brush/compat/builtins/jobs | 17 | 17 | 100.0% | 16 |
 | brush/compat/builtins/kill | 35 | 35 | 100.0% | 32 |
 | brush/compat/builtins/let | 7 | 7 | 100.0% | 7 |
 | brush/compat/builtins/local | 4 | 4 | 100.0% | 4 |
@@ -180,6 +177,7 @@ Matches bash 5.3: 8192/8244 (99.3%). Stderr also matches in 7849.
 | brush/compat/patterns/filename_expansion | 46 | 46 | 100.0% | 45 |
 | brush/compat/patterns/patterns | 18 | 18 | 100.0% | 18 |
 | brush/compat/piped_script | 18 | 18 | 100.0% | 18 |
+| brush/compat/process | 1 | 1 | 100.0% | 1 |
 | brush/compat/prompt | 37 | 37 | 100.0% | 37 |
 | brush/compat/simple_commands | 10 | 10 | 100.0% | 10 |
 | brush/compat/special_parameters | 39 | 39 | 100.0% | 39 |
@@ -285,6 +283,7 @@ Matches bash 5.3: 8192/8244 (99.3%). Stderr also matches in 7849.
 | oils/prompt | 32 | 32 | 100.0% | 30 |
 | oils/quote | 35 | 35 | 100.0% | 34 |
 | oils/redir-order | 5 | 5 | 100.0% | 5 |
+| oils/redirect | 39 | 39 | 100.0% | 32 |
 | oils/redirect-command | 23 | 23 | 100.0% | 23 |
 | oils/redirect-multi | 13 | 13 | 100.0% | 12 |
 | oils/regex | 37 | 37 | 100.0% | 32 |
@@ -303,6 +302,7 @@ Matches bash 5.3: 8192/8244 (99.3%). Stderr also matches in 7849.
 | oils/var-num | 7 | 7 | 100.0% | 6 |
 | oils/var-op-bash | 27 | 27 | 100.0% | 27 |
 | oils/var-op-len | 9 | 9 | 100.0% | 9 |
+| oils/var-op-patsub | 28 | 28 | 100.0% | 28 |
 | oils/var-op-slice | 22 | 22 | 100.0% | 22 |
 | oils/var-op-strip | 29 | 29 | 100.0% | 29 |
 | oils/var-op-test | 37 | 37 | 100.0% | 36 |

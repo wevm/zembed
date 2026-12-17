@@ -30,6 +30,7 @@ const prompt = @import("prompt.zig");
 const completion = @import("complete.zig");
 const jobs = @import("jobs.zig");
 const ulimits = @import("ulimit.zig");
+const procfs = @import("proc.zig");
 const hash = @import("hash.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
@@ -266,6 +267,11 @@ pub const Env = struct {
     /// Signals an asynchronous list ignores without job control. A trap may still catch
     /// them, and `trap -p` does not list them, as bash's set_signal_async_ignored keeps them.
     async_ignored: u64 = 0,
+    /// The process group, which a job control shell gives each job of its own.
+    pgid: u32 = jobs.main_pid,
+    /// A substitution under job control ignores SIGTSTP, SIGTTIN and SIGTTOU, as bash's
+    /// make_child does for a child it puts in no process group of its own.
+    tty_ignored: bool = false,
     /// The number `\#` in a prompt shows: one more than the commands the shell read.
     commands: u32 = 1,
     /// The resource limits `ulimit` reports and sets.
@@ -293,6 +299,8 @@ pub const Env = struct {
             .exec = self.exec,
             .ignored = self.ignored,
             .async_ignored = self.async_ignored,
+            .pgid = self.pgid,
+            .tty_ignored = self.tty_ignored,
             .limits = self.limits,
             .commands = self.commands,
             .getopt = self.getopt,
@@ -2450,6 +2458,18 @@ pub const Shell = struct {
     }
 
     /// Whether bash forks to run `argv`: a program, not a function or a builtin.
+    /// The program the current command forks to run, or null when the shell runs it itself
+    /// or the process runs only that command, which takes its place.
+    pub fn forkedProgram(sh: *Shell) ?Bytes {
+        assert(sh.frames.items.len > 0);
+        assert(sh.timeout_count <= max_timeouts);
+        if (sh.env.exec) return null;
+        const f = sh.topFrame();
+        if (f.kind != .exec) return null;
+        const argv = f.kind.exec.argv orelse return null;
+        return if (sh.runsProgram(argv)) argv[0] else null;
+    }
+
     fn runsProgram(sh: *Shell, argv: []const Bytes) bool {
         assert(sh.frames.items.len > 0);
         assert(argv.len <= max_len);
@@ -3423,6 +3443,11 @@ pub const Shell = struct {
             if (t.*) |old| sh.gpa.free(old);
             t.* = null;
         };
+        // A substitution stays in the shell's process group, so under job control it
+        // ignores the terminal stop signals, and without it a process substitution is an
+        // asynchronous list that ignores SIGINT and SIGQUIT.
+        if (saved.options.monitor) sh.env.tty_ignored = true;
+        if (psub and !saved.options.monitor) sh.env.async_ignored |= (1 << 2) | (1 << 3);
         // A command substitution keeps set -e only under inherit_errexit or POSIX mode.
         const keeps = sh.env.options.inherit_errexit or sh.env.options.posix;
         if (!psub and !keeps) sh.env.options.errexit = false;
@@ -3564,6 +3589,7 @@ pub const Shell = struct {
         assert(sh.frames.items.len <= max_frames);
         assert(sh.timeout_count <= max_timeouts);
         if (std.mem.eql(u8, path, "/dev/null")) return "";
+        if (std.mem.startsWith(u8, path, "/proc/")) return procfs.read(sh, a, path);
         // An endless device reads as its first MiB, which every bounded reader stops within.
         if (std.mem.eql(u8, path, "/dev/zero")) {
             const zeros = a.alloc(u8, 1 << 20) catch |e| return e;
@@ -5669,6 +5695,8 @@ pub const Shell = struct {
         const pid = sh.env.pid;
         const ppid = sh.env.ppid;
         var ignored = sh.env.ignored;
+        if (sh.env.tty_ignored) ignored |= (1 << 20) | (1 << 21) | (1 << 22);
+        const pgid = sh.env.pgid;
         const limits = sh.env.limits;
         for (sh.env.traps, 0..) |t, n| {
             if (n == 0 or n >= 64) continue;
@@ -5691,6 +5719,7 @@ pub const Shell = struct {
             .top = pid,
             .owner = pid,
             .ignored = ignored,
+            .pgid = pgid,
             .limits = limits,
         };
         for (args) |arg| try sh.env.positional.append(gpa, try gpa.dupe(u8, arg));
