@@ -3166,7 +3166,7 @@ pub const Shell = struct {
                 const compound = x.cmd.kind != .simple;
                 if (compound and !x.redirected and x.next_sub == x.redirect_subs) {
                     x.redirected = true;
-                    sh.line = x.cmd.line;
+                    sh.line = sh.commandLine(x.cmd.line);
                     for (x.cmd.redirects) |r| try sh.redirect(index, r);
                 }
                 if (x.next_sub < x.pending.len) {
@@ -3176,7 +3176,7 @@ pub const Shell = struct {
                     return sh.startCapture(index, raw);
                 }
                 x.phase = 2;
-                sh.line = x.cmd.line;
+                sh.line = sh.commandLine(x.cmd.line);
                 if (x.cmd.kind == .simple) try sh.expandSimple(index);
                 const y = sh.execAt(index);
                 if (!y.redirected) for (y.cmd.redirects) |r| sh.redirect(index, r) catch |e| {
@@ -3904,7 +3904,7 @@ pub const Shell = struct {
         assert(sh.timeout_count <= max_timeouts);
         const x = sh.execAt(index);
         // The expressions read the line of the `for`, not of the body that ran last.
-        sh.line = x.cmd.line;
+        sh.line = sh.commandLine(x.cmd.line);
         // Each nonempty expression first runs the DEBUG trap, as bash's eval_arith_for_expr
         // does: steps 0, 1 and 2 run the trap, and 5, 6 and 7 evaluate.
         switch (x.step) {
@@ -4683,6 +4683,28 @@ pub const Shell = struct {
         }
         if (fallback) |f| return f;
         return null;
+    }
+
+    /// The line a command reports. An interactive shell counts the lines of a function from
+    /// its definition, outside any sourced file, as bash's ADJUST_LINE_NUMBER does.
+    fn commandLine(sh: *Shell, line: u32) u32 {
+        assert(sh.frames.items.len <= max_frames);
+        assert(line <= std.math.maxInt(u32));
+        if (!sh.env.options.interactive) return line;
+        var name: ?Bytes = null;
+        var k = sh.frames.items.len;
+        while (k > 0) {
+            k -= 1;
+            switch (sh.frames.items[k].kind) {
+                .program => |p| if (p.kind == .source) return line,
+                .call => |c| if (name == null and !c.hidden) {
+                    name = c.name;
+                },
+                else => {},
+            }
+        }
+        const f = sh.env.functions.get(name orelse return line) orelse return line;
+        return @max(1, line -| f.body.line +| 1);
     }
 
     /// Whether the code runs in a shell process itself, outside any subshell it forked.
@@ -5751,7 +5773,7 @@ pub const Shell = struct {
             const v = try sh.env.vars.ensure("BASH_COMMAND");
             try sh.env.vars.setScalar(v, text);
         }
-        sh.line = cmd.line;
+        sh.line = sh.commandLine(cmd.line);
         return sh.runDebug();
     }
 
@@ -5808,7 +5830,7 @@ pub const Shell = struct {
             const shown = try std.mem.concat(sh.alloc(), u8, &.{ "((", text, "))" });
             try sh.env.vars.setScalar(v, shown);
         }
-        sh.line = cmd.line;
+        sh.line = sh.commandLine(cmd.line);
         return sh.runDebug();
     }
 
@@ -5828,7 +5850,7 @@ pub const Shell = struct {
         }
         const v = try sh.env.vars.ensure("BASH_COMMAND");
         try sh.env.vars.setScalar(v, text.items);
-        sh.line = cmd.line;
+        sh.line = sh.commandLine(cmd.line);
         return sh.runDebug();
     }
 };
