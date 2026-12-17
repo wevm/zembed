@@ -4586,9 +4586,7 @@ pub const Shell = struct {
         _ = index;
         const a = sh.alloc();
         const name = argv[0];
-        var args = argv[1..];
-        var stdin: Bytes = "";
-        var input_name: ?Bytes = null;
+        const args = argv[1..];
         var entries: std.ArrayList(utils.Entry) = .empty;
         // A utility may not read the input a shell reads its program from, so it leaves it.
         const in = sh.input();
@@ -4606,15 +4604,56 @@ pub const Shell = struct {
                 try entries.append(a, .{ .name = arg, .value = data });
                 assert(entries.items.len > 0);
             }
-            stdin = sh.takeInput();
-        } else if (utils.inputFile(name, args)) |path| {
-            stdin = sh.readPath(a, path) catch |e| {
-                sh.report("{s}: {s}: {s}", .{ name, path, ioMessage(e) });
-                return sh.finish(if (std.mem.eql(u8, name, "grep")) 2 else 1);
+        } else if (utils.inputFiles(name, args)) |k| {
+            return sh.finish(try sh.utilityFiles(name, args[0..k], args[k..]));
+        }
+        const status = try sh.runUtility(name, args, sh.takeInput(), null, entries.items);
+        sh.finish(status);
+    }
+
+    /// Runs a filter over each file operand in turn, after reporting the files it cannot
+    /// read, as GNU's filters do. `od` reads its files as one stream.
+    fn utilityFiles(sh: *Shell, name: Bytes, args: []const Bytes, paths: []const Bytes) Error!u8 {
+        assert(paths.len > 0);
+        assert(name.len > 0);
+        const a = sh.alloc();
+        const joined = std.mem.eql(u8, name, "od");
+        var all: std.ArrayList(u8) = .empty;
+        var status: u8 = 0;
+        for (paths) |path| {
+            const data = sh.readPath(a, path) catch |e| {
+                if (std.mem.eql(u8, name, "rev")) {
+                    try sh.print(2, "rev: cannot open {s}: {s}\n", .{ path, ioMessage(e) });
+                } else if (std.mem.eql(u8, name, "tac")) {
+                    const msg = "tac: failed to open '{s}' for reading: {s}\n";
+                    try sh.print(2, msg, .{ path, ioMessage(e) });
+                } else try sh.print(2, "{s}: {s}: {s}\n", .{ name, path, ioMessage(e) });
+                status = 1;
+                continue;
             };
-            input_name = path;
-            args = args[0 .. args.len - 1];
-        } else stdin = sh.takeInput();
+            if (joined) {
+                try all.appendSlice(a, data);
+                continue;
+            }
+            status = @max(status, try sh.runUtility(name, args, data, path, &.{}));
+        }
+        if (!joined or all.items.len == 0 and status != 0) return status;
+        const label: ?Bytes = if (paths.len == 1) paths[0] else null;
+        return @max(status, try sh.runUtility(name, args, all.items, label, &.{}));
+    }
+
+    /// Runs one stream utility on `stdin` and writes its output. Returns its status.
+    fn runUtility(
+        sh: *Shell,
+        name: Bytes,
+        args: []const Bytes,
+        stdin: Bytes,
+        input_name: ?Bytes,
+        entries: []const utils.Entry,
+    ) Error!u8 {
+        assert(name.len > 0);
+        assert(sh.frames.items.len <= max_frames);
+        const a = sh.alloc();
         const size = stdin.len * 4 + (1 << 20);
         // The utility's buffers come from the heap for the call, so a job's small scratch
         // runs a utility as the shell's does.
@@ -4629,7 +4668,7 @@ pub const Shell = struct {
             .stdout = out_buf,
             .stderr = try a.alloc(u8, 64 << 10),
             .scratch = scratch,
-            .files = entries.items,
+            .files = entries,
             .env = try sh.exported(a),
         }) catch |e| {
             sh.report("{s}: {s}", .{ name, switch (e) {
@@ -4638,11 +4677,11 @@ pub const Shell = struct {
                 error.Limit => "output limit reached",
                 error.Missing => "command not found",
             } });
-            return sh.finish(if (e == error.Missing) 127 else 2);
+            return if (e == error.Missing) 127 else 2;
         };
         try sh.write(1, result.stdout);
         try sh.write(2, result.stderr);
-        sh.finish(sh.checkWrite(name, result.status));
+        return sh.checkWrite(name, result.status);
     }
 
     fn callFunction(sh: *Shell, index: u32, f: Function, argv: []const Bytes) Error!void {

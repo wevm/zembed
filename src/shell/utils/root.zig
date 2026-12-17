@@ -84,6 +84,29 @@ pub fn inputFile(name: []const u8, args: c.Args) ?[]const u8 {
     return null;
 }
 
+/// Returns where the file operands start, for filter grammars whose options all come before
+/// their files. The first operand that the options before it leave as a file starts them.
+pub fn inputFiles(name: []const u8, args: c.Args) ?u32 {
+    assert(args.len <= max_len);
+    assert(name.len <= max_len);
+    if (args.len == 0 or args.len > 4096) return null;
+    var k: u32 = @intCast(args.len);
+    while (k > 0) {
+        k -= 1;
+        const arg = args[k];
+        if (arg.len == 0 or arg.len > 4096 or arg[0] == '-') return null;
+        if (std.mem.findScalar(u8, arg, 0) != null) return null;
+        if (inputFile(name, args[0 .. k + 1]) == null) continue;
+        return if (k + 1 == args.len or many.has(name)) k else null;
+    }
+    return null;
+}
+
+/// The filters that read any number of files, where others take one input and maybe an output.
+const many = std.StaticStringMap(void).initComptime(.{
+    .{"rev"}, .{"tac"}, .{"fold"}, .{"od"}, .{"expand"}, .{"unexpand"}, .{"fmt"}, .{"strings"},
+});
+
 /// Runs an admitted utility. The caller resolves its redirections before dispatch.
 /// Output borrows the two caller buffers. Inputs, scratch and outputs must not overlap.
 pub fn runStream(name: []const u8, options: Options) Error!Result {
