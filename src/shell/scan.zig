@@ -92,6 +92,97 @@ pub fn count(hay: []const u8, byte: u8) u32 {
     return n;
 }
 
+/// The words in `hay`: runs of bytes other than ASCII whitespace (space and `\t` to `\r`).
+/// A vector of starts is the non-blank bytes whose previous byte is blank.
+pub fn words(hay: []const u8) u32 {
+    assert(hay.len <= max_len);
+    var n: u32 = 0;
+    var blank_before: Bits = 1;
+    var pos: usize = 0;
+    if (vectors) while (pos + lanes <= hay.len) : (pos += lanes) {
+        const v: Block = hay[pos..][0..lanes].*;
+        const space: Bits = @bitCast(v == @as(Block, @splat(' ')));
+        const control: Bits = @bitCast((v -% @as(Block, @splat(9))) < @as(Block, @splat(5)));
+        const blank = space | control;
+        const starts = ~blank & ((blank << 1) | blank_before);
+        n += @popCount(starts);
+        blank_before = blank >> (lanes - 1);
+    };
+    var inside = blank_before == 0;
+    for (hay[pos..]) |c| {
+        const word = !std.ascii.isWhitespace(c);
+        n += @intFromBool(word and !inside);
+        inside = word;
+    }
+    assert(n <= hay.len);
+    return n;
+}
+
+/// The characters in `hay`: every byte that does not continue a UTF-8 sequence.
+pub fn chars(hay: []const u8) u32 {
+    assert(hay.len <= max_len);
+    var n: u32 = 0;
+    var pos: usize = 0;
+    if (vectors) while (pos + lanes <= hay.len) : (pos += lanes) {
+        const v: Block = hay[pos..][0..lanes].*;
+        const tail = (v & @as(Block, @splat(0xc0))) == @as(Block, @splat(0x80));
+        n += lanes - @as(u32, @popCount(@as(Bits, @bitCast(tail))));
+    };
+    for (hay[pos..]) |c| n += @intFromBool(c & 0xc0 != 0x80);
+    assert(n <= hay.len);
+    return n;
+}
+
+/// The offset after the `n`th `byte` in `hay`, or its length when it holds fewer. Whole
+/// vectors count with popcounts, and only the vector that holds the `n`th one is searched.
+pub fn nth(hay: []const u8, byte: u8, n: u64) u32 {
+    assert(hay.len <= max_len);
+    if (n == 0) return 0;
+    const want: Block = @splat(byte);
+    var left = n;
+    var pos: u32 = 0;
+    if (vectors) while (pos + lanes <= hay.len) : (pos += lanes) {
+        const v: Block = hay[pos..][0..lanes].*;
+        var mask: Bits = @bitCast(v == want);
+        const found: u32 = @popCount(mask);
+        if (found >= left) {
+            for (1..@intCast(left)) |_| mask &= mask - 1;
+            return pos + @ctz(mask) + 1;
+        }
+        left -= found;
+    };
+    for (hay[pos..], pos..) |c, i| if (c == byte) {
+        left -= 1;
+        if (left == 0) return @intCast(i + 1);
+    };
+    return @intCast(hay.len);
+}
+
+/// The offset after the `n`th last `byte` in `hay`, or 0 when it holds fewer.
+pub fn nthLast(hay: []const u8, byte: u8, n: u64) u32 {
+    assert(hay.len <= max_len);
+    assert(n > 0);
+    const want: Block = @splat(byte);
+    var left = n;
+    var pos: u32 = @intCast(hay.len);
+    if (vectors) while (pos >= lanes) : (pos -= lanes) {
+        const v: Block = hay[pos - lanes ..][0..lanes].*;
+        var mask: Bits = @bitCast(v == want);
+        const found: u32 = @popCount(mask);
+        if (found >= left) {
+            // Drop the highest set bits until the `left`th from the top is the highest.
+            for (1..@intCast(left)) |_| mask &= ~(@as(Bits, 1) << @intCast(lanes - 1 - @clz(mask)));
+            return pos - @as(u32, @clz(mask));
+        }
+        left -= found;
+    };
+    while (pos > 0) : (pos -= 1) if (hay[pos - 1] == byte) {
+        left -= 1;
+        if (left == 0) return pos;
+    };
+    return 0;
+}
+
 /// The offset after the last `byte` in `hay[floor..at]`, or `floor` when it holds none.
 pub fn after(hay: []const u8, floor: u32, at: u32, byte: u8) u32 {
     assert(floor <= at);

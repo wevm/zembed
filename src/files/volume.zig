@@ -229,6 +229,18 @@ fn below(base: Bytes, path: Bytes) bool {
     return path.len > base.len and path[base.len] == '/' and std.mem.startsWith(u8, path, base);
 }
 
+/// The first index of `keys`, which are sorted, whose name is not less than `name`.
+fn lowerBound(keys: []const Bytes, name: Bytes) u32 {
+    var lo: usize = 0;
+    var hi: usize = keys.len;
+    while (lo < hi) {
+        const mid = lo + (hi - lo) / 2;
+        if (std.mem.lessThan(u8, keys[mid], name)) lo = mid + 1 else hi = mid;
+    }
+    assert(lo <= keys.len);
+    return @intCast(lo);
+}
+
 fn less(_: void, a: Bytes, b: Bytes) bool {
     return std.mem.lessThan(u8, a, b);
 }
@@ -388,6 +400,14 @@ pub const Volume = struct {
     symlinks: u32 = 0,
     // Resolution writes the source and the destination of one request here.
     resolved: [2][max_path]u8 = undefined,
+    /// The names in byte order, borrowed from `names`, so a listing reads only the names
+    /// that share its directory's prefix instead of every name.
+    sorted: std.ArrayList(Bytes) = .empty,
+    /// Counts changes to `names`. `sorted` is current while `sorted_at` equals it.
+    changes: u64 = 0,
+    sorted_at: u64 = std.math.maxInt(u64),
+    /// The count at the last listing. A second listing with no change between sorts.
+    listed_at: u64 = std.math.maxInt(u64),
 
     pub fn init(gpa: Allocator) Volume {
         return .{ .space = .{ .gpa = gpa } };
@@ -400,6 +420,7 @@ pub const Volume = struct {
         for (self.retired.items) |name| gpa.free(name);
         self.retired.deinit(gpa);
         self.names.deinit(gpa);
+        self.sorted.deinit(gpa);
         self.dirs.deinit(gpa);
         for (self.files.items) |*file| file.blocks.deinit(gpa);
         self.files.deinit(gpa);
@@ -475,6 +496,7 @@ pub const Volume = struct {
     fn addDirectory(self: *Volume, path: Bytes) Error!void {
         try self.dirs.ensureUnusedCapacity(self.space.gpa, 1);
         const name = try self.reserveName(path);
+        self.changes += 1;
         self.names.putAssumeCapacityNoClobber(name, directory);
         self.dirs.putAssumeCapacityNoClobber(name, .fresh(mode_directory | 0o755, self.now));
         self.name_bytes += @intCast(name.len);
@@ -485,6 +507,7 @@ pub const Volume = struct {
     }
 
     fn dropDirectory(self: *Volume, path: Bytes) void {
+        self.changes += 1;
         const removed = self.names.fetchRemove(path).?;
         assert(removed.value == directory);
         const meta = self.dirs.fetchRemove(path).?;
@@ -773,6 +796,7 @@ pub const Volume = struct {
         if (!self.isDir(dest[0..std.mem.findScalarLast(u8, dest, '/').?]))
             return self.missing(dest);
         const name = try self.reserveName(dest);
+        self.changes += 1;
         self.names.putAssumeCapacityNoClobber(name, slot);
         self.name_bytes += @intCast(name.len);
         const meta = &self.files.items[slot].meta;
@@ -790,14 +814,22 @@ pub const Volume = struct {
         defer found.deinit(gpa);
         var len: u32 = 0;
         var fuel: u32 = 32 << 20;
+        const keys = if (r.op == .list) try self.sortedNames() else null;
+        // Names below `base` start with it, and so lie in one run of the sorted names.
+        var next: u32 = if (keys) |k| lowerBound(k, base) else 0;
         var it = self.names.keyIterator();
-        while (it.next()) |key| {
-            if (!below(base, key.*)) continue;
-            const relative = key.*[base.len + 1 ..];
+        for (0..self.names.count() + 1) |_| {
+            const key: Bytes = if (keys) |k| blk: {
+                if (next >= k.len or !std.mem.startsWith(u8, k[next], base)) break;
+                next += 1;
+                break :blk k[next - 1];
+            } else (it.next() orelse break).*;
+            if (!below(base, key)) continue;
+            const relative = key[base.len + 1 ..];
             if (r.op == .list) {
                 if (std.mem.findScalar(u8, relative, '/') != null) continue;
             } else {
-                if (!allows(access.read, key.*)) continue;
+                if (!allows(access.read, key)) continue;
                 if (!try glob(path[base.len + 1 ..], relative, &fuel)) continue;
             }
             if (found.items.len != 0) len += 1;
@@ -831,6 +863,25 @@ pub const Volume = struct {
         }
         assert(at == len);
         return .{ .data = dest, .count = @intCast(found.items.len) };
+    }
+
+    /// The sorted names when a listing has run since the last change, or null before. A
+    /// script that changes a name between listings keeps the scan, which costs less than a
+    /// sort per listing.
+    fn sortedNames(self: *Volume) Error!?[]const Bytes {
+        if (self.sorted_at == self.changes) return self.sorted.items;
+        if (self.listed_at != self.changes) {
+            self.listed_at = self.changes;
+            return null;
+        }
+        const gpa = self.space.gpa;
+        self.sorted.clearRetainingCapacity();
+        try self.sorted.ensureTotalCapacity(gpa, self.names.count());
+        var it = self.names.keyIterator();
+        while (it.next()) |key| self.sorted.appendAssumeCapacity(key.*);
+        std.sort.pdq(Bytes, self.sorted.items, {}, less);
+        self.sorted_at = self.changes;
+        return self.sorted.items;
     }
 
     fn hasChildren(self: *Volume, path: Bytes) bool {
@@ -1014,6 +1065,7 @@ pub const Volume = struct {
         }
         self.names.deinit(gpa);
         self.names = next;
+        self.changes += 1;
         self.dirs.deinit(gpa);
         self.dirs = dirs;
         self.last = .{ .name = "", .slot = 0 };
@@ -1058,6 +1110,7 @@ pub const Volume = struct {
         };
         errdefer file.blocks.deinit(gpa);
         try file.overwrite(&self.space, input);
+        self.changes += 1;
         self.names.putAssumeCapacityNoClobber(name, @intCast(self.files.items.len));
         self.name_bytes += @intCast(name.len);
         self.files.appendAssumeCapacity(file);
@@ -1981,6 +2034,7 @@ pub const Volume = struct {
         if (path.len == self.root.len or self.names.contains(path)) return error.Storage;
         if (!self.isDir(path[0..std.mem.findScalarLast(u8, path, '/').?])) return error.Storage;
         const name = try self.reserveName(path);
+        self.changes += 1;
         self.names.putAssumeCapacityNoClobber(name, slot);
         self.name_bytes += @intCast(name.len);
     }

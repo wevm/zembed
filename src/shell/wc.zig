@@ -6,6 +6,7 @@ const std = @import("std");
 const assert = std.debug.assert;
 const interp = @import("interp.zig");
 const builtins = @import("builtins.zig");
+const scan = @import("scan.zig");
 const Bytes = []const u8;
 const Shell = interp.Shell;
 const Error = interp.Error;
@@ -81,7 +82,21 @@ fn parse(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
     return null;
 }
 
-fn count(data: Bytes) Counts {
+/// The counts `shown` asks for, each in one vector pass. The longest line's width needs
+/// the byte loop of `countAll`.
+fn count(data: Bytes, shown: [5]bool) Counts {
+    assert(data.len <= max_len);
+    if (shown[4]) return countAll(data);
+    return .{
+        if (shown[0]) scan.count(data, '\n') else 0,
+        if (shown[1]) scan.words(data) else 0,
+        if (shown[2]) scan.chars(data) else 0,
+        data.len,
+        0,
+    };
+}
+
+fn countAll(data: Bytes) Counts {
     assert(data.len <= max_len);
     assert(letters.len == 5);
     var counts: Counts = @splat(0);
@@ -119,20 +134,26 @@ pub fn wc(sh: *Shell, argv: []const Bytes) Error!u8 {
     var inputs: std.ArrayList(Input) = .empty;
     var status: u8 = 0;
     if (o.files.items.len == 0) {
-        try inputs.append(a, .{ .name = null, .counts = count(sh.takeInput()), .regular = false });
+        const counts = count(sh.takeInput(), o.shown);
+        try inputs.append(a, .{ .name = null, .counts = counts, .regular = false });
     }
     for (o.files.items) |path| {
         if (std.mem.eql(u8, path, "-")) {
-            const counts = count(sh.takeInput());
+            const counts = count(sh.takeInput(), o.shown);
             try inputs.append(a, .{ .name = path, .counts = counts, .regular = false });
             continue;
         }
-        const data = sh.readPath(a, path) catch |e| {
+        // The counts take the bytes before the next volume request.
+        const data = sh.viewPath(a, path) catch |e| {
             status = builtins.toolError(sh, "wc", path, e);
             try inputs.append(a, .{ .name = path, .counts = null, .regular = false });
             continue;
         };
-        try inputs.append(a, .{ .name = path, .counts = count(data), .regular = true });
+        try inputs.append(a, .{
+            .name = path,
+            .counts = count(data, o.shown),
+            .regular = true,
+        });
     }
     try write(sh, &o, inputs.items);
     assert(inputs.items.len > 0);

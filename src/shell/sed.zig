@@ -11,6 +11,7 @@ const assert = std.debug.assert;
 const max_len = std.math.maxInt(u32);
 const interp = @import("interp.zig");
 const regex = @import("regex.zig");
+const scan = @import("scan.zig");
 const Allocator = std.mem.Allocator;
 const Bytes = []const u8;
 const Shell = interp.Shell;
@@ -567,9 +568,16 @@ fn parseY(p: *Parser, cmd: *Cmd) Error!bool {
     return true;
 }
 
-/// One input stream: its lines, and whether its last line ended without a newline.
+/// One input stream: its lines, and whether its last line ended without a newline. The
+/// script finds the lines one at a time as it reads them, so one that quits early never
+/// splits the rest.
 const Input = struct {
-    lines: []const Bytes,
+    /// The lines, each but the last followed by the delimiter.
+    body: Bytes = "",
+    /// The number of lines in `body`.
+    count: u32 = 0,
+    /// The offset of the next line to read.
+    at: u32 = 0,
     bare_end: bool,
     name: Bytes,
     /// The first line of each file in a joined stream, for `F`.
@@ -613,7 +621,7 @@ const Exec = struct {
     fn isLast(x: *const Exec) bool {
         assert(x.sh.frames.items.len <= interp.max_frames);
         assert(x.pattern.items.len <= max_len);
-        return x.pos >= x.input.lines.len;
+        return x.pos >= x.input.count;
     }
 
     fn emit(x: *Exec, text: Bytes, newline: bool) Error!void {
@@ -629,8 +637,8 @@ const Exec = struct {
 
     /// The name of the file the current line came from.
     fn fileName(x: *const Exec) Bytes {
-        assert(x.pos <= x.input.lines.len);
-        assert(x.input.bounds.len <= x.input.lines.len + 1);
+        assert(x.pos <= x.input.count);
+        assert(x.input.bounds.len <= x.input.count + 1);
         var name = x.input.name;
         for (x.input.bounds) |b| if (b.line < x.pos) {
             name = b.name;
@@ -1031,8 +1039,12 @@ fn readOne(x: *Exec, path: Bytes) Error!void {
 fn readLine(x: *Exec, append: bool) Error!void {
     assert(x.sh.frames.items.len <= interp.max_frames);
     const a = x.sh.alloc();
-    assert(x.pos < x.input.lines.len);
-    const line = x.input.lines[x.pos];
+    assert(x.pos < x.input.count);
+    const in = &x.input;
+    const found = std.mem.findScalarPos(u8, in.body, in.at, x.delim);
+    const end: u32 = @intCast(found orelse in.body.len);
+    const line = in.body[in.at..end];
+    in.at = end + 1;
     x.pos += 1;
     x.lineno += 1;
     if (append) {
@@ -1065,7 +1077,7 @@ fn runStream(x: *Exec) Error!void {
         var flow: Flow = .end_print;
         var steps: u32 = 0;
         while (pc < x.cmds.len) : (steps += 1) {
-            if (steps > bound * (x.input.lines.len + 1)) return error.Limit;
+            if (steps > bound * (x.input.count + 1)) return error.Limit;
             flow = try step(x, &pc);
             if (flow != .next) break;
         } else flow = .end_print;
@@ -1091,15 +1103,18 @@ fn backupName(a: Allocator, path: Bytes, suffix: Bytes) Error!Bytes {
     return std.mem.concat(a, u8, &.{ dir, name });
 }
 
-fn split(a: Allocator, data: Bytes, delim: u8, name: Bytes) Error!Input {
+fn split(data: Bytes, delim: u8, name: Bytes) Input {
     assert(data.len <= max_len);
     assert(name.len <= max_len);
-    var lines: std.ArrayList(Bytes) = .empty;
-    if (data.len == 0) return .{ .lines = &.{}, .bare_end = false, .name = name };
+    if (data.len == 0) return .{ .bare_end = false, .name = name };
     const ends = data[data.len - 1] == delim;
-    var it = std.mem.splitScalar(u8, if (ends) data[0 .. data.len - 1] else data, delim);
-    while (it.next()) |l| try lines.append(a, l);
-    return .{ .lines = lines.items, .bare_end = !ends, .name = name };
+    const body = if (ends) data[0 .. data.len - 1] else data;
+    return .{
+        .body = body,
+        .count = scan.count(body, delim) + 1,
+        .bare_end = !ends,
+        .name = name,
+    };
 }
 
 fn parseArgs(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
@@ -1270,7 +1285,7 @@ fn runSeparate(x: *Exec, f: Bytes, data: Bytes) Error!void {
     assert(f.len > 0);
     assert(data.len <= max_len);
     const a = x.sh.alloc();
-    x.input = try split(a, data, x.delim, f);
+    x.input = split(data, x.delim, f);
     x.pos = 0;
     // Each separate file counts its lines from one.
     x.lineno = 0;
@@ -1318,7 +1333,7 @@ pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
         .sh = sh,
         .o = &o,
         .cmds = cmds,
-        .input = .{ .lines = &.{}, .bare_end = false, .name = "-" },
+        .input = .{ .bare_end = false, .name = "-" },
         .out = &out,
         .stdout = &out,
         .writes = &writes,
@@ -1330,9 +1345,17 @@ pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
             status = 2;
             continue;
         };
+        if (!each and o.files.items.len == 1) {
+            // One input runs as it is read, without a joined copy.
+            x.input = split(data, delim, "-");
+            try bounds.append(a, .{ .line = 0, .name = f });
+            x.input.bounds = bounds.items;
+            try runStream(&x);
+            break;
+        }
         if (!each) {
             try bounds.append(a, .{ .line = lines, .name = f });
-            lines += @intCast(std.mem.count(u8, data, &.{delim}));
+            lines += scan.count(data, delim);
             if (data.len > 0 and data[data.len - 1] != delim) lines += 1;
             try joined.appendSlice(a, data);
             assert(joined.items.len >= data.len);
@@ -1343,9 +1366,9 @@ pub fn sed(sh: *Shell, argv: []const Bytes) Error!u8 {
         try runSeparate(&x, f, data);
         if (x.quit != null) break;
     }
-    if (!each and x.quit == null) {
+    if (!each and o.files.items.len > 1 and x.quit == null) {
         const bare = x.input.bare_end;
-        x.input = try split(a, joined.items, delim, "-");
+        x.input = split(joined.items, delim, "-");
         x.input.bare_end = bare;
         x.input.bounds = bounds.items;
         try runStream(&x);

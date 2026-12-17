@@ -389,10 +389,12 @@ const Matcher = struct {
         for (m.fixed) |f| {
             var at = from;
             while (at <= line.len) : (at += 1) {
-                const hit = if (m.o.fold)
-                    std.ascii.findIgnoreCasePos(line, at, f)
+                const hit: ?u32 = if (f.len == 0)
+                    @intCast(at)
+                else if (m.o.fold)
+                    scan.findFold(line, at, f)
                 else
-                    std.mem.findPos(u8, line, at, f);
+                    scan.find(line, at, f);
                 const pos = hit orelse break;
                 const span: regex.Span = .{ .start = @intCast(pos), .end = @intCast(pos + f.len) };
                 if (m.o.line and (pos != 0 or span.end != line.len)) break;

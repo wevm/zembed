@@ -6,6 +6,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const interp = @import("interp.zig");
+const scan = @import("scan.zig");
 const builtins = @import("builtins.zig");
 const timeout = @import("timeout.zig");
 const Bytes = []const u8;
@@ -271,16 +272,15 @@ fn run(sh: *Shell, o: *Options, argv: []const Bytes) Error!u8 {
             continue;
         };
         follow = follow or !stdin;
-        var out: std.ArrayList(u8) = .empty;
         if (headers) {
-            if (shown > 0) try out.append(a, '\n');
-            try out.print(a, "==> {s} <==\n", .{if (stdin) "standard input" else path});
+            const gap: Bytes = if (shown > 0) "\n" else "";
+            const name = if (stdin) "standard input" else path;
+            try sh.print(1, "{s}==> {s} <==\n", .{ gap, name });
         }
         shown += 1;
         const part = slice(o, data);
-        try out.appendSlice(a, part);
         if (stdin and !o.tail and !o.other_end and !o.bytes) sh.giveBack(unread(sh, data, part));
-        try sh.write(1, out.items);
+        try sh.write(1, part);
     }
     if (o.follow and follow) return timeout.sleep(sh, &.{ "sleep", "inf" });
     assert(shown <= o.files.items.len);
@@ -305,13 +305,7 @@ fn unread(sh: *Shell, data: Bytes, part: Bytes) u32 {
 fn forward(data: Bytes, n: u64, end: u8) u32 {
     assert(data.len <= max_len);
     assert(end == 0 or end == '\n');
-    var pos: u32 = 0;
-    var k: u64 = 0;
-    while (k < n and pos < data.len) : (k += 1) {
-        const at = std.mem.findScalarPos(u8, data, pos, end) orelse data.len;
-        pos = @intCast(@min(at + 1, data.len));
-    }
-    return pos;
+    return scan.nth(data, end, n);
 }
 
 /// The offset of the last `n` records. The last byte belongs to the last record, even when
@@ -319,13 +313,8 @@ fn forward(data: Bytes, n: u64, end: u8) u32 {
 fn backward(data: Bytes, n: u64, end: u8) u32 {
     assert(data.len <= max_len);
     assert(end == 0 or end == '\n');
-    var at: u32 = @intCast(data.len);
-    var k: u64 = 0;
-    while (k < n and at > 0) : (k += 1) {
-        const prev = std.mem.findScalarLast(u8, data[0 .. at - 1], end) orelse return 0;
-        at = @intCast(prev + 1);
-    }
-    return at;
+    if (n == 0 or data.len == 0) return @intCast(data.len);
+    return scan.nthLast(data[0 .. data.len - 1], end, n);
 }
 
 /// The part of one input the options select.
