@@ -2509,10 +2509,19 @@ fn readOptions(sh: *Shell, argv: []const Bytes, o: *ReadOptions) ?u32 {
                     }
                     o.poll = zero;
                 },
-                'u' => o.fd = std.fmt.parseInt(u32, value, 10) catch {
-                    fail(sh, "read", "{s}: invalid file descriptor specification", .{value});
-                    o.status = 1;
-                    return null;
+                'u' => {
+                    o.fd = std.fmt.parseInt(u32, value, 10) catch {
+                        fail(sh, "read", "{s}: invalid file descriptor specification", .{value});
+                        o.status = 1;
+                        return null;
+                    };
+                    // bash checks each -u as it parses it, so a later valid one does not help.
+                    if (o.fd >= interp.max_fd or sh.env.fds[o.fd] == null) {
+                        const msg = "{d}: invalid file descriptor: Bad file descriptor";
+                        fail(sh, "read", msg, .{o.fd});
+                        o.status = 1;
+                        return null;
+                    }
                 },
                 else => {
                     fail(sh, "read", "-{c}: invalid option", .{c});
@@ -2598,10 +2607,8 @@ fn read(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const start = readOptions(sh, argv, &o) orelse return o.status;
     const names = argv[start..];
     assert(names.len <= argv.len);
-    for (names) |n| if (!syntax.isName(n)) {
-        fail(sh, "read", "`{s}': not a valid identifier", .{n});
-        return 1;
-    };
+    // bash checks the first name before it reads and each later one as it assigns it.
+    if (names.len > 0 and !readName(sh, names[0])) return 1;
     const open = if (o.fd < interp.max_fd) sh.env.fds[o.fd] else null;
     const in: *interp.In = if (open) |op| switch (op) {
         .in => |i| i,
@@ -2621,7 +2628,10 @@ fn read(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const complete = try readRecord(sh, in, o, &bytes, &lit);
     const status: u8 = if (complete) 0 else 1;
     if (!complete and bytes.items.len == 0 and o.array == null and names.len > 0) {
-        for (names) |n| try sh.setVar(n, .{ .value = "" });
+        for (names) |n| {
+            if (!readName(sh, n)) return 1;
+            try sh.setVar(n, .{ .value = "" });
+        }
         return 1;
     }
     if (names.len == 0 and o.array == null) {
@@ -2645,8 +2655,20 @@ fn read(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         for (fields, 0..) |f, k| try sh.env.vars.setIndex(v, @intCast(k), f);
         return status;
     }
-    for (names, 0..) |n, k| try sh.setVar(n, .{ .value = if (k < fields.len) fields[k] else "" });
+    for (names, 0..) |n, k| {
+        if (!readName(sh, n)) return 1;
+        try sh.setVar(n, .{ .value = if (k < fields.len) fields[k] else "" });
+    }
     return status;
+}
+
+/// Whether `read` may assign NAME, after reporting bash's error when it may not.
+fn readName(sh: *Shell, name: Bytes) bool {
+    assert(name.len <= max_len);
+    assert(sh.frames.items.len <= interp.max_frames);
+    if (syntax.isName(name)) return true;
+    fail(sh, "read", "`{s}': not a valid identifier", .{name});
+    return false;
 }
 
 /// Splits a record into at most `max` fields. The last field keeps the rest of the line.
