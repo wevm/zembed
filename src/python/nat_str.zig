@@ -3,10 +3,12 @@
 //! prelude, which builds them on these.
 const std = @import("std");
 const assert = std.debug.assert;
+const search = @import("search.zig");
 const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
 const natives = @import("natives.zig");
 const nat_num = @import("nat_num.zig");
+const nat_codecs = @import("nat_codecs.zig");
 const object = @import("object.zig");
 const coll = @import("coll.zig");
 const text = @import("text.zig");
@@ -33,14 +35,14 @@ fn ba(comptime name: []const u8, comptime f: natives.Fn) Entry {
 }
 
 pub const entries = [_]Entry{
-    .{ .owner = .{ .class = .str }, .name = "__new__", .func = strNew, .kind = .static },
+    .{ .owner = .{ .class = .str }, .name = "__new__", .func = strNew, .kind = .static, .min = 1 },
     s("__repr__", strRepr),
     s("__str__", strStr),
     s("__hash__", strHash),
     s("__len__", strLen),
     s("__format__", strFormat),
-    s("__getitem__", strGetitem),
-    s("__contains__", strContains),
+    natives.atLeast(s("__getitem__", strGetitem), 2),
+    natives.atLeast(s("__contains__", strContains), 2),
     s("__iter__", strIter),
     s("__add__", nat_num.binDunder(.add, false)),
     s("__mul__", nat_num.binDunder(.mul, false)),
@@ -93,15 +95,15 @@ pub const entries = [_]Entry{
     s("rpartition", strRpartition),
     s("expandtabs", strExpandtabs),
     s("encode", strEncode),
-    s("removeprefix", strRemoveprefix),
-    s("removesuffix", strRemovesuffix),
-    .{ .owner = .{ .class = .bytes }, .name = "__new__", .func = bytesNew, .kind = .static },
+    natives.atLeast(s("removeprefix", strRemoveprefix), 2),
+    natives.atLeast(s("removesuffix", strRemovesuffix), 2),
+    .{ .owner = .{ .class = .bytes }, .name = "__new__", .func = bytesNew, .kind = .static, .min = 1 },
     by("__repr__", bytesRepr),
     by("__str__", bytesRepr),
     by("__hash__", strHash),
     by("__len__", bytesLen),
-    by("__getitem__", bytesGetitem),
-    by("__contains__", bytesContains),
+    natives.atLeast(by("__getitem__", bytesGetitem), 2),
+    natives.atLeast(by("__contains__", bytesContains), 2),
     by("__iter__", strIter),
     by("__add__", nat_num.binDunder(.add, false)),
     by("__mul__", nat_num.binDunder(.mul, false)),
@@ -116,13 +118,18 @@ pub const entries = [_]Entry{
     by("hex", bytesHex),
     by("find", bytesFind),
     by("count", bytesCount),
-    by("startswith", bytesStartswith),
-    by("endswith", bytesEndswith),
-    .{ .owner = .{ .class = .bytearray }, .name = "__new__", .func = bytearrayNew, .kind = .static },
+    natives.atLeast(by("startswith", bytesStartswith), 2),
+    natives.atLeast(by("endswith", bytesEndswith), 2),
+    // The bytes searches read a bytearray receiver in place, without the prelude's copy.
+    ba("find", bytesFind),
+    ba("count", bytesCount),
+    natives.atLeast(ba("startswith", bytesStartswith), 2),
+    natives.atLeast(ba("endswith", bytesEndswith), 2),
+    .{ .owner = .{ .class = .bytearray }, .name = "__new__", .func = bytearrayNew, .kind = .static, .min = 1 },
     ba("__repr__", bytesRepr),
     ba("__len__", bytesLen),
-    ba("__getitem__", bytesGetitem),
-    ba("__contains__", bytesContains),
+    natives.atLeast(ba("__getitem__", bytesGetitem), 2),
+    natives.atLeast(ba("__contains__", bytesContains), 2),
     ba("__iter__", strIter),
     ba("__add__", nat_num.binDunder(.add, false)),
     ba("__eq__", nat_num.cmpDunder(.eq)),
@@ -139,11 +146,10 @@ pub const entries = [_]Entry{
     ba("extend", bytearrayExtendNative),
     ba("pop", bytearrayPop),
     ba("clear", bytearrayClear),
-    .{ .owner = .native, .name = "decode", .func = decodeNative, .kind = .function },
-    .{ .owner = .native, .name = "encode", .func = encodeNative, .kind = .function },
     .{ .owner = .native, .name = "bytes_from_list", .func = bytesFromList, .kind = .function },
     .{ .owner = .native, .name = "bytearray_from_list", .func = bytearrayFromList, .kind = .function },
     .{ .owner = .native, .name = "bytearray_set", .func = bytearraySet, .kind = .function },
+    .{ .owner = .native, .name = "bytearray_splice", .func = bytearraySplice, .kind = .function },
 };
 
 fn self(vm: *Vm, a: Args, name: []const u8) Err!Value {
@@ -154,7 +160,10 @@ fn self(vm: *Vm, a: Args, name: []const u8) Err!Value {
 }
 
 fn strArg(vm: *Vm, v: Value, what: []const u8) Err![]const u8 {
-    if (!text.isStr(vm, v)) return vm.typeError("{s} must be str, not {s}", .{ what, object.typeName(vm, v) });
+    if (!text.isStr(vm, v)) {
+        if (what.len == 0) return vm.typeError("must be str, not {s}", .{object.typeName(vm, v)});
+        return vm.typeError("{s} must be str, not {s}", .{ what, object.typeName(vm, v) });
+    }
     return text.slice(vm, v);
 }
 
@@ -221,7 +230,7 @@ fn strContains(vm: *Vm, a: Args) Err!Value {
 }
 
 fn strIter(vm: *Vm, a: Args) Err!Value {
-    return (try ops.nativeIter(vm, unbox(vm, a.at(0)))).?;
+    return (try ops.nativeIterOf(vm, unbox(vm, a.at(0)))).?;
 }
 
 // Joining and splitting.
@@ -491,7 +500,7 @@ fn searchBounds(vm: *Vm, a: Args, v: Value, pos: usize) Err!?Bounds {
 fn findImpl(vm: *Vm, a: Args, name: []const u8, reverse: bool, raise: bool) Err!Value {
     const v = try self(vm, a, name);
     try natives.methodArity(vm, a, name, 1, 3);
-    const sub = try strArg(vm, a.at(1), "must be str, not");
+    const sub = try strArg(vm, a.at(1), "");
     _ = sub;
     const bounds = try searchBounds(vm, a, v, 2) orelse {
         if (raise) return vm.raiseMsg(.ValueError, "substring not found");
@@ -501,11 +510,15 @@ fn findImpl(vm: *Vm, a: Args, name: []const u8, reverse: bool, raise: bool) Err!
     const needle = text.slice(vm, a.at(1));
     const at = if (reverse) blk: {
         if (needle.len > bytes.len - bounds.start) break :blk null;
-        break :blk std.mem.lastIndexOf(u8, bytes[bounds.start..], needle);
+        break :blk search.findLast(bytes[bounds.start..], needle);
     } else text.find(bytes, needle, bounds.start);
     if (at) |found| {
         const byte_at = if (reverse) bounds.start + found else found;
-        return Value.small(text.charIndex(text.slice(vm, v), byte_at)).?;
+        assert(byte_at >= bounds.start);
+        // An ASCII string indexes characters by byte. Otherwise count only from the start.
+        if (text.slice(vm, v).len == text.len(vm, v)) return Value.small(byte_at).?;
+        const counted = text.countChars(text.slice(vm, v)[bounds.start..byte_at]);
+        return Value.small(bounds.cstart + counted).?;
     }
     if (raise) return vm.raiseMsg(.ValueError, "substring not found");
     return Value.small(-1).?;
@@ -530,7 +543,7 @@ fn strRindex(vm: *Vm, a: Args) Err!Value {
 fn strCount(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "count");
     try natives.methodArity(vm, a, "count", 1, 3);
-    _ = try strArg(vm, a.at(1), "must be str, not");
+    _ = try strArg(vm, a.at(1), "");
     const bounds = try searchBounds(vm, a, v, 2) orelse return Value.small(0).?;
     const bytes = text.slice(vm, v)[bounds.start..bounds.end];
     const needle = text.slice(vm, a.at(1));
@@ -815,10 +828,10 @@ fn strZfill(vm: *Vm, a: Args) Err!Value {
 fn partitionImpl(vm: *Vm, a: Args, name: []const u8, reverse: bool) Err!Value {
     const v = try self(vm, a, name);
     try natives.methodArity(vm, a, name, 1, 1);
-    const sep = try strArg(vm, a.at(1), "must be str, not");
+    const sep = try strArg(vm, a.at(1), "");
     if (sep.len == 0) return vm.raiseMsg(.ValueError, "empty separator");
     const bytes = text.slice(vm, v);
-    const at = if (reverse) std.mem.lastIndexOf(u8, bytes, sep) else std.mem.indexOf(u8, bytes, sep);
+    const at = if (reverse) search.findLast(bytes, sep) else search.find(bytes, sep, 0);
     const empty = try text.newStr(vm, "");
     if (at) |i| {
         const n = sep.len;
@@ -884,129 +897,23 @@ fn strRemovesuffix(vm: *Vm, a: Args) Err!Value {
 
 // Codecs.
 
-fn codecName(vm: *Vm, v: Value) Err![]const u8 {
-    if (v == .none) return "utf-8";
-    if (!text.isStr(vm, v)) return vm.typeError("encode() argument 'encoding' must be str, not {s}", .{object.typeName(vm, v)});
+fn codecArg(vm: *Vm, v: Value, comptime func: []const u8, comptime arg: []const u8, default: []const u8) Err![]const u8 {
+    if (v == .none) return default;
+    if (!text.isStr(vm, v)) return vm.typeError(func ++ "() argument '" ++ arg ++ "' must be str, not {s}", .{object.typeName(vm, v)});
     return text.slice(vm, v);
 }
 
-const Codec = enum { utf8, ascii, latin1, other };
-
-fn codecOf(name: []const u8) Codec {
-    var buf: [32]u8 = undefined;
-    if (name.len > buf.len) return .other;
-    var n: usize = 0;
-    for (name) |c| {
-        if (c == '-' or c == '_' or c == ' ') continue;
-        buf[n] = std.ascii.toLower(c);
-        n += 1;
-    }
-    const k = buf[0..n];
-    if (std.mem.eql(u8, k, "utf8") or std.mem.eql(u8, k, "u8") or std.mem.eql(u8, k, "utf")) return .utf8;
-    if (std.mem.eql(u8, k, "ascii") or std.mem.eql(u8, k, "usascii")) return .ascii;
-    if (std.mem.eql(u8, k, "latin1") or std.mem.eql(u8, k, "iso88591") or std.mem.eql(u8, k, "l1") or std.mem.eql(u8, k, "latin")) return .latin1;
-    return .other;
-}
-
+/// Runs the built-in codecs natively, and every other codec, error handler or failure
+/// through the prelude's `_encode`, which reaches `_codecs`.
 fn strEncode(vm: *Vm, a: Args) Err!Value {
     const v = try self(vm, a, "encode");
     try natives.keywords(vm, a, "encode", &.{ "encoding", "errors" });
     const enc = natives.opt(vm, a, 1, "encoding", .none);
     const errors = natives.opt(vm, a, 2, "errors", .none);
-    const codec = codecOf(try codecName(vm, enc));
-    const strict = errors == .none or std.mem.eql(u8, text.slice(vm, errors), "strict");
-    if (codec == .other or !strict) return vm.preludeTail("_encode", &.{ v, enc, errors });
-    return encodeStrict(vm, v, codec, enc);
-}
-
-fn encodeStrict(vm: *Vm, v: Value, codec: Codec, enc: Value) Err!Value {
-    const bytes = text.slice(vm, v);
-    var b = text.Buf.init(vm);
-    defer b.deinit();
-    var i: usize = 0;
-    var pos: u32 = 0;
-    while (i < bytes.len) : (pos += 1) {
-        const start = i;
-        const c = text.nextCp(bytes, &i);
-        switch (codec) {
-            .utf8 => {
-                if (c >= 0xd800 and c <= 0xdfff) return vm.preludeTail("_encode_error", &.{ try text.newStr(vm, "utf-8"), v, Value.small(pos).?, Value.small(pos + 1).?, try text.newStr(vm, "surrogates not allowed") });
-                try b.add(bytes[start..i]);
-            },
-            .ascii => {
-                if (c >= 0x80) return vm.preludeTail("_encode_error", &.{ try text.newStr(vm, "ascii"), v, Value.small(pos).?, Value.small(pos + 1).?, try text.newStr(vm, "ordinal not in range(128)") });
-                try b.byte(@intCast(c));
-            },
-            .latin1 => {
-                if (c >= 0x100) return vm.preludeTail("_encode_error", &.{ try text.newStr(vm, "latin-1"), v, Value.small(pos).?, Value.small(pos + 1).?, try text.newStr(vm, "ordinal not in range(256)") });
-                try b.byte(@intCast(c));
-            },
-            .other => unreachable,
-        }
-    }
-    _ = enc;
-    return seq.newBytes(vm, b.items());
-}
-
-fn encodeNative(vm: *Vm, a: Args) Err!Value {
-    const codec = codecOf(text.slice(vm, a.at(1)));
-    if (codec == .other) return .none;
-    return encodeStrict(vm, a.at(0), codec, a.at(1));
-}
-
-/// Decodes bytes strictly, or returns null with the failing position for Python's error path.
-fn decodeStrict(vm: *Vm, data: []const u8, codec: Codec, b: *text.Buf) Err!?struct { usize, usize, []const u8 } {
-    _ = vm;
-    switch (codec) {
-        .ascii => {
-            for (data, 0..) |c, i| {
-                if (c >= 0x80) return .{ i, i + 1, "ordinal not in range(128)" };
-            }
-            try b.add(data);
-        },
-        .latin1 => for (data) |c| try b.cp(c),
-        .utf8 => {
-            var i: usize = 0;
-            while (i < data.len) {
-                const c = data[i];
-                if (c < 0x80) {
-                    try b.byte(c);
-                    i += 1;
-                    continue;
-                }
-                const n: usize = if (c >= 0xc2 and c < 0xe0) 2 else if (c >= 0xe0 and c < 0xf0) 3 else if (c >= 0xf0 and c < 0xf5) 4 else 0;
-                if (n == 0) return .{ i, i + 1, "invalid start byte" };
-                if (i + n > data.len) {
-                    var k: usize = 1;
-                    while (i + k < data.len and data[i + k] & 0xC0 == 0x80) k += 1;
-                    if (i + k == data.len and validPrefix(data[i..])) return .{ i, data.len, "unexpected end of data" };
-                    return .{ i, i + k, "invalid continuation byte" };
-                }
-                var k: usize = 1;
-                while (k < n) : (k += 1) {
-                    if (data[i + k] & 0xC0 != 0x80) return .{ i, i + k, "invalid continuation byte" };
-                }
-                if (n == 3 and c == 0xe0 and data[i + 1] < 0xa0) return .{ i, i + 1, "invalid continuation byte" };
-                if (n == 3 and c == 0xed and data[i + 1] >= 0xa0) return .{ i, i + 1, "invalid continuation byte" };
-                if (n == 4 and c == 0xf0 and data[i + 1] < 0x90) return .{ i, i + 1, "invalid continuation byte" };
-                if (n == 4 and c == 0xf4 and data[i + 1] >= 0x90) return .{ i, i + 1, "invalid continuation byte" };
-                try b.add(data[i .. i + n]);
-                i += n;
-            }
-        },
-        .other => unreachable,
-    }
-    return null;
-}
-
-fn validPrefix(d: []const u8) bool {
-    if (d.len < 2) return true;
-    const c = d[0];
-    if (c == 0xe0 and d[1] < 0xa0) return false;
-    if (c == 0xed and d[1] >= 0xa0) return false;
-    if (c == 0xf0 and d[1] < 0x90) return false;
-    if (c == 0xf4 and d[1] >= 0x90) return false;
-    return true;
+    const name = try codecArg(vm, enc, "encode", "encoding", "utf-8");
+    const errs = try codecArg(vm, errors, "encode", "errors", "strict");
+    if (nat_codecs.builtinOf(name)) |c| if (try nat_codecs.encodeStr(vm, v, c, errs)) |r| return r;
+    return vm.preludeTail("_encode", &.{ v, enc, errors });
 }
 
 fn bytesDecode(vm: *Vm, a: Args) Err!Value {
@@ -1014,30 +921,10 @@ fn bytesDecode(vm: *Vm, a: Args) Err!Value {
     const v = a.at(0);
     const enc = natives.opt(vm, a, 1, "encoding", .none);
     const errors = natives.opt(vm, a, 2, "errors", .none);
-    const codec = codecOf(try codecName(vm, enc));
-    const strict = errors == .none or std.mem.eql(u8, text.slice(vm, errors), "strict");
-    if (codec == .other or !strict) return vm.preludeTail("_decode", &.{ v, enc, errors });
-    var b = text.Buf.init(vm);
-    defer b.deinit();
-    if (try decodeStrict(vm, seq.bytesOf(vm, v), codec, &b)) |bad| {
-        const name: []const u8 = switch (codec) {
-            .utf8 => "utf-8",
-            .ascii => "ascii",
-            else => "latin-1",
-        };
-        return vm.preludeTail("_decode_error", &.{ try text.newStr(vm, name), v, try num.fromU64(vm, bad[0]), try num.fromU64(vm, bad[1]), try text.newStr(vm, bad[2]) });
-    }
-    return b.toStr();
-}
-
-fn decodeNative(vm: *Vm, a: Args) Err!Value {
-    // `decode(data, codec)`: the text, or None when the codec is not native or the data is bad.
-    const codec = codecOf(text.slice(vm, a.at(1)));
-    if (codec == .other) return .none;
-    var b = text.Buf.init(vm);
-    defer b.deinit();
-    if (try decodeStrict(vm, seq.bytesOf(vm, a.at(0)), codec, &b) != null) return .none;
-    return b.toStr();
+    const name = try codecArg(vm, enc, "decode", "encoding", "utf-8");
+    const errs = try codecArg(vm, errors, "decode", "errors", "strict");
+    if (nat_codecs.builtinOf(name)) |c| if (try nat_codecs.decodeBytes(vm, seq.bytesOf(vm, v), c, errs)) |r| return r;
+    return vm.preludeTail("_decode", &.{ v, if (enc == .none) try text.newStr(vm, "utf-8") else enc, errors });
 }
 
 // bytes
@@ -1050,8 +937,8 @@ fn bytesNew(vm: *Vm, a: Args) Err!Value {
     const errors = natives.opt(vm, a, 3, "errors", .none);
     if (x != .empty and text.isStr(vm, x)) {
         if (enc == .none) return vm.typeError("string argument without an encoding", .{});
-        const codec = codecOf(try codecName(vm, enc));
-        if (codec != .other and errors == .none) return nat_num.boxAs(vm, cls.asRef(), try encodeStrict(vm, x, codec, enc));
+        const name = try codecArg(vm, enc, "bytes", "encoding", "utf-8");
+        if (errors == .none) if (nat_codecs.builtinOf(name)) |c| if (try nat_codecs.encodeStr(vm, x, c, "strict")) |r| return nat_num.boxAs(vm, cls.asRef(), r);
         return vm.preludeTail("_bytes_new", &.{ cls, x, enc, errors });
     }
     if (enc != .none) return vm.typeError("encoding without a string argument", .{});
@@ -1139,20 +1026,28 @@ fn bytesFind(vm: *Vm, a: Args) Err!Value {
     if (end < 0) end = @max(0, end + n);
     end = @min(end, n);
     if (start > end) return Value.small(-1).?;
-    const at = std.mem.indexOfPos(u8, data[0..@intCast(end)], @intCast(start), sub) orelse return Value.small(-1).?;
+    const at = search.find(data[0..@intCast(end)], sub, @intCast(start)) orelse return Value.small(-1).?;
     return Value.small(at).?;
 }
 
 fn bytesCount(vm: *Vm, a: Args) Err!Value {
-    try natives.methodArity(vm, a, "count", 1, 1);
-    const data = seq.bytesOf(vm, a.at(0));
+    try natives.methodArity(vm, a, "count", 1, 3);
+    const whole = seq.bytesOf(vm, a.at(0));
+    const n: i64 = @intCast(whole.len);
+    var start: i64 = if (a.count() > 2 and a.at(2) != .none) num.toI64(vm, a.at(2)) orelse 0 else 0;
+    var end: i64 = if (a.count() > 3 and a.at(3) != .none) num.toI64(vm, a.at(3)) orelse n else n;
+    if (start < 0) start = @max(0, start + n);
+    if (end < 0) end = @max(0, end + n);
+    end = @min(end, n);
+    if (start > end) return Value.small(0).?;
+    const data = whole[@intCast(start)..@intCast(end)];
     if (a.at(1).isSmall()) {
         const c = try seq.byteValue(vm, a.at(1));
         return Value.small(std.mem.count(u8, data, &.{c})).?;
     }
     const sub = try bytesArg(vm, a.at(1));
     if (sub.len == 0) return Value.small(data.len + 1).?;
-    return Value.small(std.mem.count(u8, data, sub)).?;
+    return Value.small(search.count(data, sub)).?;
 }
 
 fn bytesAffix(vm: *Vm, a: Args, end: bool) Err!Value {
@@ -1269,6 +1164,28 @@ fn bytearrayDelitem(vm: *Vm, a: Args) Err!Value {
     const k: usize = @intCast(j);
     std.mem.copyForwards(u8, d[k .. data.len - 1], d[k + 1 .. data.len]);
     seq.bytearraySetLen(vm, ba_v.asRef(), data.len - 1);
+    return .none;
+}
+
+/// `bytearray_splice(ba, start, stop, data)`: replace `ba[start:stop]` with the bytes of
+/// `data` in one move. The caller clamps `start <= stop <= len(ba)` and passes a `data`
+/// that does not alias `ba`, since a reserve can move its buffer.
+fn bytearraySplice(vm: *Vm, a: Args) Err!Value {
+    const target = a.at(0).asRef();
+    const n = seq.bytesOf(vm, a.at(0)).len;
+    const start: usize = @intCast(a.at(1).asSmall());
+    const stop: usize = @intCast(a.at(2).asSmall());
+    assert(start <= stop);
+    assert(stop <= n);
+    const m = seq.bytesOf(vm, a.at(3)).len;
+    const len = n - (stop - start) + m;
+    try seq.bytearrayReserve(vm, target, len);
+    if (len > 0) {
+        const d = vm.heap.data(vm.heap.field(target, 1).asRef());
+        @memmove(d[start + m .. len], d[stop..n]);
+        @memcpy(d[start .. start + m], seq.bytesOf(vm, a.at(3)));
+    }
+    seq.bytearraySetLen(vm, target, len);
     return .none;
 }
 

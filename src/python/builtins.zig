@@ -63,6 +63,7 @@ fn spec(c: Cls) Spec {
         .generator => .{ .name = "generator", .kind = .generator },
         .coroutine => .{ .name = "coroutine", .kind = .generator },
         .async_generator => .{ .name = "async_generator", .kind = .generator },
+        .async_gen_wrapped => .{ .name = "async_generator_wrapped_value", .kind = .tuple },
         .range => .{ .name = "range", .kind = .range, .public = true },
         .slice => .{ .name = "slice", .kind = .slice, .public = true },
         .property => .{ .name = "property", .kind = .property, .final = false, .public = true },
@@ -86,6 +87,7 @@ fn spec(c: Cls) Spec {
         .set_iterator => .{ .name = "set_iterator", .kind = .iterator },
         .list_reverseiterator => .{ .name = "list_reverseiterator", .kind = .iterator },
         .method_descriptor => .{ .name = "method_descriptor", .kind = .native },
+        .member_descriptor => .{ .name = "member_descriptor" },
         else => exceptionSpec(c),
     };
 }
@@ -96,10 +98,13 @@ fn exceptionSpec(c: Cls) Spec {
         .BaseExceptionGroup, .GeneratorExit, .KeyboardInterrupt, .SystemExit, .Exception => &.{.BaseException},
         .FloatingPointError, .OverflowError, .ZeroDivisionError => &.{.ArithmeticError},
         .ExceptionGroup => &.{ .BaseExceptionGroup, .Exception },
-        .ModuleNotFoundError => &.{.ImportError},
+        .ModuleNotFoundError, .ImportCycleError => &.{.ImportError},
         .IndexError, .KeyError => &.{.LookupError},
         .UnboundLocalError => &.{.NameError},
         .FileExistsError, .FileNotFoundError, .IsADirectoryError, .NotADirectoryError, .PermissionError, .TimeoutError => &.{.OSError},
+        .BlockingIOError, .ChildProcessError, .InterruptedError, .ProcessLookupError, .ConnectionError => &.{.OSError},
+        .BrokenPipeError, .ConnectionAbortedError, .ConnectionRefusedError, .ConnectionResetError => &.{.ConnectionError},
+        ._IncompleteInputError => &.{.SyntaxError},
         .NotImplementedError, .RecursionError, .PythonFinalizationError => &.{.RuntimeError},
         .IndentationError => &.{.SyntaxError},
         .TabError => &.{.IndentationError},
@@ -191,13 +196,20 @@ fn fillClass(vm: *Vm, c: Cls, module: Value) Err!void {
     v[K.layout] = Value.small(layout).?;
     v[K.module] = module;
     v[K.mro] = mro;
-    try coll.dictSet(vm, d.asRef(), vm.name(.__module__), module);
+    // `__module__` stays out of the dict, as in CPython, so instances do not see it.
     try coll.dictSet(vm, d.asRef(), vm.name(.__doc__), .none);
 }
 
 fn layoutOf(s: Spec) i64 {
     var layout: i64 = @as(i64, @backingInt(s.kind)) | vm_mod.builtin_class;
     if (s.final) layout |= vm_mod.final_class;
+    // Exceptions and modules keep instance dicts, and sets accept weak references, so a
+    // subclass's `__slots__` may not name them again.
+    switch (s.kind) {
+        .exception, .module => layout |= vm_mod.instance_dict,
+        .set, .frozenset => layout |= vm_mod.weakrefable,
+        else => {},
+    }
     return layout;
 }
 
@@ -253,6 +265,13 @@ fn installNatives(vm: *Vm, native_dict: u32) Err!void {
                 const p = (try coll.dictGet(vm, d, name)).?;
                 assert(vm.heap.kind(p.asRef()) == .property);
                 vm.heap.field(p.asRef(), 1).* = cell;
+                continue;
+            },
+            .deleter => {
+                // The getter entry precedes its deleter, so the property exists.
+                const p = (try coll.dictGet(vm, d, name)).?;
+                assert(vm.heap.kind(p.asRef()) == .property);
+                vm.heap.field(p.asRef(), 2).* = cell;
                 continue;
             },
         };

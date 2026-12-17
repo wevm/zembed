@@ -3,6 +3,7 @@
 //! order CPython's `setobject.c` builds its tables.
 const std = @import("std");
 const assert = std.debug.assert;
+const search = @import("search.zig");
 const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
 const code = @import("code.zig");
@@ -188,6 +189,8 @@ pub fn concat(vm: *Vm, a: Value, b: Value) Err!Value {
         return .ref(t);
     }
     const l = try coll.newList(vm, &.{});
+    // An empty list has no item array to copy into.
+    if (na + nb == 0) return l;
     try coll.listReserve(vm, l.asRef(), @intCast(na + nb));
     const arr = vm.heap.values(vm.heap.field(l.asRef(), coll.L.items).asRef());
     @memcpy(arr[0..na], (try coll.fastItems(vm, a)).?);
@@ -228,6 +231,8 @@ pub fn listRepeatInPlace(vm: *Vm, l: u32, count: i64) Err!void {
     if (n == 0) return coll.listSetLen(vm, l, 0);
     const total = std.math.mul(usize, unit, n) catch return vm.raiseMsg(.MemoryError, "");
     if (total > (std.math.maxInt(u32) - 64) / 8) return vm.raiseMsg(.MemoryError, "");
+    // An empty list stays empty, and has no item array to copy within.
+    if (total == 0) return;
     try coll.listReserve(vm, l, @intCast(total));
     const arr = vm.heap.values(vm.heap.field(l, coll.L.items).asRef());
     var i: usize = 1;
@@ -550,7 +555,7 @@ pub fn nativeDelItem(vm: *Vm, o: Value, k: Value) Err!bool {
                 while (idx < n) : (idx += 1) {
                     if (deleted < r.len and idx == next_del) {
                         deleted += 1;
-                        next_del += astep;
+                        next_del +|= astep;
                         continue;
                     }
                     arr[w] = arr[idx];
@@ -600,7 +605,7 @@ pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
         },
         .str => {
             if (!text.isStr(vm, item)) return vm.typeError("'in <string>' requires string as left operand, not {s}", .{object.typeName(vm, item)});
-            return std.mem.indexOf(u8, text.slice(vm, container), text.slice(vm, item)) != null;
+            return search.find(text.slice(vm, container), text.slice(vm, item), 0) != null;
         },
         .bytes, .bytearray => {
             const data = bytesOf(vm, container);
@@ -609,7 +614,7 @@ pub fn nativeContains(vm: *Vm, container: Value, item: Value) Err!?bool {
                 return std.mem.indexOfScalar(u8, data, @intCast(b)) != null;
             }
             const ik = kindOf(vm, item);
-            if (ik == .bytes or ik == .bytearray) return std.mem.indexOf(u8, data, bytesOf(vm, item)) != null;
+            if (ik == .bytes or ik == .bytearray) return search.find(data, bytesOf(vm, item), 0) != null;
             return vm.typeError("a bytes-like object is required, not '{s}'", .{object.typeName(vm, item)});
         },
         .dict => {

@@ -8,6 +8,7 @@ const call_mod = @import("call.zig");
 const coll = @import("coll.zig");
 const text = @import("text.zig");
 const natives = @import("natives.zig");
+const slots = @import("slots.zig");
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -26,7 +27,9 @@ pub const EX = struct {
     pub const cause = 2;
     pub const context = 3;
     pub const suppress = 4;
-    pub const notes = 5;
+    /// A dict of the attributes CPython keeps in slots, such as `errno` and `lineno`, which
+    /// `__dict__` leaves out. None until the first is set.
+    pub const attrs = 5;
     pub const dict = 6;
     pub const count = 7;
 };
@@ -145,6 +148,7 @@ pub fn instanceDict(vm: *const Vm, v: Value) ?u32 {
         .exception => vm.heap.field(off, EX.dict).*,
         .class => vm.heap.field(off, K.dict).*,
         else => if (hd.flags & heap_mod.has_dict != 0) blk: {
+            if (dictHidden(vm, off)) return null;
             const all = vm.heap.values(off);
             break :blk all[all.len - 1];
         } else return null,
@@ -153,11 +157,20 @@ pub fn instanceDict(vm: *const Vm, v: Value) ?u32 {
     return d.asRef();
 }
 
+/// Whether the dict cell of an object belongs to its slots: its class keeps no instance
+/// dicts, as a class whose `__slots__` leaves out `__dict__`.
+fn dictHidden(vm: *const Vm, off: u32) bool {
+    const l = layout(vm, vm.heap.header(off).cls);
+    assert(vm.heap.kind(off) != .class);
+    return l & vm_mod.builtin_class == 0 and l & vm_mod.instance_dict == 0;
+}
+
 fn ensureDict(vm: *Vm, v: Value) Err!?u32 {
     if (instanceDict(vm, v)) |d| return d;
     if (!v.isRef()) return null;
     const off = v.asRef();
     const hd = vm.heap.header(off);
+    if (hd.kind != .class and dictHidden(vm, off)) return null;
     const slot: *Value = switch (hd.kind) {
         .instance, .module => vm.heap.field(off, 0),
         .function => vm.heap.field(off, Fn.dict),
@@ -182,6 +195,27 @@ fn ensureDict(vm: *Vm, v: Value) Err!?u32 {
     return d.asRef();
 }
 
+/// `obj.__dict__ = value`: replaces the instance dict. Returns false for an object without one.
+fn setInstanceDict(vm: *Vm, obj: Value, value: Value) Err!bool {
+    _ = try ensureDict(vm, obj) orelse return false;
+    if (!isKind(vm, value, .dict)) {
+        const shown = typeName(vm, value);
+        return vm.typeError("__dict__ must be set to a dictionary, not a '{s}'", .{shown});
+    }
+    const off = obj.asRef();
+    switch (vm.heap.kind(off)) {
+        .instance, .module => vm.heap.field(off, 0).* = value,
+        .function => vm.heap.field(off, Fn.dict).* = value,
+        .exception => vm.heap.field(off, EX.dict).* = value,
+        else => {
+            const all = vm.heap.values(off);
+            all[all.len - 1] = value;
+        },
+    }
+    assert(instanceDict(vm, obj) == value.asRef());
+    return true;
+}
+
 fn isKind(vm: *const Vm, v: Value, k: Kind) bool {
     return v.isRef() and vm.heap.kind(v.asRef()) == k;
 }
@@ -191,6 +225,7 @@ fn isKind(vm: *const Vm, v: Value, k: Kind) bool {
 fn isDataDescriptor(vm: *Vm, attr: Value) Err!bool {
     if (isKind(vm, attr, .property)) return true;
     if (!attr.isRef()) return false;
+    if (slots.isMember(vm, attr)) return true;
     const cls = classOf(vm, attr);
     if (isBuiltinClass(vm, cls)) return false;
     if (try lookupClass(vm, cls, vm.name(.__set__)) != null) return true;
@@ -245,6 +280,7 @@ fn bind(vm: *Vm, attr: Value, obj: Value, cls: u32) Err!Outcome {
             return call_mod.prepare(vm, fget, .empty, &.{obj}, .none);
         },
         else => {
+            if (slots.isMember(vm, attr)) return .{ .value = try slots.get(vm, attr.asRef(), obj) };
             if (try hasGet(vm, attr)) return vm.preludeCall("_descr_get", &.{ attr, obj, .ref(cls) });
             return .{ .value = attr };
         },
@@ -256,6 +292,15 @@ fn bindAny(vm: *Vm, func: Value, self: Value) Err!Value {
     return bindMethod(vm, func, self);
 }
 
+/// Whether `v` can be called, as `callable` reports.
+pub fn isCallable(vm: *Vm, v: Value) Err!bool {
+    if (!v.isRef()) return false;
+    return switch (vm.heap.kind(v.asRef())) {
+        .function, .method, .native, .class => true,
+        else => try lookupClass(vm, classOf(vm, v), vm.name(.__call__)) != null,
+    };
+}
+
 pub fn getAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     try vm.charge(1);
     if (isClass(vm, obj)) return getClassAttr(vm, obj.asRef(), key);
@@ -263,33 +308,53 @@ pub fn getAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     if (isKind(vm, obj, .super)) return superGetAttr(vm, obj, key);
     const cls = classOf(vm, obj);
     if (!isBuiltinClass(vm, cls)) {
-        if (try lookupClass(vm, cls, vm.name(.__getattribute__))) |ga| {
-            if (!isKind(vm, ga, .native)) return call_mod.prepare(vm, ga, .empty, &.{ obj, key }, .none);
-        }
+        const ga = try lookupClass(vm, cls, vm.name(.__getattribute__));
+        const custom = if (ga) |g| !isKind(vm, g, .native) else false;
+        // An AttributeError from `__getattribute__` or a data descriptor falls back to
+        // `__getattr__`, as CPython's `slot_tp_getattr_hook`.
+        if (try lookupClass(vm, cls, vm.name(.__getattr__))) |hook| {
+            const attr = if (custom) null else try lookupClass(vm, cls, key);
+            const descriptor = if (attr) |a| try isDataDescriptor(vm, a) else false;
+            if (custom or descriptor) return vm.preludeCall("_getattr_hooked", &.{ obj, key, hook });
+        } else if (custom) return call_mod.prepare(vm, ga.?, .empty, &.{ obj, key }, .none);
     }
-    return genericGetAttr(vm, obj, key);
+    return lookupAttr(vm, obj, key, true);
 }
 
 /// `object.__getattribute__`: data descriptors, the instance dict, then other class
-/// attributes and `__getattr__`.
+/// attributes. Unlike attribute access, it does not call `__getattr__`.
 pub fn genericGetAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
+    return lookupAttr(vm, obj, key, false);
+}
+
+fn lookupAttr(vm: *Vm, obj: Value, key: Value, hooked: bool) Err!Outcome {
     if (isClass(vm, obj)) return getClassAttr(vm, obj.asRef(), key);
     if (isKind(vm, obj, .module)) return getModuleAttr(vm, obj, key);
     const cls = classOf(vm, obj);
     const attr = try lookupClass(vm, cls, key);
     if (attr) |a| if (try isDataDescriptor(vm, a)) {
         if (isKind(vm, a, .property)) return bind(vm, a, obj, cls);
+        if (slots.isMember(vm, a)) return .{ .value = try slots.get(vm, a.asRef(), obj) };
         return vm.preludeCall("_descr_get", &.{ a, obj, .ref(cls) });
     };
     if (attr == null and std.mem.eql(u8, text.slice(vm, key), "__dict__")) {
         // The `__dict__` descriptor of every class whose instances carry a dict.
         if (try ensureDict(vm, obj)) |d| return .{ .value = .ref(d) };
     }
+    // The `__weakref__` descriptor of a class whose instances accept weak references.
+    if (attr == null and std.mem.eql(u8, text.slice(vm, key), "__weakref__")) {
+        const l = layout(vm, cls);
+        const weak = l & vm_mod.weakrefable != 0;
+        if (l & vm_mod.builtin_class == 0 and weak) return .{ .value = .none };
+    }
     if (instanceDict(vm, obj)) |d| {
         if (try coll.dictGet(vm, d, key)) |v| return .{ .value = v };
     }
     if (attr) |a| return bind(vm, a, obj, cls);
-    if (!isBuiltinClass(vm, cls)) {
+    // A bound method forwards other attributes to its function, as CPython's
+    // `method_getattro`, so `obj.method.__code__` reads the function's code.
+    if (isKind(vm, obj, .method)) return getAttr(vm, vm.heap.field(obj.asRef(), 0).*, key);
+    if (hooked and !isBuiltinClass(vm, cls)) {
         if (try lookupClass(vm, cls, vm.name(.__getattr__))) |hook| {
             return call_mod.prepare(vm, hook, .empty, &.{ obj, key }, .none);
         }
@@ -345,6 +410,10 @@ fn getModuleAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     if (try coll.dictGet(vm, d, key)) |v| return .{ .value = v };
     if (std.mem.eql(u8, text.slice(vm, key), "__dict__")) return .{ .value = .ref(d) };
     if (std.mem.eql(u8, text.slice(vm, key), "__class__")) return .{ .value = .ref(classOf(vm, obj)) };
+    // A module's annotations come from its `__annotate__` on first read (PEP 649).
+    if (key == vm.name(.__annotations__) or std.mem.eql(u8, text.slice(vm, key), "__annotations__")) {
+        return vm.preludeCall("_module_annotations", &.{obj});
+    }
     if (try coll.dictGet(vm, d, vm.name(.__getattr__))) |hook| return call_mod.prepare(vm, hook, .empty, &.{key}, .none);
     const mname = try coll.dictGet(vm, d, vm.name(.__name__)) orelse Value.none;
     const shown = if (text.isStr(vm, mname)) text.slice(vm, mname) else "?";
@@ -377,6 +446,8 @@ fn getClassAttr(vm: *Vm, cls: u32, key: Value) Err!Outcome {
 /// shadowed by the instance, to call with the receiver as its first argument. Null otherwise.
 pub fn lookupMethod(vm: *Vm, receiver: Value, key: Value) Err!?Value {
     if (isClass(vm, receiver) or isKind(vm, receiver, .module)) return null;
+    // A super object finds attributes along its receiver's order, not its own class.
+    if (isKind(vm, receiver, .super)) return null;
     const cls = classOf(vm, receiver);
     if (!isBuiltinClass(vm, cls)) {
         if (try lookupClass(vm, cls, vm.name(.__getattribute__))) |ga| if (!isKind(vm, ga, .native)) return null;
@@ -417,6 +488,11 @@ pub fn setAttr(vm: *Vm, obj: Value, key: Value, value: Value) Err!Outcome {
                 return call_mod.prepare(vm, hook, .empty, &.{ obj, key, value }, .none);
             };
         }
+        // The class's abstract flag follows `__abstractmethods__`, which the prelude sets.
+        if (std.mem.eql(u8, text.slice(vm, key), "__abstractmethods__")) {
+            return discard(try vm.preludeCall("_type_abstract_set", &.{ obj, value }));
+        }
+        if (try setClassName(vm, cls, key, value)) return .none;
         try coll.dictSet(vm, vm.heap.field(cls, K.dict).asRef(), key, value);
         noteSpecial(vm, cls, key);
         return .none;
@@ -430,6 +506,33 @@ pub fn setAttr(vm: *Vm, obj: Value, key: Value, value: Value) Err!Outcome {
     return genericSetAttr(vm, obj, key, value);
 }
 
+/// Stores a class's `__name__` or `__qualname__` in the class, as CPython's type setters
+/// do, and keeps `__module__` in step with the dict. Returns false for other keys.
+fn setClassName(vm: *Vm, cls: u32, key: Value, value: Value) Err!bool {
+    const k = text.slice(vm, key);
+    if (std.mem.eql(u8, k, "__dict__")) {
+        return vm.raiseMsg(.AttributeError, "attribute '__dict__' of 'type' objects is not writable");
+    }
+    if (std.mem.eql(u8, k, "__module__")) {
+        vm.heap.field(cls, K.module).* = value;
+        return false;
+    }
+    const field: u32 = if (std.mem.eql(u8, k, "__name__"))
+        K.name
+    else if (std.mem.eql(u8, k, "__qualname__")) K.qualname else return false;
+    if (!text.isStr(vm, value)) {
+        return vm.typeError("can only assign string to {s}.{s}, not '{s}'", .{
+            className(vm, cls), k, typeName(vm, value),
+        });
+    }
+    if (field == K.name and std.mem.indexOfScalar(u8, text.slice(vm, value), 0) != null) {
+        return vm.raiseMsg(.ValueError, "type name must not contain null characters");
+    }
+    vm.heap.field(cls, field).* = value;
+    assert(isClass(vm, .ref(cls)));
+    return true;
+}
+
 /// `object.__setattr__`: data descriptors first, then the instance dict.
 pub fn genericSetAttr(vm: *Vm, obj: Value, key: Value, value: Value) Err!Outcome {
     const cls = classOf(vm, obj);
@@ -439,18 +542,28 @@ pub fn genericSetAttr(vm: *Vm, obj: Value, key: Value, value: Value) Err!Outcome
             if (fset == .none) return readOnly(vm, obj, key, attr);
             return discard(try call_mod.prepare(vm, fset, .empty, &.{ obj, value }, .none));
         }
+        if (slots.isMember(vm, attr)) {
+            try slots.set(vm, attr.asRef(), obj, value);
+            return .none;
+        }
         if (try isDataDescriptor(vm, attr)) {
             return discard(try vm.preludeCall("_descr_set", &.{ attr, obj, value }));
         }
     }
-    const d = try ensureDict(vm, obj) orelse {
-        if (isBuiltinClass(vm, cls)) {
-            return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '{s}' and no __dict__ for setting new attributes", .{ typeName(vm, obj), text.slice(vm, key) });
-        }
-        return vm.raiseFmt(.AttributeError, "'{s}' object has no attribute '{s}'", .{ typeName(vm, obj), text.slice(vm, key) });
-    };
+    if (std.mem.eql(u8, text.slice(vm, key), "__dict__")) {
+        if (try setInstanceDict(vm, obj, value)) return .none;
+        return noDict(vm, obj, key);
+    }
+    const d = try ensureDict(vm, obj) orelse return noDict(vm, obj, key);
     try coll.dictSet(vm, d, key, value);
     return .none;
+}
+
+/// The error for setting or deleting an attribute of an object without an instance dict.
+fn noDict(vm: *Vm, obj: Value, key: Value) Err {
+    const fmt = "'{s}' object has no attribute '{s}' and no __dict__ for setting new attributes";
+    assert(!isClass(vm, obj));
+    return vm.raiseFmt(.AttributeError, fmt, .{ typeName(vm, obj), text.slice(vm, key) });
 }
 
 fn readOnly(vm: *Vm, obj: Value, key: Value, attr: Value) Err {
@@ -485,6 +598,13 @@ pub fn delAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
         if (try lookupClass(vm, cls, vm.name(.__delattr__))) |hook| if (!isKind(vm, hook, .native)) {
             return discard(try call_mod.prepare(vm, hook, .empty, &.{ obj, key }, .none));
         };
+    }
+    // A property on a builtin class, which the prelude installs, deletes through its fdel too.
+    if (!isClass(vm, obj)) {
+        if (try lookupClass(vm, cls, key)) |attr| if (slots.isMember(vm, attr)) {
+            try slots.set(vm, attr.asRef(), obj, .empty);
+            return .none;
+        };
         if (try lookupClass(vm, cls, key)) |attr| if (isKind(vm, attr, .property)) {
             const fdel = vm.heap.field(attr.asRef(), 2).*;
             if (fdel == .none) return vm.raiseFmt(.AttributeError, "property '{s}' of '{s}' object has no deleter", .{ text.slice(vm, key), typeName(vm, obj) });
@@ -494,7 +614,24 @@ pub fn delAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     if (isClass(vm, obj) and isBuiltinClass(vm, obj.asRef())) {
         return vm.typeError("cannot delete '{s}' attribute of immutable type '{s}'", .{ text.slice(vm, key), className(vm, obj.asRef()) });
     }
-    const d = instanceDict(vm, obj) orelse return attributeError(vm, obj, key);
+    if (isClass(vm, obj)) {
+        const k = text.slice(vm, key);
+        if (std.mem.eql(u8, k, "__name__") or std.mem.eql(u8, k, "__qualname__")) {
+            const shown = className(vm, obj.asRef());
+            return vm.typeError("cannot delete '{s}' attribute of type '{s}'", .{ k, shown });
+        }
+    }
+    if (isClass(vm, obj) and std.mem.eql(u8, text.slice(vm, key), "__abstractmethods__")) {
+        return discard(try vm.preludeCall("_type_abstract_del", &.{obj}));
+    }
+    // Deleting `__dict__` leaves an empty one, as CPython creates on the next read.
+    if (!isClass(vm, obj) and std.mem.eql(u8, text.slice(vm, key), "__dict__")) {
+        if (try setInstanceDict(vm, obj, try coll.newDict(vm, 0))) return .none;
+    }
+    const d = instanceDict(vm, obj) orelse {
+        if (isClass(vm, obj)) return attributeError(vm, obj, key);
+        return noDict(vm, obj, key);
+    };
     if (!try coll.dictDelete(vm, d, key)) return attributeError(vm, obj, key);
     return .none;
 }
@@ -535,7 +672,8 @@ pub fn makeFunction(vm: *Vm, frame: u32, flags: u32) Err!Value {
     v[Fn.name] = vm.heap.field(c.asRef(), vm_mod.C.name).*;
     v[Fn.qualname] = vm.heap.field(c.asRef(), vm_mod.C.qualname).*;
     v[Fn.dict] = .none;
-    v[Fn.annotations] = annotations;
+    v[Fn.annotations] = .none;
+    v[Fn.annotate] = annotations;
     v[Fn.module] = try coll.dictGet(vm, globals.asRef(), vm.name(.__name__)) orelse .none;
     const consts = tupleItems(vm, vm.heap.field(c.asRef(), vm_mod.C.consts).asRef());
     const is_fn = vm.codeInt(c.asRef(), vm_mod.C.flags) & @import("code.zig").flags.optimized != 0;
@@ -632,6 +770,7 @@ pub fn newClass(vm: *Vm, meta: u32, name: Value, bases_in: Value, ns: u32) Err!V
     }
     const cls = try vm.heap.allocValues(.class, meta, K.count, .none);
     const d = try coll.copyDict(vm, ns);
+    try defaultModule(vm, d.asRef());
     const qual = try coll.dictGet(vm, d.asRef(), vm.name(.__qualname__)) orelse name;
     _ = try coll.dictDelete(vm, d.asRef(), vm.name(.__qualname__));
     _ = try coll.dictDelete(vm, d.asRef(), vm.name(.__classcell__));
@@ -639,7 +778,10 @@ pub fn newClass(vm: *Vm, meta: u32, name: Value, bases_in: Value, ns: u32) Err!V
     if (try coll.dictGet(vm, d.asRef(), vm.name(.__eq__)) != null or try coll.dictGet(vm, d.asRef(), vm.name(.__hash__)) != null) {
         flags |= vm_mod.custom_eq;
     }
-    flags |= vm_mod.instance_dict;
+    flags |= try slots.classLayout(vm, cls, name, bases, d.asRef(), kind);
+    if (try coll.dictGet(vm, d.asRef(), vm.name(.__doc__)) == null) {
+        try coll.dictSet(vm, d.asRef(), vm.name(.__doc__), .none);
+    }
     const v = vm.heap.values(cls);
     v[K.name] = name;
     v[K.qualname] = qual;
@@ -656,7 +798,49 @@ pub fn newClass(vm: *Vm, meta: u32, name: Value, bases_in: Value, ns: u32) Err!V
         if (cell.isRef() and vm.heap.kind(cell.asRef()) == .cell) vm.heap.field(cell.asRef(), 0).* = .ref(cls);
     }
     try wrapImplicit(vm, d.asRef());
+    for (bases) |b| try addSubclass(vm, b.asRef(), cls);
     return .ref(cls);
+}
+
+/// A class namespace without `__module__` takes the `__name__` of the caller's globals, as
+/// CPython's `type_new` does.
+fn defaultModule(vm: *Vm, d: u32) Err!void {
+    if (try coll.dictGet(vm, d, vm.name(.__module__)) != null) return;
+    if (vm.roots.frame == 0) return;
+    const globals = vm.heap.field(vm.roots.frame, F.globals).*;
+    if (!globals.isRef() or vm.heap.kind(globals.asRef()) != .dict) return;
+    const mod = try coll.dictGet(vm, globals.asRef(), vm.name(.__name__)) orelse return;
+    try coll.dictSet(vm, d, vm.name(.__module__), mod);
+    assert(vm.heap.kind(d) == .dict);
+}
+
+/// Record `cls` in its base's subclass list. A retry after a collection may record it twice,
+/// and `__subclasses__` skips repeats and dead classes.
+fn addSubclass(vm: *Vm, base: u32, cls: u32) Err!void {
+    const cell = try vm.heap.allocValues(.weakcell, 0, 1, .none);
+    vm.heap.field(cell, 0).* = .ref(cls);
+    if (vm.heap.field(base, K.subclasses).* == .none) {
+        const l = try coll.newList(vm, &.{});
+        vm.heap.field(base, K.subclasses).* = l;
+    }
+    try coll.listAppend(vm, vm.heap.field(base, K.subclasses).asRef(), .ref(cell));
+}
+
+/// `type.__subclasses__()`: the live classes that name `cls` as a base, oldest first.
+pub fn subclasses(vm: *Vm, cls: u32) Err!Value {
+    const out = try coll.newList(vm, &.{});
+    const l = vm.heap.field(cls, K.subclasses).*;
+    if (l == .none) return out;
+    var i: u32 = 0;
+    while (i < coll.listLen(vm, l.asRef())) : (i += 1) {
+        const sub = vm.heap.field(coll.listItems(vm, l.asRef())[i].asRef(), 0).*;
+        if (sub == .none) continue;
+        const seen = for (coll.listItems(vm, out.asRef())) |x| {
+            if (x == sub) break true;
+        } else false;
+        if (!seen) try coll.listAppend(vm, out.asRef(), sub);
+    }
+    return out;
 }
 
 // `__new__` is a static method, and `__init_subclass__` and `__class_getitem__` are class
@@ -664,12 +848,14 @@ pub fn newClass(vm: *Vm, meta: u32, name: Value, bases_in: Value, ns: u32) Err!V
 fn wrapImplicit(vm: *Vm, d: u32) Err!void {
     if (try coll.dictGet(vm, d, vm.name(.__new__))) |f| if (isKind(vm, f, .function)) {
         const s = try vm.heap.allocValues(.staticmethod, vm.class(.staticmethod), 2, .none);
+        vm.heap.header(s).flags |= heap_mod.has_dict;
         vm.heap.field(s, 0).* = f;
         try coll.dictSet(vm, d, vm.name(.__new__), .ref(s));
     };
     for ([_]vm_mod.Name{ .__init_subclass__, .__class_getitem__ }) |n| {
         if (try coll.dictGet(vm, d, vm.name(n))) |f| if (isKind(vm, f, .function)) {
             const s = try vm.heap.allocValues(.classmethod, vm.class(.classmethod), 2, .none);
+            vm.heap.header(s).flags |= heap_mod.has_dict;
             vm.heap.field(s, 0).* = f;
             try coll.dictSet(vm, d, vm.name(n), .ref(s));
         };
@@ -680,7 +866,10 @@ fn wrapImplicit(vm: *Vm, d: u32) Err!void {
 pub fn newInstance(vm: *Vm, cls: u32) Err!Value {
     const kind = layoutKind(vm, cls);
     if (kind != .instance) return vm.typeError("object.__new__({s}) is not safe, use {s}.__new__()", .{ className(vm, cls), className(vm, cls) });
-    const o = try vm.heap.allocValues(.instance, cls, 1, .none);
+    // Slot cells follow the dict cell, which stays empty for a class without instance dicts.
+    const o = try vm.heap.allocValues(.instance, cls, 1 + slots.slotCount(vm, cls), .empty);
+    if (layout(vm, cls) & vm_mod.instance_dict != 0) vm.heap.field(o, 0).* = .none;
+    assert(vm.heap.kind(o) == .instance);
     return .ref(o);
 }
 
@@ -695,14 +884,38 @@ pub fn newException(vm: *Vm, cls: u32, args: []const Value) Err!Value {
     return .ref(e);
 }
 
+/// Sets an exception's slot attribute in `EX.attrs`, or an attribute of another object in
+/// its `__dict__`.
 pub fn setExcAttr(vm: *Vm, e: Value, key: Value, value: Value) Err!void {
+    if (isKind(vm, e, .exception)) {
+        const d = try excAttrs(vm, e.asRef());
+        assert(vm.heap.kind(d) == .dict);
+        return coll.dictSet(vm, d, key, value);
+    }
     const d = try ensureDict(vm, e) orelse return;
     try coll.dictSet(vm, d, key, value);
 }
 
 pub fn getExcAttr(vm: *Vm, e: Value, key: Value) Err!?Value {
+    if (isKind(vm, e, .exception)) {
+        const d = vm.heap.field(e.asRef(), EX.attrs).*;
+        if (d == .none) return null;
+        return coll.dictGet(vm, d.asRef(), key);
+    }
     const d = instanceDict(vm, e) orelse return null;
     return coll.dictGet(vm, d, key);
+}
+
+/// The dict of the exception's slot attributes, made on first use.
+pub fn excAttrs(vm: *Vm, e: u32) Err!u32 {
+    assert(vm.heap.kind(e) == .exception);
+    if (vm.heap.field(e, EX.attrs).* == .none) {
+        const d = try coll.newDict(vm, 0);
+        vm.heap.field(e, EX.attrs).* = d;
+    }
+    const d = vm.heap.field(e, EX.attrs).*;
+    assert(d.isRef());
+    return d.asRef();
 }
 
 pub fn isException(vm: *const Vm, v: Value) bool {

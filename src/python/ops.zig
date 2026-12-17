@@ -188,6 +188,7 @@ pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
             return dictEq(vm, a.asRef(), b.asRef());
         },
         .set, .frozenset => {
+            if (kb == .view) return null;
             if (kb != .set and kb != .frozenset) return false;
             if (coll.setLen(vm, a.asRef()) != coll.setLen(vm, b.asRef())) return false;
             return try subset(vm, a.asRef(), b.asRef());
@@ -196,10 +197,8 @@ pub fn eqNative(vm: *Vm, a: Value, b: Value) Err!?bool {
             if (kb != .range) return false;
             return rangeEq(vm, a.asRef(), b.asRef());
         },
-        .view => {
-            if (kb != .view) return false;
-            return null;
-        },
+        // Keys and items views compare with sets and views in the prelude.
+        .view => return null,
         .method => {
             // Bound methods compare their functions by equality and receivers by identity.
             if (kb != .method) return false;
@@ -230,6 +229,9 @@ fn seqEq(vm: *Vm, a: Value, b: Value) Err!?bool {
         const x = (try coll.fastItems(vm, a)).?;
         const y = (try coll.fastItems(vm, b)).?;
         if (i >= x.len or i >= y.len) return false;
+        // Identity implies equality here, as in CPython's `PyObject_RichCompare` callers, so
+        // a NaN equals itself inside a container.
+        if (x[i] == y[i]) continue;
         const r = try eqNative(vm, x[i], y[i]) orelse return null;
         if (!r) return false;
     }
@@ -241,6 +243,7 @@ fn dictEq(vm: *Vm, a: u32, b: u32) Err!?bool {
     var it = coll.DictIter.init(vm, a);
     while (it.next(vm)) |e| {
         const other = try coll.dictGetHashed(vm, b, e.key, e.hash) orelse return false;
+        if (other == e.value) continue;
         const r = try eqNative(vm, e.value, other) orelse return null;
         if (!r) return false;
     }
@@ -409,10 +412,14 @@ pub fn binary(vm: *Vm, op: BinOp, a: Value, b: Value, inplace: bool) Err!Outcome
         if (try nativeBinary(vm, op, a, b)) |r| return .{ .value = r };
         const python = kindOf(vm, a) == .instance or kindOf(vm, b) == .instance or
             kindOf(vm, a) == .exception or kindOf(vm, b) == .exception or
+            kindOf(vm, a) == .view or kindOf(vm, b) == .view or
             (op == .@"or" and (kindOf(vm, a) == .class or kindOf(vm, b) == .class));
         if (!python) {
             if (op == .mod and text.isStr(vm, a)) return vm.preludeCall("_str_mod", &.{ a, b });
             if (op == .mod and kindOf(vm, a) == .bytes) return vm.preludeCall("_bytes_mod", &.{ a, b });
+            if (op == .mod and kindOf(vm, a) == .bytearray) {
+                return vm.preludeCall("_bytearray_mod", &.{ a, b });
+            }
             return binaryTypeError(vm, op, a, b, inplace);
         }
     }
@@ -957,6 +964,8 @@ fn seqCompare(vm: *Vm, op: CmpOp, a: Value, b: Value) Err!?Value {
     while (i < la and i < lb) : (i += 1) {
         const x = (try coll.fastItems(vm, a)).?[i];
         const y = (try coll.fastItems(vm, b)).?[i];
+        // Identity implies equality, as in `seqEq`.
+        if (x == y) continue;
         const same = try eqNative(vm, x, y) orelse return null;
         if (same) continue;
         if (op == .eq) return .false;

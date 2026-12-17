@@ -4,11 +4,14 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
+const nat_ucd = @import("nat_ucd.zig");
 
 pub const Literal = struct {
     raw: bool,
     bytes: bool,
     fmt: bool,
+    /// A `t` prefix: a template string, whose fields parse as an f-string's.
+    template: bool = false,
     /// The text between the quotes.
     body: []const u8,
 };
@@ -33,6 +36,10 @@ pub fn split(token: []const u8) Literal {
             'r' => lit.raw = true,
             'b' => lit.bytes = true,
             'f' => lit.fmt = true,
+            't' => {
+                lit.fmt = true;
+                lit.template = true;
+            },
             else => {},
         }
     }
@@ -156,30 +163,17 @@ fn put(gpa: Allocator, lit: Literal, out: *std.ArrayList(u8), v: u32) Error!void
     }
 }
 
-const Name = struct { []const u8, u21 };
-// The character names the corpus and common agent code use. The full database lands with
-// `unicodedata`.
-const names = [_]Name{
-    .{ "SPACE", ' ' },                            .{ "NO-BREAK SPACE", 0xA0 },
-    .{ "LATIN SMALL LETTER A", 'a' },             .{ "LATIN CAPITAL LETTER A", 'A' },
-    .{ "GREEK SMALL LETTER ALPHA", 0x3B1 },       .{ "GREEK CAPITAL LETTER OMEGA", 0x3A9 },
-    .{ "EM DASH", 0x2014 },                       .{ "BULLET", 0x2022 },
-    .{ "SNOWMAN", 0x2603 },                       .{ "EURO SIGN", 0x20AC },
-    .{ "LATIN SMALL LETTER E WITH ACUTE", 0xE9 }, .{ "DEGREE SIGN", 0xB0 },
-    .{ "NULL", 0 },                               .{ "LINE FEED", '\n' },
-};
-
 fn named(gpa: Allocator, s: []const u8, i: u32, out: *std.ArrayList(u8)) Error!u32 {
     if (i >= s.len or s[i] != '{') return error.BadEscape;
     const close = std.mem.indexOfScalarPos(u8, s, i, '}') orelse return error.BadEscape;
-    const key = s[i + 1 .. close];
-    for (names) |entry| {
-        if (std.ascii.eqlIgnoreCase(entry[0], key)) {
-            try encode(gpa, out, entry[1]);
-            return @intCast(close + 1);
-        }
-    }
-    return error.BadName;
+    const found = nat_ucd.lookupKey(gpa, s[i + 1 .. close], false) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Corrupt => return error.BadName,
+    };
+    const f = found orelse return error.BadName;
+    assert(f.len == 1);
+    try encode(gpa, out, f.cps[0]);
+    return @intCast(close + 1);
 }
 
 pub const FieldEnd = struct { expr: u32, close: u32 };
@@ -192,6 +186,11 @@ pub fn fieldEnd(body: []const u8, start: u32) ?FieldEnd {
     var spec_depth: u32 = 0;
     while (i < body.len) {
         const c = body[i];
+        if (expr_end == null and c == '#') {
+            // A comment in the expression runs to the end of the line (PEP 701).
+            i = @intCast(std.mem.indexOfScalarPos(u8, body, i, '\n') orelse return null);
+            continue;
+        }
         if (expr_end == null and (c == '"' or c == '\'')) {
             i = skipString(body, i) orelse return null;
             continue;

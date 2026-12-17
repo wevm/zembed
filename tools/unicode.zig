@@ -2,7 +2,9 @@
 //! `\p{...}` and `\P{...}` in `src` (`src/unicode.zig` reads them), from the files of the
 //! Unicode Character Database 17.0.0, the version test262 at its pinned commit expects.
 //!
-//! unicode UCD_DIR OUT MAPPINGS
+//! unicode UCD_DIR OUT MAPPINGS [PYTHON]
+//!
+//! With PYTHON, it also writes the Python interpreter's database (`tools/unicode_python.zig`).
 //!
 //! UCD_DIR holds the files of https://www.unicode.org/Public/17.0.0/ucd/ under their own names
 //! (`extracted/DerivedGeneralCategory.txt`, `emoji/emoji-data.txt`, and so on), and
@@ -14,6 +16,7 @@
 
 const std = @import("std");
 const assert = std.debug.assert;
+const unicode_python = @import("unicode_python.zig");
 
 const Range = [2]u32;
 const Set = std.ArrayList(Range);
@@ -92,8 +95,8 @@ const Gen = struct {
 pub fn main(init: std.process.Init) !void {
     const arena = init.arena.allocator();
     const args = try init.minimal.args.toSlice(arena);
-    if (args.len != 4) {
-        std.debug.print("usage: unicode UCD_DIR OUT MAPPINGS\n", .{});
+    if (args.len != 4 and args.len != 5) {
+        std.debug.print("usage: unicode UCD_DIR OUT MAPPINGS [PYTHON]\n", .{});
         std.process.exit(2);
     }
     var gen: Gen = .{ .gpa = init.gpa, .arena = arena, .io = init.io, .dir = args[1] };
@@ -124,6 +127,7 @@ pub fn main(init: std.process.Init) !void {
         out.items.len, gen.directory.items.len, gen.data.items.len,
     });
     try mappings(&gen, args[3]);
+    if (args.len == 5) try unicode_python.write(gen.gpa, arena, gen.io, args[1], args[4]);
 }
 
 /// The data lines of a UCD file, each split at `;` with its comment removed.

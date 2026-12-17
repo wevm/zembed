@@ -11,7 +11,12 @@ pub const Token = struct {
     kind: Kind,
     text: []const u8,
     line: u32,
+    /// The UTF-8 byte offset of the token's first byte within its line.
     col: u32,
+    /// The line and column after the token's last byte, which differ from the start only for
+    /// a string that spans lines.
+    end_line: u32 = 0,
+    end_col: u32 = 0,
 };
 
 pub const Error = error{ SyntaxError, IndentationError, OutOfMemory };
@@ -55,7 +60,16 @@ pub const Lexer = struct {
 
     fn token(l: *const Lexer, kind: Kind, start: u32) Token {
         assert(start <= l.pos);
-        return .{ .kind = kind, .text = l.src[start..l.pos], .line = l.line, .col = start -| l.line_start };
+        assert(l.pos - start < std.math.maxInt(u32));
+        const col = start -| l.line_start;
+        return .{
+            .kind = kind,
+            .text = l.src[start..l.pos],
+            .line = l.line,
+            .col = col,
+            .end_line = l.line,
+            .end_col = col + (l.pos - start),
+        };
     }
 
     pub fn next(l: *Lexer) Error!Token {
@@ -72,7 +86,11 @@ pub const Lexer = struct {
         if (c == '\n' or c == '\r') {
             const start = l.pos;
             l.newlineChars();
-            if (l.depth > 0) return l.next();
+            if (l.depth > 0) {
+                l.line += 1;
+                l.line_start = l.pos;
+                return l.next();
+            }
             l.at_line_start = true;
             const t: Token = .{ .kind = .newline, .text = l.src[start..l.pos], .line = l.line, .col = 0 };
             l.line += 1;
@@ -197,20 +215,23 @@ pub const Lexer = struct {
     }
 
     fn isPrefix(word: []const u8) bool {
-        var seen: [4]bool = .{ false, false, false, false };
+        var seen: [5]bool = .{ false, false, false, false, false };
         for (word) |c| {
             const i: u32 = switch (std.ascii.toLower(c)) {
                 'r' => 0,
                 'b' => 1,
                 'f' => 2,
                 'u' => 3,
+                't' => 4,
                 else => return false,
             };
             if (seen[i]) return false;
             seen[i] = true;
         }
         if (seen[3] and word.len > 1) return false;
-        return !(seen[1] and seen[2]);
+        // At most one of `b`, `f` and `t`.
+        const kinds = @as(u32, @intFromBool(seen[1])) + @intFromBool(seen[2]) + @intFromBool(seen[4]);
+        return kinds <= 1;
     }
 
     // Scan a string literal from its prefix at `start` to its closing quotes.
@@ -220,24 +241,41 @@ pub const Lexer = struct {
         var fmt = false;
         for (prefix) |c| switch (std.ascii.toLower(c)) {
             'r' => raw = true,
-            'f' => fmt = true,
+            'f', 't' => fmt = true,
             else => {},
         };
         const q = l.src[l.pos];
         const triple = l.peekByte(1) == q and l.peekByte(2) == q;
+        const line = l.line;
+        const col = start - l.line_start;
         l.pos += if (triple) 3 else 1;
         try l.stringBody(q, triple, raw, fmt);
-        return l.token(.string, start);
+        // A string that spans lines starts where its prefix does, as CPython's token does.
+        var t = l.token(.string, start);
+        t.line = line;
+        t.col = col;
+        t.end_col = l.pos - l.line_start;
+        assert(t.end_line >= t.line);
+        return t;
     }
 
     fn stringBody(l: *Lexer, q: u8, triple: bool, raw: bool, fmt: bool) Error!void {
         var braces: u32 = 0;
+        // Brackets open in the outermost field's expression, and whether its spec began.
+        var brackets: u32 = 0;
+        var spec = false;
         while (true) {
             if (l.pos >= l.src.len) return l.fail(if (triple)
                 "unterminated triple-quoted string literal"
             else
                 "unterminated string literal");
             const c = l.src[l.pos];
+            if (braces > 0 and !spec and c == '#') {
+                // A comment in a field's expression runs to the end of the line (PEP 701).
+                if (!triple) return l.fail("'{' was never closed");
+                while (l.pos < l.src.len and l.src[l.pos] != '\n' and l.src[l.pos] != '\r') l.pos += 1;
+                continue;
+            }
             if (braces > 0 and (c == '"' or c == '\'')) {
                 // A string nested in a replacement field.
                 const inner_triple = l.peekByte(1) == c and l.peekByte(2) == c;
@@ -254,6 +292,17 @@ pub const Lexer = struct {
                     l.pos += 3;
                     return;
                 }
+            }
+            if (fmt and !raw and braces == 0 and c == '\\' and l.peekByte(1) == 'N' and l.peekByte(2) == '{') {
+                // `\N{NAME}` names a character, so its brace opens no field.
+                while (l.pos < l.src.len and l.src[l.pos] != '}' and l.src[l.pos] != '\n') l.pos += 1;
+                continue;
+            }
+            const brace = l.peekByte(1) == '{' or l.peekByte(1) == '}';
+            if (c == '\\' and fmt and braces == 0 and brace) {
+                // A backslash escapes no brace of an f-string, which still opens a field.
+                l.pos += 1;
+                continue;
             }
             if (c == '\\' and (!raw or l.pos + 1 < l.src.len)) {
                 l.pos += 1;
@@ -280,6 +329,16 @@ pub const Lexer = struct {
                     braces += 1;
                 } else if (c == '}' and braces > 0) {
                     braces -= 1;
+                    if (braces == 0) {
+                        brackets = 0;
+                        spec = false;
+                    }
+                } else if (braces > 0 and (c == '(' or c == '[')) {
+                    brackets += 1;
+                } else if (braces > 0 and (c == ')' or c == ']')) {
+                    brackets -|= 1;
+                } else if (braces == 1 and brackets == 0 and c == ':') {
+                    spec = true;
                 }
             }
             l.pos += 1;

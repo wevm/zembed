@@ -36,8 +36,11 @@ const Marker = struct {
     fn scan(m: *Marker, offset: u32) void {
         const hd = m.heap.header(offset);
         m.mark(hd.cls);
-        if (!hd.kind.traced()) return;
-        for (m.heap.values(offset)) |v| m.markValue(v);
+        if (!hd.kind.traced() or hd.kind == .weakcell) return;
+        const all = m.heap.values(offset);
+        // A frame's slots above its stack pointer hold popped values, which are garbage.
+        const live = if (hd.kind == .frame) all[0..@intCast(all[vm_mod.F.sp].asSmall())] else all;
+        for (live) |v| m.markValue(v);
     }
 
     fn drain(m: *Marker) void {
@@ -80,6 +83,13 @@ fn fixRootValue(h: *Heap, v: *Value) void {
     if (v.isRef()) v.* = .ref(forward(h, v.asRef()));
 }
 
+/// Clear a live weak cell whose referent no mark reached. Marks are complete by then.
+fn clearDead(h: *Heap, cell: u32) void {
+    const v = h.field(cell, 0);
+    assert(h.kind(cell) == .weakcell);
+    if (v.isRef() and h.header(v.asRef()).mark == 0) v.* = .none;
+}
+
 pub fn collect(vm: *Vm) void {
     const h = &vm.heap;
     vm.tail_frame = 0;
@@ -108,6 +118,7 @@ pub fn collect(vm: *Vm) void {
         if (hd.mark != 0) {
             hd.forward = to;
             to += size;
+            if (hd.kind == .weakcell) clearDead(h, off);
         }
         off += size;
     }
@@ -119,9 +130,12 @@ pub fn collect(vm: *Vm) void {
         if (hd.mark != 0) {
             hd.cls = forward(h, hd.cls);
             if (hd.kind.traced()) {
-                for (h.values(off)) |*v| if (v.isRef()) {
+                const all = h.values(off);
+                const live: usize = if (hd.kind == .frame) @intCast(all[vm_mod.F.sp].asSmall()) else all.len;
+                for (all[0..live]) |*v| if (v.isRef()) {
                     v.* = .ref(forward(h, v.asRef()));
                 };
+                @memset(all[live..], .empty);
             }
         }
         off += size;
@@ -144,6 +158,7 @@ pub fn collect(vm: *Vm) void {
     }
     h.top = to;
     assert(h.top <= old_top);
+    h.relimit();
 }
 
 /// Check the heap's structure: cells tile the heap and every reference points at a cell.

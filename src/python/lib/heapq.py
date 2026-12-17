@@ -84,3 +84,8 @@ def nsmallest(n, iterable, key=None):
 
 def merge(*iterables, key=None, reverse=False):
     return iter(sorted([x for it in iterables for x in it], key=key, reverse=reverse))
+
+
+# The native versions replace the Python ones above, as CPython's `heapq` does.
+from _heapq import heappush, heappop, heapreplace, heappushpop, heapify
+from _heapq import heappush_max, heappop_max, heapreplace_max, heappushpop_max, heapify_max

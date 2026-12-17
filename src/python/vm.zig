@@ -53,6 +53,7 @@ pub const Cls = enum(u8) {
     generator,
     coroutine,
     async_generator,
+    async_gen_wrapped,
     range,
     slice,
     property,
@@ -76,6 +77,7 @@ pub const Cls = enum(u8) {
     set_iterator,
     list_reverseiterator,
     method_descriptor,
+    member_descriptor,
     // Exceptions, in the order `builtins.zig` declares their bases.
     BaseException,
     BaseExceptionGroup,
@@ -94,6 +96,7 @@ pub const Cls = enum(u8) {
     ExceptionGroup,
     ImportError,
     ModuleNotFoundError,
+    ImportCycleError,
     LookupError,
     IndexError,
     KeyError,
@@ -107,6 +110,15 @@ pub const Cls = enum(u8) {
     NotADirectoryError,
     PermissionError,
     TimeoutError,
+    BlockingIOError,
+    ChildProcessError,
+    InterruptedError,
+    ProcessLookupError,
+    ConnectionError,
+    BrokenPipeError,
+    ConnectionAbortedError,
+    ConnectionRefusedError,
+    ConnectionResetError,
     ReferenceError,
     RuntimeError,
     NotImplementedError,
@@ -117,6 +129,7 @@ pub const Cls = enum(u8) {
     SyntaxError,
     IndentationError,
     TabError,
+    _IncompleteInputError,
     SystemError,
     TypeError,
     ValueError,
@@ -225,7 +238,9 @@ pub const Fn = struct {
     pub const annotations = 8;
     pub const module = 9;
     pub const doc = 10;
-    pub const count = 11;
+    /// The `__annotate__` function that builds `annotations` on first read (PEP 649).
+    pub const annotate = 11;
+    pub const count = 12;
 };
 
 /// Class fields.
@@ -238,7 +253,9 @@ pub const K = struct {
     /// The layout kind of instances, `heap.Kind`, and flag bits above it.
     pub const layout = 5;
     pub const module = 6;
-    pub const count = 7;
+    /// A list of weak cells of the classes that name this one as a base, or None.
+    pub const subclasses = 7;
+    pub const count = 8;
 };
 
 /// Class layout bits above the kind byte.
@@ -249,6 +266,10 @@ pub const custom_eq: i64 = 1 << 10;
 pub const abstract_class: i64 = 1 << 11;
 /// No subclass may derive from it, as `bool` refuses.
 pub const final_class: i64 = 1 << 12;
+/// Its instances accept weak references.
+pub const weakrefable: i64 = 1 << 13;
+/// The number of slot cells after the dict cell of an instance, above this bit.
+pub const slot_shift = 16;
 
 /// Interned names natives look up often.
 pub const Name = enum(u8) {
@@ -411,6 +432,18 @@ pub const Files = struct {
 };
 
 pub const Stat = struct { directory: bool, size: u64, mtime_ns: i64 = 0, mode: u32 = 0o644 };
+
+/// The clocks `time` reads.
+pub const Clock = enum(u8) { realtime, monotonic, process, thread };
+
+/// The host's clocks and entropy. The machine reads neither on its own.
+pub const Host = struct {
+    context: *anyopaque,
+    /// Nanoseconds on `clock`: since the Unix epoch for `realtime`, else from any fixed start.
+    clock: *const fn (context: *anyopaque, clock: Clock) i64,
+    /// Fill `out` with random bytes, or return false when the host has none.
+    entropy: *const fn (context: *anyopaque, out: []u8) bool,
+};
 pub const FileError = error{ NotFound, Exists, Denied, IsDirectory, NotDirectory, NotEmpty, NoSpace, OutOfMemory, Invalid };
 
 /// A manual tool exchanges text. A missing answer ends this pass before the next instruction.
@@ -429,6 +462,9 @@ pub const Options = struct {
     fuel: u64 = 10_000_000,
     files: ?Files = null,
     tools: ?Tools = null,
+    /// Without a host, the wall clock reads 0, the other clocks advance 1 µs per read, and
+    /// there is no entropy, so a run stays deterministic.
+    host: ?Host = null,
     argv: []const []const u8 = &.{""},
     stdin: []const u8 = "",
     /// The directory a relative path starts from.
@@ -445,12 +481,17 @@ pub const Vm = struct {
     fuel: u64,
     files: ?Files,
     tools: ?Tools = null,
+    host: ?Host = null,
+    /// The clock a run without a host reads, in nanoseconds.
+    ticks: i64 = 0,
     stdin: []const u8,
     stdin_pos: u32 = 0,
     cwd: []const u8,
     argv: []const []const u8,
     stdout: std.ArrayList(u8) = .empty,
     stderr: std.ArrayList(u8) = .empty,
+    /// The decomposition table `unicodedata` parses on first use, from `vm.gpa`.
+    ucd_table: ?@import("nat_ucd.zig").Table = null,
     max_output: u32 = 16 << 20,
     depth: u32 = 0,
     /// The exception is unwinding: the loop runs `unwind` instead of an instruction.
@@ -1015,6 +1056,19 @@ pub const Vm = struct {
                 if (v == .empty) return vm.unboundDeref(c, arg >> 16);
                 vm.push1(0, v, next);
             },
+            .load_from_classdict => {
+                const key = vm.nameAt(c, arg & 0xFFFF);
+                const ns = vm.heap.field(vm.cellAt(frame, c, arg >> 16), 0).*;
+                if (ns.isRef() and vm.heap.kind(ns.asRef()) == .dict) {
+                    if (try coll.dictGetAny(vm, ns.asRef(), key)) |v| return vm.push1(0, v, next);
+                }
+                try vm.loadGlobal(frame, key, next);
+            },
+            .store_classdict => {
+                const ns = vm.namesDict(frame);
+                vm.heap.field(vm.cellAt(frame, c, arg), 0).* = .ref(ns);
+                vm.commit(0, &.{}, next);
+            },
             .load_attr => try vm.dispatch(1, object.getAttr(vm, vm.peek(1), vm.nameAt(c, arg)), next, pc),
             .store_attr => try vm.dispatchVoid(2, object.setAttr(vm, vm.peek(1), vm.nameAt(c, arg), vm.peek(2)), next),
             .delete_attr => try vm.dispatchVoid(1, object.delAttr(vm, vm.peek(1), vm.nameAt(c, arg)), next),
@@ -1082,11 +1136,6 @@ pub const Vm = struct {
                 const truth = try vm.truthOrCall(vm.peek(1), pc);
                 vm.commit(1, &.{}, if (truth == want) arg else next);
             },
-            .jump_if_false_or_pop, .jump_if_true_or_pop => {
-                const want = op == .jump_if_true_or_pop;
-                const truth = try vm.truthOrCall(vm.peek(1), pc);
-                if (truth == want) vm.commit(0, &.{}, arg) else vm.commit(1, &.{}, next);
-            },
             .pop_jump_if_none => vm.commit(1, &.{}, if (vm.peek(1) == .none) arg else next),
             .pop_jump_if_not_none => vm.commit(1, &.{}, if (vm.peek(1) != .none) arg else next),
             .get_iter => try vm.dispatch(1, ops.iter(vm, vm.peek(1)), next, pc),
@@ -1104,6 +1153,10 @@ pub const Vm = struct {
             .return_value => try vm.returnValue(vm.peek(1)),
             .return_const => try vm.returnValue(vm.constAt(c, arg)),
             .yield_value => try call_mod.yieldValue(vm, vm.peek(1)),
+            .async_gen_wrap => {
+                const w = try vm.heap.allocValues(.tuple, vm.class(.async_gen_wrapped), 1, vm.peek(1));
+                vm.push1(1, .ref(w), next);
+            },
             .get_yield_from_iter => try vm.dispatch(1, ops.yieldFromIter(vm, vm.peek(1)), next, pc),
             .get_awaitable => try vm.dispatch(1, ops.awaitable(vm, vm.peek(1)), next, pc),
             .get_aiter => try vm.dispatch(1, ops.aiter(vm, vm.peek(1)), next, pc),
@@ -1154,20 +1207,6 @@ pub const Vm = struct {
             .import_name => try vm.dispatch(2, imports.importName(vm, frame, vm.nameAt(c, arg), vm.peek(1), vm.peek(2)), next, pc),
             .import_from => try vm.dispatch(0, imports.importFrom(vm, vm.peek(1), vm.nameAt(c, arg)), next, pc),
             .import_star => try vm.dispatchVoid(1, imports.importStar(vm, vm.namesDict(frame), vm.peek(1)), next),
-            .setup_annotations => {
-                const ns = vm.namesDict(frame);
-                const key = vm.name(.__annotations__);
-                if (try coll.dictGet(vm, ns, key) == null) {
-                    const d = try coll.newDict(vm, 0);
-                    try coll.dictSet(vm, ns, key, d);
-                }
-                vm.commit(0, &.{}, next);
-            },
-            .store_annotation => {
-                const ns = vm.namesDict(frame);
-                const anns = try coll.dictGet(vm, ns, vm.name(.__annotations__)) orelse return vm.raiseMsg(.NameError, "__annotations__ not found");
-                try vm.dispatchVoid(1, coll.dictSetValue(vm, anns, vm.nameAt(c, arg), vm.peek(1)), next);
-            },
             .load_assertion_error => vm.push1(0, .ref(vm.class(.AssertionError)), next),
             .get_len => try vm.dispatch(0, ops.lenValue(vm, vm.peek(1)), next, pc),
             .match_mapping => vm.push1(0, .boolean(object.isMapping(vm, vm.peek(1))), next),
@@ -1223,7 +1262,7 @@ pub const Vm = struct {
     /// keep theirs, and any other call pushes its result.
     pub fn preparedMode(vm: *Vm, f: u32) Mode {
         const mode: Mode = @fromBackingInt(@as(u8, @intCast(vm.frameInt(f, F.mode))));
-        return if (mode == .init or mode == .gen_call) mode else .call;
+        return if (mode == .init or mode == .gen_call or mode == .import) mode else .call;
     }
 
     /// Prepare a native's tail call as an outcome. Natives may chain a few.
@@ -1306,6 +1345,22 @@ pub const Vm = struct {
     fn loadGlobal(vm: *Vm, frame: u32, key: Value, next: u32) Err!void {
         const globals = vm.heap.field(frame, F.globals).asRef();
         if (try coll.dictGet(vm, globals, key)) |v| return vm.push1(0, v, next);
+        // Globals of a dict subclass answer through `__getitem__`, so `__missing__` applies.
+        if (vm.heap.header(globals).cls != vm.class(.dict)) {
+            const outcome = vm.preludeCall("_load_global", &.{ .ref(globals), key }) catch |err| switch (err) {
+                error.TailCall => try vm.prepareTail(),
+                else => return err,
+            };
+            switch (outcome) {
+                .value => |v| vm.push1(0, v, next),
+                .frame => |f| {
+                    vm.commit(0, &.{}, next);
+                    vm.enter(f, .call, 0);
+                },
+                .none => unreachable,
+            }
+            return;
+        }
         if (try vm.builtinsGet(globals, key)) |v| return vm.push1(0, v, next);
         return vm.nameError(key);
     }
@@ -1414,10 +1469,16 @@ pub const Vm = struct {
                 }
                 return vm.commit(1, out[0..n], next);
             }
-            var out: [256]Value = undefined;
-            if (items.len > out.len) return vm.preludeUnpack(before, after, next, pc);
-            for (items, 0..) |item, i| out[items.len - 1 - i] = item;
-            return vm.commit(1, out[0..items.len], next);
+            // The items replace the sequence on the stack, last item deepest, as `commit`
+            // would push them. Nothing allocates, so `items` stays in place.
+            const frame = vm.roots.frame;
+            const v = vm.frameValues(frame);
+            const base = vm.sp() - 1;
+            assert(base + items.len <= v.len);
+            for (items, 0..) |item, i| v[base + items.len - 1 - i] = item;
+            vm.setFrameInt(frame, F.sp, base + @as(u32, @intCast(items.len)));
+            vm.setFrameInt(frame, F.pc, next);
+            return;
         }
         return vm.preludeUnpack(before, after, next, pc);
     }

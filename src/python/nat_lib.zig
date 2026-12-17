@@ -27,6 +27,8 @@ fn native(comptime name: []const u8, comptime f: natives.Fn) Entry {
 pub const entries = [_]Entry{
     native("math1", math1),
     native("math2", math2),
+    native("math_fma", mathFma),
+    native("math_norm", mathNorm),
     native("float_bits", floatBits),
     native("bits_float", bitsFloat),
     native("gc_collect", gcCollect),
@@ -38,7 +40,65 @@ pub const entries = [_]Entry{
     native("file_mkdir", fileMkdir),
     native("file_rename", fileRename),
     native("getcwd", getcwd),
+    native("weak_new", weakNew),
+    native("weak_get", weakGet),
+    native("range_raw", rangeRaw),
+    native("clock_ns", clockNs),
+    native("urandom", urandom),
 };
+
+/// `clock_ns(clock)`: nanoseconds on a `vm.Clock` by its number. Without a host the wall
+/// clock reads 0 and the others advance 1 µs per read.
+fn clockNs(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() == 1);
+    const which = num.toI64(vm, a.at(0)) orelse return vm.typeError("clock must be int", .{});
+    if (which < 0 or which > @backingInt(vm_mod.Clock.thread)) return vm.raiseMsg(.ValueError, "unknown clock");
+    const clock: vm_mod.Clock = @fromBackingInt(@as(u8, @intCast(which)));
+    if (vm.host) |h| return num.fromI64(vm, h.clock(h.context, clock));
+    if (clock == .realtime) return Value.small(0).?;
+    vm.ticks += 1000;
+    assert(vm.ticks > 0);
+    return num.fromI64(vm, vm.ticks);
+}
+
+/// `urandom(n)`: `n` bytes of the host's entropy, or None when it has none.
+fn urandom(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() == 1);
+    const n = num.toI64(vm, a.at(0)) orelse return vm.typeError("an integer is required", .{});
+    if (n < 0) return vm.raiseMsg(.ValueError, "negative argument not allowed");
+    const h = vm.host orelse return .none;
+    const out = try seq.newBytesLen(vm, @intCast(n));
+    if (!h.entropy(h.context, seq.bytesOf(vm, out))) return .none;
+    assert(seq.bytesOf(vm, out).len == n);
+    return out;
+}
+
+/// `range_raw(start, stop, step, length)`: a range of integers of any size, which the
+/// prelude computes for bounds outside 64 bits.
+fn rangeRaw(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() == 4);
+    const r = try vm.heap.allocValues(.range, vm.class(.range), 4, .none);
+    @memcpy(vm.heap.values(r), a.pos[0..4]);
+    assert(vm.heap.kind(r) == .range);
+    return .ref(r);
+}
+
+/// `weak_new(obj)`: a weak cell referring to `obj`. Values with no heap cell never die, so
+/// the cell holds them as they are.
+fn weakNew(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() == 1);
+    const cell = try vm.heap.allocValues(.weakcell, 0, 1, .none);
+    vm.heap.field(cell, 0).* = a.at(0);
+    assert(vm.heap.kind(cell) == .weakcell);
+    return .ref(cell);
+}
+
+/// `weak_get(cell)`: the referent, or None once the collector found it unreachable.
+fn weakGet(vm: *Vm, a: Args) Err!Value {
+    const cell = a.at(0);
+    if (!cell.isRef() or vm.heap.kind(cell.asRef()) != .weakcell) return vm.typeError("expected a weak cell", .{});
+    return vm.heap.field(cell.asRef(), 0).*;
+}
 
 /// The errno CPython reports for each failure of the host's files.
 fn errno(err: vm_mod.FileError) Value {
@@ -249,7 +309,7 @@ fn math1(vm: *Vm, a: Args) Err!Value {
         .cbrt => std.math.cbrt(x),
         .exp2 => @exp2(x),
         .erf => erf(x),
-        .erfc => 1 - erf(x),
+        .erfc => erfc(x),
     };
     if (std.math.isNan(r) and !std.math.isNan(x)) return domain(vm);
     if (std.math.isInf(r) and !std.math.isInf(x)) return vm.raiseMsg(.OverflowError, "math range error");
@@ -282,11 +342,7 @@ fn math2(vm: *Vm, a: Args) Err!Value {
                 if (!std.math.isNan(x) and !std.math.isNan(y)) return domain(vm);
             }
             if (std.math.isInf(y) and std.math.isFinite(x)) break :blk x;
-            const q = x / y;
-            var n = @round(q);
-            // Round half to even, as IEEE 754 remainder does.
-            if (@abs(q - @trunc(q)) == 0.5) n = 2 * @round(q / 2);
-            break :blk x - n * y;
+            break :blk remainder(x, y);
         },
         .nextafter => std.math.nextAfter(f64, x, y),
     };
@@ -302,23 +358,80 @@ fn domain(vm: *Vm) Err {
 
 /// The error function: the series below 1.5 and the continued fraction for erfc above,
 /// as CPython computed it before it called the platform's `erf`.
-fn erf(x: f64) f64 {
-    if (std.math.isNan(x)) return x;
-    const ax = @abs(x);
-    if (ax < 1.5) {
-        // The Taylor series: 2/sqrt(pi) * sum (-1)^n x^(2n+1) / (n! (2n+1)).
-        var acc: f64 = 0;
-        var fk: f64 = 25.5;
-        var i: u32 = 0;
-        const x2 = x * x;
-        while (i < 25) : (i += 1) {
-            acc = 2.0 + x2 * acc / fk;
-            fk -= 1.0;
-        }
-        return acc * x * @exp(-x2) / @sqrt(std.math.pi);
+/// `math.fma(x, y, z)`: `x * y + z` with one rounding.
+fn mathFma(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "fma", 3, 3);
+    const x = try floatArg(vm, a.at(0));
+    const y = try floatArg(vm, a.at(1));
+    const z = try floatArg(vm, a.at(2));
+    const r = @mulAdd(f64, x, y, z);
+    const finite_in = std.math.isFinite(x) and std.math.isFinite(y) and std.math.isFinite(z);
+    if (std.math.isNan(r) and !std.math.isNan(x) and !std.math.isNan(y) and !std.math.isNan(z)) {
+        return vm.raiseMsg(.ValueError, "invalid operation in fma");
     }
-    if (ax >= 30) return if (x > 0) 1 else -1;
-    // The continued fraction for erfc.
+    if (std.math.isInf(r) and finite_in) return vm.raiseMsg(.OverflowError, "overflow in fma");
+    return .float(r);
+}
+
+/// `math_norm(floats)`: the Euclidean norm of a list or tuple of floats, for `hypot` and
+/// `dist`. An infinity wins over a NaN, as CPython's `vector_norm` rules.
+fn mathNorm(vm: *Vm, a: Args) Err!Value {
+    try natives.arity(vm, a, "math_norm", 1, 1);
+    const items = (try coll.fastItems(vm, a.at(0))) orelse return vm.typeError("math_norm needs a list", .{});
+    var max: f64 = 0;
+    var nan = false;
+    for (items) |v| {
+        if (!v.isFloat()) return vm.typeError("math_norm needs floats", .{});
+        const x = @abs(v.asFloat());
+        if (std.math.isInf(x)) return .float(std.math.inf(f64));
+        if (std.math.isNan(x)) nan = true else max = @max(max, x);
+    }
+    if (nan) return .float(std.math.nan(f64));
+    if (max == 0 or items.len == 1) return .float(max);
+    return .float(norm(items, max));
+}
+
+/// The norm of finite `items` whose largest magnitude is `max > 0`. Scaling by a power of two
+/// is exact, the squares sum in double-double, and one Newton step corrects the root.
+fn norm(items: []const Value, max: f64) f64 {
+    assert(max > 0);
+    assert(std.math.isFinite(max));
+    const e = std.math.frexp(max).exponent;
+    const scale = std.math.ldexp(@as(f64, 1.0), -e);
+    var hi: f64 = 0;
+    var lo: f64 = 0;
+    for (items) |v| {
+        const x = v.asFloat() * scale;
+        const sq = x * x;
+        lo += @mulAdd(f64, x, x, -sq);
+        const t = hi + sq;
+        lo += if (@abs(hi) >= @abs(sq)) (hi - t) + sq else (sq - t) + hi;
+        hi = t;
+    }
+    var h = @sqrt(hi + lo);
+    const d = @mulAdd(f64, -h, h, hi) + lo;
+    h += d / (2.0 * h);
+    return std.math.ldexp(h, e);
+}
+
+/// The IEEE 754 remainder of finite `x` and nonzero finite `y`, exact: `fmod` is exact, and
+/// so is the final step, which picks the nearer of `m` and `m - |y|` with ties to even.
+fn remainder(x: f64, y: f64) f64 {
+    assert(y != 0);
+    assert(std.math.isFinite(x));
+    const ax = @abs(x);
+    const ay = @abs(y);
+    const m = @rem(ax, ay);
+    const c = ay - m;
+    const r = if (m < c) m else if (m > c) -c else m - 2.0 * @rem(0.5 * (ax - m), ay);
+    return std.math.copysign(@as(f64, 1.0), x) * r;
+}
+
+/// `erfc(|x|)` for |x| >= 1.5 from the continued fraction, without the cancellation of
+/// `1 - erf(x)`.
+fn erfcTail(ax: f64) f64 {
+    assert(ax >= 1.5);
+    if (ax >= 30) return 0;
     const x2 = ax * ax;
     var acc: f64 = 0;
     var da: f64 = 0.5;
@@ -338,8 +451,35 @@ fn erf(x: f64) f64 {
         q = b * q - acc * q_last;
         q_last = tq;
     }
-    const erfc = p / q * ax * @exp(-x2) / @sqrt(std.math.pi);
-    return if (x > 0) 1 - erfc else erfc - 1;
+    const r = p / q * ax * @exp(-x2) / @sqrt(std.math.pi);
+    assert(r >= 0);
+    return r;
+}
+
+fn erfc(x: f64) f64 {
+    if (std.math.isNan(x)) return x;
+    const ax = @abs(x);
+    if (ax < 1.5) return 1 - erf(x);
+    return if (x > 0) erfcTail(ax) else 2 - erfcTail(ax);
+}
+
+fn erf(x: f64) f64 {
+    if (std.math.isNan(x)) return x;
+    const ax = @abs(x);
+    if (ax < 1.5) {
+        // The Taylor series: 2/sqrt(pi) * sum (-1)^n x^(2n+1) / (n! (2n+1)).
+        var acc: f64 = 0;
+        var fk: f64 = 25.5;
+        var i: u32 = 0;
+        const x2 = x * x;
+        while (i < 25) : (i += 1) {
+            acc = 2.0 + x2 * acc / fk;
+            fk -= 1.0;
+        }
+        return acc * x * @exp(-x2) / @sqrt(std.math.pi);
+    }
+    const tail = erfcTail(ax);
+    return if (x > 0) 1 - tail else tail - 1;
 }
 
 /// `float_bits(x, size)`: the IEEE bit pattern of `x` in 2, 4 or 8 bytes, as an int.

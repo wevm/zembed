@@ -1030,7 +1030,7 @@ pub fn parseFloat(vm: *Vm, s0: []const u8) Err!?f64 {
     if (rest.len <= lower.len) {
         const l = std.ascii.lowerString(&lower, rest);
         if (std.mem.eql(u8, l, "inf") or std.mem.eql(u8, l, "infinity")) return if (negative) -std.math.inf(f64) else std.math.inf(f64);
-        if (std.mem.eql(u8, l, "nan")) return std.math.nan(f64);
+        if (std.mem.eql(u8, l, "nan")) return if (negative) -std.math.nan(f64) else std.math.nan(f64);
     }
     // Digits with underscores only between digits, an optional fraction and exponent.
     var b = text.Buf.init(vm);

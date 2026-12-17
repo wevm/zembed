@@ -247,19 +247,19 @@ _BIN = (
 )
 
 
-def _call_dunder(f, obj, *args):
+def _call_dunder(f, obj, *args, **kwargs):
     # Class attributes found by `_lookup` bind as an instance attribute would.
     t = type(f)
     if t is _function_type or t is _method_descriptor_type:
-        return f(obj, *args)
+        return f(obj, *args, **kwargs)
     if t is staticmethod:
-        return f.__func__(*args)
+        return f.__func__(*args, **kwargs)
     if t is classmethod:
-        return f.__func__(type(obj), *args)
+        return f.__func__(type(obj), *args, **kwargs)
     get = _lookup(t, "__get__", _MISSING)
     if get is not _MISSING:
-        return get(f, obj, type(obj))(*args)
-    return f(*args)
+        return get(f, obj, type(obj))(*args, **kwargs)
+    return f(*args, **kwargs)
 
 
 def _binary(a, b, op, inplace):
@@ -443,6 +443,9 @@ def _hash(v):
     r = _call_dunder(f, v)
     if not isinstance(r, int):
         raise TypeError("__hash__ method should return an integer")
+    # A result that fits a machine word is the hash, as CPython's `slot_tp_hash` takes it.
+    if -0x8000000000000000 <= r <= 0x7FFFFFFFFFFFFFFF:
+        return -2 if r == -1 else int(r)
     return int.__hash__(r)
 
 
@@ -693,22 +696,10 @@ def _mappingproxy(d):
 
 
 def _union(a, b):
-    out = []
-    for x in (a, b):
-        if x is None:
-            x = type(None)
-        if type(x) is _UnionType:
-            items = x.__args__
-        elif isinstance(x, type) or type(x) is _GenericAlias:
-            items = (x,)
-        else:
-            return NotImplemented
-        for i in items:
-            if i not in out:
-                out.append(i)
-    if len(out) == 1:
-        return out[0]
-    return _UnionType(tuple(out))
+    # The `|` of a type or a generic alias builds an unchecked union of unionable operands.
+    if not _unionable(a) or not _unionable(b):
+        return NotImplemented
+    return _union_make((a, b), False)
 
 
 
@@ -1134,7 +1125,16 @@ def _index_setitem(o, k, v):
     base = _seq_base(o)
     if base is dict:
         return _setitem_slow(o, k, v)
-    base.__setitem__(o, _index_key(o, base, k), v)
+    k = _index_key(o, base, k)
+    # The native assignment takes a slice's items from a list or a tuple only.
+    if isinstance(k, slice) and type(v) is not list and type(v) is not tuple:
+        if base is bytearray and isinstance(v, int):
+            raise TypeError("can assign only bytes, buffers, or iterables of ints in range(0, 256)")
+        if base is list and not hasattr(v, "__iter__") and not hasattr(v, "__getitem__"):
+            raise TypeError("must assign iterable to extended slice" if k.step not in (None, 1)
+                            else "can only assign an iterable")
+        v = list(v) if base is list else bytearray(v)
+    base.__setitem__(o, k, v)
 
 
 def _index_delitem(o, k):
@@ -1155,11 +1155,30 @@ def _range_new(args):
 
 
 def _range_big(args):
-    raise OverflowError("Python int too large to convert to C ssize_t")
+    vals = [_index(a) for a in args[1:]]
+    if len(vals) == 1:
+        start, stop, step = 0, vals[0], 1
+    else:
+        start, stop = vals[0], vals[1]
+        step = vals[2] if len(vals) > 2 else 1
+    if step == 0:
+        raise ValueError("range() arg 3 must not be zero")
+    if step > 0:
+        n = (stop - start + step - 1) // step if stop > start else 0
+    else:
+        n = (start - stop - step - 1) // -step if start > stop else 0
+    return _native.range_raw(start, stop, step, n)
 
 
 def _range_iter(r):
-    raise OverflowError("Python int too large to convert to C ssize_t")
+    return longrange_iterator(r.start, r.step, len(range(0)) if False else _range_len(r))
+
+
+def _range_len(r):
+    start, stop, step = r.start, r.stop, r.step
+    if step > 0:
+        return (stop - start + step - 1) // step if stop > start else 0
+    return (start - stop - step - 1) // -step if start > stop else 0
 
 
 def _match_keys(subject, keys):
@@ -1217,7 +1236,26 @@ def _match_class(subject, cls, nargs, names):
 
 # Imports.
 
+def _importlib():
+    # Once `importlib` has loaded its bootstrap, imports go through it, as in CPython.
+    boot = sys.modules.get("importlib._bootstrap")
+    if boot is None:
+        return None
+    external = getattr(boot, "_bootstrap_external", None)
+    if external is None:
+        return None
+    if not getattr(boot, "_zembed_installed", False):
+        boot._zembed_installed = True
+        import _imp
+        boot._install(sys, _imp)
+        external._install(boot)
+    return boot
+
+
 def _import(name, globals=None, fromlist=None, level=0):
+    boot = _importlib()
+    if boot is not None:
+        return boot.__import__(name, globals, None, () if fromlist is None else fromlist, level)
     while True:
         r = _native.import_step(name, globals, fromlist, level)
         if type(r) is not tuple:
@@ -1369,12 +1407,49 @@ def _pow2(base, exp):
     return _binary(base, exp, 7, False)
 
 
+def _int_pow_mod(base, exp, mod):
+    base = int(base)
+    exp = int(exp)
+    mod = int(mod)
+    if mod == 0:
+        raise ValueError("pow() 3rd argument cannot be 0")
+    m = -mod if mod < 0 else mod
+    if exp < 0:
+        base = _mod_inverse(base % m, m)
+        exp = -exp
+    r = 1 % m
+    b = base % m
+    while exp:
+        if exp & 1:
+            r = r * b % m
+        exp >>= 1
+        if exp:
+            b = b * b % m
+    if mod < 0 and r:
+        r -= m
+    return r
+
+
+def _mod_inverse(a, m):
+    # The extended Euclidean algorithm; a and m are coprime exactly when the gcd is 1.
+    x0, x1, r0, r1 = 0, 1, m, a
+    while r1:
+        q = r0 // r1
+        r0, r1 = r1, r0 - q * r1
+        x0, x1 = x1, x0 - q * x1
+    if r0 != 1:
+        raise ValueError("base is not invertible for the given modulus")
+    return x0 % m
+
+
 def _pow3(base, exp, mod):
     f = _lookup(type(base), "__pow__", _MISSING)
     if f is not _MISSING:
         r = _call_dunder(f, base, exp, mod)
         if r is not NotImplemented:
             return r
+    if all(isinstance(v, (int, float)) for v in (base, exp, mod)):
+        raise TypeError("pow() 3rd argument not allowed unless all arguments are integers")
     raise TypeError("unsupported operand type(s) for ** or pow(): '%s', '%s', '%s'" % (_tname(base), _tname(exp), _tname(mod)))
 
 
@@ -1474,183 +1549,14 @@ def _str_decode(cls, x, encoding, errors):
     return str.__new__(cls, r)
 
 
-def _norm_codec(name):
-    n = name.lower().replace("_", "-")
-    if n in ("utf8", "utf-8", "u8", "utf", "cp65001"):
-        return "utf-8"
-    if n in ("ascii", "us-ascii", "646"):
-        return "ascii"
-    if n in ("latin-1", "latin1", "iso-8859-1", "iso8859-1", "l1", "8859", "cp819"):
-        return "latin-1"
-    if n in ("utf-16", "utf16"):
-        return "utf-16"
-    if n in ("utf-16-le", "utf-16le"):
-        return "utf-16-le"
-    if n in ("utf-16-be", "utf-16be"):
-        return "utf-16-be"
-    if n in ("utf-32", "utf32"):
-        return "utf-32"
-    return n
-
-
 def _encode(s, encoding, errors):
-    codec = _norm_codec(encoding)
-    if errors is None:
-        errors = "strict"
-    out = bytearray()
-    limit = {"ascii": 0x80, "latin-1": 0x100}.get(codec)
-    i = 0
-    n = len(s)
-    while i < n:
-        c = s[i]
-        o = ord(c)
-        if codec == "utf-8":
-            if 0xD800 <= o < 0xE000:
-                if errors == "surrogateescape" and 0xDC80 <= o < 0xDD00:
-                    out.append(o - 0xDC00)
-                elif errors == "surrogatepass":
-                    out += bytes([0xE0 | (o >> 12), 0x80 | ((o >> 6) & 0x3F), 0x80 | (o & 0x3F)])
-                else:
-                    _encode_fail(codec, s, i, errors, "surrogates not allowed", out)
-            else:
-                out += _native.encode(c, "utf-8")
-        elif codec in ("utf-16", "utf-16-le", "utf-16-be", "utf-32"):
-            return _encode_wide(s, codec)
-        elif limit is not None:
-            if o < limit:
-                out.append(o)
-            elif errors == "surrogateescape" and 0xDC80 <= o < 0xDD00:
-                out.append(o - 0xDC00)
-            else:
-                _encode_fail(codec, s, i, errors, "ordinal not in range(%d)" % limit, out)
-        else:
-            raise LookupError("unknown encoding: " + encoding)
-        i += 1
-    return bytes(out)
-
-
-def _encode_wide(s, codec):
-    out = bytearray()
-    big = codec.endswith("-be")
-    if codec == "utf-16":
-        out += b"\xff\xfe"
-    if codec == "utf-32":
-        out += b"\xff\xfe\x00\x00"
-        for c in s:
-            out += ord(c).to_bytes(4, "little")
-        return bytes(out)
-    for c in s:
-        o = ord(c)
-        if o >= 0x10000:
-            o -= 0x10000
-            units = (0xD800 | (o >> 10), 0xDC00 | (o & 0x3FF))
-        else:
-            units = (o,)
-        for u in units:
-            out += u.to_bytes(2, "big" if big else "little")
-    return bytes(out)
-
-
-def _encode_fail(codec, s, i, errors, reason, out):
-    if errors == "strict":
-        raise UnicodeEncodeError(codec, s, i, i + 1, reason)
-    if errors == "ignore":
-        return
-    if errors == "replace":
-        out.append(63)
-        return
-    if errors == "backslashreplace":
-        o = ord(s[i])
-        if o < 0x100:
-            out += ("\\x%02x" % o).encode()
-        elif o < 0x10000:
-            out += ("\\u%04x" % o).encode()
-        else:
-            out += ("\\U%08x" % o).encode()
-        return
-    if errors == "xmlcharrefreplace":
-        out += ("&#%d;" % ord(s[i])).encode()
-        return
-    raise LookupError("unknown error handler name '%s'" % errors)
+    import _codecs
+    return _codecs._str_encode(s, "utf-8" if encoding is None else encoding, errors)
 
 
 def _decode(b, encoding, errors):
-    codec = _norm_codec(encoding)
-    if errors is None:
-        errors = "strict"
-    b = bytes(b)
-    if codec in ("utf-16", "utf-16-le", "utf-16-be", "utf-32"):
-        return _decode_wide(b, codec)
-    if codec not in ("utf-8", "ascii", "latin-1"):
-        raise LookupError("unknown encoding: " + encoding)
-    if errors == "strict":
-        return _native.decode(b, codec)
-    out = []
-    i = 0
-    n = len(b)
-    while i < n:
-        o = b[i]
-        if o < 0x80 or codec == "latin-1":
-            out.append(chr(o))
-            i += 1
-            continue
-        if codec == "utf-8":
-            size = 2 if 0xC2 <= o < 0xE0 else 3 if 0xE0 <= o < 0xF0 else 4 if 0xF0 <= o < 0xF5 else 0
-            if size and i + size <= n:
-                try:
-                    out.append(_native.decode(b[i:i + size], "utf-8"))
-                    i += size
-                    continue
-                except UnicodeDecodeError:
-                    pass
-        if errors == "ignore":
-            pass
-        elif errors == "replace":
-            out.append("\ufffd")
-        elif errors == "surrogateescape":
-            out.append(chr(0xDC00 + o))
-        elif errors == "backslashreplace":
-            out.append("\\x%02x" % o)
-        else:
-            raise LookupError("unknown error handler name '%s'" % errors)
-        i += 1
-    return "".join(out)
-
-
-def _decode_wide(b, codec):
-    if codec == "utf-32":
-        if b[:4] == b"\xff\xfe\x00\x00":
-            b = b[4:]
-        return "".join(chr(int.from_bytes(b[i:i + 4], "little")) for i in range(0, len(b), 4))
-    order = "little"
-    if codec == "utf-16-be":
-        order = "big"
-    elif codec == "utf-16":
-        if b[:2] == b"\xff\xfe":
-            b = b[2:]
-        elif b[:2] == b"\xfe\xff":
-            b = b[2:]
-            order = "big"
-    out = []
-    i = 0
-    while i + 1 < len(b):
-        u = int.from_bytes(b[i:i + 2], order)
-        i += 2
-        if 0xD800 <= u < 0xDC00 and i + 1 < len(b):
-            v = int.from_bytes(b[i:i + 2], order)
-            if 0xDC00 <= v < 0xE000:
-                i += 2
-                u = 0x10000 + ((u - 0xD800) << 10) + (v - 0xDC00)
-        out.append(chr(u))
-    return "".join(out)
-
-
-def _encode_error(codec, s, start, end, reason):
-    raise UnicodeEncodeError(codec, s, start, end, reason)
-
-
-def _decode_error(codec, b, start, end, reason):
-    raise UnicodeDecodeError(codec, bytes(b), start, end, reason)
+    import _codecs
+    return _codecs._bytes_decode(b, encoding, errors)
 
 
 def _bytes_items(x):
@@ -1663,6 +1569,9 @@ def _bytes_items(x):
         return r
     if isinstance(x, str):
         raise TypeError("string argument without an encoding")
+    if _lookup(t, "__buffer__", _MISSING) is not _MISSING:
+        with memoryview(x) as m:
+            return m.tobytes()
     f = _lookup(t, "__index__", _MISSING)
     if f is not _MISSING:
         n = _index(x)
@@ -1763,46 +1672,91 @@ def _bytes_mod(fmt, args):
     return _percent(fmt, args, True)
 
 
-def _pct_int(v, conv):
+def _bytearray_mod(fmt, args):
+    return bytearray(_percent(fmt, args, True))
+
+
+def _pct_int(v, conv, label):
+    t = type(v)
     if conv in "xXo":
-        if _lookup(type(v), "__index__", _MISSING) is _MISSING:
-            raise TypeError("%%%s format: an integer is required, not %s" % (conv, _tname(v)))
+        if _lookup(t, "__index__", _MISSING) is _MISSING:
+            raise TypeError("%s: %%%s requires an integer, not %s" % (label, conv, _tname(v)))
         return _index(v)
     if isinstance(v, int):
-        return int(v)
+        return int.__index__(v)
     if isinstance(v, float):
         return int(v)
-    f = _lookup(type(v), "__int__", _MISSING)
-    if f is _MISSING:
-        f = _lookup(type(v), "__index__", _MISSING)
-    if f is _MISSING or isinstance(v, (str, bytes)):
-        raise TypeError("%%%s format: a real number is required, not %s" % (conv, _tname(v)))
-    return int(v)
+    if _lookup(t, "__index__", _MISSING) is not _MISSING:
+        return _index(v)
+    if _lookup(t, "__int__", _MISSING) is not _MISSING:
+        return int(v)
+    raise TypeError("%s: %%%s requires a real number, not %s" % (label, conv, _tname(v)))
 
 
-def _pct_float(v, conv):
+def _pct_float(v, conv, label):
     if isinstance(v, float):
-        return v
-    if isinstance(v, (str, bytes, bytearray)) or (_lookup(type(v), "__float__", _MISSING) is _MISSING and _lookup(type(v), "__index__", _MISSING) is _MISSING):
-        raise TypeError("must be real number, not %s" % _tname(v))
-    return float(v)
+        return float.__float__(v)
+    t = type(v)
+    if _lookup(t, "__float__", _MISSING) is not _MISSING:
+        return float(v)
+    if _lookup(t, "__index__", _MISSING) is not _MISSING:
+        return float(_index(v))
+    raise TypeError("%s: %%%s requires a real number, not %s" % (label, conv, _tname(v)))
+
+
+def _pct_unexpected(c, is_bytes):
+    # Names an unexpected conversion character as CPython's error messages do.
+    o = ord(c)
+    if 0x20 <= o < 0x7F:
+        return repr(c)
+    if is_bytes:
+        return "with code 0x%02x" % o
+    if o > 0x7F and c.isprintable():
+        return "%r (U+%04X)" % (c, o)
+    return "U+%04X" % o
+
+
+def _pct_star(items, ai, at, what):
+    # Reads the `*` width or precision at `items[ai]` for the specifier at `at`.
+    if ai >= len(items):
+        raise TypeError("not enough arguments for format string (got %d)" % len(items))
+    v = items[ai]
+    if not isinstance(v, int):
+        raise TypeError("format argument %d: * requires int, not %s" % (ai + 1, _tname(v)))
+    big = v > 2147483647 or v < -2147483648 if what == "precision" else v > sys.maxsize or v < -sys.maxsize
+    if big:
+        raise OverflowError("format argument %d: too big for %s" % (ai + 1, what))
+    return int.__index__(v)
+
+
+def _pct_digits(fmt, i, n, at, what):
+    # Returns (number, end) for the decimal digits at `fmt[i:]`.
+    k = i
+    while i < n and "0" <= fmt[i] <= "9":
+        i += 1
+    v = int(fmt[k:i]) if i > k else None
+    if v is not None and v > (2147483647 if what == "precision" else sys.maxsize):
+        raise ValueError("%s too big at position %d" % (what, at))
+    return v, i
 
 
 def _percent(fmt, args, is_bytes):
     if is_bytes:
         fmt = bytes(fmt).decode("latin-1")
     mapping = None
-    if type(args) is tuple or isinstance(args, tuple):
+    if isinstance(args, tuple):
         items = args
     else:
         items = (args,)
-        if not isinstance(args, (str, bytes, bytearray)) and _lookup(type(args), "__getitem__", _MISSING) is not _MISSING:
+        excluded = (str, bytes, bytearray) if is_bytes else (str,)
+        if not isinstance(args, excluded) and _lookup(type(args), "__getitem__", _MISSING) is not _MISSING:
             mapping = args
+    star_ok = isinstance(args, tuple)
     out = []
     n = len(fmt)
     i = 0
     ai = 0
-    used_mapping = False
+    keyed = False
     while i < n:
         j = fmt.find("%", i)
         if j < 0:
@@ -1811,10 +1765,11 @@ def _percent(fmt, args, is_bytes):
         if j > i:
             out.append(fmt[i:j])
         i = j + 1
-        if i >= n:
-            raise ValueError("incomplete format")
+        stray = "stray % at position " + str(j)
         key = None
-        if fmt[i] == "(":
+        if i < n and fmt[i] == "(":
+            if mapping is None:
+                raise TypeError("format requires a mapping, not %s" % _tname(args))
             depth = 1
             k = i + 1
             while k < n and depth:
@@ -1824,97 +1779,134 @@ def _percent(fmt, args, is_bytes):
                     depth -= 1
                 k += 1
             if depth:
-                raise ValueError("incomplete format key")
+                raise ValueError("stray %% or incomplete format key at position %d" % j)
             key = fmt[i + 1:k - 1]
             i = k
-            if mapping is None:
-                raise TypeError("format requires a mapping")
-            used_mapping = True
+            keyed = True
+            v = mapping[key.encode("latin-1") if is_bytes else key]
         flags = ""
         while i < n and fmt[i] in "-+ #0":
             flags += fmt[i]
             i += 1
         width = None
         if i < n and fmt[i] == "*":
-            if ai >= len(items):
-                raise TypeError("not enough arguments for format string")
-            width = items[ai]
+            if key is not None:
+                raise ValueError("* cannot be used with a parenthesised mapping key at position %d" % j)
+            if not star_ok:
+                raise TypeError("not enough arguments for format string (got 1)")
+            width = _pct_star(items, ai, j, "width")
             ai += 1
-            if not isinstance(width, int):
-                raise TypeError("* wants int")
             if width < 0:
                 flags += "-"
                 width = -width
             i += 1
         else:
-            k = i
-            while i < n and fmt[i].isdigit():
-                i += 1
-            if i > k:
-                width = int(fmt[k:i])
+            width, i = _pct_digits(fmt, i, n, j, "width")
         prec = None
         if i < n and fmt[i] == ".":
             i += 1
             if i < n and fmt[i] == "*":
-                if ai >= len(items):
-                    raise TypeError("not enough arguments for format string")
-                prec = items[ai]
+                if key is not None:
+                    raise ValueError("* cannot be used with a parenthesised mapping key at position %d" % j)
+                if not star_ok:
+                    raise TypeError("not enough arguments for format string (got 1)")
+                prec = max(_pct_star(items, ai, j, "precision"), 0)
                 ai += 1
-                if not isinstance(prec, int):
-                    raise TypeError("* wants int")
                 i += 1
             else:
-                k = i
-                while i < n and fmt[i].isdigit():
-                    i += 1
-                prec = int(fmt[k:i]) if i > k else 0
-        while i < n and fmt[i] in "hlL":
+                prec, i = _pct_digits(fmt, i, n, j, "precision")
+                if prec is None:
+                    prec = 0
+        if i < n and fmt[i] in "hlL":
             i += 1
         if i >= n:
-            raise ValueError("incomplete format")
+            raise ValueError(stray)
         conv = fmt[i]
         i += 1
-        if conv == "%":
+        if conv == "%" and i == j + 2:
             out.append("%")
             continue
         if key is not None:
-            v = mapping[key.encode("latin-1") if is_bytes else key]
+            label = "format argument " + repr(key.encode("latin-1") if is_bytes else key)
         else:
+            if keyed and mapping is not None:
+                raise ValueError("format requires a parenthesised mapping key at position %d" % j)
             if ai >= len(items):
-                raise TypeError("not enough arguments for format string")
+                raise TypeError("not enough arguments for format string (got %d)" % len(items))
             v = items[ai]
             ai += 1
-        out.append(_pct_one(v, conv, flags, width, prec, is_bytes, j))
+            label = "format argument " + str(ai) if star_ok else "format argument"
+        if conv not in ("sradiuoxXeEfFgGcb" if is_bytes else "sradiuoxXeEfFgGc"):
+            if "a" <= conv <= "z" or "A" <= conv <= "Z":
+                raise ValueError("unsupported format %%%s at position %d" % (conv, j))
+            raise ValueError("%s or unexpected format character %s at position %d"
+                             % (stray, _pct_unexpected(conv, is_bytes), i - 1))
+        out.append(_pct_one(v, conv, flags, width, prec, is_bytes, label))
     if ai < len(items) and mapping is None:
-        raise TypeError("not all arguments converted during %s formatting" % ("bytes" if is_bytes else "string"))
+        raise TypeError("not all arguments converted during %s formatting (required %d, got %d)"
+                        % ("bytes" if is_bytes else "string", ai, len(items)))
     s = "".join(out)
     if is_bytes:
         return s.encode("latin-1")
     return s
 
 
-def _pct_one(v, conv, flags, width, prec, is_bytes, at):
+def _pct_bytes(v, label):
+    # The bytes that `%b` and `%s` insert, decoded as latin-1.
+    if isinstance(v, (bytes, bytearray)):
+        return bytes(v).decode("latin-1")
+    t = type(v)
+    if isinstance(v, memoryview) or _lookup(t, "__bytes__", _MISSING) is not _MISSING or \
+            _lookup(t, "__buffer__", _MISSING) is not _MISSING:
+        return bytes(v).decode("latin-1")
+    raise TypeError("%s: %%b requires a bytes-like object, or an object that implements __bytes__, not %s"
+                    % (label, _tname(v)))
+
+
+def _pct_char(v, is_bytes, label):
+    if is_bytes:
+        if isinstance(v, (bytes, bytearray)):
+            if len(v) == 1:
+                return chr(v[0])
+            raise TypeError("%s: %%c requires an integer in range(256) or a single byte, not a %s object of length %d"
+                            % (label, _tname(v), len(v)))
+        if _lookup(type(v), "__index__", _MISSING) is _MISSING:
+            raise TypeError("%s: %%c requires an integer in range(256) or a single byte, not %s"
+                            % (label, _tname(v)))
+        o = _index(v)
+        if not 0 <= o < 256:
+            raise OverflowError("%s: %%c argument not in range(256)" % label)
+        return chr(o)
+    if isinstance(v, str):
+        if len(v) != 1:
+            raise TypeError("%s: %%c requires an integer or a unicode character, not a string of length %d"
+                            % (label, len(v)))
+        return str.__str__(v)
+    if _lookup(type(v), "__index__", _MISSING) is _MISSING:
+        raise TypeError("%s: %%c requires an integer or a unicode character, not %s" % (label, _tname(v)))
+    o = _index(v)
+    if not 0 <= o <= 0x10FFFF:
+        raise OverflowError("%s: %%c argument not in range(0x110000)" % label)
+    return chr(o)
+
+
+def _pct_one(v, conv, flags, width, prec, is_bytes, label):
     left = "-" in flags
-    if conv in "sra" or (is_bytes and conv == "b"):
+    if conv in "srab":
         if conv == "r" or conv == "a":
             s = ascii(v) if (conv == "a" or is_bytes) else repr(v)
         elif is_bytes:
-            if isinstance(v, (bytes, bytearray)):
-                s = bytes(v).decode("latin-1")
-            elif _lookup(type(v), "__bytes__", _MISSING) is not _MISSING:
-                s = bytes(v).decode("latin-1")
-            else:
-                raise TypeError("%%b requires a bytes-like object, or an object that implements __bytes__, not '%s'" % _tname(v))
+            s = _pct_bytes(v, label)
         else:
             s = str(v)
         if prec is not None:
             s = s[:prec]
     elif conv in "diu":
-        s = _pct_num(_pct_int(v, conv), "d", flags, prec)
+        s = _pct_num(_pct_int(v, conv, label), "d", flags, prec)
     elif conv in "xXo":
-        s = _pct_num(_pct_int(v, conv), conv, flags, prec)
+        s = _pct_num(_pct_int(v, conv, label), conv, flags, prec)
     elif conv in "eEfFgG":
-        x = _pct_float(v, conv)
+        x = _pct_float(v, conv, label)
         spec = ""
         if "+" in flags:
             spec += "+"
@@ -1924,33 +1916,13 @@ def _pct_one(v, conv, flags, width, prec, is_bytes, at):
             spec += "#"
         spec += "." + str(6 if prec is None else prec) + conv
         s = format(x, spec)
-    elif conv == "c":
-        if is_bytes:
-            if isinstance(v, int):
-                if not 0 <= v < 256:
-                    raise OverflowError("%c arg not in range(256)")
-                s = chr(v)
-            elif isinstance(v, (bytes, bytearray)) and len(v) == 1:
-                s = chr(v[0])
-            else:
-                raise TypeError("%c requires an integer in range(256) or a single byte, not " + _tname(v))
-        elif isinstance(v, str):
-            if len(v) != 1:
-                raise TypeError("%%c requires an int or a unicode character, not a string of length %d" % len(v))
-            s = v
-        elif isinstance(v, int):
-            if not 0 <= v <= 0x10FFFF:
-                raise OverflowError("%c arg not in range(0x110000)")
-            s = chr(v)
-        else:
-            raise TypeError("%%c requires an int or a unicode character, not %s" % _tname(v))
     else:
-        raise ValueError("unsupported format character '%s' (0x%x) at index %d" % (conv, ord(conv), at + 1 + 0))
+        s = _pct_char(v, is_bytes, label)
     if width is not None and len(s) < width:
         pad = width - len(s)
         if left:
             s = s + " " * pad
-        elif "0" in flags and conv not in "srac":
+        elif "0" in flags and conv not in "srabc":
             sign = ""
             body = s
             if body[:1] in "+- ":
@@ -2072,6 +2044,9 @@ async def _anext_default(aw, default):
 
 
 def _awaitable(v):
+    # A generator whose code carries CO_ITERABLE_COROUTINE awaits as it is (`types.coroutine`).
+    if type(v) is _generator_type and v.gi_code.co_flags & 0x100:
+        return v
     f = _lookup(type(v), "__await__", _MISSING)
     if f is _MISSING:
         raise TypeError("'%s' object can't be awaited" % _tname(v))
@@ -2114,18 +2089,22 @@ def _attr_or(e, name, default):
 
 def _oserror_init(self, *args):
     BaseException.__init__(self, *args)
-    d = self.__dict__
+    d = _native.exc_attrs(self)
     if 2 <= len(args) <= 5:
         d["errno"] = args[0]
         d["strerror"] = args[1]
-        if len(args) >= 3:
-            d["filename"] = args[2]
+        if len(args) >= 3 and args[2] is not None:
+            if isinstance(self, BlockingIOError) and _lookup(type(args[2]), "__index__", _MISSING) is not _MISSING:
+                d["characters_written"] = _index(args[2])
+            else:
+                d["filename"] = args[2]
+                self.args = args[:2]
         if len(args) >= 5:
             d["filename2"] = args[4]
 
 
 def _oserror_str(self):
-    d = self.__dict__
+    d = _native.exc_attrs(self)
     if "strerror" in d:
         if d.get("filename2") is not None:
             return "[Errno %s] %s: %r -> %r" % (d["errno"], d["strerror"], d.get("filename"), d["filename2"])
@@ -2144,16 +2123,43 @@ def _oserror_new(cls, *args, **kw):
 
 
 def _ue_init(self, *args):
+    translate = isinstance(self, UnicodeTranslateError)
+    n = 4 if translate else 5
+    if len(args) != n:
+        raise TypeError("function takes exactly %d arguments (%d given)" % (n, len(args)))
+    if not translate:
+        encoding, obj, start, end, reason = args
+        if not isinstance(encoding, str):
+            raise TypeError("argument 1 must be str, not %s" % _tname(encoding))
+    else:
+        obj, start, end, reason = args
+        encoding = None
+    if isinstance(self, UnicodeDecodeError):
+        if isinstance(obj, str) or _lookup(type(obj), "__buffer__", _MISSING) is _MISSING and not isinstance(obj, (bytes, bytearray)):
+            raise TypeError("a bytes-like object is required, not '%s'" % _tname(obj))
+        obj = bytes(obj)
+    elif not isinstance(obj, str):
+        raise TypeError("argument %d must be str, not %s" % (n - 3, _tname(obj)))
+    for v in (start, end):
+        if not isinstance(v, int):
+            raise TypeError("'%s' object cannot be interpreted as an integer" % _tname(v))
+    if not isinstance(reason, str):
+        raise TypeError("argument %d must be str, not %s" % (n, _tname(reason)))
     BaseException.__init__(self, *args)
-    if len(args) == 5:
-        self.encoding, self.object, self.start, self.end, self.reason = args
+    self.encoding, self.object, self.start, self.end, self.reason = encoding, obj, start, end, reason
+
+
+def _ute_str(self):
+    if self.end == self.start + 1 and 0 <= self.start < len(self.object):
+        o = ord(self.object[self.start])
+        ch = "\\x%02x" % o if o < 0x100 else "\\u%04x" % o if o < 0x10000 else "\\U%08x" % o
+        return "can't translate character '%s' in position %d: %s" % (ch, self.start, self.reason)
+    return "can't translate characters in position %d-%d: %s" % (self.start, self.end - 1, self.reason)
 
 
 def _uee_str(self):
-    if len(self.args) != 5:
-        return BaseException.__str__(self)
     s = self.object
-    if self.end == self.start + 1:
+    if self.end == self.start + 1 and 0 <= self.start < len(s):
         o = ord(s[self.start])
         if o < 0x100:
             ch = "\\x%02x" % o
@@ -2166,9 +2172,7 @@ def _uee_str(self):
 
 
 def _ude_str(self):
-    if len(self.args) != 5:
-        return BaseException.__str__(self)
-    if self.end == self.start + 1:
+    if self.end == self.start + 1 and 0 <= self.start < len(self.object):
         return "'%s' codec can't decode byte 0x%02x in position %d: %s" % (self.encoding, self.object[self.start], self.start, self.reason)
     return "'%s' codec can't decode bytes in position %d-%d: %s" % (self.encoding, self.start, self.end - 1, self.reason)
 
@@ -2176,8 +2180,12 @@ def _ude_str(self):
 def _syntax_init(self, *args):
     BaseException.__init__(self, *args)
     self.msg = args[0] if args else None
-    if len(args) == 2 and isinstance(args[1], tuple):
-        d = args[1]
+    if len(args) == 2:
+        d = tuple(args[1])
+        if len(d) < 4:
+            raise TypeError("function takes at least 4 arguments (%d given)" % len(d))
+        if len(d) > 6:
+            raise TypeError("function takes at most 6 arguments (%d given)" % len(d))
         names = ("filename", "lineno", "offset", "text", "end_lineno", "end_offset")
         for i in range(len(names)):
             setattr(self, names[i], d[i] if i < len(d) else None)
@@ -2200,9 +2208,16 @@ def _import_error_str(self):
 
 
 def _exc_attr(name):
+    # A slot attribute of an exception, None until set, which `__dict__` leaves out.
     def get(self):
-        return self.__dict__.get(name)
-    return property(get, lambda self, v: self.__dict__.__setitem__(name, v))
+        return _native.exc_attrs(self).get(name)
+
+    def set(self, v):
+        _native.exc_attrs(self)[name] = v
+
+    def delete(self):
+        _native.exc_attrs(self).pop(name, None)
+    return property(get, set, delete)
 
 
 
@@ -2476,11 +2491,20 @@ def _bytes_back(r, cls):
     return r
 
 
+_BYTE_NEEDLE = ("find", "rfind", "index", "rindex", "count")
+
+
 def _bytes_method(name):
     def method(self, *args, **kwargs):
         cls = bytearray if isinstance(self, bytearray) else bytes
         s = _b2s(self)
         args = tuple([_bytes_arg(a) for a in args])
+        # A search takes a byte value as its needle.
+        if name in _BYTE_NEEDLE and args and not isinstance(args[0], str):
+            n = _index(args[0])
+            if not 0 <= n < 256:
+                raise ValueError("byte must be in range(0, 256)")
+            args = (chr(n),) + args[1:]
         for k in kwargs:
             kwargs[k] = _bytes_arg(kwargs[k])
         return _bytes_back(getattr(s, name)(*args, **kwargs), cls)
@@ -2679,13 +2703,380 @@ class _MappingProxy:
 _MappingProxy.__name__ = _MappingProxy.__qualname__ = "mappingproxy"
 
 
-class _UnionType:
-    def __init__(self, args):
-        self.__args__ = args
+# Unions follow CPython's Objects/unionobject.c. `typing.Union` and `types.UnionType` name
+# this one class, and `int | str` returns an instance of it.
+
+def _unionable(obj):
+    # The `_typing` module defines TypeAliasType after the prelude, so its name identifies it.
+    t = type(obj)
+    return (obj is None or isinstance(obj, type) or isinstance(obj, _GenericAlias)
+            or t is Union or t is sentinel
+            or (t.__qualname__ == "TypeAliasType" and t.__module__ == "typing"))
+
+
+def _union_type_check(arg):
+    # A unionable argument skips `typing._type_check`, which would import typing.
+    if _unionable(arg):
+        return arg
+    typing = __import__("typing")
+    return typing._type_check(arg, "Union[arg, ...]: each arg must be a type.")
+
+
+def _union_make(items, checked):
+    # Members of a nested union are already flat, so one pass flattens every operand.
+    flat = []
+    for x in items:
+        if type(x) is Union:
+            flat.extend(x._args)
+        else:
+            flat.append(x)
+    args = []
+    hashable = set()
+    unhashable = None
+    for x in flat:
+        if x is None:
+            x = type(None)
+        elif checked:
+            x = _union_type_check(x)
+        try:
+            hash(x)
+        except Exception:
+            if unhashable is None:
+                unhashable = []
+            elif x in unhashable:
+                continue
+            unhashable.append(x)
+        else:
+            if x in hashable:
+                continue
+            hashable.add(x)
+        args.append(x)
+    if not args:
+        raise TypeError("Cannot take a Union of no types.")
+    if len(args) == 1:
+        return args[0]
+    u = object.__new__(Union)
+    u._args = tuple(args)
+    u._hashable = frozenset(hashable)
+    u._unhashable = None if unhashable is None else tuple(unhashable)
+    u._parameters = None
+    return u
+
+
+def _union_from_tuple(args):
+    if type(args) is tuple:
+        return _union_make(args, True)
+    return _union_make((args,), True)
+
+
+def _typing_type_repr(p):
+    if p is Ellipsis:
+        return "..."
+    if p is type(None):
+        return "None"
+    if hasattr(p, "__origin__") and hasattr(p, "__args__"):
+        return repr(p)
+    qualname = getattr(p, "__qualname__", None)
+    if qualname is None:
+        return repr(p)
+    module = getattr(p, "__module__", None)
+    if module is None:
+        return repr(p)
+    if isinstance(module, str) and module == "builtins":
+        return str(qualname)
+    return "%s.%s" % (module, qualname)
+
+
+def _type_full_name(t):
+    if t.__module__ == "builtins":
+        return t.__qualname__
+    return "%s.%s" % (t.__module__, t.__qualname__)
+
+
+def _index_of(seq, item):
+    # Parameters match by identity, as CPython's `tuple_index` does.
+    for i, x in enumerate(seq):
+        if x is item:
+            return i
+    return -1
+
+
+def _make_parameters(args):
+    # A stack of iterators walks nested lists and tuples in order without recursion.
+    params = []
+    stack = [iter(args)]
+    while stack:
+        t = next(stack[-1], _MISSING)
+        if t is _MISSING:
+            stack.pop()
+            continue
+        if isinstance(t, type):
+            continue
+        if hasattr(t, "__typing_subst__"):
+            if _index_of(params, t) < 0:
+                params.append(t)
+            continue
+        sub = getattr(t, "__parameters__", _MISSING)
+        if sub is _MISSING and isinstance(t, (tuple, list)):
+            stack.append(iter(t))
+            continue
+        if isinstance(sub, tuple):
+            for t2 in sub:
+                if _index_of(params, t2) < 0:
+                    params.append(t2)
+    return tuple(params)
+
+
+def _unpack_args(item):
+    out = []
+    for it in (item if isinstance(item, tuple) else (item,)):
+        if not isinstance(it, type):
+            sub = getattr(it, "__typing_unpacked_tuple_args__", None)
+            if isinstance(sub, tuple) and not (sub and sub[-1] is Ellipsis):
+                out.extend(sub)
+                continue
+        out.append(it)
+    return tuple(out)
+
+
+def _subs_tvars(obj, params, argitems):
+    sub = getattr(obj, "__parameters__", None)
+    if not isinstance(sub, tuple) or not sub:
+        return obj
+    subargs = []
+    for a in sub:
+        i = _index_of(params, a)
+        if i >= 0:
+            param = params[i]
+            a = argitems[i]
+            if _lookup(type(param), "__iter__", _MISSING) is not _MISSING and isinstance(a, tuple):
+                subargs.extend(a)
+                continue
+        subargs.append(a)
+    return obj[tuple(subargs)]
+
+
+def _subs_arg(arg, parameters, argitems, out):
+    unpack = False
+    if not isinstance(arg, type):
+        flag = getattr(arg, "__typing_is_unpacked_typevartuple__", False)
+        unpack = bool(flag)
+    original = arg
+    subst = getattr(arg, "__typing_subst__", _MISSING)
+    if subst is not _MISSING:
+        i = _index_of(parameters, arg)
+        if i < 0:
+            raise TypeError("argument %r with __typing_subst__ was not found in __parameters__"
+                            % (arg,))
+        arg = subst(argitems[i])
+    else:
+        arg = _subs_tvars(arg, parameters, argitems)
+    if not unpack:
+        out.append(arg)
+        return
+    if not isinstance(arg, tuple):
+        raise TypeError("expected __typing_subst__ of %s objects to return a tuple, not %s"
+                        % (_type_full_name(type(original)), _type_full_name(type(arg))))
+    out.extend(arg)
+
+
+def _subs_parameters(alias, args, parameters, item):
+    # Each frame holds a sequence, its next index, its results, and whether it was a list.
+    nparams = len(parameters)
+    if nparams == 0:
+        raise TypeError("%r is not a generic class" % (alias,))
+    item = _unpack_args(item)
+    for param in parameters:
+        prepare = getattr(param, "__typing_prepare_subst__", None)
+        if prepare is not None:
+            item = prepare(alias, item if isinstance(item, tuple) else (item,))
+    argitems = item if isinstance(item, tuple) else (item,)
+    if len(argitems) != nparams:
+        raise TypeError("Too %s arguments for %r; actual %d, expected %d"
+                        % ("many" if len(argitems) > nparams else "few", alias,
+                           len(argitems), nparams))
+    frames = [[tuple(args), 0, [], False]]
+    while True:
+        frame = frames[-1]
+        seq = frame[0]
+        i = frame[1]
+        out = frame[2]
+        if i == len(seq):
+            frames.pop()
+            if not frames:
+                return tuple(out)
+            frames[-1][2].append(list(out) if frame[3] else tuple(out))
+            continue
+        frame[1] = i + 1
+        arg = seq[i]
+        if isinstance(arg, type):
+            out.append(arg)
+        elif isinstance(arg, (tuple, list)):
+            frames.append([tuple(arg), 0, [], not isinstance(arg, tuple)])
+        else:
+            _subs_arg(arg, parameters, argitems, out)
+
+
+class Union:
+    """Represent a union type
+
+E.g. for int | str"""
+
+    __module__ = "typing"
+
+    def __new__(cls, *args, **kwargs):
+        raise TypeError("cannot create 'typing.Union' instances")
+
+    def __init_subclass__(cls, **kwargs):
+        raise TypeError("type 'typing.Union' is not an acceptable base type")
+
+    @classmethod
+    def __class_getitem__(cls, args):
+        """Create a union containing the given types"""
+        return _union_from_tuple(args)
+
+    @property
+    def __args__(self):
+        return self._args
+
+    # A union's `__name__` equals the class's, so a plain string serves both.
+    __name__ = "Union"
+
+    def __getattr__(self, name):
+        # The class statement consumes `__qualname__`, so an instance answers it here.
+        if name == "__qualname__":
+            return "Union"
+        raise AttributeError("'typing.Union' object has no attribute '%s'" % name)
+
+    @property
+    def __origin__(self):
+        return Union
+
+    @property
+    def __parameters__(self):
+        if self._parameters is None:
+            self._parameters = _make_parameters(self._args)
+        return self._parameters
 
     def __repr__(self):
-        return " | ".join("None" if a is type(None) else (a.__name__ if isinstance(a, type) else repr(a))
-                          for a in self.__args__)
+        return " | ".join(_typing_type_repr(a) for a in self._args)
+
+    def __or__(self, other):
+        return _union_make((self, other), True)
+
+    def __ror__(self, other):
+        return _union_make((other, self), True)
+
+    def __eq__(self, other):
+        if type(other) is not Union:
+            return NotImplemented
+        if self._hashable != other._hashable:
+            return False
+        a = self._unhashable
+        b = other._unhashable
+        if a is None or b is None:
+            return a is None and b is None
+        if len(a) != len(b):
+            return False
+        for x in a:
+            if x not in b:
+                return False
+        for x in b:
+            if x not in a:
+                return False
+        return True
+
+    def __hash__(self):
+        # Any unhashable member makes the union unhashable, so equal unions hash equally.
+        if self._unhashable is not None:
+            for x in self._unhashable:
+                hash(x)
+            raise TypeError("union contains %d unhashable elements" % len(self._unhashable))
+        return hash(self._hashable)
+
+    def __getitem__(self, item):
+        newargs = _subs_parameters(self, self._args, self.__parameters__, item)
+        return _union_from_tuple(newargs)
+
+    def __mro_entries__(self, bases):
+        raise TypeError("Cannot subclass %r" % (self,))
+
+
+_UnionType = Union
+
+
+# Parameterized generics follow CPython's Objects/genericaliasobject.c. Attribute reads other
+# than these go to the origin, as its `ga_getattro` does.
+_GA_OWN = frozenset(("__class__", "__bases__", "__origin__", "__args__", "__unpacked__",
+                     "__parameters__", "__typing_unpacked_tuple_args__", "__mro_entries__",
+                     "__reduce_ex__", "__reduce__", "__copy__", "__deepcopy__"))
+
+
+class _GenericAlias:
+    __slots__ = ("__origin__", "__args__", "_parameters", "_starred", "__weakref__")
+
+    def __new__(cls, origin, args, /, **kwargs):
+        if kwargs:
+            raise TypeError("GenericAlias() takes no keyword arguments")
+        self = object.__new__(cls)
+        object.__setattr__(self, "__origin__", origin)
+        object.__setattr__(self, "__args__", args if type(args) is tuple else (args,))
+        object.__setattr__(self, "_parameters", None)
+        object.__setattr__(self, "_starred", False)
+        return self
+
+    def __getattribute__(self, name):
+        if name in _GA_OWN:
+            return object.__getattribute__(self, name)
+        return getattr(object.__getattribute__(self, "__origin__"), name)
+
+    @property
+    def __parameters__(self):
+        params = object.__getattribute__(self, "_parameters")
+        if params is None:
+            params = _make_parameters(self.__args__)
+            object.__setattr__(self, "_parameters", params)
+        return params
+
+    @property
+    def __unpacked__(self):
+        return object.__getattribute__(self, "_starred")
+
+    @property
+    def __typing_unpacked_tuple_args__(self):
+        if self.__unpacked__ and self.__origin__ is tuple:
+            return self.__args__
+        return None
+
+    def __repr__(self):
+        args = self.__args__
+        parts = []
+        for a in args:
+            if isinstance(a, list):
+                parts.append("[%s]" % ", ".join(_typing_type_repr(x) for x in a))
+            else:
+                parts.append(_typing_type_repr(a))
+        star = "*" if self.__unpacked__ else ""
+        inner = ", ".join(parts) if args else "()"
+        return "%s%s[%s]" % (star, _typing_type_repr(self.__origin__), inner)
+
+    def __call__(self, *a, **k):
+        obj = self.__origin__(*a, **k)
+        try:
+            obj.__orig_class__ = self
+        except Exception:
+            pass
+        return obj
+
+    def __eq__(self, other):
+        if not isinstance(other, _GenericAlias):
+            return NotImplemented
+        if self.__unpacked__ != other.__unpacked__:
+            return False
+        return self.__origin__ == other.__origin__ and self.__args__ == other.__args__
+
+    def __hash__(self):
+        return hash(self.__origin__) ^ hash(self.__args__)
 
     def __or__(self, other):
         return _union(self, other)
@@ -2693,54 +3084,33 @@ class _UnionType:
     def __ror__(self, other):
         return _union(other, self)
 
-    def __eq__(self, other):
-        return type(other) is _UnionType and set(self.__args__) == set(other.__args__)
-
-    def __hash__(self):
-        return hash(frozenset(self.__args__))
-
-
-_UnionType.__module__ = "types"
-
-
-_UnionType.__name__ = _UnionType.__qualname__ = "UnionType"
-
-
-class _GenericAlias:
-    def __init__(self, origin, args):
-        self.__origin__ = origin
-        self.__args__ = args if isinstance(args, tuple) else (args,)
-
-    def __repr__(self):
-        def r(a):
-            if a is Ellipsis:
-                return "..."
-            if isinstance(a, type):
-                if a.__module__ == "builtins":
-                    return a.__qualname__
-                return a.__module__ + "." + a.__qualname__
-            return repr(a)
-        return "%s[%s]" % (r(self.__origin__), ", ".join(r(a) for a in self.__args__))
-
-    def __call__(self, *a, **k):
-        return self.__origin__(*a, **k)
-
-    def __eq__(self, other):
-        return type(other) is _GenericAlias and self.__origin__ == other.__origin__ and self.__args__ == other.__args__
-
-    def __hash__(self):
-        return hash((self.__origin__, self.__args__))
-
-    def __or__(self, other):
-        return _union(self, other)
+    def __getitem__(self, item):
+        newargs = _subs_parameters(self, self.__args__, self.__parameters__, item)
+        res = _GenericAlias(self.__origin__, newargs)
+        object.__setattr__(res, "_starred", self.__unpacked__)
+        return res
 
     def __mro_entries__(self, bases):
         return (self.__origin__,)
 
-    def __getattr__(self, name):
-        if name.startswith("__"):
-            raise AttributeError(name)
-        return getattr(self.__origin__, name)
+    def __instancecheck__(self, obj):
+        raise TypeError("isinstance() argument 2 cannot be a parameterized generic")
+
+    def __subclasscheck__(self, cls):
+        raise TypeError("issubclass() argument 2 cannot be a parameterized generic")
+
+    def __reduce__(self):
+        if self.__unpacked__:
+            return (next, (iter(_GenericAlias(self.__origin__, self.__args__)),))
+        return (_GenericAlias, (self.__origin__, self.__args__))
+
+    def __iter__(self):
+        res = _GenericAlias(self.__origin__, self.__args__)
+        object.__setattr__(res, "_starred", True)
+        return iter((res,))
+
+    def __dir__(self):
+        return sorted(set(dir(self.__origin__)) | _GA_OWN)
 
 
 _GenericAlias.__module__ = "types"
@@ -2768,6 +3138,185 @@ _coroutine_type = type(_co)
 _native.class_dict_set(_coroutine_type, "close", _gen_close)
 _co.close()
 del _co
+
+
+# Async generators. A `yield` in one produces a wrapped value, so `asend` and `athrow` can
+# end their await with it, while the yields of an `await` inside pass through to the caller.
+# The state machines follow CPython's `async_gen_asend` and `async_gen_athrow`.
+
+async def _agen_probe():
+    yield
+
+
+_ag = _agen_probe()
+_async_generator_type = type(_ag)
+_AsyncGenWrapped = type(_ag._send(None))
+_native.gen_close(_ag)
+del _ag
+_agen_running = set()
+
+
+def _agen_unwrap(gen, result):
+    if type(result) is _AsyncGenWrapped:
+        _agen_running.discard(id(gen))
+        raise StopIteration(tuple.__getitem__(result, 0))
+    return result
+
+
+def _agen_step(gen, method, args):
+    try:
+        return _agen_unwrap(gen, method(gen, *args))
+    except BaseException:
+        _agen_running.discard(id(gen))
+        raise
+
+
+class _AsyncGenAwaitable:
+    __slots__ = ("_gen", "_value", "_state")
+
+    def __init__(self, gen, value):
+        self._gen = gen
+        self._value = value
+        self._state = 0
+
+    def __await__(self):
+        return self
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return self.send(None)
+
+    def close(self):
+        self._state = 2
+
+
+class _AsyncGenASend(_AsyncGenAwaitable):
+    __slots__ = ()
+    _reuse = "cannot reuse already awaited __anext__()/asend()"
+
+    def _start(self):
+        if self._state == 2:
+            raise RuntimeError(self._reuse)
+        if self._state == 0:
+            if id(self._gen) in _agen_running:
+                self._state = 2
+                raise RuntimeError("anext(): asynchronous generator is already running")
+            self._state = 1
+            _agen_running.add(id(self._gen))
+
+    def send(self, value):
+        first = self._state == 0
+        self._start()
+        if _native.gen_state(self._gen) == 3:
+            # A finished async generator ends every later `asend` at once.
+            self._state = 2
+            _agen_running.discard(id(self._gen))
+            raise StopAsyncIteration
+        if first and value is None:
+            value = self._value
+        try:
+            return _agen_step(self._gen, _async_generator_type._send, (value,))
+        except BaseException:
+            self._state = 2
+            raise
+
+    def throw(self, *args):
+        self._start()
+        try:
+            return _agen_step(self._gen, _async_generator_type._throw, args)
+        except BaseException:
+            self._state = 2
+            raise
+
+
+class _AsyncGenAThrow(_AsyncGenAwaitable):
+    __slots__ = ()
+    _reuse = "cannot reuse already awaited aclose()/athrow()"
+
+    def _finish(self, method, args):
+        # `aclose` ends with StopIteration once the generator exits, and refuses a yield.
+        gen = self._gen
+        closing = self._value is None
+        try:
+            result = method(gen, *args)
+        except (StopAsyncIteration, GeneratorExit):
+            self._state = 2
+            _agen_running.discard(id(gen))
+            if closing:
+                return self._stop()
+            raise
+        except BaseException:
+            self._state = 2
+            _agen_running.discard(id(gen))
+            raise
+        if type(result) is _AsyncGenWrapped:
+            self._state = 2
+            _agen_running.discard(id(gen))
+            if closing:
+                raise RuntimeError("async generator ignored GeneratorExit")
+            raise StopIteration(tuple.__getitem__(result, 0))
+        return result
+
+    def _stop(self):
+        raise StopIteration
+
+    def send(self, value):
+        gen = self._gen
+        if self._state == 2:
+            raise RuntimeError(self._reuse)
+        if _native.gen_state(gen) == 3:
+            self._state = 2
+            raise StopIteration
+        if self._state == 0:
+            if id(gen) in _agen_running:
+                self._state = 2
+                which = "aclose" if self._value is None else "athrow"
+                raise RuntimeError("%s(): asynchronous generator is already running" % which)
+            if value is not None:
+                raise RuntimeError("can't send non-None value to a just-started coroutine")
+            self._state = 1
+            _agen_running.add(id(gen))
+            args = (GeneratorExit,) if self._value is None else self._value
+            return self._finish(_async_generator_type._throw, args)
+        return self._finish(_async_generator_type._send, (value,))
+
+    def throw(self, *args):
+        if self._state == 2:
+            raise RuntimeError(self._reuse)
+        return self._finish(_async_generator_type._throw, args)
+
+
+_AsyncGenASend.__name__ = _AsyncGenASend.__qualname__ = "async_generator_asend"
+_AsyncGenAThrow.__name__ = _AsyncGenAThrow.__qualname__ = "async_generator_athrow"
+
+
+def _agen_aiter(self):
+    return self
+
+
+def _agen_anext(self):
+    return _AsyncGenASend(self, None)
+
+
+def _agen_asend(self, value):
+    return _AsyncGenASend(self, value)
+
+
+def _agen_athrow(self, typ, val=None, tb=None):
+    return _AsyncGenAThrow(self, (typ,) if val is None and tb is None else (typ, val, tb))
+
+
+def _agen_aclose(self):
+    return _AsyncGenAThrow(self, None)
+
+
+for _n, _f in (("__aiter__", _agen_aiter), ("__anext__", _agen_anext), ("asend", _agen_asend),
+               ("athrow", _agen_athrow), ("aclose", _agen_aclose),
+               ("ag_running", property(lambda self: id(self) in _agen_running))):
+    _native.class_dict_set(_async_generator_type, _n, _f)
+del _n, _f
 
 
 _INDEX_NAMES = {list: "list", tuple: "tuple", bytearray: "bytearray", range: "range"}
@@ -2860,7 +3409,7 @@ def vars(*args):
 @_export
 def dir(*args):
     if not args:
-        raise TypeError("dir() without arguments is not supported here")
+        return sorted(sys._getframe(1).f_locals)
     o = args[0]
     f = _lookup(type(o), "__dir__", _MISSING)
     if f is not _MISSING:
@@ -2869,6 +3418,17 @@ def dir(*args):
 
 
 _native.class_dict_set(object, "__dir__", _object_dir)
+
+
+def _module_dir(self):
+    d = self.__dict__
+    if not isinstance(d, dict):
+        raise TypeError("<module>.__dict__ is not a dictionary")
+    f = d.get("__dir__")
+    return f() if f is not None else list(d)
+
+
+_native.class_dict_set(type(sys), "__dir__", _module_dir)
 
 
 @_export
@@ -2931,28 +3491,40 @@ class zip:
         return self
 
     def __next__(self):
-        its = self._its
-        if not its:
-            raise StopIteration
-        out = []
-        i = 0
-        for it in its:
-            try:
-                out.append(next(it))
-            except StopIteration:
-                if self._strict:
-                    if i:
-                        raise ValueError("zip() argument %d is shorter than argument%s%s" % (i + 1, "s 1-" if i > 1 else " ", i)) from None
-                    for j in range(1, len(its)):
-                        try:
-                            next(its[j])
-                        except StopIteration:
-                            continue
-                        raise ValueError("zip() argument %d is longer than argument%s%s" % (j + 1, "s 1-" if j > 1 else " ", j)) from None
-                self._its = []
-                raise
-            i += 1
-        return tuple(out)
+        return _zip_next(self, "zip")
+
+    def __reduce__(self):
+        r = (zip, tuple(self._its))
+        return r + (True,) if self._strict else r
+
+    def __setstate__(self, state):
+        self._strict = bool(state)
+
+
+def _zip_next(self, name):
+    # The next tuple of a zip or a strict map, which checks lengths when `_strict` is set.
+    its = self._its
+    if not its:
+        raise StopIteration
+    out = []
+    i = 0
+    for it in its:
+        try:
+            out.append(next(it))
+        except StopIteration:
+            if self._strict:
+                if i:
+                    raise ValueError("%s() argument %d is shorter than argument%s%s" % (name, i + 1, "s 1-" if i > 1 else " ", i)) from None
+                for j in range(1, len(its)):
+                    try:
+                        next(its[j])
+                    except StopIteration:
+                        continue
+                    raise ValueError("%s() argument %d is longer than argument%s%s" % (name, j + 1, "s 1-" if j > 1 else " ", j)) from None
+            self._its = []
+            raise
+        i += 1
+    return tuple(out)
 
 
 @_export
@@ -2962,15 +3534,25 @@ class map:
             raise TypeError("map() must have at least two arguments.")
         self._f = func
         self._its = [iter(i) for i in iterables]
+        self._strict = strict
 
     def __iter__(self):
         return self
 
     def __next__(self):
+        if self._strict:
+            return self._f(*_zip_next(self, "map"))
         if len(self._its) == 1:
             return self._f(next(self._its[0]))
         args = [next(it) for it in self._its]
         return self._f(*args)
+
+    def __reduce__(self):
+        r = (map, (self._f,) + tuple(self._its))
+        return r + (True,) if self._strict else r
+
+    def __setstate__(self, state):
+        self._strict = bool(state)
 
 
 @_export
@@ -3009,6 +3591,10 @@ class reversed:
     def __next__(self):
         i = self._i
         if i < 0:
+            if self._seq is not None:
+                seq = self._seq
+                self._seq = None
+                self._empty = seq[:0] if isinstance(seq, (list, tuple, str, bytes, bytearray)) else ()
             raise StopIteration
         self._i = i - 1
         return self._seq[i]
@@ -3016,13 +3602,33 @@ class reversed:
     def __length_hint__(self):
         return self._i + 1 if self._i >= 0 else 0
 
+    def __reduce__(self):
+        if self._seq is None:
+            return (reversed, (self._empty,))
+        return (reversed, (self._seq,), self._i)
+
+    def __setstate__(self, state):
+        if not isinstance(state, int):
+            raise TypeError("an integer is required")
+        if self._seq is not None:
+            n = len(self._seq)
+            i = int(state)
+            if i < -1:
+                i = -1
+            elif i > n - 1:
+                i = n - 1
+            self._i = i
+
 
 _native.class_dict_set(BaseException, "__repr__", _exc_repr)
 _native.class_dict_set(BaseException, "add_note", _exc_add_note)
 
 
 _ERRNO_CLASS = {2: FileNotFoundError, 17: FileExistsError, 21: IsADirectoryError, 20: NotADirectoryError,
-                13: PermissionError, 1: PermissionError, 110: TimeoutError}
+                13: PermissionError, 1: PermissionError, 110: TimeoutError, 11: BlockingIOError,
+                114: BlockingIOError, 115: BlockingIOError, 10: ChildProcessError, 32: BrokenPipeError,
+                108: BrokenPipeError, 103: ConnectionAbortedError, 111: ConnectionRefusedError,
+                104: ConnectionResetError, 4: InterruptedError, 3: ProcessLookupError}
 
 
 _native.class_dict_set(OSError, "__init__", _oserror_init)
@@ -3041,6 +3647,7 @@ for _c in (UnicodeEncodeError, UnicodeDecodeError, UnicodeTranslateError):
     _native.class_dict_set(_c, "__init__", _ue_init)
 _native.class_dict_set(UnicodeEncodeError, "__str__", _uee_str)
 _native.class_dict_set(UnicodeDecodeError, "__str__", _ude_str)
+_native.class_dict_set(UnicodeTranslateError, "__str__", _ute_str)
 
 
 _native.class_dict_set(SyntaxError, "__init__", _syntax_init)
@@ -3057,6 +3664,7 @@ class BaseExceptionGroup(BaseException):
     def __new__(cls, message, exceptions):
         if not isinstance(message, str):
             raise TypeError("argument 1 must be str, not " + _tname(message))
+        given = exceptions
         exceptions = tuple(exceptions)
         if not exceptions:
             raise ValueError("second argument (exceptions) must be a non-empty sequence")
@@ -3065,13 +3673,17 @@ class BaseExceptionGroup(BaseException):
                 raise ValueError("Item %d of second argument (exceptions) is not an exception" % exceptions.index(e))
         if cls is BaseExceptionGroup and all(isinstance(e, Exception) for e in exceptions):
             cls = ExceptionGroup
-        self = BaseException.__new__(cls, message, exceptions)
+        self = BaseException.__new__(cls, message, given)
         self._message = message
         self._exceptions = exceptions
         return self
 
     def __init__(self, *args):
         pass
+
+    # The message and exceptions stay out of `__dict__`, as CPython keeps them in slots.
+    _message = _exc_attr("_message")
+    _exceptions = _exc_attr("_exceptions")
 
     @property
     def message(self):
@@ -3230,7 +3842,112 @@ for _n in ("update", "intersection_update", "difference_update", "symmetric_diff
 _native.class_dict_set(dict, "fromkeys", classmethod(_dict_fromkeys))
 for _t in (type({}.keys()), type({}.values()), type({}.items())):
     _native.class_dict_set(_t, "__repr__", _view_repr)
+
+
+def _dv_setlike(other):
+    return isinstance(other, (set, frozenset, type({}.keys()), type({}.items())))
+
+
+def _dv_all_in(a, b):
+    for x in a:
+        if x not in b:
+            return False
+    return True
+
+
+def _dv_eq(self, other):
+    if not _dv_setlike(other):
+        return NotImplemented
+    return len(self) == len(other) and _dv_all_in(self, other)
+
+
+def _dv_ne(self, other):
+    if not _dv_setlike(other):
+        return NotImplemented
+    return not (len(self) == len(other) and _dv_all_in(self, other))
+
+
+def _dv_le(self, other):
+    if not _dv_setlike(other):
+        return NotImplemented
+    return len(self) <= len(other) and _dv_all_in(self, other)
+
+
+def _dv_lt(self, other):
+    if not _dv_setlike(other):
+        return NotImplemented
+    return len(self) < len(other) and _dv_all_in(self, other)
+
+
+def _dv_ge(self, other):
+    if not _dv_setlike(other):
+        return NotImplemented
+    return len(self) >= len(other) and _dv_all_in(other, self)
+
+
+def _dv_gt(self, other):
+    if not _dv_setlike(other):
+        return NotImplemented
+    return len(self) > len(other) and _dv_all_in(other, self)
+
+
+def _dv_and(self, other):
+    # The items of `other` that the view contains, as CPython's `_PyDictView_Intersect`.
+    out = set()
+    for x in other:
+        if x in self:
+            out.add(x)
+    return out
+
+
+def _dv_or(self, other):
+    out = set(self)
+    out.update(other)
+    return out
+
+
+def _dv_sub(self, other):
+    out = set(self)
+    out.difference_update(other)
+    return out
+
+
+def _dv_rsub(self, other):
+    out = set(other)
+    out.difference_update(self)
+    return out
+
+
+def _dv_xor(self, other):
+    out = set(self)
+    out.symmetric_difference_update(other)
+    return out
+
+
+def _dv_isdisjoint(self, other, /):
+    for x in other:
+        if x in self:
+            return False
+    return True
+
+
+for _t in (type({}.keys()), type({}.items())):
+    for _n, _f in (("__eq__", _dv_eq), ("__ne__", _dv_ne), ("__le__", _dv_le),
+                   ("__lt__", _dv_lt), ("__ge__", _dv_ge), ("__gt__", _dv_gt),
+                   ("__and__", _dv_and), ("__rand__", _dv_and), ("__or__", _dv_or),
+                   ("__ror__", _dv_or), ("__sub__", _dv_sub), ("__rsub__", _dv_rsub),
+                   ("__xor__", _dv_xor), ("__rxor__", _dv_xor), ("isdisjoint", _dv_isdisjoint),
+                   ("__hash__", None)):
+        _native.class_dict_set(_t, _n, _f)
 _native.class_dict_set(slice, "__repr__", _slice_repr)
+
+
+def _code_repr(c):
+    return '<code object %s at %#x, file "%s", line %d>' % (
+        c.co_name, id(c), c.co_filename, c.co_firstlineno)
+
+
+_native.class_dict_set(type(_code_repr.__code__), "__repr__", _code_repr)
 for _t in (bytes, bytearray):
     for _n in ("split", "rsplit", "splitlines", "strip", "lstrip", "rstrip", "partition",
                "rpartition", "replace", "center", "ljust", "rjust", "zfill", "index", "rindex",
@@ -3286,14 +4003,15 @@ _Namespace.__name__ = _Namespace.__qualname__ = "SimpleNamespace"
 _Namespace.__module__ = "types"
 
 
-sys.version_info = _VersionInfo((3, 14, 7, "final", 0))
-sys.version = "3.14.7 (main) [Zembed]"
-sys.hexversion = 0x030E07F0
-sys.implementation = _Namespace(name="cpython", cache_tag="cpython-314", version=sys.version_info, _multiarch="x86_64-linux-gnu")
+sys.version_info = _VersionInfo((3, 15, 0, "alpha", 0))
+sys.version = "3.15.0a0 (main) [Zembed]"
+sys.hexversion = 0x030F00A0
+sys.implementation = _Namespace(name="cpython", cache_tag=None, version=sys.version_info, _multiarch="x86_64-linux-gnu", hexversion=0x030F00A0)
 sys.byteorder = "little"
 sys.maxsize = 9223372036854775807
 sys.maxunicode = 1114111
 sys.platform = "linux"
+sys.builtin_module_names = tuple(sorted(("_imp", "_native", "builtins", "sys") + _native.library_names()))
 sys.executable = ""
 sys.dont_write_bytecode = True
 sys.exit = _sys_exit
@@ -3313,10 +4031,15 @@ _native.class_dict_set(type, "__ror__", _type_ror)
 
 
 def _ba_setitem(b, i, v):
-    data = list(b)
     if isinstance(i, slice):
         if isinstance(v, int):
             raise TypeError("can assign only bytes, buffers, or iterables of ints in range(0, 256)")
+        start, stop, step = i.indices(len(b))
+        if step == 1:
+            v = v.tobytes() if isinstance(v, memoryview) else bytes(v) if isinstance(v, (bytes, bytearray)) else bytes(_bytes_items(v))
+            _native.bytearray_splice(b, start, max(start, stop), v)
+            return
+        data = list(b)
         data[i] = list(_bytes_items(v))
     else:
         if _lookup(type(i), "__index__", _MISSING) is _MISSING:
@@ -3331,6 +4054,10 @@ def _ba_delitem(b, i):
         if _lookup(type(i), "__index__", _MISSING) is _MISSING:
             raise TypeError("bytearray indices must be integers or slices, not %s" % _tname(i))
         del b[_index(i)]
+        return
+    start, stop, step = i.indices(len(b))
+    if step == 1:
+        _native.bytearray_splice(b, start, max(start, stop), b"")
         return
     data = list(b)
     del data[i]
@@ -3676,3 +4403,2122 @@ if _native.tool():
             return _native.tool(self._path, value)
 
     _B.tools = _Tool("")
+class longrange_iterator:
+    def __init__(self, start, step, n):
+        self._next = start
+        self._step = step
+        self._left = n
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._left <= 0:
+            raise StopIteration
+        v = self._next
+        self._next = v + self._step
+        self._left -= 1
+        return v
+
+    def __length_hint__(self):
+        return max(self._left, 0)
+
+
+class frozendict:
+    """An immutable, hashable mapping, as CPython 3.15's builtin (PEP 814)."""
+
+    def __new__(cls, *args, **kwargs):
+        self = object.__new__(cls)
+        object.__setattr__(self, "_d", dict(*args, **kwargs))
+        object.__setattr__(self, "_h", None)
+        return self
+
+    def __init__(self, *args, **kwargs):
+        pass
+
+    def __setattr__(self, name, value):
+        raise AttributeError("'frozendict' object attribute '%s' is read-only" % name)
+
+    def __getitem__(self, key):
+        return self._d[key]
+
+    def __iter__(self):
+        return iter(self._d)
+
+    def __len__(self):
+        return len(self._d)
+
+    def __contains__(self, key):
+        return key in self._d
+
+    def __reversed__(self):
+        return reversed(self._d)
+
+    def get(self, key, default=None):
+        return self._d.get(key, default)
+
+    def keys(self):
+        return self._d.keys()
+
+    def values(self):
+        return self._d.values()
+
+    def items(self):
+        return self._d.items()
+
+    def copy(self):
+        return self if type(self) is frozendict else frozendict(self._d)
+
+    @classmethod
+    def fromkeys(cls, iterable, value=None):
+        return cls(dict.fromkeys(iterable, value))
+
+    def __eq__(self, other):
+        if isinstance(other, frozendict):
+            return self._d == other._d
+        if isinstance(other, dict):
+            return self._d == other
+        return NotImplemented
+
+    def __hash__(self):
+        if self._h is None:
+            object.__setattr__(self, "_h", hash(frozenset(self._d.items())))
+        return self._h
+
+    def __or__(self, other):
+        if not isinstance(other, (dict, frozendict)):
+            return NotImplemented
+        d = dict(self._d)
+        d.update(other)
+        return type(self)(d)
+
+    def __ror__(self, other):
+        if not isinstance(other, (dict, frozendict)):
+            return NotImplemented
+        d = dict(other)
+        d.update(self._d)
+        return frozendict(d)
+
+    def __repr__(self):
+        if not self._d:
+            return "%s()" % type(self).__name__
+        return "%s(%r)" % (type(self).__name__, self._d)
+
+    def __reduce__(self):
+        return (type(self), (self._d,))
+
+    def __class_getitem__(cls, item):
+        return _generic_alias(cls, item) if "_generic_alias" in globals() else cls
+
+
+_export(frozendict)
+
+
+def _structseq(name, fields, values, module="sys"):
+    """A named tuple class in the style of CPython's struct sequences, and its instance."""
+
+    def make(fields):
+        def get(i):
+            return property(lambda self: tuple.__getitem__(self, i))
+        ns = {f: get(i) for i, f in enumerate(fields)}
+        ns["n_fields"] = ns["n_sequence_fields"] = len(fields)
+        ns["n_unnamed_fields"] = 0
+        ns["__match_args__"] = tuple(fields)
+
+        def __repr__(self):
+            return "%s.%s(%s)" % (module, name, ", ".join("%s=%r" % (f, v) for f, v in zip(fields, self)))
+
+        def __reduce__(self):
+            return (type(self), (tuple(self),))
+        ns["__repr__"] = __repr__
+        ns["__reduce__"] = __reduce__
+        ns["__module__"] = module
+        return type(name, (tuple,), ns)
+    return make(fields)(values)
+
+
+def _monitoring():
+    # `sys.monitoring` keeps CPython's tool and event state and errors. The machine has no
+    # instrumentation, so no event ever reaches a callback.
+    names = ("PY_START", "PY_RESUME", "PY_RETURN", "PY_YIELD", "CALL", "LINE", "INSTRUCTION",
+             "JUMP", "BRANCH_LEFT", "BRANCH_RIGHT", "STOP_ITERATION", "RAISE",
+             "EXCEPTION_HANDLED", "PY_UNWIND", "PY_THROW", "RERAISE", "C_RETURN", "C_RAISE",
+             "BRANCH")
+    events = _Namespace(**{n: 1 << i for i, n in enumerate(names)}, NO_EVENTS=0)
+    tools = {}
+    masks = {}
+    callbacks = {}
+
+    def check(tool):
+        if not isinstance(tool, int):
+            raise TypeError("'%s' object cannot be interpreted as an integer" % _tname(tool))
+        if not 0 <= tool < 6:
+            raise ValueError("invalid tool %d (must be between 0 and 5)" % tool)
+
+    def in_use(tool):
+        check(tool)
+        if tool not in tools:
+            raise ValueError("tool %d is not in use" % tool)
+
+    def use_tool_id(tool_id, name, /):
+        check(tool_id)
+        if not isinstance(name, str):
+            raise ValueError("tool name must be a str")
+        if tool_id in tools:
+            raise ValueError("tool %d is already in use" % tool_id)
+        tools[tool_id] = name
+
+    def clear_tool_id(tool_id, /):
+        check(tool_id)
+        masks.pop(tool_id, None)
+        for k in [k for k in callbacks if k[0] == tool_id]:
+            del callbacks[k]
+
+    def free_tool_id(tool_id, /):
+        clear_tool_id(tool_id)
+        tools.pop(tool_id, None)
+
+    def get_tool(tool_id, /):
+        check(tool_id)
+        return tools.get(tool_id)
+
+    def register_callback(tool_id, event, func, /):
+        check(tool_id)
+        if event <= 0 or event & (event - 1):
+            raise ValueError("The callback can only be set for one event at a time")
+        old = callbacks.pop((tool_id, event), None)
+        if func is not None:
+            callbacks[(tool_id, event)] = func
+        return old
+
+    def set_events(tool_id, event_set, /):
+        in_use(tool_id)
+        if event_set < 0 or event_set >= 1 << len(names):
+            raise ValueError("invalid event set 0x%x" % event_set)
+        masks[tool_id] = event_set
+
+    def get_events(tool_id, /):
+        check(tool_id)
+        return masks.get(tool_id, 0)
+
+    def set_local_events(tool_id, code, event_set, /):
+        in_use(tool_id)
+
+    def get_local_events(tool_id, code, /):
+        check(tool_id)
+        return 0
+
+    def restart_events():
+        pass
+
+    def _all_events():
+        return {}
+
+    return _Namespace(DEBUGGER_ID=0, COVERAGE_ID=1, PROFILER_ID=2, OPTIMIZER_ID=5,
+                      DISABLE=object(), MISSING=object(), events=events,
+                      use_tool_id=use_tool_id, clear_tool_id=clear_tool_id,
+                      free_tool_id=free_tool_id, get_tool=get_tool,
+                      register_callback=register_callback, set_events=set_events,
+                      get_events=get_events, set_local_events=set_local_events,
+                      get_local_events=get_local_events, restart_events=restart_events,
+                      _all_events=_all_events)
+
+
+def _sys_setup():
+    flags = ("debug", "inspect", "interactive", "optimize", "dont_write_bytecode", "no_user_site",
+             "no_site", "ignore_environment", "verbose", "bytes_warning", "quiet", "hash_randomization",
+             "isolated", "dev_mode", "utf8_mode", "warn_default_encoding", "safe_path", "int_max_str_digits",
+             "gil", "thread_inherit_context", "context_aware_warnings")
+    sys.flags = _structseq("flags", flags, (0, 0, 0, 0, 1, 1, 0, 1, 0, 0, 0, 0, 1, False, 1, 0, True, 4300, 1, 0, 0))
+    sys.float_info = _structseq("float_info", ("max", "max_exp", "max_10_exp", "min", "min_exp", "min_10_exp",
+                                               "dig", "mant_dig", "epsilon", "radix", "rounds"),
+                                (1.7976931348623157e+308, 1024, 308, 2.2250738585072014e-308, -1021, -307, 15, 53,
+                                 2.220446049250313e-16, 2, 1))
+    sys.int_info = _structseq("int_info", ("bits_per_digit", "sizeof_digit", "default_max_str_digits",
+                                           "str_digits_check_threshold"), (30, 4, 4300, 640))
+    sys.hash_info = _structseq("hash_info", ("width", "modulus", "inf", "nan", "imag", "algorithm", "hash_bits",
+                                             "seed_bits", "cutoff"),
+                               (64, 2305843009213693951, 314159, 0, 1000003, "siphash13", 64, 128, 0))
+    sys.thread_info = _structseq("thread_info", ("name", "lock", "version"), (None, None, None))
+    sys.abi_info = _Namespace(pointer_bits=64, free_threaded=False, debug=False, byteorder="little")
+    sys.float_repr_style = "short"
+    sys._jit = _Namespace(is_available=lambda: False, is_enabled=lambda: False, is_active=lambda: False)
+    sys._get_cpu_count_config = lambda: -1
+    sys.monitoring = _monitoring()
+    sys.abiflags = ""
+    sys.api_version = 1013
+    sys.copyright = "Copyright (c) 2001 Python Software Foundation.\nAll Rights Reserved."
+    sys.prefix = sys.exec_prefix = sys.base_prefix = sys.base_exec_prefix = "/usr/local"
+    sys.platlibdir = "lib"
+    sys.pycache_prefix = None
+    sys._git = ("Zembed", "", "")
+    sys._framework = ""
+    sys._xoptions = {}
+    sys.warnoptions = []
+    sys.orig_argv = list(sys.argv) if hasattr(sys, "argv") else []
+    sys.meta_path = []
+    sys.path_hooks = []
+    sys.path_importer_cache = {}
+    sys.lazy_modules = set()
+    sys.stdlib_module_names = frozenset()
+    sys._stdlib_dir = None
+    state = {"trace": None, "profile": None, "max_str": 4300, "switch": 0.005, "hooks": [],
+             "asyncgen": (None, None), "coro_depth": 0, "lazy": "normal", "lazy_filter": None}
+
+    def setter(key):
+        def f(value):
+            state[key] = value
+        return f
+
+    def getter(key):
+        return lambda: state[key]
+    sys.getfilesystemencoding = lambda: "utf-8"
+    sys.getfilesystemencodeerrors = lambda: "surrogateescape"
+    sys.getdefaultencoding = lambda: "utf-8"
+    sys.settrace = setter("trace")
+    sys.gettrace = getter("trace")
+    sys.setprofile = setter("profile")
+    sys.getprofile = getter("profile")
+    sys._settraceallthreads = sys.settrace
+    sys._setprofileallthreads = sys.setprofile
+    sys.setswitchinterval = setter("switch")
+    sys.getswitchinterval = getter("switch")
+    sys.set_coroutine_origin_tracking_depth = setter("coro_depth")
+    sys.get_coroutine_origin_tracking_depth = getter("coro_depth")
+    sys.set_lazy_imports = setter("lazy")
+    sys.get_lazy_imports = getter("lazy")
+    sys.set_lazy_imports_filter = setter("lazy_filter")
+    sys.get_lazy_imports_filter = getter("lazy_filter")
+
+    def set_int_max_str_digits(maxdigits):
+        if maxdigits != 0 and maxdigits < 640:
+            raise ValueError("maxdigits must be >= %d or 0 for unlimited" % 640)
+        state["max_str"] = maxdigits
+    sys.set_int_max_str_digits = set_int_max_str_digits
+    sys.get_int_max_str_digits = getter("max_str")
+
+    def set_asyncgen_hooks(firstiter=_MISSING, finalizer=_MISSING):
+        old = state["asyncgen"]
+        state["asyncgen"] = (old[0] if firstiter is _MISSING else firstiter,
+                             old[1] if finalizer is _MISSING else finalizer)
+    sys.set_asyncgen_hooks = set_asyncgen_hooks
+    sys.get_asyncgen_hooks = lambda: _structseq("asyncgen_hooks", ("firstiter", "finalizer"), state["asyncgen"])
+    sys.getrefcount = lambda o: 2
+    sys.getsizeof = lambda o, default=None: 64
+    sys.getallocatedblocks = lambda: 0
+    sys.getunicodeinternedsize = lambda **kw: 0
+    sys.is_finalizing = lambda: False
+    sys._is_gil_enabled = lambda: True
+    sys._is_interned = lambda s: False
+    sys._is_immortal = lambda o: o is None or o is True or o is False
+    sys._clear_type_cache = sys._clear_internal_caches = lambda: None
+    sys.call_tracing = lambda func, args: func(*args)
+    sys.is_remote_debug_enabled = lambda: False
+    sys.is_stack_trampoline_active = lambda: False
+    sys.activate_stack_trampoline = sys.deactivate_stack_trampoline = lambda *a: None
+    sys.getdlopenflags = lambda: 2
+    sys.setdlopenflags = lambda flags: None
+    sys._getframemodulename = lambda depth=0: sys._getframe(depth + 1).f_globals.get("__name__")
+    sys._current_frames = lambda: {0: sys._getframe(1)}
+    sys._current_exceptions = lambda: {}
+
+    def audit(event, *args):
+        for hook in list(state["hooks"]):
+            hook(event, args)
+    sys.audit = audit
+    sys.addaudithook = lambda hook: state["hooks"].append(hook)
+
+    def displayhook(value):
+        if value is None:
+            return
+        _B._ = None
+        sys.stdout.write(repr(value) + "\n")
+        _B._ = value
+    sys.displayhook = sys.__displayhook__ = displayhook
+
+    def excepthook(exc_type, value, tb):
+        _print_exception(value) if "_print_exception" in globals() else sys.stderr.write("%s\n" % (value,))
+    sys.excepthook = sys.__excepthook__ = excepthook
+
+    def unraisablehook(unraisable):
+        msg = unraisable.err_msg or "Exception ignored in"
+        sys.stderr.write("%s: %r\n" % (msg, unraisable.object))
+    sys.unraisablehook = sys.__unraisablehook__ = unraisablehook
+    sys.breakpointhook = sys.__breakpointhook__ = lambda *a, **k: None
+
+
+_sys_setup()
+
+
+def _str_maketrans(x, y=None, z=None):
+    if y is None:
+        if not isinstance(x, dict):
+            raise TypeError("if you give only one argument to maketrans it must be a dict")
+        out = {}
+        for k, v in x.items():
+            if isinstance(k, str):
+                if len(k) != 1:
+                    raise ValueError("string keys in translate table must be of length 1")
+                k = ord(k)
+            elif not isinstance(k, int):
+                raise TypeError("keys in translate table must be strings or integers")
+            out[k] = v
+        return out
+    if not isinstance(x, str) or not isinstance(y, str):
+        raise TypeError("maketrans() argument must be str")
+    if len(x) != len(y):
+        raise ValueError("the first two maketrans arguments must have equal length")
+    out = {}
+    for a, b in zip(x, y):
+        out[ord(a)] = ord(b)
+    if z is not None:
+        for c in z:
+            out[ord(c)] = None
+    return out
+
+
+def _str_translate(self, table):
+    parts = []
+    for c in self:
+        try:
+            v = table[ord(c)]
+        except LookupError:
+            parts.append(c)
+            continue
+        if v is None:
+            continue
+        if isinstance(v, int):
+            parts.append(chr(v))
+        elif isinstance(v, str):
+            parts.append(v)
+        else:
+            raise TypeError("character mapping must return integer, None or str")
+    return "".join(parts)
+
+
+def _bytes_maketrans(frm, to):
+    if len(frm) != len(to):
+        raise ValueError("maketrans arguments must have same length")
+    t = bytearray(range(256))
+    for a, b in zip(bytes(frm), bytes(to)):
+        t[a] = b
+    return bytes(t)
+
+
+def _bytes_translate(self, table, delete=b""):
+    if table is not None and len(table) != 256:
+        raise ValueError("translation table must be 256 characters long")
+    drop = set(bytes(delete))
+    out = bytearray()
+    for b in self:
+        if b in drop:
+            continue
+        out.append(b if table is None else table[b])
+    return type(self)(out) if type(self) is bytearray else bytes(out)
+
+
+_native.class_dict_set(str, "maketrans", staticmethod(_str_maketrans))
+_native.class_dict_set(str, "translate", _str_translate)
+for _t in (bytes, bytearray):
+    _native.class_dict_set(_t, "maketrans", staticmethod(_bytes_maketrans))
+    _native.class_dict_set(_t, "translate", _bytes_translate)
+
+
+class sentinel:
+    """Create a unique sentinel object with the given name."""
+
+    __slots__ = ("_name", "_module", "_repr")
+
+    def __init__(self, name, /, *, repr=None):
+        if not isinstance(name, str):
+            raise TypeError("sentinel() argument 1 must be str, not %s" % _tname(name))
+        if repr is not None and not isinstance(repr, str):
+            raise TypeError("sentinel() argument 'repr' must be str or None, not %s" % _tname(repr))
+        self._name = name
+        self._repr = repr
+        try:
+            self._module = sys._getframe(1).f_globals.get("__name__", "__main__")
+        except Exception:
+            self._module = "__main__"
+
+    # The class keeps its own `__module__`, and an instance reports the module that made it.
+    def __getattribute__(self, name):
+        if name == "__module__":
+            return object.__getattribute__(self, "_module")
+        return object.__getattribute__(self, name)
+
+    __name__ = property(lambda self: self._name)
+
+    def __repr__(self):
+        return self._name if self._repr is None else self._repr
+
+    def __or__(self, other):
+        return _union(self, other)
+
+    def __ror__(self, other):
+        return _union(other, self)
+
+    def __reduce__(self):
+        return self._name
+
+    def __copy__(self):
+        return self
+
+    def __deepcopy__(self, memo):
+        return self
+
+    def __init_subclass__(cls, **kw):
+        raise TypeError("type 'sentinel' is not an acceptable base type")
+
+
+_export(sentinel)
+
+
+def _object_getstate(self):
+    d = getattr(self, "__dict__", None)
+    state = dict(d) if d else None
+    slots = {}
+    for k in type(self).__mro__:
+        names = k.__dict__.get("__slots__", ())
+        if isinstance(names, str):
+            names = (names,)
+        for n in names:
+            if n in ("__dict__", "__weakref__"):
+                continue
+            if n.startswith("__") and not n.endswith("__"):
+                n = "_%s%s" % (k.__name__.lstrip("_"), n)
+            try:
+                slots[n] = getattr(self, n)
+            except AttributeError:
+                pass
+    if slots:
+        return (state, slots)
+    return state
+
+
+def _object_reduce(self, protocol=0):
+    import copyreg
+    if protocol < 2:
+        return copyreg._reduce_ex(self, protocol)
+    cls = type(self)
+    getnewargs_ex = getattr(self, "__getnewargs_ex__", None)
+    if getnewargs_ex is not None:
+        args, kwargs = getnewargs_ex()
+    else:
+        getnewargs = getattr(self, "__getnewargs__", None)
+        args, kwargs = (getnewargs() if getnewargs is not None else ()), {}
+    state = self.__getstate__()
+    listitems = iter(self) if isinstance(self, list) else None
+    dictitems = iter(self.items()) if isinstance(self, dict) else None
+    if kwargs:
+        return (copyreg.__newobj_ex__, (cls, tuple(args), kwargs), state, listitems, dictitems)
+    return (copyreg.__newobj__, (cls,) + tuple(args), state, listitems, dictitems)
+
+
+def _object_reduce_ex(self, protocol=0):
+    reduce = getattr(type(self), "__reduce__", None)
+    if reduce is not None and reduce is not _object_reduce_method:
+        return self.__reduce__()
+    return _object_reduce(self, protocol)
+
+
+_object_reduce_method = _object_reduce
+_native.class_dict_set(object, "__reduce__", _object_reduce)
+_native.class_dict_set(object, "__reduce_ex__", _object_reduce_ex)
+_native.class_dict_set(object, "__getstate__", _object_getstate)
+
+
+def _type_new_winner(winner, name, bases, ns, kw):
+    if kw is None:
+        return winner.__new__(winner, name, bases, ns)
+    return winner.__new__(winner, name, bases, ns, **kw)
+
+
+def _type_new_slots(meta, name, bases, ns, kw):
+    # Any iterable of names may be `__slots__`. The class keeps the original value.
+    slots = ns["__slots__"]
+    ns = dict(ns)
+    ns["__slots__"] = tuple(slots)
+    cls = type.__new__(meta, name, bases, ns, **(kw or {}))
+    _native.class_dict_set(cls, "__slots__", slots)
+    return cls
+
+
+class Interpolation:
+    """One replacement field of a template string (PEP 750)."""
+
+    __slots__ = ("value", "expression", "conversion", "format_spec")
+    __match_args__ = ("value", "expression", "conversion", "format_spec")
+
+    def __new__(cls, value, expression="", conversion=None, format_spec=""):
+        if not isinstance(expression, str):
+            raise TypeError("Interpolation() argument 'expression' must be str, not %s" % _tname(expression))
+        if conversion is not None and conversion not in ("s", "r", "a"):
+            raise ValueError("Interpolation() argument 'conversion' must be one of 's', 'a' or 'r'")
+        if not isinstance(format_spec, str):
+            raise TypeError("Interpolation() argument 'format_spec' must be str, not %s" % _tname(format_spec))
+        self = object.__new__(cls)
+        object.__setattr__(self, "value", value)
+        object.__setattr__(self, "expression", expression)
+        object.__setattr__(self, "conversion", conversion)
+        object.__setattr__(self, "format_spec", format_spec)
+        return self
+
+    def __setattr__(self, name, value):
+        raise AttributeError("readonly attribute")
+
+    def __repr__(self):
+        return "Interpolation(%r, %r, %r, %r)" % (self.value, self.expression, self.conversion, self.format_spec)
+
+    def __reduce__(self):
+        return (type(self), (self.value, self.expression, self.conversion, self.format_spec))
+
+    def __init_subclass__(cls, **kw):
+        raise TypeError("type 'string.templatelib.Interpolation' is not an acceptable base type")
+
+
+class Template:
+    """A template string (PEP 750): its literal strings and the interpolations between them."""
+
+    __slots__ = ("strings", "interpolations")
+
+    def __new__(cls, *args):
+        strings = []
+        interpolations = []
+        last_str = False
+        for a in args:
+            if isinstance(a, str):
+                if last_str:
+                    strings[-1] += a
+                else:
+                    strings.append(a)
+                last_str = True
+            elif isinstance(a, Interpolation):
+                if not last_str:
+                    strings.append("")
+                interpolations.append(a)
+                last_str = False
+            else:
+                raise TypeError("Template.__new__ *args need to be of type 'str' or 'Interpolation', got %s"
+                                % _tname(a))
+        if not last_str:
+            strings.append("")
+        self = object.__new__(cls)
+        object.__setattr__(self, "strings", tuple(strings))
+        object.__setattr__(self, "interpolations", tuple(interpolations))
+        return self
+
+    def __setattr__(self, name, value):
+        raise AttributeError("readonly attribute")
+
+    @property
+    def values(self):
+        return tuple([i.value for i in self.interpolations])
+
+    def __iter__(self):
+        n = len(self.interpolations)
+        for i, s in enumerate(self.strings):
+            if s:
+                yield s
+            if i < n:
+                yield self.interpolations[i]
+
+    def __add__(self, other):
+        if isinstance(other, Template):
+            return Template(*_template_parts(self), *_template_parts(other))
+        if isinstance(other, str):
+            raise TypeError("can only concatenate string.templatelib.Template (not \"str\") to string.templatelib.Template")
+        return NotImplemented
+
+    def __radd__(self, other):
+        if isinstance(other, str):
+            raise TypeError("can only concatenate str (not \"string.templatelib.Template\") to str")
+        return NotImplemented
+
+    def __repr__(self):
+        return "Template(strings=%r, interpolations=%r)" % (self.strings, self.interpolations)
+
+    def __reduce__(self):
+        from string.templatelib import _template_unpickle
+        return (_template_unpickle, (self.strings, self.interpolations))
+
+    def __init_subclass__(cls, **kw):
+        raise TypeError("type 'string.templatelib.Template' is not an acceptable base type")
+
+
+def _template_parts(t):
+    out = []
+    for i, s in enumerate(t.strings):
+        out.append(s)
+        if i < len(t.interpolations):
+            out.append(t.interpolations[i])
+    return out
+
+
+Template.__module__ = Interpolation.__module__ = "string.templatelib"
+
+
+def _ast_compile(source, filename, mode, flags, optimize, feature_version):
+    # `compile` of a tree, or of a source with `PyCF_ONLY_AST`. Importing `_ast` registers
+    # `_ast_impl`, so a later call imports nothing.
+    impl = globals().get("_ast_impl")
+    if impl is None:
+        import _ast
+        impl = globals()["_ast_impl"]
+    return impl(source, filename, mode, flags, optimize, feature_version)
+
+
+def __template__(*parts):
+    args = []
+    for p in parts:
+        if type(p) is tuple:
+            args.append(Interpolation(*p))
+        else:
+            args.append(p)
+    return Template(*args)
+
+
+_export(__template__)
+
+
+def _type_annotations_get(cls):
+    d = cls.__dict__
+    if "__annotations__" in d:
+        ann = d["__annotations__"]
+        return ann if ann is not None else {}
+    if "__annotations_cache__" in d:
+        return d["__annotations_cache__"]
+    annotate = d.get("__annotate_func__", d.get("__annotate__"))
+    if annotate is not None:
+        ann = annotate(1)
+        if not isinstance(ann, dict):
+            raise TypeError("__annotate__ returned non-dict of type '%s'" % _tname(ann))
+    elif cls.__module__ == "builtins":
+        raise AttributeError("type object '%s' has no attribute '__annotations__'" % cls.__name__)
+    else:
+        ann = {}
+    _native.class_dict_set(cls, "__annotations_cache__", ann)
+    return ann
+
+
+def _type_annotations_set(cls, value):
+    _native.class_dict_set(cls, "__annotations__", value)
+    _native.class_dict_set(cls, "__annotate_func__", None)
+    _native.class_dict_del(cls, "__annotations_cache__")
+
+
+def _type_annotations_del(cls):
+    found = _native.class_dict_del(cls, "__annotations__")
+    found = _native.class_dict_del(cls, "__annotations_cache__") or found
+    if not found:
+        raise AttributeError("__annotations__")
+    _native.class_dict_set(cls, "__annotate_func__", None)
+
+
+def _type_annotate_get(cls):
+    d = cls.__dict__
+    if "__annotate_func__" in d:
+        return d["__annotate_func__"]
+    return d.get("__annotate__")
+
+
+def _type_annotate_set(cls, value):
+    if value is not None and not callable(value):
+        raise TypeError("__annotate__ must be callable or None")
+    _native.class_dict_set(cls, "__annotate_func__", value)
+    if value is not None:
+        _native.class_dict_del(cls, "__annotations_cache__")
+
+
+_native.class_dict_set(type, "__annotations__",
+                       property(_type_annotations_get, _type_annotations_set, _type_annotations_del))
+_native.class_dict_set(type, "__annotate__", property(_type_annotate_get, _type_annotate_set))
+
+
+def _getattr_hooked(obj, name, hook):
+    try:
+        return type(obj).__getattribute__(obj, name)
+    except AttributeError:
+        return _call_dunder(hook, obj, name)
+
+
+def _fn_annotations(f):
+    ann = f.__annotate__(1)
+    if not isinstance(ann, dict):
+        raise TypeError("__annotate__ returned non-dict of type '%s'" % _tname(ann))
+    _native.fn_cache_annotations(f, ann)
+    return ann
+
+
+def _load_global(globals, name):
+    try:
+        return globals[name]
+    except KeyError:
+        pass
+    b = dict.get(globals, "__builtins__", _B)
+    if type(b) is not dict:
+        b = b.__dict__
+    try:
+        return b[name]
+    except KeyError:
+        raise NameError("name '%s' is not defined" % name, name=name) from None
+
+
+def _module_annotations(m):
+    d = m.__dict__
+    if "__annotations__" in d:
+        return d["__annotations__"]
+    annotate = d.get("__annotate__")
+    ann = {} if annotate is None else annotate(1)
+    if not isinstance(ann, dict):
+        raise TypeError("__annotate__ returned non-dict of type '%s'" % _tname(ann))
+    d["__annotations__"] = ann
+    return ann
+
+
+_MV_SIZES = {"b": 1, "B": 1, "c": 1, "?": 1, "h": 2, "H": 2, "e": 2, "i": 4, "I": 4, "f": 4,
+             "l": 8, "L": 8, "q": 8, "Q": 8, "n": 8, "N": 8, "d": 8, "P": 8}
+
+
+def _mv_unpack(fmt, b):
+    if fmt == "B":
+        return b[0]
+    if fmt == "c":
+        return bytes(b)
+    if fmt == "?":
+        return b[0] != 0
+    if fmt in "efd":
+        return _native.bits_float(int.from_bytes(b, "little"), len(b))
+    return int.from_bytes(b, "little", signed=fmt in "bhilqn")
+
+
+def _mv_pack(fmt, v):
+    size = _MV_SIZES[fmt]
+    if fmt == "c":
+        if not isinstance(v, bytes) or len(v) != 1:
+            raise ValueError("memoryview: invalid value for format 'c'")
+        return v
+    if fmt == "?":
+        return b"\x01" if v else b"\x00"
+    if fmt in "efd":
+        if not isinstance(v, (int, float)):
+            raise TypeError("memoryview: invalid type for format '%s'" % fmt)
+        return _native.float_bits(float(v), size).to_bytes(size, "little")
+    if not isinstance(v, int):
+        raise TypeError("memoryview: invalid type for format '%s'" % fmt)
+    signed = fmt in "bhilqn"
+    try:
+        return v.to_bytes(size, "little", signed=signed)
+    except OverflowError:
+        raise ValueError("memoryview: invalid value for format '%s'" % fmt) from None
+
+
+def _mv_format(fmt):
+    f = fmt[1:] if fmt[:1] in "@=" else fmt
+    if f not in _MV_SIZES:
+        raise NotImplementedError("memoryview: unsupported format %s" % fmt)
+    return f
+
+
+class memoryview:
+    """Create a new memoryview object which references the given object."""
+
+    __slots__ = ("_obj", "_root", "_fmt", "_format", "_itemsize", "_start", "_n", "_step",
+                 "_readonly", "_released", "_exports", "_shape", "_export")
+
+    def __new__(cls, object):
+        self = _object_new(cls)
+        self._export = None
+        if isinstance(object, memoryview):
+            object._check()
+            self._root = object._root
+            self._fmt = object._fmt
+            self._format = object._format
+            self._itemsize = object._itemsize
+            self._start = object._start
+            self._n = object._n
+            self._step = object._step
+            self._readonly = object._readonly
+            self._shape = object._shape
+        elif isinstance(object, (bytes, bytearray)):
+            self._root = object
+            self._fmt = self._format = "B"
+            self._itemsize = 1
+            self._start = 0
+            self._n = len(object)
+            self._step = 1
+            self._readonly = not isinstance(object, bytearray)
+            self._shape = None
+        elif _lookup(type(object), "__buffer__", _MISSING) is not _MISSING:
+            # A class with `__buffer__` exports a memoryview, and releasing this view passes
+            # that export to its `__release_buffer__`, as CPython's buffer protocol does.
+            v = _lookup(type(object), "__buffer__")(object, 284)
+            if not isinstance(v, memoryview):
+                raise TypeError("__buffer__ returned non-memoryview object")
+            for name in ("_root", "_fmt", "_format", "_itemsize", "_start", "_n", "_step",
+                         "_readonly", "_shape"):
+                setattr(self, name, getattr(v, name))
+            self._export = v
+        elif hasattr(object, "tobytes") and hasattr(object, "typecode"):
+            self._root = object
+            code = object.typecode
+            self._fmt = self._format = {"u": "w", "w": "w"}.get(code, code)
+            self._itemsize = object.itemsize
+            if self._fmt == "w":
+                self._fmt = "I"
+            self._start = 0
+            self._n = len(object)
+            self._step = 1
+            self._readonly = False
+            self._shape = None
+        else:
+            raise TypeError("memoryview: a bytes-like object is required, not '%s'" % _tname(object))
+        self._obj = object
+        self._released = False
+        self._exports = 0
+        return self
+
+    def _check(self):
+        if self._released:
+            raise ValueError("operation forbidden on released memoryview object")
+
+    def _raw(self):
+        r = self._root
+        return r.tobytes() if not isinstance(r, (bytes, bytearray)) else r
+
+    def _item_bytes(self, i):
+        size = self._itemsize
+        off = self._start + i * self._step * size
+        return self._raw()[off:off + size]
+
+    def _write(self, i, data):
+        size = self._itemsize
+        off = self._start + i * self._step * size
+        r = self._root
+        if isinstance(r, bytearray):
+            r[off:off + size] = data
+        else:
+            raw = bytearray(r.tobytes())
+            raw[off:off + size] = data
+            del r[:]
+            r.frombytes(bytes(raw))
+
+    def __len__(self):
+        self._check()
+        if self._shape is not None:
+            return self._shape[0] if self._shape else 1
+        return self._n
+
+    def __getitem__(self, key):
+        self._check()
+        if isinstance(key, slice):
+            if self._shape is not None and len(self._shape) != 1:
+                raise NotImplementedError("multi-dimensional slicing is not implemented")
+            start, stop, step = key.indices(self._n)
+            v = memoryview(self)
+            v._start = self._start + start * self._step * self._itemsize
+            v._n = len(range(start, stop, step))
+            v._step = self._step * step
+            v._shape = None
+            return v
+        if key is Ellipsis:
+            return self
+        if isinstance(key, tuple):
+            if self._shape == () and key == ():
+                return _mv_unpack(self._fmt, self._item_bytes(0))
+            raise TypeError("memoryview: invalid slice key" if any(isinstance(k, slice) for k in key)
+                            else "memoryview: unsupported index type 'tuple'" if not self._shape
+                            else "multi-dimensional sub-views are not implemented")
+        if self._shape == ():
+            raise TypeError("invalid indexing of 0-dim memory")
+        i = _index_or_type(key, "memoryview: invalid slice key")
+        if i < 0:
+            i += self._n
+        if not 0 <= i < self._n:
+            raise IndexError("index out of bounds on dimension 1")
+        return _mv_unpack(self._fmt, self._item_bytes(i))
+
+    def __setitem__(self, key, value):
+        self._check()
+        if self._readonly:
+            raise TypeError("cannot modify read-only memory")
+        if isinstance(key, slice):
+            start, stop, step = key.indices(self._n)
+            idx = range(start, stop, step)
+            src = memoryview(value) if not isinstance(value, memoryview) else value
+            if src._fmt != self._fmt or src._itemsize != self._itemsize:
+                raise ValueError("memoryview assignment: lvalue and rvalue have different structures")
+            if len(src) != len(idx):
+                raise ValueError("memoryview assignment: lvalue and rvalue have different structures")
+            data = src.tobytes()
+            size = self._itemsize
+            if isinstance(self._root, bytearray) and self._step == 1 and step == 1:
+                off = self._start + start * size
+                _native.bytearray_splice(self._root, off, off + len(data), data)
+                return
+            for j, i in enumerate(idx):
+                self._write(i, data[j * size:(j + 1) * size])
+            return
+        i = _index_or_type(key, "memoryview: invalid slice key")
+        if i < 0:
+            i += self._n
+        if not 0 <= i < self._n:
+            raise IndexError("index out of bounds on dimension 1")
+        self._write(i, _mv_pack(self._fmt, value))
+
+    def __delitem__(self, key):
+        raise TypeError("cannot delete memory")
+
+    def __iter__(self):
+        self._check()
+        for i in range(self._n):
+            yield _mv_unpack(self._fmt, self._item_bytes(i))
+
+    def tobytes(self, order="C"):
+        self._check()
+        if self._step == 1:
+            raw = self._raw()
+            return bytes(raw[self._start:self._start + self._n * self._itemsize])
+        return b"".join(self._item_bytes(i) for i in range(self._n))
+
+    def __bytes__(self):
+        return self.tobytes()
+
+    def tolist(self):
+        self._check()
+        if self._shape == ():
+            return _mv_unpack(self._fmt, self._item_bytes(0))
+        items = [_mv_unpack(self._fmt, self._item_bytes(i)) for i in range(self._n)]
+        if self._shape is not None and len(self._shape) > 1:
+            for dim in reversed(self._shape[1:]):
+                items = [items[k:k + dim] for k in range(0, len(items), dim)]
+        return items
+
+    def hex(self, sep=None, bytes_per_sep=1):
+        b = self.tobytes()
+        return b.hex() if sep is None else b.hex(sep, bytes_per_sep)
+
+    def cast(self, format, shape=None):
+        self._check()
+        if not isinstance(format, str):
+            raise TypeError("memoryview: format argument must be a string")
+        f = _mv_format(format)
+        if self._step != 1:
+            raise TypeError("memoryview: casts are restricted to C-contiguous views")
+        nbytes = self._n * self._itemsize
+        size = _MV_SIZES[f]
+        if self._fmt not in "Bbc" and f not in "Bbc":
+            raise TypeError("memoryview: cannot cast between two non-byte formats")
+        if shape is None and nbytes % size:
+            raise TypeError("memoryview: length is not a multiple of itemsize")
+        v = memoryview(self)
+        v._fmt = f
+        v._format = format if format[:1] != "@" else f
+        v._itemsize = size
+        v._n = nbytes // size
+        v._shape = None
+        if shape is not None:
+            shape = tuple(shape)
+            n = 1
+            for d in shape:
+                n *= d
+            if n * size != nbytes:
+                raise TypeError("memoryview: product(shape) * itemsize != buffer size")
+            v._shape = shape
+            v._n = n
+        return v
+
+    def toreadonly(self):
+        self._check()
+        v = memoryview(self)
+        v._readonly = True
+        return v
+
+    def release(self):
+        self._released = True
+        v = self._export
+        if v is not None:
+            self._export = None
+            f = _lookup(type(self._obj), "__release_buffer__", _MISSING)
+            if f is not _MISSING:
+                f(self._obj, v)
+
+    def __enter__(self):
+        self._check()
+        return self
+
+    def __exit__(self, *exc):
+        self.release()
+
+    def __eq__(self, other):
+        if self is other:
+            return True
+        if self._released or (isinstance(other, memoryview) and other._released):
+            return False
+        try:
+            o = other if isinstance(other, memoryview) else memoryview(other)
+        except TypeError:
+            return NotImplemented
+        if len(self) != len(o):
+            return False
+        return self.tolist() == o.tolist()
+
+    def __hash__(self):
+        self._check()
+        if not self._readonly:
+            raise ValueError("cannot hash writable memoryview object")
+        if self._fmt not in "Bbc":
+            raise ValueError("memoryview: hashing is restricted to formats 'B', 'b' or 'c'")
+        return hash(self.tobytes())
+
+    def __repr__(self):
+        if self._released:
+            return "<released memory at 0x%x>" % id(self)
+        return "<memory at 0x%x>" % id(self)
+
+    def count(self, value):
+        return self.tolist().count(value)
+
+    def index(self, value, start=0, stop=None):
+        items = self.tolist()
+        try:
+            return items.index(value, start, len(items) if stop is None else stop)
+        except ValueError:
+            raise ValueError("memoryview.index(x): x not found") from None
+
+    def _info(name):
+        def get(self):
+            self._check()
+            return name(self)
+        return property(get)
+
+    obj = _info(lambda self: self._obj)
+    nbytes = _info(lambda self: self._n * self._itemsize)
+    readonly = _info(lambda self: self._readonly)
+    itemsize = _info(lambda self: self._itemsize)
+    format = _info(lambda self: self._format)
+    ndim = _info(lambda self: 1 if self._shape is None else len(self._shape))
+    shape = _info(lambda self: (self._n,) if self._shape is None else self._shape)
+    strides = _info(lambda self: (self._itemsize * self._step,) if self._shape is None else
+                    tuple(self._itemsize * _mv_prod(self._shape[k + 1:]) for k in range(len(self._shape))))
+    suboffsets = _info(lambda self: ())
+    c_contiguous = _info(lambda self: self._step == 1)
+    f_contiguous = _info(lambda self: self._step == 1 and (self._shape is None or len(self._shape) <= 1))
+    contiguous = _info(lambda self: self._step == 1)
+    released = property(lambda self: self._released)
+    del _info
+
+    @classmethod
+    def _from_flags(cls, object, flags):
+        return cls(object)
+
+    __class_getitem__ = classmethod(lambda cls, item: __import__("types").GenericAlias(cls, item))
+
+
+def _mv_prod(dims):
+    n = 1
+    for d in dims:
+        n *= d
+    return n
+
+
+def _index_or_type(key, message):
+    try:
+        return _index(key)
+    except TypeError:
+        raise TypeError(message) from None
+
+
+_object_new = object.__new__
+memoryview.__module__ = "builtins"
+_export(memoryview)
+
+
+def _builtin_reduce(self):
+    # A builtin pickles by its name, and a bound builtin method as getattr on its receiver,
+    # as CPython's `meth_reduce` does.
+    s = self.__self__
+    if s is None or type(s) is type(_native):
+        return self.__qualname__
+    return (getattr, (s, self.__name__))
+
+
+_native.class_dict_set(type(len), "__reduce__", _builtin_reduce)
+
+
+def _bytearray_resize(self, size, /):
+    size = _index(size)
+    if size < 0:
+        raise ValueError("Can only resize to positive sizes, got %d" % size)
+    n = len(self)
+    if size < n:
+        del self[size:]
+    else:
+        self.extend(bytes(size - n))
+
+
+_native.class_dict_set(bytearray, "resize", _bytearray_resize)
+
+
+def _bytearray_take_bytes(self, n=None, /):
+    size = len(self)
+    if n is None:
+        n = size
+    else:
+        n = _index(n)
+        if n < 0:
+            n += size
+        if not 0 <= n <= size:
+            raise IndexError("can't take %d bytes outside size %d" % (n if n >= 0 else n - size, size))
+    out = bytes(self[:n])
+    del self[:n]
+    return out
+
+
+_native.class_dict_set(bytearray, "take_bytes", _bytearray_take_bytes)
+
+
+# Attributes of builtin types that CPython's `dir()` lists.
+
+def _float_getformat(cls, *args):
+    if len(args) != 1:
+        raise TypeError("float.__getformat__() takes exactly one argument (%d given)" % len(args))
+    t = args[0]
+    if not isinstance(t, str):
+        raise TypeError("__getformat__() argument must be str, not %s" % _tname(t))
+    if t != "double" and t != "float":
+        raise ValueError("__getformat__() argument 1 must be 'double' or 'float'")
+    return "IEEE, little-endian"
+
+
+_HEX_SPACE = " \t\n\r\x0b\x0c"
+
+
+def _hex_inf_nan(s, i):
+    # Returns (value, end) for an infinity or NaN at `s[i:]`, or (None, i).
+    j = i
+    neg = False
+    if j < len(s) and s[j] in "+-":
+        neg = s[j] == "-"
+        j += 1
+    low = s[j:j + 8].lower()
+    if low.startswith("inf"):
+        j += 8 if low == "infinity" else 3
+        return (-_INF if neg else _INF), j
+    if low.startswith("nan"):
+        return _INF - _INF, j + 3
+    return None, i
+
+
+_INF = 1e300 * 1e300
+
+
+def _hex_parse(s):
+    # Returns (negative, mantissa, exponent) with the value mantissa * 2**exponent.
+    bad = "invalid hexadecimal floating-point string"
+    n = len(s)
+    i = 0
+    while i < n and s[i] in _HEX_SPACE:
+        i += 1
+    v, j = _hex_inf_nan(s, i)
+    if v is None:
+        neg = i < n and s[i] == "-"
+        if i < n and s[i] in "+-":
+            i += 1
+        if s[i:i + 2] in ("0x", "0X"):
+            i += 2
+        digits = "0123456789abcdefABCDEF"
+        start = i
+        while i < n and s[i] in digits:
+            i += 1
+        whole = s[start:i]
+        frac = ""
+        if i < n and s[i] == ".":
+            i += 1
+            start = i
+            while i < n and s[i] in digits:
+                i += 1
+            frac = s[start:i]
+        if not whole and not frac:
+            raise ValueError(bad)
+        exp = 0
+        if i < n and s[i] in "pP":
+            i += 1
+            start = i
+            if i < n and s[i] in "+-":
+                i += 1
+            if i >= n or s[i] not in "0123456789":
+                raise ValueError(bad)
+            while i < n and s[i] in "0123456789":
+                i += 1
+            exp = int(s[start:i])
+        j = i
+    while j < n and s[j] in _HEX_SPACE:
+        j += 1
+    if j != n:
+        raise ValueError(bad)
+    if v is not None:
+        return v
+    return neg, int(whole + frac, 16), exp - 4 * len(frac)
+
+
+def _hex_round(neg, mant, exp):
+    # Rounds mant * 2**exp to the nearest double, ties to even, and returns its bits.
+    nb = mant.bit_length()
+    top = nb - 1 + exp
+    if top >= 1024:
+        raise OverflowError("hexadecimal value too large to represent as a float")
+    lsb = max(top - 52, -1074)
+    shift = lsb - exp
+    if shift > nb:
+        q = 0
+    elif shift > 0:
+        q = mant >> shift
+        rem = mant - (q << shift)
+        half = 1 << (shift - 1)
+        if rem > half or (rem == half and q & 1):
+            q += 1
+    else:
+        q = mant << -shift
+    if q.bit_length() > 53:
+        q >>= 1
+        lsb += 1
+    if q and q.bit_length() - 1 + lsb >= 1024:
+        raise OverflowError("hexadecimal value too large to represent as a float")
+    if q.bit_length() == 53:
+        bits = ((lsb + 1075) << 52) | (q - (1 << 52))
+    else:
+        bits = q
+    return bits | (1 << 63 if neg else 0)
+
+
+def _float_fromhex(cls, s, /):
+    if not isinstance(s, str):
+        raise TypeError("bad argument type for built-in operation")
+    r = _hex_parse(s)
+    if type(r) is float:
+        x = r
+    else:
+        x = _native.bits_float(_hex_round(*r), 8)
+    return x if cls is float else cls(x)
+
+
+def _as_double(v):
+    # The value of `v` as a double, as CPython's PyFloat_AsDouble computes it.
+    if isinstance(v, float):
+        return float.__float__(v)
+    f = _lookup(type(v), "__float__", _MISSING)
+    if f is not _MISSING:
+        r = _call_dunder(f, v)
+        if not isinstance(r, float):
+            raise TypeError("%s.__float__ returned non-float (type %s)" % (_tname(v), _tname(r)))
+        return float.__float__(r)
+    if _lookup(type(v), "__index__", _MISSING) is not _MISSING:
+        return float(_index(v))
+    raise TypeError("must be real number, not %s" % _tname(v))
+
+
+def _float_from_number(cls, number, /):
+    if type(number) is float and cls is float:
+        return number
+    x = _as_double(number)
+    return x if cls is float else cls(x)
+
+
+def _float_getnewargs(self, /):
+    if not isinstance(self, float):
+        raise TypeError("descriptor '__getnewargs__' for 'float' objects doesn't apply to a '%s' object"
+                        % _tname(self))
+    return (float.__float__(self),)
+
+
+def _complex_check(self, name):
+    if not isinstance(self, complex):
+        raise TypeError("descriptor '%s' for 'complex' objects doesn't apply to a '%s' object"
+                        % (name, _tname(self)))
+
+
+def _complex_complex(self, /):
+    _complex_check(self, "__complex__")
+    if type(self) is complex:
+        return self
+    return complex(self.real, self.imag)
+
+
+def _complex_getnewargs(self, /):
+    _complex_check(self, "__getnewargs__")
+    return (self.real, self.imag)
+
+
+def _complex_from_number(cls, number, /):
+    if type(number) is complex and cls is complex:
+        return number
+    if isinstance(number, complex):
+        z = complex(number.real, number.imag)
+    else:
+        f = _lookup(type(number), "__complex__", _MISSING)
+        if f is not _MISSING:
+            z = _call_dunder(f, number)
+            if not isinstance(z, complex):
+                raise TypeError("__complex__ returned non-complex (type %s)" % _tname(z))
+            z = complex(z.real, z.imag)
+        else:
+            z = complex(_as_double(number), 0.0)
+    return z if cls is complex else cls(z)
+
+
+_native.class_dict_set(float, "__getformat__", classmethod(_float_getformat))
+_native.class_dict_set(float, "fromhex", classmethod(_float_fromhex))
+_native.class_dict_set(float, "from_number", classmethod(_float_from_number))
+_native.class_dict_set(float, "__getnewargs__", _float_getnewargs)
+_native.class_dict_set(complex, "__complex__", _complex_complex)
+_native.class_dict_set(complex, "__getnewargs__", _complex_getnewargs)
+_native.class_dict_set(complex, "from_number", classmethod(_complex_from_number))
+
+
+def _range_arg(name, args):
+    if len(args) != 1:
+        raise TypeError("range.%s() takes exactly one argument (%d given)" % (name, len(args)))
+    return args[0]
+
+
+def _range_find(r, x):
+    # Returns the index of the int `x` in the range `r`, or -1.
+    if r.step > 0:
+        inside = r.start <= x < r.stop
+    else:
+        inside = r.stop < x <= r.start
+    if inside and (x - r.start) % r.step == 0:
+        return (x - r.start) // r.step
+    return -1
+
+
+def _range_count(self, *args):
+    x = _range_arg("count", args)
+    if type(x) is int or type(x) is bool:
+        return 1 if _range_find(self, int(x)) >= 0 else 0
+    n = 0
+    for v in self:
+        if v is x or v == x:
+            n += 1
+    return n
+
+
+def _range_index(self, *args):
+    x = _range_arg("index", args)
+    if type(x) is int or type(x) is bool:
+        i = _range_find(self, int(x))
+        if i < 0:
+            raise ValueError("range.index(x): x not in range")
+        return i
+    i = 0
+    for v in self:
+        if v is x or v == x:
+            return i
+        i += 1
+    raise ValueError("sequence.index(x): x not in sequence")
+
+
+def _range_reversed(self, /):
+    n = len(self)
+    if n == 0:
+        return iter(range(0))
+    last = self.start + (n - 1) * self.step
+    return iter(range(last, self.start - self.step, -self.step))
+
+
+_native.class_dict_set(range, "count", _range_count)
+_native.class_dict_set(range, "index", _range_index)
+_native.class_dict_set(range, "__reversed__", _range_reversed)
+
+
+class _DictReverseIter:
+    # Iterates a snapshot of a dict or view backwards and fails when its size changes.
+    def __init__(self, src, items):
+        self._src = src
+        self._items = items
+        self._n = len(src)
+        self._i = len(items) - 1
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        i = self._i
+        if i < 0:
+            raise StopIteration
+        if len(self._src) != self._n:
+            self._i = -1
+            raise RuntimeError("dictionary changed size during iteration")
+        self._i = i - 1
+        return self._items[i]
+
+    def __length_hint__(self):
+        return self._i + 1
+
+    def __reduce__(self):
+        return (iter, (self._items[self._i::-1] if self._i >= 0 else [],))
+
+
+_dict_rev_types = {}
+for _n in ("key", "value", "item"):
+    _dict_rev_types[_n] = type("dict_reverse%siterator" % _n, (_DictReverseIter,), {"__module__": "builtins"})
+
+
+def _dict_reversed(self, /):
+    if not isinstance(self, dict):
+        raise TypeError("descriptor '__reversed__' for 'dict' objects doesn't apply to a '%s' object"
+                        % _tname(self))
+    return _dict_rev_types["key"](self, list(dict.keys(self)))
+
+
+def _dict_view_reversed(kind):
+    def __reversed__(self, /):
+        return _dict_rev_types[kind](self, list(self))
+    return __reversed__
+
+
+def _dict_ror(self, other, /):
+    if not isinstance(self, dict) or not isinstance(other, dict):
+        return NotImplemented
+    r = dict(other)
+    r.update(self)
+    return r
+
+
+_native.class_dict_set(dict, "__reversed__", _dict_reversed)
+_native.class_dict_set(dict, "__ror__", _dict_ror)
+_native.class_dict_set(type({}.keys()), "__reversed__", _dict_view_reversed("key"))
+_native.class_dict_set(type({}.values()), "__reversed__", _dict_view_reversed("value"))
+_native.class_dict_set(type({}.items()), "__reversed__", _dict_view_reversed("item"))
+
+
+def _set_reflected(name):
+    def reflected(self, other, /):
+        if not isinstance(self, (set, frozenset)) or not isinstance(other, (set, frozenset)):
+            return NotImplemented
+        base = set if isinstance(other, set) else frozenset
+        return getattr(base, name)(other, self)
+    reflected.__name__ = "__r" + name[2:]
+    return reflected
+
+
+for _t in (set, frozenset):
+    for _n in ("__and__", "__or__", "__sub__", "__xor__"):
+        _native.class_dict_set(_t, "__r" + _n[2:], _set_reflected(_n))
+
+
+def _str_rmod(self, other, /):
+    if not isinstance(other, str):
+        return NotImplemented
+    return _percent(other, self, False)
+
+
+def _str_getnewargs(self, /):
+    if not isinstance(self, str):
+        raise TypeError("descriptor '__getnewargs__' for 'str' objects doesn't apply to a '%s' object"
+                        % _tname(self))
+    return (str.__str__(self),)
+
+
+_native.class_dict_set(str, "__rmod__", _str_rmod)
+_native.class_dict_set(str, "__getnewargs__", _str_getnewargs)
+
+
+def _bytes_mod_dunder(t):
+    def __mod__(self, value, /):
+        if not isinstance(self, t):
+            return NotImplemented
+        r = _percent(self, value, True)
+        return r if t is bytes else bytearray(r)
+
+    def __rmod__(self, value, /):
+        if not isinstance(value, t):
+            return NotImplemented
+        r = _percent(value, self, True)
+        return r if t is bytes else bytearray(r)
+    return __mod__, __rmod__
+
+
+def _bytes_check(self, name):
+    if not isinstance(self, bytes):
+        raise TypeError("descriptor '%s' for 'bytes' objects doesn't apply to a '%s' object"
+                        % (name, _tname(self)))
+
+
+def _bytes_bytes(self, /):
+    _bytes_check(self, "__bytes__")
+    return self if type(self) is bytes else bytes(memoryview(self))
+
+
+def _bytes_getnewargs(self, /):
+    _bytes_check(self, "__getnewargs__")
+    return (bytes(memoryview(self)),)
+
+
+for _t in (bytes, bytearray):
+    _m, _r = _bytes_mod_dunder(_t)
+    _native.class_dict_set(_t, "__mod__", _m)
+    _native.class_dict_set(_t, "__rmod__", _r)
+_native.class_dict_set(bytes, "__bytes__", _bytes_bytes)
+_native.class_dict_set(bytes, "__getnewargs__", _bytes_getnewargs)
+
+
+_code_type = type(_g.__code__)
+
+
+def _code_lines(self, /):
+    return iter(_native.code_lines(self))
+
+
+def _code_positions(self, /):
+    # Positions per two-byte code unit, as CPython yields them. Columns are not kept.
+    for start, end, line in _native.code_lines(self):
+        for _ in range(start - start % 2, end, 2):
+            yield (line, line, None, None)
+
+
+_CODE_KEYS = ("co_argcount", "co_posonlyargcount", "co_kwonlyargcount", "co_nlocals", "co_stacksize",
+              "co_flags", "co_firstlineno", "co_code", "co_consts", "co_names", "co_varnames",
+              "co_freevars", "co_cellvars", "co_filename", "co_name", "co_qualname", "co_linetable",
+              "co_exceptiontable")
+
+
+def _code_replace(self, /, *args, **kw):
+    if args:
+        raise TypeError("replace() takes no positional arguments")
+    new = {"co_name": None, "co_qualname": None, "co_filename": None, "co_firstlineno": None,
+           "co_flags": None, "co_consts": None, "co_names": None, "co_varnames": None}
+    for k, v in kw.items():
+        if k not in _CODE_KEYS:
+            raise TypeError("replace() got an unexpected keyword argument '%s'" % k)
+        if k in ("co_firstlineno", "co_flags"):
+            v = _index(v)
+            if v > 2147483647 or v < -2147483648:
+                raise OverflowError("Python int too large to convert to C int")
+            if k == "co_firstlineno" and v < 0:
+                raise ValueError("co_firstlineno must be a positive integer")
+            if k == "co_flags" and v < 0:
+                raise ValueError("code: co_flags must be a non-negative integer")
+        elif k in ("co_name", "co_qualname", "co_filename"):
+            if not isinstance(v, str):
+                raise TypeError("replace() argument '%s' must be str, not %s"
+                                % (k, "None" if v is None else _tname(v)))
+        elif k in ("co_consts", "co_names", "co_varnames"):
+            if not isinstance(v, tuple):
+                raise TypeError("replace() argument '%s' must be tuple, not %s" % (k, _tname(v)))
+            if len(v) != len(getattr(self, k)):
+                raise ValueError("replace() cannot change the length of %s" % k)
+            if k != "co_consts" and not all(type(x) is str for x in v):
+                raise TypeError("%s must contain only strings" % k)
+            v = tuple(v)
+        elif k in ("co_code", "co_linetable", "co_exceptiontable"):
+            if not isinstance(v, bytes):
+                raise TypeError("replace() argument '%s' must be bytes, not %s" % (k, _tname(v)))
+            if k == "co_code" and v != self.co_code:
+                raise ValueError("replace() cannot change co_code")
+            continue
+        elif v != getattr(self, k):
+            raise ValueError("replace() cannot change %s" % k)
+        else:
+            continue
+        new[k] = v
+    return _native.code_replace(self, new["co_name"], new["co_qualname"], new["co_filename"],
+                                new["co_firstlineno"], new["co_flags"], new["co_consts"],
+                                new["co_names"], new["co_varnames"])
+
+
+_native.class_dict_set(_code_type, "co_lines", _code_lines)
+_native.class_dict_set(_code_type, "co_positions", _code_positions)
+_native.class_dict_set(_code_type, "replace", _code_replace)
+_native.class_dict_set(_code_type, "__replace__", _code_replace)
+
+
+_GEN_STATES = ("GEN_CREATED", "GEN_SUSPENDED", "GEN_RUNNING", "GEN_CLOSED")
+
+
+def _gen_state_name(self):
+    return _GEN_STATES[_native.gen_state(self)]
+
+
+_native.class_dict_set(_generator_type, "gi_state", property(_gen_state_name))
+_native.class_dict_set(_generator_type, "__class_getitem__", classmethod(_class_getitem))
+
+
+class coroutine_wrapper:
+    # The iterator `coroutine.__await__` returns, which forwards to the coroutine.
+    def __init__(self, coro):
+        self._coro = coro
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return self._coro.send(None)
+
+    def send(self, value):
+        return self._coro.send(value)
+
+    def throw(self, *args):
+        return self._coro.throw(*args)
+
+    def close(self):
+        return self._coro.close()
+
+
+def _coroutine_await(self, /):
+    return coroutine_wrapper(self)
+
+
+_native.class_dict_set(_coroutine_type, "__await__", _coroutine_await)
+
+
+_frame_type = type(sys._getframe())
+# Trace settings of frames that differ from the defaults (None, True, False), by frame.
+_frame_trace = {}
+
+
+def _frame_builtins(self):
+    b = self.f_globals.get("__builtins__", _B)
+    return b.__dict__ if type(b) is type(sys) else b
+
+
+def _frame_setting(index, default, check):
+    def get(self):
+        s = _frame_trace.get(self)
+        return default if s is None else s[index]
+
+    def set(self, value):
+        if check and type(value) is not bool:
+            raise TypeError("attribute value type must be bool")
+        s = list(_frame_trace.get(self, (None, True, False)))
+        s[index] = value
+        if s == [None, True, False]:
+            _frame_trace.pop(self, None)
+        else:
+            _frame_trace[self] = tuple(s)
+
+    def delete(self):
+        set(self, default)
+    return property(get, set, delete)
+
+
+def _frame_clear(self, /):
+    f = sys._getframe(1)
+    while f is not None:
+        if f is self:
+            raise RuntimeError("cannot clear an executing frame")
+        f = f.f_back
+    g = self.f_generator
+    if g is not None and _native.gen_state(g) == 1:
+        raise RuntimeError("cannot clear an suspended frame")
+    _frame_trace.pop(self, None)
+
+
+_native.class_dict_set(_frame_type, "f_builtins", property(_frame_builtins))
+_native.class_dict_set(_frame_type, "f_trace", _frame_setting(0, None, False))
+_native.class_dict_set(_frame_type, "f_trace_lines", _frame_setting(1, True, True))
+_native.class_dict_set(_frame_type, "f_trace_opcodes", _frame_setting(2, False, True))
+_native.class_dict_set(_frame_type, "clear", _frame_clear)
+
+
+def _exc_setstate(self, state, /):
+    if state is not None:
+        if not isinstance(state, dict):
+            raise TypeError("state is not a dictionary")
+        for k, v in state.items():
+            setattr(self, k, v)
+
+
+def _chars_get(self):
+    d = _native.exc_attrs(self)
+    if "characters_written" not in d:
+        raise AttributeError("characters_written")
+    return d["characters_written"]
+
+
+def _chars_set(self, v):
+    _native.exc_attrs(self)["characters_written"] = _index(v)
+
+
+def _chars_del(self):
+    d = _native.exc_attrs(self)
+    if "characters_written" not in d:
+        raise AttributeError("characters_written")
+    del d["characters_written"]
+
+
+_native.class_dict_set(BaseException, "__setstate__", _exc_setstate)
+_native.class_dict_set(OSError, "characters_written", property(_chars_get, _chars_set, _chars_del))
+for _c, _names in ((SyntaxError, ("msg", "filename", "lineno", "offset", "text", "end_lineno",
+                                  "end_offset", "print_file_and_line", "_metadata")),
+                   (ImportError, ("name_from",)),
+                   (UnicodeEncodeError, ("encoding", "object", "start", "end", "reason")),
+                   (UnicodeDecodeError, ("encoding", "object", "start", "end", "reason")),
+                   (UnicodeTranslateError, ("encoding", "object", "start", "end", "reason"))):
+    for _n in _names:
+        _native.class_dict_set(_c, _n, _exc_attr(_n))
+for _t in (BaseExceptionGroup, ExceptionGroup):
+    _native.class_dict_set(_t, "__class_getitem__", classmethod(_class_getitem))
+
+
+def _exc_reduce(self, /):
+    d = self.__dict__
+    return (type(self), self.args, d) if d else (type(self), self.args)
+
+
+def _oserror_reduce(self, /):
+    args = self.args
+    d = _native.exc_attrs(self)
+    if d.get("filename") is not None:
+        args = (d.get("errno"), d.get("strerror"), d["filename"])
+        if d.get("filename2") is not None:
+            args += (None, d["filename2"])
+    elif "characters_written" in d and isinstance(self, BlockingIOError) and len(args) == 2:
+        args += (d["characters_written"],)
+    return (type(self), args, self.__dict__) if self.__dict__ else (type(self), args)
+
+
+def _import_error_init(self, *args, **kw):
+    BaseException.__init__(self, *args, **kw)
+    _native.exc_attrs(self)["msg"] = args[0] if len(args) == 1 else None
+
+
+def _import_error_reduce(self, /):
+    state = dict(self.__dict__)
+    for k in ("name", "path", "name_from"):
+        v = _native.exc_attrs(self).get(k)
+        if v is not None:
+            state[k] = v
+    return (type(self), self.args, state) if state else (type(self), self.args)
+
+
+def _attribute_error_reduce(self, /):
+    state = dict(self.__dict__)
+    name = _native.exc_attrs(self).get("name")
+    if name is not None:
+        state["name"] = name
+    state["args"] = self.args
+    return (type(self), self.args, state)
+
+
+_native.class_dict_set(BaseException, "__reduce__", _exc_reduce)
+_native.class_dict_set(OSError, "__reduce__", _oserror_reduce)
+_native.class_dict_set(ImportError, "__init__", _import_error_init)
+_native.class_dict_set(ImportError, "__reduce__", _import_error_reduce)
+_native.class_dict_set(AttributeError, "__reduce__", _attribute_error_reduce)
+
+
+def _super_get(self, obj, owner=None, /):
+    if obj is None or self.__self__ is not None:
+        return self
+    return type(self)(self.__thisclass__, obj)
+
+
+def _property_fget_name(fget):
+    name = getattr(fget, "__name__", _MISSING)
+    if name is _MISSING:
+        raise AttributeError("'property' object has no attribute '__name__'")
+    return name
+
+
+def _wrapped_annotations_get(self):
+    d = self.__dict__
+    if "__annotations__" in d:
+        return d["__annotations__"]
+    ann = self.__func__.__annotations__
+    d["__annotations__"] = ann
+    return ann
+
+
+def _wrapped_annotations_set(self, value):
+    self.__dict__["__annotations__"] = value
+
+
+def _wrapped_annotations_del(self):
+    d = self.__dict__
+    if "__annotations__" not in d:
+        raise AttributeError("__annotations__")
+    del d["__annotations__"]
+
+
+def _wrapped_annotate_get(self):
+    d = self.__dict__
+    if "__annotate__" in d:
+        return d["__annotate__"]
+    annotate = getattr(self.__func__, "__annotate__", None)
+    d["__annotate__"] = annotate
+    return annotate
+
+
+def _wrapped_annotate_set(self, value):
+    self.__dict__["__annotate__"] = value
+
+
+def _wrapped_annotate_del(self):
+    d = self.__dict__
+    if "__annotate__" not in d:
+        raise AttributeError("__annotate__")
+    del d["__annotate__"]
+
+
+def _staticmethod_call(self, /, *args, **kwargs):
+    return self.__func__(*args, **kwargs)
+
+
+_native.class_dict_set(super, "__get__", _super_get)
+for _t in (staticmethod, classmethod):
+    _native.class_dict_set(_t, "__annotations__", property(_wrapped_annotations_get, _wrapped_annotations_set,
+                                                         _wrapped_annotations_del))
+    _native.class_dict_set(_t, "__annotate__", property(_wrapped_annotate_get, _wrapped_annotate_set,
+                                                      _wrapped_annotate_del))
+_native.class_dict_set(staticmethod, "__call__", _staticmethod_call)
+
+
+def _wrapped_attr(name):
+    # An attribute the wrapper copies from its function, as CPython's functools.wraps does.
+    def get(self):
+        d = self.__dict__
+        if name in d:
+            return d[name]
+        v = getattr(self.__func__, name, _MISSING)
+        if v is _MISSING:
+            raise AttributeError("'%s' object has no attribute '%s'" % (_tname(self), name))
+        return v
+
+    def set(self, value):
+        self.__dict__[name] = value
+    return property(get, set)
+
+
+def _wrapped_init(self, func, /):
+    # The wrapper copies its function's names and doc into its dict, as CPython's `sm_init`.
+    d = self.__dict__
+    for n in ("__module__", "__name__", "__qualname__", "__doc__"):
+        try:
+            d[n] = getattr(func, n)
+        except AttributeError:
+            pass
+
+
+for _t in (staticmethod, classmethod):
+    for _n in ("__name__", "__qualname__"):
+        _native.class_dict_set(_t, _n, _wrapped_attr(_n))
+    _native.class_dict_set(_t, "__init__", _wrapped_init)
+_native.class_dict_set(staticmethod, "__repr__", lambda self: "<staticmethod(%r)>" % (self.__func__,))
+
+
+def _type_params_get(obj):
+    # Only the object's own dict holds its type parameters (PEP 695). The dict of `type`
+    # holds this property itself.
+    value = obj.__dict__.get("__type_params__", ())
+    return () if type(value) is property else value
+
+
+def _fn_type_params_set(f, value):
+    if not isinstance(value, tuple):
+        raise TypeError("__type_params__ must be set to a tuple")
+    f.__dict__["__type_params__"] = value
+
+
+def _type_type_params_set(cls, value):
+    _type_check_mutable(cls, "__type_params__")
+    if not isinstance(value, tuple):
+        raise TypeError("__type_params__ must be set to a tuple, not %s" % _tname(value))
+    _native.class_dict_set(cls, "__type_params__", value)
+
+
+_native.class_dict_set(type(_g), "__type_params__", property(_type_params_get, _fn_type_params_set))
+_native.class_dict_set(type, "__type_params__", property(_type_params_get, _type_type_params_set))
+_native.class_dict_set(classmethod, "__repr__", lambda self: "<classmethod(%r)>" % (self.__func__,))
+for _t in (enumerate, slice, staticmethod, classmethod):
+    _native.class_dict_set(_t, "__class_getitem__", classmethod(_class_getitem))
+
+
+def _type_check_mutable(cls, name):
+    if _native.class_layout(cls) & (1 << 8):
+        raise TypeError("cannot set '%s' attribute of immutable type '%s'" % (name, cls.__name__))
+
+
+def _type_abstract_get(cls):
+    if cls is not type:
+        d = _native.class_dict(cls)
+        if "__abstractmethods__" in d:
+            return d["__abstractmethods__"]
+    raise AttributeError("__abstractmethods__")
+
+
+def _type_abstract_set(cls, value):
+    _type_check_mutable(cls, "__abstractmethods__")
+    abstract = bool(value)
+    _native.class_dict_set(cls, "__abstractmethods__", value)
+    _native.set_abstract(cls, abstract)
+
+
+def _type_abstract_del(cls):
+    _type_check_mutable(cls, "__abstractmethods__")
+    if cls is type or not _native.class_dict_del(cls, "__abstractmethods__"):
+        raise AttributeError("__abstractmethods__")
+    _native.set_abstract(cls, False)
+
+
+def _type_params_get(cls):
+    if cls is type:
+        return ()
+    return _native.class_dict(cls).get("__type_params__", ())
+
+
+def _type_params_set(cls, value):
+    _type_check_mutable(cls, "__type_params__")
+    _native.class_dict_set(cls, "__type_params__", value)
+
+
+_SUBCLASS_FLAGS = ((int, 1 << 24), (list, 1 << 25), (tuple, 1 << 26), (bytes, 1 << 27),
+                   (str, 1 << 28), (dict, 1 << 29), (BaseException, 1 << 30), (type, 1 << 31))
+
+
+_GC_TYPES = (list, dict, tuple, set, frozenset, type, BaseException, memoryview, map, zip, filter,
+             reversed, enumerate, slice)
+_FINAL_TYPES = (bool, memoryview, range, slice, type(None), type(NotImplemented), type(...))
+
+
+def _type_flags(cls):
+    # The Py_TPFLAGS_* bits that CPython sets on a class like this one.
+    layout = _native.class_layout(cls)
+    flags = 1 << 12
+    mro = cls.__mro__
+    if layout & (1 << 8) or cls.__module__ == "builtins":
+        flags |= (1 << 8) | (1 << 1)
+        if any(t in mro for t in _GC_TYPES):
+            flags |= 1 << 14
+    else:
+        flags |= (1 << 9) | (1 << 14)
+        if BaseException in mro:
+            flags |= 1 << 3
+        elif all(t is object or not _native.class_layout(t) & (1 << 8) for t in mro):
+            flags |= (1 << 4) | (1 << 3) | (1 << 2)
+        else:
+            flags |= 1 << 4
+    if not layout & (1 << 12) and cls not in _FINAL_TYPES:
+        flags |= 1 << 10
+    if layout & (1 << 11):
+        flags |= 1 << 20
+    for base, bit in _SUBCLASS_FLAGS:
+        if base in mro:
+            flags |= bit
+    if any(t in mro for t in _SELF_MATCH):
+        flags |= 1 << 22
+    if any(t in mro for t in (list, tuple, range, memoryview)):
+        flags |= 1 << 5
+    if dict in mro:
+        flags |= 1 << 6
+    return flags
+
+
+_native.class_dict_set(type, "__abstractmethods__",
+                       property(_type_abstract_get, _type_abstract_set, _type_abstract_del))
+_native.class_dict_set(type, "__type_params__", property(_type_params_get, _type_params_set))
+_native.class_dict_set(type, "__flags__", property(_type_flags))
+_TEXT_SIGNATURES = {bool: "(object=False, /)", list: "(iterable=(), /)", tuple: "(iterable=(), /)",
+                    object: "()", float: "(x=0, /)", type(None): "()", memoryview: "(object)",
+                    frozenset: "(iterable=(), /)", set: "(iterable=(), /)",
+                    map: "(function, iterable, /, *iterables, strict=False)"}
+_native.class_dict_set(type, "__text_signature__", property(lambda cls: _TEXT_SIGNATURES.get(cls)))
+
+
+@_export
+def breakpoint(*args, **kws):
+    hook = getattr(sys, "breakpointhook", _MISSING)
+    if hook is _MISSING:
+        raise RuntimeError("lost sys.breakpointhook")
+    return hook(*args, **kws)
+
+
+class Quitter:
+    def __init__(self, name, eof):
+        self.name = name
+        self.eof = eof
+
+    def __repr__(self):
+        return "Use %s() or %s to exit" % (self.name, self.eof)
+
+    def __call__(self, code=None):
+        try:
+            sys.stdin.close()
+        except:
+            pass
+        raise SystemExit(code)
+
+
+class _Printer:
+    def __init__(self, name, data):
+        self.__name = name
+        self.__data = data
+
+    def __repr__(self):
+        lines = self.__data.split("\n")
+        if len(lines) <= 23:
+            return self.__data
+        return "Type %s() to see the full %s text" % (self.__name, self.__name)
+
+    def __call__(self):
+        print(self.__data)
+
+
+class _Helper:
+    def __repr__(self):
+        return "Type help() for interactive help, or help(object) for help about object."
+
+    def __call__(self, *args, **kwds):
+        import pydoc
+        return pydoc.help(*args, **kwds)
+
+
+class BuiltinImporter:
+    _ORIGIN = "built-in"
+
+    @classmethod
+    def find_spec(cls, fullname, path=None, target=None):
+        if fullname not in sys.builtin_module_names:
+            return None
+        try:
+            from importlib.machinery import ModuleSpec
+        except ImportError:
+            return None
+        return ModuleSpec(fullname, cls, origin=cls._ORIGIN)
+
+    @staticmethod
+    def create_module(spec):
+        if spec.name not in sys.builtin_module_names:
+            raise ImportError("%r is not a built-in module" % spec.name, name=spec.name)
+        return __import__(spec.name)
+
+    @staticmethod
+    def exec_module(module):
+        pass
+
+    @classmethod
+    def get_code(cls, fullname):
+        return None
+
+    @classmethod
+    def get_source(cls, fullname):
+        return None
+
+    @classmethod
+    def is_package(cls, fullname):
+        return False
+
+
+Quitter.__module__ = _Printer.__module__ = _Helper.__module__ = "_sitebuiltins"
+BuiltinImporter.__module__ = "_frozen_importlib"
+_B.exit = Quitter("exit", "Ctrl-D (i.e. EOF)")
+_B.quit = Quitter("quit", "Ctrl-D (i.e. EOF)")
+_B.copyright = _Printer("copyright", getattr(sys, "copyright", ""))
+_B.credits = _Printer("credits", "Thanks to CWI, CNRI, BeOpen, Zope Corporation, the Python Software\n"
+                      "Foundation, and a cast of thousands for supporting Python\n"
+                      "development.  See www.python.org for more information.")
+_B.license = _Printer("license", "See https://www.python.org/psf/license/")
+_B.help = _Helper()
+_B.__loader__ = BuiltinImporter
+del Quitter

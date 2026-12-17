@@ -28,6 +28,11 @@ pub const Op = enum(u8) {
     delete_name,
     /// A class body's read of a free variable: the namespace first, then the cell.
     load_classderef,
+    /// An annotation scope's read of a name: the class namespace in the `__classdict__` cell
+    /// (`arg >> 16`), then the globals and builtins (name `arg & 0xFFFF`).
+    load_from_classdict,
+    /// Store the class body's namespace in its `__classdict__` cell `arg`.
+    store_classdict,
     load_attr,
     store_attr,
     delete_attr,
@@ -66,8 +71,6 @@ pub const Op = enum(u8) {
     jump,
     pop_jump_if_false,
     pop_jump_if_true,
-    jump_if_false_or_pop,
-    jump_if_true_or_pop,
     /// Pop and jump when the top is None, as `match` compiles a failed capture.
     pop_jump_if_none,
     pop_jump_if_not_none,
@@ -86,6 +89,8 @@ pub const Op = enum(u8) {
     load_build_class,
     return_value,
     yield_value,
+    /// Wrap the top value as the result of a `yield` in an async generator.
+    async_gen_wrap,
     get_yield_from_iter,
     get_awaitable,
     get_aiter,
@@ -110,7 +115,6 @@ pub const Op = enum(u8) {
     import_name,
     import_from,
     import_star,
-    setup_annotations,
     load_assertion_error,
     /// Push the length of the top, for `match`.
     get_len,
@@ -125,7 +129,6 @@ pub const Op = enum(u8) {
     /// Pop the top and push the function's return of a value: `return_value` after cleanup.
     return_const,
     /// Store the top in the annotations dict under the name `arg`.
-    store_annotation,
     /// Call `__init_subclass__` and `__set_name__` hooks after a class is built.
     setup_class,
     /// A `with` block's normal exit: call `__exit__(None, None, None)` and drop the result.
@@ -145,7 +148,7 @@ pub const Op = enum(u8) {
 
     fn argOf(op: Op) bool {
         return switch (op) {
-            .nop, .pop_top, .binary_subscr, .store_subscr, .delete_subscr, .list_to_tuple, .get_iter, .load_build_class, .return_value, .yield_value, .get_yield_from_iter, .get_awaitable, .get_aiter, .get_anext, .reraise, .push_exc_info, .pop_except, .check_exc_match, .check_eg_match, .before_with, .before_async_with, .pop_block, .import_star, .setup_annotations, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .generator_check, .setup_class, .with_exit, .print_expr, .dict_merge => false,
+            .nop, .pop_top, .binary_subscr, .store_subscr, .delete_subscr, .list_to_tuple, .get_iter, .load_build_class, .return_value, .yield_value, .async_gen_wrap, .get_yield_from_iter, .get_awaitable, .get_aiter, .get_anext, .reraise, .push_exc_info, .pop_except, .check_exc_match, .check_eg_match, .before_with, .before_async_with, .pop_block, .import_star, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .generator_check, .setup_class, .with_exit, .print_expr, .dict_merge => false,
             else => true,
         };
     }
@@ -156,7 +159,7 @@ pub const Op = enum(u8) {
 
     pub fn isJump(op: Op) bool {
         return switch (op) {
-            .jump, .pop_jump_if_false, .pop_jump_if_true, .jump_if_false_or_pop, .jump_if_true_or_pop, .pop_jump_if_none, .pop_jump_if_not_none, .for_iter, .send, .setup_finally => true,
+            .jump, .pop_jump_if_false, .pop_jump_if_true, .pop_jump_if_none, .pop_jump_if_not_none, .for_iter, .send, .setup_finally => true,
             else => false,
         };
     }

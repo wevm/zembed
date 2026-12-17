@@ -17,6 +17,8 @@ pub const Limit = vm_mod.Limit;
 pub const Files = vm_mod.Files;
 pub const FileError = vm_mod.FileError;
 pub const Stat = vm_mod.Stat;
+pub const Host = vm_mod.Host;
+pub const Clock = vm_mod.Clock;
 pub const compiler = @import("compiler.zig");
 
 pub const InitError = error{ OutOfMemory, PreludeFailed };
@@ -36,6 +38,7 @@ pub const Machine = struct {
             .fuel = prelude_fuel,
             .files = options.files,
             .tools = options.tools,
+            .host = options.host,
             .stdin = options.stdin,
             .cwd = options.cwd,
             .argv = options.argv,
@@ -56,6 +59,7 @@ pub const Machine = struct {
     pub fn deinit(m: *Machine) void {
         m.vm.stdout.deinit(m.vm.gpa);
         m.vm.stderr.deinit(m.vm.gpa);
+        if (m.vm.ucd_table) |t| t.free(&m.vm);
     }
 
     /// Compile `source` as the `__main__` module. A syntax error reports when the run starts.
@@ -95,6 +99,28 @@ pub const Machine = struct {
     /// Run up to `slice` units of fuel.
     pub fn run(m: *Machine, slice: u64) Stop {
         return m.vm.run(slice);
+    }
+
+    /// A running frame, for a sampling profiler that reads the stack between slices.
+    pub const Site = struct { file: []const u8, name: []const u8, line: u32 };
+
+    /// Fill `out` with the running frames, innermost first, and return how many it holds.
+    /// The slices point into the heap and stay valid until the next `run`.
+    pub fn frames(m: *const Machine, out: []Site) usize {
+        var f = m.vm.roots.frame;
+        var n: usize = 0;
+        while (f != 0 and n < out.len) : (n += 1) {
+            const c = m.vm.codeOf(f);
+            out[n] = .{
+                .file = text.slice(&m.vm, m.vm.heap.field(c, vm_mod.C.filename).*),
+                .name = text.slice(&m.vm, m.vm.heap.field(c, vm_mod.C.qualname).*),
+                .line = m.vm.lineOf(f),
+            };
+            const back = m.vm.heap.field(f, vm_mod.F.back).*;
+            f = if (back == .none) 0 else back.asRef();
+        }
+        assert(n <= out.len);
+        return n;
     }
 
     pub fn stdout(m: *const Machine) []const u8 {

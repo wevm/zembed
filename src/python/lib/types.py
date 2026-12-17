@@ -62,6 +62,13 @@ def new_class(name, bases=(), kwds=None, exec_body=None):
 
 
 def coroutine(func):
+    if not callable(func):
+        raise TypeError("types.coroutine() expects a callable")
+    code = getattr(func, "__code__", None)
+    if type(func) is FunctionType and type(code) is CodeType and code.co_flags & 0x180 == 0:
+        # A generator function gains CO_ITERABLE_COROUTINE, so its generators await as they are.
+        if code.co_flags & 0x20:
+            func.__code__ = code.replace(co_flags=code.co_flags | 0x100)
     return func
 
 

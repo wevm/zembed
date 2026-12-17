@@ -47,7 +47,18 @@ const cmpops = [_]struct { []const u8, CmpOp }{
 pub fn binDunder(comptime op: BinOp, comptime reflected: bool) natives.Fn {
     return struct {
         fn f(vm: *Vm, a: Args) Err!Value {
-            if (a.count() != 2) return vm.typeError("expected 1 argument, got {d}", .{a.count() -| 1});
+            // `__pow__` takes an optional modulus, as `pow(base, exp, mod)` passes it.
+            if (op == .pow and a.count() == 3 and a.at(2) != .none) {
+                const x = if (reflected) a.at(1) else a.at(0);
+                const y = if (reflected) a.at(0) else a.at(1);
+                if (!num.isInt(vm, unboxed(vm, x)) or !num.isInt(vm, unboxed(vm, y))) return .not_implemented;
+                if (!num.isInt(vm, unboxed(vm, a.at(2)))) return .not_implemented;
+                return vm.preludeTail("_int_pow_mod", &.{ x, y, a.at(2) });
+            }
+            const max_args: usize = if (op == .pow) 3 else 2;
+            if (a.count() < 2 or a.count() > max_args) {
+                return vm.typeError("expected 1 argument, got {d}", .{a.count() -| 1});
+            }
             const x = if (reflected) a.at(1) else a.at(0);
             const y = if (reflected) a.at(0) else a.at(1);
             if (op == .mod and text.isStr(vm, x) and !reflected) return vm.preludeTail("_str_mod", &.{ x, y });
@@ -115,7 +126,7 @@ const float_ops = [_]BinOp{ .add, .sub, .mul, .truediv, .floordiv, .mod, .pow };
 const complex_ops = [_]BinOp{ .add, .sub, .mul, .truediv, .pow };
 
 pub const entries = [_]Entry{
-    .{ .owner = .{ .class = .int }, .name = "__new__", .func = intNew, .kind = .static },
+    .{ .owner = .{ .class = .int }, .name = "__new__", .func = intNew, .kind = .static, .min = 1 },
     .{ .owner = .{ .class = .int }, .name = "__repr__", .func = numRepr },
     .{ .owner = .{ .class = .int }, .name = "__hash__", .func = numHash },
     .{ .owner = .{ .class = .int }, .name = "__bool__", .func = numBool },
@@ -145,15 +156,15 @@ pub const entries = [_]Entry{
     .{ .owner = .{ .class = .int }, .name = "imag", .func = zero, .kind = .property },
     .{ .owner = .{ .class = .int }, .name = "numerator", .func = intInt, .kind = .property },
     .{ .owner = .{ .class = .int }, .name = "denominator", .func = one, .kind = .property },
-    .{ .owner = .{ .class = .bool }, .name = "__new__", .func = boolNew, .kind = .static },
+    .{ .owner = .{ .class = .bool }, .name = "__new__", .func = boolNew, .kind = .static, .min = 1 },
     .{ .owner = .{ .class = .bool }, .name = "__repr__", .func = numRepr },
-    .{ .owner = .{ .class = .bool }, .name = "__and__", .func = boolAnd },
-    .{ .owner = .{ .class = .bool }, .name = "__rand__", .func = boolAnd },
-    .{ .owner = .{ .class = .bool }, .name = "__or__", .func = boolOr },
-    .{ .owner = .{ .class = .bool }, .name = "__ror__", .func = boolOr },
-    .{ .owner = .{ .class = .bool }, .name = "__xor__", .func = boolXor },
-    .{ .owner = .{ .class = .bool }, .name = "__rxor__", .func = boolXor },
-    .{ .owner = .{ .class = .float }, .name = "__new__", .func = floatNew, .kind = .static },
+    .{ .owner = .{ .class = .bool }, .name = "__and__", .func = boolAnd, .min = 2 },
+    .{ .owner = .{ .class = .bool }, .name = "__rand__", .func = boolAnd, .min = 2 },
+    .{ .owner = .{ .class = .bool }, .name = "__or__", .func = boolOr, .min = 2 },
+    .{ .owner = .{ .class = .bool }, .name = "__ror__", .func = boolOr, .min = 2 },
+    .{ .owner = .{ .class = .bool }, .name = "__xor__", .func = boolXor, .min = 2 },
+    .{ .owner = .{ .class = .bool }, .name = "__rxor__", .func = boolXor, .min = 2 },
+    .{ .owner = .{ .class = .float }, .name = "__new__", .func = floatNew, .kind = .static, .min = 1 },
     .{ .owner = .{ .class = .float }, .name = "__repr__", .func = numRepr },
     .{ .owner = .{ .class = .float }, .name = "__hash__", .func = numHash },
     .{ .owner = .{ .class = .float }, .name = "__bool__", .func = numBool },
@@ -175,14 +186,14 @@ pub const entries = [_]Entry{
     .{ .owner = .{ .class = .float }, .name = "hex", .func = floatHex },
     .{ .owner = .{ .class = .float }, .name = "real", .func = numFloat, .kind = .property },
     .{ .owner = .{ .class = .float }, .name = "imag", .func = zeroFloat, .kind = .property },
-    .{ .owner = .{ .class = .complex }, .name = "__new__", .func = complexNew, .kind = .static },
+    .{ .owner = .{ .class = .complex }, .name = "__new__", .func = complexNew, .kind = .static, .min = 1 },
     .{ .owner = .{ .class = .complex }, .name = "__repr__", .func = numRepr },
     .{ .owner = .{ .class = .complex }, .name = "__hash__", .func = numHash },
     .{ .owner = .{ .class = .complex }, .name = "__bool__", .func = numBool },
     .{ .owner = .{ .class = .complex }, .name = "__abs__", .func = numAbs },
     .{ .owner = .{ .class = .complex }, .name = "__neg__", .func = numNeg },
     .{ .owner = .{ .class = .complex }, .name = "__pos__", .func = numPos },
-    .{ .owner = .{ .class = .complex }, .name = "__format__", .func = complexFormat },
+    .{ .owner = .{ .class = .complex }, .name = "__format__", .func = complexFormat, .min = 2 },
     .{ .owner = .{ .class = .complex }, .name = "conjugate", .func = complexConjugate },
     .{ .owner = .{ .class = .complex }, .name = "real", .func = complexReal, .kind = .property },
     .{ .owner = .{ .class = .complex }, .name = "imag", .func = complexImag, .kind = .property },
@@ -234,7 +245,9 @@ fn alwaysTrue(vm: *Vm, a: Args) Err!Value {
 pub fn boxAs(vm: *Vm, cls: u32, v: Value) Err!Value {
     const c = object.classOf(vm, v);
     if (c == cls) return v;
+    // The second slot holds the subclass instance's `__dict__`, made on its first attribute.
     const b = try vm.heap.allocValues(.boxed, cls, 2, .none);
+    vm.heap.header(b).flags |= heap_mod.has_dict;
     vm.heap.field(b, 0).* = v;
     return .ref(b);
 }
@@ -735,7 +748,7 @@ fn floatHex(vm: *Vm, a: Args) Err!Value {
 // complex
 
 fn complexNew(vm: *Vm, a: Args) Err!Value {
-    _ = try clsArg(vm, a, .complex);
+    const cls = try clsArg(vm, a, .complex);
     var re: Value = if (a.count() > 1) a.at(1) else .empty;
     var im: Value = if (a.count() > 2) a.at(2) else .empty;
     for (a.names, a.kw) |k, v| {
@@ -743,6 +756,12 @@ fn complexNew(vm: *Vm, a: Args) Err!Value {
         if (std.mem.eql(u8, key, "real")) re = v else if (std.mem.eql(u8, key, "imag")) im = v else return vm.typeError("complex() got an unexpected keyword argument '{s}'", .{key});
     }
     if (re == .empty and im == .empty) return ops.newComplex(vm, 0, 0);
+    // Two floats build an exact complex here, which ends the prelude's own `complex(x, 0.0)`.
+    if (re.isFloat() and (im == .empty or im.isFloat())) {
+        assert(re != .empty);
+        const z = try ops.newComplex(vm, re.asFloat(), if (im == .empty) 0 else im.asFloat());
+        return boxAs(vm, cls, z);
+    }
     return vm.preludeTail("_complex_new", &.{ a.at(0), if (re == .empty) Value.none else re, if (im == .empty) Value.none else im, .boolean(re != .empty), .boolean(im != .empty) });
 }
 

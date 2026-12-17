@@ -2,6 +2,11 @@
 //! scratch arena for one source and never reach the heap.
 const std = @import("std");
 
+/// The rest of a node's source position after its `line`: CPython's `col_offset`,
+/// `end_lineno` and `end_col_offset`, with columns as UTF-8 byte offsets within their line.
+/// Nodes the compiler builds keep zeros, which no source position has as an end line.
+pub const Span = struct { col: u32 = 0, end_line: u32 = 0, end_col: u32 = 0 };
+
 pub const BinOp = enum { add, sub, mul, matmul, div, floordiv, mod, pow, lshift, rshift, bitor, bitxor, bitand };
 pub const UnaryOp = enum { neg, pos, invert, not };
 pub const CmpOp = enum { lt, le, gt, ge, eq, ne, is, is_not, in, not_in };
@@ -30,9 +35,16 @@ pub const Keyword = struct {
     /// Null for `**mapping`.
     name: ?[]const u8,
     value: *Expr,
+    line: u32 = 0,
+    span: Span = .{},
 };
 
-pub const Arg = struct { name: []const u8, annotation: ?*Expr = null, line: u32 = 0 };
+pub const Arg = struct {
+    name: []const u8,
+    annotation: ?*Expr = null,
+    line: u32 = 0,
+    span: Span = .{},
+};
 
 pub const Arguments = struct {
     posonly: []Arg = &.{},
@@ -47,16 +59,41 @@ pub const Arguments = struct {
 };
 
 pub const FString = union(enum) {
-    literal: []const u8,
-    field: struct { value: *Expr, conversion: u8, spec: ?*Expr, debug: []const u8 },
+    literal: Literal,
+    field: Field,
+
+    /// Decoded text, with the position CPython gives the constant that holds it.
+    pub const Literal = struct { text: []const u8, line: u32 = 0, span: Span = .{} };
+
+    /// `source` is the expression's text, which a t-string's interpolation keeps. The
+    /// position runs from the field's `{` through its `}`. The text of a `{x=}` field is in
+    /// the literal before it.
+    pub const Field = struct {
+        value: *Expr,
+        conversion: u8,
+        spec: ?*Expr,
+        source: []const u8 = "",
+        line: u32 = 0,
+        span: Span = .{},
+    };
 };
 
 pub const Expr = struct {
     line: u32,
+    span: Span = .{},
+    /// The source wrapped the expression in parentheses, which makes an annotated target
+    /// not simple. A node that starts with it starts at the outermost `(`.
+    parens: bool = false,
+    paren_line: u32 = 0,
+    paren_col: u32 = 0,
+    /// A string constant whose first literal has a `u` prefix, CPython's `kind='u'`.
+    u_kind: bool = false,
     kind: union(enum) {
         name: []const u8,
         constant: Constant,
         joined: []FString,
+        /// A t-string (PEP 750), which the compiler lowers to a call of `__template__`.
+        template: []FString,
         binop: struct { op: BinOp, left: *Expr, right: *Expr },
         unary: struct { op: UnaryOp, operand: *Expr },
         boolop: struct { is_and: bool, values: []*Expr },
@@ -86,12 +123,37 @@ pub const Expr = struct {
     pub const Comp = struct { elt: *Expr, generators: []Comprehension };
 };
 
-pub const Alias = struct { name: []const u8, asname: ?[]const u8 };
+pub const Alias = struct {
+    name: []const u8,
+    asname: ?[]const u8,
+    line: u32 = 0,
+    span: Span = .{},
+};
 pub const WithItem = struct { context: *Expr, vars: ?*Expr };
-pub const Handler = struct { type: ?*Expr, name: ?[]const u8, body: []*Stmt, line: u32 };
+pub const Handler = struct {
+    type: ?*Expr,
+    name: ?[]const u8,
+    body: []*Stmt,
+    line: u32,
+    span: Span = .{},
+};
+
+/// One parameter of a type parameter list (PEP 695).
+pub const TypeParam = struct {
+    name: []const u8,
+    kind: Kind,
+    /// A bound, or a tuple of constraints, for a type variable.
+    bound: ?*Expr = null,
+    default: ?*Expr = null,
+    line: u32,
+    span: Span = .{},
+
+    pub const Kind = enum { typevar, typevartuple, paramspec };
+};
 
 pub const Pattern = struct {
     line: u32,
+    span: Span = .{},
     kind: union(enum) {
         value: *Expr,
         singleton: Constant,
@@ -110,6 +172,9 @@ pub const Case = struct { pattern: *Pattern, guard: ?*Expr, body: []*Stmt };
 
 pub const Stmt = struct {
     line: u32,
+    span: Span = .{},
+    /// A `lazy import` or `lazy from` statement (PEP 810).
+    lazy: bool = false,
     kind: union(enum) {
         expr: *Expr,
         assign: struct { targets: []*Expr, value: *Expr },
@@ -122,7 +187,11 @@ pub const Stmt = struct {
             keywords: []Keyword,
             body: []*Stmt,
             decorators: []*Expr,
+            /// Kept only by a tree for `ast`. The parser lowers a list for the compiler.
+            type_params: []TypeParam = &.{},
         },
+        /// `type X = value`, which binds the name to None, as the lowering does today.
+        type_alias: struct { name: *Expr, params: []TypeParam, value: *Expr },
         @"return": ?*Expr,
         delete: []*Expr,
         pass,
@@ -155,6 +224,8 @@ pub const Stmt = struct {
         decorators: []*Expr,
         returns: ?*Expr,
         is_async: bool,
+        /// Kept only by a tree for `ast`. The parser lowers a list for the compiler.
+        type_params: []TypeParam = &.{},
     };
 };
 

@@ -78,10 +78,11 @@ pub fn prepare(vm: *Vm, callee: Value, self: Value, args: []const Value, kwargs:
     if (!kwargs.isRef() or vm.heap.kind(kwargs.asRef()) != .dict) {
         return vm.typeError("argument after ** must be a mapping, not {s}", .{object.typeName(vm, kwargs)});
     }
-    var names: [256]Value = undefined;
-    var values: [256]Value = undefined;
+    var names_buf: [256]Value = undefined;
+    var values_buf: [256]Value = undefined;
     const n = coll.dictLen(vm, kwargs.asRef());
-    if (n > names.len) return vm.raiseMsg(.ValueError, "too many keyword arguments");
+    const names = try scratch(vm, &names_buf, n);
+    const values = try scratch(vm, &values_buf, n);
     var i: u32 = 0;
     var it = coll.DictIter.init(vm, kwargs.asRef());
     while (it.next(vm)) |entry| {
@@ -91,6 +92,26 @@ pub fn prepare(vm: *Vm, callee: Value, self: Value, args: []const Value, kwargs:
         i += 1;
     }
     return prepareWith(vm, callee, self, .{ .pos = args, .names = names[0..i], .kw = values[0..i] });
+}
+
+/// `self` followed by `pos`, in `buf` when it fits, else in a fresh tuple's items. A heap
+/// slice stays put until the instruction ends, since a failed allocation retries it whole.
+pub fn prepend(vm: *Vm, buf: []Value, self: Value, pos: []const Value) Err![]const Value {
+    assert(self != .empty);
+    const out = try scratch(vm, buf, @intCast(pos.len + 1));
+    out[0] = self;
+    @memcpy(out[1..], pos);
+    assert(out.len == pos.len + 1);
+    return out;
+}
+
+/// `n` slots, in `buf` when they fit, else in a fresh tuple's items.
+pub fn scratch(vm: *Vm, buf: []Value, n: u32) Err![]Value {
+    if (n <= buf.len) return buf[0..n];
+    const t = try vm.heap.allocValues(.tuple, vm.class(.tuple), n, .none);
+    const out = vm.heap.values(t);
+    assert(out.len == n);
+    return out;
 }
 
 pub fn prepareWith(vm: *Vm, callee: Value, self: Value, a: Args) Err!Outcome {
@@ -104,10 +125,8 @@ pub fn prepareWith(vm: *Vm, callee: Value, self: Value, a: Args) Err!Outcome {
             if (self != .empty) {
                 // A bound method called with a receiver: the receiver becomes the first argument.
                 var buf: [64]Value = undefined;
-                if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
-                buf[0] = self;
-                @memcpy(buf[1 .. a.pos.len + 1], a.pos);
-                return prepareWith(vm, f, bound, .{ .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw });
+                const pos = try prepend(vm, &buf, self, a.pos);
+                return prepareWith(vm, f, bound, .{ .pos = pos, .names = a.names, .kw = a.kw });
             }
             return prepareWith(vm, f, bound, a);
         },
@@ -118,10 +137,8 @@ pub fn prepareWith(vm: *Vm, callee: Value, self: Value, a: Args) Err!Outcome {
             if (bound != .empty) {
                 if (self != .empty) {
                     var buf: [64]Value = undefined;
-                    if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
-                    buf[0] = self;
-                    @memcpy(buf[1 .. a.pos.len + 1], a.pos);
-                    args = .{ .self = bound, .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw };
+                    const pos = try prepend(vm, &buf, self, a.pos);
+                    args = .{ .self = bound, .pos = pos, .names = a.names, .kw = a.kw };
                     return .{ .value = try natives.call(vm, index, args) };
                 }
                 args.self = bound;
@@ -134,10 +151,8 @@ pub fn prepareWith(vm: *Vm, callee: Value, self: Value, a: Args) Err!Outcome {
             const method = try object.lookupSpecial(vm, callee, vm.name(.__call__)) orelse return notCallable(vm, callee);
             if (self != .empty) {
                 var buf: [64]Value = undefined;
-                if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
-                buf[0] = self;
-                @memcpy(buf[1 .. a.pos.len + 1], a.pos);
-                return prepareWith(vm, method, .empty, .{ .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw });
+                const pos = try prepend(vm, &buf, self, a.pos);
+                return prepareWith(vm, method, .empty, .{ .pos = pos, .names = a.names, .kw = a.kw });
             }
             return prepareWith(vm, method, .empty, a);
         },
@@ -157,10 +172,8 @@ fn callClass(vm: *Vm, cls: u32, self: Value, a: Args) Err!Outcome {
     assert(self == .empty or true);
     if (self != .empty) {
         var buf: [64]Value = undefined;
-        if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
-        buf[0] = self;
-        @memcpy(buf[1 .. a.pos.len + 1], a.pos);
-        return callClass(vm, cls, .empty, .{ .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw });
+        const pos = try prepend(vm, &buf, self, a.pos);
+        return callClass(vm, cls, .empty, .{ .pos = pos, .names = a.names, .kw = a.kw });
     }
     return callClassInner(vm, cls, a, true);
 }
@@ -174,10 +187,8 @@ fn callClassInner(vm: *Vm, cls: u32, a: Args, use_meta: bool) Err!Outcome {
         const custom = try object.lookupClass(vm, meta, vm.name(.__call__));
         if (custom) |m| if (m.isRef() and vm.heap.kind(m.asRef()) == .function) {
             var buf: [64]Value = undefined;
-            if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
-            buf[0] = .ref(cls);
-            @memcpy(buf[1 .. a.pos.len + 1], a.pos);
-            return prepareWith(vm, m, .empty, .{ .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw });
+            const pos = try prepend(vm, &buf, .ref(cls), a.pos);
+            return prepareWith(vm, m, .empty, .{ .pos = pos, .names = a.names, .kw = a.kw });
         };
     }
     const new = try object.lookupClass(vm, cls, vm.name(.__new__)) orelse return vm.raiseMsg(.TypeError, "cannot create instances");
@@ -312,11 +323,12 @@ fn bind(vm: *Vm, func: u32, c: u32, frame: u32, self: Value, a0: Args) Err!void 
     for (0..take) |i| locals[i] = a.at(i);
     var slot = argcount + kwonly;
     if (flags & code.flags.varargs != 0) {
-        var extra: [256]Value = undefined;
         const n = npos -| argcount;
-        if (n > extra.len) return vm.raiseMsg(.ValueError, "too many arguments");
-        for (0..n) |i| extra[i] = a.at(argcount + i);
-        const t = try object.newTuple(vm, extra[0..n]);
+        const t: Value = if (n == 0) try object.newTuple(vm, &.{}) else blk: {
+            const r = try vm.heap.allocValues(.tuple, vm.class(.tuple), n, .none);
+            for (vm.heap.values(r), 0..) |*slot_v, i| slot_v.* = a.at(argcount + i);
+            break :blk .ref(r);
+        };
         vm.heap.values(frame)[base + slot] = t;
         slot += 1;
     } else if (npos > argcount) {
@@ -421,6 +433,11 @@ fn tooMany(vm: *Vm, func: u32, c: u32, given: u32) Err {
 }
 
 fn makeCells(vm: *Vm, func: u32, c: u32, frame: u32) Err!void {
+    return fillCells(vm, c, frame, vm.heap.field(func, Fn.closure).*);
+}
+
+/// Creates the frame's cells for `c`'s cell variables and stores the closure's cells after them.
+pub fn fillCells(vm: *Vm, c: u32, frame: u32, closure: Value) Err!void {
     const cells = vm.heap.field(c, C.cellvars).asRef();
     const ncells = object.tupleLen(vm, cells);
     const cbase = vm.cellsBase(c);
@@ -441,7 +458,6 @@ fn makeCells(vm: *Vm, func: u32, c: u32, frame: u32) Err!void {
             vm.heap.values(frame)[cbase + i] = .ref(cell);
         }
     }
-    const closure = vm.heap.field(func, Fn.closure).*;
     if (closure != .none) {
         const items = object.tupleItems(vm, closure.asRef());
         for (items, 0..) |cell, i| vm.heap.values(frame)[cbase + ncells + i] = cell;

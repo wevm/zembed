@@ -12,6 +12,9 @@ const Allocator = std.mem.Allocator;
 
 /// A core built without Python links `src/python/none.zig`, and installation refuses `py`.
 pub const available = !@hasDecl(python, "unavailable");
+/// The machine's clocks and entropy, which a build with Python resolves.
+pub const Clock = python.Clock;
+pub const Host = python.Host;
 
 pub const Error = error{ OutOfMemory, Limit, Closed };
 
@@ -39,6 +42,9 @@ pub const Invocation = struct {
     time: i64 = 0,
     /// Runs between slices and returns false to stop the run.
     between: ?Between = null,
+    /// The clocks and entropy `time`, `os.urandom` and `random` read, or none for a machine
+    /// whose wall clock reads zero.
+    host: ?Host = null,
 };
 
 pub const Between = struct {
@@ -65,8 +71,11 @@ pub fn run(gpa: Allocator, invocation: Invocation) Error!Execution {
     assert(invocation.fuel > 0);
     if (invocation.memory < min_heap) return error.Limit;
     const heap_len: usize = @intCast(@min(invocation.memory, max_heap));
-    const memory = try gpa.alignedAlloc(u8, .@"8", heap_len);
-    defer gpa.free(memory);
+    // A raw allocation reserves the heap without the safe modes' fill, so a run touches
+    // only the pages it uses.
+    const memory_ptr = gpa.rawAlloc(heap_len, .@"8", @returnAddress()) orelse return error.OutOfMemory;
+    const memory: []align(8) u8 = @alignCast(memory_ptr[0..heap_len]);
+    defer gpa.rawFree(memory, .@"8", @returnAddress());
     const marks = try gpa.alloc(u32, mark_slots);
     defer gpa.free(marks);
     var bridge: Bridge = .{ .tree = invocation.tree, .access = invocation.access, .time = invocation.time };
@@ -86,6 +95,7 @@ pub fn run(gpa: Allocator, invocation: Invocation) Error!Execution {
         .stdin = invocation.stdin,
         .cwd = invocation.access.cwd,
         .argv = argv[0 .. 1 + extra],
+        .host = invocation.host,
     }) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
         error.PreludeFailed => error.Limit,

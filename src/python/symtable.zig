@@ -18,6 +18,8 @@ const def_global: u8 = 4;
 const def_nonlocal: u8 = 8;
 const use: u8 = 16;
 const def_annot: u8 = 32;
+/// An iteration variable of a comprehension, which `:=` may not rebind.
+const def_iter: u8 = 64;
 
 pub const Scope = struct {
     kind: Kind,
@@ -37,6 +39,14 @@ pub const Scope = struct {
     needs_class: bool = false,
     /// A class body whose methods need its `__class__` cell.
     class_cell: bool = false,
+    /// The `__annotate__` scope that evaluates a function's, a module's or a class's
+    /// annotations when read (PEP 649).
+    annotate: ?*Scope = null,
+    /// An annotation scope of a class body, which reads class-level names through the
+    /// class's `__classdict__` cell before the globals.
+    class_annotate: bool = false,
+    /// A class body whose annotation scope needs its `__classdict__` cell.
+    classdict_cell: bool = false,
     line: u32 = 0,
 
     pub fn binding(s: *const Scope, name: []const u8) Binding {
@@ -136,11 +146,49 @@ pub const Table = struct {
     fn defaults(t: *Table, args: *const ast.Arguments) Error!void {
         for (args.defaults) |d| try t.expr(d);
         for (args.kw_defaults) |d| if (d) |e| try t.expr(e);
-        for (args.posonly) |a| if (a.annotation) |e| try t.expr(e);
-        for (args.args) |a| if (a.annotation) |e| try t.expr(e);
-        for (args.kwonly) |a| if (a.annotation) |e| try t.expr(e);
-        if (args.vararg) |a| if (a.annotation) |e| try t.expr(e);
-        if (args.kwarg) |a| if (a.annotation) |e| try t.expr(e);
+    }
+
+    /// Opens the scope of a function's `__annotate__`, or returns null when nothing is annotated.
+    fn annotate(t: *Table, key: usize, args: *const ast.Arguments, returns: ?*ast.Expr, line: u32) Error!?*Scope {
+        const groups = [_][]const ast.Arg{ args.posonly, args.args, args.kwonly };
+        var any = returns != null;
+        for (groups) |g| for (g) |a| if (a.annotation != null) {
+            any = true;
+        };
+        for ([_]?ast.Arg{ args.vararg, args.kwarg }) |m| if (m) |a| if (a.annotation != null) {
+            any = true;
+        };
+        if (!any) return null;
+        // A statement's address is 8-aligned, so the next byte is a key no other scope uses.
+        const s = try t.open(.function, "__annotate__", key + 1, line);
+        const saved = t.current;
+        t.current = s;
+        defer t.current = saved;
+        try t.add("format", def_param, line);
+        for (groups) |g| for (g) |a| if (a.annotation) |e| try t.expr(e);
+        for ([_]?ast.Arg{ args.vararg, args.kwarg }) |m| if (m) |a| if (a.annotation) |e| try t.expr(e);
+        if (returns) |r| try t.expr(r);
+        assert(s.kind == .function);
+        return s;
+    }
+
+    /// Visit a module's or class's annotation in the body's `__annotate__` scope, opened on the
+    /// first annotation.
+    fn bodyAnnotation(t: *Table, e: *ast.Expr, line: u32) Error!void {
+        const owner = t.current;
+        const s = owner.annotate orelse blk: {
+            // A scope's address is 8-aligned, so the next byte is a key no other scope uses.
+            const opened = try t.open(.function, "__annotate__", @intFromPtr(owner) + 1, line);
+            opened.class_annotate = owner.kind == .class;
+            owner.annotate = opened;
+            t.current = opened;
+            try t.add("format", def_param, line);
+            break :blk opened;
+        };
+        t.current = s;
+        defer t.current = owner;
+        try t.expr(e);
+        assert(s.kind == .function);
     }
 
     fn body(t: *Table, s: *Scope, list: []*ast.Stmt) Error!void {
@@ -169,13 +217,14 @@ pub const Table = struct {
             .ann_assign => |a| {
                 if (a.value) |v| try t.expr(v);
                 if (a.simple and a.target.kind == .name) {
-                    if (t.current.kind == .module or t.current.kind == .class) try t.expr(a.annotation);
+                    if (t.current.kind == .module or t.current.kind == .class) try t.bodyAnnotation(a.annotation, s.line);
                     if (a.value != null) try t.store(a.target) else try t.add(a.target.kind.name, def_annot, s.line);
                 } else {
                     try t.expr(a.annotation);
                     try t.store(a.target);
                 }
             },
+            .type_alias => |a| try t.store(a.name),
             .function => |f| try t.functionDef(@intFromPtr(s), f, s.line),
             .class => |c| try t.classDef(s, c),
             .@"return" => |v| if (v) |e| try t.expr(e),
@@ -256,8 +305,9 @@ pub const Table = struct {
 
     fn functionDef(t: *Table, key: usize, f: ast.Stmt.Function, line: u32) Error!void {
         for (f.decorators) |d| try t.expr(d);
-        if (f.returns) |r| try t.expr(r);
+        const ann = try t.annotate(key, f.args, f.returns, line);
         const s = try t.function(key, f.name, f.args, line, .function);
+        s.annotate = ann;
         s.coroutine = f.is_async;
         try t.add(f.name, def_local, line);
         try t.body(s, f.body);
@@ -296,6 +346,17 @@ pub const Table = struct {
         }
     }
 
+    /// Visits the replacement fields of an f-string or a t-string.
+    fn fields(t: *Table, parts: []const ast.FString) Error!void {
+        for (parts) |part| switch (part) {
+            .literal => {},
+            .field => |f| {
+                try t.expr(f.value);
+                if (f.spec) |s| try t.expr(s);
+            },
+        };
+    }
+
     fn store(t: *Table, e: *ast.Expr) Error!void {
         switch (e.kind) {
             .name => |n| try t.add(n, def_local, e.line),
@@ -318,13 +379,12 @@ pub const Table = struct {
                 if (std.mem.eql(u8, n, "__class__") and t.current.kind != .class) t.current.needs_class = true;
             },
             .constant => {},
-            .joined => |parts| for (parts) |part| switch (part) {
-                .literal => {},
-                .field => |f| {
-                    try t.expr(f.value);
-                    if (f.spec) |s| try t.expr(s);
-                },
+            .template => |parts| {
+                // The compiler lowers a t-string to a call of `__template__`.
+                try t.add("__template__", use, e.line);
+                try t.fields(parts);
             },
+            .joined => |parts| try t.fields(parts),
             .binop => |b| {
                 try t.expr(b.left);
                 try t.expr(b.right);
@@ -372,6 +432,12 @@ pub const Table = struct {
             },
             .named => |n| {
                 try t.expr(n.value);
+                var inside = t.current;
+                while (inside.kind == .comprehension) : (inside = inside.parent.?) {
+                    if ((inside.flags.get(n.target) orelse 0) & def_iter != 0) {
+                        return t.fail(try t.gpa.print("assignment expression cannot rebind comprehension iteration variable '{s}'", .{n.target}), e.line);
+                    }
+                }
                 // An assignment expression in a comprehension binds in the enclosing function.
                 var s = t.current;
                 while (s.kind == .comprehension) s = s.parent.?;
@@ -396,7 +462,11 @@ pub const Table = struct {
                 t.markGenerator(e.line);
                 try t.expr(v);
             },
-            .await => |v| try t.expr(v),
+            .await => |v| {
+                // An await makes its comprehension asynchronous, as in CPython's symtable.
+                if (t.current.kind == .comprehension) t.current.coroutine = true;
+                try t.expr(v);
+            },
         }
     }
 
@@ -422,10 +492,26 @@ pub const Table = struct {
         for (gens, 0..) |g, i| {
             if (i != 0) try t.expr(g.iter);
             try t.store(g.target);
+            try t.markIter(g.target);
             for (g.ifs) |cond| try t.expr(cond);
             if (g.is_async) s.coroutine = true;
         }
         for (elts) |x| try t.expr(x);
+        // Awaiting an inner list, set or dict comprehension suspends the outer one too.
+        if (s.coroutine and !s.generator and saved.kind == .comprehension) saved.coroutine = true;
+    }
+
+    fn markIter(t: *Table, target: *ast.Expr) Error!void {
+        switch (target.kind) {
+            .name => |n| {
+                const entry = try t.current.flags.getOrPut(t.gpa, n);
+                assert(entry.found_existing);
+                entry.value_ptr.* |= def_iter;
+            },
+            .tuple, .list => |items| for (items) |item| try t.markIter(item),
+            .starred => |inner| try t.markIter(inner),
+            else => {},
+        }
     }
 
     // Resolve `s` given the names its enclosing functions bind, and return its free names.
@@ -457,7 +543,9 @@ pub const Table = struct {
                 try s.bindings.put(t.gpa, "__class__", .free);
             };
         }
+        if (s.class_annotate) try s.bindings.put(t.gpa, "__classdict__", .free);
         if (s.kind == .class) try inner.append(t.gpa, "__class__");
+        if (s.kind == .class) try inner.append(t.gpa, "__classdict__");
         for (s.children.items) |child| {
             try t.analyze(child, inner.items);
             try t.adopt(s, child);
@@ -473,6 +561,11 @@ pub const Table = struct {
             const current = s.bindings.get(name);
             if (s.kind == .class and std.mem.eql(u8, name, "__class__")) {
                 s.class_cell = true;
+                if (!contains(s.cellvars.items, name)) try s.cellvars.append(t.gpa, name);
+                continue;
+            }
+            if (s.kind == .class and std.mem.eql(u8, name, "__classdict__")) {
+                s.classdict_cell = true;
                 if (!contains(s.cellvars.items, name)) try s.cellvars.append(t.gpa, name);
                 continue;
             }

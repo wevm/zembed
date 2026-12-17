@@ -148,10 +148,7 @@ def nextafter(x, y, *, steps=None):
 
 
 def hypot(*coords):
-    r = 0.0
-    for c in coords:
-        r = _native.math2(3, r, _f(c))
-    return r
+    return _native.math_norm([_f(c) for c in coords])
 
 
 def dist(p, q):
@@ -159,7 +156,7 @@ def dist(p, q):
     q = tuple(q)
     if len(p) != len(q):
         raise ValueError("both points must have the same number of dimensions")
-    return hypot(*[_f(a) - _f(b) for a, b in zip(p, q)])
+    return _native.math_norm([_f(a) - _f(b) for a, b in zip(p, q)])
 
 
 def fabs(x):
@@ -438,4 +435,4 @@ def sumprod(p, q):
 
 
 def fma(x, y, z):
-    return _f(x) * _f(y) + _f(z)
+    return _native.math_fma(_f(x), _f(y), _f(z))

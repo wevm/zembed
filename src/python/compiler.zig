@@ -5,9 +5,11 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const ast = @import("ast.zig");
+const typeparams = @import("typeparams.zig");
 const code = @import("code.zig");
 const symtable = @import("symtable.zig");
 const parser_mod = @import("parser.zig");
+const astencode = @import("astencode.zig");
 
 const Allocator = std.mem.Allocator;
 const Op = code.Op;
@@ -65,6 +67,169 @@ pub fn compileModule(gpa: Allocator, source: []const u8, failure: *Failure) Erro
     return compileTree(gpa, tree, failure);
 }
 
+/// Compiles a module for `compile(..., "single")`: each top-level expression statement passes
+/// its value to `sys.displayhook`, as an interactive prompt does.
+pub fn compileInteractive(gpa: Allocator, source: []const u8, failure: *Failure) Error!*Unit {
+    try checkEncoding(gpa, source, failure);
+    var p = parser_mod.Parser.init(gpa, source) catch |err| return fromParser(err, null, failure);
+    const tree = p.module() catch |err| return fromParser(err, &p, failure);
+    singleStatement(&p, tree.body) catch |err| return fromParser(err, &p, failure);
+    try displayHooks(gpa, tree);
+    return compileTree(gpa, tree, failure);
+}
+
+/// Refuses a "single" source that holds more than one logical line, as CPython's parser does.
+/// Statements after the first must follow a `;` of the same line, and none may follow a
+/// compound statement.
+fn singleStatement(p: *parser_mod.Parser, body: []const *Stmt) parser_mod.Error!void {
+    const source = p.lex.src;
+    assert(source.len <= std.math.maxInt(u32));
+    for (body[@min(body.len, 1)..], 1..) |s, i| {
+        const before = body[i - 1];
+        assert(s.line >= before.line);
+        const compound = switch (before.kind) {
+            .function, .class, .@"if", .@"while", .@"for", .with, .@"try", .match => true,
+            else => false,
+        };
+        if (compound) return singleFail(p, "invalid syntax", s.line);
+        const from = lineOffset(source, before.span.end_line) + before.span.end_col;
+        const to = lineOffset(source, s.line) + s.span.col;
+        if (from > to or std.mem.indexOfScalar(u8, source[from..to], ';') == null) {
+            const message = "multiple statements found while compiling a single statement";
+            return singleFail(p, message, body[0].line);
+        }
+    }
+}
+
+fn singleFail(p: *parser_mod.Parser, message: []const u8, line: u32) parser_mod.Error {
+    assert(message.len > 0);
+    assert(line >= 1);
+    p.lex.message = message;
+    p.lex.error_line = line;
+    return error.SyntaxError;
+}
+
+/// The byte offset in `source` where line `line`, counted from 1, starts.
+fn lineOffset(source: []const u8, line: u32) u32 {
+    assert(line >= 1);
+    var seen: u32 = 1;
+    var i: u32 = 0;
+    while (seen < line and i < source.len) : (i += 1) {
+        if (source[i] == '\n') seen += 1;
+    }
+    assert(i <= source.len);
+    return i;
+}
+
+/// Passes the value of each top-level expression statement to `sys.displayhook`.
+fn displayHooks(gpa: Allocator, tree: ast.Module) Error!void {
+    for (tree.body) |s| switch (s.kind) {
+        .expr => |e| {
+            const import = try newExpr(gpa, e.line, .{ .name = "__import__" });
+            const sys = try newExpr(gpa, e.line, .{ .constant = .{ .str = "sys" } });
+            const module = try newExpr(gpa, e.line, .{ .call = .{ .func = import, .args = try gpa.dupe(*Expr, &.{sys}), .keywords = &.{} } });
+            const hook = try newExpr(gpa, e.line, .{ .attribute = .{ .value = module, .name = "displayhook" } });
+            s.kind = .{ .expr = try newExpr(gpa, e.line, .{ .call = .{ .func = hook, .args = try gpa.dupe(*Expr, &.{e}), .keywords = &.{} } }) };
+        },
+        else => {},
+    };
+}
+
+/// The modes of `compile` with `PyCF_ONLY_AST`.
+pub const AstMode = enum { exec, eval, single, func_type };
+
+/// Parses `source` into the tree `ast.parse` returns, which keeps what the compiler's tree
+/// lowers. An eval source keeps its leading spaces, which CPython's parser refuses.
+pub fn parseForAst(gpa: Allocator, source: []const u8, mode: AstMode, failure: *Failure) Error!astencode.Root {
+    try checkEncoding(gpa, source, failure);
+    var p = parser_mod.Parser.init(gpa, source) catch |err| return fromParser(err, null, failure);
+    p.ast_mode = true;
+    return parseRoot(&p, mode) catch |err| return fromParser(err, &p, failure);
+}
+
+fn parseRoot(p: *parser_mod.Parser, mode: AstMode) parser_mod.Error!astencode.Root {
+    switch (mode) {
+        .exec => return .{ .module = (try p.module()).body },
+        .single => {
+            const body = (try p.module()).body;
+            try singleStatement(p, body);
+            return .{ .interactive = body };
+        },
+        .eval, .func_type => {},
+    }
+    while (p.tok.kind == .newline) p.tok = try p.lex.next();
+    if (p.tok.kind == .indent) {
+        p.lex.message = "unexpected indent";
+        p.lex.error_line = p.tok.line;
+        return error.IndentationError;
+    }
+    const root: astencode.Root = if (mode == .eval)
+        .{ .expression = try p.starExpressions() }
+    else
+        try p.funcType();
+    while (p.tok.kind == .newline) p.tok = try p.lex.next();
+    if (p.tok.kind != .end) {
+        if (p.lex.message.len == 0) {
+            p.lex.message = "invalid syntax";
+            p.lex.error_line = p.tok.line;
+        }
+        return error.SyntaxError;
+    }
+    return root;
+}
+
+/// Compiles a tree that `ast` built, which `astdecode.zig` read from its program.
+pub fn compileRoot(gpa: Allocator, root: astencode.Root, failure: *Failure) Error!*Unit {
+    switch (root) {
+        .module => |body| return compileTree(gpa, .{ .body = body }, failure),
+        .interactive => |body| {
+            const tree: ast.Module = .{ .body = body };
+            try displayHooks(gpa, tree);
+            return compileTree(gpa, tree, failure);
+        },
+        .expression => |e| {
+            const s = try gpa.create(Stmt);
+            s.* = .{ .line = e.line, .kind = .{ .expr = e } };
+            const tree: ast.Module = .{ .body = try gpa.dupe(*Stmt, &.{s}) };
+            return compileTreeAs(gpa, tree, failure, e);
+        },
+        .func_type => unreachable,
+    }
+}
+
+fn newExpr(gpa: Allocator, line: u32, kind: @FieldType(Expr, "kind")) Error!*Expr {
+    const e = try gpa.create(Expr);
+    e.* = .{ .line = line, .kind = kind };
+    return e;
+}
+
+/// A t-string (PEP 750) as `__template__(part, ...)`: each literal a str, each field a tuple
+/// of its value, its source text, its conversion or None, and its formatted spec.
+fn lowerTemplate(gpa: Allocator, e: *const Expr, parts: []const ast.FString) Error!*Expr {
+    assert(e.kind == .template);
+    var args: std.ArrayList(*Expr) = .empty;
+    for (parts) |part| switch (part) {
+        .literal => |l| try args.append(gpa, try newExpr(gpa, e.line, .{ .constant = .{ .str = l.text } })),
+        .field => |f| {
+            const conversion: ast.Constant = if (f.conversion == 0)
+                .none
+            else
+                .{ .str = try gpa.dupe(u8, &.{f.conversion}) };
+            const spec = f.spec orelse try newExpr(gpa, e.line, .{ .constant = .{ .str = "" } });
+            const fields = try gpa.dupe(*Expr, &.{
+                f.value,
+                try newExpr(gpa, e.line, .{ .constant = .{ .str = f.source } }),
+                try newExpr(gpa, e.line, .{ .constant = conversion }),
+                spec,
+            });
+            try args.append(gpa, try newExpr(gpa, e.line, .{ .tuple = fields }));
+        },
+    };
+    const func = try newExpr(gpa, e.line, .{ .name = "__template__" });
+    assert(args.items.len == parts.len);
+    return newExpr(gpa, e.line, .{ .call = .{ .func = func, .args = args.items, .keywords = &.{} } });
+}
+
 /// Compiles an expression for `eval`.
 pub fn compileEval(gpa: Allocator, source: []const u8, failure: *Failure) Error!*Unit {
     try checkEncoding(gpa, source, failure);
@@ -79,9 +244,9 @@ pub fn compileEval(gpa: Allocator, source: []const u8, failure: *Failure) Error!
         return error.SyntaxError;
     }
     const s = try gpa.create(Stmt);
-    s.* = .{ .line = e.line, .kind = .{ .@"return" = e } };
+    s.* = .{ .line = e.line, .kind = .{ .expr = e } };
     const tree: ast.Module = .{ .body = try gpa.dupe(*Stmt, &.{s}) };
-    return compileTree(gpa, tree, failure);
+    return compileTreeAs(gpa, tree, failure, e);
 }
 
 /// Refuses a source that is not UTF-8, as CPython does without an encoding declaration, so
@@ -123,6 +288,11 @@ fn fromParser(err: anyerror, p: ?*parser_mod.Parser, failure: *Failure) Error { 
 }
 
 fn compileTree(gpa: Allocator, tree: ast.Module, failure: *Failure) Error!*Unit {
+    return compileTreeAs(gpa, tree, failure, null);
+}
+
+/// Compiles `tree`, whose code returns the value of `result` when an `eval` names one.
+fn compileTreeAs(gpa: Allocator, tree: ast.Module, failure: *Failure, result: ?*Expr) Error!*Unit {
     var table: symtable.Table = .{ .gpa = gpa };
     table.build(tree) catch |err| {
         if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -130,11 +300,10 @@ fn compileTree(gpa: Allocator, tree: ast.Module, failure: *Failure) Error!*Unit 
         return error.SyntaxError;
     };
     var c: Compiler = .{ .gpa = gpa, .table = &table, .scope = table.top, .unit = undefined, .failure = failure };
-    const result = c.module(tree) catch |err| {
+    return c.module(tree, result) catch |err| {
         if (err == error.SyntaxError and failure.message.len == 0) failure.* = .{ .message = table.message, .line = table.line };
         return err;
     };
-    return result;
 }
 
 const Block = union(enum) {
@@ -181,9 +350,9 @@ const Compiler = struct {
     fn effect(op: Op, arg: u32, jump: bool) i32 {
         const n: i32 = @intCast(arg & 0xFFFF);
         return switch (op) {
-            .nop, .jump, .delete_fast, .delete_deref, .delete_global, .delete_name, .unary_op, .get_iter, .get_yield_from_iter, .get_awaitable, .get_aiter, .setup_finally, .pop_block, .list_to_tuple, .generator_check, .setup_annotations, .swap, .print_expr => if (op == .print_expr) -1 else 0,
-            .pop_top, .store_fast, .store_deref, .store_global, .store_name, .delete_attr, .pop_jump_if_false, .pop_jump_if_true, .return_value, .import_star, .list_append, .set_add, .list_extend, .set_update, .dict_update, .dict_merge, .pop_jump_if_none, .pop_jump_if_not_none, .store_annotation => -1,
-            .copy, .load_const, .load_fast, .load_deref, .load_closure, .load_global, .load_name, .load_classderef, .load_build_class, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .get_anext, .before_with, .before_async_with => 1,
+            .nop, .store_classdict, .jump, .delete_fast, .delete_deref, .delete_global, .delete_name, .unary_op, .get_iter, .get_yield_from_iter, .get_awaitable, .get_aiter, .setup_finally, .pop_block, .list_to_tuple, .async_gen_wrap, .generator_check, .swap, .print_expr => if (op == .print_expr) -1 else 0,
+            .pop_top, .store_fast, .store_deref, .store_global, .store_name, .delete_attr, .pop_jump_if_false, .pop_jump_if_true, .return_value, .import_star, .list_append, .set_add, .list_extend, .set_update, .dict_update, .dict_merge, .pop_jump_if_none, .pop_jump_if_not_none => -1,
+            .copy, .load_const, .load_fast, .load_deref, .load_closure, .load_global, .load_name, .load_classderef, .load_from_classdict, .load_build_class, .load_assertion_error, .get_len, .match_mapping, .match_sequence, .match_keys, .get_anext, .before_with, .before_async_with => 1,
             .load_attr, .yield_value, .return_const, .setup_class => 0,
             .load_method => 1,
             .store_attr, .map_add, .delete_subscr => -2,
@@ -195,7 +364,6 @@ const Compiler = struct {
             .format_value => if (arg & 1 != 0) -1 else 0,
             .unpack_sequence => n - 1,
             .unpack_ex => @as(i32, @intCast(arg & 0xFF)) + @as(i32, @intCast(arg >> 8)),
-            .jump_if_false_or_pop, .jump_if_true_or_pop => if (jump) 0 else -1,
             .for_iter => if (jump) -1 else 1,
             .send => if (jump) -1 else 0,
             .call => -n,
@@ -257,6 +425,16 @@ const Compiler = struct {
     fn jumpFrom(c: *Compiler, op: Op) Error!u32 {
         const at = c.here();
         try c.emit(op, 0);
+        return at;
+    }
+
+    /// Jump with the top value kept when its truth is `when`, else pop it and fall through.
+    /// The truth test runs on a copy, so a `__bool__` call that resumes the jump with its
+    /// result never replaces the value the expression keeps.
+    fn jumpKeeping(c: *Compiler, when: bool) Error!u32 {
+        try c.emit(.copy, 1);
+        const at = try c.jumpFrom(if (when) .pop_jump_if_true else .pop_jump_if_false);
+        try c.op0(.pop_top);
         return at;
     }
 
@@ -338,7 +516,14 @@ const Compiler = struct {
                     .delete => .delete_deref,
                 }, index);
             },
-            .global_explicit, .global_implicit => try c.emit(switch (access) {
+            .global_implicit => if (access == .load and s.class_annotate) {
+                try c.emit(.load_from_classdict, (try c.nameIndex(name)) | (s.derefIndex("__classdict__").? << 16));
+            } else try c.emit(switch (access) {
+                .load => .load_global,
+                .store => .store_global,
+                .delete => .delete_global,
+            }, try c.nameIndex(name)),
+            .global_explicit => try c.emit(switch (access) {
                 .load => .load_global,
                 .store => .store_global,
                 .delete => .delete_global,
@@ -377,32 +562,110 @@ const Compiler = struct {
             unit.flags |= 0;
     }
 
-    fn module(c: *Compiler, tree: ast.Module) Error!*Unit {
+    fn module(c: *Compiler, tree: ast.Module, result: ?*Expr) Error!*Unit {
         const unit = try c.gpa.create(Unit);
         unit.* = .{ .name = "<module>", .qualname = "<module>", .first_line = 1, .flags = code.flags.module };
         c.unit = unit;
-        if (hasAnnotations(tree.body)) try c.op0(.setup_annotations);
-        try c.body(tree.body, true);
-        try c.loadConst(.none);
+        if (result) |e| {
+            assert(tree.body.len == 1);
+            try c.expr(e);
+        } else {
+            try c.bodyAnnotate(tree.body, "__annotate__", 1);
+            try c.body(tree.body, true);
+            try c.loadConst(.none);
+        }
         try c.op0(.return_value);
         try c.finish(unit);
         return unit;
     }
 
-    fn hasAnnotations(list: []*Stmt) bool {
-        for (list) |s| switch (s.kind) {
-            .ann_assign => return true,
-            .@"if" => |i| if (hasAnnotations(i.body) or hasAnnotations(i.else_body)) return true,
-            .@"for" => |f| if (hasAnnotations(f.body) or hasAnnotations(f.else_body)) return true,
-            .@"while" => |w| if (hasAnnotations(w.body) or hasAnnotations(w.else_body)) return true,
-            .with => |w| if (hasAnnotations(w.body)) return true,
-            .@"try" => |t| {
-                if (hasAnnotations(t.body) or hasAnnotations(t.else_body) or hasAnnotations(t.final)) return true;
-                for (t.handlers) |h| if (hasAnnotations(h.body)) return true;
-            },
-            else => {},
+    /// The simple-name annotations a module or class body holds, in source order, outside
+    /// nested functions and classes.
+    fn collectAnnotations(gpa: Allocator, list: []*Stmt, out: *std.ArrayList(*Stmt)) Error!void {
+        var stack: std.ArrayList([]*Stmt) = .empty;
+        try stack.append(gpa, list);
+        // Bodies are walked depth first with an explicit stack, so later siblings follow.
+        var pending: std.ArrayList(*Stmt) = .empty;
+        while (stack.pop()) |items| {
+            var i: usize = items.len;
+            while (i > 0) {
+                i -= 1;
+                try pending.append(gpa, items[i]);
+            }
+            while (pending.pop()) |s| switch (s.kind) {
+                .ann_assign => |an| if (an.simple and an.target.kind == .name) try out.append(gpa, s),
+                .@"if" => |x| try pushBodies(gpa, &pending, &.{ x.body, x.else_body }),
+                .@"for" => |x| try pushBodies(gpa, &pending, &.{ x.body, x.else_body }),
+                .@"while" => |x| try pushBodies(gpa, &pending, &.{ x.body, x.else_body }),
+                .with => |x| try pushBodies(gpa, &pending, &.{x.body}),
+                .@"try" => |x| {
+                    try pushBodies(gpa, &pending, &.{x.final});
+                    try pushBodies(gpa, &pending, &.{x.else_body});
+                    var h: usize = x.handlers.len;
+                    while (h > 0) {
+                        h -= 1;
+                        try pushBodies(gpa, &pending, &.{x.handlers[h].body});
+                    }
+                    try pushBodies(gpa, &pending, &.{x.body});
+                },
+                else => {},
+            };
+        }
+    }
+
+    /// Push `bodies` onto `pending` so the first statement of the first body pops first.
+    fn pushBodies(gpa: Allocator, pending: *std.ArrayList(*Stmt), bodies: []const []*Stmt) Error!void {
+        var b: usize = bodies.len;
+        while (b > 0) {
+            b -= 1;
+            var i: usize = bodies[b].len;
+            while (i > 0) {
+                i -= 1;
+                try pending.append(gpa, bodies[b][i]);
+            }
+        }
+    }
+
+    /// Store the body's `__annotate__` under `store_as`, when the body annotates a name.
+    fn bodyAnnotate(c: *Compiler, list: []*Stmt, store_as: []const u8, line: u32) Error!void {
+        const scope = c.scope.annotate orelse return;
+        var anns: std.ArrayList(*Stmt) = .empty;
+        try collectAnnotations(c.gpa, list, &anns);
+        assert(anns.items.len > 0);
+        const unit = try c.gpa.create(Unit);
+        const qualname = try c.qualify("__annotate__");
+        unit.* = .{ .name = "__annotate__", .qualname = qualname, .first_line = line };
+        unit.argcount = 1;
+        unit.flags = code.flags.optimized | code.flags.newlocals;
+        var sub: Compiler = .{
+            .gpa = c.gpa,
+            .table = c.table,
+            .scope = scope,
+            .unit = unit,
+            .failure = c.failure,
+            .qualname = qualname,
+            .in_class_name = c.in_class_name,
+            .line = line,
         };
-        return false;
+        _ = try sub.constIndex(.none);
+        try sub.nameOp("format", .load);
+        try sub.loadConst(.{ .int = "2" });
+        try sub.emit(.compare_op, @backingInt(code.CmpOp.gt));
+        const ok = try sub.jumpFrom(.pop_jump_if_false);
+        try sub.nameOp("NotImplementedError", .load);
+        try sub.emit(.raise, 1);
+        sub.patch(ok);
+        for (anns.items) |s| {
+            const an = s.kind.ann_assign;
+            sub.line = s.line;
+            try sub.loadConst(.{ .str = try c.mangle(an.target.kind.name) });
+            try sub.expr(an.annotation);
+        }
+        try sub.emit(.build_map, @intCast(anns.items.len));
+        try sub.op0(.return_value);
+        try sub.finish(unit);
+        try c.closure(scope, unit, 0);
+        try c.nameOp(store_as, .store);
     }
 
     // A module or class body stores a leading string literal as `__doc__`.
@@ -447,6 +710,10 @@ const Compiler = struct {
             },
             .aug_assign => |a| try c.augAssign(a.target, a.op, a.value),
             .ann_assign => |a| try c.annAssign(a),
+            .type_alias => |t| {
+                try c.loadConst(.none);
+                try c.store(t.name);
+            },
             .function => |f| try c.functionDef(@intFromPtr(s), f, s.line),
             .class => |cl| try c.classDef(s, cl),
             .@"return" => |v| try c.returnStmt(v, s.line),
@@ -494,10 +761,8 @@ const Compiler = struct {
             try c.expr(v);
             try c.store(a.target);
         }
-        if (a.simple and a.target.kind == .name and (c.scope.kind == .module or c.scope.kind == .class)) {
-            try c.expr(a.annotation);
-            try c.emit(.store_annotation, try c.nameIndex(try c.mangle(a.target.kind.name)));
-        } else if (a.target.kind == .attribute and a.value == null) {
+        // A simple name's annotation belongs to the body's `__annotate__` (PEP 649).
+        if (a.simple and a.target.kind == .name) {} else if (a.target.kind == .attribute and a.value == null) {
             try c.expr(a.target.kind.attribute.value);
             try c.op0(.pop_top);
         } else if (a.target.kind == .subscript and a.value == null) {
@@ -725,6 +990,13 @@ const Compiler = struct {
         c.patch(done);
         for (block.loop.breaks.items) |at| c.patch(at);
         block.loop.breaks.deinit(c.gpa);
+    }
+
+    /// Yield the top value. An async generator wraps it, so its `asend` tells the value apart
+    /// from the yields of an `await` inside it.
+    fn yieldTop(c: *Compiler) Error!void {
+        if (c.unit.flags & code.flags.async_generator != 0) try c.op0(.async_gen_wrap);
+        try c.op0(.yield_value);
     }
 
     fn awaitTop(c: *Compiler) Error!void {
@@ -1019,6 +1291,13 @@ const Compiler = struct {
 
     fn qualify(c: *Compiler, name: []const u8) Error![]const u8 {
         if (c.scope.kind == .module) return name;
+        // An annotation scope adds nothing to the qualified names inside it (PEP 695).
+        if (std.mem.lastIndexOf(u8, c.qualname, typeparams.scope_prefix)) |at| {
+            const last = std.mem.indexOfScalar(u8, c.qualname[at..], '.') == null;
+            if (last and c.scope.kind != .class) {
+                return std.mem.concat(c.gpa, u8, &.{ c.qualname[0..at], name });
+            }
+        }
         if (c.scope.kind == .class) return std.mem.concat(c.gpa, u8, &.{ c.qualname, ".", name });
         return std.mem.concat(c.gpa, u8, &.{ c.qualname, ".<locals>.", name });
     }
@@ -1051,7 +1330,7 @@ const Compiler = struct {
             try c.emit(.build_map, kwcount);
             flag |= 2;
         }
-        if (try c.annotations(args, returns)) flag |= 4;
+        if (try c.annotations(scope, args, returns, line)) flag |= 4;
         const unit = try c.gpa.create(Unit);
         const qualname = try c.qualify(name);
         unit.* = .{ .name = name, .qualname = qualname, .first_line = line };
@@ -1108,26 +1387,54 @@ const Compiler = struct {
         try c.emit(.make_function, flag);
     }
 
-    fn annotations(c: *Compiler, args: *ast.Arguments, returns: ?*Expr) Error!bool {
-        var count: u32 = 0;
-        const groups = [_][]ast.Arg{ args.posonly, args.args, args.kwonly };
-        for (groups) |group| for (group) |a| if (a.annotation) |e| {
-            try c.loadConst(.{ .str = try c.mangle(a.name) });
-            try c.expr(e);
-            count += 1;
+    /// Push the function's `__annotate__` (PEP 649), which builds the annotations dict when
+    /// read, and return whether there is one.
+    fn annotations(c: *Compiler, fscope: *Scope, args: *ast.Arguments, returns: ?*Expr, line: u32) Error!bool {
+        const scope = fscope.annotate orelse return false;
+        const unit = try c.gpa.create(Unit);
+        const qualname = try c.qualify("__annotate__");
+        unit.* = .{ .name = "__annotate__", .qualname = qualname, .first_line = line };
+        unit.argcount = 1;
+        unit.flags = code.flags.optimized | code.flags.newlocals;
+        var sub: Compiler = .{
+            .gpa = c.gpa,
+            .table = c.table,
+            .scope = scope,
+            .unit = unit,
+            .failure = c.failure,
+            .qualname = qualname,
+            .in_class_name = c.in_class_name,
+            .line = line,
         };
-        for ([_]?ast.Arg{ args.vararg, args.kwarg }) |maybe| if (maybe) |a| if (a.annotation) |e| {
-            try c.loadConst(.{ .str = a.name });
-            try c.expr(e);
+        _ = try sub.constIndex(.none);
+        // Formats past VALUE_WITH_FAKE_GLOBALS are for `annotationlib` to emulate.
+        try sub.nameOp("format", .load);
+        try sub.loadConst(.{ .int = "2" });
+        try sub.emit(.compare_op, @backingInt(code.CmpOp.gt));
+        const ok = try sub.jumpFrom(.pop_jump_if_false);
+        try sub.nameOp("NotImplementedError", .load);
+        try sub.emit(.raise, 1);
+        sub.patch(ok);
+        // Parameters in declaration order: positional, `*args`, keyword-only, `**kwargs`.
+        var count: u32 = 0;
+        const vararg: []ast.Arg = if (args.vararg) |*v| @as(*[1]ast.Arg, v)[0..] else &.{};
+        const kwarg: []ast.Arg = if (args.kwarg) |*v| @as(*[1]ast.Arg, v)[0..] else &.{};
+        const groups = [_][]ast.Arg{ args.posonly, args.args, vararg, args.kwonly, kwarg };
+        for (groups) |group| for (group) |a| if (a.annotation) |e| {
+            try sub.loadConst(.{ .str = try c.mangle(a.name) });
+            try sub.expr(e);
             count += 1;
         };
         if (returns) |r| {
-            try c.loadConst(.{ .str = "return" });
-            try c.expr(r);
+            try sub.loadConst(.{ .str = "return" });
+            try sub.expr(r);
             count += 1;
         }
-        if (count == 0) return false;
-        try c.emit(.build_map, count);
+        assert(count > 0);
+        try sub.emit(.build_map, count);
+        try sub.op0(.return_value);
+        try sub.finish(unit);
+        try c.closure(scope, unit, 0);
         return true;
     }
 
@@ -1154,7 +1461,8 @@ const Compiler = struct {
         try sub.nameOp("__qualname__", .store);
         try sub.loadConst(.{ .int = try c.gpa.print("{d}", .{s.line}) });
         try sub.nameOp("__firstlineno__", .store);
-        if (hasAnnotations(cl.body)) try sub.op0(.setup_annotations);
+        if (scope.classdict_cell) try sub.emit(.store_classdict, scope.derefIndex("__classdict__").?);
+        try sub.bodyAnnotate(cl.body, "__annotate_func__", s.line);
         try sub.body(cl.body, true);
         if (scope.class_cell) {
             try sub.emit(.load_closure, scope.derefIndex("__class__").?);
@@ -1252,6 +1560,8 @@ const Compiler = struct {
             if (!last) {
                 try c.op0(.pop_top);
                 try oks.append(c.gpa, try c.jumpFrom(.jump));
+                // A failed alternative leaves the subject copy for the next one.
+                c.depth += 1;
                 for (inner.items) |at| c.patch(at);
             } else try fails.appendSlice(c.gpa, inner.items);
         }
@@ -1376,6 +1686,7 @@ const Compiler = struct {
             .name => |n| try c.nameOp(n, .load),
             .constant => |k| try c.loadConst(constant(k)),
             .joined => |parts| try c.joined(parts),
+            .template => |parts| try c.expr(try lowerTemplate(c.gpa, e, parts)),
             .binop => |b| {
                 if (try c.fold(e)) |folded| return c.loadConst(folded);
                 try c.expr(b.left);
@@ -1403,7 +1714,7 @@ const Compiler = struct {
                 for (b.values, 0..) |v, i| {
                     try c.expr(v);
                     if (i + 1 < b.values.len) {
-                        try ends.append(c.gpa, try c.jumpFrom(if (b.is_and) .jump_if_false_or_pop else .jump_if_true_or_pop));
+                        try ends.append(c.gpa, try c.jumpKeeping(!b.is_and));
                     }
                 }
                 for (ends.items) |at| c.patch(at);
@@ -1452,7 +1763,7 @@ const Compiler = struct {
             .yield => |v| {
                 if (c.scope.kind != .function and c.scope.kind != .comprehension) return c.fail("'yield' outside function", e.line);
                 if (v) |x| try c.expr(x) else try c.loadConst(.none);
-                try c.op0(.yield_value);
+                try c.yieldTop();
             },
             .yield_from => |v| {
                 if (c.unit.flags & code.flags.coroutine != 0 or c.unit.flags & code.flags.async_generator != 0)
@@ -1505,9 +1816,8 @@ const Compiler = struct {
     fn joined(c: *Compiler, parts: []ast.FString) Error!void {
         if (parts.len == 0) return c.loadConst(.{ .str = "" });
         for (parts) |part| switch (part) {
-            .literal => |text| try c.loadConst(.{ .str = text }),
+            .literal => |l| try c.loadConst(.{ .str = l.text }),
             .field => |f| {
-                if (f.debug.len != 0) try c.loadConst(.{ .str = f.debug });
                 try c.expr(f.value);
                 const conv: u32 = switch (f.conversion) {
                     's' => 1,
@@ -1517,7 +1827,6 @@ const Compiler = struct {
                 };
                 if (f.spec) |spec| try c.expr(spec);
                 try c.emit(.format_value, @as(u32, @intFromBool(f.spec != null)) | (conv << 1));
-                if (f.debug.len != 0) try c.emit(.build_string, 2);
             },
         };
         if (parts.len != 1 or parts[0] != .field) try c.emit(.build_string, @intCast(parts.len));
@@ -1535,7 +1844,7 @@ const Compiler = struct {
             try c.emit(.swap, 2);
             try c.emit(.copy, 2);
             try c.compareOp(op);
-            try cleanups.append(c.gpa, try c.jumpFrom(.jump_if_false_or_pop));
+            try cleanups.append(c.gpa, try c.jumpKeeping(false));
         }
         try c.expr(rights[rights.len - 1]);
         try c.compareOp(ops[ops.len - 1]);
@@ -1700,6 +2009,12 @@ const Compiler = struct {
         unit.* = .{ .name = scope.name, .qualname = qualname, .first_line = e.line, .argcount = 1 };
         unit.flags = code.flags.optimized | code.flags.newlocals;
         const is_gen = e.kind == .generator;
+        // An awaiting list, set or dict comprehension needs an async function, another
+        // comprehension, or top-level await around it, as CPython's compiler requires.
+        const enclosing_async = c.unit.flags & (code.flags.coroutine | code.flags.async_generator) != 0;
+        if (scope.coroutine and !is_gen and !enclosing_async and
+            c.scope.kind != .comprehension and c.scope.kind != .module)
+            return c.fail("asynchronous comprehension outside of an asynchronous function", e.line);
         if (is_gen) unit.flags |= if (scope.coroutine) code.flags.async_generator else code.flags.generator;
         if (!is_gen and scope.coroutine) unit.flags |= code.flags.coroutine;
         var sub: Compiler = .{
@@ -1761,7 +2076,7 @@ const Compiler = struct {
         switch (e.kind) {
             .generator => {
                 try c.expr(elt);
-                try c.op0(.yield_value);
+                try c.yieldTop();
                 try c.op0(.pop_top);
             },
             .list_comp => {

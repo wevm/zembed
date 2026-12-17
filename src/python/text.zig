@@ -595,8 +595,7 @@ pub fn formatValue(vm: *Vm, value: Value, conv: u8, spec: Value) Err!Outcome {
 
 /// The byte index of `needle` in `hay` at or after `from`, or null.
 pub fn find(hay: []const u8, needle: []const u8, from: usize) ?usize {
-    if (from > hay.len) return null;
-    return std.mem.indexOfPos(u8, hay, from, needle);
+    return @import("search.zig").find(hay, needle, from);
 }
 
 /// The code point index of byte offset `at`.

@@ -3816,6 +3816,32 @@ pub const Sandbox = struct {
             return now;
         }
 
+        // Python reads the sandbox's clock and random source, as JavaScript does, and the
+        // host's clock and entropy without them.
+        fn pythonClock(context: *anyopaque, which: sdk_python.Clock) i64 {
+            const self: *Shared = @ptrCast(@alignCast(context));
+            if (self.clock) |clock| {
+                const ms = if (which == .realtime) clock.wall(clock.context) else clock.monotonic(clock.context);
+                return if (std.math.isFinite(ms) and ms >= 0) @intFromFloat(ms * std.time.ns_per_ms) else 0;
+            }
+            const io_clock: Io.Clock = switch (which) {
+                .realtime => .real,
+                .monotonic => .awake,
+                .process => .cpu_process,
+                .thread => .cpu_thread,
+            };
+            const ns: i64 = @intCast(io_clock.now(self.io).nanoseconds);
+            assert(ns >= 0);
+            return ns;
+        }
+
+        fn pythonEntropy(context: *anyopaque, out: []u8) bool {
+            const self: *Shared = @ptrCast(@alignCast(context));
+            if (self.random) |random| return random.bytes(random.context, out);
+            self.io.random(out);
+            return true;
+        }
+
         fn wall(context: ?*anyopaque) callconv(.c) f64 {
             const self: *Shared = @ptrCast(@alignCast(context.?));
             const clock = self.clock.?;
@@ -5045,6 +5071,7 @@ pub const Sandbox = struct {
                     .argv = options.argv,
                     .time = owner.fileTime(),
                     .between = .{ .context = &gate, .call = Gate.between },
+                    .host = .{ .context = owner, .clock = Shared.pythonClock, .entropy = Shared.pythonEntropy },
                 }) catch |err| switch (err) {
                     error.OutOfMemory => error.OutOfMemory,
                     error.Limit => error.Limit,

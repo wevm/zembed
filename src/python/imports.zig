@@ -25,7 +25,7 @@ const C = vm_mod.C;
 const F = vm_mod.F;
 
 /// Library modules written in Python and built into the machine, from `lib/<name>.py`.
-const library_names = [_][]const u8{ "array", "collections", "errno", "gc", "heapq", "io", "math", "os", "posixpath", "string", "struct", "types" };
+const library_names = [_][]const u8{ "select", "_posixsubprocess", "_socket", "_ast", "_bisect", "_blake2", "_codecs", "_collections", "_contextvars", "_csv", "_datetime", "_heapq", "_imp", "_io", "_json", "_md5", "_opcode", "_operator", "_pickle", "_random", "_sha1", "_sha2", "_sha3", "_signal", "_sre", "_string", "_struct", "_sysconfigdata__linux_x86_64-linux-gnu", "_thread", "_tokenize", "_types", "_typing", "_warnings", "_weakref", "array", "atexit", "binascii", "collections", "errno", "faulthandler", "gc", "heapq", "io", "itertools", "marshal", "math", "os", "posix", "posixpath", "resource", "string", "string.templatelib", "termios", "struct", "time", "types", "unicodedata", "zlib" };
 
 const library = blk: {
     var out: [library_names.len]struct { name: []const u8, source: []const u8 } = undefined;
@@ -35,13 +35,22 @@ const library = blk: {
 
 /// Compile `source` into a code object on the heap. A syntax error raises SyntaxError.
 pub fn compileSource(vm: *Vm, source: []const u8, filename: []const u8, eval: bool) Err!u32 {
+    return compileMode(vm, source, filename, if (eval) .eval else .exec);
+}
+
+/// The modes of `compile`.
+pub const Mode = enum { exec, eval, single };
+
+/// Compile `source` in `mode` into a code object on the heap.
+pub fn compileMode(vm: *Vm, source: []const u8, filename: []const u8, mode: Mode) Err!u32 {
     var arena = std.heap.ArenaAllocator.init(vm.gpa);
     defer arena.deinit();
     var failure: compiler.Failure = .{};
-    const unit = (if (eval)
-        compiler.compileEval(arena.allocator(), source, &failure)
-    else
-        compiler.compileModule(arena.allocator(), source, &failure)) catch |err| switch (err) {
+    const unit = (switch (mode) {
+        .eval => compiler.compileEval(arena.allocator(), source, &failure),
+        .exec => compiler.compileModule(arena.allocator(), source, &failure),
+        .single => compiler.compileInteractive(arena.allocator(), source, &failure),
+    }) catch |err| switch (err) {
         error.OutOfMemory => return vm.raiseMsg(.MemoryError, ""),
         error.SyntaxError, error.IndentationError => return syntaxError(vm, source, filename, failure),
     };
@@ -49,7 +58,8 @@ pub fn compileSource(vm: *Vm, source: []const u8, filename: []const u8, eval: bo
     return materialize(vm, unit, fname, 0);
 }
 
-fn syntaxError(vm: *Vm, source: []const u8, filename: []const u8, failure: compiler.Failure) Err {
+/// Raises the SyntaxError or IndentationError that `failure` describes.
+pub fn syntaxError(vm: *Vm, source: []const u8, filename: []const u8, failure: compiler.Failure) Err {
     const line_text = lineOf(source, failure.line);
     const msg = try text.newStr(vm, failure.message);
     const fname = try text.newStr(vm, filename);
@@ -102,7 +112,7 @@ fn lineOf(source: []const u8, line: u32) []const u8 {
 
 const max_nesting = 200;
 
-fn materialize(vm: *Vm, unit: *const compiler.Unit, filename: Value, depth: u32) Err!u32 {
+pub fn materialize(vm: *Vm, unit: *const compiler.Unit, filename: Value, depth: u32) Err!u32 {
     if (depth > max_nesting) return vm.raiseMsg(.RecursionError, "too many nested scopes");
     const c = try vm.heap.allocValues(.code, vm.class(.code), C.count, .none);
     const bc = try vm.heap.newRaw(.raw, 0, @intCast(unit.bytecode.len));
@@ -255,7 +265,21 @@ fn loaded(vm: *Vm, name: []const u8) Err!?Value {
     if (name.len > buf.len) return null;
     @memcpy(buf[0..name.len], name);
     const key = try text.newStr(vm, buf[0..name.len]);
-    return coll.dictGet(vm, modules(vm), key);
+    const found = try coll.dictGet(vm, modules(vm), key) orelse return null;
+    // A None entry blocks the import, which test helpers use to hide accelerator modules.
+    if (found == .none) return halted(vm, name);
+    return found;
+}
+
+fn halted(vm: *Vm, name: []const u8) Err {
+    assert(name.len <= 256);
+    var buf: [320]u8 = undefined;
+    const msg = std.fmt.bufPrint(&buf, "import of {s} halted; None in sys.modules", .{name}) catch
+        unreachable;
+    const s = try text.newStr(vm, msg);
+    const e = try object.newException(vm, vm.class(.ModuleNotFoundError), &.{s});
+    try object.setExcAttr(vm, e, vm.name(.name), try text.newStr(vm, name));
+    return vm.throw(e);
 }
 
 /// The import's result when every module it needs is loaded, or the first missing name.
@@ -367,6 +391,51 @@ pub fn importStep(vm: *Vm, a: natives.Args) Err!Value {
     return object.newTuple(vm, &.{ .ref(m), .ref(code_obj) });
 }
 
+/// `is_library(name)`: whether `name` is a library module built into the machine that no
+/// module on the path replaces, which `_imp.is_builtin` reports.
+pub fn isLibrary(vm: *Vm, a: natives.Args) Err!Value {
+    assert(a.count() == 1);
+    if (!text.isStr(vm, a.at(0))) return vm.typeError("name must be str", .{});
+    const name = text.slice(vm, a.at(0));
+    for (stand_ins) |n| if (std.mem.eql(u8, n, name)) return .false;
+    inline for (library) |lib| if (std.mem.eql(u8, lib.name, name)) return .true;
+    return .false;
+}
+
+/// `library_names()`: the names `is_library` accepts, sorted, for `sys.builtin_module_names`.
+pub fn libraryNames(vm: *Vm, a: natives.Args) Err!Value {
+    assert(a.count() == 0);
+    var names: [library.len][]const u8 = undefined;
+    var n: usize = 0;
+    inline for (library) |lib| {
+        const stand_in = for (stand_ins) |s| {
+            if (std.mem.eql(u8, s, lib.name)) break true;
+        } else false;
+        if (!stand_in) {
+            names[n] = lib.name;
+            n += 1;
+        }
+    }
+    std.mem.sort([]const u8, names[0..n], {}, struct {
+        fn lt(_: void, x: []const u8, y: []const u8) bool {
+            return std.mem.lessThan(u8, x, y);
+        }
+    }.lt);
+    assert(n <= library.len);
+    return nameTuple(vm, names[0..n]);
+}
+
+/// `library_code(name)`: the code of a library module built into the machine, or None.
+pub fn libraryCode(vm: *Vm, a: natives.Args) Err!Value {
+    assert(a.count() == 1);
+    if (!text.isStr(vm, a.at(0))) return vm.typeError("name must be str", .{});
+    const name = text.slice(vm, a.at(0));
+    inline for (library) |lib| if (std.mem.eql(u8, lib.name, name)) {
+        return .ref(try compileSource(vm, lib.source, lib.name, false));
+    };
+    return .none;
+}
+
 fn notFound(vm: *Vm, name: []const u8) Err {
     var buf: [600]u8 = undefined;
     const msg = std.fmt.bufPrint(&buf, "No module named '{s}'", .{name}) catch "No module named";
@@ -380,9 +449,21 @@ const Found = struct { source: []const u8, path: []const u8, package: bool, owne
 
 /// Find a module's source: a library module, then a file along the search path.
 fn find(vm: *Vm, name: []const u8) Err!?Found {
+    // A stand-in for a pure-Python standard module gives way to the real module on the path.
+    const stand_in = for (stand_ins) |s| {
+        if (std.mem.eql(u8, s, name)) break true;
+    } else false;
+    if (stand_in) if (try findOnPath(vm, name)) |found| return found;
     inline for (library) |lib| {
         if (std.mem.eql(u8, lib.name, name)) return .{ .source = lib.source, .path = "", .package = false, .owned = false };
     }
+    return findOnPath(vm, name);
+}
+
+/// Library modules that stand in for CPython's pure-Python modules of the same name.
+const stand_ins = [_][]const u8{ "collections", "heapq", "io", "os", "posixpath", "string", "struct", "types" };
+
+fn findOnPath(vm: *Vm, name: []const u8) Err!?Found {
     const files = vm.files orelse return null;
     const parent_end = std.mem.lastIndexOfScalar(u8, name, '.');
     const leaf = if (parent_end) |i| name[i + 1 ..] else name;

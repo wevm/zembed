@@ -14,15 +14,14 @@
 //! collector reads every traced cell the same way.
 //!
 //! Values are NaN-boxed in a `u64`: a float, or a tagged word whose top 16 bits are `0xFFF9`
-//! with a tag in bits 44 to 47 and a 44-bit payload. Arithmetic canonicalizes NaN, so no float
-//! collides with a tagged word.
+//! with a tag in bits 44 to 47 and a 44-bit payload. A NaN keeps its sign and payload unless its
+//! top 16 bits are `0xFFF9`, where bit 48 clears, so no float collides with a tagged word.
 const std = @import("std");
 const assert = std.debug.assert;
 
 pub const Tag = enum(u4) { special, boolean, int, ref };
 
 const prefix: u64 = 0xFFF9 << 48;
-const canonical_nan: u64 = 0x7FF8_0000_0000_0000;
 const payload_bits = 44;
 const payload_mask: u64 = (1 << payload_bits) - 1;
 
@@ -48,10 +47,11 @@ pub const Value = enum(u64) {
     _,
 
     pub fn float(x: f64) Value {
-        if (std.math.isNan(x)) return @fromBackingInt(canonical_nan);
         const raw: u64 = @bitCast(x);
-        assert(raw >> 48 != 0xFFF9);
-        return @fromBackingInt(raw);
+        const bits = if (raw >> 48 == 0xFFF9) raw & ~(@as(u64, 1) << 48) else raw;
+        assert(bits >> 48 != 0xFFF9);
+        assert(std.math.isNan(x) or bits == raw);
+        return @fromBackingInt(bits);
     }
 
     pub fn boolean(b: bool) Value {
@@ -157,6 +157,9 @@ pub const Kind = enum(u8) {
     memoryview,
     /// A dict view: the dict and which of keys, values or items it shows.
     view,
+    /// A weak reference: one value the collector does not mark, cleared to None when nothing
+    /// else keeps its referent alive.
+    weakcell,
 
     pub fn traced(k: Kind) bool {
         return @backingInt(k) > @backingInt(Kind.raw);
@@ -228,6 +231,12 @@ pub const Heap = struct {
     /// The arena. Offsets index it, and the cells above `top` are free.
     bytes: []align(8) u8,
     top: u32,
+    /// Allocation past this offset asks for a collection first, so a run touches about twice
+    /// its live bytes of the arena instead of all of it. `relimit` moves it after each
+    /// collection, and it never passes the arena's end.
+    limit: u32,
+    /// The size of the allocation that last met the limit, which the next limit makes room for.
+    wanted: u32 = 0,
     /// The last identity handed out.
     ids: u32 = 0,
 
@@ -247,7 +256,22 @@ pub const Heap = struct {
     pub fn init(buffer: []align(8) u8) Heap {
         assert(buffer.len >= 4096);
         assert(buffer.len <= std.math.maxInt(u32));
-        return .{ .bytes = buffer, .top = first };
+        return .{ .bytes = buffer, .top = first, .limit = @intCast(@min(buffer.len, initial_limit)) };
+    }
+
+    /// The first limit, and the least room a collection leaves above the live cells.
+    const initial_limit = 16 << 20;
+    const least_room = 8 << 20;
+
+    /// After a collection, allow growth to twice the live bytes, with at least `least_room`
+    /// and the last refused allocation's size of room above them.
+    pub fn relimit(h: *Heap) void {
+        const live: u64 = h.top;
+        const room = @max(live, least_room, @as(u64, h.wanted) * 2);
+        h.limit = @intCast(@min(h.bytes.len, live + room));
+        h.wanted = 0;
+        assert(h.limit >= h.top);
+        assert(h.limit <= h.bytes.len);
     }
 
     /// Allocates a cell of `size` bytes, header included, rounded up to 8. The payload is
@@ -256,7 +280,10 @@ pub const Heap = struct {
     pub fn alloc(h: *Heap, kind_: Kind, cls: u32, size: u32) Error!u32 {
         assert(size >= @sizeOf(Header));
         const rounded = std.mem.alignForward(u32, size, 8);
-        if (rounded > h.bytes.len - h.top) return error.NeedGc;
+        if (h.top > h.limit or rounded > h.limit - h.top) {
+            h.wanted = rounded;
+            return error.NeedGc;
+        }
         const offset = h.top;
         h.top += rounded;
         const cell = h.bytes[offset..][0..rounded];
@@ -366,8 +393,10 @@ pub const Heap = struct {
     }
 
     /// Bytes still free above `top`.
+    /// The bytes that can be allocated before the next collection.
     pub fn free(h: *const Heap) u32 {
         assert(h.top <= h.bytes.len);
-        return @intCast(h.bytes.len - h.top);
+        assert(h.limit <= h.bytes.len);
+        return h.limit -| h.top;
     }
 };

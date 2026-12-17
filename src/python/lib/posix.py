@@ -1,0 +1,903 @@
+"""The `posix` module over the sandbox volume, as CPython's C module, which `os` wraps.
+
+File descriptors index a table of open volume files. A read takes the file's bytes from the
+volume, and a write at the end appends, so another tool sees each write at once. Descriptors
+0, 1 and 2 are the run's stdin, stdout and stderr. The sandbox offers no processes, users or
+signals, so those functions are absent and `os` treats them as missing."""
+
+import _native
+
+_fs = _native.fs
+_abspath = _native.abspath
+_cwd = _native.cwd
+
+error = OSError
+environ = {}
+F_OK = 0
+R_OK = 4
+W_OK = 2
+X_OK = 1
+O_RDONLY = 0
+O_WRONLY = 1
+O_RDWR = 2
+O_ACCMODE = 3
+O_CREAT = 0o100
+O_EXCL = 0o200
+O_NOCTTY = 0o400
+O_TRUNC = 0o1000
+O_APPEND = 0o2000
+O_NONBLOCK = 0o4000
+O_CLOEXEC = 0o2000000
+O_DIRECTORY = 0o200000
+O_NOFOLLOW = 0o400000
+SEEK_SET = 0
+SEEK_CUR = 1
+SEEK_END = 2
+EX_OK = 0
+_have_functions = []
+_stdin = []
+
+
+class stat_result(tuple):
+    n_sequence_fields = 10
+    n_fields = 16
+    n_unnamed_fields = 3
+    _names = ("st_mode", "st_ino", "st_dev", "st_nlink", "st_uid", "st_gid", "st_size",
+              "st_atime", "st_mtime", "st_ctime")
+
+    def __new__(cls, seq, dict=None):
+        seq = tuple(seq)
+        if len(seq) < 10:
+            raise TypeError("os.stat_result() takes an at least 10-sequence (%d-sequence given)" % len(seq))
+        self = tuple.__new__(cls, seq[:10])
+        extra = list(seq[10:]) + [None] * (6 - len(seq[10:]))
+        self._extra = extra
+        if dict:
+            for k, v in dict.items():
+                setattr(self, k, v)
+        return self
+
+    st_mode = property(lambda self: self[0])
+    st_ino = property(lambda self: self[1])
+    st_dev = property(lambda self: self[2])
+    st_nlink = property(lambda self: self[3])
+    st_uid = property(lambda self: self[4])
+    st_gid = property(lambda self: self[5])
+    st_size = property(lambda self: self[6])
+
+    @property
+    def st_atime(self):
+        return self._extra[0] if self._extra[0] is not None else float(self[7])
+
+    @property
+    def st_mtime(self):
+        return self._extra[1] if self._extra[1] is not None else float(self[8])
+
+    @property
+    def st_ctime(self):
+        return self._extra[2] if self._extra[2] is not None else float(self[9])
+
+    @property
+    def st_atime_ns(self):
+        return self._extra[3] if self._extra[3] is not None else int(self.st_atime * 1e9)
+
+    @property
+    def st_mtime_ns(self):
+        return self._extra[4] if self._extra[4] is not None else int(self.st_mtime * 1e9)
+
+    @property
+    def st_ctime_ns(self):
+        return self._extra[5] if self._extra[5] is not None else int(self.st_ctime * 1e9)
+
+    st_blksize = 4096
+
+    @property
+    def st_blocks(self):
+        return (self[6] + 511) // 512
+
+    def __reduce__(self):
+        return (stat_result, (tuple(self) + tuple(self._extra),))
+
+    def __repr__(self):
+        return "os.stat_result(" + ", ".join("%s=%r" % (n, self[i]) for i, n in enumerate(self._names)) + ")"
+
+
+class terminal_size(tuple):
+    def __new__(cls, seq):
+        return tuple.__new__(cls, seq)
+
+    columns = property(lambda self: self[0])
+    lines = property(lambda self: self[1])
+
+
+def _stat(t):
+    mode = (0o040755 if t[0] else 0o100644) | (t[3] & 0o7777 if len(t) > 3 else 0)
+    size = t[1] if not t[0] else 0
+    ns = t[2] if len(t) > 2 else 0
+    s = ns // 1_000_000_000
+    return stat_result((mode, 0, 0, 1, 0, 0, size, s, s, s, ns / 1e9, ns / 1e9, ns / 1e9, ns, ns, ns))
+
+
+def fspath(p):
+    if isinstance(p, (str, bytes)):
+        return p
+    f = getattr(type(p), "__fspath__", None)
+    if f is None:
+        raise TypeError("expected str, bytes or os.PathLike object, not " + type(p).__name__)
+    r = f(p)
+    if not isinstance(r, (str, bytes)):
+        raise TypeError("expected %s.__fspath__() to return str or bytes, not %s"
+                        % (type(p).__name__, type(r).__name__))
+    return r
+
+
+def _path(p):
+    p = fspath(p)
+    if isinstance(p, bytes):
+        p = p.decode("utf-8", "surrogateescape")
+    if "\0" in p:
+        raise ValueError("embedded null byte")
+    return p
+
+
+def _full(p):
+    return _abspath(_path(p))
+
+
+def getcwd():
+    return _cwd[0]
+
+
+def getcwdb():
+    return _cwd[0].encode()
+
+
+def chdir(p):
+    full = _full(p)
+    t = _fs(_native.file_stat(full), p)
+    if not t[0]:
+        raise NotADirectoryError(20, "Not a directory", p)
+    _cwd[0] = full
+
+
+def stat(p, *, dir_fd=None, follow_symlinks=True):
+    if isinstance(p, int):
+        return fstat(p)
+    return _stat(_fs(_native.file_stat(_full(p)), p))
+
+
+def lstat(p, *, dir_fd=None):
+    return stat(p)
+
+
+def access(p, mode, *, dir_fd=None, effective_ids=False, follow_symlinks=True):
+    return type(_native.file_stat(_full(p))) is not int
+
+
+def listdir(p="."):
+    if isinstance(p, int):
+        p = _fd(p)[0]
+    names = _fs(_native.file_list(_full(p)), p)
+    if isinstance(p, bytes):
+        return [n.encode() for n in names]
+    return names
+
+
+class DirEntry:
+    def __init__(self, parent, name, raw):
+        self.name = name
+        if parent in (".", b"."):
+            self.path = ("./" if isinstance(parent, str) else b"./") + name
+        else:
+            sep = "/" if isinstance(parent, str) else b"/"
+            self.path = parent + name if parent.endswith(sep) else parent + sep + name
+        self._stat = None
+
+    def stat(self, *, follow_symlinks=True):
+        if self._stat is None:
+            self._stat = stat(self.path)
+        return self._stat
+
+    def inode(self):
+        return 0
+
+    def is_dir(self, *, follow_symlinks=True):
+        try:
+            return bool(self.stat().st_mode & 0o040000)
+        except FileNotFoundError:
+            return False
+
+    def is_file(self, *, follow_symlinks=True):
+        try:
+            return bool(self.stat().st_mode & 0o100000)
+        except FileNotFoundError:
+            return False
+
+    def is_symlink(self):
+        return False
+
+    def is_junction(self):
+        return False
+
+    def __fspath__(self):
+        return self.path
+
+    def __repr__(self):
+        return "<DirEntry %r>" % self.name
+
+    @classmethod
+    def __class_getitem__(cls, item):
+        import types
+        return types.GenericAlias(cls, item)
+
+
+class _Scan:
+    def __init__(self, p):
+        self._it = iter([DirEntry(p, n, None) for n in listdir(p)])
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        return next(self._it)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        pass
+
+    def close(self):
+        pass
+
+
+def scandir(p="."):
+    return _Scan(fspath(p))
+
+
+def mkdir(p, mode=0o777, *, dir_fd=None):
+    full = _full(p)
+    if type(_native.file_stat(full)) is not int:
+        raise FileExistsError(17, "File exists", p)
+    _fs(_native.file_mkdir(full), p)
+
+
+def remove(p, *, dir_fd=None):
+    _fs(_native.file_remove(_full(p), False), p)
+
+
+unlink = remove
+
+
+def rmdir(p, *, dir_fd=None):
+    _fs(_native.file_remove(_full(p), True), p)
+
+
+def rename(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+    _fs(_native.file_rename(_full(src), _full(dst)), src, dst)
+
+
+def replace(src, dst, *, src_dir_fd=None, dst_dir_fd=None):
+    full = _full(dst)
+    t = _native.file_stat(full)
+    if type(t) is not int and not t[0]:
+        _native.file_remove(full, False)
+    rename(src, dst)
+
+
+def chmod(p, mode, *, dir_fd=None, follow_symlinks=True):
+    stat(p)
+
+
+def utime(p, times=None, *, ns=None, dir_fd=None, follow_symlinks=True):
+    stat(p)
+
+
+def readlink(p, *, dir_fd=None):
+    stat(p)
+    raise OSError(22, "Invalid argument", p)
+
+
+def symlink(src, dst, target_is_directory=False, *, dir_fd=None):
+    raise PermissionError(1, "Operation not permitted", src, None, dst)
+
+
+def link(src, dst, *, src_dir_fd=None, dst_dir_fd=None, follow_symlinks=True):
+    raise PermissionError(1, "Operation not permitted", src, None, dst)
+
+
+# File descriptors: [full path, position, flags] by number.
+_fds = {}
+_next_fd = [3]
+
+
+def _fd(fd):
+    f = _fds.get(fd)
+    if f is None:
+        raise OSError(9, "Bad file descriptor")
+    return f
+
+
+def open(p, flags, mode=0o777, *, dir_fd=None):
+    full = _full(p)
+    t = _native.file_stat(full)
+    exists = type(t) is not int
+    if exists and flags & O_CREAT and flags & O_EXCL:
+        raise FileExistsError(17, "File exists", p)
+    if exists and t[0]:
+        if flags & O_ACCMODE != O_RDONLY:
+            raise IsADirectoryError(21, "Is a directory", p)
+    elif not exists:
+        if not flags & O_CREAT:
+            raise FileNotFoundError(2, "No such file or directory", p)
+        _fs(_native.file_write(full, b"", False), p)
+    elif flags & O_TRUNC and flags & O_ACCMODE != O_RDONLY:
+        _fs(_native.file_write(full, b"", False), p)
+    fd = _next_fd[0]
+    while fd in _fds:
+        fd += 1
+    _next_fd[0] = fd + 1
+    _fds[fd] = [full, 0, flags, exists and t[0]]
+    return fd
+
+
+def close(fd):
+    if fd in (0, 1, 2):
+        return
+    _fd(fd)
+    del _fds[fd]
+    if fd < _next_fd[0]:
+        _next_fd[0] = fd
+
+
+def closerange(lo, hi):
+    for fd in list(_fds):
+        if lo <= fd < hi:
+            close(fd)
+
+
+def _data(f):
+    if f[3]:
+        raise IsADirectoryError(21, "Is a directory")
+    return _fs(_native.file_read(f[0]), f[0])
+
+
+def read(fd, n):
+    if fd == 0:
+        if not _stdin:
+            _stdin.append(_native.read_stdin(False).encode("utf-8", "surrogateescape"))
+        out = _stdin[0][:n] if n >= 0 else _stdin[0]
+        _stdin[0] = _stdin[0][len(out):]
+        return out
+    f = _fd(fd)
+    if f[2] & O_ACCMODE == O_WRONLY:
+        raise OSError(9, "Bad file descriptor")
+    data = _data(f)
+    out = data[f[1]:f[1] + n] if n >= 0 else data[f[1]:]
+    f[1] += len(out)
+    return out
+
+
+def readinto(fd, buffer):
+    m = memoryview(buffer).cast("B")
+    data = read(fd, len(m))
+    m[:len(data)] = data
+    return len(data)
+
+
+def write(fd, b):
+    b = bytes(b)
+    if fd in (1, 2):
+        _native.write(fd, b.decode("utf-8", "surrogateescape"))
+        return len(b)
+    f = _fd(fd)
+    if f[2] & O_ACCMODE == O_RDONLY:
+        raise OSError(9, "Bad file descriptor")
+    data = _data(f)
+    if f[2] & O_APPEND or f[1] == len(data):
+        _fs(_native.file_write(f[0], b, True), f[0])
+        f[1] = len(data) + len(b)
+    else:
+        if f[1] > len(data):
+            data = data + b"\0" * (f[1] - len(data))
+        new = data[:f[1]] + b + data[f[1] + len(b):]
+        _fs(_native.file_write(f[0], new, False), f[0])
+        f[1] += len(b)
+    return len(b)
+
+
+def lseek(fd, pos, how):
+    f = _fd(fd)
+    if how == SEEK_SET:
+        new = pos
+    elif how == SEEK_CUR:
+        new = f[1] + pos
+    elif how == SEEK_END:
+        new = len(_data(f)) + pos
+    else:
+        raise OSError(22, "Invalid argument")
+    if new < 0:
+        raise OSError(22, "Invalid argument")
+    f[1] = new
+    return new
+
+
+def ftruncate(fd, length):
+    f = _fd(fd)
+    data = _data(f)
+    data = data[:length] + b"\0" * max(0, length - len(data))
+    _fs(_native.file_write(f[0], data, False), f[0])
+
+
+def truncate(p, length):
+    fd = open(p, O_WRONLY)
+    try:
+        ftruncate(fd, length)
+    finally:
+        close(fd)
+
+
+def fstat(fd):
+    if fd in (0, 1, 2):
+        return stat_result((0o020620, 0, 0, 1, 0, 0, 0, 0, 0, 0))
+    return _stat(_fs(_native.file_stat(_fd(fd)[0]), _fd(fd)[0]))
+
+
+def isatty(fd):
+    return False
+
+
+def fsync(fd):
+    _fd(fd)
+
+
+def dup(fd):
+    f = list(_fd(fd)) if fd not in (0, 1, 2) else None
+    new = _next_fd[0]
+    while new in _fds:
+        new += 1
+    _next_fd[0] = new + 1
+    _fds[new] = f if f is not None else ["/dev/fd/%d" % fd, 0, O_RDWR, False]
+    return new
+
+
+def get_inheritable(fd):
+    return False
+
+
+def set_inheritable(fd, inheritable):
+    pass
+
+
+def get_blocking(fd):
+    return True
+
+
+def set_blocking(fd, blocking):
+    pass
+
+
+def device_encoding(fd):
+    return None
+
+
+def get_terminal_size(fd=1):
+    raise OSError(25, "Inappropriate ioctl for device")
+
+
+def strerror(code):
+    import errno
+    return errno._messages.get(code, "Unknown error %d" % code)
+
+
+def getpid():
+    return 1
+
+
+def getppid():
+    return 0
+
+
+def getuid():
+    return 0
+
+
+geteuid = getgid = getegid = getuid
+
+
+def getlogin():
+    return "zembed"
+
+
+def umask(mask):
+    return 0o022
+
+
+def cpu_count():
+    return 1
+
+
+def process_cpu_count():
+    return 1
+
+
+def urandom(n):
+    return bytes(_native.urandom(n)) if hasattr(_native, "urandom") else bytes(n)
+
+
+def _structseq(name, fields):
+    """A struct sequence type of `posix`, as CPython's `PyStructSequence` builds them."""
+    n = len(fields)
+
+    def __new__(cls, seq, dict=None):
+        seq = tuple(seq)
+        if len(seq) != n:
+            raise TypeError("os.%s() takes a %d-sequence (%d-sequence given)" % (name, n, len(seq)))
+        return tuple.__new__(cls, seq)
+
+    def __repr__(self):
+        return "posix.%s(%s)" % (name, ", ".join("%s=%r" % (f, v) for f, v in zip(fields, self)))
+
+    def __reduce__(self):
+        return (type(self), (tuple(self),))
+
+    ns = {"__new__": __new__, "__repr__": __repr__, "__reduce__": __reduce__, "__slots__": (),
+          "__module__": "posix", "n_sequence_fields": n, "n_fields": n, "n_unnamed_fields": 0,
+          "__match_args__": fields}
+    for i, f in enumerate(fields):
+        ns[f] = property(lambda self, i=i: self[i])
+    return type(name, (tuple,), ns)
+
+
+uname_result = _structseq("uname_result", ("sysname", "nodename", "release", "version", "machine"))
+times_result = _structseq("times_result", ("user", "system", "children_user", "children_system",
+                                           "elapsed"))
+
+
+def uname():
+    return uname_result(("Linux", "zembed", "6.0.0", "#1", "x86_64"))
+
+
+def times():
+    return times_result((0.0, 0.0, 0.0, 0.0, 0.0))
+
+
+def _exit(status):
+    raise SystemExit(status)
+
+
+def fsencode(p):
+    return p.encode("utf-8", "surrogateescape") if isinstance(p, str) else p
+
+
+def register_at_fork(*, before=None, after_in_child=None, after_in_parent=None):
+    pass
+
+
+def waitstatus_to_exitcode(status):
+    return status >> 8
+
+
+def system(command):
+    raise PermissionError(1, "Operation not permitted: the sandbox runs commands through tools.sh.exec")
+
+
+def putenv(key, value):
+    pass
+
+
+def unsetenv(key):
+    pass
+
+# Constants generated from CPython 3.15's `posix` on x86_64 Linux.
+AT_NO_AUTOMOUNT = 2048
+CLD_CONTINUED = 6
+CLD_DUMPED = 3
+CLD_EXITED = 1
+CLD_KILLED = 2
+CLD_STOPPED = 5
+CLD_TRAPPED = 4
+CLONE_FILES = 1024
+CLONE_FS = 512
+CLONE_NEWCGROUP = 33554432
+CLONE_NEWIPC = 134217728
+CLONE_NEWNET = 1073741824
+CLONE_NEWNS = 131072
+CLONE_NEWPID = 536870912
+CLONE_NEWTIME = 128
+CLONE_NEWUSER = 268435456
+CLONE_NEWUTS = 67108864
+CLONE_SIGHAND = 2048
+CLONE_SYSVSEM = 262144
+CLONE_THREAD = 65536
+CLONE_VM = 256
+EFD_CLOEXEC = 524288
+EFD_NONBLOCK = 2048
+EFD_SEMAPHORE = 1
+EX_CANTCREAT = 73
+EX_CONFIG = 78
+EX_DATAERR = 65
+EX_IOERR = 74
+EX_NOHOST = 68
+EX_NOINPUT = 66
+EX_NOPERM = 77
+EX_NOUSER = 67
+EX_OSERR = 71
+EX_OSFILE = 72
+EX_PROTOCOL = 76
+EX_SOFTWARE = 70
+EX_TEMPFAIL = 75
+EX_UNAVAILABLE = 69
+EX_USAGE = 64
+F_LOCK = 1
+F_TEST = 3
+F_TLOCK = 2
+F_ULOCK = 0
+GRND_NONBLOCK = 1
+GRND_RANDOM = 2
+MFD_ALLOW_SEALING = 2
+MFD_CLOEXEC = 1
+MFD_HUGETLB = 4
+MFD_HUGE_16GB = 2281701376
+MFD_HUGE_16MB = 1610612736
+MFD_HUGE_1GB = 2013265920
+MFD_HUGE_1MB = 1342177280
+MFD_HUGE_256MB = 1879048192
+MFD_HUGE_2GB = 2080374784
+MFD_HUGE_2MB = 1409286144
+MFD_HUGE_32MB = 1677721600
+MFD_HUGE_512KB = 1275068416
+MFD_HUGE_512MB = 1946157056
+MFD_HUGE_64KB = 1073741824
+MFD_HUGE_8MB = 1543503872
+MFD_HUGE_MASK = 63
+MFD_HUGE_SHIFT = 26
+NGROUPS_MAX = 65536
+NODEV = -1
+O_ASYNC = 8192
+O_DIRECT = 16384
+O_DSYNC = 4096
+O_FSYNC = 1052672
+O_LARGEFILE = 0
+O_NDELAY = 2048
+O_NOATIME = 262144
+O_PATH = 2097152
+O_RSYNC = 1052672
+O_SYNC = 1052672
+O_TMPFILE = 4259840
+POSIX_FADV_DONTNEED = 4
+POSIX_FADV_NOREUSE = 5
+POSIX_FADV_NORMAL = 0
+POSIX_FADV_RANDOM = 1
+POSIX_FADV_SEQUENTIAL = 2
+POSIX_FADV_WILLNEED = 3
+POSIX_SPAWN_CLOSE = 1
+POSIX_SPAWN_DUP2 = 2
+POSIX_SPAWN_OPEN = 0
+PRIO_PGRP = 1
+PRIO_PROCESS = 0
+PRIO_USER = 2
+P_ALL = 0
+P_PGID = 2
+P_PID = 1
+P_PIDFD = 3
+RTLD_DEEPBIND = 8
+RTLD_GLOBAL = 256
+RTLD_LAZY = 1
+RTLD_LOCAL = 0
+RTLD_NODELETE = 4096
+RTLD_NOLOAD = 4
+RTLD_NOW = 2
+SCHED_BATCH = 3
+SCHED_DEADLINE = 6
+SCHED_FIFO = 1
+SCHED_IDLE = 5
+SCHED_NORMAL = 0
+SCHED_OTHER = 0
+SCHED_RESET_ON_FORK = 1073741824
+SCHED_RR = 2
+SEEK_DATA = 3
+SEEK_HOLE = 4
+SPLICE_F_MORE = 4
+SPLICE_F_MOVE = 1
+SPLICE_F_NONBLOCK = 2
+ST_APPEND = 256
+ST_MANDLOCK = 64
+ST_NOATIME = 1024
+ST_NODEV = 4
+ST_NODIRATIME = 2048
+ST_NOEXEC = 8
+ST_NOSUID = 2
+ST_RDONLY = 1
+ST_RELATIME = 4096
+ST_SYNCHRONOUS = 16
+ST_WRITE = 128
+TFD_CLOEXEC = 524288
+TFD_NONBLOCK = 2048
+TFD_TIMER_ABSTIME = 1
+TMP_MAX = 238328
+WCONTINUED = 8
+WEXITED = 4
+WNOHANG = 1
+WNOWAIT = 16777216
+WSTOPPED = 2
+WUNTRACED = 2
+XATTR_CREATE = 1
+XATTR_REPLACE = 2
+XATTR_SIZE_MAX = 65536
+confstr_names = {'CS_GNU_LIBC_VERSION': 2, 'CS_GNU_LIBPTHREAD_VERSION': 3, 'CS_LFS64_CFLAGS': 1004, 'CS_LFS64_LDFLAGS': 1005, 'CS_LFS64_LIBS': 1006, 'CS_LFS64_LINTFLAGS': 1007, 'CS_LFS_CFLAGS': 1000, 'CS_LFS_LDFLAGS': 1001, 'CS_LFS_LIBS': 1002, 'CS_LFS_LINTFLAGS': 1003, 'CS_PATH': 0, 'CS_XBS5_ILP32_OFF32_CFLAGS': 1100, 'CS_XBS5_ILP32_OFF32_LDFLAGS': 1101, 'CS_XBS5_ILP32_OFF32_LIBS': 1102, 'CS_XBS5_ILP32_OFF32_LINTFLAGS': 1103, 'CS_XBS5_ILP32_OFFBIG_CFLAGS': 1104, 'CS_XBS5_ILP32_OFFBIG_LDFLAGS': 1105, 'CS_XBS5_ILP32_OFFBIG_LIBS': 1106, 'CS_XBS5_ILP32_OFFBIG_LINTFLAGS': 1107, 'CS_XBS5_LP64_OFF64_CFLAGS': 1108, 'CS_XBS5_LP64_OFF64_LDFLAGS': 1109, 'CS_XBS5_LP64_OFF64_LIBS': 1110, 'CS_XBS5_LP64_OFF64_LINTFLAGS': 1111, 'CS_XBS5_LPBIG_OFFBIG_CFLAGS': 1112, 'CS_XBS5_LPBIG_OFFBIG_LDFLAGS': 1113, 'CS_XBS5_LPBIG_OFFBIG_LIBS': 1114, 'CS_XBS5_LPBIG_OFFBIG_LINTFLAGS': 1115}
+pathconf_names = {'PC_ASYNC_IO': 10, 'PC_CHOWN_RESTRICTED': 6, 'PC_FILESIZEBITS': 13, 'PC_LINK_MAX': 0, 'PC_MAX_CANON': 1, 'PC_MAX_INPUT': 2, 'PC_NAME_MAX': 3, 'PC_NO_TRUNC': 7, 'PC_PATH_MAX': 4, 'PC_PIPE_BUF': 5, 'PC_PRIO_IO': 11, 'PC_SOCK_MAXBUF': 12, 'PC_SYNC_IO': 9, 'PC_VDISABLE': 8, 'PC_ALLOC_SIZE_MIN': 18, 'PC_REC_INCR_XFER_SIZE': 14, 'PC_REC_MAX_XFER_SIZE': 15, 'PC_REC_MIN_XFER_SIZE': 16, 'PC_REC_XFER_ALIGN': 17, 'PC_SYMLINK_MAX': 19}
+sysconf_names = {'SC_2_CHAR_TERM': 95, 'SC_2_C_BIND': 47, 'SC_2_C_DEV': 48, 'SC_2_C_VERSION': 96, 'SC_2_FORT_DEV': 49, 'SC_2_FORT_RUN': 50, 'SC_2_LOCALEDEF': 52, 'SC_2_SW_DEV': 51, 'SC_2_UPE': 97, 'SC_2_VERSION': 46, 'SC_AIO_LISTIO_MAX': 23, 'SC_AIO_MAX': 24, 'SC_AIO_PRIO_DELTA_MAX': 25, 'SC_ARG_MAX': 0, 'SC_ASYNCHRONOUS_IO': 12, 'SC_ATEXIT_MAX': 87, 'SC_AVPHYS_PAGES': 86, 'SC_BC_BASE_MAX': 36, 'SC_BC_DIM_MAX': 37, 'SC_BC_SCALE_MAX': 38, 'SC_BC_STRING_MAX': 39, 'SC_CHARCLASS_NAME_MAX': 45, 'SC_CHAR_BIT': 101, 'SC_CHAR_MAX': 102, 'SC_CHAR_MIN': 103, 'SC_CHILD_MAX': 1, 'SC_CLK_TCK': 2, 'SC_COLL_WEIGHTS_MAX': 40, 'SC_DELAYTIMER_MAX': 26, 'SC_EQUIV_CLASS_MAX': 41, 'SC_EXPR_NEST_MAX': 42, 'SC_FSYNC': 15, 'SC_GETGR_R_SIZE_MAX': 69, 'SC_GETPW_R_SIZE_MAX': 70, 'SC_INT_MAX': 104, 'SC_INT_MIN': 105, 'SC_IOV_MAX': 60, 'SC_JOB_CONTROL': 7, 'SC_LINE_MAX': 43, 'SC_LOGIN_NAME_MAX': 71, 'SC_LONG_BIT': 106, 'SC_MAPPED_FILES': 16, 'SC_MB_LEN_MAX': 108, 'SC_MEMLOCK': 17, 'SC_MEMLOCK_RANGE': 18, 'SC_MEMORY_PROTECTION': 19, 'SC_MESSAGE_PASSING': 20, 'SC_MQ_OPEN_MAX': 27, 'SC_MQ_PRIO_MAX': 28, 'SC_NGROUPS_MAX': 3, 'SC_NL_ARGMAX': 119, 'SC_NL_LANGMAX': 120, 'SC_NL_MSGMAX': 121, 'SC_NL_NMAX': 122, 'SC_NL_SETMAX': 123, 'SC_NL_TEXTMAX': 124, 'SC_NPROCESSORS_CONF': 83, 'SC_NPROCESSORS_ONLN': 84, 'SC_NZERO': 109, 'SC_OPEN_MAX': 4, 'SC_PAGESIZE': 30, 'SC_PAGE_SIZE': 30, 'SC_PASS_MAX': 88, 'SC_PHYS_PAGES': 85, 'SC_PII': 53, 'SC_PII_INTERNET': 56, 'SC_PII_INTERNET_DGRAM': 62, 'SC_PII_INTERNET_STREAM': 61, 'SC_PII_OSI': 57, 'SC_PII_OSI_CLTS': 64, 'SC_PII_OSI_COTS': 63, 'SC_PII_OSI_M': 65, 'SC_PII_SOCKET': 55, 'SC_PII_XTI': 54, 'SC_POLL': 58, 'SC_PRIORITIZED_IO': 13, 'SC_PRIORITY_SCHEDULING': 10, 'SC_REALTIME_SIGNALS': 9, 'SC_RE_DUP_MAX': 44, 'SC_RTSIG_MAX': 31, 'SC_SAVED_IDS': 8, 'SC_SCHAR_MAX': 111, 'SC_SCHAR_MIN': 112, 'SC_SELECT': 59, 'SC_SEMAPHORES': 21, 'SC_SEM_NSEMS_MAX': 32, 'SC_SEM_VALUE_MAX': 33, 'SC_SHARED_MEMORY_OBJECTS': 22, 'SC_SHRT_MAX': 113, 'SC_SHRT_MIN': 114, 'SC_SIGQUEUE_MAX': 34, 'SC_SSIZE_MAX': 110, 'SC_STREAM_MAX': 5, 'SC_SYNCHRONIZED_IO': 14, 'SC_THREADS': 67, 'SC_THREAD_ATTR_STACKADDR': 77, 'SC_THREAD_ATTR_STACKSIZE': 78, 'SC_THREAD_DESTRUCTOR_ITERATIONS': 73, 'SC_THREAD_KEYS_MAX': 74, 'SC_THREAD_PRIORITY_SCHEDULING': 79, 'SC_THREAD_PRIO_INHERIT': 80, 'SC_THREAD_PRIO_PROTECT': 81, 'SC_THREAD_PROCESS_SHARED': 82, 'SC_THREAD_SAFE_FUNCTIONS': 68, 'SC_THREAD_STACK_MIN': 75, 'SC_THREAD_THREADS_MAX': 76, 'SC_TIMERS': 11, 'SC_TIMER_MAX': 35, 'SC_TTY_NAME_MAX': 72, 'SC_TZNAME_MAX': 6, 'SC_T_IOV_MAX': 66, 'SC_UCHAR_MAX': 115, 'SC_UINT_MAX': 116, 'SC_UIO_MAXIOV': 60, 'SC_ULONG_MAX': 117, 'SC_USHRT_MAX': 118, 'SC_VERSION': 29, 'SC_WORD_BIT': 107, 'SC_XBS5_ILP32_OFF32': 125, 'SC_XBS5_ILP32_OFFBIG': 126, 'SC_XBS5_LP64_OFF64': 127, 'SC_XBS5_LPBIG_OFFBIG': 128, 'SC_XOPEN_CRYPT': 92, 'SC_XOPEN_ENH_I18N': 93, 'SC_XOPEN_LEGACY': 129, 'SC_XOPEN_REALTIME': 130, 'SC_XOPEN_REALTIME_THREADS': 131, 'SC_XOPEN_SHM': 94, 'SC_XOPEN_UNIX': 91, 'SC_XOPEN_VERSION': 89, 'SC_XOPEN_XCU_VERSION': 90, 'SC_XOPEN_XPG2': 98, 'SC_XOPEN_XPG3': 99, 'SC_XOPEN_XPG4': 100}
+
+
+# Wait status decoding follows glibc's `<bits/waitstatus.h>` bit layout.
+def WCOREDUMP(status):
+    return bool(status & 0x80)
+
+
+def WIFCONTINUED(status):
+    return status == 0xFFFF
+
+
+def WIFSTOPPED(status):
+    return (status & 0xFF) == 0x7F
+
+
+def WIFSIGNALED(status):
+    signal = status & 0x7F
+    return signal != 0 and signal != 0x7F
+
+
+def WIFEXITED(status):
+    return (status & 0x7F) == 0
+
+
+def WEXITSTATUS(status):
+    return (status >> 8) & 0xFF
+
+
+def WTERMSIG(status):
+    return status & 0x7F
+
+
+def WSTOPSIG(status):
+    return (status >> 8) & 0xFF
+
+
+def waitstatus_to_exitcode(status):
+    if WIFEXITED(status):
+        return WEXITSTATUS(status)
+    if WIFSIGNALED(status):
+        return -WTERMSIG(status)
+    raise ValueError("invalid wait status: %d" % status)
+
+
+# The sandbox starts no child processes, so every wait reports ECHILD.
+def _no_child(*args, **kwargs):
+    raise ChildProcessError(10, "No child processes")
+
+
+wait = waitpid = wait3 = wait4 = waitid = _no_child
+
+
+def kill(pid, sig):
+    if pid == getpid() and sig == 0:
+        return None
+    raise ProcessLookupError(3, "No such process")
+
+
+def killpg(pgid, sig):
+    raise ProcessLookupError(3, "No such process")
+
+
+def major(device):
+    return ((device >> 8) & 0xFFF) | ((device >> 32) & ~0xFFF)
+
+
+def minor(device):
+    return (device & 0xFF) | ((device >> 12) & ~0xFF)
+
+
+def makedev(major, minor):
+    return ((major & 0xFFF) << 8) | ((major & ~0xFFF) << 32) | (minor & 0xFF) | ((minor & ~0xFF) << 12)
+
+
+def _named(table, name):
+    if isinstance(name, int):
+        return name
+    if name not in table:
+        raise ValueError("unrecognized configuration name")
+    return table[name]
+
+
+# Values a single-CPU Linux host with 4 KiB pages reports.
+_sysconf_values = {
+    "SC_ARG_MAX": 2097152, "SC_CHILD_MAX": 63405, "SC_CLK_TCK": 100, "SC_NGROUPS_MAX": 65536,
+    "SC_OPEN_MAX": 1024, "SC_PAGESIZE": 4096, "SC_PAGE_SIZE": 4096, "SC_NPROCESSORS_CONF": 1,
+    "SC_NPROCESSORS_ONLN": 1, "SC_LINE_MAX": 2048, "SC_IOV_MAX": 1024, "SC_HOST_NAME_MAX": 64,
+    "SC_LOGIN_NAME_MAX": 256, "SC_PHYS_PAGES": 262144, "SC_MINSIGSTKSZ": 2048,
+}
+
+
+def sysconf(name):
+    code = _named(sysconf_names, name)
+    for key, value in _sysconf_values.items():
+        if sysconf_names.get(key) == code:
+            return value
+    return -1
+
+
+def fpathconf(fd, name):
+    code = _named(pathconf_names, name)
+    if code == pathconf_names["PC_NAME_MAX"]:
+        return 255
+    if code == pathconf_names["PC_PATH_MAX"]:
+        return 4096
+    if code == pathconf_names["PC_PIPE_BUF"]:
+        return 4096
+    return -1
+
+
+pathconf = fpathconf
+
+
+def confstr(name):
+    code = _named(confstr_names, name)
+    if code == confstr_names.get("CS_PATH"):
+        return "/bin:/usr/bin"
+    return None
+
+
+def getgroups():
+    return [getgid()]
+
+
+def getgrouplist(user, group):
+    return [group]
+
+
+def getpgrp():
+    return getpid()
+
+
+def getpgid(pid):
+    return getpid()
+
+
+def getsid(pid):
+    return getpid()
+
+
+def getresuid():
+    return (0, 0, 0)
+
+
+getresgid = getresuid
+
+
+def _refuse(*args, **kwargs):
+    raise PermissionError(1, "Operation not permitted")
+
+
+setuid = seteuid = setgid = setegid = setreuid = setregid = setresuid = setresgid = _refuse
+setgroups = initgroups = setpgid = setsid = setpgrp = nice = setpriority = _refuse
+
+
+def getpriority(which, who):
+    return 0
+
+
+def sched_yield():
+    return None
+
+
+def sched_getaffinity(pid):
+    return {0}
+
+
+def sched_get_priority_min(policy):
+    return 0
+
+
+def sched_get_priority_max(policy):
+    return 99 if policy in (1, 2) else 0

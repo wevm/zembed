@@ -51,7 +51,7 @@ fn iteratorDunders(comptime cls: Cls) []const Entry {
 }
 
 pub const entries = [_]Entry{
-    .{ .owner = .{ .class = .list }, .name = "__new__", .func = listNew, .kind = .static },
+    .{ .owner = .{ .class = .list }, .name = "__new__", .func = listNew, .kind = .static, .min = 1 },
     m(.list, "__init__", listInit),
     m(.list, "__setitem__", setitemDunder),
     m(.list, "__delitem__", delitemDunder),
@@ -59,7 +59,7 @@ pub const entries = [_]Entry{
     m(.list, "__mul__", nat_num.binDunder(.mul, false)),
     m(.list, "__rmul__", nat_num.binDunder(.mul, true)),
     m(.list, "__iadd__", listIadd),
-    m(.list, "__imul__", listImul),
+    natives.atLeast(m(.list, "__imul__", listImul), 2),
     m(.list, "__reversed__", listReversed),
     m(.list, "append", listAppend),
     m(.list, "extend", listExtend),
@@ -72,7 +72,7 @@ pub const entries = [_]Entry{
     m(.list, "copy", listCopy),
     m(.list, "clear", listClear),
     m(.list, "sort", listSort),
-    .{ .owner = .{ .class = .tuple }, .name = "__new__", .func = tupleNew, .kind = .static },
+    .{ .owner = .{ .class = .tuple }, .name = "__new__", .func = tupleNew, .kind = .static, .min = 1 },
     m(.tuple, "__hash__", hashDunder),
     m(.tuple, "__add__", nat_num.binDunder(.add, false)),
     m(.tuple, "__mul__", nat_num.binDunder(.mul, false)),
@@ -80,13 +80,13 @@ pub const entries = [_]Entry{
     m(.tuple, "__getnewargs__", tupleGetnewargs),
     m(.tuple, "index", seqIndex),
     m(.tuple, "count", seqCount),
-    .{ .owner = .{ .class = .dict }, .name = "__new__", .func = dictNew, .kind = .static },
+    .{ .owner = .{ .class = .dict }, .name = "__new__", .func = dictNew, .kind = .static, .min = 1 },
     m(.dict, "__init__", dictInit),
     m(.dict, "__getitem__", dictGetitem),
     m(.dict, "__setitem__", setitemDunder),
     m(.dict, "__delitem__", delitemDunder),
     m(.dict, "__or__", nat_num.binDunder(.@"or", false)),
-    m(.dict, "__ior__", dictIor),
+    natives.atLeast(m(.dict, "__ior__", dictIor), 2),
     m(.dict, "get", dictGetMethod),
     m(.dict, "setdefault", dictSetdefault),
     m(.dict, "pop", dictPop),
@@ -97,7 +97,7 @@ pub const entries = [_]Entry{
     m(.dict, "update", dictUpdate),
     m(.dict, "copy", dictCopy),
     m(.dict, "clear", dictClear),
-    .{ .owner = .{ .class = .set }, .name = "__new__", .func = setNew, .kind = .static },
+    .{ .owner = .{ .class = .set }, .name = "__new__", .func = setNew, .kind = .static, .min = 1 },
     m(.set, "__init__", setInit),
     m(.set, "add", setAdd),
     m(.set, "discard", setDiscard),
@@ -105,7 +105,7 @@ pub const entries = [_]Entry{
     m(.set, "pop", setPop),
     m(.set, "clear", setClear),
     m(.set, "copy", setCopy),
-    m(.set, "isdisjoint", setIsdisjoint),
+    natives.atLeast(m(.set, "isdisjoint", setIsdisjoint), 2),
     m(.set, "__or__", nat_num.binDunder(.@"or", false)),
     m(.set, "__and__", nat_num.binDunder(.@"and", false)),
     m(.set, "__sub__", nat_num.binDunder(.sub, false)),
@@ -114,21 +114,21 @@ pub const entries = [_]Entry{
     m(.set, "__iand__", setIop),
     m(.set, "__isub__", setIop),
     m(.set, "__ixor__", setIop),
-    .{ .owner = .{ .class = .frozenset }, .name = "__new__", .func = frozensetNew, .kind = .static },
+    .{ .owner = .{ .class = .frozenset }, .name = "__new__", .func = frozensetNew, .kind = .static, .min = 1 },
     m(.frozenset, "__hash__", hashDunder),
     m(.frozenset, "copy", setCopy),
-    m(.frozenset, "isdisjoint", setIsdisjoint),
+    natives.atLeast(m(.frozenset, "isdisjoint", setIsdisjoint), 2),
     m(.frozenset, "__or__", nat_num.binDunder(.@"or", false)),
     m(.frozenset, "__and__", nat_num.binDunder(.@"and", false)),
     m(.frozenset, "__sub__", nat_num.binDunder(.sub, false)),
     m(.frozenset, "__xor__", nat_num.binDunder(.xor, false)),
-    .{ .owner = .{ .class = .range }, .name = "__new__", .func = rangeNew, .kind = .static },
+    .{ .owner = .{ .class = .range }, .name = "__new__", .func = rangeNew, .kind = .static, .min = 1 },
     m(.range, "__hash__", hashDunder),
     m(.range, "__bool__", boolDunder),
     .{ .owner = .{ .class = .range }, .name = "start", .func = rangeStart, .kind = .property },
     .{ .owner = .{ .class = .range }, .name = "stop", .func = rangeStop, .kind = .property },
     .{ .owner = .{ .class = .range }, .name = "step", .func = rangeStep, .kind = .property },
-    .{ .owner = .{ .class = .slice }, .name = "__new__", .func = sliceNew, .kind = .static },
+    .{ .owner = .{ .class = .slice }, .name = "__new__", .func = sliceNew, .kind = .static, .min = 1 },
     .{ .owner = .{ .class = .slice }, .name = "start", .func = sliceStart, .kind = .property },
     .{ .owner = .{ .class = .slice }, .name = "stop", .func = sliceStop, .kind = .property },
     .{ .owner = .{ .class = .slice }, .name = "step", .func = sliceStep, .kind = .property },
@@ -187,7 +187,10 @@ fn base(vm: *Vm, v: Value) Value {
 
 fn getitemDunder(vm: *Vm, a: Args) Err!Value {
     try natives.methodArity(vm, a, "__getitem__", 1, 1);
-    return try seq.nativeGetItem(vm, base(vm, a.at(0)), a.at(1)) orelse vm.preludeTail("_index_getitem", &.{ a.at(0), a.at(1) });
+    // A dict's miss goes through `__missing__`, which only `dictGetitem` knows.
+    const b = base(vm, a.at(0));
+    if (b.isRef() and vm.heap.kind(b.asRef()) == .dict) return dictGetitem(vm, a);
+    return try seq.nativeGetItem(vm, b, a.at(1)) orelse vm.preludeTail("_index_getitem", &.{ a.at(0), a.at(1) });
 }
 
 fn setitemDunder(vm: *Vm, a: Args) Err!Value {
@@ -517,12 +520,14 @@ fn listSetItems(vm: *Vm, a: Args) Err!Value {
     const l = a.at(0).asRef();
     const src = a.at(1);
     const n: u32 = @intCast((try coll.fastItems(vm, src)).?.len);
-    try coll.listReserve(vm, l, n);
-    const arr = vm.heap.values(vm.heap.field(l, coll.L.items).asRef());
-    @memcpy(arr[0..n], (try coll.fastItems(vm, src)).?);
-    coll.listSetLen(vm, l, n);
-    if (n > coll.listLen(vm, l)) vm.heap.field(l, coll.L.len).* = Value.small(n).?;
+    // An empty list may have no items buffer, and a reserve of zero does not make one.
+    if (n > 0) {
+        try coll.listReserve(vm, l, n);
+        const arr = vm.heap.values(vm.heap.field(l, coll.L.items).asRef());
+        @memcpy(arr[0..n], (try coll.fastItems(vm, src)).?);
+    }
     vm.heap.field(l, coll.L.len).* = Value.small(n).?;
+    assert(coll.listLen(vm, l) == n);
     return .none;
 }
 
@@ -574,10 +579,11 @@ fn dictGetitem(vm: *Vm, a: Args) Err!Value {
     const k = a.at(1);
     const h = try ops.hashOf(vm, k) orelse return vm.preludeTail("_dict_getitem_slow", &.{ .ref(d), k });
     if (try coll.dictGetHashed(vm, d, k, h)) |v| return v;
-    const cls = object.classOf(vm, .ref(d));
+    // The receiver, not the dict it wraps, names the subclass that may define `__missing__`.
+    const cls = object.classOf(vm, a.at(0));
     if (cls != vm.class(.dict)) {
         if (try object.lookupClass(vm, cls, vm.name(.__missing__))) |missing| {
-            return vm.tailCall(missing, &.{ .ref(d), k }, .none);
+            return vm.tailCall(missing, &.{ a.at(0), k }, .none);
         }
     }
     return vm.raiseWith(.KeyError, &.{k});

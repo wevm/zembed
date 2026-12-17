@@ -1,5 +1,8 @@
 """String constants and the Template class, as CPython's `string` module."""
 
+# A package, so `string.templatelib` imports.
+__path__ = []
+
 whitespace = " \t\n\r\x0b\x0c"
 ascii_lowercase = "abcdefghijklmnopqrstuvwxyz"
 ascii_uppercase = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"

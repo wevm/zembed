@@ -4,6 +4,7 @@
 const std = @import("std");
 const assert = std.debug.assert;
 const ast = @import("ast.zig");
+const typeparams = @import("typeparams.zig");
 const lexer = @import("lexer.zig");
 const strings = @import("literal.zig");
 
@@ -35,6 +36,19 @@ pub const Parser = struct {
     /// Nesting of function bodies, for `return`, `yield` and `await` checks.
     functions: u32 = 0,
     loops: u32 = 0,
+    /// Inside a t-string, whose errors name it in place of an f-string.
+    template: bool = false,
+    /// Build the tree `ast.parse` returns: keep type parameters, type aliases, t-strings and
+    /// starred annotations as written, and leave the checks CPython's compiler makes, such as
+    /// `'return' outside function`, to the compiler.
+    ast_mode: bool = false,
+    /// The end of the last token consumed that is not a newline, indent or dedent, which
+    /// ends the node built next.
+    last_line: u32 = 1,
+    last_col: u32 = 0,
+
+    /// A node's start: the line and column of its first token.
+    pub const Pos = struct { line: u32, col: u32 };
 
     pub fn init(gpa: Allocator, src: []const u8) Error!Parser {
         var p: Parser = .{ .gpa = gpa, .lex = .init(src), .tok = undefined };
@@ -52,7 +66,10 @@ pub const Parser = struct {
 
     fn fail(p: *Parser, text: []const u8) Error {
         if (p.lex.message.len == 0) {
-            p.lex.message = text;
+            p.lex.message = if (p.template and std.mem.startsWith(u8, text, "f-string"))
+                try std.mem.concat(p.gpa, u8, &.{ "t", text[1..] })
+            else
+                text;
             p.lex.error_line = p.tok.line;
         }
         return error.SyntaxError;
@@ -60,6 +77,13 @@ pub const Parser = struct {
 
     fn advance(p: *Parser) Error!Token {
         const t = p.tok;
+        switch (t.kind) {
+            .name, .number, .string, .op => {
+                p.last_line = t.end_line;
+                p.last_col = t.end_col;
+            },
+            .newline, .indent, .dedent, .end => {},
+        }
         if (p.ahead) |a| {
             p.tok = a;
             p.ahead = null;
@@ -108,15 +132,36 @@ pub const Parser = struct {
         return (try p.advance()).text;
     }
 
-    fn new(p: *Parser, line: u32, kind: @FieldType(Expr, "kind")) Error!*Expr {
+    fn here(p: *const Parser) Pos {
+        return .{ .line = p.tok.line, .col = p.tok.col };
+    }
+
+    fn at(t: Token) Pos {
+        return .{ .line = t.line, .col = t.col };
+    }
+
+    /// Where a node that starts with `e` starts, which includes the parentheses around it.
+    fn startOf(e: *const Expr) Pos {
+        if (e.parens) return .{ .line = e.paren_line, .col = e.paren_col };
+        return .{ .line = e.line, .col = e.span.col };
+    }
+
+    /// The span from `start` to the end of the last token consumed.
+    fn spanFrom(p: *const Parser, start: Pos) ast.Span {
+        assert(start.line != 0);
+        assert(p.last_line != 0);
+        return .{ .col = start.col, .end_line = p.last_line, .end_col = p.last_col };
+    }
+
+    fn new(p: *Parser, start: Pos, kind: @FieldType(Expr, "kind")) Error!*Expr {
         const e = try p.gpa.create(Expr);
-        e.* = .{ .line = line, .kind = kind };
+        e.* = .{ .line = start.line, .span = p.spanFrom(start), .kind = kind };
         return e;
     }
 
-    fn stmt(p: *Parser, line: u32, kind: @FieldType(Stmt, "kind")) Error!*Stmt {
+    fn stmt(p: *Parser, start: Pos, kind: @FieldType(Stmt, "kind")) Error!*Stmt {
         const s = try p.gpa.create(Stmt);
-        s.* = .{ .line = line, .kind = kind };
+        s.* = .{ .line = start.line, .span = p.spanFrom(start), .kind = kind };
         return s;
     }
 
@@ -131,6 +176,21 @@ pub const Parser = struct {
             try p.statement(&body);
         }
         return .{ .body = body.items };
+    }
+
+    /// A signature for `compile(..., "func_type")`: `(int, str) -> bool`.
+    pub fn funcType(p: *Parser) Error!@import("astencode.zig").Root {
+        try p.expectOp("(");
+        var args: std.ArrayList(*Expr) = .empty;
+        while (!p.isOp(")")) {
+            try args.append(p.gpa, try p.expression());
+            if (!try p.takeOp(",")) break;
+        }
+        try p.expectOp(")");
+        try p.expectOp("->");
+        const returns = try p.expression();
+        assert(p.last_line >= returns.line);
+        return .{ .func_type = .{ .argtypes = args.items, .returns = returns } };
     }
 
     /// Parse one statement, which a simple line may hold several of, into `out`.
@@ -179,7 +239,7 @@ pub const Parser = struct {
 
     fn compound(p: *Parser) Error!?*Stmt {
         const word = p.tok.text;
-        const line = p.tok.line;
+        const line = p.here();
         if (std.mem.eql(u8, word, "if")) return try p.ifStmt();
         if (std.mem.eql(u8, word, "while")) return try p.whileStmt();
         if (std.mem.eql(u8, word, "for")) return try p.forStmt(false, line);
@@ -202,22 +262,25 @@ pub const Parser = struct {
 
     fn decorated(p: *Parser) Error!*Stmt {
         var decorators: std.ArrayList(*Expr) = .empty;
-        const line = p.tok.line;
+        const line = p.here();
         while (try p.takeOp("@")) {
             try decorators.append(p.gpa, try p.namedExpression());
             if (p.tok.kind != .newline) return p.fail("invalid syntax");
             _ = try p.advance();
         }
-        if (p.isWord("def")) return p.funcDef(decorators.items, false, line);
-        if (p.isWord("class")) return p.classDef(decorators.items, line);
+        // CPython's tree starts a decorated definition at its keyword, and its code at the
+        // first decorator.
+        const start = if (p.ast_mode) p.here() else line;
+        if (p.isWord("def")) return p.funcDef(decorators.items, false, start);
+        if (p.isWord("class")) return p.classDef(decorators.items, start);
         if (try p.takeWord("async")) {
-            if (p.isWord("def")) return p.funcDef(decorators.items, true, line);
+            if (p.isWord("def")) return p.funcDef(decorators.items, true, start);
         }
         return p.fail("invalid syntax");
     }
 
     fn ifStmt(p: *Parser) Error!*Stmt {
-        const line = (try p.advance()).line;
+        const line = at(try p.advance());
         const cond = try p.namedExpression();
         const body = try p.block();
         var else_body: []*Stmt = &.{};
@@ -231,7 +294,7 @@ pub const Parser = struct {
     }
 
     fn whileStmt(p: *Parser) Error!*Stmt {
-        const line = (try p.advance()).line;
+        const line = at(try p.advance());
         const cond = try p.namedExpression();
         p.loops += 1;
         const body = try p.block();
@@ -240,7 +303,7 @@ pub const Parser = struct {
         return p.stmt(line, .{ .@"while" = .{ .cond = cond, .body = body, .else_body = else_body } });
     }
 
-    fn forStmt(p: *Parser, is_async: bool, line: u32) Error!*Stmt {
+    fn forStmt(p: *Parser, is_async: bool, line: Pos) Error!*Stmt {
         _ = try p.advance();
         const for_target = try p.targetList();
         try p.expectWord("in");
@@ -259,25 +322,26 @@ pub const Parser = struct {
     }
 
     fn tryStmt(p: *Parser) Error!*Stmt {
-        const line = (try p.advance()).line;
+        const line = at(try p.advance());
         const body = try p.block();
         var handlers: std.ArrayList(ast.Handler) = .empty;
         var star = false;
         while (p.isWord("except")) {
-            const hline = (try p.advance()).line;
+            const hline = at(try p.advance());
             if (try p.takeOp("*")) star = true;
-            var h: ast.Handler = .{ .type = null, .name = null, .body = &.{}, .line = hline };
+            var h: ast.Handler = .{ .type = null, .name = null, .body = &.{}, .line = hline.line };
             if (!p.isOp(":")) {
                 h.type = try p.expression();
                 if (p.isOp(",")) {
                     var items: std.ArrayList(*Expr) = .empty;
                     try items.append(p.gpa, h.type.?);
                     while (try p.takeOp(",")) try items.append(p.gpa, try p.expression());
-                    h.type = try p.new(hline, .{ .tuple = items.items });
+                    h.type = try p.new(startOf(items.items[0]), .{ .tuple = items.items });
                 }
                 if (try p.takeWord("as")) h.name = try p.identifier();
             }
             h.body = try p.block();
+            h.span = p.spanFrom(hline);
             try handlers.append(p.gpa, h);
         }
         const else_body = if (handlers.items.len > 0 and try p.takeWord("else")) try p.block() else @as([]*Stmt, &.{});
@@ -292,7 +356,7 @@ pub const Parser = struct {
         } });
     }
 
-    fn withStmt(p: *Parser, is_async: bool, line: u32) Error!*Stmt {
+    fn withStmt(p: *Parser, is_async: bool, line: Pos) Error!*Stmt {
         _ = try p.advance();
         var items: std.ArrayList(ast.WithItem) = .empty;
         const paren = p.isOp("(") and try p.parenthesizedWith(&items);
@@ -335,10 +399,10 @@ pub const Parser = struct {
         return .{ .context = context, .vars = vars };
     }
 
-    fn funcDef(p: *Parser, decorators: []*Expr, is_async: bool, line: u32) Error!*Stmt {
+    fn funcDef(p: *Parser, decorators: []*Expr, is_async: bool, line: Pos) Error!*Stmt {
         _ = try p.advance();
         const name = try p.identifier();
-        if (p.isOp("[")) try p.skipTypeParams();
+        const tparams: []ast.TypeParam = if (p.isOp("[")) try p.typeParams() else &.{};
         try p.expectOp("(");
         const args = try p.parameters(")", true);
         try p.expectOp(")");
@@ -349,37 +413,62 @@ pub const Parser = struct {
         const body = try p.block();
         p.functions -= 1;
         p.loops = loops;
-        return p.stmt(line, .{ .function = .{
+        const keep = tparams.len == 0 or p.ast_mode;
+        const def = try p.stmt(line, .{ .function = .{
             .name = name,
             .args = args,
             .body = body,
-            .decorators = decorators,
+            .decorators = if (keep) decorators else &.{},
             .returns = returns,
             .is_async = is_async,
+            .type_params = if (p.ast_mode) tparams else &.{},
         } });
+        if (keep) return def;
+        return typeparams.wrap(p.gpa, tparams, def, decorators);
     }
 
-    fn skipTypeParams(p: *Parser) Error!void {
-        var depth: u32 = 0;
-        while (true) {
-            const t = try p.advance();
-            if (t.kind == .op and std.mem.eql(u8, t.text, "[")) depth += 1;
-            if (t.kind == .op and std.mem.eql(u8, t.text, "]")) {
-                depth -= 1;
-                if (depth == 0) return;
+    /// A type parameter list after a function or class name, through its `]` (PEP 695).
+    fn typeParams(p: *Parser) Error![]typeparams.Param {
+        try p.expectOp("[");
+        var list: std.ArrayList(typeparams.Param) = .empty;
+        while (!p.isOp("]")) {
+            const line = p.here();
+            const kind: typeparams.Param.Kind = if (try p.takeOp("**"))
+                .paramspec
+            else if (try p.takeOp("*")) .typevartuple else .typevar;
+            const name = try p.identifier();
+            const bound = if (kind == .typevar and try p.takeOp(":")) try p.expression() else null;
+            var default: ?*Expr = null;
+            if (try p.takeOp("=")) {
+                default = if (kind == .typevartuple and p.isOp("*"))
+                    try p.starredItem()
+                else
+                    try p.expression();
             }
-            if (t.kind == .end) return p.fail("invalid syntax");
+            try list.append(p.gpa, .{
+                .name = name,
+                .kind = kind,
+                .bound = bound,
+                .default = default,
+                .line = line.line,
+                .span = p.spanFrom(line),
+            });
+            if (!try p.takeOp(",")) break;
         }
+        try p.expectOp("]");
+        if (list.items.len == 0) return p.fail("Type parameter list cannot be empty");
+        return list.items;
     }
 
-    fn classDef(p: *Parser, decorators: []*Expr, line: u32) Error!*Stmt {
+    fn classDef(p: *Parser, decorators: []*Expr, line: Pos) Error!*Stmt {
         _ = try p.advance();
         const name = try p.identifier();
-        if (p.isOp("[")) try p.skipTypeParams();
+        const tparams: []ast.TypeParam = if (p.isOp("[")) try p.typeParams() else &.{};
         var bases: []*Expr = &.{};
         var kws: []ast.Keyword = &.{};
+        const paren = p.here();
         if (try p.takeOp("(")) {
-            try p.callArguments(&bases, &kws);
+            try p.callArguments(paren, &bases, &kws);
         }
         const loops = p.loops;
         const functions = p.functions;
@@ -388,13 +477,17 @@ pub const Parser = struct {
         const body = try p.block();
         p.loops = loops;
         p.functions = functions;
-        return p.stmt(line, .{ .class = .{
+        const keep = tparams.len == 0 or p.ast_mode;
+        const class = try p.stmt(line, .{ .class = .{
             .name = name,
             .bases = bases,
             .keywords = kws,
             .body = body,
-            .decorators = decorators,
+            .decorators = if (keep) decorators else &.{},
+            .type_params = if (p.ast_mode) tparams else &.{},
         } });
+        if (keep) return class;
+        return typeparams.wrap(p.gpa, tparams, class, decorators);
     }
 
     /// Parameters up to `close`. Lambdas take no annotations.
@@ -419,7 +512,7 @@ pub const Parser = struct {
                 if (star) return p.fail("* argument may appear only once");
                 star = true;
                 if (!p.isOp(",") and !p.isOp(close)) {
-                    a.vararg = try p.param(annotated and !p.isOp("*"));
+                    a.vararg = try p.varParam(annotated and !p.isOp("*"));
                 }
             } else {
                 const arg = try p.param(annotated);
@@ -445,15 +538,56 @@ pub const Parser = struct {
         return a;
     }
 
+    /// The `*args` parameter, whose annotation may be starred, as `*args: *Ts` (PEP 646).
+    fn varParam(p: *Parser, annotated: bool) Error!ast.Arg {
+        const line = p.here();
+        if (!annotated) return p.param(false);
+        const name = try p.identifier();
+        var annotation: ?*Expr = null;
+        if (try p.takeOp(":")) {
+            annotation = if (p.isOp("*")) try p.starredItem() else try p.expression();
+        }
+        return .{ .name = name, .annotation = annotation, .line = line.line, .span = p.spanFrom(line) };
+    }
+
+    /// `*Ts` as a default or an annotation. The compiler reads it as the one item that `*Ts`
+    /// unpacks to, which `(*Ts,)[0]` evaluates, and the tree for `ast` keeps it starred.
+    fn starredItem(p: *Parser) Error!*Expr {
+        const line = p.here();
+        try p.expectOp("*");
+        const starred = try p.new(line, .{ .starred = try p.bitwiseOr() });
+        if (p.ast_mode) return starred;
+        return unstar(p.gpa, starred);
+    }
+
+    /// `(*Ts,)[0]` for the starred expression `starred`, at its position.
+    pub fn unstar(gpa: Allocator, starred: *Expr) Allocator.Error!*Expr {
+        assert(starred.kind == .starred);
+        const one = try gpa.alloc(*Expr, 1);
+        one[0] = starred;
+        const tuple = try gpa.create(Expr);
+        tuple.* = .{ .line = starred.line, .span = starred.span, .kind = .{ .tuple = one } };
+        const zero = try gpa.create(Expr);
+        zero.* = .{ .line = starred.line, .span = starred.span, .kind = .{ .constant = .{ .int = "0" } } };
+        const index = try gpa.create(Expr);
+        index.* = .{
+            .line = starred.line,
+            .span = starred.span,
+            .kind = .{ .subscript = .{ .value = tuple, .index = zero } },
+        };
+        assert(index.line != 0 or starred.line == 0);
+        return index;
+    }
+
     fn param(p: *Parser, annotated: bool) Error!ast.Arg {
-        const line = p.tok.line;
+        const line = p.here();
         const name = try p.identifier();
         const annotation = if (annotated and try p.takeOp(":")) try p.expression() else null;
-        return .{ .name = name, .annotation = annotation, .line = line };
+        return .{ .name = name, .annotation = annotation, .line = line.line, .span = p.spanFrom(line) };
     }
 
     fn simple(p: *Parser) Error!*Stmt {
-        const line = p.tok.line;
+        const line = p.here();
         if (p.tok.kind == .name) {
             const w = p.tok.text;
             if (std.mem.eql(u8, w, "pass")) {
@@ -462,12 +596,12 @@ pub const Parser = struct {
             }
             if (std.mem.eql(u8, w, "break")) {
                 _ = try p.advance();
-                if (p.loops == 0) return p.fail("'break' outside loop");
+                if (p.loops == 0 and !p.ast_mode) return p.fail("'break' outside loop");
                 return p.stmt(line, .@"break");
             }
             if (std.mem.eql(u8, w, "continue")) {
                 _ = try p.advance();
-                if (p.loops == 0) return p.fail("'continue' not properly in loop");
+                if (p.loops == 0 and !p.ast_mode) return p.fail("'continue' not properly in loop");
                 return p.stmt(line, .@"continue");
             }
             if (std.mem.eql(u8, w, "return")) return p.returnStmt();
@@ -485,36 +619,49 @@ pub const Parser = struct {
                 const msg = if (try p.takeOp(",")) try p.expression() else null;
                 return p.stmt(line, .{ .assert = .{ .cond = cond, .msg = msg } });
             }
-            if (std.mem.eql(u8, w, "import")) return p.importStmt();
-            if (std.mem.eql(u8, w, "from")) return p.fromStmt();
+            if (std.mem.eql(u8, w, "import")) return p.importStmt(line);
+            if (std.mem.eql(u8, w, "from")) return p.fromStmt(line);
             if (std.mem.eql(u8, w, "type")) {
                 const n = try p.peek();
                 if (n.kind == .name) return p.typeAlias();
+            }
+            // `lazy` is a soft keyword before `import` and `from` (PEP 810). The import runs
+            // at once, which differs from CPython 3.15 only in when its side effects happen.
+            if (std.mem.eql(u8, w, "lazy")) {
+                const n = try p.peek();
+                if (n.kind == .name and (std.mem.eql(u8, n.text, "import") or std.mem.eql(u8, n.text, "from"))) {
+                    _ = try p.advance();
+                    const s = if (std.mem.eql(u8, n.text, "import"))
+                        try p.importStmt(line)
+                    else
+                        try p.fromStmt(line);
+                    s.lazy = true;
+                    return s;
+                }
             }
         }
         return p.exprStmt();
     }
 
     fn typeAlias(p: *Parser) Error!*Stmt {
-        const line = (try p.advance()).line;
-        const name = try p.identifier();
-        if (p.isOp("[")) try p.skipTypeParams();
+        const line = at(try p.advance());
+        const name_at = p.here();
+        const alias_name = try p.new(name_at, .{ .name = try p.identifier() });
+        const params: []ast.TypeParam = if (p.isOp("[")) try p.typeParams() else &.{};
         try p.expectOp("=");
-        _ = try p.expression();
-        const alias = try p.new(line, .{ .name = name });
-        const value = try p.new(line, .{ .constant = .none });
-        return p.stmt(line, .{ .assign = .{ .targets = try p.gpa.dupe(*Expr, &.{alias}), .value = value } });
+        const v = try p.expression();
+        return p.stmt(line, .{ .type_alias = .{ .name = alias_name, .params = params, .value = v } });
     }
 
     fn returnStmt(p: *Parser) Error!*Stmt {
-        const line = (try p.advance()).line;
-        if (p.functions == 0) return p.fail("'return' outside function");
+        const line = at(try p.advance());
+        if (p.functions == 0 and !p.ast_mode) return p.fail("'return' outside function");
         const value = if (p.tok.kind == .newline or p.isOp(";")) null else try p.starExpressions();
         return p.stmt(line, .{ .@"return" = value });
     }
 
     fn raiseStmt(p: *Parser) Error!*Stmt {
-        const line = (try p.advance()).line;
+        const line = at(try p.advance());
         if (p.tok.kind == .newline or p.isOp(";")) return p.stmt(line, .{ .raise = .{ .exc = null, .cause = null } });
         const exc = try p.expression();
         const cause = if (try p.takeWord("from")) try p.expression() else null;
@@ -528,8 +675,8 @@ pub const Parser = struct {
             try names.append(p.gpa, try p.identifier());
             if (!try p.takeOp(",")) break;
         }
-        if (std.mem.eql(u8, t.text, "global")) return p.stmt(t.line, .{ .global = names.items });
-        return p.stmt(t.line, .{ .nonlocal = names.items });
+        if (std.mem.eql(u8, t.text, "global")) return p.stmt(at(t), .{ .global = names.items });
+        return p.stmt(at(t), .{ .nonlocal = names.items });
     }
 
     fn dottedName(p: *Parser) Error![]const u8 {
@@ -542,20 +689,27 @@ pub const Parser = struct {
         return out.items;
     }
 
-    fn importStmt(p: *Parser) Error!*Stmt {
-        const line = (try p.advance()).line;
+    fn importStmt(p: *Parser, line: Pos) Error!*Stmt {
+        _ = try p.advance();
         var names: std.ArrayList(ast.Alias) = .empty;
         while (true) {
+            const start = p.here();
             const name = try p.dottedName();
             const asname = if (try p.takeWord("as")) try p.identifier() else null;
-            try names.append(p.gpa, .{ .name = name, .asname = asname });
+            try names.append(p.gpa, p.alias(start, name, asname));
             if (!try p.takeOp(",")) break;
         }
         return p.stmt(line, .{ .import = names.items });
     }
 
-    fn fromStmt(p: *Parser) Error!*Stmt {
-        const line = (try p.advance()).line;
+    fn alias(p: *const Parser, start: Pos, name: []const u8, asname: ?[]const u8) ast.Alias {
+        assert(name.len > 0);
+        assert(start.line <= p.last_line);
+        return .{ .name = name, .asname = asname, .line = start.line, .span = p.spanFrom(start) };
+    }
+
+    fn fromStmt(p: *Parser, line: Pos) Error!*Stmt {
+        _ = try p.advance();
         var level: u32 = 0;
         while (true) {
             if (try p.takeOp(".")) {
@@ -567,14 +721,16 @@ pub const Parser = struct {
         const module_name = if (level == 0 or !p.isWord("import")) try p.dottedName() else null;
         try p.expectWord("import");
         var names: std.ArrayList(ast.Alias) = .empty;
+        const star = p.here();
         if (try p.takeOp("*")) {
-            try names.append(p.gpa, .{ .name = "*", .asname = null });
+            try names.append(p.gpa, p.alias(star, "*", null));
         } else {
             const paren = try p.takeOp("(");
             while (true) {
+                const start = p.here();
                 const name = try p.identifier();
                 const asname = if (try p.takeWord("as")) try p.identifier() else null;
-                try names.append(p.gpa, .{ .name = name, .asname = asname });
+                try names.append(p.gpa, p.alias(start, name, asname));
                 if (!try p.takeOp(",")) break;
                 if (paren and p.isOp(")")) break;
             }
@@ -595,7 +751,7 @@ pub const Parser = struct {
     }
 
     fn exprStmt(p: *Parser) Error!*Stmt {
-        const line = p.tok.line;
+        const line = p.here();
         const first = try p.starExpressions();
         if (p.tok.kind == .op) {
             if (augOp(p.tok.text)) |op| {
@@ -609,7 +765,7 @@ pub const Parser = struct {
                 try p.checkTarget(first, false);
                 const annotation = try p.expression();
                 const value = if (try p.takeOp("=")) try p.assignValue() else null;
-                const simple_name = first.kind == .name;
+                const simple_name = first.kind == .name and !first.parens;
                 return p.stmt(line, .{ .ann_assign = .{
                     .target = first,
                     .annotation = annotation,
@@ -651,7 +807,7 @@ pub const Parser = struct {
     }
 
     fn targetList(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         const first = try p.target();
         if (!p.isOp(",")) return first;
         var items: std.ArrayList(*Expr) = .empty;
@@ -664,7 +820,7 @@ pub const Parser = struct {
     }
 
     fn target(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         if (try p.takeOp("*")) return p.new(line, .{ .starred = try p.target() });
         const e = try p.bitwiseOr();
         try p.checkTarget(e, true);
@@ -682,17 +838,32 @@ pub const Parser = struct {
     }
 
     // `a, *b` forms a tuple. A trailing comma makes a one-element tuple.
+    /// CPython's `star_expressions`, where a bare `:=` is a syntax error.
     pub fn starExpressions(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
-        const first = try p.starExpression();
+        return p.starList(false);
+    }
+
+    /// A comma list whose items may be starred, and named when `named` is set.
+    fn starList(p: *Parser, named: bool) Error!*Expr {
+        const line = p.here();
+        const first = try p.starItem(named);
         if (!p.isOp(",")) return first;
         var items: std.ArrayList(*Expr) = .empty;
         try items.append(p.gpa, first);
         while (try p.takeOp(",")) {
             if (p.endsExpression()) break;
-            try items.append(p.gpa, try p.starExpression());
+            try items.append(p.gpa, try p.starItem(named));
         }
         return p.new(line, .{ .tuple = items.items });
+    }
+
+    fn starItem(p: *Parser, named: bool) Error!*Expr {
+        if (named) return p.starExpression();
+        const line = p.here();
+        if (try p.takeOp("*")) return p.new(line, .{ .starred = try p.bitwiseOr() });
+        const e = try p.expression();
+        if (p.isOp(":=")) return p.fail("invalid syntax");
+        return e;
     }
 
     fn endsExpression(p: *const Parser) bool {
@@ -703,7 +874,7 @@ pub const Parser = struct {
     }
 
     fn starExpression(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         if (try p.takeOp("*")) return p.new(line, .{ .starred = try p.bitwiseOr() });
         return p.namedExpression();
     }
@@ -712,7 +883,7 @@ pub const Parser = struct {
         if (p.tok.kind == .name and !isKeyword(p.tok.text)) {
             const n = try p.peek();
             if (n.kind == .op and std.mem.eql(u8, n.text, ":=")) {
-                const line = p.tok.line;
+                const line = p.here();
                 const name = (try p.advance()).text;
                 _ = try p.advance();
                 return p.new(line, .{ .named = .{ .target = name, .value = try p.expression() } });
@@ -722,7 +893,7 @@ pub const Parser = struct {
     }
 
     pub fn expression(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         if (p.isWord("lambda")) return p.lambda();
         const body = try p.disjunction();
         if (!p.isWord("if")) return body;
@@ -734,7 +905,7 @@ pub const Parser = struct {
     }
 
     fn lambda(p: *Parser) Error!*Expr {
-        const line = (try p.advance()).line;
+        const line = at(try p.advance());
         const args = try p.parameters(":", false);
         try p.expectOp(":");
         const functions = p.functions;
@@ -749,7 +920,7 @@ pub const Parser = struct {
     }
 
     fn boolChain(p: *Parser, is_and: bool) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         const first = if (is_and) try p.inversion() else try p.boolChain(true);
         const word: []const u8 = if (is_and) "and" else "or";
         if (!p.isWord(word)) return first;
@@ -762,7 +933,7 @@ pub const Parser = struct {
     }
 
     fn inversion(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         if (try p.takeWord("not")) return p.new(line, .{ .unary = .{ .op = .not, .operand = try p.inversion() } });
         return p.comparison();
     }
@@ -796,7 +967,7 @@ pub const Parser = struct {
     }
 
     fn comparison(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         const left = try p.bitwiseOr();
         var ops: std.ArrayList(ast.CmpOp) = .empty;
         var rights: std.ArrayList(*Expr) = .empty;
@@ -828,7 +999,7 @@ pub const Parser = struct {
         outer: while (p.tok.kind == .op) {
             for (levels[level].ops) |entry| {
                 if (std.mem.eql(u8, entry[0], p.tok.text)) {
-                    const line = p.tok.line;
+                    const line = startOf(left);
                     _ = try p.advance();
                     const right = try p.binary(level + 1);
                     left = try p.new(line, .{ .binop = .{ .op = entry[1], .left = left, .right = right } });
@@ -841,7 +1012,7 @@ pub const Parser = struct {
     }
 
     fn factor(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         const op: ?ast.UnaryOp = if (p.isOp("-")) .neg else if (p.isOp("+")) .pos else if (p.isOp("~")) .invert else null;
         if (op) |o| {
             _ = try p.advance();
@@ -851,14 +1022,14 @@ pub const Parser = struct {
     }
 
     fn power(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         const base = try p.awaitPrimary();
         if (!try p.takeOp("**")) return base;
         return p.new(line, .{ .binop = .{ .op = .pow, .left = base, .right = try p.factor() } });
     }
 
     fn awaitPrimary(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         if (try p.takeWord("await")) return p.new(line, .{ .await = try p.primary() });
         return p.primary();
     }
@@ -866,14 +1037,16 @@ pub const Parser = struct {
     fn primary(p: *Parser) Error!*Expr {
         var e = try p.atom();
         while (true) {
-            const line = p.tok.line;
+            const line = startOf(e);
             if (try p.takeOp(".")) {
                 const name = try p.identifier();
                 e = try p.new(line, .{ .attribute = .{ .value = e, .name = name } });
-            } else if (try p.takeOp("(")) {
+            } else if (p.isOp("(")) {
+                const paren = p.here();
+                _ = try p.advance();
                 var args: []*Expr = &.{};
                 var kws: []ast.Keyword = &.{};
-                try p.callArguments(&args, &kws);
+                try p.callArguments(paren, &args, &kws);
                 e = try p.new(line, .{ .call = .{ .func = e, .args = args, .keywords = kws } });
             } else if (try p.takeOp("[")) {
                 const index = try p.slices();
@@ -885,9 +1058,15 @@ pub const Parser = struct {
     }
 
     fn slices(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         const first = try p.sliceItem();
-        if (!p.isOp(",")) return first;
+        if (!p.isOp(",")) {
+            if (first.kind != .starred) return first;
+            // A lone starred index is a one-item tuple, as `a[*b]` means `a[(*b,)]` (PEP 646).
+            const one = try p.gpa.alloc(*Expr, 1);
+            one[0] = first;
+            return p.new(line, .{ .tuple = one });
+        }
         var items: std.ArrayList(*Expr) = .empty;
         try items.append(p.gpa, first);
         while (try p.takeOp(",")) {
@@ -898,7 +1077,7 @@ pub const Parser = struct {
     }
 
     fn sliceItem(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
         if (try p.takeOp("*")) return p.new(line, .{ .starred = try p.bitwiseOr() });
         const lower = if (p.isOp(":")) null else try p.namedExpression();
         if (!try p.takeOp(":")) return lower.?;
@@ -910,25 +1089,31 @@ pub const Parser = struct {
         return p.new(line, .{ .slice = .{ .lower = lower, .upper = upper, .step = step } });
     }
 
-    /// Arguments after the opening parenthesis, through the closing one.
-    fn callArguments(p: *Parser, args_out: *[]*Expr, kws_out: *[]ast.Keyword) Error!void {
+    /// Arguments after the opening parenthesis at `paren`, through the closing one.
+    fn callArguments(p: *Parser, paren: Pos, args_out: *[]*Expr, kws_out: *[]ast.Keyword) Error!void {
         var args: std.ArrayList(*Expr) = .empty;
         var kws: std.ArrayList(ast.Keyword) = .empty;
+        // A generator that is the only argument takes the call's parentheses as its own.
+        var bare: ?*Expr = null;
         while (!p.isOp(")")) {
-            const line = p.tok.line;
+            const line = p.here();
             if (try p.takeOp("**")) {
-                try kws.append(p.gpa, .{ .name = null, .value = try p.expression() });
+                const value = try p.expression();
+                try kws.append(p.gpa, .{ .name = null, .value = value, .line = line.line, .span = p.spanFrom(line) });
             } else if (try p.takeOp("*")) {
+                for (kws.items) |k| if (k.name == null) return p.fail("iterable argument unpacking follows keyword argument unpacking");
                 try args.append(p.gpa, try p.new(line, .{ .starred = try p.expression() }));
             } else if (p.tok.kind == .name and !isKeyword(p.tok.text) and isAssign(try p.peek())) {
                 const name = (try p.advance()).text;
                 _ = try p.advance();
-                try kws.append(p.gpa, .{ .name = name, .value = try p.expression() });
+                const value = try p.expression();
+                try kws.append(p.gpa, .{ .name = name, .value = value, .line = line.line, .span = p.spanFrom(line) });
             } else {
                 var e = try p.namedExpression();
                 if (p.isWord("for") or p.isWord("async")) {
                     const gens = try p.comprehensions();
                     e = try p.new(line, .{ .generator = .{ .elt = e, .generators = gens } });
+                    bare = e;
                 }
                 if (kws.items.len != 0 and e.kind != .starred) {
                     for (kws.items) |k| if (k.name == null) return p.fail("positional argument follows keyword argument unpacking");
@@ -939,6 +1124,10 @@ pub const Parser = struct {
             if (!try p.takeOp(",")) break;
         }
         try p.expectOp(")");
+        if (bare) |g| if (args.items.len == 1 and kws.items.len == 0) {
+            g.line = paren.line;
+            g.span = p.spanFrom(paren);
+        };
         args_out.* = args.items;
         kws_out.* = kws.items;
     }
@@ -964,8 +1153,8 @@ pub const Parser = struct {
     }
 
     fn yieldExpr(p: *Parser) Error!*Expr {
-        const line = (try p.advance()).line;
-        if (p.functions == 0) return p.fail("'yield' outside function");
+        const line = at(try p.advance());
+        if (p.functions == 0 and !p.ast_mode) return p.fail("'yield' outside function");
         if (try p.takeWord("from")) return p.new(line, .{ .yield_from = try p.expression() });
         if (p.isOp(")") or p.isOp("]") or p.isOp("}") or p.tok.kind == .newline or p.isOp("=") or p.isOp(";"))
             return p.new(line, .{ .yield = null });
@@ -978,16 +1167,16 @@ pub const Parser = struct {
             .name => return p.atomName(),
             .number => {
                 _ = try p.advance();
-                return p.new(t.line, .{ .constant = try p.number(t.text) });
+                return p.new(at(t), .{ .constant = try p.number(t.text) });
             },
             .string => return p.stringAtom(),
             .op => {},
             else => return p.fail("invalid syntax"),
         }
-        if (try p.takeOp("(")) return p.parenthesized(t.line);
-        if (try p.takeOp("[")) return p.listAtom(t.line);
-        if (try p.takeOp("{")) return p.braceAtom(t.line);
-        if (try p.takeOp("...")) return p.new(t.line, .{ .constant = .ellipsis });
+        if (try p.takeOp("(")) return p.parenthesized(at(t));
+        if (try p.takeOp("[")) return p.listAtom(at(t));
+        if (try p.takeOp("{")) return p.braceAtom(at(t));
+        if (try p.takeOp("...")) return p.new(at(t), .{ .constant = .ellipsis });
         return p.fail("invalid syntax");
     }
 
@@ -998,19 +1187,22 @@ pub const Parser = struct {
         };
         for (consts) |c| if (std.mem.eql(u8, c[0], t.text)) {
             _ = try p.advance();
-            return p.new(t.line, .{ .constant = c[1] });
+            return p.new(at(t), .{ .constant = c[1] });
         };
         if (std.mem.eql(u8, t.text, "yield")) return p.fail("invalid syntax");
         if (isKeyword(t.text) and !std.mem.eql(u8, t.text, "await")) return p.fail("invalid syntax");
         _ = try p.advance();
-        return p.new(t.line, .{ .name = t.text });
+        return p.new(at(t), .{ .name = t.text });
     }
 
-    fn parenthesized(p: *Parser, line: u32) Error!*Expr {
+    fn parenthesized(p: *Parser, line: Pos) Error!*Expr {
         if (try p.takeOp(")")) return p.new(line, .{ .tuple = &.{} });
         if (p.isWord("yield")) {
             const y = try p.yieldExpr();
             try p.expectOp(")");
+            y.parens = true;
+            y.paren_line = line.line;
+            y.paren_col = line.col;
             return y;
         }
         const first = try p.starExpression();
@@ -1021,6 +1213,9 @@ pub const Parser = struct {
         }
         if (try p.takeOp(")")) {
             if (first.kind == .starred) return p.fail("cannot use starred expression here");
+            first.parens = true;
+            first.paren_line = line.line;
+            first.paren_col = line.col;
             return first;
         }
         var items: std.ArrayList(*Expr) = .empty;
@@ -1033,7 +1228,7 @@ pub const Parser = struct {
         return p.new(line, .{ .tuple = items.items });
     }
 
-    fn listAtom(p: *Parser, line: u32) Error!*Expr {
+    fn listAtom(p: *Parser, line: Pos) Error!*Expr {
         if (try p.takeOp("]")) return p.new(line, .{ .list = &.{} });
         const first = try p.starExpression();
         if (p.isWord("for") or p.isWord("async")) {
@@ -1051,7 +1246,7 @@ pub const Parser = struct {
         return p.new(line, .{ .list = items.items });
     }
 
-    fn braceAtom(p: *Parser, line: u32) Error!*Expr {
+    fn braceAtom(p: *Parser, line: Pos) Error!*Expr {
         if (try p.takeOp("}")) return p.new(line, .{ .dict = .{ .keys = &.{}, .values = &.{} } });
         if (try p.takeOp("**")) return p.dictRest(line, null, try p.bitwiseOr());
         const first = try p.starExpression();
@@ -1079,7 +1274,7 @@ pub const Parser = struct {
         return p.new(line, .{ .set = items.items });
     }
 
-    fn dictRest(p: *Parser, line: u32, key: ?*Expr, value: *Expr) Error!*Expr {
+    fn dictRest(p: *Parser, line: Pos, key: ?*Expr, value: *Expr) Error!*Expr {
         var keys: std.ArrayList(?*Expr) = .empty;
         var values: std.ArrayList(*Expr) = .empty;
         try keys.append(p.gpa, key);
@@ -1135,29 +1330,105 @@ pub const Parser = struct {
         return .{ .int = s };
     }
 
+    /// Literal text that adjacent pieces add to, with the span CPython gives its constant.
+    const Pending = struct {
+        text: std.ArrayList(u8) = .empty,
+        start: ?Pos = null,
+        end: Pos = .{ .line = 0, .col = 0 },
+
+        fn mark(self: *Pending, start: Pos, end: Pos) void {
+            assert(end.line >= start.line);
+            if (self.start == null) self.start = start;
+            self.end = end;
+        }
+    };
+
+    /// Moves the pending text into `parts` as one literal. Empty text adds none.
+    fn flushPending(p: *Parser, pending: *Pending, parts: *std.ArrayList(ast.FString)) Error!void {
+        defer pending.start = null;
+        if (pending.text.items.len == 0) return;
+        const start = pending.start orelse pending.end;
+        assert(start.line <= pending.end.line);
+        try parts.append(p.gpa, .{ .literal = .{
+            .text = try pending.text.toOwnedSlice(p.gpa),
+            .line = start.line,
+            .span = .{ .col = start.col, .end_line = pending.end.line, .end_col = pending.end.col },
+        } });
+    }
+
+    /// The position of the byte at `ptr` inside the string token `t`.
+    fn posIn(t: Token, ptr: [*]const u8) Pos {
+        const offset = @intFromPtr(ptr) - @intFromPtr(t.text.ptr);
+        assert(offset <= t.text.len);
+        const before = t.text[0..offset];
+        var lines: u32 = 0;
+        var line_start: usize = 0;
+        for (before, 0..) |c, i| {
+            const breaks = c == '\n' or (c == '\r' and (i + 1 == before.len or before[i + 1] != '\n'));
+            if (!breaks) continue;
+            lines += 1;
+            line_start = i + 1;
+        }
+        if (lines == 0) return .{ .line = t.line, .col = t.col + @as(u32, @intCast(offset)) };
+        assert(line_start <= offset);
+        return .{ .line = t.line + lines, .col = @intCast(offset - line_start) };
+    }
+
+    fn newAt(p: *Parser, start: Pos, end: Pos, kind: @FieldType(Expr, "kind")) Error!*Expr {
+        assert(end.line >= start.line);
+        const e = try p.new(start, kind);
+        e.span.end_line = end.line;
+        e.span.end_col = end.col;
+        return e;
+    }
+
     // Adjacent literals concatenate. Any f-string among them makes the whole a joined string.
     fn stringAtom(p: *Parser) Error!*Expr {
-        const line = p.tok.line;
+        const line = p.here();
+        const u_kind = std.ascii.toLower(p.tok.text[0]) == 'u';
         var parts: std.ArrayList(ast.FString) = .empty;
-        var text: std.ArrayList(u8) = .empty;
+        var pending: Pending = .{};
         var is_bytes: ?bool = null;
         var joined = false;
+        if (strings.split(p.tok.text).template) return p.templateAtom(line);
         while (p.tok.kind == .string) {
             const t = try p.advance();
             const lit = strings.split(t.text);
+            if (lit.template) return p.fail("cannot mix t-string literals with string or bytes literals");
             if (is_bytes != null and is_bytes.? != lit.bytes) return p.fail("cannot mix bytes and nonbytes literals");
             is_bytes = lit.bytes;
             if (lit.fmt) {
                 joined = true;
-                try p.fstring(lit, &parts, &text, t.line);
+                try p.fstring(lit, t, &parts, &pending);
             } else {
-                strings.decode(p.gpa, lit, &text) catch |err| return p.literalError(err, t.line);
+                strings.decode(p.gpa, lit, &pending.text) catch |err| return p.literalError(err, t.line);
+                pending.mark(at(t), .{ .line = t.end_line, .col = t.end_col });
             }
         }
-        if (is_bytes.?) return p.new(line, .{ .constant = .{ .bytes = text.items } });
-        if (!joined) return p.new(line, .{ .constant = .{ .str = text.items } });
-        if (text.items.len != 0) try parts.append(p.gpa, .{ .literal = text.items });
+        if (is_bytes.?) return p.new(line, .{ .constant = .{ .bytes = pending.text.items } });
+        if (!joined) {
+            const e = try p.new(line, .{ .constant = .{ .str = pending.text.items } });
+            e.u_kind = u_kind;
+            return e;
+        }
+        try p.flushPending(&pending, &parts);
         return p.new(line, .{ .joined = parts.items });
+    }
+
+    /// A t-string (PEP 750), which the compiler lowers to a call of `__template__`.
+    fn templateAtom(p: *Parser, line: Pos) Error!*Expr {
+        var parts: std.ArrayList(ast.FString) = .empty;
+        var pending: Pending = .{};
+        p.template = true;
+        defer p.template = false;
+        while (p.tok.kind == .string) {
+            const t = try p.advance();
+            const lit = strings.split(t.text);
+            if (!lit.template) return p.fail("cannot mix t-string literals with string or bytes literals");
+            try p.fstring(lit, t, &parts, &pending);
+        }
+        try p.flushPending(&pending, &parts);
+        return p.new(line, .{ .template = parts.items });
     }
 
     fn literalError(p: *Parser, err: strings.Error, line: u32) Error {
@@ -1169,68 +1440,82 @@ pub const Parser = struct {
         return error.SyntaxError;
     }
 
+    /// Parses the body of `lit`, from the string token `t`, into `parts` and `pending`.
     fn fstring(
         p: *Parser,
         lit: strings.Literal,
+        t: Token,
         parts: *std.ArrayList(ast.FString),
-        text: *std.ArrayList(u8),
-        line: u32,
+        pending: *Pending,
     ) Error!void {
         const body = lit.body;
         var i: u32 = 0;
         var start: u32 = 0;
         while (i < body.len) {
             const c = body[i];
-            if (c == '{' and i + 1 < body.len and body[i + 1] == '{') {
-                try p.flushLiteral(lit, body[start .. i + 1], text, line);
+            if (c == '\\' and !lit.raw and i + 1 < body.len and
+                (body[i + 1] == '\\' or (body[i + 1] == 'N' and i + 2 < body.len and body[i + 2] == '{')))
+            {
+                // `\N{NAME}` names a character, so its brace opens no field.
+                const named = body[i + 1] == 'N';
                 i += 2;
-                start = i;
-            } else if (c == '}' and i + 1 < body.len and body[i + 1] == '}') {
-                try p.flushLiteral(lit, body[start .. i + 1], text, line);
+                if (named) i = @intCast((std.mem.indexOfScalarPos(u8, body, i, '}') orelse body.len - 1) + 1);
+                continue;
+            }
+            if ((c == '{' or c == '}') and i + 1 < body.len and body[i + 1] == c) {
+                try p.flushLiteral(lit, t, body[start .. i + 1], pending);
+                // The literal's span covers both braces of the escape.
+                pending.end = posIn(t, body.ptr + i + 2);
                 i += 2;
                 start = i;
             } else if (c == '{') {
-                try p.flushLiteral(lit, body[start..i], text, line);
-                if (text.items.len != 0) {
-                    try parts.append(p.gpa, .{ .literal = try text.toOwnedSlice(p.gpa) });
-                }
-                i = try p.field(lit, body, i + 1, parts, line);
+                try p.flushLiteral(lit, t, body[start..i], pending);
+                i = try p.field(lit, t, i + 1, parts, pending);
                 start = i;
             } else if (c == '}') {
                 return p.fail("f-string: single '}' is not allowed");
             } else i += 1;
         }
-        try p.flushLiteral(lit, body[start..], text, line);
+        try p.flushLiteral(lit, t, body[start..], pending);
     }
 
-    fn flushLiteral(p: *Parser, lit: strings.Literal, chunk: []const u8, text: *std.ArrayList(u8), line: u32) Error!void {
+    fn flushLiteral(p: *Parser, lit: strings.Literal, t: Token, chunk: []const u8, pending: *Pending) Error!void {
         var piece = lit;
         piece.body = chunk;
-        strings.decode(p.gpa, piece, text) catch |err| return p.literalError(err, line);
+        strings.decode(p.gpa, piece, &pending.text) catch |err| return p.literalError(err, t.line);
+        if (chunk.len != 0) pending.mark(posIn(t, chunk.ptr), posIn(t, chunk.ptr + chunk.len));
     }
 
-    /// Parse a replacement field whose expression starts at `i`, and return the index after it.
+    /// Parse a replacement field whose expression starts at `i` in the body of `lit`, and
+    /// return the index after it. A `{x=}` field adds its text to the pending literal.
     fn field(
         p: *Parser,
         lit: strings.Literal,
-        body: []const u8,
+        t: Token,
         i: u32,
         parts: *std.ArrayList(ast.FString),
-        line: u32,
+        pending: *Pending,
     ) Error!u32 {
+        const body = lit.body;
+        assert(i > 0);
+        assert(body[i - 1] == '{');
         const end = strings.fieldEnd(body, i) orelse return p.fail("f-string: expecting '}'");
         const expr_end = end.expr;
         var src = body[i..expr_end];
-        var debug: []const u8 = "";
-        const trimmed = std.mem.trimEnd(u8, src, " \t\n");
+        var debug = false;
+        // A backslash before a newline continues the expression, so it ends no `=`.
+        const trimmed = std.mem.trimEnd(u8, src, " \t\r\n\\");
         if (trimmed.len > 0 and trimmed[trimmed.len - 1] == '=' and
             !(trimmed.len > 1 and std.mem.indexOfScalar(u8, "=!<>", trimmed[trimmed.len - 2]) != null))
         {
-            debug = src;
+            debug = true;
+            try pending.text.appendSlice(p.gpa, src);
+            pending.mark(posIn(t, src.ptr), posIn(t, src.ptr + src.len));
             src = trimmed[0 .. trimmed.len - 1];
         }
+        try p.flushPending(pending, parts);
         if (std.mem.trim(u8, src, " \t\n").len == 0) return p.fail("f-string: valid expression required before '}'");
-        const value = try p.subExpression(src, line);
+        const value = try p.subExpression(src, posIn(t, src.ptr));
         var conversion: u8 = 0;
         var j = expr_end;
         if (body[j] == '!') {
@@ -1241,27 +1526,49 @@ pub const Parser = struct {
         var spec: ?*Expr = null;
         if (body[j] == ':') {
             var spec_parts: std.ArrayList(ast.FString) = .empty;
-            var spec_text: std.ArrayList(u8) = .empty;
+            var spec_pending: Pending = .{};
             var inner = lit;
             inner.body = body[j + 1 .. end.close];
-            try p.fstring(inner, &spec_parts, &spec_text, line);
-            if (spec_text.items.len != 0) try spec_parts.append(p.gpa, .{ .literal = spec_text.items });
-            spec = try p.new(line, .{ .joined = spec_parts.items });
+            try p.fstring(inner, t, &spec_parts, &spec_pending);
+            try p.flushPending(&spec_pending, &spec_parts);
+            const spec_end = posIn(t, body.ptr + end.close);
+            spec = try p.newAt(posIn(t, body.ptr + j), spec_end, .{ .joined = spec_parts.items });
         }
-        if (debug.len != 0 and conversion == 0 and spec == null) conversion = 'r';
-        try parts.append(p.gpa, .{ .field = .{ .value = value, .conversion = conversion, .spec = spec, .debug = debug } });
+        if (debug and conversion == 0 and spec == null) conversion = 'r';
+        const open = posIn(t, body.ptr + i - 1);
+        const close = posIn(t, body.ptr + end.close + 1);
+        try parts.append(p.gpa, .{ .field = .{
+            .value = value,
+            .conversion = conversion,
+            .spec = spec,
+            .source = std.mem.trimEnd(u8, src, " \t\n"),
+            .line = open.line,
+            .span = .{ .col = open.col, .end_line = close.line, .end_col = close.col },
+        } });
         return end.close + 1;
     }
 
-    fn subExpression(p: *Parser, src: []const u8, line: u32) Error!*Expr {
-        const wrapped = try std.mem.concat(p.gpa, u8, &.{ "(", src, "\n)" });
-        var sub = try Parser.init(p.gpa, wrapped);
-        sub.functions = p.functions;
-        sub.lex.line = line;
+    /// Parses the expression `src` of a replacement field, which starts at `start`.
+    fn subExpression(p: *Parser, src: []const u8, start: Pos) Error!*Expr {
+        // Spaces after the parenthesis put the expression at its column. The space after it
+        // keeps a trailing backslash from joining the closing line.
+        const pad = try p.gpa.alloc(u8, @max(start.col, 1) - 1);
+        @memset(pad, ' ');
+        const wrapped = try std.mem.concat(p.gpa, u8, &.{ "(", pad, src, " \n)" });
+        var sub: Parser = .{
+            .gpa = p.gpa,
+            .lex = .init(wrapped),
+            .tok = undefined,
+            .functions = p.functions,
+            .ast_mode = p.ast_mode,
+            .last_line = start.line,
+        };
+        sub.lex.line = start.line;
+        sub.tok = try sub.lex.next();
         const e = sub.starExpressions() catch |err| {
             if (p.lex.message.len == 0) {
-                p.lex.message = if (sub.lex.message.len != 0) sub.lex.message else "f-string: invalid syntax";
-                p.lex.error_line = line;
+                p.lex.message = if (sub.lex.message.len != 0) sub.lex.message else if (p.template) "t-string: invalid syntax" else "f-string: invalid syntax";
+                p.lex.error_line = start.line;
             }
             return err;
         };
@@ -1274,9 +1581,9 @@ pub const Parser = struct {
         const save_lex = p.lex;
         const save_tok = p.tok;
         const save_ahead = p.ahead;
-        const line = p.tok.line;
+        const line = p.here();
         _ = try p.advance();
-        const subject = p.starExpressions() catch null;
+        const subject = p.starList(true) catch null;
         if (subject == null or !p.isOp(":")) {
             p.lex = save_lex;
             p.tok = save_tok;
@@ -1301,14 +1608,14 @@ pub const Parser = struct {
         return try p.stmt(line, .{ .match = .{ .subject = subject.?, .cases = cases.items } });
     }
 
-    fn pat(p: *Parser, line: u32, kind: @FieldType(ast.Pattern, "kind")) Error!*ast.Pattern {
+    fn pat(p: *Parser, start: Pos, kind: @FieldType(ast.Pattern, "kind")) Error!*ast.Pattern {
         const node = try p.gpa.create(ast.Pattern);
-        node.* = .{ .line = line, .kind = kind };
+        node.* = .{ .line = start.line, .span = p.spanFrom(start), .kind = kind };
         return node;
     }
 
     fn patternTop(p: *Parser) Error!*ast.Pattern {
-        const line = p.tok.line;
+        const line = p.here();
         const first = try p.patternAs();
         if (!p.isOp(",")) return first;
         var items: std.ArrayList(*ast.Pattern) = .empty;
@@ -1321,7 +1628,7 @@ pub const Parser = struct {
     }
 
     fn patternAs(p: *Parser) Error!*ast.Pattern {
-        const line = p.tok.line;
+        const line = p.here();
         if (try p.takeOp("*")) {
             const name = try p.identifier();
             return p.pat(line, .{ .star = if (std.mem.eql(u8, name, "_")) null else name });
@@ -1341,7 +1648,7 @@ pub const Parser = struct {
     }
 
     fn patternClosed(p: *Parser) Error!*ast.Pattern {
-        const line = p.tok.line;
+        const line = p.here();
         if (try p.takeOp("(")) {
             if (try p.takeOp(")")) return p.pat(line, .{ .sequence = &.{} });
             const inner = try p.patternAs();
@@ -1374,10 +1681,22 @@ pub const Parser = struct {
             const t = try p.advance();
             return p.pat(line, .{ .singleton = if (t.text[0] == 'T') .true else .false });
         }
-        return p.pat(line, .{ .value = try p.bitwiseOr() });
+        // A literal is a signed number or a complex sum, so `|` stays the pattern operator.
+        const value = unplus(try p.binary(4));
+        if (value.kind == .binop) value.kind.binop.left = unplus(value.kind.binop.left);
+        return p.pat(line, .{ .value = value });
     }
 
-    fn patternName(p: *Parser, line: u32) Error!*ast.Pattern {
+    /// A number with a plus sign in a pattern is the number itself, as CPython reads it.
+    fn unplus(e: *Expr) *Expr {
+        if (e.kind != .unary) return e;
+        const u = e.kind.unary;
+        if (u.op != .pos or u.operand.kind != .constant) return e;
+        assert(u.operand.line != 0);
+        return u.operand;
+    }
+
+    fn patternName(p: *Parser, line: Pos) Error!*ast.Pattern {
         const n = try p.peek();
         const dotted = n.kind == .op and (std.mem.eql(u8, n.text, ".") or std.mem.eql(u8, n.text, "("));
         if (!dotted) {
@@ -1406,7 +1725,7 @@ pub const Parser = struct {
         return p.pat(line, .{ .class = .{ .cls = e, .patterns = pats.items, .names = names.items, .kw_patterns = kw.items } });
     }
 
-    fn patternMapping(p: *Parser, line: u32) Error!*ast.Pattern {
+    fn patternMapping(p: *Parser, line: Pos) Error!*ast.Pattern {
         var keys: std.ArrayList(*Expr) = .empty;
         var pats: std.ArrayList(*ast.Pattern) = .empty;
         var rest: ?[]const u8 = null;

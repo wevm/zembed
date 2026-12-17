@@ -6,6 +6,7 @@ const vm_mod = @import("vm.zig");
 const heap_mod = @import("heap.zig");
 const natives = @import("natives.zig");
 const object = @import("object.zig");
+const slots = @import("slots.zig");
 const call_mod = @import("call.zig");
 const coll = @import("coll.zig");
 const text = @import("text.zig");
@@ -35,14 +36,16 @@ pub const entries = [_]Entry{
     .{ .owner = .{ .class = .object }, .name = "__setattr__", .func = objectSetattr },
     .{ .owner = .{ .class = .object }, .name = "__delattr__", .func = objectDelattr },
     .{ .owner = .{ .class = .object }, .name = "__init_subclass__", .func = objectInitSubclass, .kind = .classmethod },
+    .{ .owner = .{ .class = .object }, .name = "__subclasshook__", .func = objectSubclasshook, .kind = .classmethod },
     .{ .owner = .{ .class = .object }, .name = "__format__", .func = objectFormat },
     .{ .owner = .{ .class = .object }, .name = "__class__", .func = objectClass, .kind = .property },
+    .{ .owner = .{ .class = .object }, .name = "__class__", .func = objectSetClass, .kind = .setter },
     .{ .owner = .{ .class = .object }, .name = "__sizeof__", .func = objectSizeof },
     .{ .owner = .{ .class = .object }, .name = "__lt__", .func = notImplemented },
     .{ .owner = .{ .class = .object }, .name = "__le__", .func = notImplemented },
     .{ .owner = .{ .class = .object }, .name = "__gt__", .func = notImplemented },
     .{ .owner = .{ .class = .object }, .name = "__ge__", .func = notImplemented },
-    .{ .owner = .{ .class = .type }, .name = "__new__", .func = typeNew, .kind = .static },
+    .{ .owner = .{ .class = .type }, .name = "__new__", .func = typeNew, .kind = .static, .min = 1 },
     .{ .owner = .{ .class = .type }, .name = "__init__", .func = typeInit },
     .{ .owner = .{ .class = .type }, .name = "__call__", .func = typeCall },
     .{ .owner = .{ .class = .type }, .name = "__repr__", .func = typeRepr },
@@ -62,6 +65,24 @@ pub const entries = [_]Entry{
     .{ .owner = .{ .class = .super }, .name = "__new__", .func = superNew, .kind = .static },
     .{ .owner = .{ .class = .super }, .name = "__init__", .func = noop },
     .{ .owner = .{ .class = .super }, .name = "__getattribute__", .func = superGetattribute },
+    .{
+        .owner = .{ .class = .super },
+        .name = "__thisclass__",
+        .func = superThisclass,
+        .kind = .property,
+    },
+    .{
+        .owner = .{ .class = .super },
+        .name = "__self__",
+        .func = superSelf,
+        .kind = .property,
+    },
+    .{
+        .owner = .{ .class = .super },
+        .name = "__self_class__",
+        .func = superSelfClass,
+        .kind = .property,
+    },
     .{ .owner = .builtins, .name = "print", .func = print, .kind = .function },
     .{ .owner = .builtins, .name = "len", .func = len, .kind = .function },
     .{ .owner = .builtins, .name = "repr", .func = repr, .kind = .function },
@@ -80,10 +101,13 @@ pub const entries = [_]Entry{
     .{ .owner = .builtins, .name = "locals", .func = locals, .kind = .function },
     .{ .owner = .builtins, .name = "exec", .func = exec, .kind = .function },
     .{ .owner = .builtins, .name = "eval", .func = eval, .kind = .function },
+    .{ .owner = .builtins, .name = "compile", .func = compile, .kind = .function },
     .{ .owner = .builtins, .name = "__import__", .func = import_, .kind = .function },
     .{ .owner = .native, .name = "write", .func = write, .kind = .function },
     .{ .owner = .native, .name = "read_stdin", .func = readStdin, .kind = .function },
     .{ .owner = .native, .name = "tool", .func = tool, .kind = .function },
+    .{ .owner = .sys, .name = "_getframe", .func = getframe, .kind = .function },
+    .{ .owner = .{ .class = .type }, .name = "__subclasses__", .func = typeSubclasses },
     .{ .owner = .native, .name = "new_class", .func = newClassNative, .kind = .function },
     .{ .owner = .native, .name = "native_repr", .func = nativeRepr, .kind = .function },
     .{ .owner = .native, .name = "object_repr", .func = objectRepr, .kind = .function },
@@ -93,6 +117,7 @@ pub const entries = [_]Entry{
     .{ .owner = .native, .name = "fuel", .func = fuel, .kind = .function },
     .{ .owner = .native, .name = "lookup", .func = lookup, .kind = .function },
     .{ .owner = .native, .name = "class_dict_set", .func = classDictSet, .kind = .function },
+    .{ .owner = .native, .name = "class_dict_del", .func = classDictDel, .kind = .function },
 };
 
 fn noop(vm: *Vm, a: Args) Err!Value {
@@ -147,15 +172,18 @@ pub fn newOf(vm: *Vm, cls: u32) Err!Value {
 }
 
 fn objectInit(vm: *Vm, a: Args) Err!Value {
+    assert(a.count() >= 1);
     if (a.count() > 1 or a.names.len > 0) {
-        const self = a.at(0);
-        const cls = object.classOf(vm, self);
+        // Extra arguments pass only when `__init__` is object's and `__new__` is not, as in
+        // CPython's `object_init`.
+        const cls = object.classOf(vm, a.at(0));
+        const base = vm.heap.field(vm.class(.object), K.dict).asRef();
         const init = try object.lookupClass(vm, cls, vm.name(.__init__));
         const new = try object.lookupClass(vm, cls, vm.name(.__new__));
-        const init_is_object = init != null and init.?.isRef() and vm.heap.kind(init.?.asRef()) == .native;
-        const new_is_object = new == null or !(new.?.isRef() and vm.heap.kind(new.?.asRef()) == .function or
-            (new.?.isRef() and vm.heap.kind(new.?.asRef()) == .staticmethod and vm.heap.field(new.?.asRef(), 0).isRef() and vm.heap.kind(vm.heap.field(new.?.asRef(), 0).asRef()) == .function));
-        if (!init_is_object or new_is_object) {
+        if (init != try coll.dictGet(vm, base, vm.name(.__init__))) {
+            return vm.typeError("object.__init__() takes exactly one argument (the instance to initialize)", .{});
+        }
+        if (new == try coll.dictGet(vm, base, vm.name(.__new__))) {
             return vm.typeError("{s}.__init__() takes exactly one argument (the instance to initialize)", .{object.className(vm, cls)});
         }
     }
@@ -254,6 +282,26 @@ fn objectFormat(vm: *Vm, a: Args) Err!Value {
     return vm.preludeTail("str", &.{a.at(0)});
 }
 
+/// `obj.__class__ = cls` between classes whose instances share a layout, as CPython allows
+/// for instances of classes defined in Python and for modules.
+fn objectSetClass(vm: *Vm, a: Args) Err!Value {
+    const obj = a.at(0);
+    const new = a.at(1);
+    if (!object.isClass(vm, new)) return vm.typeError("__class__ must be set to a class, not '{s}' object", .{object.typeName(vm, new)});
+    const old = object.classOf(vm, obj);
+    const module = obj.isRef() and vm.heap.kind(obj.asRef()) == .module;
+    if (!obj.isRef() or (object.isBuiltinClass(vm, old) and !module) or object.isBuiltinClass(vm, new.asRef())) {
+        return vm.typeError("__class__ assignment only supported for mutable types or ModuleType subclasses", .{});
+    }
+    const same_slots = try slots.sameLayout(vm, old, new.asRef());
+    if (object.layoutKind(vm, old) != object.layoutKind(vm, new.asRef()) or !same_slots) {
+        return vm.typeError("__class__ assignment: '{s}' object layout differs from '{s}'", .{ object.className(vm, new.asRef()), object.className(vm, old) });
+    }
+    vm.heap.header(obj.asRef()).cls = new.asRef();
+    assert(object.classOf(vm, obj) == new.asRef());
+    return .none;
+}
+
 fn objectClass(vm: *Vm, a: Args) Err!Value {
     return .ref(object.classOf(vm, a.at(0)));
 }
@@ -288,6 +336,20 @@ fn typeNew(vm: *Vm, a: Args) Err!Value {
         }
         return vm.typeError("metaclass conflict: the metaclass of a derived class must be a (non-strict) subclass of the metaclasses of all its bases", .{});
     }
+    // A winner with its own `__new__` builds the class, as CPython's `type_new` defers to it.
+    if (winner != meta.asRef()) {
+        const own = try object.lookupClass(vm, winner, vm.name(.__new__));
+        const base = try object.lookupClass(vm, vm.class(.type), vm.name(.__new__));
+        assert(base != null);
+        if (own != null and own.? != base.?) {
+            const kw = if (a.names.len > 0) try call_mod.kwDict(vm, a) else Value.none;
+            return vm.preludeTail("_type_new_winner", &.{ .ref(winner), name, bases, ns, kw });
+        }
+    }
+    if (try slots.needsTuple(vm, ns.asRef())) {
+        const kw = if (a.names.len > 0) try call_mod.kwDict(vm, a) else Value.none;
+        return vm.preludeTail("_type_new_slots", &.{ .ref(winner), name, bases, ns, kw });
+    }
     const cls = try object.newClass(vm, winner, name, bases, ns.asRef());
     if (a.names.len > 0) return vm.preludeTail("_class_hooks_kw", &.{ cls, try call_mod.kwDict(vm, a) });
     return vm.preludeTail("_class_hooks", &.{cls});
@@ -303,17 +365,29 @@ fn typeCall(vm: *Vm, a: Args) Err!Value {
     if (a.count() == 0) return vm.typeError("descriptor '__call__' of 'type' object needs an argument", .{});
     const cls = a.at(0);
     var buf: [64]Value = undefined;
-    const n = a.count() - 1;
-    if (n > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
-    for (0..n) |i| buf[i] = a.at(i + 1);
-    return tail(vm, try call_mod.callClassDirect(vm, cls.asRef(), .{ .pos = buf[0..n], .names = a.names, .kw = a.kw }));
+    const n: u32 = @intCast(a.count() - 1);
+    const pos = try call_mod.scratch(vm, &buf, n);
+    for (pos, 0..) |*p, i| p.* = a.at(i + 1);
+    return tail(vm, try call_mod.callClassDirect(vm, cls.asRef(), .{ .pos = pos, .names = a.names, .kw = a.kw }));
 }
 
 fn typeRepr(vm: *Vm, a: Args) Err!Value {
     const cls = a.at(0);
+    if (!object.isClass(vm, cls)) return vm.typeError("descriptor '__repr__' requires a 'type' object", .{});
+    const off = cls.asRef();
+    // A class of a user metaclass has the same form, which `writeRepr` leaves to the metaclass.
+    const mod = vm.heap.field(off, K.module).*;
+    const qual = vm.heap.field(off, K.qualname).*;
+    assert(text.isStr(vm, qual));
     var b = text.Buf.init(vm);
     defer b.deinit();
-    _ = try ops.writeRepr(vm, &b, cls, 0);
+    try b.add("<class '");
+    if (text.isStr(vm, mod) and !std.mem.eql(u8, text.slice(vm, mod), "builtins")) {
+        try b.add(text.slice(vm, mod));
+        try b.byte('.');
+    }
+    try b.add(text.slice(vm, qual));
+    try b.add("'>");
     return b.toStr();
 }
 
@@ -348,7 +422,10 @@ fn typeDict(vm: *Vm, a: Args) Err!Value {
 
 fn typeModule(vm: *Vm, a: Args) Err!Value {
     const cls = a.at(0).asRef();
-    if (try coll.dictGet(vm, vm.heap.field(cls, K.dict).asRef(), vm.name(.__module__))) |m| return m;
+    // The dict of `type` holds this property under `__module__`, so `type` reads the field.
+    if (try coll.dictGet(vm, vm.heap.field(cls, K.dict).asRef(), vm.name(.__module__))) |m| {
+        if (!(m.isRef() and vm.heap.kind(m.asRef()) == .property)) return m;
+    }
     return vm.heap.field(cls, K.module).*;
 }
 
@@ -435,6 +512,25 @@ fn superNew(vm: *Vm, a: Args) Err!Value {
     return .ref(s);
 }
 
+fn superField(vm: *Vm, a: Args, field: u32) Value {
+    const s = a.at(0).asRef();
+    assert(vm.heap.kind(s) == .super);
+    assert(field < 3);
+    return vm.heap.field(s, field).*;
+}
+
+fn superThisclass(vm: *Vm, a: Args) Err!Value {
+    return superField(vm, a, 0);
+}
+
+fn superSelf(vm: *Vm, a: Args) Err!Value {
+    return superField(vm, a, 1);
+}
+
+fn superSelfClass(vm: *Vm, a: Args) Err!Value {
+    return superField(vm, a, 2);
+}
+
 fn superGetattribute(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "__getattribute__", 2, 2);
     return tail(vm, try object.superGetAttr(vm, a.at(0), a.at(1)));
@@ -488,10 +584,10 @@ fn stdFd(vm: *Vm, stream: Value, fd: u8) Err!u8 {
 }
 
 fn printSlow(vm: *Vm, a: Args, sep: Value, end: Value, file: Value) Err!Value {
-    var items: [256]Value = undefined;
-    if (a.count() > items.len) return vm.raiseMsg(.ValueError, "too many arguments to print");
-    for (0..a.count()) |i| items[i] = a.at(i);
-    const t = try object.newTuple(vm, items[0..a.count()]);
+    var buf: [256]Value = undefined;
+    const items = try call_mod.scratch(vm, &buf, @intCast(a.count()));
+    for (items, 0..) |*item, i| item.* = a.at(i);
+    const t = try object.newTuple(vm, items);
     return vm.preludeTail("_print", &.{ t, sep, end, file });
 }
 
@@ -559,12 +655,7 @@ fn hash(vm: *Vm, a: Args) Err!Value {
 
 fn callable(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "callable", 1, 1);
-    const v = a.at(0);
-    if (!v.isRef()) return .false;
-    return switch (vm.heap.kind(v.asRef())) {
-        .function, .method, .native, .class => .true,
-        else => .boolean(try object.lookupClass(vm, object.classOf(vm, v), vm.name(.__call__)) != null),
-    };
+    return .boolean(try object.isCallable(vm, a.at(0)));
 }
 
 fn getattr(vm: *Vm, a: Args) Err!Value {
@@ -653,7 +744,12 @@ fn globals(vm: *Vm, a: Args) Err!Value {
 
 fn locals(vm: *Vm, a: Args) Err!Value {
     try natives.arity(vm, a, "locals", 0, 0);
-    const frame = vm.roots.frame;
+    return localsOf(vm, vm.roots.frame);
+}
+
+/// A frame's locals: its names dict, its globals for module code, or a snapshot of a
+/// function's bound locals and cells.
+pub fn localsOf(vm: *Vm, frame: u32) Err!Value {
     const l = vm.heap.field(frame, F.locals).*;
     if (l != .none) return l;
     const c = vm.codeOf(frame);
@@ -688,6 +784,50 @@ fn eval(vm: *Vm, a: Args) Err!Value {
     return execOrEval(vm, a, true);
 }
 
+/// `PyCF_ONLY_AST`: return the tree, not code.
+const only_ast: i64 = 0x400;
+
+fn compile(vm: *Vm, a: Args) Err!Value {
+    try natives.keywords(vm, a, "compile", &.{ "source", "filename", "mode", "flags", "dont_inherit", "optimize", "_feature_version", "module" });
+    if (a.count() > 6) return vm.typeError("compile() takes at most 6 arguments ({d} given)", .{a.count()});
+    const src = natives.opt(vm, a, 0, "source", .empty);
+    const filename = natives.opt(vm, a, 1, "filename", .empty);
+    const mode = natives.opt(vm, a, 2, "mode", .empty);
+    if (src == .empty or filename == .empty or mode == .empty) return vm.typeError("compile() missing required argument", .{});
+    const flags_v = natives.opt(vm, a, 3, "flags", Value.small(0).?);
+    const flags = num.toI64(vm, flags_v) orelse return vm.typeError("compile() argument 'flags' must be int", .{});
+    if (!text.isStr(vm, mode)) return vm.typeError("compile() argument 'mode' must be str, not {s}", .{object.typeName(vm, mode)});
+    // A tree, or a source with `PyCF_ONLY_AST`, compiles through `_ast._compile`.
+    const is_text = text.isStr(vm, src) or (src.isRef() and (vm.heap.kind(src.asRef()) == .bytes or vm.heap.kind(src.asRef()) == .bytearray));
+    const m = std.meta.stringToEnum(imports.Mode, text.slice(vm, mode)) orelse {
+        if (std.mem.eql(u8, text.slice(vm, mode), "func_type")) {
+            if (flags & only_ast == 0) return vm.raiseMsg(.ValueError, "compile() mode 'func_type' requires flag PyCF_ONLY_AST");
+        } else if (flags & only_ast != 0) {
+            return vm.raiseMsg(.ValueError, "compile() mode must be 'exec', 'eval', 'single' or 'func_type'");
+        } else return vm.raiseMsg(.ValueError, "compile() mode must be 'exec', 'eval' or 'single'");
+        return astCompile(vm, a, src, flags_v);
+    };
+    const fname: []const u8 = if (text.isStr(vm, filename)) text.slice(vm, filename) else if (filename.isRef() and vm.heap.kind(filename.asRef()) == .bytes) seq.bytesOf(vm, filename) else {
+        return vm.typeError("compile() argument 'filename' must be str, bytes or os.PathLike, not {s}", .{object.typeName(vm, filename)});
+    };
+    if (flags & only_ast != 0 or !is_text) return astCompile(vm, a, src, flags_v);
+    const source: []const u8 = if (text.isStr(vm, src)) text.slice(vm, src) else if (src.isRef() and (vm.heap.kind(src.asRef()) == .bytes or vm.heap.kind(src.asRef()) == .bytearray)) seq.bytesOf(vm, src) else {
+        return vm.typeError("compile() arg 1 must be a string, bytes or AST object", .{});
+    };
+    if (std.mem.indexOfScalar(u8, source, 0) != null) return vm.raiseMsg(.SyntaxError, "source code string cannot contain null bytes");
+    const trimmed = if (m == .eval) std.mem.trimStart(u8, source, " \t") else source;
+    return .ref(try imports.compileMode(vm, trimmed, fname, m));
+}
+
+/// Tail-calls the prelude's `_ast_compile` with the arguments of `compile`.
+fn astCompile(vm: *Vm, a: Args, src: Value, flags: Value) Err!Value {
+    const filename = natives.opt(vm, a, 1, "filename", .empty);
+    const mode = natives.opt(vm, a, 2, "mode", .empty);
+    const optimize = natives.opt(vm, a, 5, "optimize", Value.small(-1).?);
+    const feature = natives.opt(vm, a, 6, "_feature_version", Value.small(-1).?);
+    return vm.preludeTail("_ast_compile", &.{ src, filename, mode, flags, optimize, feature });
+}
+
 fn execOrEval(vm: *Vm, a: Args, is_eval: bool) Err!Value {
     const name: []const u8 = if (is_eval) "eval" else "exec";
     if (a.count() < 1 or a.count() > 3) return vm.typeError("{s} expected at least 1 argument, got {d}", .{ name, a.count() });
@@ -717,6 +857,25 @@ fn execOrEval(vm: *Vm, a: Args, is_eval: bool) Err!Value {
         code_obj = try imports.compileSource(vm, trimmed, if (is_eval) "<string>" else "<string>", is_eval);
     }
     const f = try call_mod.newFrame(vm, code_obj, g.asRef(), if (l == .none or l == g) .none else l);
+    const nfree = object.tupleLen(vm, vm.heap.field(code_obj, C.freevars).asRef());
+    const closure = if (is_eval) Value.none else natives.opt(vm, a, 3, "closure", .none);
+    if (closure != .none) {
+        if (nfree == 0) return vm.typeError("cannot use a closure with this code object", .{});
+        if (!(closure.isRef() and vm.heap.kind(closure.asRef()) == .tuple) or object.tupleLen(vm, closure.asRef()) != nfree) {
+            return vm.typeError("code object requires a closure of exactly length {d}", .{nfree});
+        }
+        for (object.tupleItems(vm, closure.asRef())) |cell| {
+            if (!(cell.isRef() and vm.heap.kind(cell.asRef()) == .cell)) return vm.typeError("closure can only contain cells", .{});
+        }
+    } else if (nfree != 0) {
+        return vm.typeError("code object requires a closure of exactly length {d}", .{nfree});
+    }
+    try call_mod.fillCells(vm, code_obj, f, closure);
+    if (!is_eval) {
+        // `exec` returns None whatever the code returns, as an import pushes `extra`.
+        vm.setFrameInt(f, F.mode, @backingInt(vm_mod.Mode.import));
+        vm.heap.field(f, F.extra).* = .none;
+    }
     vm.tail_frame = f;
     return error.TailCall;
 }
@@ -777,7 +936,31 @@ fn frameCaller(vm: *Vm, a: Args) Err!Value {
     _ = a;
     const f = vm.roots.frame;
     const back = vm.heap.field(f, F.back).*;
+    if (back != .none) vm.heap.header(back.asRef()).flags |= heap_mod.escaped;
     return back;
+}
+
+fn objectSubclasshook(vm: *Vm, a: Args) Err!Value {
+    _ = vm;
+    _ = a;
+    return .not_implemented;
+}
+
+fn typeSubclasses(vm: *Vm, a: Args) Err!Value {
+    if (!object.isClass(vm, a.at(0))) return vm.typeError("descriptor '__subclasses__' requires a 'type' object", .{});
+    return object.subclasses(vm, a.at(0).asRef());
+}
+
+/// `sys._getframe(depth=0)`: the frame `depth` calls above the caller. A native runs in its
+/// caller's frame, so depth 0 is the current frame. The frame escapes its return.
+fn getframe(vm: *Vm, a: Args) Err!Value {
+    var depth: i64 = if (a.count() > 0) a.at(0).asSmall() else 0;
+    var f: Value = .ref(vm.roots.frame);
+    while (depth > 0 and f != .none) : (depth -= 1) f = vm.heap.field(f.asRef(), F.back).*;
+    if (f == .none) return vm.raiseMsg(.ValueError, "call stack is not deep enough");
+    assert(vm.heap.kind(f.asRef()) == .frame);
+    vm.heap.header(f.asRef()).flags |= heap_mod.escaped;
+    return f;
 }
 
 fn setClass(vm: *Vm, a: Args) Err!Value {
@@ -805,6 +988,16 @@ fn lookup(vm: *Vm, a: Args) Err!Value {
     const cls = a.at(0);
     if (!object.isClass(vm, cls)) return a.at(2);
     return try object.lookupClass(vm, cls.asRef(), a.at(1)) orelse a.at(2);
+}
+
+/// Removes a key from a class's own dict and returns whether it was there.
+fn classDictDel(vm: *Vm, a: Args) Err!Value {
+    assert(object.isClass(vm, a.at(0)));
+    assert(text.isStr(vm, a.at(1)));
+    const cls = a.at(0).asRef();
+    const found = try coll.dictDelete(vm, vm.heap.field(cls, K.dict).asRef(), a.at(1));
+    object.noteSpecialPublic(vm, cls, a.at(1));
+    return .boolean(found);
 }
 
 fn classDictSet(vm: *Vm, a: Args) Err!Value {

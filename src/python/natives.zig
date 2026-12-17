@@ -16,6 +16,17 @@ const nat_str = @import("nat_str.zig");
 const nat_coll = @import("nat_coll.zig");
 const nat_misc = @import("nat_misc.zig");
 const nat_lib = @import("nat_lib.zig");
+const nat_sre = @import("nat_sre.zig");
+const nat_codecs = @import("nat_codecs.zig");
+const nat_ucd = @import("nat_ucd.zig");
+const nat_hash = @import("nat_hash.zig");
+const nat_bin = @import("nat_bin.zig");
+const nat_struct = @import("nat_struct.zig");
+const nat_rand = @import("nat_rand.zig");
+const nat_zlib = @import("nat_zlib.zig");
+const nat_ast = @import("nat_ast.zig");
+const nat_array = @import("nat_array.zig");
+const slots = @import("slots.zig");
 
 const Vm = vm_mod.Vm;
 const Value = heap_mod.Value;
@@ -33,16 +44,33 @@ pub const Owner = union(enum) {
 };
 
 /// A `setter` entry supplies the `fset` of the property entry with the same name.
-pub const Kind = enum { method, static, classmethod, property, setter, function };
+pub const Kind = enum { method, static, classmethod, property, setter, deleter, function };
 
 pub const Entry = struct {
     owner: Owner,
     name: []const u8,
     func: Fn,
     kind: Kind = .method,
+    /// The fewest arguments the function reads, counting a method's receiver.
+    min: u8 = 0,
 };
 
-pub const all = nat_core.entries ++ nat_num.entries ++ nat_str.entries ++ nat_coll.entries ++ nat_misc.entries ++ nat_lib.entries;
+/// Whether each entry is a class's `__new__`.
+const comptime_new = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var out: [all.len]bool = undefined;
+    for (all, 0..) |e, i| out[i] = std.mem.eql(u8, e.name, "__new__");
+    break :blk out;
+};
+
+/// `e` with its fewest arguments set to `min`.
+pub fn atLeast(e: Entry, min: u8) Entry {
+    var out = e;
+    out.min = min;
+    return out;
+}
+
+pub const all = nat_core.entries ++ nat_num.entries ++ nat_str.entries ++ nat_coll.entries ++ nat_misc.entries ++ nat_lib.entries ++ nat_sre.entries ++ nat_codecs.entries ++ nat_ucd.entries ++ nat_hash.entries ++ nat_bin.entries ++ nat_struct.entries ++ nat_rand.entries ++ nat_zlib.entries ++ nat_ast.entries ++ nat_array.entries ++ slots.entries;
 
 pub const count = all.len;
 
@@ -57,7 +85,41 @@ const object_init = blk: {
 pub fn call(vm: *Vm, index: u32, a: Args) Err!Value {
     assert(index < all.len);
     try vm.charge(1);
-    return all[index].func(vm, a);
+    const e = all[index];
+    // Each method reads its receiver as argument 0, so an unbound call without one stops here.
+    if (e.kind == .method and e.owner == .class and a.count() == 0) {
+        const owner = object.className(vm, vm.class(e.owner.class));
+        return vm.typeError("unbound method {s}.{s}() needs an argument", .{ owner, e.name });
+    }
+    if (a.count() < e.min) return tooFew(vm, e, a.count());
+    if (e.kind == .method and e.owner == .class and !object.isInstance(vm, a.at(0), vm.class(e.owner.class))) {
+        // A method reads its receiver's layout, so a receiver of another class stops here.
+        const owner = object.className(vm, vm.class(e.owner.class));
+        return vm.typeError("descriptor '{s}' requires a '{s}' object but received a '{s}'", .{ e.name, owner, object.typeName(vm, a.at(0)) });
+    }
+    if (e.kind == .static and e.owner == .class and a.count() > 0 and comptime_new[index]) {
+        // Each `__new__` reads argument 0 as a class it may instantiate.
+        const base = vm.class(e.owner.class);
+        const owner = object.className(vm, base);
+        const cls = a.at(0);
+        if (!object.isClass(vm, cls)) {
+            return vm.typeError("{s}.__new__(X): X is not a type object ({s})", .{ owner, object.typeName(vm, cls) });
+        }
+        if (!object.isSubclass(vm, cls.asRef(), base)) {
+            const sub = object.className(vm, cls.asRef());
+            return vm.typeError("{s}.__new__({s}): {s} is not a subtype of {s}", .{ owner, sub, sub, owner });
+        }
+    }
+    return e.func(vm, a);
+}
+
+fn tooFew(vm: *Vm, e: Entry, n: usize) Err!Value {
+    assert(n < e.min);
+    const owner = if (e.owner == .class) object.className(vm, vm.class(e.owner.class)) else "";
+    if (e.kind == .static) return vm.typeError("{s}.{s}(): not enough arguments", .{ owner, e.name });
+    const want = e.min - 1;
+    const plural: []const u8 = if (want == 1) "" else "s";
+    return vm.typeError("{s}() takes at least {d} argument{s} ({d} given)", .{ e.name, want, plural, n -| 1 });
 }
 
 pub fn isObjectInit(index: u32) bool {
@@ -71,10 +133,8 @@ pub fn construct(vm: *Vm, new_fn: Value, cls: u32, a: Args, init_is_object: bool
     vm.strict_new = init_is_object;
     defer vm.strict_new = false;
     var buf: [64]Value = undefined;
-    if (a.pos.len + 1 > buf.len) return vm.raiseMsg(.ValueError, "too many arguments");
-    buf[0] = .ref(cls);
-    @memcpy(buf[1 .. a.pos.len + 1], a.pos);
-    return call(vm, index, .{ .pos = buf[0 .. a.pos.len + 1], .names = a.names, .kw = a.kw });
+    const pos = try call_mod.prepend(vm, &buf, .ref(cls), a.pos);
+    return call(vm, index, .{ .pos = pos, .names = a.names, .kw = a.kw });
 }
 
 // Argument helpers shared by the native files.
