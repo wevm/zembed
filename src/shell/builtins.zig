@@ -2089,6 +2089,14 @@ fn declareOne(
     defer if (swapped) {
         _ = sh.env.vars.swapGlobal(name);
     };
+    const element_ref = subscripted != null and eq != null and !at.on.nameref and !local;
+    if (element_ref) if (sh.env.vars.get(name)) |r| {
+        // An element assignment to a nameref makes the reference itself an array (bash 5.3).
+        if (r.attrs.nameref) {
+            sh.report("warning: {s}: removing nameref attribute", .{name});
+            sh.env.vars.remove(name);
+        }
+    };
     const target = if (at.on.nameref or at.off.nameref) name else sh.target(name);
     // export and readonly refuse a nameref to an element, and their status stays 0.
     const to_element = !(at.on.nameref or at.off.nameref) and sh.resolveRef(name).key != null;

@@ -105,7 +105,6 @@ brush/compat/builtins/declare/85 stdout
 brush/compat/builtins/declare/98 stdout
 brush/compat/builtins/declare/112 stdout
 brush/compat/builtins/declare/144 stdout
-brush/compat/builtins/declare/150 stdout
 brush/compat/builtins/echo/8 stdout
 brush/compat/builtins/enable/0 stdout
 brush/compat/builtins/enable/6 stdout
