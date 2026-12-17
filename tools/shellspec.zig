@@ -1091,6 +1091,15 @@ fn loadRepo(io: std.Io, arena: Allocator, root: Bytes) ![]const CaseFile {
             assert(out.items.len > 0);
         }
     }
+    // The spec files themselves sit beside testdata, as a completion of `spec/` lists them.
+    const spec = try arena.print("{s}/oils/spec", .{root});
+    for (try listIds(io, arena, spec, ".test.sh")) |id| {
+        if (std.mem.findScalar(u8, id, '/') != null) continue;
+        const path = try arena.print("{s}/{s}.test.sh", .{ spec, id });
+        const data = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 20));
+        const target = try arena.print("{s}/spec/{s}.test.sh", .{ repo_dir, id });
+        try out.append(arena, .{ .path = target, .contents = data });
+    }
     return out.items;
 }
 
