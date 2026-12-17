@@ -327,12 +327,48 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
         tools: vec![mount(&repo)],
         ..Default::default()
     })?;
-    copy.fs.apply("/repo", &changes).block()?;
+    // The base is the record the edits started from: here the copy's own empty one.
+    let base = copy.fs.changes("/repo").block()?;
+    let version = Some("c0ffee".to_owned());
+    assert_eq!(
+        copy.fs.apply("/repo", &changes, &base).block()?,
+        sandbox::files::Applied::Committed {
+            paths: [
+                "/a.ts",
+                "/docs/guide.md",
+                "/new",
+                "/new/guide.md",
+                "/old.ts"
+            ]
+            .map(str::to_owned)
+            .into(),
+            version: version.clone(),
+        }
+    );
     assert_eq!(
         copy.fs.readdir(b"/repo/docs").block()?,
         Vec::<Vec<u8>>::new()
     );
     assert_eq!(copy.fs.read_file_utf8(b"/repo/new/guide.md").block()?, "G");
+    // A Hand that changed a file this sandbox changed since the base gets a conflict.
+    copy.fs
+        .write_file(b"/repo/a.ts", b"C", Mode::Upsert)
+        .block()?;
+    let mut hand = changes.clone();
+    hand.files.insert("/a.ts".into(), b"D".to_vec());
+    hand.files.insert("/b.ts".into(), b"E".to_vec());
+    assert_eq!(
+        copy.fs.apply("/repo", &hand, &changes).block()?,
+        sandbox::files::Applied::Conflict {
+            paths: vec!["/a.ts".into()],
+            version,
+        }
+    );
+    assert_eq!(copy.fs.read_file_utf8(b"/repo/a.ts").block()?, "C");
+    assert_eq!(
+        copy.fs.read_file_utf8(b"/repo/b.ts").block(),
+        Err(HostError::NotFound)
+    );
     Ok(())
 }
 

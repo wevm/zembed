@@ -672,3 +672,167 @@ test "mounts: exclude a lone backend and a store" {
         .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/", .backend = memory.backend() }} })},
     }));
 }
+
+// A store that refuses every head swap after the first `allowed`.
+const Gate = struct {
+    inner: *sdk.stores.Store,
+    allowed: u32 = std.math.maxInt(u32),
+    swaps: u32 = 0,
+
+    const vtable: sdk.stores.Store.VTable = .{
+        .load = load,
+        .readBlock = readBlock,
+        .writeBlocks = writeBlocks,
+        .compareExchange = compareExchange,
+        .close = close,
+    };
+
+    fn of(ctx: *anyopaque) *Gate {
+        return @ptrCast(@alignCast(ctx));
+    }
+
+    fn store(self: *Gate) sdk.stores.Store {
+        return .{ .context = self, .key = self.inner.key, .vtable = &vtable };
+    }
+
+    fn load(ctx: *anyopaque, a: std.mem.Allocator, id: []const u8) sdk.stores.Error!?sdk.stores.Store.Head {
+        const inner = of(ctx).inner;
+        return inner.vtable.load(inner.context, a, id);
+    }
+
+    fn readBlock(ctx: *anyopaque, a: std.mem.Allocator, id: []const u8, key: sdk.stores.Digest) sdk.stores.Error![]const u8 {
+        const inner = of(ctx).inner;
+        return inner.vtable.readBlock(inner.context, a, id, key);
+    }
+
+    fn writeBlocks(ctx: *anyopaque, id: []const u8, blocks: []const sdk.stores.Block) sdk.stores.Error!void {
+        const inner = of(ctx).inner;
+        return inner.vtable.writeBlocks(inner.context, id, blocks);
+    }
+
+    fn compareExchange(
+        ctx: *anyopaque,
+        id: []const u8,
+        token: u64,
+        head: []const u8,
+        blocks: []const sdk.stores.Block,
+    ) sdk.stores.Error!sdk.stores.Store.Exchange {
+        const self = of(ctx);
+        if (self.swaps >= self.allowed) return error.Storage;
+        self.swaps += 1;
+        return self.inner.vtable.compareExchange(self.inner.context, id, token, head, blocks);
+    }
+
+    fn close(_: *anyopaque) void {}
+};
+
+fn versioned(comptime text: []const u8) *const fn (?*anyopaque, *std.Io.Writer) Sandbox.Filesystem.Failure!void {
+    return struct {
+        fn version(_: ?*anyopaque, out: *std.Io.Writer) Sandbox.Filesystem.Failure!void {
+            out.writeAll(text) catch return error.Storage;
+        }
+    }.version;
+}
+
+fn readOnly(memory: *Memory, comptime version: []const u8) Sandbox.Filesystem.Backend {
+    var lower = memory.backend();
+    lower.write = null;
+    lower.mkdir = null;
+    lower.remove = null;
+    lower.rename = null;
+    lower.version = versioned(version);
+    return lower;
+}
+
+fn readBack(box: *Sandbox, path: []const u8, buf: []u8) []const u8 {
+    return box.fs.readFile(.{ .path = path, .buffer = buf }) catch |err| @errorName(err);
+}
+
+test "apply: merges a Hand's edits against its base, all or none" {
+    var repo: Memory = .{};
+    defer repo.deinit();
+    try repo.put("/main", "A");
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var brain = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
+    defer brain.deinit();
+    var hand = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.fs(.{ .mounts = mounts })}, .cwd = "/repo" });
+    defer hand.deinit();
+    _ = try brain.fs.writeFile(.{ .path = "main", .data = "brain-v1" });
+    _ = try brain.fs.writeFile(.{ .path = "new", .data = "new" });
+    const outgoing = try brain.fs.changes(arena, "/repo");
+    const start = try hand.fs.changes(arena, "/repo");
+    try expectEqual(.committed, (try hand.fs.apply(arena, "/repo", .{ .changes = outgoing, .base = start })).status);
+    // The Brain edits again while the Hand removes one file and adds another.
+    _ = try brain.fs.writeFile(.{ .path = "main", .data = "brain-v2" });
+    try hand.fs.rm(.{ .path = "new" });
+    _ = try hand.fs.writeFile(.{ .path = "result", .data = "passed" });
+    const incoming = try hand.fs.changes(arena, "/repo");
+    const applied = try brain.fs.apply(arena, "/repo", .{ .changes = incoming, .base = outgoing });
+    try expectEqual(.committed, applied.status);
+    try expectEqual(2, applied.paths.len);
+    try expectEqualStrings("/new", applied.paths[0]);
+    try expectEqualStrings("/result", applied.paths[1]);
+    var buf: [32]u8 = undefined;
+    try expectEqualStrings("brain-v2", readBack(&brain, "main", &buf));
+    try expectEqualStrings("NotFound", readBack(&brain, "new", &buf));
+    try expectEqualStrings("passed", readBack(&brain, "result", &buf));
+    // Both sides changed main: a conflict that writes nothing, not even the Hand's other file.
+    _ = try hand.fs.writeFile(.{ .path = "main", .data = "hand" });
+    _ = try hand.fs.writeFile(.{ .path = "extra", .data = "x" });
+    const clash = try brain.fs.apply(arena, "/repo", .{ .changes = try hand.fs.changes(arena, "/repo"), .base = outgoing });
+    try expectEqual(.conflict, clash.status);
+    try expectEqual(1, clash.paths.len);
+    try expectEqualStrings("/main", clash.paths[0]);
+    try expectEqualStrings("NotFound", readBack(&brain, "extra", &buf));
+    try expectEqualStrings("brain-v2", readBack(&brain, "main", &buf));
+    // A base from another backend revision conflicts before any path is compared.
+    var moved = outgoing;
+    moved.version = "B";
+    const stale = try brain.fs.apply(arena, "/repo", .{ .changes = incoming, .base = moved });
+    try expectEqual(.conflict, stale.status);
+    try expectEqual(0, stale.paths.len);
+    try expectEqualStrings("A", stale.version.?);
+}
+
+test "apply: a store commits every file in one head swap" {
+    var repo: Memory = .{};
+    defer repo.deinit();
+    try repo.put("/a", "old");
+    try repo.put("/b", "old");
+    var arena_state = std.heap.ArenaAllocator.init(gpa);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const mounts: []const Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = readOnly(&repo, "A") }};
+    var memory = try sdk.stores.memory(gpa, io);
+    defer memory.deinit();
+    var gate: Gate = .{ .inner = &memory };
+    var gated = gate.store();
+    const edits: Sandbox.Files.Changes = .{
+        .version = "A",
+        .files = &.{ .{ .path = "/a", .data = "new" }, .{ .path = "/b", .data = "new" } },
+    };
+    {
+        var box = try Sandbox.create(gpa, io, .{ .store = &gated, .tools = &.{sdk.fs(.{ .mounts = mounts })} });
+        defer box.deinit();
+        const base = try box.fs.changes(arena, "/repo");
+        // Refuse every swap after the next one, as a crash after one commit would.
+        gate.allowed = gate.swaps + 1;
+        try expectEqual(.committed, (try box.fs.apply(arena, "/repo", .{ .changes = edits, .base = base })).status);
+        try expectEqual(gate.allowed, gate.swaps);
+        // With no swap left, a second apply fails and fences the owner. The store keeps
+        // both files as the first apply left them.
+        const second: Sandbox.Files.Changes = .{
+            .version = "A",
+            .files = &.{ .{ .path = "/a", .data = "third" }, .{ .path = "/b", .data = "third" } },
+        };
+        try expectError(error.Storage, box.fs.apply(arena, "/repo", .{ .changes = second, .base = edits }));
+    }
+    var next = try Sandbox.restore(gpa, io, .{ .store = &memory, .tools = &.{sdk.fs(.{ .mounts = mounts })} });
+    defer next.deinit();
+    var buf: [16]u8 = undefined;
+    try expectEqualStrings("new", readBack(&next, "/repo/a", &buf));
+    try expectEqualStrings("new", readBack(&next, "/repo/b", &buf));
+}

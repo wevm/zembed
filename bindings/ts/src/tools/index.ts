@@ -7,6 +7,13 @@ import type { Backend, Files } from '../Files.js'
 export type Invocation = {
   /** Sequence within this invocation tree. */
   readonly id: number
+  /**
+   * The stable operation ID: the run's `id`, the call number of each enclosing call from the
+   * root, then this call's number, joined by `/`. A replay, a restored checkpoint and a takeover
+   * issue the same ID, so an effect keyed by it runs once. The action's own calls extend it.
+   * Empty for a direct host call.
+   */
+  readonly operationId: string
   /** Scoped actions without owner or session methods. */
   readonly sandbox: {
     /** Run a fresh guest within the caller's grants, limits and lifetime. */

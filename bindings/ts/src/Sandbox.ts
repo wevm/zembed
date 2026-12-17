@@ -7,8 +7,10 @@
 import type * as Cell from './Cell.js'
 import type { Cells, Json } from './Cell.js'
 import type {
+  Applied,
   Backend,
   Bytes,
+  Changes,
   Entry,
   Files,
   Permissions,
@@ -56,10 +58,11 @@ export type Capabilities = {
 export type Exec = Omit<Scope, 'cwd' | 'permissions'> &
   Pick<Cell.spawn.Options, 'bytes' | 'context'> & {
     /**
-     * Name this run's effects. On a sandbox with a store, each `fetch` hop is saved under the
-     * name, the order of the run's `fetch` calls and the hop. A rerun with the same name
-     * returns saved replies. A hop sent without a saved reply refuses as `Uncertain` and never
-     * goes out again. Requires a store.
+     * Name this run. Every operation ID of its calls starts with it. On a sandbox with a store,
+     * each `fetch` hop is saved under the name, the order of the run's `fetch` calls and the
+     * hop. A rerun with the same name returns saved replies. A hop sent without a saved reply
+     * refuses as `Uncertain` and never goes out again. Defaults to 16 random hex digits, or to
+     * an ID under the calling action's `operationId`.
      */
     id?: string
     /** Receive each event in emission order, including `cell.emit` messages. */
@@ -603,6 +606,7 @@ type Work = {
   input?: Json
   name?: string
   omitted?: boolean
+  operationId?: string
   token: number
   type: 'fetch' | 'load' | 'timer' | 'tool'
   url?: string
@@ -636,6 +640,7 @@ async function run(
     let scoped: Invocation['sandbox'] | undefined
     const value = await action(item.input ?? null, {
       id: item.id ?? 0,
+      operationId: item.operationId ?? '',
       signal,
       get sandbox() {
         return (scoped ??= invocation(view) as Invocation['sandbox'])
@@ -836,19 +841,20 @@ function files(handle: Handle): Files {
   }
   return {
     access: (p) => done(fs('access', { path: p })),
-    apply: (mount, changes) =>
-      done(
-        fs('apply', {
-          deleted: changes.deleted ?? [],
-          directories: changes.directories ?? [],
-          files: Object.entries(changes.files ?? {}).map(([name, data]) => ({
-            data: base64(data),
-            path: name,
-          })),
-          path: mount,
-          version: changes.version,
-        }),
-      ),
+    apply: async (mount, changes, options) => {
+      keys(options, ['base'])
+      const record = (input: Partial<Changes>) => ({
+        deleted: input.deleted ?? [],
+        directories: input.directories ?? [],
+        files: Object.entries(input.files ?? {}).map(([name, data]) => ({
+          data: base64(data),
+          path: name,
+        })),
+        version: input.version,
+      })
+      const input = { base: record(options.base), changes: record(changes), path: mount }
+      return (await fs('apply', input)) as Applied
+    },
     claim: async (mount) => {
       live(handle)
       const raw = await pended(machine, () =>
@@ -980,7 +986,7 @@ function javascript(handle: Handle): Namespaces['js'] {
         tools: options.tools,
       })
       if (options.signal?.aborted) return cancelled
-      if (options.id !== undefined) await journal(machine)
+      if (options.id !== undefined && machine.store) await journal(machine)
       const job = await call(machine, () =>
         jobOf(handle, (out) =>
           core.with([source, json], (s, o) =>
@@ -1106,7 +1112,7 @@ function scripts(handle: Handle, language: 'sh' | 'py'): Cell.Scripts<ShellTypes
     spawn(source, options = {}) {
       live(handle)
       if (typeof source !== 'string') throw new HostError('invalid-text')
-      policy(options, ['answers', 'argv', 'deterministic', 'stdin'])
+      policy(options, ['answers', 'argv', 'deterministic', 'id', 'stdin'])
       const { deterministic } = options
       const json = JSON.stringify({
         ...options,
@@ -1297,6 +1303,7 @@ function spawnJson(options: Cell.spawn.Options) {
     'bytes',
     'context',
     'deterministic',
+    'id',
     'limits',
     'storageBytes',
     'stored',

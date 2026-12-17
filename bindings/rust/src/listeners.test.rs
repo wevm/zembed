@@ -101,6 +101,7 @@ fn one_event_per_kind() -> Vec<(zembed::EventKind, Event)> {
                 tool: "market.echo".into(),
                 input: json!(2),
                 omitted: false,
+                operation_id: String::new(),
             }),
         ),
         (EventKind::Text, Event::Output(Output::Text("2".into()))),

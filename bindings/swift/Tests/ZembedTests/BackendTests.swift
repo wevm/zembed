@@ -223,12 +223,23 @@ final class Remote: AsyncBackend, @unchecked Sendable {
 
   // Another sandbox over the same backend reaches the same view by applying the edits.
   let copy = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])]))
-  try await copy.fs.apply("/repo", changes)
+  let base = try await copy.fs.changes("/repo")
+  #expect(
+    try await copy.fs.apply("/repo", changes, base: base)
+      == .committed(paths: ["/a.ts", "/docs/guide.md", "/new", "/new/guide.md", "/old.ts"], version: "c0ffee"))
   #expect(try await copy.fs.readdir("/repo/docs") == [])
   #expect(try await copy.fs.readFile("/repo/new/guide.md", encoding: "utf8") == "G")
+  // A Hand that changed a file this sandbox changed since the base gets a conflict.
+  try await copy.fs.writeFile("/repo/a.ts", "C")
+  var hand = changes
+  hand.files["/a.ts"] = Array("D".utf8)
+  hand.files["/b.ts"] = Array("E".utf8)
+  #expect(try await copy.fs.apply("/repo", hand, base: changes) == .conflict(paths: ["/a.ts"], version: "c0ffee"))
+  #expect(try await copy.fs.readFile("/repo/a.ts", encoding: "utf8") == "C")
+  await #expect(throws: HostError.notFound) { try await copy.fs.readFile("/repo/b.ts") }
   let reader = try copy.scope(Scope(permissions: Permissions(read: ["/repo"], write: [])))
-  await #expect(throws: HostError.denied) { try await reader.fs.apply("/repo", changes) }
-  await #expect(throws: HostError.invalidPath) { try await copy.fs.apply("/repo", Changes(deleted: ["/"])) }
+  await #expect(throws: HostError.denied) { try await reader.fs.apply("/repo", changes, base: base) }
+  await #expect(throws: HostError.invalidPath) { try await copy.fs.apply("/repo", Changes(deleted: ["/"]), base: base) }
 }
 
 @Test func aStoreKeepsAReadOnlyMountsEdits() async throws {

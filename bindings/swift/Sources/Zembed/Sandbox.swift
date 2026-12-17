@@ -192,7 +192,9 @@ public struct Scope: Sendable {
 
 /// Options of one fresh run.
 public struct Exec: Sendable {
-  /// Names this run's effects, so a rerun on a stored sandbox returns saved `fetch` replies.
+  /// Names this run. Every operation ID of its calls starts with it, and a rerun on a stored
+  /// sandbox returns saved `fetch` replies. Defaults to 16 random hex digits, or to an ID under
+  /// the calling action's `operationId`.
   public var id: String? = nil
   /// Immutable JSON for this run alone, read as `context` from `zembed:cell`.
   public var context: Json? = nil

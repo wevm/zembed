@@ -29,6 +29,7 @@ fn call() -> Call {
         tool: "append".into(),
         input: json!("42"),
         omitted: false,
+        operation_id: String::new(),
     }
 }
 

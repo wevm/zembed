@@ -18,7 +18,7 @@ let stored = try first.takeAnswers()
 
 // The next process replays them and waits on `approve` again.
 let cell = try sandbox.js.spawn(source, SpawnOptions(deterministic: seeded, answers: stored))
-guard case .tool(let id, "approve", _, _)? = cell.state.pending.first else { fatalError("expected the approve call") }
+guard case .tool(let id, "approve", _, _, _)? = cell.state.pending.first else { fatalError("expected the approve call") }
 let events = try cell.resolve(id, true).events
 precondition(events == [.output(.text("ship 1.4.0 tj1ffa"))])
 print(events)

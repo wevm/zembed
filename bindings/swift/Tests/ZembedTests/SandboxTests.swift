@@ -454,7 +454,7 @@ struct Quote: Decodable, Sendable { let units: Int }
   let cell = try sandbox.js.spawn(
     "const v = await tools.lookup({z: 1, a: 2}); text(JSON.stringify(v))",
     SpawnOptions(deterministic: Deterministic(seed: 1, startedAt: 1_797_292_800_000)))
-  guard case .tool(let id, "lookup", let input, _)? = cell.state.pending.first else {
+  guard case .tool(let id, "lookup", let input, _, _)? = cell.state.pending.first else {
     Issue.record("expected the lookup call")
     return
   }

@@ -72,21 +72,40 @@ async fn github() -> Result<(), sandbox::HostError> {
             Answer::Now(Ok(Reply::Response(200, body.to_vec())))
         },
     );
-    let sandbox = Sandbox::create_lite_async(sandbox::Create::default().tools(vec![
+    let repo: Arc<dyn sandbox::files::backend::Backend> = Arc::new(repo);
+    let mount = || -> sandbox::Tool {
         sandbox::FsOptions {
-            mounts: vec![("/repo".into(), Arc::new(repo))],
+            mounts: vec![("/repo".into(), repo.clone())],
             ..Default::default()
         }
-        .into(),
-    ]))
-    .await?;
+        .into()
+    };
+    let sandbox =
+        Sandbox::create_lite_async(sandbox::Create::default().tools(vec![mount()])).await?;
     assert_eq!(sandbox.fs.read_file_utf8(b"/repo/README.md").await?, "hi\n");
     sandbox
         .fs
         .write_file(b"/repo/README.md", b"edited", sandbox::files::Mode::Upsert)
         .await?;
-    let changes = sandbox.fs.changes("/repo").await?;
-    assert_eq!(changes.version.as_deref(), Some(commit));
+    let base = sandbox.fs.changes("/repo").await?;
+    assert_eq!(base.version.as_deref(), Some(commit));
+    // A Hand starts from the Brain's edits, and its reply lands against that base, all or none.
+    let hand = Sandbox::create_lite_async(sandbox::Create::default().tools(vec![mount()])).await?;
+    hand.fs
+        .apply("/repo", &base, &hand.fs.changes("/repo").await?)
+        .await?;
+    hand.fs
+        .write_file(b"/repo/NOTES.md", b"tested", sandbox::files::Mode::Upsert)
+        .await?;
+    let reply = hand.fs.changes("/repo").await?;
+    let applied = sandbox.fs.apply("/repo", &reply, &base).await?;
+    assert_eq!(
+        applied,
+        sandbox::files::Applied::Committed {
+            paths: vec!["/NOTES.md".into()],
+            version: Some(commit.into()),
+        }
+    );
     Ok(())
 }
 

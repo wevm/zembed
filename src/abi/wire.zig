@@ -332,6 +332,7 @@ const SpawnJson = struct {
     storageBytes: ?u32 = null,
     timers: ?[]const u8 = null,
     answers: []const Value = &.{},
+    id: ?[]const u8 = null,
 };
 
 /// Initial `load` values cross as one JSON object, kept in its key order.
@@ -367,6 +368,7 @@ pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []co
             .answers = answers,
             .stdin = json.stdin orelse "",
             .argv = json.argv orelse &.{},
+            .id = json.id,
         };
         if (language == .sh) return box.sh.spawn(source, options);
         return box.py.spawn(source, options);
@@ -384,6 +386,7 @@ pub fn spawn(box: *sdk.Sandbox, arena: Allocator, source: []const u8, text: []co
         .storage_bytes = json.storageBytes,
         .timers = if (std.mem.eql(u8, json.timers orelse "auto", "manual")) .manual else .auto,
         .answers = answers,
+        .id = json.id,
     });
 }
 
@@ -557,6 +560,18 @@ pub fn parseReply(arena: Allocator, gpa: Allocator, text: []const u8) !sdk.WorkR
     return .{ .answer = .{ .value = try std.json.Stringify.valueAlloc(arena, value, .{}) } };
 }
 
+// The cell writes a tool call's operation ID when the call does not carry one.
+fn writeCallOf(out: *Io.Writer, call: sdk.Call, cell: ?*const sdk.Cell) Io.Writer.Error!void {
+    if (call.timer_ms != null or call.operation_id.len != 0) return writeCall(out, call);
+    const owner = cell orelse return writeCall(out, call);
+    var buf: [1024]u8 = undefined;
+    var id: Io.Writer = .fixed(&buf);
+    owner.writeOperation(&id, call.id) catch return error.WriteFailed;
+    var named = call;
+    named.operation_id = id.buffered();
+    return writeCall(out, named);
+}
+
 fn writeCall(out: *Io.Writer, call: sdk.Call) Io.Writer.Error!void {
     if (call.timer_ms) |delay| return out.print("{{\"type\":\"timer\",\"id\":{d},\"delayMs\":{d}}}", .{ call.id, delay });
     try out.print("{{\"type\":\"tool\",\"id\":{d},\"name\":{f},\"input\":{s}", .{
@@ -565,6 +580,8 @@ fn writeCall(out: *Io.Writer, call: sdk.Call) Io.Writer.Error!void {
         call.input,
     });
     if (call.omitted) try out.writeAll(",\"omitted\":true");
+    if (call.operation_id.len != 0)
+        try out.print(",\"operationId\":{f}", .{std.json.fmt(call.operation_id, .{})});
     try out.writeByte('}');
 }
 
@@ -601,16 +618,16 @@ pub fn writeEvent(out: *Io.Writer, event: sdk.Event) Io.Writer.Error!void {
 }
 
 /// Write a cell's state in the TypeScript SDK's `State` shape.
-pub fn writeState(out: *Io.Writer, state: sdk.State) Io.Writer.Error!void {
+pub fn writeState(out: *Io.Writer, state: sdk.State, cell: ?*const sdk.Cell) Io.Writer.Error!void {
     try out.print("{{\"status\":\"{t}\",\"pending\":[", .{state.status});
     for (state.pending, 0..) |call, i| {
         if (i != 0) try out.writeByte(',');
-        try writeCall(out, call);
+        try writeCallOf(out, call, cell);
     }
     try out.writeAll("],\"events\":[");
     for (state.events, 0..) |event, i| {
         if (i != 0) try out.writeByte(',');
-        try writeEvent(out, event);
+        if (event == .call) try writeCallOf(out, event.call, cell) else try writeEvent(out, event);
     }
     try out.writeByte(']');
     if (state.value) |value| try out.print(",\"value\":{s}", .{value});

@@ -12,7 +12,7 @@ let cell = try sandbox.js.spawn(
   text(ok ? 'picnic is on' : 'stay in')
   """)
 while let state = try await cell.next() {
-  for case .tool(let id, let name, let input, _) in state.pending {
+  for case .tool(let id, let name, let input, _, _) in state.pending {
     print(name, input)
     try cell.resolve(id, true)
   }

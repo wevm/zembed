@@ -870,7 +870,7 @@ fn step(job: *Job, out: *Io.Writer) !void {
     if (progress == .idle and job.kind != .steps) {
         job.idle = true;
         try out.writeAll(",\"state\":");
-        try wire.writeState(out, (try job.cell()).pass());
+        try wire.writeState(out, (try job.cell()).pass(), try job.cell());
     }
     if (progress == .done) {
         var result = Io.Writer.Allocating.init(job.arena.allocator());
@@ -897,7 +897,11 @@ fn writeWork(job: *Job, out: *Io.Writer, item: Sandbox.Work) !void {
                 std.json.fmt(call.invocation.name, .{}),
                 call.invocation.input,
             });
-            try out.print("\"omitted\":{},\"view\":{d}}}", .{ call.invocation.omitted, @intFromPtr(view) });
+            try out.print("\"omitted\":{},\"operationId\":{f},\"view\":{d}}}", .{
+                call.invocation.omitted,
+                std.json.fmt(call.invocation.operation_id, .{}),
+                @intFromPtr(view),
+            });
         },
     }
 }
@@ -933,7 +937,7 @@ export fn zembed_job_state(job: *Job, out: *Buf) i32 {
     var writer = Io.Writer.Allocating.init(gpa);
     defer writer.deinit();
     const state = if (job.idle) cell.pass() else cell.state();
-    wire.writeState(&writer.writer, state) catch return comptime index("OutOfMemory");
+    wire.writeState(&writer.writer, state, cell) catch return comptime index("OutOfMemory");
     return written(&writer, out);
 }
 

@@ -59,6 +59,19 @@ export type Changes = {
   version?: string
 }
 
+/** The outcome of `apply`. */
+export type Applied = {
+  /**
+   * The paths that changed, or the paths both sides changed differently, sorted. A conflict over
+   * the backend's revision lists none.
+   */
+  paths: readonly string[]
+  /** `committed` when every change landed, `conflict` when nothing changed. */
+  status: 'committed' | 'conflict'
+  /** The backend's revision. */
+  version?: string
+}
+
 /** A GitHub repository at one ref, read-only. */
 export type Repository = {
   /** Fetches each request. Defaults to `globalThis.fetch`. */
@@ -125,10 +138,17 @@ export type Files = {
   /** Check that a readable path exists. */
   access(path: string): Promise<void>
   /**
-   * Edit the read-only mount at `mount` as `changes` describes: remove each deleted path, make
-   * each directory, then write each file. A supplied version must match before any edit.
+   * Apply a Hand's `changes` to the read-only mount at `mount` against the `base` record it
+   * started from, all or none. A path the Hand left as `base` showed it keeps this sandbox's
+   * newer edit, and a path `base` named that `changes` omits returns to the backend's view. A
+   * path both sides changed differently, or a backend revision that differs from either
+   * record's, returns `conflict` and changes nothing. A store commits every change at once.
    */
-  apply(mount: string, changes: Partial<Changes>): Promise<void>
+  apply(
+    mount: string,
+    changes: Partial<Changes>,
+    options: { base: Partial<Changes> },
+  ): Promise<Applied>
   /** Read back the edits to the read-only mount at `mount`. */
   changes(mount: string): Promise<Changes>
   /**

@@ -391,7 +391,10 @@ test "network: saves each hop of a named run and never resends a lost reply" {
     try expectExecError(error.Unsupported, second.js.exec(price, .{ .id = "a\nb" }));
     var volatile_box = try Sandbox.create(gpa, io, .{ .tools = options.tools });
     defer volatile_box.deinit();
-    try expectExecError(error.Unsupported, volatile_box.js.exec(price, .{ .id = "job-1" }));
+    // Without a store the name only starts operation IDs, so the run sends again.
+    var unstored = try volatile_box.js.exec(price, .{ .id = "job-1" });
+    defer unstored.deinit();
+    try expect(!std.mem.eql(u8, unstored.output[0].text, "Conflict"));
     try expectError(error.Unsupported, volatile_box.net.uncertain(gpa));
 }
 
@@ -3081,4 +3084,92 @@ test "exec: keeps the output written before a fuel stop" {
     try expectEqual(2, diag.output.len);
     try expectEqualStrings("a", diag.output[0].text);
     try expectEqualStrings("b", diag.output[1].text);
+}
+
+const Operations = struct {
+    seen: [8][64]u8 = undefined,
+    lengths: [8]u32 = @splat(0),
+    count: std.atomic.Value(u32) = .init(0),
+
+    // Record the call's operation ID, then answer with it.
+    fn record(ctx: ?*anyopaque, _: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Operations = @ptrCast(@alignCast(ctx.?));
+        const slot = self.count.fetchAdd(1, .monotonic);
+        assert(slot < self.seen.len);
+        @memcpy(self.seen[slot][0..call.operation_id.len], call.operation_id);
+        self.lengths[slot] = @intCast(call.operation_id.len);
+        return .{ .value = "1" };
+    }
+
+    // Record, then call the leaf twice under the caller's ID.
+    fn nest(ctx: ?*anyopaque, io_: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        _ = try record(ctx, io_, call);
+        for (0..2) |_| _ = call.sandbox.invoke(.{ .name = "ops.leaf" }) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => return .{ .message = @errorName(err) },
+        };
+        return .{ .value = "2" };
+    }
+
+    fn has(self: *const Operations, id: []const u8) bool {
+        for (self.seen[0..self.count.load(.monotonic)], self.lengths[0..self.count.load(.monotonic)]) |*seen, len| {
+            if (std.mem.eql(u8, seen[0..len], id)) return true;
+        }
+        return false;
+    }
+};
+
+const assert = std.debug.assert;
+
+test "operation ids: the run's id, then each enclosing call number, stable across a checkpoint" {
+    var ops: Operations = .{};
+    var box = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{ .name = "ops", .actions = &.{
+        .{ .name = "leaf", .run = Operations.record, .context = &ops },
+        .{ .name = "nest", .run = Operations.nest, .context = &ops },
+    } })} });
+    defer box.deinit();
+    // Automatic dispatch: a root call, a child's call, and an action's own two calls.
+    var run = try box.js.exec(
+        \\await tools.ops.leaf()
+        \\await tools.js.exec('await tools.ops.leaf()')
+        \\await tools.ops.nest()
+    , .{ .id = "turn-7" });
+    defer run.deinit();
+    // A Node or Intl child realm exceeds the parent's 64 MiB tree and never calls.
+    const big = config.node or config.intl;
+    try expectEqual(@as(u32, if (big) 4 else 5), ops.count.load(.monotonic));
+    for ([_][]const u8{ "turn-7/1", "turn-7/3", "turn-7/3/1", "turn-7/3/2" }) |id|
+        try expect(ops.has(id));
+    try expect(big or ops.has("turn-7/2/1"));
+    // Manual pending calls: a root call and a child's call keep their lineage after a restore.
+    const source =
+        \\await Promise.all([tools.inspect('root'), tools.js.exec("return await tools.inspect('A')")])
+    ;
+    var cell = try box.js.spawn(source, .{ .id = "turn-8" });
+    defer cell.deinit();
+    const wait = (try cell.next()) orelse return error.MissingWait;
+    try expectEqual(2, wait.pending.len);
+    var ids: [2][]const u8 = .{ wait.pending[0].operation_id, wait.pending[1].operation_id };
+    if (std.mem.lessThan(u8, ids[1], ids[0])) std.mem.swap([]const u8, &ids[0], &ids[1]);
+    try expectEqualStrings("turn-8/1", ids[0]);
+    try expectEqualStrings("turn-8/2/1", ids[1]);
+    const saved = try cell.checkpoint();
+    defer gpa.free(saved);
+    var next = try Sandbox.create(gpa, io, .{ .tools = &.{sdk.tool(.{ .name = "ops", .actions = &.{
+        .{ .name = "leaf", .run = Operations.record, .context = &ops },
+        .{ .name = "nest", .run = Operations.nest, .context = &ops },
+    } })} });
+    defer next.deinit();
+    var resumed = try next.js.restoreCheckpoint(saved, &.{});
+    defer resumed.deinit();
+    const again = (try resumed.next()) orelse return error.MissingWait;
+    try expectEqual(2, again.pending.len);
+    for (again.pending, wait.pending) |restored, original|
+        try expectEqualStrings(original.operation_id, restored.operation_id);
+    // A run without an id takes 16 random hex digits.
+    var fresh = try box.js.spawn("await tools.inspect()", .{});
+    defer fresh.deinit();
+    const first = (try fresh.next()) orelse return error.MissingWait;
+    try expectEqual(16 + "/1".len, first.pending[0].operation_id.len);
+    try expect(std.mem.endsWith(u8, first.pending[0].operation_id, "/1"));
 }

@@ -13,6 +13,7 @@ pub fn main(init: std.process.Init) !void {
     if (args.len == 3 and std.mem.eql(u8, args[1], "--image-run")) return runImage(init, args[2]);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--declarations")) return declarations(init);
     if (args.len == 2 and std.mem.eql(u8, args[1], "--live")) return live(init);
+    if (args.len == 2 and std.mem.eql(u8, args[1], "--handoff")) return handoff(init);
     var box = try sdk.Sandbox.create(init.gpa, init.io, .{ .tools = &.{sdk.javascript(.{})} });
     defer box.deinit();
     if (args.len == 3 and std.mem.eql(u8, args[1], "--nested")) {
@@ -616,6 +617,125 @@ fn live(init: std.process.Init) !void {
     );
     try std.Io.File.stdout().writeStreamingAll(init.io, line);
 }
+
+// The shared handoff case's backend: one file `/main` at "A", revision "A", read-only.
+const Pinned = struct {
+    const Fs = sdk.Sandbox.Filesystem;
+
+    fn read(_: ?*anyopaque, path: []const u8, out: *std.Io.Writer) Fs.Failure!void {
+        if (!std.mem.eql(u8, path, "/main")) return error.NotFound;
+        out.writeAll("A") catch return error.Storage;
+    }
+
+    fn list(_: ?*anyopaque, _: []const u8, out: *Fs.Entries) Fs.Failure!void {
+        try out.add("main", .file);
+    }
+
+    fn stat(_: ?*anyopaque, path: []const u8) Fs.Failure!Fs.Stat {
+        if (std.mem.eql(u8, path, "/")) return .{ .kind = .directory };
+        if (std.mem.eql(u8, path, "/main")) return .{ .kind = .file, .size = 1 };
+        return error.NotFound;
+    }
+
+    fn version(_: ?*anyopaque, out: *std.Io.Writer) Fs.Failure!void {
+        out.writeAll("A") catch return error.Storage;
+    }
+
+    const backend: Fs.Backend = .{
+        .context = null,
+        .read = read,
+        .write = null,
+        .list = list,
+        .stat = stat,
+        .mkdir = null,
+        .remove = null,
+        .rename = null,
+        .version = version,
+    };
+};
+
+// Each operation ID an `ops` action receives, in arrival order.
+const Seen = struct {
+    arena: std.mem.Allocator,
+    ids: std.ArrayList(u8) = .empty,
+    mutex: std.Io.Mutex = .init,
+
+    fn leaf(ctx: ?*anyopaque, io: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        const self: *Seen = @ptrCast(@alignCast(ctx.?));
+        self.mutex.lockUncancelable(io);
+        defer self.mutex.unlock(io);
+        if (self.ids.items.len != 0) self.ids.append(self.arena, ',') catch return .{ .message = "OutOfMemory" };
+        self.ids.appendSlice(self.arena, call.operation_id) catch return .{ .message = "OutOfMemory" };
+        return .{ .value = "1" };
+    }
+
+    fn nest(ctx: ?*anyopaque, io: std.Io, call: sdk.Invocation) std.Io.Cancelable!sdk.Answer {
+        _ = try leaf(ctx, io, call);
+        _ = call.sandbox.invoke(.{ .name = "ops.leaf" }) catch |err| switch (err) {
+            error.Canceled => return error.Canceled,
+            else => return .{ .message = @errorName(err) },
+        };
+        return .{ .value = "1" };
+    }
+};
+
+fn handoff(init: std.process.Init) !void {
+    const arena = init.arena.allocator();
+    var seen: Seen = .{ .arena = arena };
+    const mounts: []const sdk.Sandbox.Filesystem.Mount = &.{.{ .path = "/repo", .backend = Pinned.backend }};
+    var brain = try sdk.Sandbox.create(init.gpa, init.io, .{ .cwd = "/repo", .tools = &.{
+        sdk.javascript(.{}),
+        sdk.fs(.{ .mounts = mounts }),
+        sdk.tool(.{ .name = "ops", .actions = &.{
+            .{ .name = "leaf", .run = Seen.leaf, .context = &seen },
+            .{ .name = "nest", .run = Seen.nest, .context = &seen },
+        } }),
+    } });
+    defer brain.deinit();
+    var hand = try sdk.Sandbox.create(init.gpa, init.io, .{ .cwd = "/repo", .tools = &.{sdk.fs(.{ .mounts = mounts })} });
+    defer hand.deinit();
+    var run = try brain.js.exec(
+        \\await tools.ops.leaf(); await tools.js.exec("await tools.ops.leaf()"); await tools.ops.nest()
+    , .{ .id = "turn-1" });
+    run.deinit();
+    _ = try brain.fs.writeFile(.{ .path = "main", .data = "brain-v1" });
+    const base = try brain.fs.changes(arena, "/repo");
+    const start = try hand.fs.apply(arena, "/repo", .{ .changes = base, .base = try hand.fs.changes(arena, "/repo") });
+    _ = try brain.fs.writeFile(.{ .path = "main", .data = "brain-v2" });
+    _ = try hand.fs.writeFile(.{ .path = "result", .data = "passed" });
+    const applied = try brain.fs.apply(arena, "/repo", .{ .changes = try hand.fs.changes(arena, "/repo"), .base = base });
+    var buffer: [16]u8 = undefined;
+    const kept = try brain.fs.readFile(.{ .path = "main", .buffer = &buffer });
+    _ = try hand.fs.writeFile(.{ .path = "main", .data = "hand" });
+    const reply = try hand.fs.changes(arena, "/repo");
+    const clash = try brain.fs.apply(arena, "/repo", .{ .changes = reply, .base = base });
+    var moved = base;
+    moved.version = "B";
+    const stale = try brain.fs.apply(arena, "/repo", .{ .changes = reply, .base = moved });
+    const line = try arena.print("ops:{s}|start:{f}|apply:{f}|main:{s}|clash:{f}|stale:{f}", .{
+        seen.ids.items, shown(start), shown(applied), kept, shown(clash), shown(stale),
+    });
+    try std.Io.File.stdout().writeStreamingAll(init.io, line);
+}
+
+// An `apply` outcome as every SDK's case prints it: status, paths, then the revision.
+fn shown(applied: sdk.Sandbox.Files.Applied) Shown {
+    return .{ .applied = applied };
+}
+
+const Shown = struct {
+    applied: sdk.Sandbox.Files.Applied,
+
+    pub fn format(self: Shown, w: *std.Io.Writer) std.Io.Writer.Error!void {
+        try w.writeAll(@tagName(self.applied.status));
+        try w.writeByte(':');
+        for (self.applied.paths, 0..) |path, i| {
+            if (i != 0) try w.writeByte(',');
+            try w.writeAll(path);
+        }
+        try w.print("@{s}", .{self.applied.version orelse ""});
+    }
+};
 
 // The lowercase name of an effect's refusal, as every SDK's case reports it.
 fn code(result: sdk.live.Error!sdk.live.Reply) []const u8 {

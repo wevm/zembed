@@ -107,7 +107,8 @@ fn session_restores_active_turn_without_replay() -> Result<(), Box<dyn std::erro
                 id: 1,
                 tool: "offset".into(),
                 input: json!(1),
-                omitted: false
+                omitted: false,
+                operation_id: String::new()
             }],
             value: None,
         }
@@ -266,6 +267,7 @@ fn manual_turns_drain_reject_and_settle_raw_json() -> Result<(), Box<dyn std::er
         tool: tool.into(),
         input: json!(null),
         omitted: true,
+        operation_id: String::new(),
     };
     let drained: Vec<Event> = turn.drain_events().collect();
     assert_eq!(

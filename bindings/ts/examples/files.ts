@@ -36,17 +36,18 @@ const fetch = async (url: string | URL | Request) => {
   if (String(url).endsWith('/README.md')) return new Response('hi\n')
   return new Response(null, { status: 404 })
 }
-await using mounted = await Sandbox.create({
-  tools: [
-    fs({
-      mounts: {
-        '/repo': github({ fetch, owner: 'wevm', preload: ['*.md'], ref: commit, repo: 'demo' }),
-      },
-    }),
-  ],
-})
+const repo = github({ fetch, owner: 'wevm', preload: ['*.md'], ref: commit, repo: 'demo' })
+await using mounted = await Sandbox.create({ tools: [fs({ mounts: { '/repo': repo } })] })
 await mounted.fs.writeFile('/repo/README.md', 'edited')
-console.log((await mounted.fs.changes('/repo')).version === commit)
+const base = await mounted.fs.changes('/repo')
+console.log(base.version === commit)
+
+// A Hand starts from the Brain's edits, and its reply lands against that base, all or none.
+await using hand = await Sandbox.create({ tools: [fs({ mounts: { '/repo': repo } })] })
+await hand.fs.apply('/repo', base, { base: await hand.fs.changes('/repo') })
+await hand.fs.writeFile('/repo/NOTES.md', 'tested')
+const applied = await mounted.fs.apply('/repo', await hand.fs.changes('/repo'), { base })
+console.log(applied.status, applied.paths) // committed [ '/NOTES.md' ]
 
 // A live mount leaves a file to one outside worker. A claim fences older sessions, and a retry
 // with the same ID returns the saved reply instead of appending twice.

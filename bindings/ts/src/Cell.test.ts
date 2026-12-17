@@ -261,10 +261,12 @@ describe('spawn', () => {
   test('leaves nested JavaScript for the manual caller to settle', async () => {
     await using owner = await Sandbox.create()
     const source = `text(await tools.js.exec('text(42)', { tools: ['js'] }))`
-    const cell = owner.js.spawn(source)
+    const cell = owner.js.spawn(source, { id: 'turn-1' })
     try {
       const input = { source: 'text(42)', tools: ['js'] }
-      expect(cell.state.pending).toStrictEqual([{ id: 1, input, name: 'js.exec', type: 'tool' }])
+      expect(cell.state.pending).toStrictEqual([
+        { id: 1, input, name: 'js.exec', operationId: 'turn-1/1', type: 'tool' },
+      ])
       expect(cell.resolve({ id: 1, value: 21 })).toStrictEqual({
         events: [{ text: '21', type: 'text' }],
         pending: [],
@@ -316,11 +318,12 @@ describe('spawn', () => {
     })
     const cell = sandbox.js.spawn(
       'const n = await tools.math.add(1); text(n + await tools.other())',
+      { id: 'turn-2' },
     )
     // The supplied call runs inside next, so only the host's call is pending.
     const first = await cell.next()
     expect(first?.pending).toStrictEqual([
-      { id: 2, input: null, name: 'other', omitted: true, type: 'tool' },
+      { id: 2, input: null, name: 'other', omitted: true, operationId: 'turn-2/2', type: 'tool' },
     ])
     expect(cell.result).toBeUndefined()
     expect(cell.snapshot().length).toBeGreaterThan(0)
@@ -410,13 +413,16 @@ describe('spawn', () => {
 
   test('distinguishes missing inputs from null without treating tools as a promise', async () => {
     await using sandbox = await Sandbox.create({ tools: [javascript()] })
-    const single = sandbox.js.spawn('await tools.jobs.run(); await tools.t(null)')
+    const single = sandbox.js.spawn('await tools.jobs.run(); await tools.t(null)', {
+      id: 'turn-3',
+    })
     const only = { type: 'tool', input: null, name: 'jobs.run', id: 1, omitted: true }
-    expect(single.state.pending).toStrictEqual([only])
+    expect(single.state.pending).toStrictEqual([{ ...only, operationId: 'turn-3/1' }])
     const snapshot = single.snapshot()
     single.close()
     const restored = sandbox.js.restore({ snapshot })
     try {
+      // A raw snapshot holds no run name, so the restored calls carry no operation ID.
       expect(restored.state.pending).toStrictEqual([only])
       expect(restored.resolve({ id: 1, value: 0 }).pending).toStrictEqual([
         { type: 'tool', input: null, name: 't', id: 2 },
@@ -426,13 +432,14 @@ describe('spawn', () => {
     }
     const cell = sandbox.js.spawn(
       `await tools; await Promise.all([tools.t(null), tools.t(), tools.t(undefined)])`,
+      { id: 'turn-9' },
     )
     try {
       const call = { type: 'tool', input: null, name: 't' }
       const pending = [
-        { ...call, id: 1 },
-        { ...call, id: 2, omitted: true },
-        { ...call, id: 3, omitted: true },
+        { ...call, id: 1, operationId: 'turn-9/1' },
+        { ...call, id: 2, omitted: true, operationId: 'turn-9/2' },
+        { ...call, id: 3, omitted: true, operationId: 'turn-9/3' },
       ]
       expect(cell.state).toStrictEqual({ events: pending, pending, status: 'waiting' })
     } finally {
@@ -442,7 +449,8 @@ describe('spawn', () => {
 
   test('orders effects and removes a timer without settling a tool', async () => {
     await using sandbox = await Sandbox.create({ tools: [javascript({ typescript: false })] })
-    const cell = sandbox.js.spawn(`
+    const cell = sandbox.js.spawn(
+      `
       text('before')
       const timer=setTimeout(()=>text('late'),20)
       store('x',1)
@@ -452,9 +460,11 @@ describe('spawn', () => {
       yield_control()
       yield_control()
       text(await promise.catch(e=>e.message))
-    `)
+    `,
+      { id: 'turn-4' },
+    )
     try {
-      const call = { type: 'tool', id: 2, name: 'read', input: { x: 1 } }
+      const call = { type: 'tool', id: 2, name: 'read', input: { x: 1 }, operationId: 'turn-4/2' }
       expect(cell.state).toStrictEqual({
         events: [
           { type: 'text', text: 'before' },
@@ -663,6 +673,50 @@ except RuntimeError as error:
 })
 
 describe('restore', () => {
+  test('names each call with an operation ID that a restore and an action keep', async () => {
+    const seen: string[] = []
+    const tools = [
+      sh(),
+      tool({
+        name: 'ops',
+        actions: {
+          leaf: (_: Json, { operationId }) => {
+            seen.push(operationId)
+            return 1
+          },
+          nest: async (_: Json, { operationId, sandbox }) => {
+            seen.push(operationId)
+            await sandbox.ops!.leaf!()
+            return 2
+          },
+        },
+      }),
+    ]
+    await using box = await Sandbox.create({ tools })
+    await box.js.exec(
+      'await tools.ops.leaf(); await tools.js.exec("await tools.ops.leaf()"); await tools.ops.nest()',
+      { id: 'turn-7' },
+    )
+    expect(seen).toStrictEqual(['turn-7/1', 'turn-7/2/1', 'turn-7/3', 'turn-7/3/1'])
+
+    const source = `await Promise.all([tools.inspect('root'), tools.js.exec("return await tools.inspect('A')")])`
+    using cell = box.js.spawn(source, { id: 'turn-8' })
+    const ids = (await cell.next())!.pending.map((call) => call.type === 'tool' && call.operationId)
+    expect(ids.toSorted()).toStrictEqual(['turn-8/1', 'turn-8/2/1'])
+    const checkpoint = await cell.checkpoint()
+    await using next = await Sandbox.create({ tools })
+    using resumed = next.js.restore({ checkpoint })
+    const again = (await resumed.next())!.pending.map(
+      (call) => call.type === 'tool' && call.operationId,
+    )
+    expect(again).toStrictEqual(ids)
+
+    using script = box.sh.spawn('cargo test', { id: 'turn-9' })
+    expect((await script.next())?.pending).toMatchObject([
+      { name: 'sh.command', operationId: 'turn-9/2147483648' },
+    ])
+  })
+
   test('keeps the same leaf across two restarts without exposing parent waiters', async () => {
     const child = `
       const first = tools.check('a'), second = tools.check('b')
@@ -903,8 +957,10 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
     const answers = JSON.parse(JSON.stringify(cell.takeAnswers())) as Answer[]
     cell.close()
     await sandbox.fs.appendFile('log', 'C')
-    const again = sandbox.js.spawn(source, { answers, deterministic })
-    expect(again.state.pending).toStrictEqual([{ id: 1, input: 'A', name: 'review', type: 'tool' }])
+    const again = sandbox.js.spawn(source, { answers, deterministic, id: 'turn-5' })
+    expect(again.state.pending).toStrictEqual([
+      { id: 1, input: 'A', name: 'review', operationId: 'turn-5/1', type: 'tool' },
+    ])
     expect(again.takeAnswers()).toStrictEqual(answers)
     again.close()
     expect(() =>
@@ -936,7 +992,7 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
       await tools.sh.exec('test-runner')
       await tools.review(child.value)`
     await using box = await Sandbox.create({ tools: [javascript(), sh()] })
-    using first = box.js.spawn(source, { deterministic })
+    using first = box.js.spawn(source, { deterministic, id: 'turn-6' })
     const build = (await first.next())!.pending[0]!
     expect(build).toMatchObject({ name: 'build' })
     const checkpoint = await first.checkpoint()
@@ -956,14 +1012,15 @@ text(JSON.stringify([...before, Date.now(), performance.now(), bytes, Math.rando
     expect(() => next.js.spawn(source, { answers: prefix.slice(0, 1), deterministic })).toThrow(
       expect.objectContaining({ code: 'diverged' }),
     )
-    using atShell = next.js.spawn(source, { answers: prefix, deterministic })
+    // A replay under the run's name issues the same operation IDs as the restored checkpoint.
+    using atShell = next.js.spawn(source, { answers: prefix, deterministic, id: 'turn-6' })
     expect((await atShell.next())?.pending).toStrictEqual([shell])
     expect(atShell.takeAnswers()).toStrictEqual(prefix)
     resumed.resolve({ id: shell.id, value: { status: 0 } })
     const wait = await resumed.next()
     expect(wait?.pending).toMatchObject([{ input: 'passed', name: 'review' }])
     const answers = [...prefix, ...resumed.takeAnswers()]
-    using replay = next.js.spawn(source, { answers, deterministic })
+    using replay = next.js.spawn(source, { answers, deterministic, id: 'turn-6' })
     expect((await replay.next())?.pending).toStrictEqual(wait?.pending)
     expect(await next.fs.readFile('log', 'utf8')).toBe('P')
   })
@@ -1027,10 +1084,10 @@ text(JSON.stringify([k, r, a, e, f, b, Date.now(), end, tools.music.track('hat')
     expect(tracks).toStrictEqual(['kick', '', 'hat'])
     // The answers survive JSON, and the replay stops at the call the original run waited on.
     const stored = JSON.parse(JSON.stringify(answers)) as typeof answers
-    const again = sandbox.js.spawn(source, { answers: stored, deterministic })
+    const again = sandbox.js.spawn(source, { answers: stored, deterministic, id: 'turn-7' })
     expect(again.state).toStrictEqual({
       events: [],
-      pending: [{ id: 4, input: 'end', name: 'ask', type: 'tool' }],
+      pending: [{ id: 4, input: 'end', name: 'ask', operationId: 'turn-7/4', type: 'tool' }],
       status: 'waiting',
     })
     expect(again.takeAnswers()).toStrictEqual(answers)
@@ -1114,10 +1171,10 @@ text(JSON.stringify([t, Date.now(), p, a]))`
 
     // The replay returns the stored readings without reading the clock.
     const stored = JSON.parse(JSON.stringify(first)) as typeof first
-    const again = sandbox.js.spawn(source, { answers: stored, deterministic })
+    const again = sandbox.js.spawn(source, { answers: stored, deterministic, id: 'turn-8' })
     expect(again.state).toStrictEqual({
       events: [],
-      pending: [{ id: 1, input: 'x', name: 'ask', type: 'tool' }],
+      pending: [{ id: 1, input: 'x', name: 'ask', operationId: 'turn-8/1', type: 'tool' }],
       status: 'waiting',
     })
     expect(clock.reads).toBe(6)
@@ -1553,7 +1610,10 @@ describe('exec', () => {
     expect(sent).toHaveLength(9)
     const unsupported = new Sandbox.HostError('unsupported')
     await using volatile = await Sandbox.create({ tools })
-    await expect(volatile.js.exec('text(1)', { id: 'job-1' })).rejects.toThrow(unsupported)
+    // Without a store, the name only starts the run's operation IDs.
+    expect((await volatile.js.exec('text(1)', { id: 'job-1' })).output).toStrictEqual([
+      { text: '1', type: 'text' },
+    ])
     for (const id of ['', 'a\nb', 'x'.repeat(256)])
       await expect(second.js.exec('text(1)', { id })).rejects.toThrow(unsupported)
     await expect(volatile.net.uncertain()).rejects.toThrow(unsupported)

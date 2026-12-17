@@ -29,13 +29,14 @@ fn reuse_discards_guest_state_and_preserves_order() -> Result<(), Box<dyn std::e
     assert_eq!(prior.state().status, Status::Waiting);
     let mut next = sandbox.js.spawn_reusing(
         "store('n',typeof x+typeof load('n')); text(await tools.right(4))",
-        SpawnOptions::default(),
+        SpawnOptions::default().id("turn-1"),
         Some(prior),
     )?;
     let call = Call::Tool {
         id: 1,
         tool: "right".into(),
         omitted: false,
+        operation_id: "turn-1/1".into(),
         input: json!(4),
     };
     assert_eq!(next.state().pending, std::slice::from_ref(&call));
@@ -70,7 +71,7 @@ fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>>
         let tools = serde_json::value::to_raw_value(&json!([label]))?;
         let mut cell = sandbox.js.spawn_reusing(
             r#"store('k', await tools['a"b']({label: ALL_TOOLS[0]}))"#,
-            SpawnOptions::default().all_tools(&tools),
+            SpawnOptions::default().all_tools(&tools).id("turn-2"),
             previous,
         )?;
         let events: Vec<_> = cell.drain_events().collect();
@@ -80,6 +81,7 @@ fn drain_single_effects_across_reuse() -> Result<(), Box<dyn std::error::Error>>
                 id: 1,
                 tool: "a\"b".into(),
                 omitted: false,
+                operation_id: "turn-2/1".into(),
                 input: json!({"label":label})
             })]
         );
@@ -110,6 +112,7 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
         ",
         SpawnOptions {
             stored: [("n".into(), json!(3))].into_iter().collect(),
+            id: Some("turn-3".into()),
             ..Default::default()
         },
     )?;
@@ -117,12 +120,14 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
         id: 1,
         tool: "a".into(),
         omitted: false,
+        operation_id: "turn-3/1".into(),
         input: json!({"n":3}),
     };
     let b = Call::Tool {
         id: 3,
         tool: "b".into(),
         omitted: true,
+        operation_id: "turn-3/3".into(),
         input: json!(null),
     };
     assert_eq!(
@@ -150,7 +155,24 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
     let mut cell = sandbox.js.restore(&snapshot)?;
     snapshot.pop();
     assert!(matches!(sandbox.js.restore(&snapshot), Err(Error::Restore)));
-    assert_eq!(cell.state().pending, [a.clone(), b]);
+    // A raw snapshot holds no run name, so the restored calls carry no operation ID.
+    let unnamed = |call: &Call| match call.clone() {
+        Call::Tool {
+            id,
+            tool,
+            input,
+            omitted,
+            ..
+        } => Call::Tool {
+            id,
+            tool,
+            input,
+            omitted,
+            operation_id: String::new(),
+        },
+        other => other,
+    };
+    assert_eq!(cell.state().pending, [unnamed(&a), unnamed(&b)]);
     // The pending list carries the calls. Only the stored value becomes an event.
     assert_eq!(
         cell.state().events,
@@ -159,7 +181,7 @@ fn wait_restore_and_reject() -> Result<(), Box<dyn std::error::Error>> {
             value: json!(4)
         }]
     );
-    assert_eq!(cell.reject(3, "denied")?.pending, [a]);
+    assert_eq!(cell.reject(3, "denied")?.pending, [unnamed(&a)]);
     assert_eq!(
         cell.resolve(1, json!(4))?.events,
         [Event::Output(Output::Text(r#"[4,"denied"]"#.into()))]
@@ -818,7 +840,7 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
     let stored: Vec<Answer> = serde_json::from_str(&serde_json::to_string(&answers)?)?;
     let mut again = sandbox
         .js
-        .spawn_with(source, seeded().answers(stored.clone()))?;
+        .spawn_with(source, seeded().answers(stored.clone()).id("turn-4"))?;
     assert_eq!(again.state().status, Status::Waiting);
     assert_eq!(again.state().events, [] as [Event; 0]);
     assert_eq!(
@@ -827,7 +849,8 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
             id: 4,
             tool: "ask".into(),
             input: json!("end"),
-            omitted: false
+            omitted: false,
+            operation_id: "turn-4/4".into()
         }]
     );
     assert_eq!(again.take_answers(), answers);
@@ -866,6 +889,7 @@ text(JSON.stringify([r, a, e, b, Date.now(), await tools.ask('end')]))";
             tool: "ask".into(),
             input: json!("end"),
             omitted: false,
+            operation_id: String::new(),
         },
         value: Some(json!(1)),
         message: None,
@@ -967,6 +991,7 @@ text(JSON.stringify([k, a, f, b, tools.music.track('hat')]))";
             tool: "ask".into(),
             input: json!("end"),
             omitted: false,
+            operation_id: String::new(),
         },
         value: Some(Value::Null),
         message: None,
@@ -1045,9 +1070,10 @@ fn next_needs_an_answer_each_pass_and_leaves_manual_timers_to_the_host()
 #[test]
 fn a_cell_state_holds_its_value_once_the_run_ends() -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::new()?;
-    let mut cell = sandbox
-        .js
-        .spawn("console.log('wait'); const n = await tools.a(); notify('got'); return { n }")?;
+    let mut cell = sandbox.js.spawn_with(
+        "console.log('wait'); const n = await tools.a(); notify('got'); return { n }",
+        SpawnOptions::default().id("turn-5"),
+    )?;
     assert_eq!(cell.state().status, Status::Waiting);
     assert_eq!(cell.state().value, None);
     assert_eq!(
@@ -1061,6 +1087,7 @@ fn a_cell_state_holds_its_value_once_the_run_ends() -> Result<(), Box<dyn std::e
                 id: 1,
                 tool: "a".into(),
                 omitted: true,
+                operation_id: "turn-5/1".into(),
                 input: json!(null),
             }),
         ]

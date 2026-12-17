@@ -28,7 +28,7 @@ func describe(_ state: State) -> String {
   var line = "\(state.status.rawValue)[" + state.pending.map { "\($0.id)," }.joined() + "]"
   for event in state.events {
     switch event {
-    case .call(.tool(let id, let name, let input, _)): line += "\(name):\(id):\(input.text)|"
+    case .call(.tool(let id, let name, let input, _, _)): line += "\(name):\(id):\(input.text)|"
     case .call(.timer(let id, let delay)): line += "setTimeout:\(id):\(delay)|"
     case .call(.clock): line += "clock|"
     case .output(.text(let text)): line += "text:\(text)|"
@@ -145,7 +145,7 @@ func manual(_ language: String, _ source: String, _ saved: [UInt8]) async throws
   default: throw ParityError("unknown language")
   }
   guard let wait = try await cell.next(), wait.pending.count == 1,
-    case .tool(let id, let name, _, _) = wait.pending[0] else { throw ParityError("expected one tool") }
+    case .tool(let id, let name, _, _, _) = wait.pending[0] else { throw ParityError("expected one tool") }
   if saved.isEmpty {
     write(name + "\n")
     return write(try cell.checkpoint())
@@ -387,6 +387,73 @@ func asyncBackend() async throws {
   write("a:\(read)|guest:\(text)|locked:\(locked)|calls:\(later.calls.joined(separator: ","))")
 }
 
+/// The shared handoff case's backend: one file `/main` at "A", revision "A", read-only.
+struct Pinned: Backend {
+  func read(_ path: String) throws -> [UInt8] {
+    guard path == "/main" else { throw BackendError.notFound }
+    return Array("A".utf8)
+  }
+  func list(_ path: String) throws -> [BackendEntry] { [BackendEntry(name: "main", kind: .file)] }
+  func stat(_ path: String) throws -> BackendStat {
+    switch path {
+    case "/": return BackendStat(kind: .directory)
+    case "/main": return BackendStat(kind: .file, size: 1)
+    default: throw BackendError.notFound
+    }
+  }
+  var isReadOnly: Bool { true }
+  var version: String? { "A" }
+}
+
+/// Each operation ID an `ops` action receives, in arrival order.
+final class Seen: @unchecked Sendable {
+  let lock = NSLock()
+  var ids: [String] = []
+  func add(_ id: String) { lock.withLock { ids.append(id) } }
+}
+
+func handoff() async throws {
+  let seen = Seen()
+  let ops = tool("ops")
+    .action("leaf") { call, _ in
+      seen.add(call.operationId)
+      return .number(1)
+    }
+    .action("nest") { call, _ in
+      seen.add(call.operationId)
+      return try await call.sandbox.invoke("ops.leaf")
+    }
+  let brain = try await Sandbox.create(
+    Create(tools: [javascript(), fs(mounts: ["/repo": Pinned()]), ops], cwd: "/repo"))
+  let hand = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": Pinned()])], cwd: "/repo"))
+  _ = try await brain.js.exec(
+    #"await tools.ops.leaf(); await tools.js.exec("await tools.ops.leaf()"); await tools.ops.nest()"#,
+    Exec(id: "turn-1"))
+  let shown = { (applied: Applied) -> String in
+    switch applied {
+    case .committed(let paths, let version):
+      return "committed:\(paths.joined(separator: ","))@\(version ?? "")"
+    case .conflict(let paths, let version):
+      return "conflict:\(paths.joined(separator: ","))@\(version ?? "")"
+    }
+  }
+  try await brain.fs.writeFile("main", "brain-v1")
+  let base = try await brain.fs.changes("/repo")
+  let start = shown(try await hand.fs.apply("/repo", base, base: try await hand.fs.changes("/repo")))
+  try await brain.fs.writeFile("main", "brain-v2")
+  try await hand.fs.writeFile("result", "passed")
+  let applied = shown(try await brain.fs.apply("/repo", try await hand.fs.changes("/repo"), base: base))
+  let main = try await brain.fs.readFile("main", encoding: "utf8")
+  try await hand.fs.writeFile("main", "hand")
+  let reply = try await hand.fs.changes("/repo")
+  let clash = shown(try await brain.fs.apply("/repo", reply, base: base))
+  var moved = base
+  moved.version = "B"
+  let stale = shown(try await brain.fs.apply("/repo", reply, base: moved))
+  let ids = seen.lock.withLock { seen.ids.joined(separator: ",") }
+  write("ops:\(ids)|start:\(start)|apply:\(applied)|main:\(main)|clash:\(clash)|stale:\(stale)")
+}
+
 /// A GitHub repository at an async create, against replies written by hand from GitHub's
 /// REST and raw APIs. Every answer lands later, as an HTTP client's would.
 final class Asked: @unchecked Sendable {
@@ -562,6 +629,7 @@ case "--python":
 case "--async-backend": try await asyncBackend()
 case "--github": try await githubRepository()
 case "--live": try await liveMount()
+case "--handoff": try await handoff()
 default:
   let sandbox = try await Sandbox.create()
   guard let second = rest.first else { throw ParityError("missing slice") }

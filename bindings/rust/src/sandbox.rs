@@ -21,6 +21,11 @@ type Handler = Box<dyn Fn(Invocation, Value) -> crate::run::ActionFuture + Send 
 pub struct Invocation {
     /// Call identifier from the interpreter or native dispatcher.
     pub id: u32,
+    /// The stable operation ID: the run's ID, the call number of each enclosing call from the
+    /// root, then this call's number, joined by `/`. A replay, a restored checkpoint and a
+    /// takeover issue the same ID, so an effect keyed by it runs once. Empty for a direct host
+    /// call.
+    pub operation_id: String,
     /// A scoped view that expires when the handler returns or its future drops.
     pub sandbox: Arc<View>,
 }
@@ -383,10 +388,11 @@ impl Scope {
 /// Inputs for a fresh JavaScript module.
 #[derive(Default)]
 pub struct Exec<'a> {
-    /// Name this run's effects. On a sandbox with a store, each `fetch` hop is saved under
-    /// the name, the order of the run's `fetch` calls and the hop. A rerun with the same name
-    /// returns saved replies. A hop sent without a saved reply refuses as `Uncertain` and
-    /// never goes out again. Without a store, [`HostError::Unsupported`].
+    /// Name this run. Every operation ID of its calls starts with it. On a sandbox with a
+    /// store, each `fetch` hop is saved under the name, the order of the run's `fetch` calls
+    /// and the hop. A rerun with the same name returns saved replies. A hop sent without a
+    /// saved reply refuses as `Uncertain` and never goes out again. Defaults to 16 random hex
+    /// digits, or to an ID under the calling action's operation ID.
     pub id: Option<String>,
     /// Immutable JSON for this run alone, read as `context` from `zembed:cell`.
     pub context: Option<Value>,
@@ -848,8 +854,21 @@ impl Invocation {
         let name = item.get("name")?.as_str()?.to_owned();
         let id = u32::try_from(item.get("id")?.as_u64()?).ok()?;
         let input = item.get("input").cloned().unwrap_or_default();
+        let operation_id = item
+            .get("operationId")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
         let sandbox = Arc::new(View::new(handle, Arc::clone(shared)));
-        Some((name, Self { id, sandbox }, input))
+        Some((
+            name,
+            Self {
+                id,
+                operation_id,
+                sandbox,
+            },
+            input,
+        ))
     }
 }
 
@@ -1149,6 +1168,8 @@ pub struct ScriptOptions {
     pub deterministic: Option<crate::Deterministic>,
     /// Replies to replay before the first wait.
     pub answers: Vec<crate::Answer>,
+    /// Names the run, as for [`crate::SpawnOptions::id`].
+    pub id: Option<String>,
 }
 
 impl ScriptOptions {
@@ -1160,7 +1181,7 @@ impl ScriptOptions {
         });
         serde_json::json!({
             "language": language, "argv": self.argv, "stdin": self.stdin,
-            "deterministic": seed, "answers": self.answers,
+            "deterministic": seed, "answers": self.answers, "id": self.id,
         })
         .to_string()
     }

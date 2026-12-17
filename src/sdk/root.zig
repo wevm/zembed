@@ -632,6 +632,11 @@ pub const Call = struct {
     omitted: bool = false,
     /// Only a timer has a delay. A tool may also have the name `setTimeout`.
     timer_ms: ?u32 = null,
+    /// The call's stable operation ID: the run's ID, then the call number of each enclosing
+    /// call from the root, then this call's number, joined by `/`. A replay, a restored
+    /// checkpoint and a takeover issue the same ID, so a hand can deduplicate by it. Set on
+    /// a manual cell's pending calls and call events and on an action's invocation.
+    operation_id: []const u8 = "",
 };
 pub const Image = struct { data_url: []const u8, detail: []const u8 };
 pub const Audio = struct { data_url: []const u8 };
@@ -763,6 +768,9 @@ pub const Options = struct {
     /// No tool or timer runs during the replay. A waiting first stop reports the values the
     /// cell holds as store events, as a restore does, and no other events.
     answers: []const Cell.Answered = &.{},
+    /// Names the run and starts each operation ID of its calls. Pass the same ID to a replay
+    /// with `answers`. A checkpoint keeps it. Null takes 16 random hex digits.
+    id: ?[]const u8 = null,
 };
 
 /// A repeatable cell. `Date` and `performance.now()` read the sandbox's clock in whole
@@ -1456,6 +1464,8 @@ pub const ScriptOptions = struct {
     answers: []const Cell.Answered = &.{},
     stdin: []const u8 = "",
     argv: []const []const u8 = &.{},
+    /// Names the run, as for `Options.id`.
+    id: ?[]const u8 = null,
 };
 
 // Each live script owns its journal independently of takeAnswers. Only the parent waiter
@@ -1667,6 +1677,8 @@ const Script = struct {
 const Checkpoint = struct {
     binding: stores.Digest,
     workspace: []const u8,
+    /// The root's run ID. Child frames save none.
+    run: []const u8,
     parent: u32,
     call: u32,
     loan: ?u64,
@@ -1688,7 +1700,7 @@ const Checkpoint = struct {
     answers: []const Cell.Answered,
 
     const Link = struct { local: u32, id: u32 };
-    const magic = "ZCP3";
+    const magic = "ZCP4";
     const checksum = volume.storage.digest;
 
     // The caller holds the file lock. A takeover changes the token, not the committed roots.
@@ -1780,8 +1792,10 @@ const Checkpoint = struct {
         const saved = try checkpoint_wire.read(Checkpoint, arena.allocator(), &rest, has_scripts);
         if (count == 0 or count - 1 > saved.calls) return error.InvalidSnapshot;
         if (saved.call != 0 or saved.parent != 0 or saved.links.len != 0) return error.InvalidSnapshot;
+        if (!journal.valid(saved.run)) return error.InvalidSnapshot;
         var cell = try saved.open(runtime);
         errdefer cell.deinit();
+        cell.run_id = try runtime.allocator.dupe(u8, saved.run);
         const loop = try cell.start();
         const m = &loop.machine;
         try saved.recover(m.root());
@@ -1795,7 +1809,8 @@ const Checkpoint = struct {
         // Recover the policy from the actual parent waiter, never from a serialized grant.
         while (m.nodes.items.len < count) {
             const frame = try checkpoint_wire.read(Checkpoint, arena.allocator(), &rest, has_scripts);
-            if (frame.parent >= m.nodes.items.len or frame.workspace.len != 0) return error.InvalidSnapshot;
+            if (frame.parent >= m.nodes.items.len or frame.workspace.len != 0 or frame.run.len != 0)
+                return error.InvalidSnapshot;
             const parent = m.nodes.items[frame.parent];
             const index = parent.cell.find(frame.call) orelse return error.InvalidSnapshot;
             const call = parent.cell.calls.items[index];
@@ -1899,6 +1914,8 @@ pub const Cell = struct {
     raw: ?backend.Cell = null,
     scripts: std.ArrayList(*Script) = .empty,
     next_leaf: u32 = 0x80000000,
+    /// The run's ID, which starts every operation ID of the call tree. The cell owns it.
+    run_id: []const u8 = "",
     poisoned: bool = false,
     scratch: Arena,
     calls: std.ArrayList(Call) = .empty,
@@ -1929,6 +1946,7 @@ pub const Cell = struct {
         const gpa = runtime.allocator;
         var cell: Cell = .{ .runtime = runtime, .scratch = .init(gpa), .manual = true };
         errdefer cell.deinit();
+        try cell.nameRun(options.id);
         if (options.deterministic) |seeded| {
             if (seeded.seed == 0 or !std.math.isFinite(seeded.started_at) or seeded.started_at < 0)
                 return error.Limit;
@@ -2030,6 +2048,7 @@ pub const Cell = struct {
         cell.drop();
         while (cell.calls.items.len != 0) cell.remove(@intCast(cell.calls.items.len - 1));
         cell.calls.deinit(cell.runtime.allocator);
+        cell.runtime.allocator.free(cell.run_id);
         cell.scratch.deinit();
         if (cell.tape) |tape| {
             tape.arena.deinit();
@@ -2329,6 +2348,7 @@ pub const Cell = struct {
                 std.mem.indexOfScalar(*Sandbox.Machine.Node, loop.machine.nodes.items, p).?
             else
                 0;
+            if (node.parent == null and cell.run_id.len == 0) try cell.nameRun(null);
             try saveFrame(node, @intCast(parent), binding, if (node.parent == null) workspace else "", &data);
         }
         const hash = Checkpoint.checksum(data.written());
@@ -2364,6 +2384,7 @@ pub const Cell = struct {
             .deterministic = cell.tape != null,
             .binding = binding,
             .workspace = workspace,
+            .run = if (node.parent == null) cell.run_id else "",
             .memory = if (cell.raw) |raw| @intCast(raw.memory.len) else 0,
             .timers = cell.timers,
             .settled = cell.settled,
@@ -2387,6 +2408,36 @@ pub const Cell = struct {
     /// `auto` fires timers inside `next` and fails a cell that waits with nothing pending.
     /// `manual` leaves each timer in `pending` for the host and keeps such a cell waiting.
     pub const Timers = enum { auto, manual };
+
+    /// Write the stable operation ID of the call `id` that `state` or `pass` lists, or that a
+    /// call event names: the run's ID, the call number of each enclosing `js.exec` from the
+    /// root, then the call's own number, joined by `/`. A replay with the same `id`, a restored
+    /// checkpoint and a takeover write the same text.
+    pub fn writeOperation(cell: *const Cell, w: *Io.Writer, id: u32) Io.Writer.Error!void {
+        const loop = cell.loop orelse {
+            // A raw snapshot's cell has no run until its first `next`.
+            if (cell.run_id.len == 0) return;
+            return w.print("{s}/{d}", .{ cell.run_id, id });
+        };
+        const to = loop.target(id);
+        return loop.machine.writeOperation(w, to.node, to.id);
+    }
+
+    // A caller's ID names the run. Without one, 16 random hex digits keep two runs' operation
+    // IDs apart, and a checkpoint keeps them.
+    fn nameRun(cell: *Cell, id: ?[]const u8) Error!void {
+        assert(cell.run_id.len == 0);
+        const gpa = cell.runtime.allocator;
+        if (id) |text| {
+            if (!journal.valid(text)) return error.Unsupported;
+            cell.run_id = try gpa.dupe(u8, text);
+            return;
+        }
+        var seed: [8]u8 = undefined;
+        cell.runtime.shared.io.random(&seed);
+        cell.run_id = try gpa.dupe(u8, &std.fmt.bytesToHex(seed, .lower));
+        assert(cell.run_id.len == 16);
+    }
 
     pub const NextError = Error || Io.Cancelable || error{Unanswered};
 
@@ -2445,6 +2496,7 @@ pub const Cell = struct {
                 // Only the host's calls remain. Each pass needs at least one answer.
                 if (loop.yielded == cell.settled) return error.Unanswered;
                 try loop.expose(false);
+                try loop.list(cell.state().pending);
                 loop.yielded = cell.settled;
                 const shared = cell.runtime.shared;
                 shared.mutex.lockUncancelable(shared.io);
@@ -2487,7 +2539,10 @@ pub const Cell = struct {
     /// owns it until the next pass or deinit.
     pub fn pass(cell: *const Cell) State {
         var view = cell.state();
-        if (cell.loop) |loop| view.events = loop.events.items;
+        if (cell.loop) |loop| {
+            view.events = loop.events.items;
+            if (loop.listed) |listed| view.pending = listed;
+        }
         return view;
     }
 
@@ -2570,6 +2625,8 @@ pub const Cell = struct {
         events: std.ArrayList(Event) = .empty,
         replies: []const Delivery = &.{},
         pending: std.ArrayList(Call) = .empty,
+        /// The pending calls of the last idle pass with their operation IDs, in the arena.
+        listed: ?[]const Call = null,
         timers: Timers,
         yielded: ?u64 = null,
         revision: ?u64 = null,
@@ -2582,6 +2639,7 @@ pub const Cell = struct {
             if (!loop.returned) return;
             _ = loop.arena.reset(.retain_capacity);
             loop.events = .empty;
+            loop.listed = null;
             loop.returned = false;
         }
 
@@ -2638,6 +2696,23 @@ pub const Cell = struct {
             }
         }
 
+        // Each pending tool call carries the operation ID of its node and local call.
+        fn list(loop: *Loop, pending: []const Call) Error!void {
+            const arena = loop.arena.allocator();
+            const listed = try arena.dupe(Call, pending);
+            for (listed) |*call| {
+                if (call.timer_ms != null) continue;
+                var out = Io.Writer.Allocating.init(arena);
+                loop.rootCell().writeOperation(&out.writer, call.id) catch return error.OutOfMemory;
+                call.operation_id = out.written();
+            }
+            loop.listed = listed;
+        }
+
+        fn rootCell(loop: *Loop) *Cell {
+            return loop.machine.root().cell;
+        }
+
         // A reply can clear other timers or finish an entire subtree. Drop every borrowed
         // call whose owner went away before another host can inspect the state.
         fn prune(loop: *Loop) void {
@@ -2675,7 +2750,11 @@ pub const Cell = struct {
         fn gather(loop: *Loop, outcome: *Outcome, job: *Sandbox.Job, events: []const Event) Error!bool {
             const scratch = loop.arena.allocator();
             for (events) |event| {
-                try loop.events.append(scratch, try copy(scratch, event));
+                var copied = try copy(scratch, event);
+                if (copied == .call and copied.call.timer_ms == null)
+                    copied.call.operation_id = try loop.machine.operation(scratch, loop.machine.root(), copied.call.id);
+                assert(copied != .call or copied.call.timer_ms != null or copied.call.operation_id.len != 0);
+                try loop.events.append(scratch, copied);
                 // A manual cell's messages reach its host and charge nothing.
                 if (event == .message) continue;
                 if (!try outcome.take(event, job)) {
@@ -3059,6 +3138,9 @@ pub const Invocation = struct {
     name: []const u8,
     input: []const u8,
     omitted: bool,
+    /// The stable operation ID, as on `Call.operation_id`. A direct host `invoke` carries the
+    /// ID its caller passed, and a handler's own `invoke` extends its caller's ID.
+    operation_id: []const u8 = "",
     /// Scratch memory for this call, such as a parsed input. Free it before return.
     allocator: Allocator,
 };
@@ -3601,7 +3683,7 @@ pub const Sandbox = struct {
                     else => return err,
                 };
                 try item.stored.?.publish();
-                item.overlay.commit = .{ .context = item.stored.?, .apply = commitOverlay };
+                item.overlay.commit = .{ .context = item.stored.?, .apply = commitOverlay, .replace = replaceOverlay };
             }
         }
 
@@ -3612,6 +3694,14 @@ pub const Sandbox = struct {
         ) volume.storage.Error!volume.Reply {
             const owner: *stores.Owner = @ptrCast(@alignCast(context));
             return owner.apply(upper, .{}, r, null);
+        }
+
+        // One head swap publishes a staged volume, as a rename does after its edits.
+        fn replaceOverlay(context: *anyopaque, upper: *volume.Volume) volume.storage.Error!void {
+            const owner: *stores.Owner = @ptrCast(@alignCast(context));
+            try owner.current();
+            try owner.image.create(upper);
+            try owner.publish();
         }
 
         // A backend without `write` shows through an overlay that keeps the edits.
@@ -3793,6 +3883,9 @@ pub const Sandbox = struct {
         name: []const u8,
         input: ?[]const u8 = null,
         id: u32 = 1,
+        /// The invocation's operation ID. Null inside an action extends the action's own ID,
+        /// and null elsewhere leaves it empty.
+        operation_id: ?[]const u8 = null,
     };
     /// Naming `read` or `write` replaces both file lists. Null `env` and `net` inherit.
     pub const Permissions = struct {
@@ -3878,10 +3971,11 @@ pub const Sandbox = struct {
         random: ?Random = null,
     };
     pub const Exec = struct {
-        /// Names this run's effects. On a sandbox with a store, each `fetch` hop is saved
-        /// under the name, the order of the run's `fetch` calls and the hop. A rerun with the
-        /// same name returns saved replies. A hop sent without a saved reply refuses as
-        /// `Uncertain` and never goes out again. Without a store, `error.Unsupported`.
+        /// Names this run and starts each operation ID of its calls. On a sandbox with a
+        /// store, each `fetch` hop is saved under the name, the order of the run's `fetch`
+        /// calls and the hop. A rerun with the same name returns saved replies. A hop sent
+        /// without a saved reply refuses as `Uncertain` and never goes out again. Null takes
+        /// 16 random hex digits, or extends the operation ID of the action that starts it.
         id: ?[]const u8 = null,
         /// Immutable JSON text for this run alone, as for `Options.context`.
         context: ?[]const u8 = null,
@@ -4346,6 +4440,8 @@ pub const Sandbox = struct {
         invocation: Invocation = undefined,
         /// The action belongs to a synchronous tool, which the host answers during the call.
         sync: bool = false,
+        /// Numbers the handler's own nested calls.
+        nested: u32 = 0,
         acquired: bool = false,
         bound: bool = false,
 
@@ -4377,8 +4473,15 @@ pub const Sandbox = struct {
             if (!try std.json.validate(shared.allocator, call.input)) return error.InvalidJson;
             try shared.acquire(&self.policy);
             self.acquired = true;
+            const origin = view.js.link.branch().policy.?.operation;
+            const scratch = self.scratch.allocator();
+            const operation: []const u8 = if (options.operation_id) |text|
+                try scratch.dupe(u8, text)
+            else
+                try origin.next(shared, scratch) orelse "";
             try self.job.invocation(&self.child);
             self.bound = true;
+            self.child.operation = if (operation.len == 0) .{} else .{ .prefix = operation, .count = &self.nested };
             var child_view = self.child.borrow();
             child_view.fs.metered = true;
             self.handler = route.custom;
@@ -4392,6 +4495,7 @@ pub const Sandbox = struct {
                 .name = call.tool,
                 .input = call.input,
                 .omitted = call.omitted,
+                .operation_id = operation,
                 .allocator = shared.allocator,
             };
             assert(self.acquired);
@@ -4507,6 +4611,26 @@ pub const Sandbox = struct {
         grants: Capabilities,
         files: bool,
         access: volume.Access = .{},
+        /// An action's own operation ID, which its nested calls and runs extend.
+        operation: Operation = .{},
+
+        const Operation = struct {
+            prefix: []const u8 = "",
+            /// Numbers the nested calls under the owner's lock. The action's flight owns it.
+            count: ?*u32 = null,
+
+            // The next nested ID, owned by `gpa`, or null outside an action.
+            fn next(self: Operation, shared: *Shared, gpa: Allocator) Allocator.Error!?[]u8 {
+                const count = self.count orelse return null;
+                assert(self.prefix.len != 0);
+                shared.mutex.lockUncancelable(shared.io);
+                count.* += 1;
+                const n = count.*;
+                shared.mutex.unlock(shared.io);
+                assert(n != 0);
+                return try gpa.print("{s}/{d}", .{ self.prefix, n });
+            }
+        };
 
         fn toolNames(self: Policy, gpa: Allocator) Allocator.Error!Names {
             const tools = self.grants.tools;
@@ -4929,38 +5053,58 @@ pub const Sandbox = struct {
             return result;
         }
 
-        /// Edits the read-only mount at `mount` as `edits` describes: removes each deleted path,
-        /// makes each directory, then writes each file. The backend never changes. A view
-        /// without a write grant on the mount fails with `Denied`.
-        pub fn apply(self: *const Files, mount: []const u8, edits: Changes) Admission!void {
+        /// One Hand's edits and the record of the mount it started from.
+        pub const Apply = struct {
+            /// The Hand's `changes`, read from its own sandbox.
+            changes: Changes,
+            /// The record the Hand started from, as `changes` returned it here.
+            base: Changes,
+        };
+
+        /// The outcome of `apply`. The arena owns every slice.
+        pub const Applied = struct {
+            status: enum { committed, conflict },
+            /// The paths that changed, or the paths that both sides changed differently.
+            /// A conflict over the backend's revision lists none.
+            paths: []const []const u8,
+            /// The backend's revision, as `changes` reports it.
+            version: ?[]const u8,
+        };
+
+        /// Apply a Hand's edits to the read-only mount at `mount` against the base it started
+        /// from, all or none. A path the Hand left as the base showed keeps this sandbox's
+        /// newer edit. A path both sides changed differently, or a backend revision that
+        /// differs from either record's, returns a conflict and changes nothing. A store
+        /// commits every change at once. The backend never changes. A view without a write
+        /// grant on the mount fails with `Denied`, and a path that is not absolute and
+        /// canonical with `InvalidPath`.
+        pub fn apply(self: *const Files, arena: Allocator, mount: []const u8, edits: Apply) Admission!Applied {
             const b = self.view.branch();
             const owner = b.shared;
             owner.mutex.lockUncancelable(owner.io);
             defer owner.mutex.unlock(owner.io);
             const overlay = try self.overlayOf(mount, .mkdir);
-            if (edits.version) |expected| {
-                var arena = Arena.init(owner.allocator);
-                defer arena.deinit();
-                const version = overlay.lowerVersion(arena.allocator()) catch |err| {
-                    attempted(overlay, err == error.Pending);
-                    return err;
-                };
-                if (version == null or !std.mem.eql(u8, version.?, expected)) {
-                    attempted(overlay, false);
-                    return error.Mismatch;
-                }
+            const merged = overlay.merge(arena, edits.changes, edits.base) catch |err| {
+                attempted(overlay, err == error.Pending);
+                return err;
+            };
+            if (merged.moved or merged.conflicts.len != 0) {
+                attempted(overlay, false);
+                return .{ .status = .conflict, .paths = merged.conflicts, .version = merged.version };
             }
             const before = owner.revision();
-            const result = overlay.applyChanges(edits);
+            const result = overlay.applyMerged(edits.changes, merged.changed);
             attempted(overlay, if (result) |_| false else |err| err == error.Pending);
             try result;
-            // Only the sole driver of this view can adopt a versioned Hand edit. An
-            // unrelated write or a partial apply must still invalidate the checkpoint.
-            if (edits.version == null or owner.active.first != owner.active.last) return;
-            const node = owner.active.first orelse return;
-            const run: *Job = @alignCast(@fieldParentPtr("node", node));
-            if (run.policy == b.policy and run.recovery_revision == before)
-                run.recovery_revision = owner.revision();
+            // Only the sole driver of this view can adopt a Hand edit it started from.
+            // An unrelated write must still invalidate the checkpoint.
+            if (owner.active.first != owner.active.last) return .{ .status = .committed, .paths = merged.changed, .version = merged.version };
+            if (owner.active.first) |node| {
+                const run: *Job = @alignCast(@fieldParentPtr("node", node));
+                if (run.policy == b.policy and run.recovery_revision == before)
+                    run.recovery_revision = owner.revision();
+            }
+            return .{ .status = .committed, .paths = merged.changed, .version = merged.version };
         }
 
         /// Runs each read-only mount's `prepare`, so a repository pins its commit, loads its
@@ -5455,12 +5599,14 @@ pub const Sandbox = struct {
             });
             errdefer cell.deinit();
             cell.manual = true;
+            try cell.nameRun(options.id);
             if (options.answers.len != 0) try cell.replay();
             return cell;
         }
 
         /// Restore outstanding calls without dispatching them or retaining the bytes.
-        /// Raw snapshots omit host policy. This view's grants apply to the restored cell.
+        /// Raw snapshots omit host policy and the run name. This view's grants apply to the
+        /// restored cell, and its calls carry no operation ID. A checkpoint keeps both.
         /// The first wait reports the values the cell stored before the snapshot as store
         /// events, and the cell keeps waiting when nothing is pending, as under manual timers.
         pub fn restore(self: *const JavaScript, snapshot: []const u8) Error!Cell {
@@ -5514,11 +5660,10 @@ pub const Sandbox = struct {
                 .inputs = .{ .context = options.context, .bytes = options.bytes },
                 .host = .{ .context = options.event_context, .on_event = options.on_event },
             };
-            // Only the owner's views name a run. A name without a store would journal nothing.
+            // Only the owner's views name a run. Only a store journals the run's fetch hops.
             if (options.id) |name| {
-                if (child.meter != null or shared.stored == null or !journal.valid(name))
-                    return error.Unsupported;
-                steps.job.meter.run = name;
+                if (child.meter != null or !journal.valid(name)) return error.Unsupported;
+                if (shared.stored != null) steps.job.meter.run = name;
             }
             if (child.meter != null) {
                 // A handler's direct call bypasses the guest wire, but pays for the same bytes.
@@ -5545,6 +5690,9 @@ pub const Sandbox = struct {
                 return steps;
             }
             steps.cell = &steps.owned;
+            // A run that an action starts extends the action's operation ID.
+            const origin = self.link.branch().policy.?.operation;
+            try steps.owned.nameRun(options.id orelse try origin.next(shared, steps.scratch.allocator()));
             try steps.attach();
             return steps;
         }
@@ -6102,6 +6250,8 @@ pub const Sandbox = struct {
             policy: Policy = undefined,
             tool: []const u8 = "",
             input: []const u8 = "",
+            operation: []const u8 = "",
+            nested: u32 = 0,
             live: bool = false,
         };
 
@@ -6114,6 +6264,7 @@ pub const Sandbox = struct {
             const node = try gpa.create(Node);
             errdefer gpa.destroy(node);
             node.* = .{ .job = job, .cell = cell, .outcome = .{ .arena = .init(gpa) } };
+            if (cell.run_id.len == 0) try cell.nameRun(null);
             try m.nodes.append(gpa, node);
             assert(m.root() == node);
             assert(m.flights.items.len == 0);
@@ -6137,6 +6288,37 @@ pub const Sandbox = struct {
         fn root(m: *const Machine) *Node {
             assert(m.nodes.items.len != 0);
             return m.nodes.items[0];
+        }
+
+        /// Write the stable operation ID of call `local` in `node`: the run's ID, the call
+        /// number of each enclosing `js.exec` from the root, then `local`.
+        fn writeOperation(m: *const Machine, w: *Io.Writer, node: *const Node, local: u32) Io.Writer.Error!void {
+            const root_cell = m.root().cell;
+            assert(root_cell.run_id.len != 0);
+            // Depth stays below 16, so a chain never exceeds the root, 16 children and the call.
+            var chain: [18]u32 = undefined;
+            chain[0] = local;
+            var depth: u32 = 1;
+            var at = node;
+            while (at.parent) |parent| : (at = parent) {
+                assert(depth < chain.len);
+                chain[depth] = at.call;
+                depth += 1;
+            }
+            assert(at == m.root());
+            try w.writeAll(root_cell.run_id);
+            while (depth > 0) {
+                depth -= 1;
+                try w.print("/{d}", .{chain[depth]});
+            }
+        }
+
+        /// The operation ID of call `local` in `node`, owned by `gpa`.
+        fn operation(m: *const Machine, gpa: Allocator, node: *const Node, local: u32) Error![]u8 {
+            var out = Io.Writer.Allocating.init(gpa);
+            errdefer out.deinit();
+            m.writeOperation(&out.writer, node, local) catch return error.OutOfMemory;
+            return out.toOwnedSlice() catch error.OutOfMemory;
         }
 
         /// The root's outcome, which the caller then owns.
@@ -6255,6 +6437,7 @@ pub const Sandbox = struct {
                     m.retire(grant);
                     gpa.free(grant.tool);
                     gpa.free(grant.input);
+                    gpa.free(grant.operation);
                     gpa.destroy(grant);
                 },
                 .fetch => |state| m.drop(state),
@@ -6558,6 +6741,8 @@ pub const Sandbox = struct {
             errdefer m.free(.{ .token = 0, .node = null, .id = 0, .kind = kind });
             grant.tool = try gpa.dupe(u8, call.tool);
             grant.input = try gpa.dupe(u8, call.input);
+            grant.operation = try m.operation(gpa, node, call.id);
+            grant.policy.operation = .{ .prefix = grant.operation, .count = &grant.nested };
             var view = grant.policy.borrow();
             view.fs.metered = true;
             try m.issue(node, call.id, kind, .{ .tool = .{ .action = handler, .invocation = .{
@@ -6566,6 +6751,7 @@ pub const Sandbox = struct {
                 .name = grant.tool,
                 .input = grant.input,
                 .omitted = call.omitted,
+                .operation_id = grant.operation,
                 .allocator = gpa,
             } } });
             return false;

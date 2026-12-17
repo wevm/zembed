@@ -91,6 +91,7 @@ fn writeCall(w: *Writer, call: anytype) Writer.Error!void {
 pub fn write(w: *Writer, saved: anytype, comptime has_scripts: bool) Writer.Error!void {
     try w.writeAll(&saved.binding);
     try string(w, saved.workspace);
+    try string(w, saved.run);
     try w.writeInt(u32, saved.parent, .little);
     try w.writeInt(u32, saved.call, .little);
     try w.writeByte(@intFromBool(saved.loan != null));
@@ -262,6 +263,7 @@ pub fn read(comptime T: type, arena: std.mem.Allocator, bytes: *Bytes, comptime 
     var saved: T = undefined;
     saved.binding = (try r.take(32))[0..32].*;
     saved.workspace = try r.take(try r.int(u32));
+    saved.run = try r.text();
     saved.parent = try r.int(u32);
     saved.call = try r.int(u32);
     saved.loan = if (try r.flag()) try r.int(u64) else null;

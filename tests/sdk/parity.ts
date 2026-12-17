@@ -724,6 +724,69 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
   process.stdout.write(`Differential (${count}): a live mount's claims and saved replies.\n`)
 }
 
+// Operation IDs and a Hand's handoff come from the core, so every SDK names the same calls and
+// merges the same edits. The Brain's newer edit to `/main` survives a Hand that left it as the
+// base showed, a path both sides changed conflicts, and a base from another revision conflicts.
+{
+  const backend = {
+    list: () => [{ name: 'main', type: 'file' as const }],
+    read: (path: string) => {
+      if (path !== '/main') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      return new TextEncoder().encode('A')
+    },
+    stat: (path: string) => {
+      if (path === '/') return { size: 0, type: 'directory' as const }
+      if (path === '/main') return { size: 1, type: 'file' as const }
+      throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+    },
+    version: 'A',
+  }
+  const seen: string[] = []
+  const ops = tool({
+    name: 'ops',
+    actions: {
+      leaf: (_: unknown, { operationId }) => {
+        seen.push(operationId)
+        return 1
+      },
+      nest: async (_: unknown, { operationId, sandbox }) => {
+        seen.push(operationId)
+        return await sandbox.ops!.leaf!()
+      },
+    },
+  })
+  const mount = () => fs({ mounts: { '/repo': backend } })
+  await using brain = await Sandbox.create({ cwd: '/repo', tools: [javascript(), mount(), ops] })
+  await using hand = await Sandbox.create({ cwd: '/repo', tools: [mount()] })
+  await brain.js.exec(
+    'await tools.ops.leaf(); await tools.js.exec("await tools.ops.leaf()"); await tools.ops.nest()',
+    { id: 'turn-1' },
+  )
+  const shown = (applied: { paths: readonly string[]; status: string; version?: string }) =>
+    `${applied.status}:${applied.paths.join(',')}@${applied.version ?? ''}`
+  await brain.fs.writeFile('main', 'brain-v1')
+  const base = await brain.fs.changes('/repo')
+  const start = shown(await hand.fs.apply('/repo', base, { base: await hand.fs.changes('/repo') }))
+  await brain.fs.writeFile('main', 'brain-v2')
+  await hand.fs.writeFile('result', 'passed')
+  const applied = shown(await brain.fs.apply('/repo', await hand.fs.changes('/repo'), { base }))
+  const main = await brain.fs.readFile('main', 'utf8')
+  await hand.fs.writeFile('main', 'hand')
+  const clash = shown(await brain.fs.apply('/repo', await hand.fs.changes('/repo'), { base }))
+  const moved = { ...base, version: 'B' }
+  const stale = shown(await brain.fs.apply('/repo', await hand.fs.changes('/repo'), { base: moved }))
+  const line = `ops:${seen.join(',')}|start:${start}|apply:${applied}|main:${main}` +
+    `|clash:${clash}|stale:${stale}`
+  assert.equal(
+    line,
+    'ops:turn-1/1,turn-1/2/1,turn-1/3,turn-1/3/1|start:committed:/main@A' +
+      '|apply:committed:/result@A|main:brain-v2|clash:conflict:/main@A|stale:conflict:@A',
+  )
+  for (const path of [rust, zig, ...(swift ? [swift] : [])])
+    assert.equal(child.execFileSync(path, ['--handoff'], { encoding: 'utf8', input: '' }), line, path)
+  process.stdout.write(`Differential (${count}): operation IDs and a Hand's handoff.\n`)
+}
+
 // A fresh run takes context and bytes, and its messages reach only the event hook.
 // A guest child takes context from its parent, and its messages reach the same hook in order.
 // A fresh run and a guest child fire timers.

@@ -125,12 +125,15 @@ fn checkOverlay(init: std.process.Init) !void {
         .cwd = "/repo",
     });
     defer copy.deinit();
-    try copy.fs.apply("/repo", edits);
+    // The base is the record the edits started from: here the copy's own empty one.
+    const base = try copy.fs.changes(arena.allocator(), "/repo");
+    const applied = try copy.fs.apply(arena.allocator(), "/repo", .{ .changes = edits, .base = base });
+    try expect(applied.status == .committed);
     var again = try copy.fs.readdir(.{ .path = "docs", .buffer = &buf });
     try expect(again.next() == null);
     try equal("G", try copy.fs.readFile(.{ .path = "new/guide.md", .buffer = &buf }));
     const reader = try copy.scope(.{ .permissions = .{ .read = &.{"/repo"}, .write = &.{} } });
-    try expectError(error.Denied, reader.fs.apply("/repo", edits));
+    try expectError(error.Denied, reader.fs.apply(arena.allocator(), "/repo", .{ .changes = edits, .base = base }));
     try checkStoredOverlay(init, lower);
 }
 

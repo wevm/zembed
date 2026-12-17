@@ -37,6 +37,8 @@ pub const Overlay = struct {
     pub const Commit = struct {
         context: *anyopaque,
         apply: *const fn (*anyopaque, *volume.Volume, volume.Request) Error!volume.Reply,
+        /// Publishes a whole staged volume in one commit. Null refuses a staged apply.
+        replace: ?*const fn (*anyopaque, *volume.Volume) Error!void = null,
 
         pub const Error = volume.storage.Error;
     };
@@ -170,6 +172,191 @@ pub const Overlay = struct {
             _ = try self.apply(.{ .op = .mkdir, .path = own, .whole = true });
         }
         for (changes_.files) |file| try write(self, file.path, file.data);
+    }
+
+    /// What a record shows at one path. `lower` shows the backend's entry, if any.
+    const State = union(enum) {
+        lower,
+        gone,
+        directory,
+        file: Bytes,
+
+        fn eql(a: State, b: State) bool {
+            if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
+            return switch (a) {
+                .file => |data| std.mem.eql(u8, data, b.file),
+                else => true,
+            };
+        }
+    };
+
+    /// The paths a Hand changed against its base, or the paths where the Hand and this
+    /// overlay both changed the base differently. The arena owns both lists, sorted.
+    pub const Merge = struct {
+        changed: []const Bytes = &.{},
+        conflicts: []const Bytes = &.{},
+        /// Set when the backend's revision differs from the Hand's or the base's.
+        version: ?Bytes = null,
+        moved: bool = false,
+    };
+
+    // A record with sorted lists, so each lookup is a binary search.
+    const Sorted = struct {
+        files: []Changes.File,
+        directories: []Bytes,
+        deleted: []Bytes,
+
+        fn of(arena: Allocator, c: Changes) Allocator.Error!Sorted {
+            const sorted: Sorted = .{
+                .files = try arena.dupe(Changes.File, c.files),
+                .directories = try arena.dupe(Bytes, c.directories),
+                .deleted = try arena.dupe(Bytes, c.deleted),
+            };
+            std.sort.heap(Changes.File, sorted.files, {}, lessFile);
+            std.sort.heap(Bytes, sorted.directories, {}, lessBytes);
+            std.sort.heap(Bytes, sorted.deleted, {}, lessBytes);
+            return sorted;
+        }
+
+        fn has(names: []const Bytes, path: Bytes) bool {
+            return std.sort.binarySearch(Bytes, names, path, orderBytes) != null;
+        }
+
+        // A file or directory the record names wins over a deletion above it, since a
+        // record lists deletions first and then the entries made again.
+        fn state(self: Sorted, path: Bytes) State {
+            const Key = struct {
+                fn order(key: Bytes, file: Changes.File) std.math.Order {
+                    return std.mem.order(u8, key, file.path);
+                }
+            };
+            if (std.sort.binarySearch(Changes.File, self.files, path, Key.order)) |i|
+                return .{ .file = self.files[i].data };
+            if (has(self.directories, path)) return .directory;
+            var end = path.len;
+            while (end > 0) {
+                if (has(self.deleted, path[0..end])) return .gone;
+                end = std.mem.findScalarLast(u8, path[0..end], '/').?;
+            }
+            return .lower;
+        }
+
+        fn collect(self: Sorted, arena: Allocator, out: *std.ArrayList(Bytes)) Allocator.Error!void {
+            for (self.files) |file| try out.append(arena, file.path);
+            try out.appendSlice(arena, self.directories);
+            try out.appendSlice(arena, self.deleted);
+        }
+    };
+
+    fn lessFile(_: void, a: Changes.File, b: Changes.File) bool {
+        return std.mem.lessThan(u8, a.path, b.path);
+    }
+
+    fn orderBytes(key: Bytes, item: Bytes) std.math.Order {
+        return std.mem.order(u8, key, item);
+    }
+
+    /// Compare a Hand's edits with the base it started from and with this overlay's own
+    /// edits, path by path. A path the Hand left as the base showed it never changes, so a
+    /// newer edit here survives. A path the base named and the Hand's edits omit returns to
+    /// the backend's view, which drops a file the Hand removed. Changes nothing.
+    pub fn merge(self: *Overlay, arena: Allocator, theirs: Changes, base: Changes) (Failure || Allocator.Error || error{InvalidPath})!Merge {
+        for ([_]Changes{ theirs, base }) |record| {
+            for (record.deleted) |path| try valid(path);
+            for (record.directories) |path| try valid(path);
+            for (record.files) |file| try valid(file.path);
+        }
+        const current = try self.lowerVersion(arena);
+        for ([_]?Bytes{ theirs.version, base.version }) |pin| {
+            const expected = pin orelse continue;
+            if (current == null or !std.mem.eql(u8, current.?, expected))
+                return .{ .version = current, .moved = true };
+        }
+        const t = try Sorted.of(arena, theirs);
+        const b = try Sorted.of(arena, base);
+        const o = try Sorted.of(arena, try self.changes(arena));
+        var paths: std.ArrayList(Bytes) = .empty;
+        inline for (.{ t, b, o }) |record| try record.collect(arena, &paths);
+        std.sort.heap(Bytes, paths.items, {}, lessBytes);
+        var changed: std.ArrayList(Bytes) = .empty;
+        var conflicts: std.ArrayList(Bytes) = .empty;
+        for (paths.items, 0..) |path, i| {
+            if (i != 0 and std.mem.eql(u8, paths.items[i - 1], path)) continue;
+            const was = b.state(path);
+            const next = t.state(path);
+            if (next.eql(was)) continue;
+            const ours = o.state(path);
+            if (ours.eql(next)) continue;
+            if (!ours.eql(was)) {
+                try conflicts.append(arena, path);
+                continue;
+            }
+            try changed.append(arena, path);
+        }
+        assert(changed.items.len + conflicts.items.len <= paths.items.len);
+        return .{ .changed = changed.items, .conflicts = conflicts.items, .version = current };
+    }
+
+    /// Set each path `merge` returned as changed to the state `theirs` shows, all at once.
+    /// The edits go to a copy of the private volume, which replaces it only after every
+    /// edit and the store's single commit succeed. Any failure leaves the old volume, and a
+    /// failed commit also fences the store's owner, whose restore reads the old or new tree.
+    pub fn applyMerged(self: *Overlay, theirs: Changes, changed: []const Bytes) (Failure || Allocator.Error)!void {
+        const gpa = self.upper.space.gpa;
+        var arena_state = std.heap.ArenaAllocator.init(gpa);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const t = try Sorted.of(arena, theirs);
+        var image: std.Io.Writer.Allocating = .init(gpa);
+        defer image.deinit();
+        volume.storage.Image.pack(&self.upper, &image.writer) catch |err| switch (err) {
+            error.OutOfMemory, error.WriteFailed => return error.OutOfMemory,
+            else => return error.Storage,
+        };
+        var staged: volume.Volume = .init(gpa);
+        defer staged.deinit();
+        var rest: Bytes = image.written();
+        volume.storage.Image.unpack(&staged, &rest) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => return error.Storage,
+        };
+        assert(rest.len == 0);
+        // The helpers edit `upper`, so the copy stands in for it until the edits finish.
+        std.mem.swap(volume.Volume, &self.upper, &staged);
+        const commit = self.commit;
+        self.commit = null;
+        defer self.commit = commit;
+        errdefer std.mem.swap(volume.Volume, &self.upper, &staged);
+        for (changed) |path| switch (t.state(path)) {
+            .lower, .gone => {
+                const shown = try self.lowerStat(path) != null;
+                var buf: [volume.max_path + 8]u8 = undefined;
+                const own = try under(&buf, files_root, path);
+                _ = try self.apply(.{ .op = .remove, .path = own, .whole = true, .start = 1 });
+                var mark: [volume.max_path + 8]u8 = undefined;
+                const marker = try under(&mark, whiteout_root, path);
+                if (t.state(path) == .gone) {
+                    if (shown) try self.whiteout(path);
+                } else _ = try self.apply(.{ .op = .remove, .path = marker, .whole = true, .start = 1 });
+            },
+            .directory, .file => {},
+        };
+        for (changed) |path| if (t.state(path) == .directory) {
+            var buf: [volume.max_path + 8]u8 = undefined;
+            const own = try under(&buf, files_root, path);
+            _ = try self.apply(.{ .op = .mkdir, .path = own, .whole = true });
+        };
+        for (changed) |path| switch (t.state(path)) {
+            .file => |data| try write(self, path, data),
+            else => {},
+        };
+        if (commit) |c| {
+            const replace = c.replace orelse return error.Storage;
+            replace(c.context, &self.upper) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.Storage,
+            };
+        }
     }
 
     fn valid(path: Bytes) error{InvalidPath}!void {

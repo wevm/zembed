@@ -325,6 +325,41 @@ pub struct Changes {
     pub version: Option<String>,
 }
 
+/// The outcome of [`Files::apply`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// Every change landed.
+    Committed {
+        /// The paths that changed, sorted.
+        paths: Vec<String>,
+        /// The backend's revision.
+        version: Option<String>,
+    },
+    /// Nothing changed.
+    Conflict {
+        /// The paths both sides changed differently, sorted. A conflict over the backend's
+        /// revision lists none.
+        paths: Vec<String>,
+        /// The backend's revision.
+        version: Option<String>,
+    },
+}
+
+// One record in the form `changes` reads.
+fn record(changes: &Changes) -> Value {
+    let files: Vec<Value> = changes
+        .files
+        .iter()
+        .map(|(name, data)| json!({ "path": name, "data": crate::base64(data) }))
+        .collect();
+    json!({
+        "files": files,
+        "directories": changes.directories,
+        "deleted": changes.deleted,
+        "version": changes.version,
+    })
+}
+
 impl Files {
     pub(crate) const fn new(handle: Arc<Handle>) -> Self {
         Self { handle }
@@ -384,29 +419,44 @@ impl Files {
         })
     }
 
-    /// Edit the read-only mount at `mount` as `changes` describes: remove each deleted path,
-    /// make each directory, then write each file. The backend never changes.
+    /// Apply a Hand's `changes` to the read-only mount at `mount` against the `base` record it
+    /// started from, all or none. A path the Hand left as the base showed keeps this sandbox's
+    /// newer edit. A path both sides changed differently, or a backend revision that differs
+    /// from either record's, returns [`Applied::Conflict`] and changes nothing. A store commits
+    /// every change at once. The backend never changes.
     /// # Errors
     /// Fails with [`HostError::Denied`] without a write grant on the mount, and with
     /// [`HostError::InvalidPath`] for a path that is not absolute and canonical.
-    pub async fn apply(&self, mount: &str, changes: &Changes) -> Result<(), HostError> {
-        let files: Vec<Value> = changes
-            .files
-            .iter()
-            .map(|(name, data)| json!({ "path": name, "data": crate::base64(data) }))
-            .collect();
-        self.call(
-            "apply",
-            &json!({
-                "path": mount,
-                "files": files,
-                "directories": changes.directories,
-                "deleted": changes.deleted,
-                "version": changes.version,
-            }),
-        )
-        .await?;
-        Ok(())
+    pub async fn apply(
+        &self,
+        mount: &str,
+        changes: &Changes,
+        base: &Changes,
+    ) -> Result<Applied, HostError> {
+        let reply = self
+            .call(
+                "apply",
+                &json!({ "path": mount, "changes": record(changes), "base": record(base) }),
+            )
+            .await?;
+        let paths = reply
+            .get("paths")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let version = reply
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        Ok(match reply.get("status").and_then(Value::as_str) {
+            Some("committed") => Applied::Committed { paths, version },
+            _ => Applied::Conflict { paths, version },
+        })
     }
 
     // Pins each GitHub repository, loads its file list and loads its preloaded files.

@@ -478,9 +478,9 @@ The checkpoint keeps each JavaScript realm, its output and its remaining fuel. S
 
 Shell and Python rebuild local variables from the start of the script on each answer. They reuse earlier file observations and replies without repeating writes or calls. Long scripts with many waits cost more to resume.
 
-**Exchange edits at a live wait.** On a [read-only mount](#backends), the Brain can select files from `sandbox.fs.changes('/repo')` for a Hand. Apply approved edits with `sandbox.fs.apply('/repo', edits)` before answering the call. The next command reads the edits. The Hand never needs the sandbox.
+**Exchange edits at a live wait.** On a [read-only mount](#backends), the Brain can select files from `sandbox.fs.changes('/repo')` for a Hand. Keep that record as the Hand's base. Apply the Hand's reply with `sandbox.fs.apply('/repo', edits, { base })` before answering the call. The next command reads the edits.
 
-After restore, apply edits with the original `version` before the first reply. Use a dedicated sandbox for that cell. A different base fails with `mismatch`. Discard the sandbox if an edit fails partway. Preload files that require asynchronous reads. Manual scripts refuse a store or a writable backend.
+`apply` changes every file or none. A Brain edit made after the base stays. A path both sides changed returns `conflict` and leaves the sandbox as it was. After restore, apply edits before the first reply. Preload files that require asynchronous reads. Manual scripts refuse a store or a writable backend.
 
 **Pass `timers: 'manual'` to own time.** Each timer then stays in `pending` for the harness to fire with `resolve({ id })`. Zig passes `.timers = .manual`, Rust `SpawnOptions::default().timers(Timers::Manual)` and Swift `SpawnOptions(timers: .manual)`. The default `auto` fires timers inside the loop.
 

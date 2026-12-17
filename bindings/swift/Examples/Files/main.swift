@@ -45,6 +45,13 @@ try await mounted.fs.writeFile("/repo/README.md", "edited")
 let edits = try await mounted.fs.changes("/repo")
 precondition(readme == "hi\n" && edits.version == pinned)
 
+// A Hand starts from the Brain's edits, and its reply lands against that base, all or none.
+let hand = try await Sandbox.createLite(Create(tools: [fs(mounts: ["/repo": repo])]))
+_ = try await hand.fs.apply("/repo", edits, base: try await hand.fs.changes("/repo"))
+try await hand.fs.writeFile("/repo/NOTES.md", "tested")
+let applied = try await mounted.fs.apply("/repo", try await hand.fs.changes("/repo"), base: edits)
+precondition(applied == .committed(paths: ["/NOTES.md"], version: pinned))
+
 /// A notes journal that saves each effect's reply under its ID.
 actor Notes: LiveWorker {
   var log = LiveReply(bytes: Array("started\n".utf8), revision: 1)

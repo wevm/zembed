@@ -93,7 +93,8 @@ enum Driver {
       let raw = OpaquePointer(bitPattern: UInt(item["view"]?.number ?? 0))!
       let view = View(handle: Handle(raw: raw, shared: handle.shared, owner: handle.owner ?? handle))
       let invocation = Invocation(
-        sandbox: view, id: UInt32(item["id"]?.number ?? 0), name: name, omitted: item["omitted"] == .bool(true))
+        sandbox: view, id: UInt32(item["id"]?.number ?? 0), name: name, omitted: item["omitted"] == .bool(true),
+        operationId: item["operationId"]?.string ?? "")
       let input = item["input"] ?? .null
       let action = handle.shared.actions[name]
       group.addTask {
@@ -174,12 +175,17 @@ public struct SpawnOptions: Sendable {
   /// Answers from `Cell.takeAnswers` to replay before `spawn` returns. A waiting first stop
   /// reports the values the cell holds as store events, as a restore does, and no other events.
   public var answers: [Answer] = []
+  /// Names the run, which starts every operation ID of its calls. Pass the same id to a replay.
+  /// A checkpoint keeps it. `nil` takes 16 random hex digits.
+  public var id: String? = nil
 
   public init(
     allTools: Json? = nil, context: Json? = nil, bytes: [String: [UInt8]] = [:], deterministic: Deterministic? = nil,
     typescript: Bool? = nil, memoryBytes: UInt64? = nil, maxChecks: UInt64? = nil, slice: UInt64? = nil,
-    stored: JsonObject = [:], storageBytes: UInt32? = nil, timers: Timers = .auto, answers: [Answer] = []
+    stored: JsonObject = [:], storageBytes: UInt32? = nil, timers: Timers = .auto, answers: [Answer] = [],
+    id: String? = nil
   ) {
+    self.id = id
     self.stored = stored
     self.storageBytes = storageBytes
     self.allTools = allTools
@@ -204,6 +210,7 @@ public struct SpawnOptions: Sendable {
       "answers": .array(answers.map(\.json)), "stored": .object(stored),
     ]
     if let storageBytes { fields["storageBytes"] = .number(Double(storageBytes)) }
+    if let id { fields["id"] = .string(id) }
     if let allTools { fields["allTools"] = allTools }
     if let context { fields["context"] = context }
     if let typescript { fields["typescript"] = .bool(typescript) }
@@ -264,8 +271,14 @@ public struct ScriptOptions: Sendable {
   public var argv: [String]
   public var deterministic: Deterministic?
   public var answers: [Answer]
+  /// Names the run, as `SpawnOptions.id` does.
+  public var id: String?
 
-  public init(stdin: String = "", argv: [String] = [], deterministic: Deterministic? = nil, answers: [Answer] = []) {
+  public init(
+    stdin: String = "", argv: [String] = [], deterministic: Deterministic? = nil, answers: [Answer] = [],
+    id: String? = nil
+  ) {
+    self.id = id
     self.stdin = stdin
     self.argv = argv
     self.deterministic = deterministic
@@ -277,6 +290,7 @@ public struct ScriptOptions: Sendable {
       "language": .string(language), "stdin": .string(stdin), "argv": .array(argv.map(Json.string)),
       "answers": .array(answers.map(\.json)),
     ]
+    if let id { fields["id"] = .string(id) }
     if let deterministic {
       fields["deterministic"] = ["seed": .number(Double(deterministic.seed)), "startedAt": .number(deterministic.startedAt)]
     }

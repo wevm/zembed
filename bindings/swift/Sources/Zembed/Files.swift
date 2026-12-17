@@ -373,14 +373,14 @@ public struct Files: Sendable {
       version: reply["version"]?.string)
   }
 
-  /// Edits the read-only mount at `mount` as `changes` describes: removes each deleted path,
-  /// makes each directory, then writes each file. The backend never changes. Throws
-  /// `HostError.denied` without a write grant on the mount.
-  public func apply(_ mount: String, _ changes: Changes) async throws {
-    try await call(
-      "apply",
+  /// Applies a Hand's `changes` to the read-only mount at `mount` against the `base` record it
+  /// started from, all or none. A path the Hand left as `base` showed it keeps this sandbox's
+  /// newer edit. A path both sides changed differently, or a backend revision that differs from
+  /// either record's, returns `.conflict` and changes nothing. A store commits every change at
+  /// once. Throws `HostError.denied` without a write grant on the mount.
+  public func apply(_ mount: String, _ changes: Changes, base: Changes) async throws -> Applied {
+    let record = { (changes: Changes) -> Json in
       [
-        "path": .string(mount),
         "files": .array(
           changes.files.keys.sorted().map { path in
             ["path": .string(path), "data": .string(Base64.encode(changes.files[path] ?? []))]
@@ -388,6 +388,16 @@ public struct Files: Sendable {
         "directories": .array(changes.directories.map { .string($0) }),
         "deleted": .array(changes.deleted.map { .string($0) }),
         "version": changes.version.map { .string($0) } ?? .null,
-      ])
+      ]
+    }
+    let reply = try await call(
+      "apply", ["path": .string(mount), "changes": record(changes), "base": record(base)])
+    let paths = (reply["paths"]?.array ?? []).compactMap(\.string)
+    let version = reply["version"]?.string
+    switch reply["status"]?.string {
+    case "committed": return .committed(paths: paths, version: version)
+    case "conflict": return .conflict(paths: paths, version: version)
+    default: throw HostError.storage
+    }
   }
 }

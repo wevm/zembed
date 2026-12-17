@@ -189,6 +189,15 @@ public struct Changes: Sendable, Equatable {
   }
 }
 
+/// The outcome of `Files.apply`.
+public enum Applied: Sendable, Equatable {
+  /// Every change landed. Lists the paths that changed, sorted, and the backend's revision.
+  case committed(paths: [String], version: String?)
+  /// Nothing changed. Lists the paths both sides changed differently, sorted, and the backend's
+  /// revision. A conflict over the revision lists none.
+  case conflict(paths: [String], version: String?)
+}
+
 /// One request the sandbox makes of a backend.
 public enum BackendRequest: Sendable, Equatable {
   case read(String)

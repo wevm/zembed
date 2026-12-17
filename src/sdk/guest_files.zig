@@ -248,7 +248,7 @@ pub fn Guest(comptime Files: type) type {
                 // Only the host reads and sets a mount's edits.
                 .changes, .apply => {
                     if (!self.host) return error.Unsupported;
-                    if (action == .apply) try self.apply(input) else {
+                    if (action == .apply) return self.apply(input, out) else {
                         const r = try parse(Files.Path, gpa, input, .{});
                         return changes(try files.changes(gpa, r.path), out);
                     }
@@ -280,16 +280,30 @@ pub fn Guest(comptime Files: type) type {
             try out.writeByte('}');
         }
 
-        fn apply(self: Self, input: Bytes) !void {
+        // The Hand's edits and its base cross in the form `changes` writes.
+        fn apply(self: Self, input: Bytes, out: *Writer) !void {
             const File = struct { path: Bytes, data: Bytes };
-            const Apply = struct {
-                path: Bytes,
+            const Record = struct {
                 version: ?Bytes = null,
                 files: []const File = &.{},
                 directories: []const Bytes = &.{},
                 deleted: []const Bytes = &.{},
             };
+            const Apply = struct { path: Bytes, changes: Record, base: Record };
             const r = try parse(Apply, self.scratch, input, .{});
+            const changes_ = try self.record(r.changes);
+            const base = try self.record(r.base);
+            const applied = try self.files.apply(self.scratch, r.path, .{ .changes = changes_, .base = base });
+            try out.print("{{\"status\":\"{t}\",\"paths\":", .{applied.status});
+            try send(applied.paths, .{}, out);
+            if (applied.version) |version| {
+                try out.writeAll(",\"version\":");
+                try send(version, .{}, out);
+            }
+            try out.writeByte('}');
+        }
+
+        fn record(self: Self, r: anytype) !Files.Changes {
             const decoder = std.base64.standard.Decoder;
             const files = try self.scratch.alloc(Files.Changes.File, r.files.len);
             for (r.files, files) |file, *entry| {
@@ -298,12 +312,12 @@ pub fn Guest(comptime Files: type) type {
                 decoder.decode(data, file.data) catch return error.Unsupported;
                 entry.* = .{ .path = file.path, .data = data };
             }
-            try self.files.apply(r.path, .{
+            return .{
                 .version = r.version,
                 .files = files,
                 .directories = r.directories,
                 .deleted = r.deleted,
-            });
+            };
         }
 
         // Guests read Node's `Stats` names, which every host writes in this order.

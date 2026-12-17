@@ -12,6 +12,10 @@ public struct Invocation: Sendable {
   public let name: String
   /// True when the guest passed no argument.
   public let omitted: Bool
+  /// The stable operation ID: the run's id, the call number of each enclosing call from the
+  /// root, then this call's number, joined by `/`. A replay, a restored checkpoint and a takeover
+  /// issue the same ID, so an effect keyed by it runs once. Empty for a direct host call.
+  public let operationId: String
 }
 
 /// An action's handler: the invocation and the guest's argument in, a JSON value out. A thrown

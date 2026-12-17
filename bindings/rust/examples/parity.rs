@@ -50,6 +50,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--live") {
         return live(&mut out);
     }
+    if source.as_deref() == Some("--handoff") {
+        return handoff(&mut out);
+    }
     if source.as_deref() == Some("--github") {
         return github(&mut out);
     }
@@ -795,6 +798,132 @@ fn async_backend(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>>
         .join(",");
     write!(out, "a:{read}|guest:{text}|locked:{locked}|calls:{calls}")?;
     Ok(())
+}
+
+/// The shared handoff case's backend: one file `/main` at "A", revision "A", read-only.
+struct Pinned;
+
+impl sandbox::files::backend::Backend for Pinned {
+    fn read(&self, path: &str) -> Result<Vec<u8>, sandbox::files::backend::Failure> {
+        match path {
+            "/main" => Ok(b"A".to_vec()),
+            _ => Err(sandbox::files::backend::Failure::NotFound),
+        }
+    }
+    fn list(
+        &self,
+        _: &str,
+    ) -> Result<Vec<sandbox::files::backend::Entry>, sandbox::files::backend::Failure> {
+        Ok(vec![sandbox::files::backend::Entry {
+            name: "main".into(),
+            kind: sandbox::files::backend::Kind::File,
+        }])
+    }
+    fn stat(
+        &self,
+        path: &str,
+    ) -> Result<sandbox::files::backend::Stat, sandbox::files::backend::Failure> {
+        use sandbox::files::backend::{Failure, Kind, Stat};
+        match path {
+            "/" => Ok(Stat {
+                kind: Kind::Directory,
+                size: 0,
+            }),
+            "/main" => Ok(Stat {
+                kind: Kind::File,
+                size: 1,
+            }),
+            _ => Err(Failure::NotFound),
+        }
+    }
+    fn read_only(&self) -> bool {
+        true
+    }
+    fn version(&self) -> Option<String> {
+        Some("A".into())
+    }
+}
+
+fn handoff(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::files::{Applied, Mode};
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let mount = || -> sandbox::Tool {
+        sandbox::FsOptions {
+            mounts: vec![("/repo".into(), std::sync::Arc::new(Pinned))],
+            ..Default::default()
+        }
+        .into()
+    };
+    let (leaf, nest) = (seen.clone(), seen.clone());
+    let brain = Sandbox::create(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![
+            sandbox::javascript(),
+            mount(),
+            sandbox::tool("ops")
+                .action("leaf", move |call, _: zembed::Value| {
+                    lock(&leaf).push(call.operation_id.clone());
+                    async { Ok(json!(1)) }
+                })
+                .action("nest", move |call, _: zembed::Value| {
+                    lock(&nest).push(call.operation_id.clone());
+                    async move {
+                        call.sandbox
+                            .invoke("ops.leaf", json!(null))
+                            .await
+                            .map_err(|e| e.to_string().into())
+                    }
+                }),
+        ],
+        ..sandbox::Create::default()
+    })?;
+    let hand = Sandbox::create(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![mount()],
+        ..sandbox::Create::default()
+    })?;
+    block(brain.js.exec_with(
+        r#"await tools.ops.leaf(); await tools.js.exec("await tools.ops.leaf()"); await tools.ops.nest()"#,
+        sandbox::Exec::default().id("turn-1"),
+    ))?;
+    let shown = |applied: Applied| {
+        let (status, paths, version) = match applied {
+            Applied::Committed { paths, version } => ("committed", paths, version),
+            Applied::Conflict { paths, version } => ("conflict", paths, version),
+        };
+        format!(
+            "{status}:{}@{}",
+            paths.join(","),
+            version.unwrap_or_default()
+        )
+    };
+    block(brain.fs.write_file(b"main", b"brain-v1", Mode::Upsert))?;
+    let base = block(brain.fs.changes("/repo"))?;
+    let empty = block(hand.fs.changes("/repo"))?;
+    let start = shown(block(hand.fs.apply("/repo", &base, &empty))?);
+    block(brain.fs.write_file(b"main", b"brain-v2", Mode::Upsert))?;
+    block(hand.fs.write_file(b"result", b"passed", Mode::Upsert))?;
+    let reply = block(hand.fs.changes("/repo"))?;
+    let applied = shown(block(brain.fs.apply("/repo", &reply, &base))?);
+    let main = block(brain.fs.read_file_utf8(b"main"))?;
+    block(hand.fs.write_file(b"main", b"hand", Mode::Upsert))?;
+    let reply = block(hand.fs.changes("/repo"))?;
+    let clash = shown(block(brain.fs.apply("/repo", &reply, &base))?);
+    let mut moved = base.clone();
+    moved.version = Some("B".into());
+    let stale = shown(block(brain.fs.apply("/repo", &reply, &moved))?);
+    let ops = lock(&seen).join(",");
+    write!(
+        out,
+        "ops:{ops}|start:{start}|apply:{applied}|main:{main}|clash:{clash}|stale:{stale}"
+    )?;
+    Ok(())
+}
+
+fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn rules(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {

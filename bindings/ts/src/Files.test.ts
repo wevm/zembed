@@ -271,7 +271,11 @@ describe('shared volume', () => {
       await expect(order.checkpoint()).rejects.toMatchObject({ code: 'unsupported' })
       const edits = await box.fs.changes('/repo')
       expect(edits.files).toStrictEqual({ '/order': encoder.encode('48+7') })
-      await box.fs.apply('/repo', { files: { '/invoice': encoder.encode('55') } })
+      const reply = { ...edits, files: { ...edits.files, '/invoice': encoder.encode('55') } }
+      expect(await box.fs.apply('/repo', reply, { base: edits })).toStrictEqual({
+        paths: ['/invoice'],
+        status: 'committed',
+      })
       order.resolve({ id: wait!.pending[0]!.id, value: { status: 0 } })
       expect(await order.next()).toBeUndefined()
       expect(order.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: '55' })
@@ -315,12 +319,17 @@ describe('shared volume', () => {
     await using next = await open('commit1')
     using resumed = next.sh.restore({ checkpoint, replies: [{ id, value: { status: 0 } }] })
     expect(await next.fs.changes('/repo')).toStrictEqual(edits)
-    const files = { '/invoice': encoder.encode('55') }
-    await expect(next.fs.apply('/repo', { files, version: 'commit2' })).rejects.toMatchObject({
-      code: 'mismatch',
-    })
+    const reply = { ...edits, files: { ...edits.files, '/invoice': encoder.encode('55') } }
+    // A reply from another backend revision conflicts and changes nothing.
+    expect(
+      await next.fs.apply('/repo', { ...reply, version: 'commit2' }, { base: edits }),
+    ).toStrictEqual({ paths: [], status: 'conflict', version: 'commit1' })
     expect(await next.fs.changes('/repo')).toStrictEqual(edits)
-    await next.fs.apply('/repo', { files, version: 'commit1' })
+    expect(await next.fs.apply('/repo', reply, { base: edits })).toStrictEqual({
+      paths: ['/invoice'],
+      status: 'committed',
+      version: 'commit1',
+    })
     expect(await resumed.next()).toBeUndefined()
     expect(resumed.result?.value).toStrictEqual({ exitCode: 0, stderr: '', stdout: '55' })
     expect(await next.fs.readFile('order', 'utf8')).toBe('48+7')
@@ -328,7 +337,9 @@ describe('shared volume', () => {
     await using other = await open('commit1')
     using stale = other.sh.restore({ checkpoint, replies: [{ id, value: { status: 0 } }] })
     await other.fs.writeFile('order', 'different')
-    await other.fs.apply('/repo', { files, version: 'commit1' })
+    // The Hand left the order as its base showed it, so the newer edit stays.
+    await other.fs.apply('/repo', reply, { base: edits })
+    expect(await other.fs.readFile('order', 'utf8')).toBe('different')
     await expect(stale.next()).rejects.toMatchObject({ code: 'stale-snapshot' })
   })
 
@@ -421,13 +432,20 @@ describe('shared volume', () => {
     await expect(box.fs.changes('/work')).rejects.toMatchObject({ code: 'not-found' })
     // Another sandbox over the same backend reaches the same view by applying the edits.
     await using copy = await Sandbox.create({ tools: [fs({ mounts: { '/repo': lower } })] })
-    await copy.fs.apply('/repo', changes)
+    const base = await copy.fs.changes('/repo')
+    expect(await copy.fs.apply('/repo', changes, { base })).toStrictEqual({
+      paths: ['/a.ts', '/docs/guide.md', '/new', '/new/guide.md', '/old.ts'],
+      status: 'committed',
+      version: 'c0ffee',
+    })
     expect(await copy.fs.readdir('/repo')).toStrictEqual(['a.ts', 'docs', 'new'])
     expect(await copy.fs.readdir('/repo/docs')).toStrictEqual([])
     expect(await copy.fs.readFile('/repo/a.ts', 'utf8')).toBe('B+node')
     const reader = copy.scope({ permissions: { read: ['/repo'], write: [] } })
-    await expect(reader.fs.apply('/repo', changes)).rejects.toMatchObject({ code: 'denied' })
-    await expect(copy.fs.apply('/repo', { deleted: ['/'] })).rejects.toMatchObject({
+    await expect(reader.fs.apply('/repo', changes, { base })).rejects.toMatchObject({
+      code: 'denied',
+    })
+    await expect(copy.fs.apply('/repo', { deleted: ['/'] }, { base })).rejects.toMatchObject({
       code: 'invalid-path',
     })
     // A store keeps the edits, so a restore finds them again.

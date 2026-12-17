@@ -31,6 +31,13 @@ export type Call =
       name: string
       /** Present for no argument or explicit undefined, never for null. */
       omitted?: true
+      /**
+       * The stable operation ID: the run's `id`, the call number of each enclosing call from
+       * the root, then this call's number, joined by `/`. A replay, a restored checkpoint and a
+       * takeover issue the same ID. Send it to the hand that runs the call, which deduplicates
+       * by it. Set on pending calls and call events, never on recorded answers.
+       */
+      operationId?: string
       /** Tool request. */
       type: 'tool'
     }
@@ -358,7 +365,7 @@ export type Cells = {
   /** Create or resume a realm for sequential turns. */
   session: {
     /** Allocate a fixed heap and initialize the realm. */
-    create(options?: Omit<spawn.Options, 'answers' | 'typescript'>): Session
+    create(options?: Omit<spawn.Options, 'answers' | 'id' | 'typescript'>): Session
     /** Resume a checkpoint without dispatch. Rebind grants from a trusted journal only. */
     restore(options: Restore): Session
   }
@@ -381,7 +388,7 @@ export type Scripts<Streams> = {
 }
 
 /** Inputs for manual shell and Python runs. */
-export type ScriptOptions = Pick<spawn.Options, 'answers' | 'deterministic'> & {
+export type ScriptOptions = Pick<spawn.Options, 'answers' | 'deterministic' | 'id'> & {
   /** Arguments after the source, including `$0` for the shell. */
   argv?: readonly string[]
   /** Standard input for the script. */
@@ -470,6 +477,11 @@ export declare namespace spawn {
      * from `seed`, a nonzero integer. A snapshot keeps the clock and the generator.
      */
     deterministic?: { seed: number | bigint; startedAt: number }
+    /**
+     * Name the run. Every operation ID of its calls starts with it. Pass the same ID to a replay
+     * with `answers`. A checkpoint keeps it. Defaults to 16 random hex digits.
+     */
+    id?: string
     /**
      * Erase TypeScript types before the run, or parse plain JavaScript with `false`. Defaults to
      * the sandbox's `javascript({ typescript })`, which is true for the bundled modules.

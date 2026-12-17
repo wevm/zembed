@@ -29,7 +29,10 @@ public struct Log: Sendable, Equatable {
 
 /// A host call a cell makes: a tool action or a timer.
 public enum Call: Sendable, Equatable {
-  case tool(id: UInt32, name: String, input: Json, omitted: Bool)
+  /// `operationId` is the stable operation ID: the run's id, the call number of each enclosing
+  /// call from the root, then this call's number, joined by `/`. A replay, a restored checkpoint
+  /// and a takeover issue the same ID. It is empty in recorded answers.
+  case tool(id: UInt32, name: String, input: Json, omitted: Bool, operationId: String = "")
   case timer(id: UInt32, delayMs: UInt32)
   /// A run of clock reads in a deterministic cell's `Answer`, never a pending call or event.
   case clock
@@ -37,7 +40,7 @@ public enum Call: Sendable, Equatable {
   /// The call's id within its cell, or 0 for a clock run.
   public var id: UInt32 {
     switch self {
-    case .tool(let id, _, _, _), .timer(let id, _): id
+    case .tool(let id, _, _, _, _), .timer(let id, _): id
     case .clock: 0
     }
   }
@@ -50,19 +53,22 @@ public enum Call: Sendable, Equatable {
     case "tool":
       self = .tool(
         id: id, name: json["name"]?.string ?? "", input: json["input"] ?? .null,
-        omitted: json["omitted"] == .bool(true))
+        omitted: json["omitted"] == .bool(true), operationId: json["operationId"]?.string ?? "")
     default: return nil
     }
   }
 
   var json: Json {
     switch self {
-    case .timer(let id, let delay): ["type": "timer", "id": .number(Double(id)), "delayMs": .number(Double(delay))]
-    case .tool(let id, let name, let input, let omitted):
-      omitted
-        ? ["type": "tool", "id": .number(Double(id)), "name": .string(name), "input": input, "omitted": true]
-        : ["type": "tool", "id": .number(Double(id)), "name": .string(name), "input": input]
-    case .clock: ["type": "clock"]
+    case .timer(let id, let delay):
+      return ["type": "timer", "id": .number(Double(id)), "delayMs": .number(Double(delay))]
+    case .tool(let id, let name, let input, let omitted, let operationId):
+      var fields: JsonObject = ["type": "tool", "id": .number(Double(id)), "name": .string(name), "input": input]
+      if omitted { fields["omitted"] = true }
+      if !operationId.isEmpty { fields["operationId"] = .string(operationId) }
+      return .object(fields)
+    case .clock:
+      return ["type": "clock"]
     }
   }
 }

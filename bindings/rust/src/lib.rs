@@ -178,6 +178,9 @@ pub struct SpawnOptions<'a> {
     /// [`Error::Diverged`]. No tool or timer runs during the replay. A waiting first stop
     /// reports the values the cell holds as store events, as a restore does, and no other events.
     pub answers: Vec<Answer>,
+    /// Names the run. Every operation ID of its calls starts with it. Pass the same ID to a
+    /// replay with `answers`. A checkpoint keeps it. `None` takes 16 random hex digits.
+    pub id: Option<String>,
 }
 
 /// One journaled response to a pending call. The first pass delivers replies in slice order.
@@ -268,6 +271,7 @@ impl Default for SpawnOptions<'_> {
             deterministic: None,
             timers: Timers::Auto,
             answers: Vec::new(),
+            id: None,
         }
     }
 }
@@ -312,6 +316,13 @@ impl<'a> SpawnOptions<'a> {
     #[must_use]
     pub fn answers(mut self, answers: Vec<Answer>) -> Self {
         self.answers = answers;
+        self
+    }
+
+    /// Name the run, which starts every operation ID of its calls.
+    #[must_use]
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
         self
     }
 
@@ -368,6 +379,15 @@ pub enum Call {
         /// True for no argument or an explicit `undefined`, never for `null`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         omitted: bool,
+        /// The stable operation ID: the run's ID, the call number of each enclosing call from
+        /// the root, then this call's number, joined by `/`. A replay, a restored checkpoint and
+        /// a takeover issue the same ID. Empty in recorded answers.
+        #[serde(
+            rename = "operationId",
+            default,
+            skip_serializing_if = "String::is_empty"
+        )]
+        operation_id: String,
     },
     /// A callback from `setTimeout`.
     Timer {
@@ -688,6 +708,9 @@ fn spawn_json(options: SpawnOptions<'_>) -> Value {
             "allTools",
             serde_json::from_str::<Value>(tools.get()).unwrap_or_default(),
         );
+    }
+    if let Some(id) = options.id {
+        crate::set(&mut json, "id", id);
     }
     if let Some(context) = options.context {
         crate::set(&mut json, "context", context);
