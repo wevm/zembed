@@ -80,8 +80,10 @@ fn parse(sh: *Shell, argv: []const Bytes, o: *Options) Error!?u8 {
     };
     var operands = false;
     for (argv[1..]) |arg| {
+        // GNU tr parses with a leading `+`, so options end at the first operand.
         if (operands or arg.len < 2 or arg[0] != '-') {
             try o.operands.append(a, arg);
+            operands = true;
             continue;
         }
         if (std.mem.eql(u8, arg, "--")) {

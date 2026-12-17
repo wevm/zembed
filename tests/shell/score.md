@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8011/8246 (97.1%). Stderr also matches in 7673.
+Matches bash 5.3: 8015/8246 (97.1%). Stderr also matches in 7677.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,13 +11,13 @@ Matches bash 5.3: 8011/8246 (97.1%). Stderr also matches in 7673.
 | oils | 2648 | 2732 | 96.9% | 2487 |
 | brush | 3531 | 3645 | 96.8% | 3394 |
 | agent | 733 | 736 | 99.5% | 731 |
-| utils | 1099 | 1133 | 96.9% | 1061 |
+| utils | 1103 | 1133 | 97.3% | 1065 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6749 | 6937 | 97.2% | 6495 |
+| language | 6753 | 6937 | 97.3% | 6499 |
 | process | 317 | 347 | 91.3% | 301 |
 | interactive | 508 | 524 | 96.9% | 445 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -157,16 +157,12 @@ Matches bash 5.3: 8011/8246 (97.1%). Stderr also matches in 7673.
 | utils/expr/gen | 5 | 6 | 83.3% | 0 |
 | utils/fold/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/grep/basic | 34 | 35 | 97.1% | 34 |
-| utils/head/gen | 5 | 6 | 83.3% | 5 |
 | utils/od/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/rev/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/sed/fuzz | 2 | 3 | 66.6% | 0 |
 | utils/sed/options | 22 | 23 | 95.6% | 22 |
-| utils/sort/gen | 5 | 6 | 83.3% | 5 |
 | utils/tac/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/tail/fuzz | 0 | 1 | 0.0% | 0 |
-| utils/tail/gen | 5 | 6 | 83.3% | 5 |
-| utils/tr/gen | 5 | 6 | 83.3% | 4 |
 | agent/cd-chains | 16 | 16 | 100.0% | 16 |
 | agent/control | 25 | 25 | 100.0% | 25 |
 | agent/files | 52 | 52 | 100.0% | 52 |
@@ -357,6 +353,7 @@ Matches bash 5.3: 8011/8246 (97.1%). Stderr also matches in 7673.
 | utils/env/flags | 4 | 4 | 100.0% | 4 |
 | utils/find/basic | 47 | 47 | 100.0% | 47 |
 | utils/head/basic | 13 | 13 | 100.0% | 13 |
+| utils/head/gen | 6 | 6 | 100.0% | 6 |
 | utils/jq/basic | 44 | 44 | 100.0% | 40 |
 | utils/ln/basic | 17 | 17 | 100.0% | 16 |
 | utils/ls/basic | 25 | 25 | 100.0% | 25 |
@@ -387,15 +384,18 @@ Matches bash 5.3: 8011/8246 (97.1%). Stderr also matches in 7673.
 | utils/sleep/basic | 5 | 5 | 100.0% | 5 |
 | utils/sleep/fuzz | 2 | 2 | 100.0% | 2 |
 | utils/sort/basic | 43 | 43 | 100.0% | 42 |
+| utils/sort/gen | 6 | 6 | 100.0% | 6 |
 | utils/stat/basic | 9 | 9 | 100.0% | 9 |
 | utils/sum/basic | 21 | 21 | 100.0% | 21 |
 | utils/tail/basic | 11 | 11 | 100.0% | 11 |
+| utils/tail/gen | 6 | 6 | 100.0% | 6 |
 | utils/tee/basic | 10 | 10 | 100.0% | 10 |
 | utils/timeout/basic | 11 | 11 | 100.0% | 10 |
 | utils/touch/basic | 16 | 16 | 100.0% | 16 |
 | utils/touch/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/touch/gen | 6 | 6 | 100.0% | 5 |
 | utils/tr/basic | 27 | 27 | 100.0% | 27 |
+| utils/tr/gen | 6 | 6 | 100.0% | 5 |
 | utils/uniq/basic | 19 | 19 | 100.0% | 19 |
 | utils/uniq/gen | 6 | 6 | 100.0% | 6 |
 | utils/wc/basic | 11 | 11 | 100.0% | 11 |
