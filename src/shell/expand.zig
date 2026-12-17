@@ -1367,8 +1367,18 @@ fn replacement(e: *Expander, p: ParamTask, matched: Bytes, o: *std.ArrayList(u8)
     assert(e.tasks.items.len <= max_tasks);
     assert(matched.len <= max_len);
     const f = try bld(e, p.tmp2).joined(e.a);
-    for (f.bytes.items, f.flags.items) |c, flag| {
-        if (c == '&' and flag & quoted == 0 and e.sh.env.options.patsub_replacement) {
+    const bytes = f.bytes.items;
+    const on = e.sh.env.options.patsub_replacement;
+    var k: u32 = 0;
+    while (k < bytes.len) : (k += 1) {
+        const c = bytes[k];
+        const bare = f.flags.items[k] & quoted == 0 and on;
+        // A backslash from an unquoted expansion quotes a following `&` or backslash.
+        const next: u8 = if (k + 1 < bytes.len) bytes[k + 1] else 0;
+        if (bare and c == '\\' and (next == '&' or next == '\\')) {
+            k += 1;
+            try o.append(e.a, next);
+        } else if (bare and c == '&') {
             try o.appendSlice(e.a, matched);
         } else try o.append(e.a, c);
     }
