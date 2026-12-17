@@ -88,7 +88,8 @@ jobs:
           - { name: SDKs, group: 'test:sdk', jobs: 8 }
           - { name: Rust, group: 'test:rust', jobs: 4 }
           - { name: TypeScript compiler, group: 'test:ts:conformance', jobs: 4 }
-    timeout-minutes: 10
+    # A full rebuild of the twelve core modules the TypeScript SDK stages takes about 10 minutes.
+    timeout-minutes: 20
 
     steps:
       - name: Clone repository
