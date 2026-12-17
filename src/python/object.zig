@@ -344,6 +344,29 @@ pub fn getAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {
     return lookupAttr(vm, obj, key, true);
 }
 
+/// Where `obj.key` lives when attribute access reads it straight from the instance dict: the
+/// object's class and the position of the key's entry in that dict. Null when anything else
+/// could answer first or instead: a `__getattribute__` or `__getattr__` in Python, a data
+/// descriptor of that name, or a key that is not the dict's own interned entry. The answer
+/// holds while `vm.attr_epoch` stands, since class dicts and collections advance it.
+pub const Plain = struct { cls: u32, at: u32 };
+
+pub fn plainInstanceAttr(vm: *Vm, obj: Value, key: Value) Err!?Plain {
+    if (!obj.isRef() or vm.heap.kind(obj.asRef()) != .instance) return null;
+    const cls = classOf(vm, obj);
+    if (isBuiltinClass(vm, cls)) return null;
+    if (try lookupClass(vm, cls, vm.name(.__getattribute__))) |g| if (!isKind(vm, g, .native)) return null;
+    if (try lookupClass(vm, cls, vm.name(.__getattr__)) != null) return null;
+    if (try lookupClass(vm, cls, key)) |a| if (try isDataDescriptor(vm, a)) return null;
+    const name = text.slice(vm, key);
+    if (std.mem.eql(u8, name, "__dict__") or std.mem.eql(u8, name, "__weakref__")) return null;
+    const d = instanceDict(vm, obj) orelse return null;
+    if (vm.heap.kind(d) != .dict) return null;
+    const at = try coll.dictIndex(vm, d, key) orelse return null;
+    if (coll.entries(vm, d)[at * 3 + 1] != key) return null;
+    return .{ .cls = cls, .at = at };
+}
+
 /// `object.__getattribute__`: data descriptors, the instance dict, then other class
 /// attributes. Unlike attribute access, it does not call `__getattr__`.
 pub fn genericGetAttr(vm: *Vm, obj: Value, key: Value) Err!Outcome {

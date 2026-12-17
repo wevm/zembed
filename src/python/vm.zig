@@ -526,6 +526,20 @@ pub const GlobalEntry = struct {
 
 pub const in_builtins = std.math.maxInt(u32);
 
+pub const attr_site_len = 512;
+
+/// Where a `load_attr` instruction last found an instance attribute: the object's class and
+/// the entry's position in its instance dict. Instances of one class that set their
+/// attributes in the same order share positions, so one entry serves them all.
+pub const AttrSite = struct {
+    epoch: u64 = 0,
+    code: u32 = 0,
+    pc: u32 = 0,
+    key: Value = .empty,
+    cls: u32 = 0,
+    at: u32 = 0,
+};
+
 pub const Vm = struct {
     heap: Heap,
     marks: []u32,
@@ -568,6 +582,9 @@ pub const Vm = struct {
     /// Global lookups by code and program counter. An entry holds while its epoch equals
     /// `move_epoch`, which every collection advances, since collections move cells.
     global_cache: [global_cache_len]GlobalEntry = @splat(.{}),
+    /// Instance attribute reads by code and program counter. An entry holds while its epoch
+    /// equals `attr_epoch`.
+    attr_sites: [attr_site_len]AttrSite = @splat(.{}),
     move_epoch: u64 = 1,
     /// Force a collection before every Nth allocation retry, for the simulation.
     gc_stress: u32 = 0,
@@ -904,7 +921,7 @@ pub const Vm = struct {
             const arg: u32 = if (op.hasArg()) code.readArg(r.bytes, r.pc) else 0;
             const next = r.pc + op.size();
             const cost: u64 = switch (op) {
-                .binary_op, .inplace_op, .compare_op, .for_iter, .binary_subscr, .store_subscr => 2,
+                .binary_op, .inplace_op, .compare_op, .for_iter, .binary_subscr, .store_subscr, .load_attr => 2,
                 else => 1,
             };
             if (vm.fuel >= cost) {
@@ -962,6 +979,10 @@ pub const Vm = struct {
                 r.locals[arg] = vals[r.s];
             },
             .jump => return arg,
+            .load_attr => {
+                const v = vm.cachedAttr(vals[r.s - 1], r.code, r.pc) orelse return null;
+                vals[r.s - 1] = v;
+            },
             .load_global => {
                 const globals = vm.heap.field(r.frame, F.globals).asRef();
                 const v = vm.cachedGlobal(globals, r.code, r.pc) orelse return null;
@@ -1424,7 +1445,11 @@ pub const Vm = struct {
                 vm.heap.field(vm.cellAt(frame, c, arg), 0).* = .ref(ns);
                 vm.commit(0, &.{}, next);
             },
-            .load_attr => try vm.dispatch(1, object.getAttr(vm, vm.peek(1), vm.nameAt(c, arg)), next, pc),
+            .load_attr => {
+                const key = vm.nameAt(c, arg);
+                try vm.rememberAttr(vm.peek(1), key, c, pc);
+                try vm.dispatch(1, object.getAttr(vm, vm.peek(1), key), next, pc);
+            },
             .store_attr => try vm.dispatchVoid(2, object.setAttr(vm, vm.peek(1), vm.nameAt(c, arg), vm.peek(2)), next),
             .delete_attr => try vm.dispatchVoid(1, object.delAttr(vm, vm.peek(1), vm.nameAt(c, arg)), next),
             .load_method => try vm.loadMethod(vm.nameAt(c, arg), next, pc),
@@ -1767,6 +1792,37 @@ pub const Vm = struct {
         // The lookups above allocate nothing, so no collection moved the offsets recorded.
         assert(entry.epoch == vm.move_epoch);
         vm.globalEntry(site.code, site.pc).* = entry;
+    }
+
+    fn attrSite(vm: *Vm, c: u32, pc: u32) *AttrSite {
+        const at = ((c *% 0x85EBCA77) ^ (pc *% 0x9E3779B1)) >> 16 & (attr_site_len - 1);
+        return &vm.attr_sites[at];
+    }
+
+    /// The instance attribute a `load_attr` at `pc` read before, when the object has the same
+    /// class, no class dict changed, and its dict holds the same key at the same position.
+    fn cachedAttr(vm: *Vm, obj: Value, c: u32, pc: u32) ?Value {
+        const e = vm.attrSite(c, pc);
+        if (e.epoch != vm.attr_epoch or e.code != c or e.pc != pc) return null;
+        if (!obj.isRef()) return null;
+        const off = obj.asRef();
+        const hd = vm.heap.header(off);
+        if (hd.kind != .instance or hd.cls != e.cls) return null;
+        const d = vm.heap.field(off, 0).*;
+        if (!d.isRef() or vm.heap.kind(d.asRef()) != .dict) return null;
+        const entries = coll.entries(vm, d.asRef());
+        if (e.at * 3 + 2 >= entries.len) return null;
+        if (entries[e.at * 3 + 1] != e.key) return null;
+        return entries[e.at * 3 + 2];
+    }
+
+    /// Record where `obj.key` lives for the `load_attr` at `pc`, when the instance dict
+    /// answers it. The lookups allocate nothing, so the epoch read first still holds.
+    fn rememberAttr(vm: *Vm, obj: Value, key: Value, c: u32, pc: u32) Err!void {
+        const epoch = vm.attr_epoch;
+        const plain = try object.plainInstanceAttr(vm, obj, key) orelse return;
+        if (vm.attr_epoch != epoch) return;
+        vm.attrSite(c, pc).* = .{ .epoch = epoch, .code = c, .pc = pc, .key = key, .cls = plain.cls, .at = plain.at };
     }
 
     fn loadGlobal(vm: *Vm, frame: u32, key: Value, site: Site) Err!void {
