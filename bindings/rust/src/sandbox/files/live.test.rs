@@ -362,6 +362,19 @@ fn issues_epochs_and_fences_in_the_core_for_a_worker_with_only_execute() -> Resu
         *worker.0.lock().unwrap_or_else(PoisonError::into_inner),
         [2, 3]
     );
+    // A bound mount skips the identity check of a worker without `binding`.
+    let live = backends::live(16, worker.clone()).binding(binding());
+    let bound = Sandbox::create(sandbox::Create {
+        tools: vec![
+            sandbox::FsOptions {
+                mounts: vec![("/w".into(), Arc::new(live))],
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    })?;
+    bound.fs.claim("/w").block()?.execute(&read()).block()?;
     Ok(())
 }
 

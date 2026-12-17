@@ -1689,8 +1689,26 @@ fn backend_defaults_refuse_what_a_backend_leaves_out() -> Result<(), sandbox::Ho
     let changes = copy.fs.changes("/repo").block()?;
     assert_eq!(changes.directories, ["/m"]);
     assert_eq!(changes.version, None);
+    // A backend without `stat` fails every lookup under its mount as storage.
+    let blank: Arc<dyn sandbox::files::backend::Backend> = Arc::new(Blank);
+    let empty = Sandbox::create_lite(sandbox::Create::default().tools(vec![
+        sandbox::FsOptions {
+            mounts: vec![("/repo".into(), blank)],
+            ..Default::default()
+        }
+        .into(),
+    ]))?;
+    assert_eq!(
+        empty.fs.read_file(b"/repo/f", None).block(),
+        Err(HostError::Storage)
+    );
     Ok(())
 }
+
+// Leaves every method to the trait's defaults.
+struct Blank;
+
+impl sandbox::files::backend::Backend for Blank {}
 
 #[cfg(feature = "node")]
 #[test]
