@@ -989,6 +989,7 @@ fn eval(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const text = try std.mem.join(sh.alloc(), " ", args);
     sh.status = 0;
     try sh.pushProgram(text, .eval);
+    sh.frames.items[sh.frames.items.len - 1].kind.program.discards = true;
     return null;
 }
 

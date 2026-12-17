@@ -382,6 +382,9 @@ const Program = struct {
     ret: bool = false,
     /// A sourced file ran its RETURN trap and ends.
     returned: bool = false,
+    /// `eval` text, which goes on with its next line after an error that drops the rest of a
+    /// line, as a sourced file does.
+    discards: bool = false,
     /// The PIPESTATUS a trap restores when it ends, which the program owns.
     pipestatus: []const u8 = &.{},
     /// A sourced file's name and the line of the `source` command.
@@ -2286,12 +2289,12 @@ pub const Shell = struct {
                     sh.unwind = null;
                     return;
                 }
-                // `eval` and `source` end with status 1 after an error that drops the rest
-                // of their text, as bash's parse_and_execute catches DISCARD.
-                if (u.kind == .discard and (p.kind == .eval or p.kind == .source)) {
+                // An error that drops the rest of a line of `eval` or `source` text goes on
+                // with its next line, as bash's parse_and_execute catches DISCARD.
+                if (u.kind == .discard and (p.kind == .source or p.discards)) {
                     sh.unwind = null;
                     sh.status = 1;
-                    return sh.pop();
+                    return;
                 }
                 if (u.kind == .exit and p.kind == .main and sh.env.traps[0] != null and !p.ending) {
                     sh.unwind = null;
