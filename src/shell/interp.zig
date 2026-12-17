@@ -672,6 +672,12 @@ pub const Shell = struct {
     default_path: bool = false,
     /// The assignment words a declaration builtin receives, with values expanded up front.
     decl: []const Decl = &.{},
+    /// The path of the program a utility runs as, which its environment holds as `_`, as
+    /// bash's put_command_name_into_env sets it. Running the utility clears it.
+    program: Bytes = "",
+    /// Whether the next program runs without `_`, as `exec` runs one: bash updates `_`
+    /// unexported, so an exec'd program inherits none.
+    bare: bool = false,
     /// Descriptor targets that outlive the command that opened them, as `exec 3>f` does.
     persist: std.ArrayList(Open) = .empty,
     /// The `timeout` commands in progress, innermost last. `sleep` spends their time.
@@ -4511,6 +4517,8 @@ pub const Shell = struct {
             const copy = try a.alloc(Bytes, argv.len);
             @memcpy(copy, argv);
             copy[0] = base;
+            sh.program = if (sh.bare) "" else name;
+            sh.bare = false;
             if (builtins.findRunner(base)) |r| return sh.runner(index, r, copy);
             if (builtins.findTool(base)) |tool| return sh.finish(try tool(sh, copy));
             return sh.utility(index, copy);
@@ -4565,6 +4573,8 @@ pub const Shell = struct {
                 args[0] = found.path;
                 return sh.nestedShell(name, args);
             }
+            sh.program = if (sh.bare) "" else found.path;
+            sh.bare = false;
             if (builtins.findRunner(name)) |r| return sh.runner(index, r, argv);
             if (builtins.findTool(name)) |tool| return sh.finish(try tool(sh, argv));
             if (utils.stream(name)) return sh.utility(index, argv);
@@ -4739,6 +4749,20 @@ pub const Shell = struct {
         return list.items;
     }
 
+    /// The exported variables and `_` naming the program a utility runs as, which the call
+    /// consumes.
+    pub fn programEnv(sh: *Shell, a: Allocator) Error![]const utils.Entry {
+        assert(sh.frames.items.len <= max_frames);
+        assert(sh.program.len <= max_len);
+        defer sh.program = "";
+        const list = try sh.exported(a);
+        if (sh.program.len == 0) return list;
+        var out: std.ArrayList(utils.Entry) = .empty;
+        for (list) |e| if (!std.mem.eql(u8, e.name, "_")) try out.append(a, e);
+        try out.append(a, .{ .name = "_", .value = sh.program });
+        return out.items;
+    }
+
     fn callHost(sh: *Shell, index: u32, argv: []const Bytes) Error!bool {
         assert(sh.frames.items.len <= max_frames);
         const host = sh.host orelse return false;
@@ -4858,7 +4882,7 @@ pub const Shell = struct {
             .stderr = try a.alloc(u8, 64 << 10),
             .scratch = scratch,
             .files = entries,
-            .env = try sh.exported(a),
+            .env = try sh.programEnv(a),
         }) catch |e| {
             sh.report("{s}: {s}", .{ name, switch (e) {
                 error.Unsupported => "unsupported arguments",

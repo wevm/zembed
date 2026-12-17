@@ -3611,6 +3611,8 @@ fn exec(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
         const rel = if (std.mem.startsWith(u8, path, "./")) path[2..] else path;
         run[0] = try sh.alloc().print("{s}/{s}", .{ sh.env.cwd, rel });
     }
+    sh.bare = true;
+    defer sh.bare = false;
     try sh.dispatch(index, run, .{ .functions = false, .builtins = false });
     if (sh.frames.items.len < depth) {
         sh.unwind = .{ .kind = .exit };

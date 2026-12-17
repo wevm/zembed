@@ -53,7 +53,7 @@ brush/compat/here/72 status,stdout
 brush/compat/here/82 stdout
 brush/compat/line_continuation/3 status,stdout
 brush/compat/options/functrace/11 stdout
-brush/compat/path_search/3 status,stdout,files
+brush/compat/path_search/3 stdout,files
 brush/compat/pipeline/8 stdout
 brush/compat/process/0 status,stdout
 brush/compat/redirection/23 status,stdout
@@ -71,10 +71,8 @@ brush/compat/signals/40 stdout
 brush/compat/signals/49 status,stdout,files
 brush/compat/signals/50 status,stdout,files
 brush/compat/signals/51 status,stdout,files
-brush/compat/special_parameters/8 status,stdout
 brush/compat/special_parameters/34 stdout
 brush/compat/well_known_vars/1 stdout
-brush/compat/well_known_vars/4 stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout
 agent/procs/20 stdout

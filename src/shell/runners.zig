@@ -38,10 +38,11 @@ fn tryHelp(sh: *Shell, name: Bytes, status: u8) u8 {
 }
 
 /// Appends `command 'NAME' 'ARG'...` and starts the script in a subshell.
-fn run(sh: *Shell, s: *std.ArrayList(u8), command: []const Bytes) Error!?u8 {
+fn run(sh: *Shell, s: *std.ArrayList(u8), command: []const Bytes, bare: bool) Error!?u8 {
     assert(command.len > 0);
     const a = sh.alloc();
-    try s.appendSlice(a, "command ");
+    // An emptied environment runs the program through `exec`, which passes no `_`.
+    try s.appendSlice(a, if (bare) "exec " else "command ");
     for (command) |arg| {
         try s.appendSlice(a, try builtins.shellQuote(a, arg));
         try s.append(a, ' ');
@@ -64,7 +65,7 @@ pub fn nohup(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     var s: std.ArrayList(u8) = .empty;
     try s.appendSlice(sh.alloc(), "( ");
-    return run(sh, &s, argv[k..]);
+    return run(sh, &s, argv[k..], false);
 }
 
 /// Runs `nice` and `stdbuf`, whose effects the shell does not model. `nice` alone prints
@@ -92,7 +93,7 @@ pub fn nice(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     }
     var s: std.ArrayList(u8) = .empty;
     try s.appendSlice(sh.alloc(), "( ");
-    return run(sh, &s, argv[k..]);
+    return run(sh, &s, argv[k..], false);
 }
 
 /// What `env` changes before its command runs.
@@ -150,7 +151,7 @@ pub fn env(sh: *Shell, index: u32, argv: []const Bytes) Error!?u8 {
     const bare = std.mem.findScalar(u8, command[0], '/') == null;
     if (!path_set and bare and builtins.provided(command[0]))
         command[0] = try a.print("/usr/bin/{s}", .{command[0]});
-    return run(sh, &s, command);
+    return run(sh, &s, command, e.clear);
 }
 
 fn printEnv(sh: *Shell, e: Env) Error!void {
@@ -159,7 +160,7 @@ fn printEnv(sh: *Shell, e: Env) Error!void {
     var out: std.ArrayList(u8) = .empty;
     const end: u8 = if (e.nul) 0 else '\n';
     if (!e.clear) {
-        for (try sh.exported(a)) |v| {
+        for (try sh.programEnv(a)) |v| {
             const name = v.name;
             var dropped = false;
             for (e.unsets.items) |u| dropped = dropped or eql(u, name);
