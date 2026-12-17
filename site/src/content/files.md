@@ -82,7 +82,7 @@ println!("{} {}", todo.text, String::from_utf8_lossy(&path));
 
 ```swift
 // Relative paths start in /work.
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 
 _ = try await sandbox.fs.writeText("todo.txt", "ship v2") // [!code highlight]
 let todo = try await sandbox.fs.readText("todo.txt")
@@ -161,7 +161,7 @@ assert_eq!(total, "4200");
 
 ```swift
 // The script and the host share one virtual filesystem.
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 
 // [!code highlight:6]
 _ = try await sandbox.js.exec(
@@ -243,7 +243,7 @@ println!("{:o} {} {:?}", stat.mode, stat.mtime_ms, link.kind);
 
 ```swift
 // chmod, utimes and links change only metadata.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(files: [("/work/run.sh", Array("echo hi".utf8))]))
 
 try await sandbox.fs.chmod("run.sh", mode: 0o755) // [!code highlight]

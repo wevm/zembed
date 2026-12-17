@@ -1,7 +1,7 @@
 // Resume a TypeScript module from a raw snapshot and supply its tool result.
 import Zembed
 
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 let cell = try sandbox.js.spawn(
   """
   const n: number = await tools[ALL_TOOLS[0]]({path: 'src'});

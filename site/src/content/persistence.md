@@ -122,7 +122,7 @@ assert_eq!(text, "final (approved)");
 ```swift
 // Edit a file, restore the store, then repeat the same edit.
 let store = try Store.memory()
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     store: store, files: [("/work/status.md", Array("draft".utf8))]))
 
@@ -132,7 +132,7 @@ _ = try await sandbox.fs.edit(
   file, oldText: "draft", newText: "final", request: request)
 
 // [!code highlight:4]
-let next = try Sandbox.restore(Create(store: store))
+let next = try await Sandbox.restore(Create(store: store))
 try await next.fs.appendFile("status.md", " (approved)")
 let retry = try await next.fs.edit(
   file, oldText: "draft", newText: "final", request: request)
@@ -240,9 +240,9 @@ let store = try Store.sqlite(path: "project.db", key: key)
 
 let sandbox =
   create
-  ? try Sandbox.create(
+  ? try await Sandbox.create(
     Create(store: store, files: [("/work/status", Array("ready".utf8))]))
-  : try Sandbox.restore(Create(store: store)) // [!code highlight]
+  : try await Sandbox.restore(Create(store: store)) // [!code highlight]
 
 print(try await sandbox.fs.readText("status").text) // ready
 ```

@@ -6,7 +6,16 @@
  */
 import type * as Cell from './Cell.js'
 import type { Cells, Json } from './Cell.js'
-import type { Backend, Bytes, Entry, Files, Permissions, Stat, WholeFile } from './Files.js'
+import type {
+  Backend,
+  Bytes,
+  Entry,
+  Files,
+  Permissions,
+  Repository,
+  Stat,
+  WholeFile,
+} from './Files.js'
 import * as Abi from './internal/Abi.js'
 import * as Core from './internal/Core.js'
 import * as External from './internal/External.js'
@@ -831,8 +840,8 @@ function files(handle: Handle): Files {
       const input = range && { length: range.length, offset }
       const read = { encoding: 'buffer', path: path(p), range: input }
       live(handle)
-      return (await call(machine, () =>
-        fsBytes(handle, 'readFile', read, new Uint8Array()),
+      return (await pended(machine, () =>
+        call(machine, () => fsBytes(handle, 'readFile', read, new Uint8Array())),
       )) as never
     },
     readlink: async (p) => (await fs('readlink', { path: p })) as string,
@@ -1609,11 +1618,18 @@ function toolJson(item: Tools[number], custom: readonly Captured[]): Json {
   }
   if (item.name === 'fs') {
     const fs = item as Filesystem
+    const backends = fs.backend ? [fs.backend] : Object.values(fs.mounts ?? {})
     return {
       backend: !!fs.backend,
+      // The core serves each repository itself, and the host only fetches for it.
+      github: backends.flatMap(({ repository }, place) => {
+        if (!repository) return []
+        const { owner, preload = [], ref, repo, token } = repository
+        return [{ owner, place, preload, ref: ref ?? 'HEAD', repo, ...(token && { token }) }]
+      }),
       mounts: Object.keys(fs.mounts ?? {}),
       // A backend without `write` is read-only, and the sandbox keeps its edits.
-      readOnly: (fs.backend ? [fs.backend] : Object.values(fs.mounts ?? {}))
+      readOnly: backends
         .map((backend, place) => (backend.write ? -1 : place))
         .filter((place) => place >= 0),
       root: fs.root ?? '/work',
@@ -1710,7 +1726,8 @@ function serve(backend: Backend, state: Loads, tagged: number, name: string, arg
 
 // The core sends a change call only to a backend with `write`, which an overlay never is.
 function dispatch(backend: Backend, op: number, name: string, arg: Uint8Array): unknown {
-  const { mkdir, remove, rename, write } = backend
+  const { mkdir, remove, rename, repository, write } = backend
+  if (op === Abi.backendOps.fetch && repository) return fetched(repository, name, arg)
   if (op === Abi.backendOps.read) return backend.read(name)
   if (op === Abi.backendOps.list) return backend.list(name)
   if (op === Abi.backendOps.stat) return backend.stat(name)
@@ -1723,6 +1740,20 @@ function dispatch(backend: Backend, op: number, name: string, arg: Uint8Array): 
   throw new TypeError('operation')
 }
 
+// Sends one GET the core asks for. The argument holds one `Name: value` header per line.
+async function fetched(repository: Repository, url: string, arg: Uint8Array) {
+  const headers = new TextDecoder()
+    .decode(arg)
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => {
+      const colon = line.indexOf(':')
+      return [line.slice(0, colon), line.slice(colon + 1).trim()] as [string, string]
+    })
+  const response = await (repository.fetch ?? globalThis.fetch)(url, { headers })
+  return { body: new Uint8Array(await response.arrayBuffer()), status: response.status }
+}
+
 // Encodes a method's result as its call's reply bytes.
 function reply(op: number, value: unknown): Core.Backend {
   const kind = (type: unknown) => {
@@ -1730,6 +1761,14 @@ function reply(op: number, value: unknown): Core.Backend {
     return type === 'file' ? 0 : 1
   }
   try {
+    // A response is its status, two bytes little-endian, then its body.
+    if (op === Abi.backendOps.fetch) {
+      const { body, status } = value as { body: Uint8Array; status: number }
+      const bytes = new Uint8Array(2 + body.length)
+      new DataView(bytes.buffer).setUint16(0, status, true)
+      bytes.set(body, 2)
+      return { code: Abi.backendReplies.ok, reply: bytes }
+    }
     if (op === Abi.backendOps.read) {
       if (!(value instanceof Uint8Array)) throw new TypeError('bytes')
       return { code: Abi.backendReplies.ok, reply: value }
@@ -2011,6 +2050,14 @@ async function install(options: create.Options, includeDefaults: boolean, claim 
     instance = undefined
     driver = undefined
   }
+  // Each repository pins its commit, loads its file list and preloads before create returns.
+  if (backends.some(({ repository }) => repository))
+    await pended(machine, () => call(machine, () => fsCall(handle, 'prepare', {}))).catch(
+      async (error: unknown) => {
+        await close()
+        throw error
+      },
+    )
   return {
     ...root,
     ...(id === undefined ? {} : { id }),

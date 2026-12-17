@@ -1,4 +1,5 @@
 /** Exercise private files through the public Wasm SDK. @module */
+import { github } from 'zembed/backends'
 import { Sandbox } from 'zembed/lite'
 import { memory } from 'zembed/stores'
 import type { Files } from 'zembed'
@@ -359,6 +360,79 @@ describe('shared volume', () => {
     expect(calls.filter((call) => call === 'read /c.ts')).toStrictEqual(['read /c.ts'])
     // A rejected promise reports its code, as a throw does.
     await expect(box.fs.stat('locked')).rejects.toMatchObject({ code: 'busy' })
+  })
+
+  test('pins a GitHub repository at create and loads each blob once', async () => {
+    // Replies written by hand from GitHub's REST and raw APIs. Each blob SHA is
+    // `printf <bytes> | git hash-object --stdin`.
+    const commit = '0123456789abcdef0123456789abcdef01234567'
+    const api = 'https://api.github.com/repos/wevm/demo'
+    const raw = `https://raw.githubusercontent.com/wevm/demo/${commit}`
+    const blob = (path: string, sha: string, size: number) =>
+      ({ mode: '100644', path, sha, size, type: 'blob' }) as const
+    const replies: Record<string, string> = {
+      [`${api}/commits/main`]: commit,
+      [`${api}/git/trees/${commit}?recursive=1`]: JSON.stringify({
+        sha: '2'.repeat(40),
+        tree: [
+          blob('README.md', '45b983be36b73c0788dc9cbcb76cbb80fc7bb057', 3),
+          { mode: '040000', path: 'src', sha: '1'.repeat(40), type: 'tree' },
+          blob('src/a.ts', '41715495f45f651e6cf7d38f58a3d512abcfa440', 19),
+        ],
+        truncated: false,
+      }),
+      [`${raw}/README.md`]: 'hi\n',
+      [`${raw}/src/a.ts`]: 'export const a = 1\n',
+    }
+    const asked: string[] = []
+    const auth: (string | null)[] = []
+    const fetch = async (url: string | URL | Request, init?: RequestInit) => {
+      asked.push(String(url))
+      auth.push(new Headers(init?.headers).get('authorization'))
+      const body = replies[String(url)]
+      return new Response(body ?? 'Not Found', { status: body === undefined ? 404 : 200 })
+    }
+    const repo = github({ fetch, owner: 'wevm', preload: ['*.md'], ref: 'main', repo: 'demo' })
+    await using box = await Sandbox.create({
+      cwd: '/repo',
+      tools: [fs({ mounts: { '/repo': repo } }), javascript({ lib: ['node'] })],
+    })
+    // Create pinned the commit, loaded the tree, and preloaded the README.
+    expect(asked).toStrictEqual([
+      `${api}/commits/main`,
+      `${api}/git/trees/${commit}?recursive=1`,
+      `${raw}/README.md`,
+    ])
+    expect(auth).toStrictEqual([null, null, null])
+    const run = await box.js.exec(`
+      const node = require('node:fs')
+      const out = [node.readdirSync('.').join(), node.readFileSync('README.md', 'utf8')]
+      try { node.readFileSync('src/a.ts', 'utf8') } catch (e) { out.push(e.code) }
+      out.push(await require('node:fs/promises').readFile('src/a.ts', 'utf8'))
+      out.push(node.readFileSync('src/a.ts', 'utf8'))
+      text(JSON.stringify(out))
+    `)
+    expect(run.output).toStrictEqual([
+      {
+        text: '["README.md,src","hi\\n","EAGAIN","export const a = 1\\n","export const a = 1\\n"]',
+        type: 'text',
+      },
+    ])
+    expect(asked.filter((url) => url === `${raw}/src/a.ts`)).toHaveLength(1)
+    await box.fs.writeFile('README.md', 'edited')
+    expect(await box.fs.changes('/repo')).toStrictEqual({
+      deleted: [],
+      directories: [],
+      files: { '/README.md': encoder.encode('edited') },
+      version: commit,
+    })
+    // A missing repository fails create, and a token travels as a bearer header.
+    auth.length = 0
+    const gone = github({ fetch, owner: 'wevm', repo: 'gone', token: 't0k' })
+    await expect(
+      Sandbox.create({ tools: [fs({ mounts: { '/gone': gone } })] }),
+    ).rejects.toMatchObject({ code: 'not-found' })
+    expect(auth).toStrictEqual(['Bearer t0k'])
   })
 
   test('rejects relative, dotted and empty backend roots before creation', async () => {

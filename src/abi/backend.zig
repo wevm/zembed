@@ -3,7 +3,9 @@
 //! list, stat, mkdir, remove and rename (the argument holds the target). A read reserves the
 //! file's bytes. A list reserves each entry as a kind byte (0 file, 1 directory), the name and
 //! a zero byte. A stat reserves the kind byte and a little-endian u64 size. The status is a
-//! `backend` code, and any other value reads as a storage failure. Bits 8 and up of the
+//! `backend` code, and any other value reads as a storage failure. A GitHub mount sends only
+//! `fetch`: the path holds a URL, the argument its headers, and the reply a little-endian u16
+//! status before the body. A fetched body serves one request. Bits 8 and up of the
 //! operation hold the backend's index: 0 for `backend`, or its place in the fs tool's `mounts`.
 //!
 //! A host whose backend answers later replies `Pending`, then passes the answer to
@@ -88,6 +90,11 @@ pub const Remote = struct {
         };
     }
 
+    /// The fetcher of a GitHub mount, which forwards each GET to the host as a `Fetch` call.
+    pub fn fetcher(self: *Remote) sdk.github.Fetcher {
+        return .{ .context = self, .get = fetch, .attempt = attempt };
+    }
+
     /// Frees the answers the remote still holds.
     pub fn deinit(self: *Remote) void {
         self.forget(0);
@@ -151,7 +158,8 @@ pub const Remote = struct {
         } else return null;
         const record = self.answers.items[index];
         sink.bytes.appendSlice(self.gpa, record.reply) catch return abi.backend.storage;
-        if (change(op)) free(self.gpa, self.answers.orderedRemove(index));
+        // A fetched body serves one request, since the GitHub backend keeps what it needs.
+        if (change(op) or op == abi.backend_op.fetch) free(self.gpa, self.answers.orderedRemove(index));
         return record.code;
     }
 
@@ -163,6 +171,17 @@ pub const Remote = struct {
         for (self.answers.items) |record| free(self.gpa, record);
         self.answers.clearRetainingCapacity();
         assert(self.answers.items.len == 0);
+    }
+
+    // Whether the host still owes an answer to this request since the last change.
+    fn awaited(self: *Remote, op: u32, path: []const u8, arg: []const u8) bool {
+        self.acquire();
+        defer self.lock.unlock();
+        for (self.asked.items) |asked| {
+            if (asked.op != op or asked.changes != self.changes) continue;
+            if (std.mem.eql(u8, asked.path, path) and std.mem.eql(u8, asked.arg, arg)) return true;
+        }
+        return false;
     }
 
     // Notes a request the host answered `Pending`, once, so its answer can land.
@@ -221,6 +240,8 @@ pub const Remote = struct {
         }
         self.touched = true;
         const code = self.kept(op, path, arg, sink) orelse code: {
+            // A read the host still owes an answer to waits for that answer instead of a copy.
+            if (!change(op) and self.awaited(op, path, arg)) break :code abi.backend.pending;
             if (change(op)) self.changed();
             const tagged = op | self.index << 8;
             break :code self.call(self.context, tagged, path.ptr, @intCast(path.len), arg.ptr, @intCast(arg.len), sink);
@@ -329,6 +350,17 @@ pub const Remote = struct {
 
     fn rename(context: ?*anyopaque, source: []const u8, dest: []const u8) Filesystem.Failure!void {
         return simple(context, abi.backend_op.rename, source, dest);
+    }
+
+    fn fetch(context: ?*anyopaque, url: []const u8, headers: []const u8, out: *std.Io.Writer) Filesystem.Failure!u16 {
+        const self = of(context);
+        var sink: Sink = .{ .gpa = self.gpa };
+        defer sink.bytes.deinit(self.gpa);
+        try self.invoke(abi.backend_op.fetch, url, headers, &sink);
+        const bytes = sink.bytes.items;
+        if (bytes.len < 2) return error.Storage;
+        out.writeAll(bytes[2..]) catch return error.Storage;
+        return std.mem.readInt(u16, bytes[0..2], .little);
     }
 
     fn version(context: ?*anyopaque, out: *std.Io.Writer) Filesystem.Failure!void {

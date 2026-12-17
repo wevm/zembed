@@ -1,7 +1,7 @@
 // Edit one observed file without starting an interpreter, then read its metadata.
 import Zembed
 
-let sandbox = try Sandbox.createLite(Create(tools: [fs()], files: [("/work/price.txt", Array("19".utf8))]))
+let sandbox = try await Sandbox.createLite(Create(tools: [fs()], files: [("/work/price.txt", Array("19".utf8))]))
 let price = try await sandbox.fs.readText("price.txt")
 let commit = try await sandbox.fs.edit(price.file, oldText: "19", newText: "21")
 precondition(commit.isCommitted)
@@ -27,3 +27,20 @@ precondition(stat.mode == 0o100_600 && stat.mtimeMs == 1000 && stat.nlink == 2)
 let link = try await sandbox.fs.lstat("latest")
 precondition(link.type == .symlink)
 print(stat.mode, stat.mtimeMs, stat.nlink)
+
+// A GitHub mount pins its tree and preloads at an async create. A harness routes its requests,
+// as this fetch does with a one-file repository whose blob SHA is from `git hash-object`.
+let pinned = "0123456789abcdef0123456789abcdef01234567"
+let repo = GitHub(Repository(owner: "wevm", repo: "demo", ref: pinned, preload: ["*.md"])) { url, _ in
+  if url.hasSuffix("?recursive=1") {
+    let tree = #"{"truncated":false,"tree":[{"path":"README.md","type":"blob","#
+      + #""sha":"45b983be36b73c0788dc9cbcb76cbb80fc7bb057","size":3}]}"#
+    return (200, Array(tree.utf8))
+  }
+  return url.hasSuffix("/README.md") ? (200, Array("hi\n".utf8)) : (404, [])
+}
+let mounted = try await Sandbox.createLite(Create(tools: [fs(mounts: ["/repo": repo])]))
+let readme = try await mounted.fs.readFile("/repo/README.md", encoding: "utf8")
+try await mounted.fs.writeFile("/repo/README.md", "edited")
+let edits = try await mounted.fs.changes("/repo")
+precondition(readme == "hi\n" && edits.version == pinned)

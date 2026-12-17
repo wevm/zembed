@@ -13,7 +13,7 @@ final class Recorder: @unchecked Sendable {
 }
 
 @Test func execAndSessionReportEvents() async throws {
-  let sandbox = try Sandbox.create()
+  let sandbox = try await Sandbox.create()
   let fresh = Recorder()
   let run = try await sandbox.js.exec("text(1); console.log('a'); 6 * 7", Exec(onEvent: fresh.add))
   #expect(run.value == 42)
@@ -35,7 +35,7 @@ final class Recorder: @unchecked Sendable {
 
 @Test(.timeLimit(.minutes(1))) func closeEndsARunWaitingOnAnAction() async throws {
   let started = AsyncStream<Void>.makeStream()
-  let sandbox = try Sandbox.with(
+  let sandbox = try await Sandbox.with(
     tool("slow").action("wait") { _, _ in
       started.continuation.yield()
       try await Task.sleep(nanoseconds: 60_000_000_000)
@@ -50,7 +50,7 @@ final class Recorder: @unchecked Sendable {
 }
 
 @Test func cancellingTheTaskCancelsTheRun() async throws {
-  let sandbox = try Sandbox.create()
+  let sandbox = try await Sandbox.create()
   let run = Task { try await sandbox.js.exec("await new Promise(r => setTimeout(r, 60000))") }
   try await Task.sleep(nanoseconds: 50_000_000)
   run.cancel()
@@ -60,7 +60,7 @@ final class Recorder: @unchecked Sendable {
 }
 
 @Test func anActionReadsFilesThroughItsInvocationView() async throws {
-  let sandbox = try Sandbox.create(
+  let sandbox = try await Sandbox.create(
     Create(
       tools: [
         javascript(),
@@ -77,7 +77,7 @@ final class Recorder: @unchecked Sendable {
 }
 
 @Test func actionErrorsRejectTheGuestPromise() async throws {
-  let sandbox = try Sandbox.with(
+  let sandbox = try await Sandbox.with(
     tool("market")
       .action("price") { _, _ in throw ToolError("closed for the day") }
       .action("quote") { _, _ in throw CancellationError() })
@@ -92,7 +92,7 @@ final class Recorder: @unchecked Sendable {
 }
 
 @Test func runStopsKeepTheirOutput() async throws {
-  let sandbox = try Sandbox.create(Create(fuel: 1_000_000))
+  let sandbox = try await Sandbox.create(Create(fuel: 1_000_000))
   do {
     _ = try await sandbox.js.exec("text('before'); for (;;) {}")
     Issue.record("expected a fuel stop")
@@ -110,7 +110,7 @@ final class Recorder: @unchecked Sendable {
 }
 
 @Test func revokeClosesOnlyTheView() async throws {
-  let sandbox = try Sandbox.create()
+  let sandbox = try await Sandbox.create()
   let view = try sandbox.scope(Scope(tools: ["js"]))
   let sibling = try sandbox.scope(Scope())
   view.revoke()
@@ -122,7 +122,7 @@ final class Recorder: @unchecked Sendable {
 }
 
 @Test func manualTimersStayPendingForTheHost() async throws {
-  let sandbox = try Sandbox.create()
+  let sandbox = try await Sandbox.create()
   let cell = try sandbox.js.spawn("await new Promise(r => setTimeout(r, 5)); text('fired')", SpawnOptions(timers: .manual))
   guard case .timer(let id, let delay)? = cell.state.pending.first else {
     Issue.record("expected a timer")
@@ -136,17 +136,17 @@ final class Recorder: @unchecked Sendable {
 
 @Test func aStoreKeepsFilesAcrossRestore() async throws {
   let store = try Store.memory()
-  let first = try Sandbox.create(Create(store: store, tools: [javascript(), fs()]))
+  let first = try await Sandbox.create(Create(store: store, tools: [javascript(), fs()]))
   try await first.fs.writeFile("notes.txt", "kept")
   first.close()
-  let second = try Sandbox.restore(Create(store: store, tools: [javascript(), fs()]))
+  let second = try await Sandbox.restore(Create(store: store, tools: [javascript(), fs()]))
   #expect(try await second.fs.readFile("notes.txt", encoding: "utf8") == "kept")
-  let other = try Sandbox.create(Create(store: store, id: "other", tools: [javascript(), fs()]))
+  let other = try await Sandbox.create(Create(store: store, id: "other", tools: [javascript(), fs()]))
   await #expect(throws: (any Error).self) { try await other.fs.readFile("notes.txt", encoding: "utf8") }
 }
 
 @Test func fileBytesCrossTheCoreRaw() async throws {
-  let sandbox = try Sandbox.createLite(Create(tools: [fs()]))
+  let sandbox = try await Sandbox.createLite(Create(tools: [fs()]))
   // Invalid UTF-8 and every byte value survive a write, an append and a read.
   let bytes: [UInt8] = Array(0...255) + [0xff, 0xfe]
   try await sandbox.fs.writeFile("blob", bytes: bytes)
@@ -156,7 +156,7 @@ final class Recorder: @unchecked Sendable {
 }
 
 @Test func capabilitiesReportTheViewsGrants() async throws {
-  let sandbox = try Sandbox.create(
+  let sandbox = try await Sandbox.create(
     Create(tools: [javascript(), tool("ledger").action("total") { _, _ in .null }], fuel: 1_000_000))
   let view = try sandbox.scope(Scope(tools: ["ledger"], fuel: 5_000))
   let owner = try sandbox.capabilities()
@@ -168,7 +168,7 @@ final class Recorder: @unchecked Sendable {
 }
 
 @Test func invokeRunsAnActionThroughItsInvocationView() async throws {
-  let sandbox = try Sandbox.with(
+  let sandbox = try await Sandbox.with(
     tool("market")
       .action("price") { _, input in .number((input["base"]?.number ?? 0) + 1) }
       .action("bundle") { call, _ in
@@ -208,10 +208,10 @@ final class Counter: @unchecked Sendable {
       """
     return try await sandbox.js.exec(source, Exec(id: id)).output
   }
-  let first = try Sandbox.create(options)
+  let first = try await Sandbox.create(options)
   #expect(try await run(first, "job-1") == [.text("Tool failed")])
   #expect(try first.net.uncertain() == [])
-  let second = try Sandbox.restore(options)
+  let second = try await Sandbox.restore(options)
   // The takeover fences the first owner's receipts together with its files.
   #expect(try await run(first, "job-2") == [.text("OwnershipLost")])
   let lost = try second.net.uncertain()
@@ -236,16 +236,16 @@ final class Counter: @unchecked Sendable {
     .appendingPathComponent("zembed-\(UUID().uuidString).db").path
   defer { try? FileManager.default.removeItem(atPath: path) }
   let key = [UInt8](repeating: 7, count: 32)
-  let first = try Sandbox.create(Create(store: try Store.sqlite(path: path, key: key), tools: [fs()]))
+  let first = try await Sandbox.create(Create(store: try Store.sqlite(path: path, key: key), tools: [fs()]))
   try await first.fs.writeFile("notes.txt", "kept")
   first.close()
   // A second store on the same file stands for a new process.
-  let second = try Sandbox.restore(Create(store: try Store.sqlite(path: path, key: key), tools: [fs()]))
+  let second = try await Sandbox.restore(Create(store: try Store.sqlite(path: path, key: key), tools: [fs()]))
   #expect(try await second.fs.readFile("notes.txt", encoding: "utf8") == "kept")
   second.close()
   let wrong = [UInt8](repeating: 8, count: 32)
-  #expect(throws: HostError.corrupt) {
-    try Sandbox.restore(Create(store: try Store.sqlite(path: path, key: wrong), tools: [fs()]))
+  await #expect(throws: HostError.corrupt) {
+    try await Sandbox.restore(Create(store: try Store.sqlite(path: path, key: wrong), tools: [fs()]))
   }
   #expect(throws: HostError.unsupported) { try Store.sqlite(path: path, key: [1]) }
 }
@@ -302,11 +302,11 @@ final class MemoryBackend: Backend, @unchecked Sendable {
 
 @Test func aBackendReplacesThePrivateTree() async throws {
   let memory = MemoryBackend()
-  #expect(throws: HostError.unsupported) {
-    try Sandbox.create(Create(store: try Store.memory(), tools: [fs(backend: memory)]))
+  await #expect(throws: HostError.unsupported) {
+    try await Sandbox.create(Create(store: try Store.memory(), tools: [fs(backend: memory)]))
   }
-  #expect(throws: HostError.unsupported) { try Sandbox.create(Create(tools: [fs(root: "/project")])) }
-  let owner = try Sandbox.create(
+  await #expect(throws: HostError.unsupported) { try await Sandbox.create(Create(tools: [fs(root: "/project")])) }
+  let owner = try await Sandbox.create(
     Create(tools: [javascript(), fs(backend: memory)], files: [("/work/seed", Array("21".utf8))]))
   #expect(memory["/seed"] == .some(Array("21".utf8)))
   let run = try await owner.js.exec(
@@ -327,7 +327,7 @@ final class MemoryBackend: Backend, @unchecked Sendable {
   #expect(try await owner.fs.readFile("seed", encoding: "utf8") == "outside")
   await #expect(throws: HostError.notFound) { try await owner.fs.readFile("missing") }
   let moved = MemoryBackend()
-  let repo = try Sandbox.create(Create(tools: [javascript(), fs(root: "/project", backend: moved)]))
+  let repo = try await Sandbox.create(Create(tools: [javascript(), fs(root: "/project", backend: moved)]))
   #expect(try repo.capabilities().cwd == "/project")
   try await repo.fs.writeFile("/project/out", "ok")
   #expect(moved["/out"] == .some(Array("ok".utf8)))
@@ -341,12 +341,12 @@ final class MemoryBackend: Backend, @unchecked Sendable {
   #expect(throws: HostError.invalidImage) { try Images.validate(damaged) }
   #expect(throws: HostError.invalidImage) { try Images.validate(Array(image.prefix(64))) }
   #expect(throws: HostError.limit) { try Images.build([], memoryBytes: 1 << 20) }
-  let sandbox = try Sandbox.create(Create(tools: [javascript(JavaScriptOptions(image: image))]))
+  let sandbox = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(image: image))]))
   #expect(try await sandbox.js.exec("text(2 * rate)").output == [.text("42")])
 }
 
 @Test func sessionsAndCellsStartFromAStoredSeed() async throws {
-  let sandbox = try Sandbox.create()
+  let sandbox = try await Sandbox.create()
   let session = try sandbox.js.session.create(
     SessionOptions(stored: ["currency": "EUR", "invoices": 41], maxChecks: 50))
   let turn = try await session.exec("store('invoices', load('invoices') + 1); text(load('currency'))")
@@ -365,7 +365,7 @@ final class MemoryBackend: Backend, @unchecked Sendable {
 }
 
 @Test func filesReturnCommitsRangesTypesAndCopies() async throws {
-  let sandbox = try Sandbox.createLite(Create(tools: [fs()], files: [("/work/a.txt", Array("0123456789".utf8))]))
+  let sandbox = try await Sandbox.createLite(Create(tools: [fs()], files: [("/work/a.txt", Array("0123456789".utf8))]))
   #expect(try await sandbox.fs.readFile("a.txt", offset: 2, length: 3) == Array("234".utf8))
   guard case .committed(let paths, let version) = try await sandbox.fs.writeFile("b.txt", "B") else {
     throw HostError.failed
@@ -395,7 +395,7 @@ final class MemoryBackend: Backend, @unchecked Sendable {
 struct Quote: Decodable, Sendable { let units: Int }
 
 @Test func actionsDecodeTheirInputAndInstallationChecksTools() async throws {
-  let sandbox = try Sandbox.create(
+  let sandbox = try await Sandbox.create(
     Create(tools: [
       javascript(),
       tool("market").action("price", schema: #"{"type":"object"}"#) { (_, quote: Quote) in
@@ -408,14 +408,14 @@ struct Quote: Decodable, Sendable { let units: Int }
     "text(await tools.market.price({ units: 'two' }).catch((e) => e.message.split(':')[0]))")
   #expect(rejected.output == [.text("Invalid input")])
   #expect(sandbox.id == nil)
-  let stored = try Sandbox.create(Create(store: try Store.memory(), id: "job"))
+  let stored = try await Sandbox.create(Create(store: try Store.memory(), id: "job"))
   #expect(stored.id == "job")
-  #expect(throws: HostError.unsupported) { try Sandbox.create(Create(tools: [tool("empty")])) }
-  #expect(throws: HostError.unsupported) {
-    try Sandbox.create(Create(tools: [tool("bad").action("a", schema: "{") { _, _ in .null }]))
+  await #expect(throws: HostError.unsupported) { try await Sandbox.create(Create(tools: [tool("empty")])) }
+  await #expect(throws: HostError.unsupported) {
+    try await Sandbox.create(Create(tools: [tool("bad").action("a", schema: "{") { _, _ in .null }]))
   }
-  #expect(throws: HostError.unsupported) {
-    try Sandbox.create(
+  await #expect(throws: HostError.unsupported) {
+    try await Sandbox.create(
       Create(tools: [tool("mixed").action("a") { _, _ in .null }.syncAction("b") { _ in .null }]))
   }
   #expect(Library.esnext.linked)
@@ -423,7 +423,7 @@ struct Quote: Decodable, Sendable { let units: Int }
 
 @Test func aCellKeepsTheStateNextReturnedAndRefusesABusySnapshot() async throws {
   let gate = Counter()
-  let sandbox = try Sandbox.create(
+  let sandbox = try await Sandbox.create(
     Create(tools: [
       javascript(),
       tool("slow").action("get") { _, _ in
@@ -448,9 +448,9 @@ struct Quote: Decodable, Sendable { let units: Int }
   _ = subscription
 }
 
-@Test func jsonKeepsKeyOrderAndJavaScriptNumbers() throws {
+@Test func jsonKeepsKeyOrderAndJavaScriptNumbers() async throws {
   // Unsorted keys and an exponent catch a sorted writer and Swift's `1e-07`.
-  let sandbox = try Sandbox.create()
+  let sandbox = try await Sandbox.create()
   let cell = try sandbox.js.spawn(
     "const v = await tools.lookup({z: 1, a: 2}); text(JSON.stringify(v))",
     SpawnOptions(deterministic: Deterministic(seed: 1, startedAt: 1_797_292_800_000)))
@@ -477,7 +477,7 @@ struct Quote: Decodable, Sendable { let units: Int }
 
 @Test func spawnSeedsStoredValuesAndBoundsNewWrites() async throws {
   // `z` before `y` catches a sorted `stored`, and 100 bytes cross the 64-byte room.
-  let sandbox = try Sandbox.create()
+  let sandbox = try await Sandbox.create()
   let cell = try sandbox.js.spawn(
     "store('z', load('b')); store('y', load('a')); text(JSON.stringify([load('b'), load('a')]))",
     SpawnOptions(stored: ["b": 1, "a": 2], storageBytes: 64))

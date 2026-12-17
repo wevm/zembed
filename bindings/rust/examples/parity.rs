@@ -47,6 +47,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if source.as_deref() == Some("--async-backend") {
         return async_backend(&mut out);
     }
+    if source.as_deref() == Some("--github") {
+        return github(&mut out);
+    }
     let sandbox = Sandbox::new()?;
     let slice = args.next();
     if source.as_deref() == Some("--sources") {
@@ -553,6 +556,7 @@ impl sandbox::files::backend::Backend for Later {
             Request::Remove(path) => (format!("remove {path}"), Err(Failure::NotFound)),
             Request::Rename(path, _) => (format!("rename {path}"), Err(Failure::NotFound)),
             Request::Version => ("version".into(), Ok(Reply::Version(None))),
+            Request::Fetch(url, _) => (format!("fetch {url}"), Err(Failure::Storage)),
         };
         drop(files);
         self.calls
@@ -570,6 +574,110 @@ impl sandbox::files::backend::Backend for Later {
             Poll::Pending
         })))
     }
+}
+
+// A GitHub repository at an async create, against replies written by hand from GitHub's REST
+// and raw APIs. Every answer lands later, as an async HTTP client's would.
+fn github(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::files::backend::{Answer, Reply, Repository};
+    use std::sync::{Arc, Mutex, PoisonError};
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let api = "https://api.github.com/repos/wevm/demo";
+    let raw = format!("https://raw.githubusercontent.com/wevm/demo/{commit}");
+    let blob = |path: &str, sha: &str, size: u32| serde_json::json!({ "mode": "100644", "path": path, "sha": sha, "size": size, "type": "blob" });
+    let tree = serde_json::json!({
+        "sha": "2".repeat(40),
+        "tree": [
+            blob("README.md", "45b983be36b73c0788dc9cbcb76cbb80fc7bb057", 3),
+            { "mode": "040000", "path": "src", "sha": "1".repeat(40), "type": "tree" },
+            blob("src/a.ts", "41715495f45f651e6cf7d38f58a3d512abcfa440", 19),
+        ],
+        "truncated": false,
+    });
+    let replies: Arc<std::collections::BTreeMap<String, Vec<u8>>> = Arc::new(
+        [
+            (format!("{api}/commits/main"), commit.as_bytes().to_vec()),
+            (
+                format!("{api}/git/trees/{commit}?recursive=1"),
+                tree.to_string().into_bytes(),
+            ),
+            (format!("{raw}/README.md"), b"hi\n".to_vec()),
+            (format!("{raw}/src/a.ts"), b"export const a = 1\n".to_vec()),
+        ]
+        .into(),
+    );
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let fetch = |asked: &Arc<Mutex<Vec<String>>>| {
+        let (asked, replies) = (Arc::clone(asked), Arc::clone(&replies));
+        move |url: &str, headers: &[(String, String)]| {
+            let auth = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"));
+            let entry = auth.map_or_else(|| url.to_owned(), |(_, value)| format!("{url} {value}"));
+            asked
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(entry);
+            let reply = replies.get(url).map_or_else(
+                || Reply::Response(404, b"Not Found".to_vec()),
+                |body| Reply::Response(200, body.clone()),
+            );
+            Answer::Later(Box::pin(async move { Ok(reply) }))
+        }
+    };
+    let mount = |path: &str, repository: Repository| -> sandbox::Tool {
+        sandbox::FsOptions {
+            mounts: vec![(
+                path.into(),
+                Arc::new(zembed::backends::github(repository, fetch(&asked))),
+            )],
+            ..Default::default()
+        }
+        .into()
+    };
+    let repo = Repository {
+        owner: "wevm".into(),
+        repo: "demo".into(),
+        reference: "main".into(),
+        preload: vec!["*.md".into()],
+        ..Default::default()
+    };
+    let sandbox = block(Sandbox::create_async(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![mount("/repo", repo)],
+        ..Default::default()
+    }))?;
+    let readme = block(sandbox.fs.read_file_utf8(b"README.md"))?;
+    let a = block(sandbox.fs.read_file_utf8(b"src/a.ts"))?;
+    let version = block(sandbox.fs.changes("/repo"))?
+        .version
+        .unwrap_or_default();
+    let gone = Repository {
+        owner: "wevm".into(),
+        repo: "gone".into(),
+        token: Some("t0k".into()),
+        ..Default::default()
+    };
+    let refused = block(Sandbox::create_async(sandbox::Create {
+        tools: vec![mount("/gone", gone)],
+        ..Default::default()
+    }));
+    let code = match refused {
+        Err(sandbox::HostError::NotFound) => "not-found",
+        Err(_) => "other",
+        Ok(_) => "none",
+    };
+    let log = asked
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .join(",");
+    let line = format!(
+        "readme:{}|a:{}|version:{version}|gone:{code}|asked:{log}",
+        readme.trim(),
+        a.trim()
+    );
+    out.write_all(line.as_bytes())?;
+    Ok(())
 }
 
 fn async_backend(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {

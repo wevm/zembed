@@ -62,7 +62,7 @@ assert_eq!(result.stdout, "2\n");
 
 ```swift
 // Run a pipeline on the private files.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(tools: [sh()], files: [
     ("/work/app.log", Array("ok\nERROR disk\nok\nERROR net\n".utf8))
   ]))

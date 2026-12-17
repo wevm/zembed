@@ -44,7 +44,10 @@
     },
     // Calls to a host fs backend (`Backend` in src/files/volume.zig).
     // `Version` asks for the revision the backend serves. `NotFound` means it names none.
-    .backend_ops = .{ "Read", "Write", "List", "Stat", "Mkdir", "Remove", "Rename", "Version" },
+    // `Fetch` asks a GitHub mount's host for one GET: the path holds the URL and the argument
+    // the headers, one `Name: value` line each. The reply holds the status as a little-endian
+    // u16, then the body.
+    .backend_ops = .{ "Read", "Write", "List", "Stat", "Mkdir", "Remove", "Rename", "Version", "Fetch" },
     // Replies of a host fs backend (`Failure` in src/files/volume.zig). Code 0 succeeds.
     // `Pending` means the host awaits the answer, and the core retries the operation later.
     .backend_failures = .{

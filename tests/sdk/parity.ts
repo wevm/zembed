@@ -6,6 +6,7 @@
 import * as assert from 'node:assert/strict'
 import * as child from 'node:child_process'
 import { Image, Sandbox, type State } from '../../bindings/ts/dist/index.js'
+import { github } from '../../bindings/ts/dist/backends/index.js'
 import { memory } from '../../bindings/ts/dist/stores/index.js'
 import { fs, javascript, network, python, tool } from '../../bindings/ts/dist/tools/index.js'
 
@@ -525,6 +526,58 @@ process.stdout.write(`Differential (${count}): session grants and two action bud
       path,
     )
   process.stdout.write(`Differential (${count}): a backend that answers later.\n`)
+}
+
+// A GitHub repository pins its commit, loads its tree and preloads at an async create in every
+// SDK, through the same requests in the same order. The replies are written by hand from
+// GitHub's REST and raw APIs, with blob SHAs from `git hash-object`.
+{
+  const commit = '0123456789abcdef0123456789abcdef01234567'
+  const api = 'https://api.github.com/repos/wevm/demo'
+  const raw = `https://raw.githubusercontent.com/wevm/demo/${commit}`
+  const blob = (path: string, sha: string, size: number) =>
+    ({ mode: '100644', path, sha, size, type: 'blob' })
+  const replies: Record<string, string> = {
+    [`${api}/commits/main`]: commit,
+    [`${api}/git/trees/${commit}?recursive=1`]: JSON.stringify({
+      sha: '2'.repeat(40),
+      tree: [
+        blob('README.md', '45b983be36b73c0788dc9cbcb76cbb80fc7bb057', 3),
+        { mode: '040000', path: 'src', sha: '1'.repeat(40), type: 'tree' },
+        blob('src/a.ts', '41715495f45f651e6cf7d38f58a3d512abcfa440', 19),
+      ],
+      truncated: false,
+    }),
+    [`${raw}/README.md`]: 'hi\n',
+    [`${raw}/src/a.ts`]: 'export const a = 1\n',
+  }
+  const asked: string[] = []
+  const fetch = async (url: string | URL | Request, init?: RequestInit) => {
+    const auth = new Headers(init?.headers).get('authorization')
+    asked.push(auth ? `${String(url)} ${auth}` : String(url))
+    const body = replies[String(url)]
+    return new Response(body ?? 'Not Found', { status: body === undefined ? 404 : 200 })
+  }
+  const repo = github({ fetch, owner: 'wevm', preload: ['*.md'], ref: 'main', repo: 'demo' })
+  await using box = await Sandbox.create({ cwd: '/repo', tools: [fs({ mounts: { '/repo': repo } })] })
+  const readme = (await box.fs.readFile('README.md', 'utf8')).trim()
+  const a = (await box.fs.readFile('src/a.ts', 'utf8')).trim()
+  const version = (await box.fs.changes('/repo')).version
+  const gone = await Sandbox.create({
+    tools: [fs({ mounts: { '/gone': github({ fetch, owner: 'wevm', repo: 'gone', token: 't0k' }) } })],
+  }).then(
+    () => 'none',
+    (error: { code: string }) => error.code,
+  )
+  const line = `readme:${readme}|a:${a}|version:${version}|gone:${gone}|asked:${asked.join(',')}`
+  assert.match(line, /^readme:hi\|a:export const a = 1\|version:0123/)
+  for (const path of [rust, ...(swift ? [swift] : [])])
+    assert.equal(
+      child.execFileSync(path, ['--github'], { encoding: 'utf8', input: '' }),
+      line,
+      path,
+    )
+  process.stdout.write(`Differential (${count}): a GitHub repository at an async create.\n`)
 }
 
 // A fresh run takes context and bytes, and its messages reach only the event hook.

@@ -127,6 +127,8 @@ const Box = struct {
     /// The host's file storage, one per backend, in the arena. Each keeps a pending call's
     /// answers on the heap.
     remotes: std.ArrayList(*backend.Remote) = .empty,
+    /// The GitHub repositories the core serves, each fetching through one of `remotes`.
+    repos: std.ArrayList(*sdk.github.GitHub) = .empty,
     /// Live view handles. Each holds the box until released.
     views: u32 = 0,
     released: bool = false,
@@ -302,6 +304,23 @@ export fn zembed_sandbox_open(options: Str, host: ?*const Host, store: ?*sdk.San
 // The host's file storage at one index, which the volume borrows while the box lives.
 fn remoteOf(owner: *anyopaque, place: u32) wire.BackendError!sdk.Sandbox.Filesystem.Backend {
     const box: *Box = @ptrCast(@alignCast(owner));
+    const remote = try remoteAt(box, place);
+    return remote.backend();
+}
+
+// A GitHub repository the core serves at one index. Its host only fetches.
+fn githubOf(owner: *anyopaque, place: u32, options: sdk.github.Options) wire.BackendError!sdk.Sandbox.Filesystem.Backend {
+    const box: *Box = @ptrCast(@alignCast(owner));
+    const remote = try remoteAt(box, place);
+    const arena = box.arena.allocator();
+    try box.repos.ensureUnusedCapacity(arena, 1);
+    const repo = try arena.create(sdk.github.GitHub);
+    repo.* = try sdk.github.GitHub.init(gpa, options, remote.fetcher());
+    box.repos.appendAssumeCapacity(repo);
+    return repo.backend();
+}
+
+fn remoteAt(box: *Box, place: u32) wire.BackendError!*backend.Remote {
     const call = box.host.backend orelse return error.Unsupported;
     if (place >= 1 << 24) return error.Unsupported;
     const arena = box.arena.allocator();
@@ -309,11 +328,12 @@ fn remoteOf(owner: *anyopaque, place: u32) wire.BackendError!sdk.Sandbox.Filesys
     const remote = try arena.create(backend.Remote);
     remote.* = .{ .gpa = gpa, .context = box.host.context, .call = call, .index = place };
     box.remotes.appendAssumeCapacity(remote);
-    return remote.backend();
+    return remote;
 }
 
-// Frees the arena and the answers each remote still holds.
+// Frees the arena, the answers each remote still holds and each repository's blobs.
 fn dropArena(box: *Box) void {
+    for (box.repos.items) |repo| repo.deinit();
     for (box.remotes.items) |remote| remote.deinit();
     box.arena.deinit();
 }
@@ -326,6 +346,7 @@ fn create(box: *Box, text: []const u8, store: ?*sdk.Sandbox.Store) !Sandbox {
         .send = unreachableSend,
         .on_event = sessionEvent,
         .backend = if (box.host.backend != null) remoteOf else null,
+        .github = if (box.host.backend != null) githubOf else null,
     });
     var options = parsed.create;
     options.store = store;

@@ -95,7 +95,7 @@ assert_eq!(
 ```swift
 // Write the report, then try to write notes beside it.
 // [!code highlight:4]
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     permissions: Permissions(
       read: ["/work"], write: ["/work/report.txt"])))
@@ -192,7 +192,7 @@ assert!(matches!(
 
 ```swift
 // Keep one host on a view. `send` wraps an HTTP client.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     tools: [network(send)],
     permissions: Permissions(

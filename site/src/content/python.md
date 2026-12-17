@@ -74,7 +74,7 @@ assert_eq!(result.stdout, "4.0\n");
 
 ```swift
 // Total an order on the private files.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(tools: [fs(), python()], files: [
     ("/work/order.csv", Array("apple,3,0.5\npear,2,1.25\n".utf8))
   ]))

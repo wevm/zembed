@@ -90,7 +90,7 @@ assert_eq!(
 
 ```swift
 // Import the granted tools by name in a script.
-let sandbox = try Sandbox.with(
+let sandbox = try await Sandbox.with(
   tool("market").action("price") { _, _ in 21 })
 
 // [!code highlight:7]

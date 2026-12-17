@@ -9,7 +9,7 @@ let source = """
   text(ok ? `ship ${version} ${id}` : 'hold')
   """
 let seeded = Deterministic(seed: 7, startedAt: 1_797_292_800_000)
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 
 // The first process answers `version`, stores the answers and stops.
 let first = try sandbox.js.spawn(source, SpawnOptions(deterministic: seeded))

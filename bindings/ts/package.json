@@ -45,6 +45,7 @@
     "./lite": "./src/lite/index.ts",
     "./tools": "./src/tools/index.ts",
     "./stores": "./src/stores/index.ts",
+    "./backends": "./src/backends/index.ts",
     "./zembed-core.wasm": "./src/internal/zembed-core.wasm",
     "./zembed-core-intl.wasm": "./src/internal/zembed-core-intl.wasm",
     "./zembed-core-intl-sh.wasm": "./src/internal/zembed-core-intl-sh.wasm",

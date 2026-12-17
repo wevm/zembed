@@ -1,7 +1,7 @@
 // Save a waiting turn and carry its answer into the next module.
 import Zembed
 
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 let checkpoint = try {
   let session = try sandbox.js.session.create()
   let turn = try session.spawn("const count = await tools.count()")

@@ -180,6 +180,10 @@ pub const Backend = struct {
     /// Called after every volume call, with whether the call ended with `Pending`. A backend
     /// that can pend keeps the call's answers until a call ends otherwise.
     attempt: ?*const fn (?*anyopaque, bool) void = null,
+    /// Loads what the backend serves synchronously afterwards, such as a repository's file
+    /// list. `Files.prepare` calls it, and a backend that waits on its host fails with
+    /// `Pending` until its answers land. A repeat call after success does nothing.
+    prepare: ?*const fn (?*anyopaque) Failure!void = null,
 };
 /// One backend at a canonical absolute guest path other than `/`.
 pub const Mount = struct { path: Bytes, backend: Backend };
@@ -251,7 +255,9 @@ fn component(pattern: Bytes, name: Bytes, fuel: *u32) Error!bool {
     return std.mem.allEqual(u8, pattern[p..], '*');
 }
 
-fn glob(pattern: Bytes, name: Bytes, fuel: *u32) Error!bool {
+/// Whether `name` matches `pattern`, where `*` and `?` stay within a component and a whole
+/// `**` spans components. Each step spends one unit of `fuel`, and none left fails with `Limit`.
+pub fn glob(pattern: Bytes, name: Bytes, fuel: *u32) Error!bool {
     var parts = std.mem.splitScalar(u8, pattern, '/');
     var names = std.mem.splitScalar(u8, name, '/');
     var star: ?@TypeOf(parts) = null;

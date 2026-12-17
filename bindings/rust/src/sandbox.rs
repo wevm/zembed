@@ -639,6 +639,8 @@ struct Installed {
     sync: BTreeMap<String, SyncHandler>,
     /// The fs tool's `backend`, or its mounts in order.
     backends: Vec<Arc<dyn files::backend::Backend>>,
+    /// Whether a backend is a GitHub repository, which an async create prepares.
+    repositories: bool,
     network: Option<crate::net::Transport>,
 }
 
@@ -648,6 +650,7 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
         actions: BTreeMap::new(),
         sync: BTreeMap::new(),
         backends: Vec::new(),
+        repositories: false,
         network: None,
     };
     for Tool(tool) in tools {
@@ -708,11 +711,37 @@ fn install(tools: Vec<Tool>) -> Result<Installed, HostError> {
                     .filter(|(_, backend)| backend.read_only())
                     .map(|(place, _)| place)
                     .collect();
+                // The core serves each repository itself, and the host only fetches for it.
+                let github: Vec<Value> = given
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(place, backend)| {
+                        let found = backend.repository()?;
+                        let reference = if found.reference.is_empty() {
+                            "HEAD".to_owned()
+                        } else {
+                            found.reference
+                        };
+                        let mut entry = serde_json::json!({
+                            "place": place,
+                            "owner": found.owner,
+                            "repo": found.repo,
+                            "ref": reference,
+                            "preload": found.preload,
+                        });
+                        if let Some(token) = found.token {
+                            crate::set(&mut entry, "token", token);
+                        }
+                        Some(entry)
+                    })
+                    .collect();
+                out.repositories |= !github.is_empty();
                 let mut fields = serde_json::json!({
                     "type": "fs",
                     "backend": backend,
                     "mounts": paths,
                     "readOnly": read_only,
+                    "github": github,
                 });
                 out.backends.extend(given);
                 if let Some(root) = options.root {
@@ -929,8 +958,58 @@ impl Sandbox {
         Self::install(options, true, true)
     }
 
+    /// [`Self::create`], then prepare each GitHub repository: pin its commit, load its file
+    /// list and load its preloaded files, awaiting a backend that answers later.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Self::create`] and the repository's refusal, such as
+    /// [`HostError::NotFound`] for a missing repository.
+    pub async fn create_async(options: Create) -> Result<Self, HostError> {
+        Self::prepared(options, false, false).await
+    }
+
+    /// [`Self::restore`], then prepare each GitHub repository as [`Self::create_async`] does.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Self::restore`] and [`Self::create_async`].
+    pub async fn restore_async(options: Create) -> Result<Self, HostError> {
+        Self::prepared(options, true, false).await
+    }
+
+    /// [`Self::create_lite`], then prepare each GitHub repository as [`Self::create_async`]
+    /// does.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Self::create_lite`] and [`Self::create_async`].
+    pub async fn create_lite_async(options: Create) -> Result<Self, HostError> {
+        Self::prepared(options, false, true).await
+    }
+
+    /// [`Self::restore_lite`], then prepare each GitHub repository as
+    /// [`Self::create_async`] does.
+    ///
+    /// # Errors
+    /// Returns the errors of [`Self::restore_lite`] and [`Self::create_async`].
+    pub async fn restore_lite_async(options: Create) -> Result<Self, HostError> {
+        Self::prepared(options, true, true).await
+    }
+
+    // A synchronous open already prepared every repository whose backend answers at once.
+    async fn prepared(options: Create, restore: bool, lite: bool) -> Result<Self, HostError> {
+        let (sandbox, repositories) = Self::open(options, restore, lite)?;
+        if repositories {
+            sandbox.fs.prepare().await?;
+        }
+        Ok(sandbox)
+    }
+
     fn install(options: Create, restore: bool, lite: bool) -> Result<Self, HostError> {
+        Self::open(options, restore, lite).map(|(sandbox, _)| sandbox)
+    }
+
+    fn open(options: Create, restore: bool, lite: bool) -> Result<(Self, bool), HostError> {
         let installed = install(options.tools)?;
+        let repositories = installed.repositories;
         let mut json = serde_json::json!({
             "tools": installed.tools,
             "files": options.files.iter().map(|(path, data)| {
@@ -965,10 +1044,11 @@ impl Sandbox {
             network: installed.network,
         });
         let view = View::new(Handle::owner(&owner), shared);
-        Ok(Self {
+        let sandbox = Self {
             id: view.handle.id(),
             js: JavaScript { view },
-        })
+        };
+        Ok((sandbox, repositories))
     }
 
     /// The owner's network receipts of named runs. Only the owner holds them.

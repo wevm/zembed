@@ -89,6 +89,9 @@ public protocol Backend: Sendable {
   var isReadOnly: Bool { get }
   /// The revision the backend serves, such as a commit. `Files.changes` reports it.
   var version: String? { get }
+  /// A GitHub repository the sandbox serves itself, as `GitHub` reports. The sandbox then
+  /// sends the backend only `BackendRequest.fetch` and keeps the backend read-only.
+  var repository: Repository? { get }
 }
 
 extension Backend {
@@ -98,6 +101,62 @@ extension Backend {
   public func rename(_ path: String, to target: String) throws { throw BackendError.denied }
   public var isReadOnly: Bool { false }
   public var version: String? { nil }
+  public var repository: Repository? { nil }
+}
+
+/// A GitHub repository at one ref, which the sandbox serves itself. An async create pins the
+/// ref's commit and loads the file list, then each file loads on its first read from the
+/// pinned commit and is checked against its blob SHA.
+public struct Repository: Sendable, Equatable {
+  /// The account or organization.
+  public var owner: String
+  /// The repository's name.
+  public var repo: String
+  /// A branch, tag or commit. `HEAD` names the default branch.
+  public var ref: String
+  /// A token sent as `Authorization: Bearer`.
+  public var token: String?
+  /// Globs relative to the repository root whose files load while the sandbox prepares.
+  public var preload: [String]
+
+  public init(owner: String, repo: String, ref: String = "HEAD", token: String? = nil, preload: [String] = []) {
+    self.owner = owner
+    self.repo = repo
+    self.ref = ref
+    self.token = token
+    self.preload = preload
+  }
+}
+
+/// A GitHub repository for `fs`, read-only. `fetch` sends each GET with its headers and returns
+/// the status and body. It defaults to `URLSession.shared`.
+public struct GitHub: AsyncBackend {
+  public typealias Fetch = @Sendable (_ url: String, _ headers: [String: String]) async throws -> (UInt16, [UInt8])
+
+  public let repository: Repository?
+  private let fetch: Fetch
+
+  public init(_ repository: Repository, fetch: Fetch? = nil) {
+    self.repository = repository
+    self.fetch = fetch ?? GitHub.session
+  }
+
+  public var isReadOnly: Bool { true }
+
+  public func load(_ request: BackendRequest) async throws -> BackendReply {
+    guard case .fetch(let url, let headers) = request else { throw BackendError.storage }
+    let (status, body) = try await fetch(url, headers)
+    return .response(status: status, body: body)
+  }
+
+  private static let session: Fetch = { url, headers in
+    guard let address = URL(string: url) else { throw BackendError.storage }
+    var request = URLRequest(url: address)
+    for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
+    let (data, response) = try await URLSession.shared.data(for: request)
+    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+    return (UInt16(clamping: status), Array(data))
+  }
 }
 
 /// A read-only mount's edits, from `Files.changes` or for `Files.apply`. Paths are absolute
@@ -133,6 +192,8 @@ public enum BackendRequest: Sendable, Equatable {
   case remove(String)
   case rename(String, to: String)
   case version
+  /// One GET for a `Backend.repository`: the URL and its headers.
+  case fetch(String, headers: [String: String])
 }
 
 /// A backend's answer to one `BackendRequest`, of the kind the request names.
@@ -147,6 +208,8 @@ public enum BackendReply: Sendable, Equatable {
   case version(String?)
   /// A change took effect.
   case done
+  /// The HTTP status and body, for `fetch`.
+  case response(status: UInt16, body: [UInt8])
 }
 
 /// A backend whose storage needs a wait, such as a network call. The sandbox awaits each
@@ -185,6 +248,15 @@ func serve(
     guard let target = String(bytes: arg, encoding: .utf8) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
     request = .rename(path, to: target)
   case UInt32(ZEMBED_BACKEND_OP_VERSION): request = .version
+  // The argument holds one `Name: value` header per line.
+  case UInt32(ZEMBED_BACKEND_OP_FETCH):
+    guard let text = String(bytes: arg, encoding: .utf8) else { return UInt32(ZEMBED_BACKEND_STORAGE) }
+    var headers: [String: String] = [:]
+    for line in text.split(separator: "\n") {
+      guard let colon = line.firstIndex(of: ":") else { continue }
+      headers[String(line[..<colon])] = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+    }
+    request = .fetch(path, headers: headers)
   default: return UInt32(ZEMBED_BACKEND_STORAGE)
   }
   if let remote = backend as? any AsyncBackend {
@@ -210,6 +282,7 @@ func answer(_ backend: any Backend, _ request: BackendRequest) throws -> Backend
   case .remove(let path): try backend.remove(path)
   case .rename(let path, let target): try backend.rename(path, to: target)
   case .version: return .version(backend.version)
+  case .fetch: throw BackendError.storage
   }
   return .done
 }
@@ -238,6 +311,11 @@ func encode(_ op: UInt32, _ result: Result<BackendReply, any Error>) -> (UInt32,
     var out: [UInt8] = [stat.kind == .directory ? 1 : 0]
     withUnsafeBytes(of: stat.size.littleEndian) { out += $0 }
     return (ok, out)
+  // A response is its status, two bytes little-endian, then its body.
+  case (UInt32(ZEMBED_BACKEND_OP_FETCH), .response(let status, let body)):
+    var out: [UInt8] = []
+    withUnsafeBytes(of: status.littleEndian) { out += $0 }
+    return (ok, out + body)
   case (UInt32(ZEMBED_BACKEND_OP_VERSION), .version(nil)): return (UInt32(ZEMBED_BACKEND_NOT_FOUND), [])
   case (UInt32(ZEMBED_BACKEND_OP_VERSION), .version(let version?)): return (ok, Array(version.utf8))
   case (UInt32(ZEMBED_BACKEND_OP_WRITE), .done), (UInt32(ZEMBED_BACKEND_OP_MKDIR), .done),

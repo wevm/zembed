@@ -95,10 +95,10 @@ final class Memory: Backend, @unchecked Sendable {
 @Test func mountsRouteEachPathToItsLongestMatch() async throws {
   let app = Memory(["/a.ts": "A"])
   let docs = Memory()
-  #expect(throws: HostError.unsupported) {
-    try Sandbox.create(Create(store: try Store.memory(), tools: [fs(mounts: ["/repo": app])]))
+  await #expect(throws: HostError.unsupported) {
+    try await Sandbox.create(Create(store: try Store.memory(), tools: [fs(mounts: ["/repo": app])]))
   }
-  let sandbox = try Sandbox.create(
+  let sandbox = try await Sandbox.create(
     Create(tools: [javascript(), fs(mounts: ["/repos/app": app, "/repos/app/docs": docs])], cwd: "/repos/app"))
   #expect(try await sandbox.fs.readFile("a.ts", encoding: "utf8") == "A")
   try await sandbox.fs.writeFile("docs/guide.md", "D")
@@ -146,6 +146,7 @@ final class Remote: AsyncBackend, @unchecked Sendable {
     case .remove(let path): call = "remove \(path)"
     case .rename(let path, _): call = "rename \(path)"
     case .version: call = "version"
+    case .fetch(let url, _): call = "fetch \(url)"
     }
     lock.withLock { log.append(call) }
     try await Task.sleep(nanoseconds: 1_000_000)
@@ -159,6 +160,7 @@ final class Remote: AsyncBackend, @unchecked Sendable {
     case .remove(let path): try files.remove(path)
     case .rename(let path, let target): try files.rename(path, to: target)
     case .version: return .version(nil)
+    case .fetch: throw BackendError.storage
     }
     return .done
   }
@@ -167,7 +169,7 @@ final class Remote: AsyncBackend, @unchecked Sendable {
 @Test func asyncBackendsRunEachCallOnce() async throws {
   let remote = Remote(Memory(["/a.ts": "A", "/c.ts": "C", "/d.ts": "D"]))
   let node = Library.node.linked
-  let sandbox = try Sandbox.create(
+  let sandbox = try await Sandbox.create(
     Create(tools: [javascript(JavaScriptOptions(lib: node ? [.node] : [])), fs(mounts: ["/repo": remote])], cwd: "/repo"))
   #expect(try await sandbox.fs.readFile("a.ts", encoding: "utf8") == "A")
   remote.clear()
@@ -199,7 +201,7 @@ final class Remote: AsyncBackend, @unchecked Sendable {
 
 @Test func readOnlyMountsKeepEditsInThePrivateTree() async throws {
   let repo = Memory(["/a.ts": "A", "/old.ts": "O", "/docs/guide.md": "G"], readOnly: true, version: "c0ffee")
-  let sandbox = try Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
+  let sandbox = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
   try await sandbox.fs.writeFile("a.ts", "B")
   try await sandbox.fs.rm("old.ts")
   try await sandbox.fs.mkdir("new")
@@ -220,7 +222,7 @@ final class Remote: AsyncBackend, @unchecked Sendable {
   await #expect(throws: HostError.notFound) { try await sandbox.fs.changes("/work") }
 
   // Another sandbox over the same backend reaches the same view by applying the edits.
-  let copy = try Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])]))
+  let copy = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])]))
   try await copy.fs.apply("/repo", changes)
   #expect(try await copy.fs.readdir("/repo/docs") == [])
   #expect(try await copy.fs.readFile("/repo/new/guide.md", encoding: "utf8") == "G")
@@ -234,13 +236,74 @@ final class Remote: AsyncBackend, @unchecked Sendable {
   let store = try Store.memory()
   let options = Create(store: store, tools: [fs(mounts: ["/repo": repo])])
   do {
-    let first = try Sandbox.create(options)
+    let first = try await Sandbox.create(options)
     try await first.fs.writeFile("/repo/a.ts", "kept")
     try await first.fs.rm("/repo/old.ts")
     first.close()
   }
-  let next = try Sandbox.restore(options)
+  let next = try await Sandbox.restore(options)
   #expect(try await next.fs.readFile("/repo/a.ts", encoding: "utf8") == "kept")
   await #expect(throws: HostError.notFound) { try await next.fs.access("/repo/old.ts") }
   #expect(repo.text("/a.ts") == "A")
+}
+
+/// Replies written by hand from GitHub's REST and raw APIs, and every request with its
+/// authorization. Each blob SHA is `printf <bytes> | git hash-object --stdin`.
+final class RecordedGitHub: @unchecked Sendable {
+  static let commit = "0123456789abcdef0123456789abcdef01234567"
+  static let api = "https://api.github.com/repos/wevm/demo"
+  static let raw = "https://raw.githubusercontent.com/wevm/demo/\(commit)"
+  private let lock = NSLock()
+  private var log: [(url: String, auth: String?)] = []
+  private let replies: [String: [UInt8]] = {
+    let tree = """
+      {"sha":"\(String(repeating: "2", count: 40))","truncated":false,"tree":[\
+      {"mode":"100644","path":"README.md","sha":"45b983be36b73c0788dc9cbcb76cbb80fc7bb057","size":3,"type":"blob"},\
+      {"mode":"040000","path":"src","sha":"\(String(repeating: "1", count: 40))","type":"tree"},\
+      {"mode":"100644","path":"src/a.ts","sha":"41715495f45f651e6cf7d38f58a3d512abcfa440","size":19,"type":"blob"}]}
+      """
+    return [
+      "\(api)/commits/main": Array(commit.utf8),
+      "\(api)/git/trees/\(commit)?recursive=1": Array(tree.utf8),
+      "\(raw)/README.md": Array("hi\n".utf8),
+      "\(raw)/src/a.ts": Array("export const a = 1\n".utf8),
+    ]
+  }()
+
+  var urls: [String] { lock.withLock { log.map(\.url) } }
+  var auths: [String?] { lock.withLock { log.map(\.auth) } }
+
+  func fetch(_ url: String, _ headers: [String: String]) async throws -> (UInt16, [UInt8]) {
+    lock.withLock { log.append((url, headers["Authorization"])) }
+    try await Task.sleep(nanoseconds: 1_000_000)
+    return replies[url].map { (200, $0) } ?? (404, Array("Not Found".utf8))
+  }
+}
+
+@Test func githubRepositoriesPinAndPreloadAtAnAsyncCreate() async throws {
+  let recorded = RecordedGitHub()
+  let repo = GitHub(
+    Repository(owner: "wevm", repo: "demo", ref: "main", preload: ["*.md"]), fetch: recorded.fetch)
+  let sandbox = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
+  // Create pinned the commit, loaded the tree, and preloaded the README.
+  let (api, raw, commit) = (RecordedGitHub.api, RecordedGitHub.raw, RecordedGitHub.commit)
+  #expect(recorded.urls == ["\(api)/commits/main", "\(api)/git/trees/\(commit)?recursive=1", "\(raw)/README.md"])
+  #expect(try await sandbox.fs.readdir(".") == ["README.md", "src"])
+  #expect(try await sandbox.fs.readFile("README.md", encoding: "utf8") == "hi\n")
+  #expect(try await sandbox.fs.readFile("src/a.ts", encoding: "utf8") == "export const a = 1\n")
+  #expect(try await sandbox.fs.readFile("src/a.ts", encoding: "utf8") == "export const a = 1\n")
+  #expect(recorded.urls.count == 4)
+  try await sandbox.fs.writeFile("README.md", "edited")
+  let changes = try await sandbox.fs.changes("/repo")
+  #expect(changes.version == commit)
+  #expect(changes.files == ["/README.md": Array("edited".utf8)])
+
+  // A missing repository fails create, and a token travels as a bearer header.
+  let missing = RecordedGitHub()
+  let gone = GitHub(Repository(owner: "wevm", repo: "gone", token: "t0k"), fetch: missing.fetch)
+  await #expect(throws: HostError.notFound) {
+    try await Sandbox.create(Create(tools: [fs(mounts: ["/gone": gone])]))
+  }
+  #expect(missing.urls == ["https://api.github.com/repos/wevm/gone/commits/HEAD"])
+  #expect(missing.auths == ["Bearer t0k"])
 }

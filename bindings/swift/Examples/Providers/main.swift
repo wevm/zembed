@@ -3,7 +3,7 @@
 import Zembed
 
 // These fixed values suit replay, not cryptographic use.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     tools: [javascript()],
     clock: Clock(wall: { 1_700_000_000_000 }, monotonic: { 42 }),

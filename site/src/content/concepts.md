@@ -85,7 +85,7 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // Each option maps to one term above.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     permissions: Permissions(read: ["/work"], write: ["/work/out"]),
     fuel: 1_000_000))

@@ -118,7 +118,7 @@ assert_eq!(
 
 ```swift
 // Parse the input before the handler uses it.
-let sandbox = try Sandbox.with(
+let sandbox = try await Sandbox.with(
   tool("market").action("quote") { _, input in
     // [!code highlight:3]
     guard let units = input.number else {
@@ -251,7 +251,7 @@ assert_eq!(bundle, zembed::json!(42));
 
 ```swift
 // Run a nested script through the invocation's view, not the owner.
-let sandbox = try Sandbox.with(
+let sandbox = try await Sandbox.with(
   tool("market")
     .action("price") { _, _ in 21 }
     .action("bundle") { call, _ in
@@ -379,7 +379,7 @@ final class Ledger: @unchecked Sendable {
   }
 }
 let entries = Ledger()
-let sandbox = try Sandbox.with(
+let sandbox = try await Sandbox.with(
   // [!code highlight:3]
   tool("ledger").syncAction("record") { item in
     .number(Double(entries.record(item.string ?? "")))
@@ -473,7 +473,7 @@ println!("{}", sandbox.declarations()?); // [!code highlight]
 
 ```swift
 // Declare the market tool from its schema and description.
-let sandbox = try Sandbox.createLite(
+let sandbox = try await Sandbox.createLite(
   Create(tools: [
     tool("market").action(
       "quote",

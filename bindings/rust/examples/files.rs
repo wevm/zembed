@@ -42,6 +42,49 @@ async fn run() -> Result<(), sandbox::HostError> {
     );
     let link = sandbox.fs.lstat(b"latest").await?;
     assert_eq!(link.kind, sandbox::files::FileType::Symlink);
+    github().await
+}
+
+// A GitHub mount pins its tree and preloads at an async create. A harness routes its requests,
+// as this fetch does with a one-file repository whose blob SHA is from `git hash-object`.
+async fn github() -> Result<(), sandbox::HostError> {
+    use sandbox::files::backend::{Answer, Reply, Repository};
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let repo = zembed::backends::github(
+        Repository {
+            owner: "wevm".into(),
+            repo: "demo".into(),
+            reference: commit.into(),
+            preload: vec!["*.md".into()],
+            ..Default::default()
+        },
+        |url, _| {
+            let body: &[u8] = if url.ends_with("?recursive=1") {
+                br#"{"truncated":false,"tree":[{"path":"README.md","type":"blob",
+                    "sha":"45b983be36b73c0788dc9cbcb76cbb80fc7bb057","size":3}]}"#
+            } else if url.ends_with("/README.md") {
+                b"hi\n"
+            } else {
+                return Answer::Now(Ok(Reply::Response(404, Vec::new())));
+            };
+            Answer::Now(Ok(Reply::Response(200, body.to_vec())))
+        },
+    );
+    let sandbox = Sandbox::create_lite_async(sandbox::Create::default().tools(vec![
+        sandbox::FsOptions {
+            mounts: vec![("/repo".into(), Arc::new(repo))],
+            ..Default::default()
+        }
+        .into(),
+    ]))
+    .await?;
+    assert_eq!(sandbox.fs.read_file_utf8(b"/repo/README.md").await?, "hi\n");
+    sandbox
+        .fs
+        .write_file(b"/repo/README.md", b"edited", sandbox::files::Mode::Upsert)
+        .await?;
+    let changes = sandbox.fs.changes("/repo").await?;
+    assert_eq!(changes.version.as_deref(), Some(commit));
     Ok(())
 }
 

@@ -98,7 +98,7 @@ assert_eq!(
 
 ```swift
 // Replay the recorded time and draw, then stamp a receipt.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     // [!code highlight]
     clock: Clock(wall: { 1_767_225_600_000 }, monotonic: { 0 }),

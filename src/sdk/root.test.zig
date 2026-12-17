@@ -18,6 +18,7 @@ const expectExecError = host.expectExecError;
 // The build compiles one binary from this root. Each test file sits beside its module.
 test {
     _ = @import("guest_files.test.zig");
+    _ = @import("github.test.zig");
     _ = @import("stores.test.zig");
     _ = @import("sqlite.test.zig");
 }

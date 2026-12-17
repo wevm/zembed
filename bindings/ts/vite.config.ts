@@ -25,6 +25,7 @@ export default defineConfig({
       'zembed/lite': Path.resolve(import.meta.dirname, 'src/lite/index.ts'),
       'zembed/tools': Path.resolve(import.meta.dirname, 'src/tools/index.ts'),
       'zembed/stores': Path.resolve(import.meta.dirname, 'src/stores/index.ts'),
+      'zembed/backends': Path.resolve(import.meta.dirname, 'src/backends/index.ts'),
       zembed: Path.resolve(import.meta.dirname, 'src/index.ts'),
     },
     coverage: {

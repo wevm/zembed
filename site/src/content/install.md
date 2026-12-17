@@ -79,7 +79,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
 // Run one script as top-level code in main.swift.
 import Zembed
 
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 
 // [!code highlight:2]
 let result = try await sandbox.js.exec(

@@ -16,6 +16,7 @@ pub fn main(init: std.process.Init) !void {
     try checkRoot(init);
     try checkMounts(init);
     try checkOverlay(init);
+    try checkGitHub(init);
     try checkReserved(init);
     try checkReplacement(init);
     try checkMetadata(init);
@@ -523,4 +524,49 @@ fn checkReplacement(init: std.process.Init) !void {
     const last = try box.fs.readText(.{ .path = "a", .start_line = 2, .buffer = buf[0..4] });
     try equal("🐈", last.text);
     try expect(last.file.start_byte == boundary - 1);
+}
+
+const github_commit = "0123456789abcdef0123456789abcdef01234567";
+
+// A GitHub mount pins its tree and preloads at create. A harness can route its requests, as
+// this fetcher does with a one-file repository whose blob SHA is from `git hash-object`.
+fn checkGitHub(init: std.process.Init) !void {
+    var repo = try sdk.github.GitHub.init(init.gpa, .{
+        .owner = "wevm",
+        .repo = "demo",
+        .ref = github_commit,
+        .preload = &.{"*.md"},
+    }, .{ .get = githubGet });
+    defer repo.deinit();
+    var box = try sdk.Sandbox.createLite(init.gpa, init.io, .{
+        .tools = &.{sdk.fs(.{ .mounts = &.{.{ .path = "/repo", .backend = repo.backend() }} })},
+    });
+    defer box.deinit();
+    var buf: [16]u8 = undefined;
+    try equal("hi\n", try box.fs.readFile(.{ .path = "/repo/README.md", .buffer = &buf }));
+    _ = try box.fs.writeFile(.{ .path = "/repo/README.md", .data = "edited" });
+    var arena: std.heap.ArenaAllocator = .init(init.gpa);
+    defer arena.deinit();
+    const changes = try box.fs.changes(arena.allocator(), "/repo");
+    try equal(github_commit, changes.version.?);
+}
+
+fn githubGet(
+    _: ?*anyopaque,
+    url: []const u8,
+    _: []const u8,
+    out: *std.Io.Writer,
+) sdk.Sandbox.Filesystem.Failure!u16 {
+    const tree =
+        \\{"truncated":false,"tree":[{"path":"README.md","type":"blob",
+        \\"sha":"45b983be36b73c0788dc9cbcb76cbb80fc7bb057","size":3}]}
+    ;
+    const body = if (std.mem.endsWith(u8, url, "?recursive=1"))
+        tree
+    else if (std.mem.endsWith(u8, url, "/README.md"))
+        "hi\n"
+    else
+        return 404;
+    out.writeAll(body) catch return error.Storage;
+    return 200;
 }

@@ -1,7 +1,7 @@
 // Total an order with Python on the private files.
 import Zembed
 
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(tools: [fs(), python()], files: [("/work/order.csv", Array("apple,3,0.5\npear,2,1.25\n".utf8))]))
 
 // Python reads and writes the files the host sees. No code reaches the host.

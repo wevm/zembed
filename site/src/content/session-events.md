@@ -103,7 +103,7 @@ session.exec(quote).await?;
 
 ```swift
 // Log the tool calls of one turn, then stop listening.
-let sandbox = try Sandbox.with(
+let sandbox = try await Sandbox.with(
   tool("market").action("price") { _, _ in 21 })
 let session = try sandbox.js.session.create()
 let quote = "text(await tools.market.price())"

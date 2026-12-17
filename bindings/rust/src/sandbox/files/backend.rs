@@ -75,6 +75,8 @@ pub enum Request {
     Rename(String, String),
     /// [`Backend::version`].
     Version,
+    /// One GET for a [`Backend::repository`]: the URL and its headers, in order.
+    Fetch(String, Vec<(String, String)>),
 }
 
 /// A backend's answer to one [`Request`], of the kind the request names.
@@ -90,6 +92,25 @@ pub enum Reply {
     Version(Option<String>),
     /// A change took effect.
     Done,
+    /// The HTTP status and body, for [`Request::Fetch`].
+    Response(u16, Vec<u8>),
+}
+
+/// A GitHub repository at one ref, which the sandbox serves itself. It pins the ref's commit
+/// and loads the file list when an async create prepares it, then loads each file on its
+/// first read and checks it against its blob SHA.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Repository {
+    /// The account or organization.
+    pub owner: String,
+    /// The repository's name.
+    pub repo: String,
+    /// A branch, tag or commit. Empty names `HEAD`.
+    pub reference: String,
+    /// A token sent as `Authorization: Bearer`.
+    pub token: Option<String>,
+    /// Globs relative to the repository root whose files load while the sandbox prepares.
+    pub preload: Vec<String>,
 }
 
 /// A future that answers one request.
@@ -179,6 +200,11 @@ pub trait Backend: Send + Sync {
     fn version(&self) -> Option<String> {
         None
     }
+    /// A GitHub repository the sandbox serves itself. The sandbox then sends this backend
+    /// only [`Request::Fetch`] and keeps the backend read-only.
+    fn repository(&self) -> Option<Repository> {
+        None
+    }
     /// Answer one request. The default answers at once through the methods above. Return
     /// [`Answer::Later`] to answer from storage that needs a wait, such as a network call. A
     /// synchronous guest call on a request still waiting fails, as a guest's sync Node call
@@ -193,6 +219,7 @@ pub trait Backend: Send + Sync {
             Request::Remove(path) => self.remove(path).map(|()| Reply::Done),
             Request::Rename(source, target) => self.rename(source, target).map(|()| Reply::Done),
             Request::Version => Ok(Reply::Version(self.version())),
+            Request::Fetch(..) => Err(Failure::Storage),
         })
     }
 }

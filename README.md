@@ -93,7 +93,7 @@ println!("{:?}", result.value); // Some(Number(42))
 ```swift
 import Zembed
 
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 
 // The script's last expression is its value.
 let result = try await sandbox.js.exec("6 * 7")

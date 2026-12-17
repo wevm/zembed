@@ -363,6 +363,7 @@ impl sandbox::files::backend::Backend for Remote {
             Request::Remove(path) => format!("remove {path}"),
             Request::Rename(source, _) => format!("rename {source}"),
             Request::Version => "version".into(),
+            Request::Fetch(url, _) => format!("fetch {url}"),
         };
         self.calls().push(call);
         let result = match (request, self.files.call(request)) {
@@ -447,6 +448,193 @@ fn backends_that_answer_later_run_each_call_once() -> Result<(), Box<dyn std::er
     assert_eq!(reads.iter().filter(|call| *call == "read /c.ts").count(), 1);
     // A refusal that lands later reports its code, as one at once does.
     assert_eq!(owner.fs.stat(b"locked").block(), Err(HostError::Busy));
+    Ok(())
+}
+
+#[test]
+fn github_repositories_pin_and_preload_at_an_async_create() -> Result<(), Box<dyn std::error::Error>>
+{
+    use sandbox::{
+        HostError,
+        files::{
+            Mode,
+            backend::{Answer, Reply, Repository},
+        },
+    };
+    use std::{
+        collections::BTreeMap,
+        sync::{Mutex, PoisonError},
+    };
+    type Asked = Arc<Mutex<Vec<(String, Option<String>)>>>;
+    // Replies written by hand from GitHub's REST and raw APIs. Each blob SHA is
+    // `printf <bytes> | git hash-object --stdin`.
+    let commit = "0123456789abcdef0123456789abcdef01234567";
+    let api = "https://api.github.com/repos/wevm/demo";
+    let raw = format!("https://raw.githubusercontent.com/wevm/demo/{commit}");
+    let blob = |path: &str, sha: &str, size: u32| json!({ "mode": "100644", "path": path, "sha": sha, "size": size, "type": "blob" });
+    let tree = json!({
+        "sha": "2".repeat(40),
+        "tree": [
+            blob("README.md", "45b983be36b73c0788dc9cbcb76cbb80fc7bb057", 3),
+            { "mode": "040000", "path": "src", "sha": "1".repeat(40), "type": "tree" },
+            blob("src/a.ts", "41715495f45f651e6cf7d38f58a3d512abcfa440", 19),
+        ],
+        "truncated": false,
+    });
+    let replies: Arc<BTreeMap<String, Vec<u8>>> = Arc::new(
+        [
+            (format!("{api}/commits/main"), commit.as_bytes().to_vec()),
+            (
+                format!("{api}/git/trees/{commit}?recursive=1"),
+                tree.to_string().into_bytes(),
+            ),
+            (format!("{raw}/README.md"), b"hi\n".to_vec()),
+            (format!("{raw}/src/a.ts"), b"export const a = 1\n".to_vec()),
+        ]
+        .into(),
+    );
+    let asked: Asked = Arc::default();
+    let fetcher = |asked: &Asked| {
+        let (asked, replies) = (Arc::clone(asked), Arc::clone(&replies));
+        move |url: &str, headers: &[(String, String)]| {
+            let auth = headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                .map(|(_, value)| value.clone());
+            let mut log = asked.lock().unwrap_or_else(PoisonError::into_inner);
+            log.push((url.to_owned(), auth));
+            let reply = replies.get(url).map_or_else(
+                || Reply::Response(404, b"Not Found".to_vec()),
+                |body| Reply::Response(200, body.clone()),
+            );
+            // Every answer lands later, as an async HTTP client's would.
+            Answer::Later(Box::pin(async move { Ok(reply) }))
+        }
+    };
+    let urls = |asked: &Asked| -> Vec<String> {
+        let log = asked.lock().unwrap_or_else(PoisonError::into_inner);
+        log.iter().map(|(url, _)| url.clone()).collect()
+    };
+    let repo = zembed::backends::github(
+        Repository {
+            owner: "wevm".into(),
+            repo: "demo".into(),
+            reference: "main".into(),
+            preload: vec!["*.md".into()],
+            ..Default::default()
+        },
+        fetcher(&asked),
+    );
+    let owner = wait(Sandbox::create_async(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![
+            sandbox::FsOptions {
+                mounts: vec![("/repo".into(), Arc::new(repo))],
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }))?;
+    // Create pinned the commit, loaded the tree, and preloaded the README.
+    let pinned = vec![
+        format!("{api}/commits/main"),
+        format!("{api}/git/trees/{commit}?recursive=1"),
+        format!("{raw}/README.md"),
+    ];
+    assert_eq!(urls(&asked), pinned);
+    let fs = &owner.fs;
+    assert_eq!(
+        fs.readdir(b".").block()?,
+        [b"README.md".to_vec(), b"src".to_vec()]
+    );
+    assert_eq!(fs.read_file_utf8(b"README.md").block()?, "hi\n");
+    assert_eq!(
+        fs.read_file_utf8(b"src/a.ts").block()?,
+        "export const a = 1\n"
+    );
+    assert_eq!(
+        fs.read_file_utf8(b"src/a.ts").block()?,
+        "export const a = 1\n"
+    );
+    assert_eq!(urls(&asked).len(), 4);
+    fs.write_file(b"README.md", b"edited", Mode::Upsert)
+        .block()?;
+    let changes = fs.changes("/repo").block()?;
+    assert_eq!(changes.version.as_deref(), Some(commit));
+    assert_eq!(changes.files.get("/README.md"), Some(&b"edited".to_vec()));
+    // A missing repository fails create, and a token travels as a bearer header.
+    let missing: Asked = Arc::default();
+    let gone = zembed::backends::github(
+        Repository {
+            owner: "wevm".into(),
+            repo: "gone".into(),
+            token: Some("t0k".into()),
+            ..Default::default()
+        },
+        fetcher(&missing),
+    );
+    let refused = wait(Sandbox::create_async(sandbox::Create {
+        tools: vec![
+            sandbox::FsOptions {
+                mounts: vec![("/gone".into(), Arc::new(gone))],
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..Default::default()
+    }));
+    assert_eq!(refused.err(), Some(HostError::NotFound));
+    let log = missing
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(
+        log,
+        [(
+            "https://api.github.com/repos/wevm/gone/commits/HEAD".to_owned(),
+            Some("Bearer t0k".to_owned())
+        )]
+    );
+    // A store keeps the edits, and a restore pins again and shows them over the same commit.
+    let store = sandbox::Store::memory()?;
+    let stored = |asked: &Asked| -> sandbox::Create {
+        let repository = Repository {
+            owner: "wevm".into(),
+            repo: "demo".into(),
+            reference: "main".into(),
+            ..Default::default()
+        };
+        let repo = zembed::backends::github(repository, fetcher(asked));
+        sandbox::Create {
+            store: Some(store.clone()),
+            tools: vec![
+                sandbox::FsOptions {
+                    mounts: vec![("/repo".into(), Arc::new(repo))],
+                    ..Default::default()
+                }
+                .into(),
+            ],
+            ..Default::default()
+        }
+    };
+    let kept: Asked = Arc::default();
+    let empty = wait(Sandbox::restore_async(stored(&kept)));
+    assert_eq!(empty.err(), Some(HostError::NotFound));
+    let first = wait(Sandbox::create_lite_async(stored(&kept)))?;
+    first
+        .fs
+        .write_file(b"/repo/README.md", b"kept", Mode::Upsert)
+        .block()?;
+    drop(first);
+    let again = wait(Sandbox::restore_lite_async(stored(&kept)))?;
+    assert_eq!(again.fs.read_file_utf8(b"/repo/README.md").block()?, "kept");
+    let pins = urls(&kept);
+    let trees = pins
+        .iter()
+        .filter(|url| url.contains("/git/trees/"))
+        .count();
+    assert_eq!(trees, 2);
     Ok(())
 }
 

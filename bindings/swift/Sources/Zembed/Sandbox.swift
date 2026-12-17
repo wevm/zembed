@@ -414,28 +414,37 @@ public final class Sandbox: @unchecked Sendable {
   /// The machine's name in the store, or nil without one.
   public let id: String?
 
-  /// Creates a sandbox. Creation throws for invalid registrations and refused images.
-  public static func create(_ options: Create = Create()) throws -> Sandbox {
-    try Sandbox(options, lite: false, restore: false)
+  /// Creates a sandbox, then prepares each GitHub repository: pins its commit, loads its file
+  /// list and loads its preloaded files. Creation throws for invalid registrations, refused
+  /// images and a missing repository.
+  public static func create(_ options: Create = Create()) async throws -> Sandbox {
+    try await Sandbox(options, lite: false, restore: false).prepared(options)
   }
 
-  /// Opens the sandbox's stored files under `options`.
-  public static func restore(_ options: Create) throws -> Sandbox {
-    try Sandbox(options, lite: false, restore: true)
+  /// Opens the sandbox's stored files, then prepares each GitHub repository.
+  public static func restore(_ options: Create) async throws -> Sandbox {
+    try await Sandbox(options, lite: false, restore: true).prepared(options)
   }
 
-  /// Creates a sandbox without the guest realm's lazy libraries.
-  public static func createLite(_ options: Create = Create()) throws -> Sandbox {
-    try Sandbox(options, lite: true, restore: false)
+  /// Creates a sandbox without the lazy libraries, then prepares each GitHub repository.
+  public static func createLite(_ options: Create = Create()) async throws -> Sandbox {
+    try await Sandbox(options, lite: true, restore: false).prepared(options)
   }
 
-  public static func restoreLite(_ options: Create) throws -> Sandbox {
-    try Sandbox(options, lite: true, restore: true)
+  /// Opens the stored files without the lazy libraries, then prepares each GitHub repository.
+  public static func restoreLite(_ options: Create) async throws -> Sandbox {
+    try await Sandbox(options, lite: true, restore: true).prepared(options)
+  }
+
+  // A synchronous open already prepared each repository whose fetch answered at once.
+  private func prepared(_ options: Create) async throws -> Sandbox {
+    if options.repositories { try await fs.call("prepare", .object([:])) }
+    return self
   }
 
   /// A sandbox with one tool besides JavaScript.
-  public static func with(_ tool: Tool) throws -> Sandbox {
-    try create(Create(tools: [tool]))
+  public static func with(_ tool: Tool) async throws -> Sandbox {
+    try await create(Create(tools: [tool]))
   }
 
   private init(_ options: Create, lite: Bool, restore: Bool) throws {

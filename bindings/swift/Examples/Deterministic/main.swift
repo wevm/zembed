@@ -9,7 +9,7 @@ let source = """
   """
 let seeded = Deterministic(seed: 7, startedAt: 1_797_292_800_000)
 
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 let first = try sandbox.js.spawn(source, SpawnOptions(deterministic: seeded))
 guard case .tool(_, "publish", let note, _)? = try first.resolve(1, "1.4.0").pending.first else {
   fatalError("expected the publish call")

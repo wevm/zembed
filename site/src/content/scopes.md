@@ -84,7 +84,7 @@ assert_eq!(
 
 ```swift
 // Run one script without the market tool.
-let sandbox = try Sandbox.with(
+let sandbox = try await Sandbox.with(
   tool("market").action("price") { _, _ in 21 })
 
 do {

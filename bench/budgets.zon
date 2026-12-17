@@ -20,8 +20,10 @@
     // and declarations in one module, 1,277,905 bytes packed when it replaced the TypeScript
     // host's separate cell, filesystem, store and declaration modules. Mounts, read-only
     // overlays with `changes` and `apply`, and the late backend answer table took it from
-    // 1,293,000 to 1,324,695 bytes.
-    .core_wasm_bytes = 1_340_000,
+    // 1,293,000 to 1,324,695 bytes. The GitHub backend added 20,886 bytes, measured against
+    // the same module with its hook unwired, and `prepare` with the fetch call 4,275 more:
+    // 1,327,786 to 1,352,947 bytes.
+    .core_wasm_bytes = 1_360_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes.

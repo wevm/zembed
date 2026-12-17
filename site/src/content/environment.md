@@ -95,7 +95,7 @@ assert_eq!(
 ```swift
 // Keep the region on a view, then read both in a script.
 // Build the xcframework with -Dlib=node.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     tools: [javascript(JavaScriptOptions(lib: [.node]))],
     env: ["API_KEY": "secret-key", "REGION": "eu-west-1"]))

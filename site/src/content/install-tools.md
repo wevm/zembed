@@ -85,7 +85,7 @@ assert_eq!(
 
 ```swift
 // Install only the filesystem from the lite entry point.
-let sandbox = try Sandbox.createLite(Create(tools: [fs()])) // [!code highlight]
+let sandbox = try await Sandbox.createLite(Create(tools: [fs()])) // [!code highlight]
 
 _ = try await sandbox.fs.writeText("todo.txt", "ship docs")
 
@@ -184,7 +184,7 @@ assert_eq!(sandbox.fs.read_file(b"price.txt", None).await?, b"21");
 ```swift
 // Replace the default JavaScript and add a custom tool.
 // Build the xcframework with -Dlib=node.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(tools: [
     // [!code highlight:2]
     javascript(JavaScriptOptions(lib: [.node])),

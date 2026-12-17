@@ -92,7 +92,7 @@ assert_eq!(sandbox.fs.read_file(b"total", None).await?, b"42");
 
 ```swift
 // Build with -Dlib=node, then mix Node calls with the fs tool.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     tools: [javascript(JavaScriptOptions(lib: [.node]))],
     files: [("/work/price", Array("21".utf8))]))

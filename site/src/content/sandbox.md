@@ -56,7 +56,7 @@ println!("{:?}", worker.capabilities().limits);
 
 ```swift
 // Read the grants a view inherits before passing it to a worker.
-let sandbox = try Sandbox.create(Create(memoryBytes: 8 << 20))
+let sandbox = try await Sandbox.create(Create(memoryBytes: 8 << 20))
 
 let worker = try sandbox.scope(Scope(fuel: 100_000)) // [!code highlight]
 

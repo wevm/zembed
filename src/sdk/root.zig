@@ -13,6 +13,8 @@ pub const journal = @import("journal.zig");
 pub const declarations = sdk_declarations;
 const sdk_declarations = @import("declarations.zig");
 pub const stores = @import("stores.zig");
+/// A read-only fs backend that serves a GitHub repository at a pinned commit.
+pub const github = @import("github.zig");
 const assert = std.debug.assert;
 const Allocator = std.mem.Allocator;
 const Io = std.Io;
@@ -3151,6 +3153,8 @@ pub const Sandbox = struct {
             .permissions = options.permissions,
         });
         shared.js = configure(root.js, javascript_options);
+        // Each mount prepares now. A host that answers later retries through `prepare`.
+        root.fs.prepare() catch |err| if (err != error.Pending) return err;
         if (shared.stored) |store| try store.publish();
         return .{
             .id = if (shared.stored) |store| store.id else null,
@@ -3885,6 +3889,22 @@ pub const Sandbox = struct {
             const result = overlay.applyChanges(edits);
             attempted(overlay, if (result) |_| false else |err| err == error.Pending);
             return result;
+        }
+
+        /// Runs each read-only mount's `prepare`, so a repository pins its commit, loads its
+        /// file list and loads its preloaded files. A mount whose host answers later fails
+        /// with `Pending`, and a retry once the answers land continues where it stopped.
+        pub fn prepare(self: *const Files) Admission!void {
+            const owner = self.view.branch().shared;
+            owner.mutex.lockUncancelable(owner.io);
+            defer owner.mutex.unlock(owner.io);
+            for (owner.overlays.items) |item| {
+                const lower = item.overlay.lower;
+                const hook = lower.prepare orelse continue;
+                const result = hook(lower.context);
+                attempted(item.overlay, if (result) |_| false else |err| err == error.Pending);
+                try result;
+            }
         }
 
         // A call outside the volume ends the backend's operation as a volume call would.

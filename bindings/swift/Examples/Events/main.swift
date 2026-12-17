@@ -1,7 +1,7 @@
 // Observe a session without putting a handler on each turn.
 import Zembed
 
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 let session = try sandbox.js.session.create()
 let subscription = session.on(.text) { event in print(event) }
 

@@ -397,6 +397,12 @@ impl Files {
         Ok(())
     }
 
+    // Pins each GitHub repository, loads its file list and loads its preloaded files.
+    pub(crate) async fn prepare(&self) -> Result<(), HostError> {
+        self.call("prepare", &json!({})).await?;
+        Ok(())
+    }
+
     async fn call(&self, action: &str, input: &Value) -> Result<Value, HostError> {
         self.handle.fs(action, &input.to_string()).await
     }

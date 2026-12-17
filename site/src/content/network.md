@@ -105,7 +105,7 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // Register a transport, then fetch through it from a script.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     tools: [
       javascript(JavaScriptOptions(lib: [.web])),
@@ -232,11 +232,11 @@ let job = """
   text(await (await fetch('https://api.example.org/price')).text())
   """
 
-let first = try Sandbox.create(options)
+let first = try await Sandbox.create(options)
 _ = try await first.js.exec(job, Exec(id: "job-1")) // [!code highlight]
 first.close()
 
-let second = try Sandbox.restore(options)
+let second = try await Sandbox.restore(options)
 let result = try await second.js.exec(job, Exec(id: "job-1")) // [!code highlight]
 precondition(result.output == [.text("21")])
 ```

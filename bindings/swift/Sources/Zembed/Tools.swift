@@ -169,6 +169,17 @@ public struct Tool: Sendable {
         "type": "fs", "backend": .bool(backend != nil),
         "mounts": .array(mounts.map { .string($0.path) }),
         "readOnly": .array(readOnly.map { .number(Double($0)) }),
+        // The core serves each repository itself, and the host only fetches for it.
+        "github": .array(
+          given.indices.compactMap { place in
+            guard let found = given[place].repository else { return nil }
+            var entry: JsonObject = [
+              "place": .number(Double(place)), "owner": .string(found.owner), "repo": .string(found.repo),
+              "ref": .string(found.ref), "preload": .array(found.preload.map { .string($0) }),
+            ]
+            if let token = found.token { entry["token"] = .string(token) }
+            return .object(entry)
+          }),
       ]
       if let root { fields["root"] = .string(root) }
       return .object(fields)
@@ -252,3 +263,13 @@ enum Base64 {
   }
 }
 
+
+extension Create {
+  /// Whether a mount is a GitHub repository, which an async create prepares.
+  var repositories: Bool {
+    tools.contains { tool in
+      guard case .fs(_, let backend, let mounts) = tool.kind else { return false }
+      return (backend.map { [$0] } ?? mounts.map(\.backend)).contains { $0.repository != nil }
+    }
+  }
+}

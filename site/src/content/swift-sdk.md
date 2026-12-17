@@ -43,7 +43,7 @@ An action is an `async` closure that takes the invocation and the input, `Json` 
 // Register two actions on one tool, then await the run.
 import Zembed
 
-let sandbox = try Sandbox.with(
+let sandbox = try await Sandbox.with(
   // [!code highlight:3]
   tool("market")
     .action("price") { _, _ in 40 }

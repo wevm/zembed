@@ -71,7 +71,7 @@ assert_eq!(result.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // Run a child script, then read the file it wrote.
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 
 // [!code highlight:7]
 let result = try await sandbox.js.exec(
@@ -166,7 +166,7 @@ assert_eq!(
 
 ```swift
 // Keep only JavaScript for this run, then call the market tool.
-let sandbox = try Sandbox.with(
+let sandbox = try await Sandbox.with(
   tool("market").action("price") { _, _ in 21 })
 
 do {

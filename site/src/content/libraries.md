@@ -68,7 +68,7 @@ assert_eq!(result.output, [zembed::Output::Text("5".into())]);
 ```swift
 // Name the Web library, then measure a string in UTF-8.
 // Build the xcframework with -Dlib=web.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(tools: [
     javascript(JavaScriptOptions(lib: [.web])) // [!code highlight]
   ]))
@@ -160,7 +160,7 @@ assert_eq!(
 ```swift
 // Seed a release file and a stage, then read both through Node.
 // Build with -Dlib=node. Relative paths start in /work.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     tools: [javascript(JavaScriptOptions(lib: [.node]))], // [!code highlight]
     files: [("/work/release.txt", Array("1.4.2".utf8))],

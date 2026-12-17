@@ -92,7 +92,7 @@ assert_eq!(
 
 ```swift
 // Run a script whose second tool the sandbox lacks.
-let sandbox = try Sandbox.with(
+let sandbox = try await Sandbox.with(
   tool("weather").action("today") { _, _ in "sunny" })
 
 do {

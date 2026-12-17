@@ -438,6 +438,17 @@ extern "C" fn serve(
             Err(_) => return reply::STORAGE,
         },
         backend_op::VERSION => Request::Version,
+        // The argument holds one `Name: value` header per line.
+        backend_op::FETCH => match std::str::from_utf8(arg) {
+            Ok(text) => Request::Fetch(
+                path.to_owned(),
+                text.lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .map(|(name, value)| (name.to_owned(), value.trim().to_owned()))
+                    .collect(),
+            ),
+            Err(_) => return reply::STORAGE,
+        },
         _ => return reply::STORAGE,
     };
     let answer = guard(Answer::Now(Err(Failure::Storage)), || {
@@ -483,6 +494,12 @@ fn encode(op: u32, result: Result<Reply, Failure>) -> (u32, Vec<u8>) {
         (backend_op::STAT, Reply::Stat(stat)) => {
             let mut out = vec![u8::from(stat.kind == Kind::Directory)];
             out.extend_from_slice(&stat.size.to_le_bytes());
+            (reply::OK, out)
+        }
+        // A response is its status, two bytes little-endian, then its body.
+        (backend_op::FETCH, Reply::Response(status, body)) => {
+            let mut out = status.to_le_bytes().to_vec();
+            out.extend_from_slice(&body);
             (reply::OK, out)
         }
         (backend_op::VERSION, Reply::Version(None)) => (reply::NOT_FOUND, Vec::new()),

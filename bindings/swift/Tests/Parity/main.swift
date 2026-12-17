@@ -76,7 +76,7 @@ func library(_ names: [String]) async throws {
   }
   let sandbox: Sandbox
   do {
-    sandbox = try Sandbox.create(Create(tools: [javascript(JavaScriptOptions(lib: lib))]))
+    sandbox = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(lib: lib))]))
   } catch HostError.unsupported {
     return write("unsupported")
   }
@@ -96,7 +96,7 @@ func buildImage(_ scripts: [String]) throws {
 func runImage(_ source: String) async throws {
   let sandbox: Sandbox
   do {
-    sandbox = try Sandbox.create(Create(tools: [javascript(JavaScriptOptions(image: stdin()))]))
+    sandbox = try await Sandbox.create(Create(tools: [javascript(JavaScriptOptions(image: stdin()))]))
   } catch HostError.invalidImage {
     return write("invalid")
   }
@@ -105,7 +105,7 @@ func runImage(_ source: String) async throws {
 
 // A fresh run, a manual cell and a session turn read the same fixed sources.
 func sources(_ source: String) async throws {
-  let sandbox = try Sandbox.create(
+  let sandbox = try await Sandbox.create(
     Create(
       tools: [javascript()], clock: Clock(wall: { 1234 }, monotonic: { 17 }),
       random: Random(number: { 0.25 }) { bytes in
@@ -200,8 +200,8 @@ func admission(_ sandbox: Sandbox, _ source: String, _ script: String) async thr
 }
 
 // The shared declaration case of tests/sdk/parity.ts: two custom tools and a network grant.
-func declarations() throws {
-  let sandbox = try Sandbox.createLite(
+func declarations() async throws {
+  let sandbox = try await Sandbox.createLite(
     Create(
       tools: [
         network { _ in throw ToolError("Unreachable") },
@@ -274,7 +274,7 @@ func cell(_ sandbox: Sandbox, _ source: String, _ slice: UInt64, _ input: [UInt8
 
 // The core-owned rules case of tests/sdk/parity.ts, as the Rust worker writes it.
 func rules() async throws {
-  let sandbox = try Sandbox.create(
+  let sandbox = try await Sandbox.create(
     Create(tools: [javascript(), tool("t").action("a") { _, _ in throw ToolError("Limit") }]))
   var line = ""
   do {
@@ -290,10 +290,10 @@ func rules() async throws {
     guard case .success(let run)? = cell.result() else { throw ParityError("no result") }
     line += try firstText(run.output) + ","
   }
-  let stored = try Sandbox.create(Create(store: try Store.memory()))
+  let stored = try await Sandbox.create(Create(store: try Store.memory()))
   line += "|id:\(stored.id ?? "none")|"
   do {
-    _ = try Sandbox.create(
+    _ = try await Sandbox.create(
       Create(tools: [
         tool("m").action("a") { _, _ in .null }.syncAction("b") { _ in .null }
       ]))
@@ -337,6 +337,7 @@ final class Later: AsyncBackend, @unchecked Sendable {
       case .remove(let path): return ("remove \(path)", .failure(.notFound))
       case .rename(let path, _): return ("rename \(path)", .failure(.notFound))
       case .version: return ("version", .success(.version(nil)))
+      case .fetch(let url, _): return ("fetch \(url)", .failure(.storage))
       }
     }
     lock.withLock { log.append(call) }
@@ -347,7 +348,7 @@ final class Later: AsyncBackend, @unchecked Sendable {
 
 func asyncBackend() async throws {
   let later = Later()
-  let sandbox = try Sandbox.create(Create(tools: [javascript(), fs(mounts: ["/repo": later])], cwd: "/repo"))
+  let sandbox = try await Sandbox.create(Create(tools: [javascript(), fs(mounts: ["/repo": later])], cwd: "/repo"))
   let read = try await sandbox.fs.readFile("a.ts", encoding: "utf8")
   try await sandbox.fs.writeFile("b.ts", "B")
   let guest = try await sandbox.js.exec(
@@ -358,10 +359,54 @@ func asyncBackend() async throws {
   write("a:\(read)|guest:\(text)|locked:\(locked)|calls:\(later.calls.joined(separator: ","))")
 }
 
+/// A GitHub repository at an async create, against replies written by hand from GitHub's
+/// REST and raw APIs. Every answer lands later, as an HTTP client's would.
+final class Asked: @unchecked Sendable {
+  let lock = NSLock()
+  var log: [String] = []
+}
+
+func githubRepository() async throws {
+  let commit = "0123456789abcdef0123456789abcdef01234567"
+  let api = "https://api.github.com/repos/wevm/demo"
+  let raw = "https://raw.githubusercontent.com/wevm/demo/\(commit)"
+  let tree = """
+    {"sha":"\(String(repeating: "2", count: 40))","truncated":false,"tree":[\
+    {"mode":"100644","path":"README.md","sha":"45b983be36b73c0788dc9cbcb76cbb80fc7bb057","size":3,"type":"blob"},\
+    {"mode":"040000","path":"src","sha":"\(String(repeating: "1", count: 40))","type":"tree"},\
+    {"mode":"100644","path":"src/a.ts","sha":"41715495f45f651e6cf7d38f58a3d512abcfa440","size":19,"type":"blob"}]}
+    """
+  let replies: [String: [UInt8]] = [
+    "\(api)/commits/main": Array(commit.utf8),
+    "\(api)/git/trees/\(commit)?recursive=1": Array(tree.utf8),
+    "\(raw)/README.md": Array("hi\n".utf8),
+    "\(raw)/src/a.ts": Array("export const a = 1\n".utf8),
+  ]
+  let asked = Asked()
+  let fetch: GitHub.Fetch = { url, headers in
+    asked.lock.withLock { asked.log.append(headers["Authorization"].map { "\(url) \($0)" } ?? url) }
+    try await Task.sleep(nanoseconds: 1_000_000)
+    return replies[url].map { (200, $0) } ?? (404, Array("Not Found".utf8))
+  }
+  let repo = GitHub(Repository(owner: "wevm", repo: "demo", ref: "main", preload: ["*.md"]), fetch: fetch)
+  let sandbox = try await Sandbox.create(Create(tools: [fs(mounts: ["/repo": repo])], cwd: "/repo"))
+  let readme = try await sandbox.fs.readFile("README.md", encoding: "utf8")
+  let a = try await sandbox.fs.readFile("src/a.ts", encoding: "utf8")
+  let version = try await sandbox.fs.changes("/repo").version ?? ""
+  let gone = GitHub(Repository(owner: "wevm", repo: "gone", token: "t0k"), fetch: fetch)
+  var code = "none"
+  do { _ = try await Sandbox.create(Create(tools: [fs(mounts: ["/gone": gone])])) } catch HostError.notFound {
+    code = "not-found"
+  } catch { code = "other" }
+  let log = asked.lock.withLock { asked.log.joined(separator: ",") }
+  let trim = { (text: String) in text.trimmingCharacters(in: .whitespacesAndNewlines) }
+  write("readme:\(trim(readme))|a:\(trim(a))|version:\(version)|gone:\(code)|asked:\(log)")
+}
+
 func busy() async throws {
   let box = CellBox()
   let line = Line()
-  let sandbox = try Sandbox.create(
+  let sandbox = try await Sandbox.create(
     Create(tools: [
       javascript(),
       tool("t").action("wait") { _, _ in
@@ -386,19 +431,20 @@ switch mode {
 case "--lib": try await library(rest)
 case "--image-build": try buildImage(rest)
 case "--image-run": try await runImage(rest.first ?? "")
-case "--declarations": try declarations()
+case "--declarations": try await declarations()
 case "--sources": try await sources(rest.first ?? "")
 case "--rules": try await rules()
 case "--busy": try await busy()
 case "--python":
   // Python reads and writes the seeded file with `x` on stdin.
-  let sandbox = try Sandbox.create(
+  let sandbox = try await Sandbox.create(
     Create(tools: [fs(), python()], files: [("/work/data.txt", Array("3\n4\n".utf8))]))
   let result = try await sandbox.py.exec(rest.first ?? "", stdin: "x")
   write("\(result.exitCode)|\(result.stdout)|\(result.stderr)")
 case "--async-backend": try await asyncBackend()
+case "--github": try await githubRepository()
 default:
-  let sandbox = try Sandbox.create()
+  let sandbox = try await Sandbox.create()
   guard let second = rest.first else { throw ParityError("missing slice") }
   switch mode {
   case "--fresh": try await fresh(sandbox, second)

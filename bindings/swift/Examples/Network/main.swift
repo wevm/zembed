@@ -12,7 +12,7 @@ final class Counter: @unchecked Sendable {
 }
 
 let sent = Counter()
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(
     store: try Store.memory(),
     tools: [

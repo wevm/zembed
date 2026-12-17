@@ -92,7 +92,7 @@ assert!(matches!(
 
 ```swift
 // An observation stays valid until its own file changes.
-let sandbox = try Sandbox.create()
+let sandbox = try await Sandbox.create()
 let fs = sandbox.fs
 _ = try await fs.writeText("price.txt", "21")
 let read = try await fs.readText("price.txt")

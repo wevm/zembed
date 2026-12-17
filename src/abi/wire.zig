@@ -29,6 +29,8 @@ pub const Hooks = struct {
     on_event: *const fn (?*anyopaque, sdk.Event) Io.Cancelable!void,
     /// The host's file storage by index: 0 for an fs tool's `backend`, or a mount's place.
     backend: ?*const fn (*anyopaque, u32) BackendError!Sandbox.Filesystem.Backend = null,
+    /// A GitHub repository the core serves itself at a place, fetching through the host.
+    github: ?*const fn (*anyopaque, u32, sdk.github.Options) BackendError!Sandbox.Filesystem.Backend = null,
 };
 
 pub const BackendError = error{ OutOfMemory, Unsupported };
@@ -56,8 +58,18 @@ const ToolJson = struct {
     mounts: Names = &.{},
     /// The places of the read-only backends: 0 for `backend`, or a mount's index.
     readOnly: []const u32 = &.{},
+    /// The places the core serves as GitHub repositories. Their host only fetches.
+    github: []const GitHubJson = &.{},
     limits: CellLimits = .{},
     storageBytes: ?u32 = null,
+};
+const GitHubJson = struct {
+    place: u32,
+    owner: []const u8,
+    repo: []const u8,
+    ref: []const u8 = "HEAD",
+    token: ?[]const u8 = null,
+    preload: []const []const u8 = &.{},
 };
 const CreateJson = struct {
     tools: []const ToolJson = &.{},
@@ -135,6 +147,26 @@ fn served(
     return backend;
 }
 
+// The backend at `place`: a GitHub repository the core serves, or the host's own storage.
+fn mounted(
+    serve: *const fn (*anyopaque, u32) BackendError!Sandbox.Filesystem.Backend,
+    hooks: Hooks,
+    item: ToolJson,
+    place: u32,
+) BackendError!Sandbox.Filesystem.Backend {
+    for (item.github) |repo| if (repo.place == place) {
+        const github = hooks.github orelse return error.Unsupported;
+        return github(hooks.owner, place, .{
+            .owner = repo.owner,
+            .repo = repo.repo,
+            .ref = repo.ref,
+            .token = repo.token,
+            .preload = repo.preload,
+        });
+    };
+    return served(serve, hooks.owner, place, item.readOnly);
+}
+
 fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
     const eql = std.mem.eql;
     if (eql(u8, item.type, "javascript")) {
@@ -160,14 +192,19 @@ fn parseTool(arena: Allocator, item: ToolJson, hooks: Hooks) !Sandbox.Tool {
             return error.Unsupported
         else
             return sdk.fs(.{ .root = item.root });
+        const places: u32 = if (item.backend) 1 else @intCast(item.mounts.len);
+        for (item.github) |repo| {
+            if (repo.place >= places) return error.Unsupported;
+            if (repo.owner.len == 0 or repo.repo.len == 0 or repo.ref.len == 0) return error.Unsupported;
+        }
         const mounts = try arena.alloc(Sandbox.Filesystem.Mount, item.mounts.len);
         for (item.mounts, mounts, 0..) |path, *entry, i| entry.* = .{
             .path = path,
-            .backend = try served(serve, hooks.owner, @intCast(i), item.readOnly),
+            .backend = try mounted(serve, hooks, item, @intCast(i)),
         };
         return sdk.fs(.{
             .root = item.root,
-            .backend = if (item.backend) try served(serve, hooks.owner, 0, item.readOnly) else null,
+            .backend = if (item.backend) try mounted(serve, hooks, item, 0) else null,
             .mounts = mounts,
         });
     }

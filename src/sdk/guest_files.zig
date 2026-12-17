@@ -40,6 +40,7 @@ pub fn Guest(comptime Files: type) type {
             lutimes,
             mkdir,
             mkdtemp,
+            prepare,
             readdir,
             readFile,
             readlink,
@@ -242,6 +243,8 @@ pub fn Guest(comptime Files: type) type {
                     return send(try self.utf8(data), .{}, out);
                 },
                 .writeFile, .appendFile => return self.write(action, input, out),
+                // Only the host prepares the mounts, after an open whose backends answer later.
+                .prepare => if (self.host) try files.prepare() else return error.Unsupported,
                 // Only the host reads and sets a mount's edits.
                 .changes, .apply => {
                     if (!self.host) return error.Unsupported;

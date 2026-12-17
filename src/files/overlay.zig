@@ -288,8 +288,10 @@ pub const Overlay = struct {
         // The backend's entries come first, and the volume's replace any of the same name.
         var lower: Entries = .{ .gpa = entries.gpa };
         defer lower.deinit();
+        // A directory made only in the volume may lack a backend listing, but the root never
+        // does: there NotFound means the backend itself is missing.
         if (!veiled) self.lower.list(self.lower.context, path, &lower) catch |failure| {
-            if (failure != error.NotFound or kind == null) return failure;
+            if (failure != error.NotFound or kind == null or path.len == 1) return failure;
         };
         var buf: [volume.max_path + 8]u8 = undefined;
         const base = try under(&buf, files_root, path);

@@ -79,7 +79,7 @@ assert_eq!(
 ```swift
 // Add Intl and Temporal to the Node library.
 // Build with -Dlib=node -Dintl=true, or creation fails.
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(tools: [
     javascript(JavaScriptOptions(lib: [.node, .esnextIntl])) // [!code highlight]
   ]))

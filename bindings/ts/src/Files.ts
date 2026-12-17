@@ -21,6 +21,11 @@ export type Backend = {
   readonly read: (path: string) => Answer<Uint8Array>
   /** Remove a file or an empty directory. */
   readonly remove?: ((path: string) => Answer<void>) | undefined
+  /**
+   * A GitHub repository the sandbox serves itself, as `github()` from `zembed/backends`
+   * returns. The sandbox then calls none of the other methods and fetches through `fetch`.
+   */
+  readonly repository?: Repository | undefined
   /** Move a path, replacing a file or an empty directory at the target. */
   readonly rename?: ((path: string, target: string) => Answer<void>) | undefined
   /** Describe a path, or throw `ENOENT`. Directories report size zero. */
@@ -45,6 +50,22 @@ export type Changes = {
   files: Readonly<Record<string, Uint8Array>>
   /** The backend's `version` when the edits were read. */
   version?: string
+}
+
+/** A GitHub repository at one ref, read-only. */
+export type Repository = {
+  /** Fetches each request. Defaults to `globalThis.fetch`. */
+  readonly fetch?: typeof globalThis.fetch | undefined
+  /** The account or organization. */
+  readonly owner: string
+  /** Globs relative to the repository root whose files load during `Sandbox.create`. */
+  readonly preload?: readonly string[] | undefined
+  /** A branch, tag or commit. Defaults to `HEAD`. The sandbox pins its commit once. */
+  readonly ref?: string | undefined
+  /** The repository's name. */
+  readonly repo: string
+  /** A token sent as `Authorization: Bearer`. */
+  readonly token?: string | undefined
 }
 
 /** A backend's answer, now or later. */

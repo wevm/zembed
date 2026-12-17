@@ -1,7 +1,7 @@
 // Declare a sandbox's tools in TypeScript for a model or a host's type checker.
 import Zembed
 
-let sandbox = try Sandbox.createLite(
+let sandbox = try await Sandbox.createLite(
   Create(tools: [
     tool("market").action(
       "quote", description: "Returns the price of `units` units in cents.",

@@ -69,6 +69,7 @@ pub const backend_op = struct {
     pub const remove: u32 = 5;
     pub const rename: u32 = 6;
     pub const version: u32 = 7;
+    pub const fetch: u32 = 8;
 };
 
 /// Replies of a host fs backend.

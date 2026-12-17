@@ -1,0 +1,36 @@
+/** Ready-made storage for `fs({ backend })` and `fs({ mounts })`. @module */
+import type { Backend, Repository } from '../Files.js'
+
+/**
+ * A GitHub repository, read-only, that the sandbox serves itself. `Sandbox.create` pins the
+ * ref's commit and loads the file list with one recursive Git Trees call, so listings stay
+ * synchronous. Each file loads on its first read from the pinned commit, checked against its
+ * blob SHA. Edits stay in the private tree, and `changes` reports the commit as `version`.
+ * @example
+ * ```ts
+ * // Read a repository's README through a mount.
+ * import { Sandbox } from 'zembed'
+ * import { github } from 'zembed/backends'
+ * import { fs } from 'zembed/tools'
+ *
+ * await using sandbox = await Sandbox.create({
+ *   tools: [fs({ mounts: { '/repo': github({ owner: 'wevm', repo: 'viem' }) } })],
+ * })
+ * await sandbox.fs.readFile('/repo/README.md', 'utf8')
+ * ```
+ */
+export function github(options: github.Options): Backend {
+  const { owner, repo } = options
+  if (typeof owner !== 'string' || !owner || typeof repo !== 'string' || !repo)
+    throw new TypeError('github() takes an owner and a repo')
+  const refuse = () => {
+    throw new Error('the sandbox serves this repository')
+  }
+  return { list: refuse, read: refuse, repository: { ...options }, stat: refuse }
+}
+
+/** Options of `github`. */
+export declare namespace github {
+  /** The repository and how to reach it. */
+  type Options = Repository
+}

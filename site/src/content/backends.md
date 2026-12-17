@@ -66,6 +66,12 @@ console.log(Object.keys(changes.files), changes.version)
 
 A synchronous Node call such as `readFileSync` cannot wait. On a path whose answer has not landed, it throws `EAGAIN` before any effect, and the backend loads the answer meanwhile. A read, list or stat answer then serves later calls, synchronous ones too, until the next change through a backend. Zig backends answer synchronously.
 
+**GitHub repositories.** `github({ owner, repo, ref, token, preload, fetch })` from `zembed/backends` mounts a repository read-only. The core pins the ref's commit and loads the file list with one recursive Git Trees call. Each file loads on its first read from that commit, checked against its blob SHA. `changes` reports the commit as `version`.
+
+The pin happens during create, so listings and `stat` answer at once. `preload` lists globs whose files load during create, for synchronous readers such as `readFileSync`. A synchronous Node read of another file throws `EAGAIN` until an asynchronous read loads it. A missing repository fails create with `not-found`.
+
+TypeScript sends each request through `fetch`, which defaults to the global one. Rust takes `zembed::backends::github(Repository, fetch)` and creates through `Sandbox::create_async`. Swift takes `GitHub(Repository(...))` over `URLSession` by default, and every Swift create is async. Zig takes `sdk.github.GitHub.init` with a `Fetcher`, and its create pins at once. A tree GitHub truncates loads one directory at a time.
+
 **Metadata.** A backend keeps no [metadata](#files). `stat` and `lstat` report mode `0o100644` for a file and `0o040755` for a directory, owner and group 0, and every time at the sandbox clock. `chmod`, `chown`, `utimes`, `symlink` and `link` fail with `unsupported`, and `readlink` with `invalid-path`.
 
 Versions come from a CRC32 of each file's bytes. An edit whose observation names the same bytes as the file commits, even after a reset to those bytes. Creation rejects a backend together with a [store](#persistence) as `unsupported`, since edits through a backend keep no receipts. [Permissions](#permissions) and `cwd` still apply on top of the backend.
@@ -518,7 +524,7 @@ final class Memory: Backend, @unchecked Sendable {
 }
 
 let storage = Memory()
-let sandbox = try Sandbox.with(fs(backend: storage)) // [!code highlight]
+let sandbox = try await Sandbox.with(fs(backend: storage)) // [!code highlight]
 
 _ = try await sandbox.js.exec(
   """

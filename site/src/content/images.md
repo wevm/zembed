@@ -79,7 +79,7 @@ let bytes = try Images.build([
 ])
 
 // [!code highlight:2]
-let sandbox = try Sandbox.create(
+let sandbox = try await Sandbox.create(
   Create(tools: [javascript(JavaScriptOptions(image: bytes))]))
 let result = try await sandbox.js.exec("text(money(4200))")
 

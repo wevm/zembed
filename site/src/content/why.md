@@ -95,7 +95,7 @@ assert_eq!(quote.output, [zembed::Output::Text("42".into())]);
 
 ```swift
 // The script prices an order and returns only the total.
-let sandbox = try Sandbox.with(
+let sandbox = try await Sandbox.with(
   tool("shop")
     .action("price") { _, _ in 40 }
     .action("taxRate") { _, _ in 0.05 })
