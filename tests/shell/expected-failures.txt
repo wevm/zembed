@@ -45,7 +45,6 @@ brush/compat/signals/50 status,stdout,files
 brush/compat/signals/51 status,stdout,files
 agent/procs/20 stdout
 utils/base64/basic/14 status,stdout,files
-utils/base64/fuzz/0 stdout
 utils/expr/gen/2 stdout
 utils/fd/basic/26 stdout
 utils/fd/basic/28 files

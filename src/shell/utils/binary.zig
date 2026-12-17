@@ -109,6 +109,29 @@ const Flags = struct {
     }
 };
 
+/// The second file operand of base32 or base64, or null when there is none.
+fn extraOperand(args: *const Flags) ?Bytes {
+    assert(args.args.len <= max_len);
+    assert(args.rest.len == 0);
+    var seen = false;
+    var i: u32 = 0;
+    var operands = false;
+    while (i < args.args.len) : (i += 1) {
+        const arg = args.args[i];
+        if (!operands and eq(arg, "--")) {
+            operands = true;
+            continue;
+        }
+        if (!operands and arg.len > 1 and arg[0] == '-') {
+            if (eq(arg, "-w") or eq(arg, "-b")) i += 1;
+            continue;
+        }
+        if (seen) return arg;
+        seen = true;
+    }
+    return if (seen and args.dash) "-" else null;
+}
+
 fn number(s: Bytes) c.Error!u32 {
     assert(s.len <= max_len);
     if (s.len == 0) return error.Unsupported;
@@ -123,6 +146,13 @@ const invalid_digit = 0xff;
 fn base(name: Bytes, args: *Flags, context: ?c.Context) c.Error!u8 {
     assert(args.args.len <= max_len);
     assert(name.len <= max_len);
+    // GNU base64 reads one file: a second operand is an error, as base64.c reports it.
+    if (extraOperand(args)) |extra| {
+        const ctx = context orelse return 0;
+        try ctx.err.print("{s}: extra operand \u{2018}{s}\u{2019}\n", .{ name, extra });
+        try ctx.err.print("Try '{s} --help' for more information.\n", .{name});
+        return 1;
+    }
     var decode = false;
     var ignore = false;
     var wrap: u32 = 76;
