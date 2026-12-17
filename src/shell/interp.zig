@@ -6509,6 +6509,8 @@ pub const Result = struct {
     status: u8,
     /// The untrapped signal that ended the shell after its EXIT trap, or 0.
     signal: u8 = 0,
+    /// The virtual nanoseconds until the last process that held stdout or stderr ended.
+    elapsed_ns: u64 = 0,
 };
 
 /// Runs a shell process to its end.
@@ -6558,7 +6560,11 @@ pub fn process(gpa: Allocator, config: Config) Error!Result {
         try sh.env.vars.setScalar(v, e.value);
         v.attrs.exported = true;
     }
+    // Sleeps advance the clock from the volume's time, so file times follow them.
+    sh.now = sh.clockNow();
+    kernel.start_ns = sh.now;
     sh.status = start(&sh, config.argv);
+    kernel.ended(&main);
     const sig = sh.signal_end;
     const killed = sig > 0 and sig < 128 and sh.status == 128 + sig;
     return .{
@@ -6566,6 +6572,7 @@ pub fn process(gpa: Allocator, config: Config) Error!Result {
         .stdout = try stdout.data.toOwnedSlice(gpa),
         .stderr = try stderr.data.toOwnedSlice(gpa),
         .status = sh.status,
+        .elapsed_ns = @intCast(kernel.end_ns - kernel.start_ns),
     };
 }
 

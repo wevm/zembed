@@ -6,7 +6,6 @@ oils/glob/35 files
 oils/glob/36 files
 oils/introspect/8 status,stdout
 oils/sh-usage/16 stdout,files
-brush/compat/background_jobs/16 status
 brush/compat/background_jobs/20 refused hang
 brush/compat/builtins/command/9 status,stdout
 brush/compat/builtins/compgen/35 stdout

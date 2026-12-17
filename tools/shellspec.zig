@@ -58,6 +58,8 @@ const Case = struct {
     tags: []const Bytes = &.{},
     expect: Dialect = .gnu,
     ignore_stdout: bool = false,
+    /// The seconds the recorder let bash run, with `timeout` as its status after them.
+    timeout_s: u32 = 10,
     /// The case starts with an empty `_tmp` directory, which the comparison leaves out.
     tmp: bool = false,
 };
@@ -492,6 +494,8 @@ const BrushCase = struct {
     home_dir: ?Bytes = null,
     tags: []const Bytes = &.{},
     ignore_stdout: bool = false,
+    /// psh's runner gives a brush case 15 seconds (`BRUSH_TIMEOUT` in `case.rs`).
+    timeout_s: u32 = 15,
 };
 
 fn parseBrush(arena: Allocator, io: std.Io, text: Bytes, dir: Bytes) ![]BrushCase {
@@ -572,6 +576,9 @@ fn brushCase(arena: Allocator, io: std.Io, y: *Yaml, at: u32, dir: Bytes) !Brush
         if (std.mem.eql(u8, name, "stdin")) c.stdin = scalar;
         if (std.mem.eql(u8, name, "home_dir")) c.home_dir = scalar;
         if (std.mem.eql(u8, name, "ignore_stdout")) c.ignore_stdout = yes;
+        if (std.mem.eql(u8, name, "timeout_in_seconds")) {
+            c.timeout_s = std.fmt.parseInt(u32, scalar, 10) catch return error.CaseKey;
+        }
         if (std.mem.eql(u8, name, "pty") and yes) try tags.append(arena, "pty");
     }
     for (c.args) |a| if (std.mem.eql(u8, a, "-i")) try tags.append(arena, "interactive");
@@ -835,6 +842,7 @@ fn appendCases(
             .home_dir = c.home_dir,
             .tags = c.tags,
             .ignore_stdout = c.ignore_stdout,
+            .timeout_s = c.timeout_s,
         });
     } else {
         const default: Dialect = if (suite == .utils) .both else .gnu;
@@ -1164,7 +1172,9 @@ fn runCase(gpa: Allocator, arena: Allocator, c: Case, repo: []const CaseFile) !O
     };
     defer result.deinit();
     return .{
-        .status = if (result.signal != 0)
+        .status = if (result.elapsed_ns > @as(u64, c.timeout_s) * std.time.ns_per_s)
+            "timeout"
+        else if (result.signal != 0)
             try arena.print("signal {d}", .{result.signal})
         else
             try arena.print("{d}", .{result.exit_code}),

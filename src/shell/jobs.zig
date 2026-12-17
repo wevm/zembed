@@ -132,6 +132,22 @@ pub const Kernel = struct {
     pending: std.ArrayList(Pending) = .empty,
     saved: std.ArrayList(Saved) = .empty,
     pipes: std.ArrayList(*Pipe) = .empty,
+    /// The virtual time the main process started at.
+    start_ns: i64 = 0,
+    /// The virtual time the last process that held the main stdout or stderr ended at.
+    end_ns: i64 = 0,
+
+    /// Records `p`'s end when it holds the main process's stdout or stderr, as a reader
+    /// of both streams waits for every writer to close them.
+    pub fn ended(k: *Kernel, p: *Proc) void {
+        assert(k.procs.items.len > 0);
+        const main = k.procs.items[0];
+        assert(main.pid == main_pid);
+        const holds = p == main or p.sh.writesTo(main.sh.stdout) or
+            p.sh.writesTo(main.sh.stderr);
+        if (holds) k.end_ns = @max(k.end_ns, @max(k.start_ns, p.sh.clockNow()));
+        assert(k.end_ns >= k.start_ns or !holds);
+    }
 
     /// Returns a new pid, as a fork takes one.
     pub fn newPid(k: *Kernel) u32 {
@@ -572,6 +588,7 @@ fn finish(k: *Kernel, p: *Proc) void {
     p.status = p.sh.status;
     p.end_ns = p.sh.now;
     p.sig = p.sh.signal_end;
+    k.ended(p);
     if (p.pid != main_pid) p.sh.release();
     p.state = .done;
     if (p.foreground) return;
@@ -820,7 +837,7 @@ pub fn send(sh: *Shell, pid: u32, sig: u32) Error!bool {
     const k = sh.kernel orelse return false;
     for (k.procs.items) |p| {
         if (p.state == .done or p == sh.proc.? or p.sh.env.pid != pid) continue;
-        deliver(p, sig);
+        signalAt(p, sig, sh.now);
         return true;
     }
     for (k.procs.items) |p| {
@@ -864,7 +881,7 @@ pub fn sendGroup(sh: *Shell, sig: u32) Error!void {
     assert(k.procs.items.len > 0);
     for (k.procs.items) |p| {
         if (p.state == .done or p == sh.proc.?) continue;
-        deliver(p, sig);
+        signalAt(p, sig, sh.now);
     }
     // A subshell's process holds each shell it runs in, whose pid takes the signal when the
     // subshell returns to it. A stop or SIGCONT already reaches the whole process.
@@ -888,6 +905,16 @@ fn queueGroup(k: *Kernel, pid: u32, current: u32, sig: u32) Error!void {
     if (pid == current or k.pending.items.len >= max_pending) return;
     for (k.pending.items) |q| if (q.pid == pid and q.sig == sig) return;
     try k.pending.append(k.gpa, .{ .pid = pid, .sig = sig });
+}
+
+/// Delivers `sig` at the sender's time `now`. A sleep the signal cuts short ends then, not
+/// at the time the sleep would have woken.
+fn signalAt(p: *Proc, sig: u32, now: i64) void {
+    assert(p.state != .done);
+    assert(sig < interp.trap_count);
+    const slept = p.state == .sleep;
+    deliver(p, sig);
+    if (slept and p.state == .run) p.sh.now = @min(p.sh.now, now);
 }
 
 /// Hands a signal to another process: its trap runs when it next runs, a trapped signal

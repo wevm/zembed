@@ -28,6 +28,8 @@ pub const Execution = struct {
     exit_code: u8,
     /// The signal that ended the shell, or 0 when it exited.
     signal: u8 = 0,
+    /// The virtual nanoseconds until the last process holding either stream ended.
+    elapsed_ns: u64 = 0,
     storage: Storage,
 
     pub fn deinit(self: *Execution) void {
@@ -157,6 +159,7 @@ pub fn process(allocator: Allocator, invocation: Invocation) Error!Execution {
         .stderr = bytes[result.stdout.len..total],
         .exit_code = result.status,
         .signal = result.signal,
+        .elapsed_ns = result.elapsed_ns,
         .storage = .{ .allocator = allocator, .bytes = bytes },
     };
 }
