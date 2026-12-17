@@ -16,8 +16,10 @@
     .intl_wasm_bytes = 7_500_000,
     // The sandbox core for JavaScript hosts: engine, both parsers, volume, store, tools, cells
     // and declarations in one module, 1,277,905 bytes packed when it replaced the TypeScript
-    // host's separate cell, filesystem, store and declaration modules.
-    .core_wasm_bytes = 1_300_000,
+    // host's separate cell, filesystem, store and declaration modules. Mounts, read-only
+    // overlays with `changes` and `apply`, and the late backend answer table took it from
+    // 1,293,000 to 1,324,695 bytes.
+    .core_wasm_bytes = 1_340_000,
     // The same core with the shell, 2,579,122 bytes packed when it landed. Job control, nested
     // shells and the CHLD trap took it to 2,621,646 bytes, with room for the shell to grow.
     // Matching bash 5.3 on 8,180 of 8,246 cases took it to 2,703,106 bytes.
