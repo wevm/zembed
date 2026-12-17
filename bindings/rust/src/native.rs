@@ -7,7 +7,7 @@
 use crate::abi::{backend as reply, backend_op, status};
 use crate::sandbox::{
     HostError, SyncHandler,
-    files::backend::{Backend, Failure, Kind},
+    files::backend::{Answer, Backend, Failure, Kind, Later, Reply, Request},
 };
 use crate::{Clock, Error, Random, Value};
 use std::{
@@ -19,7 +19,7 @@ use std::{
         Arc, Mutex, MutexGuard, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
-    task::Waker,
+    task::{Context, Poll, Wake, Waker},
 };
 
 #[repr(C)]
@@ -169,6 +169,14 @@ unsafe extern "C" {
     fn zembed_images_build(scripts: Str, out: *mut Buf) -> i32;
     fn zembed_images_check(image: Str) -> i32;
     fn zembed_libraries(out: *mut Buf) -> i32;
+    fn zembed_backend_answer(
+        sandbox: *mut c_void,
+        op: u32,
+        path: Str,
+        arg: Str,
+        code: u32,
+        reply: Str,
+    ) -> i32;
     fn zembed_sandbox_id(view: *mut c_void, out: *mut Buf) -> i32;
     fn zembed_free(buf: Buf);
 }
@@ -193,6 +201,7 @@ pub(crate) fn host_error(code: i32) -> Option<HostError> {
         status::LOOP => HostError::Loop,
         status::CROSS_DEVICE => HostError::CrossDevice,
         status::BUSY => HostError::Busy,
+        status::PENDING => HostError::Pending,
         status::STORAGE => HostError::Storage,
         status::ALREADY_EXISTS => HostError::AlreadyExists,
         status::CORRUPT => HostError::Corrupt,
@@ -269,6 +278,8 @@ pub(crate) struct Host {
     pub(crate) sync: BTreeMap<String, SyncHandler>,
     /// The fs tool's `backend`, or its mounts in order.
     pub(crate) backends: Vec<Arc<dyn Backend>>,
+    /// The backend requests that answer later.
+    loads: Loads,
     /// The last synchronous reply, which the core reads before the next call.
     reply: Mutex<Vec<u8>>,
 }
@@ -285,6 +296,7 @@ impl Host {
             random,
             sync,
             backends,
+            loads: Loads::default(),
             reply: Mutex::new(Vec::new()),
         }
     }
@@ -402,6 +414,7 @@ extern "C" fn serve(
     else {
         return reply::STORAGE;
     };
+    let tagged = op;
     let op = op & 0xff;
     // SAFETY: The core lends both byte ranges for this call alone.
     let (path, arg) = unsafe {
@@ -413,42 +426,134 @@ extern "C" fn serve(
     let Ok(path) = std::str::from_utf8(path) else {
         return reply::STORAGE;
     };
-    let written = |data: &[u8]| {
-        if fill(sink, data) {
-            reply::OK
-        } else {
-            reply::STORAGE
+    let request = match op {
+        backend_op::READ => Request::Read(path.to_owned()),
+        backend_op::WRITE => Request::Write(path.to_owned(), arg.to_vec()),
+        backend_op::LIST => Request::List(path.to_owned()),
+        backend_op::STAT => Request::Stat(path.to_owned()),
+        backend_op::MKDIR => Request::Mkdir(path.to_owned()),
+        backend_op::REMOVE => Request::Remove(path.to_owned()),
+        backend_op::RENAME => match std::str::from_utf8(arg) {
+            Ok(target) => Request::Rename(path.to_owned(), target.to_owned()),
+            Err(_) => return reply::STORAGE,
+        },
+        backend_op::VERSION => Request::Version,
+        _ => return reply::STORAGE,
+    };
+    let answer = guard(Answer::Now(Err(Failure::Storage)), || {
+        backend.call(&request)
+    });
+    let result = match answer {
+        Answer::Now(result) => result,
+        Answer::Later(future) => {
+            Host::of(context).loads.push(Load {
+                op: tagged,
+                path: path.to_owned(),
+                arg: arg.to_vec(),
+                future,
+            });
+            return reply::PENDING;
         }
     };
-    let result = guard(Err(Failure::Storage), || match op {
-        backend_op::READ => backend.read(path).map(|data| written(&data)),
-        backend_op::WRITE => backend.write(path, arg).map(|()| reply::OK),
-        backend_op::LIST => backend.list(path).map(|entries| {
+    let (code, data) = encode(op, result);
+    if code == reply::OK && !data.is_empty() && !fill(sink, &data) {
+        return reply::STORAGE;
+    }
+    code
+}
+
+/// The reply code and bytes the core reads for one answer to `op`. An answer of another kind
+/// than the request names reads as a storage failure.
+fn encode(op: u32, result: Result<Reply, Failure>) -> (u32, Vec<u8>) {
+    let reply = match result {
+        Ok(reply) => reply,
+        Err(refusal) => return (failure(refusal), Vec::new()),
+    };
+    match (op, reply) {
+        (backend_op::READ, Reply::Data(data)) => (reply::OK, data),
+        (backend_op::LIST, Reply::Entries(entries)) => {
             let mut out = Vec::new();
             for entry in entries {
                 out.push(u8::from(entry.kind == Kind::Directory));
                 out.extend_from_slice(entry.name.as_bytes());
                 out.push(0);
             }
-            written(&out)
-        }),
-        backend_op::STAT => backend.stat(path).map(|stat| {
+            (reply::OK, out)
+        }
+        (backend_op::STAT, Reply::Stat(stat)) => {
             let mut out = vec![u8::from(stat.kind == Kind::Directory)];
             out.extend_from_slice(&stat.size.to_le_bytes());
-            written(&out)
-        }),
-        backend_op::MKDIR => backend.mkdir(path).map(|()| reply::OK),
-        backend_op::REMOVE => backend.remove(path).map(|()| reply::OK),
-        backend_op::RENAME => match std::str::from_utf8(arg) {
-            Ok(target) => backend.rename(path, target).map(|()| reply::OK),
-            Err(_) => Err(Failure::Storage),
-        },
-        backend_op::VERSION => Ok(backend
-            .version()
-            .map_or(reply::NOT_FOUND, |version| written(version.as_bytes()))),
-        _ => Err(Failure::Storage),
-    });
-    result.unwrap_or_else(failure)
+            (reply::OK, out)
+        }
+        (backend_op::VERSION, Reply::Version(None)) => (reply::NOT_FOUND, Vec::new()),
+        (backend_op::VERSION, Reply::Version(Some(version))) => (reply::OK, version.into_bytes()),
+        (
+            backend_op::WRITE | backend_op::MKDIR | backend_op::REMOVE | backend_op::RENAME,
+            Reply::Done,
+        ) => (reply::OK, Vec::new()),
+        _ => (reply::STORAGE, Vec::new()),
+    }
+}
+
+/// One backend request that answers later, with the operation as the core sent it.
+struct Load {
+    op: u32,
+    path: String,
+    arg: Vec<u8>,
+    future: Later,
+}
+
+/// The backend requests that answer later, and the drives that await them.
+#[derive(Default)]
+struct Loads {
+    pending: Mutex<Vec<Load>>,
+    wakers: Arc<Wakers>,
+}
+
+impl Loads {
+    fn push(&self, load: Load) {
+        let mut pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        // A request the core asks again while its answer is owed stays one call.
+        let known = pending
+            .iter()
+            .any(|kept| kept.op == load.op && kept.path == load.path && kept.arg == load.arg);
+        if !known {
+            pending.push(load);
+        }
+        drop(pending);
+        self.wakers.wake_by_ref();
+    }
+}
+
+/// Every drive that awaits a backend answer. One answer wakes them all, since each polls
+/// the whole set.
+#[derive(Default)]
+struct Wakers(Mutex<Vec<Waker>>);
+
+impl Wakers {
+    fn register(&self, waker: &Waker) {
+        let mut wakers = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !wakers.iter().any(|known| known.will_wake(waker)) {
+            wakers.push(waker.clone());
+        }
+    }
+
+    fn wake_by_ref(&self) {
+        let wakers = std::mem::take(&mut *self.0.lock().unwrap_or_else(PoisonError::into_inner));
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+impl Wake for Wakers {
+    fn wake(self: Arc<Self>) {
+        Self::wake_by_ref(&self);
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        Wakers::wake_by_ref(self);
+    }
 }
 
 /// One sandbox: the core's owner handle, the host it borrows and a lock that serializes steps,
@@ -456,7 +561,7 @@ extern "C" fn serve(
 pub(crate) struct Owner {
     raw: NonNull<c_void>,
     /// The core keeps a pointer to this host until the owner closes.
-    _host: Box<Host>,
+    host: Box<Host>,
     steps: Mutex<()>,
     /// Advances on close, revocation and each job's release, which wake every waiting drive.
     generation: AtomicU64,
@@ -510,7 +615,7 @@ impl Owner {
         let raw = NonNull::new(out).ok_or(HostError::Unsupported)?;
         Ok(Arc::new(Self {
             raw,
-            _host: host,
+            host,
             steps: Mutex::new(()),
             generation: AtomicU64::new(0),
             wakers: Mutex::new(Vec::new()),
@@ -545,6 +650,51 @@ impl Owner {
     pub(crate) fn close(&self) {
         // SAFETY: The owner handle stays valid until drop.
         unsafe { zembed_sandbox_close(self.raw.as_ptr()) };
+    }
+
+    /// Wait until every backend request that answers later has answered, and pass each
+    /// answer to the core, which serves the retried request from it.
+    pub(crate) async fn loaded(&self) {
+        std::future::poll_fn(|cx| self.poll_loads(cx)).await;
+    }
+
+    fn poll_loads(&self, cx: &Context<'_>) -> Poll<()> {
+        let loads = &self.host.loads;
+        loads.wakers.register(cx.waker());
+        let waker = Waker::from(Arc::clone(&loads.wakers));
+        let mut inner = Context::from_waker(&waker);
+        let mut pending = loads.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut index = 0;
+        while let Some(load) = pending.get_mut(index) {
+            let polled = guard(Poll::Ready(Err(Failure::Storage)), || {
+                load.future.as_mut().poll(&mut inner)
+            });
+            let Poll::Ready(result) = polled else {
+                index += 1;
+                continue;
+            };
+            let load = pending.remove(index);
+            let (code, data) = encode(load.op & 0xff, result);
+            // The answer lands under the lock, so a drive that sees an empty set retries
+            // after every answer reached the core. A closed sandbox drops it.
+            // SAFETY: The owner handle stays valid until drop, and every slice outlives the
+            // call.
+            let _ = unsafe {
+                zembed_backend_answer(
+                    self.raw.as_ptr(),
+                    load.op,
+                    Str::of(load.path.as_bytes()),
+                    Str::of(&load.arg),
+                    code,
+                    Str::of(&data),
+                )
+            };
+        }
+        if pending.is_empty() {
+            Poll::Ready(())
+        } else {
+            Poll::Pending
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, ()> {
@@ -634,7 +784,25 @@ impl Handle {
         String::from_utf8(text).map_err(|_| HostError::Unsupported)
     }
 
-    pub(crate) fn fs(&self, action: &str, input: &str) -> Result<Value, HostError> {
+    /// Run `call` again, up to the bound, while it waits on backend answers.
+    async fn pended<T>(&self, call: impl Fn() -> Result<T, HostError>) -> Result<T, HostError> {
+        let mut tries = 0;
+        loop {
+            match call() {
+                Err(HostError::Pending) if tries < crate::abi::bounds::MAX_BACKEND_RETRIES => {
+                    tries += 1;
+                    self.owner.loaded().await;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    pub(crate) async fn fs(&self, action: &str, input: &str) -> Result<Value, HostError> {
+        self.pended(|| self.fs_now(action, input)).await
+    }
+
+    fn fs_now(&self, action: &str, input: &str) -> Result<Value, HostError> {
         // SAFETY: The handle is live, and both strings outlive the call.
         let (code, out) = filled(|out| unsafe {
             zembed_sandbox_fs(
@@ -664,12 +832,16 @@ impl Handle {
     }
 
     /// Write `data` raw for `writeFile` and `appendFile`, or return a `readFile`'s raw bytes.
-    pub(crate) fn fs_bytes(
+    pub(crate) async fn fs_bytes(
         &self,
         action: &str,
         input: &str,
         data: &[u8],
     ) -> Result<Vec<u8>, HostError> {
+        self.pended(|| self.fs_bytes_now(action, input, data)).await
+    }
+
+    fn fs_bytes_now(&self, action: &str, input: &str, data: &[u8]) -> Result<Vec<u8>, HostError> {
         // SAFETY: The handle is live, and every slice outlives the call.
         let (code, out) = filled(|out| unsafe {
             zembed_sandbox_fs_bytes(
@@ -684,7 +856,11 @@ impl Handle {
         Ok(out)
     }
 
-    pub(crate) fn sh(&self, source: &str) -> Result<Value, HostError> {
+    pub(crate) async fn sh(&self, source: &str) -> Result<Value, HostError> {
+        self.pended(|| self.sh_now(source)).await
+    }
+
+    fn sh_now(&self, source: &str) -> Result<Value, HostError> {
         let _steps = self.owner.lock();
         // SAFETY: The handle is live, and the source outlives the call.
         let (code, out) =
@@ -693,7 +869,11 @@ impl Handle {
         Ok(json(&out))
     }
 
-    pub(crate) fn py(&self, source: &str, options: &str) -> Result<Value, HostError> {
+    pub(crate) async fn py(&self, source: &str, options: &str) -> Result<Value, HostError> {
+        self.pended(|| self.py_now(source, options)).await
+    }
+
+    fn py_now(&self, source: &str, options: &str) -> Result<Value, HostError> {
         let _steps = self.owner.lock();
         // SAFETY: The handle is live, and the source and options outlive the call.
         let (code, out) = filled(|out| unsafe {

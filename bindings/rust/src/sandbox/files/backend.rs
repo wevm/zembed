@@ -1,6 +1,10 @@
 //! Host storage that replaces the private tree or serves one mount beside it. Paths are
 //! absolute and relative to the root (`/work` by default) or the mount point, so `/work/src/a`
-//! arrives as `/src/a` and the root as `/`. Calls are synchronous.
+//! arrives as `/src/a` and the root as `/`. A backend answers through its methods at once, or
+//! overrides [`Backend::call`] to answer a request later with a future. The sandbox awaits the
+//! future and keeps its answer in the core, so each request reaches the backend once.
+
+use std::{future::Future, pin::Pin};
 
 /// A backend's refusal. Every other failure maps to [`Failure::Storage`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,15 +56,65 @@ pub struct Stat {
     pub size: u64,
 }
 
-/// Storage for every file call of one sandbox. A backend excludes a store, so edits
-/// keep no receipts and a restart reads whatever the storage holds.
+/// One request the sandbox makes of a backend.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Request {
+    /// [`Backend::read`].
+    Read(String),
+    /// [`Backend::write`].
+    Write(String, Vec<u8>),
+    /// [`Backend::list`].
+    List(String),
+    /// [`Backend::stat`].
+    Stat(String),
+    /// [`Backend::mkdir`].
+    Mkdir(String),
+    /// [`Backend::remove`].
+    Remove(String),
+    /// [`Backend::rename`], from the first path to the second.
+    Rename(String, String),
+    /// [`Backend::version`].
+    Version,
+}
+
+/// A backend's answer to one [`Request`], of the kind the request names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reply {
+    /// A file's bytes, for [`Request::Read`].
+    Data(Vec<u8>),
+    /// A directory's entries, for [`Request::List`].
+    Entries(Vec<Entry>),
+    /// A path's description, for [`Request::Stat`].
+    Stat(Stat),
+    /// The revision, for [`Request::Version`].
+    Version(Option<String>),
+    /// A change took effect.
+    Done,
+}
+
+/// A future that answers one request.
+pub type Later = Pin<Box<dyn Future<Output = Result<Reply, Failure>> + Send>>;
+
+/// How a backend answers a request: at once, or later through a future.
+pub enum Answer {
+    /// The answer, at once.
+    Now(Result<Reply, Failure>),
+    /// The answer, once the future completes. The sandbox polls it.
+    Later(Later),
+}
+
+/// Storage for every file call of one sandbox. Implement [`Backend::read`], [`Backend::list`]
+/// and [`Backend::stat`] to answer at once, or [`Backend::call`] to answer any request later.
 pub trait Backend: Send + Sync {
     /// Return a file's bytes.
     ///
     /// # Errors
     ///
     /// Returns the storage's refusal as a [`Failure`].
-    fn read(&self, path: &str) -> Result<Vec<u8>, Failure>;
+    fn read(&self, path: &str) -> Result<Vec<u8>, Failure> {
+        let _ = path;
+        Err(Failure::Storage)
+    }
     /// Create or replace a file. The parent exists.
     ///
     /// # Errors
@@ -75,13 +129,19 @@ pub trait Backend: Send + Sync {
     /// # Errors
     ///
     /// Returns the storage's refusal as a [`Failure`].
-    fn list(&self, path: &str) -> Result<Vec<Entry>, Failure>;
+    fn list(&self, path: &str) -> Result<Vec<Entry>, Failure> {
+        let _ = path;
+        Err(Failure::Storage)
+    }
     /// Describe a path, or fail with [`Failure::NotFound`].
     ///
     /// # Errors
     ///
     /// Returns the storage's refusal as a [`Failure`].
-    fn stat(&self, path: &str) -> Result<Stat, Failure>;
+    fn stat(&self, path: &str) -> Result<Stat, Failure> {
+        let _ = path;
+        Err(Failure::Storage)
+    }
     /// Create one directory. The parent exists.
     ///
     /// # Errors
@@ -118,5 +178,21 @@ pub trait Backend: Send + Sync {
     /// The revision the backend serves, such as a commit. `Files::changes` reports it.
     fn version(&self) -> Option<String> {
         None
+    }
+    /// Answer one request. The default answers at once through the methods above. Return
+    /// [`Answer::Later`] to answer from storage that needs a wait, such as a network call. A
+    /// synchronous guest call on a request still waiting fails, as a guest's sync Node call
+    /// does in the other SDKs.
+    fn call(&self, request: &Request) -> Answer {
+        Answer::Now(match request {
+            Request::Read(path) => self.read(path).map(Reply::Data),
+            Request::Write(path, data) => self.write(path, data).map(|()| Reply::Done),
+            Request::List(path) => self.list(path).map(Reply::Entries),
+            Request::Stat(path) => self.stat(path).map(Reply::Stat),
+            Request::Mkdir(path) => self.mkdir(path).map(|()| Reply::Done),
+            Request::Remove(path) => self.remove(path).map(|()| Reply::Done),
+            Request::Rename(source, target) => self.rename(source, target).map(|()| Reply::Done),
+            Request::Version => Ok(Reply::Version(self.version())),
+        })
     }
 }

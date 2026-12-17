@@ -56,7 +56,7 @@ let sandbox = Sandbox::create(
 // [!code highlight:4]
 let result = sandbox.sh.exec(
     "grep ERROR app.log | sort > errors.txt; wc -l < errors.txt",
-)?;
+).await?;
 assert_eq!(result.stdout, "2\n");
 ```
 

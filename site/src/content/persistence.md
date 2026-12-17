@@ -93,26 +93,28 @@ let sandbox = Sandbox::create(Create {
     ..Create::default()
 })?;
 
-let file = sandbox.fs.read_text("status.md", None)?.file;
+let file = sandbox.fs.read_text("status.md", None).await?.file;
 let request = Some(EditRequest {
     stream: "review",
     sequence: 1,
 });
 sandbox
     .fs
-    .edit_with_request(&file, "draft", "final", false, request)?;
+    .edit_with_request(&file, "draft", "final", false, request)
+    .await?;
 
 // [!code highlight:8]
 let next = Sandbox::restore(Create {
     store: Some(store),
     ..Create::default()
 })?;
-next.fs.append_file(b"status.md", b" (approved)")?;
+next.fs.append_file(b"status.md", b" (approved)").await?;
 let retry = next
     .fs
-    .edit_with_request(&file, "draft", "final", false, request)?;
+    .edit_with_request(&file, "draft", "final", false, request)
+    .await?;
 
-let text = next.fs.read_text("status.md", None)?.text;
+let text = next.fs.read_text("status.md", None).await?.text;
 assert!(matches!(retry, Commit::Committed { .. }));
 assert_eq!(text, "final (approved)");
 ```
@@ -228,7 +230,7 @@ let sandbox = if create {
     })?
 };
 
-println!("{}", sandbox.fs.read_text("status", None)?.text); // ready
+println!("{}", sandbox.fs.read_text("status", None).await?.text); // ready
 ```
 
 ```swift

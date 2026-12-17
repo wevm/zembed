@@ -334,8 +334,8 @@ impl Files {
     /// # Errors
     /// Fails with [`HostError::NotFound`] when `mount` names no read-only mount, and with
     /// [`HostError::Denied`] without a read grant on it.
-    pub fn changes(&self, mount: &str) -> Result<Changes, HostError> {
-        let reply = self.call("changes", &json!({ "path": mount }))?;
+    pub async fn changes(&self, mount: &str) -> Result<Changes, HostError> {
+        let reply = self.call("changes", &json!({ "path": mount })).await?;
         let list = |key: &str| -> Vec<String> {
             reply
                 .get(key)
@@ -378,7 +378,7 @@ impl Files {
     /// # Errors
     /// Fails with [`HostError::Denied`] without a write grant on the mount, and with
     /// [`HostError::InvalidPath`] for a path that is not absolute and canonical.
-    pub fn apply(&self, mount: &str, changes: &Changes) -> Result<(), HostError> {
+    pub async fn apply(&self, mount: &str, changes: &Changes) -> Result<(), HostError> {
         let files: Vec<Value> = changes
             .files
             .iter()
@@ -392,16 +392,17 @@ impl Files {
                 "directories": changes.directories,
                 "deleted": changes.deleted,
             }),
-        )?;
+        )
+        .await?;
         Ok(())
     }
 
-    fn call(&self, action: &str, input: &Value) -> Result<Value, HostError> {
-        self.handle.fs(action, &input.to_string())
+    async fn call(&self, action: &str, input: &Value) -> Result<Value, HostError> {
+        self.handle.fs(action, &input.to_string()).await
     }
 
-    fn stats(&self, action: &str, bytes: &[u8]) -> Result<Stat, HostError> {
-        let stat = self.call(action, &json!({ "path": path(bytes) }))?;
+    async fn stats(&self, action: &str, bytes: &[u8]) -> Result<Stat, HostError> {
+        let stat = self.call(action, &json!({ "path": path(bytes) })).await?;
         // The volume's canonical name: the link itself for lstat, the target for stat.
         let canonical = if action == "lstat" {
             let (parent, name) = match bytes.iter().rposition(|&b| b == b'/') {
@@ -412,14 +413,14 @@ impl Files {
                 ),
                 None => (&b"."[..], bytes),
             };
-            let mut base = self.realpath(parent)?;
+            let mut base = self.realpath(parent).await?;
             if base.last() != Some(&b'/') {
                 base.push(b'/');
             }
             base.extend_from_slice(name);
             base
         } else {
-            self.realpath(bytes)?
+            self.realpath(bytes).await?
         };
         Ok(Stat {
             path: canonical,
@@ -440,37 +441,39 @@ impl Files {
     /// # Errors
     /// Rejects closed views, missing, invalid or denied paths, and a chain of more than 40
     /// links with [`HostError::Loop`].
-    pub fn stat(&self, path: &[u8]) -> Result<Stat, HostError> {
-        self.stats("stat", path)
+    pub async fn stat(&self, path: &[u8]) -> Result<Stat, HostError> {
+        self.stats("stat", path).await
     }
 
     /// Describe a final symbolic link itself instead of its target.
     /// # Errors
     /// Returns the same errors as [`Self::stat`].
-    pub fn lstat(&self, path: &[u8]) -> Result<Stat, HostError> {
-        self.stats("lstat", path)
+    pub async fn lstat(&self, path: &[u8]) -> Result<Stat, HostError> {
+        self.stats("lstat", path).await
     }
 
     /// Replace the permission bits, such as `0o755`, and keep the type bits.
     /// # Errors
     /// Rejects missing or denied paths, and a backend with [`HostError::Unsupported`].
-    pub fn chmod(&self, bytes: &[u8], mode: u32) -> Result<(), HostError> {
+    pub async fn chmod(&self, bytes: &[u8], mode: u32) -> Result<(), HostError> {
         self.call("chmod", &json!({ "path": path(bytes), "mode": mode }))
+            .await
             .map(drop)
     }
 
     /// Store the owner and group. The volume enforces no ownership.
     /// # Errors
     /// Returns the same errors as [`Self::chmod`].
-    pub fn chown(&self, bytes: &[u8], uid: u32, gid: u32) -> Result<(), HostError> {
+    pub async fn chown(&self, bytes: &[u8], uid: u32, gid: u32) -> Result<(), HostError> {
         self.call(
             "chown",
             &json!({ "path": path(bytes), "uid": uid, "gid": gid }),
         )
+        .await
         .map(drop)
     }
 
-    fn times(
+    async fn times(
         &self,
         action: &str,
         bytes: &[u8],
@@ -487,33 +490,39 @@ impl Files {
         // Node's numeric times count seconds.
         let input =
             json!({ "path": path(bytes), "atime": atime_ms / 1000.0, "mtime": mtime_ms / 1000.0 });
-        self.call(action, &input).map(drop)
+        self.call(action, &input).await.map(drop)
     }
 
     /// Set the access and modification times in milliseconds since the Unix epoch.
     /// # Errors
     /// Returns the same errors as [`Self::chmod`], and rejects a time that is not finite or
     /// lies past the year 2262 with [`HostError::InvalidRange`].
-    pub fn utimes(&self, path: &[u8], atime_ms: f64, mtime_ms: f64) -> Result<(), HostError> {
-        self.times("utimes", path, atime_ms, mtime_ms)
+    pub async fn utimes(&self, path: &[u8], atime_ms: f64, mtime_ms: f64) -> Result<(), HostError> {
+        self.times("utimes", path, atime_ms, mtime_ms).await
     }
 
     /// Set the times of a final symbolic link itself, as Node's `lutimes` does.
     /// # Errors
     /// Returns the same errors as [`Self::utimes`].
-    pub fn lutimes(&self, path: &[u8], atime_ms: f64, mtime_ms: f64) -> Result<(), HostError> {
-        self.times("lutimes", path, atime_ms, mtime_ms)
+    pub async fn lutimes(
+        &self,
+        path: &[u8],
+        atime_ms: f64,
+        mtime_ms: f64,
+    ) -> Result<(), HostError> {
+        self.times("lutimes", path, atime_ms, mtime_ms).await
     }
 
     /// Create a symbolic link at `path` that points to `target`, in Node's argument order.
     /// Resolution checks the grants of the target, never those of the link.
     /// # Errors
     /// Rejects an existing path, a missing parent and denied writes.
-    pub fn symlink(&self, target: &[u8], link: &[u8]) -> Result<(), HostError> {
+    pub async fn symlink(&self, target: &[u8], link: &[u8]) -> Result<(), HostError> {
         self.call(
             "symlink",
             &json!({ "target": path(target), "path": path(link) }),
         )
+        .await
         .map(drop)
     }
 
@@ -521,34 +530,40 @@ impl Files {
     /// # Errors
     /// Rejects missing or denied paths, and an entry that is not a link with
     /// [`HostError::InvalidPath`].
-    pub fn readlink(&self, bytes: &[u8]) -> Result<Vec<u8>, HostError> {
+    pub async fn readlink(&self, bytes: &[u8]) -> Result<Vec<u8>, HostError> {
         Ok(self::bytes(Some(
-            &self.call("readlink", &json!({ "path": path(bytes) }))?,
+            &self
+                .call("readlink", &json!({ "path": path(bytes) }))
+                .await?,
         )))
     }
 
     /// Add the name `dest` for the file at `path`. Both names share bytes and metadata.
     /// # Errors
     /// Rejects directories, an existing destination and denied paths.
-    pub fn link(&self, bytes: &[u8], dest: &[u8]) -> Result<(), HostError> {
+    pub async fn link(&self, bytes: &[u8], dest: &[u8]) -> Result<(), HostError> {
         self.call("link", &json!({ "path": path(bytes), "dest": path(dest) }))
+            .await
             .map(drop)
     }
 
     /// Check whether the view can inspect this path.
     /// # Errors
     /// Returns the same errors as [`Self::stat`].
-    pub fn access(&self, bytes: &[u8]) -> Result<(), HostError> {
+    pub async fn access(&self, bytes: &[u8]) -> Result<(), HostError> {
         self.call("access", &json!({ "path": path(bytes) }))
+            .await
             .map(drop)
     }
 
     /// Resolve an existing name to an absolute path.
     /// # Errors
     /// Returns the same errors as [`Self::stat`].
-    pub fn realpath(&self, bytes: &[u8]) -> Result<Vec<u8>, HostError> {
+    pub async fn realpath(&self, bytes: &[u8]) -> Result<Vec<u8>, HostError> {
         Ok(self::bytes(Some(
-            &self.call("realpath", &json!({ "path": path(bytes) }))?,
+            &self
+                .call("realpath", &json!({ "path": path(bytes) }))
+                .await?,
         )))
     }
 
@@ -556,20 +571,24 @@ impl Files {
     /// [`HostError::InvalidText`].
     /// # Errors
     /// Rejects closed views and absent, non-directory or denied paths.
-    pub fn readdir(&self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, HostError> {
+    pub async fn readdir(&self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, HostError> {
         Ok(names(
-            &self.call("readdir", &json!({ "path": path(bytes) }))?,
+            &self
+                .call("readdir", &json!({ "path": path(bytes) }))
+                .await?,
         ))
     }
 
     /// Inspect each child in directory order. A symbolic link reports itself.
     /// # Errors
     /// Returns listing errors or a lookup error if a child disappears.
-    pub fn readdir_with_file_types(&self, bytes: &[u8]) -> Result<Vec<Dirent>, HostError> {
-        let list = self.call(
-            "readdir",
-            &json!({ "path": path(bytes), "withFileTypes": true }),
-        )?;
+    pub async fn readdir_with_file_types(&self, bytes: &[u8]) -> Result<Vec<Dirent>, HostError> {
+        let list = self
+            .call(
+                "readdir",
+                &json!({ "path": path(bytes), "withFileTypes": true }),
+            )
+            .await?;
         Ok(list
             .as_array()
             .map(|items| {
@@ -587,82 +606,93 @@ impl Files {
     /// List relative names that match the volume pattern.
     /// # Errors
     /// Rejects closed views and invalid or denied patterns.
-    pub fn glob(&self, pattern: &[u8]) -> Result<Vec<Vec<u8>>, HostError> {
+    pub async fn glob(&self, pattern: &[u8]) -> Result<Vec<Vec<u8>>, HostError> {
         Ok(names(
-            &self.call("glob", &json!({ "path": path(pattern) }))?,
+            &self.call("glob", &json!({ "path": path(pattern) })).await?,
         ))
     }
 
     /// Create a directory and optionally its missing parents.
     /// # Errors
     /// Rejects denied writes, unavailable parents and name collisions.
-    pub fn mkdir(&self, bytes: &[u8], recursive: bool) -> Result<(), HostError> {
+    pub async fn mkdir(&self, bytes: &[u8], recursive: bool) -> Result<(), HostError> {
         self.call(
             "mkdir",
             &json!({ "path": path(bytes), "recursive": recursive }),
         )
+        .await
         .map(drop)
     }
 
     /// Create a unique directory and return its absolute name.
     /// # Errors
     /// Rejects denied writes, invalid prefixes and exhausted capacity.
-    pub fn mkdtemp(&self, prefix: &[u8]) -> Result<Vec<u8>, HostError> {
+    pub async fn mkdtemp(&self, prefix: &[u8]) -> Result<Vec<u8>, HostError> {
         Ok(self::bytes(Some(
-            &self.call("mkdtemp", &json!({ "path": path(prefix) }))?,
+            &self
+                .call("mkdtemp", &json!({ "path": path(prefix) }))
+                .await?,
         )))
     }
 
     /// Move an entry within the volume.
     /// # Errors
     /// Rejects denied paths, unavailable parents and incompatible destinations.
-    pub fn rename(&self, bytes: &[u8], dest: &[u8]) -> Result<(), HostError> {
+    pub async fn rename(&self, bytes: &[u8], dest: &[u8]) -> Result<(), HostError> {
         self.call(
             "rename",
             &json!({ "path": path(bytes), "dest": path(dest) }),
         )
+        .await
         .map(drop)
     }
 
     /// Remove an entry. Force ignores a missing path.
     /// # Errors
     /// Rejects denied paths and directories without recursive removal.
-    pub fn rm(&self, bytes: &[u8], recursive: bool, force: bool) -> Result<(), HostError> {
+    pub async fn rm(&self, bytes: &[u8], recursive: bool, force: bool) -> Result<(), HostError> {
         let input = json!({ "path": path(bytes), "recursive": recursive, "force": force });
-        self.call("rm", &input).map(drop)
+        self.call("rm", &input).await.map(drop)
     }
 
     /// Remove a regular file.
     /// # Errors
     /// Rejects directories and missing or denied paths.
-    pub fn unlink(&self, bytes: &[u8]) -> Result<(), HostError> {
+    pub async fn unlink(&self, bytes: &[u8]) -> Result<(), HostError> {
         self.call("unlink", &json!({ "path": path(bytes) }))
+            .await
             .map(drop)
     }
 
     /// Remove an empty directory or its whole subtree.
     /// # Errors
     /// Rejects files, denied paths and nonempty directories without recursion.
-    pub fn rmdir(&self, bytes: &[u8], recursive: bool) -> Result<(), HostError> {
+    pub async fn rmdir(&self, bytes: &[u8], recursive: bool) -> Result<(), HostError> {
         self.call(
             "rmdir",
             &json!({ "path": path(bytes), "recursive": recursive }),
         )
+        .await
         .map(drop)
     }
 
     /// Copy a file, optionally refusing an existing destination.
     /// # Errors
     /// Rejects directories, denied paths, missing sources and exclusive collisions.
-    pub fn copy_file(&self, bytes: &[u8], dest: &[u8], exclusive: bool) -> Result<(), HostError> {
+    pub async fn copy_file(
+        &self,
+        bytes: &[u8],
+        dest: &[u8],
+        exclusive: bool,
+    ) -> Result<(), HostError> {
         let input = json!({ "path": path(bytes), "dest": path(dest), "exclusive": exclusive });
-        self.call("copyFile", &input).map(drop)
+        self.call("copyFile", &input).await.map(drop)
     }
 
     /// Copy a file or, with recursion, a directory. Force allows replacement.
     /// # Errors
     /// Rejects missing sources, denied paths and invalid destinations.
-    pub fn cp(
+    pub async fn cp(
         &self,
         bytes: &[u8],
         dest: &[u8],
@@ -672,24 +702,29 @@ impl Files {
         let input = json!({
             "path": path(bytes), "dest": path(dest), "recursive": recursive, "force": force,
         });
-        self.call("cp", &input).map(drop)
+        self.call("cp", &input).await.map(drop)
     }
 
     /// Resize a file, filling any extension with zero bytes.
     /// # Errors
     /// Rejects missing or denied files and exhausted capacity.
-    pub fn truncate(&self, bytes: &[u8], length: u32) -> Result<(), HostError> {
+    pub async fn truncate(&self, bytes: &[u8], length: u32) -> Result<(), HostError> {
         self.call(
             "truncate",
             &json!({ "path": path(bytes), "length": length }),
         )
+        .await
         .map(drop)
     }
 
     /// Copy up to `length` bytes at `offset`, or the whole file without a range.
     /// # Errors
     /// Rejects denied, closed or missing paths.
-    pub fn read_file(&self, bytes: &[u8], range: Option<(u64, u32)>) -> Result<Vec<u8>, HostError> {
+    pub async fn read_file(
+        &self,
+        bytes: &[u8],
+        range: Option<(u64, u32)>,
+    ) -> Result<Vec<u8>, HostError> {
         let mut input = json!({ "path": path(bytes) });
         if let Some((offset, length)) = range {
             crate::set(
@@ -698,30 +733,38 @@ impl Files {
                 json!({ "offset": offset, "length": length }),
             );
         }
-        self.handle.fs_bytes("readFile", &input.to_string(), &[])
+        self.handle
+            .fs_bytes("readFile", &input.to_string(), &[])
+            .await
     }
 
     /// Decode the whole file as Node does, replacing invalid UTF-8 with U+FFFD.
     /// # Errors
     /// Rejects inaccessible files. Use [`Self::read_text`] for strict UTF-8.
-    pub fn read_file_utf8(&self, bytes: &[u8]) -> Result<String, HostError> {
-        let text = self.call(
-            "readFile",
-            &json!({ "path": path(bytes), "encoding": "utf8" }),
-        )?;
+    pub async fn read_file_utf8(&self, bytes: &[u8]) -> Result<String, HostError> {
+        let text = self
+            .call(
+                "readFile",
+                &json!({ "path": path(bytes), "encoding": "utf8" }),
+            )
+            .await?;
         Ok(string(Some(&text)))
     }
 
     /// Read `(start_line, line_count)` or the entire file.
     /// # Errors
     /// Also rejects invalid UTF-8 and zero-based ranges.
-    pub fn read_text(&self, path: &str, lines: Option<(u32, u32)>) -> Result<Text, HostError> {
+    pub async fn read_text(
+        &self,
+        path: &str,
+        lines: Option<(u32, u32)>,
+    ) -> Result<Text, HostError> {
         let mut input = json!({ "path": path });
         if let Some((start, count)) = lines {
             crate::set(&mut input, "startLine", start);
             crate::set(&mut input, "lineCount", count);
         }
-        let window = self.call("readText", &input)?;
+        let window = self.call("readText", &input).await?;
         Ok(Text {
             file: File::parse(window.get("file").unwrap_or(&Value::Null)),
             text: string(window.get("text")),
@@ -737,45 +780,53 @@ impl Files {
     /// Append at EOF or create the file.
     /// # Errors
     /// Rejects closed or denied writes, absent parents and exhausted capacity.
-    pub fn append_file(&self, bytes: &[u8], data: &[u8]) -> Result<Commit, HostError> {
+    pub async fn append_file(&self, bytes: &[u8], data: &[u8]) -> Result<Commit, HostError> {
         let input = json!({ "path": path(bytes) });
-        self.write("appendFile", &input, data)
+        self.write("appendFile", &input, data).await
     }
 
     /// Create or unconditionally replace a file.
     /// # Errors
     /// Rejects invalid paths, missing replacement targets and capacity failures.
-    pub fn write_file(&self, bytes: &[u8], data: &[u8], mode: Mode) -> Result<Commit, HostError> {
+    pub async fn write_file(
+        &self,
+        bytes: &[u8],
+        data: &[u8],
+        mode: Mode,
+    ) -> Result<Commit, HostError> {
         let mode = match mode {
             Mode::Create => "create",
             Mode::Replace => "replace",
             Mode::Upsert => "upsert",
         };
         let input = json!({ "path": path(bytes), "mode": mode });
-        self.write("writeFile", &input, data)
+        self.write("writeFile", &input, data).await
     }
 
     // The bytes cross the core raw, beside the JSON options.
-    fn write(&self, action: &str, input: &Value, data: &[u8]) -> Result<Commit, HostError> {
-        let reply = self.handle.fs_bytes(action, &input.to_string(), data)?;
+    async fn write(&self, action: &str, input: &Value, data: &[u8]) -> Result<Commit, HostError> {
+        let reply = self
+            .handle
+            .fs_bytes(action, &input.to_string(), data)
+            .await?;
         Ok(Commit::parse(&crate::native::json(&reply)))
     }
 
     /// Create a new file or replace a whole observed file.
     /// # Errors
     /// Rejects partial references and denied writes.
-    pub fn write_text(&self, target: Target<'_>, text: &str) -> Result<Commit, HostError> {
+    pub async fn write_text(&self, target: Target<'_>, text: &str) -> Result<Commit, HostError> {
         let input = match target {
             Target::Path(path) => json!({ "path": path, "text": text }),
             Target::File(file) => json!({ "file": file.json(), "text": text }),
         };
-        Ok(Commit::parse(&self.call("writeText", &input)?))
+        Ok(Commit::parse(&self.call("writeText", &input).await?))
     }
 
     /// Replace a unique match or every non-overlapping match in a whole file.
     /// # Errors
     /// Rejects invalid ranges, denied writes and empty patterns.
-    pub fn edit(
+    pub async fn edit(
         &self,
         file: &File,
         old_text: &str,
@@ -783,12 +834,13 @@ impl Files {
         replace_all: bool,
     ) -> Result<Commit, HostError> {
         self.edit_with_request(file, old_text, new_text, replace_all, None)
+            .await
     }
 
     /// Supply the identical observation and request on retry to recover the original result.
     /// # Errors
     /// A request requires a store and a contiguous sequence within its stream.
-    pub fn edit_with_request(
+    pub async fn edit_with_request(
         &self,
         file: &File,
         old_text: &str,
@@ -806,6 +858,6 @@ impl Files {
                 json!({ "stream": request.stream, "sequence": request.sequence }),
             );
         }
-        Ok(Commit::parse(&self.call("edit", &input)?))
+        Ok(Commit::parse(&self.call("edit", &input).await?))
     }
 }

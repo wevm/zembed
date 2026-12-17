@@ -58,14 +58,17 @@ let sandbox = Sandbox::create(
         )]),
 )?;
 
-// [!code highlight:7]
-let result = sandbox.py.exec(
-    "rows = [line.split(',') for line in open('order.csv')]\n\
+// [!code highlight:10]
+let result = sandbox
+    .py
+    .exec(
+        "rows = [line.split(',') for line in open('order.csv')]\n\
      total = sum(int(n) * float(price) for _, n, price in rows)\n\
      open('total.txt', 'w').write(f'{total:.2f}')\n\
      print(total)",
-    &sandbox::PythonOptions::default(),
-)?;
+        &sandbox::PythonOptions::default(),
+    )
+    .await?;
 assert_eq!(result.stdout, "4.0\n");
 ```
 
@@ -77,7 +80,7 @@ let sandbox = try Sandbox.create(
   ]))
 
 // [!code highlight:7]
-let result = try sandbox.py.exec(
+let result = try await sandbox.py.exec(
   """
   rows = [line.split(',') for line in open('order.csv')]
   total = sum(int(n) * float(price) for _, n, price in rows)

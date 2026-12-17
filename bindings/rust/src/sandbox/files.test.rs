@@ -3,7 +3,7 @@
 mod support;
 
 use std::{sync::Arc, thread};
-use support::wait;
+use support::{Block, wait};
 use zembed::{Error, Output, Sandbox, json, sandbox};
 
 #[test]
@@ -14,14 +14,14 @@ fn private_namespace_entry_types() -> Result<(), sandbox::HostError> {
     };
     let owner = Sandbox::new()?;
     let fs = &owner.fs;
-    fs.mkdir(b"src/docs", true)?;
-    assert_eq!(fs.mkdir(b"src", false), Err(HostError::Exists));
-    fs.write_file(b"src/a", b"a\na", Mode::Upsert)?;
-    assert_eq!(fs.readdir(b"src/a"), Err(HostError::NotDirectory));
-    assert_eq!(fs.rmdir(b"src", false), Err(HostError::NotEmpty));
-    assert_eq!(fs.unlink(b"src"), Err(HostError::IsDirectory));
+    fs.mkdir(b"src/docs", true).block()?;
+    assert_eq!(fs.mkdir(b"src", false).block(), Err(HostError::Exists));
+    fs.write_file(b"src/a", b"a\na", Mode::Upsert).block()?;
+    assert_eq!(fs.readdir(b"src/a").block(), Err(HostError::NotDirectory));
+    assert_eq!(fs.rmdir(b"src", false).block(), Err(HostError::NotEmpty));
+    assert_eq!(fs.unlink(b"src").block(), Err(HostError::IsDirectory));
     assert_eq!(
-        fs.readdir_with_file_types(b"src")?,
+        fs.readdir_with_file_types(b"src").block()?,
         [
             Dirent {
                 name: b"a".to_vec(),
@@ -33,10 +33,10 @@ fn private_namespace_entry_types() -> Result<(), sandbox::HostError> {
             },
         ]
     );
-    let dir = fs.mkdtemp(b"build-")?;
+    let dir = fs.mkdtemp(b"build-").block()?;
     assert!(dir.starts_with(b"/work/build-"));
-    assert_eq!(fs.realpath(&dir)?, dir);
-    fs.rmdir(&dir, false)?;
+    assert_eq!(fs.realpath(&dir).block()?, dir);
+    fs.rmdir(&dir, false).block()?;
     Ok(())
 }
 
@@ -71,17 +71,17 @@ fn private_namespace_and_guest_edits() -> Result<(), Box<dyn std::error::Error>>
         [111,107,0,255],[0o100_644,1,2,"file",0]]);
     assert_eq!(result.output, vec![Output::Text(expected.to_string())]);
     assert_eq!(
-        fs.glob(b"copy/*")?,
+        fs.glob(b"copy/*").block()?,
         [b"copy/b".to_vec(), b"copy/docs".to_vec()]
     );
-    assert_eq!(fs.read_file_utf8(b"binary")?, "ok\0\u{fffd}");
+    assert_eq!(fs.read_file_utf8(b"binary").block()?, "ok\0\u{fffd}");
     assert_eq!(
-        fs.copy_file(b"src/a", b"binary", true),
+        fs.copy_file(b"src/a", b"binary", true).block(),
         Err(HostError::Exists)
     );
-    fs.rm(b"copy", true, false)?;
-    fs.rm(b"copy", false, true)?;
-    assert_eq!(fs.access(b"copy/b"), Err(HostError::NotFound));
+    fs.rm(b"copy", true, false).block()?;
+    fs.rm(b"copy", false, true).block()?;
+    assert_eq!(fs.access(b"copy/b").block(), Err(HostError::NotFound));
     Ok(())
 }
 
@@ -222,7 +222,7 @@ fn backend_appears_at_a_chosen_root() -> Result<(), Box<dyn std::error::Error>> 
     assert_eq!(out.output, vec![Output::Text("/project/out".into())]);
     assert_eq!(moved.get("/out"), Some(Some(b"42".to_vec())));
     assert_eq!(
-        repo.fs.read_file(b"/work/out", None),
+        repo.fs.read_file(b"/work/out", None).block(),
         Err(HostError::Denied)
     );
     let private = Sandbox::create(sandbox::Create {
@@ -293,18 +293,21 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
         ..Default::default()
     })?;
     let fs = &owner.fs;
-    fs.write_file(b"a.ts", b"B", Mode::Upsert)?;
-    fs.rm(b"old.ts", false, false)?;
-    fs.mkdir(b"new", false)?;
-    fs.rename(b"docs/guide.md", b"new/guide.md")?;
-    assert_eq!(fs.rename(b"docs", b"manual"), Err(HostError::CrossDevice));
-    assert_eq!(repo.0.get("/a.ts"), Some(Some(b"A".to_vec())));
-    assert_eq!(fs.read_file_utf8(b"a.ts")?, "B");
+    fs.write_file(b"a.ts", b"B", Mode::Upsert).block()?;
+    fs.rm(b"old.ts", false, false).block()?;
+    fs.mkdir(b"new", false).block()?;
+    fs.rename(b"docs/guide.md", b"new/guide.md").block()?;
     assert_eq!(
-        fs.readdir(b".")?,
+        fs.rename(b"docs", b"manual").block(),
+        Err(HostError::CrossDevice)
+    );
+    assert_eq!(repo.0.get("/a.ts"), Some(Some(b"A".to_vec())));
+    assert_eq!(fs.read_file_utf8(b"a.ts").block()?, "B");
+    assert_eq!(
+        fs.readdir(b".").block()?,
         [b"a.ts".to_vec(), b"docs".to_vec(), b"new".to_vec()]
     );
-    let changes = fs.changes("/repo")?;
+    let changes = fs.changes("/repo").block()?;
     assert_eq!(
         changes,
         sandbox::files::Changes {
@@ -318,15 +321,132 @@ fn read_only_mounts_keep_edits_in_the_private_tree() -> Result<(), Box<dyn std::
             version: Some("c0ffee".into()),
         }
     );
-    assert_eq!(fs.changes("/work"), Err(HostError::NotFound));
+    assert_eq!(fs.changes("/work").block(), Err(HostError::NotFound));
     // Another sandbox over the same backend reaches the same view by applying the edits.
     let copy = Sandbox::create(sandbox::Create {
         tools: vec![mount(&repo)],
         ..Default::default()
     })?;
-    copy.fs.apply("/repo", &changes)?;
-    assert_eq!(copy.fs.readdir(b"/repo/docs")?, Vec::<Vec<u8>>::new());
-    assert_eq!(copy.fs.read_file_utf8(b"/repo/new/guide.md")?, "G");
+    copy.fs.apply("/repo", &changes).block()?;
+    assert_eq!(
+        copy.fs.readdir(b"/repo/docs").block()?,
+        Vec::<Vec<u8>>::new()
+    );
+    assert_eq!(copy.fs.read_file_utf8(b"/repo/new/guide.md").block()?, "G");
+    Ok(())
+}
+
+/// A backend that answers every request on a later poll and logs each request it receives.
+#[derive(Default)]
+struct Remote {
+    files: Memory,
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl Remote {
+    fn calls(&self) -> std::sync::MutexGuard<'_, Vec<String>> {
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl sandbox::files::backend::Backend for Remote {
+    fn call(&self, request: &sandbox::files::backend::Request) -> sandbox::files::backend::Answer {
+        use sandbox::files::backend::{Answer, Failure, Request};
+        let call = match request {
+            Request::Read(path) => format!("read {path}"),
+            Request::Write(path, _) => format!("write {path}"),
+            Request::List(path) => format!("list {path}"),
+            Request::Stat(path) => format!("stat {path}"),
+            Request::Mkdir(path) => format!("mkdir {path}"),
+            Request::Remove(path) => format!("remove {path}"),
+            Request::Rename(source, _) => format!("rename {source}"),
+            Request::Version => "version".into(),
+        };
+        self.calls().push(call);
+        let result = match (request, self.files.call(request)) {
+            (Request::Stat(path), _) if path == "/locked" => Err(Failure::Busy),
+            (_, Answer::Now(result)) => result,
+            (_, Answer::Later(_)) => Err(Failure::Storage),
+        };
+        // The answer lands on the next poll, as a network reply would.
+        let mut polled = false;
+        Answer::Later(Box::pin(std::future::poll_fn(move |cx| {
+            if polled {
+                return std::task::Poll::Ready(result.clone());
+            }
+            polled = true;
+            cx.waker().wake_by_ref();
+            std::task::Poll::Pending
+        })))
+    }
+}
+
+#[test]
+fn backends_that_answer_later_run_each_call_once() -> Result<(), Box<dyn std::error::Error>> {
+    use sandbox::HostError;
+    let remote = Arc::new(Remote::default());
+    for (path, data) in [("/a.ts", "A"), ("/c.ts", "C"), ("/d.ts", "D")] {
+        remote
+            .files
+            .map()
+            .insert(path.into(), Some(data.as_bytes().to_vec()));
+    }
+    let backend: Arc<dyn sandbox::files::backend::Backend> = remote.clone();
+    let owner = Sandbox::create(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![
+            sandbox::FsOptions {
+                mounts: vec![("/repo".into(), backend)],
+                ..Default::default()
+            }
+            .into(),
+            sandbox::javascript(),
+        ],
+        ..Default::default()
+    })?;
+    assert_eq!(owner.fs.read_file_utf8(b"a.ts").block()?, "A");
+    remote.calls().clear();
+    owner
+        .fs
+        .write_file(b"b.ts", b"B", sandbox::files::Mode::Upsert)
+        .block()?;
+    let calls = remote.calls().clone();
+    assert_eq!(
+        calls.iter().filter(|call| *call == "write /b.ts").count(),
+        1
+    );
+    let unique: std::collections::BTreeSet<_> = calls.iter().collect();
+    assert_eq!(unique.len(), calls.len());
+    assert_eq!(remote.files.get("/b.ts"), Some(Some(b"B".to_vec())));
+    // A guest's async call waits for the answer.
+    let read = wait(
+        owner
+            .js
+            .exec("text(await tools.fs.readFile('c.ts', 'utf8'))"),
+    )?;
+    assert_eq!(read.output, vec![Output::Text("C".into())]);
+    #[cfg(feature = "node")]
+    {
+        // A loaded answer serves sync calls until the next change. A sync call on an unloaded
+        // path fails before any effect.
+        let run = wait(owner.js.exec(
+            r"
+            const node = require('node:fs')
+            const out = [node.readFileSync('c.ts', 'utf8')]
+            for (const call of [() => node.readFileSync('d.ts', 'utf8'), () => node.mkdirSync('e')])
+              try { call() } catch (e) { out.push(e.code) }
+            text(out.join())
+        ",
+        ))?;
+        assert_eq!(run.output, vec![Output::Text("C,EAGAIN,EAGAIN".into())]);
+        assert_eq!(remote.files.get("/e"), None);
+    }
+    let reads = remote.calls().clone();
+    assert_eq!(reads.iter().filter(|call| *call == "read /c.ts").count(), 1);
+    // A refusal that lands later reports its code, as one at once does.
+    assert_eq!(owner.fs.stat(b"locked").block(), Err(HostError::Busy));
     Ok(())
 }
 
@@ -358,29 +478,35 @@ fn mounts_route_each_path_to_its_longest_match() -> Result<(), Box<dyn std::erro
         ..Default::default()
     })?;
     let fs = &owner.fs;
-    assert_eq!(fs.read_file_utf8(b"a.ts")?, "A");
-    fs.write_file(b"docs/guide.md", b"D", sandbox::files::Mode::Upsert)?;
+    assert_eq!(fs.read_file_utf8(b"a.ts").block()?, "A");
+    fs.write_file(b"docs/guide.md", b"D", sandbox::files::Mode::Upsert)
+        .block()?;
     assert_eq!(docs.get("/guide.md"), Some(Some(b"D".to_vec())));
     assert_eq!(
-        fs.readdir(b"/repos/app")?,
+        fs.readdir(b"/repos/app").block()?,
         [b"a.ts".to_vec(), b"docs".to_vec()]
     );
-    assert_eq!(fs.readdir(b"/")?, [b"repos".to_vec(), b"work".to_vec()]);
+    assert_eq!(
+        fs.readdir(b"/").block()?,
+        [b"repos".to_vec(), b"work".to_vec()]
+    );
     // A rename across mounts fails before either side changes. A copy reads and writes.
     assert_eq!(
-        fs.rename(b"a.ts", b"/work/a.ts"),
+        fs.rename(b"a.ts", b"/work/a.ts").block(),
         Err(HostError::CrossDevice)
     );
-    fs.copy_file(b"docs/guide.md", b"/work/guide.md", false)?;
-    assert_eq!(fs.read_file_utf8(b"/work/guide.md")?, "D");
-    assert_eq!(fs.rm(b"docs", true, false), Err(HostError::Busy));
+    fs.copy_file(b"docs/guide.md", b"/work/guide.md", false)
+        .block()?;
+    assert_eq!(fs.read_file_utf8(b"/work/guide.md").block()?, "D");
+    assert_eq!(fs.rm(b"docs", true, false).block(), Err(HostError::Busy));
     assert_eq!(
-        fs.rename(b"/repos/app", b"/repos/old"),
+        fs.rename(b"/repos/app", b"/repos/old").block(),
         Err(HostError::Busy)
     );
     // `/repos/app` never serves `/repos/application`, and no path falls through.
     assert_eq!(
-        fs.write_file(b"/repos/application", b"x", sandbox::files::Mode::Upsert),
+        fs.write_file(b"/repos/application", b"x", sandbox::files::Mode::Upsert)
+            .block(),
         Err(HostError::Denied)
     );
     assert_eq!(app.map().len(), 1);
@@ -454,9 +580,9 @@ fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>>
     memory
         .map()
         .insert("/seed".into(), Some(b"outside".to_vec()));
-    assert_eq!(owner.fs.read_file_utf8(b"seed")?, "outside");
-    owner.fs.rm(b"copy", true, false)?;
-    assert_eq!(owner.fs.access(b"copy/b"), Err(HostError::NotFound));
+    assert_eq!(owner.fs.read_file_utf8(b"seed").block()?, "outside");
+    owner.fs.rm(b"copy", true, false).block()?;
+    assert_eq!(owner.fs.access(b"copy/b").block(), Err(HostError::NotFound));
     assert_eq!(memory.get("/copy/b"), None);
     #[cfg(feature = "node")]
     {
@@ -474,8 +600,8 @@ fn backend_replaces_the_private_tree() -> Result<(), Box<dyn std::error::Error>>
 #[test]
 fn private_node_workspace_follows_the_view() -> Result<(), Box<dyn std::error::Error>> {
     let owner = Sandbox::new()?;
-    owner.fs.mkdir(b"dir", false)?;
-    owner.fs.append_file(b"other", b"hidden")?;
+    owner.fs.mkdir(b"dir", false).block()?;
+    owner.fs.append_file(b"other", b"hidden").block()?;
     let view = owner.scope(sandbox::Scope {
         cwd: Some("/work/dir".into()),
         permissions: Some(sandbox::files::Permissions {
@@ -495,7 +621,10 @@ fn private_node_workspace_follows_the_view() -> Result<(), Box<dyn std::error::E
     ",
     ))?;
     assert_eq!(result.output, vec![Output::Text(r#"[false,["b"]]"#.into())]);
-    assert_eq!(owner.fs.read_file(b"dir/b", None)?, [0, 1, 255, 128]);
+    assert_eq!(
+        owner.fs.read_file(b"dir/b", None).block()?,
+        [0, 1, 255, 128]
+    );
     let cell = owner
         .js
         .spawn("text(Array.from(require('fs').readFileSync('dir/b')))")?;
@@ -520,7 +649,7 @@ fn private_node_workspace_follows_the_view() -> Result<(), Box<dyn std::error::E
     ",
     ))?;
     assert_eq!(allowed.output, [Output::Text("hidden!".into())]);
-    assert_eq!(owner.fs.read_file_utf8(b"other")?, "hidden!");
+    assert_eq!(owner.fs.read_file_utf8(b"other").block()?, "hidden!");
     Ok(())
 }
 
@@ -544,14 +673,15 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
     let first = reader
         .scope(sandbox::Scope::default())?
         .fs
-        .read_text("log", None)?;
+        .read_text("log", None)
+        .block()?;
     assert_eq!(first.text, "A");
     assert_eq!(
-        reader.fs.edit(&first.file, "A", "X", false),
+        reader.fs.edit(&first.file, "A", "X", false).block(),
         Err(sandbox::HostError::Denied)
     );
     assert_eq!(
-        reader.fs.append_file(b"log", b"B"),
+        reader.fs.append_file(b"log", b"B").block(),
         Err(sandbox::HostError::Denied)
     );
     let bare = reader.scope(sandbox::Scope {
@@ -563,7 +693,7 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
         ..Default::default()
     })?;
     assert_eq!(
-        bare.fs.read_text("log", None),
+        bare.fs.read_text("log", None).block(),
         Err(sandbox::HostError::Denied)
     );
     assert!(matches!(
@@ -576,22 +706,22 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
         }),
         Err(sandbox::HostError::Denied)
     ));
-    assert_eq!(reader.fs.read_text("log", None)?, first);
+    assert_eq!(reader.fs.read_text("log", None).block()?, first);
     let peer = sandbox.scope(sandbox::Scope::default())?;
     assert!(matches!(
-        peer.fs.append_file(b"/work/log", b"B")?,
+        peer.fs.append_file(b"/work/log", b"B").block()?,
         Commit::Committed { .. }
     ));
     assert_eq!(
-        sandbox.fs.edit(&first.file, "A", "X", false)?,
+        sandbox.fs.edit(&first.file, "A", "X", false).block()?,
         Commit::Conflict
     );
-    let second = reader.fs.read_text("log", None)?;
+    let second = reader.fs.read_text("log", None).block()?;
     assert_eq!(second.text, "AB");
     assert_ne!(first.file.version, second.file.version);
-    let fresh = sandbox.fs.edit(&second.file, "A", "X", false)?;
-    assert_eq!(reader.fs.read_file(b"log", None)?, b"XB");
-    let current = reader.fs.read_text("log", None)?;
+    let fresh = sandbox.fs.edit(&second.file, "A", "X", false).block()?;
+    assert_eq!(reader.fs.read_file(b"log", None).block()?, b"XB");
+    let current = reader.fs.read_text("log", None).block()?;
     assert!(current.file.whole);
     assert_eq!(
         fresh,
@@ -600,12 +730,15 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
             version: current.file.version
         }
     );
-    let reset = sandbox.fs.write_text(Target::File(&current.file), "A")?;
+    let reset = sandbox
+        .fs
+        .write_text(Target::File(&current.file), "A")
+        .block()?;
     assert_eq!(
-        sandbox.fs.edit(&first.file, "A", "X", false)?,
+        sandbox.fs.edit(&first.file, "A", "X", false).block()?,
         Commit::Conflict
     );
-    let reverted = reader.fs.read_text("log", None)?;
+    let reverted = reader.fs.read_text("log", None).block()?;
     assert_eq!(reverted.text, "A");
     assert_eq!(
         reset,
@@ -615,24 +748,27 @@ fn private_volume_transcript() -> Result<(), sandbox::HostError> {
         }
     );
     assert!(matches!(
-        sandbox.fs.write_text(Target::Path("lines"), "A\nA")?,
+        sandbox
+            .fs
+            .write_text(Target::Path("lines"), "A\nA")
+            .block()?,
         Commit::Committed { .. }
     ));
     assert_eq!(
-        sandbox.fs.write_text(Target::Path("lines"), "B")?,
+        sandbox.fs.write_text(Target::Path("lines"), "B").block()?,
         Commit::Conflict
     );
-    let line = reader.fs.read_text("lines", Some((2, 1)))?;
+    let line = reader.fs.read_text("lines", Some((2, 1))).block()?;
     assert!(!line.file.whole);
     assert!(!line.truncated);
     assert!(matches!(
-        sandbox.fs.edit(&line.file, "A", "X", false)?,
+        sandbox.fs.edit(&line.file, "A", "X", false).block()?,
         Commit::Committed { .. }
     ));
-    assert_eq!(reader.fs.read_text("lines", None)?.text, "A\nX");
+    assert_eq!(reader.fs.read_text("lines", None).block()?.text, "A\nX");
     sandbox.close();
     assert_eq!(
-        reader.fs.read_text("log", None),
+        reader.fs.read_text("log", None).block(),
         Err(sandbox::HostError::Closed)
     );
     Ok(())
@@ -649,11 +785,15 @@ fn private_reads_own_split_ranges_through_eof() -> Result<(), sandbox::HostError
         tools: vec![sandbox::fs()],
         ..Default::default()
     })?;
-    let text = sandbox.fs.read_text("data", Some((1, 1)))?;
+    let text = sandbox.fs.read_text("data", Some((1, 1))).block()?;
     let bytes = sandbox
         .fs
-        .read_file(b"data", Some((prefix.len() as u64, u32::MAX)))?;
-    sandbox.fs.write_file(b"data", b"short", Mode::Replace)?;
+        .read_file(b"data", Some((prefix.len() as u64, u32::MAX)))
+        .block()?;
+    sandbox
+        .fs
+        .write_file(b"data", b"short", Mode::Replace)
+        .block()?;
     sandbox.close();
     assert_eq!(bytes, "🦀\nlast".as_bytes());
     assert_eq!(text.text, format!("{prefix}🦀\n"));
@@ -668,13 +808,16 @@ fn private_writers_share_one_version() -> Result<(), sandbox::HostError> {
         tools: vec![sandbox::fs(), sandbox::javascript()],
         ..Default::default()
     })?;
-    sandbox.fs.write_file(b"log", b"start", Mode::Create)?;
-    let before = sandbox.fs.read_text("log", None)?;
+    sandbox
+        .fs
+        .write_file(b"log", b"start", Mode::Create)
+        .block()?;
+    let before = sandbox.fs.read_text("log", None).block()?;
     let a = sandbox.scope(sandbox::Scope::default())?;
     let b = sandbox.scope(sandbox::Scope::default())?;
     let (one, two) = thread::scope(|s| {
-        let first = s.spawn(|| a.fs.edit(&before.file, "start", "left", false));
-        let other = b.fs.edit(&before.file, "start", "right", false);
+        let first = s.spawn(|| a.fs.edit(&before.file, "start", "left", false).block());
+        let other = b.fs.edit(&before.file, "start", "right", false).block();
         (first.join(), other)
     });
     let one = one.map_err(|_| sandbox::HostError::Unsupported)??;
@@ -684,7 +827,7 @@ fn private_writers_share_one_version() -> Result<(), sandbox::HostError> {
         (Commit::Conflict, Commit::Committed { .. }) => "right",
         _ => return Err(sandbox::HostError::Unsupported),
     };
-    assert_eq!(sandbox.fs.read_text("log", None)?.text, text);
+    assert_eq!(sandbox.fs.read_text("log", None).block()?.text, text);
     Ok(())
 }
 
@@ -763,10 +906,10 @@ fn guest_file_requests_are_validated_before_the_volume() -> Result<(), Box<dyn s
         "committed"
     ]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
-    assert_eq!(owner.fs.read_file_utf8(b"b")?, "yo!");
-    assert_eq!(owner.fs.read_file_utf8(b"c")?, "bye");
+    assert_eq!(owner.fs.read_file_utf8(b"b").block()?, "yo!");
+    assert_eq!(owner.fs.read_file_utf8(b"c").block()?, "bye");
     assert_eq!(
-        owner.fs.readdir(b".")?,
+        owner.fs.readdir(b".").block()?,
         [b"a".to_vec(), b"b".to_vec(), b"c".to_vec(), b"d".to_vec()]
     );
     Ok(())
@@ -878,7 +1021,8 @@ fn guest_file_actions_match_the_rust_api() -> Result<(), Box<dyn std::error::Err
     // A name that is not UTF-8 has no guest form, so listings refuse it.
     owner
         .fs
-        .write_file(b"\xff", b"", sandbox::files::Mode::Create)?;
+        .write_file(b"\xff", b"", sandbox::files::Mode::Create)
+        .block()?;
     let names = wait(owner.js.exec(
         "for (const f of [() => tools.fs.readdir('.'), () => tools.fs.glob('*'),
             () => tools.fs.readdir('.', { withFileTypes: true })])
@@ -903,46 +1047,58 @@ fn observations_check_machine_freshness_range_and_coverage() -> Result<(), sandb
         )
     };
     let (os, other) = (create()?, create()?);
-    let file = os.fs.read_text("a", None)?.file;
+    let file = os.fs.read_text("a", None).block()?.file;
     assert!(file.whole);
-    assert_eq!(other.fs.edit(&file, "aa", "bb", false)?, Commit::Conflict);
-    assert_eq!(os.fs.edit(&file, "aa", "bb", false)?, Commit::Ambiguous);
-    assert_eq!(os.fs.edit(&file, "z", "bb", false)?, Commit::NoMatch);
-    let partial = os.fs.read_text("a", Some((1, 1)))?.file;
+    assert_eq!(
+        other.fs.edit(&file, "aa", "bb", false).block()?,
+        Commit::Conflict
+    );
+    assert_eq!(
+        os.fs.edit(&file, "aa", "bb", false).block()?,
+        Commit::Ambiguous
+    );
+    assert_eq!(
+        os.fs.edit(&file, "z", "bb", false).block()?,
+        Commit::NoMatch
+    );
+    let partial = os.fs.read_text("a", Some((1, 1))).block()?.file;
     assert!(!partial.whole);
     let forged = File {
         whole: true,
         ..partial
     };
     assert_eq!(
-        os.fs.write_text(Target::File(&forged), "lost"),
+        os.fs.write_text(Target::File(&forged), "lost").block(),
         Err(HostError::InvalidRange)
     );
     assert_eq!(
-        os.fs.edit(&forged, "aa", "bb", true),
+        os.fs.edit(&forged, "aa", "bb", true).block(),
         Err(HostError::InvalidRange)
     );
     assert_eq!(
-        os.fs.edit(&file, "", "bb", false),
+        os.fs.edit(&file, "", "bb", false).block(),
         Err(HostError::InvalidText)
     );
     assert!(matches!(
-        os.fs.edit(&file, "aa", "bb", true)?,
+        os.fs.edit(&file, "aa", "bb", true).block()?,
         Commit::Committed { .. }
     ));
-    let after = os.fs.read_text("a", None)?;
+    let after = os.fs.read_text("a", None).block()?;
     assert_eq!(after.text, "bba\nbba");
     assert!(matches!(
-        os.fs.write_text(Target::Path("b"), "peer")?,
+        os.fs.write_text(Target::Path("b"), "peer").block()?,
         Commit::Committed { .. }
     ));
     // A write to another file leaves this observation current.
     assert!(matches!(
-        os.fs.edit(&after.file, "bba\n", "y", false)?,
+        os.fs.edit(&after.file, "bba\n", "y", false).block()?,
         Commit::Committed { .. }
     ));
-    assert_eq!(os.fs.read_file_utf8(b"a")?, "ybba");
-    assert_eq!(os.fs.write_text(Target::Path("a"), "x")?, Commit::Conflict);
+    assert_eq!(os.fs.read_file_utf8(b"a").block()?, "ybba");
+    assert_eq!(
+        os.fs.write_text(Target::Path("a"), "x").block()?,
+        Commit::Conflict
+    );
     // Every observation names the volume's incarnation, so it has a stored form even without a
     // store.
     assert!(after.file.version.stored().is_some());
@@ -958,25 +1114,31 @@ fn binary_ranges_are_owned_and_text_is_strict() -> Result<(), sandbox::HostError
     // The cases follow the TypeScript suite's readFile checks.
     let os = Sandbox::create(sandbox::Create::default().tools(vec![sandbox::fs()]))?;
     let path = [255];
-    let Commit::Committed { paths, .. } = os.fs.write_file(&path, &[0, 255, 254], Mode::Create)?
+    let Commit::Committed { paths, .. } = os
+        .fs
+        .write_file(&path, &[0, 255, 254], Mode::Create)
+        .block()?
     else {
         return Err(HostError::Unsupported);
     };
     assert_eq!(paths, [vec![47, 119, 111, 114, 107, 47, 255]]);
     assert_eq!(
-        os.fs.write_file(&path, b"", Mode::Create)?,
+        os.fs.write_file(&path, b"", Mode::Create).block()?,
         Commit::Conflict
     );
-    let copy = os.fs.read_file(&path, Some((1, 9)))?;
+    let copy = os.fs.read_file(&path, Some((1, 9))).block()?;
     assert_eq!(copy, [255, 254]);
-    assert_eq!(os.fs.read_file(&path, Some((1 << 54, 1)))?, b"");
-    os.fs.write_file(&path, b"", Mode::Replace)?;
+    assert_eq!(os.fs.read_file(&path, Some((1 << 54, 1))).block()?, b"");
+    os.fs.write_file(&path, b"", Mode::Replace).block()?;
     assert_eq!(copy, [255, 254]);
-    assert_eq!(os.fs.read_file(&path, None)?, b"");
-    os.fs.append_file(b"x", &[0xc3])?;
-    assert_eq!(os.fs.read_text("x", None), Err(HostError::InvalidText));
-    let appended = os.fs.append_file(b"x", &[0xa9])?;
-    let text = os.fs.read_text("x", None)?;
+    assert_eq!(os.fs.read_file(&path, None).block()?, b"");
+    os.fs.append_file(b"x", &[0xc3]).block()?;
+    assert_eq!(
+        os.fs.read_text("x", None).block(),
+        Err(HostError::InvalidText)
+    );
+    let appended = os.fs.append_file(b"x", &[0xa9]).block()?;
+    let text = os.fs.read_text("x", None).block()?;
     assert_eq!(text.text, "é");
     assert_eq!(
         appended,
@@ -989,13 +1151,13 @@ fn binary_ranges_are_owned_and_text_is_strict() -> Result<(), sandbox::HostError
     let mut invalid = [65; 128];
     invalid[1] = 10;
     invalid[127] = 255;
-    os.fs.write_file(b"x", &invalid, Mode::Replace)?;
+    os.fs.write_file(b"x", &invalid, Mode::Replace).block()?;
     assert_eq!(
-        os.fs.read_text("x", Some((1, 1))),
+        os.fs.read_text("x", Some((1, 1))).block(),
         Err(HostError::InvalidText)
     );
     assert_eq!(
-        os.fs.read_text("x", Some((0, 1))),
+        os.fs.read_text("x", Some((0, 1))).block(),
         Err(HostError::InvalidRange)
     );
     Ok(())
@@ -1028,13 +1190,13 @@ fn malformed_paths_seeds_and_roots_fail_before_changes() -> Result<(), sandbox::
     let os = seeded(vec![])?;
     for path in ["", "a\0b", "x//y", "x/./y", "x\\y"] {
         assert_eq!(
-            os.fs.write_text(Target::Path(path), "x"),
+            os.fs.write_text(Target::Path(path), "x").block(),
             Err(HostError::InvalidPath),
             "{path:?}"
         );
     }
     assert_eq!(
-        os.fs.append_file(b"missing/log", b"x"),
+        os.fs.append_file(b"missing/log", b"x").block(),
         Err(HostError::NotFound)
     );
     let read = |roots: Vec<String>| {
@@ -1069,24 +1231,28 @@ fn write_past_the_file_limit_keeps_the_old_observation() -> Result<(), sandbox::
     // A file holds at most 16 MiB, as in the TypeScript suite.
     let os = Sandbox::create(sandbox::Create::default().tools(vec![sandbox::fs()]))?;
     os.fs
-        .append_file(b"limit", "a\n".repeat(8 << 20).as_bytes())?;
-    let last = os.fs.read_text("limit", Some((8 << 20, 1)))?;
+        .append_file(b"limit", "a\n".repeat(8 << 20).as_bytes())
+        .block()?;
+    let last = os.fs.read_text("limit", Some((8 << 20, 1))).block()?;
     assert_eq!(last.text, "a\n");
-    assert_eq!(os.fs.append_file(b"limit", b"b"), Err(HostError::Limit));
     assert_eq!(
-        os.fs.edit(&last.file, "a", "bb", false),
+        os.fs.append_file(b"limit", b"b").block(),
+        Err(HostError::Limit)
+    );
+    assert_eq!(
+        os.fs.edit(&last.file, "a", "bb", false).block(),
         Err(HostError::Limit)
     );
     assert!(matches!(
-        os.fs.edit(&last.file, "a", "c", false)?,
+        os.fs.edit(&last.file, "a", "c", false).block()?,
         Commit::Committed { .. }
     ));
     assert_eq!(
-        os.fs.read_file(b"limit", Some((16_777_213, 8)))?,
+        os.fs.read_file(b"limit", Some((16_777_213, 8))).block()?,
         [10, 99, 10]
     );
     assert_eq!(
-        os.fs.truncate(b"limit", (16 << 20) + 1),
+        os.fs.truncate(b"limit", (16 << 20) + 1).block(),
         Err(HostError::Limit)
     );
     Ok(())
@@ -1110,16 +1276,16 @@ fn an_absolute_observation_survives_a_change_of_directory() -> Result<(), sandbo
         })
     };
     let (a, b) = (cwd("/work/a")?, cwd("/work/b")?);
-    let file = a.fs.read_text("log", None)?.file;
+    let file = a.fs.read_text("log", None).block()?.file;
     assert!(matches!(
-        b.fs.edit(&file, "A", "Y", false)?,
+        b.fs.edit(&file, "A", "Y", false).block()?,
         Commit::Committed { .. }
     ));
-    assert_eq!(b.fs.edit(&file, "A", "Z", false)?, Commit::Conflict);
-    assert_eq!(a.fs.read_text("log", None)?.text, "Y");
-    assert_eq!(b.fs.read_text("log", None)?.text, "B");
+    assert_eq!(b.fs.edit(&file, "A", "Z", false).block()?, Commit::Conflict);
+    assert_eq!(a.fs.read_text("log", None).block()?.text, "Y");
+    assert_eq!(b.fs.read_text("log", None).block()?.text, "B");
     os.close();
-    assert_eq!(a.fs.read_file(b"log", None), Err(HostError::Closed));
+    assert_eq!(a.fs.read_file(b"log", None).block(), Err(HostError::Closed));
     Ok(())
 }
 
@@ -1218,29 +1384,45 @@ fn backend_refusals_keep_their_kind() -> Result<(), sandbox::HostError> {
         Failure::Busy,
     ] {
         let present = serve(file, failure)?;
-        assert_eq!(present.fs.read_file(b"x", None), Err(kind(failure)));
-        assert_eq!(present.fs.rm(b"x", false, false), Err(kind(failure)));
-        assert_eq!(present.fs.rename(b"x", b"y"), Err(kind(failure)));
+        assert_eq!(present.fs.read_file(b"x", None).block(), Err(kind(failure)));
+        assert_eq!(
+            present.fs.rm(b"x", false, false).block(),
+            Err(kind(failure))
+        );
+        assert_eq!(present.fs.rename(b"x", b"y").block(), Err(kind(failure)));
         let missing = serve(Err(Failure::NotFound), failure)?;
-        let upsert = missing.fs.write_file(b"x", b"x", Mode::Upsert).err();
+        let upsert = missing
+            .fs
+            .write_file(b"x", b"x", Mode::Upsert)
+            .block()
+            .err();
         assert_eq!(upsert, Some(kind(failure)));
-        assert_eq!(missing.fs.mkdir(b"d", false), Err(kind(failure)));
+        assert_eq!(missing.fs.mkdir(b"d", false).block(), Err(kind(failure)));
         if failure != Failure::NotFound {
             let refused = serve(Err(failure), Failure::Storage)?;
-            assert_eq!(refused.fs.read_file(b"x", None), Err(kind(failure)));
+            assert_eq!(refused.fs.read_file(b"x", None).block(), Err(kind(failure)));
         }
     }
     let owner = serve(file, Failure::Storage)?;
     // A listed name with a slash, a name that is not UTF-8 and a panic all read as storage.
-    assert_eq!(owner.fs.readdir(b"."), Err(HostError::Storage));
-    assert_eq!(owner.fs.read_file(b"\xff", None), Err(HostError::Storage));
-    assert_eq!(owner.fs.read_file(b"panic", None), Err(HostError::Storage));
+    assert_eq!(owner.fs.readdir(b".").block(), Err(HostError::Storage));
+    assert_eq!(
+        owner.fs.read_file(b"\xff", None).block(),
+        Err(HostError::Storage)
+    );
+    assert_eq!(
+        owner.fs.read_file(b"panic", None).block(),
+        Err(HostError::Storage)
+    );
     let large = Ok(Stat {
         kind: Kind::File,
         size: (16 << 20) + 1,
     });
     assert_eq!(
-        serve(large, Failure::Storage)?.fs.read_file(b"x", None),
+        serve(large, Failure::Storage)?
+            .fs
+            .read_file(b"x", None)
+            .block(),
         Err(HostError::Limit)
     );
     Ok(())
@@ -1276,14 +1458,18 @@ fn node_fs_maps_each_request_to_the_private_volume() -> Result<(), Box<dyn std::
     ]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
     assert_eq!(
-        owner.fs.read_file(b"n/moved", None)?,
+        owner.fs.read_file(b"n/moved", None).block()?,
         [251, 239, 190, 211, 77, 52, 255, 255, 255, 126]
     );
-    assert_eq!(owner.fs.access(b"n/m"), Err(sandbox::HostError::NotFound));
+    assert_eq!(
+        owner.fs.access(b"n/m").block(),
+        Err(sandbox::HostError::NotFound)
+    );
     // A listing with a name that is not UTF-8 has no Node form.
     owner
         .fs
-        .write_file(b"n/\xff", b"", sandbox::files::Mode::Create)?;
+        .write_file(b"n/\xff", b"", sandbox::files::Mode::Create)
+        .block()?;
     let refused = wait(owner.js.exec(
         "try { require('node:fs').readdirSync('n'); text('listed') } catch { text('refused') }",
     ))?;
@@ -1350,8 +1536,11 @@ fn guest_file_errors_name_their_code() -> Result<(), Box<dyn std::error::Error>>
         "Denied", missing, missing, "EEXIST", u, missing, u, u, u, u, u, missing, u, u
     ]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
-    assert_eq!(owner.fs.read_file_utf8(b"f")?, "x");
-    assert_eq!(owner.fs.readdir(b".")?, [b"d".to_vec(), b"f".to_vec()]);
+    assert_eq!(owner.fs.read_file_utf8(b"f").block()?, "x");
+    assert_eq!(
+        owner.fs.readdir(b".").block()?,
+        [b"d".to_vec(), b"f".to_vec()]
+    );
     Ok(())
 }
 
@@ -1360,8 +1549,9 @@ fn guest_file_errors_name_their_code() -> Result<(), Box<dyn std::error::Error>>
 fn node_requests_outside_the_protocol_are_denied() -> Result<(), Box<dyn std::error::Error>> {
     let owner =
         Sandbox::create(sandbox::Create::default().files(vec![("/work/f".into(), b"x".to_vec())]))?;
-    // The bridge throws one message for every request the volume or the policy declines. A read
-    // outside the grants answers that nothing is there, so `existsSync` returns false.
+    // The bridge throws one message for every malformed request and every one the policy
+    // declines. A volume failure answers its Node code, and a read outside the grants answers
+    // that nothing is there, so `existsSync` returns false.
     let run = wait(owner.js.exec(
         r"
         const requests = [
@@ -1375,16 +1565,17 @@ fn node_requests_outside_the_protocol_are_denied() -> Result<(), Box<dyn std::er
           { op: 'rename', from: '/work/missing', to: '/work/y' }, { op: 'bogus', path: '/work/f' },
         ]
         text(requests.map((request) => {
-          try { __zembedHost('fs', request); return 'answered' } catch (e) { return e.message }
+          try { return __zembedHost('fs', request)?.error ?? 'answered' } catch (e) { return e.message }
         }))
     ",
     ))?;
-    let mut denied = vec!["Host operation denied"; 16];
-    if let Some(read) = denied.get_mut(5) {
-        *read = "answered";
-    }
-    assert_eq!(run.output, [Output::Text(json!(denied).to_string())]);
-    assert_eq!(owner.fs.readdir(b".")?, [b"f".to_vec()]);
+    let denied = "Host operation denied";
+    let expected = [
+        denied, denied, denied, denied, denied, "answered", "ENOTDIR", denied, denied, denied,
+        "ENOENT", "ENOENT", "ENOTDIR", "ENOTDIR", "ENOENT", denied,
+    ];
+    assert_eq!(run.output, [Output::Text(json!(expected).to_string())]);
+    assert_eq!(owner.fs.readdir(b".").block()?, [b"f".to_vec()]);
     Ok(())
 }
 
@@ -1410,7 +1601,7 @@ fn metadata_stamps_the_clock_and_links_stay_inside_grants() -> Result<(), sandbo
         ..Default::default()
     })?;
     let fs = &owner.fs;
-    fs.write_file(b"a", b"hi", Mode::Upsert)?;
+    fs.write_file(b"a", b"hi", Mode::Upsert).block()?;
     let fresh = Stat {
         path: b"/work/a".to_vec(),
         size: 2,
@@ -1424,10 +1615,10 @@ fn metadata_stamps_the_clock_and_links_stay_inside_grants() -> Result<(), sandbo
         ctime_ms: NOW,
         birthtime_ms: NOW,
     };
-    assert_eq!(fs.stat(b"a")?, fresh);
-    fs.chmod(b"a", 0o755)?;
-    fs.chown(b"a", 1000, 100)?;
-    fs.utimes(b"a", 1000.0, 1_234_567_890_123.0)?;
+    assert_eq!(fs.stat(b"a").block()?, fresh);
+    fs.chmod(b"a", 0o755).block()?;
+    fs.chown(b"a", 1000, 100).block()?;
+    fs.utimes(b"a", 1000.0, 1_234_567_890_123.0).block()?;
     let changed = Stat {
         mode: 0o100_755,
         uid: 1000,
@@ -1436,36 +1627,36 @@ fn metadata_stamps_the_clock_and_links_stay_inside_grants() -> Result<(), sandbo
         mtime_ms: 1_234_567_890_123.0,
         ..fresh
     };
-    assert_eq!(fs.stat(b"a")?, changed);
+    assert_eq!(fs.stat(b"a").block()?, changed);
     // A read follows the link, and lstat describes the link itself.
-    fs.symlink(b"a", b"l")?;
-    assert_eq!(fs.read_file_utf8(b"l")?, "hi");
-    assert_eq!(fs.stat(b"l")?.mode, 0o100_755);
-    let link = fs.lstat(b"l")?;
+    fs.symlink(b"a", b"l").block()?;
+    assert_eq!(fs.read_file_utf8(b"l").block()?, "hi");
+    assert_eq!(fs.stat(b"l").block()?.mode, 0o100_755);
+    let link = fs.lstat(b"l").block()?;
     assert_eq!(
         (link.kind, link.mode, link.size),
         (FileType::Symlink, 0o120_777, 1)
     );
-    assert_eq!(fs.readlink(b"l")?, b"a");
+    assert_eq!(fs.readlink(b"l").block()?, b"a");
     // lutimes sets the link's times and leaves its target's alone.
-    fs.lutimes(b"l", 2000.0, 3000.0)?;
-    assert_eq!(fs.lstat(b"l")?.mtime_ms, 3000.0);
-    assert_eq!(fs.stat(b"l")?.mtime_ms, 1_234_567_890_123.0);
-    assert_eq!(fs.readlink(b"a"), Err(HostError::InvalidPath));
-    fs.symlink(b"y", b"x")?;
-    fs.symlink(b"/work/x", b"y")?;
-    assert_eq!(fs.read_file(b"x", None), Err(HostError::Loop));
+    fs.lutimes(b"l", 2000.0, 3000.0).block()?;
+    assert_eq!(fs.lstat(b"l").block()?.mtime_ms, 3000.0);
+    assert_eq!(fs.stat(b"l").block()?.mtime_ms, 1_234_567_890_123.0);
+    assert_eq!(fs.readlink(b"a").block(), Err(HostError::InvalidPath));
+    fs.symlink(b"y", b"x").block()?;
+    fs.symlink(b"/work/x", b"y").block()?;
+    assert_eq!(fs.read_file(b"x", None).block(), Err(HostError::Loop));
     // Both names share the bytes and count two links until one goes.
-    fs.link(b"a", b"b")?;
-    fs.append_file(b"b", b"!")?;
-    assert_eq!(fs.read_file_utf8(b"a")?, "hi!");
-    assert_eq!(fs.stat(b"a")?.nlink, 2);
-    fs.unlink(b"b")?;
-    assert_eq!(fs.stat(b"a")?.nlink, 1);
-    fs.mkdir(b"pub/sub", true)?;
-    fs.symlink(b"/work/secret/key", b"pub/key")?;
-    fs.symlink(b"../../etc/passwd", b"pub/etc")?;
-    fs.symlink(b"sub", b"pub/dir")?;
+    fs.link(b"a", b"b").block()?;
+    fs.append_file(b"b", b"!").block()?;
+    assert_eq!(fs.read_file_utf8(b"a").block()?, "hi!");
+    assert_eq!(fs.stat(b"a").block()?.nlink, 2);
+    fs.unlink(b"b").block()?;
+    assert_eq!(fs.stat(b"a").block()?.nlink, 1);
+    fs.mkdir(b"pub/sub", true).block()?;
+    fs.symlink(b"/work/secret/key", b"pub/key").block()?;
+    fs.symlink(b"../../etc/passwd", b"pub/etc").block()?;
+    fs.symlink(b"sub", b"pub/dir").block()?;
     // A link never reaches past the view's grant or the volume's root.
     let view = owner.scope(sandbox::Scope {
         permissions: Some(Permissions {
@@ -1476,28 +1667,34 @@ fn metadata_stamps_the_clock_and_links_stay_inside_grants() -> Result<(), sandbo
         ..Default::default()
     })?;
     assert_eq!(
-        view.fs.read_file(b"/work/pub/key", None),
+        view.fs.read_file(b"/work/pub/key", None).block(),
         Err(HostError::Denied)
     );
     assert_eq!(
         view.fs
             .write_file(b"/work/pub/key", b"x", Mode::Upsert)
+            .block()
             .err(),
         Some(HostError::Denied)
     );
     assert_eq!(
-        view.fs.stat(b"/work/pub/etc").err(),
+        view.fs.stat(b"/work/pub/etc").block().err(),
         Some(HostError::Denied)
     );
-    assert_eq!(view.fs.lstat(b"/work/pub/key")?.kind, FileType::Symlink);
-    view.fs.write_file(b"/work/pub/dir/n", b"N", Mode::Upsert)?;
-    assert_eq!(fs.read_file_utf8(b"pub/sub/n")?, "N");
+    assert_eq!(
+        view.fs.lstat(b"/work/pub/key").block()?.kind,
+        FileType::Symlink
+    );
+    view.fs
+        .write_file(b"/work/pub/dir/n", b"N", Mode::Upsert)
+        .block()?;
+    assert_eq!(fs.read_file_utf8(b"pub/sub/n").block()?, "N");
     let entry = |name: &[u8], kind| Dirent {
         name: name.to_vec(),
         kind,
     };
     assert_eq!(
-        view.fs.readdir_with_file_types(b"/work/pub")?,
+        view.fs.readdir_with_file_types(b"/work/pub").block()?,
         [
             entry(b"dir", FileType::Symlink),
             entry(b"etc", FileType::Symlink),
@@ -1520,18 +1717,19 @@ fn metadata_survives_a_store() -> Result<(), Box<dyn std::error::Error>> {
     {
         let owner = Sandbox::create(options())?;
         let fs = &owner.fs;
-        fs.write_file(b"run.sh", b"echo one\n", Mode::Upsert)?;
-        fs.chmod(b"run.sh", 0o700)?;
-        fs.utimes(b"run.sh", 5.0, 6.0)?;
-        fs.mkdir(b"bin", false)?;
-        fs.chmod(b"bin", 0o750)?;
-        fs.symlink(b"../run.sh", b"bin/run")?;
-        fs.link(b"run.sh", b"bin/hard")?;
-        fs.chown(b"bin/hard", 7, 8)?;
+        fs.write_file(b"run.sh", b"echo one\n", Mode::Upsert)
+            .block()?;
+        fs.chmod(b"run.sh", 0o700).block()?;
+        fs.utimes(b"run.sh", 5.0, 6.0).block()?;
+        fs.mkdir(b"bin", false).block()?;
+        fs.chmod(b"bin", 0o750).block()?;
+        fs.symlink(b"../run.sh", b"bin/run").block()?;
+        fs.link(b"run.sh", b"bin/hard").block()?;
+        fs.chown(b"bin/hard", 7, 8).block()?;
     }
     let next = Sandbox::restore(options())?;
     let fs = &next.fs;
-    let stat = fs.stat(b"bin/run")?;
+    let stat = fs.stat(b"bin/run").block()?;
     assert_eq!(
         (
             stat.mode,
@@ -1545,16 +1743,18 @@ fn metadata_survives_a_store() -> Result<(), Box<dyn std::error::Error>> {
         (0o100_700, 2, 7, 8, 5.0, 6.0, 9)
     );
     assert_eq!(stat.birthtime_ms, NOW);
-    assert_eq!(fs.stat(b"bin")?.mode, 0o040_750);
-    assert_eq!(fs.lstat(b"bin/run")?.kind, FileType::Symlink);
-    assert_eq!(fs.readlink(b"bin/run")?, b"../run.sh");
+    assert_eq!(fs.stat(b"bin").block()?.mode, 0o040_750);
+    assert_eq!(fs.lstat(b"bin/run").block()?.kind, FileType::Symlink);
+    assert_eq!(fs.readlink(b"bin/run").block()?, b"../run.sh");
     // An observation through the link names the target, which a guarded edit then changes.
-    let text = fs.read_text("bin/run", None)?;
+    let text = fs.read_text("bin/run", None).block()?;
     assert_eq!(text.file.path, "/work/run.sh");
-    let commit = fs.write_text(Target::File(&text.file), "echo two\n")?;
+    let commit = fs
+        .write_text(Target::File(&text.file), "echo two\n")
+        .block()?;
     assert!(matches!(commit, Commit::Committed { .. }));
-    assert_eq!(fs.read_file_utf8(b"bin/hard")?, "echo two\n");
-    assert_eq!(fs.stat(b"run.sh")?.mtime_ms, NOW);
+    assert_eq!(fs.read_file_utf8(b"bin/hard").block()?, "echo two\n");
+    assert_eq!(fs.stat(b"run.sh").block()?.mtime_ms, NOW);
     Ok(())
 }
 
@@ -1566,9 +1766,9 @@ fn node_fs_sees_the_metadata_and_stamps_the_cell_clock() -> Result<(), Box<dyn s
         files: vec![("/work/a".into(), b"hi".to_vec())],
         ..Default::default()
     })?;
-    owner.fs.chmod(b"a", 0o755)?;
-    owner.fs.symlink(b"a", b"l")?;
-    owner.fs.link(b"a", b"b")?;
+    owner.fs.chmod(b"a", 0o755).block()?;
+    owner.fs.symlink(b"a", b"l").block()?;
+    owner.fs.link(b"a", b"b").block()?;
     let run = wait(owner.js.exec(
         r"
         const fs = require('node:fs');
@@ -1594,8 +1794,8 @@ fn node_fs_sees_the_metadata_and_stamps_the_cell_clock() -> Result<(), Box<dyn s
         2
     ]);
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
-    assert_eq!(owner.fs.readlink(b"m")?, b"b");
-    let stat = owner.fs.stat(b"b")?;
+    assert_eq!(owner.fs.readlink(b"m").block()?, b"b");
+    let stat = owner.fs.stat(b"b").block()?;
     assert_eq!(
         (stat.mode, stat.uid, stat.gid, stat.atime_ms, stat.mtime_ms),
         (0o100_600, 5, 6, 1000.0, 2000.0)
@@ -1613,7 +1813,7 @@ fn node_fs_sees_the_metadata_and_stamps_the_cell_clock() -> Result<(), Box<dyn s
         },
     )?;
     drop(cell);
-    assert_eq!(owner.fs.stat(b"e")?.mtime_ms, 1_800_000_000_000.0);
+    assert_eq!(owner.fs.stat(b"e").block()?.mtime_ms, 1_800_000_000_000.0);
     Ok(())
 }
 

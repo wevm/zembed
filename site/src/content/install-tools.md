@@ -68,13 +68,19 @@ let sandbox = Sandbox::create_lite(
     sandbox::Create::default().tools(vec![sandbox::fs()]),
 )?;
 
-sandbox.fs.write_text(
-    sandbox::files::Target::Path("todo.txt"),
-    "ship docs",
-)?;
+sandbox
+    .fs
+    .write_text(
+        sandbox::files::Target::Path("todo.txt"),
+        "ship docs",
+    )
+    .await?;
 
 assert!(sandbox.capabilities().languages.is_empty());
-assert_eq!(sandbox.fs.read_file(b"todo.txt", None)?, b"ship docs");
+assert_eq!(
+    sandbox.fs.read_file(b"todo.txt", None).await?,
+    b"ship docs"
+);
 ```
 
 ```swift
@@ -172,7 +178,7 @@ sandbox
     )
     .await?;
 
-assert_eq!(sandbox.fs.read_file(b"price.txt", None)?, b"21");
+assert_eq!(sandbox.fs.read_file(b"price.txt", None).await?, b"21");
 ```
 
 ```swift

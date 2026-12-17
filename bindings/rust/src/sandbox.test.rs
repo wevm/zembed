@@ -8,7 +8,7 @@ use std::{
     thread,
     time::Duration,
 };
-use support::wait;
+use support::{Block, wait};
 use zembed::{
     Error, ExecOptions, Limits, Output, RunError, Sandbox, SpawnOptions, Status, TurnLimits,
     TurnOptions, json, sandbox,
@@ -29,8 +29,9 @@ fn machine_tool_defaults() -> Result<(), Box<dyn std::error::Error>> {
         );
         owner
             .fs
-            .write_file(b"log", b"private", sandbox::files::Mode::Create)?;
-        assert_eq!(owner.fs.read_file(b"log", None)?, b"private");
+            .write_file(b"log", b"private", sandbox::files::Mode::Create)
+            .block()?;
+        assert_eq!(owner.fs.read_file(b"log", None).block()?, b"private");
     }
     let plain = Sandbox::with_tool(sandbox::JavaScriptOptions {
         typescript: false,
@@ -44,7 +45,7 @@ fn machine_tool_defaults() -> Result<(), Box<dyn std::error::Error>> {
     let empty = Sandbox::create_lite(sandbox::Create::default())?;
     assert_eq!(empty.capabilities().languages, Vec::<String>::new());
     assert_eq!(
-        empty.fs.read_file(b"log", None),
+        empty.fs.read_file(b"log", None).block(),
         Err(sandbox::HostError::Denied)
     );
     Ok(())
@@ -134,7 +135,7 @@ fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostE
                 .get("path")
                 .and_then(zembed::Value::as_str)
                 .unwrap_or_default();
-            match call.sandbox.fs.read_text(path, None) {
+            match call.sandbox.fs.read_text(path, None).block() {
                 Ok(read) => Ok(json!(read.text)),
                 Err(sandbox::HostError::Denied) => Ok(json!("denied")),
                 Err(error) => Err(error.to_string().into()),
@@ -145,7 +146,8 @@ fn nested_tools_keep_the_callers_roots_and_grants() -> Result<(), sandbox::HostE
     assert!(matches!(
         owner
             .fs
-            .write_text(sandbox::files::Target::Path("price"), "21")?,
+            .write_text(sandbox::files::Target::Path("price"), "21")
+            .block()?,
         sandbox::files::Commit::Committed { .. }
     ));
     assert_eq!(
@@ -267,7 +269,7 @@ fn child_validation_precedes_guest_effects() -> Result<(), sandbox::HostError> {
         })
     );
     assert_eq!(
-        owner.fs.read_text("marker", None),
+        owner.fs.read_text("marker", None).block(),
         Err(sandbox::HostError::NotFound)
     );
     let small = owner.scope(sandbox::Scope {
@@ -360,12 +362,14 @@ fn handler_files_share_the_call_budget() -> Result<(), sandbox::HostError> {
             call.sandbox
                 .fs
                 .write_file(b"log", b"x", sandbox::files::Mode::Upsert)
+                .block()
                 .map_err(|e| e.to_string())?;
         }
         let refused = call
             .sandbox
             .fs
             .write_file(b"log", b"y", sandbox::files::Mode::Upsert)
+            .block()
             .err();
         assert_eq!(refused, Some(sandbox::HostError::Limit));
         Ok(json!(256))
@@ -376,7 +380,7 @@ fn handler_files_share_the_call_budget() -> Result<(), sandbox::HostError> {
         sandbox::javascript(),
     ]))?;
     assert_eq!(wait(owner.invoke("market.write", json!(null)))?, json!(256));
-    assert_eq!(owner.fs.read_file_utf8(b"log")?, "x");
+    assert_eq!(owner.fs.read_file_utf8(b"log").block()?, "x");
     Ok(())
 }
 
@@ -691,7 +695,7 @@ fn revoke_only_wakes_the_selected_subtree() -> Result<(), Box<dyn std::error::Er
         Err(RunError::Host(sandbox::HostError::Closed))
     );
     assert_eq!(
-        files.read_text("price", None),
+        files.read_text("price", None).block(),
         Err(sandbox::HostError::Closed)
     );
     assert!(matches!(
@@ -757,12 +761,12 @@ fn invocation_expires_on_return_and_drop() -> Result<(), Box<dyn std::error::Err
     );
     for files in [&retained.fs, &child.fs, &nested_view.fs] {
         assert_eq!(
-            files.append_file(b"log", b"late"),
+            files.append_file(b"log", b"late").block(),
             Err(sandbox::HostError::Closed)
         );
     }
     assert_eq!(
-        owner.fs.read_text("log", None),
+        owner.fs.read_text("log", None).block(),
         Err(sandbox::HostError::NotFound)
     );
     Ok(())
@@ -1327,11 +1331,11 @@ fn guest_tool_failures_name_node_codes_and_denials() -> Result<(), Box<dyn std::
     assert_eq!(run.output, [Output::Text(expected.to_string())]);
     // The host keeps each kind that the guest reads as one message.
     assert_eq!(
-        owner.fs.truncate(b"m", 16_777_217),
+        owner.fs.truncate(b"m", 16_777_217).block(),
         Err(sandbox::HostError::Limit)
     );
     assert_eq!(
-        owner.fs.read_file(b"missing", None),
+        owner.fs.read_file(b"missing", None).block(),
         Err(sandbox::HostError::NotFound)
     );
     let reader = owner.scope(sandbox::Scope {
@@ -1386,7 +1390,7 @@ fn typed_actions_parse_input_before_the_handler() -> Result<(), Box<dyn std::err
 }
 
 fn script(view: &sandbox::View, source: &str) -> Result<sandbox::ShellResult, sandbox::HostError> {
-    view.sh.exec(source)
+    view.sh.exec(source).block()
 }
 
 #[test]
@@ -1400,7 +1404,7 @@ fn shell_runs_pipelines_and_redirections_on_private_files() -> Result<(), sandbo
     // The file holds the sorted names after exit zero, and the pipe drains before EOF.
     let sorted = script(&owner, "sort names > sorted")?;
     assert_eq!((sorted.exit_code, sorted.stdout.as_str()), (0, ""));
-    assert_eq!(owner.fs.read_file(b"sorted", None)?, b"Ada\nZoe\n");
+    assert_eq!(owner.fs.read_file(b"sorted", None).block()?, b"Ada\nZoe\n");
     let unique = script(&owner, "printf 'b\\na\\nb\\n' | sort -u | wc -l")?;
     assert_eq!(unique.stdout, "2\n");
     // GNU expr exits 2 on division by zero. The list continues after a failed command.
@@ -1464,7 +1468,7 @@ fn shell_reports_failed_commands_as_bash_does() -> Result<(), sandbox::HostError
         script(&narrow, "cat secret/key; printf B >> log")?,
         result(0, "cat: secret/key: Permission denied\n")
     );
-    assert_eq!(owner.fs.read_file(b"log", None)?, b"AB");
+    assert_eq!(owner.fs.read_file(b"log", None).block()?, b"AB");
     assert_eq!(script(&narrow, "cat log")?.stdout, "AB");
     // Without fs a script keeps its utilities but names no file. Without sh it cannot run.
     let streams = owner.scope(sandbox::Scope::default().tools(vec!["sh".into()]))?;
@@ -1507,7 +1511,9 @@ fn shell_installs_alone_and_refuses_a_store() -> Result<(), sandbox::HostError> 
 }
 
 fn python(view: &sandbox::View, source: &str) -> Result<sandbox::PythonResult, sandbox::HostError> {
-    view.py.exec(source, &sandbox::PythonOptions::default())
+    view.py
+        .exec(source, &sandbox::PythonOptions::default())
+        .block()
 }
 
 #[test]
@@ -1556,12 +1562,15 @@ fn python_runs_on_the_files_javascript_and_the_shell_see() -> Result<(), sandbox
         }
     );
     assert_eq!(python(&owner, "import sys\nsys.exit(3)")?.exit_code, 3);
-    let piped = owner.py.exec(
-        "import sys\nprint(sys.argv, sys.stdin.read().upper())",
-        &sandbox::PythonOptions::default()
-            .stdin("hi")
-            .argv(vec!["x".into()]),
-    )?;
+    let piped = owner
+        .py
+        .exec(
+            "import sys\nprint(sys.argv, sys.stdin.read().upper())",
+            &sandbox::PythonOptions::default()
+                .stdin("hi")
+                .argv(vec!["x".into()]),
+        )
+        .block()?;
     assert_eq!(piped.stdout, "['-c', 'x'] HI\n");
     Ok(())
 }
@@ -1591,7 +1600,7 @@ fn python_checks_file_grants_at_each_call() -> Result<(), sandbox::HostError> {
         python(&narrow, probe)?.stdout,
         "[Errno 13] Permission denied: 'secret/key'\n"
     );
-    assert_eq!(owner.fs.read_file(b"log", None)?, b"B");
+    assert_eq!(owner.fs.read_file(b"log", None).block()?, b"B");
     assert_eq!(
         python(&owner, "print(open('secret/key').read())")?.stdout,
         "k\n"

@@ -37,7 +37,7 @@ async fn price() -> Result<(), Box<dyn Error>> {
 
     view.revoke();
     assert_eq!(
-        view.fs.read_text("price", None),
+        view.fs.read_text("price", None).await,
         Err(sandbox::HostError::Closed)
     );
     Ok(())

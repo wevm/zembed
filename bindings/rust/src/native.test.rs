@@ -2,7 +2,7 @@
 #[path = "support.test.rs"]
 mod support;
 
-use support::wait;
+use support::{Block, wait};
 use zembed::{
     Output, Sandbox,
     sandbox::{
@@ -69,16 +69,25 @@ fn a_store_claims_only_the_selected_machine() -> Result<(), HostError> {
         Sandbox::create(work()),
         Err(HostError::AlreadyExists)
     ));
-    os.fs.write_file(b"log", &[255], Mode::Create)?;
-    os.scope(Scope::default())?.fs.append_file(b"log", b"A")?;
+    os.fs.write_file(b"log", &[255], Mode::Create).block()?;
+    os.scope(Scope::default())?
+        .fs
+        .append_file(b"log", b"A")
+        .block()?;
     os.close();
-    assert_eq!(os.fs.read_file(b"log", None), Err(HostError::Closed));
+    assert_eq!(
+        os.fs.read_file(b"log", None).block(),
+        Err(HostError::Closed)
+    );
     let next = Sandbox::restore_lite(work())?;
     assert_eq!(next.id.as_deref(), Some("work"));
-    assert_eq!(next.fs.read_file(b"log", None)?, [255, 65]);
+    assert_eq!(next.fs.read_file(b"log", None).block()?, [255, 65]);
     let other = Sandbox::create(stored(&store))?;
     assert_eq!(other.id.as_deref(), Some("default"));
-    assert_eq!(other.fs.read_file(b"log", None), Err(HostError::NotFound));
+    assert_eq!(
+        other.fs.read_file(b"log", None).block(),
+        Err(HostError::NotFound)
+    );
     Ok(())
 }
 
@@ -90,7 +99,7 @@ fn a_retry_replays_only_the_exact_last_edit() -> Result<(), HostError> {
         files: vec![("/work/log".into(), b"A".to_vec())],
         ..stored(&store)
     })?;
-    let file = os.fs.read_text("log", None)?.file;
+    let file = os.fs.read_text("log", None).block()?.file;
     let request = |sequence| {
         Some(EditRequest {
             stream: "a",
@@ -101,6 +110,7 @@ fn a_retry_replays_only_the_exact_last_edit() -> Result<(), HostError> {
         owner
             .fs
             .edit_with_request(&file, "A", new_text, false, request(sequence))
+            .block()
     };
     let result = edit(&os, "B", 1)?;
     assert!(matches!(result, Commit::Committed { .. }));
@@ -116,9 +126,12 @@ fn a_retry_replays_only_the_exact_last_edit() -> Result<(), HostError> {
         }),
         Err(HostError::Denied)
     ));
-    os.fs.append_file(b"log", b"C")?;
+    os.fs.append_file(b"log", b"C").block()?;
     let next = Sandbox::restore(stored(&store))?;
-    assert_eq!(os.fs.read_text("log", None), Err(HostError::OwnershipLost));
+    assert_eq!(
+        os.fs.read_text("log", None).block(),
+        Err(HostError::OwnershipLost)
+    );
     assert_eq!(edit(&os, "B", 1), Err(HostError::OwnershipLost));
     let denied = next.scope(Scope {
         permissions: Some(Permissions {
@@ -130,7 +143,8 @@ fn a_retry_replays_only_the_exact_last_edit() -> Result<(), HostError> {
     assert_eq!(
         denied
             .fs
-            .edit_with_request(&file, "A", "B", false, request(1)),
+            .edit_with_request(&file, "A", "B", false, request(1))
+            .block(),
         Err(HostError::Denied)
     );
     assert_eq!(edit(&next, "B", 1)?, result);
@@ -140,7 +154,7 @@ fn a_retry_replays_only_the_exact_last_edit() -> Result<(), HostError> {
     let last = Sandbox::restore(stored(&store))?;
     assert_eq!(edit(&last, "B", 1), Err(HostError::Retired));
     assert_eq!(edit(&last, "B", 2)?, Commit::Conflict);
-    assert_eq!(last.fs.read_text("log", None)?.text, "BC");
+    assert_eq!(last.fs.read_text("log", None).block()?.text, "BC");
     Ok(())
 }
 
@@ -151,7 +165,7 @@ fn a_saved_observation_survives_restore() -> Result<(), HostError> {
         files: vec![("/work/log".into(), b"A".to_vec())],
         ..stored(&store)
     })?;
-    let read = os.fs.read_text("log", None)?.file;
+    let read = os.fs.read_text("log", None).block()?.file;
     let (incarnation, revision) = read.version.stored().ok_or(HostError::Unsupported)?;
     let saved = (read.path.clone(), read.start_byte, read.end_byte);
     drop(os);
@@ -165,12 +179,15 @@ fn a_saved_observation_survives_restore() -> Result<(), HostError> {
     };
     assert_eq!(file, read);
     assert!(matches!(
-        next.fs.edit(&file, "A", "B", false)?,
+        next.fs.edit(&file, "A", "B", false).block()?,
         Commit::Committed { .. }
     ));
     // The rebuilt observation is now stale.
-    assert_eq!(next.fs.edit(&file, "B", "C", false)?, Commit::Conflict);
-    assert_eq!(next.fs.read_text("log", None)?.text, "B");
+    assert_eq!(
+        next.fs.edit(&file, "B", "C", false).block()?,
+        Commit::Conflict
+    );
+    assert_eq!(next.fs.read_text("log", None).block()?.text, "B");
     Ok(())
 }
 
@@ -197,8 +214,8 @@ fn a_stored_machine_keeps_its_grants() -> Result<(), HostError> {
             write: vec!["/work/out".into()],
         })
     );
-    assert_eq!(os.fs.read_text("log", None)?.text, "A");
-    os.fs.append_file(b"log", b"B")?;
+    assert_eq!(os.fs.read_text("log", None).block()?.text, "A");
+    os.fs.append_file(b"log", b"B").block()?;
     drop(os);
     assert!(matches!(
         Sandbox::restore(stored(&store)),
@@ -209,7 +226,7 @@ fn a_stored_machine_keeps_its_grants() -> Result<(), HostError> {
         ..scoped()
     })?;
     assert_eq!(next.capabilities(), &capabilities);
-    assert_eq!(next.fs.read_text("log", None)?.text, "AB");
+    assert_eq!(next.fs.read_text("log", None).block()?.text, "AB");
     let invalid = Sandbox::create(Create {
         id: Some("other".into()),
         permissions: Some(Permissions {
@@ -232,19 +249,22 @@ fn a_restore_preserves_the_suffix_across_leaf_splits() -> Result<(), HostError> 
         ..stored(&store)
     })?;
     for _ in 0..10 {
-        let file = os.fs.read_text("log", Some((1, 1)))?.file;
+        let file = os.fs.read_text("log", Some((1, 1))).block()?.file;
         assert!(matches!(
-            os.fs.edit(&file, "A", "AX", false)?,
+            os.fs.edit(&file, "A", "AX", false).block()?,
             Commit::Committed { .. }
         ));
-        os.fs.append_file(b"log", b"!")?;
+        os.fs.append_file(b"log", b"!").block()?;
     }
     let next = Sandbox::restore(stored(&store))?;
-    let bytes = next.fs.read_file(b"log", None)?;
+    let bytes = next.fs.read_file(b"log", None).block()?;
     let expected = format!("A{}\n{tail}{}", "X".repeat(10), "!".repeat(10));
     assert!(bytes == expected.as_bytes());
     assert_eq!(
-        next.fs.read_text("log", Some((270_002, u32::MAX)))?.text,
+        next.fs
+            .read_text("log", Some((270_002, u32::MAX)))
+            .block()?
+            .text,
         "!!!!!!!!!!"
     );
     Ok(())
@@ -283,6 +303,6 @@ fn a_guest_version_names_the_stored_incarnation() -> Result<(), Box<dyn std::err
         let result = wait(next.js.exec(&edit(version)))?;
         assert_eq!(result.output, [Output::Text(status.into())]);
     }
-    assert_eq!(next.fs.read_text("log", None)?.text, "B");
+    assert_eq!(next.fs.read_text("log", None).block()?.text, "B");
     Ok(())
 }

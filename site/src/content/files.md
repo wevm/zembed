@@ -69,12 +69,12 @@ std.debug.print("{s} {s}\n", .{ todo.text, path });
 let sandbox = Sandbox::new()?;
 
 // [!code highlight:4]
-sandbox.fs.write_text(
-    sandbox::files::Target::Path("todo.txt"),
-    "ship v2",
-)?;
-let todo = sandbox.fs.read_text("todo.txt", None)?;
-let path = sandbox.fs.realpath(b"todo.txt")?; // [!code highlight]
+sandbox
+    .fs
+    .write_text(sandbox::files::Target::Path("todo.txt"), "ship v2")
+    .await?;
+let todo = sandbox.fs.read_text("todo.txt", None).await?;
+let path = sandbox.fs.realpath(b"todo.txt").await?; // [!code highlight]
 
 println!("{} {}", todo.text, String::from_utf8_lossy(&path));
 // ship v2 /work/todo.txt
@@ -154,8 +154,8 @@ sandbox
     )
     .await?;
 
-let matches = sandbox.fs.glob(b"**/*.txt")?;
-let total = sandbox.fs.read_file_utf8(&matches[0])?;
+let matches = sandbox.fs.glob(b"**/*.txt").await?;
+let total = sandbox.fs.read_file_utf8(&matches[0]).await?;
 assert_eq!(total, "4200");
 ```
 
@@ -231,11 +231,11 @@ let sandbox = Sandbox::create(
         .files(vec![("/work/run.sh".into(), b"echo hi".to_vec())]),
 )?;
 
-sandbox.fs.chmod(b"run.sh", 0o755)?; // [!code highlight]
-sandbox.fs.utimes(b"run.sh", 0.0, 1000.0)?;
-sandbox.fs.symlink(b"run.sh", b"latest")?; // [!code highlight]
-let stat = sandbox.fs.stat(b"latest")?;
-let link = sandbox.fs.lstat(b"latest")?;
+sandbox.fs.chmod(b"run.sh", 0o755).await?; // [!code highlight]
+sandbox.fs.utimes(b"run.sh", 0.0, 1000.0).await?;
+sandbox.fs.symlink(b"run.sh", b"latest").await?; // [!code highlight]
+let stat = sandbox.fs.stat(b"latest").await?;
+let link = sandbox.fs.lstat(b"latest").await?;
 
 println!("{:o} {} {:?}", stat.mode, stat.mtime_ms, link.kind);
 // 100755 1000 Symlink

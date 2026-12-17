@@ -87,7 +87,7 @@ sandbox
     )
     .await?;
 
-assert_eq!(sandbox.fs.read_file(b"total", None)?, b"42");
+assert_eq!(sandbox.fs.read_file(b"total", None).await?, b"42");
 ```
 
 ```swift

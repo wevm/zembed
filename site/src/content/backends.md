@@ -447,7 +447,10 @@ sandbox
 let total = "/report/total.txt";
 assert_eq!(storage.map()[total], Some(b"4200".to_vec())); // [!code highlight]
 storage.map().insert(total.into(), Some(b"3900".to_vec()));
-assert_eq!(sandbox.fs.read_file_utf8(b"report/total.txt")?, "3900");
+assert_eq!(
+    sandbox.fs.read_file_utf8(b"report/total.txt").await?,
+    "3900"
+);
 ```
 
 ```swift

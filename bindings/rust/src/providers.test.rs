@@ -3,7 +3,7 @@
 mod support;
 
 use std::sync::Arc;
-use support::wait;
+use support::{Block, wait};
 use zembed::{Event, Output, Sandbox, SpawnOptions, Status, json, sandbox};
 
 #[cfg(feature = "web")]
@@ -56,7 +56,8 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::erro
     })?;
     sandbox
         .fs
-        .write_file(b"item", b"ok", sandbox::files::Mode::Create)?;
+        .write_file(b"item", b"ok", sandbox::files::Mode::Create)
+        .block()?;
     // A scope that reads one file sees no sibling and writes nothing.
     let reader = sandbox.scope(sandbox::Scope {
         permissions: Some(sandbox::files::Permissions {
@@ -79,7 +80,7 @@ fn workspace_roots_and_environment_only_narrow() -> Result<(), Box<dyn std::erro
             Output::Text("denied".into())
         ]
     );
-    assert_eq!(sandbox.fs.read_file(b"item", None)?, b"ok");
+    assert_eq!(sandbox.fs.read_file(b"item", None).block()?, b"ok");
     // A scope keeps only the named variables and cannot add one the owner lacks.
     let env = |names: &[&str]| sandbox::Scope {
         permissions: Some(sandbox::files::Permissions {

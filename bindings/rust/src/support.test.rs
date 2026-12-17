@@ -18,14 +18,24 @@ impl Wake for Parker {
 
 /// Poll `future` until it completes, failing after ten seconds without progress.
 pub(crate) fn wait<F: Future + Send>(future: F) -> F::Output {
-    let mut future = pin!(future);
-    let waker = Waker::from(Arc::new(Parker(thread::current())));
-    let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
-            return output;
+    future.block()
+}
+
+/// Poll a future to completion in place, so a synchronous test reads a file call in line.
+pub(crate) trait Block: Future + Send + Sized {
+    /// Poll `self` until it completes, failing after ten seconds without progress.
+    fn block(self) -> Self::Output {
+        let mut future = pin!(self);
+        let waker = Waker::from(Arc::new(Parker(thread::current())));
+        let until = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Poll::Ready(output) = future.as_mut().poll(&mut Context::from_waker(&waker)) {
+                return output;
+            }
+            assert!(Instant::now() < until);
+            thread::park_timeout(until.saturating_duration_since(Instant::now()));
         }
-        assert!(Instant::now() < until);
-        thread::park_timeout(until.saturating_duration_since(Instant::now()));
     }
 }
+
+impl<F: Future + Send> Block for F {}

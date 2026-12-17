@@ -36,13 +36,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .tools(vec![sandbox::fs(), sandbox::python()])
                 .files(vec![("/work/data.txt".into(), b"3\n4\n".to_vec())]),
         )?;
-        let result = sandbox.py.exec(
+        let result = block(sandbox.py.exec(
             &args.next().ok_or("missing source")?,
             &sandbox::PythonOptions::default().stdin("x"),
-        )?;
+        ))?;
         let line = format!("{}|{}|{}", result.exit_code, result.stdout, result.stderr);
         out.write_all(line.as_bytes())?;
         return Ok(());
+    }
+    if source.as_deref() == Some("--async-backend") {
+        return async_backend(&mut out);
     }
     let sandbox = Sandbox::new()?;
     let slice = args.next();
@@ -416,9 +419,11 @@ fn admission(
             stored: Box::default(),
         })
     );
-    let probe = sandbox
-        .fs
-        .write_file(b"partial", b"ok", sandbox::files::Mode::Create)?;
+    let probe = block(
+        sandbox
+            .fs
+            .write_file(b"partial", b"ok", sandbox::files::Mode::Create),
+    )?;
     assert!(matches!(probe, sandbox::files::Commit::Committed { .. }));
     Ok(())
 }
@@ -486,6 +491,134 @@ fn declarations(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> 
 // The core-owned rules case of tests/sdk/parity.ts: a handler's own "Limit" message, a result
 // that every read repeats, the store's default id, a tool that mixes sync and async actions,
 // and the libraries the image links.
+/// Files that answer every request on a later poll and log each request, as parity.ts's do.
+#[derive(Default)]
+struct Later {
+    files: std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>,
+    calls: std::sync::Mutex<Vec<String>>,
+}
+
+impl sandbox::files::backend::Backend for Later {
+    fn call(&self, request: &sandbox::files::backend::Request) -> sandbox::files::backend::Answer {
+        use sandbox::files::backend::{Answer, Entry, Failure, Kind, Reply, Request, Stat};
+        let mut files = self
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (call, result) = match request {
+            Request::Read(path) => (
+                format!("read {path}"),
+                files
+                    .get(path)
+                    .cloned()
+                    .map(Reply::Data)
+                    .ok_or(Failure::NotFound),
+            ),
+            Request::Write(path, data) => {
+                files.insert(path.clone(), data.clone());
+                (format!("write {path}"), Ok(Reply::Done))
+            }
+            Request::List(path) => (
+                format!("list {path}"),
+                Ok(Reply::Entries(
+                    files
+                        .keys()
+                        .map(|name| Entry {
+                            name: name.trim_start_matches('/').into(),
+                            kind: Kind::File,
+                        })
+                        .collect(),
+                )),
+            ),
+            Request::Stat(path) => (
+                format!("stat {path}"),
+                match path.as_str() {
+                    "/" => Ok(Reply::Stat(Stat {
+                        kind: Kind::Directory,
+                        size: 0,
+                    })),
+                    "/locked" => Err(Failure::Busy),
+                    _ => files
+                        .get(path)
+                        .map(|data| {
+                            Reply::Stat(Stat {
+                                kind: Kind::File,
+                                size: data.len() as u64,
+                            })
+                        })
+                        .ok_or(Failure::NotFound),
+                },
+            ),
+            Request::Mkdir(path) => (format!("mkdir {path}"), Err(Failure::NotFound)),
+            Request::Remove(path) => (format!("remove {path}"), Err(Failure::NotFound)),
+            Request::Rename(path, _) => (format!("rename {path}"), Err(Failure::NotFound)),
+            Request::Version => ("version".into(), Ok(Reply::Version(None))),
+        };
+        drop(files);
+        self.calls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(call);
+        // The answer lands on the next poll, as a network reply would.
+        let mut polled = false;
+        Answer::Later(Box::pin(std::future::poll_fn(move |cx| {
+            if polled {
+                return Poll::Ready(result.clone());
+            }
+            polled = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        })))
+    }
+}
+
+fn async_backend(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
+    let later = std::sync::Arc::new(Later::default());
+    for (path, text) in [("/a.ts", "A"), ("/c.ts", "C")] {
+        later
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(path.into(), text.into());
+    }
+    let backend: std::sync::Arc<dyn sandbox::files::backend::Backend> = later.clone();
+    let sandbox = Sandbox::create(sandbox::Create {
+        cwd: Some("/repo".into()),
+        tools: vec![
+            sandbox::javascript(),
+            sandbox::FsOptions {
+                mounts: vec![("/repo".into(), backend)],
+                ..Default::default()
+            }
+            .into(),
+        ],
+        ..sandbox::Create::default()
+    })?;
+    let read = block(sandbox.fs.read_file_utf8(b"a.ts"))?;
+    block(
+        sandbox
+            .fs
+            .write_file(b"b.ts", b"B", sandbox::files::Mode::Upsert),
+    )?;
+    let guest = block(sandbox.js.exec(
+        "text(await tools.fs.readFile('b.ts', 'utf8') + await tools.fs.readFile('c.ts', 'utf8'))",
+    ))?;
+    let Some(Output::Text(text)) = guest.output.first() else {
+        return Err("expected text".into());
+    };
+    let locked = match block(sandbox.fs.stat(b"locked")) {
+        Err(sandbox::HostError::Busy) => "busy".to_owned(),
+        other => format!("{other:?}"),
+    };
+    let calls = later
+        .calls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .join(",");
+    write!(out, "a:{read}|guest:{text}|locked:{locked}|calls:{calls}")?;
+    Ok(())
+}
+
 fn rules(out: &mut impl Write) -> Result<(), Box<dyn std::error::Error>> {
     let sandbox = Sandbox::create(sandbox::Create {
         tools: vec![

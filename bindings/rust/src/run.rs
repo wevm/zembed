@@ -363,6 +363,17 @@ impl Work {
                 self.timers
                     .insert(token, Instant::now() + Duration::from_millis(delay));
             }
+            // A load settles as a timer once every answer a backend owes has landed.
+            Some("load") => {
+                let owner = Arc::clone(owner);
+                self.replies.insert(
+                    token,
+                    Box::pin(async move {
+                        owner.loaded().await;
+                        "{\"fired\":true}".to_owned()
+                    }),
+                );
+            }
             Some("fetch") => {
                 let url = text(item.get("url"));
                 self.replies.insert(token, fetch(shared, url));

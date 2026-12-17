@@ -76,13 +76,14 @@ std.debug.print("{t} {t}\n", .{ first, second });
 use zembed::sandbox::files::{Commit, Target};
 let sandbox = Sandbox::new()?;
 let fs = &sandbox.fs;
-fs.write_text(Target::Path("price.txt"), "21")?;
-let read = fs.read_text("price.txt", None)?;
-fs.write_text(Target::Path("notes.txt"), "unrelated")?;
+fs.write_text(Target::Path("price.txt"), "21").await?;
+let read = fs.read_text("price.txt", None).await?;
+fs.write_text(Target::Path("notes.txt"), "unrelated")
+    .await?;
 
 // [!code highlight:2]
-let first = fs.edit(&read.file, "21", "24", false)?;
-let second = fs.edit(&read.file, "24", "30", false)?;
+let first = fs.edit(&read.file, "21", "24", false).await?;
+let second = fs.edit(&read.file, "24", "30", false).await?;
 assert!(matches!(
     (first, second),
     (Commit::Committed { .. }, Commit::Conflict)

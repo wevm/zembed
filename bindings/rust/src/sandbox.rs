@@ -524,6 +524,9 @@ pub enum HostError {
     CrossDevice,
     /// A mount point, or a directory above one, cannot move or go.
     Busy,
+    /// A backend still owes the answers this call needs after 64 retries, or a synchronous
+    /// guest call needs an answer a backend has not given yet.
+    Pending,
     /// Zero, too small or expanded resource limit.
     Limit,
     /// Malformed shell source.
@@ -1033,8 +1036,8 @@ impl Shell {
     /// # Errors
     /// Returns [`HostError::Denied`] without `sh` in the view, [`HostError::Syntax`] for
     /// malformed source and [`HostError::Closed`] after close.
-    pub fn exec(&self, source: &str) -> Result<ShellResult, HostError> {
-        let result = self.handle.sh(source)?;
+    pub async fn exec(&self, source: &str) -> Result<ShellResult, HostError> {
+        let result = self.handle.sh(source).await?;
         Ok(ShellResult {
             exit_code: result
                 .get("exitCode")
@@ -1101,9 +1104,13 @@ impl Python {
     /// # Errors
     /// Returns [`HostError::Denied`] without `py` in the view, [`HostError::Limit`] when the
     /// run exhausts its fuel or memory, and [`HostError::Closed`] after close.
-    pub fn exec(&self, source: &str, options: &PythonOptions) -> Result<PythonResult, HostError> {
+    pub async fn exec(
+        &self,
+        source: &str,
+        options: &PythonOptions,
+    ) -> Result<PythonResult, HostError> {
         let input = serde_json::json!({ "stdin": options.stdin, "argv": options.argv });
-        let result = self.handle.py(source, &input.to_string())?;
+        let result = self.handle.py(source, &input.to_string()).await?;
         Ok(PythonResult {
             exit_code: result
                 .get("exitCode")
