@@ -2081,7 +2081,9 @@ fn badReference(sh: *Shell, builtin: Bytes, name: Bytes, arg: Bytes, at: Attrs) 
         fail(sh, builtin, "{s}: nameref variable self references not allowed", .{name});
         return true;
     }
-    return false;
+    // The integer attribute turns the name into a number, which no nameref may hold, so
+    // bash's bind_variable_value fails without a message.
+    return at.on.nameref and at.on.integer;
 }
 
 fn declareOne(

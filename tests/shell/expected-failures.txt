@@ -107,7 +107,6 @@ brush/compat/here/72 status,stdout
 brush/compat/here/82 stdout
 brush/compat/here/84 stdout
 brush/compat/line_continuation/3 status,stdout
-brush/compat/nameref/20 stdout
 brush/compat/options/functrace/11 stdout
 brush/compat/options/set-t/0 stdout
 brush/compat/options/set-u/56 status,stdout
