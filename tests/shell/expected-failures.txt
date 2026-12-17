@@ -54,8 +54,6 @@ oils/builtin-type-bash/9 stdout
 oils/builtin-type-bash/26 stdout
 oils/builtin-type-bash/27 stdout
 oils/builtin-type-bash/28 stdout
-oils/builtin-vars/16 stdout
-oils/builtin-vars/17 status,stdout
 oils/builtin-vars/32 stdout
 oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files

@@ -2286,6 +2286,13 @@ pub const Shell = struct {
                     sh.unwind = null;
                     return;
                 }
+                // `eval` and `source` end with status 1 after an error that drops the rest
+                // of their text, as bash's parse_and_execute catches DISCARD.
+                if (u.kind == .discard and (p.kind == .eval or p.kind == .source)) {
+                    sh.unwind = null;
+                    sh.status = 1;
+                    return sh.pop();
+                }
                 if (u.kind == .exit and p.kind == .main and sh.env.traps[0] != null and !p.ending) {
                     sh.unwind = null;
                     p.ending = true;
@@ -3917,8 +3924,11 @@ pub const Shell = struct {
             const subs = sh.execAt(index).subs.items;
             if (sh.env.options.xtrace) try sh.traceAssign(subs, w.raw);
             sh.assignWord(subs, w.raw, .{}) catch |e| switch (e) {
-                // POSIX ends a non-interactive shell after an assignment error.
-                error.Readonly => return if (sh.env.options.posix) error.Fatal else error.Discard,
+                // POSIX ends a non-interactive shell after an assignment error, and so does
+                // `set -e`, which drops the rest of the line as an expansion error does.
+                error.Readonly => return if (sh.env.options.posix)
+                    error.Fatal
+                else if (sh.env.options.errexit) error.Expansion else error.Discard,
                 else => |err| return err,
             };
         }
