@@ -440,6 +440,10 @@ const Exec = struct {
     subs: std.ArrayList(Sub) = .empty,
     pending: []const Bytes = &.{},
     next_sub: u32 = 0,
+    /// How many of `pending` the redirections hold, which come first.
+    redirect_subs: u32 = 0,
+    /// The redirections are in place, which a compound command does before its words.
+    redirected: bool = false,
     saved: std.ArrayList(Saved) = .empty,
     /// Descriptor targets the redirections opened, freed when the command ends.
     owned: std.ArrayList(Open) = .empty,
@@ -2872,6 +2876,7 @@ pub const Shell = struct {
         switch (x.phase) {
             0 => {
                 x.pending = try sh.collect(x.cmd);
+                x.redirect_subs = try redirectSubs(sh.alloc(), x.cmd);
                 x.phase = 1;
                 // The trap pushes a frame, which can move the frames and `x` with them.
                 const debugged = try sh.debugTrap(x.cmd);
@@ -2886,6 +2891,13 @@ pub const Shell = struct {
                         .ret => return,
                     }
                 }
+                // A compound command opens its redirections before it expands its words, as
+                // bash's execute_command_internal does.
+                const compound = x.cmd.kind != .simple;
+                if (compound and !x.redirected and x.next_sub == x.redirect_subs) {
+                    x.redirected = true;
+                    for (x.cmd.redirects) |r| try sh.redirect(index, r);
+                }
                 if (x.next_sub < x.pending.len) {
                     const raw = x.pending[x.next_sub];
                     x.next_sub += 1;
@@ -2895,7 +2907,8 @@ pub const Shell = struct {
                 x.phase = 2;
                 sh.line = x.cmd.line;
                 if (x.cmd.kind == .simple) try sh.expandSimple(index);
-                for (sh.execAt(index).cmd.redirects) |r| try sh.redirect(index, r);
+                const y = sh.execAt(index);
+                if (!y.redirected) for (y.cmd.redirects) |r| try sh.redirect(index, r);
                 x.phase = 3;
                 if (jobs.readBlocks(sh, x.cmd)) return;
                 x.phase = 4;
@@ -2908,6 +2921,18 @@ pub const Shell = struct {
             },
             else => return sh.resume_(index),
         }
+    }
+
+    /// Counts the command substitutions in a command's redirections.
+    fn redirectSubs(a: Allocator, cmd: *const Command) Error!u32 {
+        assert(cmd.redirects.len <= max_len);
+        var list: std.ArrayList(Bytes) = .empty;
+        for (cmd.redirects) |r| {
+            try scanSubs(a, r.target.raw, &list, false);
+            if (r.heredoc) |h| if (!h.quoted) try scanSubs(a, h.body, &list, true);
+        }
+        assert(list.items.len <= max_len);
+        return @intCast(list.items.len);
     }
 
     /// Lists the command substitutions in the words a command expands before it runs.

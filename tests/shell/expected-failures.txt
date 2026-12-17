@@ -42,9 +42,7 @@ oils/builtin-vars/32 stdout
 oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files
 oils/command_/3 status
-oils/dbracket/45 stdout,files
 oils/divergence/3 stdout
-oils/dparen/11 stdout,files
 oils/errexit/11 status,stdout
 oils/errexit/24 status,stdout
 oils/errexit/32 stdout
@@ -77,9 +75,6 @@ oils/posix/10 stdout
 oils/prompt/0 files
 oils/quote/19 stdout
 oils/quote/33 stdout
-oils/redir-order/2 stdout,files
-oils/redir-order/3 stdout,files
-oils/redir-order/4 stdout
 oils/redirect/27 stdout,files
 oils/redirect/30 files
 oils/regex/16 stdout
