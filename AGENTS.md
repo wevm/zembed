@@ -477,6 +477,7 @@ Release example:
 ## Learned facts
 
 - **ReleaseSafe fills undefined stack buffers.** Zig 0.17.1 wrote 4 KiB of `0xaa` on every `Volume.apply`, even for absolute paths. Check the generated code before putting a large scratch array on a hot path.
+- **ReleaseSafe fills every `alloc` and `free` too.** The shell's 32 MiB scratch cost 12 ms and 32 MiB of RSS per run, and each utility call wrote 7 MiB. Reserve a large buffer with `rawAlloc`, as `interp.reserve` does.
 - **The realm occupies part of the guest heap.** Check the smallest `Sandbox` heap with `cargo test --features node --test sandbox machine`. The Node image alone exceeds 1 MiB, which suffices for the default image.
 - **A closure can outlive its source slot.** Reusing `sources[2]` across turns leaves `Function.prototype.toString` with offsets into unrelated text. Keep the source on the heap with the script's code.
 - **`jsdiff` hashes comments too.** After a comment edit, recompute the first 16 SHA-256 digits over the source that `caseOf` joins. Keep the recorded replies intact.

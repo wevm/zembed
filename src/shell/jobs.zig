@@ -195,7 +195,7 @@ fn free(k: *Kernel, p: *Proc) void {
     if (p.state != .done) p.sh.release();
     if (p.report) |r| k.gpa.free(r);
     p.targets.deinit(k.gpa);
-    k.gpa.free(p.scratch);
+    interp.unreserve(k.gpa, p.scratch);
     k.gpa.free(p.text);
     k.gpa.free(p.input);
     k.gpa.destroy(p);
@@ -226,8 +226,8 @@ pub fn spawn(sh: *Shell, cmds: []const syntax.Command) Error!?*Proc {
     errdefer gpa.free(text);
     const p = try gpa.create(Proc);
     errdefer gpa.destroy(p);
-    const scratch = try gpa.alloc(u8, @min(job_scratch, sh.memory / 8));
-    errdefer gpa.free(scratch);
+    const scratch = try interp.reserve(gpa, @min(job_scratch, sh.memory / 8));
+    errdefer interp.unreserve(gpa, scratch);
     p.* = .{ .sh = undefined, .pid = 0, .ppid = sh.env.pid, .text = text, .scratch = scratch };
     p.sh = try sh.fork(scratch, &p.stdin);
     errdefer p.sh.release();
@@ -278,8 +278,8 @@ pub fn runForeground(sh: *Shell, cmd: *const syntax.Command, argv: []const Bytes
     errdefer gpa.free(text);
     const p = try gpa.create(Proc);
     errdefer gpa.destroy(p);
-    const scratch = try gpa.alloc(u8, @min(job_scratch, sh.memory / 8));
-    errdefer gpa.free(scratch);
+    const scratch = try interp.reserve(gpa, @min(job_scratch, sh.memory / 8));
+    errdefer interp.unreserve(gpa, scratch);
     p.* = .{ .sh = undefined, .pid = 0, .ppid = sh.env.pid, .text = text, .scratch = scratch };
     p.sh = try sh.fork(scratch, &p.stdin);
     errdefer p.sh.release();
@@ -365,8 +365,8 @@ fn substitute(sh: *Shell, text: Bytes, line: u32) Error!*Proc {
     errdefer gpa.destroy(p);
     const owned = try gpa.dupe(u8, text);
     errdefer gpa.free(owned);
-    const scratch = try gpa.alloc(u8, @min(job_scratch, sh.memory / 8));
-    errdefer gpa.free(scratch);
+    const scratch = try interp.reserve(gpa, @min(job_scratch, sh.memory / 8));
+    errdefer interp.unreserve(gpa, scratch);
     p.* = .{ .sh = undefined, .pid = 0, .ppid = sh.env.pid, .text = owned, .scratch = scratch };
     p.sh = try sh.fork(scratch, &p.stdin);
     errdefer p.sh.release();

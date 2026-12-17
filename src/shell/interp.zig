@@ -5489,10 +5489,10 @@ pub const Shell = struct {
         const size = stdin.len * 4 + (1 << 20);
         // The utility's buffers come from the heap for the call, so a job's small scratch
         // runs a utility as the shell's does.
-        const out_buf = try sh.gpa.alloc(u8, @min(size, 32 << 20));
-        defer sh.gpa.free(out_buf);
-        const scratch = try sh.gpa.alloc(u8, @min(size * 2 + (4 << 20), 64 << 20));
-        defer sh.gpa.free(scratch);
+        const out_buf = try reserve(sh.gpa, @min(size, 32 << 20));
+        defer unreserve(sh.gpa, out_buf);
+        const scratch = try reserve(sh.gpa, @min(size * 2 + (4 << 20), 64 << 20));
+        defer unreserve(sh.gpa, scratch);
         const result = utils.runStream(name, .{
             .args = args,
             .stdin = stdin,
@@ -6677,11 +6677,28 @@ pub const Result = struct {
     elapsed_ns: u64 = 0,
 };
 
+/// A buffer of `len` bytes whose pages stay untouched until used. In safe builds `alloc` fills
+/// all of them with 0xaa, and `free` fills them again, which cost 12 ms and 32 MiB of RSS before
+/// a script's first command and 7 MiB of writes per utility call.
+pub fn reserve(gpa: Allocator, len: usize) Error![]u8 {
+    assert(len > 0);
+    const ptr = gpa.rawAlloc(len, .@"1", @returnAddress()) orelse return error.OutOfMemory;
+    const buf = ptr[0..len];
+    assert(buf.len == len);
+    return buf;
+}
+
+/// Frees a buffer from `reserve`.
+pub fn unreserve(gpa: Allocator, buf: []u8) void {
+    assert(buf.len > 0);
+    gpa.rawFree(buf, .@"1", @returnAddress());
+}
+
 /// Runs a shell process to its end.
 pub fn process(gpa: Allocator, config: Config) Error!Result {
     // Half the budget is scratch that each command releases, and half holds the state.
-    const scratch = try gpa.alloc(u8, config.memory / 2);
-    defer gpa.free(scratch);
+    const scratch = try reserve(gpa, config.memory / 2);
+    defer unreserve(gpa, scratch);
     const stdout = try gpa.create(Out);
     stdout.* = .{ .kind = .capture };
     const stderr = try gpa.create(Out);
