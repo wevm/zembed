@@ -619,7 +619,7 @@ pub fn build(b: *std.Build) void {
         const unicode_run = b.addRunArtifact(devTool(b, "unicode", "tools/unicode.zig", &.{}));
         unicode_run.setCwd(b.path("."));
         unicode_run.has_side_effects = true;
-        unicode_run.addArgs(&.{ ucd, "src/unicode.bin", "src/mappings.bin" });
+        unicode_run.addArgs(&.{ ucd, "src/unicode.bin", "src/mappings.bin", "src/python/ucd.bin" });
         b.step("unicode", "Write src/unicode.bin from the UCD files in -Ducd=DIR").dependOn(&unicode_run.step);
     } else b.step("unicode", "Write src/unicode.bin from the UCD files in -Ducd=DIR").dependOn(&b.addFail("the unicode step needs -Ducd=DIR").step);
 
@@ -715,6 +715,22 @@ pub fn build(b: *std.Build) void {
         case_run.addArgs(&.{ "--case", "tests/python" });
         case_run.addArg(b.option([]const u8, "python-case", "One Python case id for python-case") orelse "basics/0prelim.py");
         b.step("python-case", "Show one Python case: -Dpython-case=ID").dependOn(&case_run.step);
+        // CPython's regression tests from RustPython's Lib, scored against RustPython's passes.
+        const regr_exe = hostTool(b, "pyregr", "tools/pyregr.zig", &.{
+            .{ .name = "python", .module = pythonModule(b, b.graph.host, .ReleaseSafe) },
+        });
+        regr_exe.root_module.link_libc = true;
+        tools.dependOn(&regr_exe.step);
+        const regr_run = b.addRunArtifact(regr_exe);
+        regr_run.setCwd(b.path("."));
+        regr_run.has_side_effects = true;
+        regr_run.addArg("tests/python/regrtest");
+        regr_run.addArg(b.option([]const u8, "pyregr-lib", "RustPython's Lib at the oracle.lock pin") orelse "vendor/rustpython/Lib");
+        if (b.option(bool, "pyregr-update", "Rewrite the regrtest expected failures and score") orelse false) regr_run.addArg("--update");
+        if (b.option([]const u8, "pyregr-only", "Run the regrtest modules whose name starts with one of the comma-separated PREFIXES")) |prefix| regr_run.addArgs(&.{ "--only", prefix });
+        if (b.option([]const u8, "pyregr-shard", "Run one shard of the regrtest modules: K/N")) |shard| regr_run.addArgs(&.{ "--shard", shard });
+        if (b.option([]const u8, "pyregr-jobs", "Regrtest workers (default 2)")) |jobs| regr_run.addArgs(&.{ "--jobs", jobs });
+        b.step("test:python:regrtest", "Run CPython's tests against RustPython's passes").dependOn(&regr_run.step);
     }
 
     // The snapshot reader reads bytes from outside the process, so it is fuzzed past the

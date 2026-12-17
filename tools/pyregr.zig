@@ -1,0 +1,486 @@
+//! Runs CPython's regression tests on Zembed's Python and scores them against RustPython's:
+//! `zig build test:python:regrtest -Dpyregr-lib=PATH`.
+//!
+//! PATH is RustPython's `Lib` at the commit `oracle.lock` pins, CPython 3.15's standard library
+//! with its tests. `tests/python/regrtest/rustpython-passing.txt` lists every test id that
+//! RustPython built at that commit passes, as its nightly `extra_tests/jsontests.py` run
+//! reports, and `modules.txt` lists the test modules in its order. Each module runs in a fresh
+//! machine in a child process, whose files are the host's: `Lib` reads in place, and writes go
+//! to the worker's scratch directory, its working directory. The runner loads the module with
+//! `unittest` and prints one line per test.
+//!
+//! The score counts the RustPython-passing tests that pass here. `expected-failures.txt` lists
+//! the rest. The run fails when a listed test passes or an unlisted one fails, and `--update`
+//! rewrites the list and `score.md`.
+//!
+//! pyregr ROOT LIB [--update] [--only PREFIX,...] [--jobs N] [--shard K/N]
+//! pyregr --module ROOT LIB NAME OUT
+const std = @import("std");
+const assert = std.debug.assert;
+const python = @import("python");
+const Allocator = std.mem.Allocator;
+const Bytes = []const u8;
+
+/// Each module's heap, mark stack and fuel. CPython's suite allocates freely. Fuel ends a
+/// module at the same instruction on every machine, so the ratchet does not depend on speed.
+/// Every module that finished in the first full run used less than 3,000,000,000.
+const heap_bytes = 1 << 30;
+const mark_slots = 1 << 20;
+const module_fuel = 3_000_000_000;
+/// Fuel between writes of a module's output.
+const slice_fuel = 200_000_000;
+/// A module still running after this is killed, and none of its tests pass, since how far it
+/// got depends on the machine. It guards against natives that spin without spending fuel.
+const module_timeout_ms = 600_000;
+/// How often the parent checks its children.
+const poll_ms = 100;
+
+const runner =
+    \\import sys
+    \\lib, name = sys.argv[1], sys.argv[2]
+    \\sys.path[:0] = [lib]
+    \\import os
+    \\# The host lets a module write only under its working directory, as regrtest's temp cwd.
+    \\os.environ.setdefault("TMPDIR", os.getcwd())
+    \\import unittest, _native
+    \\def say(kind, test, err=None):
+    \\    _native.fuel_alarm(0, None)
+    \\    tid = test.id() if hasattr(test, "id") else str(test)
+    \\    why = ""
+    \\    if err is not None:
+    \\        try:
+    \\            why = "\t%s: %s" % (type(err[1]).__name__, err[1])
+    \\        except BaseException:
+    \\            why = "\t%s" % type(err[1]).__name__
+    \\    why = why.replace("\n", " ").replace("\x1e", " ")
+    \\    if len(why) > 320: why = why[:100] + " ... " + why[-200:]
+    \\    sys.__stdout__.write("\x1e%s %s%s\n" % (kind, tid, why))
+    \\# A test that runs past its fuel fails with this, and the module goes on to the next test.
+    \\class TestFuelExceeded(BaseException): pass
+    \\def ring(): raise TestFuelExceeded("the test ran past %d units of fuel" % test_fuel)
+    \\test_fuel = 600_000_000
+    \\class Result(unittest.TestResult):
+    \\    def startTest(self, test):
+    \\        super().startTest(test)
+    \\        _native.fuel_alarm(test_fuel, ring, 5_000_000)
+    \\    def stopTest(self, test):
+    \\        _native.fuel_alarm(0, None)
+    \\        super().stopTest(test)
+    \\    def addSuccess(self, test): say("PASS", test)
+    \\    def addFailure(self, test, err): say("FAIL", test, err)
+    \\    def addError(self, test, err): say("ERROR", test, err)
+    \\    def addSkip(self, test, reason): say("SKIP", test)
+    \\    def addExpectedFailure(self, test, err): say("XFAIL", test)
+    \\    def addUnexpectedSuccess(self, test): say("XPASS", test)
+    \\    def addSubTest(self, test, subtest, err):
+    \\        if err is not None: say("FAIL", test, err)
+    \\try:
+    \\    suite = unittest.defaultTestLoader.loadTestsFromName("test." + name)
+    \\    # A package with no `load_tests` runs the test modules under it, as regrtest's
+    \\    # `load_package_tests` does for its parent.
+    \\    pkg = sys.modules.get("test." + name)
+    \\    if suite.countTestCases() == 0 and hasattr(pkg, "__path__"):
+    \\        suite = unittest.defaultTestLoader.discover(pkg.__path__[0], top_level_dir=lib)
+    \\except unittest.SkipTest:
+    \\    sys.__stdout__.write("\x1eMODULE-SKIP %s\n" % name)
+    \\    raise SystemExit(0)
+    \\suite.run(Result())
+    \\sys.__stdout__.write("\x1eDONE %s\n" % name)
+;
+
+/// The host's files: reads anywhere, writes only under `scratch`.
+const Disk = struct {
+    io: std.Io,
+    scratch: Bytes,
+    /// Clock reads so far, and the entropy stream, both fixed per module so a run repeats.
+    reads: i64 = 0,
+    rng: std.Random.DefaultPrng,
+
+    fn files(d: *Disk) python.Files {
+        return .{ .context = d, .read = read, .write = write, .stat = stat, .list = list, .remove = remove, .mkdir = mkdir, .rename = rename };
+    }
+
+    fn self(context: *anyopaque) *Disk {
+        return @ptrCast(@alignCast(context));
+    }
+
+    fn writable(d: *Disk, path: Bytes) python.FileError!void {
+        if (!std.mem.startsWith(u8, path, d.scratch)) return error.Denied;
+        if (std.mem.indexOf(u8, path, "/..") != null) return error.Denied;
+    }
+
+    fn mapErr(err: anyerror) python.FileError { // tidy: vtable
+        return switch (err) {
+            error.FileNotFound => error.NotFound,
+            error.PathAlreadyExists => error.Exists,
+            error.AccessDenied, error.PermissionDenied => error.Denied,
+            error.IsDir => error.IsDirectory,
+            error.NotDir => error.NotDirectory,
+            error.DirNotEmpty => error.NotEmpty,
+            error.NoSpaceLeft => error.NoSpace,
+            error.OutOfMemory => error.OutOfMemory,
+            else => error.Invalid,
+        };
+    }
+
+    fn read(context: *anyopaque, path: Bytes, out: *std.ArrayList(u8), gpa: Allocator) python.FileError!void {
+        const d = self(context);
+        const data = std.Io.Dir.cwd().readFileAlloc(d.io, path, gpa, .limited(1 << 28)) catch |e| return mapErr(e);
+        defer gpa.free(data);
+        out.appendSlice(gpa, data) catch return error.OutOfMemory;
+    }
+
+    fn write(context: *anyopaque, path: Bytes, data: Bytes, append: bool) python.FileError!void {
+        const d = self(context);
+        try d.writable(path);
+        const file = std.Io.Dir.cwd().createFile(d.io, path, .{ .truncate = !append }) catch |e| return mapErr(e);
+        defer file.close(d.io);
+        if (append) {
+            const end = file.length(d.io) catch |e| return mapErr(e);
+            file.writePositionalAll(d.io, data, end) catch |e| return mapErr(e);
+        } else {
+            file.writeStreamingAll(d.io, data) catch |e| return mapErr(e);
+        }
+    }
+
+    fn stat(context: *anyopaque, path: Bytes) python.FileError!python.Stat {
+        const d = self(context);
+        const st = std.Io.Dir.cwd().statFile(d.io, path, .{}) catch |e| return mapErr(e);
+        const ns: i64 = @intCast(st.mtime.nanoseconds);
+        return .{ .directory = st.kind == .directory, .size = st.size, .mtime_ns = ns, .mode = @intCast(st.permissions.toMode() & 0o7777) };
+    }
+
+    fn list(context: *anyopaque, path: Bytes, out: *std.ArrayList(Bytes), gpa: Allocator) python.FileError!void {
+        const d = self(context);
+        var dir = std.Io.Dir.cwd().openDir(d.io, path, .{ .iterate = true }) catch |e| return mapErr(e);
+        defer dir.close(d.io);
+        var it = dir.iterate();
+        while (it.next(d.io) catch |e| return mapErr(e)) |entry| {
+            const owned = gpa.dupe(u8, entry.name) catch return error.OutOfMemory;
+            out.append(gpa, owned) catch {
+                gpa.free(owned);
+                return error.OutOfMemory;
+            };
+        }
+    }
+
+    fn remove(context: *anyopaque, path: Bytes, directory: bool) python.FileError!void {
+        const d = self(context);
+        try d.writable(path);
+        if (directory) {
+            std.Io.Dir.cwd().deleteDir(d.io, path) catch |e| return mapErr(e);
+        } else {
+            std.Io.Dir.cwd().deleteFile(d.io, path) catch |e| return mapErr(e);
+        }
+    }
+
+    fn mkdir(context: *anyopaque, path: Bytes) python.FileError!void {
+        const d = self(context);
+        try d.writable(path);
+        std.Io.Dir.cwd().createDir(d.io, path, .default_dir) catch |e| return mapErr(e);
+    }
+
+    fn rename(context: *anyopaque, from: Bytes, to: Bytes) python.FileError!void {
+        const d = self(context);
+        try d.writable(from);
+        try d.writable(to);
+        std.Io.Dir.rename(std.Io.Dir.cwd(), from, std.Io.Dir.cwd(), to, d.io) catch |e| return mapErr(e);
+    }
+};
+
+/// The host's clocks, which `time` and `unittest`'s durations read. Every clock starts at a
+/// fixed instant and advances 1 µs per read, so a module's results do not depend on the
+/// machine's speed and the expected failures stay stable. `time.sleep` advances them further.
+fn clock(context: *anyopaque, which: python.Clock) i64 {
+    const d = Disk.self(context);
+    d.reads += 1;
+    const base: i64 = switch (which) {
+        .realtime => 1_767_225_600 * std.time.ns_per_s,
+        .monotonic, .process, .thread => std.time.ns_per_s,
+    };
+    assert(d.reads > 0);
+    return base + d.reads * std.time.ns_per_us;
+}
+
+/// Entropy from a stream seeded by the module's name, so a module draws the same bytes on
+/// every run.
+fn entropy(context: *anyopaque, out: []u8) bool {
+    Disk.self(context).rng.random().bytes(out);
+    return true;
+}
+
+/// Runs one test module in this process and writes its result lines to stdout.
+fn runModule(io: std.Io, gpa: Allocator, lib: Bytes, name: Bytes, out_path: Bytes) !void {
+    var scratch_buf: [256]u8 = undefined;
+    const scratch = try std.fmt.bufPrint(&scratch_buf, "/tmp/zembed-pyregr/{s}", .{name});
+    std.Io.Dir.cwd().deleteTree(io, scratch) catch {};
+    try std.Io.Dir.cwd().createDirPath(io, scratch);
+    defer std.Io.Dir.cwd().deleteTree(io, scratch) catch {};
+    var disk: Disk = .{ .io = io, .scratch = scratch, .rng = .init(std.hash.Wyhash.hash(0, name)) };
+    // A raw allocation reserves the heap without the safe modes' fill, so a run touches
+    // only the pages it uses.
+    const memory_ptr = std.heap.page_allocator.rawAlloc(heap_bytes, .@"8", @returnAddress()) orelse return error.OutOfMemory;
+    const memory: []align(8) u8 = @alignCast(memory_ptr[0..heap_bytes]);
+    defer std.heap.page_allocator.rawFree(memory, .@"8", @returnAddress());
+    const marks = try gpa.alloc(u32, mark_slots);
+    defer gpa.free(marks);
+    const machine = try gpa.create(python.Machine);
+    defer gpa.destroy(machine);
+    try machine.init(.{
+        .memory = memory,
+        .marks = marks,
+        .gpa = gpa,
+        .fuel = module_fuel,
+        .files = disk.files(),
+        .argv = &.{ "regrtest", lib, name },
+        .cwd = scratch,
+        .host = .{ .context = &disk, .clock = clock, .entropy = entropy },
+    });
+    defer machine.deinit();
+    try machine.start(runner, "regrtest");
+    var buf: [4096]u8 = undefined;
+    var file = try std.Io.Dir.cwd().createFile(io, out_path, .{});
+    defer file.close(io);
+    var w = file.writer(io, &buf);
+    // Each slice's output reaches the file, so a module the parent kills keeps its passes.
+    var written: usize = 0;
+    var slices: u64 = 0;
+    const result = while (true) {
+        const stop = machine.run(slice_fuel);
+        slices += 1;
+        try w.interface.writeAll(machine.stdout()[written..]);
+        try w.interface.flush();
+        written = machine.stdout().len;
+        switch (stop) {
+            .paused => {},
+            .done => |r| break r,
+        }
+    };
+    if (result.limited) |l| {
+        try w.interface.print("\x1eMODULE-ERROR limit {t}\n", .{l});
+    } else if (result.status != 0) {
+        const err = machine.stderr();
+        const tail = err[err.len -| 400..];
+        try w.interface.print("\x1eMODULE-ERROR status {d}\n", .{result.status});
+        for (tail) |c| try w.interface.writeByte(if (c == '\n' or c == 0x1e) ' ' else c);
+        try w.interface.writeByte('\n');
+    }
+    // The fuel slices the module started, which bound its fuel from above.
+    try w.interface.print("\x1eSLICES {d}\n", .{slices});
+    try w.interface.flush();
+}
+
+const Outcome = struct { passed: std.StringHashMapUnmanaged(void) = .empty, errors: std.ArrayList(Bytes) = .empty };
+
+fn readLines(io: std.Io, arena: Allocator, path: Bytes) ![]const Bytes {
+    const data = std.Io.Dir.cwd().readFileAlloc(io, path, arena, .limited(1 << 26)) catch |e| switch (e) {
+        error.FileNotFound => return &.{},
+        else => return e,
+    };
+    var lines: std.ArrayList(Bytes) = .empty;
+    var it = std.mem.tokenizeScalar(u8, data, '\n');
+    while (it.next()) |l| {
+        const t = std.mem.trim(u8, l, " \r");
+        if (t.len == 0 or t[0] == '#') continue;
+        try lines.append(arena, t);
+    }
+    return lines.items;
+}
+
+/// A module's child process and the file it writes its lines to.
+const Running = struct { pid: std.posix.pid_t, name: Bytes, out: Bytes, ticks: u32 = 0 };
+
+/// Runs `names` in child processes, `jobs` at a time, and gathers each module's passes. The
+/// parent polls every child, so a slow module holds only its own slot, and a module still
+/// running after `module_timeout_ms` is killed.
+fn runAll(io: std.Io, arena: Allocator, self_path: Bytes, root: Bytes, lib: Bytes, names: []const Bytes, jobs: u32, out: *Outcome) !void {
+    const work = "/tmp/zembed-pyregr-out";
+    std.Io.Dir.cwd().deleteTree(io, work) catch {};
+    try std.Io.Dir.cwd().createDirPath(io, work);
+    var next: usize = 0;
+    var running: std.ArrayList(Running) = .empty;
+    while (next < names.len or running.items.len > 0) {
+        while (running.items.len < jobs and next < names.len) : (next += 1) {
+            const file = try arena.print("{s}/{s}", .{ work, names[next] });
+            const child = try std.process.spawn(io, .{
+                .argv = &.{ self_path, "--module", root, lib, names[next], file },
+                .stdout = .ignore,
+                .stderr = .ignore,
+                .pgid = 0,
+            });
+            try running.append(arena, .{ .pid = child.id.?, .name = names[next], .out = file });
+        }
+        try io.sleep(.fromMilliseconds(poll_ms), .awake);
+        var i: usize = 0;
+        while (i < running.items.len) {
+            const r = &running.items[i];
+            var status: c_int = 0;
+            r.ticks += 1;
+            if (std.c.waitpid(r.pid, &status, 1) != r.pid) {
+                if (r.ticks * poll_ms < module_timeout_ms) {
+                    i += 1;
+                    continue;
+                }
+                std.posix.kill(-r.pid, .KILL) catch {};
+                _ = std.c.waitpid(r.pid, &status, 0);
+                try out.errors.append(arena, try arena.print("{s}: timed out", .{r.name}));
+                std.debug.print("{s} timed out\n", .{r.name});
+                _ = running.swapRemove(i);
+                continue;
+            }
+            try collect(io, arena, r.*, out);
+            _ = running.swapRemove(i);
+        }
+    }
+}
+
+/// Reads a finished module's lines.
+fn collect(io: std.Io, arena: Allocator, r: Running, out: *Outcome) !void {
+    const text = std.Io.Dir.cwd().readFileAlloc(io, r.out, arena, .limited(1 << 26)) catch "";
+    var done = false;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        if (line.len < 2 or line[0] != 0x1e) continue;
+        const body = line[1..];
+        if (std.mem.startsWith(u8, body, "PASS ")) {
+            try out.passed.put(arena, body[5..], {});
+        } else if (std.mem.startsWith(u8, body, "DONE ") or std.mem.startsWith(u8, body, "MODULE-SKIP ")) {
+            done = true;
+        } else if (std.mem.startsWith(u8, body, "MODULE-ERROR")) {
+            try out.errors.append(arena, try arena.print("{s}: {s}", .{ r.name, body }));
+            done = true;
+        }
+    }
+    if (!done) try out.errors.append(arena, try arena.print("{s}: crashed", .{r.name}));
+    var slices: Bytes = "?";
+    var tail = std.mem.splitBackwardsScalar(u8, text, '\n');
+    while (tail.next()) |line| {
+        if (std.mem.startsWith(u8, line, "\x1eSLICES ")) {
+            slices = line["\x1eSLICES ".len..];
+            break;
+        }
+    }
+    std.debug.print("{s} {d} ms {s} slices\n", .{ r.name, r.ticks * poll_ms, slices });
+}
+
+pub fn main(init: std.process.Init) !void {
+    const io = init.io;
+    const arena = init.arena.allocator();
+    const args = try init.minimal.args.toSlice(arena);
+    if (args.len >= 6 and std.mem.eql(u8, args[1], "--module")) return runModule(io, init.gpa, args[3], args[4], args[5]);
+    if (args.len < 3) return error.Usage;
+    const root = args[1];
+    // The machine's working directory is the worker's scratch, so `Lib` goes in absolute.
+    const lib = try std.Io.Dir.cwd().realPathFileAlloc(io, args[2], arena);
+    var update = false;
+    var only: Bytes = "";
+    var jobs: u32 = 2;
+    var shard_k: u32 = 0;
+    var shard_n: u32 = 1;
+    var i: usize = 3;
+    while (i < args.len) : (i += 1) {
+        const a = args[i];
+        if (std.mem.eql(u8, a, "--update")) {
+            update = true;
+        } else if (std.mem.eql(u8, a, "--only") and i + 1 < args.len) {
+            i += 1;
+            only = args[i];
+        } else if (std.mem.eql(u8, a, "--jobs") and i + 1 < args.len) {
+            i += 1;
+            jobs = try std.fmt.parseInt(u32, args[i], 10);
+        } else if (std.mem.eql(u8, a, "--shard") and i + 1 < args.len) {
+            i += 1;
+            const slash = std.mem.indexOfScalar(u8, args[i], '/') orelse return error.Usage;
+            shard_k = try std.fmt.parseInt(u32, args[i][0..slash], 10);
+            shard_n = try std.fmt.parseInt(u32, args[i][slash + 1 ..], 10);
+        } else return error.Usage;
+    }
+    assert(jobs >= 1);
+    assert(shard_k < shard_n);
+    const self_path = try std.process.executablePathAlloc(io, arena);
+    const all_modules = try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "modules.txt" }));
+    var names: std.ArrayList(Bytes) = .empty;
+    for (all_modules, 0..) |m, n| {
+        if (n % shard_n != shard_k) continue;
+        var prefixes = std.mem.splitScalar(u8, only, ',');
+        while (prefixes.next()) |prefix| {
+            if (!std.mem.startsWith(u8, m, prefix)) continue;
+            try names.append(arena, m);
+            break;
+        }
+    }
+    var out: Outcome = .{};
+    try runAll(io, arena, self_path, root, lib, names.items, jobs, &out);
+    try report(io, arena, root, names.items, &out, update);
+}
+
+/// The listed module that holds a test: `test.<package>.<module>` when `known` lists that
+/// submodule of a package, otherwise `test.<module>`, up to the next dot.
+fn moduleOf(id: Bytes, known: *const std.StringHashMapUnmanaged(void)) Bytes {
+    const rest = if (std.mem.startsWith(u8, id, "test.")) id[5..] else id;
+    const dot = std.mem.indexOfScalar(u8, rest, '.') orelse return rest;
+    if (std.mem.indexOfScalarPos(u8, rest, dot + 1, '.')) |second| {
+        if (known.contains(rest[0..second])) return rest[0..second];
+    }
+    assert(dot < rest.len);
+    return rest[0..dot];
+}
+
+fn report(io: std.Io, arena: Allocator, root: Bytes, names: []const Bytes, out: *const Outcome, update: bool) !void {
+    var ran: std.StringHashMapUnmanaged(void) = .empty;
+    for (names) |n| try ran.put(arena, n, {});
+    var known: std.StringHashMapUnmanaged(void) = .empty;
+    for (try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "modules.txt" }))) |m| try known.put(arena, m, {});
+    const target = try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "rustpython-passing.txt" }));
+    const listed = try readLines(io, arena, try std.fs.path.join(arena, &.{ root, "expected-failures.txt" }));
+    var listed_set: std.StringHashMapUnmanaged(void) = .empty;
+    for (listed) |l| try listed_set.put(arena, l, {});
+    var failing: std.ArrayList(Bytes) = .empty;
+    var pass: u32 = 0;
+    var total: u32 = 0;
+    var surprises: u32 = 0;
+    var stderr_buf: [4096]u8 = undefined;
+    var ew = std.Io.File.stderr().writer(io, &stderr_buf);
+    for (target) |id| {
+        if (!ran.contains(moduleOf(id, &known))) continue;
+        total += 1;
+        if (out.passed.contains(id)) {
+            pass += 1;
+            if (listed_set.contains(id) and !update) {
+                surprises += 1;
+                try ew.interface.print("now passes, remove from expected-failures.txt: {s}\n", .{id});
+            }
+        } else {
+            try failing.append(arena, id);
+            if (!listed_set.contains(id) and !update) {
+                surprises += 1;
+                try ew.interface.print("regressed: {s}\n", .{id});
+            }
+        }
+    }
+    for (out.errors.items) |e| try ew.interface.print("module error: {s}\n", .{e});
+    try ew.interface.print("passes {d} of {d} tests that RustPython passes\n", .{ pass, total });
+    try ew.interface.flush();
+    if (update) {
+        var list: std.ArrayList(u8) = .empty;
+        try list.appendSlice(arena, "# RustPython-passing tests that fail on Zembed (tools/pyregr.zig).\n");
+        // Lines of modules outside this run stay, so `--only` and `--shard` update their part.
+        var kept: std.ArrayList(Bytes) = .empty;
+        for (listed) |id| if (!ran.contains(moduleOf(id, &known))) try kept.append(arena, id);
+        try kept.appendSlice(arena, failing.items);
+        std.mem.sort(Bytes, kept.items, {}, struct {
+            fn lt(_: void, x: Bytes, y: Bytes) bool {
+                return std.mem.lessThan(u8, x, y);
+            }
+        }.lt);
+        for (kept.items) |id| try list.print(arena, "{s}\n", .{id});
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ root, "expected-failures.txt" }), .data = list.items });
+        // The score counts every module, so a partial update keeps it whole.
+        assert(kept.items.len <= target.len);
+        const whole = target.len - kept.items.len;
+        const score = try arena.print("# Python regression tests\n\nZembed passes {d} of the {d} CPython 3.15 tests that RustPython passes.\n", .{ whole, target.len });
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ root, "score.md" }), .data = score });
+        return;
+    }
+    if (surprises > 0) return error.Surprises;
+}

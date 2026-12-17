@@ -6,6 +6,8 @@ states/
 .uphill/
 # A test262 checkout for `zig build test262`, never committed.
 vendor/test262/
+# RustPython's Lib for `zig build test:python:regrtest`, never committed.
+vendor/rustpython
 .amp/portals/*
 /bindings/swift/.build/
 /bindings/swift/.swiftpm/
