@@ -43,7 +43,6 @@ oils/command-sub-ksh/1 status,stdout
 oils/command-sub-ksh/2 status,stdout,files
 oils/command_/3 status
 oils/divergence/3 stdout
-oils/errexit/24 status,stdout
 oils/extglob-match/21 stdout
 oils/for-expr/6 status
 oils/func-parsing/9 status

@@ -1100,7 +1100,12 @@ pub const Parser = struct {
                 try p.commit(b, .seq);
                 if (b.kind == .root) return try b.list.toOwnedSlice(p.arena);
             },
-            .word => return p.fail(tok),
+            // A closing reserved word may follow a compound command at once, as in
+            // `if { true; } then`.
+            .word => if (!isCloser(tok.text)) return p.fail(tok) else {
+                try p.commit(b, .end);
+                return p.start(tok);
+            },
             else => {
                 try p.commit(b, .end);
                 return p.start(tok);
