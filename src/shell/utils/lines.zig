@@ -87,7 +87,8 @@ fn grammar(comptime name: Str) [2]Str {
     if (eq(name, "fold")) return .{ "bs", "w" };
     if (eq(name, "fmt")) return .{ "su", "w" };
     if (eq(name, "column")) return .{ "t", "s" };
-    if (eq(name, "rev") or eq(name, "tac")) return .{ "", "" };
+    if (eq(name, "tac")) return .{ "b", "s" };
+    if (eq(name, "rev")) return .{ "", "" };
     @compileError("missing option grammar for " ++ name);
 }
 
@@ -160,6 +161,8 @@ fn validate(comptime name: Str, o: *Options) bool {
         return true;
     } else if (comptime eq(name, "column")) {
         return o.flags['t'] and o.value('s', " ").len > 0;
+    } else if (comptime eq(name, "tac")) {
+        return o.value('s', "\n").len > 0;
     } else if (comptime eq(name, "expand") or eq(name, "unexpand")) {
         o.width = number(o.value('t', "8")) orelse return false;
     } else if (comptime eq(name, "fold") or eq(name, "fmt")) {
@@ -199,7 +202,7 @@ fn execute(comptime name: Str, ctx: c.Context, o: *const Options) c.Error!u8 {
     if (comptime eq(name, "rev")) {
         try reverse(ctx);
     } else if (comptime eq(name, "tac")) {
-        try tac(ctx);
+        try tac(ctx, o);
     } else if (comptime eq(name, "expand") or eq(name, "unexpand")) {
         try tabs(ctx, o, comptime eq(name, "expand"));
     } else if (comptime eq(name, "fold")) {
@@ -456,16 +459,30 @@ fn reverse(ctx: c.Context) c.Error!void {
     std.debug.assert(offset == output.len);
 }
 
-fn tac(ctx: c.Context) c.Error!void {
+/// Writes the records in reverse. Each record ends with the separator, or starts with it
+/// under -b, as GNU tac splits them.
+fn tac(ctx: c.Context, o: *const Options) c.Error!void {
     assert(ctx.args.len <= max_len);
     assert(ctx.stdin.len <= max_len);
-    var rest = ctx.stdin;
-    while (rest.len > 0) {
-        const index = mem.findScalarLast(u8, rest[0 .. rest.len - 1], '\n');
-        const start = if (index) |i| i + 1 else 0;
-        try ctx.out.writeAll(rest[start..]);
-        rest = rest[0..start];
+    const sep = o.value('s', "\n");
+    assert(sep.len > 0);
+    const in = ctx.stdin;
+    var cuts: std.ArrayList(usize) = .empty;
+    var at: usize = 0;
+    while (mem.find(u8, in[at..], sep)) |k| {
+        const pos = at + k;
+        try cuts.append(ctx.allocator, if (o.flags['b']) pos else pos + sep.len);
+        at = pos + sep.len;
     }
+    // The cut points split the input into records, written last first.
+    var end = in.len;
+    var k = cuts.items.len;
+    while (k > 0) : (k -= 1) {
+        const start = cuts.items[k - 1];
+        try ctx.out.writeAll(in[start..end]);
+        end = start;
+    }
+    try ctx.out.writeAll(in[0..end]);
 }
 
 fn tabs(ctx: c.Context, o: *const Options, expand: bool) c.Error!void {

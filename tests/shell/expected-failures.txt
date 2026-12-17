@@ -167,5 +167,4 @@ utils/rg/basic/36 stdout
 utils/sed/fuzz/2 stdout
 utils/shell/fuzz/11 stdout
 utils/shell/fuzz/12 stdout,files
-utils/tac/fuzz/0 stdout
 utils/tail/fuzz/0 stdout

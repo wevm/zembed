@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8071/8246 (97.8%). Stderr also matches in 7734.
+Matches bash 5.3: 8076/8246 (97.9%). Stderr also matches in 7740.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -11,13 +11,13 @@ Matches bash 5.3: 8071/8246 (97.8%). Stderr also matches in 7734.
 | oils | 2657 | 2732 | 97.2% | 2496 |
 | brush | 3571 | 3645 | 97.9% | 3435 |
 | agent | 733 | 736 | 99.5% | 731 |
-| utils | 1110 | 1133 | 97.9% | 1072 |
+| utils | 1115 | 1133 | 98.4% | 1078 |
 
 ## Categories
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6800 | 6937 | 98.0% | 6547 |
+| language | 6805 | 6937 | 98.0% | 6553 |
 | process | 322 | 347 | 92.7% | 306 |
 | interactive | 512 | 524 | 97.7% | 449 |
 | filesystem | 273 | 274 | 99.6% | 268 |
@@ -117,16 +117,11 @@ Matches bash 5.3: 8071/8246 (97.8%). Stderr also matches in 7734.
 | oils/posix | 13 | 14 | 92.8% | 13 |
 | oils/prompt | 32 | 33 | 96.9% | 30 |
 | oils/var-sub | 5 | 6 | 83.3% | 4 |
-| utils/awk/fuzz | 1 | 2 | 50.0% | 0 |
-| utils/base64/basic | 15 | 16 | 93.7% | 14 |
+| utils/base64/basic | 15 | 16 | 93.7% | 15 |
 | utils/base64/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/diff/side | 4 | 5 | 80.0% | 4 |
 | utils/expr/gen | 5 | 6 | 83.3% | 0 |
-| utils/fold/fuzz | 0 | 1 | 0.0% | 0 |
-| utils/od/fuzz | 0 | 1 | 0.0% | 0 |
-| utils/rev/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/sed/fuzz | 2 | 3 | 66.6% | 0 |
-| utils/tac/fuzz | 0 | 1 | 0.0% | 0 |
 | utils/tail/fuzz | 0 | 1 | 0.0% | 0 |
 | agent/cd-chains | 16 | 16 | 100.0% | 16 |
 | agent/control | 25 | 25 | 100.0% | 25 |
@@ -328,6 +323,7 @@ Matches bash 5.3: 8071/8246 (97.8%). Stderr also matches in 7734.
 | utils/awk/basic | 33 | 33 | 100.0% | 33 |
 | utils/awk/errors | 4 | 4 | 100.0% | 2 |
 | utils/awk/functions | 16 | 16 | 100.0% | 16 |
+| utils/awk/fuzz | 2 | 2 | 100.0% | 1 |
 | utils/awk/io | 16 | 16 | 100.0% | 16 |
 | utils/basename/basic | 9 | 9 | 100.0% | 9 |
 | utils/basename/gen | 6 | 6 | 100.0% | 6 |
@@ -349,6 +345,7 @@ Matches bash 5.3: 8071/8246 (97.8%). Stderr also matches in 7734.
 | utils/env/basic | 8 | 8 | 100.0% | 7 |
 | utils/env/flags | 4 | 4 | 100.0% | 4 |
 | utils/find/basic | 47 | 47 | 100.0% | 47 |
+| utils/fold/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/grep/basic | 35 | 35 | 100.0% | 35 |
 | utils/head/basic | 13 | 13 | 100.0% | 13 |
 | utils/head/gen | 6 | 6 | 100.0% | 6 |
@@ -361,6 +358,7 @@ Matches bash 5.3: 8071/8246 (97.8%). Stderr also matches in 7734.
 | utils/mv/basic | 19 | 19 | 100.0% | 19 |
 | utils/nl/basic | 14 | 14 | 100.0% | 14 |
 | utils/nl/gen | 6 | 6 | 100.0% | 6 |
+| utils/od/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/paste/basic | 13 | 13 | 100.0% | 13 |
 | utils/paste/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/paste/gen | 6 | 6 | 100.0% | 6 |
@@ -368,6 +366,7 @@ Matches bash 5.3: 8071/8246 (97.8%). Stderr also matches in 7734.
 | utils/printf/fuzz | 3 | 3 | 100.0% | 3 |
 | utils/readlink/basic | 11 | 11 | 100.0% | 10 |
 | utils/realpath/basic | 13 | 13 | 100.0% | 13 |
+| utils/rev/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/rg/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/rm/basic | 16 | 16 | 100.0% | 16 |
 | utils/rm/fuzz | 1 | 1 | 100.0% | 1 |
@@ -387,6 +386,7 @@ Matches bash 5.3: 8071/8246 (97.8%). Stderr also matches in 7734.
 | utils/sort/gen | 6 | 6 | 100.0% | 6 |
 | utils/stat/basic | 9 | 9 | 100.0% | 9 |
 | utils/sum/basic | 21 | 21 | 100.0% | 21 |
+| utils/tac/fuzz | 1 | 1 | 100.0% | 1 |
 | utils/tail/basic | 11 | 11 | 100.0% | 11 |
 | utils/tail/gen | 6 | 6 | 100.0% | 6 |
 | utils/tee/basic | 10 | 10 | 100.0% | 10 |
