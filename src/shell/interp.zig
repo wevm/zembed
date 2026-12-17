@@ -4841,6 +4841,8 @@ pub const Shell = struct {
         rcfile: ?Bytes = null,
         help: bool = false,
         version: bool = false,
+        /// `-D`: list the `$"..."` strings and run nothing.
+        dump: bool = false,
     };
 
     pub fn launch(sh: *Shell, args: []const Bytes) Error!?Launch {
@@ -4904,7 +4906,29 @@ pub const Shell = struct {
             f.command = args[i];
             i += 1;
         }
-        return sh.launchRest(args, i, f);
+        const l = try sh.launchRest(args, i, f);
+        if (f.dump) if (l) |x| try sh.dumpStrings(x.src);
+        return l;
+    }
+
+    /// Writes each `$"..."` string of a program with its quotes, as `bash -D` lists the
+    /// strings to translate.
+    fn dumpStrings(sh: *Shell, src: Bytes) Error!void {
+        assert(src.len <= max_len);
+        assert(sh.env.options.noexec);
+        var i: u32 = 0;
+        while (i < src.len) : (i += 1) {
+            const c = src[i];
+            if (c == '\\') {
+                i += 1;
+            } else if (c == '\'') {
+                i = @intCast(std.mem.findScalarPos(u8, src, i + 1, '\'') orelse src.len);
+            } else if (c == '$' and i + 1 < src.len and src[i + 1] == '"') {
+                const end = syntax.skipOne(src, i + 1, false) catch return;
+                try sh.print(1, "{s}\n", .{src[i + 1 .. end]});
+                i = end - 1;
+            }
+        }
     }
 
     /// Writes what `bash --version` or `bash --help` prints, and returns a launch that
@@ -4933,7 +4957,11 @@ pub const Shell = struct {
             's' => f.from_stdin = true,
             'i' => sh.env.options.interactive = true,
             'r' => sh.env.options.restricted = arg[0] == '-',
-            'l', 'D' => {},
+            'l' => {},
+            'D' => {
+                f.dump = true;
+                sh.env.options.noexec = true;
+            },
             'o' => {
                 i.* += 1;
                 const option = if (i.* < args.len) args[i.*] else "";
