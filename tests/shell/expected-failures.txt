@@ -199,7 +199,6 @@ brush/compat/word_expansion/braces/0 stdout
 brush/compat/word_expansion/command_substitution/41 status,stdout
 brush/compat/word_expansion/command_substitution/45 status,stdout
 brush/compat/word_expansion/command_substitution/51 status,stdout
-brush/compat/word_expansion/params/39 stdout
 brush/compat/word_expansion/params/65 stdout
 agent/procs/20 stdout
 agent/text/50 stdout

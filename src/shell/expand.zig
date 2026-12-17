@@ -1131,7 +1131,9 @@ fn simpleOp(e: *Expander, spec: Spec, v: Val, key: ?Bytes) Error!Val {
         spec.op[1] == '*',
     );
     if (spec.length) {
-        if (v.array) return one(e.a, try e.a.print("{d}", .{v.list.len}));
+        // A computed scalar such as LINENO counts as one element under `[@]`.
+        const all = isAll(key) and !spec.indirect;
+        if (v.array or all) return one(e.a, try e.a.print("{d}", .{v.list.len}));
         const s: Bytes = if (v.list.len > 0) v.list[0] else "";
         return one(e.a, try e.a.print("{d}", .{chars(s)}));
     }
