@@ -50,7 +50,6 @@ oils/nameref/29 stdout
 oils/paren-ambiguity/1 status,stdout
 oils/paren-ambiguity/8 status,stdout
 oils/parse-errors/22 stdout
-oils/pipeline/10 stdout
 oils/pipeline/22 stdout
 oils/posix/10 stdout
 oils/prompt/0 files
@@ -117,7 +116,6 @@ brush/compat/options/shopt-failglob/6 status,stdout
 brush/compat/options/shopt-login_shell/0 status
 brush/compat/options/shopt-login_shell/2 status
 brush/compat/path_search/3 status,stdout,files
-brush/compat/pipeline/3 stdout
 brush/compat/pipeline/8 stdout
 brush/compat/process/0 status,stdout
 brush/compat/prompt/10 status,stdout

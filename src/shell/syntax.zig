@@ -906,6 +906,8 @@ const Block = struct {
     /// A link operator waits for its right-hand command.
     need: bool = false,
     negate: bool = false,
+    /// A `!` started the pipeline, even when a second one cancelled its negation.
+    bang: bool = false,
     time: bool = false,
     time_posix: bool = false,
     coproc: ?Bytes = null,
@@ -1142,6 +1144,7 @@ pub const Parser = struct {
             .coproc = b.coproc,
         };
         b.negate = false;
+        b.bang = false;
         b.time = false;
         b.time_posix = false;
         b.coproc = null;
@@ -1215,12 +1218,13 @@ pub const Parser = struct {
         assert(p.lex.i <= p.lex.src.len);
         const b = p.top();
         assert(b.pending == null);
-        // `time` with no pipeline times a null command, as bash's parser allows.
+        // `time` or `!` with no pipeline runs a null command, as bash's parser allows.
         const ends = switch (tok.tag) {
             .newline, .eof, .semi, .amp, .and_if, .or_if => true,
             else => false,
         };
-        if (b.time and ends and !b.building) {
+        const lone = b.bang and tok.tag != .and_if and tok.tag != .or_if;
+        if ((b.time or lone) and ends and !b.building) {
             b.building = true;
             try p.finishSimple(b);
             return p.after(tok);
@@ -1269,7 +1273,9 @@ pub const Parser = struct {
         const t = tok.text;
         if (b.kind == .case_items) return p.casePattern(b, tok);
         if (std.mem.eql(u8, t, "!")) {
-            b.negate = true;
+            // bash's grammar inverts the status once for each `!`.
+            b.negate = !b.negate;
+            b.bang = true;
             return null;
         }
         if (std.mem.eql(u8, t, "time")) {
@@ -1492,6 +1498,7 @@ pub const Parser = struct {
             .coproc = parent.coproc,
         };
         parent.negate = false;
+        parent.bang = false;
         parent.time = false;
         parent.time_posix = false;
         parent.coproc = null;
@@ -1581,6 +1588,7 @@ pub const Parser = struct {
                     .coproc = b.coproc,
                 };
                 b.negate = false;
+                b.bang = false;
                 b.time = false;
                 b.time_posix = false;
                 b.coproc = null;
@@ -1712,6 +1720,7 @@ pub const Parser = struct {
                     .coproc = b.coproc,
                 };
                 b.negate = false;
+                b.bang = false;
                 b.time = false;
                 b.time_posix = false;
                 b.coproc = null;
