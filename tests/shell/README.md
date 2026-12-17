@@ -41,7 +41,7 @@ The loader requires each file's case count to equal its golden's, so a misread f
 
 ## Groups
 
-`groups.txt` names the cases left out of the denominator. 33 need a pseudo-terminal, and 24 have bash output that is not reproducible (process ids, clock times, `$RANDOM`, races, a host's free disk blocks). `score.md` lists each one with its reason. Every other case counts toward "matches bash 5.3: N/M".
+`groups.txt` names the cases left out of the denominator. 33 need a pseudo-terminal, and 26 have bash output that is not reproducible (process ids, clock times, `$RANDOM`, races, a host's free disk blocks). `score.md` lists each one with its reason. Every other case counts toward "matches bash 5.3: N/M".
 
 The same file labels the counted cases with categories, which the score reports apart:
 

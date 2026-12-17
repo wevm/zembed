@@ -45,6 +45,12 @@ brush/compat/builtins/wait/4
 brush/compat/compound_cmds/coproc/15
 brush/compat/options/set-e/144
 
+# An interactive shell writes its process group id, `cannot set terminal process group
+# (PID)`, to a file the case keeps, so the recorded file holds the recording host's pid.
+[skip] nondeterministic in bash itself: a process id in a file the case writes
+oils/interactive/10
+oils/prompt/0
+
 # GNU stat reads `-f FORMAT` as file-system status, so it prints the recording host's free
 # block and inode counts, which change between runs.
 [skip] nondeterministic in bash itself: the host file system's free blocks and inodes

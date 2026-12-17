@@ -1,6 +1,6 @@
 # Shell conformance score
 
-Matches bash 5.3: 8180/8246 (99.1%). Stderr also matches in 7837.
+Matches bash 5.3: 8181/8244 (99.2%). Stderr also matches in 7838.
 
 `zig build test:shell:conformance -Dshell-update` writes this file.
 
@@ -8,8 +8,8 @@ Matches bash 5.3: 8180/8246 (99.1%). Stderr also matches in 7837.
 
 | Suite | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| oils | 2710 | 2732 | 99.1% | 2543 |
-| brush | 3613 | 3645 | 99.1% | 3476 |
+| oils | 2710 | 2730 | 99.2% | 2543 |
+| brush | 3614 | 3645 | 99.1% | 3477 |
 | agent | 735 | 736 | 99.8% | 733 |
 | utils | 1122 | 1133 | 99.0% | 1085 |
 
@@ -17,9 +17,9 @@ Matches bash 5.3: 8180/8246 (99.1%). Stderr also matches in 7837.
 
 | Category | Pass | Cases | Score | Stderr too |
 | --- | ---: | ---: | ---: | ---: |
-| language | 6892 | 6937 | 99.3% | 6635 |
+| language | 6893 | 6937 | 99.3% | 6636 |
 | process | 331 | 347 | 95.3% | 314 |
-| interactive | 520 | 524 | 99.2% | 456 |
+| interactive | 520 | 522 | 99.6% | 456 |
 | filesystem | 273 | 274 | 99.6% | 268 |
 | external | 164 | 164 | 100.0% | 164 |
 
@@ -39,7 +39,6 @@ Matches bash 5.3: 8180/8246 (99.1%). Stderr also matches in 7837.
 | agent/procs | 64 | 65 | 98.4% | 64 |
 | brush/compat/builtins/command | 45 | 46 | 97.8% | 45 |
 | brush/compat/builtins/compgen | 73 | 74 | 98.6% | 72 |
-| brush/compat/builtins/declare | 155 | 156 | 99.3% | 155 |
 | brush/compat/builtins/export | 44 | 45 | 97.7% | 44 |
 | brush/compat/builtins/jobs | 16 | 17 | 94.1% | 15 |
 | brush/compat/builtins/pwd | 7 | 8 | 87.5% | 7 |
@@ -55,12 +54,10 @@ Matches bash 5.3: 8180/8246 (99.1%). Stderr also matches in 7837.
 | oils/builtin-bracket | 51 | 52 | 98.0% | 50 |
 | oils/builtin-completion | 50 | 51 | 98.0% | 47 |
 | oils/divergence | 3 | 4 | 75.0% | 3 |
-| oils/interactive | 16 | 17 | 94.1% | 0 |
 | oils/introspect | 12 | 13 | 92.3% | 12 |
 | oils/nameref | 31 | 32 | 96.8% | 30 |
 | oils/pipeline | 25 | 26 | 96.1% | 25 |
 | oils/posix | 13 | 14 | 92.8% | 13 |
-| oils/prompt | 32 | 33 | 96.9% | 30 |
 | oils/redirect | 38 | 39 | 97.4% | 32 |
 | oils/sh-usage | 22 | 23 | 95.6% | 16 |
 | oils/var-op-patsub | 27 | 28 | 96.4% | 27 |
@@ -113,6 +110,7 @@ Matches bash 5.3: 8180/8246 (99.1%). Stderr also matches in 7837.
 | brush/compat/builtins/colon | 1 | 1 | 100.0% | 1 |
 | brush/compat/builtins/common | 3 | 3 | 100.0% | 3 |
 | brush/compat/builtins/complete | 50 | 50 | 100.0% | 50 |
+| brush/compat/builtins/declare | 156 | 156 | 100.0% | 156 |
 | brush/compat/builtins/dot | 16 | 16 | 100.0% | 15 |
 | brush/compat/builtins/echo | 10 | 10 | 100.0% | 10 |
 | brush/compat/builtins/enable | 7 | 7 | 100.0% | 7 |
@@ -274,6 +272,7 @@ Matches bash 5.3: 8180/8246 (99.1%). Stderr also matches in 7837.
 | oils/here-doc | 36 | 36 | 100.0% | 35 |
 | oils/history-expand | 1 | 1 | 100.0% | 0 |
 | oils/if_ | 5 | 5 | 100.0% | 5 |
+| oils/interactive | 16 | 16 | 100.0% | 0 |
 | oils/known-differences | 2 | 2 | 100.0% | 2 |
 | oils/let | 2 | 2 | 100.0% | 2 |
 | oils/loop | 29 | 29 | 100.0% | 29 |
@@ -285,6 +284,7 @@ Matches bash 5.3: 8180/8246 (99.1%). Stderr also matches in 7837.
 | oils/parse-errors | 27 | 27 | 100.0% | 23 |
 | oils/print-source-code | 4 | 4 | 100.0% | 4 |
 | oils/process-sub | 9 | 9 | 100.0% | 8 |
+| oils/prompt | 32 | 32 | 100.0% | 30 |
 | oils/quote | 35 | 35 | 100.0% | 34 |
 | oils/redir-order | 5 | 5 | 100.0% | 5 |
 | oils/redirect-command | 23 | 23 | 100.0% | 23 |
@@ -413,8 +413,10 @@ Matches bash 5.3: 8180/8246 (99.1%). Stderr also matches in 7837.
 - `oils/bugs/11`: nondeterministic in bash itself: process ids, clock, $RANDOM, timing
 - `oils/builtin-process/9`: nondeterministic in bash itself: process ids, clock, $RANDOM, timing
 - `oils/builtin-process/16`: nondeterministic in bash itself: process ids, clock, $RANDOM, timing
+- `oils/interactive/10`: nondeterministic in bash itself: a process id in a file the case writes
 - `oils/interactive/13`: nondeterministic in bash itself: process ids, clock, $RANDOM, timing
 - `oils/posix/12`: nondeterministic in bash itself: process ids, clock, $RANDOM, timing
+- `oils/prompt/0`: nondeterministic in bash itself: a process id in a file the case writes
 - `oils/redirect/23`: nondeterministic in bash itself: process ids, clock, $RANDOM, timing
 - `oils/redirect/24`: nondeterministic in bash itself: process ids, clock, $RANDOM, timing
 - `oils/sh-usage/11`: nondeterministic in bash itself: process ids, clock, $RANDOM, timing
