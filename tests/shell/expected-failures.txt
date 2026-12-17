@@ -19,7 +19,6 @@ oils/glob/32 stdout,files
 oils/glob/35 files
 oils/glob/36 files
 oils/interactive/10 status,stdout,files
-oils/interactive/15 stdout
 oils/introspect/8 status,stdout
 oils/nameref/29 stdout
 oils/parse-errors/22 stdout
@@ -27,11 +26,9 @@ oils/pipeline/22 stdout
 oils/posix/10 stdout
 oils/prompt/0 files
 oils/redirect/27 stdout,files
-oils/sh-options/9 stdout
 oils/sh-usage/16 stdout,files
 oils/var-op-patsub/23 stdout
 oils/var-sub/1 stdout
-oils/vars-special/4 stdout
 brush/brush/completion/0 stdout
 brush/brush/completion/1 status,stdout
 brush/brush/external_commands/11 stdout

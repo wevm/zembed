@@ -5379,6 +5379,15 @@ pub const Shell = struct {
         sh.env.options.expand_aliases = true;
         top.kind.program.load_history = true;
         if (sh.env.vars.get("PS1") == null) try sh.setVar("PS1", .{ .value = "\\s-\\v\\$ " });
+        // An interactive bash edits in emacs mode and keeps its history in HISTFILE, which
+        // bash_default_histfile names.
+        if (!sh.env.options.vi) sh.env.options.emacs = true;
+        if (sh.env.vars.get("HISTFILE") == null) {
+            const file: Bytes = if (sh.env.options.posix) ".sh_history" else ".bash_history";
+            const home = sh.scalar("HOME") orelse "";
+            const path = try sh.alloc().print("{s}/{s}", .{ home, file });
+            try sh.setVar("HISTFILE", .{ .value = path });
+        }
         const rc = l.rc orelse return;
         const text = sh.readPath(sh.gpa, rc) catch return;
         defer sh.gpa.free(text);
